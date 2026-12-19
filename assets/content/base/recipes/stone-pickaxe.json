@@ -1,0 +1,6 @@
+{
+  "shape": ["SSS", " T ", " T "],
+  "keys": {"S": "stone", "T": "stick"},
+  "output": {"item": "stone-pickaxe", "count": 1},
+  "temporary": true
+}

@@ -1,5 +1,9 @@
 {
   "code": "soil-medium-grass",
+  "hardness": 1.2,
+  "tool": "shovel",
+  "tier": 0,
+  "drops": [{"item": "soil-medium", "count": [1, 1], "chance": 1.0}],
   "solid": true,
   "random_rotation": true,
   "overlay": {"faces": ["sides"], "texture": "block/grass_side_overlay", "tint": true},

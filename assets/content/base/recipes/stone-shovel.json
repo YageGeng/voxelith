@@ -1,0 +1,6 @@
+{
+  "shape": ["S", "T", "T"],
+  "keys": {"S": "stone", "T": "stick"},
+  "output": {"item": "stone-shovel", "count": 1},
+  "temporary": true
+}

@@ -1,0 +1,4 @@
+{
+  "ingredients": ["log-oak", {"tool": "axe"}],
+  "output": {"item": "planks", "count": 4}
+}

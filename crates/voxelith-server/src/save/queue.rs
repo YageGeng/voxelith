@@ -7,11 +7,27 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
-use voxelith_core::{BlockRegistry, Chunk, ChunkPos};
+use voxelith_core::{Chunk, ChunkPos, Content};
 use voxelith_protocol::{PlayerName, PlayerPose};
 
-use super::WorldSave;
-use crate::{ChunkMap, ServerError, WorldClock, world::Registry};
+use super::{PlayerSave, WorldSave};
+use crate::{
+    ChunkMap, PlayerInventory, ServerError, WorldClock,
+    items::{ItemSnapshots, LiveItem},
+    world::Registry,
+};
+
+/// Keep explicit overrides even when they equal the current world default.
+#[derive(Component)]
+pub(crate) struct ModeOverride;
+
+/// All save boundaries must freeze the same authoritative player state.
+pub(crate) type SavedPlayer<'a> = (
+    &'a PlayerName,
+    &'a PlayerPose,
+    &'a PlayerInventory,
+    Option<&'a ModeOverride>,
+);
 
 /// Freeze offsets with the cells so reloading an outstanding edit restores both.
 #[derive(Default, Clone)]
@@ -19,7 +35,7 @@ struct Snapshots {
     // Only changed instants need a metadata write. Failed writes return no acknowledgement.
     time: Option<GameTime>,
     chunks: HashMap<ChunkPos, Arc<Chunk>>,
-    players: HashMap<PathBuf, PlayerPose>,
+    players: HashMap<PathBuf, PlayerSave>,
 }
 
 impl Snapshots {
@@ -32,7 +48,7 @@ impl Snapshots {
     fn write(
         &mut self,
         save: &WorldSave,
-        registry: &BlockRegistry,
+        registry: &Content,
     ) -> Result<(), ServerError> {
         let mut result = Ok(());
         if let Some(time) = self.time
@@ -49,8 +65,8 @@ impl Snapshots {
             }
             true
         });
-        self.players.retain(|path, pose| {
-            if let Err(err) = WorldSave::write_json(path, pose) {
+        self.players.retain(|path, player| {
+            if let Err(err) = WorldSave::write_json(path, player) {
                 result = Err(err);
                 return false;
             }
@@ -70,7 +86,7 @@ impl Snapshots {
 pub(crate) struct SaveQueue {
     save: WorldSave,
     saved_time: GameTime,
-    registry: Arc<BlockRegistry>,
+    registry: Arc<Content>,
     #[builder(default, setter(skip))]
     latest: Snapshots,
     #[builder(default, setter(skip))]
@@ -120,9 +136,9 @@ impl SaveQueue {
     pub fn resume(
         &self,
         name: &str,
-    ) -> Result<Option<PlayerPose>, ServerError> {
+    ) -> Result<Option<PlayerSave>, ServerError> {
         match self.latest.players.get(&self.save.player_path(name)?) {
-            Some(&pose) => Ok(Some(pose)),
+            Some(player) => Ok(Some(player.clone())),
             None => self.save.load_player(name),
         }
     }
@@ -130,13 +146,18 @@ impl SaveQueue {
     /// Coalesce saves by the sanitized path so aliases cannot race each other.
     pub fn player(
         &mut self,
-        name: &str,
-        pose: &PlayerPose,
+        (name, pose, player, overridden): SavedPlayer<'_>,
         time: GameTime,
     ) -> Result<(), ServerError> {
+        let snapshot = PlayerSave {
+            pose: *pose,
+            // Preserve the same item codes in queued reconnects and disk saves.
+            inventory: (&player.inventory, self.registry.as_ref()).into(),
+            game_mode: overridden.map(|_| player.mode),
+        };
         self.latest
             .players
-            .insert(self.save.player_path(name)?, *pose);
+            .insert(self.save.player_path(&name.0)?, snapshot);
         self.schedule(time);
         Ok(())
     }
@@ -144,16 +165,19 @@ impl SaveQueue {
     /// Include current players and live edits as well as previously failed writes.
     fn capture(
         &mut self,
-        chunks: &ChunkMap,
-        players: &Query<'_, '_, (&PlayerName, &PlayerPose)>,
+        chunks: &mut ChunkMap,
+        snapshots: &mut ItemSnapshots,
+        players: &Query<'_, '_, SavedPlayer<'_>>,
         time: GameTime,
     ) -> Result<(), ServerError> {
-        for (&pos, chunk) in &chunks.0 {
+        // Include item-only changes and removals on autosave and shutdown.
+        for (&pos, chunk) in &mut chunks.0 {
+            snapshots.capture(pos, chunk, None);
             self.enqueue(pos, chunk, time);
         }
         let mut result = Ok(());
-        for (name, pose) in players {
-            if let Err(err) = self.player(&name.0, pose, time) {
+        for player in players {
+            if let Err(err) = self.player(player, time) {
                 result = Err(err);
             }
         }
@@ -166,10 +190,16 @@ impl SaveQueue {
     pub fn autosave(
         clock: Res<'_, WorldClock>,
         mut queue: ResMut<'_, Self>,
-        chunks: Res<'_, ChunkMap>,
-        players: Query<'_, '_, (&PlayerName, &PlayerPose)>,
+        mut chunks: ResMut<'_, ChunkMap>,
+        players: Query<'_, '_, SavedPlayer<'_>>,
+        items: Query<'_, '_, LiveItem<'_>>,
     ) {
-        if let Err(err) = queue.capture(&chunks, &players, clock.time()) {
+        if let Err(err) = queue.capture(
+            &mut chunks,
+            &mut ItemSnapshots::from(&items),
+            &players,
+            clock.time(),
+        ) {
             tracing::error!("cannot queue autosave: {err}");
         }
     }
@@ -194,13 +224,15 @@ impl SaveQueue {
                     // A removal can change only offsets between matching snapshots.
                     && chunk.storage == snapshot.storage
                     && chunk.env_offsets == snapshot.env_offsets
+                    // A drop can change without touching terrain or offsets.
+                    && chunk.items == snapshot.items
                 {
                     chunk.dirty = false;
                 }
             }
         }
-        for (path, pose) in saved.players {
-            if self.latest.players.get(&path) == Some(&pose) {
+        for (path, player) in saved.players {
+            if self.latest.players.get(&path) == Some(&player) {
                 self.latest.players.remove(&path);
             }
         }
@@ -234,17 +266,65 @@ impl SaveQueue {
         }));
     }
 
+    /// Preserve pinned edits and existing drops before appending a pending group.
+    fn unloaded_chunk(&self, pos: ChunkPos) -> Result<Chunk, ServerError> {
+        if let Some(chunk) = self.pinned(pos) {
+            return Ok(Arc::unwrap_or_clone(chunk));
+        }
+        if let Some(chunk) = self.save.load_chunk(pos, &self.registry)? {
+            return Ok(chunk);
+        }
+        // The first visit may not have generated terrain before shutdown.
+        let layer = usize::try_from(pos.0.y)
+            .ok()
+            .filter(|_| pos.in_world())
+            .ok_or_else(|| {
+                ServerError::World(format!("invalid drop layer {pos:?}"))
+            })?;
+        let column = self.save.generator.generate_column(pos.0.xz());
+        Ok(column
+            .into_iter()
+            .nth(layer)
+            .expect("validated layer")
+            .into())
+    }
+
     /// Join the worker before synchronously retrying failures and final edits.
     pub fn flush(
+        mut commands: Commands<'_, '_>,
         clock: Res<'_, WorldClock>,
         mut queue: ResMut<'_, Self>,
         mut chunks: ResMut<'_, ChunkMap>,
-        players: Query<'_, '_, (&PlayerName, &PlayerPose)>,
+        players: Query<'_, '_, SavedPlayer<'_>>,
+        items: Query<'_, '_, LiveItem<'_>>,
     ) -> Result<(), ServerError> {
         if let Some(writer) = queue.writer.take() {
             queue.confirm(block_on(writer), &mut chunks);
         }
-        let captured = queue.capture(&chunks, &players, clock.time());
+        let mut snapshots = ItemSnapshots::from(&items);
+        let mut captured =
+            queue.capture(&mut chunks, &mut snapshots, &players, clock.time());
+        // Until shutdown these entities wait in the world for the normal loader.
+        // Only after joining the writer is it safe to read and append on disk.
+        for (pos, drops) in snapshots.unloaded() {
+            match queue.unloaded_chunk(pos) {
+                Ok(mut chunk) => {
+                    for (entity, item) in drops {
+                        chunk.items.push(item);
+                        // The queue owns the group even if the write needs a retry.
+                        commands.entity(entity).despawn();
+                    }
+                    chunk.dirty = true;
+                    queue.enqueue(pos, &chunk, clock.time());
+                },
+                Err(err) => {
+                    tracing::error!(
+                        "cannot save pending drops in {pos:?}: {err}"
+                    );
+                    captured = Err(err);
+                },
+            }
+        }
         // Joining the previous writer may have left nothing to flush.
         if !std::mem::take(&mut queue.ready) {
             return captured;
@@ -259,9 +339,11 @@ impl SaveQueue {
 #[cfg(test)]
 mod tests {
     use std::{fs, path::Path};
+    use voxelith_core::BlockRegistry;
 
+    use crate::{DropSpawn, ItemBody};
     use bevy::ecs::system::RunSystemOnce;
-    use voxelith_core::BlockId;
+    use voxelith_core::{BlockId, ItemStack, SavedItem};
 
     use super::*;
 
@@ -291,7 +373,8 @@ mod tests {
             fs::create_dir(&dir).expect("private test world");
 
             let registry = Arc::new(
-                BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+                // Use the same validated block codes as the save writer.
+                Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
                     .unwrap(),
             );
             // Use production pack validation for the saved generator.
@@ -301,7 +384,7 @@ mod tests {
                 .border(32)
                 .build();
             let (save, time) =
-                WorldSave::open_or_create(&config, &registry).unwrap();
+                WorldSave::open_or_create(&config, &registry.blocks).unwrap();
             let mut app = App::new();
             app.add_plugins(MinimalPlugins)
                 .insert_resource(
@@ -322,6 +405,104 @@ mod tests {
         /// Remove only the directory created by this test.
         fn drop(&mut self) {
             fs::remove_dir_all(&self.dir).expect("clean test world");
+        }
+    }
+
+    /// A previously saved drop must update its in-memory age without scheduling I/O.
+    #[test]
+    fn idle_drops_do_not_dirty_chunk() {
+        let mut h = Harness::new("idle-drops");
+        let world = h.app.world_mut();
+        let pos = ChunkPos(IVec3::ZERO);
+        let stack = ItemStack {
+            item: world
+                .resource::<Registry>()
+                .0
+                .items
+                .id("base:stone")
+                .unwrap(),
+            count: 2,
+            durability: None,
+        };
+        world
+            .resource_mut::<ChunkMap>()
+            .0
+            .insert(pos, Chunk::uniform(BlockId::AIR));
+        world.init_resource::<Messages<DropSpawn>>();
+        world.write_message(
+            DropSpawn::builder()
+                .pos(pos.origin().0.as_dvec3())
+                .stack(stack)
+                .velocity(Vec3::ZERO)
+                .build(),
+        );
+        world.run_system_once(ItemBody::spawn).unwrap();
+        world.run_system_once(SaveQueue::flush).unwrap().unwrap();
+        world
+            .query::<&mut ItemBody>()
+            .single_mut(world)
+            .unwrap()
+            .age = std::time::Duration::from_secs(60);
+        world.run_system_once(SaveQueue::autosave).unwrap();
+        let chunk = &world.resource::<ChunkMap>().0[&pos];
+        assert_eq!(chunk.items[0].age.to_bits(), 60_f32.to_bits());
+        assert!(!chunk.dirty);
+        assert!(!world.resource::<SaveQueue>().ready);
+    }
+
+    /// Preserve existing terrain and drops, and handle a layer with no save yet.
+    #[test]
+    fn drop_into_unloaded_chunk_survives_shutdown() {
+        let mut h = Harness::new("unloaded-drops");
+        let world = h.app.world_mut();
+        let saved = ChunkPos(IVec3::ZERO);
+        let fresh = ChunkPos(IVec3::Y);
+        let registry = Arc::clone(&world.resource::<Registry>().0);
+        let stack = ItemStack {
+            item: registry.items.id("base:stone").unwrap(),
+            count: 3,
+            durability: None,
+        };
+        let mut chunk = Chunk::uniform(BlockId(1));
+        chunk.items.push(SavedItem {
+            pos: saved.origin().0.as_dvec3(),
+            stack,
+            age: 10.,
+        });
+        world
+            .resource::<WorldSave>()
+            .save_chunk(saved, &chunk, &registry)
+            .unwrap();
+        world.init_resource::<Messages<DropSpawn>>();
+        for pos in [saved, fresh] {
+            world.write_message(
+                DropSpawn::builder()
+                    .pos((pos.origin().0 + IVec3::ONE).as_dvec3())
+                    .stack(stack)
+                    .velocity(Vec3::Y)
+                    .build(),
+            );
+        }
+        world.run_system_once(ItemBody::spawn).unwrap();
+        world.run_system_once(SaveQueue::autosave).unwrap();
+        assert!(world.resource::<ChunkMap>().0.is_empty());
+        // A repeated flush must not append either group twice.
+        for _ in 0..2 {
+            world.run_system_once(SaveQueue::flush).unwrap().unwrap();
+        }
+        let save = world.resource::<WorldSave>();
+        for pos in [saved, fresh] {
+            let disk = save.load_chunk(pos, &registry).unwrap().unwrap();
+            if pos == saved {
+                assert_eq!(disk.storage, chunk.storage);
+                assert_eq!(disk.items[0], chunk.items[0]);
+                assert_eq!(disk.items.len(), 2);
+            } else {
+                assert_eq!(disk.items.len(), 1);
+            }
+            let added = disk.items.last().unwrap();
+            assert_eq!(added.stack, stack);
+            assert_eq!(added.pos, (pos.origin().0 + IVec3::ONE).as_dvec3());
         }
     }
 

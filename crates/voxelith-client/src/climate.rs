@@ -377,9 +377,10 @@ impl LocalWeather {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{boot::Registry, tests::Harness};
+    use crate::{ClientContent, tests::Harness};
     use std::path::Path;
     use voxelith_climate::CalendarConfig;
+    use voxelith_core::Content;
     use voxelith_core::{BlockId, LocalIndex};
     use voxelith_protocol::{BlockChanged, ChunkData};
 
@@ -387,9 +388,11 @@ mod tests {
     #[test]
     fn column_tints_cached_per_bucket() {
         // Sampling the private cache requires no ECS schedule or presentation assets.
+        // Sample tint from the same resolved block faces as the client.
         let registry =
-            &BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-                .unwrap();
+            &Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+                .unwrap()
+                .blocks;
         let oak = registry.id("base:leaves-oak").unwrap();
         let birch = registry.id("base:leaves-birch").unwrap();
         // Exercise annual water colors alongside both seasonal targets.
@@ -487,7 +490,7 @@ mod tests {
         let pos = ChunkPos(IVec3::ZERO);
         let upper = ChunkPos(IVec3::Y);
         let world = app.world_mut();
-        let registry = &world.resource::<Registry>().0;
+        let registry = &world.resource::<ClientContent>().0.blocks;
         let oak = registry.id("base:leaves-oak").unwrap();
         world.write_message(ColumnClimate {
             column: IVec2::ZERO,
@@ -510,7 +513,7 @@ mod tests {
                     let tints = climate.column_tints(
                         IVec2::ZERO,
                         midpoint,
-                        &world.resource::<Registry>().0,
+                        &world.resource::<ClientContent>().0.blocks,
                     );
                     tints.colors.len()
                 },

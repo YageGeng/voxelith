@@ -3,6 +3,7 @@ mod boot;
 mod chunks;
 mod climate;
 mod harness;
+mod items;
 mod light;
 mod render;
 mod sky;

@@ -1,10 +1,11 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
-use voxelith_core::{BlockId, WorldBorder};
-use voxelith_protocol::{BlockChanged, EditAction, EditBlock, PlayerPose};
+use voxelith_core::{BlockId, BlockPos, Content, GameMode, WorldBorder};
+use voxelith_protocol::{BlockChanged, PlaceBlock, PlayerPose};
 
 use crate::{
-    ChunkMap, WorldSave, session::Session, streaming::Interest, world::Registry,
+    ChunkMap, PlayerInventory, WorldSave, session::Session,
+    streaming::Interest, world::Registry,
 };
 
 #[derive(SystemParam)]
@@ -14,25 +15,25 @@ pub(crate) struct Edits<'w, 's> {
     // A removal belongs to the edit year even when overlay work is queued.
     clock: Res<'w, crate::WorldClock>,
     save: Res<'w, WorldSave>,
-    chunks: ResMut<'w, ChunkMap>,
     registry: Res<'w, Registry>,
+    chunks: ResMut<'w, ChunkMap>,
     players: Query<'w, 's, &'static PlayerPose>,
+    clients: Query<'w, 's, (Entity, &'static Interest)>,
+    changes: MessageWriter<'w, ToClients<BlockChanged>>,
 }
 
 impl Edits<'_, '_> {
-    /// Validate in protocol order and mutate only after all checks succeed.
-    fn apply(
-        &mut self,
+    /// Let mining use the same definitions without exposing the resource wrapper.
+    pub(crate) fn content(&self) -> &Content {
+        &self.registry.0
+    }
+
+    /// Share one reach, border and residency check across placement and each mining tick.
+    pub(crate) fn target(
+        &self,
         player: Entity,
-        edit: EditBlock,
-    ) -> Result<BlockChanged, &'static str> {
-        let EditBlock { pos, action } = edit;
-        let chunk = self
-            .chunks
-            .0
-            .get_mut(&pos.chunk())
-            .ok_or("chunk not loaded")?;
-        // A clipped edge chunk contains air that must remain outside play.
+        pos: BlockPos,
+    ) -> Result<BlockId, &'static str> {
         if !pos.in_world()
             || !WorldBorder(self.save.border()).contains_block(pos)
         {
@@ -44,85 +45,111 @@ impl Edits<'_, '_> {
         if !pose.can_reach(pos) {
             return Err("out of reach");
         }
-        let current = chunk.get(pos.local());
-        // Static water may be displaced by placement but cannot be mined into air.
-        let definition = self.registry.0.def(current);
-        let fluid = definition.is_some_and(|def| def.fluid);
-        let block = match action {
-            EditAction::Break if current == BlockId::AIR => {
-                return Err("breaking air");
-            },
-            EditAction::Break if fluid => return Err("breaking fluid"),
-            EditAction::Break => {
-                let year = self.clock.time().date(&self.clock.calendar()).year;
-                self.environment.break_block(pos, chunk, current, year)
-            },
-            EditAction::Place(block) => {
-                // Snow layers can be displaced even when their shape fills a cell.
-                if current != BlockId::AIR
-                    && !fluid
-                    && !definition.is_some_and(|def| def.replaceable)
-                {
-                    return Err("occupied cell");
-                }
-                if block == BlockId::AIR || self.registry.0.def(block).is_none()
-                {
-                    return Err("invalid block");
-                }
-                // Test only the proposed geometry so feet may touch a slab top.
-                if self.players.iter().any(|pose| {
-                    PlayerPose::bounds_at(pose.position).intersects(
-                        |cell, out| {
-                            if cell == pos {
-                                self.registry
-                                    .0
-                                    .collision_boxes(block, pos, out);
-                            }
-                        },
-                    )
-                }) {
-                    return Err("player overlap");
-                }
-                block
-            },
-        };
+        let chunk =
+            self.chunks.0.get(&pos.chunk()).ok_or("chunk not loaded")?;
+        Ok(chunk.get(pos.local()))
+    }
+
+    /// Publish a validated edit, resolving a mined cell through the M2b overlay rules.
+    pub(crate) fn apply(&mut self, pos: BlockPos, placement: Option<BlockId>) {
+        let chunk = self
+            .chunks
+            .0
+            .get_mut(&pos.chunk())
+            .expect("target validated in this system");
+        let block = placement.unwrap_or_else(|| {
+            let year = self.clock.time().date(&self.clock.calendar()).year;
+            let current = chunk.get(pos.local());
+            self.environment.break_block(pos, chunk, current, year)
+        });
         chunk.set_edited(pos.local(), block);
         // An edit can affect another cell by sheltering a surface or a lake.
         self.environment.edited(pos.chunk().0.xz());
-        Ok(BlockChanged { pos, block })
+        Interest::broadcast(
+            &self.clients,
+            &mut self.changes,
+            pos.chunk(),
+            BlockChanged { pos, block },
+        );
     }
 
-    /// Send deltas only to peers that already have the corresponding snapshot.
+    /// Resolve the block from the predicted slot and charge it only after all checks.
+    fn place(
+        &mut self,
+        player: Entity,
+        request: PlaceBlock,
+        inventory: &mut PlayerInventory,
+    ) -> Result<(), &'static str> {
+        let PlaceBlock { pos, slot } = request;
+        let current = self.target(player, pos)?;
+        let blocks = &self.registry.0.blocks;
+        if current != BlockId::AIR
+            && !blocks
+                .def(current)
+                .is_some_and(|def| def.fluid || def.replaceable)
+        {
+            return Err("occupied cell");
+        }
+        // Selection can arrive on a separate channel. Never redirect the cost.
+        let slot = inventory
+            .inventory
+            .hotbar
+            .get_mut(usize::from(slot))
+            .ok_or("invalid placement slot")?;
+        let block = slot
+            .as_ref()
+            .filter(|stack| stack.count > 0)
+            .and_then(|stack| self.registry.0.items.def(stack.item))
+            .and_then(|def| def.block)
+            .ok_or("no block in placement slot")?;
+        // Test only the proposed geometry so feet may touch a slab top.
+        if self.players.iter().any(|pose| {
+            PlayerPose::bounds_at(pose.position).intersects(|cell, out| {
+                if cell == pos {
+                    blocks.collision_boxes(block, pos, out);
+                }
+            })
+        }) {
+            return Err("player overlap");
+        }
+        if inventory.mode == GameMode::Survival {
+            // The validated slot is still exclusively borrowed and nonempty.
+            slot.take_if(|stack| {
+                stack.count -= 1;
+                stack.count == 0
+            });
+            inventory.changed();
+        }
+        self.apply(pos, Some(block));
+        Ok(())
+    }
+
+    /// Reconcile placement predictions privately even when validation fails.
     pub fn receive(
         mut edits: Edits<'_, '_>,
         sessions: Query<'_, '_, &Session, With<Interest>>,
-        clients: Query<'_, '_, (Entity, &Interest)>,
-        mut requests: MessageReader<'_, '_, FromClient<EditBlock>>,
-        mut changes: MessageWriter<'_, ToClients<BlockChanged>>,
+        mut inventories: Query<'_, '_, &mut PlayerInventory>,
+        mut requests: MessageReader<'_, '_, FromClient<PlaceBlock>>,
     ) {
         for request in requests.read() {
             let ClientId::Client(client) = request.client_id else {
                 continue;
             };
             let Ok(session) = sessions.get(client) else {
-                tracing::debug!(
-                    "rejected edit from client {client} without a session"
-                );
                 continue;
             };
-            match edits.apply(session.player, request.message) {
-                Ok(message) => {
-                    Interest::broadcast(
-                        &clients,
-                        &mut changes,
-                        message.pos.chunk(),
-                        message,
-                    );
-                },
-                Err(reason) => tracing::debug!(
-                    "rejected edit at {:?} from client {client}: {reason}",
+            let Ok(mut inventory) = inventories.get_mut(session.player) else {
+                continue;
+            };
+            if let Err(reason) =
+                edits.place(session.player, request.message, &mut inventory)
+            {
+                // Rejected placement predictions need a correction even without a sequence.
+                inventory.acknowledge();
+                tracing::debug!(
+                    "rejected placement at {:?} from client {client}: {reason}",
                     request.pos
-                ),
+                );
             }
         }
     }

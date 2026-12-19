@@ -6,10 +6,22 @@ use voxelith_core::BlockId;
 
 use super::{ConfigFile, WorldGenError};
 
+/// Keep the allowed surfaces explicit so a custom beach or lakebed need not accept items.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Scatter<T> {
+    pub stones: T,
+    pub sticks: T,
+    pub ground: Vec<T>,
+}
+
 #[derive(Debug, Clone, TypedBuilder)]
 pub(crate) struct BlockLayers {
     pub layers: Vec<BlockLayer>,
     pub grass: HashMap<BlockId, BlockId>,
+    // Packs without loose items can omit the entire placement rule.
+    #[builder(default)]
+    pub scatter: Option<Scatter<BlockId>>,
     pub beach: BlockId,
     pub lakebed: BlockId,
     pub oceanbed: BlockId,
@@ -60,6 +72,8 @@ pub(crate) struct LayerGate {
 struct LayersFile {
     layers: Vec<LayerRule>,
     grass: HashMap<String, String>,
+    #[builder(default)]
+    scatter: Option<Scatter<String>>,
     beach: String,
     lakebed: String,
     oceanbed: String,
@@ -164,7 +178,21 @@ impl ConfigFile<'_> {
         for (id, code) in snow_layers.iter_mut().zip(data.snow_layers) {
             *id = self.block(code)?;
         }
+        // Resolve both item IDs and their substrate whitelist before generation.
+        let scatter = match data.scatter {
+            Some(rule) => Some(Scatter {
+                stones: self.block(rule.stones)?,
+                sticks: self.block(rule.sticks)?,
+                ground: rule
+                    .ground
+                    .into_iter()
+                    .map(|code| self.block(code))
+                    .collect::<Result<_, _>>()?,
+            }),
+            None => None,
+        };
         Ok(BlockLayers::builder()
+            .scatter(scatter)
             .lake_ice(self.block(data.lake_ice)?)
             .snow_layers(snow_layers)
             .layers(layers)

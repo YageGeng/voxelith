@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use voxelith_core::BlockRegistry;
+use voxelith_core::{BlockRegistry, Content};
 use voxelith_worldgen::{WorldGenConfig, WorldGenError};
 
 struct Fixture {
@@ -14,7 +14,9 @@ impl Fixture {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/config/fixtures")
             .join(name);
-        let registry = BlockRegistry::load(&root).expect("load fixture blocks");
+        // Validate fixture content before checking worldgen references.
+        let registry =
+            Content::load(&root).expect("load fixture blocks").blocks;
         Self { root, registry }
     }
 

@@ -143,7 +143,8 @@ impl SkyEye {
 mod tests {
     use super::*;
     use crate::{
-        boot::{ClientState, Environment, Registry},
+        ClientContent,
+        boot::{ClientState, Environment},
         chunks::{ClientChunks, WorldBounds},
         climate::{ClientClimate, ClientClock},
         sky::{CelestialMaterial, SkyMaterial, SkyViewPlugin},
@@ -152,24 +153,27 @@ mod tests {
     use bevy::math::DVec3;
     use std::{path::Path, time::Duration};
     use voxelith_climate::{GameTime, SunPosition};
-    use voxelith_core::{BlockId, BlockRegistry, ChunkStorage, WorldBorder};
+    use voxelith_core::{
+        BlockId, BlockRegistry, ChunkStorage, Content, WorldBorder,
+    };
     use voxelith_protocol::PlayerPose;
 
     // Only the private sky bindings need a fixed sun instead of the live cycle.
     impl Harness {
         /// Put two stacked water cells in a negative column with air above them.
         pub(in crate::sky) fn view() -> Self {
-            let registry =
-                BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+            // Resolve water from the same pack as the client.
+            let content =
+                Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
                     .unwrap();
-            let water = registry.id("base:water-fresh").unwrap();
+            let water = content.blocks.id("base:water-fresh").unwrap();
             let cell = BlockPos(IVec3::new(-1, 1, 0));
             let mut storage = ChunkStorage::Uniform(BlockId::AIR);
             storage.set(cell.local(), water);
             storage.set(BlockPos(cell.0 - IVec3::Y).local(), water);
             let mut chunks = ClientChunks::default();
             chunks.0.insert(cell.chunk(), storage.into());
-            let mut welcome = Self::welcome(&registry);
+            let mut welcome = Self::welcome(&content.blocks);
             welcome.pose.position = DVec3::new(-0.5, 2., 0.5);
             welcome.view_radius = 6;
             welcome.border = 100;
@@ -178,7 +182,7 @@ mod tests {
             let app = &mut session.0;
             // Match VisibilityPlugin's required component without a renderer.
             app.register_required_components::<Mesh3d, Visibility>()
-                .insert_resource(Registry(registry))
+                .insert_resource(ClientContent(content))
                 .insert_resource(ClientClimate::from(&welcome))
                 .insert_resource(ClientClock::from(&welcome))
                 .insert_resource(chunks)

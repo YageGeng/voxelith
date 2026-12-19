@@ -5,7 +5,7 @@ use bevy::{
     prelude::*, text::LineBreak,
 };
 use bevy_replicon::prelude::{ClientState as ConnectionState, RepliconPlugins};
-use voxelith_core::{BlockRegistry, CHUNK_LAYERS};
+use voxelith_core::{CHUNK_LAYERS, Content};
 use voxelith_mesh::clouds::CloudDensity;
 use voxelith_protocol::{
     Hello, LocalClientPlugin, LocalEndpoint, LocalTransport, PROTOCOL_VERSION,
@@ -14,11 +14,12 @@ use voxelith_protocol::{
 use voxelith_server::{ServerConfig, ServerHandle};
 
 use crate::{
-    Cli,
+    Cli, ClientContent, ClientInventory,
     atlas::{Atlas, AtlasLayout, PackedAtlas},
     chunks::WorldBounds,
     climate::{ClientClimate, ClientClock},
-    hud::Hotbar,
+    interaction::Cracks,
+    items::ItemVisuals,
     player::Motion,
     render::{MeshQueue, Terrain},
 };
@@ -30,9 +31,6 @@ pub enum ClientState {
     Playing,
     Failed,
 }
-
-#[derive(Resource)]
-pub struct Registry(pub BlockRegistry);
 
 /// The base pack supplies both the sky sprites and the cloud mesher's density field.
 #[derive(Resource)]
@@ -133,7 +131,7 @@ impl ServerThread {
 
 #[derive(Resource)]
 struct Handshake {
-    local: BlockRegistry,
+    local: Content,
     atlas: AtlasLayout,
     hello: Hello,
 }
@@ -178,8 +176,9 @@ impl Plugin for BootPlugin {
 impl Cli {
     /// Validate local assets before opening the save and connecting the apps.
     fn connect(&self, app: &mut App) -> Result<(), String> {
-        let local =
-            BlockRegistry::load(&self.content).map_err(|e| e.to_string())?;
+        // Preserve recipes and items for negotiation and prediction.
+        let local = Content::load(&self.content).map_err(|e| e.to_string())?;
+        Cracks::install(app, &self.content)?;
         // Validate the same content root for terrain and sky before opening a save.
         let session = ClientSession::new(
             local,
@@ -210,14 +209,15 @@ impl Cli {
 
 /// Validated content and greeting for one connection to a local endpoint.
 pub struct ClientSession {
-    local: BlockRegistry,
+    local: Content,
     image: PackedAtlas,
     hello: Hello,
 }
 
 impl ClientSession {
     /// Pack textures before opening a save so invalid content cannot start a server.
-    pub fn new(local: BlockRegistry, hello: Hello) -> Result<Self, String> {
+    pub fn new(local: Content, hello: Hello) -> Result<Self, String> {
+        // Share the terrain atlas and R1 material with standalone item sprites.
         let image = Atlas::from(&local).pack()?;
         Ok(Self {
             local,
@@ -269,9 +269,9 @@ impl Handshake {
             welcome.view_radius
         );
         // Deserialization rejects invalid calendars before admission.
-        let registry = self
+        let content = self
             .local
-            .reordered(&welcome.block_codes)
+            .reordered(&welcome.block_codes, &welcome.item_codes)
             .map_err(|e| e.to_string())?;
         if welcome.border < 0 {
             return Err(format!("invalid world border {}", welcome.border));
@@ -289,11 +289,19 @@ impl Handshake {
             .ok_or_else(|| {
                 format!("invalid view radius {}", welcome.view_radius)
             })?;
-        // Bind selection to the server's IDs before the HUD is spawned.
-        commands.insert_resource(Hotbar::from(&registry));
+        // Bind both prediction and drop geometry to the same negotiated IDs.
+        let tables = Arc::new(self.atlas.tables(&content.blocks));
+        commands.insert_resource(ItemVisuals::new(
+            &content,
+            &self.atlas,
+            &tables,
+        ));
+        commands.insert_resource(
+            ClientInventory::builder().mode(welcome.game_mode).build(),
+        );
         commands.insert_resource(
             MeshQueue::builder()
-                .tables(Arc::new(self.atlas.tables(&registry)))
+                .tables(tables)
                 .initial_count(count)
                 .build(),
         );
@@ -306,7 +314,8 @@ impl Handshake {
         commands.insert_resource(ClientClock::from(welcome));
         commands.insert_resource(ClientClimate::from(welcome));
         commands.insert_resource(motion);
-        commands.insert_resource(Registry(registry));
+        // Terrain and inventory share one negotiated registry, including colormaps.
+        commands.insert_resource(ClientContent(content));
         Ok(())
     }
 
@@ -416,7 +425,7 @@ mod tests {
                 .0
                 .contains("x:missing")
         );
-        assert!(!world.contains_resource::<Registry>());
+        assert!(!world.contains_resource::<ClientContent>());
         assert!(!world.contains_resource::<MeshQueue>());
     }
 }

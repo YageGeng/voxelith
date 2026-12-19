@@ -4,20 +4,30 @@ pub mod chunk;
 // Expose pack loading to both ends of a session.
 pub mod content;
 pub mod coords;
+// Keep predicted actions and authoritative checks on the same implementation.
+pub mod inventory;
 pub mod raycast;
 pub mod shape;
 
 pub use aabb::Aabb;
 pub use block::{BlockId, Face};
-pub use chunk::{Chunk, ChunkStorage, CodecError, EnvOffset};
-// Expose tint sampling and render metadata to both the mesher and the client.
+// Let the server capture drops without coupling core saves to Bevy.
+pub use chunk::{Chunk, ChunkStorage, CodecError, EnvOffset, SavedItem};
+// Share resolved block, item and recipe data with all gameplay consumers.
 pub use content::{
-    BlockDef, BlockRegistry, BlockTint, Colormap, ColormapId, ContentError,
-    RenderLayer, SeasonTint, TintSample,
+    BlockDef, BlockRegistry, BlockTint, Colormap, ColormapId, Content,
+    ContentError, DropEntry, Ingredient, ItemDef, ItemId, ItemRegistry, Recipe,
+    RecipeBook, RecipeShape, RenderLayer, SeasonTint, TintSample, ToolDef,
+    ToolKind,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
     ChunkPos, LocalIndex, SEA_LEVEL, WORLD_HEIGHT, WorldBorder,
+};
+// Make gameplay values available alongside their content definitions.
+pub use inventory::{
+    ClickButton, GameMode, Inventory, InventoryAction, ItemContext, ItemStack,
+    Outcome, Reject, SavedInventory, SavedStack, SlotRef,
 };
 // Export the bounded ray alongside its hit so callers can reuse a query.
 pub use raycast::{Ray, RayHit};

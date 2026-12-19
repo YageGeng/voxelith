@@ -8,23 +8,33 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
-use voxelith_core::{BlockRegistry, CHUNK_LAYERS, Chunk, ChunkPos};
+use voxelith_core::{CHUNK_LAYERS, Chunk, ChunkPos, Content};
 use voxelith_protocol::ColumnClimate;
 use voxelith_worldgen::ColumnEnvironment;
 
 use crate::{
-    ServerError, WorldClock, WorldSave,
+    ItemBody, ServerError, WorldClock, WorldSave,
     environment::{Environment, Simulation},
+    items::{ItemSnapshots, LiveItem},
     save::SaveQueue,
     streaming::Interest,
 };
 
+/// Reuse one ID space across background readers and authoritative gameplay.
 #[derive(Resource)]
-pub(crate) struct Registry(pub Arc<BlockRegistry>);
+pub(crate) struct Registry(pub Arc<Content>);
 
 /// Only completed chunks are visible to simulation and subscribers.
 #[derive(Resource, Default)]
 pub struct ChunkMap(pub HashMap<ChunkPos, Chunk>);
+
+/// Capture departing entities and terrain in the same queued snapshot.
+#[derive(SystemParam)]
+pub(crate) struct Eviction<'w, 's> {
+    commands: Commands<'w, 's>,
+    items: Query<'w, 's, LiveItem<'static>>,
+    chunks: ResMut<'w, ChunkMap>,
+}
 
 impl ChunkMap {
     /// Keep per-column grids alive until the last resident sibling is evicted.
@@ -51,7 +61,7 @@ impl ChunkMap {
     /// Drop unused jobs and evict chunks only after the last subscriber leaves.
     pub(crate) fn unload(
         In(resubscribed): In<bool>,
-        mut chunks: ResMut<'_, Self>,
+        eviction: Eviction<'_, '_>,
         // Retire loader and hourly work against the same resident set.
         (mut jobs, mut environment): (
             ResMut<'_, ColumnLoader>,
@@ -67,10 +77,21 @@ impl ChunkMap {
             return;
         }
         // Evict first so grid retention sees the final set of resident layers.
+        // Snapshot and retire only the drops owned by each departing layer.
+        let Eviction {
+            mut commands,
+            items,
+            mut chunks,
+        } = eviction;
+        // Moving within the retention ring often evicts nothing.
+        let mut snapshots = None;
         chunks.0.retain(|&pos, chunk| {
             if clients.iter().any(|interest| interest.covers(pos)) {
                 return true;
             }
+            snapshots
+                .get_or_insert_with(|| ItemSnapshots::from(&items))
+                .capture(pos, chunk, Some(&mut commands));
             queue.enqueue(pos, chunk, clock.time());
             false
         });
@@ -170,7 +191,7 @@ struct ColumnJob {
     column: IVec2,
     layers: [(ChunkPos, LayerSource); CHUNK_LAYERS as usize],
     needs_climate: bool,
-    registry: Arc<BlockRegistry>,
+    registry: Arc<Content>,
     save: WorldSave,
     simulation: Arc<Simulation>,
     time: GameTime,
@@ -276,6 +297,7 @@ impl ColumnLoader {
 
     /// Publish a ready column without overwriting live edits or corrupt files.
     pub(crate) fn poll(
+        mut commands: Commands<'_, '_>,
         mut jobs: ResMut<'_, Self>,
         mut chunks: ResMut<'_, ChunkMap>,
         queue: Res<'_, SaveQueue>,
@@ -313,6 +335,10 @@ impl ColumnLoader {
                     Some(Ok(mut chunk)) => {
                         // The writer may have acknowledged a pin while loading.
                         chunk.dirty |= queue.is_pending(pos);
+                        // Pinned and disk snapshots share a single publication path.
+                        for item in &chunk.items {
+                            ItemBody::restore(&mut commands, item);
+                        }
                         chunks.0.insert(pos, chunk);
                     },
                     Some(Err(err)) => {
@@ -331,7 +357,7 @@ mod tests {
     use std::fs;
 
     use bevy::{ecs::system::RunSystemOnce, tasks::block_on};
-    use voxelith_core::BlockId;
+    use voxelith_core::{BlockId, BlockRegistry};
     use voxelith_protocol::LocalTransport;
 
     use super::*;

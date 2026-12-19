@@ -18,6 +18,15 @@
     "base:soil-medium": "base:soil-medium-grass",
     "base:soil-low": "base:soil-low-grass"
   },
+  "scatter": {
+    "stones": "base:loose-stones",
+    "sticks": "base:loose-sticks",
+    "ground": [
+      "base:soil-high", "base:soil-medium", "base:soil-low",
+      "base:soil-high-grass", "base:soil-medium-grass", "base:soil-low-grass",
+      "base:sand", "base:gravel"
+    ]
+  },
   "beach": "base:sand",
   "lakebed": "base:gravel",
   "oceanbed": "base:sand",

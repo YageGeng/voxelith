@@ -13,10 +13,12 @@ use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, ChunkPos,
-    WorldBorder,
+    Content, ItemId, ItemStack, WorldBorder,
 };
 use voxelith_protocol::*;
-use voxelith_server::{ChunkMap, ServerConfig, ServerPlugin, WorldSave};
+use voxelith_server::{
+    ChunkMap, DropSpawn, PlayerInventory, ServerConfig, ServerPlugin, WorldSave,
+};
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
 /// Retain the complete message history across Bevy's message cleanup.
@@ -93,7 +95,8 @@ impl Drop for TestWorld {
 pub struct Harness {
     pub server: App,
     pub clients: Vec<App>,
-    pub registry: BlockRegistry,
+    // Persistence needs both tables from the same content load.
+    pub content: Content,
     pub save: TestWorld,
     #[builder(default)]
     generator: OnceCell<Generator>,
@@ -129,8 +132,11 @@ impl Harness {
             Generator::new(
                 save.seed(),
                 save.border(),
-                WorldGenConfig::load(&config.content_root, &self.registry)
-                    .expect("worldgen pack"),
+                WorldGenConfig::load(
+                    &config.content_root,
+                    &self.content.blocks,
+                )
+                .expect("worldgen pack"),
             )
         })
     }
@@ -149,6 +155,32 @@ impl Harness {
             .get_mut(&pos.chunk())
             .expect("loaded fixture chunk")
             .set_environment(pos.local(), block);
+    }
+
+    /// Resolve a test client by name so entity ordering never picks another owner.
+    pub fn player(&mut self, client: usize) -> Mut<'_, PlayerInventory> {
+        let world = self.server.world_mut();
+        let name = format!("Player{client}");
+        world
+            .query::<(&PlayerName, &mut PlayerInventory)>()
+            .iter_mut(world)
+            .find(|(player, _)| player.0 == name)
+            .expect("admitted player")
+            .1
+    }
+
+    /// Supply an authoritative stack because v5 placement carries no item ID.
+    pub fn equip(&mut self, client: usize, block: BlockId) {
+        self.player(client).inventory.hotbar[0] = Some(ItemStack {
+            item: ItemId(block.0),
+            count: 1,
+            durability: None,
+        });
+    }
+
+    /// Read all server-side spawn requests across the simulated ticks.
+    pub fn drops(&self) -> &[DropSpawn] {
+        &self.server.world().resource::<Inbox<DropSpawn>>().0
     }
 
     /// Use a small world so the spawn is within walking distance of a wall.
@@ -181,6 +213,8 @@ impl Harness {
             LocalClientPlugin(end),
         ));
         Inbox::<Welcome>::install(&mut app);
+        // Keep owner-only snapshots for privacy and reconciliation assertions.
+        Inbox::<InventorySnapshot>::install(&mut app);
         Inbox::<Rejected>::install(&mut app);
         // Keep clock corrections and column metadata across fixed ticks.
         Inbox::<TimeSync>::install(&mut app);
@@ -202,8 +236,8 @@ impl Harness {
     /// Build fresh apps against a new or previously saved directory.
     pub fn open(save: TestWorld, count: usize) -> Self {
         let config = save.0.clone();
-        let registry =
-            BlockRegistry::load(&config.content_root).expect("base pack");
+        // Keep harness and server IDs in sync through the shared loader.
+        let content = Content::load(&config.content_root).expect("base pack");
         let (end, first) = LocalTransport::pair();
         let mut server = config.build_app(end).expect("headless server");
         // Read the actual world spawn even before a greeting or a saved pose.
@@ -218,12 +252,14 @@ impl Harness {
         server.insert_resource(TimeUpdateStrategy::ManualDuration(
             ServerPlugin::TICK,
         ));
+        // Record messages before Bevy retires them, without consuming them.
+        Inbox::<DropSpawn>::install(&mut server);
         server.finish();
         server.cleanup();
         let mut harness = Self::builder()
             .server(server)
             .clients(clients)
-            .registry(registry)
+            .content(content)
             .spawn(spawn)
             .save(save)
             .build();

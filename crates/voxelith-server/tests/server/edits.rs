@@ -12,25 +12,16 @@ fn place_and_break_broadcast() {
     let pos = Harness::target(h.spawn);
     // Decorations can extend above the guaranteed body clearance.
     h.stamp(pos, BlockId::AIR);
-    let block = h.registry.id("base:granite").expect("granite");
-    h.send(
-        0,
-        EditBlock {
-            pos,
-            action: EditAction::Place(block),
-        },
-    );
+    let block = h.content.blocks.id("base:granite").expect("granite");
+    h.equip(0, block);
+    h.send(0, PlaceBlock { pos, slot: 0 });
     h.pump(2);
     let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
     assert!(chunk.dirty);
     assert_eq!(chunk.get(pos.local()), block);
-    h.send(
-        1,
-        EditBlock {
-            pos,
-            action: EditAction::Break,
-        },
-    );
+    // Exercise instant mining through the same authoritative checks.
+    h.player(1).mode = voxelith_core::GameMode::Creative;
+    h.send(1, MiningTarget(Some(pos)));
     h.pump(2);
     for i in 0..2 {
         assert_eq!(
@@ -58,27 +49,29 @@ fn invalid_edits_rejected() {
     }
     h.stamp(
         BlockPos(feet - IVec3::Y),
-        h.registry.id("base:granite").unwrap(),
+        h.content.blocks.id("base:granite").unwrap(),
     );
     h.move_to(h.spawn + DVec3::Y * 2.);
     assert!(h.received::<Correction>(0).is_empty());
-    let place = EditAction::Place(BlockId(1));
     let clear = feet + 4 * IVec3::Y;
     h.stamp(BlockPos(clear + 10 * IVec3::X), BlockId::AIR);
-    for (cell, action) in [
-        (feet + IVec3::Y * voxelith_core::WORLD_HEIGHT, place),
-        (clear + 10 * IVec3::X, place),
-        (feet + 2 * IVec3::Y, place),
-        (feet + IVec3::Y, place),
-        (clear, EditAction::Break),
-        (clear, EditAction::Place(BlockId(999))),
-        (feet + 2 * voxelith_core::CHUNK_SIZE * IVec3::X, place),
-        (clear, EditAction::Place(BlockId::AIR)),
-        (feet - IVec3::Y, place),
+    // Even an instant request must reject air.
+    h.send(0, MiningTarget(Some(BlockPos(clear))));
+    h.pump(2);
+    for (cell, block) in [
+        (feet + IVec3::Y * voxelith_core::WORLD_HEIGHT, BlockId(1)),
+        (clear + 10 * IVec3::X, BlockId(1)),
+        (feet + 2 * IVec3::Y, BlockId(1)),
+        (feet + IVec3::Y, BlockId(1)),
+        (clear, BlockId(999)),
+        (feet + 2 * voxelith_core::CHUNK_SIZE * IVec3::X, BlockId(1)),
+        (clear, BlockId::AIR),
+        (feet - IVec3::Y, BlockId(1)),
     ] {
-        let edit = EditBlock {
+        h.equip(0, block);
+        let edit = PlaceBlock {
             pos: BlockPos(cell),
-            action,
+            slot: 0,
         };
         h.send(0, edit);
         h.pump(2);
@@ -95,8 +88,9 @@ fn invalid_edits_rejected() {
         );
     }
     // A silent or disconnected server would also ignore every invalid request.
+    h.equip(0, BlockId(1));
     let pos = BlockPos(clear);
-    h.send(0, EditBlock { pos, action: place });
+    h.send(0, PlaceBlock { pos, slot: 0 });
     h.pump(2);
     assert_eq!(
         h.received::<BlockChanged>(0),
@@ -113,7 +107,7 @@ fn border_edit_rejected() {
     let mut h = Harness::bounded(2);
     let mut pos = Harness::target(h.spawn);
     pos.0.x = h.save.0.border;
-    let action = EditAction::Place(BlockId(1));
+    h.equip(0, BlockId(1));
     assert!(
         h.server
             .world()
@@ -121,13 +115,13 @@ fn border_edit_rejected() {
             .0
             .contains_key(&pos.chunk())
     );
-    h.send(0, EditBlock { pos, action });
+    h.send(0, PlaceBlock { pos, slot: 0 });
     h.pump(2);
     assert!(h.received::<BlockChanged>(0).is_empty());
     // The adjacent cell inside the positive wall remains editable.
     pos.0.x -= 1;
     h.stamp(pos, BlockId::AIR);
-    h.send(0, EditBlock { pos, action });
+    h.send(0, PlaceBlock { pos, slot: 0 });
     h.pump(2);
     assert_eq!(
         h.received::<BlockChanged>(0),
@@ -142,7 +136,7 @@ impl Harness {
     /// Exercise water rules in a known cell independent of spawn terrain.
     fn submerged() -> Self {
         let mut h = Self::bounded(8);
-        let water = h.registry.id("base:water-fresh").expect("water");
+        let water = h.content.blocks.id("base:water-fresh").expect("water");
         h.stamp(Self::target(h.spawn), water);
         h
     }
@@ -153,14 +147,9 @@ impl Harness {
 fn place_into_water_replaces_it() {
     let mut h = Harness::submerged();
     let pos = Harness::target(h.spawn);
-    let block = h.registry.id("base:granite").unwrap();
-    h.send(
-        0,
-        EditBlock {
-            pos,
-            action: EditAction::Place(block),
-        },
-    );
+    let block = h.content.blocks.id("base:granite").unwrap();
+    h.equip(0, block);
+    h.send(0, PlaceBlock { pos, slot: 0 });
     h.pump(2);
     assert_eq!(h.received::<BlockChanged>(0), [BlockChanged { pos, block }]);
     assert_eq!(
@@ -175,16 +164,12 @@ fn place_into_water_replaces_it() {
 fn break_water_rejected() {
     let mut h = Harness::submerged();
     let pos = Harness::target(h.spawn);
-    h.send(
-        0,
-        EditBlock {
-            pos,
-            action: EditAction::Break,
-        },
-    );
+    // Exercise instant mining through the same authoritative checks.
+    h.player(0).mode = voxelith_core::GameMode::Creative;
+    h.send(0, MiningTarget(Some(pos)));
     h.pump(2);
     let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
     assert!(!chunk.dirty);
-    assert!(h.registry.def(chunk.get(pos.local())).unwrap().fluid);
+    assert!(h.content.blocks.def(chunk.get(pos.local())).unwrap().fluid);
     assert!(h.received::<BlockChanged>(0).is_empty());
 }

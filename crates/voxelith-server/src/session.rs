@@ -9,7 +9,9 @@ use voxelith_protocol::{
 };
 
 use crate::{
-    ServerConfig, WorldClock, WorldSave, save::SaveQueue, streaming::Interest,
+    PlayerInventory, PlayerSave, ServerConfig, WorldClock, WorldSave,
+    save::{ModeOverride, SaveQueue, SavedPlayer},
+    streaming::Interest,
     world::Registry,
 };
 
@@ -39,11 +41,11 @@ pub(crate) struct Admission<'w> {
 
 impl Admission<'_> {
     /// Refuse broken player files instead of spawning over their saved data.
-    fn pose(
+    fn player(
         &self,
         hello: &Hello,
         pending: &SaveQueue,
-    ) -> Result<PlayerPose, String> {
+    ) -> Result<PlayerSave, String> {
         if hello.protocol_version != PROTOCOL_VERSION {
             return Err(format!(
                 "Unsupported protocol {}, expected {PROTOCOL_VERSION}",
@@ -53,11 +55,15 @@ impl Admission<'_> {
         pending
             .resume(&hello.player_name)
             .map(|saved| {
-                saved.unwrap_or_else(|| PlayerPose {
-                    // Returning players keep their saved pose.
-                    position: self.save.spawn(),
-                    yaw: 0.,
-                    pitch: 0.,
+                saved.unwrap_or_else(|| PlayerSave {
+                    inventory: default(),
+                    game_mode: None,
+                    pose: PlayerPose {
+                        // Returning players keep their saved pose.
+                        position: self.save.spawn(),
+                        yaw: 0.,
+                        pitch: 0.,
+                    },
                 })
             })
             .map_err(|err| {
@@ -88,8 +94,8 @@ impl Session {
             }
             let targets = SendTargets::Single(hello.client_id);
             // Validate the name and load the actual spawn before creating entities.
-            let pose = match admission.pose(hello, &pending) {
-                Ok(pose) => pose,
+            let saved = match admission.player(hello, &pending) {
+                Ok(player) => player,
                 Err(reason) => {
                     replies.rejections.write(ToClients {
                         targets,
@@ -99,13 +105,25 @@ impl Session {
                     continue;
                 },
             };
+            // Send the initial inventory privately, keeping the replicated pose public.
+            let mode = saved.game_mode.unwrap_or(admission.save.game_mode);
+            let pose = saved.pose;
+            // Defer the initial private state until all same-tick inputs have run.
+            let inventory = PlayerInventory::builder()
+                .inventory(saved.inventory.resolve(&admission.registry.0))
+                .mode(mode)
+                .build();
             let player = commands
                 .spawn((
                     Replicated,
                     PlayerName(hello.player_name.clone()),
                     pose,
+                    inventory,
                 ))
                 .id();
+            if saved.game_mode.is_some() {
+                commands.entity(player).insert(ModeOverride);
+            }
             // Clamp once so the welcome matches the lifetime of this subscription.
             let view_radius =
                 hello.view_radius.min(admission.config.view_radius).max(1);
@@ -116,11 +134,14 @@ impl Session {
                 },
                 Interest::builder().radius(view_radius).build(),
             ));
+            // Air has no inventory entry, so preserve the registry's one-based order.
             replies.welcomes.write(ToClients {
                 targets,
                 // Use the reopened world's limit, even if the new-world default changed.
                 message: Welcome::builder()
-                    .block_codes(admission.registry.0.codes())
+                    .block_codes(admission.registry.0.blocks.codes())
+                    .item_codes(admission.registry.0.items.codes())
+                    .game_mode(mode)
                     // Returning players resume their saved view and the current world time.
                     .pose(pose)
                     .calendar(admission.clock.calendar())
@@ -140,16 +161,16 @@ impl Session {
     pub fn disconnect(
         remove: On<'_, '_, Remove<Self>>,
         sessions: Query<'_, '_, &Self>,
-        players: Query<'_, '_, (&PlayerName, &PlayerPose)>,
+        players: Query<'_, '_, SavedPlayer<'_>>,
         clock: Res<'_, WorldClock>,
         mut pending: ResMut<'_, SaveQueue>,
         mut commands: Commands<'_, '_>,
     ) {
         if let Ok(session) = sessions.get(remove.entity) {
             // The removal observer is the last point where the pose is available.
-            if let Ok((name, pose)) = players.get(session.player) {
-                // Freeze the final pose before despawning, without blocking removal.
-                if let Err(err) = pending.player(&name.0, pose, clock.time()) {
+            if let Ok(player) = players.get(session.player) {
+                // Freeze the final inventory with the pose before despawning, without blocking removal.
+                if let Err(err) = pending.player(player, clock.time()) {
                     tracing::error!("cannot queue departing player: {err}");
                 }
             }

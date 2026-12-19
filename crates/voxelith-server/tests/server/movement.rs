@@ -58,7 +58,10 @@ impl Harness {
             *chunk = Chunk::uniform(BlockId::AIR);
         }
         let ground = BlockPos(self.spawn.floor().as_ivec3() - IVec3::Y);
-        self.stamp(ground, self.registry.id("base:granite").expect("granite"));
+        self.stamp(
+            ground,
+            self.content.blocks.id("base:granite").expect("granite"),
+        );
     }
 }
 
@@ -78,9 +81,9 @@ fn server_accepts_step_up_moves() {
         let cell = h.spawn.floor().as_ivec3() + axis;
         h.stamp(
             BlockPos(cell - IVec3::Y),
-            h.registry.id("base:granite").expect("ground"),
+            h.content.blocks.id("base:granite").expect("ground"),
         );
-        h.stamp(BlockPos(cell), h.registry.id(code).expect("step"));
+        h.stamp(BlockPos(cell), h.content.blocks.id(code).expect("step"));
         // The leading edge crosses first, while the centre is still over ground.
         for distance in [0.25, 0.5, 0.75, 1., 0.75, 0.5, 0.25, 0.] {
             let y = if distance > 0. { rise } else { 0. };

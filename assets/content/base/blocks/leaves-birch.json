@@ -1,5 +1,9 @@
 {
   "code": "leaves-birch",
+  "hardness": 0.3,
+  "tool": "knife",
+  "tier": 0,
+  "drops": [{"item": "stick", "count": [1, 1], "chance": 0.1}],
   "solid": true,
   "render": "cutout",
   "light_opacity": 1,

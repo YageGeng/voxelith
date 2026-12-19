@@ -1,6 +1,6 @@
 //! Derive every tree in world space before clipping it to the receiving column.
 use glam::{IVec2, IVec3, Vec3Swizzles};
-use voxelith_core::{BlockId, BlockPos, CELL_COUNT, CHUNK_SIZE, LocalIndex};
+use voxelith_core::{BlockId, BlockPos, CELL_COUNT, CHUNK_SIZE};
 
 use crate::{
     CrownShape, TreeSpecies, Trees, WorldSeed,
@@ -25,54 +25,19 @@ pub(crate) struct TreeRoot {
 impl ColumnPass<'_> {
     /// Resolve each jittered site once in the chunk that owns its root.
     pub(crate) fn roots_in(&self, surfaces: &[Surface]) -> Vec<TreeRoot> {
-        let origin = self.origin;
-        let rules = self.world.rules();
-        let trees = &rules.trees;
+        let trees = &self.world.rules().trees;
         if trees.species.is_empty() {
             return Vec::new();
         }
-        let min = origin;
-        let max = origin + IVec2::splat(CHUNK_SIZE - 1);
-        let spacing = IVec2::splat(trees.spacing);
-        let start = min.div_euclid(spacing);
-        let end = max.div_euclid(spacing);
-        let seed = rules.seed;
-        let mut roots = Vec::new();
-        for z in start.y..=end.y {
-            for x in start.x..=end.x {
-                // Wide intermediates keep even very large pack spacings in range.
-                let jitter = |channel| {
-                    (seed.hash(x.into(), 0, z.into(), channel)
-                        % u64::from(trees.spacing.cast_unsigned()))
-                        as i64
-                };
-                let p = IVec2::new(x, z).as_i64vec2()
-                    * i64::from(trees.spacing)
-                    + glam::I64Vec2::from_array(
-                        WorldSeed::TREE_JITTER.map(jitter),
-                    );
-                if p.cmpge(min.as_i64vec2()).all()
-                    && p.cmple(max.as_i64vec2()).all()
-                {
-                    let p = p.as_ivec2();
-                    let local = p - origin;
-                    let index = LocalIndex::column_index(
-                        local.x.cast_unsigned() as u8,
-                        local.y.cast_unsigned() as u8,
-                    );
-                    let surface =
-                        surfaces.get(index).expect("local tree candidate");
-                    if rules
-                        .border
-                        .contains_block(BlockPos(IVec3::new(p.x, 0, p.y)))
-                        && let Some(root) = self.root_at(p, surface)
-                    {
-                        roots.push(root);
-                    }
-                }
-            }
-        }
-        roots
+        // Preserve tree channels and traversal order while sharing grid clipping.
+        self.jittered_sites(trees.spacing, WorldSeed::TREE_JITTER)
+            .filter_map(|(p, index)| {
+                self.root_at(
+                    p,
+                    surfaces.get(index).expect("local tree candidate"),
+                )
+            })
+            .collect()
     }
 
     /// Visit each contributing terrain once (3×3 for the bundled crowns).

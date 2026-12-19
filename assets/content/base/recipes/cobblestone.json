@@ -1,0 +1,5 @@
+{
+  "shape": ["SS", "SS"],
+  "keys": {"S": "stone"},
+  "output": {"item": "cobblestone", "count": 1}
+}

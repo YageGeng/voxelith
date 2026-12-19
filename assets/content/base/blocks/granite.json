@@ -1,5 +1,9 @@
 {
   "code": "granite",
+  "hardness": 6.0,
+  "tool": "pickaxe",
+  "tier": 1,
+  "drops": [{"item": "stone", "count": [2, 4], "chance": 1.0}],
   "solid": true,
   "textures": {
     "all": "block/granite"

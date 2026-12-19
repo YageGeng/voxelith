@@ -1,0 +1,182 @@
+//! Check prediction and visual attachment through the real session schedule.
+use super::harness::Harness;
+use bevy::ecs::system::RunSystemOnce;
+use bevy::{math::DVec3, prelude::*};
+use voxelith_client::{ClientContent, ClientInventory, TerrainMaterial};
+use voxelith_core::{GameMode, Inventory, InventoryAction, ItemId, ItemStack};
+use voxelith_protocol::{
+    DroppedItem, InventoryRequest, InventorySnapshot, ItemPosition,
+};
+
+/// A rejected edit keeps the same revision and must restore exactly the original stack.
+#[test]
+fn prediction_reconciles_to_snapshot() {
+    let Harness(mut app, _peer) = Harness::new();
+    let mut inventory = Inventory::default();
+    inventory.hotbar[0] = Some(ItemStack {
+        item: ItemId(1),
+        count: 5,
+        durability: None,
+    });
+    let snapshot = InventorySnapshot::builder()
+        .ack(0)
+        .revision(7)
+        .inventory(inventory)
+        .mode(GameMode::Survival)
+        .build();
+    app.world_mut().write_message(snapshot.clone());
+    app.update();
+    app.world_mut()
+        .run_system_once(
+            |mut player: ResMut<'_, ClientInventory>,
+             content: Res<'_, ClientContent>| {
+                assert_eq!(player.predict_place(&content.0), Some(0));
+                assert_eq!(player.inventory.selected_stack().unwrap().count, 4);
+            },
+        )
+        .unwrap();
+    // A duplicate rejection and an older snapshot must never add another copy.
+    app.world_mut().write_message(snapshot.clone());
+    app.world_mut().write_message(snapshot.clone());
+    app.world_mut().write_message(
+        InventorySnapshot::builder()
+            .ack(0)
+            .revision(6)
+            .inventory(Inventory::default())
+            .mode(GameMode::Creative)
+            .build(),
+    );
+    app.update();
+    let player = app.world().resource::<ClientInventory>();
+    assert_eq!(player.inventory, snapshot.inventory);
+    assert_eq!(player.mode, GameMode::Survival);
+
+    // Q must consume the restored count, and Ctrl+Q must clear the remainder.
+    for all in [false, true] {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        if all {
+            keys.press(KeyCode::ControlRight);
+        }
+        keys.press(KeyCode::KeyQ);
+        app.update();
+        let stack = app
+            .world()
+            .resource::<ClientInventory>()
+            .inventory
+            .selected_stack();
+        assert_eq!(stack.map(|s| s.count), (!all).then_some(4));
+    }
+    // A rejection may acknowledge both requests without incrementing the revision.
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .reset_all();
+    let mut rejected = snapshot;
+    rejected.ack = 2;
+    app.world_mut().write_message(rejected.clone());
+    app.update();
+    assert_eq!(
+        app.world().resource::<ClientInventory>().inventory,
+        rejected.inventory
+    );
+}
+
+/// Replay only the unconfirmed suffix against a pickup and then a partial acknowledgement.
+#[test]
+fn stale_snapshot_replays_unacked_actions() {
+    let Harness(mut app, _peer) = Harness::new();
+    let mut inventory = Inventory::default();
+    inventory.hotbar[1] = Some(ItemStack {
+        item: ItemId(1),
+        count: 4,
+        durability: None,
+    });
+    let mut snapshot = InventorySnapshot::builder()
+        .ack(0)
+        .revision(1)
+        .inventory(inventory)
+        .mode(GameMode::Survival)
+        .build();
+    app.world_mut().write_message(snapshot.clone());
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    keys.press(KeyCode::Digit2);
+    keys.press(KeyCode::KeyQ);
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .reset_all();
+    let requests: Vec<_> = app
+        .world_mut()
+        .resource_mut::<Messages<InventoryRequest>>()
+        .drain()
+        .collect();
+    assert_eq!(
+        requests,
+        [
+            InventoryRequest {
+                seq: 1,
+                action: InventoryAction::Select(1)
+            },
+            InventoryRequest {
+                seq: 2,
+                action: InventoryAction::Drop { all: false }
+            },
+        ]
+    );
+    // A pickup precedes both requests. Then only Select has been applied.
+    snapshot.inventory.hotbar[1].as_mut().unwrap().count = 7;
+    for ack in [0, 1, 1, 2] {
+        snapshot.ack = ack;
+        snapshot.revision += 1;
+        snapshot.inventory.selected = u8::from(ack != 0);
+        if ack == 2 {
+            snapshot.inventory.hotbar[1].as_mut().unwrap().count = 6;
+        }
+        app.world_mut().write_message(snapshot.clone());
+        app.update();
+        let player = app.world().resource::<ClientInventory>();
+        assert_eq!(player.inventory.selected, 1);
+        assert_eq!(player.inventory.selected_stack().unwrap().count, 6);
+        assert!(
+            app.world()
+                .resource::<Messages<InventoryRequest>>()
+                .is_empty()
+        );
+    }
+}
+
+/// Attach geometry to the actual replica and refresh its light when the column arrives.
+#[test]
+fn dropped_item_entity_gets_mesh() {
+    let mut session = Harness::new();
+    let entity = session
+        .0
+        .world_mut()
+        .spawn((
+            DroppedItem {
+                stack: ItemStack {
+                    item: ItemId(1),
+                    count: 1,
+                    durability: None,
+                },
+            },
+            ItemPosition(DVec3::new(3.5, 5.125, 5.5)),
+        ))
+        .id();
+    session.0.update();
+    let world = session.0.world();
+    let mesh = world.get::<Mesh3d>(entity).unwrap().clone();
+    assert!(
+        world
+            .get::<MeshMaterial3d<TerrainMaterial>>(entity)
+            .is_some()
+    );
+    let position = world.get::<Transform>(entity).unwrap().translation;
+    assert_eq!(position.xz(), Vec2::new(3.5, 5.5));
+    session.block(
+        voxelith_core::ChunkPos(IVec3::ZERO),
+        voxelith_core::BlockId(1),
+    );
+    session.0.update();
+    assert_ne!(session.0.world().get::<Mesh3d>(entity).unwrap().0, mesh.0);
+}

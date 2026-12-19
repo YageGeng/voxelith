@@ -93,10 +93,79 @@ fn client_message_reaches_server() {
         .resource_mut::<Messages<FromClient<Hello>>>();
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
-    // Version four negotiates chunk batches.
-    assert_eq!(hello.protocol_version, 4);
+    // Version five negotiates inventory IDs.
+    assert_eq!(hello.protocol_version, 5);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
+}
+
+/// Keep start and cancellation ordered and carry prediction metadata across channels.
+#[test]
+fn ordered_mining_and_inventory_metadata_round_trip() {
+    use voxelith_core::{BlockPos, InventoryAction};
+    let (mut server, mut client, entity) = Harness::pair();
+    let pos = BlockPos(IVec3::Y);
+    let targets = [MiningTarget(Some(pos)), MiningTarget(None)];
+    for target in targets {
+        client.world_mut().write_message(target);
+    }
+    let place = PlaceBlock { pos, slot: 7 };
+    client.world_mut().write_message(place);
+    let request = InventoryRequest {
+        seq: 42,
+        action: InventoryAction::Select(3),
+    };
+    client.world_mut().write_message(request);
+    client.update();
+    server.update();
+
+    let world = server.world_mut();
+    let received: Vec<_> = world
+        .resource_mut::<Messages<FromClient<MiningTarget>>>()
+        .drain()
+        .map(|event| event.message)
+        .collect();
+    assert_eq!(received, targets);
+    // Placement must keep its original slot even with a later selection in the same tick.
+    assert_eq!(
+        world
+            .resource_mut::<Messages<FromClient<PlaceBlock>>>()
+            .drain()
+            .next()
+            .unwrap()
+            .message,
+        place
+    );
+    assert_eq!(
+        world
+            .resource_mut::<Messages<FromClient<InventoryRequest>>>()
+            .drain()
+            .next()
+            .unwrap()
+            .message,
+        request
+    );
+    let snapshot = InventorySnapshot::builder()
+        .ack(request.seq)
+        .revision(7)
+        .inventory(default())
+        .mode(default())
+        .build();
+    world.write_message(ToClients {
+        targets: SendTargets::Single(entity.into()),
+        message: snapshot.clone(),
+    });
+    server.update();
+    client.update();
+    assert_eq!(
+        client
+            .world_mut()
+            .resource_mut::<Messages<InventorySnapshot>>()
+            .drain()
+            .next()
+            .unwrap(),
+        snapshot
+    );
 }
 
 /// Preserve registry order and sub-block spawn precision over the wire.
@@ -113,6 +182,8 @@ fn server_message_reaches_client() {
         targets: SendTargets::Single(entity.into()),
         message: Welcome::builder()
             .block_codes(vec!["core:air".into(), "base:granite".into()])
+            .item_codes(vec!["base:granite".into()])
+            .game_mode(voxelith_core::GameMode::Creative)
             .pose(pose)
             .calendar(default())
             .time(voxelith_climate::GameTime::NEW_WORLD)
@@ -130,6 +201,8 @@ fn server_message_reaches_client() {
     let mut inbox = client.world_mut().resource_mut::<Messages<Welcome>>();
     let welcome = inbox.drain().next().expect("received welcome");
     assert_eq!(welcome.block_codes, ["core:air", "base:granite"]);
+    assert_eq!(welcome.item_codes, ["base:granite"]);
+    assert_eq!(welcome.game_mode, voxelith_core::GameMode::Creative);
     assert_eq!(welcome.pose, pose);
     assert_eq!(welcome.climate_seed, u64::MAX);
     assert_eq!(welcome.time, voxelith_climate::GameTime::NEW_WORLD);
@@ -314,7 +387,10 @@ fn protocol_delivery_guarantees() {
     assert_eq!(channels.client_channels()[movement], Channel::Unreliable);
     for id in [
         registry.client_message_channel::<Hello>(),
-        registry.client_message_channel::<EditBlock>(),
+        // Each v5 action stream preserves its own message order.
+        registry.client_message_channel::<InventoryRequest>(),
+        registry.client_message_channel::<MiningTarget>(),
+        registry.client_message_channel::<PlaceBlock>(),
     ] {
         assert_eq!(
             channels.client_channels()[id.expect("client channel")],
@@ -323,6 +399,7 @@ fn protocol_delivery_guarantees() {
     }
     for id in [
         registry.server_message_channel::<Welcome>(),
+        registry.server_message_channel::<InventorySnapshot>(),
         registry.server_message_channel::<Rejected>(),
         // Both v3 climate messages must survive packet loss in order.
         registry.server_message_channel::<TimeSync>(),

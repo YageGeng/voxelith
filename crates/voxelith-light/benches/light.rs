@@ -4,7 +4,7 @@ use criterion::{BatchSize, Criterion};
 use glam::{IVec2, Vec3Swizzles, ivec3};
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, ChunkPos, ChunkStorage,
-    WORLD_HEIGHT, WorldBorder,
+    Content, WORLD_HEIGHT, WorldBorder,
 };
 use voxelith_light::{BlockSource, LightTables, SkyLight};
 use voxelith_worldgen::{Generator, WorldGenConfig};
@@ -22,7 +22,8 @@ impl BlockSource for Terrain {
 /// Benchmark arrival and an independent surface edit at the seed-zero spawn.
 fn main() {
     let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-    let registry = BlockRegistry::load(root).expect("bundled blocks");
+    // Keep full pack validation outside the timed loop.
+    let registry = Content::load(root).expect("bundled blocks").blocks;
     let config =
         WorldGenConfig::load(root, &registry).expect("bundled terrain");
     let world = Generator::new(0, WorldBorder::DEFAULT_RADIUS, config);

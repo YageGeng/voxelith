@@ -155,13 +155,8 @@ fn moving_away_unloads() {
     let pos = Harness::target(h.spawn);
     h.stamp(pos, BlockId::AIR);
     let block = BlockId(1);
-    h.send(
-        1,
-        EditBlock {
-            pos,
-            action: EditAction::Place(block),
-        },
-    );
+    h.equip(1, block);
+    h.send(1, PlaceBlock { pos, slot: 0 });
     h.pump(2);
     assert_eq!(h.received::<BlockChanged>(1), [BlockChanged { pos, block }]);
     assert!(h.received::<BlockChanged>(0).is_empty());
@@ -177,13 +172,8 @@ fn shared_chunk_survives_one_client_leaving() {
     let pos = Harness::target(h.spawn);
     h.stamp(pos, BlockId::AIR);
     let block = BlockId(1);
-    h.send(
-        1,
-        EditBlock {
-            pos,
-            action: EditAction::Place(block),
-        },
-    );
+    h.equip(1, block);
+    h.send(1, PlaceBlock { pos, slot: 0 });
     h.pump(2);
     drop(h.clients.pop());
     h.pump(2);
@@ -193,13 +183,9 @@ fn shared_chunk_survives_one_client_leaving() {
         world.resource::<ChunkMap>().0[&pos.chunk()].get(pos.local()),
         block
     );
-    h.send(
-        0,
-        EditBlock {
-            pos,
-            action: EditAction::Break,
-        },
-    );
+    // Instant mining keeps this test focused on the surviving subscription.
+    h.player(0).mode = voxelith_core::GameMode::Creative;
+    h.send(0, MiningTarget(Some(pos)));
     h.pump(2);
     assert_eq!(
         h.received::<BlockChanged>(0),

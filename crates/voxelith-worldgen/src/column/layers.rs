@@ -32,7 +32,8 @@ impl LayerGate {
 impl BlockLayers {
     const BEACH_ALTITUDE: std::ops::RangeInclusive<i32> = -2..=1;
     const BEACH_OCEANICITY: f32 = 0.3;
-    const MAX_SOIL_DEPTH: i32 = 4;
+    /// Full soil cover sets the zero-exposure reference for loose stones.
+    pub(crate) const MAX_SOIL_DEPTH: i32 = 4;
     const SOIL_HEIGHT_STEP: i32 = 40;
 
     /// Replace exposed rock in file order without bridging gaps below a ledge.
@@ -118,7 +119,7 @@ mod tests {
     use super::*;
     use crate::WorldGenConfig;
     use std::path::Path;
-    use voxelith_core::BlockRegistry;
+    use voxelith_core::{BlockRegistry, Content};
 
     struct Fixture {
         registry: BlockRegistry,
@@ -130,7 +131,8 @@ mod tests {
         /// Start with a temperate, dry-land profile and vary one gate at a time.
         fn load() -> Self {
             let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-            let registry = BlockRegistry::load(root).unwrap();
+            // Load pack references before selecting the terrain layers.
+            let registry = Content::load(root).unwrap().blocks;
             let layers = WorldGenConfig::load(root, &registry).unwrap().layers;
             let surface = Surface::builder()
                 .y(voxelith_core::SEA_LEVEL)

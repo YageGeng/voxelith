@@ -1,5 +1,9 @@
 {
   "code": "log-oak",
+  "hardness": 3.0,
+  "tool": "axe",
+  "tier": 0,
+  "drops": [{"item": "log-oak", "count": [1, 1], "chance": 1.0}],
   "solid": true,
   "textures": {
     "all": "block/log_oak_side",

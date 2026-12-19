@@ -7,7 +7,7 @@ use bevy::{
     prelude::{Image, Vec3},
 };
 use image::{Rgba, RgbaImage};
-use voxelith_core::{BlockRegistry, RenderLayer};
+use voxelith_core::{BlockRegistry, Content, RenderLayer};
 use voxelith_mesh::{MeshBlock, MeshOverlay, UvRect};
 
 pub struct Atlas {
@@ -36,6 +36,30 @@ struct TileGrid {
     columns: u32,
     rows: u32,
     tile_size: u32,
+}
+
+impl From<&Content> for Atlas {
+    /// Include cutout sprites without duplicating any of the block face tiles.
+    fn from(content: &Content) -> Self {
+        let mut atlas = Self::from(&content.blocks);
+        for (_, item) in content
+            .items
+            .iter()
+            .filter(|(_, item)| item.block.is_none())
+        {
+            let index = atlas.tiles.len() as u32;
+            atlas
+                .tiles
+                .entry(item.texture.clone())
+                .or_insert(TileSlot {
+                    index,
+                    cutout: true,
+                })
+                .cutout = true;
+        }
+        atlas.side = (atlas.tiles.len() as u32).saturating_sub(1).isqrt() + 1;
+        atlas
+    }
 }
 
 impl From<&BlockRegistry> for Atlas {
@@ -311,6 +335,11 @@ impl TileGrid {
 }
 
 impl AtlasLayout {
+    /// Resolve both standalone sprites and block faces against the same padded slots.
+    pub(crate) fn uv(&self, path: &PathBuf) -> UvRect {
+        self.rect(self.tiles.get(path).expect("local texture").index)
+    }
+
     /// Map the server's subset of local definitions to the packed tile slots.
     pub fn tables(&self, registry: &BlockRegistry) -> BlockTables {
         // Air never emits faces, but must still occupy row zero.
@@ -320,9 +349,7 @@ impl AtlasLayout {
             // Reordering block IDs preserves local map IDs and face masks.
             let full = def.shape.is_full();
             // Resolve both layers against the same slots after ID negotiation.
-            let uv = |path: &PathBuf| {
-                self.rect(self.tiles.get(path).expect("local texture").index)
-            };
+            let uv = |path: &PathBuf| self.uv(path);
             let overlay = def.overlay.as_ref().map(|o| MeshOverlay {
                 faces: o.faces,
                 uv: uv(&o.texture),
@@ -374,6 +401,7 @@ mod tests {
     use bevy::math::{IVec2, Vec2};
     use std::path::Path;
     use voxelith_core::BlockId;
+    use voxelith_core::Content;
 
     /// Build real negotiated water and ice geometry with the packed strip UVs.
     struct Shore {
@@ -384,9 +412,11 @@ mod tests {
     impl Shore {
         /// Keep the fixture independent of the shipped runtime ID order.
         fn new() -> (Self, Image) {
+            // Only block faces from the validated pack enter the atlas.
             let registry =
-                BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+                Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
                     .unwrap()
+                    .blocks
                     .reordered(&[
                         "core:air".into(),
                         "base:water-fresh".into(),
@@ -605,7 +635,7 @@ mod tests {
     #[test]
     fn reordered_faces_point_to_their_packed_pixels() {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let local = BlockRegistry::load(root).unwrap();
+        let local = Content::load(root).unwrap().blocks;
         let atlas = Atlas::from(&local);
         let PackedAtlas {
             terrain: image,
@@ -669,7 +699,7 @@ mod tests {
     #[test]
     fn atlas_tiles_have_edge_gutters() {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let atlas = Atlas::from(&BlockRegistry::load(root).unwrap());
+        let atlas = Atlas::from(&Content::load(root).unwrap().blocks);
         let PackedAtlas {
             terrain: packed,
             layout: atlas,
@@ -705,7 +735,7 @@ mod tests {
     #[test]
     fn atlas_uv_rects_distinct_and_in_unit_square() {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = BlockRegistry::load(root).expect("shipped content");
+        let registry = Content::load(root).expect("shipped content").blocks;
         // Validate the final UVs after the source dimensions are known.
         let atlas = Atlas::from(&registry);
         let atlas = atlas.pack().unwrap().layout;

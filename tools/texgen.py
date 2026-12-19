@@ -1,4 +1,4 @@
-"""Regenerate the base pack's block and environment textures with Python alone."""
+"""Regenerate the base pack's block, item, crack and environment textures with Python alone."""
 
 import random
 import struct
@@ -414,7 +414,132 @@ def leaves(name, rng):
     return rows
 
 
+# Draw at two pixels per texel. Each stone face has a bright cutting edge,
+# a midtone and a dark facet, with separate colours for bark and bindings.
+ITEM_PALETTE = {
+    "+": (213, 222, 223), "o": (152, 163, 170), "s": (91, 102, 115),
+    "w": (181, 120, 64), "b": (113, 67, 39), "=": (232, 184, 110),
+}
+ITEM_SPRITES = {
+    "stone": (3, 4, [
+        "    ++++",
+        "  +++++oo",
+        " ++ooo+ooo",
+        "+ooooo+ooos",
+        "+ooosoossos",
+        "ooosssossss",
+        " ossssssss",
+        "   sssss",
+    ]),
+    "stick": (2, 2, [
+        "          =w",
+        "         wb",
+        "      w wb",
+        "      bwb",
+        "      wb",
+        "     wbbbww",
+        "    wb",
+        "    wb",
+        "   wb",
+        "  wb",
+        " wb",
+        "wb",
+    ]),
+    "stone_pickaxe": (3, 1, [
+        "  ++++",
+        "   +ooo w",
+        "     +oob",
+        "      =oo+",
+        "     w==oo+",
+        "    wb  so+",
+        "         so+",
+        "          o+",
+        "           +",
+    ]),
+    "stone_axe": (5, 1, [
+        "    +++",
+        "   +oooo",
+        "  +ooossw",
+        " +ooos==b",
+        " +oos==os",
+        " +sswb os",
+        "   wb",
+    ]),
+    "stone_shovel": (7, 1, [
+        "     ++",
+        "   ++++o",
+        "  +oo+oo",
+        " +oo+oos",
+        " +o+oos",
+        "  =oss",
+        " ==s",
+    ]),
+    "stone_knife": (5, 1, [
+        "        +",
+        "       +o",
+        "      +os",
+        "     +oos",
+        "    +oos",
+        "   +oos",
+        "  +oos",
+        " +oos",
+        " =ss",
+        "==",
+    ]),
+}
+
+
+def item_icon(name):
+    """Composite a chipped stone head over a diagonal handle and outline the silhouette."""
+    pixels = {}
+    if name.startswith("stone_"):
+        for x in range(2, 12 if name != "stone_knife" else 7):
+            pixels[x, 15 - x] = "w"
+            pixels[x, 16 - x] = "b"
+    left, top, rows = ITEM_SPRITES[name]
+    for y, row in enumerate(rows, top):
+        for x, key in enumerate(row, left):
+            if key != " ":
+                pixels[x, y] = key
+    tile = [[(0, 0, 0, 0)] * SIZE for _ in range(SIZE)]
+    for y in range(SIZE):
+        for x in range(SIZE):
+            point = (x // 2, y // 2)
+            if point in pixels:
+                tile[y][x] = (*ITEM_PALETTE[pixels[point]], OPAQUE)
+            elif any((point[0] + dx, point[1] + dy) in pixels
+                     for dx, dy in ((0, 1), (0, -1), (1, 0), (-1, 0))):
+                tile[y][x] = (46, 37, 35, OPAQUE)
+    return tile
+
+
+def crack_stages():
+    """Extend connected fissures from a shared impact point without erasing earlier stages."""
+    rng = random.Random("destroy_stage")
+    tile = [[(0, 0, 0, 0)] * SIZE for _ in range(SIZE)]
+    tips = [(15, 16, 1, -1), (15, 16, -1, 0), (15, 16, 0, 1)]
+    for stage in range(10):
+        following = []
+        for x, y, dx, dy in tips:
+            for _ in range(2 + stage % 2):
+                if not (0 <= x < SIZE and 0 <= y < SIZE):
+                    break
+                tile[y][x] = (39, 32, 30, OPAQUE)
+                # Keep a dominant direction but allow a one-pixel lateral jog.
+                x += dx if dx and (not dy or rng.random() < 0.65) else rng.randint(-1, 1)
+                y += dy if dy else rng.randint(-1, 1)
+            following.append((x, y, dx, dy))
+            if stage in (1, 3, 5, 7):
+                turn = rng.choice((-1, 1))
+                following.append((x, y, -dy * turn, dx * turn))
+        tips = following
+        yield tile
+
+
 GENERATORS = {
+    # Loose pieces need opaque material on every face of their small boxes.
+    "loose_stones": lambda name, rng: rock("andesite", rng),
+    "loose_sticks": lambda name, rng: log_side("log_oak_side", rng),
     "granite": rock,
     "andesite": rock,
     "basalt": rock,
@@ -509,6 +634,16 @@ def main():
         if name in TINTED_TARGETS:
             rows = tinted(rows, TINTED_TARGETS[name])
         (OUTPUT / f"{name}.png").write_bytes(encode(rows))
+
+    # Inventory icons and transient cracks do not occupy block atlas slots.
+    items = OUTPUT.parent / "item"
+    misc = OUTPUT.parent / "misc"
+    items.mkdir(exist_ok=True)
+    misc.mkdir(exist_ok=True)
+    for name in ITEM_SPRITES:
+        (items / f"{name}.png").write_bytes(encode(item_icon(name)))
+    for stage, rows in enumerate(crack_stages()):
+        (misc / f"destroy_stage_{stage}.png").write_bytes(encode(rows))
 
     # Environment assets are addressed independently of the block atlas.
     environment = OUTPUT.parent / "environment"

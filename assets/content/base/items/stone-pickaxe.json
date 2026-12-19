@@ -1,0 +1,7 @@
+{
+  "code": "stone-pickaxe",
+  "texture": "item/stone_pickaxe",
+  "max_stack": 1,
+  "tool": {"kind": "pickaxe", "tier": 1, "speed": 3.0, "durability": 100},
+  "temporary": true
+}

@@ -1,0 +1,4 @@
+{
+  "ingredients": ["log-birch", {"tool": "axe"}],
+  "output": {"item": "planks", "count": 4}
+}

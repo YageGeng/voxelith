@@ -4981,6 +4981,7 @@ dependencies = [
 name = "voxelith-core"
 version = "0.1.0"
 dependencies = [
+ "fastrand",
  "glam",
  "num-traits",
  "postcard",
@@ -4989,6 +4990,7 @@ dependencies = [
  "serde_path_to_error",
  "tempfile",
  "thiserror 2.0.21",
+ "tracing",
  "typed-builder",
 ]
 
@@ -5039,6 +5041,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "bevy_replicon",
+ "fastrand",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

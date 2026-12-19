@@ -6,10 +6,14 @@ mod chunks;
 mod climate;
 mod hud;
 mod interaction;
+mod inventory;
+mod items;
 mod light;
 mod player;
 mod render;
 mod sky;
+// Share slot rendering between the persistent HUD and the inventory screen.
+mod ui;
 mod weather;
 
 use std::path::PathBuf;
@@ -24,6 +28,7 @@ use voxelith_core::BlockRegistry;
 enum ClientSet {
     Mirror,
     Climate,
+    Input,
     Present,
 }
 
@@ -35,7 +40,13 @@ impl Plugin for ClientSchedule {
     fn build(&self, app: &mut App) {
         app.configure_sets(
             Update,
-            (ClientSet::Mirror, ClientSet::Climate, ClientSet::Present).chain(),
+            (
+                ClientSet::Mirror,
+                ClientSet::Climate,
+                ClientSet::Input,
+                ClientSet::Present,
+            )
+                .chain(),
         );
     }
 }
@@ -66,10 +77,12 @@ pub struct Cli {
 pub use boot::{ClientSession, ClientState, SessionPlugin};
 pub use chunks::ClientChunks;
 pub use climate::{ClientClock, LocalWeather};
+pub use inventory::{ClientContent, ClientInventory};
 pub use light::ClientLight;
 pub use player::Motion;
 pub use render::{FluidMaterial, TerrainMaterial};
 pub use sky::{SkyCyclePlugin, SkyState};
+use ui::InventoryScreen;
 
 /// Install the world mirror and its consumers after session admission is configured.
 pub struct GameplayPlugin;
@@ -78,14 +91,20 @@ impl Plugin for GameplayPlugin {
     /// Preserve the ordering of simulation, presentation, input and HUD plugins.
     fn build(&self, app: &mut App) {
         app.add_plugins((
+            // Reconcile in headless sessions and share slot visuals with both displays.
+            inventory::ClientInventoryPlugin,
+            ui::UiPlugin,
             // Physics and weather share the mirror even without mesh publication.
             chunks::ChunkPlugin,
             render::RenderPlugin,
+            items::ItemPlugin,
             // Install climate and precipitation independently of mesh publication.
             climate::ClimatePlugin,
             weather::WeatherPlugin,
             player::PlayerPlugin,
             hud::HudPlugin,
+            // Install inventory input in the same schedule as the HUD.
+            ui::InventoryPlugin,
         ));
     }
 }

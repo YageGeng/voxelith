@@ -9,9 +9,10 @@
 | [specs/2026-12-18-m0-foundation-design.md](specs/2026-12-18-m0-foundation-design.md) | 部分现行 | M0 地基：crate 划分、区块存储、内容包、协议、服务端权威、朴素渲染。平地生成器、f32 坐标、只按 `solid` 剔除面、world.json 格式 1 已被 [M1 地形设计](specs/2026-12-18-m1-terrain-design.md) 取代；视觉约束、只按朝向给顶点固定亮度的"光照"已被 [R1 光照设计](specs/2026-12-19-r1-lighting-design.md) 取代；`pack.json` 的 `version` 字段和方块的 `behaviors` 字段已删除（2026-12-19 全局 review） |
 | [specs/2026-12-18-m1-terrain-design.md](specs/2026-12-18-m1-terrain-design.md) | 部分现行 | M1 无限地形：区域地图、纬度气候、3D 密度地貌、岩层、地表层、静态水、树、世界边界、f64 坐标、浮动原点、三层渲染。world.json 格式 2、`Welcome.spawn`、`Latitude` 所在 crate 已被 [M2a 设计](specs/2026-12-19-m2a-time-weather-design.md) 取代；面剔除规则（邻居须为不透明且整格）由 [M2b 设计](specs/2026-12-19-m2b-snow-ice-design.md) 更新；视觉约束、无光照材质与顶点颜色明暗已被 [R1 光照设计](specs/2026-12-19-r1-lighting-design.md) 取代；水下全屏色调已被 [R2 设计](specs/2026-12-19-r2-sky-water-design.md) 的水下雾取代；密度八度改为 8 个、噪声通道重新编号（2026-12-19 全局 review，生成结果改变） |
 | [specs/2026-12-19-m2a-time-weather-design.md](specs/2026-12-19-m2a-time-weather-design.md) | 部分现行 | M2a 时间与天气：共享 climate crate、日历、太阳、运行时温度、确定性降水、气候同步、天空与亮度、季节和霜冻上色、降水面片、HUD。world.json 格式 3 和协议 v3 已被 [M2b 设计](specs/2026-12-19-m2b-snow-ice-design.md) 取代；地形材质亮度系数（夜间与降雨变暗）和 `vertex_color = face_shade × tint` 已被 [R1 光照设计](specs/2026-12-19-r1-lighting-design.md) 的光照贴图取代；天空清屏色已被 [R2 设计](specs/2026-12-19-r2-sky-water-design.md) 的天空穹顶与雾色取代 |
-| [specs/2026-12-19-m2b-snow-ice-design.md](specs/2026-12-19-m2b-snow-ice-design.md) | 现行 | M2b 雪与冰：方块形状系统（盒子、碰撞、射线、自动跨步）、确定性积雪潜力实体化为真实雪层、季节湖冰、环境变化不弄脏区块、玩家抵消量、BlockBatch、协议 v4、存档格式 4 |
+| [specs/2026-12-19-m2b-snow-ice-design.md](specs/2026-12-19-m2b-snow-ice-design.md) | 部分现行 | M2b 雪与冰：方块形状系统（盒子、碰撞、射线、自动跨步）、确定性积雪潜力实体化为真实雪层、季节湖冰、环境变化不弄脏区块、玩家抵消量、BlockBatch、协议 v4、存档格式 4；存档格式 4、协议 v4 和 `EditAction::Break` 已被 [M3a 设计](specs/2026-12-19-m3a-items-design.md) 取代 |
 | [specs/2026-12-19-r1-lighting-design.md](specs/2026-12-19-r1-lighting-design.md) | 现行 | R1 光照与着色（对标 MC）：客户端天空光引擎（voxelith-light）、平滑光照与 AO、光照贴图片元着色器、方向阴影、70° 视场角、随机旋转、草侧面覆盖层、F3 调试信息 |
 | [specs/2026-12-19-r2-sky-water-design.md](specs/2026-12-19-r2-sky-water-design.md) | 现行 | R2 天空与水（对标 MC）：天空穹顶与日出日落光晕、距离雾、日月星（随纬度季节）、随天气变化云量的立体云、按温度上色的动画水与流体层、水面降低、水下雾 |
+| [specs/2026-12-19-m3a-items-design.md](specs/2026-12-19-m3a-items-design.md) | 现行 | M3a 物品与背包：物品/配方数据、方块硬度与掉落、工具等级、服务端计时挖掘、掉落物实体、快捷栏 10 + 背包 30 + 3×3 合成、生存/创造模式、地面散落物、存档格式 5、协议 v5 |
 
 ## Plans
 
@@ -23,3 +24,4 @@
 | [plans/2026-12-19-m2b-snow-ice.md](plans/2026-12-19-m2b-snow-ice.md) | 历史 | M2b 的 7 个实施任务（core 形状与碰撞、网格与选中框、内容、自动跨步、环境模型、服务端环境与协议 v4/存档 v4、截图与 README），已全部完成 |
 | [plans/2026-12-19-r1-lighting.md](plans/2026-12-19-r1-lighting.md) | 历史 | R1 的 7 个实施任务（内容字段、voxelith-light 引擎、网格平滑光照与 AO、客户端光照管线与服务端发送顺序、地形材质与光照贴图和 FOV、F3 调试信息、MC 对比验收），已全部完成。着色器文件为 `.wesl`（Bevy 0.20.1 用 WESL 导入标准材质模块）；验收中森林夜昼比为 0.196，略低于目标 0.20，原因是天空像素仍用旧清屏色（排除天空后为 0.212），待 R2 天空实现后复测 |
 | [plans/2026-12-19-r2-sky-water.md](plans/2026-12-19-r2-sky-water.md) | 历史 | R2 的 5 个实施任务（内容与贴图、天空/雾/日月星、水的流体层、云、MC 对比验收）已全部完成。验收后追加一轮 MC 对齐修复：雾色按视距向天空色混合、水下视觉适应曲线、水下隐藏天体与云；补上雨天日月淡出。结果见 R2 spec §7 |
+| [plans/2026-12-19-m3a-items.md](plans/2026-12-19-m3a-items.md) | 历史 | M3a 的 8 个实施任务（内容数据、core 背包/合成/挖掘逻辑、worldgen 散落物、协议 v5 与服务端背包挖掘、服务端掉落物、客户端预测与渲染、客户端界面、验收）已全部完成。执行中有两处修正：散落物不作为积雪的支撑面（spec §2.4 已改）；准星可以选中无碰撞的散落物 |

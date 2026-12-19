@@ -5,6 +5,7 @@ use crate::{
 };
 use bevy::{
     asset::{AssetPath, RenderAssetUsages, embedded_path},
+    ecs::system::EntityCommands,
     mesh::Indices,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
@@ -12,7 +13,7 @@ use bevy::{
     shader::ShaderRef,
 };
 use voxelith_core::{ChunkPos, RenderLayer};
-use voxelith_mesh::ChunkMeshData;
+use voxelith_mesh::{ChunkMeshData, UvRect};
 
 pub type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainLight>;
 
@@ -69,6 +70,8 @@ impl MaterialExtension for FluidLight {
 pub struct Terrain {
     materials: [Handle<TerrainMaterial>; 3],
     fluid: Handle<FluidMaterial>,
+    // Retain dimensions alongside the GPU handles for UI crops after image upload.
+    atlases: [(Handle<Image>, Vec2); 2],
 }
 
 impl Terrain {
@@ -83,6 +86,9 @@ impl Terrain {
         let lightmap = SkyState::default().table;
         // A pack without fluids needs no separate GPU texture.
         let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+        let size = terrain.size().as_vec2();
+        let strip_size =
+            fluid.as_ref().map_or(size, |image| image.size().as_vec2());
         let texture = images.add(terrain);
         let strip =
             fluid.map_or_else(|| texture.clone(), |image| images.add(image));
@@ -109,8 +115,31 @@ impl Terrain {
                     frames: layout.frames,
                 },
             });
-        app.insert_resource(Self { materials, fluid });
+        app.insert_resource(Self {
+            materials,
+            fluid,
+            atlases: [(texture, size), (strip, strip_size)],
+        });
         layout
+    }
+
+    /// Convert the padded terrain or first fluid frame UVs into a UI pixel crop.
+    pub(crate) fn tile(
+        &self,
+        layer: RenderLayer,
+        uv: UvRect,
+    ) -> (Handle<Image>, Rect) {
+        let [terrain, fluid] = &self.atlases;
+        let (image, size) = if layer == RenderLayer::Fluid {
+            fluid
+        } else {
+            terrain
+        };
+        let rect = Rect {
+            min: (Vec2::from(uv.min) * *size).round(),
+            max: (Vec2::from(uv.max) * *size).round(),
+        };
+        (image.clone(), rect)
     }
 
     /// Compare through shared access so unchanged sky buckets never mark assets dirty.
@@ -186,6 +215,16 @@ impl Terrain {
                 origin.relative(pos.origin().0.as_dvec3()),
             ),
         ));
+        self.bind(&mut entity, layer);
+        entity.id()
+    }
+
+    /// Bind the same sky-updated material to chunk geometry and replicated pickups.
+    pub(crate) fn bind(
+        &self,
+        entity: &mut EntityCommands<'_>,
+        layer: RenderLayer,
+    ) {
         // Bevy dispatches the two fragment shaders by their material component type.
         if layer == RenderLayer::Fluid {
             entity.insert(MeshMaterial3d(self.fluid.clone()));
@@ -194,11 +233,11 @@ impl Terrain {
                 self.materials.get(layer as usize).expect("atlas layer");
             entity.insert(MeshMaterial3d(handle.clone()));
         }
-        entity.id()
     }
 
     /// Transfer the mesher's buffers without retaining a second CPU copy.
-    pub(super) fn mesh(data: ChunkMeshData) -> Mesh {
+    // Replicated pickups share the packed R1 vertex layout.
+    pub(crate) fn mesh(data: ChunkMeshData) -> Mesh {
         Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::RENDER_WORLD,

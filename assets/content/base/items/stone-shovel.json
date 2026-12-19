@@ -1,0 +1,7 @@
+{
+  "code": "stone-shovel",
+  "texture": "item/stone_shovel",
+  "max_stack": 1,
+  "tool": {"kind": "shovel", "tier": 1, "speed": 3.0, "durability": 80},
+  "temporary": true
+}

@@ -1,0 +1,413 @@
+use bevy::{math::DVec3, prelude::*};
+use voxelith_core::{BlockId, BlockPos, GameMode, InventoryAction, ItemStack};
+use voxelith_protocol::*;
+use voxelith_server::ChunkMap;
+
+use super::harness::Harness;
+
+impl Harness {
+    /// Start mining granite and advance through the first authoritative tick.
+    fn mining(uses: Option<u16>, mode: GameMode) -> (Self, BlockPos) {
+        let mut h = Self::bounded(8);
+        let pos = Self::target(h.spawn);
+        h.stamp(pos, h.content.blocks.id("base:granite").expect("granite"));
+        let item = h.content.items.id("base:stone-pickaxe").expect("pickaxe");
+        h.player(0).mode = mode;
+        h.player(0).inventory.hotbar[0] = uses.map(|n| ItemStack {
+            item,
+            count: 1,
+            durability: Some(n),
+        });
+        h.send(0, MiningTarget(Some(pos)));
+        h.pump(2);
+        (h, pos)
+    }
+
+    /// Read the cell independently of the client-side change history.
+    fn cell(&self, pos: BlockPos) -> BlockId {
+        self.server
+            .world()
+            .resource::<ChunkMap>()
+            .0
+            .get(&pos.chunk())
+            .expect("loaded target")
+            .get(pos.local())
+    }
+}
+
+/// At 20 Hz the pick needs forty ticks; bare hands never satisfy the tier.
+#[test]
+fn mining_completes_after_required_ticks() {
+    let (mut h, pos) = Harness::mining(Some(100), GameMode::Survival);
+    let granite = h.content.blocks.id("base:granite").unwrap();
+    h.pump(37);
+    assert_eq!(h.cell(pos), granite);
+    h.pump(3);
+    assert_eq!(h.cell(pos), BlockId::AIR);
+    let (mut h, pos) = Harness::mining(None, GameMode::Survival);
+    h.pump(150);
+    assert_eq!(h.cell(pos), granite);
+    assert!(h.drops().is_empty());
+}
+
+/// A replacement of equal hardness must invalidate the original block identity.
+#[test]
+fn mining_cancelled_when_target_changes() {
+    let (mut h, pos) = Harness::mining(Some(8), GameMode::Survival);
+    h.pump(12);
+    let other = h.content.blocks.id("base:basalt").unwrap();
+    h.stamp(pos, other);
+    h.pump(45);
+    assert_eq!(h.cell(pos), other);
+    assert!(h.drops().is_empty());
+    assert_eq!(h.player(0).inventory.hotbar[0].unwrap().durability, Some(8));
+}
+
+/// Stopping, moving away or changing the held stack cancels the active timer.
+#[test]
+fn mining_cancels_on_stop_reach_or_stack_change() {
+    for reason in 0..4 {
+        let (mut h, pos) = Harness::mining(Some(8), GameMode::Survival);
+        let granite = h.cell(pos);
+        match reason {
+            0 => h.send(0, MiningTarget(None)),
+            1 => {
+                // Identical tools in different slots are distinct mining attempts.
+                let mut player = h.player(0);
+                player.inventory.hotbar[1] = player.inventory.hotbar[0];
+                h.send(
+                    0,
+                    InventoryRequest {
+                        seq: 1,
+                        action: InventoryAction::Select(1),
+                    },
+                );
+            },
+            2 => {
+                h.player(0).inventory.hotbar[0].as_mut().unwrap().durability =
+                    Some(7)
+            },
+            _ => {
+                let world = h.server.world_mut();
+                world
+                    .query::<&mut PlayerPose>()
+                    .single_mut(world)
+                    .unwrap()
+                    .position
+                    .y += 12.;
+            },
+        }
+        // Observe the outcome beyond the completion deadline without exporting Mining.
+        h.pump(45);
+        assert_eq!(h.cell(pos), granite);
+        assert!(h.drops().is_empty());
+    }
+}
+
+/// Drops enter the spawn queue even when every player slot is occupied.
+#[test]
+fn break_spawns_drops_and_uses_durability() {
+    let (mut h, pos) = Harness::mining(Some(8), GameMode::Survival);
+    let stone = h.content.items.id("base:stone").unwrap();
+    let full = Some(ItemStack {
+        item: stone,
+        count: 64,
+        durability: None,
+    });
+    h.player(0).inventory.backpack.fill(full);
+    h.player(0).inventory.hotbar[1..].fill(full);
+    h.pump(41);
+    let [drop] = h.drops() else {
+        panic!("expected one drop")
+    };
+    assert_eq!(drop.pos, pos.0.as_dvec3() + DVec3::splat(0.5));
+    assert_eq!(drop.stack.item, stone);
+    assert!((2..=4).contains(&drop.stack.count));
+    assert!(drop.velocity.is_finite() && drop.velocity.length() < 4.);
+    assert_eq!(drop.pickup_delay.as_millis(), 500);
+    let snapshot = &h.received::<InventorySnapshot>(0)[1];
+    assert_eq!(snapshot.revision, 1);
+    assert_eq!(snapshot.inventory.hotbar[0].unwrap().durability, Some(7));
+}
+
+/// Spend the last use only once the block has actually broken.
+#[test]
+fn tool_breaking_on_last_use_is_removed() {
+    let (mut h, pos) = Harness::mining(Some(1), GameMode::Survival);
+    h.pump(41);
+    assert_eq!(h.cell(pos), BlockId::AIR);
+    assert_eq!(h.drops().len(), 1);
+    assert!(h.player(0).inventory.selected_stack().is_none());
+}
+
+/// Creative breaks cost no durability and bypass the survival timer.
+#[test]
+fn creative_mining_instant_without_drops() {
+    let (mut h, pos) = Harness::mining(Some(1), GameMode::Creative);
+    assert_eq!(h.cell(pos), BlockId::AIR);
+    assert!(h.drops().is_empty());
+    assert_eq!(h.player(0).inventory.hotbar[0].unwrap().durability, Some(1));
+    // Creative breaks leave inventory unchanged.
+    assert_eq!(h.received::<InventorySnapshot>(0).len(), 1);
+}
+
+/// Only the owner's selected slot is charged and reconciled after placement.
+#[test]
+fn place_consumes_selected_item() {
+    let mut h = Harness::playing(2);
+    let pos = Harness::target(h.spawn);
+    h.stamp(pos, BlockId::AIR);
+    let block = h.content.blocks.id("base:granite").unwrap();
+    h.equip(0, block);
+    h.player(0).inventory.hotbar.swap(0, 7);
+    h.send(
+        0,
+        InventoryRequest {
+            seq: 1,
+            action: InventoryAction::Select(7),
+        },
+    );
+    h.send(0, PlaceBlock { pos, slot: 7 });
+    h.pump(2);
+    assert_eq!(h.cell(pos), block);
+    assert!(h.player(0).inventory.hotbar[7].is_none());
+    let snaps = h.received::<InventorySnapshot>(0);
+    // Selection and placement share one final revision and acknowledgement.
+    assert_eq!(snaps.len(), 2);
+    assert_eq!((snaps[1].revision, snaps[1].ack), (1, 1));
+    assert!(snaps[1].inventory.hotbar[7].is_none());
+    assert_eq!(h.received::<InventorySnapshot>(1).len(), 1);
+}
+
+/// The correction for a rejected prediction must keep both count and revision.
+#[test]
+fn rejected_place_does_not_consume() {
+    let mut h = Harness::bounded(8);
+    let pos = Harness::target(h.spawn);
+    let block = h.content.blocks.id("base:granite").unwrap();
+    h.stamp(pos, block);
+    h.equip(0, block);
+    let before = h.player(0).inventory.clone();
+    h.send(0, PlaceBlock { pos, slot: 0 });
+    h.pump(2);
+    assert_eq!(h.player(0).inventory, before);
+    assert!(h.received::<BlockChanged>(0).is_empty());
+    let correction = &h.received::<InventorySnapshot>(0)[1];
+    assert_eq!(correction.inventory, before);
+    assert_eq!(correction.revision, 0);
+}
+
+/// Invalid slot indices must elicit an authoritative response only to the sender.
+#[test]
+fn invalid_inventory_action_rejected_with_snapshot() {
+    let mut h = Harness::playing(2);
+    h.send(
+        0,
+        InventoryRequest {
+            seq: 1,
+            action: InventoryAction::Select(10),
+        },
+    );
+    h.pump(2);
+    let snaps = h.received::<InventorySnapshot>(0);
+    assert_eq!(snaps.len(), 2);
+    assert_eq!(snaps[1].ack, 1);
+    assert_eq!(snaps[0].inventory, snaps[1].inventory);
+    assert_eq!(snaps[0].revision, snaps[1].revision);
+    assert_eq!(h.received::<InventorySnapshot>(1).len(), 1);
+}
+
+/// Closing with no space must preserve all overflow without a throw impulse.
+#[test]
+fn close_overflow_drops_at_feet() {
+    let mut h = Harness::bounded(8);
+    let stack = ItemStack {
+        item: h.content.items.id("base:stone").unwrap(),
+        count: 64,
+        durability: None,
+    };
+    let mut player = h.player(0);
+    player.inventory.hotbar.fill(Some(stack));
+    player.inventory.backpack.fill(Some(stack));
+    player.inventory.cursor = Some(stack);
+    player.inventory.craft[8] = Some(stack);
+    h.send(
+        0,
+        InventoryRequest {
+            seq: 1,
+            action: InventoryAction::Close,
+        },
+    );
+    h.pump(2);
+    assert_eq!(h.drops().len(), 2);
+    for drop in h.drops() {
+        assert_eq!(drop.pos, h.spawn);
+        assert_eq!(drop.stack, stack);
+        assert_eq!(drop.velocity, Vec3::ZERO);
+        assert_eq!(drop.pickup_delay.as_millis(), 500);
+    }
+    let inventory = &h.received::<InventorySnapshot>(0)[1].inventory;
+    assert!(inventory.cursor.is_none() && inventory.craft[8].is_none());
+}
+
+/// Q throws one item from the eye with the camera's forward direction.
+#[test]
+fn drop_uses_eye_and_view_direction() {
+    let mut h = Harness::bounded(8);
+    h.equip(0, BlockId(1));
+    let world = h.server.world_mut();
+    let mut pose = world.query::<&mut PlayerPose>().single_mut(world).unwrap();
+    pose.yaw = std::f32::consts::FRAC_PI_2;
+    pose.pitch = std::f32::consts::FRAC_PI_6;
+    let eye = pose.eye();
+    h.send(
+        0,
+        InventoryRequest {
+            seq: 1,
+            action: InventoryAction::Drop { all: false },
+        },
+    );
+    h.pump(2);
+    let drop = &h.drops()[0];
+    assert_eq!(drop.pos, eye);
+    assert!(
+        drop.velocity
+            .abs_diff_eq(Vec3::new(-3. * 3_f32.sqrt(), 5., 0.), 1e-5)
+    );
+    assert_eq!(drop.pickup_delay.as_millis(), 1500);
+    assert!(h.player(0).inventory.selected_stack().is_none());
+}
+
+/// Two miners finishing together can earn only one drop without changing inventory.
+#[test]
+fn simultaneous_mining_rewards_only_one_owner() {
+    let mut h = Harness::playing(2);
+    let pos = Harness::target(h.spawn);
+    h.stamp(pos, h.content.blocks.id("base:loose-stones").unwrap());
+    for client in 0..2 {
+        h.send(client, MiningTarget(Some(pos)));
+    }
+    h.pump(2);
+    assert_eq!(h.cell(pos), BlockId::AIR);
+    assert_eq!(h.drops().len(), 1);
+    assert_eq!(
+        h.drops()[0].stack.item,
+        h.content.items.id("base:stone").unwrap()
+    );
+    assert_eq!(
+        [0, 1].map(|i| h.received::<InventorySnapshot>(i).len()),
+        [1, 1]
+    );
+    for client in 0..2 {
+        assert_eq!(h.received::<BlockChanged>(client).len(), 1);
+    }
+}
+
+/// A creative player must still hold a block, but placement never spends it.
+#[test]
+fn creative_placement_requires_block_and_keeps_stack() {
+    let mut h = Harness::bounded(8);
+    let pos = Harness::target(h.spawn);
+    h.stamp(pos, BlockId::AIR);
+    let request = PlaceBlock { pos, slot: 0 };
+    h.player(0).mode = GameMode::Creative;
+    let stone = h.content.items.id("base:stone").unwrap();
+    h.player(0).inventory.hotbar[0] = Some(ItemStack {
+        item: stone,
+        count: 1,
+        durability: None,
+    });
+    h.send(0, request);
+    h.pump(2);
+    assert_eq!(h.cell(pos), BlockId::AIR);
+    let block = h.content.blocks.id("base:planks").unwrap();
+    h.equip(0, block);
+    let before = h.player(0).inventory.clone();
+    h.send(0, request);
+    h.pump(2);
+    assert_eq!(h.cell(pos), block);
+    assert_eq!(h.player(0).inventory, before);
+}
+
+/// Pressing and releasing before the tick must cancel even an instant break.
+#[test]
+fn tap_within_one_tick_does_not_mine() {
+    let mut h = Harness::bounded(8);
+    let pos = Harness::target(h.spawn);
+    let loose = h.content.blocks.id("base:loose-stones").unwrap();
+    h.stamp(pos, loose);
+    h.send(0, MiningTarget(Some(pos)));
+    h.send(0, MiningTarget(None));
+    h.pump(3);
+    assert_eq!(h.cell(pos), loose);
+    assert!(h.drops().is_empty());
+    // The opposite order must still start an attempt.
+    h.send(0, MiningTarget(None));
+    h.send(0, MiningTarget(Some(pos)));
+    h.pump(2);
+    assert_eq!(h.cell(pos), BlockId::AIR);
+    assert_eq!(h.drops().len(), 1);
+}
+
+/// Placement must never fall back to the current selection, even on rejection.
+#[test]
+fn placement_uses_predicted_slot() {
+    let mut h = Harness::bounded(8);
+    let pos = Harness::target(h.spawn);
+    h.stamp(pos, BlockId::AIR);
+    let predicted = h.content.blocks.id("base:planks").unwrap();
+    h.equip(0, predicted);
+    h.player(0).inventory.hotbar.swap(0, 7);
+    h.equip(0, h.content.blocks.id("base:granite").unwrap());
+    let selected = h.player(0).inventory.hotbar[0];
+    for slot in [u8::MAX, 6] {
+        h.send(0, PlaceBlock { pos, slot });
+        h.pump(2);
+        assert_eq!(h.cell(pos), BlockId::AIR);
+        assert_eq!(h.player(0).inventory.hotbar[0], selected);
+    }
+    h.send(0, PlaceBlock { pos, slot: 7 });
+    h.pump(2);
+    assert_eq!(h.cell(pos), predicted);
+    let player = h.player(0);
+    assert_eq!(player.inventory.selected, 0);
+    assert_eq!(player.inventory.hotbar[0], selected);
+    assert!(player.inventory.hotbar[7].is_none());
+}
+
+/// Coalesce accepted and rejected actions and retain the ack on later corrections.
+#[test]
+fn snapshot_acks_last_seq() {
+    let mut h = Harness::playing(2);
+    for (client, seq, slot) in [(0, 41, 3), (0, 42, 255), (1, 9, 0)] {
+        h.send(
+            client,
+            InventoryRequest {
+                seq,
+                action: InventoryAction::Select(slot),
+            },
+        );
+    }
+    h.pump(3);
+    let snaps = h.received::<InventorySnapshot>(0);
+    assert_eq!(snaps.len(), 2);
+    assert_eq!(snaps[0].ack, 0);
+    assert_eq!(
+        (snaps[1].ack, snaps[1].revision, snaps[1].inventory.selected),
+        (42, 1, 3)
+    );
+    let other = h.received::<InventorySnapshot>(1);
+    assert_eq!(other.len(), 2);
+    assert_eq!((other[1].ack, other[1].revision), (9, 0));
+    h.send(
+        0,
+        PlaceBlock {
+            pos: Harness::target(h.spawn),
+            slot: 3,
+        },
+    );
+    h.pump(2);
+    let snaps = h.received::<InventorySnapshot>(0);
+    assert_eq!(snaps.len(), 3);
+    assert_eq!(snaps[1], snaps[2]);
+}

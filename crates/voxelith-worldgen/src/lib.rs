@@ -7,6 +7,8 @@ mod config;
 // Keep seasonal overlays separate from immutable terrain.
 mod environment;
 mod region;
+// Place loose items after vegetation has claimed occupied cells.
+mod scatter;
 mod seed;
 // Vegetation and spawn both read cached terrain without mutating it.
 mod spawn;
@@ -178,7 +180,7 @@ impl Generator {
 mod tests {
     use super::*;
     use std::path::Path;
-    use voxelith_core::{BlockRegistry, LocalIndex, WORLD_HEIGHT};
+    use voxelith_core::{BlockRegistry, Content, LocalIndex, WORLD_HEIGHT};
 
     // Only in-crate tests may mutate validated pack rules for synthetic terrain.
     struct Terrain(WorldGenConfig);
@@ -187,7 +189,8 @@ mod tests {
         /// Resolve the bundled materials before isolating individual rules.
         fn load() -> Self {
             let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-            let registry = BlockRegistry::load(root).unwrap();
+            // Match the block IDs assigned by the game loader.
+            let registry = Content::load(root).unwrap().blocks;
             Self(WorldGenConfig::load(root, &registry).unwrap())
         }
 

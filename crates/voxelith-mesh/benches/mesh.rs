@@ -3,7 +3,8 @@ use std::{collections::HashMap, hint::black_box, path::Path};
 use criterion::Criterion;
 use glam::{IVec2, Vec3Swizzles};
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, ChunkPos, ChunkStorage, WorldBorder,
+    BlockId, BlockPos, BlockRegistry, ChunkPos, ChunkStorage, Content,
+    WorldBorder,
 };
 use voxelith_light::{BlockSource, LightTables, SkyLight};
 use voxelith_mesh::{ColumnTints, MeshBlock, MeshInput, MeshOverlay, UvRect};
@@ -22,7 +23,8 @@ impl BlockSource for Terrain {
 /// Measure only meshing at spawn, with the surrounding terrain generated once.
 fn main() {
     let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-    let registry = BlockRegistry::load(root).expect("bundled blocks");
+    // Keep full pack validation outside the timed loop.
+    let registry = Content::load(root).expect("bundled blocks").blocks;
     let config =
         WorldGenConfig::load(root, &registry).expect("bundled terrain");
     let world = Generator::new(0, WorldBorder::DEFAULT_RADIUS, config);

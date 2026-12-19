@@ -2,8 +2,8 @@ use std::{path::Path, sync::OnceLock, thread};
 
 use glam::IVec2;
 use voxelith_core::{
-    BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, ChunkStorage, LocalIndex,
-    WORLD_HEIGHT,
+    BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, ChunkStorage, Content,
+    LocalIndex, WORLD_HEIGHT,
 };
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
@@ -13,7 +13,8 @@ impl Terrain {
     /// Load real material IDs so chunk assertions survive registry reordering.
     fn load() -> Self {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = BlockRegistry::load(root).expect("bundled registry");
+        // Use the same validated palette as the server generator.
+        let registry = Content::load(root).expect("bundled registry").blocks;
         Self(WorldGenConfig::load(root, &registry).expect("bundled terrain"))
     }
 }
@@ -91,11 +92,14 @@ fn below_sea_level_air_becomes_water() {
 #[test]
 fn surface_height_matches_generated_column() {
     let terrain = Terrain::load();
-    let registry =
-        BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+        .unwrap()
+        .blocks;
     let fresh = registry.id("base:water-fresh").unwrap();
     let salt = registry.id("base:water-salt").unwrap();
-    // Terrain height excludes vegetation even when a neighbour overhangs this column.
+    // Terrain height excludes both loose items and overhanging vegetation.
+    let stones = registry.id("base:loose-stones").unwrap();
+    let sticks = registry.id("base:loose-sticks").unwrap();
     let trees: Vec<_> = terrain.0.tree_blocks().collect();
     let world = Generator::new(
         19,
@@ -110,7 +114,8 @@ fn surface_height_matches_generated_column() {
                     .rev()
                     .find(|&y| {
                         let id = col.at(x, y, z);
-                        ![BlockId::AIR, fresh, salt].contains(&id)
+                        ![BlockId::AIR, fresh, salt, stones, sticks]
+                            .contains(&id)
                             && !trees
                                 .iter()
                                 .any(|&(log, leaves)| id == log || id == leaves)
@@ -233,8 +238,9 @@ fn plains_are_common_and_flat() {
 #[test]
 fn spawn_on_land_above_sea() {
     let terrain = Terrain::load();
-    let registry =
-        BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+        .unwrap()
+        .blocks;
     let fresh = registry.id("base:water-fresh").unwrap();
     let salt = registry.id("base:water-salt").unwrap();
     let world = Generator::new(

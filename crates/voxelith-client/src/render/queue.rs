@@ -1,7 +1,7 @@
 use super::{RenderOrigin, Terrain};
 use crate::{
+    ClientContent,
     atlas::BlockTables,
-    boot::Registry,
     chunks::{ChunkChanges, ClientChunks},
     climate::{ClientClimate, ClientClock},
     light::ClientLight,
@@ -23,14 +23,15 @@ use voxelith_mesh::{ChunkMeshes, ColumnTints, MeshInput};
 pub(super) struct MeshClimate<'w> {
     climate: ResMut<'w, ClientClimate>,
     clock: Res<'w, ClientClock>,
-    registry: Res<'w, Registry>,
+    // Borrow the same negotiated registry used for item prediction.
+    content: Res<'w, ClientContent>,
 }
 
 impl MeshClimate<'_> {
     /// Resolve tints lazily only for a submission or a completed tinted mesh.
     fn tints(&mut self, pos: ChunkPos, midpoint: GameTime) -> Arc<ColumnTints> {
         self.climate
-            .column_tints(pos.0.xz(), midpoint, &self.registry.0)
+            .column_tints(pos.0.xz(), midpoint, &self.content.0.blocks)
     }
 }
 

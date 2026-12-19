@@ -1,5 +1,7 @@
 //! Strict content pack schemas, local textures and cross-pack colormaps.
 mod colormap;
+mod items;
+mod recipes;
 mod registry;
 
 use std::collections::HashMap;
@@ -7,6 +9,10 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 pub use colormap::{BlockTint, Colormap, ColormapId, SeasonTint, TintSample};
+pub use items::{DropEntry, ItemDef, ItemId, ItemRegistry, ToolDef, ToolKind};
+use items::{DropFile, PendingBlock};
+pub(crate) use recipes::RecipeGrid;
+pub use recipes::{Ingredient, Recipe, RecipeBook, RecipeShape};
 pub use registry::{BlockDef, BlockRegistry};
 use serde::{
     Deserialize, Deserializer,
@@ -51,8 +57,25 @@ pub enum ContentError {
     },
     #[error("missing blocks: {0:?}")]
     MissingBlocks(Vec<String>),
+    #[error("missing items: {0:?}")]
+    MissingItems(Vec<String>),
     #[error("invalid block registry: {0}")]
     InvalidRegistry(String),
+}
+
+impl ContentError {
+    /// Preserve the JSON key when a reference or value fails semantic validation.
+    fn invalid(
+        file: &Path,
+        path: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self::Invalid {
+            file: file.to_owned(),
+            path: path.into(),
+            reason: reason.into(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -80,9 +103,18 @@ impl RenderLayer {
         [Self::Opaque, Self::Cutout, Self::Translucent, Self::Fluid];
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, TypedBuilder)]
 #[serde(deny_unknown_fields)]
 struct Block {
+    // Keep omission distinct from an explicit empty drop table.
+    #[builder(default)]
+    hardness: Option<f32>,
+    #[builder(default)]
+    tool: Option<ToolKind>,
+    #[serde(default)]
+    tier: u8,
+    #[builder(default)]
+    drops: Option<Vec<DropFile>>,
     code: String,
     solid: bool,
     #[serde(default)]
@@ -94,11 +126,14 @@ struct Block {
     #[serde(default)]
     fluid: bool,
     // Only omitted opacity follows the shape and render layer defaults.
+    #[builder(default)]
     light_opacity: Option<u8>,
     #[serde(default)]
     random_rotation: bool,
+    #[builder(default)]
     overlay: Option<OverlayFile>,
     textures: Textures,
+    #[builder(default)]
     tint: Option<Tint>,
 }
 
@@ -195,7 +230,7 @@ struct ContentLoader {
     #[builder(default)]
     colormaps: Vec<Colormap>,
     #[builder(default)]
-    blocks: Vec<BlockDef>,
+    blocks: Vec<PendingBlock>,
     #[builder(default)]
     fluid_texture: Option<(PathBuf, String)>,
 }
@@ -244,7 +279,10 @@ impl ContentLoader {
 
     /// Resolve each file against all previously discovered colormaps.
     fn load_blocks(&mut self, pack: &PackLoader) -> Result<(), ContentError> {
-        let optional = pack.root.join("colormaps").is_dir();
+        // Item and recipe packs may extend an existing block namespace.
+        let optional = ["colormaps", "items", "recipes"]
+            .iter()
+            .any(|name| pack.root.join(name).is_dir());
         for file in pack.json_files("blocks", optional)? {
             let block = BlockFile {
                 loader: self,
@@ -259,6 +297,16 @@ impl ContentLoader {
 }
 
 impl PackLoader {
+    /// Apply the same relative path restrictions to item, overlay and base artwork.
+    fn texture(&self, name: &str) -> Option<PathBuf> {
+        let path = self.root.join("textures").join(format!("{name}.png"));
+        (Path::new(name)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+            && path.is_file())
+        .then_some(path)
+    }
+
     /// Allow block-only and colormap-only packs while preserving read errors.
     fn json_files(
         &self,
@@ -318,7 +366,15 @@ impl PackLoader {
     }
 }
 
-impl BlockRegistry {
+/// A single ID space for all references resolved during pack loading.
+#[derive(Debug, Clone)]
+pub struct Content {
+    pub blocks: BlockRegistry,
+    pub items: ItemRegistry,
+    pub recipes: RecipeBook,
+}
+
+impl Content {
     /// Load every pack, assigning IDs only after all definitions are resolved.
     pub fn load(content_root: &Path) -> Result<Self, ContentError> {
         let root =
@@ -346,8 +402,48 @@ impl BlockRegistry {
         for pack in &packs {
             content.load_blocks(pack)?;
         }
-        content.blocks.sort_unstable_by(|a, b| a.code.cmp(&b.code));
-        Self::from_ordered(content.blocks, content.colormaps)
+        // Register every item before resolving cross-pack drops or recipe keys.
+        content.blocks.sort_by(|a, b| a.def.code.cmp(&b.def.code));
+        let items = content.load_items(&packs)?;
+        let defs = content
+            .blocks
+            .into_iter()
+            .map(|block| block.resolve(&items))
+            .collect::<Result<_, _>>()?;
+        let blocks = BlockRegistry::from_ordered(defs, content.colormaps)?;
+        let recipes = RecipeBook::load(&packs, &items)?;
+        Ok(Self {
+            blocks,
+            items,
+            recipes,
+        })
+    }
+
+    /// Resolve both Welcome tables together so prediction never mixes local and wire IDs.
+    pub fn reordered(
+        &self,
+        block_codes: &[String],
+        item_codes: &[String],
+    ) -> Result<Self, ContentError> {
+        let mut blocks = self.blocks.reordered(block_codes)?;
+        let items = self.items.reordered(&blocks, item_codes)?;
+        let resolve = |id| items.id(&self.items.def(id)?.code);
+        let recipes = self.recipes.remapped(resolve);
+        // Local packs may include rewards that the server does not advertise.
+        for block in &mut blocks.defs {
+            block.drops.retain_mut(|entry| {
+                let Some(id) = resolve(entry.item) else {
+                    return false;
+                };
+                entry.item = id;
+                true
+            });
+        }
+        Ok(Self {
+            blocks,
+            items,
+            recipes,
+        })
     }
 }
 
@@ -392,22 +488,12 @@ impl BlockFile<'_> {
         })
     }
 
-    /// Apply the same relative path restrictions to overlay and base artwork.
-    fn texture(&self, name: &str) -> Option<PathBuf> {
-        let path = self.pack.root.join("textures").join(format!("{name}.png"));
-        (Path::new(name)
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)))
-            && path.is_file())
-        .then_some(path)
-    }
-
     /// Overlay artwork belongs to the mask as a whole, not an individual face.
     fn overlay(
         &self,
         layer: OverlayFile,
     ) -> Result<BlockOverlay, ContentError> {
-        let texture = self.texture(&layer.texture).ok_or_else(|| {
+        let texture = self.pack.texture(&layer.texture).ok_or_else(|| {
             ContentError::Invalid {
                 file: self.file.to_owned(),
                 path: "overlay.texture".into(),
@@ -461,6 +547,7 @@ impl BlockFile<'_> {
             let (key, name) =
                 block.textures.for_face(face).ok_or_else(|| missing(None))?;
             let image = self
+                .pack
                 .texture(name)
                 .ok_or_else(|| missing(Some(name.into())))?;
             if block.fluid {
@@ -472,7 +559,7 @@ impl BlockFile<'_> {
     }
 
     /// Publish a definition only when all its file-local references are valid.
-    fn resolve(&mut self) -> Result<BlockDef, ContentError> {
+    fn resolve(&mut self) -> Result<PendingBlock, ContentError> {
         let mut block: Block = PackLoader::read_json(self.file)?;
         let code = format!("{}:{}", self.pack.id, block.code);
         let light_opacity = self.light_opacity(&block)?;
@@ -481,12 +568,31 @@ impl BlockFile<'_> {
         let overlay =
             block.overlay.take().map(|o| self.overlay(o)).transpose()?;
         let textures = self.textures(&block)?;
-        // Select the dedicated material without changing collision or light opacity.
-        Ok(BlockDef::builder()
+        // A required tier must identify the tool that unlocks this block.
+        if block.tier > 0 && block.tool.is_none() {
+            return Err(ContentError::invalid(
+                self.file,
+                "tier",
+                "a positive tier requires a tool",
+            ));
+        }
+        let hardness = block.hardness.unwrap_or(1.);
+        if !hardness.is_finite() {
+            return Err(ContentError::invalid(
+                self.file,
+                "hardness",
+                "expected finite seconds",
+            ));
+        }
+        let def = BlockDef::builder()
+            .hardness(hardness)
+            .tool(block.tool)
+            .tier(block.tier)
             .code(code)
             .solid(block.solid)
             .shape(block.shape)
             .replaceable(block.replaceable)
+            // Keep fluid rendering independent of collision and light opacity.
             .render(if block.fluid {
                 RenderLayer::Fluid
             } else {
@@ -498,7 +604,12 @@ impl BlockFile<'_> {
             .overlay(overlay)
             .textures(textures)
             .tint(tint)
-            .build())
+            .build();
+        Ok(PendingBlock {
+            def,
+            file: self.file.to_owned(),
+            drops: block.drops,
+        })
     }
 }
 

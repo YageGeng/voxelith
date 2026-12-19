@@ -1,5 +1,9 @@
 {
   "code": "snow-layer-2",
+  "hardness": 0.1,
+  "tool": "shovel",
+  "tier": 0,
+  "drops": [],
   "solid": true,
   "replaceable": true,
   "shape": {

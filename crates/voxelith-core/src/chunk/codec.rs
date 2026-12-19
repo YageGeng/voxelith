@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::packed::RawPalette;
-use super::{Chunk, ChunkStorage, EnvOffset, LocalIndex};
-use crate::BlockRegistry;
+use super::{Chunk, ChunkStorage, EnvOffset, LocalIndex, SavedItem};
+use crate::{Content, SavedStack};
 
 #[derive(Debug, Error)]
 pub enum CodecError {
@@ -25,13 +25,15 @@ enum SavedStorage<C, W> {
 }
 
 impl Chunk {
-    /// Version the world metadata and the chunk layout together.
-    pub const SAVE_FORMAT: u32 = 4;
+    /// Version five rejects worlds predating player inventories.
+    pub const SAVE_FORMAT: u32 = 5;
 
     /// Borrow both registry strings and packed words for the duration of encoding.
-    pub fn to_saved_bytes(&self, reg: &BlockRegistry) -> Vec<u8> {
+    pub fn to_saved_bytes(&self, content: &Content) -> Vec<u8> {
         let code = |id| {
-            reg.def(id)
+            content
+                .blocks
+                .def(id)
                 .expect("runtime block must be registered")
                 .code
                 .as_str()
@@ -45,21 +47,34 @@ impl Chunk {
             },
         };
         // Postcard maps encode the same count and key-value pairs as a pair sequence.
-        postcard::to_allocvec(&(storage, self.env_offsets.as_ref()))
+        // Runtime IDs stay in the in-memory snapshot; only codes reach disk.
+        let items: Vec<_> = self
+            .items
+            .iter()
+            .map(|item| SavedItem {
+                pos: item.pos,
+                stack: SavedStack::from((item.stack, content)),
+                age: item.age,
+            })
+            .collect();
+        postcard::to_allocvec(&(storage, self.env_offsets.as_ref(), items))
             .expect("chunk serialization into a vector")
     }
 
     /// Resolve every code once and validate packed indices against that same palette.
     pub fn from_saved_bytes(
         bytes: &[u8],
-        reg: &BlockRegistry,
+        content: &Content,
     ) -> Result<Self, CodecError> {
-        let (saved, env_offsets) = postcard::from_bytes::<(
+        let (saved, env_offsets, items) = postcard::from_bytes::<(
             SavedStorage<&str, Vec<u64>>,
             Vec<(LocalIndex, EnvOffset)>,
+            Vec<SavedItem<SavedStack>>,
         )>(bytes)?;
         let resolve = |code: &str| {
-            reg.id(code)
+            content
+                .blocks
+                .id(code)
                 .ok_or_else(|| CodecError::UnknownCode(code.into()))
         };
         let storage = match saved {
@@ -99,6 +114,26 @@ impl Chunk {
                 ));
             }
         }
+        // Never publish corrupt positions or timers to the physics loop.
+        if items.iter().any(|item| {
+            !item.pos.is_finite()
+                || !item.age.is_finite()
+                || item.age < 0.
+                || item.stack.count == 0
+        }) {
+            return Err(CodecError::Corrupt("invalid dropped item".into()));
+        }
+        // A removed item must not prevent loading terrain or the remaining drops.
+        chunk.items = items
+            .into_iter()
+            .filter_map(|item| {
+                Some(SavedItem {
+                    pos: item.pos,
+                    stack: item.stack.resolve(content)?,
+                    age: item.age,
+                })
+            })
+            .collect();
         Ok(chunk)
     }
 }

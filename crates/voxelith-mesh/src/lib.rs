@@ -80,7 +80,14 @@ pub struct PackedTint(u32);
 
 impl PackedTint {
     // Missing maps and untinted faces multiply the atlas by white.
-    const WHITE: Self = Self((1 << 30) - 1);
+    pub const WHITE: Self = Self((1 << 30) - 1);
+}
+
+impl From<PackedTint> for u32 {
+    /// Upload the same RGB10 word for terrain and dropped item vertices.
+    fn from(tint: PackedTint) -> Self {
+        tint.0
+    }
 }
 
 impl From<[f32; 3]> for PackedTint {

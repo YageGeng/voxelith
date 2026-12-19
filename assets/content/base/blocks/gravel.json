@@ -1,5 +1,9 @@
 {
   "code": "gravel",
+  "hardness": 1.0,
+  "tool": "shovel",
+  "tier": 0,
+  "drops": [{"item": "gravel", "count": [1, 1], "chance": 1.0}],
   "solid": true,
   "textures": {
     "all": "block/gravel"

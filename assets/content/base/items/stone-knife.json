@@ -1,0 +1,7 @@
+{
+  "code": "stone-knife",
+  "texture": "item/stone_knife",
+  "max_stack": 1,
+  "tool": {"kind": "knife", "tier": 1, "speed": 2.0, "durability": 50},
+  "temporary": true
+}

@@ -3,7 +3,7 @@ use std::{hint::black_box, path::Path, sync::Arc};
 use criterion::{BatchSize, Criterion};
 use glam::IVec2;
 use voxelith_climate::{CalendarConfig, GameTime};
-use voxelith_core::{BlockRegistry, COLUMN_CELLS, WorldBorder};
+use voxelith_core::{BlockRegistry, COLUMN_CELLS, Content, WorldBorder};
 use voxelith_worldgen::{
     ColumnSurface, EnvironmentModel, Generator, WorldGenConfig,
 };
@@ -11,7 +11,8 @@ use voxelith_worldgen::{
 /// Compare a warm column with a nearly two-year replay from an empty region cache.
 fn main() {
     let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-    let registry = BlockRegistry::load(root).expect("bundled blocks");
+    // Keep full pack validation outside the timed loop.
+    let registry = Content::load(root).expect("bundled blocks").blocks;
     let config =
         WorldGenConfig::load(root, &registry).expect("bundled terrain");
     let generator =

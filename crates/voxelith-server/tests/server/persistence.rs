@@ -4,10 +4,13 @@ use std::{
 };
 
 use bevy::{math::DVec3, prelude::*};
-use voxelith_core::{BlockId, BlockPos, BlockRegistry, ChunkPos};
+use voxelith_core::{
+    BlockId, BlockPos, ChunkPos, Content, GameMode, Inventory, ItemId,
+    ItemStack,
+};
 use voxelith_protocol::*;
 use voxelith_server::{
-    ChunkMap, ServerError, ServerHandle, ServerPlugin, WorldSave,
+    ChunkMap, PlayerSave, ServerError, ServerHandle, ServerPlugin, WorldSave,
 };
 
 use super::harness::{Harness, Inbox, TestWorld};
@@ -18,13 +21,8 @@ impl Harness {
         let pos = Self::target(self.spawn);
         // The target can contain leaves even when the body is clear.
         self.stamp(pos, BlockId::AIR);
-        self.send(
-            0,
-            EditBlock {
-                pos,
-                action: EditAction::Place(BlockId(1)),
-            },
-        );
+        self.equip(0, BlockId(1));
+        self.send(0, PlaceBlock { pos, slot: 0 });
         self.pump(2);
         assert_eq!(
             self.received::<BlockChanged>(0),
@@ -59,11 +57,35 @@ impl Harness {
         save: &TestWorld,
     ) -> (ServerHandle, App, std::path::PathBuf) {
         let (server, client) = LocalTransport::pair();
+        // Seed the threaded player through the same v5 file used at admission.
+        let content = Content::load(&save.0.content_root).expect("base pack");
+        let registry = &content.blocks;
+        let (disk, _) = WorldSave::open_or_create(&save.0, registry)
+            .expect("threaded world");
+        let mut inventory = Inventory::default();
+        inventory.hotbar[0] = Some(ItemStack {
+            item: ItemId(1),
+            count: 1,
+            durability: None,
+        });
+        let player = PlayerSave {
+            pose: PlayerPose {
+                position: disk.spawn(),
+                yaw: 0.,
+                pitch: 0.,
+            },
+            game_mode: Some(GameMode::Creative),
+            inventory: (&inventory, &content).into(),
+        };
+        let player_path = save.0.world_dir.join("players/Ada.json");
+        fs::write(
+            &player_path,
+            serde_json::to_vec(&player).expect("encode player"),
+        )
+        .expect("seed player");
         let handle =
             ServerHandle::spawn(save.0.clone(), server).expect("spawn");
         let mut client = Self::client(client);
-        let registry =
-            BlockRegistry::load(&save.0.content_root).expect("base pack");
         let start = Instant::now();
         let mut sent = false;
         loop {
@@ -81,6 +103,9 @@ impl Harness {
                     .is_empty()
                 {
                     let path = save.chunk_path(pos.chunk());
+                    // The shutdown tests use the next player write as their barrier.
+                    fs::remove_file(&player_path)
+                        .expect("remove initial player");
                     return (handle, client, path);
                 }
                 if !sent
@@ -93,17 +118,20 @@ impl Harness {
                 {
                     // The threaded app owns its map, so choose a valid edit from its snapshot.
                     let current = chunk.storage.get(pos.local());
-                    let action = if current == BlockId::AIR
+                    if current == BlockId::AIR
                         || registry
                             .def(current)
                             .expect("registered block")
                             .fluid
                     {
-                        EditAction::Place(BlockId(1))
+                        client
+                            .world_mut()
+                            .write_message(PlaceBlock { pos, slot: 0 });
                     } else {
-                        EditAction::Break
-                    };
-                    client.world_mut().write_message(EditBlock { pos, action });
+                        client
+                            .world_mut()
+                            .write_message(MiningTarget(Some(pos)));
+                    }
                     sent = true;
                 }
             } else {
@@ -178,12 +206,13 @@ fn welcome_carries_saved_orientation() {
 
 /// New worlds persist the calendar and start at 06:00 on May 1.
 #[test]
-fn world_json_format_4() {
+fn world_json_format_5() {
     let h = Harness::connected(1);
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 4,
+            "format_version": 5,
+            "game_mode": "survival",
             "seed": h.save.0.seed,
             "border": voxelith_core::WorldBorder::DEFAULT_RADIUS,
             "calendar": {"minutes_per_day": 48.0, "days_per_month": 9},
@@ -224,7 +253,7 @@ fn saved_calendar_controls_clock_and_welcome() {
     };
     let time = GameTime { total_hours: 42.5 };
     let metadata = serde_json::json!({
-        "format_version": 4, "seed": save.0.seed, "border": save.0.border,
+        "format_version": 5, "seed": save.0.seed, "border": save.0.border,
         "calendar": calendar, "total_hours": time.total_hours
     });
     save.write_metadata(&metadata);
@@ -248,7 +277,7 @@ fn existing_world_keeps_border_and_seed() {
     let mut initial = dir.0.clone();
     initial.seed = -42;
     initial.border = 90;
-    let registry = BlockRegistry::load(&initial.content_root).unwrap();
+    let registry = Content::load(&initial.content_root).unwrap().blocks;
     WorldSave::open_or_create(&initial, &registry).expect("create");
     let h = Harness::open(dir, 1);
     let world = h.server.world().resource::<WorldSave>();
@@ -277,11 +306,12 @@ fn bad_world_json_errors() {
 #[test]
 fn format_version_mismatch_errors() {
     let dir = TestWorld::new();
-    let registry = BlockRegistry::load(&dir.0.content_root).unwrap();
+    let registry = Content::load(&dir.0.content_root).unwrap().blocks;
     for metadata in [
         serde_json::json!({"format_version":1,"generator":{"kind":"flat","version":1},"seed":0}),
         serde_json::json!({"format_version":2,"border":32,"seed":0}),
         serde_json::json!({"format_version":3,"border":32,"seed":0}),
+        serde_json::json!({"format_version":4,"border":32,"seed":0}),
     ] {
         dir.write_metadata(&metadata);
         assert!(matches!(WorldSave::open_or_create(&dir.0, &registry),
@@ -295,12 +325,12 @@ fn unknown_block_code_in_save_errors() {
     let mut h = Harness::connected(1);
     let pos = BlockPos(h.spawn.floor().as_ivec3()).chunk();
     let path = h.save.chunk_path(pos);
-    // Postcard stores the uniform tag, a six-byte code and no offsets.
-    let bytes = b"\x00\x06x:gone\x00";
+    // Version five needs empty offset and item lists after the unknown code.
+    let bytes = b"\x00\x06x:gone\x00\x00";
     fs::write(&path, bytes).expect("fixture");
     let save = h.server.world().resource::<WorldSave>();
     assert!(
-        matches!(save.load_chunk(pos, &h.registry), Err(ServerError::World(msg)) if msg.contains("x:gone"))
+        matches!(save.load_chunk(pos, &h.content), Err(ServerError::World(msg)) if msg.contains("x:gone"))
     );
     h.hello(0, PROTOCOL_VERSION);
     let expected = Harness::chunks_for(h.save.0.view_radius) - 1;
@@ -372,7 +402,7 @@ fn player_name_sanitized() {
     let data = fs::read(dir.join("players/evil.json")).expect("safe name");
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&data).expect("json"),
-        serde_json::json!({"position":h.spawn.to_array(),"yaw":0.0,"pitch":0.0})
+        serde_json::json!({"pose":{"position":h.spawn.to_array(),"yaw":0.0,"pitch":0.0}, "inventory": Inventory::default(), "game_mode":null})
     );
     assert!(
         h.server
@@ -450,7 +480,8 @@ fn autosave_retries_failed_departure() {
             .resource::<WorldSave>()
             .load_player("Player0")
             .expect("load")
-            .expect("pose")
+            .expect("player")
+            .pose
             .position,
         position
     );
@@ -474,13 +505,9 @@ fn reload_during_pending_save_keeps_edit() {
     assert!(!path.exists());
     fs::remove_dir(blocked).expect("restore writes");
     // A newer snapshot must supersede the pending one on the next eviction.
-    h.send(
-        0,
-        EditBlock {
-            pos: target,
-            action: EditAction::Break,
-        },
-    );
+    // Use instant mining to replace the pending snapshot in one tick.
+    h.player(0).mode = GameMode::Creative;
+    h.send(0, MiningTarget(Some(target)));
     h.pump(2);
     assert_eq!(
         h.received::<BlockChanged>(0).last().unwrap().block,
@@ -518,7 +545,7 @@ fn failed_async_save_is_retried() {
         .server
         .world()
         .resource::<WorldSave>()
-        .load_chunk(Harness::target(h.spawn).chunk(), &h.registry)
+        .load_chunk(Harness::target(h.spawn).chunk(), &h.content)
         .unwrap()
         .unwrap();
     assert_eq!(saved.get(Harness::target(h.spawn).local()), BlockId(1));
@@ -564,4 +591,115 @@ fn edits_survive_regeneration() {
             assert!(!chunk.dirty);
         }
     }
+}
+
+/// Load an older item order through real admission and keep surviving slots in place.
+#[test]
+fn player_inventory_survives_content_reorder() {
+    let mut h = Harness::connected(1);
+    let blocks = h.content.blocks.codes();
+    let mut items = h.content.items.codes();
+    items[blocks.len() - 1..].reverse();
+    let previous = h.content.reordered(&blocks, &items).unwrap();
+    let old_id = previous.items.id("base:stone-pickaxe").unwrap();
+    let current_id = h.content.items.id("base:stone-pickaxe").unwrap();
+    assert_ne!(old_id, current_id);
+
+    let mut inventory = Inventory::builder().selected(3).build();
+    let pick = ItemStack {
+        item: old_id,
+        count: 1,
+        durability: Some(23),
+    };
+    inventory.hotbar[3] = Some(pick);
+    inventory.cursor = Some(pick);
+    let player = PlayerSave {
+        pose: PlayerPose {
+            position: h.spawn,
+            yaw: 0.,
+            pitch: 0.,
+        },
+        game_mode: None,
+        inventory: (&inventory, &previous).into(),
+    };
+    let mut json = serde_json::to_value(player).unwrap();
+    assert_eq!(json["inventory"]["hotbar"][3]["item"], "base:stone-pickaxe");
+    // A removed cursor item must not displace or invalidate the held tool.
+    json["inventory"]["cursor"]["item"] = "old:removed".into();
+    fs::write(
+        h.save.0.world_dir.join("players/Player0.json"),
+        json.to_string(),
+    )
+    .unwrap();
+    h.hello(0, PROTOCOL_VERSION);
+    h.pump(3);
+    inventory.hotbar[3] = Some(ItemStack {
+        item: current_id,
+        ..pick
+    });
+    inventory.cursor = None;
+    assert_eq!(h.received::<InventorySnapshot>(0)[0].inventory, inventory);
+}
+
+/// Preserve every storage area and distinguish inheritance from explicit overrides.
+#[test]
+fn inventory_persists_in_player_save() {
+    let mut h = Harness::playing(1);
+    let mut inventory = Inventory::builder().selected(2).build();
+    let stack = Some(ItemStack {
+        item: h.content.items.id("base:stone-pickaxe").unwrap(),
+        count: 1,
+        durability: Some(27),
+    });
+    inventory.hotbar[2] = stack;
+    inventory.backpack[29] = stack;
+    inventory.craft[8] = stack;
+    inventory.cursor = stack;
+    h.player(0).inventory = inventory.clone();
+    let h = h.restart();
+    let saved = h
+        .server
+        .world()
+        .resource::<WorldSave>()
+        .load_player("Player0")
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.inventory, (&inventory, &h.content).into());
+    assert_eq!(saved.game_mode, None);
+    assert_eq!(h.received::<InventorySnapshot>(0)[0].inventory, inventory);
+
+    // An explicit survival override must survive a creative world default.
+    drop(h.server);
+    let mut meta = h.save.metadata();
+    meta["game_mode"] = "creative".into();
+    h.save.write_metadata(&meta);
+    let path = h.save.0.world_dir.join("players/Player0.json");
+    let player = PlayerSave {
+        game_mode: Some(GameMode::Survival),
+        ..saved
+    };
+    fs::write(&path, serde_json::to_vec(&player).unwrap()).unwrap();
+    let mut h = Harness::open(h.save, 2);
+    h.hello(0, PROTOCOL_VERSION);
+    h.hello(1, PROTOCOL_VERSION);
+    h.pump(3);
+    assert_eq!(h.received::<Welcome>(0)[0].game_mode, GameMode::Survival);
+    assert_eq!(h.received::<Welcome>(1)[0].game_mode, GameMode::Creative);
+    assert_eq!(
+        h.received::<InventorySnapshot>(1)[0].mode,
+        GameMode::Creative
+    );
+
+    // Wait for the departure batch and check both explicit and inherited modes.
+    fs::remove_file(&path).unwrap();
+    h.clients.clear();
+    let inherited = h.save.0.world_dir.join("players/Player1.json");
+    h.pump_until(|_| path.exists() && inherited.exists(), 300);
+    let disk = h.server.world().resource::<WorldSave>();
+    assert_eq!(disk.load_player("Player0").unwrap().unwrap(), player);
+    assert_eq!(
+        disk.load_player("Player1").unwrap().unwrap().game_mode,
+        None
+    );
+    assert_eq!(h.save.metadata()["game_mode"], "creative");
 }

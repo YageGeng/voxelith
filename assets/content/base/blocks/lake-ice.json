@@ -1,5 +1,9 @@
 {
   "code": "lake-ice",
+  "hardness": 1.0,
+  "tool": "pickaxe",
+  "tier": 0,
+  "drops": [],
   "solid": true,
   "textures": {
     "all": "block/ice"

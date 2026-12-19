@@ -188,13 +188,14 @@ mod tests {
     use super::*;
     use crate::{Generator, WorldGenConfig};
     use std::{path::Path, sync::Arc};
-    use voxelith_core::{BlockRegistry, WorldBorder};
+    use voxelith_core::{BlockRegistry, Content, WorldBorder};
 
     /// Late reads across New Year must use the old anchor without rewinding the cache.
     #[test]
     fn previous_hour_survives_anchor_change() {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = BlockRegistry::load(root).unwrap();
+        // Resolve environment blocks after validating pack references.
+        let registry = Content::load(root).unwrap().blocks;
         let config = WorldGenConfig::load(root, &registry).unwrap();
         let generator =
             Arc::new(Generator::new(42, WorldBorder::DEFAULT_RADIUS, config));

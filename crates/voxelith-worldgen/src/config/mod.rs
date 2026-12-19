@@ -156,6 +156,7 @@ impl ConfigFile<'_> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+    use voxelith_core::Content;
 
     // Keep schema assertions private so production callers cannot bypass validation.
     struct Fixture {
@@ -169,8 +170,9 @@ mod tests {
             let root = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/config/fixtures")
                 .join(name);
+            // Validate fixture packs before testing worldgen references.
             let registry =
-                BlockRegistry::load(&root).expect("load fixture blocks");
+                Content::load(&root).expect("load fixture blocks").blocks;
             Self { root, registry }
         }
     }
@@ -185,8 +187,9 @@ mod tests {
     #[test]
     fn loads_base_worldgen() {
         let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
-        let registry = BlockRegistry::load(&root).unwrap();
-        assert_eq!(Fixture { root, registry }.check_references(), 33);
+        let registry = Content::load(&root).unwrap().blocks;
+        // Loose stones and sticks extend the terrain palette by two.
+        assert_eq!(Fixture { root, registry }.check_references(), 35);
     }
 
     impl Fixture {
@@ -211,6 +214,10 @@ mod tests {
                 layers.fresh_water,
                 layers.salt_water,
             ]);
+            if let Some(scatter) = layers.scatter {
+                ids.extend([scatter.stones, scatter.sticks]);
+                ids.extend(scatter.ground);
+            }
             // Count seasonal blocks alongside the permanent surface palette.
             ids.extend(layers.snow_layers);
             ids.extend(config.strata.beds.iter().map(|s| s.block));

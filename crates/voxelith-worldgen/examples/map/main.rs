@@ -10,7 +10,7 @@ use glam::IVec2;
 use image::{Rgb, RgbImage};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockRegistry, CHUNK_SIZE, ChunkStorage, LocalIndex,
+    BlockId, BlockRegistry, CHUNK_SIZE, ChunkStorage, Content, LocalIndex,
 };
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
@@ -186,7 +186,8 @@ impl Map {
 fn main() -> Result<(), Box<dyn Error>> {
     let args = Map::parse();
     let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-    let registry = BlockRegistry::load(root)?;
+    // Resolve the same block IDs as a full game session.
+    let registry = Content::load(root)?.blocks;
     let config = WorldGenConfig::load(root, &registry)?;
     // Use pack IDs so the preview also recognizes newly configured species.
     let trees: Vec<_> = config.tree_blocks().collect();

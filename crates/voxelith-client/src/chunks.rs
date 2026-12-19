@@ -11,11 +11,8 @@ use voxelith_core::{
 use voxelith_protocol::{BlockBatch, BlockChanged, ChunkData, ChunkUnload};
 
 use crate::{
-    ClientSet,
-    boot::{ClientState, Registry},
-    climate::ClientClimate,
-    light::ClientLight,
-    weather::RainHeightmap,
+    ClientContent, ClientSet, boot::ClientState, climate::ClientClimate,
+    light::ClientLight, weather::RainHeightmap,
 };
 
 /// Own the simulation mirror independently of GPU assets and mesh scheduling.
@@ -56,41 +53,56 @@ pub struct WorldBounds {
     pub border: voxelith_core::WorldBorder,
 }
 
-/// Physics and targeting must agree on negotiated block solidity.
+/// Physics and targeting share the negotiated shapes but differ for loose resources.
 #[derive(SystemParam)]
 pub struct TerrainQuery<'w> {
     pub chunks: Res<'w, ClientChunks>,
     pub bounds: Res<'w, WorldBounds>,
-    registry: Res<'w, Registry>,
+    // Borrow the same negotiated registry used for item prediction.
+    content: Res<'w, ClientContent>,
 }
 
 impl TerrainQuery<'_> {
     /// Resolve the negotiated ID once before querying fluid or collision data.
-    fn block(&self, pos: BlockPos) -> Option<BlockId> {
+    // Mining must restart if a different block occupies the same cell.
+    pub(crate) fn block(&self, pos: BlockPos) -> Option<BlockId> {
         let storage = self.chunks.snapshot(pos.chunk())?;
         Some(storage.get(pos.local()))
     }
 
-    /// Replace snow in the targeted cell instead of building on its upper face.
+    /// Replace snow or loose resources in the targeted cell.
     pub fn replaceable(&self, pos: BlockPos) -> bool {
         self.block(pos)
-            .and_then(|id| self.registry.0.def(id))
+            .and_then(|id| self.content.0.blocks.def(id))
             .is_some_and(|def| def.replaceable)
     }
 
     /// Use the same fluid definition for swimming and the camera overlay.
     pub fn fluid(&self, pos: BlockPos) -> bool {
         self.block(pos)
-            .and_then(|id| self.registry.0.def(id))
+            .and_then(|id| self.content.0.blocks.def(id))
             .is_some_and(|def| def.fluid)
     }
 
-    /// Share block surfaces between movement and picking, including unloaded walls.
+    /// Let the ray hit loose resources without making them obstruct movement.
+    pub(crate) fn selection_boxes(&self, pos: BlockPos, out: &mut Vec<Aabb>) {
+        if !self.bounds.border.contains_block(pos) {
+            out.push(ShapeBox::FULL.to_aabb(pos));
+        } else if let Some(def) =
+            self.block(pos).and_then(|id| self.content.0.blocks.def(id))
+            && !def.fluid
+            && (def.solid || def.replaceable)
+        {
+            out.extend(def.shape.boxes().iter().map(|part| part.to_aabb(pos)));
+        }
+    }
+
+    /// Movement still collides only with solids and the world border.
     pub fn collision_boxes(&self, pos: BlockPos, out: &mut Vec<Aabb>) {
         if !self.bounds.border.contains_block(pos) {
             out.push(ShapeBox::FULL.to_aabb(pos));
         } else if let Some(id) = self.block(pos) {
-            self.registry.0.collision_boxes(id, pos, out);
+            self.content.0.blocks.collision_boxes(id, pos, out);
         }
     }
 }
@@ -99,7 +111,8 @@ impl TerrainQuery<'_> {
 #[derive(SystemParam)]
 struct ChunkMessages<'w, 's> {
     chunks: ResMut<'w, ClientChunks>,
-    registry: Res<'w, Registry>,
+    // Borrow the same negotiated registry used for item prediction.
+    content: Res<'w, ClientContent>,
     heights: ResMut<'w, RainHeightmap>,
     light: ResMut<'w, ClientLight>,
     updates: ResMut<'w, ChunkChanges>,
@@ -162,7 +175,9 @@ impl ChunkMessages<'_, '_> {
         // Drain the shared snapshot handle directly into the mirror.
         for data in self.data.drain() {
             let pos = data.pos;
-            if let Err(err) = data.storage.validate_ids(self.registry.0.len()) {
+            if let Err(err) =
+                data.storage.validate_ids(self.content.0.blocks.len())
+            {
                 tracing::error!("invalid chunk {pos:?}: {err}");
                 continue;
             }
@@ -174,7 +189,7 @@ impl ChunkMessages<'_, '_> {
             self.climate.track_layer(
                 pos,
                 Some(&data.storage),
-                &self.registry.0,
+                &self.content.0.blocks,
             );
             // Column lighting owns all 3x3 seam invalidations, including
             // replacement snapshots. Partial arrivals need no eager remesh.
@@ -190,7 +205,8 @@ impl ChunkMessages<'_, '_> {
             }
         }
         for column in self.columns.drain() {
-            self.heights.refresh(column, &self.chunks, &self.registry.0);
+            self.heights
+                .refresh(column, &self.chunks, &self.content.0.blocks);
         }
     }
 
@@ -218,7 +234,7 @@ impl ChunkMessages<'_, '_> {
         // Both message types pass through this single cell mutation point.
         for change in batches.chain(self.changes.read().copied()) {
             let pos = change.pos;
-            if self.registry.0.def(change.block).is_none() {
+            if self.content.0.blocks.def(change.block).is_none() {
                 tracing::debug!(
                     "ignored unknown block {:?} at {pos:?}",
                     change.block
@@ -231,8 +247,9 @@ impl ChunkMessages<'_, '_> {
             };
             // Preserve any version still being read by a worker.
             let map = |id| {
-                self.registry
+                self.content
                     .0
+                    .blocks
                     .def(id)
                     .and_then(|def| def.tint)
                     .map(|t| t.colormap)
@@ -246,11 +263,12 @@ impl ChunkMessages<'_, '_> {
                 self.climate.track_layer(
                     pos.chunk(),
                     Some(storage),
-                    &self.registry.0,
+                    &self.content.0.blocks,
                 );
             }
             // A border edit can affect adjacent meshes but only one rain cell.
-            self.heights.edit(change, &self.chunks, &self.registry.0);
+            self.heights
+                .edit(change, &self.chunks, &self.content.0.blocks);
         }
     }
 
@@ -269,7 +287,8 @@ impl ChunkMessages<'_, '_> {
                 );
             }
             self.chunks.0.remove(&unload.pos);
-            self.climate.track_layer(unload.pos, None, &self.registry.0);
+            self.climate
+                .track_layer(unload.pos, None, &self.content.0.blocks);
             self.heights.unload(unload.pos.0.xz());
             self.updates.retired.insert(unload.pos);
         }
@@ -289,6 +308,10 @@ mod tests {
         // Deliberately omit the handshake and all presentation resources.
         let registry = Harness::layers();
         let welcome = Harness::welcome(&registry);
+        // Mirror-only sessions also read the negotiated block table from ClientContent.
+        let content = Harness::layer_content()
+            .reordered(&welcome.block_codes, &welcome.item_codes)
+            .unwrap();
         let mut mirror = Harness::base();
         mirror
             .0
@@ -296,7 +319,7 @@ mod tests {
             .insert_resource(crate::climate::ClientClock::from(&welcome))
             .insert_resource(ClientClimate::from(&welcome))
             .insert_resource(crate::player::Motion::from(welcome.pose))
-            .insert_resource(Registry(registry))
+            .insert_resource(ClientContent(content))
             .add_message::<voxelith_protocol::ColumnClimate>()
             .add_message::<voxelith_protocol::TimeSync>()
             .add_message::<ChunkData>()
@@ -349,6 +372,37 @@ mod tests {
         );
     }
 
+    /// Loose resources must be mineable without blocking movement or targeting water.
+    #[test]
+    fn loose_items_are_selectable_without_collision() {
+        for (code, selectable) in [
+            ("base:loose-stones", true),
+            ("base:loose-sticks", true),
+            ("base:water-fresh", false),
+        ] {
+            let mut session =
+                Harness::bundled(Some(vec!["core:air".into(), code.into()]));
+            session.block(ChunkPos(IVec3::ZERO), BlockId(1));
+            session.0.update();
+            let world = session.0.world_mut();
+            let mut state =
+                bevy::ecs::system::SystemState::<TerrainQuery<'_>>::new(world);
+            let terrain = state.get(world).unwrap();
+            let pos = BlockPos(IVec3::new(3, 4, 5));
+            let mut boxes = Vec::new();
+            terrain.collision_boxes(pos, &mut boxes);
+            assert!(boxes.is_empty(), "{code}");
+            // Both loose shapes cover this point inside their first box.
+            let hit = voxelith_core::Ray {
+                origin: pos.0.as_dvec3() + DVec3::new(0.4, 2., 0.4),
+                dir: DVec3::NEG_Y,
+                max_dist: 3.,
+            }
+            .cast(|cell, out| terrain.selection_boxes(cell, out));
+            assert_eq!(hit.map(|h| h.pos), selectable.then_some(pos), "{code}");
+        }
+    }
+
     /// Ray queries must still supply full wall boxes beyond unloaded cells.
     #[test]
     fn ray_stops_outside_border() {
@@ -368,7 +422,7 @@ mod tests {
                 max_dist: 4.,
             };
             let hit = ray
-                .cast(|pos, out| terrain.collision_boxes(pos, out))
+                .cast(|pos, out| terrain.selection_boxes(pos, out))
                 .unwrap();
             assert_eq!(hit.pos.0, dir.as_ivec3() * cell);
         }

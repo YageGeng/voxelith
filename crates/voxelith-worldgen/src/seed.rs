@@ -30,6 +30,10 @@ impl WorldSeed {
     pub(crate) const STRATA: u32 =
         Self::DENSITY + crate::Landform::OCTAVES as u32;
 
+    // Reserve high channels for scatter without renumbering existing rock beds.
+    pub(crate) const SCATTER_JITTER: [u32; 2] = [u32::MAX - 2, u32::MAX - 1];
+    pub(crate) const SCATTER_DRAW: u32 = u32::MAX;
+
     /// Draw an eligible index in pack order, retaining the last for rounding ties.
     pub(crate) fn weighted_pick(
         unit: f64,

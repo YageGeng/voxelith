@@ -1,0 +1,11 @@
+{
+  "code": "loose-stones",
+  "hardness": 0.0,
+  "tool": null,
+  "tier": 0,
+  "drops": [{"item": "stone", "count": [1, 2], "chance": 1.0}],
+  "solid": false,
+  "replaceable": true,
+  "shape": {"boxes": [[3, 0, 4, 9, 3, 10], [10, 0, 8, 14, 2, 13]]},
+  "textures": {"all": "block/loose_stones"}
+}

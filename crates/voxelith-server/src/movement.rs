@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use bevy_replicon::prelude::*;
+use voxelith_core::{Aabb, BlockId, BlockPos, Content};
 use voxelith_protocol::{Correction, PlayerMove, PlayerPose};
 
 use crate::{ChunkMap, WorldSave, session::Session, world::Registry};
@@ -14,6 +15,35 @@ pub(crate) struct Movement<'w> {
 }
 
 impl Movement<'_> {
+    /// Share immutable definitions without exposing ECS resources to item systems.
+    pub(crate) fn content(&self) -> &Content {
+        &self.registry.0
+    }
+
+    /// Freeze drops over unknown terrain, including at vertical layer boundaries.
+    pub(crate) fn resident(&self, pos: DVec3) -> bool {
+        let cell = pos.floor().as_ivec3();
+        let here = BlockPos(cell).chunk();
+        let below = BlockPos(cell.saturating_sub(IVec3::Y)).chunk();
+        self.chunks.0.contains_key(&here)
+            && (here == below || self.chunks.0.contains_key(&below))
+    }
+
+    /// Resolve one live cell so sleeping drops can detect a removed support.
+    pub(crate) fn block(&self, cell: BlockPos) -> Option<BlockId> {
+        self.chunks
+            .0
+            .get(&cell.chunk())
+            .map(|chunk| chunk.get(cell.local()))
+    }
+
+    /// Apply the fluid fall limit only inside known fluid cells.
+    pub(crate) fn is_fluid(&self, cell: BlockPos) -> bool {
+        self.block(cell)
+            .and_then(|id| self.content().blocks.def(id))
+            .is_some_and(|def| def.fluid)
+    }
+
     /// Check the endpoint against the authoritative world and the elapsed budget.
     fn valid(
         &self,
@@ -41,18 +71,19 @@ impl Movement<'_> {
         {
             return false;
         }
-        !bounds.intersects(|pos, out| {
-            // Trusted co-op permits movement until the actual chunk arrives.
-            // Generated terrain could contradict an excavation saved on disk.
-            if let Some(chunk) = self.chunks.0.get(&pos.chunk()) {
-                // Match the client's exact surfaces even for partial cells.
-                self.registry.0.collision_boxes(
-                    chunk.get(pos.local()),
-                    pos,
-                    out,
-                );
-            }
-        })
+        // Players and drops must agree on partial-cell collision geometry.
+        !bounds.intersects(|pos, out| self.collision_boxes(pos, out))
+    }
+
+    /// Use only resident terrain because generation could undo a saved excavation.
+    pub(crate) fn collision_boxes(&self, pos: BlockPos, out: &mut Vec<Aabb>) {
+        if let Some(chunk) = self.chunks.0.get(&pos.chunk()) {
+            self.registry.0.blocks.collision_boxes(
+                chunk.get(pos.local()),
+                pos,
+                out,
+            );
+        }
     }
 
     /// Reset elapsed time even on rejection. Each sample gets at least one tick.

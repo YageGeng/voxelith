@@ -4,6 +4,10 @@ mod config;
 mod edits;
 // Seasonal simulation shares the authoritative fixed tick.
 mod environment;
+mod inventory;
+// Simulate public drops separately from private player storage.
+mod items;
+mod mining;
 mod movement;
 mod save;
 mod session;
@@ -18,8 +22,13 @@ use bevy::{prelude::*, time::common_conditions::on_timer};
 pub use clock::WorldClock;
 pub use config::{ServerConfig, ServerError};
 use edits::Edits;
+// Transport tests inject and observe full spawn messages, seed inventory and
+// mode, and advance age or velocity without exposing the simulation systems.
+pub use inventory::{DropSpawn, PlayerInventory};
+pub use items::ItemBody;
+use mining::Mining;
 use movement::Movement;
-pub use save::WorldSave;
+pub use save::{PlayerSave, WorldSave};
 use session::Session;
 pub(crate) use streaming::Interest;
 pub use thread::ServerHandle;
@@ -44,6 +53,7 @@ impl Plugin for ServerPlugin {
             // Worker state is independent of immutable world identity.
             .init_resource::<ColumnLoader>()
             .init_resource::<save::SaveQueue>()
+            .add_message::<DropSpawn>()
             .add_observer(Session::disconnect)
             .add_systems(
                 FixedUpdate,
@@ -58,11 +68,19 @@ impl Plugin for ServerPlugin {
                     Interest::plan.pipe(ChunkMap::unload),
                     // Match the client's batch-before-edit order for same-tick writes.
                     environment::Environment::hourly,
+                    // Apply selection first and recheck terrain after placement.
+                    PlayerInventory::receive,
                     Edits::receive,
+                    Mining::receive,
+                    Mining::tick,
+                    // Flush spawns, expired items and merged donors before pickup.
+                    (ItemBody::spawn, items::ItemSimulation::simulate, ItemBody::pickup).chain(),
                     Interest::send,
                     // Dispatch both evictions and autosaves outside the fixed tick.
                     save::SaveQueue::autosave.run_if(on_timer(Self::AUTOSAVE)),
                     save::SaveQueue::update,
+                    // Reconcile once after all mutations, including same-tick pickups.
+                    PlayerInventory::flush,
                 )
                     .chain(),
             );

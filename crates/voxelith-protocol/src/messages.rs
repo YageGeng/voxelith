@@ -5,7 +5,8 @@ use typed_builder::TypedBuilder;
 // The wire format needs only shared climate values, independent of terrain generation.
 use voxelith_climate::{CalendarConfig, ClimateGrid, GameTime};
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, COLUMN_CELLS, ChunkPos, ChunkStorage, LocalIndex,
+    Aabb, BlockId, BlockPos, COLUMN_CELLS, ChunkPos, ChunkStorage, GameMode,
+    Inventory, InventoryAction, ItemStack, LocalIndex,
 };
 
 #[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,22 +24,58 @@ pub struct PlayerMove(pub PlayerPose);
 #[derive(
     Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
 )]
-pub struct EditBlock {
+pub struct PlaceBlock {
     pub pos: BlockPos,
-    pub action: EditAction,
+    /// Capture the predicted hotbar slot because selection travels separately.
+    pub slot: u8,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum EditAction {
-    Break,
-    Place(BlockId),
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct InventoryRequest {
+    pub seq: u32,
+    pub action: InventoryAction,
 }
+
+/// Only the stack and centre are public; motion and timers stay authoritative.
+#[derive(
+    Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct DroppedItem {
+    pub stack: ItemStack,
+}
+
+/// World-space centre of the quarter-block pickup box.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ItemPosition(pub DVec3);
+
+/// Sent directly to the owner, including after a rejected prediction.
+#[derive(
+    Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TypedBuilder,
+)]
+pub struct InventorySnapshot {
+    /// Last inventory request applied or rejected by the server.
+    pub ack: u32,
+    pub revision: u32,
+    pub inventory: Inventory,
+    pub mode: GameMode,
+}
+
+/// The last target in a tick wins. None cancels the current attempt.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct MiningTarget(pub Option<BlockPos>);
 
 #[derive(
     Message, Clone, Debug, PartialEq, Serialize, Deserialize, TypedBuilder,
 )]
 pub struct Welcome {
     pub block_codes: Vec<String>,
+    /// Item ID one is the first entry because air has no item.
+    pub item_codes: Vec<String>,
+    pub game_mode: GameMode,
     // Restore the saved viewing angles along with the feet position.
     pub pose: PlayerPose,
     pub view_radius: u32,

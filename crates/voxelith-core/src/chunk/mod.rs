@@ -8,7 +8,9 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BlockId, CELL_COUNT, LocalIndex};
+use crate::{BlockId, CELL_COUNT, ItemStack, LocalIndex};
+use glam::DVec3;
+use typed_builder::TypedBuilder;
 
 /// Uniform chunks allocate no cell array. Paletted chunks store indices
 /// starting at the least significant end of each word.
@@ -199,24 +201,34 @@ impl EnvOffset {
     }
 }
 
+/// Use runtime stacks in memory and code-based stacks in the disk codec.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedItem<S = ItemStack> {
+    pub pos: DVec3,
+    pub stack: S,
+    pub age: f32,
+}
+
 /// A chunk tracks player edits separately from generated storage.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, TypedBuilder)]
 pub struct Chunk {
     // Hourly jobs, sibling scans and pending saves share immutable snapshots.
     pub storage: Arc<ChunkStorage>,
+    #[builder(default)]
     pub dirty: bool,
     /// Player removal offsets are server-side state, separate from wire storage.
+    #[builder(default)]
     pub env_offsets: Arc<BTreeMap<LocalIndex, EnvOffset>>,
+    /// Last save snapshot; live entities remain authoritative between saves.
+    #[builder(default)]
+    pub items: Vec<SavedItem>,
 }
 
 impl From<ChunkStorage> for Chunk {
     /// Freshly generated layers have no player history.
     fn from(storage: ChunkStorage) -> Self {
-        Self {
-            storage: Arc::new(storage),
-            dirty: false,
-            env_offsets: Arc::default(),
-        }
+        // Generated chunks start with empty offset and item snapshots.
+        Self::builder().storage(Arc::new(storage)).build()
     }
 }
 

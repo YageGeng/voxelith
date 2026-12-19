@@ -1,5 +1,5 @@
 mod queue;
-pub(crate) use queue::SaveQueue;
+pub(crate) use queue::{ModeOverride, SaveQueue, SavedPlayer};
 
 use std::{
     fs, io,
@@ -11,11 +11,22 @@ use bevy::{math::DVec3, prelude::Resource};
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, GameTime};
-use voxelith_core::{BlockRegistry, Chunk, ChunkPos};
+use voxelith_core::{
+    BlockRegistry, Chunk, ChunkPos, Content, GameMode, SavedInventory,
+};
 use voxelith_protocol::PlayerPose;
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
 use crate::{ServerConfig, ServerError};
+
+/// Preserve the optional override separately from the effective session mode.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlayerSave {
+    pub pose: PlayerPose,
+    pub game_mode: Option<GameMode>,
+    // Runtime IDs can change between sessions when packs are edited.
+    pub inventory: SavedInventory,
+}
 
 /// Immutable paths and identity shared with background chunk readers.
 #[derive(Resource, Clone, TypedBuilder)]
@@ -28,6 +39,7 @@ pub struct WorldSave {
     seed: i64,
     border: i32,
     calendar: CalendarConfig,
+    pub(crate) game_mode: GameMode,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, TypedBuilder)]
@@ -38,6 +50,9 @@ struct Metadata {
     border: i32,
     calendar: CalendarConfig,
     total_hours: f64,
+    // A v5 world may omit its default mode. The header still rejects v4.
+    #[serde(default)]
+    game_mode: GameMode,
 }
 
 // Read the version independently because other formats have different fields.
@@ -77,7 +92,9 @@ impl WorldSave {
         let dir = &config.world_dir;
         let path = dir.join("world.json");
         let bytes = Self::read(&path)?;
-        let (seed, border, calendar, time) = if let Some(bytes) = &bytes {
+        let (seed, border, calendar, game_mode, time) = if let Some(bytes) =
+            &bytes
+        {
             let Header { format_version } = serde_json::from_slice(bytes)
                 .map_err(|e| ServerError::at(&path, e))?;
             if format_version != i64::from(Chunk::SAVE_FORMAT) {
@@ -93,6 +110,7 @@ impl WorldSave {
                 meta.seed,
                 meta.border,
                 meta.calendar,
+                meta.game_mode,
                 GameTime {
                     total_hours: meta.total_hours,
                 },
@@ -102,6 +120,7 @@ impl WorldSave {
                 config.seed,
                 config.border,
                 CalendarConfig::default(),
+                GameMode::default(),
                 GameTime::NEW_WORLD,
             )
         };
@@ -119,6 +138,7 @@ impl WorldSave {
             .seed(seed)
             .border(border)
             .calendar(calendar)
+            .game_mode(game_mode)
             .build();
         if bytes.is_none() {
             fs::create_dir_all(dir).map_err(|e| ServerError::at(dir, e))?;
@@ -178,6 +198,7 @@ impl WorldSave {
             .seed(self.seed)
             .border(self.border)
             .calendar(self.calendar)
+            .game_mode(self.game_mode)
             .total_hours(time.total_hours)
             .build();
         Self::write_json(&self.dir.join("world.json"), &metadata)
@@ -203,7 +224,7 @@ impl WorldSave {
             .inspect_err(|e| tracing::error!("save failed: {e}"))
     }
 
-    /// Serialize metadata and poses before touching the temporary file.
+    /// Serialize metadata and player snapshots before touching the temporary file.
     fn write_json(
         path: &Path,
         value: &impl Serialize,
@@ -224,25 +245,25 @@ impl WorldSave {
     pub fn load_chunk(
         &self,
         pos: ChunkPos,
-        reg: &BlockRegistry,
+        content: &Content,
     ) -> Result<Option<Chunk>, ServerError> {
         let path = self.chunk_path(pos);
         Self::read(&path)?
             .map(|bytes| {
-                Chunk::from_saved_bytes(&bytes, reg)
+                Chunk::from_saved_bytes(&bytes, content)
                     .map_err(|e| ServerError::at(&path, e))
             })
             .transpose()
     }
 
-    /// Persist a snapshot using stable block codes instead of runtime IDs.
+    /// Persist a snapshot using stable block and item codes.
     pub fn save_chunk(
         &self,
         pos: ChunkPos,
         chunk: &Chunk,
-        reg: &BlockRegistry,
+        content: &Content,
     ) -> Result<(), ServerError> {
-        Self::write(&self.chunk_path(pos), &chunk.to_saved_bytes(reg))
+        Self::write(&self.chunk_path(pos), &chunk.to_saved_bytes(content))
     }
 
     /// Apply the same single-component whitelist on reads and writes.
@@ -259,11 +280,11 @@ impl WorldSave {
         Ok(self.dir.join("players").join(format!("{safe}.json")))
     }
 
-    /// Restore the full pose, distinguishing new players from unreadable saves.
+    /// Restore the full player snapshot, distinguishing new players from unreadable saves.
     pub fn load_player(
         &self,
         name: &str,
-    ) -> Result<Option<PlayerPose>, ServerError> {
+    ) -> Result<Option<PlayerSave>, ServerError> {
         let path = self.player_path(name)?;
         Self::read(&path)?
             .map(|bytes| {

@@ -1,18 +1,16 @@
 use bevy::{
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
-    input::mouse::AccumulatedMouseScroll,
     prelude::*,
     text::FontSource,
 };
 use voxelith_climate::{CalendarConfig, GameTime, Season};
-use voxelith_core::{BlockId, BlockRegistry};
 
 use crate::{
-    ClientSet,
-    boot::{ClientState, Registry},
+    ClientContent, ClientInventory, ClientSet, ClientState,
     chunks::{ClientChunks, WorldBounds},
     climate::{ClimateView, Form, WeatherSample},
     player::Motion,
+    ui::Slot,
 };
 
 pub struct HudPlugin;
@@ -26,7 +24,6 @@ impl Plugin for HudPlugin {
                 Update,
                 // Read the same clock and column snapshot as the sky.
                 (
-                    Hotbar::select,
                     DebugPanel::toggle,
                     // Format only after F3 has made the panel visible this frame.
                     DebugText::update
@@ -41,7 +38,7 @@ impl Plugin for HudPlugin {
 }
 
 #[derive(Component)]
-struct Hud;
+pub(crate) struct Hud;
 
 /// Marker for the debug text panel toggled by F3.
 #[derive(Component)]
@@ -54,86 +51,12 @@ struct DebugText;
 #[derive(Component)]
 struct SelectionPanel {
     timer: Timer,
+    // A slot may change item without a digit or wheel event.
+    last: Option<(u8, voxelith_core::ItemId)>,
 }
 
 #[derive(Component)]
 struct SelectionText;
-
-/// Keep the actual negotiated IDs so selection never reconstructs them.
-#[derive(Resource)]
-pub struct Hotbar {
-    index: usize,
-    blocks: Vec<BlockId>,
-}
-
-impl From<&BlockRegistry> for Hotbar {
-    /// Limit the negotiated non-air list to the available digit keys.
-    fn from(registry: &BlockRegistry) -> Self {
-        let blocks = registry
-            .iter()
-            .map(|(id, _)| id)
-            .filter(|&id| id != BlockId::AIR)
-            .take(Self::KEYS.len())
-            .collect();
-        Self { index: 0, blocks }
-    }
-}
-
-impl Hotbar {
-    const KEYS: [KeyCode; 9] = [
-        KeyCode::Digit1,
-        KeyCode::Digit2,
-        KeyCode::Digit3,
-        KeyCode::Digit4,
-        KeyCode::Digit5,
-        KeyCode::Digit6,
-        KeyCode::Digit7,
-        KeyCode::Digit8,
-        KeyCode::Digit9,
-    ];
-
-    /// Leave placement disabled for a registry containing only air.
-    pub fn selected(&self) -> Option<BlockId> {
-        self.blocks.get(self.index).copied()
-    }
-
-    /// Cycle within the available slots and refresh the label on selection.
-    fn select(
-        keys: Res<'_, ButtonInput<KeyCode>>,
-        scroll: Res<'_, AccumulatedMouseScroll>,
-        registry: Res<'_, Registry>,
-        mut bar: ResMut<'_, Self>,
-        mut text: Single<'_, '_, &mut Text, With<SelectionText>>,
-        mut panel: Single<'_, '_, (&mut SelectionPanel, &mut Visibility)>,
-    ) {
-        let count = bar.blocks.len();
-        if count == 0 {
-            return;
-        }
-        let previous = bar.index;
-        if let Some(index) = Self::KEYS
-            .iter()
-            .take(count)
-            .position(|&key| keys.just_pressed(key))
-        {
-            bar.index = index;
-        } else if scroll.delta.y > 0. {
-            bar.index = (bar.index + count - 1) % count;
-        } else if scroll.delta.y < 0. {
-            bar.index = (bar.index + 1) % count;
-        }
-        if bar.is_changed()
-            && let Some(def) = bar.selected().and_then(|id| registry.0.def(id))
-        {
-            text.0 = format!("[{}]  {}", bar.index + 1, def.code);
-        }
-        // Restart the fade timer only when the selected slot actually changes.
-        if bar.index != previous {
-            panel.0.timer.reset();
-            panel.1.set_if_neq(Visibility::Visible);
-        }
-    }
-}
 
 impl DebugPanel {
     /// Skip diagnostic and climate formatting while the debug panel is hidden.
@@ -161,17 +84,33 @@ impl SelectionPanel {
     /// Duration in seconds that the block-name label stays visible.
     const VISIBLE_SECONDS: f32 = 2.0;
 
-    /// Hide the block-name label once its visibility window expires.
+    /// Keep the existing transient label in sync with the predicted held item.
     fn update(
         time: Res<'_, Time>,
+        player: Res<'_, ClientInventory>,
+        content: Res<'_, ClientContent>,
+        mut text: Single<'_, '_, &mut Text, With<SelectionText>>,
         mut panel: Single<'_, '_, (&mut Self, &mut Visibility)>,
     ) {
-        panel.0.timer.tick(time.delta());
-        let finished = panel.0.timer.is_finished();
-        panel.1.set_if_neq(if finished {
-            Visibility::Hidden
+        let bar = &player.inventory;
+        let selected =
+            bar.selected_stack().map(|stack| (bar.selected, stack.item));
+        if panel.0.last != selected {
+            panel.0.last = selected;
+            panel.0.timer.reset();
+            if let Some((slot, item)) = selected
+                && let Some(def) = content.0.items.def(item)
+            {
+                text.0 = format!("[{}]  {}", (slot + 1) % 10, def.code);
+            }
         } else {
+            panel.0.timer.tick(time.delta());
+        }
+        let visible = selected.is_some() && !panel.0.timer.is_finished();
+        panel.1.set_if_neq(if visible {
             Visibility::Visible
+        } else {
+            Visibility::Hidden
         });
     }
 }
@@ -181,6 +120,7 @@ impl Hud {
     fn spawn(
         mut commands: Commands<'_, '_>,
         mut fonts: ResMut<'_, Assets<Font>>,
+        player: Res<'_, ClientInventory>,
     ) {
         // Bevy's default font lacks Chinese. Embed just the HUD glyphs as a fallback.
         let cjk = fonts.add(Font::from_bytes(
@@ -225,6 +165,7 @@ impl Hud {
                     ),
                     (
                         SelectionPanel {
+                            last: None,
                             timer: Timer::from_seconds(
                                 SelectionPanel::VISIBLE_SECONDS,
                                 TimerMode::Once,
@@ -232,7 +173,8 @@ impl Hud {
                         },
                         Node {
                             position_type: PositionType::Absolute,
-                            bottom: px(24),
+                            // Leave room for the ten-slot bar below the transient name.
+                            bottom: px(72),
                             padding: UiRect::axes(px(16), px(9)),
                             ..default()
                         },
@@ -247,6 +189,23 @@ impl Hud {
                 ],
             ))
             .with_children(|root| {
+                // Bind each frame to its negotiated inventory index, including digit zero.
+                root.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        bottom: px(16),
+                        column_gap: px(Slot::GAP),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.02, 0.04, 0.06, 0.65)),
+                ))
+                .with_children(|bar| {
+                    // HUD slots share the inventory layout but never opt into hit testing.
+                    for index in 0..player.inventory.hotbar.len() as u8 {
+                        Slot::Cell(voxelith_core::SlotRef::Hotbar(index))
+                            .spawn(bar);
+                    }
+                });
                 // Use pixel-aligned bars instead of relying on a font's plus sign metrics.
                 for (width, height, color) in [
                     (20, 4, Color::BLACK),
@@ -340,8 +299,9 @@ impl DebugText {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::input::mouse::AccumulatedMouseScroll;
     use std::{path::Path, time::Duration};
-    use voxelith_core::BlockRegistry;
+    use voxelith_core::{BlockRegistry, Content};
 
     /// Format dates, local seasons, precipitation phase and unavailable readings.
     #[test]
@@ -379,50 +339,65 @@ mod tests {
         );
     }
 
-    /// Slots follow server IDs and scrolling wraps even on a short registry.
+    impl SelectionPanel {
+        /// Populate the first and last slots to exercise ten-slot wraparound.
+        fn selection_app() -> App {
+            let content =
+                Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+                    .unwrap();
+            let mut player = ClientInventory::builder().mode(default()).build();
+            for (slot, code) in [(0, "base:granite"), (9, "base:bricks")] {
+                player.inventory.hotbar[slot] =
+                    Some(voxelith_core::ItemStack {
+                        item: content.items.id(code).unwrap(),
+                        count: 1,
+                        durability: None,
+                    });
+            }
+            let mut app = App::new();
+            app.insert_resource(player)
+                .insert_resource(ClientContent(content))
+                .add_message::<voxelith_protocol::InventoryRequest>()
+                .init_resource::<Time>()
+                .init_resource::<ButtonInput<KeyCode>>()
+                .init_resource::<AccumulatedMouseScroll>()
+                .init_resource::<Assets<Font>>()
+                .add_systems(Startup, Hud::spawn)
+                .add_systems(
+                    Update,
+                    (ClientInventory::hotkeys, SelectionPanel::update).chain(),
+                );
+            app
+        }
+    }
+
+    /// The label follows real inventory slots, including digit zero.
     #[test]
     fn hotbar_uses_server_order_and_wraps() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = BlockRegistry::load(root)
-            .unwrap()
-            .reordered(&[
-                "core:air".into(),
-                "base:granite".into(),
-                "base:bricks".into(),
-            ])
-            .unwrap();
-        let mut app = App::new();
-        app.insert_resource(Hotbar::from(&registry))
-            .insert_resource(Registry(registry))
-            .init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<AccumulatedMouseScroll>()
-            // The debug panel installs a bundled Chinese fallback.
-            .init_resource::<Assets<Font>>()
-            .add_systems(Startup, Hud::spawn)
-            .add_systems(Update, Hotbar::select);
+        let mut app = SelectionPanel::selection_app();
         app.update();
         let world = app.world_mut();
         let mut label = world.query_filtered::<&Text, With<SelectionText>>();
         assert_eq!(label.single(world).unwrap().0, "[1]  base:granite");
         world.resource_mut::<AccumulatedMouseScroll>().delta.y = 1.;
         app.update();
-        assert_eq!(label.single(app.world()).unwrap().0, "[2]  base:bricks");
+        assert_eq!(label.single(app.world()).unwrap().0, "[0]  base:bricks");
         app.world_mut()
             .resource_mut::<AccumulatedMouseScroll>()
             .delta
             .y = -1.;
         app.update();
         assert_eq!(
-            app.world().resource::<Hotbar>().selected(),
-            Some(BlockId(1))
+            app.world().resource::<ClientInventory>().inventory.selected,
+            0
         );
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::Digit2);
+            .press(KeyCode::Digit0);
         app.update();
         assert_eq!(
-            app.world().resource::<Hotbar>().selected(),
-            Some(BlockId(2))
+            app.world().resource::<ClientInventory>().inventory.selected,
+            9
         );
     }
 
@@ -431,6 +406,8 @@ mod tests {
     fn hud_hidden_until_f3() {
         let mut app = App::new();
         app.init_resource::<Assets<Font>>()
+            // The HUD now sizes its row from the actual player inventory.
+            .insert_resource(ClientInventory::builder().mode(default()).build())
             .init_resource::<ButtonInput<KeyCode>>()
             .add_systems(Startup, Hud::spawn)
             .add_systems(Update, DebugPanel::toggle);
@@ -457,21 +434,8 @@ mod tests {
     /// The block-name label stays visible for two seconds after selection.
     #[test]
     fn block_name_hides_after_two_seconds() {
-        let registry =
-            BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-                .unwrap();
-        let mut app = App::new();
-        app.insert_resource(Hotbar::from(&registry))
-            .insert_resource(Registry(registry))
-            .init_resource::<Time>()
-            .init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<AccumulatedMouseScroll>()
-            .init_resource::<Assets<Font>>()
-            .add_systems(Startup, Hud::spawn)
-            .add_systems(
-                Update,
-                (Hotbar::select, SelectionPanel::update).chain(),
-            );
+        // Use the same predicted selection path as the wraparound test.
+        let mut app = SelectionPanel::selection_app();
         app.update();
         let mut panel = app
             .world_mut()
@@ -479,7 +443,7 @@ mod tests {
         assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Visible);
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::Digit2);
+            .press(KeyCode::Digit0);
         app.update();
         assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Visible);
         app.world_mut()

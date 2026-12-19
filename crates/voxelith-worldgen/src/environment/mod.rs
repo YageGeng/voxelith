@@ -38,6 +38,7 @@ impl EnvironmentBlocks {
         for (slot, id) in snow.iter_mut().skip(1).zip(layers.snow_layers) {
             *slot = id;
         }
+        // Leaves support snow explicitly. Loose items are excluded as non-full cutouts.
         let leaves = rules.trees.species.iter().map(|s| s.leaves);
         for id in snow
             .into_iter()
@@ -301,13 +302,15 @@ mod tests {
     use super::*;
     use crate::WorldGenConfig;
     use std::path::Path;
+    use voxelith_core::Content;
     use voxelith_core::WorldBorder;
 
     /// The pack determines which cutouts support snow and which IDs represent overlays.
     #[test]
     fn environment_follows_resolved_palette() {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = BlockRegistry::load(root).unwrap();
+        // Start from a valid pack before removing a species.
+        let registry = Content::load(root).unwrap().blocks;
         let mut config = WorldGenConfig::load(root, &registry).unwrap();
         let removed = config.trees.species.pop().unwrap().leaves;
         let retained = config.trees.species[0].leaves;

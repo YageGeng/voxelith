@@ -1,5 +1,9 @@
 {
   "code": "snow",
+  "hardness": 0.5,
+  "tool": "shovel",
+  "tier": 0,
+  "drops": [],
   "solid": true,
   "textures": {
     "all": "block/snow"

@@ -3,13 +3,25 @@ use std::path::PathBuf;
 
 use typed_builder::TypedBuilder;
 
-use super::{BlockOverlay, BlockTint, Colormap, ContentError, RenderLayer};
+use super::{
+    BlockOverlay, BlockTint, Colormap, ContentError, DropEntry, RenderLayer,
+    ToolKind,
+};
 use crate::{Aabb, BlockId, BlockPos, BlockShape};
 
 #[derive(Debug, Clone, TypedBuilder)]
 pub struct BlockDef {
     pub code: String,
     pub solid: bool,
+    // Mining and drops use the same runtime IDs as the rest of the pack.
+    #[builder(default = 1.0)]
+    pub hardness: f32,
+    #[builder(default)]
+    pub tool: Option<ToolKind>,
+    #[builder(default)]
+    pub tier: u8,
+    #[builder(default)]
+    pub drops: Vec<DropEntry>,
     // Air uses the same geometry defaults but never emits collision boxes.
     #[builder(default)]
     pub shape: BlockShape,
@@ -37,7 +49,8 @@ pub struct BlockDef {
 #[derive(Debug, Clone, TypedBuilder)]
 #[builder(builder_method(vis = ""), builder_type(vis = ""))]
 pub struct BlockRegistry {
-    defs: Vec<BlockDef>,
+    // Content remaps drop IDs together with the negotiated item registry.
+    pub(super) defs: Vec<BlockDef>,
     ids: HashMap<String, BlockId>,
     // Block ID negotiation must leave local colormap indices intact.
     colormaps: Vec<Colormap>,
@@ -45,7 +58,7 @@ pub struct BlockRegistry {
 
 impl BlockRegistry {
     // Reserve one canonical code for the invisible block at ID zero.
-    const AIR: &str = "core:air";
+    pub(super) const AIR: &str = "core:air";
 
     /// Resolve shipped packs independently of the executable's working directory.
     pub const BUNDLED_CONTENT: &str =
@@ -66,6 +79,7 @@ impl BlockRegistry {
             0,
             BlockDef::builder()
                 .code(Self::AIR.into())
+                .hardness(-1.)
                 .solid(false)
                 // Air bypasses the pack's opaque cube default.
                 .light_opacity(0)

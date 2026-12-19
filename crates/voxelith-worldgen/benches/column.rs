@@ -2,13 +2,14 @@ use std::{hint::black_box, path::Path};
 
 use criterion::Criterion;
 use glam::IVec2;
-use voxelith_core::BlockRegistry;
+use voxelith_core::{BlockRegistry, Content};
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
 /// Cycle through more than 2048 columns so only the region cache stays warm.
 fn main() {
     let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-    let registry = BlockRegistry::load(root).expect("bundled blocks");
+    // Keep full pack validation outside the timed loop.
+    let registry = Content::load(root).expect("bundled blocks").blocks;
     let config =
         WorldGenConfig::load(root, &registry).expect("bundled terrain");
     let world =

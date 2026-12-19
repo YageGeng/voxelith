@@ -4,7 +4,7 @@ use bevy::{app::ScheduleRunnerPlugin, prelude::*, state::app::StatesPlugin};
 use bevy_replicon::prelude::RepliconPlugins;
 use thiserror::Error;
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockRegistry, ContentError, WorldBorder};
+use voxelith_core::{Content, ContentError, WorldBorder};
 use voxelith_protocol::{LocalEndpoint, LocalServerPlugin, ProtocolPlugin};
 use voxelith_worldgen::WorldGenError;
 
@@ -42,9 +42,10 @@ impl ServerConfig {
         self,
         transport: LocalEndpoint,
     ) -> Result<App, ServerError> {
-        let registry = Arc::new(BlockRegistry::load(&self.content_root)?);
+        // Keep all negotiated definitions together for inventory and terrain rules.
+        let registry = Arc::new(Content::load(&self.content_root)?);
         // Saved generation parameters take precedence without changing startup options.
-        let (save, time) = WorldSave::open_or_create(&self, &registry)?;
+        let (save, time) = WorldSave::open_or_create(&self, &registry.blocks)?;
         let spawn = save.spawn();
         tracing::info!("selected world spawn {spawn:?}");
         let mut app = App::new();
@@ -58,7 +59,7 @@ impl ServerConfig {
         // Both publication and hourly work must respect the saved calendar.
         .insert_resource(Environment::new(
             Arc::clone(&save.generator),
-            &registry,
+            &registry.blocks,
             save.calendar(),
             time,
         )?)

@@ -4,7 +4,7 @@ use glam::IVec2;
 use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
 use voxelith_core::{
     BlockId, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
-    ChunkStorage, EnvOffset, LocalIndex, WORLD_HEIGHT, WorldBorder,
+    ChunkStorage, Content, EnvOffset, LocalIndex, WORLD_HEIGHT, WorldBorder,
 };
 use voxelith_worldgen::{
     ColumnEnvironment, ColumnSurface, EnvironmentModel, Generator,
@@ -29,7 +29,8 @@ impl World {
     /// Keep synthetic surfaces independent of the bundled terrain configuration.
     fn new() -> Self {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = BlockRegistry::load(root).expect("blocks");
+        // Use the validated pack IDs for the surface palette.
+        let registry = Content::load(root).expect("blocks").blocks;
         let config = WorldGenConfig::load(root, &registry).expect("worldgen");
         let generator =
             Arc::new(Generator::new(42, WorldBorder::DEFAULT_RADIUS, config));
@@ -99,8 +100,9 @@ impl World {
 fn incomplete_environment_palette_is_rejected() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/environment/fixtures");
-    let registry =
-        BlockRegistry::load(&fixture).expect("partial surface blocks");
+    let registry = Content::load(&fixture)
+        .expect("partial surface blocks")
+        .blocks;
     assert!(matches!(
         EnvironmentModel::new(
             World::new().generator,
@@ -340,6 +342,29 @@ fn support_includes_leaves_excludes_slabs() {
     assert_eq!(surface.support[0], Some(159));
     assert_eq!(surface.support[1], Some(170));
     assert_eq!(surface.support[2], None);
+}
+
+/// Loose items leave the overlay target at the occupied cell, never above it.
+#[test]
+fn snow_skips_loose_item_cells() {
+    let world = World::new();
+    let surface = world.surface(&[
+        (0, 159, "base:granite"),
+        (0, 160, "base:loose-stones"),
+        (1, 159, "base:granite"),
+        (1, 160, "base:loose-sticks"),
+    ]);
+    assert_eq!(surface.support[..2], [Some(159); 2]);
+    for code in ["base:loose-stones", "base:loose-sticks"] {
+        // M2b writes only air and existing snow layers at support + 1.
+        assert!(
+            !world
+                .model
+                .blocks
+                .snow
+                .contains(&world.registry.id(code).unwrap())
+        );
+    }
 }
 
 /// Only exposed fresh water freezes, and breaking the ice cancels current potential.

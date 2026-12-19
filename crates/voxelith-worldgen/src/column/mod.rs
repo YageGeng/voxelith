@@ -90,6 +90,42 @@ impl<'a> ColumnPass<'a> {
         }
     }
 
+    /// Share world-space grid ownership and border clipping between trees and loose items.
+    pub(crate) fn jittered_sites(
+        &self,
+        spacing: i32,
+        channels: [u32; 2],
+    ) -> impl Iterator<Item = (IVec2, usize)> {
+        let rules = self.world.rules();
+        let min = self.origin;
+        let max = min + IVec2::splat(CHUNK_SIZE - 1);
+        let start = min.div_euclid(IVec2::splat(spacing));
+        let end = max.div_euclid(IVec2::splat(spacing));
+        (start.y..=end.y).flat_map(move |z| {
+            (start.x..=end.x).filter_map(move |x| {
+                // Wide intermediates keep even very large pack spacings in range.
+                let jitter = channels.map(|channel| {
+                    (rules.seed.hash(x.into(), 0, z.into(), channel)
+                        % u64::from(spacing.cast_unsigned()))
+                        as i64
+                });
+                let p = IVec2::new(x, z).as_i64vec2() * i64::from(spacing)
+                    + glam::I64Vec2::from_array(jitter);
+                if p.cmplt(min.as_i64vec2()).any()
+                    || p.cmpgt(max.as_i64vec2()).any()
+                {
+                    return None;
+                }
+                let p = p.as_ivec2();
+                let pos = BlockPos(IVec3::new(p.x, 0, p.y));
+                rules
+                    .border
+                    .contains_block(pos)
+                    .then(|| (p, pos.local().column()))
+            })
+        })
+    }
+
     /// Prepare each profile once so the lattice and local tests share blends.
     fn profiles(&self) -> Vec<Profile<'a>> {
         (0..COLUMN_CELLS)
@@ -214,6 +250,8 @@ impl<'a> ColumnPass<'a> {
         }
         // Resolve tree overlaps before packing, while all layers are directly writable.
         self.plant(&mut cells);
+        // Recheck real air after flooding and tree overhangs have been resolved.
+        self.scatter(&terrain.surfaces, &mut cells);
         let (chunks, _) = cells.as_chunks::<CELL_COUNT>();
         std::array::from_fn(|i| {
             chunks.get(i).map_or(
@@ -229,7 +267,7 @@ mod tests {
     use std::{collections::HashMap, path::Path};
 
     use glam::{DVec3, IVec3, Vec3Swizzles};
-    use voxelith_core::{Aabb, BlockPos, BlockRegistry};
+    use voxelith_core::{Aabb, BlockPos, BlockRegistry, Content};
 
     use super::*;
     use crate::{
@@ -249,7 +287,8 @@ mod tests {
         /// Control surface climate independently of the world seed and the ocean mask.
         fn load() -> Self {
             let path = Path::new(BlockRegistry::BUNDLED_CONTENT);
-            let registry = BlockRegistry::load(path).unwrap();
+            // Resolve tree IDs through the full content loader.
+            let registry = Content::load(path).unwrap().blocks;
             Self {
                 config: WorldGenConfig::load(path, &registry).unwrap(),
                 lone_root: None,
@@ -300,10 +339,88 @@ mod tests {
         }
     }
 
+    /// Compare each placement with the same terrain and trees before scattering.
+    #[test]
+    fn loose_items_deterministic_and_on_surface() {
+        let mut grove = Grove::load();
+        let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+            .unwrap()
+            .blocks;
+        let [stones, sticks] = ["base:loose-stones", "base:loose-sticks"]
+            .map(|code| registry.id(code).unwrap());
+        let ground = [
+            "soil-low",
+            "soil-medium",
+            "soil-high",
+            "soil-low-grass",
+            "soil-medium-grass",
+            "soil-high-grass",
+            "sand",
+            "gravel",
+        ]
+        .map(|name| registry.id(&format!("base:{name}")).unwrap());
+        // Cross a vertical chunk seam, then repeat on snow and submerged gravel.
+        let sea = voxelith_core::SEA_LEVEL;
+        for (forest, temperature, y, dry) in [
+            (1., 6., sea + CHUNK_SIZE - 1, true),
+            (0., 6., sea + CHUNK_SIZE - 1, true),
+            (1., -12., sea - 1, false),
+            (1., 6., sea - 2, false),
+        ] {
+            grove.surface.forest = forest;
+            grove.surface.temperature = temperature;
+            grove.surface.y = y;
+            let column = IVec2::NEG_ONE;
+            let generated = grove.world(1).generate_column(column);
+            assert!(generated == grove.world(1).generate_column(column));
+            let scatter = grove.config.layers.scatter.take();
+            let bare = grove.world(1).generate_column(column);
+            grove.config.layers.scatter = scatter;
+            let support = &bare[(y / CHUNK_SIZE).cast_unsigned() as usize];
+            let mut sites = std::collections::HashSet::new();
+            let mut found = [false; 2];
+            for (layer, (after, before)) in
+                generated.iter().zip(&bare).enumerate()
+            {
+                if after == before {
+                    continue;
+                }
+                for (index, (&id, &old)) in after
+                    .to_cells()
+                    .iter()
+                    .zip(before.to_cells().iter())
+                    .enumerate()
+                {
+                    if id == old {
+                        continue;
+                    }
+                    assert_eq!(old, BlockId::AIR);
+                    assert!(id == stones || id == sticks);
+                    found[usize::from(id == sticks)] = true;
+                    let height = layer as i32 * CHUNK_SIZE
+                        + (index / COLUMN_CELLS) as i32;
+                    assert_eq!(height, y + 1);
+                    let local = LocalIndex::from_column(
+                        index % COLUMN_CELLS,
+                        y.rem_euclid(CHUNK_SIZE) as u8,
+                    );
+                    assert!(ground.contains(&support.get(local)));
+                    let (x, _, z) = local.xyz();
+                    let p =
+                        column * CHUNK_SIZE + IVec2::new(x.into(), z.into());
+                    assert!(sites.insert(p.div_euclid(IVec2::splat(6))));
+                }
+            }
+            assert_eq!(found, [dry, dry && forest > 0.]);
+        }
+    }
+
     /// Compare each half against a single world-space rendering, including negative coordinates.
     #[test]
     fn tree_parts_match_across_column_border() {
-        let grove = Grove::load();
+        let mut grove = Grove::load();
+        // Isolate the tree rasterizer so the reference can still check every air cell.
+        grove.config.layers.scatter = None;
         for seed in 0..32 {
             let world = grove.world(seed);
             let mut roots = grove.roots(&world);
@@ -412,11 +529,11 @@ mod tests {
     fn trees_respect_climate() {
         let mut grove = Grove::load();
         // Identify the bundled pine by its resolved log, without retaining pack names.
-        let pine =
-            BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-                .unwrap()
-                .id("base:log-pine")
-                .unwrap();
+        let pine = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+            .unwrap()
+            .blocks
+            .id("base:log-pine")
+            .unwrap();
         grove.surface.temperature = 9.0;
         let roots = grove.roots(&grove.world(0));
         assert!(!roots.is_empty());

@@ -262,9 +262,10 @@ mod tests {
     #[test]
     fn bounded_density_matches_full_height() {
         use std::path::Path;
-        use voxelith_core::{BlockRegistry, WorldBorder};
+        use voxelith_core::{BlockRegistry, Content, WorldBorder};
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = BlockRegistry::load(root).unwrap();
+        // Use the validated block table before adjusting terrain settings.
+        let registry = Content::load(root).unwrap().blocks;
         let mut config = crate::WorldGenConfig::load(root, &registry).unwrap();
         for cover in [0., 0.6, 1.] {
             config.land_cover = cover;

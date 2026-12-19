@@ -2,14 +2,12 @@ use std::{collections::HashSet, fs, time::Duration};
 
 use bevy::prelude::*;
 use voxelith_climate::CalendarConfig;
-use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, Chunk, ChunkPos, LocalIndex,
-};
+use voxelith_core::{BlockId, BlockPos, Chunk, ChunkPos, Content, LocalIndex};
 use voxelith_protocol::{
-    BlockBatch, BlockChanged, ChunkData, EditAction, EditBlock,
-    PROTOCOL_VERSION, PlayerPose,
+    BlockBatch, BlockChanged, ChunkData, MiningTarget, PROTOCOL_VERSION,
+    PlaceBlock, PlayerPose,
 };
-use voxelith_server::{ChunkMap, WorldSave};
+use voxelith_server::{ChunkMap, PlayerSave, WorldSave};
 
 use super::harness::{Harness, TestWorld};
 
@@ -23,9 +21,11 @@ impl TestWorld {
     fn winter(shore: bool) -> Self {
         let mut world = Self::new();
         world.0.seed = 42;
-        let registry = BlockRegistry::load(&world.0.content_root)
-            .expect("load bundled blocks");
-        let (save, _) = WorldSave::open_or_create(&world.0, &registry)
+        // Match the block IDs assigned at server startup.
+        let content =
+            Content::load(&world.0.content_root).expect("load bundled blocks");
+        let registry = &content.blocks;
+        let (save, _) = WorldSave::open_or_create(&world.0, registry)
             .expect("create cold world");
         let mut meta = world.metadata();
         *meta.get_mut("total_hours").expect("world time") = Self::WINTER.into();
@@ -33,13 +33,17 @@ impl TestWorld {
         // Seed the player file directly so production writes always go through SaveQueue.
         fs::write(
             world.0.world_dir.join("players/Player0.json"),
-            serde_json::to_vec(&PlayerPose {
-                position: Self::SHORE
-                    .block(LocalIndex::new(3, 3, 2))
-                    .0
-                    .as_dvec3(),
-                yaw: 0.,
-                pitch: 0.,
+            serde_json::to_vec(&PlayerSave {
+                inventory: default(),
+                game_mode: None,
+                pose: PlayerPose {
+                    position: Self::SHORE
+                        .block(LocalIndex::new(3, 3, 2))
+                        .0
+                        .as_dvec3(),
+                    yaw: 0.,
+                    pitch: 0.,
+                },
             })
             .expect("serialize shore pose"),
         )
@@ -57,16 +61,19 @@ impl TestWorld {
                 (0, 0, "base:water-fresh"),
                 (1, 0, "base:water-fresh"),
                 (5, 5, "base:planks"),
+                // Leave two occupied overlay cells in the winter fixture.
+                (6, 1, "base:loose-stones"),
+                (7, 1, "base:loose-sticks"),
             ] {
                 layer.set_environment(
                     LocalIndex::new(x, y, 0),
                     registry.id(code).expect("shore block"),
                 );
             }
-            save.save_chunk(Self::SHORE, &layer, &registry)
+            save.save_chunk(Self::SHORE, &layer, &content)
                 .expect("save shoreline");
             for pos in ChunkPos::column_layers(Self::SHORE.0.xz()).skip(6) {
-                save.save_chunk(pos, &Chunk::uniform(BlockId::AIR), &registry)
+                save.save_chunk(pos, &Chunk::uniform(BlockId::AIR), &content)
                     .expect("clear upper layer");
             }
         }
@@ -106,9 +113,15 @@ impl Harness {
     }
 
     /// Drive a real player edit through the transport and await its acknowledgement.
-    fn shore_edit(&mut self, index: LocalIndex, action: EditAction) {
+    fn shore_edit(&mut self, index: LocalIndex, place: Option<BlockId>) {
         let pos = TestWorld::SHORE.block(index);
-        self.send(0, EditBlock { pos, action });
+        // Both v5 operations must reach the original overlay edit path.
+        if let Some(block) = place {
+            self.equip(0, block);
+            self.send(0, PlaceBlock { pos, slot: 0 });
+        } else {
+            self.send(0, MiningTarget(Some(pos)));
+        }
         self.pump_until(
             |h| {
                 h.received::<BlockChanged>(0)
@@ -162,7 +175,8 @@ fn published_column_has_snow_in_winter() {
         .storage;
     let block = storage.get(LocalIndex::new(2, 1, 0));
     assert!(
-        h.registry
+        h.content
+            .blocks
             .def(block)
             .unwrap()
             .code
@@ -213,7 +227,7 @@ fn unedited_chunks_not_saved_after_snowfall() {
     // Keep the high-altitude probe in the subscribed shore column.
     let mut pos = TestWorld::SHORE.origin();
     pos.0.y = 380;
-    h.stamp(pos, h.registry.id("base:granite").unwrap());
+    h.stamp(pos, h.content.blocks.id("base:granite").unwrap());
     let snow = BlockPos(pos.0 + IVec3::Y);
     h.stamp(snow, BlockId::AIR);
     h.pump(Harness::ticks(Duration::from_secs(120)));
@@ -245,17 +259,20 @@ fn rematerialised_after_reload_at_new_time() {
     let snow = LocalIndex::new(2, 1, 0);
     let lake = LocalIndex::new(0, 0, 0);
     assert_ne!(h.shore().get(snow), BlockId::AIR);
-    assert_eq!(h.shore().get(lake), h.registry.id("base:lake-ice").unwrap());
+    assert_eq!(
+        h.shore().get(lake),
+        h.content.blocks.id("base:lake-ice").unwrap()
+    );
     h.server
         .world()
         .resource::<WorldSave>()
-        .save_chunk(TestWorld::SHORE, h.shore(), &h.registry)
+        .save_chunk(TestWorld::SHORE, h.shore(), &h.content)
         .unwrap();
     let h = h.reopen_at(TestWorld::SUMMER);
     assert_eq!(h.shore().get(snow), BlockId::AIR);
     assert_eq!(
         h.shore().get(lake),
-        h.registry.id("base:water-fresh").unwrap()
+        h.content.blocks.id("base:water-fresh").unwrap()
     );
 }
 
@@ -264,7 +281,7 @@ fn rematerialised_after_reload_at_new_time() {
 fn snow_offset_persists_and_decays() {
     let mut h = Harness::at_lake(TestWorld::winter(true));
     let snow = LocalIndex::new(2, 1, 0);
-    h.shore_edit(snow, EditAction::Break);
+    h.shore_edit(snow, None);
     let offsets = std::sync::Arc::clone(&h.shore().env_offsets);
     assert!(offsets[&snow].snow > 0.);
     assert_eq!(offsets[&snow].year, 2);
@@ -274,7 +291,7 @@ fn snow_offset_persists_and_decays() {
             h.server
                 .world()
                 .resource::<WorldSave>()
-                .load_chunk(TestWorld::SHORE, &h.registry)
+                .load_chunk(TestWorld::SHORE, &h.content)
                 .unwrap()
                 .unwrap()
                 .env_offsets
@@ -294,7 +311,7 @@ fn snow_offset_persists_and_decays() {
 fn snow_offset_decay_persists_across_reload() {
     let mut h = Harness::at_lake(TestWorld::winter(true));
     let snow = LocalIndex::new(2, 1, 0);
-    h.shore_edit(snow, EditAction::Break);
+    h.shore_edit(snow, None);
     h.unload_shore();
     let mut h = h.reopen_at(TestWorld::SUMMER);
     assert!(h.shore().env_offsets.is_empty());
@@ -312,7 +329,7 @@ fn snow_offset_decay_persists_across_reload() {
 fn stale_offset_expires_after_a_year() {
     let mut h = Harness::at_lake(TestWorld::winter(true));
     let snow = LocalIndex::new(2, 1, 0);
-    h.shore_edit(snow, EditAction::Break);
+    h.shore_edit(snow, None);
     h.unload_shore();
     let h = h.reopen_at(
         TestWorld::WINTER + CalendarConfig::default().hours_per_year(),
@@ -331,8 +348,8 @@ fn stale_offset_expires_after_a_year() {
 fn broken_lake_ice_stays_water_until_refreeze() {
     let mut h = Harness::at_lake(TestWorld::winter(true));
     let lake = LocalIndex::new(0, 0, 0);
-    let water = h.registry.id("base:water-fresh").unwrap();
-    h.shore_edit(lake, EditAction::Break);
+    let water = h.content.blocks.id("base:water-fresh").unwrap();
+    h.shore_edit(lake, None);
     assert_eq!(h.shore().get(lake), water);
     assert!(h.shore().env_offsets[&lake].ice > 0.);
     h.snowfall();
@@ -342,12 +359,15 @@ fn broken_lake_ice_stays_water_until_refreeze() {
     h.server
         .world()
         .resource::<WorldSave>()
-        .save_chunk(TestWorld::SHORE, h.shore(), &h.registry)
+        .save_chunk(TestWorld::SHORE, h.shore(), &h.content)
         .unwrap();
     let h = h.reopen_at(
         TestWorld::WINTER + CalendarConfig::default().hours_per_year(),
     );
-    assert_eq!(h.shore().get(lake), h.registry.id("base:lake-ice").unwrap());
+    assert_eq!(
+        h.shore().get(lake),
+        h.content.blocks.id("base:lake-ice").unwrap()
+    );
 }
 
 /// A placement request at the snow cell must replace the overlay itself.
@@ -356,8 +376,8 @@ fn placing_on_snow_layer_replaces_it() {
     let mut h = Harness::at_lake(TestWorld::winter(true));
     let snow = LocalIndex::new(2, 1, 0);
     assert_ne!(h.shore().get(snow), BlockId::AIR);
-    let planks = h.registry.id("base:planks").unwrap();
-    h.shore_edit(snow, EditAction::Place(planks));
+    let planks = h.content.blocks.id("base:planks").unwrap();
+    h.shore_edit(snow, Some(planks));
     assert_eq!(h.shore().get(snow), planks);
 }
 
@@ -366,8 +386,8 @@ fn placing_on_snow_layer_replaces_it() {
 fn player_block_above_support_untouched() {
     let mut h = Harness::at_lake(TestWorld::winter(true));
     let slab = LocalIndex::new(4, 1, 0);
-    let planks = h.registry.id("base:slab-planks").unwrap();
-    h.shore_edit(slab, EditAction::Place(planks));
+    let planks = h.content.blocks.id("base:slab-planks").unwrap();
+    h.shore_edit(slab, Some(planks));
     assert_eq!(h.shore().get(slab), planks);
     h.snowfall();
     assert_eq!(h.shore().get(slab), planks);
@@ -380,11 +400,30 @@ fn snow_lands_on_roof_not_under_it() {
     let h = Harness::at_lake(TestWorld::winter(true));
     let roof = h.shore().get(LocalIndex::new(5, 6, 0));
     assert!(
-        h.registry
+        h.content
+            .blocks
             .def(roof)
             .unwrap()
             .code
             .starts_with("base:snow-layer-")
     );
     assert_eq!(h.shore().get(LocalIndex::new(5, 1, 0)), BlockId::AIR);
+}
+
+/// Verify the published and refreshed overlays preserve both kinds of scatter.
+#[test]
+fn snow_skips_loose_item_cells() {
+    let mut h = Harness::at_lake(TestWorld::winter(true));
+    for hourly in [false, true] {
+        if hourly {
+            h.snowfall();
+        }
+        for (x, code) in [(6, "base:loose-stones"), (7, "base:loose-sticks")] {
+            assert_eq!(
+                h.shore().get(LocalIndex::new(x, 1, 0)),
+                h.content.blocks.id(code).unwrap()
+            );
+            assert_eq!(h.shore().get(LocalIndex::new(x, 2, 0)), BlockId::AIR);
+        }
+    }
 }

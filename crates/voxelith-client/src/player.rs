@@ -280,7 +280,9 @@ impl Motion {
             motion.pose.position = correction.position;
             motion.vertical_speed = 0.;
         }
-        if cursor.grab_mode != CursorGrabMode::Locked
+        // Input sampling precedes Update, where the inventory releases capture.
+        if keys.just_pressed(crate::InventoryScreen::KEY)
+            || cursor.grab_mode != CursorGrabMode::Locked
             || keys.pressed(KeyCode::Escape)
         {
             *input = default();
@@ -393,11 +395,11 @@ impl Motion {
 mod tests {
     use super::*;
     use crate::{
-        boot::Registry,
+        ClientContent,
         chunks::{ClientChunks, WorldBounds},
     };
     use std::path::Path;
-    use voxelith_core::{BlockId, BlockRegistry, ChunkStorage};
+    use voxelith_core::{BlockId, BlockRegistry, ChunkStorage, Content};
 
     /// Verify the projection on the gameplay camera after spawning it.
     #[test]
@@ -570,7 +572,8 @@ mod tests {
             })
             .init_resource::<LastSent>()
             .init_resource::<MoveInput>()
-            .insert_resource(Registry(BlockRegistry::load(root).unwrap()))
+            // Use the block table produced by normal client startup.
+            .insert_resource(ClientContent(Content::load(root).unwrap()))
             .insert_resource(time)
             .insert_resource(Motion::from(PlayerPose {
                 position: start,
@@ -597,10 +600,10 @@ mod tests {
     impl Pool {
         /// Keep the player in a single layer while exercising boundary and fluid queries.
         fn new(block: &str, direction: DVec3) -> Self {
-            let registry =
-                BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+            let content =
+                Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
                     .unwrap();
-            let id = registry.id(block).unwrap();
+            let id = content.blocks.id(block).unwrap();
             let mut chunks = ClientChunks::default();
             chunks.0.insert(
                 ChunkPos(IVec3::ZERO),
@@ -610,7 +613,7 @@ mod tests {
             time.advance_by(time.timestep());
             let mut app = App::new();
             app.insert_resource(chunks)
-                .insert_resource(Registry(registry))
+                .insert_resource(ClientContent(content))
                 .insert_resource(WorldBounds {
                     view_radius: 1,
                     border: voxelith_core::WorldBorder(10),
@@ -672,8 +675,9 @@ mod tests {
         let mut pool = Pool::new("core:air", DVec3::Y);
         let world = pool.0.world_mut();
         let water = world
-            .resource::<Registry>()
+            .resource::<ClientContent>()
             .0
+            .blocks
             .id("base:water-fresh")
             .unwrap();
         let pos = BlockPos(IVec3::new(7, 8, 7));

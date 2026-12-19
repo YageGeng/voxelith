@@ -8,7 +8,7 @@ use voxelith_core::{BlockId, BlockPos, ChunkPos, ChunkStorage};
 use voxelith_light::{BlockSource, SkyLight};
 
 use crate::{
-    boot::Registry,
+    ClientContent,
     chunks::{ChunkChanges, ClientChunks},
 };
 
@@ -40,10 +40,10 @@ impl ClientLight {
     /// Build the tables only after the server has assigned block IDs.
     pub(crate) fn install(
         mut commands: Commands<'_, '_>,
-        registry: Res<'_, Registry>,
+        content: Res<'_, ClientContent>,
     ) {
         commands.insert_resource(Self {
-            sky: SkyLight::new((&registry.0).into()),
+            sky: SkyLight::new((&content.0.blocks).into()),
             ready: VecDeque::new(),
             edits: Vec::new(),
         });

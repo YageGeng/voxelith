@@ -18,7 +18,10 @@ serde_json = { workspace = true }
 serde_path_to_error = { workspace = true }
 
 # Infrastructure
+# Use the caller's seeded generator for reproducible drop rolls.
+fastrand = { workspace = true }
 thiserror = { workspace = true }
+tracing = { workspace = true }
 typed-builder = { workspace = true }
 
 [dev-dependencies]

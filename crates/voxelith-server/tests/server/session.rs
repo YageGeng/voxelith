@@ -19,7 +19,10 @@ fn hello_gets_welcome() {
     assert_eq!(
         h.received::<Welcome>(0),
         [Welcome::builder()
-            .block_codes(h.registry.codes())
+            .block_codes(h.content.blocks.codes())
+            // Item IDs start at one and skip air.
+            .item_codes(h.content.items.codes())
+            .game_mode(default())
             // A first join receives the initial calendar before the first active tick.
             .pose(PlayerPose { position: h.spawn, yaw: 0., pitch: 0. })
             .calendar(default())
@@ -44,8 +47,8 @@ fn hello_gets_welcome() {
 #[test]
 fn wrong_protocol_rejected() {
     let mut h = Harness::connected(2);
-    // Version 3 lacks environmental batches.
-    h.hello(0, 3);
+    // Version 4 still supplies a block ID for placement.
+    h.hello(0, 4);
     h.hello(1, PROTOCOL_VERSION);
     h.pump(3);
     assert!(

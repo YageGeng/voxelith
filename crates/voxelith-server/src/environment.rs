@@ -339,6 +339,7 @@ impl Environment {
 mod tests {
     use super::*;
     use std::path::Path;
+    use voxelith_core::Content;
     use voxelith_core::WorldBorder;
     use voxelith_worldgen::WorldGenConfig;
 
@@ -353,7 +354,8 @@ mod tests {
         /// Prepare a winter roof spanning a chunk seam above two editable cells.
         fn new() -> Self {
             let path = Path::new(BlockRegistry::BUNDLED_CONTENT);
-            let registry = BlockRegistry::load(path).unwrap();
+            // Resolve the test palette through the server startup loader.
+            let registry = Content::load(path).unwrap().blocks;
             let config = WorldGenConfig::load(path, &registry).unwrap();
             let generator = Arc::new(Generator::new(
                 42,

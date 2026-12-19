@@ -1,5 +1,9 @@
 {
   "code": "log-pine",
+  "hardness": 3.0,
+  "tool": "axe",
+  "tier": 0,
+  "drops": [{"item": "log-pine", "count": [1, 1], "chance": 1.0}],
   "solid": true,
   "textures": {
     "all": "block/log_pine_side",

@@ -13,7 +13,8 @@ use voxelith_client::{
 };
 use voxelith_climate::{CalendarConfig, GameTime, Latitude};
 use voxelith_core::{
-    BlockId, BlockRegistry, COLUMN_CELLS, ChunkPos, ChunkStorage, LocalIndex,
+    BlockId, BlockRegistry, COLUMN_CELLS, ChunkPos, ChunkStorage, Content,
+    LocalIndex,
 };
 use voxelith_protocol::{
     ChunkData, ColumnClimate, Hello, LocalEndpoint, LocalTransport,
@@ -35,11 +36,17 @@ impl Harness {
     };
 
     /// Use the small layer pack for geometry, lighting and message tests.
-    pub(crate) fn layers() -> BlockRegistry {
+    pub(crate) fn layer_content() -> Content {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../voxelith-core/tests/content/fixtures/layers");
-        BlockRegistry::load(&root)
-            .expect("load layer fixture")
+        // Load the whole fixture before negotiating the client block table.
+        Content::load(&root).expect("load layer fixture")
+    }
+
+    /// Keep the wire order different from the local pack to exercise negotiation.
+    pub(crate) fn layers() -> BlockRegistry {
+        Self::layer_content()
+            .blocks
             .reordered(&[
                 "core:air".into(),
                 "test:rock".into(),
@@ -61,7 +68,7 @@ impl Harness {
     }
 
     /// Provide CPU asset stores in place of the window and GPU.
-    pub(crate) fn connect(local: BlockRegistry) -> Self {
+    pub(crate) fn connect(local: Content) -> Self {
         let Self(mut app, _) = Self::base();
         app.init_resource::<Assets<Image>>()
             .init_resource::<Assets<Mesh>>()
@@ -73,7 +80,10 @@ impl Harness {
             .init_resource::<AccumulatedMouseScroll>()
             .init_resource::<AccumulatedMouseMotion>()
             .add_plugins((SkyCyclePlugin, SessionPlugin));
-        app.world_mut().spawn(CursorOptions::default());
+        // Pointer capture reads the same window and button state as the real client.
+        app.init_resource::<ButtonInput<MouseButton>>();
+        app.world_mut()
+            .spawn((Window::default(), CursorOptions::default()));
         let (server, client) = LocalTransport::pair();
         ClientSession::new(
             local,
@@ -101,11 +111,26 @@ impl Harness {
 
     /// Apply the real handshake and leave the first gameplay frame to the caller.
     pub(crate) fn bundled(codes: Option<Vec<String>>) -> Self {
-        let local =
-            BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-                .expect("load bundled content");
+        let local = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+            .expect("load bundled content");
+        // A subset Welcome must retain the same prefix in both tables.
+        let blocks = codes.unwrap_or_else(|| local.blocks.codes());
+        let items = blocks
+            .iter()
+            .skip(1)
+            .cloned()
+            .chain(
+                local
+                    .items
+                    .iter()
+                    .filter(|(_, def)| def.block.is_none())
+                    .map(|(_, def)| def.code.clone()),
+            )
+            .collect();
         let welcome = Welcome::builder()
-            .block_codes(codes.unwrap_or_else(|| local.codes()))
+            .item_codes(items)
+            .game_mode(default())
+            .block_codes(blocks)
             .pose(Self::POSE)
             .calendar(CalendarConfig {
                 minutes_per_day: 24.,
@@ -123,6 +148,9 @@ impl Harness {
     /// Describe the layer fixture at noon with the camera at the origin.
     pub(crate) fn welcome(local: &BlockRegistry) -> Welcome {
         Welcome::builder()
+            // Air has no item in this block-only pack.
+            .item_codes(local.codes().into_iter().skip(1).collect())
+            .game_mode(default())
             .block_codes(local.codes())
             .pose(PlayerPose {
                 position: DVec3::ZERO,
@@ -142,7 +170,7 @@ impl Harness {
     pub(crate) fn new() -> Self {
         let local = Self::layers();
         let welcome = Self::welcome(&local);
-        Self::connect(local).admit(welcome)
+        Self::connect(Self::layer_content()).admit(welcome)
     }
 
     /// Supply the missing layers needed for lighting without replacing loaded data.

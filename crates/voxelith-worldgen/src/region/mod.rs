@@ -233,7 +233,7 @@ mod tests {
     use crate::{Generator, WorldGenConfig, config::ClimateRange};
     use std::path::Path;
     use std::thread;
-    use voxelith_core::BlockRegistry;
+    use voxelith_core::Content;
 
     struct Fixture(WorldGenConfig);
 
@@ -242,7 +242,8 @@ mod tests {
         fn load() -> Self {
             let root = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/config/fixtures/valid");
-            let registry = BlockRegistry::load(&root).unwrap();
+            // Resolve the fixture palette before constructing the generator.
+            let registry = Content::load(&root).unwrap().blocks;
             Self(WorldGenConfig::load(&root, &registry).unwrap())
         }
 

@@ -5,8 +5,8 @@ use std::path::Path;
 
 use voxelith_core::{
     Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, Chunk, ChunkStorage,
-    CodecError, ContentError, Face, LocalIndex, RenderLayer, ShapeBox,
-    TintSample,
+    CodecError, Content, ContentError, DropEntry, Face, Ingredient, ItemId,
+    LocalIndex, RecipeShape, RenderLayer, ShapeBox, TintSample, ToolKind,
 };
 
 /// Resolve both shipped and intentionally invalid packs from this crate.
@@ -33,17 +33,41 @@ impl Fixtures {
         dir
     }
 
+    /// Build a tiny pack with one block and artwork for standalone items.
+    fn crafting() -> tempfile::TempDir {
+        let dir = Self::pack();
+        let pack = dir.path().join("test");
+        for subdir in ["blocks", "textures", "items", "recipes"] {
+            std::fs::create_dir(pack.join(subdir))
+                .expect("create crafting fixture");
+        }
+        std::fs::write(pack.join("textures/rock.png"), [])
+            .expect("create crafting fixture");
+        std::fs::write(
+            pack.join("blocks/rock.json"),
+            r#"{"code":"andesite","solid":true,"textures":{"all":"rock"}}"#,
+        )
+        .expect("create crafting fixture");
+        std::fs::write(
+            pack.join("items/axe.json"),
+            r#"{"code":"axe","texture":"rock",
+                "tool":{"kind":"axe","tier":2,"speed":3,"durability":5}}"#,
+        )
+        .expect("write tool fixture");
+        dir
+    }
+
     /// Load the shipped pack independently of the caller's working directory.
     fn base() -> BlockRegistry {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        BlockRegistry::load(root).expect("load base pack")
+        Content::load(root).expect("load base pack").blocks
     }
 
     /// Resolve fixture paths consistently for valid and malformed packs.
     fn load(name: &str) -> Result<BlockRegistry, ContentError> {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/content/fixtures");
-        BlockRegistry::load(&fixtures.join(name))
+        Content::load(&fixtures.join(name)).map(|content| content.blocks)
     }
 
     /// Exercise malformed packs through the same directory loader as real assets.
@@ -56,7 +80,8 @@ impl Fixtures {
 #[test]
 fn loads_base_pack() {
     let reg = Fixtures::base();
-    assert_eq!(reg.len(), 39);
+    // Include both loose ground blocks in the ordered table.
+    assert_eq!(reg.len(), 41);
     assert_eq!(
         reg.codes(),
         [
@@ -76,6 +101,8 @@ fn loads_base_pack() {
             "base:log-birch",
             "base:log-oak",
             "base:log-pine",
+            "base:loose-sticks",
+            "base:loose-stones",
             "base:planks",
             "base:sand",
             "base:sandstone",
@@ -193,7 +220,7 @@ fn unknown_render_rejected() {
 #[test]
 fn duplicate_code_rejected() {
     assert!(matches!(Fixtures::error("duplicate_code"),
-        ContentError::DuplicateCode(code) if code == "test:rock"));
+        ContentError::Invalid { path, reason, .. } if path == "code" && reason.contains("test:rock")));
 }
 
 /// Reject a reference to a PNG that does not exist.
@@ -253,12 +280,15 @@ fn reordered_follows_server() {
 /// Both storage variants must survive registry changes without persisting runtime IDs.
 #[test]
 fn saved_chunk_roundtrip() {
-    let reg = Fixtures::base();
-    let granite = reg.id("base:granite").unwrap();
-    let mut codes = reg.codes();
+    let content =
+        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let granite = content.blocks.id("base:granite").unwrap();
+    let mut codes = content.blocks.codes();
     codes[1..].reverse();
-    let reversed = reg.reordered(&codes).unwrap();
-    let partial = reg.reordered(&codes[..1]).unwrap();
+    let mut items = content.items.codes();
+    items[..codes.len() - 1].reverse();
+    let reversed = content.reordered(&codes, &items).unwrap();
+    let partial = content.reordered(&codes[..1], &[]).unwrap();
     let uniform = ChunkStorage::Uniform(granite);
     let mut mixed = uniform.clone();
     mixed.set(LocalIndex(32767), BlockId::AIR);
@@ -287,16 +317,16 @@ fn saved_chunk_roundtrip() {
                 year: 17,
             },
         );
-        let bytes = chunk.to_saved_bytes(&reg);
+        let bytes = chunk.to_saved_bytes(&content);
         assert_eq!(
-            *Chunk::from_saved_bytes(&bytes, &reg).unwrap().storage,
+            *Chunk::from_saved_bytes(&bytes, &content).unwrap().storage,
             storage
         );
         let restored = Chunk::from_saved_bytes(&bytes, &reversed).unwrap();
         assert_eq!(restored.env_offsets, chunk.env_offsets);
         assert_eq!(
             restored.get(LocalIndex(0)),
-            reversed.id("base:granite").unwrap()
+            reversed.blocks.id("base:granite").unwrap()
         );
         assert!(matches!(Chunk::from_saved_bytes(&bytes, &partial),
             Err(CodecError::UnknownCode(code)) if code == "base:granite"));
@@ -306,7 +336,8 @@ fn saved_chunk_roundtrip() {
 /// Construct malformed postcard payloads independently of the save encoder.
 #[test]
 fn corrupt_saved_chunk_rejected() {
-    let reg = Fixtures::base();
+    let content =
+        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
     let mut invalid_last = vec![0u64; 2048];
     invalid_last[2047] = 1 << 60;
     for (bits, count, words) in [
@@ -335,10 +366,12 @@ fn corrupt_saved_chunk_rejected() {
             bits,
             words,
             0u8,
+            // Include the v5 item list so validation reaches the malformed palette.
+            0u8,
         ))
         .unwrap();
         assert!(matches!(
-            Chunk::from_saved_bytes(&bytes, &reg),
+            Chunk::from_saved_bytes(&bytes, &content),
             Err(CodecError::Corrupt(_))
         ));
     }
@@ -346,12 +379,52 @@ fn corrupt_saved_chunk_rejected() {
         0u8,
         "core:air",
         vec![(u16::MAX, voxelith_core::EnvOffset::default())],
+        // Keep the offset as the only malformed field in the v5 fixture.
+        0u8,
     ))
     .unwrap();
     assert!(matches!(
-        Chunk::from_saved_bytes(&bytes, &reg),
+        Chunk::from_saved_bytes(&bytes, &content),
         Err(CodecError::Decode(_))
     ));
+}
+
+/// A reordered item must retain wear, and removed codes must not erase other drops.
+#[test]
+fn saved_items_survive_content_reorder() {
+    use voxelith_core::{ItemStack, SavedItem};
+    let content =
+        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let blocks = content.blocks.codes();
+    let mut codes = content.items.codes();
+    let mut chunk = Chunk::uniform(BlockId::AIR);
+    for (code, durability) in
+        [("base:stone-pickaxe", Some(17)), ("base:stick", None)]
+    {
+        chunk.items.push(SavedItem {
+            pos: glam::DVec3::Y,
+            stack: ItemStack {
+                item: content.items.id(code).unwrap(),
+                count: 1,
+                durability,
+            },
+            age: 4.,
+        });
+    }
+    let bytes = chunk.to_saved_bytes(&content);
+    codes[blocks.len() - 1..].reverse();
+    codes.retain(|code| code != "base:stick");
+    let reordered = content.reordered(&blocks, &codes).unwrap();
+    let item = reordered.items.id("base:stone-pickaxe").unwrap();
+    assert_ne!(item, chunk.items[0].stack.item);
+    chunk.items[0].stack.item = item;
+    let restored = Chunk::from_saved_bytes(&bytes, &reordered).unwrap();
+    assert_eq!(restored.items, chunk.items[..1]);
+
+    codes.push("test:missing".into());
+    assert!(
+        matches!(content.reordered(&blocks, &codes), Err(ContentError::MissingItems(missing)) if missing == ["test:missing"])
+    );
 }
 
 /// An omitted shape defaults to one unit collision box.
@@ -569,7 +642,7 @@ fn temperature_stops_validation() {
         let stops: Vec<_> = temps.iter().map(|t| (t, "#112233")).collect();
         let json = serde_json::json!({"temperature_stops": stops});
         std::fs::write(maps.join("bad.json"), json.to_string()).unwrap();
-        let error = BlockRegistry::load(dir.path()).unwrap_err().to_string();
+        let error = Content::load(dir.path()).unwrap_err().to_string();
         assert!(
             error.contains("bad.json") && error.contains("temperature_stops"),
             "{error}"
@@ -605,7 +678,7 @@ fn fluids_share_one_texture() {
         )
         .unwrap();
     }
-    let error = BlockRegistry::load(dir.path()).unwrap_err().to_string();
+    let error = Content::load(dir.path()).unwrap_err().to_string();
     assert!(
         error.contains("b.json") && error.contains("textures.all"),
         "{error}"
@@ -616,7 +689,7 @@ fn fluids_share_one_texture() {
     });
     std::fs::write(pack.join("blocks/b.json"), override_face.to_string())
         .unwrap();
-    let error = BlockRegistry::load(dir.path()).unwrap_err().to_string();
+    let error = Content::load(dir.path()).unwrap_err().to_string();
     assert!(
         error.contains("b.json") && error.contains("textures.west"),
         "{error}"
@@ -655,4 +728,264 @@ fn water_blocks_tinted_by_water_colormap() {
         tint.colormap
     });
     assert_eq!(fresh, salt);
+}
+
+/// Block items share the block prefix but air has no usable item.
+#[test]
+fn item_and_block_codes_share_namespace() {
+    let content =
+        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let items = &content.items;
+    assert_eq!(items.def(ItemId(3)).unwrap().block, Some(BlockId(3)));
+    assert!(items.def(ItemId(0)).is_none());
+    assert!(items.id("core:air").is_none());
+    assert_eq!(items.len(), content.blocks.len() - 1 + 6);
+    for (id, block) in content.blocks.iter().skip(1) {
+        let item = items.id(&block.code).unwrap();
+        assert_eq!(items.def(item).unwrap().block, Some(id));
+        assert_eq!(
+            items.def(item).unwrap().texture,
+            block.textures[Face::North as usize]
+        );
+    }
+    let dir = Fixtures::crafting();
+    std::fs::write(
+        dir.path().join("test/items/duplicate.json"),
+        r#"{"code":"andesite","texture":"rock"}"#,
+    )
+    .unwrap();
+    let error = Content::load(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("duplicate.json")
+            && error.contains("code")
+            && error.contains("test:andesite"),
+        "{error}"
+    );
+}
+
+/// Distinguish omitted drops from explicit empty tables and named yields.
+#[test]
+fn block_mining_fields_and_defaults() {
+    let content =
+        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let block = |name| {
+        content
+            .blocks
+            .def(content.blocks.id(name).unwrap())
+            .unwrap()
+    };
+    let granite = block("base:granite");
+    assert_eq!(
+        (granite.hardness, granite.tool, granite.tier),
+        (6., Some(ToolKind::Pickaxe), 1)
+    );
+    assert_eq!(
+        granite.drops,
+        [DropEntry::builder()
+            .item(content.items.id("base:stone").unwrap())
+            .count(2..=4)
+            .chance(1.)
+            .build()]
+    );
+    assert!(block("base:water-fresh").hardness < 0.);
+    assert!(block("base:lake-ice").drops.is_empty());
+    for code in ["base:loose-sticks", "base:loose-stones"] {
+        let loose = block(code);
+        assert!(!loose.solid && loose.replaceable && !loose.shape.is_full());
+        assert_eq!(loose.hardness, 0.);
+        assert_eq!(loose.drops[0].count, 1..=2);
+    }
+    let dir = Fixtures::crafting();
+    let content = Content::load(dir.path()).unwrap();
+    let rock = content.blocks.def(BlockId(1)).unwrap();
+    assert_eq!((rock.hardness, rock.tool, rock.tier), (1., None, 0));
+    assert_eq!(
+        rock.drops,
+        [DropEntry::builder()
+            .item(ItemId(1))
+            .count(1..=1)
+            .chance(1.)
+            .build()]
+    );
+    // Drop references are resolved after registration but retain their source.
+    std::fs::write(
+        dir.path().join("test/blocks/rock.json"),
+        r#"{"code":"rock","solid":true,"textures":{"all":"rock"},
+            "drops":[{"item":"unknown","count":[1,2],"chance":1}]}"#,
+    )
+    .unwrap();
+    let error = Content::load(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("rock.json") && error.contains("drops[0].item"),
+        "{error}"
+    );
+}
+
+/// An explicit stack limit cannot turn a tool into a stackable item.
+#[test]
+fn tool_items_require_stack_one() {
+    let dir = Fixtures::crafting();
+    let items = Content::load(dir.path()).unwrap().items;
+    assert_eq!(
+        items.def(items.id("test:axe").unwrap()).unwrap().max_stack,
+        1
+    );
+    assert_eq!(items.def(ItemId(1)).unwrap().max_stack, 64);
+    // Reject explicit limits instead of silently rewriting the source data.
+    let file = dir.path().join("test/items/axe.json");
+    let mut axe: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    for limit in [0, 23] {
+        axe["max_stack"] = limit.into();
+        std::fs::write(&file, axe.to_string()).unwrap();
+        assert!(
+            matches!(Content::load(dir.path()), Err(ContentError::Invalid {path, ..}) if path == "max_stack")
+        );
+    }
+    let items = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+        .unwrap()
+        .items;
+    for (code, kind, speed, durability) in [
+        ("base:stone-pickaxe", ToolKind::Pickaxe, 3., 100),
+        ("base:stone-axe", ToolKind::Axe, 3., 80),
+        ("base:stone-shovel", ToolKind::Shovel, 3., 80),
+        ("base:stone-knife", ToolKind::Knife, 2., 50),
+    ] {
+        let item = items.def(items.id(code).unwrap()).unwrap();
+        let tool = item.tool.unwrap();
+        assert_eq!(item.max_stack, 1);
+        assert_eq!(
+            (tool.kind, tool.tier, tool.speed, tool.durability),
+            (kind, 1, speed, durability)
+        );
+    }
+}
+
+/// A tool is usable immediately when rolled, before any inventory handles it.
+#[test]
+fn tool_drops_roll_with_full_durability() {
+    let dir = Fixtures::crafting();
+    std::fs::write(
+        dir.path().join("test/blocks/rock.json"),
+        r#"{"code":"rock","solid":true,"textures":{"all":"rock"},
+            "drops":[{"item":"axe","count":[1,1],"chance":1}]}"#,
+    )
+    .unwrap();
+    let content = Content::load(dir.path()).unwrap();
+    let drop = &content.blocks.def(BlockId(1)).unwrap().drops[0];
+    let stack = drop.roll(&mut fastrand::Rng::with_seed(0)).unwrap();
+    assert_eq!(stack.item, content.items.id("test:axe").unwrap());
+    assert_eq!(stack.durability, Some(5));
+}
+
+/// Reject translated patterns, reordered multisets and overlapping tool predicates.
+#[test]
+fn ambiguous_recipes_rejected_at_load() {
+    let dir = Fixtures::crafting();
+    let recipes = dir.path().join("test/recipes");
+    let loose = r#""ingredients":["andesite",{"tool":"axe"}]"#;
+    let shaped = r#""shape":[" A "," R "],"keys":{"A":"axe","R":"andesite"}"#;
+    for (first, second) in [
+        (loose, r#""ingredients":[{"tool":"axe"},"andesite"]"#),
+        (loose, shaped),
+        (
+            shaped,
+            r#""shape":["  ","T ","S "],"keys":{"T":{"tool":"axe"},"S":"andesite"}"#,
+        ),
+    ] {
+        for (name, body) in [("first", first), ("second", second)] {
+            std::fs::write(
+                recipes.join(format!("{name}.json")),
+                format!(
+                    r#"{{{body},"output":{{"item":"andesite","count":1}}}}"#
+                ),
+            )
+            .unwrap();
+        }
+        let error = Content::load(dir.path()).unwrap_err().to_string();
+        assert!(
+            error.contains("first.json") && error.contains("second.json"),
+            "{error}"
+        );
+    }
+    // A malformed recipe must identify its own key before overlap checking.
+    for (bad, key) in [
+        (r#""shape":["AAAA"],"keys":{"A":"axe"}"#, "shape[0]"),
+        (r#""shape":["A"],"keys":{"A":"missing"}"#, "keys.A"),
+        (r#""ingredients":["unknown"]"#, "ingredients[0]"),
+        (r#""ingredients":[{"tool":"axe","typo":true}]"#, "typo"),
+        (r#""ingredients":[{"tool":"saw"}]"#, "ingredients[0].tool"),
+    ] {
+        std::fs::write(
+            recipes.join("first.json"),
+            format!(r#"{{{bad},"output":{{"item":"andesite","count":1}}}}"#),
+        )
+        .unwrap();
+        let error = Content::load(dir.path()).unwrap_err().to_string();
+        assert!(
+            error.contains("first.json") && error.contains(key),
+            "{error}"
+        );
+    }
+}
+
+/// Check every shipped grid, output count and temporary stone tool.
+#[test]
+fn base_recipes_load() {
+    let content =
+        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let id = |name: &str| content.items.id(&format!("base:{name}")).unwrap();
+    let recipes = content.recipes.all();
+    assert_eq!(recipes.len(), 11);
+    for (output, count, rows) in [
+        ("stone-pickaxe", 1, "SSS/ T / T "),
+        ("stone-axe", 1, "SS/ST/ T"),
+        ("stone-shovel", 1, "S/T/T"),
+        ("stone-knife", 1, "S/T"),
+        ("stick", 4, "P/P"),
+        ("cobblestone", 1, "SS/SS"),
+        ("slab-planks", 6, "PPP"),
+        ("slab-cobblestone", 6, "CCC"),
+    ] {
+        let recipe = recipes
+            .iter()
+            .find(|r| r.output == (id(output), count))
+            .unwrap();
+        let item = content.items.def(id(output)).unwrap();
+        assert_eq!(recipe.temporary, output.starts_with("stone-"));
+        assert_eq!(item.temporary, recipe.temporary);
+        assert_eq!(item.tool.is_some(), item.temporary);
+        let cells = rows
+            .chars()
+            .filter(|c| *c != '/')
+            .map(|c| match c {
+                'S' => Some(Ingredient::Item(id("stone"))),
+                'T' => Some(Ingredient::Item(id("stick"))),
+                'C' => Some(Ingredient::Item(id("cobblestone"))),
+                'P' => Some(Ingredient::Item(id("planks"))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            recipe.shape,
+            RecipeShape::Shaped {
+                width: rows.split('/').next().unwrap().len() as u8,
+                height: rows.split('/').count() as u8,
+                occupied_count: rows
+                    .chars()
+                    .filter(|c| c.is_ascii_uppercase())
+                    .count(),
+                cells
+            }
+        );
+    }
+    for log in ["log-oak", "log-birch", "log-pine"] {
+        assert!(recipes.iter().any(|r| r.output == (id("planks"), 4)
+            && !r.temporary
+            && r.shape
+                == RecipeShape::Shapeless(vec![
+                    Ingredient::Item(id(log)),
+                    Ingredient::Tool(ToolKind::Axe)
+                ])));
+    }
 }

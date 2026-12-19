@@ -11,8 +11,8 @@ pub use local::{
 };
 pub use messages::*;
 
-/// Version 4 adds per-chunk environmental deltas.
-pub const PROTOCOL_VERSION: u32 = 4;
+/// Version 5 adds private inventories and server-timed mining.
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -22,8 +22,13 @@ impl Plugin for ProtocolPlugin {
     fn build(&self, app: &mut App) {
         app.add_client_message::<Hello>(Channel::Ordered)
             .add_client_message::<PlayerMove>(Channel::Unreliable)
-            .add_client_message::<EditBlock>(Channel::Ordered)
+            // Ordering is per message type. Mining changes share a channel,
+            // and placement carries its slot independently of selection.
+            .add_client_message::<InventoryRequest>(Channel::Ordered)
+            .add_client_message::<MiningTarget>(Channel::Ordered)
+            .add_client_message::<PlaceBlock>(Channel::Ordered)
             .add_server_message::<Welcome>(Channel::Ordered)
+            .add_server_message::<InventorySnapshot>(Channel::Ordered)
             .add_server_message::<Rejected>(Channel::Ordered)
             // A rejection must leave before disconnect, even between replication ticks.
             .make_message_independent::<Rejected>()
@@ -36,6 +41,9 @@ impl Plugin for ProtocolPlugin {
             .add_server_message::<BlockChanged>(Channel::Ordered)
             .add_server_message::<Correction>(Channel::Ordered)
             .replicate::<PlayerName>()
-            .replicate::<PlayerPose>();
+            .replicate::<PlayerPose>()
+            // Both peers must register the same public drop components.
+            .replicate::<DroppedItem>()
+            .replicate::<ItemPosition>();
     }
 }
