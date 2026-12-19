@@ -1,0 +1,8 @@
+{
+  "code": "planks",
+  "solid": true,
+  "textures": {
+    "all": "block/planks"
+  },
+  "behaviors": []
+}

@@ -1,0 +1,14 @@
+[package]
+name = "voxelith-mesh"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxelith-core = { workspace = true }
+
+# Infrastructure
+typed-builder = { workspace = true }

@@ -1,0 +1,29 @@
+[package]
+name = "voxelith-client"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxelith-core = { workspace = true }
+voxelith-mesh = { workspace = true }
+voxelith-protocol = { workspace = true }
+voxelith-server = { workspace = true }
+
+# Engine
+# Keep rendering, including the block selection wireframe, client-only.
+bevy = { workspace = true, features = [
+    "async_executor", "bevy_asset", "bevy_core_pipeline", "bevy_gizmos_render", "bevy_log",
+    "bevy_pbr", "bevy_render", "bevy_ui_render", "bevy_winit",
+    "default_font", "multi_threaded", "png", "wayland", "x11",
+] }
+bevy_replicon = { workspace = true }
+
+# Infrastructure
+clap = { workspace = true }
+image = { workspace = true }
+tracing = { workspace = true }
+typed-builder = { workspace = true }

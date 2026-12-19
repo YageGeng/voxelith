@@ -1,0 +1,8 @@
+{
+  "code": "bricks",
+  "solid": true,
+  "textures": {
+    "all": "block/bricks"
+  },
+  "behaviors": []
+}

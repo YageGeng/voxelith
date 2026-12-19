@@ -1,0 +1,59 @@
+# Build output
+/target
+**/*.rs.bk
+*.pdb
+
+# Rust tooling artifacts
+*.profraw
+*.profdata
+/coverage
+lcov.info
+tarpaulin-report.html
+perf.data
+/flamegraph.svg
+
+# Python tooling (tools/texgen, tools/soundgen.py, scripts/)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Editors and IDEs
+.idea/
+*.iml
+*.swp
+*.swo
+*~
+.#*
+\#*\#
+
+# OS noise
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs, temporary files and patch leftovers
+*.log
+/logs
+*.tmp
+*.bak
+*.orig
+*.rej
+
+# Agent tooling
+.workbuddy
+.claude/settings.local.json
+
+# Local game worlds
+/saves

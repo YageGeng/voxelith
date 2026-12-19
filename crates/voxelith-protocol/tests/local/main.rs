@@ -1,0 +1,312 @@
+use std::time::Duration;
+
+use bevy::{prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy};
+use bevy_replicon::prelude::*;
+use voxelith_protocol::*;
+
+struct Harness<const N: usize> {
+    server: App,
+    clients: [App; N],
+}
+
+impl<const N: usize> Harness<N> {
+    /// Advance fixed replication ticks without relying on wall-clock timing.
+    fn headless() -> App {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            StatesPlugin,
+            RepliconPlugins,
+            ProtocolPlugin,
+        ))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(
+            Duration::from_millis(50),
+        ));
+        app
+    }
+
+    /// Finish the plugins and let Replicon's protocol check authorize every peer.
+    fn connected() -> Self {
+        let mut server = Self::headless();
+        let mut clients = std::array::from_fn(|_| {
+            let (server_end, client_end) = LocalTransport::pair();
+            server.add_plugins(LocalServerPlugin(server_end));
+            let mut client = Self::headless();
+            client.add_plugins(LocalClientPlugin(client_end));
+            client
+        });
+        for app in std::iter::once(&mut server).chain(&mut clients) {
+            app.finish();
+            app.cleanup();
+        }
+        for _ in 0..3 {
+            server.update();
+            for client in &mut clients {
+                client.update();
+            }
+        }
+        let world = server.world_mut();
+        assert_eq!(
+            world
+                .query_filtered::<Entity, With<AuthorizedClient>>()
+                .iter(world)
+                .count(),
+            N
+        );
+        Self { server, clients }
+    }
+}
+
+impl Harness<1> {
+    /// Return the connected apps and the server's address for the client.
+    fn pair() -> (App, App, Entity) {
+        let Self {
+            mut server,
+            clients: [client],
+        } = Self::connected();
+        let world = server.world_mut();
+        let entity = world
+            .query_filtered::<Entity, With<ConnectedClient>>()
+            .single(world)
+            .expect("one connection");
+        (server, client, entity)
+    }
+}
+
+/// The backend must attach the connection identity to the decoded greeting.
+#[test]
+fn client_message_reaches_server() {
+    let (mut server, mut client, entity) = Harness::pair();
+    client.world_mut().write_message(Hello {
+        protocol_version: PROTOCOL_VERSION,
+        player_name: "Ada".into(),
+        view_radius: 5,
+    });
+    client.update();
+    server.update();
+
+    let mut inbox = server
+        .world_mut()
+        .resource_mut::<Messages<FromClient<Hello>>>();
+    let hello = inbox.drain().next().expect("received greeting");
+    assert_eq!(hello.client_id, ClientId::Client(entity));
+    assert_eq!(hello.protocol_version, 1);
+    assert_eq!(hello.player_name, "Ada");
+    assert_eq!(hello.view_radius, 5);
+}
+
+/// A targeted welcome must preserve the registry order and spawn coordinates.
+#[test]
+fn server_message_reaches_client() {
+    let (mut server, mut client, entity) = Harness::pair();
+    server.world_mut().write_message(ToClients {
+        targets: SendTargets::Single(entity.into()),
+        message: Welcome {
+            block_codes: vec!["core:air".into(), "base:stone".into()],
+            spawn: Vec3::new(0.5, 64.0, -0.5),
+            view_radius: 8,
+        },
+    });
+    server.update();
+    client.update();
+
+    let mut inbox = client.world_mut().resource_mut::<Messages<Welcome>>();
+    let welcome = inbox.drain().next().expect("received welcome");
+    assert_eq!(welcome.block_codes, ["core:air", "base:stone"]);
+    assert_eq!(welcome.spawn, Vec3::new(0.5, 64.0, -0.5));
+    assert_eq!(welcome.view_radius, 8);
+}
+
+/// Both player components must arrive on the same replicated entity.
+#[test]
+fn player_entity_replicates() {
+    let (mut server, mut client, _) = Harness::pair();
+    let pose = PlayerPose {
+        position: Vec3::Y,
+        yaw: 0.25,
+        pitch: -0.5,
+    };
+    server
+        .world_mut()
+        .spawn((Replicated, PlayerName("Ada".into()), pose));
+    server.update();
+    client.update();
+
+    let world = client.world_mut();
+    // Replicon marks the receiving entity with Remote on the client.
+    let (name, received) = world
+        .query_filtered::<(&PlayerName, &PlayerPose), With<Remote>>()
+        .single(world)
+        .expect("one replicated player");
+    assert_eq!(name.0, "Ada");
+    assert_eq!(*received, pose);
+}
+
+/// Dropping the client must release the server's connection entity.
+#[test]
+fn dropping_client_disconnects() {
+    let (mut server, client, entity) = Harness::pair();
+    drop(client);
+    server.update();
+    assert!(!server.world().entities().contains(entity));
+    assert_eq!(
+        *server.world().resource::<State<ServerState>>().get(),
+        ServerState::Running
+    );
+}
+
+/// A closed server channel must leave the connected state on the client.
+#[test]
+fn dropping_server_disconnects() {
+    let (server, mut client, _) = Harness::pair();
+    drop(server);
+    client.update();
+    assert_eq!(
+        *client.world().resource::<State<ClientState>>().get(),
+        ClientState::Disconnected
+    );
+}
+
+/// Flush a final reason even if no replication tick runs before disconnect.
+#[test]
+fn rejection_precedes_disconnect() {
+    let (mut server, mut client, entity) = Harness::pair();
+    server.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    server.world_mut().write_message(ToClients {
+        targets: SendTargets::Single(entity.into()),
+        message: Rejected {
+            reason: "unsupported version".into(),
+        },
+    });
+    server
+        .world_mut()
+        .write_message(DisconnectRequest { client: entity });
+    server.update();
+    assert!(!server.world().entities().contains(entity));
+    client.update();
+    let reason = client
+        .world_mut()
+        .resource_mut::<Messages<Rejected>>()
+        .drain()
+        .next()
+        .expect("rejection before closing");
+    assert_eq!(reason.reason, "unsupported version");
+    client.update();
+    assert_eq!(
+        *client.world().resource::<State<ClientState>>().get(),
+        ClientState::Disconnected
+    );
+}
+
+/// A direct reply must never reach another connection on the same server.
+#[test]
+fn targeted_messages_stay_on_their_connection() {
+    let Harness {
+        mut server,
+        clients: [mut alice, mut bob],
+    } = Harness::connected();
+    alice.world_mut().write_message(PlayerMove {
+        position: Vec3::X,
+        yaw: 0.0,
+        pitch: 0.0,
+    });
+    alice.update();
+    server.update();
+    let movement = server
+        .world_mut()
+        .resource_mut::<Messages<FromClient<PlayerMove>>>()
+        .drain()
+        .next()
+        .expect("Alice's movement");
+    server.world_mut().write_message(ToClients {
+        targets: SendTargets::Single(movement.client_id),
+        message: Correction {
+            position: Vec3::ZERO,
+        },
+    });
+    server.update();
+    alice.update();
+    bob.update();
+    assert_eq!(alice.world().resource::<Messages<Correction>>().len(), 1);
+    assert!(bob.world().resource::<Messages<Correction>>().is_empty());
+}
+
+/// A failed client write must not discard a reply queued after its last read.
+#[test]
+fn rejection_survives_concurrent_client_send() {
+    let (mut server, mut client, entity) = Harness::pair();
+    // Interleave the server tick between the two client packet systems.
+    client.world_mut().run_schedule(PreUpdate);
+    client.world_mut().write_message(PlayerMove {
+        position: Vec3::ZERO,
+        yaw: 0.0,
+        pitch: 0.0,
+    });
+    server.world_mut().write_message(ToClients {
+        targets: SendTargets::Single(entity.into()),
+        message: Rejected {
+            reason: "closed".into(),
+        },
+    });
+    server
+        .world_mut()
+        .write_message(DisconnectRequest { client: entity });
+    server.update();
+    client.world_mut().run_schedule(PostUpdate);
+    client.update();
+    assert_eq!(client.world().resource::<Messages<Rejected>>().len(), 1);
+    assert_eq!(
+        *client.world().resource::<State<ClientState>>().get(),
+        ClientState::Disconnected
+    );
+}
+
+/// Only movement may opt out of reliable, ordered delivery.
+#[test]
+fn protocol_delivery_guarantees() {
+    use bevy_replicon::shared::message::registry::RemoteMessageRegistry;
+
+    let app = Harness::<1>::headless();
+    let registry = app.world().resource::<RemoteMessageRegistry>();
+    let channels = app.world().resource::<RepliconChannels>();
+    let movement = registry
+        .client_message_channel::<PlayerMove>()
+        .expect("movement channel");
+    assert_eq!(channels.client_channels()[movement], Channel::Unreliable);
+    for id in [
+        registry.client_message_channel::<Hello>(),
+        registry.client_message_channel::<EditBlock>(),
+    ] {
+        assert_eq!(
+            channels.client_channels()[id.expect("client channel")],
+            Channel::Ordered
+        );
+    }
+    for id in [
+        registry.server_message_channel::<Welcome>(),
+        registry.server_message_channel::<Rejected>(),
+        registry.server_message_channel::<ChunkData>(),
+        registry.server_message_channel::<ChunkUnload>(),
+        registry.server_message_channel::<BlockChanged>(),
+        registry.server_message_channel::<Correction>(),
+    ] {
+        assert_eq!(
+            channels.server_channels()[id.expect("server channel")],
+            Channel::Ordered
+        );
+    }
+}
+
+/// Both sides must measure the eye and collision box from the player's feet.
+#[test]
+fn player_geometry_uses_feet() {
+    let pose = PlayerPose {
+        position: Vec3::new(1., 2., 3.),
+        yaw: 0.,
+        pitch: 0.,
+    };
+    let bounds = PlayerPose::bounds_at(pose.position);
+    assert!(bounds.min.abs_diff_eq(Vec3::new(0.7, 2., 2.7), 1e-6));
+    assert!(bounds.max.abs_diff_eq(Vec3::new(1.3, 3.8, 3.3), 1e-6));
+    assert!(pose.eye().abs_diff_eq(Vec3::new(1., 3.62, 3.), 1e-6));
+}

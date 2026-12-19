@@ -1,0 +1,21 @@
+[package]
+name = "voxelith-protocol"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxelith-core = { workspace = true }
+
+# Engine
+bevy = { workspace = true }
+bevy_replicon = { workspace = true }
+
+# Serialization
+serde = { workspace = true }
+
+# Infrastructure
+async-channel = { workspace = true }

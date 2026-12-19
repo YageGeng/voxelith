@@ -1,0 +1,8 @@
+{
+  "code": "dirt",
+  "solid": true,
+  "textures": {
+    "all": "block/dirt"
+  },
+  "behaviors": []
+}

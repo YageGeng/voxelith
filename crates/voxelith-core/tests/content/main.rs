@@ -1,0 +1,201 @@
+use std::path::Path;
+
+use voxelith_core::{
+    BlockId, BlockRegistry, ChunkStorage, CodecError, ContentError, Face,
+    LocalIndex,
+};
+
+/// Resolve both shipped and intentionally invalid packs from this crate.
+struct Fixtures;
+
+impl Fixtures {
+    /// Load the shipped pack independently of the caller's working directory.
+    fn base() -> BlockRegistry {
+        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+        BlockRegistry::load(root).expect("load base pack")
+    }
+
+    /// Exercise malformed packs through the same directory loader as real assets.
+    fn error(name: &str) -> ContentError {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/content/fixtures");
+        BlockRegistry::load(&fixtures.join(name)).expect_err("invalid pack")
+    }
+}
+
+/// Check reserved air, stable IDs and face-specific texture fallback.
+#[test]
+fn loads_base_pack() {
+    let reg = Fixtures::base();
+    assert_eq!(reg.len(), 10);
+    assert_eq!(
+        reg.codes(),
+        [
+            "core:air",
+            "base:bricks",
+            "base:cobblestone",
+            "base:dirt",
+            "base:grass",
+            "base:gravel",
+            "base:log",
+            "base:planks",
+            "base:sand",
+            "base:stone",
+        ]
+    );
+    assert!(
+        reg.id("base:bricks").unwrap().0
+            < reg.id("base:cobblestone").unwrap().0
+    );
+    let air = reg.def(BlockId::AIR).unwrap();
+    assert_eq!(air.code, "core:air");
+    assert!(!air.solid);
+    assert!(air.textures.iter().all(|p| p.as_os_str().is_empty()));
+    let grass = reg.def(reg.id("base:grass").unwrap()).unwrap();
+    assert!(grass.solid);
+    assert!(
+        grass
+            .textures
+            .iter()
+            .all(|p| p.is_absolute() && p.is_file())
+    );
+    assert!(grass.textures[Face::Up as usize].ends_with("grass_top.png"));
+    assert!(grass.textures[Face::North as usize].ends_with("grass_side.png"));
+    assert!(grass.textures[Face::Down as usize].ends_with("dirt.png"));
+}
+
+/// Different file names must not hide duplicate qualified codes.
+#[test]
+fn duplicate_code_rejected() {
+    assert!(matches!(Fixtures::error("duplicate_code"),
+        ContentError::DuplicateCode(code) if code == "test:rock"));
+}
+
+/// Reject a reference to a PNG that does not exist.
+#[test]
+fn missing_texture_rejected() {
+    assert!(matches!(
+        Fixtures::error("missing_texture"),
+        ContentError::MissingTexture { block, texture }
+            if block == "test:rock" && texture == "block/stone"
+    ));
+}
+
+/// A named behavior must be registered before a pack can use it.
+#[test]
+fn unknown_behavior_rejected() {
+    assert!(matches!(
+        Fixtures::error("unknown_behavior"),
+        ContentError::UnknownBehavior { block, name }
+            if block == "test:rock" && name == "fall"
+    ));
+}
+
+/// Nested schema errors must identify both the file and the misspelled key.
+#[test]
+fn unknown_field_rejected() {
+    let error = Fixtures::error("unknown_field");
+    assert!(matches!(error, ContentError::Json { .. }));
+    let message = error.to_string();
+    assert!(
+        message.contains("rock.json") && message.contains("nroth"),
+        "{message}"
+    );
+}
+
+/// Reverse all assignable IDs while retaining the reserved air slot.
+#[test]
+fn reordered_follows_server() {
+    let reg = Fixtures::base();
+    let mut codes = reg.codes();
+    codes[1..].reverse();
+    let reordered = reg.reordered(&codes).unwrap();
+    assert_eq!(reordered.codes(), codes);
+    for (i, code) in codes.iter().enumerate() {
+        let id = BlockId(i as u16);
+        assert_eq!(reordered.id(code), Some(id));
+        assert_eq!(reordered.def(id).unwrap().code, *code);
+    }
+    // Even a complete table is unusable if it moves air away from zero.
+    codes.swap(0, 1);
+    assert!(matches!(
+        reg.reordered(&codes),
+        Err(ContentError::InvalidRegistry(_))
+    ));
+    codes.swap(0, 1);
+    codes.push("x:nope".into());
+    assert!(matches!(reg.reordered(&codes),
+        Err(ContentError::MissingBlocks(missing)) if missing == ["x:nope"]));
+}
+
+/// Both storage variants must survive registry changes without persisting runtime IDs.
+#[test]
+fn saved_chunk_roundtrip() {
+    let reg = Fixtures::base();
+    let stone = reg.id("base:stone").unwrap();
+    let mut codes = reg.codes();
+    codes[1..].reverse();
+    let reversed = reg.reordered(&codes).unwrap();
+    let partial = reg.reordered(&codes[..1]).unwrap();
+    let uniform = ChunkStorage::Uniform(stone);
+    let mut mixed = uniform.clone();
+    mixed.set(LocalIndex(32767), BlockId::AIR);
+    // Widened chunks keep their width even when only two types remain.
+    let wide = |bits, count, shift| {
+        let mut words = vec![0; count];
+        words[count - 1] = 1_u64 << shift;
+        ChunkStorage::Paletted {
+            palette: vec![stone, BlockId::AIR],
+            bits,
+            words,
+        }
+    };
+    for storage in [uniform, mixed, wide(8, 4096, 56), wide(16, 8192, 48)] {
+        let bytes = storage.to_saved_bytes(&reg);
+        assert_eq!(
+            ChunkStorage::from_saved_bytes(&bytes, &reg).unwrap(),
+            storage
+        );
+        let restored =
+            ChunkStorage::from_saved_bytes(&bytes, &reversed).unwrap();
+        assert_eq!(
+            restored.get(LocalIndex(0)),
+            reversed.id("base:stone").unwrap()
+        );
+        assert!(matches!(ChunkStorage::from_saved_bytes(&bytes, &partial),
+            Err(CodecError::UnknownCode(code)) if code == "base:stone"));
+    }
+}
+
+/// Construct malformed postcard payloads independently of the save encoder.
+#[test]
+fn corrupt_saved_chunk_rejected() {
+    let reg = Fixtures::base();
+    let packed = |bits, palette, words| ChunkStorage::Paletted {
+        palette,
+        bits,
+        words,
+    };
+    let air = BlockId(0);
+    let mut invalid_last = vec![0; 2048];
+    invalid_last[2047] = 1 << 60;
+    for storage in [
+        packed(0, vec![air], vec![]),
+        packed(2, vec![air], vec![0; 1024]),
+        packed(64, vec![air], vec![0; 32768]),
+        packed(4, vec![air], vec![0; 2047]),
+        packed(4, vec![air], vec![0; 2049]),
+        packed(4, vec![air], invalid_last),
+        packed(4, vec![], vec![0; 2048]),
+        packed(4, vec![air; 17], vec![0; 2048]),
+        packed(4, vec![BlockId(1)], vec![0; 2048]),
+        ChunkStorage::Uniform(BlockId(1)),
+    ] {
+        let bytes =
+            postcard::to_allocvec(&(vec!["core:air"], storage)).unwrap();
+        assert!(matches!(
+            ChunkStorage::from_saved_bytes(&bytes, &reg),
+            Err(CodecError::Corrupt(_))
+        ));
+    }
+}
