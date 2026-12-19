@@ -1,10 +1,10 @@
 {
-  "climate": {"cold_dry":"#5f7f3f","cold_wet":"#4a7a3a","hot_dry":"#7a8a3a","hot_wet":"#3f7f2f"},
+  "climate": {"cold_dry":"#60a17b","cold_wet":"#4f9a4f","hot_dry":"#aea42a","hot_wet":"#48b518"},
   "season": [
     {"at":0.00,"color":"#6a5034","weight":0.7},
     {"at":0.25,"color":"#7cb848","weight":0.25},
     {"at":0.50,"color":"#000000","weight":0.0},
-    {"at":0.75,"color":"#c4602a","weight":0.85}
+    {"at":0.83,"color":"#d2691e","weight":0.85}
   ],
   "frost":"#dfe8ec"
 }

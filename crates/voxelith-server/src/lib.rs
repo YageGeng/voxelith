@@ -2,6 +2,8 @@
 mod clock;
 mod config;
 mod edits;
+// Seasonal simulation shares the authoritative fixed tick.
+mod environment;
 mod movement;
 mod save;
 mod session;
@@ -19,9 +21,10 @@ use edits::Edits;
 use movement::Movement;
 pub use save::WorldSave;
 use session::Session;
-pub use streaming::Interest;
+pub(crate) use streaming::Interest;
 pub use thread::ServerHandle;
-pub use world::{ChunkMap, ColumnLoader};
+pub use world::ChunkMap;
+pub(crate) use world::ColumnLoader;
 
 /// Install the game simulation after the transport and protocol plugins.
 pub struct ServerPlugin;
@@ -38,6 +41,8 @@ impl Plugin for ServerPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Time::<Fixed>::from_duration(Self::TICK))
             .init_resource::<ChunkMap>()
+            // Worker state is independent of immutable world identity.
+            .init_resource::<ColumnLoader>()
             .init_resource::<save::SaveQueue>()
             .add_observer(Session::disconnect)
             .add_systems(
@@ -51,6 +56,8 @@ impl Plugin for ServerPlugin {
                     ColumnLoader::poll,
                     // Only horizontal subscription changes can orphan layers.
                     Interest::plan.pipe(ChunkMap::unload),
+                    // Match the client's batch-before-edit order for same-tick writes.
+                    environment::Environment::hourly,
                     Edits::receive,
                     Interest::send,
                     // Dispatch both evictions and autosaves outside the fixed tick.

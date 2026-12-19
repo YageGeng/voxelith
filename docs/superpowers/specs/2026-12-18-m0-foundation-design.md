@@ -1,6 +1,6 @@
 # M0 地基设计
 
-状态：部分现行（2026-12-18）。平地生成器、f32 坐标、面剔除规则和 world.json 格式已被 [M1 地形设计](2026-12-18-m1-terrain-design.md) 取代。
+状态：部分现行（2026-12-18）。平地生成器、f32 坐标、面剔除规则和 world.json 格式已被 [M1 地形设计](2026-12-18-m1-terrain-design.md) 取代。视觉约束和按朝向给顶点固定亮度的做法已被 [R1 光照设计](2026-12-19-r1-lighting-design.md) 取代。内容包 `pack.json` 的 `version` 字段和方块的 `behaviors` 字段已在 2026-12-19 的全局 review 中删除，现以代码为准。
 调研背景：[docs/research/2026-12-18-reference-survey.md](../../research/2026-12-18-reference-survey.md)
 
 ## 1. 目标

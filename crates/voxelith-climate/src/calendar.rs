@@ -4,9 +4,31 @@ use typed_builder::TypedBuilder;
 
 /// Calendar settings shared by the world save and connected clients.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "CalendarFields")]
 pub struct CalendarConfig {
     pub minutes_per_day: f64,
     pub days_per_month: u32,
+}
+
+/// Keep the named JSON fields and postcard field order identical.
+#[derive(Deserialize)]
+struct CalendarFields {
+    minutes_per_day: f64,
+    days_per_month: u32,
+}
+
+impl TryFrom<CalendarFields> for CalendarConfig {
+    type Error = CalendarError;
+
+    /// Reject invalid rates at both the save and network boundaries.
+    fn try_from(fields: CalendarFields) -> Result<Self, Self::Error> {
+        let config = Self {
+            minutes_per_day: fields.minutes_per_day,
+            days_per_month: fields.days_per_month,
+        };
+        config.validate()?;
+        Ok(config)
+    }
 }
 
 impl Default for CalendarConfig {
@@ -37,7 +59,7 @@ impl CalendarConfig {
     pub const BUCKETS_PER_YEAR: u8 = 24;
 
     /// Ensure every day fits CalendarDate and advancing the clock has a finite rate.
-    pub fn validate(&self) -> Result<(), CalendarError> {
+    fn validate(&self) -> Result<(), CalendarError> {
         if !(1..=u32::from(u8::MAX)).contains(&self.days_per_month) {
             return Err(CalendarError::DaysPerMonth);
         }
@@ -55,6 +77,11 @@ impl CalendarConfig {
         Self::MONTHS * self.days_per_month
     }
 
+    /// Share the configured year length between replay, tinting and simulation.
+    pub fn hours_per_year(&self) -> f64 {
+        f64::from(self.days_per_year()) * Self::HOURS_PER_DAY
+    }
+
     /// Convert an elapsed real second to the clock's game-hour units.
     pub fn game_hours_per_real_second(&self) -> f64 {
         Self::HOURS_PER_DAY / (self.minutes_per_day * 60.0)
@@ -62,8 +89,7 @@ impl CalendarConfig {
 
     /// Divide the configured year into equal half-month tint intervals.
     fn bucket_hours(&self) -> f64 {
-        f64::from(self.days_per_year()) * Self::HOURS_PER_DAY
-            / f64::from(Self::BUCKETS_PER_YEAR)
+        self.hours_per_year() / f64::from(Self::BUCKETS_PER_YEAR)
     }
 }
 
@@ -94,6 +120,11 @@ pub struct GameTime {
 
 impl GameTime {
     pub const NEW_WORLD: Self = Self { total_hours: 870.0 };
+
+    /// Count completed hours for nonnegative simulation and replay timestamps.
+    pub fn whole_hours(&self) -> i64 {
+        self.total_hours.max(0.) as i64
+    }
 
     /// Return elapsed days including the current fractional day.
     pub fn total_days(&self) -> f64 {

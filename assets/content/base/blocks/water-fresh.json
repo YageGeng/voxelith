@@ -3,8 +3,9 @@
   "solid": false,
   "render": "translucent",
   "fluid": true,
+  "light_opacity": 1,
   "textures": {
-    "all": "block/water_fresh"
+    "all": "block/water_still"
   },
-  "behaviors": []
+  "tint": { "colormap": "water" }
 }

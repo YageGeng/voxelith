@@ -7,13 +7,12 @@ use bevy::prelude::*;
 use bevy_replicon::prelude::*;
 
 pub use local::{
-    LocalClientEnd, LocalClientPlugin, LocalServerEnd, LocalServerPlugin,
-    LocalTransport,
+    LocalClientPlugin, LocalEndpoint, LocalServerPlugin, LocalTransport,
 };
 pub use messages::*;
 
-/// Version 3 carries the complete pose, world clock and annual climate.
-pub const PROTOCOL_VERSION: u32 = 3;
+/// Version 4 adds per-chunk environmental deltas.
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -33,6 +32,7 @@ impl Plugin for ProtocolPlugin {
             .add_server_message::<ColumnClimate>(Channel::Ordered)
             .add_server_message::<ChunkData>(Channel::Ordered)
             .add_server_message::<ChunkUnload>(Channel::Ordered)
+            .add_server_message::<BlockBatch>(Channel::Ordered)
             .add_server_message::<BlockChanged>(Channel::Ordered)
             .add_server_message::<Correction>(Channel::Ordered)
             .replicate::<PlayerName>()

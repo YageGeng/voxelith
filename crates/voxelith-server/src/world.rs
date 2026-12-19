@@ -1,22 +1,22 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 use bevy::{
-    math::DVec3,
+    ecs::system::SystemParam,
+    platform::collections::{HashMap, HashSet, hash_map::Entry},
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use typed_builder::TypedBuilder;
-use voxelith_core::{
-    BlockRegistry, CHUNK_LAYERS, Chunk, ChunkPos, ChunkStorage,
-};
+use voxelith_climate::GameTime;
+use voxelith_core::{BlockRegistry, CHUNK_LAYERS, Chunk, ChunkPos};
 use voxelith_protocol::ColumnClimate;
-use voxelith_worldgen::Generator;
+use voxelith_worldgen::ColumnEnvironment;
 
 use crate::{
-    ServerError, WorldClock, WorldSave, save::SaveQueue, streaming::Interest,
+    ServerError, WorldClock, WorldSave,
+    environment::{Environment, Simulation},
+    save::SaveQueue,
+    streaming::Interest,
 };
 
 #[derive(Resource)]
@@ -27,11 +27,36 @@ pub(crate) struct Registry(pub Arc<BlockRegistry>);
 pub struct ChunkMap(pub HashMap<ChunkPos, Chunk>);
 
 impl ChunkMap {
+    /// Keep per-column grids alive until the last resident sibling is evicted.
+    pub(crate) fn has_layer(&self, column: IVec2) -> bool {
+        ChunkPos::column_layers(column).any(|pos| self.0.contains_key(&pos))
+    }
+
+    /// Borrow a bottom-up snapshot only if every layer is resident.
+    pub(crate) fn column(
+        &self,
+        column: IVec2,
+    ) -> Option<[&Chunk; CHUNK_LAYERS as usize]> {
+        let mut positions = ChunkPos::column_layers(column);
+        let layers: [_; CHUNK_LAYERS as usize] = std::array::from_fn(|_| {
+            self.0
+                .get(&positions.next().expect("one position per layer"))
+        });
+        layers
+            .iter()
+            .all(Option::is_some)
+            .then(|| layers.map(|layer| layer.expect("complete column")))
+    }
+
     /// Drop unused jobs and evict chunks only after the last subscriber leaves.
     pub(crate) fn unload(
         In(resubscribed): In<bool>,
         mut chunks: ResMut<'_, Self>,
-        mut jobs: ResMut<'_, ColumnLoader>,
+        // Retire loader and hourly work against the same resident set.
+        (mut jobs, mut environment): (
+            ResMut<'_, ColumnLoader>,
+            ResMut<'_, Environment>,
+        ),
         clients: Query<'_, '_, &Interest>,
         mut departed: RemovedComponents<'_, '_, Interest>,
         (mut queue, clock): (ResMut<'_, SaveQueue>, Res<'_, WorldClock>),
@@ -50,55 +75,174 @@ impl ChunkMap {
             false
         });
         jobs.retain(&chunks, &clients);
+        // Evicted snapshots cannot apply to a newly loaded column.
+        environment.retain(&chunks);
     }
 }
 
 /// Capture which layers can be read before the worker races a save acknowledgement.
 enum LayerSource {
     Skip,
-    Pinned(Arc<ChunkStorage>),
+    // Retained siblings participate in the scan but must never be republished.
+    Live(Chunk),
+    Pinned(Arc<Chunk>),
     Disk,
 }
 
 /// A skipped layer has no result, while a corrupt file fails only its own layer.
-type ColumnResults =
-    [Option<Result<ChunkStorage, ServerError>>; CHUNK_LAYERS as usize];
+pub(crate) type ColumnResults =
+    [Option<Result<Chunk, ServerError>>; CHUNK_LAYERS as usize];
 
-/// Share one terrain cache and one bounded set of column jobs across all clients.
-#[derive(Resource, TypedBuilder)]
-#[builder(builder_method(vis = "pub(crate)"), builder_type(vis = "pub(crate)"))]
-pub struct ColumnLoader {
-    generator: Arc<Generator>,
-    spawn: DVec3,
-    save: WorldSave,
+/// A ready job owns the layers and grids that can be published together.
+#[derive(TypedBuilder)]
+struct LoadedColumn {
+    layers: ColumnResults,
+    #[builder(default)]
+    climate: Option<ColumnClimate>,
+    #[builder(default)]
+    potentials: Option<Arc<ColumnEnvironment>>,
+}
+
+/// Freeze the authoritative state before any background I/O can race a save.
+#[derive(SystemParam)]
+pub(crate) struct ColumnRequests<'w> {
+    loader: ResMut<'w, ColumnLoader>,
+    chunks: Res<'w, ChunkMap>,
+    queue: Res<'w, SaveQueue>,
+    environment: Res<'w, Environment>,
+    clock: Res<'w, WorldClock>,
+    pub(crate) save: Res<'w, WorldSave>,
+    registry: Res<'w, Registry>,
+}
+
+impl ColumnRequests<'_> {
+    /// Stop scanning subscriber queues as soon as all worker slots are taken.
+    pub(crate) fn full(&self) -> bool {
+        self.loader.tasks.len()
+            >= AsyncComputeTaskPool::get().thread_num()
+                * ColumnLoader::JOBS_PER_THREAD
+    }
+
+    /// Charge a subscriber only for a newly submitted column, never a shared job.
+    pub(crate) fn request(&mut self, pos: ChunkPos) -> bool {
+        let loader = &mut *self.loader;
+        if loader.is_failed(pos) || self.chunks.0.contains_key(&pos) {
+            return false;
+        }
+        let column = pos.0.xz();
+        let Entry::Vacant(entry) = loader.tasks.entry(column) else {
+            return false;
+        };
+        // Retained siblings and known failures must never trigger disk reads.
+        let mut positions = ChunkPos::column_layers(column);
+        let layers: [_; CHUNK_LAYERS as usize] = std::array::from_fn(|_| {
+            let pos = positions.next().expect("one position per layer");
+            let source = if let Some(chunk) = self.chunks.0.get(&pos) {
+                LayerSource::Live(chunk.clone())
+            } else if loader.failed.contains(&pos) {
+                LayerSource::Skip
+            } else if let Some(storage) = self.queue.pinned(pos) {
+                LayerSource::Pinned(storage)
+            } else {
+                LayerSource::Disk
+            };
+            (pos, source)
+        });
+        let job = ColumnJob::builder()
+            .column(column)
+            .layers(layers)
+            .needs_climate(!loader.climates.contains_key(&column))
+            .registry(Arc::clone(&self.registry.0))
+            .save(self.save.clone())
+            .simulation(Arc::clone(&self.environment.simulation))
+            .time(self.clock.time())
+            .build();
+        entry.insert(
+            AsyncComputeTaskPool::get().spawn(async move { job.run() }),
+        );
+        true
+    }
+}
+
+/// Own only the inputs needed after the fixed tick releases its resource borrows.
+#[derive(TypedBuilder)]
+struct ColumnJob {
+    column: IVec2,
+    layers: [(ChunkPos, LayerSource); CHUNK_LAYERS as usize],
+    needs_climate: bool,
     registry: Arc<BlockRegistry>,
-    #[builder(default)]
-    tasks: HashMap<IVec2, Task<(ColumnResults, Option<ColumnClimate>)>>,
-    // Share the quantised grids across subscribers and partial layer reloads.
-    #[builder(default)]
+    save: WorldSave,
+    simulation: Arc<Simulation>,
+    time: GameTime,
+}
+
+impl ColumnJob {
+    /// Merge generated, saved and pinned layers before applying seasonal overlays.
+    fn run(self) -> LoadedColumn {
+        let Self {
+            column,
+            layers,
+            needs_climate,
+            registry,
+            save,
+            simulation,
+            time,
+        } = self;
+        let generator = &save.generator;
+        // Generate the column together, keeping terrain only for missing files.
+        let mut results = generator
+            .generate_column(column)
+            .map(|storage| Some(Ok(Chunk::from(storage))));
+        let retained = layers
+            .each_ref()
+            .map(|(_, source)| matches!(source, LayerSource::Live(_)));
+        for (result, (pos, source)) in results.iter_mut().zip(layers) {
+            *result = match source {
+                LayerSource::Skip => None,
+                LayerSource::Live(chunk) => Some(Ok(chunk)),
+                LayerSource::Pinned(storage) => {
+                    // Poll reconciles the original write separately from any new decay.
+                    let mut chunk = Arc::unwrap_or_clone(storage);
+                    chunk.dirty = false;
+                    Some(Ok(chunk))
+                },
+                LayerSource::Disk => match save.load_chunk(pos, &registry) {
+                    Ok(None) => continue,
+                    saved => saved.transpose(),
+                },
+            };
+        }
+        let potentials = simulation.materialize(&mut results, column, time);
+        for (result, live) in results.iter_mut().zip(retained) {
+            if live {
+                *result = None;
+            }
+        }
+        // A wholly corrupt column has no resident layer to own a new grid.
+        let climate = (needs_climate
+            && results.iter().any(|layer| matches!(layer, Some(Ok(_)))))
+        .then(|| {
+            ColumnClimate::from((column, &generator.column_climate(column)))
+        });
+        LoadedColumn::builder()
+            .layers(results)
+            .climate(climate)
+            .potentials(potentials)
+            .build()
+    }
+}
+
+/// Share bounded jobs and their publication state across all clients.
+#[derive(Resource, Default)]
+pub(crate) struct ColumnLoader {
+    tasks: HashMap<IVec2, Task<LoadedColumn>>,
     climates: HashMap<IVec2, ColumnClimate>,
-    #[builder(default)]
     failed: HashSet<ChunkPos>,
 }
 
 impl ColumnLoader {
     // Allow one queued column per busy worker to absorb uneven generation times.
     const JOBS_PER_THREAD: usize = 2;
-
-    /// Return the world spawn chosen during server initialization.
-    pub fn spawn(&self) -> DVec3 {
-        self.spawn
-    }
-
-    /// Expose only the derived weather seed to the handshake.
-    pub(crate) fn climate_seed(&self) -> u64 {
-        self.generator.climate_seed()
-    }
-
-    /// Use the terrain generator's latitude scale for the client weather model.
-    pub(crate) fn polar_equator_distance(&self) -> f64 {
-        self.generator.polar_equator_distance()
-    }
 
     /// Retain active jobs, relevant failures and grids still needed by the loader.
     fn retain(
@@ -114,9 +258,7 @@ impl ColumnLoader {
             .retain(|&pos| clients.iter().any(|interest| interest.covers(pos)));
         // A reload may skip climate generation when a sibling already has a grid.
         self.climates.retain(|&column, _| {
-            self.tasks.contains_key(&column)
-                || ChunkPos::column_layers(column)
-                    .any(|pos| chunks.0.contains_key(&pos))
+            self.tasks.contains_key(&column) || chunks.has_layer(column)
         });
     }
 
@@ -127,84 +269,9 @@ impl ColumnLoader {
             .expect("published column has climate")
     }
 
-    /// Use the generator's saved world extent for interest clipping.
-    pub(crate) fn border(&self) -> i32 {
-        self.save.border()
-    }
-
     /// Let subscribers skip a failed layer without exposing the failure set.
     pub(crate) fn is_failed(&self, pos: ChunkPos) -> bool {
         self.failed.contains(&pos)
-    }
-
-    /// Submit one column for all missing layers, leaving excess demand in Interest.
-    pub(crate) fn request(
-        &mut self,
-        pos: ChunkPos,
-        chunks: &ChunkMap,
-        queue: &SaveQueue,
-    ) {
-        // Bevy initializes the pool after the loader is built and can reserve
-        // some of the host's threads for other pools.
-        let pool = AsyncComputeTaskPool::get();
-        if self.tasks.len() >= pool.thread_num() * Self::JOBS_PER_THREAD
-            || self.is_failed(pos)
-            || chunks.0.contains_key(&pos)
-        {
-            return;
-        }
-        let column = pos.0.xz();
-        let std::collections::hash_map::Entry::Vacant(entry) =
-            self.tasks.entry(column)
-        else {
-            return;
-        };
-        // Retained siblings and known failures must never trigger disk reads.
-        let mut positions = ChunkPos::column_layers(column);
-        let layers: [_; CHUNK_LAYERS as usize] = std::array::from_fn(|_| {
-            let pos = positions.next().expect("one position per layer");
-            let source =
-                if chunks.0.contains_key(&pos) || self.failed.contains(&pos) {
-                    LayerSource::Skip
-                } else if let Some(storage) = queue.pinned(pos) {
-                    LayerSource::Pinned(storage)
-                } else {
-                    LayerSource::Disk
-                };
-            (pos, source)
-        });
-        // A retained sibling already pins the column's immutable climate.
-        let needs_climate = !self.climates.contains_key(&column);
-        let generator = Arc::clone(&self.generator);
-        let registry = Arc::clone(&self.registry);
-        let save = self.save.clone();
-        entry.insert(pool.spawn(async move {
-            // Generate the column together, keeping terrain only for missing files.
-            let mut results = generator
-                .generate_column(column)
-                .map(|storage| Some(Ok(storage)));
-            for (result, (pos, source)) in results.iter_mut().zip(layers) {
-                *result = match source {
-                    LayerSource::Skip => None,
-                    LayerSource::Pinned(storage) => {
-                        Some(Ok(Arc::unwrap_or_clone(storage)))
-                    },
-                    LayerSource::Disk => {
-                        match save.load_chunk(pos, &registry) {
-                            Ok(None) => continue,
-                            saved => saved.transpose(),
-                        }
-                    },
-                };
-            }
-            // A wholly corrupt column has no resident layer to own a new grid.
-            let climate = (needs_climate
-                && results.iter().any(|layer| matches!(layer, Some(Ok(_)))))
-            .then(|| {
-                ColumnClimate::from((column, &generator.column_climate(column)))
-            });
-            (results, climate)
-        }));
     }
 
     /// Publish a ready column without overwriting live edits or corrupt files.
@@ -212,6 +279,7 @@ impl ColumnLoader {
         mut jobs: ResMut<'_, Self>,
         mut chunks: ResMut<'_, ChunkMap>,
         queue: Res<'_, SaveQueue>,
+        mut environment: ResMut<'_, Environment>,
     ) {
         let Self {
             tasks,
@@ -220,9 +288,18 @@ impl ColumnLoader {
             ..
         } = &mut *jobs;
         tasks.retain(|&column, task| {
-            let Some((results, climate)) = check_ready(task) else {
+            let Some(LoadedColumn {
+                layers: results,
+                climate,
+                potentials,
+            }) = check_ready(task)
+            else {
                 return true;
             };
+            // Crossing an hour only invalidates overlays, never terrain or climate.
+            if let Some(potentials) = potentials {
+                environment.publish(column, potentials);
+            }
             // Publish the grid before exposing any layers to subscribers.
             if let Some(climate) = climate {
                 climates.insert(column, climate);
@@ -233,14 +310,10 @@ impl ColumnLoader {
                 // be acknowledged while loading but cannot acquire a newer edit.
                 match result {
                     None => {},
-                    Some(Ok(storage)) => {
-                        chunks.0.insert(
-                            pos,
-                            Chunk {
-                                storage,
-                                dirty: queue.is_pending(pos),
-                            },
-                        );
+                    Some(Ok(mut chunk)) => {
+                        // The writer may have acknowledged a pin while loading.
+                        chunk.dirty |= queue.is_pending(pos);
+                        chunks.0.insert(pos, chunk);
                     },
                     Some(Err(err)) => {
                         tracing::error!("cannot load chunk {pos:?}: {err}");
@@ -257,12 +330,130 @@ impl ColumnLoader {
 mod tests {
     use std::fs;
 
-    use bevy::tasks::block_on;
+    use bevy::{ecs::system::RunSystemOnce, tasks::block_on};
     use voxelith_core::BlockId;
     use voxelith_protocol::LocalTransport;
 
     use super::*;
     use crate::ServerConfig;
+
+    /// With just one slot freed per tick, both disjoint head columns must start first.
+    #[test]
+    fn two_clients_both_make_progress() {
+        use crate::session::Session;
+        use voxelith_protocol::PlayerPose;
+
+        let dir = std::env::temp_dir()
+            .join(format!("voxelith-fair-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let (server, _client) = LocalTransport::pair();
+        let mut app = ServerConfig::builder()
+            .world_dir(dir.clone())
+            .content_root(BlockRegistry::BUNDLED_CONTENT.into())
+            .build()
+            .build_app(server)
+            .unwrap();
+        let world = app.world_mut();
+        let centers = [IVec2::ZERO, IVec2::new(16, 0)];
+        for column in centers {
+            let player = world
+                .spawn(PlayerPose {
+                    position: ChunkPos::column_layers(column)
+                        .next()
+                        .unwrap()
+                        .origin()
+                        .0
+                        .as_dvec3(),
+                    yaw: 0.,
+                    pitch: 0.,
+                })
+                .id();
+            world.spawn((
+                Session {
+                    player,
+                    last_move: None,
+                },
+                Interest::builder().radius(3).build(),
+            ));
+        }
+        // Reserve the rest of the pool independently of the host CPU count.
+        let pool = AsyncComputeTaskPool::get();
+        for i in 1..pool.thread_num() * ColumnLoader::JOBS_PER_THREAD {
+            world.resource_mut::<ColumnLoader>().tasks.insert(
+                IVec2::new(-100, i as i32),
+                pool.spawn(std::future::pending()),
+            );
+        }
+        let plan = world.register_system(Interest::plan);
+        world.run_system(plan).unwrap();
+        drop(
+            world
+                .resource_mut::<ColumnLoader>()
+                .tasks
+                .remove(&IVec2::new(-100, 1))
+                .unwrap(),
+        );
+        world.run_system(plan).unwrap();
+        for column in centers {
+            let task = world
+                .resource_mut::<ColumnLoader>()
+                .tasks
+                .remove(&column)
+                .expect("client head scheduled");
+            assert!(block_on(task).climate.is_some());
+        }
+        drop(app);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Publish terrain and climate even when a load was sampled before this hour.
+    #[test]
+    fn previous_hour_load_is_published_without_retry() {
+        let dir = std::env::temp_dir()
+            .join(format!("voxelith-late-column-{}", std::process::id()));
+        fs::create_dir(&dir).expect("private test world");
+        let (server, _client) = LocalTransport::pair();
+        let mut app = ServerConfig::builder()
+            .world_dir(dir.clone())
+            .content_root(BlockRegistry::BUNDLED_CONTENT.into())
+            .build()
+            .build_app(server)
+            .unwrap();
+        let world = app.world_mut();
+        let column = IVec2::ZERO;
+        let pos = ChunkPos::column_layers(column).next().unwrap();
+        // Queue at the current hour and cross the boundary before polling.
+        world
+            .run_system_once(move |mut requests: ColumnRequests<'_>| {
+                assert!(requests.request(pos))
+            })
+            .unwrap();
+        let clock = world.resource::<WorldClock>();
+        let time = GameTime {
+            total_hours: clock.time().total_hours + 1.,
+        };
+        world.insert_resource(
+            WorldClock::builder()
+                .calendar(clock.calendar())
+                .time(time)
+                .build(),
+        );
+        // Poll only the original job. No interest system can submit a replacement.
+        let started = std::time::Instant::now();
+        while world.resource::<ColumnLoader>().tasks.contains_key(&column) {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10));
+            world.run_system_once(ColumnLoader::poll).unwrap();
+            std::thread::yield_now();
+        }
+        assert!(world.resource::<ChunkMap>().column(column).is_some());
+        assert!(
+            world
+                .resource::<ColumnLoader>()
+                .climates
+                .contains_key(&column)
+        );
+        fs::remove_dir_all(dir).expect("clean test world");
+    }
 
     /// Inspect worker results before publication can hide a redundant sibling load.
     #[test]
@@ -278,7 +469,7 @@ mod tests {
             .build_app(server)
             .unwrap();
         let world = app.world_mut();
-        let mut loader = world.remove_resource::<ColumnLoader>().unwrap();
+
         let mut layers = ChunkPos::column_layers(IVec2::ZERO);
         let live = layers.next().unwrap();
         let failed = layers.next().unwrap();
@@ -286,30 +477,44 @@ mod tests {
         let disk = layers.next().unwrap();
 
         // Give all four layers a readable file so any unwanted fallback is visible.
-        let saved = ChunkStorage::Uniform(BlockId(1));
+        let saved = Chunk::uniform(BlockId(1));
         for pos in [live, failed, pinned, disk] {
-            loader
-                .save
-                .save_chunk(pos, &saved, &loader.registry)
+            world
+                .resource::<WorldSave>()
+                .save_chunk(pos, &saved, &world.resource::<Registry>().0)
                 .unwrap();
         }
-        let mut chunks = ChunkMap::default();
-        chunks.0.insert(live, Chunk::uniform(BlockId::AIR));
-        loader.failed.insert(failed);
+        world
+            .resource_mut::<ChunkMap>()
+            .0
+            .insert(live, Chunk::uniform(BlockId::AIR));
+        world.resource_mut::<ColumnLoader>().failed.insert(failed);
         let mut edit = Chunk::uniform(BlockId::AIR);
         edit.set_edited(pinned.origin().local(), BlockId(2));
         let time = world.resource::<WorldClock>().time();
-        let mut queue = world.resource_mut::<SaveQueue>();
-        queue.enqueue(pinned, &edit, time);
-        loader.request(disk, &chunks, &queue);
-
-        let task = loader.tasks.remove(&IVec2::ZERO).unwrap();
+        world
+            .resource_mut::<SaveQueue>()
+            .enqueue(pinned, &edit, time);
+        world
+            .run_system_once(move |mut requests: ColumnRequests<'_>| {
+                assert!(requests.request(disk))
+            })
+            .unwrap();
+        let task = world
+            .resource_mut::<ColumnLoader>()
+            .tasks
+            .remove(&IVec2::ZERO)
+            .unwrap();
         // The worker also returns climate for the first load of this column.
-        let ([live, failed, pinned, disk, ..], climate) = block_on(task);
+        let LoadedColumn {
+            layers: [live, failed, pinned, disk, ..],
+            climate,
+            ..
+        } = block_on(task);
         assert!(climate.is_some());
         assert!(live.is_none() && failed.is_none());
-        assert_eq!(pinned.unwrap().unwrap(), edit.storage);
-        assert_eq!(disk.unwrap().unwrap(), saved);
+        assert_eq!(pinned.unwrap().unwrap().storage, edit.storage);
+        assert_eq!(disk.unwrap().unwrap().storage, saved.storage);
         fs::remove_dir_all(dir).expect("clean test world");
     }
 }

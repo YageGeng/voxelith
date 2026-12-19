@@ -1,0 +1,11 @@
+{
+  "code": "snow-layer-1",
+  "solid": true,
+  "replaceable": true,
+  "shape": {
+    "boxes": [[0, 0, 0, 16, 2, 16]]
+  },
+  "textures": {
+    "all": "block/snow"
+  }
+}

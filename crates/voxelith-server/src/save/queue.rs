@@ -1,23 +1,24 @@
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 use bevy::{
+    platform::collections::HashMap,
     prelude::*,
     tasks::{IoTaskPool, Task, block_on, futures::check_ready},
 };
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
-use voxelith_core::{BlockRegistry, Chunk, ChunkPos, ChunkStorage};
+use voxelith_core::{BlockRegistry, Chunk, ChunkPos};
 use voxelith_protocol::{PlayerName, PlayerPose};
 
 use super::WorldSave;
 use crate::{ChunkMap, ServerError, WorldClock, world::Registry};
 
-/// Cloning a batch shares the frozen storage, independent of live edits.
+/// Freeze offsets with the cells so reloading an outstanding edit restores both.
 #[derive(Default, Clone)]
 struct Snapshots {
     // Only changed instants need a metadata write. Failed writes return no acknowledgement.
     time: Option<GameTime>,
-    chunks: HashMap<ChunkPos, Arc<ChunkStorage>>,
+    chunks: HashMap<ChunkPos, Arc<Chunk>>,
     players: HashMap<PathBuf, PlayerPose>,
 }
 
@@ -41,8 +42,8 @@ impl Snapshots {
             self.time = None;
             result = Err(err);
         }
-        self.chunks.retain(|&pos, storage| {
-            if let Err(err) = save.save_chunk(pos, storage, registry) {
+        self.chunks.retain(|&pos, chunk| {
+            if let Err(err) = save.save_chunk(pos, chunk, registry) {
                 result = Err(err);
                 return false;
             }
@@ -100,15 +101,13 @@ impl SaveQueue {
     /// Freeze edited storage before eviction or further simulation.
     pub fn enqueue(&mut self, pos: ChunkPos, chunk: &Chunk, time: GameTime) {
         if chunk.dirty {
-            self.latest
-                .chunks
-                .insert(pos, Arc::new(chunk.storage.clone()));
+            self.latest.chunks.insert(pos, Arc::new(chunk.clone()));
             self.schedule(time);
         }
     }
 
     /// Keep the latest edit alive across writer acknowledgements without copying cells.
-    pub fn pinned(&self, pos: ChunkPos) -> Option<Arc<ChunkStorage>> {
+    pub fn pinned(&self, pos: ChunkPos) -> Option<Arc<Chunk>> {
         self.latest.chunks.get(&pos).map(Arc::clone)
     }
 
@@ -183,16 +182,18 @@ impl SaveQueue {
                 self.latest.time = None;
             }
         }
-        for (pos, storage) in saved.chunks {
+        for (pos, snapshot) in saved.chunks {
             if self
                 .latest
                 .chunks
                 .get(&pos)
-                .is_some_and(|latest| Arc::ptr_eq(latest, &storage))
+                .is_some_and(|latest| Arc::ptr_eq(latest, &snapshot))
             {
                 self.latest.chunks.remove(&pos);
                 if let Some(chunk) = chunks.0.get_mut(&pos)
-                    && chunk.storage == *storage
+                    // A removal can change only offsets between matching snapshots.
+                    && chunk.storage == snapshot.storage
+                    && chunk.env_offsets == snapshot.env_offsets
                 {
                     chunk.dirty = false;
                 }
@@ -264,6 +265,18 @@ mod tests {
 
     use super::*;
 
+    impl WorldSave {
+        /// Read the persisted instant independently of the live clock or generator.
+        fn persisted_time(&self) -> GameTime {
+            let bytes = fs::read(self.dir.join("world.json")).unwrap();
+            let meta: crate::save::Metadata =
+                serde_json::from_slice(&bytes).unwrap();
+            GameTime {
+                total_hours: meta.total_hours,
+            }
+        }
+    }
+
     /// Own an isolated queue and its private save directory for each writer test.
     struct Harness {
         app: App,
@@ -276,11 +289,19 @@ mod tests {
             let dir = std::env::temp_dir()
                 .join(format!("voxelith-{name}-{}", std::process::id()));
             fs::create_dir(&dir).expect("private test world");
-            let (save, time) = WorldSave::open_or_create(&dir, 0, 32).unwrap();
+
             let registry = Arc::new(
                 BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
                     .unwrap(),
             );
+            // Use production pack validation for the saved generator.
+            let config = crate::ServerConfig::builder()
+                .world_dir(dir.clone())
+                .content_root(BlockRegistry::BUNDLED_CONTENT.into())
+                .border(32)
+                .build();
+            let (save, time) =
+                WorldSave::open_or_create(&config, &registry).unwrap();
             let mut app = App::new();
             app.add_plugins(MinimalPlugins)
                 .insert_resource(
@@ -332,7 +353,7 @@ mod tests {
         // Inspect the first write before any additional capture could mask an error.
         let mut queue = world.resource_mut::<SaveQueue>();
         let saved = block_on(queue.writer.take().expect("clock-only write"));
-        assert_eq!(WorldSave::open_or_create(&h.dir, 0, 32).unwrap().1, time);
+        assert_eq!(queue.save.persisted_time(), time);
         queue.confirm(saved, &mut ChunkMap::default());
         assert_eq!(queue.saved_time, time);
         world.insert_resource(clock);
@@ -361,7 +382,7 @@ mod tests {
         world.run_system_once(SaveQueue::autosave).unwrap();
         assert!(world.resource::<SaveQueue>().ready);
         world.run_system_once(SaveQueue::flush).unwrap().unwrap();
-        assert_eq!(WorldSave::open_or_create(&h.dir, 0, 32).unwrap().1, time);
+        assert_eq!(world.resource::<WorldSave>().persisted_time(), time);
     }
 
     /// The shutdown system must join a pending writer before committing newer edits.

@@ -10,7 +10,7 @@ use voxelith_core::COLUMN_CELLS;
 pub use calendar::{
     CalendarConfig, CalendarDate, CalendarError, GameTime, Season,
 };
-pub use clock::ClimateClock;
+pub use clock::{ClimateClock, WeatherInstant};
 pub use latitude::Latitude;
 pub use sun::SunPosition;
 

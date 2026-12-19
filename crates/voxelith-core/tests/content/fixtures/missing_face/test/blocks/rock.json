@@ -1,0 +1,7 @@
+{
+  "code": "rock",
+  "solid": true,
+  "textures": {
+    "up": "block/stone"
+  }
+}

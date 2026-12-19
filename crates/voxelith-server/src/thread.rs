@@ -5,7 +5,7 @@ use std::{
 };
 
 use bevy::ecs::system::RunSystemOnce;
-use voxelith_protocol::LocalServerEnd;
+use voxelith_protocol::LocalEndpoint;
 
 use crate::{ServerConfig, ServerError, ServerPlugin, save::SaveQueue};
 
@@ -19,7 +19,7 @@ impl ServerHandle {
     /// Wait for startup so invalid saves are reported directly to the client.
     pub fn spawn(
         config: ServerConfig,
-        transport: LocalServerEnd,
+        transport: LocalEndpoint,
     ) -> Result<Self, ServerError> {
         let (started, ready) = mpsc::channel();
         let (stop, requests) = mpsc::channel::<Sender<()>>();
@@ -69,17 +69,20 @@ impl ServerHandle {
         Ok(handle)
     }
 
+    /// Let the client detect worker exits and panics without blocking the frame.
+    pub fn is_finished(&self) -> bool {
+        self.worker.is_finished()
+    }
+
     /// Bound the caller's wait even when a filesystem operation is stalled.
     pub fn shutdown(self, timeout: Duration) -> Result<(), ServerError> {
-        let start = Instant::now();
         let (reply, done) = mpsc::channel();
-        // A zero budget still sends the request, but never waits for completion.
+        // recv_timeout also polls an already completed reply with a zero budget.
         if self.stop.send(reply).is_ok()
-            && (start.elapsed() >= timeout
-                || matches!(
-                    done.recv_timeout(timeout.saturating_sub(start.elapsed())),
-                    Err(RecvTimeoutError::Timeout)
-                ))
+            && matches!(
+                done.recv_timeout(timeout),
+                Err(RecvTimeoutError::Timeout)
+            )
         {
             tracing::error!("server shutdown timed out after {timeout:?}");
             return Err(ServerError::World(format!(

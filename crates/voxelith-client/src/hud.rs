@@ -5,12 +5,13 @@ use bevy::{
     text::FontSource,
 };
 use voxelith_climate::{CalendarConfig, GameTime, Season};
-use voxelith_core::{BlockId, BlockPos, BlockRegistry};
+use voxelith_core::{BlockId, BlockRegistry};
 
 use crate::{
+    ClientSet,
     boot::{ClientState, Registry},
-    chunks::{ClientChunks, TerrainQuery, WorldBounds},
-    climate::{ClientSet, ClimateQuery, Form, LocalWeather},
+    chunks::{ClientChunks, WorldBounds},
+    climate::{ClimateView, Form, WeatherSample},
     player::Motion,
 };
 
@@ -24,7 +25,15 @@ impl Plugin for HudPlugin {
             .add_systems(
                 Update,
                 // Read the same clock and column snapshot as the sky.
-                (Hotbar::select, DebugText::update, UnderwaterTint::update)
+                (
+                    Hotbar::select,
+                    DebugPanel::toggle,
+                    // Format only after F3 has made the panel visible this frame.
+                    DebugText::update
+                        .after(DebugPanel::toggle)
+                        .run_if(DebugPanel::visible),
+                    SelectionPanel::update,
+                )
                     .in_set(ClientSet::Present)
                     .run_if(in_state(ClientState::Playing)),
             );
@@ -34,14 +43,24 @@ impl Plugin for HudPlugin {
 #[derive(Component)]
 struct Hud;
 
+/// Marker for the debug text panel toggled by F3.
+#[derive(Component)]
+struct DebugPanel;
+
 #[derive(Component)]
 struct DebugText;
 
+/// Marker and visibility timer for the bottom block-name label.
 #[derive(Component)]
-pub struct SelectionText;
+struct SelectionPanel {
+    timer: Timer,
+}
+
+#[derive(Component)]
+struct SelectionText;
 
 /// Keep the actual negotiated IDs so selection never reconstructs them.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct Hotbar {
     index: usize,
     blocks: Vec<BlockId>,
@@ -79,17 +98,19 @@ impl Hotbar {
     }
 
     /// Cycle within the available slots and refresh the label on selection.
-    pub fn select(
+    fn select(
         keys: Res<'_, ButtonInput<KeyCode>>,
         scroll: Res<'_, AccumulatedMouseScroll>,
         registry: Res<'_, Registry>,
         mut bar: ResMut<'_, Self>,
         mut text: Single<'_, '_, &mut Text, With<SelectionText>>,
+        mut panel: Single<'_, '_, (&mut SelectionPanel, &mut Visibility)>,
     ) {
         let count = bar.blocks.len();
         if count == 0 {
             return;
         }
+        let previous = bar.index;
         if let Some(index) = Self::KEYS
             .iter()
             .take(count)
@@ -106,25 +127,51 @@ impl Hotbar {
         {
             text.0 = format!("[{}]  {}", bar.index + 1, def.code);
         }
+        // Restart the fade timer only when the selected slot actually changes.
+        if bar.index != previous {
+            panel.0.timer.reset();
+            panel.1.set_if_neq(Visibility::Visible);
+        }
     }
 }
 
-/// Tint the scene behind the HUD only when the actual camera eye is submerged.
-#[derive(Component)]
-struct UnderwaterTint;
+impl DebugPanel {
+    /// Skip diagnostic and climate formatting while the debug panel is hidden.
+    fn visible(panel: Single<'_, '_, &Visibility, With<Self>>) -> bool {
+        **panel == Visibility::Visible
+    }
 
-impl UnderwaterTint {
-    /// Sample the world-space eye independently of body contact and origin shifts.
-    fn update(
-        motion: Res<'_, Motion>,
-        terrain: TerrainQuery<'_>,
-        mut tint: Single<'_, '_, &mut Visibility, With<Self>>,
+    /// Toggle the debug text block with F3.
+    fn toggle(
+        keys: Res<'_, ButtonInput<KeyCode>>,
+        mut panel: Single<'_, '_, &mut Visibility, With<Self>>,
     ) {
-        let eye = BlockPos(motion.pose.eye().floor().as_ivec3());
-        tint.set_if_neq(if terrain.fluid(eye) {
-            Visibility::Visible
-        } else {
+        if keys.just_pressed(KeyCode::F3) {
+            let next = if **panel == Visibility::Visible {
+                Visibility::Hidden
+            } else {
+                Visibility::Visible
+            };
+            panel.set_if_neq(next);
+        }
+    }
+}
+
+impl SelectionPanel {
+    /// Duration in seconds that the block-name label stays visible.
+    const VISIBLE_SECONDS: f32 = 2.0;
+
+    /// Hide the block-name label once its visibility window expires.
+    fn update(
+        time: Res<'_, Time>,
+        mut panel: Single<'_, '_, (&mut Self, &mut Visibility)>,
+    ) {
+        panel.0.timer.tick(time.delta());
+        let finished = panel.0.timer.is_finished();
+        panel.1.set_if_neq(if finished {
             Visibility::Hidden
+        } else {
+            Visibility::Visible
         });
     }
 }
@@ -142,6 +189,8 @@ impl Hud {
         commands
             .spawn((
                 Self,
+                // Remove the reticle and panels before displaying a session error.
+                DespawnOnExit(ClientState::Playing),
                 Node {
                     width: percent(100),
                     height: percent(100),
@@ -150,20 +199,9 @@ impl Hud {
                     ..default()
                 },
                 children![
-                    // Place the overlay below the panels and reticle, above the 3D scene.
+                    // Camera fog now handles immersion without tinting UI elements.
                     (
-                        UnderwaterTint,
-                        Node {
-                            position_type: PositionType::Absolute,
-                            width: percent(100),
-                            height: percent(100),
-                            ..default()
-                        },
-                        ZIndex(-1),
-                        BackgroundColor(Color::srgba(0.12, 0.30, 0.55, 0.45)),
-                        Visibility::Hidden,
-                    ),
-                    (
+                        DebugPanel,
                         Node {
                             position_type: PositionType::Absolute,
                             left: px(14),
@@ -172,6 +210,7 @@ impl Hud {
                             ..default()
                         },
                         BackgroundColor(Color::srgba(0.02, 0.04, 0.06, 0.68)),
+                        Visibility::Hidden,
                         children![(
                             DebugText,
                             Text::default(),
@@ -185,6 +224,12 @@ impl Hud {
                         )]
                     ),
                     (
+                        SelectionPanel {
+                            timer: Timer::from_seconds(
+                                SelectionPanel::VISIBLE_SECONDS,
+                                TimerMode::Once,
+                            ),
+                        },
                         Node {
                             position_type: PositionType::Absolute,
                             bottom: px(24),
@@ -192,6 +237,7 @@ impl Hud {
                             ..default()
                         },
                         BackgroundColor(Color::srgba(0.02, 0.04, 0.06, 0.8)),
+                        Visibility::Visible,
                         children![(
                             SelectionText,
                             Text::default(),
@@ -227,7 +273,7 @@ impl DebugText {
     fn climate_line(
         time: GameTime,
         cfg: &CalendarConfig,
-        local: Option<LocalWeather>,
+        local: Option<WeatherSample>,
     ) -> String {
         let date = time.date(cfg);
         let stamp = format!(
@@ -256,11 +302,11 @@ impl DebugText {
     }
 
     /// Show the smoothed frame rate and the same feet position used for physics.
-    pub fn update(
+    fn update(
         motion: Res<'_, Motion>,
         chunks: Res<'_, ClientChunks>,
         bounds: Res<'_, WorldBounds>,
-        climate: ClimateQuery<'_>,
+        view: ClimateView<'_>,
         diagnostics: Res<'_, DiagnosticsStore>,
         mut text: Single<'_, '_, &mut Text, With<Self>>,
     ) {
@@ -277,13 +323,13 @@ impl DebugText {
             bounds.border.distance(motion.pose.position).max(0.).floor();
         // Use feet coordinates for climate, matching the sky even at column seams.
         let weather = Self::climate_line(
-            climate.clock.now(),
-            &climate.clock.config,
-            climate.at_player(),
+            view.clock.now(),
+            view.climate.fields.calendar(),
+            view.local.0,
         );
         let label = format!(
-            "FPS    {fps:.0}\nXYZ    {x:.2}  {y:.2}  {z:.2}\nChunk  {}  {}  {}\nColumn {} {}   Border {distance:.0}\nLoaded {loaded}\n{weather}",
-            chunk.x, chunk.y, chunk.z, chunk.x, chunk.z
+            "FPS    {fps:.0}\nXYZ    {x:.2}  {y:.2}  {z:.2}\nChunk  {}  {}  {}\nBorder {distance:.0}\nLoaded {loaded}\n{weather}",
+            chunk.x, chunk.y, chunk.z
         );
         if text.0 != label {
             text.0 = label;
@@ -294,7 +340,7 @@ impl DebugText {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use std::{path::Path, time::Duration};
     use voxelith_core::BlockRegistry;
 
     /// Format dates, local seasons, precipitation phase and unavailable readings.
@@ -309,7 +355,7 @@ mod tests {
         };
         use voxelith_climate::Latitude;
         let local = |z, temperature, precipitation| {
-            Some(LocalWeather {
+            Some(WeatherSample {
                 latitude: Latitude::at(z, Latitude::POLAR_EQUATOR_DISTANCE),
                 temperature,
                 precipitation,
@@ -331,46 +377,6 @@ mod tests {
             DebugText::climate_line(time, &cfg, None),
             "第1年 06-14 13:24  —  —  —"
         );
-    }
-
-    /// Wading leaves the HUD clear until the eye crosses the fluid surface.
-    #[test]
-    fn tint_visible_only_with_eye_in_fluid() {
-        use bevy::math::DVec3;
-        use voxelith_core::{ChunkStorage, WorldBorder};
-
-        let registry =
-            BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-                .unwrap();
-        let water = registry.id("base:water-salt").unwrap();
-        let cell = BlockPos(IVec3::new(-1, 1, 0));
-        let mut storage = ChunkStorage::Uniform(BlockId::AIR);
-        storage.set(cell.local(), water);
-        let mut chunks = ClientChunks::default();
-        chunks.0.insert(cell.chunk(), storage.into());
-        let mut app = App::new();
-        app.insert_resource(Registry(registry))
-            .insert_resource(chunks)
-            .insert_resource(WorldBounds {
-                border: WorldBorder(100),
-            })
-            .insert_resource(Motion::from(DVec3::new(-0.1, 1., 0.)))
-            // The debug panel installs a bundled Chinese fallback.
-            .init_resource::<Assets<Font>>()
-            .add_systems(Startup, Hud::spawn)
-            .add_systems(Update, UnderwaterTint::update);
-        let mut tint = app
-            .world_mut()
-            .query_filtered::<&Visibility, With<UnderwaterTint>>();
-        for (feet, expected) in [
-            (1., Visibility::Hidden),
-            (0., Visibility::Visible),
-            (0.4, Visibility::Hidden),
-        ] {
-            app.world_mut().resource_mut::<Motion>().pose.position.y = feet;
-            app.update();
-            assert_eq!(*tint.single(app.world()).unwrap(), expected);
-        }
     }
 
     /// Slots follow server IDs and scrolling wraps even on a short registry.
@@ -418,5 +424,76 @@ mod tests {
             app.world().resource::<Hotbar>().selected(),
             Some(BlockId(2))
         );
+    }
+
+    /// The debug panel starts hidden and F3 toggles its visibility.
+    #[test]
+    fn hud_hidden_until_f3() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Font>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_systems(Startup, Hud::spawn)
+            .add_systems(Update, DebugPanel::toggle);
+        app.update();
+        let mut panel = app
+            .world_mut()
+            .query_filtered::<&Visibility, With<DebugPanel>>();
+        assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Hidden);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::F3);
+        app.update();
+        assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Visible);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::F3);
+        app.update();
+        assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Hidden);
+    }
+
+    /// The block-name label stays visible for two seconds after selection.
+    #[test]
+    fn block_name_hides_after_two_seconds() {
+        let registry =
+            BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+                .unwrap();
+        let mut app = App::new();
+        app.insert_resource(Hotbar::from(&registry))
+            .insert_resource(Registry(registry))
+            .init_resource::<Time>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .init_resource::<Assets<Font>>()
+            .add_systems(Startup, Hud::spawn)
+            .add_systems(
+                Update,
+                (Hotbar::select, SelectionPanel::update).chain(),
+            );
+        app.update();
+        let mut panel = app
+            .world_mut()
+            .query_filtered::<&Visibility, With<SelectionPanel>>();
+        assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Visible);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Digit2);
+        app.update();
+        assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Visible);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(1900));
+        app.update();
+        assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Visible);
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(200));
+        app.update();
+        assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Hidden);
     }
 }

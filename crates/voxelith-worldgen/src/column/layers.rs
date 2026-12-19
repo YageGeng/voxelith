@@ -1,20 +1,21 @@
 use super::Surface;
-use crate::{
-    BlockLayers, Generator, LayerBlock, LayerGate, climate::CellClimate,
-};
+use crate::{BlockLayers, LayerBlock, LayerGate, climate::CellClimate};
 use voxelith_core::BlockId;
 
 impl Surface {
+    const SALT_THRESHOLD: f32 = 0.5;
+    const PERMANENT_ICE_TEMP: f32 = -15.;
+
     /// Water, freezing and seabed rules share one strict salinity threshold.
     fn is_salt(&self) -> bool {
-        self.oceanicity > 0.5
+        self.oceanicity > Self::SALT_THRESHOLD
     }
 
     /// Only exposed fresh water can freeze, using temperature at sea level.
     pub(super) fn frozen(&self) -> bool {
-        self.y < Generator::SEA_LEVEL - 1
+        self.y < voxelith_core::SEA_LEVEL - 1
             && !self.is_salt()
-            && self.temperature <= -15.0
+            && self.temperature <= Self::PERMANENT_ICE_TEMP
     }
 }
 
@@ -29,6 +30,11 @@ impl LayerGate {
 }
 
 impl BlockLayers {
+    const BEACH_ALTITUDE: std::ops::RangeInclusive<i32> = -2..=1;
+    const BEACH_OCEANICITY: f32 = 0.3;
+    const MAX_SOIL_DEPTH: i32 = 4;
+    const SOIL_HEIGHT_STEP: i32 = 40;
+
     /// Replace exposed rock in file order without bridging gaps below a ledge.
     pub(crate) fn cover(&self, s: &Surface, line: &mut [BlockId]) {
         let mut solids = line
@@ -36,10 +42,11 @@ impl BlockLayers {
             .take((s.y + 1).cast_unsigned() as usize)
             .rev();
         let Some(top) = solids.next() else { return };
-        let altitude = s.y - Generator::SEA_LEVEL;
+        let altitude = s.y - voxelith_core::SEA_LEVEL;
         // A bed needs at least one water cell above it. A beach at y=158
         // takes precedence over gravel in the fresh part of a coastal inlet.
-        let beach = (-2..=1).contains(&altitude) && s.oceanicity > 0.3;
+        let beach = Self::BEACH_ALTITUDE.contains(&altitude)
+            && s.oceanicity > Self::BEACH_OCEANICITY;
         if altitude < -1 {
             *top = if beach {
                 self.beach
@@ -51,7 +58,9 @@ impl BlockLayers {
             return;
         }
         let fertility = CellClimate::fertility(s.temperature, s.rainfall, s.y);
-        let depth = (4 - altitude / 40).clamp(1, 4).cast_unsigned() as usize;
+        let depth = (Self::MAX_SOIL_DEPTH - altitude / Self::SOIL_HEIGHT_STEP)
+            .clamp(1, Self::MAX_SOIL_DEPTH)
+            .cast_unsigned() as usize;
         let mut soil = std::iter::once(&mut *top)
             .chain(solids)
             .take(depth)
@@ -91,7 +100,7 @@ impl BlockLayers {
             self.fresh_water
         };
         let submerged = line
-            .get_mut(..Generator::SEA_LEVEL as usize)
+            .get_mut(..voxelith_core::SEA_LEVEL as usize)
             .expect("world includes sea level");
         for id in submerged.iter_mut() {
             if *id == BlockId::AIR {
@@ -124,7 +133,7 @@ mod tests {
             let registry = BlockRegistry::load(root).unwrap();
             let layers = WorldGenConfig::load(root, &registry).unwrap().layers;
             let surface = Surface::builder()
-                .y(Generator::SEA_LEVEL)
+                .y(voxelith_core::SEA_LEVEL)
                 .temperature(10.0)
                 .rainfall(0.55)
                 .forest(0.0)
@@ -215,7 +224,7 @@ mod tests {
         for (altitude, depth) in
             [(0, 4), (39, 4), (40, 3), (80, 2), (120, 1), (200, 1)]
         {
-            f.surface.y = Generator::SEA_LEVEL + altitude;
+            f.surface.y = voxelith_core::SEA_LEVEL + altitude;
             assert_eq!(
                 f.profile().iter().position(|&id| id == f.id("granite")),
                 Some(depth)
@@ -228,7 +237,7 @@ mod tests {
     fn beach_near_sea_level_in_ocean_columns() {
         let mut f = Fixture::load();
         for altitude in -3..=2 {
-            f.surface.y = Generator::SEA_LEVEL + altitude;
+            f.surface.y = voxelith_core::SEA_LEVEL + altitude;
             f.surface.oceanicity = 0.3;
             assert_ne!(f.profile()[0], f.layers.beach);
             f.surface.oceanicity = 0.31;

@@ -8,16 +8,20 @@ use bevy::{
 };
 
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, ChunkPos,
-    ChunkStorage, LocalIndex,
+    BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
+    ChunkPos, ChunkStorage, LocalIndex,
 };
 
+use voxelith_protocol::BlockChanged;
+
 use crate::{
+    ClientSet,
     boot::ClientState,
     chunks::ClientChunks,
-    climate::{ClientSet, ClimateQuery, Form, SkyState},
+    climate::{Form, LocalWeather},
     player::Motion,
     render::RenderOrigin,
+    sky::SkyState,
 };
 
 pub struct WeatherPlugin;
@@ -25,8 +29,8 @@ pub struct WeatherPlugin;
 impl Plugin for WeatherPlugin {
     /// Sample the same frame's clock, terrain and origin as the camera.
     fn build(&self, app: &mut App) {
-        app.init_resource::<RainHeightmap>()
-            .add_systems(OnEnter(ClientState::Playing), Precipitation::spawn)
+        // ChunkPlugin maintains the roof cache even without precipitation visuals.
+        app.add_systems(OnEnter(ClientState::Playing), Precipitation::spawn)
             .add_systems(
                 Update,
                 Precipitation::update
@@ -42,78 +46,102 @@ pub struct RainHeightmap {
     columns: HashMap<IVec2, Box<[i32; COLUMN_CELLS]>>,
 }
 
-/// Borrow the vertical stack once for a snapshot or an individual edit.
-struct RoofScan<'a> {
-    layers: Vec<&'a ChunkStorage>,
-    registry: &'a BlockRegistry,
-}
-
-impl<'a> RoofScan<'a> {
-    /// Require a complete stack before publishing heights, even during streaming.
-    fn new(
-        column: IVec2,
-        chunks: &'a ClientChunks,
-        registry: &'a BlockRegistry,
-    ) -> Option<Self> {
-        let layers = ChunkPos::column_layers(column)
-            .map(|pos| chunks.0.get(&pos).map(AsRef::as_ref))
-            .collect::<Option<Vec<_>>>()?;
-        Some(Self { layers, registry })
-    }
-
-    /// Skip uniform air and liquid layers and stop at the first roof, including leaves.
-    fn top(&self, cell: LocalIndex) -> i32 {
-        let (x, _, z) = cell.xyz();
-        let blocks = |id| {
-            id != BlockId::AIR
-                && self.registry.def(id).is_some_and(|def| !def.fluid)
-        };
-        for (layer, storage) in self.layers.iter().enumerate().rev() {
-            let local = match storage {
-                ChunkStorage::Uniform(id) => {
-                    blocks(*id).then_some(CHUNK_SIZE as u8 - 1)
-                },
-                ChunkStorage::Paletted { .. } => (0..CHUNK_SIZE as u8)
-                    .rev()
-                    .find(|&y| blocks(storage.get(LocalIndex::new(x, y, z)))),
-            };
-            if let Some(y) = local {
-                return layer as i32 * CHUNK_SIZE + i32::from(y);
-            }
-        }
-        // An empty but known column permits rain down to the world floor.
-        -1
-    }
-}
-
 impl RainHeightmap {
-    /// Replace just the grid whose snapshots changed.
+    /// Keep the snapshot and edit paths consistent for leaves, fluids and air.
+    fn blocks(id: BlockId, registry: &BlockRegistry) -> bool {
+        id != BlockId::AIR && registry.def(id).is_some_and(|def| !def.fluid)
+    }
+
+    /// Find the highest blocker in one layer below the exclusive local ceiling.
+    fn layer_top(
+        storage: &ChunkStorage,
+        registry: &BlockRegistry,
+        cell: usize,
+        ceiling: u8,
+    ) -> Option<u8> {
+        match storage {
+            ChunkStorage::Uniform(id) if Self::blocks(*id, registry) => {
+                ceiling.checked_sub(1)
+            },
+            ChunkStorage::Uniform(_) => None,
+            _ => (0..ceiling).rev().find(|&y| {
+                Self::blocks(
+                    storage.get(LocalIndex::from_column(cell, y)),
+                    registry,
+                )
+            }),
+        }
+    }
+
+    /// Borrow each layer once per snapshot and reuse the existing grid on replacement.
     pub fn refresh(
         &mut self,
         column: IVec2,
         chunks: &ClientChunks,
         registry: &BlockRegistry,
     ) {
-        if let Some(scan) = RoofScan::new(column, chunks, registry) {
-            let grid = std::array::from_fn(|i| scan.top(LocalIndex(i as u16)));
-            self.columns.insert(column, Box::new(grid));
+        // A fixed stack of references avoids allocating a scratch vector per scan.
+        let mut layers = ChunkPos::column_layers(column);
+        let stack: [_; CHUNK_LAYERS as usize] = std::array::from_fn(|_| {
+            layers.next().and_then(|pos| chunks.0.get(&pos))
+        });
+        if stack.iter().any(Option::is_none) {
+            return;
+        }
+        let grid = self
+            .columns
+            .entry(column)
+            .or_insert_with(|| Box::new([-1; COLUMN_CELLS]));
+        for (cell, height) in grid.iter_mut().enumerate() {
+            *height = stack
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(layer, storage)| {
+                    let y = Self::layer_top(
+                        storage.as_ref()?,
+                        registry,
+                        cell,
+                        CHUNK_SIZE as u8,
+                    )?;
+                    Some(layer as i32 * CHUNK_SIZE + i32::from(y))
+                })
+                .unwrap_or(-1);
         }
     }
 
-    /// Recompute one vertical ray so removing the top block reveals the next roof.
+    /// Only removal of the highest blocker can expose an unknown lower surface.
     pub fn edit(
         &mut self,
-        pos: BlockPos,
+        change: BlockChanged,
         chunks: &ClientChunks,
         registry: &BlockRegistry,
     ) {
-        let column = pos.chunk().0.xz();
-        if let Some(grid) = self.columns.get_mut(&column)
-            && let Some(scan) = RoofScan::new(column, chunks, registry)
-        {
-            let cell = BlockPos(pos.0.with_y(0)).local();
-            *grid.get_mut(usize::from(cell.0)).expect("horizontal cell") =
-                scan.top(cell);
+        let pos = change.pos;
+        let chunk = pos.chunk();
+        let Some(grid) = self.columns.get_mut(&chunk.0.xz()) else {
+            return;
+        };
+        let cell = pos.local().column();
+        let top = grid.get_mut(cell).expect("horizontal cell");
+        if pos.0.y < *top {
+            return;
+        }
+        if Self::blocks(change.block, registry) {
+            *top = pos.0.y;
+        } else if pos.0.y == *top {
+            // The grid guarantees a complete column. Stop looking up layers at the first roof.
+            let mut ceiling = pos.local().xyz().1;
+            *top = (0..=chunk.0.y)
+                .rev()
+                .find_map(|layer| {
+                    let storage =
+                        chunks.0.get(&ChunkPos(chunk.0.with_y(layer)))?;
+                    let y = Self::layer_top(storage, registry, cell, ceiling);
+                    ceiling = CHUNK_SIZE as u8;
+                    y.map(|y| layer * CHUNK_SIZE + i32::from(y))
+                })
+                .unwrap_or(-1);
         }
     }
 
@@ -127,7 +155,7 @@ impl RainHeightmap {
         let pos = BlockPos(IVec3::new(x, 0, z));
         self.columns
             .get(&pos.chunk().0.xz())?
-            .get(usize::from(pos.local().0))
+            .get(pos.local().column())
             .copied()
     }
 }
@@ -153,7 +181,7 @@ type WeatherMesh<'w, 's> = Single<
 >;
 
 /// Frame inputs used to simulate particles and place them relative to the camera.
-#[derive(SystemParam, typed_builder::TypedBuilder)]
+#[derive(SystemParam)]
 struct WeatherView<'w> {
     motion: Res<'w, Motion>,
     origin: Res<'w, RenderOrigin>,
@@ -178,18 +206,13 @@ impl Form {
         }
     }
 
-    /// Match terrain's sRGB brightness without reducing particle opacity.
-    fn color(self, brightness: f32) -> Color {
+    /// Tint both forms with the display-space level-15 light, preserving opacity.
+    fn color(self, light: Vec3) -> Color {
         match self {
-            Self::Rain => Color::srgba(
-                0.72 * brightness,
-                0.86 * brightness,
-                brightness,
-                0.48,
-            ),
-            Self::Snow => {
-                Color::srgba(brightness, brightness, brightness, 0.90)
+            Self::Rain => {
+                Color::srgba(0.72 * light.x, 0.86 * light.y, light.z, 0.48)
             },
+            Self::Snow => Color::srgba(light.x, light.y, light.z, 0.90),
         }
     }
 }
@@ -212,7 +235,7 @@ impl Precipitation {
             MeshMaterial3d(materials.add(StandardMaterial {
                 unlit: true,
                 alpha_mode: AlphaMode::Blend,
-                base_color: Form::Rain.color(1.),
+                base_color: Form::Rain.color(Vec3::ONE),
                 ..default()
             })),
             Visibility::Hidden,
@@ -295,31 +318,24 @@ impl Precipitation {
     /// Use the HUD's player sample for all nearby particles, including across grid seams.
     fn update(
         field: WeatherMesh<'_, '_>,
-        climate: ClimateQuery<'_>,
+        weather: Res<'_, LocalWeather>,
         view: WeatherView<'_>,
         time: Res<'_, Time>,
         mut meshes: ResMut<'_, Assets<Mesh>>,
         mut materials: ResMut<'_, Assets<StandardMaterial>>,
     ) {
         let (mut field, mesh, material, mut visibility) = field.into_inner();
-        let local = climate.at_player();
+        let local = weather.0;
         let intensity = local.map_or(0., |weather| weather.precipitation);
         if let Some(weather) = local {
             field.form = weather.form();
         }
-        // Compare with the installed asset so both phase and brightness changes
-        // propagate without marking the material modified on every frame.
-        let color = field.form.color(view.sky.brightness);
-        if materials
-            .get(&material.0)
-            .expect("weather material")
-            .base_color
-            != color
-        {
-            materials
-                .get_mut(&material.0)
-                .expect("weather material")
-                .base_color = color;
+        // AssetMut emits a change only on a mutable dereference.
+        let color = field.form.color(view.sky.table[15].truncate());
+        let mut material =
+            materials.get_mut(&material.0).expect("weather material");
+        if material.base_color != color {
+            material.base_color = color;
         }
         let eye = view.motion.pose.eye();
         field.advance(&view.heights, eye, intensity, time.delta_secs_f64());
@@ -347,6 +363,9 @@ impl Precipitation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::Harness;
+    use std::sync::Arc;
+    use voxelith_protocol::{BlockChanged, ChunkData, ChunkUnload};
 
     impl RainHeightmap {
         /// Cover the full test disk on both sides of the origin.
@@ -389,16 +408,16 @@ mod tests {
     /// Dimming must affect RGB for both forms while preserving alpha.
     #[test]
     fn weather_material_follows_sky() {
-        let night = SkyState::MIN_BRIGHTNESS * (1. - SkyState::RAIN_DIM);
+        let night = SkyState::lightmap(0., 1.)[15].truncate();
         for form in [Form::Snow, Form::Rain] {
-            let day = form.color(1.).to_srgba();
+            let day = form.color(Vec3::ONE).to_srgba();
             let dark = form.color(night).to_srgba();
             assert_eq!(
                 dark,
                 Srgba::new(
-                    day.red * night,
-                    day.green * night,
-                    day.blue * night,
+                    day.red * night.x,
+                    day.green * night.y,
+                    day.blue * night.z,
                     day.alpha
                 )
             );
@@ -502,5 +521,99 @@ mod tests {
         assert!(field.particles.iter().all(|p| p.x < 0. || p.z < 0.));
         field.advance(&RainHeightmap::default(), eye, 1., 0.);
         assert!(field.particles.is_empty());
+    }
+
+    /// Fast edits need no chunk stack. Only a removed roof reads the mirror.
+    #[test]
+    fn heightmap_edit_fast_paths() {
+        // This test only needs the fixture IDs, not an active client.
+        let registry = &Harness::layers();
+        let mut map = RainHeightmap::flat();
+        let mut chunks = ClientChunks::default();
+        let rock = BlockId(1);
+        let water = BlockId(3);
+        let edit = |y, block| BlockChanged {
+            pos: BlockPos(IVec3::Y * y),
+            block,
+        };
+        // A missing stack makes any accidental full scan observable on insertion.
+        for (y, block, expected) in [
+            (9, rock, 10),
+            (10, rock, 10),
+            (40, water, 10),
+            (35, rock, 35),
+            (20, BlockId::AIR, 35),
+        ] {
+            map.edit(edit(y, block), &chunks, registry);
+            assert_eq!(map.height(0, 0), Some(expected));
+        }
+        for pos in ChunkPos::column_layers(IVec2::ZERO) {
+            chunks
+                .0
+                .insert(pos, Arc::new(ChunkStorage::Uniform(BlockId::AIR)));
+        }
+        let lower = edit(10, rock).pos;
+        Arc::make_mut(chunks.0.get_mut(&lower.chunk()).unwrap())
+            .set(lower.local(), rock);
+        map.edit(edit(35, water), &chunks, registry);
+        assert_eq!(map.height(0, 0), Some(10));
+        map.edit(edit(10, BlockId::AIR), &chunks, registry);
+        assert_eq!(map.height(0, 0), Some(-1));
+    }
+
+    /// A roof edit changes one cell, while replacement and unload affect only its grid.
+    #[test]
+    fn heightmap_invalidated_only_for_edited_column() {
+        let Harness(mut app, _peer) = Harness::new();
+        for column in [IVec2::NEG_X, IVec2::ZERO] {
+            for pos in ChunkPos::column_layers(column) {
+                let block = match pos.0.y {
+                    0 => BlockId(1),
+                    1 => BlockId(3), // Water must leave the submerged rock as the roof.
+                    _ => BlockId::AIR,
+                };
+                app.world_mut().write_message(ChunkData {
+                    pos,
+                    storage: ChunkStorage::Uniform(block).into(),
+                });
+            }
+        }
+        app.update();
+        let pos = voxelith_core::BlockPos(IVec3::new(-1, 90, 0));
+        let roofs = |app: &App| {
+            [-2, -1, 0]
+                .map(|x| app.world().resource::<RainHeightmap>().height(x, 0))
+        };
+        assert_eq!(roofs(&app), [Some(31); 3]);
+        // Bypass notifications for the two controls. An accidental broader
+        // rescan would pick up these hidden changes and report 90 instead of 31.
+        for x in [-2, 0] {
+            let control = voxelith_core::BlockPos(pos.0.with_x(x));
+            let mut chunks = app.world_mut().resource_mut::<ClientChunks>();
+            Arc::make_mut(chunks.0.get_mut(&control.chunk()).unwrap())
+                .set(control.local(), BlockId(1));
+        }
+        app.world_mut().write_message(BlockChanged {
+            pos,
+            block: BlockId(2),
+        });
+        app.update();
+        assert_eq!(roofs(&app), [Some(31), Some(90), Some(31)]);
+        app.world_mut().write_message(BlockChanged {
+            pos,
+            block: BlockId::AIR,
+        });
+        app.update();
+        assert_eq!(roofs(&app), [Some(31); 3]);
+        app.world_mut().write_message(ChunkData {
+            pos: pos.chunk(),
+            storage: ChunkStorage::Uniform(BlockId(1)).into(),
+        });
+        app.update();
+        assert_eq!(roofs(&app), [Some(95), Some(95), Some(31)]);
+        app.world_mut()
+            .write_message(ChunkUnload { pos: pos.chunk() });
+        app.update();
+        assert_eq!(roofs(&app), [None, None, Some(31)]);
     }
 }

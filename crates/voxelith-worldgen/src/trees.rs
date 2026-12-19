@@ -1,9 +1,10 @@
 //! Derive every tree in world space before clipping it to the receiving column.
 use glam::{IVec2, IVec3, Vec3Swizzles};
-use voxelith_core::{BlockId, BlockPos, CELL_COUNT, CHUNK_SIZE};
+use voxelith_core::{BlockId, BlockPos, CELL_COUNT, CHUNK_SIZE, LocalIndex};
 
 use crate::{
-    CrownShape, Generator, TreeSpecies, Trees, WorldSeed, column::Surface,
+    CrownShape, TreeSpecies, Trees, WorldSeed,
+    column::{ColumnPass, Surface},
 };
 
 /// Inclusive horizontal bounds in world blocks, independent of Bevy.
@@ -21,33 +22,32 @@ pub(crate) struct TreeRoot {
     pub seed: u64,
 }
 
-impl Trees {
+impl ColumnPass<'_> {
     /// Resolve each jittered site once in the chunk that owns its root.
-    pub(crate) fn roots_in(
-        &self,
-        world: &Generator,
-        origin: IVec2,
-        surfaces: &[Surface],
-    ) -> Vec<TreeRoot> {
-        if self.species.is_empty() {
+    pub(crate) fn roots_in(&self, surfaces: &[Surface]) -> Vec<TreeRoot> {
+        let origin = self.origin;
+        let rules = self.world.rules();
+        let trees = &rules.trees;
+        if trees.species.is_empty() {
             return Vec::new();
         }
         let min = origin;
         let max = origin + IVec2::splat(CHUNK_SIZE - 1);
-        let spacing = IVec2::splat(self.spacing);
+        let spacing = IVec2::splat(trees.spacing);
         let start = min.div_euclid(spacing);
         let end = max.div_euclid(spacing);
-        let seed = world.seed;
+        let seed = rules.seed;
         let mut roots = Vec::new();
         for z in start.y..=end.y {
             for x in start.x..=end.x {
                 // Wide intermediates keep even very large pack spacings in range.
                 let jitter = |channel| {
                     (seed.hash(x.into(), 0, z.into(), channel)
-                        % u64::from(self.spacing.cast_unsigned()))
+                        % u64::from(trees.spacing.cast_unsigned()))
                         as i64
                 };
-                let p = IVec2::new(x, z).as_i64vec2() * i64::from(self.spacing)
+                let p = IVec2::new(x, z).as_i64vec2()
+                    * i64::from(trees.spacing)
                     + glam::I64Vec2::from_array(
                         WorldSeed::TREE_JITTER.map(jitter),
                     );
@@ -56,14 +56,16 @@ impl Trees {
                 {
                     let p = p.as_ivec2();
                     let local = p - origin;
-                    let index = (local.y * CHUNK_SIZE + local.x).cast_unsigned()
-                        as usize;
+                    let index = LocalIndex::column_index(
+                        local.x.cast_unsigned() as u8,
+                        local.y.cast_unsigned() as u8,
+                    );
                     let surface =
                         surfaces.get(index).expect("local tree candidate");
-                    if world
+                    if rules
                         .border
                         .contains_block(BlockPos(IVec3::new(p.x, 0, p.y)))
-                        && let Some(root) = self.root_at(world, p, surface)
+                        && let Some(root) = self.root_at(p, surface)
                     {
                         roots.push(root);
                     }
@@ -75,18 +77,16 @@ impl Trees {
 
     /// Visit each contributing terrain once (3×3 for the bundled crowns).
     /// Wider packs use the same calculation without a hard radius limit.
-    pub(crate) fn roots_near(
-        &self,
-        world: &Generator,
-        area: IRect,
-    ) -> Vec<TreeRoot> {
-        let Some(radius) = self.species.iter().map(|s| s.crown_radius.1).max()
+    pub(crate) fn roots_near(&self, area: IRect) -> Vec<TreeRoot> {
+        let rules = self.world.rules();
+        let Some(radius) =
+            rules.trees.species.iter().map(|s| s.crown_radius.1).max()
         else {
             return Vec::new();
         };
         let size = IVec2::splat(CHUNK_SIZE);
         let reach = IVec2::splat(i32::from(radius) + 1);
-        let bounds = world.border.cells();
+        let bounds = rules.border.cells();
         let min = (area.min - reach).max(IVec2::splat(bounds.start));
         let max = (area.max + reach).min(IVec2::splat(bounds.end - 1));
         let start = min.div_euclid(size);
@@ -94,7 +94,7 @@ impl Trees {
         let mut roots = Vec::new();
         for z in start.y..=end.y {
             for x in start.x..=end.x {
-                let terrain = world.terrain(IVec2::new(x, z));
+                let terrain = self.world.terrain(IVec2::new(x, z));
                 roots.extend(terrain.roots.iter().copied().filter(|root| {
                     let p = root.pos.xz();
                     p.cmpge(min).all() && p.cmple(max).all()
@@ -106,36 +106,78 @@ impl Trees {
         roots
     }
 
-    /// Evaluate the top material before discarding the root’s unrounded climate.
-    fn root_at(
-        &self,
-        world: &Generator,
-        p: IVec2,
-        surface: &Surface,
-    ) -> Option<TreeRoot> {
-        let seed = world.seed;
+    /// Evaluate the top material using the cached surface climate.
+    fn root_at(&self, p: IVec2, surface: &Surface) -> Option<TreeRoot> {
+        let rules = self.world.rules();
+        let seed = rules.seed;
         let [x, z] = p.to_array().map(i64::from);
         let y = i64::from(surface.y);
-        if surface.y <= Generator::SEA_LEVEL
+        if surface.y <= voxelith_core::SEA_LEVEL
             || seed.unit(x, y, z, WorldSeed::TREE_DENSITY)
                 >= f64::from(surface.forest).powi(2)
         {
             return None;
         }
-        let layers = &world.layers;
-        let mut top = [world.strata.base_rock];
+        let layers = &rules.layers;
+        let mut top = [rules.strata.base_rock];
         layers.cover(surface, &mut top);
         if !layers.grass.values().any(|&grass| grass == top[0]) {
             return None;
         }
         Some(TreeRoot {
             pos: IVec3::new(p.x, surface.y + 1, p.y),
-            species: self
+            species: rules
+                .trees
                 .choose(surface, seed.unit(x, y, z, WorldSeed::SPECIES))?,
             seed: seed.hash(x, y, z, WorldSeed::TREE_SEED),
         })
     }
 
+    /// Write only the in-world part of the receiving column, preserving water and rock.
+    pub(super) fn plant(&self, cells: &mut Vec<BlockId>) {
+        let origin = self.origin;
+        let rules = self.world.rules();
+        let trees = &rules.trees;
+        let border = rules.border.cells();
+        let area = IRect {
+            min: origin.max(IVec2::splat(border.start)),
+            max: (origin + IVec2::splat(CHUNK_SIZE - 1))
+                .min(IVec2::splat(border.end - 1)),
+        };
+        for root in self.roots_near(area) {
+            let tree =
+                trees.species.get(root.species).expect("selected species");
+            for (p, id) in root.blocks(tree) {
+                if !p.xz().cmpge(area.min).all()
+                    || !p.xz().cmple(area.max).all()
+                    || !BlockPos(p).in_world()
+                {
+                    continue;
+                }
+                // The dense column spans multiple chunk layers in storage order.
+                let index = p.y.cast_unsigned() as usize
+                    * voxelith_core::COLUMN_CELLS
+                    + BlockPos(p).local().column();
+                // A canopy may be the first write above the terrain's top layer.
+                if index >= cells.len() {
+                    cells.resize(
+                        (index / CELL_COUNT + 1) * CELL_COUNT,
+                        BlockId::AIR,
+                    );
+                }
+                let cell = cells.get_mut(index).expect("in-column block");
+                if *cell == BlockId::AIR
+                    || (id == tree.log
+                        && trees.species.iter().any(|s| *cell == s.leaves))
+                {
+                    *cell = id;
+                }
+            }
+        }
+    }
+}
+
+impl Trees {
     /// Draw only from species adapted to the root's altitude and moisture.
     fn choose(&self, surface: &Surface, unit: f64) -> Option<usize> {
         let eligible = self
@@ -151,53 +193,7 @@ impl Trees {
             .map(|(i, tree)| (i, tree.weight));
         WorldSeed::weighted_pick(unit, eligible)
     }
-
-    /// Write only the in-world part of the receiving column, preserving water and rock.
-    pub(super) fn plant(
-        &self,
-        world: &Generator,
-        origin: IVec2,
-        cells: &mut Vec<BlockId>,
-    ) {
-        let border = world.border.cells();
-        let area = IRect {
-            min: origin.max(IVec2::splat(border.start)),
-            max: (origin + IVec2::splat(CHUNK_SIZE - 1))
-                .min(IVec2::splat(border.end - 1)),
-        };
-        for root in self.roots_near(world, area) {
-            let tree =
-                self.species.get(root.species).expect("selected species");
-            for (p, id) in root.blocks(tree) {
-                if !p.xz().cmpge(area.min).all()
-                    || !p.xz().cmple(area.max).all()
-                    || !BlockPos(p).in_world()
-                {
-                    continue;
-                }
-                let local = p.xz() - origin;
-                let index = ((p.y * CHUNK_SIZE + local.y) * CHUNK_SIZE
-                    + local.x)
-                    .cast_unsigned() as usize;
-                // A canopy may be the first write above the terrain's top layer.
-                if index >= cells.len() {
-                    cells.resize(
-                        (index / CELL_COUNT + 1) * CELL_COUNT,
-                        BlockId::AIR,
-                    );
-                }
-                let cell = cells.get_mut(index).expect("in-column block");
-                if *cell == BlockId::AIR
-                    || (id == tree.log
-                        && self.species.iter().any(|s| *cell == s.leaves))
-                {
-                    *cell = id;
-                }
-            }
-        }
-    }
 }
-
 impl TreeRoot {
     /// Emit a solid trunk and a crown centred at its last log, without duplicate cells.
     pub(crate) fn blocks(

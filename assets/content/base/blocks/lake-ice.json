@@ -1,0 +1,7 @@
+{
+  "code": "lake-ice",
+  "solid": true,
+  "textures": {
+    "all": "block/ice"
+  }
+}

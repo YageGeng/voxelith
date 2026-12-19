@@ -1,0 +1,10 @@
+{
+  "code": "slab-cobblestone",
+  "solid": true,
+  "shape": {
+    "boxes": [[0, 0, 0, 16, 8, 16]]
+  },
+  "textures": {
+    "all": "block/cobblestone"
+  }
+}

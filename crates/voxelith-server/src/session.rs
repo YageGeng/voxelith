@@ -1,16 +1,16 @@
-use std::{collections::HashSet, time::Duration};
+use std::time::Duration;
 
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{
+    ecs::system::SystemParam, platform::collections::HashSet, prelude::*,
+};
 use bevy_replicon::prelude::*;
 use voxelith_protocol::{
     Hello, PROTOCOL_VERSION, PlayerName, PlayerPose, Rejected, Welcome,
 };
 
 use crate::{
-    ServerConfig, WorldClock,
-    save::SaveQueue,
-    streaming::Interest,
-    world::{ColumnLoader, Registry},
+    ServerConfig, WorldClock, WorldSave, save::SaveQueue, streaming::Interest,
+    world::Registry,
 };
 
 /// Resolve input from a transport entity to its replicated player.
@@ -33,7 +33,8 @@ pub(crate) struct Admission<'w> {
     config: Res<'w, ServerConfig>,
     clock: Res<'w, WorldClock>,
     registry: Res<'w, Registry>,
-    loader: Res<'w, ColumnLoader>,
+    // Read the same identity as movement and interest clipping.
+    save: Res<'w, WorldSave>,
 }
 
 impl Admission<'_> {
@@ -54,7 +55,7 @@ impl Admission<'_> {
             .map(|saved| {
                 saved.unwrap_or_else(|| PlayerPose {
                     // Returning players keep their saved pose.
-                    position: self.loader.spawn(),
+                    position: self.save.spawn(),
                     yaw: 0.,
                     pitch: 0.,
                 })
@@ -124,10 +125,11 @@ impl Session {
                     .pose(pose)
                     .calendar(admission.clock.calendar())
                     .time(admission.clock.time())
-                    .climate_seed(admission.loader.climate_seed())
-                    .polar_equator_distance(admission.loader.polar_equator_distance())
+                    .climate_seed(admission.save.climate_seed())
+                    // Terrain and weather share a fixed latitude scale.
+                    .polar_equator_distance(admission.save.polar_equator_distance())
                     .view_radius(view_radius)
-                    .border(admission.loader.border())
+                    .border(admission.save.border())
                     .build(),
             });
             tracing::info!("client {client} connected as player {player}");

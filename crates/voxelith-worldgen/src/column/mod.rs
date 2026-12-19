@@ -4,10 +4,11 @@ mod layers;
 mod strata;
 
 use glam::{IVec2, IVec3};
+use std::sync::Arc;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockPos, CELL_COUNT, CHUNK_LAYERS, CHUNK_SIZE, ChunkStorage,
-    WORLD_HEIGHT,
+    BlockId, BlockPos, CELL_COUNT, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
+    ChunkStorage, LocalIndex, WORLD_HEIGHT,
 };
 
 use crate::{
@@ -18,7 +19,7 @@ use density::Profile;
 /// Each horizontal position needs only the climate evaluated at the rock surface.
 #[derive(Clone, Copy, TypedBuilder)]
 pub(super) struct Surface {
-    // Root selection needs climate at this exact elevation before compaction.
+    // Cache exact conditions for both root selection and surface cover.
     pub(super) y: i32,
     pub(super) temperature: f32,
     pub(super) rainfall: f32,
@@ -39,11 +40,11 @@ impl Surface {
     }
 }
 
-/// Keep only exact outcomes in the LRU. Rounding climate before a gate could
-/// change the selected soil or tree, so decoration resamples the regional grid.
-struct Ground {
-    y: i16,
-    frozen: bool,
+/// Borrow generator inputs and pin the padded maps throughout one column operation.
+pub(crate) struct ColumnPass<'a> {
+    pub(crate) world: &'a Generator,
+    region: Arc<RegionMaps>,
+    pub(crate) origin: IVec2,
 }
 
 /// Air runs below the highest solid cell, sorted by horizontal index then Y.
@@ -54,63 +55,77 @@ struct Gap {
 }
 
 pub(crate) struct ColumnTerrain {
-    ground: Vec<Ground>,
+    surfaces: Vec<Surface>,
     pub(super) roots: Vec<TreeRoot>,
     gaps: Vec<Gap>,
 }
 
 impl ColumnTerrain {
-    const SIDE: usize = CHUNK_SIZE as usize;
-    const AREA: usize = Self::SIDE * Self::SIDE;
     const HEIGHT: usize = WORLD_HEIGHT as usize;
 
+    /// Include frozen lake ice in height queries while preserving the lakebed.
+    pub(super) fn height(&self, local: IVec2) -> i32 {
+        let index = LocalIndex::column_index(
+            local.x.cast_unsigned() as u8,
+            local.y.cast_unsigned() as u8,
+        );
+        let surface = self.surfaces.get(index).expect("local horizontal index");
+        if surface.frozen() {
+            voxelith_core::SEA_LEVEL - 1
+        } else {
+            surface.y.max(0)
+        }
+    }
+}
+
+impl<'a> ColumnPass<'a> {
+    /// Pin one region even when the column touches its positive edge.
+    pub(crate) fn new(world: &'a Generator, column: IVec2) -> Self {
+        let origin = column * CHUNK_SIZE;
+        let region = world.region((origin.x, origin.y).into());
+        Self {
+            world,
+            region,
+            origin,
+        }
+    }
+
     /// Prepare each profile once so the lattice and local tests share blends.
-    fn profiles<'a>(
-        world: &'a Generator,
-        region: &RegionMaps,
-        origin: IVec2,
-    ) -> Vec<Profile<'a>> {
-        (0..Self::AREA)
+    fn profiles(&self) -> Vec<Profile<'a>> {
+        (0..COLUMN_CELLS)
             .map(|i| {
-                let p = origin
-                    + IVec2::new(
-                        (i % Self::SIDE) as i32,
-                        (i / Self::SIDE) as i32,
-                    );
+                let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
+                let p = self.origin + IVec2::new(x.into(), z.into());
                 Profile::new(
-                    region.climate(world.seed, p.x, p.y),
-                    region.landform(&world.landforms, p),
+                    self.region.climate(p.x, p.y),
+                    self.region.landform(&self.world.rules().landforms, p),
                 )
             })
             .collect()
     }
 
     /// Trim each vertical scan to its shifted density ceiling before encoding holes.
-    pub(super) fn build(world: &Generator, column: IVec2) -> Self {
-        let origin = column * CHUNK_SIZE;
-        let region = world.region((origin.x, origin.y).into());
-        let profiles = Self::profiles(world, &region, origin);
-        let lattice =
-            density::Lattice::sample(world, &region, origin, &profiles);
-        let mut surfaces = Vec::with_capacity(Self::AREA);
+    pub(super) fn build(&self) -> ColumnTerrain {
+        let profiles = self.profiles();
+        let lattice = self.lattice(&profiles);
+        let mut surfaces = Vec::with_capacity(COLUMN_CELLS);
         let mut gaps = Vec::new();
         for (index, profile) in profiles.into_iter().enumerate() {
-            let solid = lattice.solids(
-                index % Self::SIDE,
-                index / Self::SIDE,
-                &profile,
-            );
+            let (x, _, z) = LocalIndex::from_column(index, 0).xyz();
+            let solid = lattice.solids(x.into(), z.into(), &profile);
             let y = solid
                 .iter()
                 .take(profile.limit)
                 .rposition(|&s| s)
                 .map_or(-1, |i| i as i32);
             // Encode holes, not a second dense copy of each solid column.
-            let mut start = 0;
+            // No holes are possible below the guaranteed solid floor.
+            let mut start = profile.floor;
             for (i, &filled) in solid
                 .iter()
                 .take((y + 1).cast_unsigned() as usize)
                 .enumerate()
+                .skip(profile.floor)
             {
                 if filled {
                     if start < i {
@@ -125,39 +140,20 @@ impl ColumnTerrain {
             }
             surfaces.push(Surface::at(&profile.climate, y));
         }
-        Self::from_surfaces(world, origin, &surfaces, gaps)
+        self.terrain_from(surfaces, gaps)
     }
 
-    /// Resolve roots before discarding the exact surface climate.
-    fn from_surfaces(
-        world: &Generator,
-        origin: IVec2,
-        surfaces: &[Surface],
+    /// Store the exact climate once so decoration and root selection agree.
+    fn terrain_from(
+        &self,
+        surfaces: Vec<Surface>,
         gaps: Vec<Gap>,
-    ) -> Self {
-        let roots = world.trees.roots_in(world, origin, surfaces);
-        let ground = surfaces
-            .iter()
-            .map(|s| Ground {
-                y: s.y as i16,
-                frozen: s.frozen(),
-            })
-            .collect();
-        Self {
-            ground,
+    ) -> ColumnTerrain {
+        let roots = self.roots_in(&surfaces);
+        ColumnTerrain {
+            surfaces,
             roots,
             gaps,
-        }
-    }
-
-    /// Include frozen lake ice in height queries while preserving the lakebed.
-    pub(super) fn height(&self, local: IVec2) -> i32 {
-        let index = (local.y * CHUNK_SIZE + local.x).cast_unsigned() as usize;
-        let ground = self.ground.get(index).expect("local horizontal index");
-        if ground.frozen {
-            Generator::SEA_LEVEL - 1
-        } else {
-            i32::from(ground.y).max(0)
         }
     }
 
@@ -166,27 +162,25 @@ impl ColumnTerrain {
         clippy::indexing_slicing,
         reason = "gap bounds and heights come from the fixed density array"
     )]
-    pub(super) fn chunks(
-        &self,
-        world: &Generator,
-        origin: IVec2,
-    ) -> [ChunkStorage; CHUNK_LAYERS as usize] {
+    pub(super) fn chunks(&self) -> [ChunkStorage; CHUNK_LAYERS as usize] {
+        let rules = self.world.rules();
+        let terrain = self
+            .world
+            .cached_column(self.origin / CHUNK_SIZE, || self.build());
+        let strata = rules.strata.sample(self.origin);
         // Grow by whole chunks only on actual writes, including canopy overhangs.
-        let mut cells = Vec::with_capacity(Self::AREA * Self::HEIGHT);
-        let mut line = [BlockId::AIR; Self::HEIGHT];
-        let region = world.region((origin.x, origin.y).into());
-        let mut gaps = self.gaps.iter().peekable();
-        for (index, ground) in self.ground.iter().enumerate() {
-            let p = origin
-                + IVec2::new(
-                    (index % Self::SIDE) as i32,
-                    (index / Self::SIDE) as i32,
-                );
-            let y = i32::from(ground.y);
+        let mut cells =
+            Vec::with_capacity(COLUMN_CELLS * ColumnTerrain::HEIGHT);
+        let mut line = [BlockId::AIR; ColumnTerrain::HEIGHT];
+        let mut gaps = terrain.gaps.iter().peekable();
+        for (index, surface) in terrain.surfaces.iter().enumerate() {
+            let (x, _, z) = LocalIndex::from_column(index, 0).xyz();
+            let p = self.origin + IVec2::new(x.into(), z.into());
+            let y = surface.y;
             let top = (y + 1).cast_unsigned() as usize;
-            let end = top.max(Generator::SEA_LEVEL as usize);
+            let end = top.max(voxelith_core::SEA_LEVEL as usize);
             let line = &mut line[..end];
-            line[..top].fill(world.strata.base_rock);
+            line[..top].fill(rules.strata.base_rock);
             line[top..].fill(BlockId::AIR);
             while let Some(gap) =
                 gaps.next_if(|g| usize::from(g.index) == index)
@@ -194,24 +188,23 @@ impl ColumnTerrain {
                 line[usize::from(gap.start)..usize::from(gap.end)]
                     .fill(BlockId::AIR);
             }
-            if !world
+            if !rules
                 .border
                 .contains_block(BlockPos(IVec3::new(p.x, 0, p.y)))
             {
                 continue;
             }
-            let surface = Surface::at(&region.climate(world.seed, p.x, p.y), y);
-            world.strata.apply(p, y, line);
-            world.layers.cover(&surface, line);
-            world.layers.flood(&surface, line);
-            if end * Self::AREA > cells.len() {
+            strata.apply(p - self.origin, y, line);
+            rules.layers.cover(surface, line);
+            rules.layers.flood(surface, line);
+            if end * COLUMN_CELLS > cells.len() {
                 cells.resize(
-                    end.div_ceil(Self::SIDE) * CELL_COUNT,
+                    end.div_ceil(CHUNK_SIZE as usize) * CELL_COUNT,
                     BlockId::AIR,
                 );
             }
             for (row, id) in cells
-                .as_chunks_mut::<{ Self::AREA }>()
+                .as_chunks_mut::<COLUMN_CELLS>()
                 .0
                 .iter_mut()
                 .zip(line.iter())
@@ -220,7 +213,7 @@ impl ColumnTerrain {
             }
         }
         // Resolve tree overlaps before packing, while all layers are directly writable.
-        world.trees.plant(world, origin, &mut cells);
+        self.plant(&mut cells);
         let (chunks, _) = cells.as_chunks::<CELL_COUNT>();
         std::array::from_fn(|i| {
             chunks.get(i).map_or(
@@ -261,7 +254,7 @@ mod tests {
                 config: WorldGenConfig::load(path, &registry).unwrap(),
                 lone_root: None,
                 surface: Surface::builder()
-                    .y(Generator::SEA_LEVEL + 6)
+                    .y(voxelith_core::SEA_LEVEL + 6)
                     .temperature(6.0)
                     .rainfall(0.8)
                     .forest(1.0)
@@ -276,26 +269,22 @@ mod tests {
             for z in -1..=0 {
                 for x in -1..=0 {
                     let column = IVec2::new(x, z);
-                    world.columns.get_or_build(column, || {
-                        let mut surfaces =
-                            vec![self.surface; ColumnTerrain::AREA];
+                    world.cached_column(column, || {
+                        let mut surfaces = vec![self.surface; COLUMN_CELLS];
                         if let Some(root) = self.lone_root {
                             let local = root - column * CHUNK_SIZE;
                             if local.min_element() >= 0
                                 && local.max_element() < CHUNK_SIZE
                             {
-                                surfaces[(local.y * CHUNK_SIZE + local.x)
-                                    .cast_unsigned()
-                                    as usize]
-                                    .forest = 1.0;
+                                surfaces[LocalIndex::column_index(
+                                    local.x.cast_unsigned() as u8,
+                                    local.y.cast_unsigned() as u8,
+                                )]
+                                .forest = 1.0;
                             }
                         }
-                        ColumnTerrain::from_surfaces(
-                            &world,
-                            column * CHUNK_SIZE,
-                            &surfaces,
-                            Vec::new(),
-                        )
+                        ColumnPass::new(&world, column)
+                            .terrain_from(surfaces, Vec::new())
                     });
                 }
             }
@@ -304,13 +293,10 @@ mod tests {
 
         /// Request one joint reference area spanning both sides of each seam.
         fn roots(&self, world: &Generator) -> Vec<TreeRoot> {
-            self.config.trees.roots_near(
-                world,
-                IRect {
-                    min: IVec2::splat(-Self::BORDER),
-                    max: IVec2::splat(Self::BORDER - 1),
-                },
-            )
+            ColumnPass::new(world, IVec2::ZERO).roots_near(IRect {
+                min: IVec2::splat(-Self::BORDER),
+                max: IVec2::splat(Self::BORDER - 1),
+            })
         }
     }
 
@@ -327,7 +313,7 @@ mod tests {
             for root in roots {
                 let species = &grove.config.trees.species[root.species];
                 for (p, id) in root.blocks(species) {
-                    if !world.border.contains_block(BlockPos(p)) {
+                    if !world.rules().border.contains_block(BlockPos(p)) {
                         continue;
                     }
                     crossed |= BlockPos(p).chunk().0.xz()
@@ -393,7 +379,7 @@ mod tests {
                 // The outermost positive cell is now beyond the test world's wall.
                 if p.y != root.pos.y + 6
                     || p.z < 0
-                    || !a.border.contains_block(BlockPos(p))
+                    || !a.rules().border.contains_block(BlockPos(p))
                 {
                     continue;
                 }
@@ -450,11 +436,11 @@ mod tests {
         grove.surface.rainfall = 0.1;
         assert!(grove.roots(&grove.world(0)).is_empty());
         grove.surface.rainfall = 0.8;
-        grove.surface.y = Generator::SEA_LEVEL + 1;
+        grove.surface.y = voxelith_core::SEA_LEVEL + 1;
         grove.surface.oceanicity = 0.4;
         assert!(grove.roots(&grove.world(0)).is_empty());
         grove.surface.oceanicity = 0.0;
-        for y in [Generator::SEA_LEVEL, Generator::SEA_LEVEL - 1] {
+        for y in [voxelith_core::SEA_LEVEL, voxelith_core::SEA_LEVEL - 1] {
             grove.surface.y = y;
             assert!(grove.roots(&grove.world(0)).is_empty());
         }
@@ -526,9 +512,13 @@ mod tests {
                 min: feet - DVec3::new(0.3, 0.0, 0.3),
                 max: feet + DVec3::new(0.3, 1.8, 0.3),
             };
-            assert!(!body.intersects(|p| {
-                chunks[p.chunk().0.y.cast_unsigned() as usize].get(p.local())
-                    != BlockId::AIR
+            // Preserve the fixture's full-cell occupancy check with the box API.
+            assert!(!body.intersects(|p, boxes| {
+                let id = chunks[p.chunk().0.y.cast_unsigned() as usize]
+                    .get(p.local());
+                if id != BlockId::AIR {
+                    boxes.push(voxelith_core::ShapeBox::FULL.to_aabb(p));
+                }
             }));
         }
     }
@@ -537,7 +527,7 @@ mod tests {
     #[test]
     fn spawn_falls_back_to_origin() {
         let mut grove = Grove::load();
-        grove.surface.y = Generator::SEA_LEVEL - 5;
+        grove.surface.y = voxelith_core::SEA_LEVEL - 5;
         let world = grove.world(1);
         assert_eq!(
             world.spawn_point(),

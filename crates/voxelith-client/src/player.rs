@@ -5,7 +5,8 @@ use bevy::{
     render::view::{DebandDither, Tonemapping},
     window::{CursorGrabMode, CursorOptions},
 };
-use voxelith_core::{BlockPos, ChunkPos};
+use typed_builder::TypedBuilder;
+use voxelith_core::{Aabb, BlockPos, ChunkPos, ShapeBox};
 use voxelith_protocol::{Correction, PlayerMove, PlayerPose};
 
 use crate::{boot::ClientState, chunks::TerrainQuery, render::RenderOrigin};
@@ -32,7 +33,7 @@ impl Plugin for PlayerPlugin {
                 Update,
                 Motion::follow
                     // Follow the origin established during mirroring.
-                    .in_set(crate::climate::ClientSet::Present)
+                    .in_set(crate::ClientSet::Present)
                     .run_if(in_state(ClientState::Playing)),
             );
     }
@@ -48,53 +49,97 @@ impl LastSent {
             return None;
         }
         self.0 = Some(pose);
-        Some(PlayerMove {
-            position: pose.position,
-            yaw: pose.yaw,
-            pitch: pose.pitch,
-        })
+        Some(PlayerMove(pose))
     }
 }
 
 #[derive(Resource, Default, Copy, Clone)]
-pub struct MoveInput {
+struct MoveInput {
     direction: DVec3,
     sprint: bool,
     toggle_fly: bool,
 }
 
 /// Local simulation is independent of the server's replicated pose.
-#[derive(Resource)]
+/// Expose the absolute pose while keeping camera systems owned by PlayerPlugin.
+#[derive(Resource, TypedBuilder)]
+#[builder(builder_method(vis = ""), builder_type(vis = ""))]
 pub struct Motion {
     pub pose: PlayerPose,
+    // A spawn or authoritative correction has no previous prediction to blend.
+    #[builder(default)]
+    previous: Option<DVec3>,
+    #[builder(default)]
     vertical_speed: f64,
+    #[builder(default)]
     flying: bool,
-}
-
-impl From<DVec3> for Motion {
-    /// Start at the accepted feet position, looking slightly below the horizon.
-    fn from(position: DVec3) -> Self {
-        // Position-only callers retain the original default orientation.
-        Self::from(PlayerPose {
-            position,
-            yaw: 0.,
-            pitch: -0.265,
-        })
-    }
 }
 
 impl From<PlayerPose> for Motion {
     /// Start a session with the server's full saved pose and no residual motion.
     fn from(pose: PlayerPose) -> Self {
-        Self {
-            pose,
-            vertical_speed: 0.,
-            flying: false,
+        Self::builder().pose(pose).build()
+    }
+}
+
+/// Share the starting body and terrain probes across a single collision step.
+struct StepTerrain<B, F> {
+    body: Aabb,
+    boxes: B,
+    fluid: F,
+}
+
+impl<B: Fn(BlockPos, &mut Vec<Aabb>), F: Fn(BlockPos) -> bool>
+    StepTerrain<B, F>
+{
+    /// Probe only for jumps and steps that actually need support.
+    fn grounded(&self) -> bool {
+        self.body
+            .sweep(DVec3::NEG_Y * Motion::GROUND_PROBE, &self.boxes)
+            .1
+            .y
+    }
+
+    /// Swimming uses whole fluid cells independently of collision shapes.
+    fn wet(&self, body: Aabb) -> bool {
+        body.intersects(|pos, out| {
+            if (self.fluid)(pos) {
+                out.push(ShapeBox::FULL.to_aabb(pos));
+            }
+        })
+    }
+
+    /// Prefer the ordinary slide unless a supported step travels farther horizontally.
+    fn step_up(
+        &self,
+        feet: DVec3,
+        delta: DVec3,
+        slide: DVec3,
+    ) -> Option<(DVec3, bool)> {
+        if !self.grounded() {
+            return None;
         }
+        // Low ceilings can limit the lift without ruling out a smaller step.
+        let (up, _) =
+            self.body.sweep(DVec3::Y * Motion::STEP_HEIGHT, &self.boxes);
+        let raised = feet + up;
+        let (across, _) =
+            PlayerPose::bounds_at(raised).sweep(delta.with_y(0.), &self.boxes);
+        if across.xz().length_squared() <= slide.xz().length_squared() {
+            return None;
+        }
+        // Settle from the actual lift to match the server's exact surface.
+        let over = raised + across;
+        let (down, hit) = PlayerPose::bounds_at(over)
+            .sweep(DVec3::Y * (delta.y - up.y), &self.boxes);
+        Some((over + down, hit.y))
     }
 }
 
 impl Motion {
+    /// Clear slabs and shallow snow while keeping full blocks impassable.
+    // Only local movement prediction uses this step limit.
+    const STEP_HEIGHT: f64 = 0.6;
     const GRAVITY: f64 = 32.;
     const JUMP: f64 = 9.;
     // Separate swimming speed and collision probes from the integration constants.
@@ -105,14 +150,12 @@ impl Motion {
     const SINK: f64 = 2.;
     const SWIM_UP: f64 = 3.;
     const WALK: f64 = 4.3;
-    // Tuned up from 5.6 after playtesting; must stay below the server's
-    // 20 blocks/s horizontal movement budget.
+    // Leave headroom below PlayerPose::MAX_SPEED for sprinting.
     const SPRINT: f64 = 8.0;
-    const FLY: f64 = 10.;
     const SENSITIVITY: f32 = 0.002;
 
     /// Locate the feet using floor division even on the negative side of spawn.
-    pub fn chunk(&self) -> ChunkPos {
+    pub(crate) fn chunk(&self) -> ChunkPos {
         BlockPos(self.pose.position.floor().as_ivec3()).chunk()
     }
 
@@ -121,68 +164,88 @@ impl Motion {
         &mut self,
         input: MoveInput,
         dt: f64,
-        is_solid: impl Fn(BlockPos) -> bool,
+        boxes: impl Fn(BlockPos, &mut Vec<Aabb>),
         is_fluid: impl Fn(BlockPos) -> bool,
     ) {
         if input.toggle_fly {
             self.flying = !self.flying;
             self.vertical_speed = 0.;
         }
-        let body = PlayerPose::bounds_at(self.pose.position);
+        let terrain = StepTerrain {
+            body: PlayerPose::bounds_at(self.pose.position),
+            boxes,
+            fluid: is_fluid,
+        };
         // Rotate in simulation precision even though the input angle is f32.
         let rotation = DQuat::from_rotation_y(f64::from(self.pose.yaw));
-        let mut direction = rotation * input.direction;
+        let direction = rotation * input.direction;
         let delta = if self.flying {
-            direction.normalize_or_zero() * Self::FLY * dt
+            direction.normalize_or_zero() * PlayerPose::FLY_SPEED * dt
         } else {
-            let jump = direction.y > 0.;
-            direction.y = 0.;
-            let wet = body.intersects(&is_fluid);
+            let wet = terrain.wet(terrain.body);
             let speed = if input.sprint {
                 Self::SPRINT
             } else {
                 Self::WALK
             };
-            let mut delta = direction.normalize_or_zero() * speed * dt;
+            let mut delta =
+                direction.with_y(0.).normalize_or_zero() * speed * dt;
             if wet {
                 delta *= Self::WATER_SPEED;
             }
-            // Continue a stroke against a one-block bank until the feet clear it.
-            // Without this extension air gravity stops the climb just above water.
-            let climbing = !wet
-                && jump
-                && self.vertical_speed > 0.
-                && PlayerPose::bounds_at(
-                    self.pose.position - DVec3::Y * Self::WADE_DEPTH,
-                )
-                .intersects(is_fluid)
-                && body.sweep(delta, &is_solid).1.any();
-            delta.y = if wet || climbing {
-                self.swim(jump, dt)
-            } else {
-                // Probe only when jumping so the first tick after spawn can jump too.
-                if jump
-                    && self.vertical_speed == 0.
-                    && body
-                        .sweep(DVec3::NEG_Y * Self::GROUND_PROBE, &is_solid)
-                        .1
-                        .y
-                {
-                    self.vertical_speed = Self::JUMP;
-                }
-                // Integrate average velocity so the apex is independent of tick size.
-                let rise =
-                    (self.vertical_speed - 0.5 * Self::GRAVITY * dt) * dt;
-                self.vertical_speed -= Self::GRAVITY * dt;
-                rise
-            };
+            delta.y =
+                self.vertical_delta(&terrain, wet, direction.y > 0., delta, dt);
             delta
         };
-        let (applied, blocked) = body.sweep(delta, is_solid);
-        self.pose.position += applied;
-        if blocked.y {
+        let (slide, blocked) = terrain.body.sweep(delta, &terrain.boxes);
+        // Never step during flight or when rising through a jump.
+        let step = if !self.flying && delta.y <= 0. && (blocked.x || blocked.z)
+        {
+            terrain.step_up(self.pose.position, delta, slide)
+        } else {
+            None
+        };
+        let (feet, vertical_hit) =
+            step.unwrap_or((self.pose.position + slide, blocked.y));
+        self.pose.position = feet;
+        if vertical_hit {
             self.vertical_speed = 0.;
         }
+    }
+
+    /// Continue a swim stroke over a bank, otherwise integrate the jump and gravity.
+    fn vertical_delta(
+        &mut self,
+        terrain: &StepTerrain<
+            impl Fn(BlockPos, &mut Vec<Aabb>),
+            impl Fn(BlockPos) -> bool,
+        >,
+        wet: bool,
+        jump: bool,
+        horizontal: DVec3,
+        dt: f64,
+    ) -> f64 {
+        if wet {
+            return self.swim(jump, dt);
+        }
+        if jump && self.vertical_speed > 0. {
+            // Air gravity would cut the stroke short just above the waterline.
+            let below = PlayerPose::bounds_at(
+                self.pose.position - DVec3::Y * Self::WADE_DEPTH,
+            );
+            if terrain.wet(below)
+                && terrain.body.sweep(horizontal, &terrain.boxes).1.any()
+            {
+                return self.swim(true, dt);
+            }
+        }
+        if jump && self.vertical_speed == 0. && terrain.grounded() {
+            self.vertical_speed = Self::JUMP;
+        }
+        // Average velocity keeps the apex independent of tick size.
+        let rise = (self.vertical_speed - 0.5 * Self::GRAVITY * dt) * dt;
+        self.vertical_speed -= Self::GRAVITY * dt;
+        rise
     }
 
     /// Limit even the first submerged tick after a long fall to the sink speed.
@@ -198,7 +261,7 @@ impl Motion {
     }
 
     /// Apply corrections and sample mouse and keyboard once per rendered frame.
-    pub fn sample(
+    fn sample(
         mut motion: ResMut<'_, Self>,
         mut input: ResMut<'_, MoveInput>,
         mut corrections: MessageReader<'_, '_, Correction>,
@@ -207,6 +270,13 @@ impl Motion {
         cursor: Single<'_, '_, &CursorOptions>,
     ) {
         if let Some(correction) = corrections.read().last() {
+            tracing::debug!(
+                "server correction from predicted {:?} to {:?}",
+                motion.pose.position,
+                correction.position
+            );
+            // Never interpolate back through a rejected prediction.
+            motion.previous = None;
             motion.pose.position = correction.position;
             motion.vertical_speed = 0.;
         }
@@ -244,6 +314,8 @@ impl Motion {
         mut last: ResMut<'_, LastSent>,
         mut moves: MessageWriter<'_, PlayerMove>,
     ) {
+        // Even a stalled tick must retire the previous movement interval.
+        motion.previous = Some(motion.pose.position);
         let own = motion.chunk();
         let below = ChunkPos(own.0 - IVec3::Y);
         // Out-of-world layers are air and never arrive over the wire.
@@ -254,7 +326,7 @@ impl Motion {
             motion.step(
                 *input,
                 time.delta_secs_f64(),
-                |pos| terrain.solid(pos),
+                |pos, out| terrain.collision_boxes(pos, out),
                 |pos| terrain.fluid(pos),
             );
             // Match the server's continuous AABB limit, including flight above terrain.
@@ -278,11 +350,20 @@ impl Motion {
     }
 
     /// Spawn the gameplay camera without post-processing the unlit terrain.
-    pub fn spawn(mut commands: Commands<'_, '_>) {
+    pub(crate) fn spawn(mut commands: Commands<'_, '_>) {
         // Re-entering play starts a new stream even at the same spawn.
         commands.insert_resource(LastSent::default());
         commands.spawn((
+            // A disconnected session hands the window to the failure camera.
+            DespawnOnExit(ClientState::Playing),
             Camera3d::default(),
+            // The sky plugin updates this camera's air or water range each frame.
+            DistanceFog::default(),
+            // Match the reference vertical field of view at any aspect ratio.
+            Projection::Perspective(PerspectiveProjection {
+                fov: 70_f32.to_radians(),
+                ..default()
+            }),
             // MSAA can shade outside subpixel faces far beyond the atlas gutter.
             Msaa::Off,
             Tonemapping::None,
@@ -290,16 +371,21 @@ impl Motion {
         ));
     }
 
-    /// Follow the final simulated pose before casting this frame's ray.
-    pub fn follow(
+    /// Interpolate translation only, leaving mouse look and picking at the current pose.
+    pub(crate) fn follow(
+        fixed: Res<'_, Time<Fixed>>,
         motion: Res<'_, Self>,
         origin: Res<'_, RenderOrigin>,
         mut camera: Single<'_, '_, &mut Transform, With<Camera3d>>,
     ) {
-        // Defer even the initial transform until the spawn's origin is current.
-        **camera =
-            Transform::from_translation(origin.relative(motion.pose.eye()))
-                .with_rotation(motion.view_rotation().as_quat());
+        // Blend in world precision before applying this frame's floating origin.
+        let mut view = motion.pose;
+        if let Some(previous) = motion.previous {
+            view.position =
+                previous.lerp(view.position, fixed.overstep_fraction_f64());
+        }
+        **camera = Transform::from_translation(origin.relative(view.eye()))
+            .with_rotation(motion.view_rotation().as_quat());
     }
 }
 
@@ -313,11 +399,151 @@ mod tests {
     use std::path::Path;
     use voxelith_core::{BlockId, BlockRegistry, ChunkStorage};
 
+    /// Verify the projection on the gameplay camera after spawning it.
+    #[test]
+    fn camera_fov_is_70_degrees() {
+        let mut app = App::new();
+        app.add_systems(Startup, Motion::spawn);
+        app.update();
+        let world = app.world_mut();
+        let projection = world
+            .query_filtered::<&Projection, With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        let Projection::Perspective(perspective) = projection else {
+            unreachable!("gameplay requires a perspective camera")
+        };
+        assert!((perspective.fov - 70_f32.to_radians()).abs() < f32::EPSILON);
+    }
+
+    impl Motion {
+        /// Supply a flat cube floor for the movement regression tests.
+        fn floor(pos: BlockPos, out: &mut Vec<Aabb>) {
+            if pos.0.y == 0 {
+                out.push(ShapeBox::FULL.to_aabb(pos));
+            }
+        }
+    }
+
+    /// Drive a player against a single step with optional overhead clearance.
+    struct StepCourse {
+        motion: Motion,
+        input: MoveInput,
+        low_ceiling: bool,
+    }
+
+    impl StepCourse {
+        /// Start on the floor with the leading edge touching the obstacle.
+        fn new() -> Self {
+            Self {
+                motion: Motion::from(PlayerPose {
+                    position: DVec3::new(0.7, 1., 0.5),
+                    yaw: 0.,
+                    pitch: 0.,
+                }),
+                input: MoveInput {
+                    direction: DVec3::X,
+                    ..default()
+                },
+                low_ceiling: false,
+            }
+        }
+
+        /// Run one fixed tick against a step whose height is in sixteenths.
+        fn advance(&mut self, height: u8) -> DVec3 {
+            let obstacle = ShapeBox {
+                min: [0; 3],
+                max: [16, height, 16],
+            };
+            self.motion.step(
+                self.input,
+                1. / 60.,
+                |pos, out| {
+                    Motion::floor(pos, out);
+                    if pos.0 == IVec3::new(1, 1, 0) {
+                        out.push(obstacle.to_aabb(pos));
+                    } else if self.low_ceiling && pos.0.y == 3 {
+                        out.push(ShapeBox::FULL.to_aabb(pos));
+                    }
+                },
+                |_| false,
+            );
+            self.motion.pose.position
+        }
+    }
+
+    /// A thin layer must support the feet without losing walking speed.
+    #[test]
+    fn steps_onto_snow_layer() {
+        let expected = DVec3::new(0.7 + Motion::WALK / 60., 1.125, 0.5);
+        assert_eq!(StepCourse::new().advance(2), expected);
+    }
+
+    /// Settle on the half block in the same tick as the horizontal move.
+    #[test]
+    fn steps_onto_slab() {
+        let mut course = StepCourse::new();
+        let expected = DVec3::new(0.7 + Motion::WALK / 60., 1.5, 0.5);
+        assert_eq!(course.advance(8), expected);
+        assert!(course.motion.vertical_speed.abs() < f64::EPSILON);
+    }
+
+    /// The closest representable heights straddle the 0.6-block limit.
+    #[test]
+    fn step_height_limit() {
+        let expected = DVec3::new(0.7 + Motion::WALK / 60., 1.5625, 0.5);
+        assert_eq!(StepCourse::new().advance(9), expected);
+        assert_eq!(StepCourse::new().advance(10), DVec3::new(0.7, 1., 0.5));
+    }
+
+    /// A failed climb must preserve the ordinary slide along a wall.
+    #[test]
+    fn does_not_step_onto_full_block() {
+        let mut course = StepCourse::new();
+        course.input.direction += DVec3::Z;
+        let slide = Motion::WALK / 60. * std::f64::consts::FRAC_1_SQRT_2;
+        let expected = DVec3::new(0.7, 1., 0.5 + slide);
+        assert!(course.advance(16).abs_diff_eq(expected, 1e-12));
+    }
+
+    /// Even flying down against the floor must not trigger a climb.
+    #[test]
+    fn no_step_while_flying() {
+        let mut course = StepCourse::new();
+        course.input.toggle_fly = true;
+        course.input.direction -= DVec3::Y;
+        assert_eq!(course.advance(8), DVec3::new(0.7, 1., 0.5));
+    }
+
+    /// Zero vertical speed at the start of a fall does not imply support.
+    #[test]
+    fn no_step_while_airborne() {
+        let mut course = StepCourse::new();
+        course.motion.pose.position.y = 1.1;
+        let feet = course.advance(8);
+        assert!(feet.y < 1.1);
+        assert!((feet.x - 0.7).abs() < f64::EPSILON);
+    }
+
+    /// A 0.2-block head gap allows one snow layer but prevents a slab climb.
+    #[test]
+    fn step_respects_low_ceiling() {
+        let mut course = StepCourse::new();
+        course.low_ceiling = true;
+        assert_eq!(course.advance(8), DVec3::new(0.7, 1., 0.5));
+        let expected = DVec3::new(0.7 + Motion::WALK / 60., 1.125, 0.5);
+        assert_eq!(course.advance(2), expected);
+    }
+
     /// Idle ticks are silent while each independent pose component triggers a move.
     #[test]
     fn sends_first_pose_and_only_changes() {
         let mut last = LastSent::default();
-        let mut pose = Motion::from(DVec3::ZERO).pose;
+        let mut pose = PlayerPose {
+            position: DVec3::ZERO,
+            yaw: 0.,
+            pitch: 0.,
+        };
         assert!(last.changed(pose).is_some());
         assert!(last.changed(pose).is_none());
         pose.yaw += 1.;
@@ -339,13 +565,18 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<ClientChunks>()
             .insert_resource(WorldBounds {
+                view_radius: 1,
                 border: voxelith_core::WorldBorder(100),
             })
             .init_resource::<LastSent>()
             .init_resource::<MoveInput>()
             .insert_resource(Registry(BlockRegistry::load(root).unwrap()))
             .insert_resource(time)
-            .insert_resource(Motion::from(start))
+            .insert_resource(Motion::from(PlayerPose {
+                position: start,
+                yaw: 0.,
+                pitch: 0.,
+            }))
             .add_message::<PlayerMove>()
             .add_systems(Update, Motion::simulate);
         for y in [2, 1] {
@@ -381,9 +612,14 @@ mod tests {
             app.insert_resource(chunks)
                 .insert_resource(Registry(registry))
                 .insert_resource(WorldBounds {
+                    view_radius: 1,
                     border: voxelith_core::WorldBorder(10),
                 })
-                .insert_resource(Motion::from(DVec3::splat(8.)))
+                .insert_resource(Motion::from(PlayerPose {
+                    position: DVec3::splat(8.),
+                    yaw: 0.,
+                    pitch: 0.,
+                }))
                 .insert_resource(MoveInput {
                     direction,
                     ..default()
@@ -402,6 +638,32 @@ mod tests {
             }
             self.0.world().resource::<Motion>().pose.position
         }
+    }
+
+    /// Render halfway through a real movement tick without delaying the look angle.
+    #[test]
+    fn camera_interpolates_between_fixed_steps() {
+        let mut pool = Pool::new("core:air", DVec3::X);
+        let start = pool.0.world().resource::<Motion>().pose.position;
+        let end = pool.advance(1);
+        assert!(end.x > start.x);
+        let world = pool.0.world_mut();
+        world.init_resource::<RenderOrigin>();
+        world.spawn(Camera3d::default());
+        world.resource_mut::<Motion>().pose.yaw = 1.;
+        let mut fixed = world.resource_mut::<Time<Fixed>>();
+        let half = fixed.timestep() / 2;
+        fixed.accumulate_overstep(half);
+        use bevy::ecs::system::RunSystemOnce;
+        world.run_system_once(Motion::follow).unwrap();
+        let camera = world
+            .query_filtered::<&Transform, With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        let eye = start.lerp(end, 0.5) + DVec3::Y * PlayerPose::EYE_HEIGHT;
+        assert!(camera.translation.abs_diff_eq(eye.as_vec3(), 1e-6));
+        assert!(camera.rotation.abs_diff_eq(Quat::from_rotation_y(1.), 1e-6));
+        assert_eq!(world.resource::<Motion>().pose.position, end);
     }
 
     /// Jump remains effective when only the edge of the body touches water.
@@ -424,7 +686,11 @@ mod tests {
     /// Hold forward and jump through the waterline and onto a one-block bank.
     #[test]
     fn swim_onto_bank() {
-        let mut motion = Motion::from(DVec3::new(0.7, 7.5, 0.5));
+        let mut motion = Motion::from(PlayerPose {
+            position: DVec3::new(0.7, 7.5, 0.5),
+            yaw: 0.,
+            pitch: 0.,
+        });
         let input = MoveInput {
             direction: DVec3::X + DVec3::Y,
             ..default()
@@ -433,7 +699,11 @@ mod tests {
             motion.step(
                 input,
                 1. / 60.,
-                |p| p.0.x >= 1 && p.0.y <= 8,
+                |p, out| {
+                    if p.0.x >= 1 && p.0.y <= 8 {
+                        out.push(ShapeBox::FULL.to_aabb(p));
+                    }
+                },
                 |p| p.0.x < 1 && p.0.y < 8,
             );
         }
@@ -473,14 +743,18 @@ mod tests {
     /// Yaw rotates horizontal input while pitch never changes walking speed.
     #[test]
     fn diagonal_sprint_follows_yaw() {
-        let mut motion = Motion::from(DVec3::Y);
+        let mut motion = Motion::from(PlayerPose {
+            position: DVec3::Y,
+            yaw: 0.,
+            pitch: 0.,
+        });
         motion.pose.yaw = std::f32::consts::FRAC_PI_2;
         let input = MoveInput {
             direction: DVec3::X + DVec3::NEG_Z,
             sprint: true,
             ..default()
         };
-        motion.step(input, 1., |p| p.0.y == 0, |_| false);
+        motion.step(input, 1., Motion::floor, |_| false);
         let expected = DVec3::Y
             + (DVec3::NEG_X + DVec3::NEG_Z).normalize() * Motion::SPRINT;
         assert!(motion.pose.position.distance(expected) < 0.001);
@@ -489,7 +763,11 @@ mod tests {
     /// Walking for one second must cover the specified distance without sinking.
     #[test]
     fn walk_speed_on_ground() {
-        let mut motion = Motion::from(DVec3::Y);
+        let mut motion = Motion::from(PlayerPose {
+            position: DVec3::Y,
+            yaw: 0.,
+            pitch: 0.,
+        });
         for _ in 0..60 {
             motion.step(
                 MoveInput {
@@ -497,7 +775,7 @@ mod tests {
                     ..default()
                 },
                 1. / 60.,
-                |p| p.0.y == 0,
+                Motion::floor,
                 |_| false,
             );
         }
@@ -508,13 +786,17 @@ mod tests {
     #[test]
     fn walk_one_second_far_from_origin() {
         let start = DVec3::new(29_000_000., 1., 0.);
-        let mut motion = Motion::from(start);
+        let mut motion = Motion::from(PlayerPose {
+            position: start,
+            yaw: 0.,
+            pitch: 0.,
+        });
         let input = MoveInput {
             direction: DVec3::X,
             ..default()
         };
         for _ in 0..60 {
-            motion.step(input, 1. / 60., |p| p.0.y == 0, |_| false);
+            motion.step(input, 1. / 60., Motion::floor, |_| false);
         }
         assert!(
             (motion.pose.position - start).abs_diff_eq(DVec3::X * 4.3, 0.01)
@@ -524,7 +806,11 @@ mod tests {
     /// Compare the sampled peak with the ballistic height and check landing.
     #[test]
     fn jump_apex() {
-        let mut motion = Motion::from(DVec3::Y);
+        let mut motion = Motion::from(PlayerPose {
+            position: DVec3::Y,
+            yaw: 0.,
+            pitch: 0.,
+        });
         let mut peak = 0_f64;
         for tick in 0..60 {
             let direction = if tick == 0 { DVec3::Y } else { DVec3::ZERO };
@@ -534,7 +820,7 @@ mod tests {
                     ..default()
                 },
                 1. / 60.,
-                |p| p.0.y == 0,
+                Motion::floor,
                 |_| false,
             );
             peak = peak.max(motion.pose.position.y - 1.);
@@ -546,17 +832,21 @@ mod tests {
     /// Toggling mid-fall must stop gravity until flight is turned off again.
     #[test]
     fn fly_toggle_ignores_gravity() {
-        let mut motion = Motion::from(DVec3::Y * 10.);
+        let mut motion = Motion::from(PlayerPose {
+            position: DVec3::Y * 10.,
+            yaw: 0.,
+            pitch: 0.,
+        });
         let toggle = MoveInput {
             toggle_fly: true,
             ..default()
         };
-        motion.step(default(), 0.1, |_| false, |_| false);
+        motion.step(default(), 0.1, |_, _| {}, |_| false);
         let start = motion.pose.position;
-        motion.step(toggle, 0.1, |_| false, |_| false);
-        motion.step(default(), 0.1, |_| false, |_| false);
+        motion.step(toggle, 0.1, |_, _| {}, |_| false);
+        motion.step(default(), 0.1, |_, _| {}, |_| false);
         assert_eq!(motion.pose.position, start);
-        motion.step(toggle, 0.1, |_| false, |_| false);
+        motion.step(toggle, 0.1, |_, _| {}, |_| false);
         assert!(motion.pose.position.y < start.y);
     }
 }

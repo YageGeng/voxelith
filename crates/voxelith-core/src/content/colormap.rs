@@ -24,18 +24,18 @@ pub struct BlockTint {
 pub struct TintSample {
     pub mean_temperature: f32,
     pub rainfall: f32,
-    pub season_rel: f32,
+    pub season: SeasonTint,
     pub seasonal_temperature: f32,
 }
 
 /// Color and strength at one fraction of the seasonal cycle.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct SeasonKey {
-    pub at: f32,
+struct SeasonKey {
+    at: f32,
     #[serde(deserialize_with = "Colormap::color")]
-    pub color: [f32; 3],
-    pub weight: f32,
+    color: [f32; 3],
+    weight: f32,
 }
 
 /// A reusable seasonal target in linear RGB, before local climate and frost.
@@ -45,16 +45,24 @@ pub struct SeasonTint {
     pub weight: f32,
 }
 
-/// Linear RGB values indexed by [cold | hot][dry | wet] before tinting.
+/// Linear RGB maps use either seasonal climate corners or annual temperature alone.
 #[derive(Clone, Debug)]
-pub struct Colormap {
-    pub(crate) climate: [[[f32; 3]; 2]; 2],
-    pub(crate) season: Vec<SeasonKey>,
-    pub(crate) frost: [f32; 3],
+pub struct Colormap(MapKind);
+
+// Keep the validated tracks private so sampling can rely on ordered endpoints.
+#[derive(Clone, Debug)]
+enum MapKind {
+    Climate {
+        // Corners are indexed by [cold | hot][dry | wet].
+        climate: [[[f32; 3]; 2]; 2],
+        season: Vec<SeasonKey>,
+        frost: [f32; 3],
+    },
+    TemperatureStops(Vec<(f32, [f32; 3])>),
 }
 
 /// Named corners keep pack authors independent of the runtime array order.
-#[derive(Deserialize, TypedBuilder)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Climate {
     #[serde(deserialize_with = "Colormap::color")]
@@ -67,13 +75,31 @@ struct Climate {
     hot_wet: [f32; 3],
 }
 
+/// Reuse the corner decoder inside temperature pairs and optional fields.
+#[derive(Deserialize)]
+struct Color(#[serde(deserialize_with = "Colormap::color")] [f32; 3]);
+
+// Decode fields directly so serde retains nested error paths for both forms.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ColormapFile {
-    climate: Climate,
-    season: Vec<SeasonKey>,
-    #[serde(deserialize_with = "Colormap::color")]
-    frost: [f32; 3],
+    #[serde(default, deserialize_with = "ColormapFile::present")]
+    climate: Option<Climate>,
+    #[serde(default, deserialize_with = "ColormapFile::present")]
+    season: Option<Vec<SeasonKey>>,
+    #[serde(default, deserialize_with = "ColormapFile::present")]
+    frost: Option<Color>,
+    #[serde(default, deserialize_with = "ColormapFile::present")]
+    temperature_stops: Option<Vec<(f32, Color)>>,
+}
+
+impl ColormapFile {
+    /// Only missing keys are optional, so explicit nulls cannot mix map forms.
+    fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+        d: D,
+    ) -> Result<Option<T>, D::Error> {
+        T::deserialize(d).map(Some)
+    }
 }
 
 impl Colormap {
@@ -109,11 +135,53 @@ impl Colormap {
 
     /// Validate key intervals once so sampling never divides by a zero span.
     pub(super) fn load(file: &Path) -> Result<Self, ContentError> {
-        let ColormapFile {
-            climate,
-            season,
-            frost,
-        } = PackLoader::read_json(file)?;
+        let data: ColormapFile = PackLoader::read_json(file)?;
+        let invalid = |path: &str, reason: &str| ContentError::Invalid {
+            file: file.to_owned(),
+            path: path.into(),
+            reason: reason.into(),
+        };
+        if let Some(stops) = data.temperature_stops {
+            if data.climate.is_some()
+                || data.season.is_some()
+                || data.frost.is_some()
+            {
+                return Err(invalid(
+                    "temperature_stops",
+                    "cannot combine temperature stops with climate, season or frost",
+                ));
+            }
+            if stops.len() < 2 {
+                return Err(invalid(
+                    "temperature_stops",
+                    "expected at least two stops",
+                ));
+            }
+            let mut previous = f32::NEG_INFINITY;
+            let mut linear = Vec::with_capacity(stops.len());
+            for (index, (temperature, Color(color))) in
+                stops.into_iter().enumerate()
+            {
+                if !temperature.is_finite() || temperature <= previous {
+                    return Err(invalid(
+                        &format!("temperature_stops[{index}][0]"),
+                        "expected strictly increasing finite temperatures",
+                    ));
+                }
+                linear.push((temperature, color));
+                previous = temperature;
+            }
+            return Ok(Self(MapKind::TemperatureStops(linear)));
+        }
+        let climate = data.climate.ok_or_else(|| {
+            invalid("climate", "missing climate or temperature_stops")
+        })?;
+        let season = data
+            .season
+            .ok_or_else(|| invalid("season", "missing season"))?;
+        let Color(frost) = data
+            .frost
+            .ok_or_else(|| invalid("frost", "missing frost"))?;
         let mut previous = -1.0;
         for (index, key) in season.iter().enumerate() {
             if !(0.0..1.0).contains(&key.at) || key.at <= previous {
@@ -133,52 +201,67 @@ impl Colormap {
             }
             previous = key.at;
         }
-        Ok(Self {
+        Ok(Self(MapKind::Climate {
             climate: [
                 [climate.cold_dry, climate.cold_wet],
                 [climate.hot_dry, climate.hot_wet],
             ],
             season,
             frost,
-        })
+        }))
     }
 
-    /// Apply climate, seasonal color and finally frost, all in linear RGB.
-    pub fn sample(&self, s: &TintSample) -> [f32; 3] {
-        self.sample_with(
-            self.season_at(s.season_rel),
-            s.mean_temperature,
-            s.rainfall,
-            s.seasonal_temperature,
-        )
-    }
-
-    /// Sample the climate corners and frost using a precomputed seasonal target.
-    pub fn sample_with(
-        &self,
-        season: SeasonTint,
-        mean_temperature: f32,
-        rainfall: f32,
-        seasonal_temperature: f32,
-    ) -> [f32; 3] {
+    /// Use one precomputed seasonal target for every cell on a latitude row.
+    pub fn sample_with(&self, sample: TintSample) -> [f32; 3] {
+        let TintSample {
+            season,
+            mean_temperature,
+            rainfall,
+            seasonal_temperature,
+        } = sample;
+        // Temperature-only maps bypass season and frost.
+        let (climate, frost_color) = match &self.0 {
+            MapKind::TemperatureStops(stops) => {
+                // The loader guarantees at least two stops, including both endpoints.
+                let index =
+                    stops.partition_point(|(t, _)| *t <= mean_temperature);
+                let (before, after) = stops.split_at(index);
+                let Some(&(a, left)) = before.last() else {
+                    return stops
+                        .first()
+                        .expect("validated temperature stops")
+                        .1;
+                };
+                let Some(&(b, right)) = after.first() else {
+                    return left;
+                };
+                return Vec3::from(left)
+                    .lerp(right.into(), (mean_temperature - a) / (b - a))
+                    .into();
+            },
+            MapKind::Climate { climate, frost, .. } => (climate, *frost),
+        };
         let rain = rainfall.clamp(0.0, 1.0);
         let warmth = ((mean_temperature - Self::COLD) / Self::CLIMATE_RANGE)
             .clamp(0.0, 1.0);
-        let [cold, hot] = self
-            .climate
-            .map(|[dry, wet]| Vec3::from(dry).lerp(wet.into(), rain));
+        let [cold, hot] =
+            climate.map(|[dry, wet]| Vec3::from(dry).lerp(wet.into(), rain));
         let base = cold.lerp(hot, warmth);
         let strength = ((Self::SEASON_FADE_END - mean_temperature)
             / Self::SEASON_FADE_END)
             .clamp(0.0, 1.0);
         let tint = base.lerp(season.color.into(), season.weight * strength);
         let frost = smoothstep(seasonal_temperature / Self::FULL_FROST);
-        tint.lerp(self.frost.into(), frost).into()
+        tint.lerp(frost_color.into(), frost).into()
     }
 
     /// Factor the interpolation of finished endpoint tints into one reusable lerp.
     pub fn season_at(&self, season_rel: f32) -> SeasonTint {
-        let (first, last) = match self.season.as_slice() {
+        // Annual maps have no seasonal target to cache.
+        let MapKind::Climate { season, .. } = &self.0 else {
+            return SeasonTint::default();
+        };
+        let (first, last) = match season.as_slice() {
             [] => return SeasonTint::default(),
             [key] => {
                 return SeasonTint {
@@ -189,8 +272,8 @@ impl Colormap {
             [first, .., last] => (first, last),
         };
         let phase = season_rel.rem_euclid(1.0);
-        let index = self.season.partition_point(|key| key.at <= phase);
-        let (before, after) = self.season.split_at(index);
+        let index = season.partition_point(|key| key.at <= phase);
+        let (before, after) = season.split_at(index);
         let a = before.last().unwrap_or(last);
         let b = after.first().unwrap_or(first);
         // Extend the interval into the adjacent year on either side of the seam.
@@ -221,30 +304,36 @@ mod tests {
     /// Empty seasons retain climate and frost, and a single key stays constant.
     #[test]
     fn empty_and_constant_seasons() {
-        let mut map = Colormap {
+        let mut map = Colormap(MapKind::Climate {
             climate: [[[0.0; 3]; 2]; 2],
             season: Vec::new(),
             frost: [1.0; 3],
-        };
+        });
         let mut input = TintSample::builder()
             .mean_temperature(0.0)
             .rainfall(0.0)
-            .season_rel(0.25)
+            .season(map.season_at(0.25))
             .seasonal_temperature(-2.0)
             .build();
         assert!(
-            Vec3::from(map.sample(&input)).abs_diff_eq(Vec3::splat(0.5), 1e-6)
+            Vec3::from(map.sample_with(input))
+                .abs_diff_eq(Vec3::splat(0.5), 1e-6)
         );
-        map.season.push(SeasonKey {
+        // Only the climate variant carries a season track.
+        let MapKind::Climate { season, .. } = &mut map.0 else {
+            unreachable!()
+        };
+        season.push(SeasonKey {
             at: 0.5,
             color: [1.0, 0.0, 0.0],
             weight: 0.5,
         });
         input.seasonal_temperature = 0.0;
         for phase in [0.25, 0.5, 0.75] {
-            input.season_rel = phase;
+            input.season = map.season_at(phase);
             assert!(
-                Vec3::from(map.sample(&input)).abs_diff_eq(Vec3::X * 0.5, 1e-6)
+                Vec3::from(map.sample_with(input))
+                    .abs_diff_eq(Vec3::X * 0.5, 1e-6)
             );
         }
     }

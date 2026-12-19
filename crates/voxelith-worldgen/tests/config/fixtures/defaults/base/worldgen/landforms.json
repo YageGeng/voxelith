@@ -1,1 +1,1 @@
-{"landforms": [{"code": "flat", "weight": 1, "octaves": [1, 1, 1, 1, 1, 1, 1, 1, 1], "thresholds": [0, 0, 0, 0, 0, 0, 0, 0, 0], "y_keys": [[0, 1], [1, 0]]}]}
+{"landforms": [{"code": "flat", "weight": 1, "octaves": [1, 1, 1, 1, 1, 1, 1, 1], "thresholds": [0, 0, 0, 0, 0, 0, 0, 0], "y_keys": [[0, 1], [1, 0]]}]}

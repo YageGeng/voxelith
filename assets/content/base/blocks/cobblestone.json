@@ -3,6 +3,5 @@
   "solid": true,
   "textures": {
     "all": "block/cobblestone"
-  },
-  "behaviors": []
+  }
 }

@@ -25,7 +25,8 @@ fn hello_gets_welcome() {
             .calendar(default())
             .time(voxelith_climate::GameTime::NEW_WORLD)
             .climate_seed(h.generator().climate_seed())
-            .polar_equator_distance(h.generator().polar_equator_distance())
+            // Terrain and weather share a fixed latitude scale.
+            .polar_equator_distance(voxelith_climate::Latitude::POLAR_EQUATOR_DISTANCE)
             .view_radius(1)
             .border(h.save.0.border)
             .build()]
@@ -43,8 +44,8 @@ fn hello_gets_welcome() {
 #[test]
 fn wrong_protocol_rejected() {
     let mut h = Harness::connected(2);
-    // Version 2 lacks the clock and saved orientation fields.
-    h.hello(0, 2);
+    // Version 3 lacks environmental batches.
+    h.hello(0, 3);
     h.hello(1, PROTOCOL_VERSION);
     h.pump(3);
     assert!(
@@ -112,12 +113,15 @@ fn time_sync_every_sixty_seconds_and_on_pause_change() {
     h.pump(1);
     // An unauthenticated game session cannot be relied on to receive pause events.
     let clock = h.server.world().resource::<WorldClock>();
-    assert!(clock.paused());
+    // Verify pause and resume via elapsed game time and the wire correction.
     assert_eq!(clock.time(), stopped);
     let before = h.received::<TimeSync>(0).len();
     h.hello(0, PROTOCOL_VERSION);
     h.pump(2);
-    assert!(!h.server.world().resource::<WorldClock>().paused());
+    assert!(
+        h.server.world().resource::<WorldClock>().time().total_hours
+            > stopped.total_hours
+    );
     assert!(
         matches!(&h.received::<TimeSync>(0)[before..], [sync] if !sync.paused)
     );

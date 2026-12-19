@@ -29,7 +29,7 @@ impl WorldClock {
     }
 
     /// Report whether the absence of admitted sessions has stopped the clock.
-    pub fn paused(&self) -> bool {
+    pub(crate) fn paused(&self) -> bool {
         self.paused
     }
 
@@ -47,7 +47,7 @@ impl WorldClock {
     ) {
         let paused = sessions.is_empty();
         // A stable empty world has neither elapsed game time nor sync recipients.
-        if paused && clock.paused {
+        if paused && clock.paused() {
             return;
         }
         if !paused {

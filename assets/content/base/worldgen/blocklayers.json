@@ -22,6 +22,17 @@
   "lakebed": "base:gravel",
   "oceanbed": "base:sand",
   "ice": "base:ice",
+  "lake_ice": "base:lake-ice",
+  "snow_layers": [
+    "base:snow-layer-1",
+    "base:snow-layer-2",
+    "base:snow-layer-3",
+    "base:snow-layer-4",
+    "base:snow-layer-5",
+    "base:snow-layer-6",
+    "base:snow-layer-7",
+    "base:snow-layer-8"
+  ],
   "fresh_water": "base:water-fresh",
   "salt_water": "base:water-salt"
 }

@@ -18,12 +18,13 @@ impl Movement<'_> {
     fn valid(
         &self,
         previous: DVec3,
-        movement: &PlayerMove,
+        movement: &PlayerPose,
         elapsed: Duration,
     ) -> bool {
         let delta = movement.position - previous;
         // Match the precision of the displacement at the acceptance threshold.
-        let limit = 20. * elapsed.as_secs_f64() + 1.;
+        let limit = PlayerPose::MAX_SPEED * elapsed.as_secs_f64()
+            + PlayerPose::MOVEMENT_SLACK;
         // Reject non-finite input before converting any coordinates to cells.
         if !movement.position.is_finite()
             || !movement.yaw.is_finite()
@@ -40,18 +41,21 @@ impl Movement<'_> {
         {
             return false;
         }
-        !bounds.intersects(|pos| {
+        !bounds.intersects(|pos, out| {
             // Trusted co-op permits movement until the actual chunk arrives.
             // Generated terrain could contradict an excavation saved on disk.
-            self.chunks
-                .0
-                .get(&pos.chunk())
-                .and_then(|chunk| self.registry.0.def(chunk.get(pos.local())))
-                .is_some_and(|def| def.solid)
+            if let Some(chunk) = self.chunks.0.get(&pos.chunk()) {
+                // Match the client's exact surfaces even for partial cells.
+                self.registry.0.collision_boxes(
+                    chunk.get(pos.local()),
+                    pos,
+                    out,
+                );
+            }
         })
     }
 
-    /// Charge every received move, including rejected and same-tick samples.
+    /// Reset elapsed time even on rejection. Each sample gets at least one tick.
     pub fn receive(
         world: Movement<'_>,
         time: Res<'_, Time<Fixed>>,
@@ -73,12 +77,8 @@ impl Movement<'_> {
             };
             let last = session.last_move.replace(now).unwrap_or(now);
             let elapsed = now.saturating_sub(last).max(time.timestep());
-            if world.valid(pose.position, movement, elapsed) {
-                *pose = PlayerPose {
-                    position: movement.position,
-                    yaw: movement.yaw,
-                    pitch: movement.pitch,
-                };
+            if world.valid(pose.position, &movement.message.0, elapsed) {
+                *pose = movement.message.0;
             } else {
                 corrections.write(ToClients {
                     targets: SendTargets::Single(movement.client_id),

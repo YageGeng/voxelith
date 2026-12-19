@@ -11,10 +11,14 @@ fn main() {
     let registry = BlockRegistry::load(root).expect("bundled blocks");
     let config =
         WorldGenConfig::load(root, &registry).expect("bundled terrain");
-    let world = Generator::new(1, voxelith_core::WorldBorder::DEFAULT, config);
+    let world =
+        Generator::new(1, voxelith_core::WorldBorder::DEFAULT_RADIUS, config);
     for z in -2..2 {
         for x in -2..2 {
-            black_box(world.climate_at(x * 512, z * 512));
+            // Prime the same sixteen regions through the column API.
+            black_box(world.column_climate(
+                IVec2::new(x, z) * (512 / voxelith_core::CHUNK_SIZE),
+            ));
         }
     }
     let mut i = 0;

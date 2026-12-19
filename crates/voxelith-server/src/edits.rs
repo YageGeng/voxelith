@@ -1,4 +1,4 @@
-use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
+use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{BlockId, WorldBorder};
 use voxelith_protocol::{BlockChanged, EditAction, EditBlock, PlayerPose};
@@ -9,6 +9,10 @@ use crate::{
 
 #[derive(SystemParam)]
 pub(crate) struct Edits<'w, 's> {
+    // Removal offsets use the last published potential, never an unfinished job.
+    environment: ResMut<'w, crate::environment::Environment>,
+    // A removal belongs to the edit year even when overlay work is queued.
+    clock: Res<'w, crate::WorldClock>,
     save: Res<'w, WorldSave>,
     chunks: ResMut<'w, ChunkMap>,
     registry: Res<'w, Registry>,
@@ -16,8 +20,6 @@ pub(crate) struct Edits<'w, 's> {
 }
 
 impl Edits<'_, '_> {
-    const REACH: f64 = 8.;
-
     /// Validate in protocol order and mutate only after all checks succeed.
     fn apply(
         &mut self,
@@ -39,33 +41,45 @@ impl Edits<'_, '_> {
         let Ok(pose) = self.players.get(player) else {
             return Err("player missing");
         };
-        // Convert directly to f64 to retain the half-block centre at long range.
-        let eye = pose.eye();
-        let center = pos.0.as_dvec3() + DVec3::splat(0.5);
-        if eye.distance_squared(center) > Self::REACH.powi(2) {
+        if !pose.can_reach(pos) {
             return Err("out of reach");
         }
         let current = chunk.get(pos.local());
         // Static water may be displaced by placement but cannot be mined into air.
-        let fluid = self.registry.0.def(current).is_some_and(|def| def.fluid);
+        let definition = self.registry.0.def(current);
+        let fluid = definition.is_some_and(|def| def.fluid);
         let block = match action {
             EditAction::Break if current == BlockId::AIR => {
                 return Err("breaking air");
             },
             EditAction::Break if fluid => return Err("breaking fluid"),
-            EditAction::Break => BlockId::AIR,
+            EditAction::Break => {
+                let year = self.clock.time().date(&self.clock.calendar()).year;
+                self.environment.break_block(pos, chunk, current, year)
+            },
             EditAction::Place(block) => {
-                if current != BlockId::AIR && !fluid {
+                // Snow layers can be displaced even when their shape fills a cell.
+                if current != BlockId::AIR
+                    && !fluid
+                    && !definition.is_some_and(|def| def.replaceable)
+                {
                     return Err("occupied cell");
                 }
                 if block == BlockId::AIR || self.registry.0.def(block).is_none()
                 {
                     return Err("invalid block");
                 }
-                // Reuse the same half-open voxel overlap test as movement.
+                // Test only the proposed geometry so feet may touch a slab top.
                 if self.players.iter().any(|pose| {
-                    PlayerPose::bounds_at(pose.position)
-                        .intersects(|cell| cell == pos)
+                    PlayerPose::bounds_at(pose.position).intersects(
+                        |cell, out| {
+                            if cell == pos {
+                                self.registry
+                                    .0
+                                    .collision_boxes(block, pos, out);
+                            }
+                        },
+                    )
                 }) {
                     return Err("player overlap");
                 }
@@ -73,13 +87,16 @@ impl Edits<'_, '_> {
             },
         };
         chunk.set_edited(pos.local(), block);
+        // An edit can affect another cell by sheltering a surface or a lake.
+        self.environment.edited(pos.chunk().0.xz());
         Ok(BlockChanged { pos, block })
     }
 
     /// Send deltas only to peers that already have the corresponding snapshot.
     pub fn receive(
         mut edits: Edits<'_, '_>,
-        clients: Query<'_, '_, (Entity, &Session, &Interest)>,
+        sessions: Query<'_, '_, &Session, With<Interest>>,
+        clients: Query<'_, '_, (Entity, &Interest)>,
         mut requests: MessageReader<'_, '_, FromClient<EditBlock>>,
         mut changes: MessageWriter<'_, ToClients<BlockChanged>>,
     ) {
@@ -87,7 +104,7 @@ impl Edits<'_, '_> {
             let ClientId::Client(client) = request.client_id else {
                 continue;
             };
-            let Ok((_, session, _)) = clients.get(client) else {
+            let Ok(session) = sessions.get(client) else {
                 tracing::debug!(
                     "rejected edit from client {client} without a session"
                 );
@@ -95,14 +112,12 @@ impl Edits<'_, '_> {
             };
             match edits.apply(session.player, request.message) {
                 Ok(message) => {
-                    for (peer, _, interest) in &clients {
-                        if interest.sent.contains(&message.pos.chunk()) {
-                            changes.write(ToClients {
-                                targets: SendTargets::Single(peer.into()),
-                                message,
-                            });
-                        }
-                    }
+                    Interest::broadcast(
+                        &clients,
+                        &mut changes,
+                        message.pos.chunk(),
+                        message,
+                    );
                 },
                 Err(reason) => tracing::debug!(
                     "rejected edit at {:?} from client {client}: {reason}",

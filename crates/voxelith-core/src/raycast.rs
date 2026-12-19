@@ -1,6 +1,6 @@
 use glam::DVec3;
 
-use crate::{BlockPos, Face};
+use crate::{Aabb, BlockPos, Face};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct RayHit {
@@ -17,8 +17,40 @@ pub struct Ray {
 }
 
 impl Ray {
-    /// Return the first solid cell entered. The starting cell has no entry face.
-    pub fn cast(&self, is_solid: impl Fn(BlockPos) -> bool) -> Option<RayHit> {
+    /// Intersect the three slab intervals and keep the last entering plane.
+    fn entry(&self, bounds: &Aabb) -> Option<(f64, Face)> {
+        let mut near = f64::NEG_INFINITY;
+        let mut far = f64::INFINITY;
+        let mut face = None;
+        for axis in 0..3 {
+            let origin = self.origin[axis];
+            let dir = self.dir[axis];
+            if dir == 0. {
+                // Parallel rays use the same half-open convention as cell lookup.
+                if origin < bounds.min[axis] || origin >= bounds.max[axis] {
+                    return None;
+                }
+                continue;
+            }
+            let a = (bounds.min[axis] - origin) / dir;
+            let b = (bounds.max[axis] - origin) / dir;
+            // Strict comparison retains the first axis at a tied corner.
+            if a.min(b) > near {
+                near = a.min(b);
+                face = Some(Face::entry(axis, dir.signum() as i32));
+            }
+            far = far.min(a.max(b));
+        }
+        // Discard boxes enclosing the origin and edge-only contacts.
+        (near >= 0. && near <= self.max_dist && near < far)
+            .then_some((near, face?))
+    }
+
+    /// Visit cells in ray order, then find the first actual surface in each.
+    pub fn cast(
+        &self,
+        boxes: impl Fn(BlockPos, &mut Vec<Aabb>),
+    ) -> Option<RayHit> {
         let Self {
             origin,
             dir,
@@ -45,7 +77,28 @@ impl Ray {
             gap * stride,
         );
 
-        while next.min_element() <= max_dist {
+        let ray = Self { dir, ..*self };
+        let mut scratch = Vec::new();
+        let start = cell;
+        loop {
+            let pos = BlockPos(cell);
+            if pos.in_world() {
+                // A partial box can be ahead even in the origin cell. As before,
+                // the origin cell itself has no entry face at distance zero.
+                scratch.clear();
+                boxes(pos, &mut scratch);
+                if let Some((_, face)) = scratch
+                    .iter()
+                    .filter_map(|bounds| ray.entry(bounds))
+                    .filter(|(distance, _)| cell != start || *distance > 0.)
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                {
+                    return Some(RayHit { pos, face });
+                }
+            }
+            if next.min_element() > max_dist {
+                return None;
+            }
             let axis = next.min_position();
             // Cross tied planes together to skip cells touched only at an edge.
             let crossed = next.cmpeq(DVec3::splat(next[axis]));
@@ -55,21 +108,120 @@ impl Ray {
                     next[i] += stride[i];
                 }
             }
-            let pos = BlockPos(cell);
-            if pos.in_world() && is_solid(pos) {
-                // Use the first tied axis for a deterministic entry face.
-                let face = Face::entry(axis, step[axis]);
-                return Some(RayHit { pos, face });
-            }
         }
-        None
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ShapeBox;
     use glam::ivec3;
+
+    impl ShapeBox {
+        /// Limit ray fixtures to a single occupied cell.
+        fn at(
+            self,
+            target: BlockPos,
+        ) -> impl Fn(BlockPos, &mut Vec<Aabb>) + Copy {
+            move |pos, out| {
+                if pos == target {
+                    out.push(self.to_aabb(pos));
+                }
+            }
+        }
+    }
+
+    /// A ray may enter the upper air from the side before striking the top.
+    #[test]
+    fn ray_hits_slab_top_face() {
+        let slab = ShapeBox {
+            min: [0; 3],
+            max: [16, 8, 16],
+        };
+        let pos = BlockPos(ivec3(0, 0, 0));
+        for origin in [DVec3::new(-0.25, 1., 0.5), DVec3::new(0.25, 0.75, 0.5)]
+        {
+            let ray = Ray {
+                origin,
+                dir: DVec3::new(1., -1., 0.),
+                max_dist: 1.,
+            };
+            assert_eq!(
+                ray.cast(slab.at(pos)),
+                Some(RayHit {
+                    pos,
+                    face: Face::Up
+                })
+            );
+            assert!(
+                Ray {
+                    max_dist: 0.3,
+                    ..ray
+                }
+                .cast(slab.at(pos))
+                .is_none()
+            );
+        }
+    }
+
+    /// Traversal must continue past the empty half of an occupied cell.
+    #[test]
+    fn ray_passes_through_empty_upper_half() {
+        let slab = ShapeBox {
+            min: [0; 3],
+            max: [16, 8, 16],
+        };
+        let ray = Ray {
+            origin: DVec3::new(-1., 0.75, 0.5),
+            dir: DVec3::X,
+            max_dist: 3.,
+        };
+        let pos = BlockPos(ivec3(0, 0, 0));
+        assert!(ray.cast(slab.at(pos)).is_none());
+        let wall = BlockPos(ivec3(1, 0, 0));
+        let hit = ray.cast(|cell, out| {
+            slab.at(pos)(cell, out);
+            ShapeBox::FULL.at(wall)(cell, out);
+        });
+        assert_eq!(
+            hit,
+            Some(RayHit {
+                pos: wall,
+                face: Face::West
+            })
+        );
+    }
+
+    /// An inset wall listed first must not hide a closer floor in its cell.
+    #[test]
+    fn ray_keeps_nearest_entry_face() {
+        let target = BlockPos(ivec3(0, 0, 0));
+        let wall = ShapeBox {
+            min: [12, 0, 0],
+            max: [16; 3],
+        };
+        let floor = ShapeBox {
+            min: [0; 3],
+            max: [16, 8, 16],
+        };
+        let ray = Ray {
+            origin: DVec3::new(-0.5, 1., 0.5),
+            dir: DVec3::new(1., -0.5, 0.),
+            max_dist: 2.,
+        };
+        let hit = ray.cast(|cell, out| {
+            wall.at(target)(cell, out);
+            floor.at(target)(cell, out);
+        });
+        assert_eq!(
+            hit,
+            Some(RayHit {
+                pos: target,
+                face: Face::Up
+            })
+        );
+    }
 
     /// Losing the fractional origin puts the target beyond the exact reach.
     #[test]
@@ -80,7 +232,9 @@ mod tests {
             max_dist: 2.5,
         };
         let target = BlockPos(ivec3(29_000_003, 64, 0));
-        let hit = ray.cast(|pos| pos == target).expect("exactly at reach");
+        let hit = ray
+            .cast(ShapeBox::FULL.at(target))
+            .expect("exactly at reach");
         assert_eq!(hit.pos, target);
         assert_eq!(hit.face, Face::West);
     }
@@ -94,7 +248,7 @@ mod tests {
             max_dist: 8.0,
         };
         let target = BlockPos(ivec3(0, 0, 5));
-        let solid = |pos| pos == target;
+        let solid = ShapeBox::FULL.at(target);
         let hit = ray.cast(solid).expect("in range");
         assert_eq!(hit.pos, target);
         assert_eq!(hit.face, Face::North);
@@ -122,7 +276,7 @@ mod tests {
             ..ray
         };
         let hit = west
-            .cast(|pos| pos == BlockPos(ivec3(-2, 0, 0)))
+            .cast(ShapeBox::FULL.at(BlockPos(ivec3(-2, 0, 0))))
             .expect("exactly at reach");
         assert_eq!(hit.face, Face::East);
     }

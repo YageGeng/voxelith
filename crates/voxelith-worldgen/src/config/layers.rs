@@ -14,6 +14,10 @@ pub(crate) struct BlockLayers {
     pub lakebed: BlockId,
     pub oceanbed: BlockId,
     pub ice: BlockId,
+    // Seasonal ice and snow are overlays, independent of permanent glacier ice.
+    pub lake_ice: BlockId,
+    pub snow_layers:
+        [BlockId; crate::EnvironmentModel::MAX_SNOW_LAYERS as usize],
     pub fresh_water: BlockId,
     pub salt_water: BlockId,
 }
@@ -60,6 +64,8 @@ struct LayersFile {
     lakebed: String,
     oceanbed: String,
     ice: String,
+    lake_ice: String,
+    snow_layers: [String; crate::EnvironmentModel::MAX_SNOW_LAYERS as usize],
     fresh_water: String,
     salt_water: String,
 }
@@ -152,7 +158,15 @@ impl ConfigFile<'_> {
         for (soil, surface) in data.grass {
             grass.insert(self.block(soil)?, self.block(surface)?);
         }
+        // Resolve every configured depth before starting any environment workers.
+        let mut snow_layers =
+            [BlockId::AIR; crate::EnvironmentModel::MAX_SNOW_LAYERS as usize];
+        for (id, code) in snow_layers.iter_mut().zip(data.snow_layers) {
+            *id = self.block(code)?;
+        }
         Ok(BlockLayers::builder()
+            .lake_ice(self.block(data.lake_ice)?)
+            .snow_layers(snow_layers)
             .layers(layers)
             .grass(grass)
             .beach(self.block(data.beach)?)

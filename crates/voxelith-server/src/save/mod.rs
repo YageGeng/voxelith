@@ -4,22 +4,26 @@ pub(crate) use queue::SaveQueue;
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
-use bevy::prelude::Resource;
+use bevy::{math::DVec3, prelude::Resource};
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, GameTime};
-use voxelith_core::{BlockRegistry, ChunkPos, ChunkStorage};
+use voxelith_core::{BlockRegistry, Chunk, ChunkPos};
 use voxelith_protocol::PlayerPose;
+use voxelith_worldgen::{Generator, WorldGenConfig};
 
-use crate::ServerError;
+use crate::{ServerConfig, ServerError};
 
 /// Immutable paths and identity shared with background chunk readers.
-#[derive(Resource, Clone, Debug, TypedBuilder)]
+#[derive(Resource, Clone, TypedBuilder)]
 #[builder(builder_method(vis = "pub(self)"), builder_type(vis = "pub(self)"))]
 pub struct WorldSave {
     dir: PathBuf,
+    // The generator caches the spawn and derives weather from the saved seed.
+    pub(crate) generator: Arc<Generator>,
     // Only immutable fields belong in copies held by background readers.
     seed: i64,
     border: i32,
@@ -50,32 +54,33 @@ impl ServerError {
 }
 
 impl WorldSave {
-    // Older worlds lack an authoritative calendar and cannot be resumed.
-    const FORMAT_VERSION: u32 = 3;
-
     /// Reject incompatible saves before starting gameplay or modifying their data.
     pub fn open_or_create(
-        dir: &Path,
-        seed: i64,
-        border: i32,
+        config: &ServerConfig,
+        registry: &BlockRegistry,
     ) -> Result<(Self, GameTime), ServerError> {
-        Self::open(dir, seed, border).inspect_err(|err| {
-            tracing::error!("failed to open world {}: {err}", dir.display());
+        // Validate content before creating any files for a new world.
+        let terrain = WorldGenConfig::load(&config.content_root, registry)?;
+        Self::open(config, terrain).inspect_err(|err| {
+            tracing::error!(
+                "failed to open world {}: {err}",
+                config.world_dir.display()
+            );
         })
     }
 
     /// Adopt the saved seed and border together so terrain cannot change on reopen.
     fn open(
-        dir: &Path,
-        seed: i64,
-        border: i32,
+        config: &ServerConfig,
+        terrain: WorldGenConfig,
     ) -> Result<(Self, GameTime), ServerError> {
+        let dir = &config.world_dir;
         let path = dir.join("world.json");
         let bytes = Self::read(&path)?;
         let (seed, border, calendar, time) = if let Some(bytes) = &bytes {
             let Header { format_version } = serde_json::from_slice(bytes)
                 .map_err(|e| ServerError::at(&path, e))?;
-            if format_version != i64::from(Self::FORMAT_VERSION) {
+            if format_version != i64::from(Chunk::SAVE_FORMAT) {
                 return Err(ServerError::at(
                     &path,
                     format!("unsupported format_version {format_version}"),
@@ -93,25 +98,28 @@ impl WorldSave {
                 },
             )
         } else {
-            (seed, border, CalendarConfig::default(), GameTime::NEW_WORLD)
+            (
+                config.seed,
+                config.border,
+                CalendarConfig::default(),
+                GameTime::NEW_WORLD,
+            )
         };
+        // A negative half-extent would invert the limits and could overflow on negation.
+        if border < 0 {
+            return Err(ServerError::at(&path, "negative world border"));
+        }
+        // Calendar fields were validated during metadata deserialization.
+        if time.total_hours < 0. {
+            return Err(ServerError::at(&path, "negative world time"));
+        }
         let save = Self::builder()
             .dir(dir.to_owned())
+            .generator(Arc::new(Generator::new(seed, border, terrain)))
             .seed(seed)
             .border(border)
             .calendar(calendar)
             .build();
-        // A negative half-extent would invert the limits and could overflow on negation.
-        if save.border < 0 {
-            return Err(ServerError::at(&path, "negative world border"));
-        }
-        // Keep save validation aligned with the client's calendar constraints.
-        save.calendar
-            .validate()
-            .map_err(|error| ServerError::at(&path, error))?;
-        if time.total_hours < 0. {
-            return Err(ServerError::at(&path, "negative world time"));
-        }
         if bytes.is_none() {
             fs::create_dir_all(dir).map_err(|e| ServerError::at(dir, e))?;
             save.save_time(time)?;
@@ -143,6 +151,21 @@ impl WorldSave {
         self.border
     }
 
+    /// Return the cached spawn selected from this world's terrain.
+    pub fn spawn(&self) -> DVec3 {
+        self.generator.spawn_point()
+    }
+
+    /// Share the derived weather seed without exposing the terrain seed to clients.
+    pub(crate) fn climate_seed(&self) -> u64 {
+        self.generator.climate_seed()
+    }
+
+    /// Keep client weather on the terrain generator's latitude scale.
+    pub(crate) fn polar_equator_distance(&self) -> f64 {
+        voxelith_climate::Latitude::POLAR_EQUATOR_DISTANCE
+    }
+
     /// Expose the validated calendar for clock initialization.
     pub(crate) fn calendar(&self) -> CalendarConfig {
         self.calendar
@@ -151,7 +174,7 @@ impl WorldSave {
     /// Combine the immutable world identity with the captured instant for disk.
     fn save_time(&self, time: GameTime) -> Result<(), ServerError> {
         let metadata = Metadata::builder()
-            .format_version(Self::FORMAT_VERSION)
+            .format_version(Chunk::SAVE_FORMAT)
             .seed(self.seed)
             .border(self.border)
             .calendar(self.calendar)
@@ -202,11 +225,11 @@ impl WorldSave {
         &self,
         pos: ChunkPos,
         reg: &BlockRegistry,
-    ) -> Result<Option<ChunkStorage>, ServerError> {
+    ) -> Result<Option<Chunk>, ServerError> {
         let path = self.chunk_path(pos);
         Self::read(&path)?
             .map(|bytes| {
-                ChunkStorage::from_saved_bytes(&bytes, reg)
+                Chunk::from_saved_bytes(&bytes, reg)
                     .map_err(|e| ServerError::at(&path, e))
             })
             .transpose()
@@ -216,10 +239,10 @@ impl WorldSave {
     pub fn save_chunk(
         &self,
         pos: ChunkPos,
-        storage: &ChunkStorage,
+        chunk: &Chunk,
         reg: &BlockRegistry,
     ) -> Result<(), ServerError> {
-        Self::write(&self.chunk_path(pos), &storage.to_saved_bytes(reg))
+        Self::write(&self.chunk_path(pos), &chunk.to_saved_bytes(reg))
     }
 
     /// Apply the same single-component whitelist on reads and writes.
@@ -248,14 +271,5 @@ impl WorldSave {
                     .map_err(|e| ServerError::at(&path, e))
             })
             .transpose()
-    }
-
-    /// Store the last authoritative feet position and viewing angles together.
-    pub fn save_player(
-        &self,
-        name: &str,
-        pose: &PlayerPose,
-    ) -> Result<(), ServerError> {
-        Self::write_json(&self.player_path(name)?, pose)
     }
 }

@@ -16,8 +16,12 @@ bevy = { workspace = true }
 bevy_replicon = { workspace = true }
 
 # Serialization
-serde = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
 
 # Infrastructure
 async-channel = { workspace = true }
 typed-builder = { workspace = true }
+
+[dev-dependencies]
+# Serialization
+postcard = { workspace = true }

@@ -16,7 +16,7 @@ impl Generator {
         if let Some(feet) = self.spawn_at(IVec2::ZERO) {
             return feet;
         }
-        for ring in 1..=self.border.0.min(RADIUS) / STEP {
+        for ring in 1..=self.rules().border.0.min(RADIUS) / STEP {
             // Start one step east of the previous ring's last point.
             let mut p = IVec2::new(ring, 1 - ring) * STEP;
             for dir in [IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y, IVec2::X] {
@@ -36,7 +36,7 @@ impl Generator {
     /// Reject submerged terrain before paying for a fully decorated column.
     fn spawn_at(&self, p: IVec2) -> Option<DVec3> {
         let y = self.surface_height(p.x, p.y);
-        if y <= Self::SEA_LEVEL || y + 2 >= WORLD_HEIGHT {
+        if y <= voxelith_core::SEA_LEVEL || y + 2 >= WORLD_HEIGHT {
             return None;
         }
         let chunks =
@@ -49,7 +49,8 @@ impl Generator {
                 .get(pos.local())
         };
         let ground = block(y);
-        let layers = &self.layers;
+        // Use the resolved pack for both ground and canopy exclusions.
+        let layers = &self.rules().layers;
         // A centred 0.6 x 1.8 x 0.6 body intersects exactly the two cells above ground.
         if [
             BlockId::AIR,
@@ -58,7 +59,12 @@ impl Generator {
             layers.ice,
         ]
         .contains(&ground)
-            || self.trees.species.iter().any(|s| ground == s.leaves)
+            || self
+                .rules()
+                .trees
+                .species
+                .iter()
+                .any(|s| ground == s.leaves)
             || block(y + 1) != BlockId::AIR
             || block(y + 2) != BlockId::AIR
         {

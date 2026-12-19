@@ -1,5 +1,6 @@
 use bevy::{math::DVec3, prelude::*};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use typed_builder::TypedBuilder;
 // The wire format needs only shared climate values, independent of terrain generation.
 use voxelith_climate::{CalendarConfig, ClimateGrid, GameTime};
@@ -15,12 +16,9 @@ pub struct Hello {
     pub view_radius: u32,
 }
 
+/// Carry exactly the pose the server will apply on acceptance.
 #[derive(Message, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PlayerMove {
-    pub position: DVec3,
-    pub yaw: f32,
-    pub pitch: f32,
-}
+pub struct PlayerMove(pub PlayerPose);
 
 #[derive(
     Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
@@ -112,9 +110,8 @@ impl ColumnClimate {
         reason = "LocalIndex checks both axes within the fixed grid"
     )]
     pub fn temperature_at(&self, x: u8, z: u8) -> f32 {
-        let index = LocalIndex::new(x, 0, z);
-        f32::from(self.temperature[usize::from(index.0)])
-            * Self::TEMPERATURE_STEP
+        let index = LocalIndex::column_index(x, z);
+        f32::from(self.temperature[index]) * Self::TEMPERATURE_STEP
     }
 
     /// Decode normalized moisture at local horizontal coordinates.
@@ -123,8 +120,8 @@ impl ColumnClimate {
         reason = "LocalIndex checks both axes within the fixed grid"
     )]
     pub fn rainfall_at(&self, x: u8, z: u8) -> f32 {
-        let index = LocalIndex::new(x, 0, z);
-        f32::from(self.rainfall[usize::from(index.0)]) / Self::RAINFALL_SCALE
+        let index = LocalIndex::column_index(x, z);
+        f32::from(self.rainfall[index]) / Self::RAINFALL_SCALE
     }
 }
 
@@ -159,7 +156,7 @@ pub struct ChunkData {
     pub pos: ChunkPos,
     // ponytail: Keep storage uncompressed until M5 adds network transport.
     // The client must validate it against the session registry before use.
-    pub storage: ChunkStorage,
+    pub storage: Arc<ChunkStorage>,
 }
 
 #[derive(
@@ -175,6 +172,13 @@ pub struct ChunkUnload {
 pub struct BlockChanged {
     pub pos: BlockPos,
     pub block: BlockId,
+}
+
+/// Coalesce all environmental writes to a layer in one hourly update.
+#[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockBatch {
+    pub chunk: ChunkPos,
+    pub changes: Vec<(LocalIndex, BlockId)>,
 }
 
 #[derive(Message, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -194,6 +198,17 @@ pub struct PlayerPose {
 
 // Keep client physics, edit reach and server validation in the same f64 world frame.
 impl PlayerPose {
+    pub const REACH: f64 = 8.;
+    pub const FLY_SPEED: f64 = 10.;
+    pub const MAX_SPEED: f64 = 2. * Self::FLY_SPEED;
+    pub const MOVEMENT_SLACK: f64 = 1.;
+
+    /// Measure to the cell centre in world precision, independent of hit shape.
+    pub fn can_reach(&self, pos: BlockPos) -> bool {
+        let center = pos.0.as_dvec3() + DVec3::splat(0.5);
+        self.eye().distance_squared(center) <= Self::REACH.powi(2)
+    }
+
     pub const HALF_WIDTH: f64 = 0.3;
     pub const HEIGHT: f64 = 1.8;
     pub const EYE_HEIGHT: f64 = 1.62;

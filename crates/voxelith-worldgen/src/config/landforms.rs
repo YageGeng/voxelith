@@ -52,10 +52,6 @@ pub(crate) struct Landform {
     pub y_keys: Vec<(f32, f32)>,
 }
 
-impl Landform {
-    pub(crate) const OCTAVES: usize = 9;
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LandformsFile {

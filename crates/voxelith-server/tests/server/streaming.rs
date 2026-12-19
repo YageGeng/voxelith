@@ -7,7 +7,7 @@ use bevy_replicon::{
 };
 use voxelith_core::{BlockId, BlockPos, CHUNK_SIZE, ChunkPos, WORLD_HEIGHT};
 use voxelith_protocol::*;
-use voxelith_server::{ChunkMap, Interest};
+use voxelith_server::ChunkMap;
 
 use super::harness::{Harness, TestWorld};
 
@@ -24,7 +24,8 @@ fn streams_nearby_chunks() {
     h.pump_until(
         |h| {
             let count = h.received::<ChunkData>(0).len();
-            assert!(count - before <= Interest::BUDGET);
+            // Assert the observable wire budget independently of the internal queue.
+            assert!(count - before <= 128);
             before = count;
             count >= expected
         },
@@ -36,14 +37,16 @@ fn streams_nearby_chunks() {
     // Sort relative to the actual spawn chunk, including its vertical layer.
     let center = BlockPos(h.spawn.floor().as_ivec3()).chunk().0;
     let mut seen = HashSet::new();
-    let mut last = 0;
+    let mut last = (0, 0);
     for chunk in data {
         let p = chunk.pos.0;
         assert!(seen.insert(p));
         assert!(
             (p - center).xz().abs().max_element() <= 2 && chunk.pos.in_world()
         );
-        let distance = (p - center).length_squared();
+        // Complete nearer columns before trading vertical proximity across columns.
+        let delta = p - center;
+        let distance = (delta.xz().length_squared(), delta.y.abs());
         assert!(distance >= last);
         last = distance;
     }
@@ -64,7 +67,7 @@ fn streams_generated_terrain() {
         ChunkPos::column_layers(column).zip(generator.generate_column(column))
     {
         let chunk = data.iter().find(|c| c.pos == pos).expect("spawn layer");
-        assert_eq!(chunk.storage, expected);
+        assert_eq!(*chunk.storage, expected);
     }
 }
 
@@ -134,12 +137,12 @@ fn moving_away_unloads() {
     for step in (1..=distance).step_by(2) {
         h.send(
             0,
-            PlayerMove {
+            PlayerMove(PlayerPose {
                 position: start
                     + DVec3::X * f64::from((step + 1).min(distance)),
                 yaw: 0.,
                 pitch: 0.,
-            },
+            }),
         );
         h.pump(1);
     }

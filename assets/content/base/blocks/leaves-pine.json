@@ -2,9 +2,9 @@
   "code": "leaves-pine",
   "solid": true,
   "render": "cutout",
+  "light_opacity": 1,
   "textures": {
     "all": "block/leaves_pine"
   },
-  "tint": {"colormap": "pine"},
-  "behaviors": []
+  "tint": {"colormap": "pine"}
 }

@@ -37,3 +37,8 @@ criterion = { workspace = true }
 [[bench]]
 name = "column"
 harness = false
+
+# Measure the hourly environment cache independently of terrain generation.
+[[bench]]
+name = "environment"
+harness = false

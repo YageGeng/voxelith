@@ -1,6 +1,6 @@
 # M2a 时间、季节与天气设计
 
-状态：现行（2026-12-19）
+状态：部分现行（2026-12-19）。world.json 格式 3 和协议 v3 已被 [M2b 设计](2026-12-19-m2b-snow-ice-design.md) 取代。地形材质的亮度系数和 `vertex_color = face_shade × tint` 已被 [R1 光照设计](2026-12-19-r1-lighting-design.md) 取代。天空清屏色已被 [R2 设计](2026-12-19-r2-sky-water-design.md) 取代。
 前置：[M1 地形设计](2026-12-18-m1-terrain-design.md)
 后续：M2b（非整格方块、真实雪层、积雪积累与融化、湖面季节性结冰），依赖本阶段的温度和降水函数。
 

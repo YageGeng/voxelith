@@ -19,10 +19,10 @@ impl Fixtures {
         let sample = TintSample::builder()
             .mean_temperature(mean)
             .rainfall(rain)
-            .season_rel(season)
+            .season(map.season_at(season))
             .seasonal_temperature(temperature)
             .build();
-        map.sample(&sample).into()
+        map.sample_with(sample).into()
     }
 }
 
@@ -123,7 +123,16 @@ fn cross_pack_tint_survives_reordering() {
         .colormaps()
         .get(usize::from(tint.colormap.0))
         .expect("cross-pack map");
-    let frost = Vec3::from(map.sample_with(map.season_at(0.0), 0.0, 0.0, -4.0));
+    let frost = Vec3::from(
+        map.sample_with(
+            TintSample::builder()
+                .season(map.season_at(0.0))
+                .mean_temperature(0.0)
+                .rainfall(0.0)
+                .seasonal_temperature(-4.0)
+                .build(),
+        ),
+    );
     assert!(frost.abs_diff_eq(Vec3::ONE, 1e-6));
 }
 

@@ -1,0 +1,327 @@
+//! Hourly environmental potentials independent of server edits and chunk lifetimes.
+mod series;
+
+use std::sync::{Arc, Mutex};
+
+use glam::IVec2;
+use typed_builder::TypedBuilder;
+use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
+use voxelith_core::{
+    BlockId, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
+    ChunkStorage, ContentError, LocalIndex, RenderLayer, WORLD_HEIGHT,
+};
+
+use crate::{Generator, LruCache, RegionPos, WorldSeed};
+use series::CornerSeries;
+
+/// Resolve the negotiated palette once for both surface scans and server edits.
+#[derive(TypedBuilder)]
+#[builder(builder_method(vis = ""), builder_type(vis = ""))]
+pub struct EnvironmentBlocks {
+    pub snow: [BlockId; EnvironmentModel::MAX_SNOW_LAYERS as usize + 1],
+    pub water: BlockId,
+    pub ice: BlockId,
+    support: Box<[bool]>,
+}
+
+impl EnvironmentBlocks {
+    /// Classify negotiated blocks using only IDs resolved by the world's pack.
+    fn new(
+        generator: &Generator,
+        registry: &BlockRegistry,
+    ) -> Result<Self, ContentError> {
+        let rules = generator.rules();
+        let layers = &rules.layers;
+        let mut snow =
+            [BlockId::AIR; EnvironmentModel::MAX_SNOW_LAYERS as usize + 1];
+        // Zero depth is air. The configured array starts at one eighth of a block.
+        for (slot, id) in snow.iter_mut().skip(1).zip(layers.snow_layers) {
+            *slot = id;
+        }
+        let leaves = rules.trees.species.iter().map(|s| s.leaves);
+        for id in snow
+            .into_iter()
+            .chain([layers.fresh_water, layers.lake_ice])
+            .chain(leaves.clone())
+        {
+            if registry.def(id).is_none() {
+                return Err(ContentError::InvalidRegistry(format!(
+                    "missing worldgen block ID {}",
+                    id.0
+                )));
+            }
+        }
+        let support = registry
+            .iter()
+            .map(|(block, def)| {
+                !def.fluid
+                    && !snow.contains(&block)
+                    && (leaves.clone().any(|id| id == block)
+                        || (def.render == RenderLayer::Opaque
+                            && def.shape.is_full()))
+            })
+            .collect();
+        Ok(Self::builder()
+            .snow(snow)
+            .water(layers.fresh_water)
+            .ice(layers.lake_ice)
+            .support(support)
+            .build())
+    }
+}
+
+/// Share region histories between workers without serializing unrelated regions.
+#[derive(TypedBuilder)]
+#[builder(builder_method(vis = ""), builder_type(vis = ""))]
+pub struct EnvironmentModel {
+    generator: Arc<Generator>,
+    clock: ClimateClock,
+    calendar: CalendarConfig,
+    pub blocks: EnvironmentBlocks,
+    corners: LruCache<IVec2, Mutex<CornerSeries>>,
+}
+
+impl EnvironmentModel {
+    pub const MAX_SNOW_LAYERS: u8 = 8;
+    const CORNER_CAPACITY: usize = 256;
+    pub(crate) const SNOW_CAP: f32 = 9.6;
+    pub(crate) const ICE_CAP: f32 = 48.;
+    pub(crate) const FREEZE_THRESHOLD: f32 = 24.;
+    pub(crate) const FREEZE_JITTER: f32 = 12.;
+
+    /// Bind the block table and replay boundaries to the same world as the server.
+    pub fn new(
+        generator: Arc<Generator>,
+        registry: &BlockRegistry,
+        calendar: CalendarConfig,
+    ) -> Result<Self, ContentError> {
+        Ok(Self::builder()
+            .blocks(EnvironmentBlocks::new(&generator, registry)?)
+            .clock(ClimateClock::new(
+                generator.climate_seed(),
+                calendar,
+                voxelith_climate::Latitude::POLAR_EQUATOR_DISTANCE,
+            ))
+            .calendar(calendar)
+            .generator(generator)
+            .corners(LruCache::new(Self::CORNER_CAPACITY))
+            .build())
+    }
+
+    /// Interpolate the same hourly snapshot at independent snow and lake heights.
+    pub fn column(
+        &self,
+        column: IVec2,
+        surface: &ColumnSurface,
+        time: GameTime,
+    ) -> ColumnEnvironment {
+        let origin = column * CHUNK_SIZE;
+        let region = RegionPos::from((origin.x, origin.y));
+        let local = origin - region.0 * RegionPos::SIZE;
+        let hour = time.whole_hours();
+        let [nw, ne, sw, se] = self.sample(region, hour);
+        // Reuse each east-west interpolation across every row in this column.
+        let edges: [_; CHUNK_SIZE as usize] = std::array::from_fn(|dx| {
+            let weights = RegionPos::axis(local.x + dx as i32, RegionPos::SIZE);
+            (nw.blend(ne, weights), sw.blend(se, weights))
+        });
+        let mut snow = Box::new([0.; COLUMN_CELLS]);
+        let mut ice = Box::new([0.; COLUMN_CELLS]);
+        // Compute the north-south weights once per row, even over edited roofs.
+        let mut heights = surface.support.iter().zip(surface.lake.iter());
+        let (snow_rows, _) = snow.as_chunks_mut::<{ CHUNK_SIZE as usize }>();
+        let (ice_rows, _) = ice.as_chunks_mut::<{ CHUNK_SIZE as usize }>();
+        let rows = snow_rows.iter_mut().zip(ice_rows);
+        for (dz, (snow, ice)) in rows.enumerate() {
+            let weights = RegionPos::axis(local.y + dz as i32, RegionPos::SIZE);
+            for (((north, south), (snow, ice)), (&support, &lake)) in
+                edges.iter().zip(snow.iter_mut().zip(ice)).zip(&mut heights)
+            {
+                let profile = north.blend(*south, weights);
+                // Lakes normally lie below sea level and need no vertical blend.
+                let at = |y: i32| {
+                    if y <= voxelith_core::SEA_LEVEL {
+                        return profile.sea;
+                    }
+                    let height = (y.min(WORLD_HEIGHT - 1)
+                        - voxelith_core::SEA_LEVEL)
+                        as f32;
+                    profile.sea.lerp(
+                        profile.top,
+                        height
+                            / (WORLD_HEIGHT - 1 - voxelith_core::SEA_LEVEL)
+                                as f32,
+                    )
+                };
+                *snow = support.map_or(0., |y| at(y).x);
+                *ice = lake.map_or(0., |y| at(y).y);
+            }
+        }
+        ColumnEnvironment::builder()
+            .column(column)
+            .hour(hour)
+            .year(time.date(&self.calendar).year)
+            .snow(snow)
+            .ice(ice)
+            .seed(self.generator.rules().seed)
+            .build()
+    }
+}
+
+/// Absolute surface heights in X-fastest order, including edited structures.
+pub struct ColumnSurface {
+    pub support: Box<[Option<i32>; COLUMN_CELLS]>,
+    pub lake: Box<[Option<i32>; COLUMN_CELLS]>,
+}
+
+impl ColumnSurface {
+    /// Scan downward through chunk seams, ignoring the existing snow overlay.
+    pub fn from_column(
+        storages: &[&ChunkStorage; CHUNK_LAYERS as usize],
+        blocks: &EnvironmentBlocks,
+    ) -> Self {
+        // A roof can span a lake. Keep looking below it only as far as
+        // a chunk palette could still contain fresh water or seasonal ice.
+        let is_lake = |&id: &BlockId| id == blocks.water || id == blocks.ice;
+        // Skip the common empty sky once per column instead of once per cell.
+        let top = storages
+            .iter()
+            .rposition(|storage| {
+                !matches!(storage, ChunkStorage::Uniform(BlockId::AIR))
+            })
+            .map_or(0, |layer| layer + 1);
+        let lowest_lake = storages
+            .iter()
+            .position(|storage| storage.palette().iter().any(is_lake))
+            .unwrap_or(storages.len());
+
+        let mut support = Box::new([None; COLUMN_CELLS]);
+        let mut lake = Box::new([None; COLUMN_CELLS]);
+        for (cell, (ground, water)) in
+            support.iter_mut().zip(lake.iter_mut()).enumerate()
+        {
+            let mut air_above = true;
+            let mut seen_lake = false;
+            'layers: for (layer, storage) in
+                storages.iter().take(top).enumerate().rev()
+            {
+                if ground.is_some() && layer < lowest_lake {
+                    break;
+                }
+                if matches!(storage, ChunkStorage::Uniform(BlockId::AIR)) {
+                    air_above = true;
+                    continue;
+                }
+                for dy in (0..CHUNK_SIZE).rev() {
+                    let index =
+                        LocalIndex::from_column(cell, dy.cast_unsigned() as u8);
+                    let id = storage.get(index);
+                    if id == BlockId::AIR {
+                        air_above = true;
+                        continue;
+                    }
+                    let y = layer as i32 * CHUNK_SIZE + dy;
+                    // Seasonal ice must stay discoverable for the thaw. Permanent
+                    // ice instead shields the fresh water immediately below it.
+                    if is_lake(&id) {
+                        if !seen_lake && (air_above || id == blocks.ice) {
+                            *water = Some(y);
+                        }
+                        seen_lake = true;
+                    } else if ground.is_none()
+                        && *blocks
+                            .support
+                            .get(usize::from(id.0))
+                            .expect("registered block")
+                    {
+                        *ground = Some(y);
+                    }
+                    if ground.is_some() && (seen_lake || layer < lowest_lake) {
+                        break 'layers;
+                    }
+                    air_above = false;
+                }
+            }
+        }
+        Self { support, lake }
+    }
+}
+
+/// Raw potentials retain their world seed so thresholds remain stable across reloads.
+#[derive(TypedBuilder)]
+#[builder(builder_method(vis = ""), builder_type(vis = ""))]
+pub struct ColumnEnvironment {
+    pub column: IVec2,
+    // Carry the sample timestamp through asynchronous publication and offset decay.
+    pub hour: i64,
+    pub year: u32,
+    pub snow: Box<[f32; COLUMN_CELLS]>,
+    pub ice: Box<[f32; COLUMN_CELLS]>,
+    seed: WorldSeed,
+}
+
+impl ColumnEnvironment {
+    const SNOW_JITTER: f32 = 0.5;
+    const FIRST_LAYER: f32 = 1.1;
+
+    /// Use 24 high bits so the half-open interval survives conversion to f32.
+    fn jitter(&self, cell: usize, channel: u32) -> f32 {
+        let (dx, _, dz) = LocalIndex::from_column(cell, 0).xyz();
+        let x = self.column.x * CHUNK_SIZE + i32::from(dx);
+        let z = self.column.y * CHUNK_SIZE + i32::from(dz);
+        (self.seed.hash(x.into(), 0, z.into(), channel) >> 40) as f32
+            / 16_777_216.
+    }
+
+    /// Quantize remaining potential into eighths of a block.
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "layer count is clamped to zero or higher"
+    )]
+    pub fn snow_layers(&self, cell: usize, offset: f32) -> u8 {
+        let level = self.snow.get(cell).expect("column cell")
+            - self.jitter(cell, WorldSeed::SNOW_JITTER) * Self::SNOW_JITTER
+            - offset;
+        ((level - Self::FIRST_LAYER).floor() + 1.)
+            .clamp(0., f32::from(EnvironmentModel::MAX_SNOW_LAYERS))
+            as u8
+    }
+
+    /// Apply the independent local freeze threshold after player ice removal.
+    pub fn frozen(&self, cell: usize, offset: f32) -> bool {
+        self.ice.get(cell).expect("column cell") - offset
+            >= EnvironmentModel::FREEZE_THRESHOLD
+                + self.jitter(cell, WorldSeed::ICE_JITTER)
+                    * EnvironmentModel::FREEZE_JITTER
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::WorldGenConfig;
+    use std::path::Path;
+    use voxelith_core::WorldBorder;
+
+    /// The pack determines which cutouts support snow and which IDs represent overlays.
+    #[test]
+    fn environment_follows_resolved_palette() {
+        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+        let registry = BlockRegistry::load(root).unwrap();
+        let mut config = WorldGenConfig::load(root, &registry).unwrap();
+        let removed = config.trees.species.pop().unwrap().leaves;
+        let retained = config.trees.species[0].leaves;
+        let water = config.layers.salt_water;
+        let ice = config.layers.ice;
+        config.layers.fresh_water = water;
+        config.layers.lake_ice = ice;
+        config.layers.snow_layers.reverse();
+        let snow = config.layers.snow_layers;
+        let generator = Generator::new(42, WorldBorder::DEFAULT_RADIUS, config);
+        let blocks = EnvironmentBlocks::new(&generator, &registry).unwrap();
+        assert_eq!((blocks.water, blocks.ice), (water, ice));
+        assert_eq!(blocks.snow[1..], snow);
+        assert!(blocks.support[usize::from(retained.0)]);
+        assert!(!blocks.support[usize::from(removed.0)]);
+    }
+}

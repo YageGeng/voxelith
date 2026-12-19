@@ -14,23 +14,33 @@ struct Connection {
 
 // Bevy retains plugins after build. Move each endpoint into the world exactly
 // once so removing a connection closes its channels even while the app lives.
-pub struct LocalServerEnd(Mutex<Option<Connection>>);
-pub struct LocalClientEnd(Mutex<Option<Connection>>);
+pub struct LocalEndpoint(Mutex<Option<Connection>>);
+
+impl LocalEndpoint {
+    /// Transfer channel ownership once, even though Bevy retains the plugin.
+    fn take(&self) -> Connection {
+        self.0
+            .lock()
+            .expect("local endpoint lock")
+            .take()
+            .expect("local endpoint already installed")
+    }
+}
 
 /// In-process transport for independent server and client apps.
 pub struct LocalTransport;
 
 impl LocalTransport {
     /// Create two exclusive endpoints that can move to different app threads.
-    pub fn pair() -> (LocalServerEnd, LocalClientEnd) {
+    pub fn pair() -> (LocalEndpoint, LocalEndpoint) {
         let (to_client, from_server) = async_channel::unbounded();
         let (to_server, from_client) = async_channel::unbounded();
         (
-            LocalServerEnd(Mutex::new(Some(Connection {
+            LocalEndpoint(Mutex::new(Some(Connection {
                 outgoing: to_client,
                 incoming: from_client,
             }))),
-            LocalClientEnd(Mutex::new(Some(Connection {
+            LocalEndpoint(Mutex::new(Some(Connection {
                 outgoing: to_server,
                 incoming: from_server,
             }))),
@@ -39,7 +49,7 @@ impl LocalTransport {
 }
 
 /// Add one local connection per plugin to the same server.
-pub struct LocalServerPlugin(pub LocalServerEnd);
+pub struct LocalServerPlugin(pub LocalEndpoint);
 
 #[derive(Resource, Default)]
 struct LocalServer(Vec<Connection>);
@@ -52,12 +62,7 @@ impl Plugin for LocalServerPlugin {
 
     /// Queue the endpoint for acceptance and install the shared systems once.
     fn build(&self, app: &mut App) {
-        let LocalServerEnd(endpoint) = &self.0;
-        let connection = endpoint
-            .lock()
-            .expect("server endpoint lock")
-            .take()
-            .expect("server endpoint already installed");
+        let connection = self.0.take();
         app.world_mut().init_resource::<LocalServer>();
         app.world_mut()
             .resource_mut::<LocalServer>()
@@ -85,6 +90,7 @@ impl Plugin for LocalServerPlugin {
 }
 
 impl LocalServer {
+    const MAX_PACKET_SIZE: usize = 1200;
     /// Start the listener and give each live endpoint its own Replicon entity.
     fn accept(
         mut commands: Commands<'_, '_>,
@@ -94,8 +100,12 @@ impl LocalServer {
         state.set(ServerState::Running);
         for connection in server.0.drain(..) {
             if !connection.incoming.is_closed() {
-                commands
-                    .spawn((ConnectedClient { max_size: 1200 }, connection));
+                commands.spawn((
+                    ConnectedClient {
+                        max_size: Self::MAX_PACKET_SIZE,
+                    },
+                    connection,
+                ));
             }
         }
     }
@@ -153,7 +163,7 @@ impl ServerPackets<'_, '_> {
 }
 
 /// Connect one client app to its paired server.
-pub struct LocalClientPlugin(pub LocalClientEnd);
+pub struct LocalClientPlugin(pub LocalEndpoint);
 
 #[derive(Resource)]
 struct LocalClient(Connection);
@@ -161,12 +171,7 @@ struct LocalClient(Connection);
 impl Plugin for LocalClientPlugin {
     /// Transfer the client endpoint and drive its lifecycle in Replicon's sets.
     fn build(&self, app: &mut App) {
-        let LocalClientEnd(endpoint) = &self.0;
-        let connection = endpoint
-            .lock()
-            .expect("client endpoint lock")
-            .take()
-            .expect("client endpoint already installed");
+        let connection = self.0.take();
         app.insert_resource(LocalClient(connection))
             .add_systems(
                 PreUpdate,

@@ -186,7 +186,7 @@ mod tests {
     fn loads_base_worldgen() {
         let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
         let registry = BlockRegistry::load(&root).unwrap();
-        assert_eq!(Fixture { root, registry }.check_references(), 24);
+        assert_eq!(Fixture { root, registry }.check_references(), 33);
     }
 
     impl Fixture {
@@ -207,9 +207,12 @@ mod tests {
                 layers.lakebed,
                 layers.oceanbed,
                 layers.ice,
+                layers.lake_ice,
                 layers.fresh_water,
                 layers.salt_water,
             ]);
+            // Count seasonal blocks alongside the permanent surface palette.
+            ids.extend(layers.snow_layers);
             ids.extend(config.strata.beds.iter().map(|s| s.block));
             for layer in layers.layers {
                 match layer.block {

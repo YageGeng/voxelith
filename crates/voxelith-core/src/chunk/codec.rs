@@ -1,8 +1,11 @@
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::{CELL_COUNT, ChunkStorage};
-use crate::{BlockId, BlockRegistry};
+use super::packed::RawPalette;
+use super::{Chunk, ChunkStorage, EnvOffset, LocalIndex};
+use crate::BlockRegistry;
 
 #[derive(Debug, Error)]
 pub enum CodecError {
@@ -14,113 +17,88 @@ pub enum CodecError {
     Corrupt(String),
 }
 
-/// Storage IDs refer to this file's code table, never to a particular run.
+/// Store stable codes directly alongside the original words, without an identity palette.
 #[derive(Serialize, Deserialize)]
-struct SavedChunk {
-    palette: Vec<String>,
-    storage: ChunkStorage,
+enum SavedStorage<C, W> {
+    Uniform(C),
+    Paletted { palette: Vec<C>, bits: u8, words: W },
 }
 
-impl ChunkStorage {
-    /// Visit each stored ID exactly once without touching the packed cells.
-    fn block_ids_mut(&mut self) -> &mut [BlockId] {
-        match self {
-            Self::Uniform(id) => std::slice::from_mut(id),
-            Self::Paletted { palette, .. } => palette,
-        }
-    }
+impl Chunk {
+    /// Version the world metadata and the chunk layout together.
+    pub const SAVE_FORMAT: u32 = 4;
 
-    /// Encode valid runtime storage using only the codes in this chunk.
+    /// Borrow both registry strings and packed words for the duration of encoding.
     pub fn to_saved_bytes(&self, reg: &BlockRegistry) -> Vec<u8> {
-        let mut storage = self.clone();
-        let palette = storage
-            .block_ids_mut()
-            .iter_mut()
-            .enumerate()
-            .map(|(i, id)| {
-                let def =
-                    reg.def(*id).expect("runtime block must be registered");
-                *id = BlockId(
-                    u16::try_from(i).expect("palette fits in a block ID"),
-                );
-                def.code.clone()
-            })
-            .collect();
-        postcard::to_allocvec(&SavedChunk { palette, storage })
+        let code = |id| {
+            reg.def(id)
+                .expect("runtime block must be registered")
+                .code
+                .as_str()
+        };
+        let storage = match self.storage.as_ref() {
+            ChunkStorage::Uniform(id) => SavedStorage::Uniform(code(*id)),
+            ChunkStorage::Paletted(data) => SavedStorage::Paletted {
+                palette: data.palette.iter().copied().map(code).collect(),
+                bits: data.bits,
+                words: data.words.as_slice(),
+            },
+        };
+        // Postcard maps encode the same count and key-value pairs as a pair sequence.
+        postcard::to_allocvec(&(storage, self.env_offsets.as_ref()))
             .expect("chunk serialization into a vector")
     }
 
-    /// Check file-local indices before resolving them against the current registry.
+    /// Resolve every code once and validate packed indices against that same palette.
     pub fn from_saved_bytes(
         bytes: &[u8],
         reg: &BlockRegistry,
     ) -> Result<Self, CodecError> {
-        let SavedChunk {
-            palette,
-            mut storage,
-        } = postcard::from_bytes(bytes)?;
-        storage.validate(palette.len())?;
-        let ids = palette
-            .into_iter()
-            .map(|code| reg.id(&code).ok_or(CodecError::UnknownCode(code)))
-            .collect::<Result<Vec<_>, _>>()?;
-        for id in storage.block_ids_mut() {
-            *id = *ids.get(usize::from(id.0)).ok_or_else(|| {
-                CodecError::Corrupt("invalid code index".into())
-            })?;
-        }
-        Ok(storage)
-    }
-
-    /// Check untrusted storage against a save's code table or a session registry.
-    pub fn validate(&self, palette_len: usize) -> Result<(), CodecError> {
-        let ids = match self {
-            Self::Uniform(id) => std::slice::from_ref(id),
-            Self::Paletted {
+        let (saved, env_offsets) = postcard::from_bytes::<(
+            SavedStorage<&str, Vec<u64>>,
+            Vec<(LocalIndex, EnvOffset)>,
+        )>(bytes)?;
+        let resolve = |code: &str| {
+            reg.id(code)
+                .ok_or_else(|| CodecError::UnknownCode(code.into()))
+        };
+        let storage = match saved {
+            SavedStorage::Uniform(code) => {
+                ChunkStorage::Uniform(resolve(code)?)
+            },
+            SavedStorage::Paletted {
                 palette,
                 bits,
                 words,
-            } => {
-                // Validate widths before using them in shifts or step sizes.
-                if !matches!(bits, 4 | 8 | 16) {
-                    return Err(CodecError::Corrupt(format!(
-                        "invalid bit width {bits}"
-                    )));
+            } => ChunkStorage::Paletted(
+                RawPalette {
+                    palette: palette
+                        .into_iter()
+                        .map(resolve)
+                        .collect::<Result<_, _>>()?,
+                    bits,
+                    words,
                 }
-                let width = usize::from(*bits);
-                if words.len() != CELL_COUNT * width / 64 {
-                    return Err(CodecError::Corrupt(format!(
-                        "{} words at {width} bits",
-                        words.len()
-                    )));
-                }
-                if palette.is_empty() || palette.len() > 1 << width {
-                    return Err(CodecError::Corrupt(format!(
-                        "{} palette entries at {width} bits",
-                        palette.len()
-                    )));
-                }
-                let mask = (1_u64 << width) - 1;
-                for word in words {
-                    for shift in (0..64).step_by(width) {
-                        let index = (word >> shift) & mask;
-                        if index as usize >= palette.len() {
-                            return Err(CodecError::Corrupt(format!(
-                                "invalid packed index {index}"
-                            )));
-                        }
-                    }
-                }
-                palette.as_slice()
-            },
+                .try_into()?,
+            ),
         };
-        if let Some(id) = ids.iter().find(|id| usize::from(id.0) >= palette_len)
-        {
-            return Err(CodecError::Corrupt(format!(
-                "invalid block ID {}",
-                id.0
-            )));
+        let mut chunk = Self::from(storage);
+        // Reject invalid indices and non-finite potentials before worker access.
+        let offsets = Arc::make_mut(&mut chunk.env_offsets);
+        for (index, offset) in env_offsets {
+            let EnvOffset { snow, ice, year } = offset;
+            if year == 0
+                || !snow.is_finite()
+                || snow < 0.
+                || !ice.is_finite()
+                || ice < 0.
+                || offsets.insert(index, offset).is_some()
+            {
+                return Err(CodecError::Corrupt(
+                    "invalid environment offset".into(),
+                ));
+            }
         }
-        Ok(())
+        Ok(chunk)
     }
 }

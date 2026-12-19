@@ -4,6 +4,7 @@ members = [
     "crates/voxelith-climate",
     "crates/voxelith-client",
     "crates/voxelith-core",
+    "crates/voxelith-light",
     "crates/voxelith-mesh",
     "crates/voxelith-protocol",
     "crates/voxelith-server",
@@ -57,6 +58,7 @@ mem_forget = "warn"
 # Internal crates
 voxelith-climate = { path = "crates/voxelith-climate" }
 voxelith-core = { path = "crates/voxelith-core" }
+voxelith-light = { path = "crates/voxelith-light" }
 voxelith-mesh = { path = "crates/voxelith-mesh" }
 voxelith-protocol = { path = "crates/voxelith-protocol" }
 voxelith-server = { path = "crates/voxelith-server" }
@@ -92,6 +94,7 @@ typed-builder = "0.24"
 
 # Development
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+tempfile = "3"
 
 [profile.dev]
 opt-level = 1

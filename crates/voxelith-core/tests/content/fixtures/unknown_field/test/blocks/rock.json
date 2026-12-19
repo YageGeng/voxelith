@@ -4,6 +4,5 @@
   "textures": {
     "all": "block/stone",
     "nroth": "block/stone"
-  },
-  "behaviors": []
+  }
 }

@@ -5,21 +5,24 @@ pub mod chunk;
 pub mod content;
 pub mod coords;
 pub mod raycast;
+pub mod shape;
 
 pub use aabb::Aabb;
 pub use block::{BlockId, Face};
-pub use chunk::{Chunk, ChunkStorage, CodecError};
+pub use chunk::{Chunk, ChunkStorage, CodecError, EnvOffset};
 // Expose tint sampling and render metadata to both the mesher and the client.
 pub use content::{
     BlockDef, BlockRegistry, BlockTint, Colormap, ColormapId, ContentError,
     RenderLayer, SeasonTint, TintSample,
 };
 pub use coords::{
-    BlockPos, CELL_COUNT, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, ChunkPos,
-    LocalIndex, WORLD_HEIGHT, WorldBorder,
+    BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
+    ChunkPos, LocalIndex, SEA_LEVEL, WORLD_HEIGHT, WorldBorder,
 };
 // Export the bounded ray alongside its hit so callers can reuse a query.
 pub use raycast::{Ray, RayHit};
+// Share the same cell geometry with physics and rendering.
+pub use shape::{BlockShape, ShapeBox};
 
 /// Clamp and ease a unit fraction. This owner-less cubic is pure math shared
 /// by terrain and tinting (f32) and the clock and sun (f64).
@@ -27,4 +30,25 @@ pub fn smoothstep<T: num_traits::Float>(x: T) -> T {
     let t = x.clamp(T::zero(), T::one());
     let two = T::one() + T::one();
     t * t * (two + T::one() - two * t)
+}
+
+/// Ease a unit fraction with zero first and second derivatives at the endpoints.
+pub fn smootherstep(x: f64) -> f64 {
+    let x = x.clamp(0., 1.);
+    x * x * x * (x * (6. * x - 15.) + 10.)
+}
+
+/// SplitMix64 state for sequential weather draws and independent terrain channels.
+pub struct SplitMix64(pub u64);
+
+impl SplitMix64 {
+    /// Advance by one Weyl increment and return the mixed output, keeping the raw state.
+    #[inline]
+    pub fn draw(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
 }

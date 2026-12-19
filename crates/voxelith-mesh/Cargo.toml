@@ -9,6 +9,39 @@ workspace = true
 [dependencies]
 # Internal crates
 voxelith-core = { workspace = true }
+voxelith-light = { workspace = true }
+
+# Math
+# Cloud grids use world-space vectors without pulling in the renderer.
+glam = { workspace = true }
 
 # Infrastructure
 typed-builder = { workspace = true }
+
+[dev-dependencies]
+# Internal crates
+voxelith-climate = { workspace = true }
+voxelith-worldgen = { workspace = true }
+
+# Serialization
+# Exercise the validated pack decoder for custom test geometry.
+serde_json = { workspace = true }
+
+# Infrastructure
+# Benchmark the shipped density map with real precipitation samples.
+image = { workspace = true }
+
+# Development
+criterion = { workspace = true }
+
+# Only Criterion understands the baseline arguments passed to cargo bench.
+[lib]
+bench = false
+
+[[bench]]
+name = "mesh"
+harness = false
+
+[[bench]]
+name = "clouds"
+harness = false

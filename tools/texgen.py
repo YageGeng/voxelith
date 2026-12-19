@@ -1,16 +1,16 @@
-"""Regenerate the base pack's 32-pixel block tiles with Python alone."""
+"""Regenerate the base pack's block and environment textures with Python alone."""
 
 import random
 import struct
 import zlib
-from math import isqrt
+from math import isqrt, sin, tau
 from pathlib import Path
 
 OUTPUT = Path(__file__).resolve().parents[1] / "assets/content/base/textures/block"
 SIZE = 32
 OPAQUE = 255
 # Water is semi-transparent; the mesh material blends it over the terrain.
-WATER_ALPHA = 150
+WATER_ALPHA = 180
 # Share of leaf pixels punched out so cutout rendering shows the sky through.
 LEAF_CLEAR_PERCENT = 35
 # Membership in this table also selects which tiles need greyscale conversion.
@@ -22,6 +22,8 @@ TINTED_TARGETS = {
     "grass_top_lush": 190,
     "grass_top": 205,
     "grass_top_dry": 220,
+    # Match the neutral canopy when the colormap tints the side fringe.
+    "grass_side_overlay": 205,
     "leaves_oak": 200,
     "leaves_birch": 210,
     "leaves_pine": 185,
@@ -46,11 +48,6 @@ COLORS = {
     "grass_top_lush": (74, 132, 46),
     "grass_top": (102, 158, 60),
     "grass_top_dry": (150, 166, 74),
-    # Water
-    "water_fresh": (58, 110, 190),
-    # Salt water keeps the fresh-water look and is only a touch greener so
-    # adjacent biomes blend instead of forming a sharp colour boundary.
-    "water_salt": (56, 114, 184),
     "ice": (186, 226, 236),
     "snow": (246, 250, 252),
     # Log rings and bark
@@ -87,13 +84,13 @@ def shift(color, amount):
 
 
 def encode(rows):
-    """Encode a 32x32 grid of RGBA tuples as an 8-bit truecolour-with-alpha PNG."""
+    """Encode a rectangular grid of RGBA tuples as an 8-bit truecolour-with-alpha PNG."""
     raw = bytearray()
     for row in rows:
         raw.append(0)  # No PNG filter.
         for pixel in row:
             raw.extend(pixel)
-    header = struct.pack(">IIBBBBB", SIZE, SIZE, 8, 6, 0, 0, 0)
+    header = struct.pack(">IIBBBBB", len(rows[0]), len(rows), 8, 6, 0, 0, 0)
     return (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", header)
@@ -233,31 +230,105 @@ def grass_top(name, rng):
     return rows
 
 
-def grass_side(soil_name, top_name, rng):
-    """Draw a ragged green band over the matching soil tile."""
+def grass_side(soil_name, top_name, rng, *, overlay=False):
+    """Draw a ragged turf band, optionally leaving the soil transparent."""
     rows = soil(soil_name, rng)
     fringe = [rng.randint(7, 11) for _ in range(SIZE)]
+    # Clear the soil after sampling so the overlay keeps the same silhouette.
+    if overlay:
+        rows = [[(0, 0, 0, 0)] * SIZE for _ in range(SIZE)]
     for x in range(SIZE):
         for y in range(fringe[x]):
             rows[y][x] = (*shift(COLORS[top_name], rng.randint(-12, 8)), OPAQUE)
         # Darken the seam so the turf reads as sitting on the soil.
         y = fringe[x]
-        if y < SIZE:
+        if not overlay and y < SIZE:
             rows[y][x] = (*shift(rows[y][x][:3], -25), OPAQUE)
     return rows
 
 
 def water(name, rng):
-    """Tint every pixel with a fixed alpha and gentle ripple noise."""
-    rows = grained(COLORS[name], rng, patch=6, grain=8, alpha=WATER_ALPHA)
-    # Slightly brighter crests break up the flat surface.
-    for y in range(SIZE):
-        for x in range(SIZE):
-            if (x + y * 2) % 13 == 0:
-                rows[y][x] = (
-                    *shift(rows[y][x][:3], 10),
-                    WATER_ALPHA,
+    """Loop crossed ripples over a tileable strip with a constant alpha."""
+    rows = []
+    # Integer frequencies wrap in both spatial axes and over the 32 frames.
+    phases = [rng.random() * tau for _ in range(3)]
+    for frame in range(32):
+        t = tau * frame / 32
+        for y in range(SIZE):
+            row = []
+            v = tau * y / SIZE
+            for x in range(SIZE):
+                u = tau * x / SIZE
+                ripple = (
+                    sin(2 * u + 3 * v + t + phases[0])
+                    + sin(3 * u - 2 * v - t + phases[1])
+                    + sin(u + 5 * v + 2 * t + phases[2])
                 )
+                grey = round(187 + 15 * ripple + 7 * abs(ripple))
+                row.append((grey, grey, grey, WATER_ALPHA))
+            rows.append(row)
+    return rows
+
+
+def celestial(name):
+    """Paint a square sun or a cratered moon on black for additive blending."""
+    rows = []
+    for y in range(SIZE):
+        row = []
+        for x in range(SIZE):
+            u, v = x - SIZE // 2, y - SIZE // 2
+            # Center the disc between pixels and leave room for the halo.
+            radius = max(abs(u + 0.5), abs(v + 0.5))
+            if name == "sun":
+                glow = max(0, 1 - (radius - 4) / 12) ** 3
+                rgb = (255, 254, 226) if radius < 4 else tuple(
+                    round(c * glow) for c in (172, 126, 55)
+                )
+            elif radius < 5:
+                lit = name == "moon_full" or (
+                    name == "moon_first_quarter" and u >= 0
+                ) or (name == "moon_third_quarter" and u < 0)
+                crater = (-4 <= u <= -2 and -3 <= v <= -1) or (
+                    0 <= u <= 2 and 1 <= v <= 2
+                ) or (2 <= u <= 3 and -4 <= v <= -3)
+                rgb = shift((218, 229, 255), -45 if crater else 0)
+                if not lit:
+                    rgb = tuple(c // 6 for c in rgb)
+            else:
+                rgb = (0, 0, 0)
+            row.append((*rgb, OPAQUE))
+        rows.append(row)
+    return rows
+
+
+def clouds():
+    """Blend periodic noise grids into a continuous 256-square density tile."""
+    rng = random.Random("clouds")
+    field = [[0.0] * 256 for _ in range(256)]
+    # Wrap each lattice independently so the map tiles across world boundaries.
+    for step, weight in [(16, 1), (8, 0.65), (4, 0.4), (2, 0.25)]:
+        n = 256 // step
+        grid = [[rng.uniform(-1, 1) for _ in range(n)] for _ in range(n)]
+        for y, row in enumerate(field):
+            j, dy = divmod(y, step)
+            top, bottom = grid[j], grid[(j + 1) % n]
+            for x in range(256):
+                i, dx = divmod(x, step)
+                k = (i + 1) % n
+                a = top[i] * (step - dx) + top[k] * dx
+                b = bottom[i] * (step - dx) + bottom[k] * dx
+                row[x] += weight * (a * (step - dy) + b * dy) / step ** 2
+    # Put the clear-weather threshold at the 70th percentile, retaining
+    # continuous values below it so rain can gradually fill the gaps.
+    ordered = sorted(value for row in field for value in row)
+    threshold = ordered[int(0.7 * len(ordered))]
+    rows = []
+    for line in field:
+        row = []
+        for value in line:
+            grey = max(0, min(255, round(127.5 + 96 * (value - threshold))))
+            row.append((grey, grey, grey, OPAQUE))
+        rows.append(row)
     return rows
 
 
@@ -359,13 +430,16 @@ GENERATORS = {
     "grass_side_high": lambda name, rng: grass_side("soil_high", "grass_top_lush", rng),
     "grass_side_medium": lambda name, rng: grass_side("soil_medium", "grass_top", rng),
     "grass_side_low": lambda name, rng: grass_side("soil_low", "grass_top_dry", rng),
+    # The three base tiles have distinct edges; align the shared mask to medium.
+    "grass_side_overlay": lambda name, rng: grass_side(
+        "soil_medium", "grass_top", random.Random("grass_side_medium"), overlay=True
+    ),
     "sand": legacy,
     "gravel": legacy,
     "cobblestone": legacy,
     "planks": legacy,
     "bricks": legacy,
-    "water_fresh": water,
-    "water_salt": water,
+    "water_still": water,
     "ice": lambda name, rng: ice(rng),
     "snow": lambda name, rng: snow(rng),
     "log_oak_top": lambda name, rng: log_top(
@@ -435,6 +509,13 @@ def main():
         if name in TINTED_TARGETS:
             rows = tinted(rows, TINTED_TARGETS[name])
         (OUTPUT / f"{name}.png").write_bytes(encode(rows))
+
+    # Environment assets are addressed independently of the block atlas.
+    environment = OUTPUT.parent / "environment"
+    environment.mkdir(exist_ok=True)
+    for name in ("sun", "moon_new", "moon_first_quarter", "moon_full", "moon_third_quarter"):
+        (environment / f"{name}.png").write_bytes(encode(celestial(name)))
+    (environment / "clouds.png").write_bytes(encode(clouds()))
 
 
 if __name__ == "__main__":

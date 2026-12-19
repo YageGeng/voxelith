@@ -3,14 +3,23 @@ use glam::IVec2;
 use super::{Grid, RegionFields};
 
 impl RegionFields {
+    const OCEAN_WARP_WAVELENGTH: f64 = 1536.;
+    const OCEAN_WARP_AMPLITUDE: f64 = 512.;
+    const CONTINENT_WAVELENGTH: f64 = 4096.;
+    const CONTINENT_WEIGHTS: [f64; 6] = [0.8, 1.0, 0.72, 0.45, 0.28, 0.16];
+    const COAST_WIDTH: f64 = 0.46;
+
     /// Evaluate a continuous continent field from 4096 down to 128 blocks.
     fn continent(&self, p: IVec2) -> f64 {
-        let mut q = Self::warp(p, &self.ocean, 1536.0, 512.0) / 4096.0;
+        let mut q = Self::warp(
+            p,
+            &self.ocean,
+            Self::OCEAN_WARP_WAVELENGTH,
+            Self::OCEAN_WARP_AMPLITUDE,
+        ) / Self::CONTINENT_WAVELENGTH;
         let mut value = 0.0;
-        for (field, weight) in self
-            .continents
-            .iter()
-            .zip([0.8, 1.0, 0.72, 0.45, 0.28, 0.16])
+        for (field, weight) in
+            self.continents.iter().zip(Self::CONTINENT_WEIGHTS)
         {
             value += weight * field.sample(q.x, q.y);
             q *= 2.0;
@@ -48,9 +57,9 @@ impl RegionFields {
             .expect("interior probability");
         let threshold = offset.signum() * (a + (b - a) * rank.fract());
         Grid(Grid::<_, 32>::sample(origin, 0, |p| {
-            let t =
-                ((self.continent(p) - threshold) / 0.46 + 0.5).clamp(0.0, 1.0);
-            (t * t * (3.0 - 2.0 * t)) as f32
+            voxelith_core::smoothstep(
+                (self.continent(p) - threshold) / Self::COAST_WIDTH + 0.5,
+            ) as f32
         }))
     }
 }

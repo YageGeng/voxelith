@@ -16,7 +16,7 @@ use voxelith_core::{
     WorldBorder,
 };
 use voxelith_protocol::*;
-use voxelith_server::{ChunkMap, ColumnLoader, ServerConfig, ServerPlugin};
+use voxelith_server::{ChunkMap, ServerConfig, ServerPlugin, WorldSave};
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
 /// Retain the complete message history across Bevy's message cleanup.
@@ -124,9 +124,11 @@ impl Harness {
     pub fn generator(&self) -> &Generator {
         self.generator.get_or_init(|| {
             let config = self.server.world().resource::<ServerConfig>();
+            // Reopened worlds may differ from the supplied creation defaults.
+            let save = self.server.world().resource::<WorldSave>();
             Generator::new(
-                config.seed,
-                config.border,
+                save.seed(),
+                save.border(),
                 WorldGenConfig::load(&config.content_root, &self.registry)
                     .expect("worldgen pack"),
             )
@@ -146,8 +148,7 @@ impl Harness {
             .0
             .get_mut(&pos.chunk())
             .expect("loaded fixture chunk")
-            .storage
-            .set(pos.local(), block);
+            .set_environment(pos.local(), block);
     }
 
     /// Use a small world so the spawn is within walking distance of a wall.
@@ -170,7 +171,7 @@ impl Harness {
     }
 
     /// Use the same transport and inboxes for manual and threaded servers.
-    pub fn client(end: LocalClientEnd) -> App {
+    pub fn client(end: LocalEndpoint) -> App {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -186,6 +187,8 @@ impl Harness {
         Inbox::<ColumnClimate>::install(&mut app);
         Inbox::<ChunkData>::install(&mut app);
         Inbox::<ChunkUnload>::install(&mut app);
+        // Observe actual serialized environmental deltas.
+        Inbox::<BlockBatch>::install(&mut app);
         Inbox::<BlockChanged>::install(&mut app);
         Inbox::<Correction>::install(&mut app);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
@@ -204,7 +207,7 @@ impl Harness {
         let (end, first) = LocalTransport::pair();
         let mut server = config.build_app(end).expect("headless server");
         // Read the actual world spawn even before a greeting or a saved pose.
-        let spawn = server.world().resource::<ColumnLoader>().spawn();
+        let spawn = server.world().resource::<WorldSave>().spawn();
         let mut ends = vec![first];
         for _ in 1..count {
             let (end, client) = LocalTransport::pair();
@@ -269,11 +272,11 @@ impl Harness {
     pub fn move_to(&mut self, position: DVec3) {
         self.send(
             0,
-            PlayerMove {
+            PlayerMove(PlayerPose {
                 position,
                 yaw: 0.25,
                 pitch: -0.5,
-            },
+            }),
         );
         self.pump(2);
     }

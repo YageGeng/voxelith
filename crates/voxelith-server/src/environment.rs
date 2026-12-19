@@ -1,0 +1,548 @@
+//! Materialize seasonal overlays on worker snapshots, then commit checked deltas.
+use std::{collections::VecDeque, sync::Arc};
+
+use bevy::{
+    platform::collections::HashMap,
+    prelude::*,
+    tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
+};
+use bevy_replicon::prelude::*;
+use typed_builder::TypedBuilder;
+use voxelith_climate::{CalendarConfig, GameTime};
+use voxelith_core::{
+    BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
+    Chunk, ChunkPos, ContentError, LocalIndex, WORLD_HEIGHT,
+};
+use voxelith_protocol::BlockBatch;
+use voxelith_worldgen::{
+    ColumnEnvironment, ColumnSurface, EnvironmentModel, Generator,
+};
+
+use crate::{ChunkMap, Interest, WorldClock, world::ColumnResults};
+
+/// The loader and hourly workers share regional history and resolved block IDs.
+pub(crate) struct Simulation {
+    model: EnvironmentModel,
+}
+
+/// Retain the expected block separately from its replacement until publication.
+pub(crate) struct ColumnUpdate {
+    pub potentials: Arc<ColumnEnvironment>,
+    changes: [Vec<(LocalIndex, BlockId, BlockId)>; CHUNK_LAYERS as usize],
+}
+
+impl Simulation {
+    /// Materialize before publication, without inferring surfaces across corrupt layers.
+    pub(crate) fn materialize(
+        &self,
+        layers: &mut ColumnResults,
+        column: IVec2,
+        time: GameTime,
+    ) -> Option<Arc<ColumnEnvironment>> {
+        let snapshot =
+            layers.each_ref().map(|layer| layer.as_ref()?.as_ref().ok());
+        if snapshot.iter().any(Option::is_none) {
+            return None;
+        }
+        let update = self.compute(
+            column,
+            snapshot.map(|chunk| chunk.expect("complete column")),
+            time,
+        );
+        for (i, layer) in layers.iter_mut().enumerate() {
+            if let Some(Ok(chunk)) = layer {
+                update.apply(i, chunk);
+            }
+        }
+        Some(update.potentials)
+    }
+
+    /// Scan the complete snapshot and compare only exposed overlay candidates.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "surface heights and cell indices are bounded by the fixed column dimensions"
+    )]
+    pub fn compute(
+        &self,
+        column: IVec2,
+        layers: [&Chunk; CHUNK_LAYERS as usize],
+        time: GameTime,
+    ) -> ColumnUpdate {
+        let blocks = &self.model.blocks;
+        let surface = ColumnSurface::from_column(
+            &layers.map(|c| c.storage.as_ref()),
+            blocks,
+        );
+        let potentials = self.model.column(column, &surface, time);
+        let mut changes = std::array::from_fn(|_| Vec::new());
+        for cell in 0..COLUMN_CELLS {
+            // A roof and the lake below it may both change in this update.
+            let snow_y = surface.support[cell]
+                .map(|y| y + 1)
+                .filter(|&y| y < WORLD_HEIGHT);
+            for (height, snow) in [(snow_y, true), (surface.lake[cell], false)]
+            {
+                let Some(y) = height else { continue };
+                let layer = (y / CHUNK_SIZE).cast_unsigned() as usize;
+                let index = LocalIndex::from_column(
+                    cell,
+                    (y % CHUNK_SIZE).cast_unsigned() as u8,
+                );
+                let chunk = layers[layer];
+                let old = chunk.get(index);
+                // Ignore expired history before deciding the first visible block.
+                let offsets = chunk
+                    .env_offsets
+                    .get(&index)
+                    .filter(|offset| !offset.expired(potentials.year))
+                    .copied()
+                    .unwrap_or_default();
+                // Offsets above the current potential also yield zero layers or
+                // liquid water. Clamp the stored values only on successful apply.
+                let new = if snow && blocks.snow.contains(&old) {
+                    blocks.snow[usize::from(
+                        potentials.snow_layers(cell, offsets.snow),
+                    )]
+                } else if !snow && (old == blocks.water || old == blocks.ice) {
+                    if potentials.frozen(cell, offsets.ice) {
+                        blocks.ice
+                    } else {
+                        blocks.water
+                    }
+                } else {
+                    continue;
+                };
+                if new != old {
+                    changes[layer].push((index, old, new));
+                }
+            }
+        }
+        ColumnUpdate {
+            potentials: Arc::new(potentials),
+            changes,
+        }
+    }
+}
+
+impl ColumnUpdate {
+    /// Persist offset decay while keeping purely seasonal block changes clean.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "horizontal indices are reduced modulo the grid size"
+    )]
+    pub fn apply(
+        &self,
+        layer: usize,
+        chunk: &mut Chunk,
+    ) -> Vec<(LocalIndex, BlockId)> {
+        if !chunk.env_offsets.is_empty() {
+            Arc::make_mut(&mut chunk.env_offsets).retain(|index, offset| {
+                let cell = index.column();
+                let changed = offset.decay(
+                    self.potentials.snow[cell],
+                    self.potentials.ice[cell],
+                );
+                let keep = !offset.expired(self.potentials.year)
+                    && (offset.snow > 0. || offset.ice > 0.);
+                // An offset-only edit still needs a save even if the block stays air.
+                chunk.dirty |= changed || !keep;
+                keep
+            });
+        }
+        let mut applied = Vec::new();
+        for &(index, expected, new) in &self.changes[layer] {
+            // Even a different allowed block (e.g. freshly exposed air) is stale.
+            if chunk.get(index) == expected {
+                chunk.set_environment(index, new);
+                applied.push((index, new));
+            }
+        }
+        applied
+    }
+}
+
+/// Bound snapshot copies and worker lifetimes independently of view distance.
+#[derive(Resource, TypedBuilder)]
+pub(crate) struct Environment {
+    pub simulation: Arc<Simulation>,
+    last_hour: i64,
+    #[builder(default)]
+    pending: VecDeque<IVec2>,
+    #[builder(default)]
+    running: HashMap<IVec2, Task<ColumnUpdate>>,
+    #[builder(default)]
+    cache: HashMap<IVec2, Arc<ColumnEnvironment>>,
+}
+
+impl Environment {
+    const BUDGET: usize = 32;
+
+    /// Validate overlay definitions before any worker can use the world.
+    pub fn new(
+        generator: Arc<Generator>,
+        registry: &BlockRegistry,
+        calendar: CalendarConfig,
+        time: GameTime,
+    ) -> Result<Self, ContentError> {
+        Ok(Self::builder()
+            .simulation(Arc::new(Simulation {
+                // Replay must use the same calendar as the server clock.
+                model: EnvironmentModel::new(generator, registry, calendar)?,
+            }))
+            .last_hour(time.whole_hours())
+            .build())
+    }
+
+    /// Keep completed terrain even when its snow needs an immediate hourly refresh.
+    pub fn publish(
+        &mut self,
+        column: IVec2,
+        potentials: Arc<ColumnEnvironment>,
+    ) {
+        // If the clock just advanced, schedule will rebuild the queue from the cache.
+        if potentials.hour != self.last_hour && !self.pending.contains(&column)
+        {
+            self.pending.push_back(column);
+        }
+        self.cache.insert(column, potentials);
+    }
+
+    /// Cancel work that could otherwise target a later incarnation of a layer.
+    pub fn retain(&mut self, chunks: &ChunkMap) {
+        self.running
+            .retain(|&column, _| chunks.column(column).is_some());
+        self.pending
+            .retain(|&column| chunks.column(column).is_some());
+        // Even one retained layer can still be mined by a subscriber.
+        self.cache.retain(|&column, _| chunks.has_layer(column));
+    }
+
+    /// Record a removal against the last visible potential and return the exposed material.
+    pub fn break_block(
+        &self,
+        pos: BlockPos,
+        chunk: &mut Chunk,
+        current: BlockId,
+        year: u32,
+    ) -> BlockId {
+        let blocks = &self.simulation.model.blocks;
+        let ice = current == blocks.ice;
+        let index = pos.local();
+        if (ice || blocks.snow.contains(&current))
+            && let Some(env) = self.cache.get(&pos.chunk().0.xz())
+        {
+            let cell = index.column();
+            // A player can mine an older visible snapshot just after New Year.
+            let potential = if ice { &env.ice } else { &env.snow };
+            let potential = *potential.get(cell).expect("column cell");
+            if potential > 0. {
+                let offset = Arc::make_mut(&mut chunk.env_offsets)
+                    .entry(index)
+                    .or_default();
+                // Manually placed overlays must not renew a removal at the same level.
+                if offset.expired(year) {
+                    *offset = default();
+                }
+                let channel = if ice {
+                    &mut offset.ice
+                } else {
+                    &mut offset.snow
+                };
+                if potential > *channel {
+                    *channel = potential;
+                    offset.year = year;
+                }
+            }
+        }
+        if ice { blocks.water } else { BlockId::AIR }
+    }
+
+    /// Recompute a running snapshot if an edit changed support or exposure elsewhere.
+    pub fn edited(&mut self, column: IVec2) {
+        if self.running.remove(&column).is_some() {
+            self.pending.push_back(column);
+        }
+    }
+
+    /// Bound both the number of snapshots copied and the completions per tick.
+    fn schedule(&mut self, time: GameTime, chunks: &ChunkMap) {
+        let hour = time.whole_hours();
+        let Self {
+            simulation,
+            last_hour,
+            pending,
+            running,
+            cache,
+        } = self;
+        if *last_hour != hour {
+            // A time jump supersedes unfinished work, including across anchors.
+            *last_hour = hour;
+            running.clear();
+            pending.clear();
+            pending.extend(cache.keys().copied());
+        }
+        // Keep the queue lightweight: copy at most one budget of columns at once.
+        while running.len() < Self::BUDGET {
+            let Some(column) = pending.pop_front() else {
+                break;
+            };
+            let Some(layers) = chunks.column(column) else {
+                continue;
+            };
+            // Both the palette and the sparse removal history are copy-on-write.
+            let snapshot = layers.map(Chunk::clone);
+            let worker = Arc::clone(simulation);
+            running.insert(
+                column,
+                AsyncComputeTaskPool::get().spawn(async move {
+                    worker.compute(column, snapshot.each_ref(), time)
+                }),
+            );
+        }
+    }
+
+    /// Advance only complete columns and publish one delta per subscribed layer.
+    pub fn hourly(
+        mut env: ResMut<'_, Self>,
+        clock: Res<'_, WorldClock>,
+        mut chunks: ResMut<'_, ChunkMap>,
+        clients: Query<'_, '_, (Entity, &Interest)>,
+        mut batches: MessageWriter<'_, ToClients<BlockBatch>>,
+    ) {
+        env.schedule(clock.time(), &chunks);
+        let Self { running, cache, .. } = &mut *env;
+        running.retain(|&column, task| {
+            let Some(update) = check_ready(task) else {
+                return true;
+            };
+            for (layer, pos) in ChunkPos::column_layers(column).enumerate() {
+                let Some(chunk) = chunks.0.get_mut(&pos) else {
+                    continue;
+                };
+                let changes = update.apply(layer, chunk);
+                if changes.is_empty() {
+                    continue;
+                }
+                let message = BlockBatch {
+                    chunk: pos,
+                    changes,
+                };
+                Interest::broadcast(&clients, &mut batches, pos, message);
+            }
+            cache.insert(column, update.potentials);
+            false
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use voxelith_core::WorldBorder;
+    use voxelith_worldgen::WorldGenConfig;
+
+    /// Keep the worker and the editable column separate to control race ordering.
+    struct Harness {
+        env: Environment,
+        layers: [Chunk; CHUNK_LAYERS as usize],
+        registry: BlockRegistry,
+    }
+
+    impl Harness {
+        /// Prepare a winter roof spanning a chunk seam above two editable cells.
+        fn new() -> Self {
+            let path = Path::new(BlockRegistry::BUNDLED_CONTENT);
+            let registry = BlockRegistry::load(path).unwrap();
+            let config = WorldGenConfig::load(path, &registry).unwrap();
+            let generator = Arc::new(Generator::new(
+                42,
+                WorldBorder::DEFAULT_RADIUS,
+                config,
+            ));
+            let mut layers =
+                std::array::from_fn(|_| Chunk::uniform(BlockId::AIR));
+            layers[4] = Chunk::uniform(registry.id("base:granite").unwrap());
+            let env = Environment::new(
+                generator,
+                &registry,
+                CalendarConfig::default(),
+                GameTime::NEW_WORLD,
+            )
+            .unwrap();
+            Self {
+                env,
+                layers,
+                registry,
+            }
+        }
+    }
+
+    /// Rebreaking placed snow at the same potential must not renew an old removal.
+    #[test]
+    fn removal_year_changes_only_on_a_raise() {
+        let mut h = Harness::new();
+        let column = IVec2::new(0, -320);
+        let update = h.env.simulation.compute(
+            column,
+            h.layers.each_ref(),
+            GameTime { total_hours: 2700. },
+        );
+        h.env.publish(column, update.potentials);
+        let index = LocalIndex(0);
+        let pos = ChunkPos::column_layers(column).nth(5).unwrap().block(index);
+        let id = h.env.simulation.model.blocks.snow[1];
+        let chunk = &mut h.layers[5];
+        h.env.break_block(pos, chunk, id, 2);
+        h.env.break_block(pos, chunk, id, 3);
+        assert_eq!(chunk.env_offsets[&index].year, 2);
+        Arc::make_mut(&mut chunk.env_offsets)
+            .get_mut(&index)
+            .unwrap()
+            .snow = 0.5;
+        h.env.break_block(pos, chunk, id, 3);
+        assert_eq!(chunk.env_offsets[&index].year, 3);
+    }
+
+    /// An offset can shrink while the visible cell remains air and needs no delta.
+    #[test]
+    fn partial_thaw_dirties_only_changed_offsets() {
+        let mut h = Harness::new();
+        let index = LocalIndex(0);
+        let mut update = h.env.simulation.compute(
+            IVec2::new(0, -320),
+            h.layers.each_ref(),
+            GameTime { total_hours: 0. },
+        );
+        let chunk = &mut h.layers[5];
+        Arc::make_mut(&mut chunk.env_offsets).insert(
+            index,
+            voxelith_core::EnvOffset {
+                snow: 3.,
+                ice: 0.,
+                year: 1,
+            },
+        );
+        // Below the placement threshold there is no new block to trigger a save.
+        Arc::get_mut(&mut update.potentials).unwrap().snow.fill(0.5);
+        assert!(update.apply(5, chunk).is_empty());
+        assert!(chunk.dirty);
+        assert_eq!(chunk.env_offsets[&index].snow.to_bits(), 0.5_f32.to_bits());
+        chunk.dirty = false;
+        assert!(update.apply(5, chunk).is_empty());
+        assert!(!chunk.dirty);
+    }
+
+    /// A previous-hour result published after the clock tick must join the refresh queue.
+    #[test]
+    fn late_column_refreshes_in_the_current_hour() {
+        let Harness {
+            mut env, layers, ..
+        } = Harness::new();
+        let column = IVec2::new(0, -320);
+        let stale = env.simulation.compute(
+            column,
+            layers.each_ref(),
+            GameTime { total_hours: 0. },
+        );
+        env.publish(column, stale.potentials);
+        assert_eq!(env.pending.pop_front(), Some(column));
+        assert!(env.pending.is_empty());
+        let fresh = env.simulation.compute(
+            column,
+            layers.each_ref(),
+            GameTime::NEW_WORLD,
+        );
+        env.publish(column, fresh.potentials);
+        assert!(env.pending.is_empty());
+    }
+
+    /// Complete a burst larger than one tick without depending on task timing.
+    #[test]
+    fn hourly_work_respects_column_budget() {
+        let Harness {
+            mut env, layers, ..
+        } = Harness::new();
+        let mut chunks = ChunkMap::default();
+        // Span the snowy regions on both sides of the origin.
+        for x in -16..=16 {
+            let column = IVec2::new(x, -320);
+            let initial = env.simulation.compute(
+                column,
+                layers.each_ref(),
+                GameTime { total_hours: 0. },
+            );
+            env.publish(column, initial.potentials);
+            chunks
+                .0
+                .extend(ChunkPos::column_layers(column).zip(layers.clone()));
+        }
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(chunks)
+            .insert_resource(env)
+            .insert_resource(
+                WorldClock::builder()
+                    .time(GameTime { total_hours: 2700. })
+                    .calendar(default())
+                    .build(),
+            )
+            .add_message::<ToClients<BlockBatch>>()
+            .add_systems(Update, Environment::hourly);
+        let mut remaining = 33;
+        for _ in 0..300 {
+            app.update();
+            let env = app.world().resource::<Environment>();
+            let next = env.pending.len() + env.running.len();
+            assert!(remaining - next <= 32);
+            remaining = next;
+            if remaining == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(remaining, 0);
+        assert!(
+            app.world()
+                .resource::<Environment>()
+                .cache
+                .values()
+                .all(|env| env.hour == 2700 && env.snow[0] > 0.)
+        );
+    }
+
+    /// Force the race without sleeps: a changed target must fail exact comparison
+    /// even if its new block would itself be eligible for environmental updates.
+    #[test]
+    fn stale_env_job_does_not_overwrite_edit() {
+        let mut h = Harness::new();
+        let worker = &h.env.simulation;
+        let a = LocalIndex(0);
+        let b = LocalIndex(1);
+        let c = LocalIndex(2);
+        let d = LocalIndex(3);
+        h.layers[5].set_environment(b, worker.model.blocks.snow[1]);
+        h.layers[5].set_environment(d, worker.model.blocks.water);
+        let update = worker.compute(
+            IVec2::new(0, -320),
+            h.layers.each_ref(),
+            GameTime { total_hours: 2700. },
+        );
+        for index in [a, b, c, d] {
+            assert!(update.changes[5].iter().any(|&(i, _, _)| i == index));
+        }
+        let planks = h.registry.id("base:planks").unwrap();
+        let chunk = &mut h.layers[5];
+        chunk.set_edited(a, planks);
+        chunk.set_edited(b, BlockId::AIR);
+        chunk.set_edited(d, planks);
+        let applied = update.apply(5, chunk);
+        assert_eq!(
+            (chunk.get(a), chunk.get(b), chunk.get(d)),
+            (planks, BlockId::AIR, planks)
+        );
+        assert_ne!(chunk.get(c), BlockId::AIR);
+        assert!(applied.iter().all(|&(i, _)| ![a, b, d].contains(&i)));
+        assert!(chunk.dirty);
+    }
+}

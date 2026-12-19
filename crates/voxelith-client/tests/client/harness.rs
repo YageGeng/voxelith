@@ -1,0 +1,186 @@
+use bevy::{
+    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
+    math::DVec3,
+    prelude::*,
+    state::app::StatesPlugin,
+    time::TimeUpdateStrategy,
+    window::CursorOptions,
+};
+use std::{path::Path, time::Duration};
+use voxelith_client::{
+    ClientChunks, ClientSchedule, ClientSession, FluidMaterial, GameplayPlugin,
+    SessionPlugin, SkyCyclePlugin, TerrainMaterial,
+};
+use voxelith_climate::{CalendarConfig, GameTime, Latitude};
+use voxelith_core::{
+    BlockId, BlockRegistry, COLUMN_CELLS, ChunkPos, ChunkStorage, LocalIndex,
+};
+use voxelith_protocol::{
+    ChunkData, ColumnClimate, Hello, LocalEndpoint, LocalTransport,
+    PROTOCOL_VERSION, PlayerPose, Welcome,
+};
+
+/// Keep the server endpoint alive until a test deliberately disconnects it.
+pub(crate) struct Harness(pub(crate) App, pub(crate) Option<LocalEndpoint>);
+
+impl Harness {
+    pub(crate) const POSE: PlayerPose = PlayerPose {
+        position: DVec3::new(
+            -0.5,
+            (voxelith_core::SEA_LEVEL + 10) as f64,
+            34.5,
+        ),
+        yaw: 1.25,
+        pitch: -0.45,
+    };
+
+    /// Use the small layer pack for geometry, lighting and message tests.
+    pub(crate) fn layers() -> BlockRegistry {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../voxelith-core/tests/content/fixtures/layers");
+        BlockRegistry::load(&root)
+            .expect("load layer fixture")
+            .reordered(&[
+                "core:air".into(),
+                "test:rock".into(),
+                "test:leaves".into(),
+                "test:water".into(),
+                "test:glass".into(),
+            ])
+            .expect("resolve layer fixture IDs")
+    }
+
+    /// Share the frame ordering and deterministic clock even without a renderer.
+    pub(crate) fn base() -> Self {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, ClientSchedule))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(
+                Duration::ZERO,
+            ));
+        Self(app, None)
+    }
+
+    /// Provide CPU asset stores in place of the window and GPU.
+    pub(crate) fn connect(local: BlockRegistry) -> Self {
+        let Self(mut app, _) = Self::base();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<TerrainMaterial>>()
+            .init_resource::<Assets<FluidMaterial>>()
+            .init_resource::<Assets<Font>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .add_plugins((SkyCyclePlugin, SessionPlugin));
+        app.world_mut().spawn(CursorOptions::default());
+        let (server, client) = LocalTransport::pair();
+        ClientSession::new(
+            local,
+            Hello {
+                protocol_version: PROTOCOL_VERSION,
+                player_name: "Player".into(),
+                view_radius: 1,
+            },
+        )
+        .expect("pack session textures")
+        .connect(&mut app, client);
+        app.add_plugins(GameplayPlugin);
+        app.finish();
+        app.cleanup();
+        app.update();
+        Self(app, Some(server))
+    }
+
+    /// Drive the same admission systems for both content packs.
+    fn admit(mut self, welcome: Welcome) -> Self {
+        self.0.world_mut().write_message(welcome);
+        self.0.update();
+        self
+    }
+
+    /// Apply the real handshake and leave the first gameplay frame to the caller.
+    pub(crate) fn bundled(codes: Option<Vec<String>>) -> Self {
+        let local =
+            BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+                .expect("load bundled content");
+        let welcome = Welcome::builder()
+            .block_codes(codes.unwrap_or_else(|| local.codes()))
+            .pose(Self::POSE)
+            .calendar(CalendarConfig {
+                minutes_per_day: 24.,
+                ..default()
+            })
+            .time(GameTime { total_hours: 12. })
+            .climate_seed(17)
+            .polar_equator_distance(80.)
+            .view_radius(1)
+            .border(100)
+            .build();
+        Self::connect(local).admit(welcome)
+    }
+
+    /// Describe the layer fixture at noon with the camera at the origin.
+    pub(crate) fn welcome(local: &BlockRegistry) -> Welcome {
+        Welcome::builder()
+            .block_codes(local.codes())
+            .pose(PlayerPose {
+                position: DVec3::ZERO,
+                yaw: 0.,
+                pitch: 0.,
+            })
+            .calendar(default())
+            .time(GameTime { total_hours: 12. })
+            .climate_seed(0)
+            .polar_equator_distance(Latitude::POLAR_EQUATOR_DISTANCE)
+            .view_radius(1)
+            .border(10000)
+            .build()
+    }
+
+    /// Start a layer session just before the first gameplay frame.
+    pub(crate) fn new() -> Self {
+        let local = Self::layers();
+        let welcome = Self::welcome(&local);
+        Self::connect(local).admit(welcome)
+    }
+
+    /// Supply the missing layers needed for lighting without replacing loaded data.
+    pub(crate) fn fill_air_except(&mut self, target: ChunkPos) {
+        for pos in ChunkPos::column_layers(target.0.xz()) {
+            if pos != target
+                && self
+                    .0
+                    .world()
+                    .resource::<ClientChunks>()
+                    .snapshot(pos)
+                    .is_none()
+            {
+                self.0.world_mut().write_message(ChunkData {
+                    pos,
+                    storage: ChunkStorage::Uniform(BlockId::AIR).into(),
+                });
+            }
+        }
+    }
+
+    /// A warm, dry cell gives the fixture map a pure green climate color.
+    pub(crate) fn send_climate(&mut self, column: IVec2) {
+        self.0.world_mut().write_message(ColumnClimate {
+            column,
+            temperature: Box::new([70; COLUMN_CELLS]),
+            rainfall: Box::new([0; COLUMN_CELLS]),
+        });
+    }
+
+    /// Stream one exposed block away from all chunk seams.
+    pub(crate) fn block(&mut self, pos: ChunkPos, id: BlockId) {
+        self.fill_air_except(pos);
+        let mut storage = ChunkStorage::Uniform(BlockId::AIR);
+        storage.set(LocalIndex::new(3, 4, 5), id);
+        self.0.world_mut().write_message(ChunkData {
+            pos,
+            storage: storage.into(),
+        });
+    }
+}

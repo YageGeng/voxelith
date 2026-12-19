@@ -1,16 +1,20 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 
-use bevy::prelude::*;
+use bevy::{platform::collections::HashSet, prelude::*};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{BlockPos, ChunkPos, WorldBorder};
 use voxelith_protocol::{ChunkData, ChunkUnload, ColumnClimate, PlayerPose};
 
-use crate::{ChunkMap, save::SaveQueue, session::Session, world::ColumnLoader};
+use crate::{
+    ChunkMap,
+    session::Session,
+    world::{ColumnLoader, ColumnRequests},
+};
 
 /// The queue tracks unsent demand; sent chunks survive one extra ring.
 #[derive(Component, TypedBuilder)]
-pub struct Interest {
+pub(crate) struct Interest {
     // Keep the negotiated radius with the queue so eviction agrees with planning.
     radius: u32,
     #[builder(default)]
@@ -26,7 +30,24 @@ pub struct Interest {
 
 impl Interest {
     /// Bound per-client traffic while filling the default view in 28 ticks.
-    pub const BUDGET: usize = 128;
+    const BUDGET: usize = 128;
+
+    /// Deliver edits and seasonal deltas only to peers with the base snapshot.
+    pub(crate) fn broadcast<T: Message + Clone>(
+        clients: &Query<'_, '_, (Entity, &Self)>,
+        messages: &mut MessageWriter<'_, ToClients<T>>,
+        pos: ChunkPos,
+        message: T,
+    ) {
+        for (peer, interest) in clients {
+            if interest.sent.contains(&pos) {
+                messages.write(ToClients {
+                    targets: SendTargets::Single(peer.into()),
+                    message: message.clone(),
+                });
+            }
+        }
+    }
 
     /// Include pending demand and the extra ring retained by this subscriber.
     pub(crate) fn covers(&self, pos: ChunkPos) -> bool {
@@ -50,11 +71,8 @@ impl Interest {
     fn recenter(&mut self, center: ChunkPos, border: i32) {
         self.pending.clear();
         // Ignore columns that only touch a wall, matching the client's load count.
-        let (first, last) = WorldBorder(border).chunk_range().into_inner();
-        let extent = |axis: i32| {
-            axis.saturating_sub_unsigned(self.radius).max(first)
-                ..=axis.saturating_add_unsigned(self.radius).min(last)
-        };
+        let border = WorldBorder(border);
+        let extent = |axis| border.interest_extent(axis, self.radius);
         for z in extent(center.0.z) {
             for x in extent(center.0.x) {
                 for pos in ChunkPos::column_layers(IVec2::new(x, z)) {
@@ -66,17 +84,27 @@ impl Interest {
         }
     }
 
+    /// Finish nearby columns first so the client can light their entire height.
+    fn prioritize(&mut self, center: ChunkPos) {
+        // Vertical crossings only reprioritize existing demand. Widen before squaring.
+        self.center = Some(center);
+        self.pending.make_contiguous().sort_unstable_by_key(|pos| {
+            let delta = pos.0.as_i64vec3() - center.0.as_i64vec3();
+            (delta.xz().length_squared(), delta.y.abs())
+        });
+    }
+
     /// Send unloads outside the buffer and prefetch the next two batches.
     pub(crate) fn plan(
         mut clients: Query<'_, '_, (Entity, &Session, &mut Self)>,
         players: Query<'_, '_, &PlayerPose>,
-        chunks: Res<'_, ChunkMap>,
-        queue: Res<'_, SaveQueue>,
-        mut jobs: ResMut<'_, ColumnLoader>,
+        mut requests: ColumnRequests<'_>,
+        mut next: Local<'_, usize>,
         mut unloads: MessageWriter<'_, ToClients<ChunkUnload>>,
     ) -> bool {
         // Sending a snapshot changes Interest but never removes a subscription.
         let mut resubscribed = false;
+        let mut queues = Vec::new();
         for (client, session, mut interest) in &mut clients {
             let Ok(pose) = players.get(session.player) else {
                 continue;
@@ -84,7 +112,7 @@ impl Interest {
             let center = BlockPos(pose.position.floor().as_ivec3()).chunk();
             if interest.center.map(|old| old.0.xz()) != Some(center.0.xz()) {
                 resubscribed = true;
-                interest.recenter(center, jobs.border());
+                interest.recenter(center, requests.save.border());
                 let buffer = interest.radius.saturating_add(1);
                 // Horizontal eviction drops every sent layer in a column together.
                 interest
@@ -102,18 +130,32 @@ impl Interest {
                 });
             }
             if interest.center != Some(center) {
-                // Vertical crossings change priority but never drop a layer.
-                interest.center = Some(center);
-                // Widen before squaring so high altitude cannot overflow the key.
-                interest.pending.make_contiguous().sort_unstable_by_key(
-                    |pos| {
-                        (pos.0.as_i64vec3() - center.0.as_i64vec3())
-                            .length_squared()
-                    },
-                );
+                interest.prioritize(center);
             }
-            for &pos in interest.pending.iter().take(2 * Self::BUDGET) {
-                jobs.request(pos, &chunks, &queue);
+            // Borrow pending work directly while visiting this client.
+            if !interest.pending.is_empty() {
+                let pending = &interest.into_inner().pending;
+                queues.push((
+                    queues.len(),
+                    pending.iter().take(2 * Self::BUDGET),
+                ));
+            }
+        }
+        // Take at most one new column per client per round. Resume after the
+        // last successful request even when only one slot opens per tick.
+        if !queues.is_empty() {
+            let start = *next % queues.len();
+            queues.rotate_left(start);
+            while !queues.is_empty() && !requests.full() {
+                queues.retain_mut(|(index, pending)| {
+                    if requests.full()
+                        || !pending.any(|&pos| requests.request(pos))
+                    {
+                        return false;
+                    }
+                    *next = *index + 1;
+                    true
+                });
             }
         }
         resubscribed
@@ -153,12 +195,36 @@ impl Interest {
                     targets,
                     message: ChunkData {
                         pos,
-                        storage: chunk.storage.clone(),
+                        // Share one immutable snapshot across subscribers until the next edit.
+                        storage: std::sync::Arc::clone(&chunk.storage),
                     },
                 });
                 interest.pending.pop_front();
                 interest.sent.insert(pos);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Even the most distant spawn layer must beat the nearest adjacent layer.
+    #[test]
+    fn pending_sorted_horizontal_first() {
+        let center = ChunkPos(IVec3::new(3, 5, -1));
+        let mut interest = Interest::builder().radius(1).build();
+        interest.recenter(center, WorldBorder::DEFAULT_RADIUS);
+        interest.prioritize(center);
+        let mut pending = interest.pending.into_iter();
+        let mut own: Vec<_> = ChunkPos::column_layers(center.0.xz()).collect();
+        own.sort_by_key(|p| p.0.y.abs_diff(center.0.y));
+        for expected in own {
+            let next = pending.next().unwrap().0;
+            assert_eq!(next.xz(), center.0.xz());
+            assert_eq!(next.y.abs_diff(5), expected.0.y.abs_diff(5));
+        }
+        assert_eq!((pending.next().unwrap().0 - center.0).length_squared(), 1);
     }
 }

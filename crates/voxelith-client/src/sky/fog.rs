@@ -1,0 +1,378 @@
+use bevy::prelude::*;
+use voxelith_core::{BlockPos, BlockShape, CHUNK_SIZE};
+
+use super::{Body, SkyColors, SkyLayer, SkyState, SkyView};
+use crate::{chunks::TerrainQuery, player::Motion};
+
+#[derive(Debug, PartialEq)]
+struct FogRange {
+    start: f32,
+    end: f32,
+}
+
+impl FogRange {
+    /// Cover the outer tenth of the negotiated view, bounded in block units.
+    fn view(view_radius: u32) -> Self {
+        let end = view_radius as f32 * CHUNK_SIZE as f32;
+        Self {
+            start: end - (end / 10.).clamp(4., 64.),
+            end,
+        }
+    }
+
+    /// Blend atmospheric haze toward the weather-adjusted sky at short view distances.
+    fn horizon(&self, colors: SkyColors) -> Vec3 {
+        // The default sky limit is 32 reference chunks of 16 blocks. Our range is already in blocks.
+        let distance = (self.end / 512.).clamp(0., 1.);
+        let weight = 1. - (0.25 + 0.75 * distance).powf(0.25);
+        colors.fog.lerp(colors.sky, weight)
+    }
+
+    /// Keep a quarter of the base range until the eyes adapt past that threshold.
+    fn underwater(vision: f32) -> Self {
+        Self {
+            start: -8.,
+            end: 96. * vision.max(0.25),
+        }
+    }
+}
+
+impl From<FogRange> for FogFalloff {
+    /// Keep both air and water on Bevy's linear fog path.
+    fn from(range: FogRange) -> Self {
+        Self::Linear {
+            start: range.start,
+            end: range.end,
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+pub(super) struct SkyEye {
+    // Share the camera cell across latitude, fluid and temperature lookups.
+    pub(super) cell: IVec3,
+    // Eye position and adaptation differ on entry and during recovery in air.
+    pub(super) underwater: bool,
+    seconds: f32,
+}
+
+impl SkyEye {
+    /// Adapt quickly for 100 ticks and slowly for the remaining 500 at 20 ticks per second.
+    fn vision(&self) -> f32 {
+        let quick = (self.seconds / 5.).clamp(0., 1.);
+        let slow = ((self.seconds - 5.) / 25.).clamp(0., 1.);
+        0.6 * quick + (1. - 0.6) * slow
+    }
+
+    /// Brighten toward the normalized water tint before applying open-sky lighting.
+    fn color(temperature: f32, sky: &SkyState, vision: f32) -> Vec3 {
+        let warm = ((temperature - 20.) / 10.).clamp(0., 1.);
+        let tint = Vec3::new(5., 5., 51.).lerp(Vec3::new(4., 31., 51.), warm);
+        // Both temperature endpoints have strictly positive channels.
+        (tint / 255.).lerp(tint / tint.max_element(), vision)
+            * sky.table[15].truncate()
+    }
+
+    /// Resolve the fluid boundary once before any layer chooses its visibility or color.
+    pub(super) fn update(
+        mut eye: ResMut<'_, Self>,
+        time: Res<'_, Time<Real>>,
+        motion: Res<'_, Motion>,
+        terrain: TerrainQuery<'_>,
+        sky: Res<'_, SkyState>,
+        mut layers: Query<
+            '_,
+            '_,
+            (Option<&Body>, &mut Visibility),
+            With<SkyLayer>,
+        >,
+    ) {
+        let position = motion.pose.eye();
+        eye.cell = position.floor().as_ivec3();
+        // Only the exposed top cell leaves an air gap above its fluid surface.
+        eye.underwater = terrain.fluid(BlockPos(eye.cell))
+            && (position.y
+                < f64::from(eye.cell.y) + f64::from(BlockShape::FLUID_SURFACE)
+                || terrain.fluid(BlockPos(eye.cell + IVec3::Y)));
+        // Clouds and bodies share the same visibility decision at the water surface.
+        for (body, mut visibility) in &mut layers {
+            let hidden =
+                eye.underwater || body.is_some_and(|body| !body.visible(&sky));
+            visibility.set_if_neq(if hidden {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            });
+        }
+        // Air fog returns immediately, but a quick second dive retains some adaptation.
+        let rate = if eye.underwater { 1. } else { -10. };
+        eye.seconds = (eye.seconds + rate * time.delta_secs()).clamp(0., 30.);
+    }
+
+    /// Publish a shared horizon color for the dome, background and terrain.
+    pub(super) fn apply(
+        bounds: Res<'_, crate::chunks::WorldBounds>,
+        view: SkyView<'_>,
+        mut camera: Single<'_, '_, &mut DistanceFog, With<Camera3d>>,
+        clear: ResMut<'_, ClearColor>,
+    ) {
+        let SkyView { climate, sky, eye } = view;
+        let (color, range) = if eye.underwater {
+            let vision = eye.vision();
+            let mean = climate
+                .annual_temperature(BlockPos(eye.cell))
+                .unwrap_or(20.);
+            (
+                // Quantize color uploads while preserving continuous visibility distance.
+                Self::color(mean, &sky, SkyState::quantize(vision)),
+                FogRange::underwater(vision),
+            )
+        } else {
+            let range = FogRange::view(bounds.view_radius);
+            (range.horizon(sky.colors), range)
+        };
+        camera.color = Color::srgb_from_array(color.to_array());
+        camera.falloff = range.into();
+        clear
+            .map_unchanged(|clear| &mut clear.0)
+            .set_if_neq(camera.color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        boot::{ClientState, Environment, Registry},
+        chunks::{ClientChunks, WorldBounds},
+        climate::{ClientClimate, ClientClock},
+        sky::{CelestialMaterial, SkyMaterial, SkyViewPlugin},
+        tests::Harness,
+    };
+    use bevy::math::DVec3;
+    use std::{path::Path, time::Duration};
+    use voxelith_climate::{GameTime, SunPosition};
+    use voxelith_core::{BlockId, BlockRegistry, ChunkStorage, WorldBorder};
+    use voxelith_protocol::PlayerPose;
+
+    // Only the private sky bindings need a fixed sun instead of the live cycle.
+    impl Harness {
+        /// Put two stacked water cells in a negative column with air above them.
+        pub(in crate::sky) fn view() -> Self {
+            let registry =
+                BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+                    .unwrap();
+            let water = registry.id("base:water-fresh").unwrap();
+            let cell = BlockPos(IVec3::new(-1, 1, 0));
+            let mut storage = ChunkStorage::Uniform(BlockId::AIR);
+            storage.set(cell.local(), water);
+            storage.set(BlockPos(cell.0 - IVec3::Y).local(), water);
+            let mut chunks = ClientChunks::default();
+            chunks.0.insert(cell.chunk(), storage.into());
+            let mut welcome = Self::welcome(&registry);
+            welcome.pose.position = DVec3::new(-0.5, 2., 0.5);
+            welcome.view_radius = 6;
+            welcome.border = 100;
+            welcome.time = GameTime::NEW_WORLD;
+            let mut session = Self::base();
+            let app = &mut session.0;
+            // Match VisibilityPlugin's required component without a renderer.
+            app.register_required_components::<Mesh3d, Visibility>()
+                .insert_resource(Registry(registry))
+                .insert_resource(ClientClimate::from(&welcome))
+                .insert_resource(ClientClock::from(&welcome))
+                .insert_resource(chunks)
+                .insert_resource(WorldBounds {
+                    view_radius: welcome.view_radius,
+                    border: WorldBorder(welcome.border),
+                })
+                .insert_resource(Motion::from(welcome.pose))
+                .init_resource::<SkyState>()
+                .init_resource::<Assets<Image>>()
+                .init_resource::<Assets<Mesh>>()
+                .init_resource::<Assets<CelestialMaterial>>()
+                .init_resource::<Assets<SkyMaterial>>()
+                .insert_state(ClientState::Playing)
+                .add_systems(OnEnter(ClientState::Playing), Motion::spawn)
+                // These fixtures supply a fixed sample and run the real presentation chain.
+                .add_plugins(SkyViewPlugin);
+            // Exercise the same base sprites and density map as client boot.
+            let environment = Environment::load(
+                Path::new(BlockRegistry::BUNDLED_CONTENT),
+                &mut app.world_mut().resource_mut::<Assets<Image>>(),
+            )
+            .unwrap();
+            app.insert_resource(environment);
+            session
+        }
+
+        /// Set the absolute eye height, advance real time and inspect the gameplay fog.
+        pub(in crate::sky) fn frame(
+            &mut self,
+            y: f64,
+            seconds: u64,
+        ) -> DistanceFog {
+            let world = self.0.world_mut();
+            world.resource_mut::<Motion>().pose.position.y =
+                y - PlayerPose::EYE_HEIGHT;
+            // Let the shared TimePlugin advance both real and virtual clocks once.
+            world.insert_resource(
+                bevy::time::TimeUpdateStrategy::ManualDuration(
+                    Duration::from_secs(seconds),
+                ),
+            );
+            self.0.update();
+            let world = self.0.world_mut();
+            world.query::<&DistanceFog>().single(world).unwrap().clone()
+        }
+    }
+
+    /// Verify both the proportional range and its minimum fade width.
+    #[test]
+    fn fog_range_from_view_radius() {
+        assert_eq!(
+            FogRange::view(6),
+            FogRange {
+                start: 172.8,
+                end: 192.
+            }
+        );
+        assert_eq!(
+            FogRange::view(1),
+            FogRange {
+                start: 28.,
+                end: 32.
+            }
+        );
+    }
+
+    /// Check the noon blend for twelve reference chunks and the default sky distance cap.
+    #[test]
+    fn fog_color_blends_toward_sky_by_view_radius() {
+        let mut view = Harness::view();
+        view.0
+            .world_mut()
+            .resource_mut::<SkyState>()
+            .refresh(SunPosition { elevation: 1. }, 0.);
+        let fog = Vec3::new(192., 216., 255.);
+        let sky = Vec3::new(120., 167., 255.);
+        let weight = 1. - (0.25_f32 + 0.75 * 12. / 32.).powf(0.25);
+        for (radius, expected) in
+            [(6, fog.lerp(sky, weight)), (16, fog), (20, fog)]
+        {
+            view.0.world_mut().resource_mut::<WorldBounds>().view_radius =
+                radius;
+            let actual = view.frame(2., 0).color.to_srgba().to_vec3();
+            assert!(actual.abs_diff_eq(expected / 255., 1. / 255.));
+        }
+    }
+
+    /// Verify the camera uses the negotiated distance for every light and rain endpoint.
+    #[test]
+    fn horizon_tracks_daylight_and_weather() {
+        let mut view = Harness::view();
+        for (degrees, daylight) in [(-90_f32, 0.), (0., 0.5), (90., 1.)] {
+            for rain in [0., 1.] {
+                view.0.world_mut().resource_mut::<SkyState>().refresh(
+                    SunPosition {
+                        elevation: degrees.to_radians(),
+                    },
+                    rain,
+                );
+                let fog = view.frame(2., 0);
+                assert_eq!(
+                    fog.color.to_srgba().to_vec3(),
+                    FogRange::view(6).horizon(SkyColors::at(daylight, rain))
+                );
+            }
+        }
+    }
+
+    /// Test both sides of the exact top boundary and a submerged cell seam.
+    #[test]
+    fn eye_above_lowered_surface_is_not_underwater() {
+        let mut view = Harness::view();
+        for (y, wet) in [(1.9, false), (1.8, true), (1.875, false), (0.9, true)]
+        {
+            let fog = view.frame(y, 1);
+            assert_eq!(
+                matches!(fog.falloff, FogFalloff::Linear { start, .. } if start < 0.),
+                wet
+            );
+        }
+    }
+
+    /// Restore air fog immediately and decay adaptation ten times faster between dives.
+    #[test]
+    fn underwater_fog_ramps() {
+        let mut view = Harness::view();
+        for (y, dt, expected) in [
+            (1.8, 0, (-8., 24.)),
+            (1.8, 5, (-8., 57.6)),
+            (1.8, 25, (-8., 96.)),
+            (1.9, 1, (172.8, 192.)),
+            // A second dive after one second in air retains twenty seconds of adaptation.
+            (1.8, 0, (-8., 80.64)),
+            (1.9, 2, (172.8, 192.)),
+        ] {
+            let FogFalloff::Linear { start, end } = view.frame(y, dt).falloff
+            else {
+                unreachable!("linear camera fog")
+            };
+            assert!(Vec2::new(start, end).abs_diff_eq(expected.into(), 1e-5));
+        }
+        assert!(
+            view.0.world().resource::<SkyEye>().seconds.abs() < f32::EPSILON
+        );
+    }
+
+    /// Apply the same vision curve to color without the minimum imposed on range.
+    #[test]
+    fn underwater_fog_brightens_with_water_vision() {
+        let mut view = Harness::view();
+        view.0
+            .world_mut()
+            .resource_mut::<SkyState>()
+            .refresh(SunPosition { elevation: 1. }, 0.);
+        for (dt, rgb) in [
+            (0, Vec3::new(5., 5., 51.)),
+            // Five seconds gives 0.6 vision, rounded to 154/256 for color only.
+            (5, Vec3::new(5., 5., 51.) * (1. + 4. * 154. / 256.)),
+            (25, Vec3::new(25., 25., 255.)),
+        ] {
+            let actual = view.frame(1.8, dt).color.to_srgba().to_vec3();
+            assert!(actual.abs_diff_eq(rgb / 255., 1e-6));
+        }
+    }
+
+    /// The midnight tint must retain the channel ratios of open-sky lighting.
+    #[test]
+    fn underwater_fog_dims_at_night() {
+        let mut view = Harness::view();
+        let [day, night] = [90_f32, -90.].map(|degrees| {
+            view.0.world_mut().resource_mut::<SkyState>().refresh(
+                SunPosition {
+                    elevation: degrees.to_radians(),
+                },
+                0.,
+            );
+            view.frame(1.8, 0).color.to_srgba().to_vec3()
+        });
+        assert_eq!(day, Vec3::new(5., 5., 51.) / 255.);
+        // The warm endpoint and linear midpoint must use the same daylight scale.
+        let noon = SkyState::sample(SunPosition { elevation: 1. }, 0., 1.);
+        let warm = Vec3::new(4., 31., 51.) / 255.;
+        assert_eq!(SkyEye::color(30., &noon, 0.), warm);
+        assert!(
+            SkyEye::color(25., &noon, 0.)
+                .abs_diff_eq(day.lerp(warm, 0.5), 1e-6)
+        );
+        assert!(night.cmplt(day).all());
+        let ratio =
+            SkyState::lightmap(0., 0.)[15] / SkyState::lightmap(1., 0.)[15];
+        assert!((night / day).abs_diff_eq(ratio.truncate(), 1e-6));
+        // Full adaptation must not normalize away the night lighting.
+        let adapted = view.frame(1.8, 30).color.to_srgba().to_vec3();
+        assert!(adapted.abs_diff_eq(night * 5., 1e-6));
+    }
+}

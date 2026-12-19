@@ -1,11 +1,12 @@
 {
   "code": "soil-low-grass",
   "solid": true,
+  "random_rotation": true,
+  "overlay": {"faces": ["sides"], "texture": "block/grass_side_overlay", "tint": true},
   "textures": {
     "all": "block/soil_low",
     "up": "block/grass_top_dry",
     "sides": "block/grass_side_low"
   },
-  "tint": {"colormap": "grass", "faces": ["up"]},
-  "behaviors": []
+  "tint": {"colormap": "grass", "faces": ["up"]}
 }

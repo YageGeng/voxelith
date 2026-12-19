@@ -1,6 +1,10 @@
 // Keep persistence separate from in-memory palette operations.
 pub mod codec;
+mod packed;
 pub use codec::CodecError;
+use packed::PalettedStorage;
+
+use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,15 +15,12 @@ use crate::{BlockId, CELL_COUNT, LocalIndex};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChunkStorage {
     Uniform(BlockId),
-    Paletted {
-        palette: Vec<BlockId>,
-        bits: u8,
-        words: Vec<u64>,
-    },
+    Paletted(PalettedStorage),
 }
 
 impl LocalIndex {
     /// Locate the word and bit offset for this cell at the current width.
+    #[inline]
     fn packed_location(self, bits: u8) -> (usize, usize) {
         // Each allowed width divides 64, so an entry never spans two words.
         let offset = usize::from(self.0) * usize::from(bits);
@@ -64,55 +65,75 @@ impl ChunkStorage {
                 })
             })
             .collect();
-        Self::Paletted {
+        Self::Paletted(PalettedStorage {
             palette,
             bits,
             words,
+        })
+    }
+
+    /// Include the sole uniform ID so registry checks never need the layout.
+    #[inline]
+    pub fn palette(&self) -> &[BlockId] {
+        match self {
+            Self::Uniform(id) => std::slice::from_ref(id),
+            Self::Paletted(data) => &data.palette,
         }
     }
 
-    /// Expand in LocalIndex order, decoding each packed word only once.
-    pub fn to_cells(&self) -> Box<[BlockId; CELL_COUNT]> {
-        let fill = match self {
-            Self::Uniform(id) => *id,
-            Self::Paletted { .. } => BlockId::AIR,
-        };
-        // Allocate directly on the heap to keep worker stacks small.
-        let mut cells: Box<[BlockId; CELL_COUNT]> = vec![fill; CELL_COUNT]
-            .into_boxed_slice()
-            .try_into()
-            .expect("fixed chunk size");
-        if let Self::Paletted {
-            palette,
-            bits,
-            words,
-        } = self
+    /// Validate runtime IDs separately from the structural checks at decode time.
+    pub fn validate_ids(&self, registry_len: usize) -> Result<(), CodecError> {
+        if let Some(id) = self
+            .palette()
+            .iter()
+            .find(|id| usize::from(id.0) >= registry_len)
         {
-            let mask = (1u64 << bits) - 1;
-            for (group, &word) in
-                cells.chunks_exact_mut(64 / usize::from(*bits)).zip(words)
-            {
-                let mut remaining = word;
-                for id in group {
-                    *id = *palette
-                        .get((remaining & mask) as usize)
-                        .expect("valid palette entry");
-                    remaining >>= bits;
-                }
-            }
+            return Err(CodecError::Corrupt(format!(
+                "invalid block ID {}",
+                id.0
+            )));
         }
+        Ok(())
+    }
+
+    /// Decode whole rows and arbitrary subranges through the same validated layout.
+    #[inline]
+    pub fn decode_into(&self, start: LocalIndex, out: &mut [BlockId]) {
+        assert!(usize::from(start.0) + out.len() <= CELL_COUNT);
+        match self {
+            Self::Uniform(id) => out.fill(*id),
+            // A padded X seam consumes just one entry.
+            Self::Paletted(_) if out.len() == 1 => out.fill(self.get(start)),
+            Self::Paletted(data) => match data.bits {
+                4 => data.decode_into::<4>(start, out),
+                8 => data.decode_into::<8>(start, out),
+                16 => data.decode_into::<16>(start, out),
+                _ => unreachable!("validated palette width"),
+            },
+        }
+    }
+
+    /// Expand directly on the heap to keep worker stacks small.
+    pub fn to_cells(&self) -> Box<[BlockId; CELL_COUNT]> {
+        let mut cells: Box<[BlockId; CELL_COUNT]> =
+            vec![BlockId::AIR; CELL_COUNT]
+                .into_boxed_slice()
+                .try_into()
+                .expect("fixed chunk size");
+        self.decode_into(LocalIndex(0), cells.as_mut_slice());
         cells
     }
 
     /// Resolve the cell's palette entry without unpacking its neighbours.
+    #[inline]
     pub fn get(&self, index: LocalIndex) -> BlockId {
         match self {
             Self::Uniform(id) => *id,
-            Self::Paletted {
+            Self::Paletted(PalettedStorage {
                 palette,
                 bits,
                 words,
-            } => {
+            }) => {
                 let (slot, shift) = index.packed_location(*bits);
                 let word = words.get(slot).expect("cell outside chunk");
                 let entry = (word >> shift) & ((1 << bits) - 1);
@@ -127,81 +148,98 @@ impl ChunkStorage {
             if original == id {
                 return;
             }
-            *self = Self::Paletted {
+            *self = Self::Paletted(PalettedStorage {
                 palette: vec![original],
                 bits: 4,
                 words: vec![0; CELL_COUNT / 16],
-            };
+            });
         }
-        let Self::Paletted {
-            palette,
-            bits,
-            words,
-        } = self
-        else {
+        let Self::Paletted(data) = self else {
             unreachable!("uniform writes were handled above")
         };
-        let entry = palette
+        let entry = data
+            .palette
             .iter()
             .position(|&value| value == id)
             .unwrap_or_else(|| {
-                let next = palette.len();
-                if next == 1 << *bits {
-                    Self::widen(words, *bits);
-                    *bits *= 2;
+                let next = data.palette.len();
+                if next == 1 << data.bits {
+                    data.widen();
                 }
-                palette.push(id);
+                data.palette.push(id);
                 next
             });
-        let (slot, shift) = index.packed_location(*bits);
-        let word = words.get_mut(slot).expect("cell outside chunk");
-        let mask = ((1_u64 << *bits) - 1) << shift;
+        let (slot, shift) = index.packed_location(data.bits);
+        let word = data.words.get_mut(slot).expect("cell outside chunk");
+        let mask = ((1_u64 << data.bits) - 1) << shift;
         *word = (*word & !mask) | ((entry as u64) << shift);
     }
+}
 
-    /// Double the width without changing palette order or cell positions.
-    fn widen(words: &mut Vec<u64>, bits: u8) {
-        // ponytail: Never shrink or compact until memory pressure warrants it.
-        let mask = (1_u64 << bits) - 1;
-        let mut wider = vec![0; words.len() * 2];
-        // Each old word maps to two new words, with zero-filled high bits.
-        for (&source, pair) in words.iter().zip(wider.as_chunks_mut::<2>().0) {
-            let mut remaining = source;
-            for dest in pair {
-                for shift in (0..64).step_by(usize::from(bits) * 2) {
-                    *dest |= (remaining & mask) << shift;
-                    remaining >>= bits;
-                }
-            }
-        }
-        *words = wider;
+/// A player's removal persists until thaw or the end of the replay window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct EnvOffset {
+    pub snow: f32,
+    pub ice: f32,
+    pub year: u32,
+}
+
+impl EnvOffset {
+    /// Keep the previous calendar year because its winter can span New Year.
+    pub fn expired(&self, current_year: u32) -> bool {
+        self.year < current_year.saturating_sub(1)
+    }
+
+    /// Clamp both channels on thaw and report changes that require a new save.
+    pub fn decay(&mut self, snow: f32, ice: f32) -> bool {
+        let changed = self.snow > snow || self.ice > ice;
+        self.snow = self.snow.min(snow);
+        self.ice = self.ice.min(ice);
+        changed
     }
 }
 
 /// A chunk tracks player edits separately from generated storage.
 #[derive(Clone, Debug)]
 pub struct Chunk {
-    pub storage: ChunkStorage,
+    // Hourly jobs, sibling scans and pending saves share immutable snapshots.
+    pub storage: Arc<ChunkStorage>,
     pub dirty: bool,
+    /// Player removal offsets are server-side state, separate from wire storage.
+    pub env_offsets: Arc<BTreeMap<LocalIndex, EnvOffset>>,
+}
+
+impl From<ChunkStorage> for Chunk {
+    /// Freshly generated layers have no player history.
+    fn from(storage: ChunkStorage) -> Self {
+        Self {
+            storage: Arc::new(storage),
+            dirty: false,
+            env_offsets: Arc::default(),
+        }
+    }
 }
 
 impl Chunk {
     /// Create an unedited chunk filled with one block type.
     pub fn uniform(id: BlockId) -> Self {
-        Self {
-            storage: ChunkStorage::Uniform(id),
-            dirty: false,
-        }
+        ChunkStorage::Uniform(id).into()
     }
 
     /// Read a cell without affecting persistence state.
+    #[inline]
     pub fn get(&self, index: LocalIndex) -> BlockId {
         self.storage.get(index)
     }
 
+    /// Detach the palette on the first write while a worker still reads it.
+    pub fn set_environment(&mut self, index: LocalIndex, id: BlockId) {
+        Arc::make_mut(&mut self.storage).set(index, id);
+    }
+
     /// Apply a player edit and mark the chunk for persistence.
     pub fn set_edited(&mut self, index: LocalIndex, id: BlockId) {
-        self.storage.set(index, id);
+        self.set_environment(index, id);
         self.dirty = true;
     }
 }
@@ -231,12 +269,18 @@ mod tests {
                 *id = BlockId(u16::MAX - (i % count) as u16);
             }
             let storage = ChunkStorage::from_cells(&cells);
+            // Exercise partial words and row boundaries independently of full decoding.
+            for start in [0, 1, 15, 31, CELL_COUNT - 33] {
+                let mut span = [BlockId::AIR; 33];
+                storage.decode_into(LocalIndex(start as u16), &mut span);
+                assert_eq!(span, cells.get(start..start + 33).unwrap());
+            }
             // Check both directions at every palette-width transition.
             assert_eq!(*storage.to_cells(), cells);
             assert_eq!(ChunkStorage::from_cells(&storage.to_cells()), storage);
+            assert_eq!(storage.palette().len(), count);
             assert!(
-                matches!(&storage, ChunkStorage::Paletted { bits, palette, .. }
-                if *bits == width && palette.len() == count)
+                matches!(&storage,ChunkStorage::Paletted(data) if data.bits==width)
             );
             for (i, &id) in cells.iter().enumerate() {
                 assert_eq!(storage.get(LocalIndex(i as u16)), id);
@@ -256,10 +300,11 @@ mod tests {
                 assert_eq!(storage.get(LocalIndex(id)), BlockId(id));
             }
             written = count;
-            assert!(
-                matches!(&storage, ChunkStorage::Paletted { bits, words, .. }
-                if *bits == width && words.len() == CELL_COUNT * usize::from(width) / 64)
-            );
+            let ChunkStorage::Paletted(data) = &storage else {
+                unreachable!()
+            };
+            assert_eq!(data.bits, width);
+            assert_eq!(data.words.len(), CELL_COUNT * usize::from(width) / 64);
             for id in 0..=count {
                 assert_eq!(storage.get(LocalIndex(id)), BlockId(id));
             }
@@ -267,7 +312,10 @@ mod tests {
         storage.set(LocalIndex(299), BlockId::AIR);
         assert_eq!(storage.get(LocalIndex(299)), BlockId::AIR);
         assert_eq!(storage.get(LocalIndex(298)), BlockId(298));
-        assert!(matches!(storage, ChunkStorage::Paletted { bits: 16, .. }));
+        assert!(matches!(
+            storage,
+            ChunkStorage::Paletted(PalettedStorage { bits: 16, .. })
+        ));
     }
 
     /// Only a changed cell should force allocation in a uniform chunk.
@@ -278,7 +326,10 @@ mod tests {
         storage.set(last, BlockId(5));
         assert!(matches!(storage, ChunkStorage::Uniform(BlockId(5))));
         storage.set(last, BlockId(9));
-        assert!(matches!(storage, ChunkStorage::Paletted { bits: 4, .. }));
+        assert!(matches!(
+            storage,
+            ChunkStorage::Paletted(PalettedStorage { bits: 4, .. })
+        ));
         assert_eq!(storage.get(last), BlockId(9));
         for i in 0..32767 {
             assert_eq!(storage.get(LocalIndex(i)), BlockId(5));
@@ -290,7 +341,11 @@ mod tests {
     fn set_edited_marks_dirty() {
         let mut chunk = Chunk::uniform(BlockId::AIR);
         assert!(!chunk.dirty);
+        // Editing a shared snapshot must preserve the worker's old cells.
+        let snapshot = chunk.clone();
+        assert!(Arc::ptr_eq(&chunk.storage, &snapshot.storage));
         chunk.set_edited(LocalIndex(42), BlockId(7));
+        assert_eq!(snapshot.get(LocalIndex(42)), BlockId::AIR);
         assert!(chunk.dirty);
         assert_eq!(chunk.get(LocalIndex(42)), BlockId(7));
     }

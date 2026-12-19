@@ -3,7 +3,7 @@ use std::{borrow::Cow, collections::HashMap};
 use glam::{DVec2, IVec2};
 
 use super::{Grid, RegionFields};
-use crate::{Generator, Landform, WorldSeed};
+use crate::{Landform, WorldSeed};
 
 /// Each padded pixel owns exactly one count per form in a single allocation.
 pub(super) struct LandformMap {
@@ -21,15 +21,19 @@ impl LandformMap {
         clippy::indexing_slicing,
         reason = "the padded input covers every window and every selected form is in the pack"
     )]
-    pub(super) fn build(world: &Generator, origin: IVec2) -> Self {
+    pub(super) fn build(
+        fields: &RegionFields,
+        forms: &[Landform],
+        origin: IVec2,
+    ) -> Self {
         const SIDE: usize = Grid::<usize, 16>::SIDE;
-        let stride = world.landforms.len();
+        let stride = forms.len();
         let mut choices = HashMap::new();
         let raw = Grid::<usize, 16>::sample(origin, Self::RADIUS as i32, |p| {
-            let cell = world.landform_cell(p);
+            let cell = fields.landform_cell(p);
             *choices
                 .entry(cell)
-                .or_insert_with(|| world.choose_landform(cell))
+                .or_insert_with(|| fields.choose_landform(cell, forms))
         });
         let width = SIDE + 2 * Self::RADIUS;
         let mut counts = vec![0u8; SIDE * SIDE * stride];
@@ -74,14 +78,13 @@ impl LandformMap {
     }
 }
 
-impl Generator {
+impl RegionFields {
     const LANDFORM_CELL: i32 = 256;
 
     /// Find the nearest jittered site after warping away the square lattice.
     fn landform_cell(&self, p: IVec2) -> IVec2 {
         let size = f64::from(Self::LANDFORM_CELL);
-        let q = RegionFields::warp(p, &self.fields.landform, size, size / 2.)
-            / size;
+        let q = Self::warp(p, &self.landform, size, size / 2.) / size;
         let centre = q.floor().as_ivec2();
         let mut nearest = centre;
         let mut distance = f64::INFINITY;
@@ -112,12 +115,11 @@ impl Generator {
     }
 
     /// Weight only forms allowed by the climate at the unwarped cell center.
-    fn choose_landform(&self, cell: IVec2) -> usize {
+    fn choose_landform(&self, cell: IVec2, forms: &[Landform]) -> usize {
         let center =
             cell * Self::LANDFORM_CELL + IVec2::splat(Self::LANDFORM_CELL / 2);
         let [temp, rain, _] = self.climate_pixel(center);
-        let choices = self
-            .landforms
+        let choices = forms
             .iter()
             .enumerate()
             .filter(|(_, form)| form.climate.contains(temp, rain))
@@ -182,11 +184,22 @@ impl<'a> BlendedLandform<'a> {
             .sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         result.keys.to_mut().dedup_by_key(|k| k.0);
         for (form, weight) in active {
+            let mut cursor = 0;
             for (y, value) in result.keys.to_mut() {
-                *value += weight * Self::interpolate(&form.y_keys, *y);
+                *value +=
+                    weight * Self::interpolate(&form.y_keys, *y, &mut cursor);
             }
         }
         result
+    }
+
+    /// Stop at the last guaranteed unit key before the first descending segment.
+    pub(crate) fn floor(&self) -> f32 {
+        self.keys
+            .iter()
+            .take_while(|&&(_, k)| k >= 1.0)
+            .last()
+            .map_or(0., |&(h, _)| h)
     }
 
     /// Return the first zero key after the final nonzero segment. A nonzero
@@ -199,14 +212,17 @@ impl<'a> BlendedLandform<'a> {
     }
 
     /// Evaluate the mixed curve, extending its endpoints beyond the world height.
-    pub fn key(&self, rel_y: f32) -> f32 {
-        Self::interpolate(&self.keys, rel_y)
+    pub fn key(&self, rel_y: f32, cursor: &mut usize) -> f32 {
+        Self::interpolate(&self.keys, rel_y, cursor)
     }
 
     /// Use the same linear segments for source curves and their weighted union.
-    fn interpolate(keys: &[(f32, f32)], y: f32) -> f32 {
-        let index = keys.partition_point(|&(height, _)| height < y);
-        let (below, above) = keys.split_at(index);
+    fn interpolate(keys: &[(f32, f32)], y: f32, cursor: &mut usize) -> f32 {
+        // Both blend construction and density scans visit heights in ascending order.
+        while keys.get(*cursor).is_some_and(|&(height, _)| height < y) {
+            *cursor += 1;
+        }
+        let (below, above) = keys.split_at(*cursor);
         match (below.last(), above.first()) {
             (Some(&(x0, v0)), Some(&(x1, v1))) => {
                 v0 + (v1 - v0) * ((y - x0) / (x1 - x0))
@@ -240,11 +256,11 @@ mod tests {
         assert!(matches!(pure.keys, Cow::Borrowed(_)));
         let mixed = BlendedLandform::blend(&forms, [0.25, 0.75].into_iter());
         assert_eq!(mixed.keys.len(), 4);
-        assert!((mixed.key(-0.1) - 1.0).abs() < 1e-6);
-        assert!((mixed.key(0.25) - 0.75).abs() < 1e-6);
-        assert!((mixed.key(0.5) - 5.0 / 12.0).abs() < 1e-6);
-        assert!((mixed.key(0.75) - 1.0 / 12.0).abs() < 1e-6);
-        assert!(mixed.key(1.2).abs() < 1e-6);
+        assert!((mixed.key(-0.1, &mut 0) - 1.0).abs() < 1e-6);
+        assert!((mixed.key(0.25, &mut 0) - 0.75).abs() < 1e-6);
+        assert!((mixed.key(0.5, &mut 0) - 5.0 / 12.0).abs() < 1e-6);
+        assert!((mixed.key(0.75, &mut 0) - 1.0 / 12.0).abs() < 1e-6);
+        assert!(mixed.key(1.2, &mut 0).abs() < 1e-6);
         assert!(mixed.octaves.iter().all(|v| (v - 0.625).abs() < 1e-6));
         assert!(mixed.thresholds.iter().all(|v| (v - 0.1875).abs() < 1e-6));
     }

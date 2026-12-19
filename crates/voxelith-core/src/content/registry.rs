@@ -3,18 +3,30 @@ use std::path::PathBuf;
 
 use typed_builder::TypedBuilder;
 
-use super::{BlockTint, Colormap, ContentError, RenderLayer};
-use crate::BlockId;
+use super::{BlockOverlay, BlockTint, Colormap, ContentError, RenderLayer};
+use crate::{Aabb, BlockId, BlockPos, BlockShape};
 
 #[derive(Debug, Clone, TypedBuilder)]
 pub struct BlockDef {
     pub code: String,
     pub solid: bool,
+    // Air uses the same geometry defaults but never emits collision boxes.
+    #[builder(default)]
+    pub shape: BlockShape,
+    #[builder(default)]
+    pub replaceable: bool,
     /// Built-in air has no mesh layer regardless of this default.
     #[builder(default)]
     pub render: RenderLayer,
     #[builder(default)]
     pub fluid: bool,
+    /// Resolved skylight attenuation, independent of collision.
+    pub light_opacity: u8,
+    /// Rotate horizontal UVs by a position-dependent quarter turn count.
+    #[builder(default)]
+    pub random_rotation: bool,
+    #[builder(default)]
+    pub overlay: Option<BlockOverlay>,
     /// Absolute paths in Face::ALL order, empty for built-in air.
     pub textures: [PathBuf; 6],
     /// Preserve the original texture colors for air and blocks without tint.
@@ -22,7 +34,8 @@ pub struct BlockDef {
     pub tint: Option<BlockTint>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, TypedBuilder)]
+#[builder(builder_method(vis = ""), builder_type(vis = ""))]
 pub struct BlockRegistry {
     defs: Vec<BlockDef>,
     ids: HashMap<String, BlockId>,
@@ -54,6 +67,8 @@ impl BlockRegistry {
             BlockDef::builder()
                 .code(Self::AIR.into())
                 .solid(false)
+                // Air bypasses the pack's opaque cube default.
+                .light_opacity(0)
                 .textures(Default::default())
                 .build(),
         );
@@ -68,11 +83,11 @@ impl BlockRegistry {
                 return Err(ContentError::DuplicateCode(def.code.clone()));
             }
         }
-        Ok(Self {
-            defs,
-            ids,
-            colormaps,
-        })
+        Ok(Self::builder()
+            .defs(defs)
+            .ids(ids)
+            .colormaps(colormaps)
+            .build())
     }
 
     /// Iterate in ID order when building a column's tint cache.
@@ -88,6 +103,18 @@ impl BlockRegistry {
     /// Resolve a runtime ID, rejecting out-of-range values.
     pub fn def(&self, id: BlockId) -> Option<&BlockDef> {
         self.defs.get(usize::from(id.0))
+    }
+
+    /// Append only solid geometry so callers can reuse their scratch buffer.
+    pub fn collision_boxes(
+        &self,
+        id: BlockId,
+        pos: BlockPos,
+        out: &mut Vec<Aabb>,
+    ) {
+        if let Some(def) = self.def(id).filter(|def| def.solid) {
+            out.extend(def.shape.boxes().iter().map(|part| part.to_aabb(pos)));
+        }
     }
 
     /// Return the ID table for a server welcome message.

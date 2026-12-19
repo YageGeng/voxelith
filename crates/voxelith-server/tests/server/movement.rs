@@ -1,9 +1,49 @@
+use std::fs;
+
 use bevy::math::{DVec3, IVec3};
 use voxelith_core::{BlockId, BlockPos, Chunk};
-use voxelith_protocol::{Correction, PlayerMove, PlayerPose};
+use voxelith_protocol::{
+    ChunkData, Correction, PROTOCOL_VERSION, PlayerMove, PlayerPose,
+};
 use voxelith_server::ChunkMap;
 
-use super::harness::Harness;
+use super::harness::{Harness, TestWorld};
+
+impl TestWorld {
+    /// Add two solid partial shapes without requiring bundled slabs or snow.
+    fn with_steps() -> Self {
+        let mut save = Self::new();
+        let root = save.0.world_dir.join("content");
+        // Keep world generation intact and all fixture writes in the private save.
+        let mut dirs =
+            vec![(save.0.content_root.join("base"), root.join("base"))];
+        while let Some((source, target)) = dirs.pop() {
+            fs::create_dir_all(&target).expect("fixture directory");
+            for entry in fs::read_dir(source).expect("base pack") {
+                let entry = entry.expect("pack entry");
+                let dest = target.join(entry.file_name());
+                if entry.path().is_dir() {
+                    dirs.push((entry.path(), dest));
+                } else {
+                    fs::copy(entry.path(), dest).expect("copy pack file");
+                }
+            }
+        }
+        for (code, height) in [("test-slab", 8), ("test-snow-3", 6)] {
+            let block = serde_json::json!({
+                "code": code, "solid": true, "textures": {"all": "block/granite"},
+                "shape": {"boxes": [[0, 0, 0, 16, height, 16]]}
+            });
+            fs::write(
+                root.join(format!("base/blocks/{code}.json")),
+                block.to_string(),
+            )
+            .expect("fixture block");
+        }
+        save.0.content_root = root;
+        save
+    }
+}
 
 impl Harness {
     /// Isolate motion from terrain and place solid ground directly beneath the feet.
@@ -22,6 +62,39 @@ impl Harness {
     }
 }
 
+/// Walk from level ground onto each partial surface over the local transport.
+#[test]
+fn server_accepts_step_up_moves() {
+    let mut h = Harness::open(TestWorld::with_steps(), 1);
+    h.hello(0, PROTOCOL_VERSION);
+    let expected = Harness::chunks_for(h.save.0.view_radius);
+    h.pump_until(|h| h.received::<ChunkData>(0).len() == expected, 300);
+    h.movement_fixture();
+
+    for (code, axis, rise) in [
+        ("base:test-slab", IVec3::X, 0.5),
+        ("base:test-snow-3", IVec3::Z, 0.375),
+    ] {
+        let cell = h.spawn.floor().as_ivec3() + axis;
+        h.stamp(
+            BlockPos(cell - IVec3::Y),
+            h.registry.id("base:granite").expect("ground"),
+        );
+        h.stamp(BlockPos(cell), h.registry.id(code).expect("step"));
+        // The leading edge crosses first, while the centre is still over ground.
+        for distance in [0.25, 0.5, 0.75, 1., 0.75, 0.5, 0.25, 0.] {
+            let y = if distance > 0. { rise } else { 0. };
+            let feet = h.spawn + axis.as_dvec3() * distance + DVec3::Y * y;
+            h.move_to(feet);
+            assert!(h.received::<Correction>(0).is_empty(), "{code} at {feet}");
+            let world = h.server.world_mut();
+            let pose =
+                world.query::<&PlayerPose>().single(world).expect("player");
+            assert_eq!(pose.position, feet);
+        }
+    }
+}
+
 /// Neither excessive speed nor ground penetration can displace the last valid pose.
 #[test]
 fn teleport_move_corrected() {
@@ -37,11 +110,11 @@ fn teleport_move_corrected() {
     ] {
         h.send(
             0,
-            PlayerMove {
+            PlayerMove(PlayerPose {
                 position,
                 yaw: 0.,
                 pitch: 0.,
-            },
+            }),
         );
         h.pump(1);
     }
@@ -59,11 +132,11 @@ fn teleport_move_corrected() {
     for offset in [2., 4.] {
         h.send(
             0,
-            PlayerMove {
+            PlayerMove(PlayerPose {
                 position: next + DVec3::Z * offset,
                 yaw: 0.,
                 pitch: 0.,
-            },
+            }),
         );
     }
     h.pump(2);
@@ -88,11 +161,11 @@ fn fall_not_corrected() {
         let position = h.spawn + DVec3::Y * f64::from(2 * step);
         h.send(
             0,
-            PlayerMove {
+            PlayerMove(PlayerPose {
                 position,
                 yaw: 0.25,
                 pitch: -0.5,
-            },
+            }),
         );
         h.pump(1);
     }
@@ -117,11 +190,11 @@ fn absent_chunk_not_solid_for_movement() {
     let target = h.spawn - DVec3::Y;
     h.send(
         0,
-        PlayerMove {
+        PlayerMove(PlayerPose {
             position: target,
             yaw: 0.,
             pitch: 0.,
-        },
+        }),
     );
     h.pump(1);
     // Remove the ground just before validation, before streaming can refill it.

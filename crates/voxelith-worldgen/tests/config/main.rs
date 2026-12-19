@@ -44,9 +44,9 @@ fn y_keys_must_span_0_to_1() {
 
 /// Fixed-size noise arrays must identify the malformed field.
 #[test]
-fn octave_arrays_must_have_nine() {
+fn octave_arrays_match_lattice_bandwidth() {
     for (fixture, key) in [
-        ("octave_arrays_must_have_nine", "octaves"),
+        ("too_few_octaves", "octaves"),
         ("too_many_thresholds", "thresholds"),
     ] {
         let err = Fixture::open(fixture).error();
@@ -119,7 +119,7 @@ fn invalid_divisors_rejected_at_load() {
             "wavelength" => data["strata"][0][key] = 0.into(),
             _ => {
                 data["landforms"][0][key] =
-                    serde_json::json!([0, 0, 0, 0, 0, 0, 0, 0, 0])
+                    serde_json::json!([0, 0, 0, 0, 0, 0, 0, 0])
             },
         }
         std::fs::write(&path, data.to_string()).unwrap();

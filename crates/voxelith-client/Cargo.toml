@@ -3,6 +3,14 @@ name = "voxelith-client"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+name = "voxelith_client"
+path = "src/lib.rs"
+
+[[bin]]
+name = "voxelith-client"
+path = "src/main.rs"
+
 [lints]
 workspace = true
 
@@ -10,6 +18,8 @@ workspace = true
 # Internal crates
 voxelith-climate = { workspace = true }
 voxelith-core = { workspace = true }
+# Snapshot client skylight alongside block data for mesh workers.
+voxelith-light = { workspace = true }
 voxelith-mesh = { workspace = true }
 voxelith-protocol = { workspace = true }
 voxelith-server = { workspace = true }
@@ -30,3 +40,7 @@ fastrand = { workspace = true }
 image = { workspace = true }
 tracing = { workspace = true }
 typed-builder = { workspace = true }
+
+[dev-dependencies]
+# Development
+tempfile = { workspace = true }

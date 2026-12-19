@@ -1,5 +1,5 @@
 {
-  "climate": {"cold_dry":"#3f5f3f","cold_wet":"#2f5a3a","hot_dry":"#4f6a3a","hot_wet":"#2f603a"},
+  "climate": {"cold_dry":"#639b69","cold_wet":"#599568","hot_dry":"#709e58","hot_wet":"#57995a"},
   "season": [
     {"at":0.00,"color":"#2f4a30","weight":0.15},
     {"at":0.25,"color":"#3a5a38","weight":0.1},

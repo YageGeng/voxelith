@@ -1,9 +1,8 @@
 use glam::IVec2;
-use voxelith_core::BlockId;
+use voxelith_core::{BlockId, CHUNK_SIZE};
 
 use crate::{
-    GenDirection, Generator, RockGroup, RockStrata, Stratum, WorldSeed,
-    seed::Field2,
+    GenDirection, RockGroup, RockStrata, Stratum, WorldSeed, seed::Field2,
 };
 
 impl RockStrata {
@@ -28,14 +27,45 @@ impl RockStrata {
 }
 
 impl RockStrata<(Stratum, Field2)> {
+    /// Share exact boundary samples with adjacent columns for long-wavelength beds.
+    pub(super) fn sample(
+        &self,
+        origin: IVec2,
+    ) -> RockStrata<(&Stratum, [f32; 4])> {
+        let corners = [IVec2::ZERO, IVec2::X, IVec2::Y, IVec2::ONE]
+            .map(|delta| (origin + delta * CHUNK_SIZE).as_dvec2());
+        let beds = self
+            .beds
+            .iter()
+            .map(|(rule, field)| {
+                let noise = corners.map(|point| {
+                    let p = point / f64::from(rule.wavelength);
+                    (0.5 + 0.5 * field.sample(p.x, p.y)) as f32
+                });
+                (rule, noise)
+            })
+            .collect();
+        RockStrata {
+            base_rock: self.base_rock,
+            groups: self.groups,
+            beds,
+        }
+    }
+}
+
+impl RockStrata<(&Stratum, [f32; 4])> {
+    const SEDIMENT_LOSS_PER_BLOCK: f32 = 0.5;
+    const MIN_THICKNESS: f32 = 2.;
+
     /// Spend group budgets in pack order, keeping independent directional cursors.
     pub(super) fn apply(&self, pos: IVec2, surface: i32, line: &mut [BlockId]) {
         let mut top = (surface + 1).cast_unsigned() as usize;
         let mut bottom = 1usize;
         let mut used = [0usize; 3];
-        for (rule, field) in &self.beds {
-            let p = pos.as_dvec2() / f64::from(rule.wavelength);
-            let noise = (0.5 + 0.5 * field.sample(p.x, p.y)) as f32;
+        let weights = crate::region::RegionPos::weights(pos, CHUNK_SIZE);
+        for (rule, corners) in &self.beds {
+            let noise =
+                corners.iter().zip(weights).map(|(n, w)| n * w).sum::<f32>();
             let mut thickness = (rule.amplitude * noise + rule.offset).max(0.0);
             let spent =
                 used.get_mut(rule.group as usize).expect("known rock group");
@@ -45,10 +75,10 @@ impl RockStrata<(Stratum, Field2)> {
                 .expect("known rock group");
             thickness = thickness.min(cap - *spent as f32);
             if rule.group == RockGroup::Sedimentary {
-                thickness -=
-                    0.5 * (surface - Generator::SEA_LEVEL).max(0) as f32;
+                thickness -= Self::SEDIMENT_LOSS_PER_BLOCK
+                    * (surface - voxelith_core::SEA_LEVEL).max(0) as f32;
             }
-            if thickness < 2.0 {
+            if thickness < Self::MIN_THICKNESS {
                 continue;
             }
             // Truncate fractional cells only after applying both limits.
@@ -108,6 +138,17 @@ mod tests {
         }
     }
 
+    /// Both sides of a negative column seam must sample identical bed noise.
+    #[test]
+    fn adjacent_strata_share_corners() {
+        let f = Fixture::load();
+        let west = f.strata.sample(IVec2::NEG_X * CHUNK_SIZE);
+        let east = f.strata.sample(IVec2::ZERO);
+        for ((_, left), (_, right)) in west.beds.iter().zip(&east.beds) {
+            assert_eq!([left[1], left[3]], [right[0], right[2]]);
+        }
+    }
+
     /// The second sedimentary layer must fit the remaining cap despite gaps.
     #[test]
     fn strata_only_replace_base_rock_and_respect_group_cap() {
@@ -118,7 +159,9 @@ mod tests {
         let layers = &f.strata.beds;
         line[158] = BlockId::AIR;
         line[159] = layers[4].0.block;
-        f.strata.apply(IVec2::ZERO, 160, &mut line);
+        f.strata
+            .sample(IVec2::ZERO)
+            .apply(IVec2::ZERO, 160, &mut line);
         assert_eq!(line[160], layers[0].0.block);
         assert_eq!(line[159], layers[4].0.block);
         assert_eq!(line[158], BlockId::AIR);
@@ -138,8 +181,11 @@ mod tests {
         let f = Fixture::load();
         for (rise, count) in [(-10, 6), (0, 6), (4, 4), (8, 2), (9, 0)] {
             let mut line = [f.strata.base_rock; WORLD_HEIGHT as usize];
-            f.strata
-                .apply(IVec2::ZERO, Generator::SEA_LEVEL + rise, &mut line);
+            f.strata.sample(IVec2::ZERO).apply(
+                IVec2::ZERO,
+                voxelith_core::SEA_LEVEL + rise,
+                &mut line,
+            );
             for (i, expected) in [(0, count), (1, count), (2, 6)] {
                 assert_eq!(
                     line.iter()

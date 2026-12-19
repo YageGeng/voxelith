@@ -8,11 +8,14 @@ use std::path::{Component, Path, PathBuf};
 
 pub use colormap::{BlockTint, Colormap, ColormapId, SeasonTint, TintSample};
 pub use registry::{BlockDef, BlockRegistry};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{
+    Deserialize, Deserializer,
+    de::{DeserializeOwned, IntoDeserializer},
+};
 use thiserror::Error;
 use typed_builder::TypedBuilder;
 
-use crate::Face;
+use crate::{BlockShape, Face};
 
 #[derive(Debug, Error)]
 pub enum ContentError {
@@ -36,10 +39,16 @@ pub enum ContentError {
     },
     #[error("duplicate block code: {0}")]
     DuplicateCode(String),
-    #[error("missing texture {texture} for {block}")]
-    MissingTexture { block: String, texture: String },
-    #[error("unknown behavior {name} for {block}")]
-    UnknownBehavior { block: String, name: String },
+    #[error(
+        "{}: missing texture for {face:?}: {}",
+        file.display(),
+        texture.as_deref().unwrap_or("no assignment")
+    )]
+    MissingTexture {
+        file: PathBuf,
+        face: Face,
+        texture: Option<String>,
+    },
     #[error("missing blocks: {0:?}")]
     MissingBlocks(Vec<String>),
     #[error("invalid block registry: {0}")]
@@ -50,9 +59,6 @@ pub enum ContentError {
 #[serde(deny_unknown_fields)]
 struct Pack {
     id: String,
-    // Require version metadata even though M0 has no pack version negotiation.
-    #[serde(rename = "version")]
-    _version: String,
 }
 
 /// Separate face visibility from collision and fluid behavior.
@@ -63,84 +69,115 @@ pub enum RenderLayer {
     Opaque,
     Cutout,
     Translucent,
+    // Only validated fluid definitions can bind the shared animation strip.
+    #[serde(skip)]
+    Fluid,
 }
 
 impl RenderLayer {
     /// Visit every possible mesh slot when retiring a chunk.
-    pub const ALL: [Self; 3] = [Self::Opaque, Self::Cutout, Self::Translucent];
+    pub const ALL: [Self; 4] =
+        [Self::Opaque, Self::Cutout, Self::Translucent, Self::Fluid];
 }
 
-#[derive(Deserialize, TypedBuilder)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Block {
     code: String,
     solid: bool,
-    // Keep packs without render or fluid metadata compatible.
+    #[serde(default)]
+    shape: BlockShape,
+    #[serde(default)]
+    replaceable: bool,
     #[serde(default)]
     render: RenderLayer,
     #[serde(default)]
     fluid: bool,
-    textures: Textures,
-    // Older packs have no color override.
-    #[builder(default)]
-    tint: Option<Tint>,
+    // Only omitted opacity follows the shape and render layer defaults.
+    light_opacity: Option<u8>,
     #[serde(default)]
-    behaviors: Vec<String>,
+    random_rotation: bool,
+    overlay: Option<OverlayFile>,
+    textures: Textures,
+    tint: Option<Tint>,
 }
 
-#[derive(Deserialize, TypedBuilder)]
+/// A cutout layer with a pack-relative texture name and Face::ALL mask.
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Tint {
-    colormap: String,
-    #[builder(default)]
-    faces: Option<Vec<Face>>,
+struct OverlayFile {
+    #[serde(deserialize_with = "OverlayFile::deserialize_faces")]
+    faces: [bool; 6],
+    texture: String,
+    tint: bool,
 }
 
-impl Tint {
-    /// Resolve pack-relative references and translate names into mesh face order.
-    fn resolve(
-        self,
-        pack: &str,
-        file: &Path,
-        ids: &HashMap<String, ColormapId>,
-    ) -> Result<BlockTint, ContentError> {
-        let code = if self.colormap.contains(':') {
-            self.colormap
-        } else {
-            format!("{pack}:{}", self.colormap)
-        };
-        let colormap =
-            *ids.get(&code).ok_or_else(|| ContentError::Invalid {
-                file: file.to_owned(),
-                path: "tint.colormap".into(),
-                reason: format!("unknown colormap {code}"),
-            })?;
-        // Derive the mask from the canonical face order, including an empty list.
-        let faces = self.faces.map_or([true; 6], |selected| {
-            Face::ALL.map(|face| selected.contains(&face))
-        });
-        Ok(BlockTint { colormap, faces })
+/// Resolve artwork before publishing the face mask to mesh workers.
+#[derive(Clone, Debug)]
+pub struct BlockOverlay {
+    pub faces: [bool; 6],
+    pub texture: PathBuf,
+    pub tint: bool,
+}
+
+impl OverlayFile {
+    /// Require an explicit face list for the additional cutout geometry.
+    fn deserialize_faces<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<[bool; 6], D::Error> {
+        Vec::<FaceSelector>::deserialize(deserializer).map(FaceSelector::mask)
     }
 }
 
-#[derive(Deserialize, TypedBuilder)]
+/// Keep pack-only groups out of the six runtime face directions.
+enum FaceSelector {
+    Single(Face),
+    Sides,
+}
+
+impl<'de> Deserialize<'de> for FaceSelector {
+    /// Delegate individual names to Face so errors retain their list index.
+    fn deserialize<D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        if name == "sides" {
+            Ok(Self::Sides)
+        } else {
+            Face::deserialize(name.into_deserializer()).map(Self::Single)
+        }
+    }
+}
+
+impl FaceSelector {
+    /// Expand groups and individual names into the same mask for both layers.
+    fn mask(selected: Vec<Self>) -> [bool; 6] {
+        Face::ALL.map(|face| {
+            selected.iter().any(|item| match item {
+                Self::Single(single) => face == *single,
+                Self::Sides => !matches!(face, Face::Up | Face::Down),
+            })
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tint {
+    colormap: String,
+    faces: Option<Vec<FaceSelector>>,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Textures {
-    #[builder(default)]
     all: Option<String>,
-    #[builder(default)]
     sides: Option<String>,
-    #[builder(default)]
     up: Option<String>,
-    #[builder(default)]
     down: Option<String>,
-    #[builder(default)]
     north: Option<String>,
-    #[builder(default)]
     south: Option<String>,
-    #[builder(default)]
     east: Option<String>,
-    #[builder(default)]
     west: Option<String>,
 }
 
@@ -150,14 +187,33 @@ struct PackLoader {
     id: String,
 }
 
-impl PackLoader {
-    /// Assign dense IDs in deterministic directory order before reading blocks.
+/// Accumulate pack-wide state across the discovery and resolution passes.
+#[derive(TypedBuilder)]
+struct ContentLoader {
+    #[builder(default)]
+    colormap_ids: HashMap<String, ColormapId>,
+    #[builder(default)]
+    colormaps: Vec<Colormap>,
+    #[builder(default)]
+    blocks: Vec<BlockDef>,
+    #[builder(default)]
+    fluid_texture: Option<(PathBuf, String)>,
+}
+
+/// Borrow the source and pack namespace while resolving a single definition.
+struct BlockFile<'a> {
+    loader: &'a mut ContentLoader,
+    pack: &'a PackLoader,
+    file: &'a Path,
+}
+
+impl ContentLoader {
+    /// Assign dense IDs before any block can refer to another pack.
     fn load_colormaps(
-        &self,
-        ids: &mut HashMap<String, ColormapId>,
-        maps: &mut Vec<Colormap>,
+        &mut self,
+        pack: &PackLoader,
     ) -> Result<(), ContentError> {
-        for file in self.json_files("colormaps", true)? {
+        for file in pack.json_files("colormaps", true)? {
             // Map identity comes from the file itself, outside its JSON fields.
             let invalid = |reason| ContentError::Invalid {
                 file: file.clone(),
@@ -168,36 +224,41 @@ impl PackLoader {
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .ok_or_else(|| invalid("invalid colormap filename".into()))?;
-            let code = format!("{}:{stem}", self.id);
-            let id = u16::try_from(maps.len()).map_err(|source| {
+            let code = format!("{}:{stem}", pack.id);
+            let id = u16::try_from(self.colormaps.len()).map_err(|source| {
                 invalid(format!(
                     "colormap ID for {code} exceeds u16 capacity: {source}"
                 ))
             })?;
-            if ids.insert(code.clone(), ColormapId(id)).is_some() {
+            if self
+                .colormap_ids
+                .insert(code.clone(), ColormapId(id))
+                .is_some()
+            {
                 return Err(invalid(format!("duplicate colormap {code}")));
             }
-            maps.push(Colormap::load(&file)?);
+            self.colormaps.push(Colormap::load(&file)?);
         }
         Ok(())
     }
 
-    /// Collect definitions before the registry assigns IDs across all packs.
-    fn load_into(
-        &self,
-        blocks: &mut Vec<BlockDef>,
-        ids: &HashMap<String, ColormapId>,
-    ) -> Result<(), ContentError> {
-        let textures = self.root.join("textures");
-        // A map-only pack may omit blocks, but a pack missing both is invalid.
-        let optional = self.root.join("colormaps").is_dir();
-        for file in self.json_files("blocks", optional)? {
-            let block: Block = Self::read_json(&file)?;
-            blocks.push(block.resolve(&self.id, &textures, &file, ids)?);
+    /// Resolve each file against all previously discovered colormaps.
+    fn load_blocks(&mut self, pack: &PackLoader) -> Result<(), ContentError> {
+        let optional = pack.root.join("colormaps").is_dir();
+        for file in pack.json_files("blocks", optional)? {
+            let block = BlockFile {
+                loader: self,
+                pack,
+                file: &file,
+            }
+            .resolve()?;
+            self.blocks.push(block);
         }
         Ok(())
     }
+}
 
+impl PackLoader {
     /// Allow block-only and colormap-only packs while preserving read errors.
     fn json_files(
         &self,
@@ -268,8 +329,7 @@ impl BlockRegistry {
                     source,
                 })?;
         let mut packs = Vec::new();
-        let mut ids = HashMap::new();
-        let mut maps = Vec::new();
+        let mut content = ContentLoader::builder().build();
         // A block may refer to a map in a later pack, so load all maps first.
         for dir in PackLoader::entries(&root)?
             .into_iter()
@@ -280,72 +340,162 @@ impl BlockRegistry {
                 root: dir,
                 id: pack.id,
             };
-            loader.load_colormaps(&mut ids, &mut maps)?;
+            content.load_colormaps(&loader)?;
             packs.push(loader);
         }
-        let mut blocks = Vec::new();
-        for pack in packs {
-            pack.load_into(&mut blocks, &ids)?;
+        for pack in &packs {
+            content.load_blocks(pack)?;
         }
-        blocks.sort_unstable_by(|a, b| a.code.cmp(&b.code));
-        Self::from_ordered(blocks, maps)
+        content.blocks.sort_unstable_by(|a, b| a.code.cmp(&b.code));
+        Self::from_ordered(content.blocks, content.colormaps)
     }
 }
 
-impl Block {
-    // Behavior names are validated when a block definition is resolved.
-    const KNOWN_BEHAVIORS: &[&str] = &[];
-
-    /// Qualify a block and validate every behavior and visible face.
-    fn resolve(
-        self,
-        pack: &str,
-        root: &Path,
-        file: &Path,
-        ids: &HashMap<String, ColormapId>,
-    ) -> Result<BlockDef, ContentError> {
-        let code = format!("{pack}:{}", self.code);
-        // Resolve once at load time so meshing only needs an ID and a face mask.
-        let tint = self
-            .tint
-            .map(|tint| tint.resolve(pack, file, ids))
-            .transpose()?;
-        for name in self.behaviors {
-            if !Self::KNOWN_BEHAVIORS.contains(&name.as_str()) {
-                return Err(ContentError::UnknownBehavior {
-                    block: code,
-                    name,
-                });
+impl BlockFile<'_> {
+    /// Resolve opacity independently of the dedicated fluid rendering layer.
+    fn light_opacity(&self, block: &Block) -> Result<u8, ContentError> {
+        let opacity = block.light_opacity.unwrap_or_else(|| {
+            if block.render == RenderLayer::Opaque && block.shape.is_full() {
+                15
+            } else {
+                0
             }
+        });
+        if opacity > 15 {
+            return Err(ContentError::Invalid {
+                file: self.file.to_owned(),
+                path: "light_opacity".into(),
+                reason: format!("expected 0..=15, got {opacity}"),
+            });
         }
-        let mut textures: [PathBuf; 6] = Default::default();
-        for (face, path) in Face::ALL.into_iter().zip(&mut textures) {
-            let name = self.textures.for_face(face).ok_or_else(|| {
-                ContentError::MissingTexture {
-                    block: code.clone(),
-                    texture: format!("{face:?}"),
+        Ok(opacity)
+    }
+
+    /// Resolve local or cross-pack tint names once before meshing.
+    fn tint(&self, tint: Tint) -> Result<BlockTint, ContentError> {
+        let code = if tint.colormap.contains(':') {
+            tint.colormap
+        } else {
+            format!("{}:{}", self.pack.id, tint.colormap)
+        };
+        let colormap =
+            *self.loader.colormap_ids.get(&code).ok_or_else(|| {
+                ContentError::Invalid {
+                    file: self.file.to_owned(),
+                    path: "tint.colormap".into(),
+                    reason: format!("unknown colormap {code}"),
                 }
             })?;
-            // Pack names are relative to textures/ and omit the PNG suffix.
-            let file = root.join(format!("{name}.png"));
-            if !Path::new(name)
-                .components()
-                .all(|c| matches!(c, Component::Normal(_)))
-                || !file.is_file()
-            {
-                return Err(ContentError::MissingTexture {
-                    block: code,
-                    texture: name.into(),
-                });
+        Ok(BlockTint {
+            colormap,
+            faces: tint.faces.map_or([true; 6], FaceSelector::mask),
+        })
+    }
+
+    /// Apply the same relative path restrictions to overlay and base artwork.
+    fn texture(&self, name: &str) -> Option<PathBuf> {
+        let path = self.pack.root.join("textures").join(format!("{name}.png"));
+        (Path::new(name)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+            && path.is_file())
+        .then_some(path)
+    }
+
+    /// Overlay artwork belongs to the mask as a whole, not an individual face.
+    fn overlay(
+        &self,
+        layer: OverlayFile,
+    ) -> Result<BlockOverlay, ContentError> {
+        let texture = self.texture(&layer.texture).ok_or_else(|| {
+            ContentError::Invalid {
+                file: self.file.to_owned(),
+                path: "overlay.texture".into(),
+                reason: format!("missing texture {}", layer.texture),
             }
-            *path = file;
+        })?;
+        Ok(BlockOverlay {
+            faces: layer.faces,
+            texture,
+            tint: layer.tint,
+        })
+    }
+
+    /// Require a single animation strip across every pack and fallback key.
+    fn check_strip(
+        &mut self,
+        key: &str,
+        name: &str,
+    ) -> Result<(), ContentError> {
+        let root = &self.pack.root;
+        let (owner, expected) = self
+            .loader
+            .fluid_texture
+            .get_or_insert_with(|| (root.clone(), name.to_owned()));
+        if owner != root || expected != name {
+            return Err(ContentError::Invalid {
+                file: self.file.to_owned(),
+                path: format!("textures.{key}"),
+                reason: format!(
+                    "all fluids must use {expected} from {}, got {name} from {}",
+                    owner.display(),
+                    root.display()
+                ),
+            });
         }
-        // Preserve the pack's independent collision, rendering and fluid flags.
+        Ok(())
+    }
+
+    /// Report the affected face separately from a missing PNG or assignment.
+    fn textures(
+        &mut self,
+        block: &Block,
+    ) -> Result<[PathBuf; 6], ContentError> {
+        let mut textures: [PathBuf; 6] = Default::default();
+        for (face, path) in Face::ALL.into_iter().zip(&mut textures) {
+            let missing = |texture| ContentError::MissingTexture {
+                file: self.file.to_owned(),
+                face,
+                texture,
+            };
+            let (key, name) =
+                block.textures.for_face(face).ok_or_else(|| missing(None))?;
+            let image = self
+                .texture(name)
+                .ok_or_else(|| missing(Some(name.into())))?;
+            if block.fluid {
+                self.check_strip(key, name)?;
+            }
+            *path = image;
+        }
+        Ok(textures)
+    }
+
+    /// Publish a definition only when all its file-local references are valid.
+    fn resolve(&mut self) -> Result<BlockDef, ContentError> {
+        let mut block: Block = PackLoader::read_json(self.file)?;
+        let code = format!("{}:{}", self.pack.id, block.code);
+        let light_opacity = self.light_opacity(&block)?;
+        // Resolve semantic references before looking for face PNGs.
+        let tint = block.tint.take().map(|t| self.tint(t)).transpose()?;
+        let overlay =
+            block.overlay.take().map(|o| self.overlay(o)).transpose()?;
+        let textures = self.textures(&block)?;
+        // Select the dedicated material without changing collision or light opacity.
         Ok(BlockDef::builder()
             .code(code)
-            .solid(self.solid)
-            .render(self.render)
-            .fluid(self.fluid)
+            .solid(block.solid)
+            .shape(block.shape)
+            .replaceable(block.replaceable)
+            .render(if block.fluid {
+                RenderLayer::Fluid
+            } else {
+                block.render
+            })
+            .fluid(block.fluid)
+            .light_opacity(light_opacity)
+            .random_rotation(block.random_rotation)
+            .overlay(overlay)
             .textures(textures)
             .tint(tint)
             .build())
@@ -354,17 +504,24 @@ impl Block {
 
 impl Textures {
     /// Explicit faces override horizontal sides, then the universal fallback.
-    fn for_face(&self, face: Face) -> Option<&str> {
-        match face {
-            Face::Up => self.up.as_ref(),
-            Face::Down => self.down.as_ref(),
-            Face::North => self.north.as_ref().or(self.sides.as_ref()),
-            Face::South => self.south.as_ref().or(self.sides.as_ref()),
-            Face::East => self.east.as_ref().or(self.sides.as_ref()),
-            Face::West => self.west.as_ref().or(self.sides.as_ref()),
-        }
-        .or(self.all.as_ref())
-        .map(String::as_str)
+    fn for_face(&self, face: Face) -> Option<(&'static str, &str)> {
+        // Retain the selected JSON key for diagnostics on shared fluid faces.
+        let (key, texture) = match face {
+            Face::Up => ("up", &self.up),
+            Face::Down => ("down", &self.down),
+            Face::North => ("north", &self.north),
+            Face::South => ("south", &self.south),
+            Face::East => ("east", &self.east),
+            Face::West => ("west", &self.west),
+        };
+        texture
+            .as_deref()
+            .map(|name| (key, name))
+            .or_else(|| match face {
+                Face::Up | Face::Down => None,
+                _ => self.sides.as_deref().map(|name| ("sides", name)),
+            })
+            .or_else(|| self.all.as_deref().map(|name| ("all", name)))
     }
 }
 
@@ -372,23 +529,31 @@ impl Textures {
 mod tests {
     use super::*;
 
+    /// Decode overlapping group and face names before path resolution.
+    #[test]
+    fn overlay_face_groups() {
+        // Explicit face names may overlap with a group without adding extra faces.
+        let mixed: OverlayFile = serde_json::from_str(
+        r#"{"faces":["sides","east","down"],"texture":"block/test","tint":false}"#,
+    ).unwrap();
+        assert_eq!(mixed.faces, Face::ALL.map(|face| face != Face::Up));
+        assert!(!mixed.tint);
+    }
+
     /// A repeated map code must identify the second file at the JSON root.
     #[test]
     fn duplicate_colormap_reports_its_source() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/content/fixtures/layers");
-        let mut ids = HashMap::new();
-        let mut maps = Vec::new();
+        let mut content = ContentLoader::builder().build();
         // Give two existing packs the same namespace to force a name collision.
         let pack = |name: &str| PackLoader {
             root: root.join(name),
             id: "test".into(),
         };
-        pack("test")
-            .load_colormaps(&mut ids, &mut maps)
-            .expect("first map");
-        let error = pack("zextra")
-            .load_colormaps(&mut ids, &mut maps)
+        content.load_colormaps(&pack("test")).expect("first map");
+        let error = content
+            .load_colormaps(&pack("zextra"))
             .expect_err("duplicate map");
         assert!(matches!(error, ContentError::Invalid { file, path, reason }
             if file == root.join("zextra/colormaps/grass.json")

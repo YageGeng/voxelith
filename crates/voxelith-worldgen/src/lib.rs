@@ -4,6 +4,8 @@ mod cache;
 mod climate;
 mod column;
 mod config;
+// Keep seasonal overlays separate from immutable terrain.
+mod environment;
 mod region;
 mod seed;
 // Vegetation and spawn both read cached terrain without mutating it.
@@ -13,89 +15,95 @@ mod trees;
 use std::sync::{Arc, OnceLock};
 
 use cache::LruCache;
-pub use climate::ClimateSample;
-use column::ColumnTerrain;
+use column::{ColumnPass, ColumnTerrain};
 use config::{
     BlockLayers, CrownShape, GenDirection, Landform, LayerBlock, LayerGate,
     RockGroup, RockStrata, Stratum, TreeSpecies, Trees,
 };
 pub use config::{WorldGenConfig, WorldGenError};
+// Both surface extraction and server edits use the negotiated environment IDs.
+pub use environment::{
+    ColumnEnvironment, ColumnSurface, EnvironmentBlocks, EnvironmentModel,
+};
 use glam::{DVec3, IVec2, IVec3};
 use region::{RegionFields, RegionMaps, RegionPos};
-pub use seed::WorldSeed;
-use seed::{Field2, Field3};
+use seed::{Field2, Field3, WorldSeed};
 use typed_builder::TypedBuilder;
 // Shared climate types are exposed by their owning crate.
-use voxelith_climate::{ClimateClock, ClimateGrid, Latitude};
+use voxelith_climate::ClimateGrid;
 use voxelith_core::{
     BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, ChunkStorage,
-    WorldBorder,
+    LocalIndex, WorldBorder,
 };
 
 /// Own the seed-specific fields and share immutable maps across concurrent queries.
 #[derive(TypedBuilder)]
 #[builder(builder_method(vis = ""), builder_type(vis = ""))]
 pub struct Generator {
-    border: WorldBorder,
-    seed: WorldSeed,
+    rules: ColumnRules,
     #[builder(default)]
     spawn: OnceLock<DVec3>,
-    // Move pack data into the generator so regions only own sampled values.
     land_cover: f32,
-    landforms: Vec<Landform>,
-    layers: BlockLayers,
-    trees: Trees,
     fields: RegionFields,
     regions: LruCache<RegionPos, RegionMaps>,
-    // Reuse permutation tables independently of column eviction.
-    density: [Field3; Landform::OCTAVES],
-    strata: RockStrata<(Stratum, Field2)>,
     columns: LruCache<IVec2, ColumnTerrain>,
 }
 
-impl Generator {
-    // Terrain and runtime cooling must use the same reference altitude.
-    pub const SEA_LEVEL: i32 = ClimateClock::SEA_LEVEL;
+/// Immutable terrain inputs shared by sampling and decoration, separate from the caches.
+#[derive(TypedBuilder)]
+struct ColumnRules {
+    border: WorldBorder,
+    seed: WorldSeed,
+    landforms: Vec<Landform>,
+    layers: BlockLayers,
+    trees: Trees,
+    density: [Field3; Landform::OCTAVES],
+    strata: RockStrata<(Stratum, Field2)>,
+}
 
-    /// Return the latitude scale shared by terrain sampling and session admission.
-    pub fn polar_equator_distance(&self) -> f64 {
-        Latitude::POLAR_EQUATOR_DISTANCE
+impl Generator {
+    const COLUMN_CAPACITY: usize = 2048;
+    const REGION_CAPACITY: usize = 64;
+
+    /// Borrow the same seeded pack for all stages of a column pass.
+    fn rules(&self) -> &ColumnRules {
+        &self.rules
     }
 
     /// Construct all horizontal noise tables once, before the first cache miss.
     pub fn new(seed: i64, border: i32, config: WorldGenConfig) -> Self {
         let seed = WorldSeed(seed);
-        Self::builder()
+        let rules = ColumnRules::builder()
             .seed(seed)
             .density(std::array::from_fn(|i| {
                 Field3::new(&seed, WorldSeed::DENSITY + i as u32)
             }))
             .strata(config.strata.seeded(seed))
-            .columns(LruCache::new(2048))
             .border(WorldBorder(border))
             .landforms(config.landforms)
-            .land_cover(config.land_cover)
             .layers(config.layers)
             .trees(config.trees)
+            .build();
+        Self::builder()
+            .rules(rules)
+            .land_cover(config.land_cover)
+            .columns(LruCache::new(Self::COLUMN_CAPACITY))
             .fields(RegionFields::from(seed))
-            .regions(LruCache::new(64))
+            .regions(LruCache::new(Self::REGION_CAPACITY))
             .build()
     }
 
     /// Let a terrain pass keep its region without locking for each block.
     fn region(&self, pos: RegionPos) -> Arc<RegionMaps> {
-        self.regions
-            .get_or_build(pos, || RegionMaps::build(self, pos))
-    }
-
-    /// Sample the sea-level climate at world block coordinates.
-    pub fn climate_at(&self, x: i32, z: i32) -> ClimateSample {
-        self.region((x, z).into()).climate(self.seed, x, z).into()
+        self.regions.get_or_build(pos, || {
+            self.fields
+                .maps(pos, self.land_cover, &self.rules.landforms)
+        })
     }
 
     /// Derive a stable weather seed without sending the terrain seed to clients.
     pub fn climate_seed(&self) -> u64 {
-        self.seed.hash(0, 0, 0, WorldSeed::CLIMATE)
+        self.rules.seed.hash(0, 0, 0, WorldSeed::CLIMATE)
     }
 
     /// Sample both annual fields with a single region cache lookup per column.
@@ -113,19 +121,27 @@ impl Generator {
             .zip(data.rainfall.iter_mut())
             .enumerate()
         {
-            let x = origin.x + i as i32 % CHUNK_SIZE;
-            let z = origin.y + i as i32 / CHUNK_SIZE;
-            let cell = region.climate(self.seed, x, z);
+            let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
+            let cell = region
+                .climate(origin.x + i32::from(x), origin.y + i32::from(z));
             *temperature = cell.temperature;
             *rainfall = cell.rainfall;
         }
         data
     }
 
+    /// Reuse a caller's pinned region when it already has a column pass.
+    fn cached_column(
+        &self,
+        column: IVec2,
+        build: impl FnOnce() -> ColumnTerrain,
+    ) -> Arc<ColumnTerrain> {
+        self.columns.get_or_build(column, build)
+    }
+
     /// Share terrain between full generation and neighbouring surface queries.
     fn terrain(&self, column: IVec2) -> Arc<ColumnTerrain> {
-        self.columns
-            .get_or_build(column, || ColumnTerrain::build(self, column))
+        self.cached_column(column, || ColumnPass::new(self, column).build())
     }
 
     /// Return chunks from bottom to top, clipping the horizontal walls per block.
@@ -134,18 +150,22 @@ impl Generator {
         column: IVec2,
     ) -> [ChunkStorage; CHUNK_LAYERS as usize] {
         // Reject remote requests before scaling possibly extreme chunk coordinates.
-        let range = self.border.chunk_range();
+        let range = self.rules.border.chunk_range();
         if !range.contains(&column.x) || !range.contains(&column.y) {
             return std::array::from_fn(|_| {
                 ChunkStorage::Uniform(BlockId::AIR)
             });
         }
-        self.terrain(column).chunks(self, column * CHUNK_SIZE)
+        ColumnPass::new(self, column).chunks()
     }
 
     /// Return the highest solid block, including frozen lakes, before vegetation.
     pub fn surface_height(&self, x: i32, z: i32) -> i32 {
-        if !self.border.contains_block(BlockPos(IVec3::new(x, 0, z))) {
+        if !self
+            .rules
+            .border
+            .contains_block(BlockPos(IVec3::new(x, 0, z)))
+        {
             return 0;
         }
         let p = IVec2::new(x, z);
@@ -175,8 +195,16 @@ mod tests {
         fn lake(&self, cover: f32) -> Generator {
             let mut config = self.0.clone();
             config.landforms.retain(|f| f.code == "lakeland");
+            // Keep the lakebed below the ice regardless of the sampled noise channel.
+            for lake in &mut config.landforms {
+                lake.thresholds.fill(1.);
+            }
             config.land_cover = cover;
-            Generator::new(42, voxelith_core::WorldBorder::DEFAULT, config)
+            Generator::new(
+                42,
+                voxelith_core::WorldBorder::DEFAULT_RADIUS,
+                config,
+            )
         }
     }
 
@@ -206,7 +234,7 @@ mod tests {
             for x in 0..32 {
                 for z in 0..32 {
                     let h = world.surface_height(x.into(), z.into());
-                    for y in h + 1..Generator::SEA_LEVEL {
+                    for y in h + 1..voxelith_core::SEA_LEVEL {
                         assert_eq!(col.at(x, y, z), water);
                         count += 1;
                     }
@@ -228,7 +256,7 @@ mod tests {
         ] {
             let world = terrain.lake(cover);
             let col = Column(world.generate_column(pole));
-            let y = Generator::SEA_LEVEL - 1;
+            let y = voxelith_core::SEA_LEVEL - 1;
             let mut checked = 0;
             for x in 0..32 {
                 for z in 0..32 {
@@ -273,7 +301,7 @@ mod tests {
             config.land_cover = cover;
             let world = Generator::new(
                 42,
-                voxelith_core::WorldBorder::DEFAULT,
+                voxelith_core::WorldBorder::DEFAULT_RADIUS,
                 config.clone(),
             );
             let col = Column(world.generate_column(IVec2::ZERO));
@@ -284,7 +312,7 @@ mod tests {
                 for y in [top - 1, top + 1] {
                     assert_eq!(
                         col.at(x, y, 0),
-                        if y < Generator::SEA_LEVEL {
+                        if y < voxelith_core::SEA_LEVEL {
                             water
                         } else {
                             BlockId::AIR
@@ -305,7 +333,7 @@ mod tests {
         for seed in 1..=4 {
             let world = Generator::new(
                 seed,
-                voxelith_core::WorldBorder::DEFAULT,
+                voxelith_core::WorldBorder::DEFAULT_RADIUS,
                 config.clone(),
             );
             for i in 0..16 {
@@ -317,7 +345,8 @@ mod tests {
                     for dx in 0..32 {
                         let height = world.surface_height(x + dx, z + dz);
                         assert!(
-                            (1..=12).contains(&(height - Generator::SEA_LEVEL))
+                            (1..=12)
+                                .contains(&(height - voxelith_core::SEA_LEVEL))
                         );
                     }
                 }

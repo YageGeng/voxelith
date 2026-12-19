@@ -178,14 +178,14 @@ fn welcome_carries_saved_orientation() {
 
 /// New worlds persist the calendar and start at 06:00 on May 1.
 #[test]
-fn world_json_format_3() {
+fn world_json_format_4() {
     let h = Harness::connected(1);
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 3,
+            "format_version": 4,
             "seed": h.save.0.seed,
-            "border": voxelith_core::WorldBorder::DEFAULT,
+            "border": voxelith_core::WorldBorder::DEFAULT_RADIUS,
             "calendar": {"minutes_per_day": 48.0, "days_per_month": 9},
             "total_hours": 870.0
         })
@@ -224,7 +224,7 @@ fn saved_calendar_controls_clock_and_welcome() {
     };
     let time = GameTime { total_hours: 42.5 };
     let metadata = serde_json::json!({
-        "format_version": 3, "seed": save.0.seed, "border": save.0.border,
+        "format_version": 4, "seed": save.0.seed, "border": save.0.border,
         "calendar": calendar, "total_hours": time.total_hours
     });
     save.write_metadata(&metadata);
@@ -244,12 +244,21 @@ fn saved_calendar_controls_clock_and_welcome() {
 #[test]
 fn existing_world_keeps_border_and_seed() {
     let dir = TestWorld::new();
-    WorldSave::open_or_create(&dir.0.world_dir, -42, 90).expect("create");
+    // Open with different creation defaults to exercise the saved identity.
+    let mut initial = dir.0.clone();
+    initial.seed = -42;
+    initial.border = 90;
+    let registry = BlockRegistry::load(&initial.content_root).unwrap();
+    WorldSave::open_or_create(&initial, &registry).expect("create");
     let h = Harness::open(dir, 1);
     let world = h.server.world().resource::<WorldSave>();
     let config = h.server.world().resource::<voxelith_server::ServerConfig>();
     assert_eq!((world.seed(), world.border()), (-42, 90));
-    assert_eq!((config.seed, config.border), (-42, 90));
+    assert_eq!(
+        (config.seed, config.border),
+        (h.save.0.seed, h.save.0.border)
+    );
+    assert_eq!(world.spawn(), h.generator().spawn_point());
 }
 
 /// A bad header must surface during threaded startup, before any ticks.
@@ -268,13 +277,14 @@ fn bad_world_json_errors() {
 #[test]
 fn format_version_mismatch_errors() {
     let dir = TestWorld::new();
+    let registry = BlockRegistry::load(&dir.0.content_root).unwrap();
     for metadata in [
         serde_json::json!({"format_version":1,"generator":{"kind":"flat","version":1},"seed":0}),
         serde_json::json!({"format_version":2,"border":32,"seed":0}),
-        serde_json::json!({"format_version":4,"border":32,"seed":0}),
+        serde_json::json!({"format_version":3,"border":32,"seed":0}),
     ] {
         dir.write_metadata(&metadata);
-        assert!(matches!(WorldSave::open_or_create(&dir.0.world_dir, 0, 32),
+        assert!(matches!(WorldSave::open_or_create(&dir.0, &registry),
             Err(ServerError::World(msg)) if msg.contains("unsupported format_version")));
     }
 }
@@ -285,8 +295,8 @@ fn unknown_block_code_in_save_errors() {
     let mut h = Harness::connected(1);
     let pos = BlockPos(h.spawn.floor().as_ivec3()).chunk();
     let path = h.save.chunk_path(pos);
-    // Postcard: one six-byte code, then Uniform with palette index zero.
-    let bytes = b"\x01\x06x:gone\x00\x00";
+    // Postcard stores the uniform tag, a six-byte code and no offsets.
+    let bytes = b"\x00\x06x:gone\x00";
     fs::write(&path, bytes).expect("fixture");
     let save = h.server.world().resource::<WorldSave>();
     assert!(
@@ -549,7 +559,8 @@ fn edits_survive_regeneration() {
             expected.set(target.local(), BlockId(1));
             assert_eq!(chunk.storage.to_cells(), expected.to_cells());
         } else {
-            assert_eq!(chunk.storage, storage);
+            // Compare the shared server snapshot with the generated palette.
+            assert_eq!(*chunk.storage, storage);
             assert!(!chunk.dirty);
         }
     }

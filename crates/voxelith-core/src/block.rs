@@ -56,13 +56,13 @@ impl Face {
         }
     }
 
-    /// Return the directional RGB multiplier shared by every quad on this face.
+    /// Return the display-space directional factor applied with AO in the shader.
     pub const fn shade(self) -> f32 {
         match self {
             Self::Up => 1.0,
             Self::Down => 0.5,
             Self::North | Self::South => 0.8,
-            Self::East | Self::West => 0.7,
+            Self::East | Self::West => 0.6,
         }
     }
 }

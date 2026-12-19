@@ -5,11 +5,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Aabb, Face};
 
-pub const CHUNK_SIZE: i32 = 32;
+/// One axis occupies this many bits in the packed X/Z/Y index.
+pub const CHUNK_BITS: u32 = 5;
+pub const CHUNK_SIZE: i32 = 1 << CHUNK_BITS;
 /// Storage, codecs and mesh scans share the same cell count.
 pub const CELL_COUNT: usize = CHUNK_SIZE.pow(3) as usize;
 /// A horizontal layer shared by climate grids, tints and heightmaps.
 pub const COLUMN_CELLS: usize = (CHUNK_SIZE * CHUNK_SIZE) as usize;
+pub const SEA_LEVEL: i32 = 160;
 pub const WORLD_HEIGHT: i32 = 384;
 pub const CHUNK_LAYERS: i32 = WORLD_HEIGHT / CHUNK_SIZE;
 
@@ -19,16 +22,39 @@ pub struct BlockPos(pub IVec3);
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ChunkPos(pub IVec3);
 
-/// Linear cell index in x, z, y order, from 0 through 32767.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Storage order also gives sparse environment offsets a stable file order.
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+)]
+#[serde(try_from = "u16")]
 pub struct LocalIndex(pub u16);
+
+impl TryFrom<u16> for LocalIndex {
+    type Error = &'static str;
+
+    /// Reject invalid cells before a batch or saved offset reaches a chunk.
+    fn try_from(raw: u16) -> Result<Self, Self::Error> {
+        (usize::from(raw) < CELL_COUNT)
+            .then_some(Self(raw))
+            .ok_or("cell outside chunk")
+    }
+}
 
 /// Continuous horizontal walls at ±b enclose only complete unit cells.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WorldBorder(pub i32);
 
 impl WorldBorder {
-    pub const DEFAULT: i32 = 29_999_984;
+    pub const DEFAULT_RADIUS: i32 = 29_999_984;
 
     /// Share the half-open cell interval with rectangular generation passes.
     pub fn cells(self) -> std::ops::Range<i32> {
@@ -56,6 +82,17 @@ impl WorldBorder {
         f64::from(self.0) - position.x.abs().max(position.z.abs())
     }
 
+    /// Clip a subscription axis without overflowing at extreme view radii.
+    pub fn interest_extent(
+        self,
+        axis: i32,
+        radius: u32,
+    ) -> RangeInclusive<i32> {
+        let (first, last) = self.chunk_range().into_inner();
+        axis.saturating_sub_unsigned(radius).max(first)
+            ..=axis.saturating_add_unsigned(radius).min(last)
+    }
+
     /// Include partial chunks but exclude chunks touching only the positive face.
     pub fn chunk_range(self) -> RangeInclusive<i32> {
         let cells = self.cells();
@@ -66,13 +103,17 @@ impl WorldBorder {
 
 impl BlockPos {
     /// Use floor division so that block -1 belongs to chunk -1.
+    #[inline]
     pub fn chunk(self) -> ChunkPos {
-        ChunkPos(self.0.div_euclid(IVec3::splat(CHUNK_SIZE)))
+        // An arithmetic shift is floor division for a power-of-two chunk edge.
+        ChunkPos(self.0 >> CHUNK_BITS)
     }
 
     /// Map each coordinate into the non-negative local range.
+    #[inline]
     pub fn local(self) -> LocalIndex {
-        let local = self.0.rem_euclid(IVec3::splat(CHUNK_SIZE)).as_u8vec3();
+        // The low bits give the Euclidean remainder even for negative coordinates.
+        let local = (self.0 & IVec3::splat(CHUNK_SIZE - 1)).as_u8vec3();
         LocalIndex::new(local.x, local.y, local.z)
     }
 
@@ -107,17 +148,26 @@ impl BlockPos {
 }
 
 impl ChunkPos {
-    /// Enumerate the vertical storage order used by generation and streaming.
-    pub fn column_layers(column: IVec2) -> impl Iterator<Item = Self> {
+    /// Preserve storage order and let skylight scan down without collecting layers.
+    pub fn column_layers(
+        column: IVec2,
+    ) -> impl DoubleEndedIterator<Item = Self> {
         (0..CHUNK_LAYERS).map(move |y| Self(IVec3::new(column.x, y, column.y)))
     }
 
     /// Return the world position of the chunk's lowest-coordinate cell.
+    #[inline]
     pub fn origin(self) -> BlockPos {
         BlockPos(self.0 * CHUNK_SIZE)
     }
 
+    /// Reject untrusted chunk coordinates that overflow the block grid.
+    pub fn checked_origin(self) -> Option<BlockPos> {
+        self.0.checked_mul(IVec3::splat(CHUNK_SIZE)).map(BlockPos)
+    }
+
     /// Convert a local storage index back to world coordinates.
+    #[inline]
     pub fn block(self, index: LocalIndex) -> BlockPos {
         let (x, y, z) = index.xyz();
         BlockPos(self.origin().0 + IVec3::new(x.into(), y.into(), z.into()))
@@ -130,18 +180,42 @@ impl ChunkPos {
 }
 
 impl LocalIndex {
+    // Inline these checks so bounded row scans can eliminate them across crates.
+    const MASK: u16 = (CHUNK_SIZE - 1) as u16;
+
+    /// Address a horizontal grid without synthesizing a world height.
+    #[inline]
+    pub const fn column_index(x: u8, z: u8) -> usize {
+        assert!(x < CHUNK_SIZE as u8 && z < CHUNK_SIZE as u8);
+        x as usize | (z as usize) << CHUNK_BITS
+    }
+
+    /// Combine a horizontal grid offset with a local height.
+    #[inline]
+    pub const fn from_column(column: usize, y: u8) -> Self {
+        assert!(column < COLUMN_CELLS && y < CHUNK_SIZE as u8);
+        Self(column as u16 | (y as u16) << (2 * CHUNK_BITS))
+    }
+
+    /// Ignore the vertical bits when looking up a climate or surface cell.
+    #[inline]
+    pub const fn column(self) -> usize {
+        self.0 as usize & (COLUMN_CELLS - 1)
+    }
+
     /// Pack five bits per coordinate, keeping horizontal rows contiguous.
+    #[inline]
     pub const fn new(x: u8, y: u8, z: u8) -> Self {
-        assert!(x < 32 && y < 32 && z < 32);
-        Self(x as u16 | (z as u16) << 5 | (y as u16) << 10)
+        Self::from_column(Self::column_index(x, z), y)
     }
 
     /// Unpack the storage order into conventional x, y, z coordinates.
+    #[inline]
     pub const fn xyz(self) -> (u8, u8, u8) {
         (
-            (self.0 & 31) as u8,
-            (self.0 >> 10) as u8,
-            ((self.0 >> 5) & 31) as u8,
+            (self.0 & Self::MASK) as u8,
+            (self.0 >> (2 * CHUNK_BITS)) as u8,
+            ((self.0 >> CHUNK_BITS) & Self::MASK) as u8,
         )
     }
 }
@@ -175,6 +249,19 @@ mod tests {
         assert!(WorldBorder(0).chunk_range().is_empty());
     }
 
+    /// Validate extreme coordinates before origin arithmetic or subscription loops.
+    #[test]
+    fn checked_origins_and_clipped_interest() {
+        for edge in [i32::MIN, i32::MAX] {
+            let chunk = BlockPos(IVec3::X * edge).chunk();
+            assert_eq!(chunk.checked_origin(), Some(chunk.origin()));
+            assert_eq!(ChunkPos(IVec3::X * edge).checked_origin(), None);
+            assert_eq!(WorldBorder(33).interest_extent(edge, u32::MAX), -2..=1);
+        }
+        assert!(WorldBorder(0).interest_extent(0, 1).is_empty());
+        assert_eq!(WorldBorder(32).interest_extent(-1, 0), -1..=-1);
+    }
+
     /// Truncating division would put negative blocks in the wrong chunk.
     #[test]
     fn negative_block_maps_to_previous_chunk() {
@@ -193,6 +280,8 @@ mod tests {
             usize::from(index.0),
             1 + 3 * CHUNK_SIZE as usize + 2 * COLUMN_CELLS
         );
+        assert_eq!(index.column(), LocalIndex::column_index(1, 3));
+        assert_eq!(LocalIndex::from_column(index.column(), 2), index);
         assert_eq!(index.xyz(), (1, 2, 3));
         assert_eq!(LocalIndex::new(31, 31, 31).0, 32767);
     }

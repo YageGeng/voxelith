@@ -1,0 +1,35 @@
+[package]
+name = "voxelith-light"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxelith-core = { workspace = true }
+
+# Math
+glam = { workspace = true }
+
+# Infrastructure
+typed-builder = { workspace = true }
+
+[dev-dependencies]
+# Internal crates
+voxelith-worldgen = { workspace = true }
+
+# Infrastructure
+fastrand = { workspace = true }
+
+# Development
+criterion = { workspace = true }
+
+# Only the Criterion harness accepts baseline comparison arguments.
+[lib]
+bench = false
+
+[[bench]]
+name = "light"
+harness = false

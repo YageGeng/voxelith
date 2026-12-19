@@ -97,7 +97,7 @@ impl Pixel {
         }
         let slope =
             (2 * self.height - west.height - north.height) as f32 / step as f32;
-        let elevation = (self.height - Generator::SEA_LEVEL).max(0) as f32;
+        let elevation = (self.height - voxelith_core::SEA_LEVEL).max(0) as f32;
         let contour = if self.height % 8 == 0 { 0.055 } else { 0.0 };
         let light = 1.0 + 0.002 * elevation - contour
             + (0.19 * slope).clamp(-0.48, 0.46);
@@ -190,8 +190,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let config = WorldGenConfig::load(root, &registry)?;
     // Use pack IDs so the preview also recognizes newly configured species.
     let trees: Vec<_> = config.tree_blocks().collect();
-    let world =
-        Generator::new(args.seed, voxelith_core::WorldBorder::DEFAULT, config);
+    let world = Generator::new(
+        args.seed,
+        voxelith_core::WorldBorder::DEFAULT_RADIUS,
+        config,
+    );
     let colors: Vec<_> = registry
         .iter()
         .map(|(_, def)| match def.code.as_str() {

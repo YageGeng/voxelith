@@ -2,9 +2,9 @@
   "code": "leaves-oak",
   "solid": true,
   "render": "cutout",
+  "light_opacity": 1,
   "textures": {
     "all": "block/leaves_oak"
   },
-  "tint": {"colormap": "oak"},
-  "behaviors": []
+  "tint": {"colormap": "oak"}
 }

@@ -1,1 +1,1 @@
-{"layers": [{"name": "soil", "block": "b:rock", "thickness": 1}], "grass": {}, "beach": "b:rock", "lakebed": "b:rock", "oceanbed": "b:rock", "ice": "b:rock", "fresh_water": "b:rock", "salt_water": "b:rock"}
+{"layers": [{"name": "soil", "block": "b:rock", "thickness": 1}], "grass": {}, "beach": "b:rock", "lakebed": "b:rock", "oceanbed": "b:rock", "ice": "b:rock", "lake_ice": "b:rock", "snow_layers": ["b:rock", "b:rock", "b:rock", "b:rock", "b:rock", "b:rock", "b:rock", "b:rock"], "fresh_water": "b:rock", "salt_water": "b:rock"}

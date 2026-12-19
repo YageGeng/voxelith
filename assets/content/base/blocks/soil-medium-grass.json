@@ -1,11 +1,12 @@
 {
   "code": "soil-medium-grass",
   "solid": true,
+  "random_rotation": true,
+  "overlay": {"faces": ["sides"], "texture": "block/grass_side_overlay", "tint": true},
   "textures": {
     "all": "block/soil_medium",
     "up": "block/grass_top",
     "sides": "block/grass_side_medium"
   },
-  "tint": {"colormap": "grass", "faces": ["up"]},
-  "behaviors": []
+  "tint": {"colormap": "grass", "faces": ["up"]}
 }

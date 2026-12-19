@@ -24,6 +24,8 @@
   "lakebed": "base:rock",
   "oceanbed": "base:rock",
   "ice": "base:rock",
+  "lake_ice": "base:rock",
+  "snow_layers": ["base:rock", "base:rock", "base:rock", "base:rock", "base:rock", "base:rock", "base:rock", "base:rock"],
   "fresh_water": "base:rock",
   "salt_water": "base:rock"
 }

@@ -5,7 +5,7 @@ use voxelith_core::{
     BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, ChunkStorage, LocalIndex,
     WORLD_HEIGHT,
 };
-use voxelith_worldgen::{Generator, WorldGenConfig, WorldSeed};
+use voxelith_worldgen::{Generator, WorldGenConfig};
 
 struct Terrain(WorldGenConfig);
 
@@ -30,56 +30,24 @@ impl Column {
     }
 }
 
-/// Compare every row with point sampling across independently selected regions.
-#[test]
-fn column_climate_matches_climate_at() {
-    let seed = WorldSeed(7);
-    let world = Generator::new(
-        seed.0,
-        voxelith_core::WorldBorder::DEFAULT,
-        Terrain::load().0,
-    );
-    for i in 0..4 {
-        let column = IVec2::from_array([0, 1].map(|axis| {
-            (seed.hash(i, 0, 0, axis) % 1_800_000) as i32 - 900_000
-        }));
-        let data = world.column_climate(column);
-        let side = voxelith_core::CHUNK_SIZE;
-        let origin = column * side;
-        for (i, (&temperature, &rainfall)) in data
-            .temperature
-            .iter()
-            .zip(data.rainfall.iter())
-            .enumerate()
-        {
-            let sample = world.climate_at(
-                origin.x + i as i32 % side,
-                origin.y + i as i32 / side,
-            );
-            assert_eq!(
-                (temperature, rainfall),
-                (sample.temperature, sample.rainfall)
-            );
-        }
-    }
-}
-
 /// Independent caches and reversed generation order must give identical bytes.
 #[test]
 fn deterministic_columns() {
     let terrain = Terrain::load();
+    // Draw independent test coordinates without exposing internal seed channels.
+    let mut random = voxelith_core::SplitMix64(7);
     let positions: Vec<_> = (0..16)
-        .map(|i| {
-            IVec2::from_array([0, 1].map(|axis| {
-                (WorldSeed(7).hash(i, 0, 0, axis) % 1_800_000) as i32 - 900_000
-            }))
+        .map(|_| {
+            IVec2::from_array(
+                [0, 1].map(|_| (random.draw() % 1_800_000) as i32 - 900_000),
+            )
         })
         .collect();
     thread::scope(|s| {
         let run = |reverse: bool| {
             let world = Generator::new(
                 -123,
-                voxelith_core::WorldBorder::DEFAULT,
+                voxelith_core::WorldBorder::DEFAULT_RADIUS,
                 terrain.0.clone(),
             );
             let mut order = positions.clone();
@@ -104,12 +72,12 @@ fn deterministic_columns() {
 fn below_sea_level_air_becomes_water() {
     let world = Generator::new(
         12,
-        voxelith_core::WorldBorder::DEFAULT,
+        voxelith_core::WorldBorder::DEFAULT_RADIUS,
         Terrain::load().0,
     );
     for p in [IVec2::ZERO, IVec2::new(-17, 23), IVec2::splat(1234)] {
         let col = Column(world.generate_column(p));
-        for y in 0..Generator::SEA_LEVEL {
+        for y in 0..voxelith_core::SEA_LEVEL {
             for x in 0..32 {
                 for z in 0..32 {
                     assert_ne!(col.at(x, y, z), BlockId::AIR);
@@ -131,7 +99,7 @@ fn surface_height_matches_generated_column() {
     let trees: Vec<_> = terrain.0.tree_blocks().collect();
     let world = Generator::new(
         19,
-        voxelith_core::WorldBorder::DEFAULT,
+        voxelith_core::WorldBorder::DEFAULT_RADIUS,
         terrain.0.clone(),
     );
     for p in [IVec2::new(-1, -16), IVec2::splat(17), IVec2::new(1, -938)] {
@@ -199,7 +167,7 @@ impl Survey {
                     scope.spawn(move || {
                         Self::measure(&Generator::new(
                             seed,
-                            voxelith_core::WorldBorder::DEFAULT,
+                            voxelith_core::WorldBorder::DEFAULT_RADIUS,
                             config,
                         ))
                     })
@@ -209,13 +177,14 @@ impl Survey {
         })
     }
 
-    /// Sample a complete 32-square column near the centre of each 128-square
+    /// Sample a complete 32-square column near the centre of each 1024-square
     /// tile. Count all blocks above sea level, including land in coastal chunks.
     fn measure(world: &Generator) -> Self {
         let mut land = 0;
         let mut plains = 0;
-        let axis = (-2048 + 64..2048).step_by(128);
-        let sea = Generator::SEA_LEVEL;
+        // Cover eight continent wavelengths so a single coastal basin cannot dominate.
+        let axis = (-16384 + 512..16384).step_by(1024);
+        let sea = voxelith_core::SEA_LEVEL;
         for z in axis.clone() {
             for x in axis.clone() {
                 let (mut low, mut high) = (WORLD_HEIGHT, 0);
@@ -270,7 +239,7 @@ fn spawn_on_land_above_sea() {
     let salt = registry.id("base:water-salt").unwrap();
     let world = Generator::new(
         1,
-        voxelith_core::WorldBorder::DEFAULT,
+        voxelith_core::WorldBorder::DEFAULT_RADIUS,
         terrain.0.clone(),
     );
     let feet = world.spawn_point();
@@ -281,7 +250,7 @@ fn spawn_on_land_above_sea() {
     assert!(at.length_squared() <= 2048 * 2048);
     let y = world.surface_height(p.x, p.z);
     assert_eq!(p.y, y + 1);
-    assert!(y > Generator::SEA_LEVEL);
+    assert!(y > voxelith_core::SEA_LEVEL);
     let column = Column(world.generate_column(at.div_euclid(IVec2::splat(32))));
     let ground =
         column.at(p.x.rem_euclid(32) as u8, y, p.z.rem_euclid(32) as u8);
@@ -298,10 +267,14 @@ fn spawn_is_deterministic() {
     let terrain = Terrain::load();
     let a = Generator::new(
         7,
-        voxelith_core::WorldBorder::DEFAULT,
+        voxelith_core::WorldBorder::DEFAULT_RADIUS,
         terrain.0.clone(),
     );
-    let b = Generator::new(7, voxelith_core::WorldBorder::DEFAULT, terrain.0);
+    let b = Generator::new(
+        7,
+        voxelith_core::WorldBorder::DEFAULT_RADIUS,
+        terrain.0,
+    );
     let first = a.spawn_point();
     assert_eq!(first, a.spawn_point());
     assert_eq!(first, b.spawn_point());

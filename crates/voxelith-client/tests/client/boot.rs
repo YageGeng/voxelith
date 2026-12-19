@@ -1,0 +1,59 @@
+use super::harness::Harness;
+use bevy::prelude::*;
+use bevy_replicon::prelude::ClientState as ConnectionState;
+use voxelith_client::{ClientState, Motion};
+
+/// Dropping the endpoint must fail both a pending greeting and active play.
+#[test]
+fn client_fails_when_server_stops() {
+    for phase in [ClientState::Connecting, ClientState::Playing] {
+        let Harness(mut app, server) = if phase == ClientState::Connecting {
+            Harness::connect(Harness::layers())
+        } else {
+            let mut session = Harness::new();
+            session.0.update();
+            session
+        };
+        assert_eq!(*app.world().resource::<State<ClientState>>().get(), phase);
+        assert_eq!(
+            *app.world().resource::<State<ConnectionState>>().get(),
+            ConnectionState::Connected
+        );
+        assert!(server.is_some());
+        drop(server);
+        // Drain the endpoint, transition Replicon, then display the failure.
+        for _ in 0..3 {
+            app.update();
+        }
+        let world = app.world_mut();
+        assert_eq!(
+            *world.resource::<State<ClientState>>().get(),
+            ClientState::Failed
+        );
+        assert!(
+            world
+                .query::<&Text>()
+                .single(world)
+                .unwrap()
+                .0
+                .contains("Server stopped")
+        );
+    }
+}
+
+/// The very first rendered transform must already use both saved angles.
+#[test]
+fn orientation_restored_from_welcome() {
+    let Harness(mut app, _peer) =
+        Harness::bundled(Some(vec!["core:air".into()]));
+    app.update();
+    let world = app.world_mut();
+    assert_eq!(world.resource::<Motion>().pose, Harness::POSE);
+    let camera = world
+        .query_filtered::<&Transform, With<Camera3d>>()
+        .single(world)
+        .unwrap();
+    let expected = Quat::from_rotation_y(Harness::POSE.yaw)
+        * Quat::from_rotation_x(Harness::POSE.pitch);
+    assert!(camera.rotation.abs_diff_eq(expected, 1e-6));
+}

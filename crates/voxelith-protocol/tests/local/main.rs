@@ -93,7 +93,8 @@ fn client_message_reaches_server() {
         .resource_mut::<Messages<FromClient<Hello>>>();
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
-    assert_eq!(hello.protocol_version, 3);
+    // Version four negotiates chunk batches.
+    assert_eq!(hello.protocol_version, 4);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -243,11 +244,11 @@ fn targeted_messages_stay_on_their_connection() {
         mut server,
         clients: [mut alice, mut bob],
     } = Harness::connected();
-    alice.world_mut().write_message(PlayerMove {
+    alice.world_mut().write_message(PlayerMove(PlayerPose {
         position: DVec3::X,
         yaw: 0.0,
         pitch: 0.0,
-    });
+    }));
     alice.update();
     server.update();
     let movement = server
@@ -275,11 +276,11 @@ fn rejection_survives_concurrent_client_send() {
     let (mut server, mut client, entity) = Harness::pair();
     // Interleave the server tick between the two client packet systems.
     client.world_mut().run_schedule(PreUpdate);
-    client.world_mut().write_message(PlayerMove {
+    client.world_mut().write_message(PlayerMove(PlayerPose {
         position: DVec3::ZERO,
         yaw: 0.0,
         pitch: 0.0,
-    });
+    }));
     server.world_mut().write_message(ToClients {
         targets: SendTargets::Single(entity.into()),
         message: Rejected {
@@ -328,6 +329,8 @@ fn protocol_delivery_guarantees() {
         registry.server_message_channel::<ColumnClimate>(),
         registry.server_message_channel::<ChunkData>(),
         registry.server_message_channel::<ChunkUnload>(),
+        // Seasonal writes require the same delivery guarantee as player edits.
+        registry.server_message_channel::<BlockBatch>(),
         registry.server_message_channel::<BlockChanged>(),
         registry.server_message_channel::<Correction>(),
     ] {
@@ -350,4 +353,36 @@ fn player_geometry_uses_feet() {
     assert!(bounds.min.abs_diff_eq(DVec3::new(0.7, 2., 2.7), 1e-6));
     assert!(bounds.max.abs_diff_eq(DVec3::new(1.3, 3.8, 3.3), 1e-6));
     assert!(pose.eye().abs_diff_eq(DVec3::new(1., 3.62, 3.), 1e-6));
+}
+
+/// Reject bad session rates and out-of-range cells before Bevy delivers messages.
+#[test]
+fn invalid_wire_values_fail_deserialization() {
+    use voxelith_climate::CalendarConfig;
+    use voxelith_core::{BlockId, CELL_COUNT, ChunkPos, LocalIndex};
+    for calendar in [
+        CalendarConfig {
+            days_per_month: 0,
+            ..default()
+        },
+        CalendarConfig {
+            minutes_per_day: f64::NAN,
+            ..default()
+        },
+    ] {
+        let bytes = postcard::to_allocvec(&calendar).unwrap();
+        postcard::from_bytes::<CalendarConfig>(&bytes).unwrap_err();
+    }
+    for (raw, valid) in [
+        ((CELL_COUNT - 1) as u16, true),
+        (CELL_COUNT as u16, false),
+        (u16::MAX, false),
+    ] {
+        let batch = BlockBatch {
+            chunk: ChunkPos(IVec3::ZERO),
+            changes: vec![(LocalIndex(raw), BlockId::AIR)],
+        };
+        let bytes = postcard::to_allocvec(&batch).unwrap();
+        assert_eq!(postcard::from_bytes::<BlockBatch>(&bytes).is_ok(), valid);
+    }
 }

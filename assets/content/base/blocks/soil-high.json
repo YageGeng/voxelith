@@ -1,8 +1,8 @@
 {
   "code": "soil-high",
   "solid": true,
+  "random_rotation": true,
   "textures": {
     "all": "block/soil_high"
-  },
-  "behaviors": []
+  }
 }

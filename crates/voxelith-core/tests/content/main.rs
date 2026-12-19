@@ -4,14 +4,35 @@ mod colormap;
 use std::path::Path;
 
 use voxelith_core::{
-    BlockId, BlockRegistry, ChunkStorage, CodecError, ContentError, Face,
-    LocalIndex, RenderLayer,
+    Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, Chunk, ChunkStorage,
+    CodecError, ContentError, Face, LocalIndex, RenderLayer, ShapeBox,
+    TintSample,
 };
 
 /// Resolve both shipped and intentionally invalid packs from this crate.
 struct Fixtures;
 
 impl Fixtures {
+    /// Exercise union tests through the same validated decoder as content packs.
+    fn shape(parts: &[ShapeBox]) -> BlockShape {
+        let boxes: Vec<_> = parts
+            .iter()
+            .map(|part| [part.min, part.max].concat())
+            .collect();
+        serde_json::from_value(serde_json::json!({ "boxes": boxes }))
+            .expect("valid shape fixture")
+    }
+
+    /// Create an isolated pack for testing invalid definitions without editing assets.
+    fn pack() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("temporary content root");
+        let pack = dir.path().join("test");
+        std::fs::create_dir(&pack).expect("create test pack");
+        std::fs::write(pack.join("pack.json"), r#"{"id":"test"}"#)
+            .expect("write pack metadata");
+        dir
+    }
+
     /// Load the shipped pack independently of the caller's working directory.
     fn base() -> BlockRegistry {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
@@ -35,7 +56,7 @@ impl Fixtures {
 #[test]
 fn loads_base_pack() {
     let reg = Fixtures::base();
-    assert_eq!(reg.len(), 28);
+    assert_eq!(reg.len(), 39);
     assert_eq!(
         reg.codes(),
         [
@@ -47,6 +68,7 @@ fn loads_base_pack() {
             "base:granite",
             "base:gravel",
             "base:ice",
+            "base:lake-ice",
             "base:leaves-birch",
             "base:leaves-oak",
             "base:leaves-pine",
@@ -57,8 +79,18 @@ fn loads_base_pack() {
             "base:planks",
             "base:sand",
             "base:sandstone",
+            "base:slab-cobblestone",
+            "base:slab-planks",
             "base:slate",
             "base:snow",
+            "base:snow-layer-1",
+            "base:snow-layer-2",
+            "base:snow-layer-3",
+            "base:snow-layer-4",
+            "base:snow-layer-5",
+            "base:snow-layer-6",
+            "base:snow-layer-7",
+            "base:snow-layer-8",
             "base:soil-high",
             "base:soil-high-grass",
             "base:soil-low",
@@ -90,16 +122,42 @@ fn loads_base_pack() {
         grass.textures[Face::North as usize].ends_with("grass_side_medium.png")
     );
     assert!(grass.textures[Face::Down as usize].ends_with("soil_medium.png"));
-    // The shipped pack carries one colormap per canopy family.
-    assert_eq!(reg.colormaps().len(), 4);
+    // Water adds an annual map alongside the four vegetation maps.
+    assert_eq!(reg.colormaps().len(), 5);
     let leaves = reg.def(reg.id("base:leaves-oak").unwrap()).unwrap();
     assert!(leaves.tint.is_some());
     let tint = grass.tint.expect("grass tint");
     // Grass tint covers only the up face; side faces keep their own texture.
     assert_eq!(tint.faces, Face::ALL.map(|face| face == Face::Up));
+    // Snow layers are replaceable, span the full footprint and grow evenly.
+    for n in 1..=8_u8 {
+        let code = format!("base:snow-layer-{n}");
+        let layer = reg.def(reg.id(&code).unwrap()).unwrap();
+        assert!(layer.replaceable, "{code}");
+        assert_eq!(
+            layer.shape.boxes(),
+            [ShapeBox {
+                min: [0; 3],
+                max: [16, 2 * n, 16]
+            }],
+            "{code}"
+        );
+    }
+    let layer3 = reg.def(reg.id("base:snow-layer-3").unwrap()).unwrap();
+    assert_eq!(
+        layer3.shape.boxes(),
+        [ShapeBox {
+            min: [0; 3],
+            max: [16, 6, 16]
+        }]
+    );
+    let layer8 = reg.def(reg.id("base:snow-layer-8").unwrap()).unwrap();
+    assert!(layer8.shape.is_full());
+    let slab = reg.def(reg.id("base:slab-planks").unwrap()).unwrap();
+    assert!(!slab.shape.is_full());
 }
 
-/// Existing packs omit both fields and must retain ordinary stone behavior.
+/// Omitted layer and fluid fields default to ordinary stone.
 #[test]
 fn render_and_fluid_default() {
     let registry = Fixtures::base();
@@ -114,7 +172,8 @@ fn explicit_layers_and_fluid_load() {
     // Share the layered pack with the face tint tests.
     let registry = Fixtures::load("layers").unwrap();
     let water = registry.def(registry.id("test:water").unwrap()).unwrap();
-    assert_eq!(water.render, RenderLayer::Translucent);
+    // The fluid flag takes precedence over the legacy translucent hint.
+    assert_eq!(water.render, RenderLayer::Fluid);
     assert!(water.fluid && !water.solid);
     let leaves = registry.def(registry.id("test:leaves").unwrap()).unwrap();
     assert_eq!(leaves.render, RenderLayer::Cutout);
@@ -142,19 +201,16 @@ fn duplicate_code_rejected() {
 fn missing_texture_rejected() {
     assert!(matches!(
         Fixtures::error("missing_texture"),
-        ContentError::MissingTexture { block, texture }
-            if block == "test:rock" && texture == "block/stone"
+        ContentError::MissingTexture { file,face:Face::Up,texture:Some(texture) }
+            if file.ends_with("blocks/rock.json") && texture=="block/stone"
     ));
 }
 
-/// A named behavior must be registered before a pack can use it.
+/// A missing assignment must identify the face without inventing a PNG name.
 #[test]
-fn unknown_behavior_rejected() {
-    assert!(matches!(
-        Fixtures::error("unknown_behavior"),
-        ContentError::UnknownBehavior { block, name }
-            if block == "test:rock" && name == "fall"
-    ));
+fn missing_face_rejected() {
+    assert!(matches!(Fixtures::error("missing_face"),
+        ContentError::MissingTexture{file,face:Face::Down,texture:None} if file.ends_with("blocks/rock.json")));
 }
 
 /// Nested schema errors must identify both the file and the misspelled key.
@@ -207,28 +263,42 @@ fn saved_chunk_roundtrip() {
     let mut mixed = uniform.clone();
     mixed.set(LocalIndex(32767), BlockId::AIR);
     // Widened chunks keep their width even when only two types remain.
-    let wide = |bits, count, shift| {
-        let mut words = vec![0; count];
+    let wide = |bits: u8, count, shift| {
+        let mut words = vec![0u64; count];
         words[count - 1] = 1_u64 << shift;
-        ChunkStorage::Paletted {
-            palette: vec![granite, BlockId::AIR],
+        // Use a wire fixture to build valid wider storage without exposing its fields.
+        let bytes = postcard::to_allocvec(&(
+            1u8,
+            [granite, BlockId::AIR].as_slice(),
             bits,
             words,
-        }
+        ))
+        .unwrap();
+        postcard::from_bytes::<ChunkStorage>(&bytes).unwrap()
     };
     for storage in [uniform, mixed, wide(8, 4096, 56), wide(16, 8192, 48)] {
-        let bytes = storage.to_saved_bytes(&reg);
+        // Format four keeps local offsets independent of registry ordering.
+        let mut chunk = Chunk::from(storage.clone());
+        std::sync::Arc::make_mut(&mut chunk.env_offsets).insert(
+            LocalIndex(42),
+            voxelith_core::EnvOffset {
+                snow: 1.5,
+                ice: 12.,
+                year: 17,
+            },
+        );
+        let bytes = chunk.to_saved_bytes(&reg);
         assert_eq!(
-            ChunkStorage::from_saved_bytes(&bytes, &reg).unwrap(),
+            *Chunk::from_saved_bytes(&bytes, &reg).unwrap().storage,
             storage
         );
-        let restored =
-            ChunkStorage::from_saved_bytes(&bytes, &reversed).unwrap();
+        let restored = Chunk::from_saved_bytes(&bytes, &reversed).unwrap();
+        assert_eq!(restored.env_offsets, chunk.env_offsets);
         assert_eq!(
             restored.get(LocalIndex(0)),
             reversed.id("base:granite").unwrap()
         );
-        assert!(matches!(ChunkStorage::from_saved_bytes(&bytes, &partial),
+        assert!(matches!(Chunk::from_saved_bytes(&bytes, &partial),
             Err(CodecError::UnknownCode(code)) if code == "base:granite"));
     }
 }
@@ -237,36 +307,352 @@ fn saved_chunk_roundtrip() {
 #[test]
 fn corrupt_saved_chunk_rejected() {
     let reg = Fixtures::base();
-    let packed = |bits, palette, words| ChunkStorage::Paletted {
-        palette,
-        bits,
-        words,
-    };
-    let air = BlockId(0);
-    let mut invalid_last = vec![0; 2048];
+    let mut invalid_last = vec![0u64; 2048];
     invalid_last[2047] = 1 << 60;
-    for storage in [
-        packed(0, vec![air], vec![]),
-        // This length counts two-bit entries in u64 words, independent of grid area.
-        packed(
-            2,
-            vec![air],
-            vec![0; voxelith_core::CELL_COUNT * 2 / u64::BITS as usize],
-        ),
-        packed(64, vec![air], vec![0; voxelith_core::CELL_COUNT]),
-        packed(4, vec![air], vec![0; 2047]),
-        packed(4, vec![air], vec![0; 2049]),
-        packed(4, vec![air], invalid_last),
-        packed(4, vec![], vec![0; 2048]),
-        packed(4, vec![air; 17], vec![0; 2048]),
-        packed(4, vec![BlockId(1)], vec![0; 2048]),
-        ChunkStorage::Uniform(BlockId(1)),
+    for (bits, count, words) in [
+        (0u8, 1, vec![]),
+        (2, 1, vec![0; 1024]),
+        (64, 1, vec![0; voxelith_core::CELL_COUNT]),
+        (4, 1, vec![0; 2047]),
+        (4, 1, vec![0; 2049]),
+        (4, 1, invalid_last),
+        (4, 0, vec![0; 2048]),
+        (4, 17, vec![0; 2048]),
+        (4, 2, vec![0; 2048]),
     ] {
-        let bytes =
-            postcard::to_allocvec(&(vec!["core:air"], storage)).unwrap();
+        // Both formats use the same structural checks, with different palette types.
+        let wire = postcard::to_allocvec(&(
+            1u8,
+            vec![BlockId::AIR; count],
+            bits,
+            &words,
+        ))
+        .unwrap();
+        postcard::from_bytes::<ChunkStorage>(&wire).unwrap_err();
+        let bytes = postcard::to_allocvec(&(
+            1u8,
+            vec!["core:air"; count],
+            bits,
+            words,
+            0u8,
+        ))
+        .unwrap();
         assert!(matches!(
-            ChunkStorage::from_saved_bytes(&bytes, &reg),
+            Chunk::from_saved_bytes(&bytes, &reg),
             Err(CodecError::Corrupt(_))
         ));
     }
+    let bytes = postcard::to_allocvec(&(
+        0u8,
+        "core:air",
+        vec![(u16::MAX, voxelith_core::EnvOffset::default())],
+    ))
+    .unwrap();
+    assert!(matches!(
+        Chunk::from_saved_bytes(&bytes, &reg),
+        Err(CodecError::Decode(_))
+    ));
+}
+
+/// An omitted shape defaults to one unit collision box.
+#[test]
+fn shape_default_cube() {
+    let reg = Fixtures::base();
+    let shape = &reg.def(reg.id("base:bricks").unwrap()).unwrap().shape;
+    assert_eq!(shape, &BlockShape::Cube);
+    assert_eq!(shape.boxes(), &[ShapeBox::FULL]);
+    assert!(shape.is_full());
+}
+
+/// Convert sixteenths directly to world coordinates and ignore non-solids.
+#[test]
+fn slab_shape_loads() {
+    let reg = Fixtures::load("layers").unwrap();
+    let id = reg.id("test:slab").unwrap();
+    let def = reg.def(id).unwrap();
+    assert!(def.replaceable);
+    assert!(!def.shape.is_full());
+    assert_eq!(
+        def.shape.boxes(),
+        &[ShapeBox {
+            min: [0; 3],
+            max: [16, 8, 16]
+        }]
+    );
+    let pos = BlockPos(glam::ivec3(-29_000_000, 5, 4));
+    let mut out = Vec::new();
+    reg.collision_boxes(id, pos, &mut out);
+    reg.collision_boxes(reg.id("test:water").unwrap(), pos, &mut out);
+    let min = pos.0.as_dvec3();
+    assert_eq!(
+        out,
+        [Aabb {
+            min,
+            max: min + glam::dvec3(1., 0.5, 1.)
+        }]
+    );
+}
+
+/// Reject degenerate, out-of-cell and excessive boxes with pack context.
+#[test]
+fn box_bounds_validated() {
+    for name in ["flat", "oversize", "too_many"] {
+        let error = Fixtures::error(name).to_string();
+        assert!(
+            error.contains(&format!("blocks/{name}.json"))
+                && error.contains("shape.boxes"),
+            "{error}"
+        );
+    }
+}
+
+/// Overlapping boxes can fill a cell, but duplicate volume cannot fill a gap.
+#[test]
+fn full_boxes_equivalent_to_cube() {
+    let reg = Fixtures::load("layers").unwrap();
+    let full = reg.def(reg.id("test:full").unwrap()).unwrap();
+    assert_eq!(full.shape, BlockShape::Cube);
+    assert!(Fixtures::shape(&[ShapeBox::FULL]).is_full());
+    let slab = ShapeBox {
+        min: [0; 3],
+        max: [16, 8, 16],
+    };
+    assert!(!Fixtures::shape(&[slab, slab]).is_full());
+}
+
+/// Ordinary blocks must remain protected from replacement by default.
+#[test]
+fn replaceable_defaults_false() {
+    let reg = Fixtures::base();
+    assert!(!reg.def(reg.id("base:bricks").unwrap()).unwrap().replaceable);
+}
+
+/// Resolve opacity from geometry and render layer unless the pack overrides it.
+#[test]
+fn light_opacity_defaults_and_bounds() {
+    let reg = Fixtures::base();
+    for (name, expected) in [
+        ("andesite", 15),
+        ("leaves-oak", 1),
+        ("leaves-pine", 1),
+        ("leaves-birch", 1),
+        ("water-fresh", 1),
+        ("water-salt", 1),
+        ("slab-planks", 0),
+        ("snow-layer-3", 0),
+        ("snow-layer-8", 15),
+    ] {
+        let id = reg.id(&format!("base:{name}")).unwrap();
+        assert_eq!(reg.def(id).unwrap().light_opacity, expected, "{name}");
+    }
+    // Air has no pack definition, but ID zero retains its built-in entry.
+    assert!(reg.id("base:air").is_none());
+    assert_eq!(reg.def(BlockId::AIR).unwrap().light_opacity, 0);
+    let layers = Fixtures::load("layers").unwrap();
+    for code in ["test:leaves", "test:water"] {
+        let def = layers.def(layers.id(code).unwrap()).unwrap();
+        assert_eq!(def.light_opacity, 0, "{code}");
+    }
+    let error = Fixtures::error("invalid_opacity").to_string();
+    assert!(
+        error.contains("blocks/rock.json") && error.contains("light_opacity"),
+        "{error}"
+    );
+}
+
+/// Rotate only the selected materials and tint only the grass fringe on sides.
+#[test]
+fn random_rotation_and_overlay_parse() {
+    let reg = Fixtures::base();
+    for (_, def) in reg.iter() {
+        let grass = matches!(
+            def.code.as_str(),
+            "base:soil-low-grass"
+                | "base:soil-medium-grass"
+                | "base:soil-high-grass"
+        );
+        let rotates = grass
+            || matches!(
+                def.code.as_str(),
+                "base:soil-medium" | "base:soil-high" | "base:sand"
+            );
+        assert_eq!(def.random_rotation, rotates, "{}", def.code);
+        assert_eq!(def.overlay.is_some(), grass, "{}", def.code);
+        if let Some(overlay) = &def.overlay {
+            assert_eq!(overlay.faces, [false, false, true, true, true, true]);
+            assert!(overlay.texture.ends_with("block/grass_side_overlay.png"));
+            assert!(overlay.texture.is_file());
+            assert!(overlay.tint);
+        }
+    }
+}
+
+/// Only a completely covered boundary blocks light, even for a union of boxes.
+#[test]
+fn covered_faces_of_slab_and_snow_layer() {
+    let reg = Fixtures::base();
+    let down = 1 << Face::Down as u8;
+    for code in ["base:slab-planks", "base:snow-layer-3"] {
+        let def = reg.def(reg.id(code).unwrap()).unwrap();
+        assert_eq!(def.shape.covered_faces(), down, "{code}");
+    }
+    assert_eq!(BlockShape::Cube.covered_faces(), 0b11_1111);
+    let left = ShapeBox {
+        min: [0; 3],
+        max: [8, 8, 16],
+    };
+    let right = ShapeBox {
+        min: [8, 0, 0],
+        max: [16, 8, 16],
+    };
+    assert_eq!(Fixtures::shape(&[left, right]).covered_faces(), down);
+    assert_eq!(Fixtures::shape(&[left, left]).covered_faces(), 0);
+    // Check the sign and projection axes of all six boundary planes.
+    for face in Face::ALL {
+        let mut slice = ShapeBox::FULL;
+        for (axis, step) in face.normal().to_array().into_iter().enumerate() {
+            match step {
+                1 => slice.min[axis] = 15,
+                -1 => slice.max[axis] = 1,
+                _ => {},
+            }
+        }
+        assert_eq!(Fixtures::shape(&[slice]).covered_faces(), 1 << face as u8);
+    }
+}
+
+/// Water clamps and interpolates in linear RGB independently of weather and season.
+#[test]
+fn temperature_stops_colormap() {
+    let registry = Fixtures::base();
+    let water = registry
+        .def(registry.id("base:water-fresh").unwrap())
+        .unwrap();
+    let map =
+        &registry.colormaps()[usize::from(water.tint.unwrap().colormap.0)];
+    // All four reference colors are above the linear segment of the sRGB curve.
+    let linear = |rgb: [u8; 3]| {
+        glam::Vec3::from(
+            rgb.map(|v| ((f32::from(v) / 255. + 0.055) / 1.055).powf(2.4)),
+        )
+    };
+    for (mean, expected) in [
+        (-10., linear([0x39, 0x38, 0xc9])),
+        (40., linear([0x43, 0xd5, 0xee])),
+        (
+            17.,
+            (linear([0x3f, 0x76, 0xe4]) + linear([0x45, 0xad, 0xf2])) * 0.5,
+        ),
+    ] {
+        let mut sample = TintSample::builder()
+            .mean_temperature(mean)
+            .rainfall(0.)
+            .season(map.season_at(0.))
+            .seasonal_temperature(-20.)
+            .build();
+        let winter = map.sample_with(sample);
+        assert!(glam::Vec3::from(winter).abs_diff_eq(expected, 1e-6));
+        sample.season = map.season_at(0.5);
+        sample.rainfall = 1.;
+        sample.seasonal_temperature = 25.;
+        assert_eq!(map.sample_with(sample), winter);
+    }
+}
+
+/// Reject incomplete or unordered interpolation intervals at the source file.
+#[test]
+fn temperature_stops_validation() {
+    let dir = Fixtures::pack();
+    let maps = dir.path().join("test/colormaps");
+    std::fs::create_dir(&maps).unwrap();
+    for temps in [vec![12, 5], vec![12, 12], vec![12], vec![]] {
+        let stops: Vec<_> = temps.iter().map(|t| (t, "#112233")).collect();
+        let json = serde_json::json!({"temperature_stops": stops});
+        std::fs::write(maps.join("bad.json"), json.to_string()).unwrap();
+        let error = BlockRegistry::load(dir.path()).unwrap_err().to_string();
+        assert!(
+            error.contains("bad.json") && error.contains("temperature_stops"),
+            "{error}"
+        );
+    }
+}
+
+/// A second fluid cannot replace the shared strip, even on just one face.
+#[test]
+fn fluids_share_one_texture() {
+    let registry = Fixtures::base();
+    for (_, fluid) in registry.iter().filter(|(_, def)| def.fluid) {
+        assert!(
+            fluid
+                .textures
+                .iter()
+                .all(|p| p.ends_with("block/water_still.png"))
+        );
+    }
+    let dir = Fixtures::pack();
+    let pack = dir.path().join("test");
+    std::fs::create_dir(pack.join("blocks")).unwrap();
+    std::fs::create_dir(pack.join("textures")).unwrap();
+    for name in ["a", "b"] {
+        std::fs::write(pack.join(format!("textures/{name}.png")), []).unwrap();
+        let block = serde_json::json!({
+            "code": name, "solid": false, "fluid": true,
+            "textures": {"all": name}
+        });
+        std::fs::write(
+            pack.join(format!("blocks/{name}.json")),
+            block.to_string(),
+        )
+        .unwrap();
+    }
+    let error = BlockRegistry::load(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("b.json") && error.contains("textures.all"),
+        "{error}"
+    );
+    let override_face = serde_json::json!({
+        "code": "b", "solid": false, "fluid": true,
+        "textures": {"all": "a", "west": "b"}
+    });
+    std::fs::write(pack.join("blocks/b.json"), override_face.to_string())
+        .unwrap();
+    let error = BlockRegistry::load(dir.path()).unwrap_err().to_string();
+    assert!(
+        error.contains("b.json") && error.contains("textures.west"),
+        "{error}"
+    );
+}
+
+/// Fresh and salt water share the same annual map on all six faces.
+#[test]
+fn water_blocks_tinted_by_water_colormap() {
+    let registry = Fixtures::base();
+    let [fresh, salt] = ["base:water-fresh", "base:water-salt"].map(|code| {
+        let block = registry.def(registry.id(code).unwrap()).unwrap();
+        assert!(block.fluid);
+        let tint = block.tint.unwrap();
+        assert_eq!(tint.faces, [true; 6]);
+        // Sample the annual map through its public API instead of matching its storage.
+        let map = &registry.colormaps()[usize::from(tint.colormap.0)];
+        assert_eq!(
+            map.sample_with(
+                TintSample::builder()
+                    .season(Default::default())
+                    .mean_temperature(12.)
+                    .rainfall(0.)
+                    .seasonal_temperature(-10.)
+                    .build()
+            ),
+            map.sample_with(
+                TintSample::builder()
+                    .season(Default::default())
+                    .mean_temperature(12.)
+                    .rainfall(1.)
+                    .seasonal_temperature(25.)
+                    .build()
+            )
+        );
+        tint.colormap
+    });
+    assert_eq!(fresh, salt);
 }

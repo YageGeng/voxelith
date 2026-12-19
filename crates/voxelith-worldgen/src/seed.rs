@@ -2,41 +2,33 @@ use noise::{NoiseFn, OpenSimplex};
 
 /// Stateless source for independently addressable terrain channels.
 #[derive(Debug, Copy, Clone)]
-pub struct WorldSeed(pub i64);
+pub(crate) struct WorldSeed(pub(crate) i64);
 
 impl WorldSeed {
-    // Noise tables use the high half of the ID space. Strip the domain bit
-    // when seeding OpenSimplex to preserve the original world format.
-    const NOISE: u32 = 1 << 31;
-    pub(crate) const TEMPERATURE: u32 = Self::NOISE;
-    pub(crate) const RAINFALL: u32 = Self::NOISE + 1;
-    pub(crate) const FOREST: u32 = Self::NOISE + 2;
-    pub(crate) const LANDFORM_WARP: [u32; 2] =
-        [Self::NOISE + 3, Self::NOISE + 4];
-    pub(crate) const OCEAN_WARP: [u32; 2] = [Self::NOISE + 5, Self::NOISE + 6];
-    pub(crate) const CONTINENTS: [u32; 6] = [
-        Self::NOISE + 9,
-        Self::NOISE + 11,
-        Self::NOISE + 12,
-        Self::NOISE + 13,
-        Self::NOISE + 14,
-        Self::NOISE + 15,
-    ];
-    pub(crate) const DENSITY: u32 = Self::NOISE + 16; // One per octave.
-    pub(crate) const STRATA: u32 = Self::NOISE + 256; // One per bed.
-
-    // Coordinate draws use the low half. Shape draws run on a derived tree seed.
-    pub(crate) const TRUNK: u32 = 0;
-    pub(crate) const CROWN: u32 = 1;
-    pub(crate) const CLIMATE_JITTER: [u32; 2] = [7, 8];
-    pub(crate) const LANDFORM: u32 = 10;
-    pub(crate) const SITE: [u32; 2] = [32, 33];
-    pub(crate) const TREE_JITTER: [u32; 2] = [40, 41];
-    pub(crate) const TREE_DENSITY: u32 = 42;
-    pub(crate) const SPECIES: u32 = 43;
-    pub(crate) const TREE_SEED: u32 = 44;
-    // Runtime weather uses a separate draw from the static terrain fields.
-    pub(crate) const CLIMATE: u32 = 45;
+    // Coordinate draws and noise tables share one dense channel space.
+    // Group weather and overlay channels before landform and tree draws.
+    pub(crate) const CLIMATE: u32 = 0;
+    pub(crate) const CLIMATE_JITTER: [u32; 2] = [1, 2];
+    pub(crate) const SNOW_JITTER: u32 = 3;
+    pub(crate) const ICE_JITTER: u32 = 4;
+    pub(crate) const LANDFORM: u32 = 5;
+    pub(crate) const SITE: [u32; 2] = [6, 7];
+    pub(crate) const TREE_JITTER: [u32; 2] = [8, 9];
+    pub(crate) const TREE_DENSITY: u32 = 10;
+    pub(crate) const SPECIES: u32 = 11;
+    pub(crate) const TREE_SEED: u32 = 12;
+    pub(crate) const TRUNK: u32 = 13;
+    pub(crate) const CROWN: u32 = 14;
+    pub(crate) const TEMPERATURE: u32 = 15;
+    pub(crate) const RAINFALL: u32 = 16;
+    pub(crate) const FOREST: u32 = 17;
+    pub(crate) const LANDFORM_WARP: [u32; 2] = [18, 19];
+    pub(crate) const OCEAN_WARP: [u32; 2] = [20, 21];
+    pub(crate) const CONTINENTS: [u32; 6] = [22, 23, 24, 25, 26, 27];
+    pub(crate) const DENSITY: u32 = 28;
+    // The unbounded list of rock beds follows the fixed octave range.
+    pub(crate) const STRATA: u32 =
+        Self::DENSITY + crate::Landform::OCTAVES as u32;
 
     /// Draw an eligible index in pack order, retaining the last for rounding ties.
     pub(crate) fn weighted_pick(
@@ -60,7 +52,7 @@ impl WorldSeed {
     }
 
     /// Mix each coordinate in order with the SplitMix64 finalizer.
-    pub fn hash(&self, x: i64, y: i64, z: i64, channel: u32) -> u64 {
+    pub(crate) fn hash(&self, x: i64, y: i64, z: i64, channel: u32) -> u64 {
         // Mix the seed separately so equal changes to seed and X cannot cancel.
         let mut state = 0_u64;
         for word in [
@@ -70,25 +62,20 @@ impl WorldSeed {
             z.cast_unsigned(),
             u64::from(channel),
         ] {
-            // Add a Weyl increment so zero fields also advance the state.
-            state = (state ^ word).wrapping_add(0x9e37_79b9_7f4a_7c15);
-            state = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            state = (state ^ (state >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            state ^= state >> 31;
+            // Terrain feeds back the mixed output, unlike sequential weather draws.
+            state = voxelith_core::SplitMix64(state ^ word).draw();
         }
         state
     }
 
     /// Use exactly 53 random bits so rounding cannot produce the endpoint 1.0.
-    pub fn unit(&self, x: i64, y: i64, z: i64, channel: u32) -> f64 {
+    pub(crate) fn unit(&self, x: i64, y: i64, z: i64, channel: u32) -> f64 {
         (self.hash(x, y, z, channel) >> 11) as f64 / (1_u64 << 53) as f64
     }
 
     /// Derive a fixed OpenSimplex seed independent of sampling coordinates.
     fn noise_seed(&self, channel: u32) -> u32 {
-        // Reject accidental use of a coordinate channel at the table boundary.
-        let index = channel.checked_sub(Self::NOISE).expect("noise channel");
-        self.hash(0, 0, 0, index) as u32
+        self.hash(0, 0, 0, channel) as u32
     }
 }
 
