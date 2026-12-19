@@ -1,0 +1,8 @@
+{
+  "code": "andesite",
+  "solid": true,
+  "textures": {
+    "all": "block/andesite"
+  },
+  "behaviors": []
+}

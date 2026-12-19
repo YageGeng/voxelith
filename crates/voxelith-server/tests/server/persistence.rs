@@ -3,22 +3,31 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bevy::prelude::*;
-use voxelith_core::{BlockId, BlockPos, ChunkPos};
+use bevy::{math::DVec3, prelude::*};
+use voxelith_core::{BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, ChunkPos};
 use voxelith_protocol::*;
-use voxelith_server::{ChunkMap, ServerError, ServerHandle, WorldSave};
+use voxelith_server::{
+    ChunkMap, ServerError, ServerHandle, ServerPlugin, WorldSave,
+};
 
 use super::harness::{Harness, Inbox, TestWorld};
 
 impl Harness {
-    const TARGET: BlockPos = BlockPos(IVec3::new(2, 64, 0));
+    // Count fixed steps from the same durations used by the production timer.
+    const AUTOSAVE_TICKS: usize = ServerPlugin::AUTOSAVE
+        .as_nanos()
+        .div_ceil(ServerPlugin::TICK.as_nanos())
+        as usize;
 
     /// Wait for an acknowledged edit before triggering a save boundary.
     fn edit_spawn(&mut self) {
+        let pos = Self::target(self.spawn);
+        // The target can contain leaves even when the body is clear.
+        self.stamp(pos, BlockId::AIR);
         self.send(
             0,
             EditBlock {
-                pos: Self::TARGET,
+                pos,
                 action: EditAction::Place(BlockId(1)),
             },
         );
@@ -26,7 +35,7 @@ impl Harness {
         assert_eq!(
             self.received::<BlockChanged>(0),
             [BlockChanged {
-                pos: Self::TARGET,
+                pos,
                 block: BlockId(1)
             }]
         );
@@ -38,7 +47,7 @@ impl Harness {
         self.clients.clear();
         // The manual harness has no ServerHandle to join the departure batch.
         let player = self.save.0.world_dir.join("players/Player0.json");
-        let chunk = self.save.0.world_dir.join("chunks/0_2_0.bin");
+        let chunk = self.save.chunk_path(Self::target(self.spawn).chunk());
         self.pump_until(
             |_| player.is_file() && (!edited || chunk.is_file()),
             300,
@@ -46,44 +55,94 @@ impl Harness {
         drop(self.server);
         let mut h = Self::open(self.save, 1);
         h.hello(0, PROTOCOL_VERSION);
-        h.pump_until(|h| h.received::<ChunkData>(0).len() == 108, 300);
+        let expected = Self::chunks_for(h.save.0.view_radius);
+        h.pump_until(|h| h.received::<ChunkData>(0).len() == expected, 300);
         h
     }
 
+    /// Move the authoritative pose beyond the retention ring, then return to reload.
+    fn round_trip(&mut self) {
+        // Isolate interest changes from travel over hills and through trees.
+        let target = Self::target(self.spawn).chunk();
+        for offset in [3 * CHUNK_SIZE, 0] {
+            let world = self.server.world_mut();
+            world
+                .query::<&mut PlayerPose>()
+                .single_mut(world)
+                .expect("single active player")
+                .position = self.spawn + DVec3::Z * f64::from(offset);
+            self.pump(2);
+            if offset != 0 {
+                // Every sibling must leave memory before comparing regenerated layers.
+                let chunks = &self.server.world().resource::<ChunkMap>().0;
+                assert!(chunks.keys().all(|pos| pos.0.xz() != target.0.xz()));
+            }
+        }
+        self.pump_until(
+            |h| {
+                h.received::<ChunkData>(0)
+                    .iter()
+                    .filter(|c| c.pos == target)
+                    .count()
+                    == 2
+            },
+            500,
+        );
+    }
+
     /// Drive a real client while the server ticks independently of this test.
-    fn threaded_edit(save: &TestWorld) -> (ServerHandle, App) {
+    fn threaded_edit(
+        save: &TestWorld,
+    ) -> (ServerHandle, App, std::path::PathBuf) {
         let (server, client) = LocalTransport::pair();
         let handle =
             ServerHandle::spawn(save.0.clone(), server).expect("spawn");
         let mut client = Self::client(client);
+        let registry =
+            BlockRegistry::load(&save.0.content_root).expect("base pack");
         let start = Instant::now();
         let mut sent = false;
         loop {
             client.update();
-            if !client
-                .world()
-                .resource::<Inbox<BlockChanged>>()
-                .0
-                .is_empty()
+            assert!(start.elapsed() < Duration::from_secs(15), "no edit reply");
+            if let Some(welcome) =
+                client.world().resource::<Inbox<Welcome>>().0.first()
             {
-                return (handle, client);
-            }
-            assert!(start.elapsed() < Duration::from_secs(10), "no edit reply");
-            if client
-                .world()
-                .resource::<Inbox<ChunkData>>()
-                .0
-                .iter()
-                .any(|c| c.pos == Self::TARGET.chunk())
-            {
-                if !sent {
-                    client.world_mut().write_message(EditBlock {
-                        pos: Self::TARGET,
-                        action: EditAction::Place(BlockId(1)),
-                    });
+                // Use the same coordinate as the manual harness on the live server.
+                let pos = Self::target(welcome.spawn);
+                if !client
+                    .world()
+                    .resource::<Inbox<BlockChanged>>()
+                    .0
+                    .is_empty()
+                {
+                    let path = save.chunk_path(pos.chunk());
+                    return (handle, client, path);
+                }
+                if !sent
+                    && let Some(chunk) = client
+                        .world()
+                        .resource::<Inbox<ChunkData>>()
+                        .0
+                        .iter()
+                        .find(|c| c.pos == pos.chunk())
+                {
+                    // The threaded app owns its map, so choose a valid edit from its snapshot.
+                    let current = chunk.storage.get(pos.local());
+                    let action = if current == BlockId::AIR
+                        || registry
+                            .def(current)
+                            .expect("registered block")
+                            .fluid
+                    {
+                        EditAction::Place(BlockId(1))
+                    } else {
+                        EditAction::Break
+                    };
+                    client.world_mut().write_message(EditBlock { pos, action });
                     sent = true;
                 }
-            } else if client.world().resource::<Inbox<Welcome>>().0.is_empty() {
+            } else {
                 // Authorization happens on the other thread before game sessions.
                 client.world_mut().write_message(Hello {
                     protocol_version: PROTOCOL_VERSION,
@@ -102,7 +161,7 @@ fn edit_persists_across_restart() {
     let mut h = Harness::playing(1);
     h.edit_spawn();
     let h = h.restart();
-    let pos = Harness::TARGET;
+    let pos = Harness::target(h.spawn);
     let data = h
         .received::<ChunkData>(0)
         .iter()
@@ -122,14 +181,21 @@ fn unedited_chunks_not_written() {
         .expect("chunks")
         .map(|entry| entry.expect("file").file_name())
         .collect();
-    assert_eq!(files, ["0_2_0.bin"]);
+    assert_eq!(
+        files,
+        [h.save
+            .chunk_path(Harness::target(h.spawn).chunk())
+            .file_name()
+            .unwrap()]
+    );
 }
 
 /// Disconnect must persist the whole pose and update the next welcome.
 #[test]
 fn player_position_restored() {
     let mut h = Harness::playing(1);
-    let position = Harness::SPAWN + Vec3::X;
+    // This offset would disappear if the wire or save rounded to f32.
+    let position = h.spawn + DVec3::X * 0.000_000_01;
     h.move_to(position);
     let mut h = h.restart();
     assert_eq!(h.received::<Welcome>(0)[0].spawn, position);
@@ -144,18 +210,28 @@ fn player_position_restored() {
     );
 }
 
-/// A new seed applies only at creation, even for negative values.
+/// Only the version, seed and horizontal extent belong in new metadata.
 #[test]
-fn existing_world_keeps_seed() {
-    let dir = TestWorld::new();
-    WorldSave::open_or_create(&dir.0.world_dir, -42).expect("create");
-    let world = WorldSave::open_or_create(&dir.0.world_dir, 7).expect("reopen");
-    assert_eq!(world.seed(), -42);
-    let bytes = fs::read(dir.0.world_dir.join("world.json")).expect("metadata");
+fn new_world_writes_format_2() {
+    let h = Harness::connected(1);
+    let bytes =
+        fs::read(h.save.0.world_dir.join("world.json")).expect("metadata");
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&bytes).expect("json"),
-        serde_json::json!({"format_version":1,"generator":{"kind":"flat","version":1},"seed":-42})
+        serde_json::json!({"format_version":2,"seed":h.save.0.seed,"border":voxelith_core::WorldBorder::DEFAULT})
     );
+}
+
+/// Opening an existing save must override both requested generation parameters.
+#[test]
+fn existing_world_keeps_border_and_seed() {
+    let dir = TestWorld::new();
+    WorldSave::open_or_create(&dir.0.world_dir, -42, 90).expect("create");
+    let h = Harness::open(dir, 1);
+    let world = h.server.world().resource::<WorldSave>();
+    let config = h.server.world().resource::<voxelith_server::ServerConfig>();
+    assert_eq!((world.seed(), world.border()), (-42, 90));
+    assert_eq!((config.seed, config.border), (-42, 90));
 }
 
 /// A bad header must surface during threaded startup, before any ticks.
@@ -170,18 +246,18 @@ fn bad_world_json_errors() {
     assert_eq!(fs::read(path).expect("unchanged"), b"garbage");
 }
 
-/// Foreign generator or format versions must never be silently upgraded.
+/// Check the version before decoding fields that can vary between formats.
 #[test]
-fn generator_version_mismatch_errors() {
+fn format_version_mismatch_errors() {
     let dir = TestWorld::new();
-    for (format, kind, version) in
-        [(1, "flat", 2), (2, "flat", 1), (1, "other", 1)]
-    {
-        let metadata = serde_json::json!({"format_version":format,"generator":{"kind":kind,"version":version},"seed":0});
+    for metadata in [
+        serde_json::json!({"format_version":1,"generator":{"kind":"flat","version":1},"seed":0}),
+        serde_json::json!({"format_version":3,"border":32,"seed":0}),
+    ] {
         fs::write(dir.0.world_dir.join("world.json"), metadata.to_string())
             .expect("fixture");
-        assert!(matches!(WorldSave::open_or_create(&dir.0.world_dir, 0),
-            Err(ServerError::World(msg)) if msg.contains("world.json")));
+        assert!(matches!(WorldSave::open_or_create(&dir.0.world_dir, 0, 32),
+            Err(ServerError::World(msg)) if msg.contains("unsupported format_version")));
     }
 }
 
@@ -189,8 +265,8 @@ fn generator_version_mismatch_errors() {
 #[test]
 fn unknown_block_code_in_save_errors() {
     let mut h = Harness::connected(1);
-    let pos = ChunkPos(IVec3::new(0, 2, 0));
-    let path = h.save.0.world_dir.join("chunks/0_2_0.bin");
+    let pos = BlockPos(h.spawn.floor().as_ivec3()).chunk();
+    let path = h.save.chunk_path(pos);
     // Postcard: one six-byte code, then Uniform with palette index zero.
     let bytes = b"\x01\x06x:gone\x00\x00";
     fs::write(&path, bytes).expect("fixture");
@@ -199,7 +275,8 @@ fn unknown_block_code_in_save_errors() {
         matches!(save.load_chunk(pos, &h.registry), Err(ServerError::World(msg)) if msg.contains("x:gone"))
     );
     h.hello(0, PROTOCOL_VERSION);
-    h.pump_until(|h| h.received::<ChunkData>(0).len() >= 107, 300);
+    let expected = Harness::chunks_for(h.save.0.view_radius) - 1;
+    h.pump_until(|h| h.received::<ChunkData>(0).len() >= expected, 300);
     assert!(!h.received::<ChunkData>(0).iter().any(|c| c.pos == pos));
     assert!(!h.server.world().resource::<ChunkMap>().0.contains_key(&pos));
     h.clients.clear();
@@ -212,8 +289,7 @@ fn unknown_block_code_in_save_errors() {
 fn shutdown_saves_and_returns() {
     let mut dir = TestWorld::new();
     dir.0.view_radius = 8;
-    let (server, _client) = Harness::threaded_edit(&dir);
-    let path = dir.0.world_dir.join("chunks/0_2_0.bin");
+    let (server, _client, path) = Harness::threaded_edit(&dir);
     assert!(!path.exists());
     server
         .shutdown(Duration::from_secs(10))
@@ -226,11 +302,10 @@ fn shutdown_saves_and_returns() {
 #[test]
 fn shutdown_reports_save_failure() {
     let dir = TestWorld::new();
-    let (server, _client) = Harness::threaded_edit(&dir);
-    fs::create_dir(dir.0.world_dir.join("chunks/0_2_0.bin.tmp"))
-        .expect("block write");
+    let (server, _client, path) = Harness::threaded_edit(&dir);
+    fs::create_dir(path.with_added_extension("tmp")).expect("block write");
     assert!(
-        matches!(server.shutdown(Duration::from_secs(10)), Err(ServerError::World(msg)) if msg.contains("0_2_0.bin"))
+        matches!(server.shutdown(Duration::from_secs(10)), Err(ServerError::World(msg)) if msg.contains(&path.display().to_string()))
     );
     assert!(dir.0.world_dir.join("players/Ada.json").is_file());
 }
@@ -263,7 +338,7 @@ fn player_name_sanitized() {
     let data = fs::read(dir.join("players/evil.json")).expect("safe name");
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&data).expect("json"),
-        serde_json::json!({"position":[0.5,64.0,0.5],"yaw":0.0,"pitch":0.0})
+        serde_json::json!({"position":h.spawn.to_array(),"yaw":0.0,"pitch":0.0})
     );
     assert!(
         h.server
@@ -280,29 +355,21 @@ fn player_name_sanitized() {
 fn autosave_after_sixty_seconds() {
     let mut h = Harness::playing(1);
     h.edit_spawn();
-    let path = h.save.0.world_dir.join("chunks/0_2_0.bin");
+    let pos = Harness::target(h.spawn).chunk();
+    let path = h.save.chunk_path(pos);
     let elapsed = h.server.world().resource::<Time<Fixed>>().elapsed();
-    h.pump(1199 - (elapsed.as_millis() / 50) as usize);
+    let ticks = elapsed.as_nanos() / ServerPlugin::TICK.as_nanos();
+    h.pump(Harness::AUTOSAVE_TICKS - ticks as usize - 1);
     assert!(!path.exists());
     h.pump(1);
     // A queued snapshot stays dirty until the tick that observes success.
-    assert!(
-        h.server.world().resource::<ChunkMap>().0[&Harness::TARGET.chunk()]
-            .dirty
-    );
+    assert!(h.server.world().resource::<ChunkMap>().0[&pos].dirty);
     h.pump_until(
-        |h| {
-            !h.server.world().resource::<ChunkMap>().0[&Harness::TARGET.chunk()]
-                .dirty
-        },
+        |h| !h.server.world().resource::<ChunkMap>().0[&pos].dirty,
         300,
     );
     assert!(path.is_file());
     assert!(h.save.0.world_dir.join("players/Player0.json").is_file());
-    assert!(
-        !h.server.world().resource::<ChunkMap>().0[&Harness::TARGET.chunk()]
-            .dirty
-    );
 }
 
 /// Transient write failures must not lose departing players or orphan edits.
@@ -310,10 +377,10 @@ fn autosave_after_sixty_seconds() {
 fn autosave_retries_failed_departure() {
     let mut h = Harness::playing(1);
     h.edit_spawn();
-    let position = Harness::SPAWN + Vec3::X;
+    let position = h.spawn + DVec3::X * 0.1;
     h.move_to(position);
     let player = h.save.0.world_dir.join("players/Player0.json");
-    let chunk = h.save.0.world_dir.join("chunks/0_2_0.bin");
+    let chunk = h.save.chunk_path(Harness::target(h.spawn).chunk());
     for path in [&player, &chunk] {
         fs::create_dir(path.with_added_extension("tmp")).expect("block writes");
     }
@@ -326,7 +393,7 @@ fn autosave_retries_failed_departure() {
         fs::remove_dir(path.with_added_extension("tmp"))
             .expect("restore writes");
     }
-    h.pump(1200);
+    h.pump(Harness::AUTOSAVE_TICKS);
     h.pump_until(|_| player.is_file() && chunk.is_file(), 300);
     assert!(player.is_file());
     assert_eq!(
@@ -348,34 +415,11 @@ fn autosave_retries_failed_departure() {
 fn reload_during_pending_save_keeps_edit() {
     let mut h = Harness::playing(1);
     h.edit_spawn();
-    let target = Harness::TARGET;
-    let path = h.save.0.world_dir.join("chunks/0_2_0.bin");
+    let target = Harness::target(h.spawn);
+    let path = h.save.chunk_path(target.chunk());
     let blocked = path.with_added_extension("tmp");
     fs::create_dir(&blocked).expect("hold the edit in memory");
-    // Cross the retention ring along Z to avoid colliding with the edited block.
-    for step in 1..=48 {
-        h.move_to(Harness::SPAWN + Vec3::Z * (2 * step) as f32);
-    }
-    assert!(
-        !h.server
-            .world()
-            .resource::<ChunkMap>()
-            .0
-            .contains_key(&target.chunk())
-    );
-    for step in (0..48).rev() {
-        h.move_to(Harness::SPAWN + Vec3::Z * (2 * step) as f32);
-    }
-    h.pump_until(
-        |h| {
-            h.received::<ChunkData>(0)
-                .iter()
-                .filter(|c| c.pos == target.chunk())
-                .count()
-                == 2
-        },
-        300,
-    );
+    h.round_trip();
     let reloaded = &h.server.world().resource::<ChunkMap>().0[&target.chunk()];
     assert_eq!(reloaded.get(target.local()), BlockId(1));
     assert!(reloaded.dirty);
@@ -407,7 +451,7 @@ fn reload_during_pending_save_keeps_edit() {
 fn failed_async_save_is_retried() {
     let mut h = Harness::playing(1);
     h.edit_spawn();
-    let path = h.save.0.world_dir.join("chunks/0_2_0.bin");
+    let path = h.save.chunk_path(Harness::target(h.spawn).chunk());
     let blocked = path.with_added_extension("tmp");
     fs::create_dir(&blocked).expect("force rename failure");
     h.clients.clear();
@@ -419,22 +463,24 @@ fn failed_async_save_is_retried() {
     assert!(!path.exists());
     assert!(h.server.world().resource::<ChunkMap>().0.is_empty());
     fs::remove_dir(blocked).expect("restore writes");
-    h.pump_until(|_| path.is_file(), 1500);
+    // Advance the fixed clock directly to the next retry before waiting on disk.
+    h.pump(Harness::AUTOSAVE_TICKS);
+    h.pump_until(|_| path.is_file(), 300);
     let saved = h
         .server
         .world()
         .resource::<WorldSave>()
-        .load_chunk(Harness::TARGET.chunk(), &h.registry)
+        .load_chunk(Harness::target(h.spawn).chunk(), &h.registry)
         .unwrap()
         .unwrap();
-    assert_eq!(saved.get(Harness::TARGET.local()), BlockId(1));
+    assert_eq!(saved.get(Harness::target(h.spawn).local()), BlockId(1));
 }
 
 /// A caller with no wait budget still requests the final save before detaching.
 #[test]
 fn shutdown_timeout_still_requests_save() {
     let dir = TestWorld::new();
-    let (server, _client) = Harness::threaded_edit(&dir);
+    let (server, _client, path) = Harness::threaded_edit(&dir);
     assert!(matches!(server.shutdown(Duration::ZERO),
         Err(ServerError::World(msg)) if msg.contains("timed out")));
     // Wait for both renames before allowing the test world to be removed.
@@ -443,5 +489,30 @@ fn shutdown_timeout_still_requests_save() {
         assert!(start.elapsed() < Duration::from_secs(10), "no final save");
         thread::sleep(Duration::from_millis(10));
     }
-    assert!(dir.0.world_dir.join("chunks/0_2_0.bin").is_file());
+    assert!(path.is_file());
+}
+
+/// An edited layer overrides generation while its clean siblings regenerate.
+#[test]
+fn edits_survive_regeneration() {
+    let mut h = Harness::playing(1);
+    h.edit_spawn();
+    let target = Harness::target(h.spawn);
+    let column = target.chunk().0.xz();
+    h.round_trip();
+    let chunks = &h.server.world().resource::<ChunkMap>().0;
+    for (pos, storage) in ChunkPos::column_layers(column)
+        .zip(h.generator().generate_column(column))
+    {
+        let chunk = &chunks[&pos];
+        if pos == target.chunk() {
+            // Compare cells rather than palette history after stamping and editing.
+            let mut expected = storage;
+            expected.set(target.local(), BlockId(1));
+            assert_eq!(chunk.storage.to_cells(), expected.to_cells());
+        } else {
+            assert_eq!(chunk.storage, storage);
+            assert!(!chunk.dirty);
+        }
+    }
 }

@@ -1,0 +1,10 @@
+{
+  "code": "log-birch",
+  "solid": true,
+  "textures": {
+    "all": "block/log_birch_side",
+    "up": "block/log_birch_top",
+    "down": "block/log_birch_top"
+  },
+  "behaviors": []
+}

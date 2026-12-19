@@ -1,0 +1,10 @@
+{
+  "code": "log-pine",
+  "solid": true,
+  "textures": {
+    "all": "block/log_pine_side",
+    "up": "block/log_pine_top",
+    "down": "block/log_pine_top"
+  },
+  "behaviors": []
+}

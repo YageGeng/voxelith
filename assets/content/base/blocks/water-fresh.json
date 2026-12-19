@@ -1,0 +1,10 @@
+{
+  "code": "water-fresh",
+  "solid": false,
+  "render": "translucent",
+  "fluid": true,
+  "textures": {
+    "all": "block/water_fresh"
+  },
+  "behaviors": []
+}

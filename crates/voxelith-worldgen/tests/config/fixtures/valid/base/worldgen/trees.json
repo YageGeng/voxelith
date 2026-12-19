@@ -1,0 +1,14 @@
+{
+  "spacing": 7,
+  "species": [
+    { "code": "oak",   "log": "base:log-oak",   "leaves": "base:leaves-oak",   "weight": 1,
+      "min_temp": 2,  "max_temp": 24, "min_rain": 0.35, "min_forest": 0.15,
+      "trunk": [5, 7], "crown_radius": [2, 3], "crown": "round" },
+    { "code": "birch", "log": "base:log-birch", "leaves": "base:leaves-birch", "weight": 1,
+      "min_temp": -4, "max_temp": 16, "min_rain": 0.30, "min_forest": 0.15,
+      "trunk": [6, 8], "crown_radius": [2, 2], "crown": "round" },
+    { "code": "pine",  "log": "base:log-pine",  "leaves": "base:leaves-pine",  "weight": 1,
+      "min_temp": -16, "max_temp": 8, "min_rain": 0.20, "min_forest": 0.10,
+      "trunk": [7, 11], "crown_radius": [2, 3], "crown": "cone" }
+  ]
+}

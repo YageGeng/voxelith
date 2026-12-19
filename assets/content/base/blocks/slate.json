@@ -1,0 +1,8 @@
+{
+  "code": "slate",
+  "solid": true,
+  "textures": {
+    "all": "block/slate"
+  },
+  "behaviors": []
+}

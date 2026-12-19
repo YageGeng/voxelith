@@ -1,6 +1,6 @@
 # M0 地基设计
 
-状态：现行（2026-12-18）
+状态：部分现行（2026-12-18）。平地生成器、f32 坐标、面剔除规则和 world.json 格式已被 [M1 地形设计](2026-12-18-m1-terrain-design.md) 取代。
 调研背景：[docs/research/2026-12-18-reference-survey.md](../../research/2026-12-18-reference-survey.md)
 
 ## 1. 目标

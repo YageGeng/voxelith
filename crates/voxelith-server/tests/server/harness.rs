@@ -1,15 +1,21 @@
 use std::{
+    cell::OnceCell,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
-use bevy::{prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy};
+use bevy::{
+    math::DVec3, prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy,
+};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
-use voxelith_core::BlockRegistry;
+use voxelith_core::{
+    BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, ChunkPos, WorldBorder,
+};
 use voxelith_protocol::*;
-use voxelith_server::ServerConfig;
+use voxelith_server::{ChunkMap, ColumnLoader, ServerConfig, ServerPlugin};
+use voxelith_worldgen::{Generator, WorldGenConfig};
 
 /// Retain the complete message history across Bevy's message cleanup.
 #[derive(Resource)]
@@ -35,6 +41,12 @@ impl<T: Message + Clone> Inbox<T> {
 pub struct TestWorld(pub ServerConfig);
 
 impl TestWorld {
+    /// Locate files from actual chunk coordinates, including negative columns.
+    pub fn chunk_path(&self, pos: ChunkPos) -> PathBuf {
+        let [x, y, z] = pos.0.to_array();
+        self.0.world_dir.join(format!("chunks/{x}_{y}_{z}.bin"))
+    }
+
     /// Allocate a private directory so cleanup can never remove a preexisting save.
     pub fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -68,11 +80,60 @@ pub struct Harness {
     pub clients: Vec<App>,
     pub registry: BlockRegistry,
     pub save: TestWorld,
+    #[builder(default)]
+    generator: OnceCell<Generator>,
+    pub spawn: DVec3,
 }
 
 impl Harness {
-    const TICK: Duration = Duration::from_millis(50);
-    pub const SPAWN: Vec3 = Vec3::new(0.5, 64.0, 0.5);
+    /// Count full-height chunks in an unclipped square subscription.
+    pub fn chunks_for(radius: u32) -> usize {
+        (2 * radius as usize + 1).pow(2) * CHUNK_LAYERS as usize
+    }
+
+    /// Load independent terrain only for tests comparing generated snapshots.
+    pub fn generator(&self) -> &Generator {
+        self.generator.get_or_init(|| {
+            let config = self.server.world().resource::<ServerConfig>();
+            Generator::new(
+                config.seed,
+                config.border,
+                WorldGenConfig::load(&config.content_root, &self.registry)
+                    .expect("worldgen pack"),
+            )
+        })
+    }
+
+    /// Pick the first reachable cell above the players' bodies for both transports.
+    pub fn target(spawn: DVec3) -> BlockPos {
+        BlockPos(spawn.floor().as_ivec3() + 2 * IVec3::Y)
+    }
+
+    /// Set a known starting cell without registering a player edit or dirtying the chunk.
+    pub fn stamp(&mut self, pos: BlockPos, block: BlockId) {
+        self.server
+            .world_mut()
+            .resource_mut::<ChunkMap>()
+            .0
+            .get_mut(&pos.chunk())
+            .expect("loaded fixture chunk")
+            .storage
+            .set(pos.local(), block);
+    }
+
+    /// Use a small world so the spawn is within walking distance of a wall.
+    pub fn bounded(border: i32) -> Self {
+        let mut world = TestWorld::new();
+        world.0.border = border;
+        // Cover even the farthest column if the spawn lies at one wall.
+        let width = WorldBorder(border).chunk_range().count();
+        world.0.view_radius = (width - 1) as u32;
+        let mut h = Self::open(world, 1);
+        h.hello(0, PROTOCOL_VERSION);
+        let expected = width.pow(2) * CHUNK_LAYERS as usize;
+        h.pump_until(|h| h.received::<ChunkData>(0).len() == expected, 300);
+        h
+    }
 
     /// Connect independent clients before finishing the server plugins.
     pub fn connected(count: usize) -> Self {
@@ -95,7 +156,9 @@ impl Harness {
         Inbox::<ChunkUnload>::install(&mut app);
         Inbox::<BlockChanged>::install(&mut app);
         Inbox::<Correction>::install(&mut app);
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(Self::TICK));
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            ServerPlugin::TICK,
+        ));
         app.finish();
         app.cleanup();
         app
@@ -108,6 +171,8 @@ impl Harness {
             BlockRegistry::load(&config.content_root).expect("base pack");
         let (end, first) = LocalTransport::pair();
         let mut server = config.build_app(end).expect("headless server");
+        // Read the actual world spawn even before a greeting or a saved pose.
+        let spawn = server.world().resource::<ColumnLoader>().spawn();
         let mut ends = vec![first];
         for _ in 1..count {
             let (end, client) = LocalTransport::pair();
@@ -115,13 +180,16 @@ impl Harness {
             ends.push(client);
         }
         let clients: Vec<_> = ends.into_iter().map(Self::client).collect();
-        server.insert_resource(TimeUpdateStrategy::ManualDuration(Self::TICK));
+        server.insert_resource(TimeUpdateStrategy::ManualDuration(
+            ServerPlugin::TICK,
+        ));
         server.finish();
         server.cleanup();
         let mut harness = Self::builder()
             .server(server)
             .clients(clients)
             .registry(registry)
+            .spawn(spawn)
             .save(save)
             .build();
         harness.pump(3);
@@ -134,8 +202,11 @@ impl Harness {
         for i in 0..count {
             h.hello(i, PROTOCOL_VERSION);
         }
+        let expected = Self::chunks_for(h.save.0.view_radius);
         h.pump_until(
-            |h| (0..count).all(|i| h.received::<ChunkData>(i).len() >= 108),
+            |h| {
+                (0..count).all(|i| h.received::<ChunkData>(i).len() >= expected)
+            },
             200,
         );
         h
@@ -148,7 +219,7 @@ impl Harness {
             Hello {
                 protocol_version,
                 player_name: format!("Player{client}"),
-                view_radius: 1,
+                view_radius: self.save.0.view_radius,
             },
         );
     }
@@ -163,7 +234,7 @@ impl Harness {
     }
 
     /// Move through the normal unreliable channel and await the server tick.
-    pub fn move_to(&mut self, position: Vec3) {
+    pub fn move_to(&mut self, position: DVec3) {
         self.send(
             0,
             PlayerMove {
@@ -196,13 +267,21 @@ impl Harness {
         }
     }
 
-    /// Allow bounded time for asynchronous generation without wall-clock sleeps.
-    pub fn pump_until(&mut self, done: impl Fn(&Self) -> bool, max: usize) {
-        for _ in 0..max {
+    /// Yield to workers while keeping the simulated tick count bounded.
+    pub fn pump_until(
+        &mut self,
+        mut done: impl FnMut(&Self) -> bool,
+        max: usize,
+    ) {
+        for tick in 0..max {
+            self.pump(1);
             if done(self) {
                 return;
             }
-            self.pump(1);
+            // Back off under parallel test load so generation can finish before
+            // the manual clock crosses a save boundary on slow machines.
+            let delay = (tick + 1).min(20) as u64;
+            std::thread::sleep(Duration::from_millis(delay));
         }
         assert!(done(self), "condition not reached after {max} ticks");
     }

@@ -1,9 +1,13 @@
-use glam::IVec3;
+use std::ops::RangeInclusive;
+
+use glam::{DVec3, IVec2, IVec3};
 use serde::{Deserialize, Serialize};
 
-use crate::Face;
+use crate::{Aabb, Face};
 
 pub const CHUNK_SIZE: i32 = 32;
+/// Storage, codecs and mesh scans share the same cell count.
+pub const CELL_COUNT: usize = CHUNK_SIZE.pow(3) as usize;
 pub const WORLD_HEIGHT: i32 = 384;
 pub const CHUNK_LAYERS: i32 = WORLD_HEIGHT / CHUNK_SIZE;
 
@@ -16,6 +20,47 @@ pub struct ChunkPos(pub IVec3);
 /// Linear cell index in x, z, y order, from 0 through 32767.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LocalIndex(pub u16);
+
+/// Continuous horizontal walls at ±b enclose only complete unit cells.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WorldBorder(pub i32);
+
+impl WorldBorder {
+    pub const DEFAULT: i32 = 29_999_984;
+
+    /// Share the half-open cell interval with rectangular generation passes.
+    pub fn cells(self) -> std::ops::Range<i32> {
+        let b = self.0.max(0);
+        -b..b
+    }
+
+    /// The positive wall is the far face of the last playable cell.
+    pub fn contains_block(self, pos: BlockPos) -> bool {
+        let cells = self.cells();
+        cells.contains(&pos.0.x) && cells.contains(&pos.0.z)
+    }
+
+    /// Bodies may touch either wall without crossing it.
+    pub fn contains_body(self, body: &Aabb) -> bool {
+        let b = f64::from(self.0);
+        body.min.x >= -b
+            && body.min.z >= -b
+            && body.max.x <= b
+            && body.max.z <= b
+    }
+
+    /// Return signed horizontal clearance, negative beyond the nearest wall.
+    pub fn distance(self, position: DVec3) -> f64 {
+        f64::from(self.0) - position.x.abs().max(position.z.abs())
+    }
+
+    /// Include partial chunks but exclude chunks touching only the positive face.
+    pub fn chunk_range(self) -> RangeInclusive<i32> {
+        let cells = self.cells();
+        cells.start.div_euclid(CHUNK_SIZE)
+            ..=(cells.end - 1).div_euclid(CHUNK_SIZE)
+    }
+}
 
 impl BlockPos {
     /// Use floor division so that block -1 belongs to chunk -1.
@@ -60,6 +105,11 @@ impl BlockPos {
 }
 
 impl ChunkPos {
+    /// Enumerate the vertical storage order used by generation and streaming.
+    pub fn column_layers(column: IVec2) -> impl Iterator<Item = Self> {
+        (0..CHUNK_LAYERS).map(move |y| Self(IVec3::new(column.x, y, column.y)))
+    }
+
     /// Return the world position of the chunk's lowest-coordinate cell.
     pub fn origin(self) -> BlockPos {
         BlockPos(self.0 * CHUNK_SIZE)
@@ -98,6 +148,30 @@ impl LocalIndex {
 mod tests {
     use super::*;
     use glam::ivec3;
+
+    /// Pin the two different cell endpoints and both closed body endpoints.
+    #[test]
+    fn walls_enclose_only_complete_cells() {
+        let border = WorldBorder(CHUNK_SIZE);
+        for (v, inside) in [(-33, false), (-32, true), (31, true), (32, false)]
+        {
+            for axis in [IVec3::X, IVec3::Z] {
+                assert_eq!(border.contains_block(BlockPos(axis * v)), inside);
+            }
+        }
+        let mut body = Aabb {
+            min: DVec3::splat(-32.),
+            max: DVec3::splat(32.),
+        };
+        assert!(border.contains_body(&body));
+        assert!(border.distance(body.min).abs() < f64::EPSILON);
+        body.max.z += 0.1;
+        assert!(!border.contains_body(&body));
+        assert!(border.distance(body.max) < 0.);
+        assert_eq!(border.chunk_range(), -1..=0);
+        assert_eq!(WorldBorder(33).chunk_range(), -2..=1);
+        assert!(WorldBorder(0).chunk_range().is_empty());
+    }
 
     /// Truncating division would put negative blocks in the wrong chunk.
     #[test]

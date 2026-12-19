@@ -1,0 +1,8 @@
+{
+  "code": "soil-medium",
+  "solid": true,
+  "textures": {
+    "all": "block/soil_medium"
+  },
+  "behaviors": []
+}

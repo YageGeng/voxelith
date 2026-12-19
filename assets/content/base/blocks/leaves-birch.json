@@ -1,0 +1,9 @@
+{
+  "code": "leaves-birch",
+  "solid": true,
+  "render": "cutout",
+  "textures": {
+    "all": "block/leaves_birch"
+  },
+  "behaviors": []
+}

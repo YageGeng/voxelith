@@ -1,0 +1,8 @@
+{
+  "code": "granite",
+  "solid": true,
+  "textures": {
+    "all": "block/granite"
+  },
+  "behaviors": []
+}

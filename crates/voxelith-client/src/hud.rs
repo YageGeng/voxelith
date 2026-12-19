@@ -3,11 +3,11 @@ use bevy::{
     input::mouse::AccumulatedMouseScroll,
     prelude::*,
 };
-use voxelith_core::{BlockId, BlockRegistry};
+use voxelith_core::{BlockId, BlockPos, BlockRegistry};
 
 use crate::{
     boot::{ClientState, Registry},
-    chunks::ClientChunks,
+    chunks::{ClientChunks, TerrainQuery, WorldBounds},
     player::Motion,
 };
 
@@ -20,7 +20,7 @@ impl Plugin for HudPlugin {
             .add_systems(OnEnter(ClientState::Playing), Hud::spawn)
             .add_systems(
                 Update,
-                (Hotbar::select, DebugText::update)
+                (Hotbar::select, DebugText::update, UnderwaterTint::update)
                     .after(ClientChunks::apply_messages)
                     .run_if(in_state(ClientState::Playing)),
             );
@@ -105,6 +105,26 @@ impl Hotbar {
     }
 }
 
+/// Tint the scene behind the HUD only when the actual camera eye is submerged.
+#[derive(Component)]
+struct UnderwaterTint;
+
+impl UnderwaterTint {
+    /// Sample the world-space eye independently of body contact and origin shifts.
+    fn update(
+        motion: Res<'_, Motion>,
+        terrain: TerrainQuery<'_>,
+        mut tint: Single<'_, '_, &mut Visibility, With<Self>>,
+    ) {
+        let eye = BlockPos(motion.pose.eye().floor().as_ivec3());
+        tint.set_if_neq(if terrain.fluid(eye) {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
 impl Hud {
     /// Center the reticle independently of the sizes of both text panels.
     fn spawn(mut commands: Commands<'_, '_>) {
@@ -119,6 +139,19 @@ impl Hud {
                     ..default()
                 },
                 children![
+                    // Place the overlay below the panels and reticle, above the 3D scene.
+                    (
+                        UnderwaterTint,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: percent(100),
+                            height: percent(100),
+                            ..default()
+                        },
+                        ZIndex(-1),
+                        BackgroundColor(Color::srgba(0.12, 0.30, 0.55, 0.45)),
+                        Visibility::Hidden,
+                    ),
                     (
                         Node {
                             position_type: PositionType::Absolute,
@@ -177,6 +210,7 @@ impl DebugText {
     pub fn update(
         motion: Res<'_, Motion>,
         chunks: Res<'_, ClientChunks>,
+        bounds: Res<'_, WorldBounds>,
         diagnostics: Res<'_, DiagnosticsStore>,
         mut text: Single<'_, '_, &mut Text, With<Self>>,
     ) {
@@ -184,12 +218,16 @@ impl DebugText {
             .get(&FrameTimeDiagnosticsPlugin::FPS)
             .and_then(|d| d.smoothed())
             .unwrap_or_default();
-        let Vec3 { x, y, z } = motion.pose.position;
+        // Use world coordinates so a render origin shift never changes the HUD.
+        let [x, y, z] = motion.pose.position.to_array();
         let chunk = motion.chunk().0;
         let loaded = chunks.0.len();
+        // The nearer of the X and Z walls determines the remaining distance.
+        let distance =
+            bounds.border.distance(motion.pose.position).max(0.).floor();
         let label = format!(
-            "FPS    {fps:.0}\nXYZ    {x:.2}  {y:.2}  {z:.2}\nChunk  {}  {}  {}\nLoaded {loaded}",
-            chunk.x, chunk.y, chunk.z
+            "FPS    {fps:.0}\nXYZ    {x:.2}  {y:.2}  {z:.2}\nChunk  {}  {}  {}\nColumn {} {}   Border {distance:.0}\nLoaded {loaded}",
+            chunk.x, chunk.y, chunk.z, chunk.x, chunk.z
         );
         if text.0 != label {
             text.0 = label;
@@ -203,6 +241,44 @@ mod tests {
     use std::path::Path;
     use voxelith_core::BlockRegistry;
 
+    /// Wading leaves the HUD clear until the eye crosses the fluid surface.
+    #[test]
+    fn tint_visible_only_with_eye_in_fluid() {
+        use bevy::math::DVec3;
+        use voxelith_core::{ChunkStorage, WorldBorder};
+
+        let registry =
+            BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+                .unwrap();
+        let water = registry.id("base:water-salt").unwrap();
+        let cell = BlockPos(IVec3::new(-1, 1, 0));
+        let mut storage = ChunkStorage::Uniform(BlockId::AIR);
+        storage.set(cell.local(), water);
+        let mut chunks = ClientChunks::default();
+        chunks.0.insert(cell.chunk(), storage.into());
+        let mut app = App::new();
+        app.insert_resource(Registry(registry))
+            .insert_resource(chunks)
+            .insert_resource(WorldBounds {
+                border: WorldBorder(100),
+            })
+            .insert_resource(Motion::from(DVec3::new(-0.1, 1., 0.)))
+            .add_systems(Startup, Hud::spawn)
+            .add_systems(Update, UnderwaterTint::update);
+        let mut tint = app
+            .world_mut()
+            .query_filtered::<&Visibility, With<UnderwaterTint>>();
+        for (feet, expected) in [
+            (1., Visibility::Hidden),
+            (0., Visibility::Visible),
+            (0.4, Visibility::Hidden),
+        ] {
+            app.world_mut().resource_mut::<Motion>().pose.position.y = feet;
+            app.update();
+            assert_eq!(*tint.single(app.world()).unwrap(), expected);
+        }
+    }
+
     /// Slots follow server IDs and scrolling wraps even on a short registry.
     #[test]
     fn hotbar_uses_server_order_and_wraps() {
@@ -211,7 +287,7 @@ mod tests {
             .unwrap()
             .reordered(&[
                 "core:air".into(),
-                "base:stone".into(),
+                "base:granite".into(),
                 "base:bricks".into(),
             ])
             .unwrap();
@@ -225,7 +301,7 @@ mod tests {
         app.update();
         let world = app.world_mut();
         let mut label = world.query_filtered::<&Text, With<SelectionText>>();
-        assert_eq!(label.single(world).unwrap().0, "[1]  base:stone");
+        assert_eq!(label.single(world).unwrap().0, "[1]  base:granite");
         world.resource_mut::<AccumulatedMouseScroll>().delta.y = 1.;
         app.update();
         assert_eq!(label.single(app.world()).unwrap().0, "[2]  base:bricks");

@@ -1,0 +1,10 @@
+{
+  "code": "log-oak",
+  "solid": true,
+  "textures": {
+    "all": "block/log_oak_side",
+    "up": "block/log_oak_top",
+    "down": "block/log_oak_top"
+  },
+  "behaviors": []
+}

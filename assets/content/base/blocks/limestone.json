@@ -1,0 +1,8 @@
+{
+  "code": "limestone",
+  "solid": true,
+  "textures": {
+    "all": "block/limestone"
+  },
+  "behaviors": []
+}

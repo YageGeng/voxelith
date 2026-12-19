@@ -1,13 +1,14 @@
 use std::time::Duration;
 
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_protocol::{Correction, PlayerMove, PlayerPose};
 
-use crate::{ChunkMap, session::Session, world::Registry};
+use crate::{ChunkMap, WorldSave, session::Session, world::Registry};
 
 #[derive(SystemParam)]
 pub(crate) struct Movement<'w> {
+    save: Res<'w, WorldSave>,
     chunks: Res<'w, ChunkMap>,
     registry: Res<'w, Registry>,
 }
@@ -16,12 +17,13 @@ impl Movement<'_> {
     /// Check the endpoint against the authoritative world and the elapsed budget.
     fn valid(
         &self,
-        previous: Vec3,
+        previous: DVec3,
         movement: &PlayerMove,
         elapsed: Duration,
     ) -> bool {
         let delta = movement.position - previous;
-        let limit = 20. * elapsed.as_secs_f32() + 1.;
+        // Match the precision of the displacement at the acceptance threshold.
+        let limit = 20. * elapsed.as_secs_f64() + 1.;
         // Reject non-finite input before converting any coordinates to cells.
         if !movement.position.is_finite()
             || !movement.yaw.is_finite()
@@ -31,7 +33,14 @@ impl Movement<'_> {
         {
             return false;
         }
-        !PlayerPose::bounds_at(movement.position).intersects_solid(|pos| {
+        // The wall constrains the full body even where terrain has yet to load.
+        let bounds = PlayerPose::bounds_at(movement.position);
+        if !voxelith_core::WorldBorder(self.save.border())
+            .contains_body(&bounds)
+        {
+            return false;
+        }
+        !bounds.intersects(|pos| {
             // Trusted co-op permits movement until the actual chunk arrives.
             // Generated terrain could contradict an excavation saved on disk.
             self.chunks

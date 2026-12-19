@@ -1,8 +1,0 @@
-{
-  "code": "stone",
-  "solid": true,
-  "textures": {
-    "all": "block/stone"
-  },
-  "behaviors": []
-}

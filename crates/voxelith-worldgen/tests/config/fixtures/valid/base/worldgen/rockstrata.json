@@ -1,0 +1,11 @@
+{
+  "base_rock": "base:granite",
+  "groups": { "sedimentary": 48, "metamorphic": 32, "igneous": 64 },
+  "strata": [
+    { "block": "base:sandstone", "group": "sedimentary", "direction": "top_down",  "amplitude": 14, "wavelength": 320, "offset": -2 },
+    { "block": "base:limestone", "group": "sedimentary", "direction": "top_down",  "amplitude": 20, "wavelength": 480, "offset": -4 },
+    { "block": "base:slate",     "group": "metamorphic", "direction": "top_down",  "amplitude": 18, "wavelength": 400, "offset": -3 },
+    { "block": "base:basalt",    "group": "igneous",     "direction": "bottom_up", "amplitude": 30, "wavelength": 560, "offset": -6 },
+    { "block": "base:andesite",  "group": "igneous",     "direction": "bottom_up", "amplitude": 26, "wavelength": 360, "offset": -5 }
+  ]
+}

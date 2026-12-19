@@ -1,0 +1,10 @@
+{
+  "code": "soil-low-grass",
+  "solid": true,
+  "textures": {
+    "all": "block/soil_low",
+    "up": "block/grass_top_dry",
+    "sides": "block/grass_side_low"
+  },
+  "behaviors": []
+}

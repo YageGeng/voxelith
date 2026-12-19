@@ -1,0 +1,9 @@
+{
+  "code": "leaves-oak",
+  "solid": true,
+  "render": "cutout",
+  "textures": {
+    "all": "block/leaves_oak"
+  },
+  "behaviors": []
+}

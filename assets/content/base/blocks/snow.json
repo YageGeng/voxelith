@@ -1,0 +1,8 @@
+{
+  "code": "snow",
+  "solid": true,
+  "textures": {
+    "all": "block/snow"
+  },
+  "behaviors": []
+}

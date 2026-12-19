@@ -1,0 +1,9 @@
+{
+  "code": "leaves-pine",
+  "solid": true,
+  "render": "cutout",
+  "textures": {
+    "all": "block/leaves_pine"
+  },
+  "behaviors": []
+}

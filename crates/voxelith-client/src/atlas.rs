@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 use bevy::{asset::RenderAssetUsages, image::ImageSampler, prelude::Image};
 use image::RgbaImage;
 use voxelith_core::BlockRegistry;
-use voxelith_mesh::UvRect;
+use voxelith_mesh::{MeshBlock, UvRect};
 
 pub struct Atlas {
     tiles: BTreeMap<PathBuf, u32>,
@@ -29,8 +29,8 @@ impl From<&BlockRegistry> for Atlas {
 
 /// Worker inputs follow the negotiated ID order, independent of packing order.
 pub struct BlockTables {
-    pub solid: Vec<bool>,
-    pub uvs: Vec<[UvRect; 6]>,
+    /// Keep culling and texture data together so each ID needs one lookup.
+    pub blocks: Vec<Option<MeshBlock>>,
 }
 
 impl Atlas {
@@ -80,20 +80,18 @@ impl Atlas {
     /// Map the server's subset of local definitions to the packed tile slots.
     pub fn tables(&self, registry: &BlockRegistry) -> BlockTables {
         // Air never emits faces, but must still occupy row zero.
-        let mut solid = vec![false];
-        let mut uvs = vec![
-            [UvRect {
-                min: [0.; 2],
-                max: [0.; 2],
-            }; 6],
-        ];
+        let mut blocks = Vec::with_capacity(registry.len());
+        blocks.push(None);
         for (_, def) in registry.iter().skip(1) {
-            solid.push(def.solid);
-            uvs.push(def.textures.each_ref().map(|path| {
-                self.rect(*self.tiles.get(path).expect("local texture"))
+            blocks.push(Some(MeshBlock {
+                layer: def.render,
+                fluid: def.fluid,
+                uvs: def.textures.each_ref().map(|path| {
+                    self.rect(*self.tiles.get(path).expect("local texture"))
+                }),
             }));
         }
-        BlockTables { solid, uvs }
+        BlockTables { blocks }
     }
 
     /// Return normalized bounds for one packed texture.
@@ -117,9 +115,9 @@ mod tests {
     use super::*;
     use bevy::math::{IVec2, Vec2};
     use std::path::Path;
-    use voxelith_core::BlockId;
+    use voxelith_core::{BlockId, RenderLayer};
 
-    /// The server can assign grass ID one even though the local pack does not.
+    /// The server can assign a grass soil ID one even though the local pack does not.
     #[test]
     fn reordered_faces_point_to_their_packed_pixels() {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
@@ -129,11 +127,15 @@ mod tests {
         assert_eq!(image.texture_descriptor.mip_level_count, 1);
         assert_eq!(image.sampler, ImageSampler::nearest());
         let registry = local
-            .reordered(&["core:air".into(), "base:grass".into()])
+            .reordered(&["core:air".into(), "base:soil-medium-grass".into()])
             .unwrap();
         let tables = atlas.tables(&registry);
-        assert_eq!(tables.solid, [false, true]);
-        for (rect, path) in tables.uvs[1]
+        // Air stays invisible even though its definition defaults to opaque.
+        assert!(tables.blocks[0].is_none());
+        let soil = tables.blocks[1].unwrap();
+        assert_eq!(soil.layer, RenderLayer::Opaque);
+        for (rect, path) in soil
+            .uvs
             .iter()
             .zip(&registry.def(BlockId(1)).unwrap().textures)
         {

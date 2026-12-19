@@ -1,0 +1,10 @@
+{
+  "code": "soil-high-grass",
+  "solid": true,
+  "textures": {
+    "all": "block/soil_high",
+    "up": "block/grass_top_lush",
+    "sides": "block/grass_side_high"
+  },
+  "behaviors": []
+}

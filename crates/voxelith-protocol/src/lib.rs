@@ -12,8 +12,8 @@ pub use local::{
 };
 pub use messages::*;
 
-/// Shared by clients and servers when negotiating a game session.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Version 2 encodes world positions in double precision, with f32 angles.
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

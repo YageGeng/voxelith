@@ -1,13 +1,15 @@
 use bevy::{
     ecs::system::SystemParam,
+    math::DVec3,
     prelude::*,
     window::{CursorGrabMode, CursorOptions},
 };
-use voxelith_core::{BlockPos, Ray};
+use voxelith_core::{BlockPos, Ray, RayHit};
 use voxelith_protocol::{EditAction, EditBlock};
 
 use crate::{
     boot::ClientState, chunks::TerrainQuery, hud::Hotbar, player::Motion,
+    render::RenderOrigin,
 };
 
 pub struct InteractionPlugin;
@@ -25,6 +27,28 @@ impl Plugin for InteractionPlugin {
     }
 }
 
+/// Keep world-to-render conversion local to the selection wireframe.
+#[derive(SystemParam)]
+pub struct Outline<'w, 's> {
+    origin: Res<'w, RenderOrigin>,
+    gizmos: Gizmos<'w, 's>,
+}
+
+impl Outline<'_, '_> {
+    /// Draw the selected block relative to this frame's floating origin.
+    fn draw(&mut self, hit: RayHit) {
+        // Expand slightly to keep the lines clear of coplanar terrain faces.
+        self.gizmos.cube(
+            Transform::from_translation(
+                self.origin
+                    .relative(hit.pos.0.as_dvec3() + DVec3::splat(0.5)),
+            )
+            .with_scale(Vec3::splat(1.005)),
+            Color::BLACK,
+        );
+    }
+}
+
 /// The primary window owns capture and consumes the initial click.
 #[derive(SystemParam)]
 pub struct Pointer<'w, 's> {
@@ -34,7 +58,7 @@ pub struct Pointer<'w, 's> {
 }
 
 impl Pointer<'_, '_> {
-    const REACH: f32 = 8.;
+    const REACH: f64 = 8.;
 
     /// Release on focus loss and never edit with the click used to grab.
     fn captured(&mut self) -> bool {
@@ -57,27 +81,24 @@ impl Pointer<'_, '_> {
     /// Outline the first solid cell and send edits without changing the mirror.
     pub fn interact(
         mut pointer: Pointer<'_, '_>,
-        camera: Single<'_, '_, &Transform, With<Camera3d>>,
+        motion: Res<'_, Motion>,
         terrain: TerrainQuery<'_>,
         hotbar: Res<'_, Hotbar>,
-        mut gizmos: Gizmos<'_, '_>,
+        // Keep the render frame paired with the outline it positions.
+        mut outline: Outline<'_, '_>,
         mut edits: MessageWriter<'_, EditBlock>,
     ) {
         let captured = pointer.captured();
+        // Cast in world space so an origin shift cannot change the targeted cell.
         let ray = Ray {
-            origin: camera.translation,
-            dir: *camera.forward(),
+            origin: motion.pose.eye(),
+            dir: motion.view_rotation() * DVec3::NEG_Z,
             max_dist: Self::REACH,
         };
         let Some(hit) = ray.cast(|pos| terrain.solid(pos)) else {
             return;
         };
-        // Expand slightly to keep the lines clear of coplanar terrain faces.
-        gizmos.cube(
-            Transform::from_translation(hit.pos.0.as_vec3() + Vec3::splat(0.5))
-                .with_scale(Vec3::splat(1.005)),
-            Color::BLACK,
-        );
+        outline.draw(hit);
         if !captured {
             return;
         }

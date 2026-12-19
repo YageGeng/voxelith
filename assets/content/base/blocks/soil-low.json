@@ -1,0 +1,8 @@
+{
+  "code": "soil-low",
+  "solid": true,
+  "textures": {
+    "all": "block/soil_low"
+  },
+  "behaviors": []
+}

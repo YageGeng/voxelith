@@ -6,6 +6,7 @@ members = [
     "crates/voxelith-mesh",
     "crates/voxelith-protocol",
     "crates/voxelith-server",
+    "crates/voxelith-worldgen",
 ]
 
 [workspace.package]
@@ -57,6 +58,7 @@ voxelith-core = { path = "crates/voxelith-core" }
 voxelith-mesh = { path = "crates/voxelith-mesh" }
 voxelith-protocol = { path = "crates/voxelith-protocol" }
 voxelith-server = { path = "crates/voxelith-server" }
+voxelith-worldgen = { path = "crates/voxelith-worldgen" }
 
 # Engine
 bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_state"] }
@@ -65,6 +67,8 @@ bevy_replicon = { version = "0.45", default-features = false, features = ["clien
 
 # Math
 glam = "=0.33"
+# Terrain fields use single-octave OpenSimplex at f64 coordinates.
+noise = "0.9"
 
 # Serialization
 postcard = { version = "1", default-features = false, features = ["use-std"] }
@@ -79,6 +83,9 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 thiserror = "2"
 tracing = "0.1"
 typed-builder = "0.24"
+
+# Development
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [profile.dev]
 opt-level = 1

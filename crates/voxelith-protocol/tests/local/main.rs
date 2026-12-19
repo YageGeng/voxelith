@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use bevy::{prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy};
+use bevy::{
+    math::DVec3, prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy,
+};
 use bevy_replicon::prelude::*;
 use voxelith_protocol::*;
 
@@ -90,31 +92,34 @@ fn client_message_reaches_server() {
         .resource_mut::<Messages<FromClient<Hello>>>();
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
-    assert_eq!(hello.protocol_version, 1);
+    assert_eq!(hello.protocol_version, 2);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
 
-/// A targeted welcome must preserve the registry order and spawn coordinates.
+/// Preserve registry order and sub-block spawn precision over the wire.
 #[test]
 fn server_message_reaches_client() {
     let (mut server, mut client, entity) = Harness::pair();
     server.world_mut().write_message(ToClients {
         targets: SendTargets::Single(entity.into()),
-        message: Welcome {
-            block_codes: vec!["core:air".into(), "base:stone".into()],
-            spawn: Vec3::new(0.5, 64.0, -0.5),
-            view_radius: 8,
-        },
+        message: Welcome::builder()
+            .block_codes(vec!["core:air".into(), "base:granite".into()])
+            .spawn(DVec3::new(29_000_000.5, 64.0, -0.5))
+            .view_radius(8)
+            .border(29_000_100)
+            .build(),
     });
     server.update();
     client.update();
 
     let mut inbox = client.world_mut().resource_mut::<Messages<Welcome>>();
     let welcome = inbox.drain().next().expect("received welcome");
-    assert_eq!(welcome.block_codes, ["core:air", "base:stone"]);
-    assert_eq!(welcome.spawn, Vec3::new(0.5, 64.0, -0.5));
+    assert_eq!(welcome.block_codes, ["core:air", "base:granite"]);
+    assert_eq!(welcome.spawn, DVec3::new(29_000_000.5, 64.0, -0.5));
     assert_eq!(welcome.view_radius, 8);
+    // A non-default limit must survive the transport alongside the spawn.
+    assert_eq!(welcome.border, 29_000_100);
 }
 
 /// Both player components must arrive on the same replicated entity.
@@ -122,7 +127,7 @@ fn server_message_reaches_client() {
 fn player_entity_replicates() {
     let (mut server, mut client, _) = Harness::pair();
     let pose = PlayerPose {
-        position: Vec3::Y,
+        position: DVec3::Y,
         yaw: 0.25,
         pitch: -0.5,
     };
@@ -206,7 +211,7 @@ fn targeted_messages_stay_on_their_connection() {
         clients: [mut alice, mut bob],
     } = Harness::connected();
     alice.world_mut().write_message(PlayerMove {
-        position: Vec3::X,
+        position: DVec3::X,
         yaw: 0.0,
         pitch: 0.0,
     });
@@ -221,7 +226,7 @@ fn targeted_messages_stay_on_their_connection() {
     server.world_mut().write_message(ToClients {
         targets: SendTargets::Single(movement.client_id),
         message: Correction {
-            position: Vec3::ZERO,
+            position: DVec3::ZERO,
         },
     });
     server.update();
@@ -238,7 +243,7 @@ fn rejection_survives_concurrent_client_send() {
     // Interleave the server tick between the two client packet systems.
     client.world_mut().run_schedule(PreUpdate);
     client.world_mut().write_message(PlayerMove {
-        position: Vec3::ZERO,
+        position: DVec3::ZERO,
         yaw: 0.0,
         pitch: 0.0,
     });
@@ -301,12 +306,12 @@ fn protocol_delivery_guarantees() {
 #[test]
 fn player_geometry_uses_feet() {
     let pose = PlayerPose {
-        position: Vec3::new(1., 2., 3.),
+        position: DVec3::new(1., 2., 3.),
         yaw: 0.,
         pitch: 0.,
     };
     let bounds = PlayerPose::bounds_at(pose.position);
-    assert!(bounds.min.abs_diff_eq(Vec3::new(0.7, 2., 2.7), 1e-6));
-    assert!(bounds.max.abs_diff_eq(Vec3::new(1.3, 3.8, 3.3), 1e-6));
-    assert!(pose.eye().abs_diff_eq(Vec3::new(1., 3.62, 3.), 1e-6));
+    assert!(bounds.min.abs_diff_eq(DVec3::new(0.7, 2., 2.7), 1e-6));
+    assert!(bounds.max.abs_diff_eq(DVec3::new(1.3, 3.8, 3.3), 1e-6));
+    assert!(pose.eye().abs_diff_eq(DVec3::new(1., 3.62, 3.), 1e-6));
 }

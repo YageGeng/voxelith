@@ -1,0 +1,8 @@
+{
+  "code": "basalt",
+  "solid": true,
+  "textures": {
+    "all": "block/basalt"
+  },
+  "behaviors": []
+}

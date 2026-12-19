@@ -1,0 +1,269 @@
+//! Strict pack schemas and resolution of block names to runtime IDs.
+mod landforms;
+mod layers;
+mod strata;
+mod trees;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub(crate) use landforms::{ClimateRange, Landform};
+pub(crate) use layers::{BlockLayers, LayerBlock, LayerGate};
+use serde::de::DeserializeOwned;
+pub(crate) use strata::{GenDirection, RockGroup, RockStrata, Stratum};
+use thiserror::Error;
+pub(crate) use trees::{CrownShape, TreeSpecies, Trees};
+use typed_builder::TypedBuilder;
+use voxelith_core::{BlockId, BlockRegistry};
+
+#[derive(Debug, Error)]
+pub enum WorldGenError {
+    #[error("{}: {source}", file.display())]
+    Io {
+        file: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("{} at {path}: {source}", file.display())]
+    Json {
+        file: PathBuf,
+        path: String,
+        source: serde_json::Error,
+    },
+    #[error("{}: unknown block {code}", file.display())]
+    UnknownBlock { file: PathBuf, code: String },
+    #[error("{}: {reason}", file.display())]
+    Invalid { file: PathBuf, reason: String },
+    #[error("multiple packs provide worldgen: {0:?}")]
+    MultiplePacks(Vec<String>),
+    #[error("no pack provides worldgen under {}", .0.display())]
+    Missing(PathBuf),
+}
+
+#[derive(Debug, Clone, TypedBuilder)]
+#[builder(builder_method(vis = "pub(crate)"), builder_type(vis = "pub(crate)"))]
+pub struct WorldGenConfig {
+    pub(crate) land_cover: f32,
+    pub(crate) landforms: Vec<Landform>,
+    pub(crate) strata: RockStrata,
+    pub(crate) layers: BlockLayers,
+    pub(crate) trees: Trees,
+}
+
+impl WorldGenConfig {
+    /// Expose only resolved trunk and canopy IDs for data-driven map previews.
+    pub fn tree_blocks(&self) -> impl Iterator<Item = (BlockId, BlockId)> + '_ {
+        self.trees
+            .species
+            .iter()
+            .map(|tree| (tree.log, tree.leaves))
+    }
+
+    /// Require exactly one direct child pack to supply all four files.
+    pub fn load(
+        content_root: &Path,
+        registry: &BlockRegistry,
+    ) -> Result<Self, WorldGenError> {
+        let io = |source| WorldGenError::Io {
+            file: content_root.to_owned(),
+            source,
+        };
+        let mut providers = Vec::new();
+        for entry in fs::read_dir(content_root).map_err(io)? {
+            let pack = entry.map_err(io)?;
+            if pack.path().join("worldgen").is_dir() {
+                providers.push(pack.file_name());
+            }
+        }
+        let root = match providers.as_slice() {
+            [] => return Err(WorldGenError::Missing(content_root.to_owned())),
+            [pack] => content_root.join(pack).join("worldgen"),
+            _ => {
+                // Directory iteration order differs across filesystems.
+                providers.sort_unstable();
+                let names = providers
+                    .iter()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .collect();
+                return Err(WorldGenError::MultiplePacks(names));
+            },
+        };
+        let file = |name: &str| ConfigFile {
+            file: root.join(name),
+            registry,
+        };
+        let (cover, forms) = file("landforms.json").landforms()?;
+        Ok(Self::builder()
+            .land_cover(cover)
+            .landforms(forms)
+            .strata(file("rockstrata.json").strata()?)
+            .layers(file("blocklayers.json").layers()?)
+            .trees(file("trees.json").trees()?)
+            .build())
+    }
+}
+
+/// Preserve the same source path across parsing, validation and registry lookups.
+struct ConfigFile<'a> {
+    file: PathBuf,
+    registry: &'a BlockRegistry,
+}
+
+impl ConfigFile<'_> {
+    /// Attach the nested key path to errors and reject trailing documents.
+    fn read<T: DeserializeOwned>(&self) -> Result<T, WorldGenError> {
+        let bytes =
+            fs::read(&self.file).map_err(|source| WorldGenError::Io {
+                file: self.file.clone(),
+                source,
+            })?;
+        let mut json = serde_json::Deserializer::from_slice(&bytes);
+        let value =
+            serde_path_to_error::deserialize(&mut json).map_err(|e| {
+                WorldGenError::Json {
+                    file: self.file.clone(),
+                    path: e.path().to_string(),
+                    source: e.into_inner(),
+                }
+            })?;
+        json.end().map_err(|source| WorldGenError::Json {
+            file: self.file.clone(),
+            path: ".".into(),
+            source,
+        })?;
+        Ok(value)
+    }
+
+    /// Resolve a fully qualified code once, before any generation work.
+    fn block(&self, code: String) -> Result<BlockId, WorldGenError> {
+        self.registry
+            .id(&code)
+            .ok_or_else(|| WorldGenError::UnknownBlock {
+                file: self.file.clone(),
+                code,
+            })
+    }
+
+    /// Attach this file to an invariant violation detected after deserialization.
+    fn invalid(&self, reason: impl Into<String>) -> WorldGenError {
+        WorldGenError::Invalid {
+            file: self.file.clone(),
+            reason: reason.into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    // Keep schema assertions private so production callers cannot bypass validation.
+    struct Fixture {
+        root: PathBuf,
+        registry: BlockRegistry,
+    }
+
+    impl Fixture {
+        /// Load each fixture's own pack metadata, blocks and textures.
+        fn open(name: &str) -> Self {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/config/fixtures")
+                .join(name);
+            let registry =
+                BlockRegistry::load(&root).expect("load fixture blocks");
+            Self { root, registry }
+        }
+    }
+    /// Resolve every kind of reference without depending on the shipped block pack.
+    #[test]
+    fn loads_valid_worldgen() {
+        let fixture = Fixture::open("valid");
+        assert_eq!(fixture.check_references(), fixture.registry.len() - 1);
+    }
+
+    /// Check shipped worldgen references independently of unrelated building blocks.
+    #[test]
+    fn loads_base_worldgen() {
+        let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
+        let registry = BlockRegistry::load(&root).unwrap();
+        assert_eq!(Fixture { root, registry }.check_references(), 24);
+    }
+
+    impl Fixture {
+        /// Share the exhaustive ID walk between the fixture and the real pack.
+        fn check_references(&self) -> usize {
+            let reg = &self.registry;
+            let config = WorldGenConfig::load(&self.root, reg)
+                .expect("valid worldgen pack");
+            assert_eq!(config.landforms.len(), 7);
+            assert_eq!(config.strata.beds.len(), 5);
+            assert_eq!(config.trees.species.len(), 3);
+            assert!((config.land_cover - 0.6).abs() < f32::EPSILON);
+            let layers = config.layers;
+            assert_eq!(layers.layers.len(), 4);
+            let mut ids = HashSet::from([
+                config.strata.base_rock,
+                layers.beach,
+                layers.lakebed,
+                layers.oceanbed,
+                layers.ice,
+                layers.fresh_water,
+                layers.salt_water,
+            ]);
+            ids.extend(config.strata.beds.iter().map(|s| s.block));
+            for layer in layers.layers {
+                match layer.block {
+                    LayerBlock::Single(id) => {
+                        ids.insert(id);
+                    },
+                    LayerBlock::ByFertility(choices) => {
+                        assert!(
+                            choices
+                                .array_windows()
+                                .all(|[(a, _), (b, _)]| a > b)
+                        );
+                        ids.extend(choices.into_iter().map(|(_, id)| id));
+                    },
+                }
+            }
+            for (soil, grass) in layers.grass {
+                ids.extend([soil, grass]);
+            }
+            for tree in config.trees.species {
+                ids.extend([tree.log, tree.leaves]);
+            }
+            assert!(
+                ids.iter()
+                    .all(|&id| id != BlockId::AIR && reg.def(id).is_some())
+            );
+            ids.len()
+        }
+    }
+
+    /// Omitted climate fields leave the full domain available and tiers are sorted on load.
+    #[test]
+    fn defaults_and_fertility_order() {
+        let fixture = Fixture::open("defaults");
+        let config =
+            WorldGenConfig::load(&fixture.root, &fixture.registry).unwrap();
+        assert!((config.land_cover - 0.6).abs() < f32::EPSILON);
+        let climate = config.landforms[0].climate;
+        assert!(
+            climate.min_temp.is_infinite()
+                && climate.min_temp.is_sign_negative()
+        );
+        assert!(
+            climate.max_temp.is_infinite()
+                && climate.max_temp.is_sign_positive()
+        );
+        assert!(climate.min_rain.abs() < f32::EPSILON);
+        assert!((climate.max_rain - 1.0).abs() < f32::EPSILON);
+        let layer = &config.layers.layers[0];
+        assert_eq!((layer.gate.min_y, layer.gate.max_y), (i32::MIN, i32::MAX));
+        let LayerBlock::ByFertility(choices) = &layer.block else {
+            panic!("expected fertility tiers");
+        };
+        assert_eq!(choices.len(), 3);
+        assert!(choices.array_windows().all(|[(a, _), (b, _)]| a > b));
+    }
+}

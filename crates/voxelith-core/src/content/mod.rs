@@ -45,11 +45,31 @@ struct Pack {
     _version: String,
 }
 
+/// Separate face visibility from collision and fluid behavior.
+#[derive(Deserialize, Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RenderLayer {
+    #[default]
+    Opaque,
+    Cutout,
+    Translucent,
+}
+
+impl RenderLayer {
+    /// Visit every possible mesh slot when retiring a chunk.
+    pub const ALL: [Self; 3] = [Self::Opaque, Self::Cutout, Self::Translucent];
+}
+
 #[derive(Deserialize, TypedBuilder)]
 #[serde(deny_unknown_fields)]
 struct Block {
     code: String,
     solid: bool,
+    // Keep packs without render or fluid metadata compatible.
+    #[serde(default)]
+    render: RenderLayer,
+    #[serde(default)]
+    fluid: bool,
     textures: Textures,
     #[serde(default)]
     behaviors: Vec<String>,
@@ -199,11 +219,14 @@ impl Block {
             }
             *path = file;
         }
-        Ok(BlockDef {
-            code,
-            solid: self.solid,
-            textures,
-        })
+        // Preserve the pack's independent collision, rendering and fluid flags.
+        Ok(BlockDef::builder()
+            .code(code)
+            .solid(self.solid)
+            .render(self.render)
+            .fluid(self.fluid)
+            .textures(textures)
+            .build())
     }
 }
 

@@ -1,0 +1,8 @@
+{
+  "code": "sandstone",
+  "solid": true,
+  "textures": {
+    "all": "block/sandstone"
+  },
+  "behaviors": []
+}

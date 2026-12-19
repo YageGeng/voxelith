@@ -1,0 +1,29 @@
+{
+  "layers": [
+    {
+      "name": "soil",
+      "by_fertility": [
+        {
+          "min_fertility": 0,
+          "block": "base:rock"
+        },
+        {
+          "min_fertility": 0.6,
+          "block": "base:rock"
+        },
+        {
+          "min_fertility": 0.3,
+          "block": "base:rock"
+        }
+      ],
+      "thickness": 4
+    }
+  ],
+  "grass": {},
+  "beach": "base:rock",
+  "lakebed": "base:rock",
+  "oceanbed": "base:rock",
+  "ice": "base:rock",
+  "fresh_water": "base:rock",
+  "salt_water": "base:rock"
+}

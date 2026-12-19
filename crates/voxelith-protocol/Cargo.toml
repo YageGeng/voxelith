@@ -19,3 +19,4 @@ serde = { workspace = true }
 
 # Infrastructure
 async-channel = { workspace = true }
+typed-builder = { workspace = true }

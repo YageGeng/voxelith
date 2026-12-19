@@ -18,21 +18,21 @@ use crate::ServerError;
 pub struct WorldSave {
     dir: PathBuf,
     seed: i64,
+    border: i32,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Metadata {
     format_version: u32,
-    generator: Generator,
     seed: i64,
+    border: i32,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Generator {
-    kind: String,
-    version: u32,
+// Read the version independently because other formats have different fields.
+#[derive(Deserialize)]
+struct Header {
+    format_version: i64,
 }
 
 impl ServerError {
@@ -43,69 +43,76 @@ impl ServerError {
 }
 
 impl WorldSave {
-    const FORMAT_VERSION: u32 = 1;
-    const GENERATOR_VERSION: u32 = 1;
+    const FORMAT_VERSION: u32 = 2;
 
     /// Reject incompatible saves before starting gameplay or modifying their data.
-    pub fn open_or_create(dir: &Path, seed: i64) -> Result<Self, ServerError> {
-        Self::open(dir, seed).inspect_err(|err| {
+    pub fn open_or_create(
+        dir: &Path,
+        seed: i64,
+        border: i32,
+    ) -> Result<Self, ServerError> {
+        Self::open(dir, seed, border).inspect_err(|err| {
             tracing::error!("failed to open world {}: {err}", dir.display());
         })
     }
 
-    /// Adopt the existing seed, writing metadata only for a new world.
-    fn open(dir: &Path, seed: i64) -> Result<Self, ServerError> {
+    /// Adopt the saved seed and border together so terrain cannot change on reopen.
+    fn open(dir: &Path, seed: i64, border: i32) -> Result<Self, ServerError> {
         let path = dir.join("world.json");
-        let seed = if let Some(bytes) = Self::read(&path)? {
-            let meta: Metadata = serde_json::from_slice(&bytes)
+        let bytes = Self::read(&path)?;
+        let meta = if let Some(bytes) = &bytes {
+            let Header { format_version } = serde_json::from_slice(bytes)
                 .map_err(|e| ServerError::at(&path, e))?;
-            if meta.format_version != Self::FORMAT_VERSION {
+            if format_version != i64::from(Self::FORMAT_VERSION) {
                 return Err(ServerError::at(
                     &path,
-                    format!(
-                        "unsupported format_version {}",
-                        meta.format_version
-                    ),
+                    format!("unsupported format_version {format_version}"),
                 ));
             }
-            if meta.generator.kind != "flat"
-                || meta.generator.version != Self::GENERATOR_VERSION
-            {
-                return Err(ServerError::at(
-                    &path,
-                    format!(
-                        "unsupported generator {} version {}",
-                        meta.generator.kind, meta.generator.version
-                    ),
-                ));
-            }
-            meta.seed
+            serde_json::from_slice(bytes)
+                .map_err(|e| ServerError::at(&path, e))?
         } else {
-            fs::create_dir_all(dir).map_err(|e| ServerError::at(dir, e))?;
-            let meta = Metadata {
+            Metadata {
                 format_version: Self::FORMAT_VERSION,
-                generator: Generator {
-                    kind: "flat".into(),
-                    version: Self::GENERATOR_VERSION,
-                },
                 seed,
-            };
-            Self::write_json(&path, &meta)?;
-            seed
+                border,
+            }
         };
+        // A negative half-extent would invert the limits and could overflow on negation.
+        if meta.border < 0 {
+            return Err(ServerError::at(&path, "negative world border"));
+        }
+        if bytes.is_none() {
+            fs::create_dir_all(dir).map_err(|e| ServerError::at(dir, e))?;
+            Self::write_json(&path, &meta)?;
+        }
         for subdir in [dir.join("chunks"), dir.join("players")] {
             fs::create_dir_all(&subdir)
                 .map_err(|e| ServerError::at(&subdir, e))?;
         }
+        // Report the persisted identity only after the world is usable.
+        let action = if bytes.is_some() { "opened" } else { "created" };
+        tracing::info!(
+            "{action} world {} (seed={}, border={})",
+            dir.display(),
+            meta.seed,
+            meta.border
+        );
         Ok(Self {
             dir: dir.to_owned(),
-            seed,
+            seed: meta.seed,
+            border: meta.border,
         })
     }
 
     /// Return the seed recorded when this world was created.
     pub fn seed(&self) -> i64 {
         self.seed
+    }
+
+    /// Return the inclusive horizontal block limit recorded at creation.
+    pub fn border(&self) -> i32 {
+        self.border
     }
 
     /// Only a missing file permits fresh generation or a default spawn.

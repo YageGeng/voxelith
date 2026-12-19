@@ -2,7 +2,7 @@ use std::path::Path;
 
 use voxelith_core::{
     BlockId, BlockRegistry, ChunkStorage, CodecError, ContentError, Face,
-    LocalIndex,
+    LocalIndex, RenderLayer,
 };
 
 /// Resolve both shipped and intentionally invalid packs from this crate.
@@ -27,20 +27,38 @@ impl Fixtures {
 #[test]
 fn loads_base_pack() {
     let reg = Fixtures::base();
-    assert_eq!(reg.len(), 10);
+    assert_eq!(reg.len(), 28);
     assert_eq!(
         reg.codes(),
         [
             "core:air",
+            "base:andesite",
+            "base:basalt",
             "base:bricks",
             "base:cobblestone",
-            "base:dirt",
-            "base:grass",
+            "base:granite",
             "base:gravel",
-            "base:log",
+            "base:ice",
+            "base:leaves-birch",
+            "base:leaves-oak",
+            "base:leaves-pine",
+            "base:limestone",
+            "base:log-birch",
+            "base:log-oak",
+            "base:log-pine",
             "base:planks",
             "base:sand",
-            "base:stone",
+            "base:sandstone",
+            "base:slate",
+            "base:snow",
+            "base:soil-high",
+            "base:soil-high-grass",
+            "base:soil-low",
+            "base:soil-low-grass",
+            "base:soil-medium",
+            "base:soil-medium-grass",
+            "base:water-fresh",
+            "base:water-salt",
         ]
     );
     assert!(
@@ -51,7 +69,7 @@ fn loads_base_pack() {
     assert_eq!(air.code, "core:air");
     assert!(!air.solid);
     assert!(air.textures.iter().all(|p| p.as_os_str().is_empty()));
-    let grass = reg.def(reg.id("base:grass").unwrap()).unwrap();
+    let grass = reg.def(reg.id("base:soil-medium-grass").unwrap()).unwrap();
     assert!(grass.solid);
     assert!(
         grass
@@ -60,8 +78,42 @@ fn loads_base_pack() {
             .all(|p| p.is_absolute() && p.is_file())
     );
     assert!(grass.textures[Face::Up as usize].ends_with("grass_top.png"));
-    assert!(grass.textures[Face::North as usize].ends_with("grass_side.png"));
-    assert!(grass.textures[Face::Down as usize].ends_with("dirt.png"));
+    assert!(
+        grass.textures[Face::North as usize].ends_with("grass_side_medium.png")
+    );
+    assert!(grass.textures[Face::Down as usize].ends_with("soil_medium.png"));
+}
+
+/// Existing packs omit both fields and must retain ordinary stone behavior.
+#[test]
+fn render_and_fluid_default() {
+    let registry = Fixtures::base();
+    let bricks = registry.def(registry.id("base:bricks").unwrap()).unwrap();
+    assert_eq!(bricks.render, RenderLayer::Opaque);
+    assert!(!bricks.fluid);
+}
+
+/// A non-solid fluid must retain its own render layer through pack resolution.
+#[test]
+fn explicit_layers_and_fluid_load() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/content/fixtures/layers");
+    let registry = BlockRegistry::load(&root).unwrap();
+    let water = registry.def(registry.id("test:water").unwrap()).unwrap();
+    assert_eq!(water.render, RenderLayer::Translucent);
+    assert!(water.fluid && !water.solid);
+    let leaves = registry.def(registry.id("test:leaves").unwrap()).unwrap();
+    assert_eq!(leaves.render, RenderLayer::Cutout);
+    assert!(leaves.solid && !leaves.fluid);
+}
+
+/// Invalid layer names must report the source file, field and offending value.
+#[test]
+fn unknown_render_rejected() {
+    assert!(matches!(Fixtures::error("unknown_render"),
+        ContentError::Json { file, path, source }
+            if file.ends_with("blocks/rock.json") && path == "render"
+                && source.to_string().contains("glass")));
 }
 
 /// Different file names must not hide duplicate qualified codes.
@@ -132,12 +184,12 @@ fn reordered_follows_server() {
 #[test]
 fn saved_chunk_roundtrip() {
     let reg = Fixtures::base();
-    let stone = reg.id("base:stone").unwrap();
+    let granite = reg.id("base:granite").unwrap();
     let mut codes = reg.codes();
     codes[1..].reverse();
     let reversed = reg.reordered(&codes).unwrap();
     let partial = reg.reordered(&codes[..1]).unwrap();
-    let uniform = ChunkStorage::Uniform(stone);
+    let uniform = ChunkStorage::Uniform(granite);
     let mut mixed = uniform.clone();
     mixed.set(LocalIndex(32767), BlockId::AIR);
     // Widened chunks keep their width even when only two types remain.
@@ -145,7 +197,7 @@ fn saved_chunk_roundtrip() {
         let mut words = vec![0; count];
         words[count - 1] = 1_u64 << shift;
         ChunkStorage::Paletted {
-            palette: vec![stone, BlockId::AIR],
+            palette: vec![granite, BlockId::AIR],
             bits,
             words,
         }
@@ -160,10 +212,10 @@ fn saved_chunk_roundtrip() {
             ChunkStorage::from_saved_bytes(&bytes, &reversed).unwrap();
         assert_eq!(
             restored.get(LocalIndex(0)),
-            reversed.id("base:stone").unwrap()
+            reversed.id("base:granite").unwrap()
         );
         assert!(matches!(ChunkStorage::from_saved_bytes(&bytes, &partial),
-            Err(CodecError::UnknownCode(code)) if code == "base:stone"));
+            Err(CodecError::UnknownCode(code)) if code == "base:granite"));
     }
 }
 
@@ -182,7 +234,7 @@ fn corrupt_saved_chunk_rejected() {
     for storage in [
         packed(0, vec![air], vec![]),
         packed(2, vec![air], vec![0; 1024]),
-        packed(64, vec![air], vec![0; 32768]),
+        packed(64, vec![air], vec![0; voxelith_core::CELL_COUNT]),
         packed(4, vec![air], vec![0; 2047]),
         packed(4, vec![air], vec![0; 2049]),
         packed(4, vec![air], invalid_last),

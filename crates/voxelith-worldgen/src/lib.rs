@@ -1,0 +1,289 @@
+//! Deterministic terrain generation independent of the rendering engine.
+
+mod cache;
+mod climate;
+mod column;
+mod config;
+mod region;
+mod seed;
+// Vegetation and spawn both read cached terrain without mutating it.
+mod spawn;
+mod trees;
+
+use std::sync::{Arc, OnceLock};
+
+use cache::LruCache;
+pub use climate::{ClimateSample, Latitude};
+use column::ColumnTerrain;
+use config::{
+    BlockLayers, CrownShape, GenDirection, Landform, LayerBlock, LayerGate,
+    RockGroup, RockStrata, Stratum, TreeSpecies, Trees,
+};
+pub use config::{WorldGenConfig, WorldGenError};
+use glam::{DVec3, IVec2, IVec3};
+use region::{RegionFields, RegionMaps, RegionPos};
+pub use seed::WorldSeed;
+use seed::{Field2, Field3};
+use typed_builder::TypedBuilder;
+use voxelith_core::{
+    BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, ChunkStorage, WorldBorder,
+};
+
+/// Own the seed-specific fields and share immutable maps across concurrent queries.
+#[derive(TypedBuilder)]
+#[builder(builder_method(vis = ""), builder_type(vis = ""))]
+pub struct Generator {
+    border: WorldBorder,
+    seed: WorldSeed,
+    #[builder(default)]
+    spawn: OnceLock<DVec3>,
+    // Move pack data into the generator so regions only own sampled values.
+    land_cover: f32,
+    landforms: Vec<Landform>,
+    layers: BlockLayers,
+    trees: Trees,
+    fields: RegionFields,
+    regions: LruCache<RegionPos, RegionMaps>,
+    // Reuse permutation tables independently of column eviction.
+    density: [Field3; Landform::OCTAVES],
+    strata: RockStrata<(Stratum, Field2)>,
+    columns: LruCache<IVec2, ColumnTerrain>,
+}
+
+impl Generator {
+    pub const SEA_LEVEL: i32 = 160;
+
+    /// Construct all horizontal noise tables once, before the first cache miss.
+    pub fn new(seed: i64, border: i32, config: WorldGenConfig) -> Self {
+        let seed = WorldSeed(seed);
+        Self::builder()
+            .seed(seed)
+            .density(std::array::from_fn(|i| {
+                Field3::new(&seed, WorldSeed::DENSITY + i as u32)
+            }))
+            .strata(config.strata.seeded(seed))
+            .columns(LruCache::new(2048))
+            .border(WorldBorder(border))
+            .landforms(config.landforms)
+            .land_cover(config.land_cover)
+            .layers(config.layers)
+            .trees(config.trees)
+            .fields(RegionFields::from(seed))
+            .regions(LruCache::new(64))
+            .build()
+    }
+
+    /// Let a terrain pass keep its region without locking for each block.
+    fn region(&self, pos: RegionPos) -> Arc<RegionMaps> {
+        self.regions
+            .get_or_build(pos, || RegionMaps::build(self, pos))
+    }
+
+    /// Sample the sea-level climate at world block coordinates.
+    pub fn climate_at(&self, x: i32, z: i32) -> ClimateSample {
+        self.region((x, z).into()).climate(self.seed, x, z).into()
+    }
+
+    /// Share terrain between full generation and neighbouring surface queries.
+    fn terrain(&self, column: IVec2) -> Arc<ColumnTerrain> {
+        self.columns
+            .get_or_build(column, || ColumnTerrain::build(self, column))
+    }
+
+    /// Return chunks from bottom to top, clipping the horizontal walls per block.
+    pub fn generate_column(
+        &self,
+        column: IVec2,
+    ) -> [ChunkStorage; CHUNK_LAYERS as usize] {
+        // Reject remote requests before scaling possibly extreme chunk coordinates.
+        let range = self.border.chunk_range();
+        if !range.contains(&column.x) || !range.contains(&column.y) {
+            return std::array::from_fn(|_| {
+                ChunkStorage::Uniform(BlockId::AIR)
+            });
+        }
+        self.terrain(column).chunks(self, column * CHUNK_SIZE)
+    }
+
+    /// Return the highest solid block, including frozen lakes, before vegetation.
+    pub fn surface_height(&self, x: i32, z: i32) -> i32 {
+        if !self.border.contains_block(BlockPos(IVec3::new(x, 0, z))) {
+            return 0;
+        }
+        let p = IVec2::new(x, z);
+        let size = IVec2::splat(CHUNK_SIZE);
+        self.terrain(p.div_euclid(size)).height(p.rem_euclid(size))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use voxelith_core::{BlockRegistry, LocalIndex, WORLD_HEIGHT};
+
+    // Only in-crate tests may mutate validated pack rules for synthetic terrain.
+    struct Terrain(WorldGenConfig);
+
+    impl Terrain {
+        /// Resolve the bundled materials before isolating individual rules.
+        fn load() -> Self {
+            let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+            let registry = BlockRegistry::load(root).unwrap();
+            Self(WorldGenConfig::load(root, &registry).unwrap())
+        }
+
+        /// Keep the lake profile fixed while independently varying the ocean mask.
+        fn lake(&self, cover: f32) -> Generator {
+            let mut config = self.0.clone();
+            config.landforms.retain(|f| f.code == "lakeland");
+            config.land_cover = cover;
+            Generator::new(42, voxelith_core::WorldBorder::DEFAULT, config)
+        }
+    }
+
+    struct Column([ChunkStorage; voxelith_core::CHUNK_LAYERS as usize]);
+
+    impl Column {
+        /// Read by local horizontal coordinates and absolute elevation.
+        fn at(&self, x: u8, y: i32, z: u8) -> BlockId {
+            self.0
+                .get((y / 32).cast_unsigned() as usize)
+                .expect("valid layer")
+                .get(LocalIndex::new(x, (y % 32).cast_unsigned() as u8, z))
+        }
+    }
+
+    /// Force both extremes of the ocean map and check every submerged surface.
+    #[test]
+    fn salt_vs_fresh() {
+        let terrain = Terrain::load();
+        let layers = &terrain.0.layers;
+        for (cover, water) in
+            [(0.0, layers.salt_water), (1.0, layers.fresh_water)]
+        {
+            let world = terrain.lake(cover);
+            let col = Column(world.generate_column(IVec2::ZERO));
+            let mut count = 0;
+            for x in 0..32 {
+                for z in 0..32 {
+                    let h = world.surface_height(x.into(), z.into());
+                    for y in h + 1..Generator::SEA_LEVEL {
+                        assert_eq!(col.at(x, y, z), water);
+                        count += 1;
+                    }
+                }
+            }
+            assert!(count > 0);
+        }
+    }
+
+    /// Polar lakes freeze exactly one layer while neighbouring salt water stays liquid.
+    #[test]
+    fn cold_fresh_water_freezes() {
+        let terrain = Terrain::load();
+        let layers = &terrain.0.layers;
+        let pole = IVec2::new(0, (-30_000_i32).div_euclid(32));
+        for (cover, top, below) in [
+            (1.0, layers.ice, layers.fresh_water),
+            (0.0, layers.salt_water, layers.salt_water),
+        ] {
+            let world = terrain.lake(cover);
+            let col = Column(world.generate_column(pole));
+            let y = Generator::SEA_LEVEL - 1;
+            let mut checked = 0;
+            for x in 0..32 {
+                for z in 0..32 {
+                    if col.at(x, y - 1, z) == below {
+                        assert_eq!(col.at(x, y, z), top);
+                        checked += 1;
+                    }
+                }
+            }
+            assert!(checked > 0);
+        }
+    }
+
+    /// A sub-lattice overhang must survive height caching, even over a flooded gap.
+    #[test]
+    fn density_preserves_undercuts_and_ocean_shift() {
+        let mut config = Terrain::load().0;
+        // Isolate the density gap from trunks growing on the upper ledge.
+        config.trees.species.clear();
+        config.landforms.truncate(1);
+        let form = &mut config.landforms[0];
+        // With every dead zone at one, n is exactly 0.5. The narrow peak lies
+        // entirely between two Y lattice samples, and equality must stay empty.
+        form.thresholds = [1.0; Landform::OCTAVES];
+        form.y_keys = [
+            (0, 1.0),
+            (100, 1.0),
+            (101, 0.0),
+            (178, 0.0),
+            (179, 0.5),
+            (180, 1.0),
+            (181, 0.5),
+            (182, 0.0),
+            (384, 0.0),
+        ]
+        .map(|(y, k)| (y as f32 / WORLD_HEIGHT as f32, k))
+        .to_vec();
+        for (cover, shift, water) in [
+            (1.0, 0, config.layers.fresh_water),
+            (0.0, 64, config.layers.salt_water),
+        ] {
+            config.land_cover = cover;
+            let world = Generator::new(
+                42,
+                voxelith_core::WorldBorder::DEFAULT,
+                config.clone(),
+            );
+            let col = Column(world.generate_column(IVec2::ZERO));
+            for x in 0..32 {
+                let top = 180 - shift;
+                assert_eq!(world.surface_height(x.into(), 0), top);
+                assert_eq!(col.at(x, 101 - shift, 0), water);
+                for y in [top - 1, top + 1] {
+                    assert_eq!(
+                        col.at(x, y, 0),
+                        if y < Generator::SEA_LEVEL {
+                            water
+                        } else {
+                            BlockId::AIR
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    /// Isolate the shipped plains curve from coastal sinking and neighbouring hills.
+    #[test]
+    fn inland_flatlands_stay_close_to_sea_level() {
+        let mut config = Terrain::load().0;
+        config.land_cover = 1.0;
+        config.landforms.retain(|f| f.code == "flatlands");
+        assert_eq!(config.landforms.len(), 1);
+        for seed in 1..=4 {
+            let world = Generator::new(
+                seed,
+                voxelith_core::WorldBorder::DEFAULT,
+                config.clone(),
+            );
+            for i in 0..16 {
+                let [x, z] = [0, 1].map(|axis| {
+                    ((WorldSeed(seed).hash(i, 0, 0, axis) % 128) as i32 - 64)
+                        * 32
+                });
+                for dz in 0..32 {
+                    for dx in 0..32 {
+                        let height = world.surface_height(x + dx, z + dz);
+                        assert!(
+                            (1..=12).contains(&(height - Generator::SEA_LEVEL))
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

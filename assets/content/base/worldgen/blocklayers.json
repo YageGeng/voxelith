@@ -1,0 +1,27 @@
+{
+  "layers": [
+    { "name": "glacier", "max_temp": -18, "block": "base:ice", "thickness": 3 },
+    { "name": "snowfield", "min_temp": -18, "max_temp": -10, "block": "base:snow", "thickness": 1 },
+    { "name": "desert", "min_temp": 20, "max_rain": 0.25, "block": "base:sand", "thickness": 4 },
+    {
+      "name": "topsoil",
+      "by_fertility": [
+        { "min_fertility": 0.6, "block": "base:soil-high" },
+        { "min_fertility": 0.3, "block": "base:soil-medium" },
+        { "min_fertility": 0.0, "block": "base:soil-low" }
+      ],
+      "thickness": 4
+    }
+  ],
+  "grass": {
+    "base:soil-high": "base:soil-high-grass",
+    "base:soil-medium": "base:soil-medium-grass",
+    "base:soil-low": "base:soil-low-grass"
+  },
+  "beach": "base:sand",
+  "lakebed": "base:gravel",
+  "oceanbed": "base:sand",
+  "ice": "base:ice",
+  "fresh_water": "base:water-fresh",
+  "salt_water": "base:water-salt"
+}

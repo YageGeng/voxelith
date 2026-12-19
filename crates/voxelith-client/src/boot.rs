@@ -10,8 +10,12 @@ use voxelith_protocol::{
 use voxelith_server::{ServerConfig, ServerHandle};
 
 use crate::{
-    Cli, atlas::Atlas, chunks::MeshQueue, hud::Hotbar, player::Motion,
-    render::Terrain,
+    Cli,
+    atlas::Atlas,
+    chunks::WorldBounds,
+    hud::Hotbar,
+    player::Motion,
+    render::{MeshQueue, Terrain},
 };
 
 #[derive(States, Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
@@ -133,11 +137,23 @@ impl Handshake {
             .local
             .reordered(&welcome.block_codes)
             .map_err(|e| e.to_string())?;
-        // Reject malformed radii before allocating tables on either pointer width.
-        let count = (welcome.view_radius as usize)
-            .checked_mul(2)
-            .and_then(|n| n.checked_add(1))
-            .and_then(|side| side.checked_mul(side))
+        if welcome.border < 0 {
+            return Err(format!("invalid world border {}", welcome.border));
+        }
+        // Match the server's clipped interest square so edge spawns finish loading.
+        let motion = Motion::from(welcome.spawn);
+        let center = motion.chunk().0;
+        let border = voxelith_core::WorldBorder(welcome.border);
+        let (first, last) = border.chunk_range().into_inner();
+        let width = |axis: i32| {
+            let low =
+                axis.saturating_sub_unsigned(welcome.view_radius).max(first);
+            let high =
+                axis.saturating_add_unsigned(welcome.view_radius).min(last);
+            (low..=high).count()
+        };
+        let count = width(center.x)
+            .checked_mul(width(center.z))
             .and_then(|area| area.checked_mul(CHUNK_LAYERS as usize))
             .ok_or_else(|| {
                 format!("invalid view radius {}", welcome.view_radius)
@@ -151,7 +167,8 @@ impl Handshake {
                 .build(),
         );
         // Use the server's restored position before entering gameplay.
-        commands.insert_resource(Motion::from(welcome.spawn));
+        commands.insert_resource(WorldBounds { border });
+        commands.insert_resource(motion);
         commands.insert_resource(Registry(registry));
         Ok(())
     }
@@ -228,7 +245,7 @@ impl Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::state::app::StatesPlugin;
+    use bevy::{math::DVec3, state::app::StatesPlugin};
     use std::path::Path;
 
     /// Show the missing codes and prevent any mesh work with mismatched IDs.
@@ -255,11 +272,14 @@ mod tests {
                 Handshake::receive.run_if(in_state(ClientState::Connecting)),
             )
             .add_systems(OnEnter(ClientState::Failed), Failure::show);
-        app.world_mut().write_message(Welcome {
-            block_codes: vec!["core:air".into(), "x:missing".into()],
-            spawn: Vec3::ZERO,
-            view_radius: 1,
-        });
+        app.world_mut().write_message(
+            Welcome::builder()
+                .block_codes(vec!["core:air".into(), "x:missing".into()])
+                .spawn(DVec3::ZERO)
+                .view_radius(1)
+                .border(100)
+                .build(),
+        );
         app.update();
         app.update();
         let world = app.world_mut();

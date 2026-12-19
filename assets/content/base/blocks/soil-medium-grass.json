@@ -1,0 +1,10 @@
+{
+  "code": "soil-medium-grass",
+  "solid": true,
+  "textures": {
+    "all": "block/soil_medium",
+    "up": "block/grass_top",
+    "sides": "block/grass_side_medium"
+  },
+  "behaviors": []
+}

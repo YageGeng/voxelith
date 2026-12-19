@@ -10,7 +10,7 @@ use crate::{
     ServerConfig,
     save::SaveQueue,
     streaming::Interest,
-    world::{Generation, Registry},
+    world::{ColumnLoader, Registry},
 };
 
 /// Resolve input from a transport entity to its replicated player.
@@ -32,7 +32,7 @@ pub(crate) struct Handshake<'w> {
 pub(crate) struct Admission<'w> {
     config: Res<'w, ServerConfig>,
     registry: Res<'w, Registry>,
-    generation: Res<'w, Generation>,
+    loader: Res<'w, ColumnLoader>,
 }
 
 impl Admission<'_> {
@@ -52,7 +52,8 @@ impl Admission<'_> {
             .resume(&hello.player_name)
             .map(|saved| {
                 saved.unwrap_or_else(|| PlayerPose {
-                    position: self.generation.spawn(),
+                    // Returning players keep their saved pose.
+                    position: self.loader.spawn(),
                     yaw: 0.,
                     pitch: 0.,
                 })
@@ -115,11 +116,13 @@ impl Session {
             ));
             replies.welcomes.write(ToClients {
                 targets,
-                message: Welcome {
-                    block_codes: admission.registry.0.codes(),
-                    spawn: pose.position,
-                    view_radius,
-                },
+                // Use the reopened world's limit, even if the new-world default changed.
+                message: Welcome::builder()
+                    .block_codes(admission.registry.0.codes())
+                    .spawn(pose.position)
+                    .view_radius(view_radius)
+                    .border(admission.loader.border())
+                    .build(),
             });
             tracing::info!("client {client} connected as player {player}");
         }

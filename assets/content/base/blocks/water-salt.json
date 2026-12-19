@@ -1,0 +1,10 @@
+{
+  "code": "water-salt",
+  "solid": false,
+  "render": "translucent",
+  "fluid": true,
+  "textures": {
+    "all": "block/water_salt"
+  },
+  "behaviors": []
+}

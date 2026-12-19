@@ -19,15 +19,16 @@ pub use save::WorldSave;
 use session::Session;
 pub use streaming::Interest;
 pub use thread::ServerHandle;
-pub use world::ChunkMap;
-use world::Generation;
+pub use world::{ChunkMap, ColumnLoader};
 
 /// Install the game simulation after the transport and protocol plugins.
 pub struct ServerPlugin;
 
 impl ServerPlugin {
-    // Keep the worker wakeup interval aligned with the simulation clock.
-    const TICK: Duration = Duration::from_millis(50);
+    /// Keep the worker and manual clients aligned with the simulation clock.
+    pub const TICK: Duration = Duration::from_millis(50);
+    /// Share the save boundary with callers driving a fixed clock.
+    pub const AUTOSAVE: Duration = Duration::from_secs(60);
 }
 
 impl Plugin for ServerPlugin {
@@ -42,14 +43,14 @@ impl Plugin for ServerPlugin {
                 (
                     Session::hello,
                     Movement::receive,
-                    Interest::plan,
-                    ChunkMap::unload,
-                    Generation::poll,
+                    // Free finished slots before prefetch so every tick can refill them.
+                    ColumnLoader::poll,
+                    // Only horizontal subscription changes can orphan layers.
+                    Interest::plan.pipe(ChunkMap::unload),
                     Edits::receive,
                     Interest::send,
                     // Dispatch both evictions and autosaves outside the fixed tick.
-                    save::SaveQueue::autosave
-                        .run_if(on_timer(Duration::from_secs(60))),
+                    save::SaveQueue::autosave.run_if(on_timer(Self::AUTOSAVE)),
                     save::SaveQueue::update,
                 )
                     .chain(),

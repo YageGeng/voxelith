@@ -1,0 +1,1 @@
+{"layers": [{"name": "soil", "block": "base:rock", "thickness": 1, "max_rainn": 0.3}], "grass": {}, "beach": "base:rock", "lakebed": "base:rock", "oceanbed": "base:rock", "ice": "base:rock", "fresh_water": "base:rock", "salt_water": "base:rock"}

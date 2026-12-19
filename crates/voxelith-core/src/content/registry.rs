@@ -1,15 +1,20 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use super::ContentError;
+use typed_builder::TypedBuilder;
+
+use super::{ContentError, RenderLayer};
 use crate::BlockId;
 
-const AIR: &str = "core:air";
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, TypedBuilder)]
 pub struct BlockDef {
     pub code: String,
     pub solid: bool,
+    /// Built-in air has no mesh layer regardless of this default.
+    #[builder(default)]
+    pub render: RenderLayer,
+    #[builder(default)]
+    pub fluid: bool,
     /// Absolute paths in Face::ALL order, empty for built-in air.
     pub textures: [PathBuf; 6],
 }
@@ -21,6 +26,9 @@ pub struct BlockRegistry {
 }
 
 impl BlockRegistry {
+    // Reserve one canonical code for the invisible block at ID zero.
+    const AIR: &str = "core:air";
+
     /// Resolve shipped packs independently of the executable's working directory.
     pub const BUNDLED_CONTENT: &str =
         concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/content");
@@ -37,11 +45,11 @@ impl BlockRegistry {
     ) -> Result<Self, ContentError> {
         defs.insert(
             0,
-            BlockDef {
-                code: AIR.into(),
-                solid: false,
-                textures: Default::default(),
-            },
+            BlockDef::builder()
+                .code(Self::AIR.into())
+                .solid(false)
+                .textures(Default::default())
+                .build(),
         );
         let mut ids = HashMap::with_capacity(defs.len());
         for (index, def) in defs.iter().enumerate() {
@@ -89,7 +97,7 @@ impl BlockRegistry {
         if !missing.is_empty() {
             return Err(ContentError::MissingBlocks(missing));
         }
-        if server_codes.first().map(String::as_str) != Some(AIR) {
+        if server_codes.first().map(String::as_str) != Some(Self::AIR) {
             return Err(ContentError::InvalidRegistry(
                 "ID zero must be core:air".into(),
             ));

@@ -83,12 +83,14 @@ impl SaveQueue {
         }
     }
 
-    /// Reload uncommitted terrain without racing a stale file on disk.
-    pub fn restore(&self, pos: ChunkPos) -> Option<Chunk> {
-        self.latest.chunks.get(&pos).map(|storage| Chunk {
-            storage: storage.as_ref().clone(),
-            dirty: true,
-        })
+    /// Keep the latest edit alive across writer acknowledgements without copying cells.
+    pub fn pinned(&self, pos: ChunkPos) -> Option<Arc<ChunkStorage>> {
+        self.latest.chunks.get(&pos).map(Arc::clone)
+    }
+
+    /// Only unacknowledged snapshots need another save after reloading.
+    pub fn is_pending(&self, pos: ChunkPos) -> bool {
+        self.latest.chunks.contains_key(&pos)
     }
 
     /// Reconnect from memory while a departure or autosave is outstanding.
@@ -230,7 +232,8 @@ mod tests {
         let dir = std::env::temp_dir()
             .join(format!("voxelith-flush-{}", std::process::id()));
         fs::create_dir(&dir).expect("private test world");
-        let save = WorldSave::open_or_create(&dir, 0).unwrap();
+        // Supply the extent required by format 2 for this isolated world.
+        let save = WorldSave::open_or_create(&dir, 0, 32).unwrap();
         let registry = Arc::new(
             BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
                 .unwrap(),

@@ -46,7 +46,7 @@ fn main() -> AppExit {
         }))
         .add_plugins((
             boot::BootPlugin(Cli::parse()),
-            chunks::ChunksPlugin,
+            // Rendering owns both the chunk mirror and mesh publication.
             render::RenderPlugin,
             player::PlayerPlugin,
             hud::HudPlugin,

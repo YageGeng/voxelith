@@ -10,6 +10,7 @@ workspace = true
 # Internal crates
 voxelith-core = { workspace = true }
 voxelith-protocol = { workspace = true }
+voxelith-worldgen = { workspace = true }
 
 # Engine
 # Both generation and persistence need worker threads on a headless server.

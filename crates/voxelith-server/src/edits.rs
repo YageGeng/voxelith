@@ -1,19 +1,22 @@
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use bevy_replicon::prelude::*;
-use voxelith_core::BlockId;
+use voxelith_core::{BlockId, WorldBorder};
 use voxelith_protocol::{BlockChanged, EditAction, EditBlock, PlayerPose};
 
-use crate::{ChunkMap, session::Session, streaming::Interest, world::Registry};
+use crate::{
+    ChunkMap, WorldSave, session::Session, streaming::Interest, world::Registry,
+};
 
 #[derive(SystemParam)]
 pub(crate) struct Edits<'w, 's> {
+    save: Res<'w, WorldSave>,
     chunks: ResMut<'w, ChunkMap>,
     registry: Res<'w, Registry>,
     players: Query<'w, 's, &'static PlayerPose>,
 }
 
 impl Edits<'_, '_> {
-    const REACH: f32 = 8.;
+    const REACH: f64 = 8.;
 
     /// Validate in protocol order and mutate only after all checks succeed.
     fn apply(
@@ -27,26 +30,32 @@ impl Edits<'_, '_> {
             .0
             .get_mut(&pos.chunk())
             .ok_or("chunk not loaded")?;
-        if !pos.in_world() {
+        // A clipped edge chunk contains air that must remain outside play.
+        if !pos.in_world()
+            || !WorldBorder(self.save.border()).contains_block(pos)
+        {
             return Err("outside world");
         }
         let Ok(pose) = self.players.get(player) else {
             return Err("player missing");
         };
-        // Measure from the same eye as the client ray.
+        // Convert directly to f64 to retain the half-block centre at long range.
         let eye = pose.eye();
-        let center = pos.0.as_vec3() + Vec3::splat(0.5);
+        let center = pos.0.as_dvec3() + DVec3::splat(0.5);
         if eye.distance_squared(center) > Self::REACH.powi(2) {
             return Err("out of reach");
         }
         let current = chunk.get(pos.local());
+        // Static water may be displaced by placement but cannot be mined into air.
+        let fluid = self.registry.0.def(current).is_some_and(|def| def.fluid);
         let block = match action {
             EditAction::Break if current == BlockId::AIR => {
                 return Err("breaking air");
             },
+            EditAction::Break if fluid => return Err("breaking fluid"),
             EditAction::Break => BlockId::AIR,
             EditAction::Place(block) => {
-                if current != BlockId::AIR {
+                if current != BlockId::AIR && !fluid {
                     return Err("occupied cell");
                 }
                 if block == BlockId::AIR || self.registry.0.def(block).is_none()
@@ -56,7 +65,7 @@ impl Edits<'_, '_> {
                 // Reuse the same half-open voxel overlap test as movement.
                 if self.players.iter().any(|pose| {
                     PlayerPose::bounds_at(pose.position)
-                        .intersects_solid(|cell| cell == pos)
+                        .intersects(|cell| cell == pos)
                 }) {
                     return Err("player overlap");
                 }

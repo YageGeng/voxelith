@@ -1,0 +1,8 @@
+{
+  "code": "ice",
+  "solid": true,
+  "textures": {
+    "all": "block/ice"
+  },
+  "behaviors": []
+}
