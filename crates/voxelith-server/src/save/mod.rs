@@ -8,25 +8,32 @@ use std::{
 
 use bevy::prelude::Resource;
 use serde::{Deserialize, Serialize};
+use typed_builder::TypedBuilder;
+use voxelith_climate::{CalendarConfig, GameTime};
 use voxelith_core::{BlockRegistry, ChunkPos, ChunkStorage};
 use voxelith_protocol::PlayerPose;
 
 use crate::ServerError;
 
 /// Immutable paths and identity shared with background chunk readers.
-#[derive(Resource, Clone, Debug)]
+#[derive(Resource, Clone, Debug, TypedBuilder)]
+#[builder(builder_method(vis = "pub(self)"), builder_type(vis = "pub(self)"))]
 pub struct WorldSave {
     dir: PathBuf,
+    // Only immutable fields belong in copies held by background readers.
     seed: i64,
     border: i32,
+    calendar: CalendarConfig,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, TypedBuilder)]
 #[serde(deny_unknown_fields)]
 struct Metadata {
     format_version: u32,
     seed: i64,
     border: i32,
+    calendar: CalendarConfig,
+    total_hours: f64,
 }
 
 // Read the version independently because other formats have different fields.
@@ -43,24 +50,29 @@ impl ServerError {
 }
 
 impl WorldSave {
-    const FORMAT_VERSION: u32 = 2;
+    // Older worlds lack an authoritative calendar and cannot be resumed.
+    const FORMAT_VERSION: u32 = 3;
 
     /// Reject incompatible saves before starting gameplay or modifying their data.
     pub fn open_or_create(
         dir: &Path,
         seed: i64,
         border: i32,
-    ) -> Result<Self, ServerError> {
+    ) -> Result<(Self, GameTime), ServerError> {
         Self::open(dir, seed, border).inspect_err(|err| {
             tracing::error!("failed to open world {}: {err}", dir.display());
         })
     }
 
     /// Adopt the saved seed and border together so terrain cannot change on reopen.
-    fn open(dir: &Path, seed: i64, border: i32) -> Result<Self, ServerError> {
+    fn open(
+        dir: &Path,
+        seed: i64,
+        border: i32,
+    ) -> Result<(Self, GameTime), ServerError> {
         let path = dir.join("world.json");
         let bytes = Self::read(&path)?;
-        let meta = if let Some(bytes) = &bytes {
+        let (seed, border, calendar, time) = if let Some(bytes) = &bytes {
             let Header { format_version } = serde_json::from_slice(bytes)
                 .map_err(|e| ServerError::at(&path, e))?;
             if format_version != i64::from(Self::FORMAT_VERSION) {
@@ -69,22 +81,40 @@ impl WorldSave {
                     format!("unsupported format_version {format_version}"),
                 ));
             }
-            serde_json::from_slice(bytes)
-                .map_err(|e| ServerError::at(&path, e))?
+            // Return the initial instant separately so only the live clock advances.
+            let meta: Metadata = serde_json::from_slice(bytes)
+                .map_err(|e| ServerError::at(&path, e))?;
+            (
+                meta.seed,
+                meta.border,
+                meta.calendar,
+                GameTime {
+                    total_hours: meta.total_hours,
+                },
+            )
         } else {
-            Metadata {
-                format_version: Self::FORMAT_VERSION,
-                seed,
-                border,
-            }
+            (seed, border, CalendarConfig::default(), GameTime::NEW_WORLD)
         };
+        let save = Self::builder()
+            .dir(dir.to_owned())
+            .seed(seed)
+            .border(border)
+            .calendar(calendar)
+            .build();
         // A negative half-extent would invert the limits and could overflow on negation.
-        if meta.border < 0 {
+        if save.border < 0 {
             return Err(ServerError::at(&path, "negative world border"));
+        }
+        // Keep save validation aligned with the client's calendar constraints.
+        save.calendar
+            .validate()
+            .map_err(|error| ServerError::at(&path, error))?;
+        if time.total_hours < 0. {
+            return Err(ServerError::at(&path, "negative world time"));
         }
         if bytes.is_none() {
             fs::create_dir_all(dir).map_err(|e| ServerError::at(dir, e))?;
-            Self::write_json(&path, &meta)?;
+            save.save_time(time)?;
         }
         for subdir in [dir.join("chunks"), dir.join("players")] {
             fs::create_dir_all(&subdir)
@@ -93,16 +123,14 @@ impl WorldSave {
         // Report the persisted identity only after the world is usable.
         let action = if bytes.is_some() { "opened" } else { "created" };
         tracing::info!(
-            "{action} world {} (seed={}, border={})",
+            "{action} world {} (seed={}, border={}, calendar={:?}, total_hours={})",
             dir.display(),
-            meta.seed,
-            meta.border
+            save.seed,
+            save.border,
+            save.calendar,
+            time.total_hours
         );
-        Ok(Self {
-            dir: dir.to_owned(),
-            seed: meta.seed,
-            border: meta.border,
-        })
+        Ok((save, time))
     }
 
     /// Return the seed recorded when this world was created.
@@ -113,6 +141,23 @@ impl WorldSave {
     /// Return the inclusive horizontal block limit recorded at creation.
     pub fn border(&self) -> i32 {
         self.border
+    }
+
+    /// Expose the validated calendar for clock initialization.
+    pub(crate) fn calendar(&self) -> CalendarConfig {
+        self.calendar
+    }
+
+    /// Combine the immutable world identity with the captured instant for disk.
+    fn save_time(&self, time: GameTime) -> Result<(), ServerError> {
+        let metadata = Metadata::builder()
+            .format_version(Self::FORMAT_VERSION)
+            .seed(self.seed)
+            .border(self.border)
+            .calendar(self.calendar)
+            .total_hours(time.total_hours)
+            .build();
+        Self::write_json(&self.dir.join("world.json"), &metadata)
     }
 
     /// Only a missing file permits fresh generation or a default spawn.

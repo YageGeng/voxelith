@@ -1,0 +1,21 @@
+//! Shared calendar, solar geometry and deterministic weather for voxel worlds.
+
+mod calendar;
+mod clock;
+mod latitude;
+mod sun;
+
+use voxelith_core::COLUMN_CELLS;
+
+pub use calendar::{
+    CalendarConfig, CalendarDate, CalendarError, GameTime, Season,
+};
+pub use clock::ClimateClock;
+pub use latitude::Latitude;
+pub use sun::SunPosition;
+
+/// Sea-level annual means in local X-fastest order, shared by terrain and wire encoding.
+pub struct ClimateGrid {
+    pub temperature: Box<[f32; COLUMN_CELLS]>,
+    pub rainfall: Box<[f32; COLUMN_CELLS]>,
+}

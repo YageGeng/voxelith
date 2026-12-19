@@ -11,6 +11,8 @@ impl BlockId {
 
 /// Face order shared by block textures, meshing and picking.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+// Share pack face names with tint lists while preserving binary variant order.
+#[serde(rename_all = "lowercase")]
 pub enum Face {
     Up,
     Down,

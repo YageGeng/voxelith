@@ -1,4 +1,5 @@
 //! Authoritative headless world driven by the caller's app loop.
+mod clock;
 mod config;
 mod edits;
 mod movement;
@@ -12,6 +13,7 @@ use std::time::Duration;
 
 use bevy::{prelude::*, time::common_conditions::on_timer};
 
+pub use clock::WorldClock;
 pub use config::{ServerConfig, ServerError};
 use edits::Edits;
 use movement::Movement;
@@ -42,6 +44,8 @@ impl Plugin for ServerPlugin {
                 FixedUpdate,
                 (
                     Session::hello,
+                    // Count accepted sessions before advancing or saving this tick.
+                    WorldClock::advance,
                     Movement::receive,
                     // Free finished slots before prefetch so every tick can refill them.
                     ColumnLoader::poll,

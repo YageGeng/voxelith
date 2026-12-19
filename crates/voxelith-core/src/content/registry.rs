@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use typed_builder::TypedBuilder;
 
-use super::{ContentError, RenderLayer};
+use super::{BlockTint, Colormap, ContentError, RenderLayer};
 use crate::BlockId;
 
 #[derive(Debug, Clone, TypedBuilder)]
@@ -17,12 +17,17 @@ pub struct BlockDef {
     pub fluid: bool,
     /// Absolute paths in Face::ALL order, empty for built-in air.
     pub textures: [PathBuf; 6],
+    /// Preserve the original texture colors for air and blocks without tint.
+    #[builder(default)]
+    pub tint: Option<BlockTint>,
 }
 
 #[derive(Debug, Clone)]
 pub struct BlockRegistry {
     defs: Vec<BlockDef>,
     ids: HashMap<String, BlockId>,
+    // Block ID negotiation must leave local colormap indices intact.
+    colormaps: Vec<Colormap>,
 }
 
 impl BlockRegistry {
@@ -42,6 +47,7 @@ impl BlockRegistry {
     /// Reserve ID zero and index the remaining definitions in the given order.
     pub(super) fn from_ordered(
         mut defs: Vec<BlockDef>,
+        colormaps: Vec<Colormap>,
     ) -> Result<Self, ContentError> {
         defs.insert(
             0,
@@ -62,7 +68,16 @@ impl BlockRegistry {
                 return Err(ContentError::DuplicateCode(def.code.clone()));
             }
         }
-        Ok(Self { defs, ids })
+        Ok(Self {
+            defs,
+            ids,
+            colormaps,
+        })
+    }
+
+    /// Iterate in ID order when building a column's tint cache.
+    pub fn colormaps(&self) -> &[Colormap] {
+        &self.colormaps
     }
 
     /// Look up a fully qualified block code.
@@ -102,7 +117,8 @@ impl BlockRegistry {
                 "ID zero must be core:air".into(),
             ));
         }
-        Self::from_ordered(defs)
+        // Retain every local map so even a partial block table keeps valid IDs.
+        Self::from_ordered(defs, self.colormaps.clone())
     }
 
     /// Count all registered IDs, including air.

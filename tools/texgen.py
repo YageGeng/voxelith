@@ -13,6 +13,22 @@ OPAQUE = 255
 WATER_ALPHA = 150
 # Share of leaf pixels punched out so cutout rendering shows the sky through.
 LEAF_CLEAR_PERCENT = 35
+# Membership in this table also selects which tiles need greyscale conversion.
+# Tinted tiles are bright by design: the runtime multiplies them by a colormap
+# colour that already carries the full hue and saturation, so the texture only
+# supplies shape and shading.  A dark texture would darken that colour towards
+# black, which is why each canopy tile is lifted onto a bright mean luminance.
+TINTED_TARGETS = {
+    "grass_top_lush": 190,
+    "grass_top": 205,
+    "grass_top_dry": 220,
+    "leaves_oak": 200,
+    "leaves_birch": 210,
+    "leaves_pine": 185,
+}
+# Contrast kept around the target mean so lifting the tile does not wash its
+# grain and blades out into a flat block of colour.
+TINTED_CONTRAST = 0.85
 
 COLORS = {
     # Rocks
@@ -370,12 +386,54 @@ GENERATORS = {
 }
 
 
+def luminance(rows):
+    """Replace every pixel's RGB with its perceived luminance, keeping alpha."""
+    greyscale = []
+    for row in rows:
+        converted = []
+        for red, green, blue, alpha in row:
+            grey = round(0.299 * red + 0.587 * green + 0.114 * blue)
+            converted.append((grey, grey, grey, alpha))
+        greyscale.append(converted)
+    return greyscale
+
+
+def tinted(rows, target):
+    """Greyscale a tile and lift its opaque pixels onto a bright target mean.
+
+    ``target`` is the mean luminance the visible pixels should reach.  Each
+    deviation from the tile's own mean is scaled by ``TINTED_CONTRAST`` and the
+    result is re-centred on ``target``, so the generated pattern survives while
+    the overall brightness matches what the colormap multiplication expects.
+    Alpha is carried over untouched, which keeps the leaves' cutout mask.
+    """
+    greyscale = luminance(rows)
+    # Only visible pixels define the mean; punched-out leaf pixels carry no
+    # colour and must not drag the average down.
+    visible = [
+        pixel[0] for row in greyscale for pixel in row if pixel[3] > 0
+    ]
+    mean = sum(visible) / len(visible)
+    lifted = []
+    for row in greyscale:
+        converted = []
+        for grey, _, _, alpha in row:
+            if alpha > 0:
+                remapped = round(target + (grey - mean) * TINTED_CONTRAST)
+                grey = max(0, min(255, remapped))
+            converted.append((grey, grey, grey, alpha))
+        lifted.append(converted)
+    return lifted
+
+
 def main():
     """Write every base tile, seeding each material independently."""
     OUTPUT.mkdir(parents=True, exist_ok=True)
     for name, generate in GENERATORS.items():
         # Independent seeds keep existing tiles stable as the pack grows.
         rows = generate(name, random.Random(name))
+        if name in TINTED_TARGETS:
+            rows = tinted(rows, TINTED_TARGETS[name])
         (OUTPUT / f"{name}.png").write_bytes(encode(rows))
 
 

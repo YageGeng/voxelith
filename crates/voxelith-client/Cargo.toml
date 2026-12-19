@@ -8,6 +8,7 @@ workspace = true
 
 [dependencies]
 # Internal crates
+voxelith-climate = { workspace = true }
 voxelith-core = { workspace = true }
 voxelith-mesh = { workspace = true }
 voxelith-protocol = { workspace = true }
@@ -24,6 +25,8 @@ bevy_replicon = { workspace = true }
 
 # Infrastructure
 clap = { workspace = true }
+# Sample visual particle positions independently of world generation.
+fastrand = { workspace = true }
 image = { workspace = true }
 tracing = { workspace = true }
 typed-builder = { workspace = true }

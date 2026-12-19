@@ -1,7 +1,11 @@
 use bevy::{math::DVec3, prelude::*};
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
-use voxelith_core::{Aabb, BlockId, BlockPos, ChunkPos, ChunkStorage};
+// The wire format needs only shared climate values, independent of terrain generation.
+use voxelith_climate::{CalendarConfig, ClimateGrid, GameTime};
+use voxelith_core::{
+    Aabb, BlockId, BlockPos, COLUMN_CELLS, ChunkPos, ChunkStorage, LocalIndex,
+};
 
 #[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
@@ -37,10 +41,112 @@ pub enum EditAction {
 )]
 pub struct Welcome {
     pub block_codes: Vec<String>,
-    pub spawn: DVec3,
+    // Restore the saved viewing angles along with the feet position.
+    pub pose: PlayerPose,
     pub view_radius: u32,
     /// Mirror the saved world's horizontal limit even on a remote client.
     pub border: i32,
+    // Supply all inputs for deterministic local weather at admission.
+    pub calendar: CalendarConfig,
+    pub time: GameTime,
+    pub climate_seed: u64,
+    pub polar_equator_distance: f64,
+}
+
+#[derive(Message, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TimeSync {
+    pub time: GameTime,
+    pub paused: bool,
+}
+
+/// One X-fastest climate grid shared by all vertical layers.
+#[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnClimate {
+    pub column: IVec2,
+    #[serde(
+        serialize_with = "ColumnClimate::serialize_grid",
+        deserialize_with = "ColumnClimate::deserialize_grid"
+    )]
+    pub temperature: Box<[i8; COLUMN_CELLS]>,
+    #[serde(
+        serialize_with = "ColumnClimate::serialize_grid",
+        deserialize_with = "ColumnClimate::deserialize_grid"
+    )]
+    pub rainfall: Box<[u8; COLUMN_CELLS]>,
+}
+
+impl ColumnClimate {
+    // Keep quantisation and decoding on the same wire scales.
+    const TEMPERATURE_STEP: f32 = 0.5;
+    const RAINFALL_SCALE: f32 = 255.0;
+
+    /// Encode large arrays as slices because Serde only derives small arrays.
+    fn serialize_grid<T: Serialize, S: serde::Serializer>(
+        grid: &[T; COLUMN_CELLS],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        grid.as_slice().serialize(serializer)
+    }
+
+    /// Reject truncated or oversized grids before exposing them to the client.
+    fn deserialize_grid<
+        'de,
+        T: Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+    >(
+        deserializer: D,
+    ) -> Result<Box<[T; COLUMN_CELLS]>, D::Error> {
+        Box::<[T]>::deserialize(deserializer)?.try_into().map_err(
+            |cells: Box<[T]>| {
+                serde::de::Error::invalid_length(
+                    cells.len(),
+                    &format!("{COLUMN_CELLS} climate cells").as_str(),
+                )
+            },
+        )
+    }
+
+    /// Decode half-degree units at local horizontal coordinates.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "LocalIndex checks both axes within the fixed grid"
+    )]
+    pub fn temperature_at(&self, x: u8, z: u8) -> f32 {
+        let index = LocalIndex::new(x, 0, z);
+        f32::from(self.temperature[usize::from(index.0)])
+            * Self::TEMPERATURE_STEP
+    }
+
+    /// Decode normalized moisture at local horizontal coordinates.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "LocalIndex checks both axes within the fixed grid"
+    )]
+    pub fn rainfall_at(&self, x: u8, z: u8) -> f32 {
+        let index = LocalIndex::new(x, 0, z);
+        f32::from(self.rainfall[usize::from(index.0)]) / Self::RAINFALL_SCALE
+    }
+}
+
+impl From<(IVec2, &ClimateGrid)> for ColumnClimate {
+    /// Round to the nearest wire unit and saturate values outside its range.
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "rainfall is clamped to the unsigned byte range before conversion"
+    )]
+    fn from((column, data): (IVec2, &ClimateGrid)) -> Self {
+        Self {
+            column,
+            temperature: Box::new(data.temperature.map(|t| {
+                (t / Self::TEMPERATURE_STEP).round().clamp(-128., 127.) as i8
+            })),
+            rainfall: Box::new(data.rainfall.map(|r| {
+                (r * Self::RAINFALL_SCALE)
+                    .round()
+                    .clamp(0., Self::RAINFALL_SCALE) as u8
+            })),
+        }
+    }
 }
 
 #[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

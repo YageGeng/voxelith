@@ -1,6 +1,6 @@
 # M1 无限地形设计
 
-状态：现行（2026-12-18）
+状态：部分现行（2026-12-18）。world.json 格式、`Welcome.spawn`、`Latitude` 所在位置已被 [M2a 设计](2026-12-19-m2a-time-weather-design.md) 取代。
 前置：[M0 地基设计](2026-12-18-m0-foundation-design.md)
 调研背景：[参考项目调研](../../research/2026-12-18-reference-survey.md)
 

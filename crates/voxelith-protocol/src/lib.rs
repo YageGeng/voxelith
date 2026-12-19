@@ -12,8 +12,8 @@ pub use local::{
 };
 pub use messages::*;
 
-/// Version 2 encodes world positions in double precision, with f32 angles.
-pub const PROTOCOL_VERSION: u32 = 2;
+/// Version 3 carries the complete pose, world clock and annual climate.
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -28,6 +28,9 @@ impl Plugin for ProtocolPlugin {
             .add_server_message::<Rejected>(Channel::Ordered)
             // A rejection must leave before disconnect, even between replication ticks.
             .make_message_independent::<Rejected>()
+            .add_server_message::<TimeSync>(Channel::Ordered)
+            // Replicon batches by registration order before the local FIFO drains.
+            .add_server_message::<ColumnClimate>(Channel::Ordered)
             .add_server_message::<ChunkData>(Channel::Ordered)
             .add_server_message::<ChunkUnload>(Channel::Ordered)
             .add_server_message::<BlockChanged>(Channel::Ordered)

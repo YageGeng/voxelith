@@ -31,7 +31,8 @@ impl Plugin for PlayerPlugin {
             .add_systems(
                 Update,
                 Motion::follow
-                    .after(RenderOrigin::recenter)
+                    // Follow the origin established during mirroring.
+                    .in_set(crate::climate::ClientSet::Present)
                     .run_if(in_state(ClientState::Playing)),
             );
     }
@@ -73,12 +74,20 @@ pub struct Motion {
 impl From<DVec3> for Motion {
     /// Start at the accepted feet position, looking slightly below the horizon.
     fn from(position: DVec3) -> Self {
+        // Position-only callers retain the original default orientation.
+        Self::from(PlayerPose {
+            position,
+            yaw: 0.,
+            pitch: -0.265,
+        })
+    }
+}
+
+impl From<PlayerPose> for Motion {
+    /// Start a session with the server's full saved pose and no residual motion.
+    fn from(pose: PlayerPose) -> Self {
         Self {
-            pose: PlayerPose {
-                position,
-                yaw: 0.,
-                pitch: -0.265,
-            },
+            pose,
             vertical_speed: 0.,
             flying: false,
         }

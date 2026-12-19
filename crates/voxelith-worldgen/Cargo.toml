@@ -8,6 +8,8 @@ workspace = true
 
 [dependencies]
 # Internal crates
+# Terrain and runtime weather must use the same latitude bands.
+voxelith-climate = { workspace = true }
 voxelith-core = { workspace = true }
 
 # Math

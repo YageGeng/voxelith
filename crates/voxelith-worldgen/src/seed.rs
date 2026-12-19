@@ -35,6 +35,8 @@ impl WorldSeed {
     pub(crate) const TREE_DENSITY: u32 = 42;
     pub(crate) const SPECIES: u32 = 43;
     pub(crate) const TREE_SEED: u32 = 44;
+    // Runtime weather uses a separate draw from the static terrain fields.
+    pub(crate) const CLIMATE: u32 = 45;
 
     /// Draw an eligible index in pack order, retaining the last for rounding ties.
     pub(crate) fn weighted_pick(

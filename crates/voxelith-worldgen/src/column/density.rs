@@ -4,14 +4,14 @@ use voxelith_core::WORLD_HEIGHT;
 use super::ColumnTerrain;
 use crate::{
     Generator, Landform,
-    climate::ColumnClimate,
+    climate::CellClimate,
     region::{BlendedLandform, RegionMaps},
     seed::Field3,
 };
 
 /// Keep exact climate and one borrowed or blended curve until the column is built.
 pub(super) struct Profile<'a> {
-    pub climate: ColumnClimate,
+    pub climate: CellClimate,
     pub form: BlendedLandform<'a>,
     pub limit: usize,
 }
@@ -24,10 +24,7 @@ impl<'a> Profile<'a> {
         clippy::cast_sign_loss,
         reason = "the shifted height is clamped to the world"
     )]
-    pub(super) fn new(
-        climate: ColumnClimate,
-        form: BlendedLandform<'a>,
-    ) -> Self {
+    pub(super) fn new(climate: CellClimate, form: BlendedLandform<'a>) -> Self {
         let shift = climate.oceanicity * Self::OCEAN_SHIFT;
         let ceiling = form.ceiling();
         let mut limit = (ceiling * WORLD_HEIGHT as f32 - shift)
@@ -151,6 +148,9 @@ impl Lattice {
 }
 
 impl BlendedLandform<'_> {
+    // The noise wavelength is in blocks, independent of the column grid area.
+    const BASE_WAVELENGTH: f64 = 1024.0;
+
     /// Normalize by the full amplitude sum even when a dead zone removes an octave.
     fn density(
         &self,
@@ -167,7 +167,7 @@ impl BlendedLandform<'_> {
             .zip(self.thresholds)
             .enumerate()
         {
-            let f = f64::from(1 << i) / 1024.0;
+            let f = f64::from(1 << i) / Self::BASE_WAVELENGTH;
             let v = field.sample(
                 f64::from(x) * f,
                 f64::from(y) * f * 0.25,
@@ -203,7 +203,7 @@ mod tests {
                 )
             })
         }));
-        let climate = ColumnClimate::builder()
+        let climate = CellClimate::builder()
             .temperature(0.0)
             .rainfall(0.0)
             .forest_noise(0.0)

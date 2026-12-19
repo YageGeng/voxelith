@@ -1,0 +1,22 @@
+[package]
+name = "voxelith-climate"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+voxelith-core = { workspace = true }
+
+# Math
+glam = { workspace = true }
+noise = { workspace = true }
+
+# Serialization
+serde = { workspace = true }
+
+# Infrastructure
+thiserror = { workspace = true }
+typed-builder = { workspace = true }

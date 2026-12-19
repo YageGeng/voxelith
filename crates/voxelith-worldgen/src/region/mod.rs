@@ -5,7 +5,7 @@ mod ocean;
 use glam::{DVec2, IVec2};
 use typed_builder::TypedBuilder;
 
-use crate::climate::ColumnClimate;
+use crate::climate::CellClimate;
 use crate::seed::Field2;
 use crate::{Generator, Landform, Latitude, WorldSeed};
 pub(crate) use landform::BlendedLandform;
@@ -51,23 +51,25 @@ impl From<WorldSeed> for RegionFields {
     }
 }
 
-impl RegionFields {
+impl Generator {
     /// Sample both climate pixels and landform cell centers in world space.
-    fn climate(&self, p: IVec2) -> [f32; 3] {
-        let lat = Latitude::at(p.y, Latitude::POLAR_EQUATOR_DISTANCE);
+    fn climate_pixel(&self, p: IVec2) -> [f32; 3] {
+        let lat = Latitude::at(p.y, self.polar_equator_distance());
         // Stretch the low-amplitude simplex output across the unit interval.
         let unit = |field: &Field2, wavelength: f64| {
             let q = p.as_dvec2() / wavelength;
             (0.5 + field.sample(q.x, q.y)).clamp(0.0, 1.0) as f32
         };
-        let jitter = -8.0 + 11.5 * unit(&self.temperature, 2048.0);
+        let jitter = -8.0 + 11.5 * unit(&self.fields.temperature, 2048.0);
         [
             lat.base_temperature() + jitter,
-            unit(&self.rainfall, 768.0),
-            unit(&self.forest, 256.0),
+            unit(&self.fields.rainfall, 768.0),
+            unit(&self.fields.forest, 256.0),
         ]
     }
+}
 
+impl RegionFields {
     /// Displace world coordinates continuously before sampling either horizontal map.
     fn warp(
         p: IVec2,
@@ -137,6 +139,8 @@ impl<T, const STEP: i32> Grid<T, STEP> {
 
 #[derive(TypedBuilder)]
 pub(crate) struct RegionMaps {
+    // Cell queries must match the scale used when sampling the cached pixels.
+    polar_equator_distance: f64,
     origin: IVec2,
     climate: Grid<[f32; 3], 32>,
     ocean: Grid<f32, 32>,
@@ -150,8 +154,9 @@ impl RegionMaps {
         let fields = &world.fields;
         Self::builder()
             .origin(origin)
+            .polar_equator_distance(world.polar_equator_distance())
             .climate(Grid(Grid::<_, 32>::sample(origin, 0, |p| {
-                fields.climate(p)
+                world.climate_pixel(p)
             })))
             .ocean(fields.ocean_map(origin, world.land_cover))
             .landforms(landform::LandformMap::build(world, origin))
@@ -168,7 +173,7 @@ impl RegionMaps {
     }
 
     /// Jitter climate reads only, keeping terrain geometry smooth across columns.
-    pub fn climate(&self, seed: WorldSeed, x: i32, z: i32) -> ColumnClimate {
+    pub fn climate(&self, seed: WorldSeed, x: i32, z: i32) -> CellClimate {
         let local = IVec2::new(x, z) - self.origin;
         let jitter = WorldSeed::CLIMATE_JITTER.map(|channel| {
             (seed.hash(x.into(), 0, z.into(), channel) % 9) as i32 - 4
@@ -188,11 +193,11 @@ impl RegionMaps {
             .into_iter()
             .map(|(o, w)| o * w)
             .sum::<f32>();
-        ColumnClimate::builder()
+        CellClimate::builder()
             .temperature(temperature)
             .rainfall(rainfall)
             .forest_noise(forest_noise)
-            .latitude(Latitude::at(z, Latitude::POLAR_EQUATOR_DISTANCE))
+            .latitude(Latitude::at(z, self.polar_equator_distance))
             .oceanicity(oceanicity)
             .build()
     }
@@ -244,7 +249,10 @@ mod tests {
                         }));
                 let climate = world.climate_at(p.x, p.y);
                 assert!((-28.0..=33.5).contains(&climate.temperature));
-                assert_eq!(climate.latitude, Latitude::at(p.y, 50_000.0));
+                assert_eq!(
+                    climate.latitude,
+                    Latitude::at(p.y, world.polar_equator_distance())
+                );
             }
         }
     }

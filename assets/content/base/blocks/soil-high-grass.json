@@ -6,5 +6,6 @@
     "up": "block/grass_top_lush",
     "sides": "block/grass_side_high"
   },
+  "tint": {"colormap": "grass", "faces": ["up"]},
   "behaviors": []
 }

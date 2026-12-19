@@ -13,6 +13,7 @@ use crate::{
     Cli,
     atlas::Atlas,
     chunks::WorldBounds,
+    climate::{ClientClimate, ClientClock},
     hud::Hotbar,
     player::Motion,
     render::{MeshQueue, Terrain},
@@ -133,6 +134,11 @@ impl Handshake {
             "received Welcome with view radius {}",
             welcome.view_radius
         );
+        // Fail admission before an invalid time scale reaches any client clock.
+        welcome
+            .calendar
+            .validate()
+            .map_err(|error| format!("invalid Welcome calendar: {error}"))?;
         let registry = self
             .local
             .reordered(&welcome.block_codes)
@@ -141,7 +147,8 @@ impl Handshake {
             return Err(format!("invalid world border {}", welcome.border));
         }
         // Match the server's clipped interest square so edge spawns finish loading.
-        let motion = Motion::from(welcome.spawn);
+        // Preserve the saved view before the first movement packet.
+        let motion = Motion::from(welcome.pose);
         let center = motion.chunk().0;
         let border = voxelith_core::WorldBorder(welcome.border);
         let (first, last) = border.chunk_range().into_inner();
@@ -168,6 +175,9 @@ impl Handshake {
         );
         // Use the server's restored position before entering gameplay.
         commands.insert_resource(WorldBounds { border });
+        // Publish both time and weather before the first gameplay update.
+        commands.insert_resource(ClientClock::from(welcome));
+        commands.insert_resource(ClientClimate::from(welcome));
         commands.insert_resource(motion);
         commands.insert_resource(Registry(registry));
         Ok(())
@@ -245,42 +255,165 @@ impl Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        climate::{ClientSet, ClimatePlugin},
+        hud::HudPlugin,
+        render::RenderPlugin,
+        weather::WeatherPlugin,
+    };
     use bevy::{math::DVec3, state::app::StatesPlugin};
-    use std::path::Path;
+    use std::{path::Path, time::Duration};
+    use voxelith_climate::{CalendarConfig, GameTime};
+    use voxelith_protocol::{
+        BlockChanged, ChunkData, ChunkUnload, ColumnClimate, PlayerPose,
+        TimeSync,
+    };
+
+    /// Exercise the first gameplay frame with the real handshake and render schedule.
+    struct Session(App);
+
+    impl Session {
+        const POSE: PlayerPose = PlayerPose {
+            position: DVec3::new(-0.5, 170., 34.5),
+            yaw: 1.25,
+            pitch: -0.45,
+        };
+
+        /// Pass the requested registry and calendar through the real admission path.
+        fn connect(block_codes: Vec<String>, calendar: CalendarConfig) -> Self {
+            let local =
+                BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+                    .unwrap();
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, StatesPlugin))
+                .init_state::<ClientState>()
+                .insert_resource(
+                    bevy::time::TimeUpdateStrategy::ManualDuration(
+                        Duration::ZERO,
+                    ),
+                )
+                .init_resource::<Assets<Image>>()
+                .init_resource::<Assets<Mesh>>()
+                .init_resource::<Assets<StandardMaterial>>()
+                .insert_resource(Handshake {
+                    atlas: Atlas::from(&local),
+                    local,
+                    hello: Hello {
+                        protocol_version: PROTOCOL_VERSION,
+                        player_name: "Player".into(),
+                        view_radius: 1,
+                    },
+                })
+                .add_message::<Welcome>()
+                .add_message::<Rejected>()
+                .add_message::<TimeSync>()
+                .add_message::<ColumnClimate>()
+                .add_message::<ChunkData>()
+                .add_message::<ChunkUnload>()
+                .add_message::<BlockChanged>()
+                .init_resource::<Assets<Font>>()
+                .init_resource::<ButtonInput<KeyCode>>()
+                .init_resource::<bevy::input::mouse::AccumulatedMouseScroll>()
+                .add_plugins((
+                    RenderPlugin,
+                    ClimatePlugin,
+                    WeatherPlugin,
+                    HudPlugin,
+                ))
+                .add_systems(OnEnter(ClientState::Failed), Failure::show)
+                .add_systems(
+                    Update,
+                    Handshake::receive
+                        .run_if(in_state(ClientState::Connecting)),
+                )
+                .add_systems(OnEnter(ClientState::Playing), Motion::spawn)
+                .add_systems(
+                    Update,
+                    Motion::follow
+                        .in_set(ClientSet::Present)
+                        .run_if(in_state(ClientState::Playing)),
+                );
+            Terrain::install(&mut app, Image::default());
+            app.world_mut().write_message(
+                Welcome::builder()
+                    .block_codes(block_codes)
+                    .pose(Self::POSE)
+                    .calendar(calendar)
+                    .time(GameTime { total_hours: 12. })
+                    .climate_seed(17)
+                    .polar_equator_distance(80.)
+                    .view_radius(1)
+                    .border(100)
+                    .build(),
+            );
+            app.update();
+            Self(app)
+        }
+    }
+
+    /// The very first rendered transform must already use both saved angles.
+    #[test]
+    fn orientation_restored_from_welcome() {
+        let Session(mut app) =
+            Session::connect(vec!["core:air".into()], default());
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.resource::<Motion>().pose, Session::POSE);
+        let camera = world
+            .query_filtered::<&Transform, With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        let expected = Quat::from_rotation_y(Session::POSE.yaw)
+            * Quat::from_rotation_x(Session::POSE.pitch);
+        assert!(camera.rotation.abs_diff_eq(expected, 1e-6));
+    }
+
+    /// Invalid server calendars must fail before gameplay resources are installed.
+    #[test]
+    fn invalid_calendar_fails_before_playing() {
+        for (calendar, field) in [
+            (
+                CalendarConfig {
+                    days_per_month: 0,
+                    ..default()
+                },
+                "days_per_month",
+            ),
+            (
+                CalendarConfig {
+                    minutes_per_day: f64::NAN,
+                    ..default()
+                },
+                "minutes_per_day",
+            ),
+        ] {
+            let Session(mut app) =
+                Session::connect(vec!["core:air".into()], calendar);
+            app.update();
+            let world = app.world();
+            assert_eq!(
+                world.resource::<State<ClientState>>().get(),
+                &ClientState::Failed
+            );
+            let reason = &world.resource::<Failure>().0;
+            assert!(
+                reason.contains("invalid Welcome calendar")
+                    && reason.contains(field)
+            );
+            assert!(!world.contains_resource::<ClientClock>());
+            assert!(!world.contains_resource::<ClientClimate>());
+            assert!(!world.contains_resource::<MeshQueue>());
+        }
+    }
 
     /// Show the missing codes and prevent any mesh work with mismatched IDs.
     #[test]
     fn missing_server_blocks_fail_before_playing() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let local = BlockRegistry::load(root).unwrap();
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, StatesPlugin))
-            .init_state::<ClientState>()
-            .insert_resource(Handshake {
-                atlas: Atlas::from(&local),
-                local,
-                hello: Hello {
-                    protocol_version: PROTOCOL_VERSION,
-                    player_name: "Player".into(),
-                    view_radius: 1,
-                },
-            })
-            .add_message::<Welcome>()
-            .add_message::<Rejected>()
-            .add_systems(
-                Update,
-                Handshake::receive.run_if(in_state(ClientState::Connecting)),
-            )
-            .add_systems(OnEnter(ClientState::Failed), Failure::show);
-        app.world_mut().write_message(
-            Welcome::builder()
-                .block_codes(vec!["core:air".into(), "x:missing".into()])
-                .spawn(DVec3::ZERO)
-                .view_radius(1)
-                .border(100)
-                .build(),
+        // Share the real admission path with the successful handshake tests.
+        let Session(mut app) = Session::connect(
+            vec!["core:air".into(), "x:missing".into()],
+            default(),
         );
-        app.update();
         app.update();
         let world = app.world_mut();
         assert_eq!(

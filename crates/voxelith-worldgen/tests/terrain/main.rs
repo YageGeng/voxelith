@@ -2,7 +2,8 @@ use std::{path::Path, sync::OnceLock, thread};
 
 use glam::IVec2;
 use voxelith_core::{
-    BlockId, BlockRegistry, ChunkStorage, LocalIndex, WORLD_HEIGHT,
+    BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, ChunkStorage, LocalIndex,
+    WORLD_HEIGHT,
 };
 use voxelith_worldgen::{Generator, WorldGenConfig, WorldSeed};
 
@@ -26,6 +27,40 @@ impl Column {
             .get((y / 32).cast_unsigned() as usize)
             .expect("valid layer")
             .get(LocalIndex::new(x, (y % 32).cast_unsigned() as u8, z))
+    }
+}
+
+/// Compare every row with point sampling across independently selected regions.
+#[test]
+fn column_climate_matches_climate_at() {
+    let seed = WorldSeed(7);
+    let world = Generator::new(
+        seed.0,
+        voxelith_core::WorldBorder::DEFAULT,
+        Terrain::load().0,
+    );
+    for i in 0..4 {
+        let column = IVec2::from_array([0, 1].map(|axis| {
+            (seed.hash(i, 0, 0, axis) % 1_800_000) as i32 - 900_000
+        }));
+        let data = world.column_climate(column);
+        let side = voxelith_core::CHUNK_SIZE;
+        let origin = column * side;
+        for (i, (&temperature, &rainfall)) in data
+            .temperature
+            .iter()
+            .zip(data.rainfall.iter())
+            .enumerate()
+        {
+            let sample = world.climate_at(
+                origin.x + i as i32 % side,
+                origin.y + i as i32 / side,
+            );
+            assert_eq!(
+                (temperature, rainfall),
+                (sample.temperature, sample.rainfall)
+            );
+        }
     }
 }
 
@@ -184,8 +219,8 @@ impl Survey {
         for z in axis.clone() {
             for x in axis.clone() {
                 let (mut low, mut high) = (WORLD_HEIGHT, 0);
-                for dz in 0..32 {
-                    for dx in 0..32 {
+                for dz in 0..CHUNK_SIZE {
+                    for dx in 0..CHUNK_SIZE {
                         let y = world.surface_height(x + dx, z + dz);
                         land += usize::from(y > sea);
                         low = low.min(y);
@@ -200,8 +235,8 @@ impl Survey {
             }
         }
         Self {
-            land: land as f64 / (axis.len() * 32).pow(2) as f64,
-            plains: (plains * 1024) as f64 / land as f64,
+            land: land as f64 / (axis.len().pow(2) * COLUMN_CELLS) as f64,
+            plains: (plains * COLUMN_CELLS) as f64 / land as f64,
         }
     }
 }

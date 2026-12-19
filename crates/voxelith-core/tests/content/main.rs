@@ -1,3 +1,6 @@
+// Exercise the colormap schema and sampling through the public registry.
+mod colormap;
+
 use std::path::Path;
 
 use voxelith_core::{
@@ -15,11 +18,16 @@ impl Fixtures {
         BlockRegistry::load(root).expect("load base pack")
     }
 
-    /// Exercise malformed packs through the same directory loader as real assets.
-    fn error(name: &str) -> ContentError {
+    /// Resolve fixture paths consistently for valid and malformed packs.
+    fn load(name: &str) -> Result<BlockRegistry, ContentError> {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/content/fixtures");
-        BlockRegistry::load(&fixtures.join(name)).expect_err("invalid pack")
+        BlockRegistry::load(&fixtures.join(name))
+    }
+
+    /// Exercise malformed packs through the same directory loader as real assets.
+    fn error(name: &str) -> ContentError {
+        Self::load(name).expect_err("invalid pack")
     }
 }
 
@@ -82,6 +90,13 @@ fn loads_base_pack() {
         grass.textures[Face::North as usize].ends_with("grass_side_medium.png")
     );
     assert!(grass.textures[Face::Down as usize].ends_with("soil_medium.png"));
+    // The shipped pack carries one colormap per canopy family.
+    assert_eq!(reg.colormaps().len(), 4);
+    let leaves = reg.def(reg.id("base:leaves-oak").unwrap()).unwrap();
+    assert!(leaves.tint.is_some());
+    let tint = grass.tint.expect("grass tint");
+    // Grass tint covers only the up face; side faces keep their own texture.
+    assert_eq!(tint.faces, Face::ALL.map(|face| face == Face::Up));
 }
 
 /// Existing packs omit both fields and must retain ordinary stone behavior.
@@ -96,9 +111,8 @@ fn render_and_fluid_default() {
 /// A non-solid fluid must retain its own render layer through pack resolution.
 #[test]
 fn explicit_layers_and_fluid_load() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/content/fixtures/layers");
-    let registry = BlockRegistry::load(&root).unwrap();
+    // Share the layered pack with the face tint tests.
+    let registry = Fixtures::load("layers").unwrap();
     let water = registry.def(registry.id("test:water").unwrap()).unwrap();
     assert_eq!(water.render, RenderLayer::Translucent);
     assert!(water.fluid && !water.solid);
@@ -233,7 +247,12 @@ fn corrupt_saved_chunk_rejected() {
     invalid_last[2047] = 1 << 60;
     for storage in [
         packed(0, vec![air], vec![]),
-        packed(2, vec![air], vec![0; 1024]),
+        // This length counts two-bit entries in u64 words, independent of grid area.
+        packed(
+            2,
+            vec![air],
+            vec![0; voxelith_core::CELL_COUNT * 2 / u64::BITS as usize],
+        ),
         packed(64, vec![air], vec![0; voxelith_core::CELL_COUNT]),
         packed(4, vec![air], vec![0; 2047]),
         packed(4, vec![air], vec![0; 2049]),

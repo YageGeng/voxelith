@@ -20,8 +20,8 @@ impl Plugin for InteractionPlugin {
         app.add_systems(
             Update,
             Pointer::interact
-                .after(Motion::follow)
-                .after(Hotbar::select)
+                // Camera and hotbar updates both finish during presentation.
+                .after(crate::climate::ClientSet::Present)
                 .run_if(in_state(ClientState::Playing)),
         );
     }

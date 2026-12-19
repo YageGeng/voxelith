@@ -4,7 +4,7 @@ use std::{
 };
 
 use bevy::{math::DVec3, prelude::*};
-use voxelith_core::{BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, ChunkPos};
+use voxelith_core::{BlockId, BlockPos, BlockRegistry, ChunkPos};
 use voxelith_protocol::*;
 use voxelith_server::{
     ChunkMap, ServerError, ServerHandle, ServerPlugin, WorldSave,
@@ -13,12 +13,6 @@ use voxelith_server::{
 use super::harness::{Harness, Inbox, TestWorld};
 
 impl Harness {
-    // Count fixed steps from the same durations used by the production timer.
-    const AUTOSAVE_TICKS: usize = ServerPlugin::AUTOSAVE
-        .as_nanos()
-        .div_ceil(ServerPlugin::TICK.as_nanos())
-        as usize;
-
     /// Wait for an acknowledged edit before triggering a save boundary.
     fn edit_spawn(&mut self) {
         let pos = Self::target(self.spawn);
@@ -60,36 +54,6 @@ impl Harness {
         h
     }
 
-    /// Move the authoritative pose beyond the retention ring, then return to reload.
-    fn round_trip(&mut self) {
-        // Isolate interest changes from travel over hills and through trees.
-        let target = Self::target(self.spawn).chunk();
-        for offset in [3 * CHUNK_SIZE, 0] {
-            let world = self.server.world_mut();
-            world
-                .query::<&mut PlayerPose>()
-                .single_mut(world)
-                .expect("single active player")
-                .position = self.spawn + DVec3::Z * f64::from(offset);
-            self.pump(2);
-            if offset != 0 {
-                // Every sibling must leave memory before comparing regenerated layers.
-                let chunks = &self.server.world().resource::<ChunkMap>().0;
-                assert!(chunks.keys().all(|pos| pos.0.xz() != target.0.xz()));
-            }
-        }
-        self.pump_until(
-            |h| {
-                h.received::<ChunkData>(0)
-                    .iter()
-                    .filter(|c| c.pos == target)
-                    .count()
-                    == 2
-            },
-            500,
-        );
-    }
-
     /// Drive a real client while the server ticks independently of this test.
     fn threaded_edit(
         save: &TestWorld,
@@ -109,7 +73,7 @@ impl Harness {
                 client.world().resource::<Inbox<Welcome>>().0.first()
             {
                 // Use the same coordinate as the manual harness on the live server.
-                let pos = Self::target(welcome.spawn);
+                let pos = Self::target(welcome.pose.position);
                 if !client
                     .world()
                     .resource::<Inbox<BlockChanged>>()
@@ -192,33 +156,87 @@ fn unedited_chunks_not_written() {
 
 /// Disconnect must persist the whole pose and update the next welcome.
 #[test]
-fn player_position_restored() {
+fn welcome_carries_saved_orientation() {
     let mut h = Harness::playing(1);
     // This offset would disappear if the wire or save rounded to f32.
     let position = h.spawn + DVec3::X * 0.000_000_01;
     h.move_to(position);
     let mut h = h.restart();
-    assert_eq!(h.received::<Welcome>(0)[0].spawn, position);
+    // The handshake must match the replicated pose, including both angles.
+    let expected = PlayerPose {
+        position,
+        yaw: 0.25,
+        pitch: -0.5,
+    };
+    assert_eq!(h.received::<Welcome>(0)[0].pose, expected);
     let world = h.server.world_mut();
     assert_eq!(
         *world.query::<&PlayerPose>().single(world).expect("player"),
-        PlayerPose {
-            position,
-            yaw: 0.25,
-            pitch: -0.5
-        }
+        expected
     );
 }
 
-/// Only the version, seed and horizontal extent belong in new metadata.
+/// New worlds persist the calendar and start at 06:00 on May 1.
 #[test]
-fn new_world_writes_format_2() {
+fn world_json_format_3() {
     let h = Harness::connected(1);
-    let bytes =
-        fs::read(h.save.0.world_dir.join("world.json")).expect("metadata");
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&bytes).expect("json"),
-        serde_json::json!({"format_version":2,"seed":h.save.0.seed,"border":voxelith_core::WorldBorder::DEFAULT})
+        h.save.metadata(),
+        serde_json::json!({
+            "format_version": 3,
+            "seed": h.save.0.seed,
+            "border": voxelith_core::WorldBorder::DEFAULT,
+            "calendar": {"minutes_per_day": 48.0, "days_per_month": 9},
+            "total_hours": 870.0
+        })
+    );
+}
+
+/// Reopening must restore the exact departure snapshot before the next tick.
+#[test]
+fn total_hours_persist_across_restart() {
+    let h = Harness::playing(1);
+    let time = h
+        .server
+        .world()
+        .resource::<voxelith_server::WorldClock>()
+        .time();
+    assert!(
+        time.total_hours > voxelith_climate::GameTime::NEW_WORLD.total_hours
+    );
+    let h = h.restart();
+    Harness::assert_hours(
+        h.received::<Welcome>(0)[0].time.total_hours,
+        time.total_hours,
+    );
+}
+
+/// A manually chosen date and rate must drive both admission and subsequent ticks.
+#[test]
+fn saved_calendar_controls_clock_and_welcome() {
+    use voxelith_climate::{CalendarConfig, GameTime};
+    use voxelith_server::WorldClock;
+
+    let save = TestWorld::new();
+    let calendar = CalendarConfig {
+        minutes_per_day: 24.,
+        days_per_month: 12,
+    };
+    let time = GameTime { total_hours: 42.5 };
+    let metadata = serde_json::json!({
+        "format_version": 3, "seed": save.0.seed, "border": save.0.border,
+        "calendar": calendar, "total_hours": time.total_hours
+    });
+    save.write_metadata(&metadata);
+    let mut h = Harness::open(save, 1);
+    h.hello(0, PROTOCOL_VERSION);
+    h.pump(2);
+    let welcome = &h.received::<Welcome>(0)[0];
+    assert_eq!(welcome.calendar, calendar);
+    assert_eq!(welcome.time, time);
+    assert_eq!(
+        h.server.world().resource::<WorldClock>().time(),
+        time.advanced(ServerPlugin::TICK.as_secs_f64(), &calendar)
     );
 }
 
@@ -252,10 +270,10 @@ fn format_version_mismatch_errors() {
     let dir = TestWorld::new();
     for metadata in [
         serde_json::json!({"format_version":1,"generator":{"kind":"flat","version":1},"seed":0}),
-        serde_json::json!({"format_version":3,"border":32,"seed":0}),
+        serde_json::json!({"format_version":2,"border":32,"seed":0}),
+        serde_json::json!({"format_version":4,"border":32,"seed":0}),
     ] {
-        fs::write(dir.0.world_dir.join("world.json"), metadata.to_string())
-            .expect("fixture");
+        dir.write_metadata(&metadata);
         assert!(matches!(WorldSave::open_or_create(&dir.0.world_dir, 0, 32),
             Err(ServerError::World(msg)) if msg.contains("unsupported format_version")));
     }
@@ -296,6 +314,12 @@ fn shutdown_saves_and_returns() {
         .expect("final save");
     assert!(path.is_file());
     assert!(dir.0.world_dir.join("players/Ada.json").is_file());
+    // No autosave has run yet, so only the final flush can advance the file.
+    let metadata = dir.metadata();
+    assert!(
+        metadata["total_hours"].as_f64().unwrap()
+            > voxelith_climate::GameTime::NEW_WORLD.total_hours
+    );
 }
 
 /// A failed atomic replacement must reach the caller without skipping players.
@@ -358,10 +382,19 @@ fn autosave_after_sixty_seconds() {
     let pos = Harness::target(h.spawn).chunk();
     let path = h.save.chunk_path(pos);
     let elapsed = h.server.world().resource::<Time<Fixed>>().elapsed();
-    let ticks = elapsed.as_nanos() / ServerPlugin::TICK.as_nanos();
-    h.pump(Harness::AUTOSAVE_TICKS - ticks as usize - 1);
+    // Stop one tick before the timer fires regardless of generation latency.
+    let remaining = ServerPlugin::AUTOSAVE
+        .checked_sub(elapsed)
+        .expect("before first autosave");
+    h.pump(Harness::ticks(remaining) - 1);
     assert!(!path.exists());
     h.pump(1);
+    // Check the saved instant against the snapshot tick, not the later acknowledgement.
+    let time = h
+        .server
+        .world()
+        .resource::<voxelith_server::WorldClock>()
+        .time();
     // A queued snapshot stays dirty until the tick that observes success.
     assert!(h.server.world().resource::<ChunkMap>().0[&pos].dirty);
     h.pump_until(
@@ -370,6 +403,11 @@ fn autosave_after_sixty_seconds() {
     );
     assert!(path.is_file());
     assert!(h.save.0.world_dir.join("players/Player0.json").is_file());
+    let metadata = h.save.metadata();
+    Harness::assert_hours(
+        metadata["total_hours"].as_f64().unwrap(),
+        time.total_hours,
+    );
 }
 
 /// Transient write failures must not lose departing players or orphan edits.
@@ -393,7 +431,7 @@ fn autosave_retries_failed_departure() {
         fs::remove_dir(path.with_added_extension("tmp"))
             .expect("restore writes");
     }
-    h.pump(Harness::AUTOSAVE_TICKS);
+    h.pump(Harness::ticks(ServerPlugin::AUTOSAVE));
     h.pump_until(|_| player.is_file() && chunk.is_file(), 300);
     assert!(player.is_file());
     assert_eq!(
@@ -464,7 +502,7 @@ fn failed_async_save_is_retried() {
     assert!(h.server.world().resource::<ChunkMap>().0.is_empty());
     fs::remove_dir(blocked).expect("restore writes");
     // Advance the fixed clock directly to the next retry before waiting on disk.
-    h.pump(Harness::AUTOSAVE_TICKS);
+    h.pump(Harness::ticks(ServerPlugin::AUTOSAVE));
     h.pump_until(|_| path.is_file(), 300);
     let saved = h
         .server

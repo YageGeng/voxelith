@@ -1,9 +1,12 @@
-//! Strict content pack schemas and pack-relative texture resolution.
+//! Strict content pack schemas, local textures and cross-pack colormaps.
+mod colormap;
 mod registry;
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+pub use colormap::{BlockTint, Colormap, ColormapId, SeasonTint, TintSample};
 pub use registry::{BlockDef, BlockRegistry};
 use serde::{Deserialize, de::DeserializeOwned};
 use thiserror::Error;
@@ -23,6 +26,13 @@ pub enum ContentError {
         file: PathBuf,
         path: String,
         source: serde_json::Error,
+    },
+    // Semantic errors need the same field context as serde failures.
+    #[error("{} at {path}: {reason}", file.display())]
+    Invalid {
+        file: PathBuf,
+        path: String,
+        reason: String,
     },
     #[error("duplicate block code: {0}")]
     DuplicateCode(String),
@@ -71,8 +81,46 @@ struct Block {
     #[serde(default)]
     fluid: bool,
     textures: Textures,
+    // Older packs have no color override.
+    #[builder(default)]
+    tint: Option<Tint>,
     #[serde(default)]
     behaviors: Vec<String>,
+}
+
+#[derive(Deserialize, TypedBuilder)]
+#[serde(deny_unknown_fields)]
+struct Tint {
+    colormap: String,
+    #[builder(default)]
+    faces: Option<Vec<Face>>,
+}
+
+impl Tint {
+    /// Resolve pack-relative references and translate names into mesh face order.
+    fn resolve(
+        self,
+        pack: &str,
+        file: &Path,
+        ids: &HashMap<String, ColormapId>,
+    ) -> Result<BlockTint, ContentError> {
+        let code = if self.colormap.contains(':') {
+            self.colormap
+        } else {
+            format!("{pack}:{}", self.colormap)
+        };
+        let colormap =
+            *ids.get(&code).ok_or_else(|| ContentError::Invalid {
+                file: file.to_owned(),
+                path: "tint.colormap".into(),
+                reason: format!("unknown colormap {code}"),
+            })?;
+        // Derive the mask from the canonical face order, including an empty list.
+        let faces = self.faces.map_or([true; 6], |selected| {
+            Face::ALL.map(|face| selected.contains(&face))
+        });
+        Ok(BlockTint { colormap, faces })
+    }
 }
 
 #[derive(Deserialize, TypedBuilder)]
@@ -96,26 +144,77 @@ struct Textures {
     west: Option<String>,
 }
 
-/// Resolve a pack's metadata, blocks and textures against the same directory.
-struct PackLoader<'a> {
-    root: &'a Path,
+/// Retain pack identity across colormap discovery and block resolution.
+struct PackLoader {
+    root: PathBuf,
+    id: String,
 }
 
-impl PackLoader<'_> {
+impl PackLoader {
+    /// Assign dense IDs in deterministic directory order before reading blocks.
+    fn load_colormaps(
+        &self,
+        ids: &mut HashMap<String, ColormapId>,
+        maps: &mut Vec<Colormap>,
+    ) -> Result<(), ContentError> {
+        for file in self.json_files("colormaps", true)? {
+            // Map identity comes from the file itself, outside its JSON fields.
+            let invalid = |reason| ContentError::Invalid {
+                file: file.clone(),
+                path: ".".into(),
+                reason,
+            };
+            let stem = file
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| invalid("invalid colormap filename".into()))?;
+            let code = format!("{}:{stem}", self.id);
+            let id = u16::try_from(maps.len()).map_err(|source| {
+                invalid(format!(
+                    "colormap ID for {code} exceeds u16 capacity: {source}"
+                ))
+            })?;
+            if ids.insert(code.clone(), ColormapId(id)).is_some() {
+                return Err(invalid(format!("duplicate colormap {code}")));
+            }
+            maps.push(Colormap::load(&file)?);
+        }
+        Ok(())
+    }
+
     /// Collect definitions before the registry assigns IDs across all packs.
     fn load_into(
         &self,
         blocks: &mut Vec<BlockDef>,
+        ids: &HashMap<String, ColormapId>,
     ) -> Result<(), ContentError> {
-        let pack: Pack = Self::read_json(&self.root.join("pack.json"))?;
         let textures = self.root.join("textures");
-        for file in Self::entries(&self.root.join("blocks"))? {
-            if file.extension().is_some_and(|ext| ext == "json") {
-                let block: Block = Self::read_json(&file)?;
-                blocks.push(block.resolve(&pack.id, &textures)?);
-            }
+        // A map-only pack may omit blocks, but a pack missing both is invalid.
+        let optional = self.root.join("colormaps").is_dir();
+        for file in self.json_files("blocks", optional)? {
+            let block: Block = Self::read_json(&file)?;
+            blocks.push(block.resolve(&self.id, &textures, &file, ids)?);
         }
         Ok(())
+    }
+
+    /// Allow block-only and colormap-only packs while preserving read errors.
+    fn json_files(
+        &self,
+        directory: &str,
+        optional: bool,
+    ) -> Result<Vec<PathBuf>, ContentError> {
+        let mut files = match Self::entries(&self.root.join(directory)) {
+            Err(ContentError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound
+                    && optional =>
+            {
+                return Ok(Vec::new());
+            },
+            other => other?,
+        };
+        files.retain(|file| file.extension().is_some_and(|ext| ext == "json"));
+        Ok(files)
     }
 
     /// Attach the source file and nested key path to schema errors.
@@ -148,10 +247,13 @@ impl PackLoader<'_> {
             file: dir.to_owned(),
             source,
         };
-        fs::read_dir(dir)
+        // Filesystem iteration order must not affect colormap IDs.
+        let mut entries = fs::read_dir(dir)
             .map_err(io_error)?
             .map(|entry| entry.map(|e| e.path()).map_err(io_error))
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        entries.sort_unstable();
+        Ok(entries)
     }
 }
 
@@ -165,16 +267,28 @@ impl BlockRegistry {
                     file: content_root.to_owned(),
                     source,
                 })?;
-        let mut blocks = Vec::new();
-        // Only direct child directories of the content root represent packs.
+        let mut packs = Vec::new();
+        let mut ids = HashMap::new();
+        let mut maps = Vec::new();
+        // A block may refer to a map in a later pack, so load all maps first.
         for dir in PackLoader::entries(&root)?
             .into_iter()
             .filter(|p| p.is_dir())
         {
-            PackLoader { root: &dir }.load_into(&mut blocks)?;
+            let pack: Pack = PackLoader::read_json(&dir.join("pack.json"))?;
+            let loader = PackLoader {
+                root: dir,
+                id: pack.id,
+            };
+            loader.load_colormaps(&mut ids, &mut maps)?;
+            packs.push(loader);
+        }
+        let mut blocks = Vec::new();
+        for pack in packs {
+            pack.load_into(&mut blocks, &ids)?;
         }
         blocks.sort_unstable_by(|a, b| a.code.cmp(&b.code));
-        Self::from_ordered(blocks)
+        Self::from_ordered(blocks, maps)
     }
 }
 
@@ -187,8 +301,15 @@ impl Block {
         self,
         pack: &str,
         root: &Path,
+        file: &Path,
+        ids: &HashMap<String, ColormapId>,
     ) -> Result<BlockDef, ContentError> {
         let code = format!("{pack}:{}", self.code);
+        // Resolve once at load time so meshing only needs an ID and a face mask.
+        let tint = self
+            .tint
+            .map(|tint| tint.resolve(pack, file, ids))
+            .transpose()?;
         for name in self.behaviors {
             if !Self::KNOWN_BEHAVIORS.contains(&name.as_str()) {
                 return Err(ContentError::UnknownBehavior {
@@ -226,6 +347,7 @@ impl Block {
             .render(self.render)
             .fluid(self.fluid)
             .textures(textures)
+            .tint(tint)
             .build())
     }
 }
@@ -243,5 +365,33 @@ impl Textures {
         }
         .or(self.all.as_ref())
         .map(String::as_str)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A repeated map code must identify the second file at the JSON root.
+    #[test]
+    fn duplicate_colormap_reports_its_source() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/content/fixtures/layers");
+        let mut ids = HashMap::new();
+        let mut maps = Vec::new();
+        // Give two existing packs the same namespace to force a name collision.
+        let pack = |name: &str| PackLoader {
+            root: root.join(name),
+            id: "test".into(),
+        };
+        pack("test")
+            .load_colormaps(&mut ids, &mut maps)
+            .expect("first map");
+        let error = pack("zextra")
+            .load_colormaps(&mut ids, &mut maps)
+            .expect_err("duplicate map");
+        assert!(matches!(error, ContentError::Invalid { file, path, reason }
+            if file == root.join("zextra/colormaps/grass.json")
+                && path == "." && reason.contains("test:grass")));
     }
 }

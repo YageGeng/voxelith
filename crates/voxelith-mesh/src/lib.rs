@@ -2,8 +2,8 @@
 
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_SIZE, ChunkPos, ChunkStorage, Face, LocalIndex,
-    RenderLayer,
+    BlockId, BlockPos, BlockTint, CHUNK_SIZE, COLUMN_CELLS, ChunkPos,
+    ChunkStorage, ColormapId, Face, LocalIndex, RenderLayer,
 };
 
 /// Atlas bounds with the origin at the top left of the image.
@@ -14,20 +14,67 @@ pub struct UvRect {
 }
 
 /// One negotiated ID resolves both visibility and all six atlas tiles.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, TypedBuilder)]
 pub struct MeshBlock {
     pub layer: RenderLayer,
     pub fluid: bool,
     pub uvs: [UvRect; 6],
+    // Keep the local colormap index independent of negotiated block IDs.
+    #[builder(default)]
+    pub tint: Option<BlockTint>,
+}
+
+/// Linear RGB10 rounds each channel to the nearest 1/1023. The absolute
+/// error stays below 0.000489 including f32 rounding and directional shade.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PackedTint(u32);
+
+impl From<[f32; 3]> for PackedTint {
+    /// Pack normalized linear channels directly to avoid a transfer function per cell.
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "clamped channels are nonnegative"
+    )]
+    fn from(rgb: [f32; 3]) -> Self {
+        let [r, g, b] = rgb.map(|c| (c.clamp(0., 1.) * 1023.).round() as u32);
+        Self(r | g << 10 | b << 20)
+    }
+}
+
+impl From<PackedTint> for [f32; 3] {
+    /// Restore the linear channels before applying face shading.
+    fn from(tint: PackedTint) -> Self {
+        [0, 10, 20].map(|shift| ((tint.0 >> shift) & 1023) as f32 / 1023.)
+    }
+}
+
+/// Only maps referenced by this column own a grid. Missing grids preserve shading.
+#[derive(Default)]
+pub struct ColumnTints {
+    pub colors: Vec<(ColormapId, Box<[PackedTint; COLUMN_CELLS]>)>,
+}
+
+impl ColumnTints {
+    /// Resolve sparse registry IDs without allocating slots for unused maps.
+    pub fn sample(&self, id: ColormapId, cell: usize) -> [f32; 3] {
+        self.colors
+            .iter()
+            .find(|(map, _)| *map == id)
+            .and_then(|(_, grid)| grid.get(cell))
+            .map_or([1.; 3], |&color| color.into())
+    }
 }
 
 /// Read-only chunk snapshots and a shared table indexed by runtime block ID.
+#[derive(TypedBuilder)]
 pub struct MeshInput<'a> {
     pub center: &'a ChunkStorage,
     /// Face order follows Face::ALL. Unloaded neighbors expose border faces.
     pub neighbors: [Option<&'a ChunkStorage>; 6],
     /// Air has no entry, so it neither emits nor occludes faces.
     pub blocks: &'a [Option<MeshBlock>],
+    /// All vertical layers share one season snapshot.
+    pub tints: &'a ColumnTints,
 }
 
 /// Indexed triangles with independent vertices for each visible block face.
@@ -38,11 +85,20 @@ pub struct ChunkMeshData {
     pub uvs: Vec<[f32; 2]>,
     pub colors: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
+    /// Track visible tint masks even while the climate grid is missing.
+    pub tinted: bool,
 }
 
 /// Independent buffers in RenderLayer::ALL order let the renderer skip empty layers.
 #[derive(Debug, Default, PartialEq)]
 pub struct ChunkMeshes(pub [ChunkMeshData; 3]);
+
+impl ChunkMeshes {
+    /// A single visible tinted quad makes the whole chunk season-dependent.
+    pub fn tinted(&self) -> bool {
+        self.0.iter().any(|layer| layer.tinted)
+    }
+}
 
 impl Default for ChunkMeshData {
     /// Initialize each layer through the same builder as standalone mesh data.
@@ -83,7 +139,7 @@ impl MeshInput<'_> {
         clippy::indexing_slicing,
         reason = "local strides stay in bounds after edge checks and Face::ALL covers the six neighbor and UV slots"
     )]
-    pub fn build(&self) -> ChunkMeshes {
+    pub fn mesh(&self) -> ChunkMeshes {
         let mut meshes = ChunkMeshes::default();
         // Uniform chunks need no expansion. Only cutouts can expose identical
         // interior faces, so all other uniform rows can skip straight to the rim.
@@ -156,7 +212,18 @@ impl MeshInput<'_> {
                         {
                             continue;
                         }
-                        mesh.push_face(pos, face, block.uvs[face as usize]);
+                        // Only emitted faces need a lookup. White preserves the
+                        // tint dependency until the missing climate arrives.
+                        let tint =
+                            block.tint.filter(|t| t.faces[face as usize]).map(
+                                |t| self.tints.sample(t.colormap, z * SIDE + x),
+                            );
+                        mesh.push_face(
+                            pos,
+                            face,
+                            block.uvs[face as usize],
+                            tint,
+                        );
                     }
                 }
             }
@@ -172,7 +239,13 @@ impl ChunkMeshData {
     }
 
     /// Append one outward-facing quad with upright texture coordinates.
-    fn push_face(&mut self, pos: BlockPos, face: Face, tile: UvRect) {
+    fn push_face(
+        &mut self,
+        pos: BlockPos,
+        face: Face,
+        tile: UvRect,
+        tint: Option<[f32; 3]>,
+    ) {
         let normal = face.normal().as_vec3();
         let center = pos.0.as_vec3() + 0.5 + normal * 0.5;
         // The top texture points north. Flip the bottom to keep both
@@ -196,9 +269,10 @@ impl ChunkMeshData {
         let [u0, v0] = tile.min;
         let [u1, v1] = tile.max;
         self.uvs.extend([[u0, v1], [u1, v1], [u1, v0], [u0, v0]]);
-        // Apply the face's directional shade uniformly without dimming alpha.
-        let shade = face.shade();
-        self.colors.extend([[shade, shade, shade, 1.0]; 4]);
+        // Modulate linear RGB only, preserving the atlas cutout alpha.
+        self.tinted |= tint.is_some();
+        let [r, g, b] = tint.unwrap_or([1.; 3]).map(|c| c * face.shade());
+        self.colors.extend([[r, g, b, 1.0]; 4]);
         self.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
     }
 }
@@ -217,6 +291,7 @@ mod tests {
         const WATER: BlockId = BlockId(3);
         const SALT: BlockId = BlockId(4);
         const GLASS: BlockId = BlockId(5);
+        const GRASS: BlockId = BlockId(6);
 
         /// Mesh a sparse row along X with optional neighbors at chunk edges.
         fn row(cells: &[(u8, BlockId)]) -> Self {
@@ -241,7 +316,7 @@ mod tests {
         }
 
         /// Use distinct face tiles for all registered block types.
-        fn blocks() -> [Option<MeshBlock>; 6] {
+        fn blocks() -> [Option<MeshBlock>; 7] {
             let tiles = Face::ALL.map(|face| {
                 let u = f32::from(face as u8) / 8.0;
                 UvRect {
@@ -249,31 +324,72 @@ mod tests {
                     max: [u + 0.125, 0.5],
                 }
             });
-            let block = |layer, fluid| {
-                Some(MeshBlock {
-                    layer,
-                    fluid,
-                    uvs: tiles,
-                })
+            let block = |layer, fluid, tint| {
+                Some(
+                    MeshBlock::builder()
+                        .layer(layer)
+                        .fluid(fluid)
+                        .uvs(tiles)
+                        .tint(tint)
+                        .build(),
+                )
             };
             [
                 None,
-                block(RenderLayer::Opaque, false),
-                block(RenderLayer::Cutout, false),
-                block(RenderLayer::Translucent, true),
-                block(RenderLayer::Translucent, true),
-                block(RenderLayer::Translucent, false),
+                block(RenderLayer::Opaque, false, None),
+                block(
+                    RenderLayer::Cutout,
+                    false,
+                    Some(BlockTint {
+                        colormap: ColormapId(1),
+                        faces: [true; 6],
+                    }),
+                ),
+                block(RenderLayer::Translucent, true, None),
+                block(RenderLayer::Translucent, true, None),
+                block(RenderLayer::Translucent, false, None),
+                block(
+                    RenderLayer::Opaque,
+                    false,
+                    Some(BlockTint {
+                        colormap: ColormapId(0),
+                        faces: Face::ALL.map(|face| face == Face::Up),
+                    }),
+                ),
             ]
+        }
+
+        /// Distinguish both maps and both axes to catch transposed cell lookups.
+        fn tints() -> ColumnTints {
+            ColumnTints {
+                colors: vec![
+                    (
+                        ColormapId(0),
+                        Box::new(
+                            [PackedTint::from([0.25, 0.5, 0.125]);
+                                COLUMN_CELLS],
+                        ),
+                    ),
+                    (
+                        ColormapId(1),
+                        Box::new(std::array::from_fn(|i| {
+                            [(i % 32) as f32 / 32., (i / 32) as f32 / 32., 0.5]
+                                .into()
+                        })),
+                    ),
+                ],
+            }
         }
 
         /// Mesh the fixture using the same block table as the reference scan.
         fn build(&self, neighbors: [Option<&ChunkStorage>; 6]) -> ChunkMeshes {
-            MeshInput {
-                center: &self.0,
-                neighbors,
-                blocks: &Self::blocks(),
-            }
-            .build()
+            MeshInput::builder()
+                .center(&self.0)
+                .neighbors(neighbors)
+                .blocks(&Self::blocks())
+                .tints(&Self::tints())
+                .build()
+                .mesh()
         }
 
         /// Retain the coordinate-based scan as an independent oracle for stride and seam handling.
@@ -299,7 +415,7 @@ mod tests {
                     };
                     if let Some(chunk) = storage {
                         let other = chunk.get(next.local());
-                        if other == Self::STONE
+                        if matches!(other, Self::STONE | Self::GRASS)
                             || (id == other
                                 && block.layer == RenderLayer::Translucent)
                             || (matches!(id, Self::WATER | Self::SALT)
@@ -308,15 +424,104 @@ mod tests {
                             continue;
                         }
                     }
+                    // Derive the expected mask and color independently of the table.
+                    let (x, _, z) = index.xyz();
+                    let tint = match id {
+                        Self::LEAVES => {
+                            Some([f32::from(x) / 32., f32::from(z) / 32., 0.5])
+                        },
+                        Self::GRASS if face == Face::Up => {
+                            Some([0.25, 0.5, 0.125])
+                        },
+                        _ => None,
+                    };
                     output[block.layer].push_face(
                         pos,
                         face,
                         block.uvs[face as usize],
+                        tint.map(|rgb| PackedTint::from(rgb).into()),
                     );
                 }
             }
             output
         }
+    }
+
+    /// Exercise endpoints and rounding boundaries independently of the mesh fixture.
+    #[test]
+    fn packed_tint_error_is_bounded() {
+        assert_eq!(size_of::<PackedTint>(), 4);
+        for i in 0..=2046 {
+            let c = i as f32 / 2046.;
+            let rgb = [c, 1. - c, c * 0.25];
+            let decoded: [f32; 3] = PackedTint::from(rgb).into();
+            for (actual, expected) in decoded.into_iter().zip(rgb) {
+                assert!((actual - expected).abs() < 0.000489);
+            }
+        }
+    }
+
+    /// All four vertices of a leaf face use its own cell and directional shade.
+    #[test]
+    fn tinted_face_multiplies_shade() {
+        let meshes = Fixtures::row(&[(8, Fixtures::LEAVES)]).build([None; 6]);
+        assert!(meshes.tinted());
+        for (quad, face) in meshes[RenderLayer::Cutout]
+            .colors
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(Face::ALL)
+        {
+            let s = face.shade();
+            let [r, g, b] =
+                <[f32; 3]>::from(PackedTint::from([0.25, 9. / 32., 0.5]));
+            assert_eq!(*quad, [[r * s, g * s, b * s, 1.]; 4]);
+        }
+    }
+
+    /// Untinted blocks keep their original shade even with populated color grids.
+    #[test]
+    fn untinted_faces_unchanged() {
+        let meshes = Fixtures::row(&[(8, Fixtures::STONE)]).build([None; 6]);
+        assert!(!meshes.tinted());
+        for (quad, face) in meshes[RenderLayer::Opaque]
+            .colors
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(Face::ALL)
+        {
+            let s = face.shade();
+            assert_eq!(*quad, [[s, s, s, 1.]; 4]);
+        }
+    }
+
+    /// Grass sides retain soil colors and a buried top cannot trigger remeshing.
+    #[test]
+    fn grass_only_up_face_tinted() {
+        let mut fixture = Fixtures::row(&[(8, Fixtures::GRASS)]);
+        let meshes = fixture.build([None; 6]);
+        assert!(meshes.tinted());
+        for (quad, face) in meshes[RenderLayer::Opaque]
+            .colors
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(Face::ALL)
+        {
+            let s = face.shade();
+            let color = if face == Face::Up {
+                let [r, g, b] =
+                    <[f32; 3]>::from(PackedTint::from([0.25, 0.5, 0.125]));
+                [r, g, b, 1.]
+            } else {
+                [s, s, s, 1.]
+            };
+            assert_eq!(*quad, [color; 4]);
+        }
+        fixture.0.set(LocalIndex::new(8, 8, 9), Fixtures::STONE);
+        assert!(!fixture.build([None; 6]).tinted());
     }
 
     /// Check every emitted buffer and face order, including all six random neighbor planes.
@@ -327,7 +532,7 @@ mod tests {
             // Fixed LCG sequence makes failures reproducible without an RNG dependency.
             let cells = std::array::from_fn(|_| {
                 seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                BlockId(((seed >> 16) % 6) as u16)
+                BlockId(((seed >> 16) % 7) as u16)
             });
             ChunkStorage::from_cells(&cells)
         };

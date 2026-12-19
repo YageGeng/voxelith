@@ -115,7 +115,7 @@ impl Generator {
     fn choose_landform(&self, cell: IVec2) -> usize {
         let center =
             cell * Self::LANDFORM_CELL + IVec2::splat(Self::LANDFORM_CELL / 2);
-        let [temp, rain, _] = self.fields.climate(center);
+        let [temp, rain, _] = self.climate_pixel(center);
         let choices = self
             .landforms
             .iter()

@@ -83,13 +83,17 @@ impl Atlas {
         let mut blocks = Vec::with_capacity(registry.len());
         blocks.push(None);
         for (_, def) in registry.iter().skip(1) {
-            blocks.push(Some(MeshBlock {
-                layer: def.render,
-                fluid: def.fluid,
-                uvs: def.textures.each_ref().map(|path| {
-                    self.rect(*self.tiles.get(path).expect("local texture"))
-                }),
-            }));
+            // Reordering block IDs preserves local map IDs and face masks.
+            blocks.push(Some(
+                MeshBlock::builder()
+                    .layer(def.render)
+                    .fluid(def.fluid)
+                    .tint(def.tint)
+                    .uvs(def.textures.each_ref().map(|path| {
+                        self.rect(*self.tiles.get(path).expect("local texture"))
+                    }))
+                    .build(),
+            ));
         }
         BlockTables { blocks }
     }

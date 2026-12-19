@@ -9,6 +9,7 @@ workspace = true
 [dependencies]
 # Math
 glam = { workspace = true, features = ["serde"] }
+num-traits = { workspace = true }
 
 # Serialization
 postcard = { workspace = true }

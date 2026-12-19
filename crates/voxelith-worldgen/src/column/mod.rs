@@ -11,7 +11,7 @@ use voxelith_core::{
 };
 
 use crate::{
-    Generator, climate::ColumnClimate, region::RegionMaps, trees::TreeRoot,
+    Generator, climate::CellClimate, region::RegionMaps, trees::TreeRoot,
 };
 use density::Profile;
 
@@ -28,7 +28,7 @@ pub(super) struct Surface {
 
 impl Surface {
     /// Reconstruct exact surface conditions from the same deterministic grid.
-    fn at(climate: &ColumnClimate, y: i32) -> Self {
+    fn at(climate: &CellClimate, y: i32) -> Self {
         Self::builder()
             .y(y)
             .temperature(climate.temperature_at(y))

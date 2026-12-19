@@ -1,10 +1,14 @@
 mod atlas;
 mod boot;
 mod chunks;
+// Share one session clock across rendering and the HUD.
+mod climate;
 mod hud;
 mod interaction;
 mod player;
 mod render;
+// Keep transient weather geometry separate from persistent terrain meshes.
+mod weather;
 
 use std::path::PathBuf;
 
@@ -48,6 +52,9 @@ fn main() -> AppExit {
             boot::BootPlugin(Cli::parse()),
             // Rendering owns both the chunk mirror and mesh publication.
             render::RenderPlugin,
+            // Install climate and precipitation independently of mesh publication.
+            climate::ClimatePlugin,
+            weather::WeatherPlugin,
             player::PlayerPlugin,
             hud::HudPlugin,
             interaction::InteractionPlugin,

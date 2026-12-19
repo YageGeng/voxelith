@@ -2,19 +2,24 @@ use std::sync::Arc;
 
 use bevy::{
     asset::RenderAssetUsages,
+    ecs::system::SystemParam,
     math::DVec3,
     mesh::Indices,
-    platform::collections::HashMap,
+    platform::collections::{HashMap, HashSet},
     prelude::*,
     render::render_resource::{Face, PrimitiveTopology},
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use typed_builder::TypedBuilder;
 use voxelith_core::{ChunkPos, Face as BlockFace, RenderLayer};
-use voxelith_mesh::{ChunkMeshData, ChunkMeshes, MeshInput};
+use voxelith_mesh::{ChunkMeshData, ChunkMeshes, ColumnTints, MeshInput};
 
 use crate::{
-    atlas::BlockTables, boot::ClientState, chunks::ClientChunks, player::Motion,
+    atlas::BlockTables,
+    boot::{ClientState, Registry},
+    chunks::ClientChunks,
+    climate::{ClientClimate, ClientClock, ClientSet},
+    player::Motion,
 };
 
 pub struct RenderPlugin;
@@ -22,18 +27,16 @@ pub struct RenderPlugin;
 impl Plugin for RenderPlugin {
     /// Publish meshes only after the current frame's invalidations.
     fn build(&self, app: &mut App) {
-        app.insert_resource(ClearColor(Color::srgb(0.51, 0.76, 0.97)))
-            .init_resource::<ClientChunks>()
+        app.init_resource::<ClientChunks>()
             .init_resource::<RenderOrigin>()
             .add_systems(
                 Update,
-                // Rebase before publishing jobs so even this frame's new layers agree.
                 (
-                    ClientChunks::apply_messages,
-                    RenderOrigin::recenter,
-                    MeshQueue::update,
+                    // Apply invalidations and rebase before any new layer is placed.
+                    (ClientChunks::apply_messages, RenderOrigin::recenter)
+                        .in_set(ClientSet::Mirror),
+                    MeshQueue::update.in_set(ClientSet::Present),
                 )
-                    .chain()
                     .run_if(in_state(ClientState::Playing)),
             );
     }
@@ -78,7 +81,7 @@ impl RenderOrigin {
 /// All chunks share one unlit material per alpha mode.
 #[derive(Resource)]
 pub struct Terrain {
-    materials: [Handle<StandardMaterial>; 3],
+    pub(crate) materials: [Handle<StandardMaterial>; 3],
 }
 
 impl Terrain {
@@ -163,6 +166,17 @@ impl Terrain {
     }
 }
 
+/// Keep the negotiated maps and clock together when submitting and validating jobs.
+#[derive(SystemParam)]
+pub(crate) struct MeshClimate<'w> {
+    climate: ResMut<'w, ClientClimate>,
+    clock: Res<'w, ClientClock>,
+    registry: Res<'w, Registry>,
+}
+
+/// Return the exact snapshot alongside the geometry to detect climate races.
+type MeshTask = Task<(u64, Arc<ColumnTints>, ChunkMeshes)>;
+
 impl ClientChunks {
     /// Move immutable snapshots into a worker without retaining ECS borrows.
     fn mesh(
@@ -170,20 +184,23 @@ impl ClientChunks {
         pos: ChunkPos,
         tables: Arc<BlockTables>,
         revision: u64,
-    ) -> Task<(u64, ChunkMeshes)> {
+        tints: Arc<ColumnTints>,
+    ) -> MeshTask {
         let center =
             Arc::clone(self.0.get(&pos).expect("queued chunk is loaded"));
         let neighbors = BlockFace::ALL.map(|face| {
             self.0.get(&ChunkPos(pos.0 + face.normal())).map(Arc::clone)
         });
         AsyncComputeTaskPool::get().spawn(async move {
-            let data = MeshInput {
-                center: &center,
-                neighbors: neighbors.each_ref().map(Option::as_deref),
-                blocks: &tables.blocks,
-            }
-            .build();
-            (revision, data)
+            // All borrows stay inside the worker's immutable snapshots.
+            let data = MeshInput::builder()
+                .center(&center)
+                .neighbors(neighbors.each_ref().map(Option::as_deref))
+                .blocks(&tables.blocks)
+                .tints(&tints)
+                .build()
+                .mesh();
+            (revision, tints, data)
         })
     }
 }
@@ -192,20 +209,91 @@ impl ClientChunks {
 pub(crate) struct PendingMesh {
     revision: u64,
     // A revision covers all three layers so stale results are dropped together.
-    task: Option<Task<(u64, ChunkMeshes)>>,
+    task: Option<MeshTask>,
+    tint_only: bool,
 }
 
 impl PendingMesh {
-    /// Release completed tasks but publish only the current snapshot.
-    fn poll(&mut self) -> Option<ChunkMeshes> {
-        let (revision, data) = check_ready(self.task.as_mut()?)?;
+    // Geometry invalidations always take priority over a queued recolor.
+    const RETINT: Self = Self {
+        revision: 0,
+        task: None,
+        tint_only: true,
+    };
+
+    /// Reject obsolete geometry but publish a current revision even if its tint expired.
+    fn poll(
+        &mut self,
+        current: impl FnOnce() -> Arc<ColumnTints>,
+    ) -> Option<ChunkMeshes> {
+        let (revision, tints, data) = check_ready(self.task.as_mut()?)?;
         self.task = None;
-        (revision == self.revision).then_some(data)
+        if revision != self.revision {
+            return None;
+        }
+        // Retain only the follow-up recolor. The completed geometry is ready now.
+        self.tint_only = data.tinted() && !Arc::ptr_eq(&tints, &current());
+        Some(data)
     }
 }
 
 /// Keep each mesh asset alive until its layer disappears or the chunk retires.
 type LayerEntities = [Option<(Entity, Handle<Mesh>)>; 3];
+
+/// Keep asset updates separate from scheduling and validating seasonal jobs.
+#[derive(SystemParam)]
+pub(crate) struct MeshPublisher<'w> {
+    terrain: Res<'w, Terrain>,
+    origin: Res<'w, RenderOrigin>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+}
+
+impl MeshPublisher<'_> {
+    /// Replace all layers of an accepted snapshot while retaining live handles.
+    fn publish(
+        &mut self,
+        commands: &mut Commands<'_, '_>,
+        entities: &mut HashMap<ChunkPos, LayerEntities>,
+        pos: ChunkPos,
+        data: ChunkMeshes,
+    ) {
+        // Empty chunks must not retain a map entry or allocate layer slots.
+        if data.0.iter().all(|mesh| mesh.indices.is_empty()) {
+            if let Some(layers) = entities.remove(&pos) {
+                for (entity, _) in layers.into_iter().flatten() {
+                    commands.entity(entity).despawn();
+                }
+            }
+            return;
+        }
+        let layers = entities.entry(pos).or_default();
+        for ((layer, data), slot) in
+            RenderLayer::ALL.into_iter().zip(data.0).zip(layers)
+        {
+            if data.indices.is_empty() {
+                if let Some((entity, _)) = slot.take() {
+                    commands.entity(entity).despawn();
+                }
+            } else if let Some((_, handle)) = slot {
+                // RENDER_WORLD may already have consumed the CPU copy. Reinsert
+                // by ID so Bevy updates the asset without replacing Mesh3d.
+                self.meshes
+                    .insert(handle.id(), Terrain::mesh(data))
+                    .expect("live mesh handle");
+            } else {
+                let handle = self.meshes.add(Terrain::mesh(data));
+                let entity = self.terrain.spawn(
+                    commands,
+                    &self.origin,
+                    pos,
+                    layer,
+                    Mesh3d(handle.clone()),
+                );
+                *slot = Some((entity, handle));
+            }
+        }
+    }
+}
 
 #[derive(Resource, TypedBuilder)]
 pub(crate) struct MeshQueue {
@@ -216,17 +304,37 @@ pub(crate) struct MeshQueue {
     entities: HashMap<ChunkPos, LayerEntities>,
     #[builder(default, setter(strip_option))]
     initial_count: Option<usize>,
+    // Only published meshes with visible tint masks need seasonal updates.
+    #[builder(default)]
+    tinted: HashSet<ChunkPos>,
+    #[builder(default)]
+    bucket: Option<u8>,
 }
 
 impl MeshQueue {
+    const TINT_BUDGET: usize = 64;
+
+    /// Refresh published layers only. Outstanding jobs check their own snapshots.
+    pub fn refresh_column(&mut self, column: IVec2) {
+        for pos in ChunkPos::column_layers(column) {
+            if self.tinted.contains(&pos) {
+                self.pending.entry(pos).or_insert(PendingMesh::RETINT);
+            }
+        }
+    }
+
     /// Coalesce repeated invalidations until the current worker finishes.
     pub fn invalidate(&mut self, pos: ChunkPos) {
-        self.pending.entry(pos).or_default().revision += 1;
+        // A geometry change must not wait behind the seasonal budget.
+        let job = self.pending.entry(pos).or_default();
+        job.revision += 1;
+        job.tint_only = false;
     }
 
     /// Drop any stale job and release all visible layers on unload.
     pub fn retire(&mut self, pos: ChunkPos, commands: &mut Commands<'_, '_>) {
         self.pending.remove(&pos);
+        self.tinted.remove(&pos);
         if let Some(layers) = self.entities.remove(&pos) {
             for (entity, _) in layers.into_iter().flatten() {
                 commands.entity(entity).despawn();
@@ -239,64 +347,61 @@ impl MeshQueue {
         mut commands: Commands<'_, '_>,
         chunks: Res<'_, ClientChunks>,
         mut queue: ResMut<'_, Self>,
-        terrain: Res<'_, Terrain>,
-        origin: Res<'_, RenderOrigin>,
-        mut meshes: ResMut<'_, Assets<Mesh>>,
+        mut season: MeshClimate<'_>,
+        mut publisher: MeshPublisher<'_>,
     ) {
         let Self {
             tables,
             pending,
             entities,
             initial_count,
+            tinted,
+            bucket,
         } = &mut *queue;
+        let cfg = &season.clock.config;
+        let midpoint = season.clock.now().bucket_midpoint(cfg);
+        let next = midpoint.season_bucket(cfg);
+        if *bucket != Some(next) {
+            *bucket = Some(next);
+            for &pos in tinted.iter() {
+                pending.entry(pos).or_insert(PendingMesh::RETINT);
+            }
+        }
+
+        // Charge actual submissions, including stale workers rescheduled this frame.
+        let mut budget = Self::TINT_BUDGET;
         pending.retain(|&pos, job| {
-            let Some(data) = job.poll() else {
-                // New work and stale completions both need the newest snapshot.
-                if job.task.is_none() {
+            let mut current = || {
+                season.climate.column_tints(
+                    pos.0.xz(),
+                    midpoint,
+                    cfg,
+                    &season.registry.0,
+                )
+            };
+            let Some(data) = job.poll(&mut current) else {
+                if job.task.is_none() && (!job.tint_only || budget > 0) {
+                    if job.tint_only {
+                        budget -= 1;
+                    }
                     job.task = Some(chunks.mesh(
                         pos,
                         Arc::clone(tables),
                         job.revision,
+                        current(),
                     ));
                 }
                 return true;
             };
-            // Empty chunks must not retain a map entry or allocate layer slots.
-            if data.0.iter().all(|mesh| mesh.indices.is_empty()) {
-                if let Some(layers) = entities.remove(&pos) {
-                    for (entity, _) in layers.into_iter().flatten() {
-                        commands.entity(entity).despawn();
-                    }
-                }
-                return false;
+            // Replace membership even when an edit removed the last tinted face.
+            if data.tinted() {
+                tinted.insert(pos);
+            } else {
+                tinted.remove(&pos);
             }
-            let layers = entities.entry(pos).or_default();
-            for ((layer, data), slot) in
-                RenderLayer::ALL.into_iter().zip(data.0).zip(layers)
-            {
-                if data.indices.is_empty() {
-                    if let Some((entity, _)) = slot.take() {
-                        commands.entity(entity).despawn();
-                    }
-                } else if let Some((_, handle)) = slot {
-                    // RENDER_WORLD may already have consumed the CPU copy. Reinsert
-                    // by ID so Bevy updates the asset without replacing Mesh3d.
-                    meshes
-                        .insert(handle.id(), Terrain::mesh(data))
-                        .expect("live mesh handle");
-                } else {
-                    let handle = meshes.add(Terrain::mesh(data));
-                    let entity = terrain.spawn(
-                        &mut commands,
-                        &origin,
-                        pos,
-                        layer,
-                        Mesh3d(handle.clone()),
-                    );
-                    *slot = Some((entity, handle));
-                }
-            }
-            false
+            publisher.publish(&mut commands, entities, pos, data);
+            // A subsequent edit promotes this queued recolor to immediate geometry.
+            job.tint_only
         });
         if pending.is_empty()
             && initial_count.is_some_and(|n| chunks.0.len() >= n)
@@ -316,15 +421,20 @@ mod tests {
     use super::*;
     use crate::{
         atlas::Atlas,
-        boot::Registry,
         chunks::{TerrainQuery, WorldBounds},
     };
     use std::{
         path::Path,
         time::{Duration, Instant},
     };
-    use voxelith_core::{BlockId, BlockRegistry, ChunkStorage, LocalIndex};
-    use voxelith_protocol::{BlockChanged, ChunkData, ChunkUnload};
+    use voxelith_climate::{ClimateClock, GameTime, Latitude};
+    use voxelith_core::{
+        BlockId, BlockRegistry, COLUMN_CELLS, ChunkStorage, LocalIndex,
+    };
+    use voxelith_protocol::{
+        BlockChanged, ChunkData, ChunkUnload, ColumnClimate, PlayerPose,
+        TimeSync, Welcome,
+    };
 
     /// Exercise the real message and task systems without a graphics device.
     struct Mirror(App);
@@ -345,10 +455,30 @@ mod tests {
                 ])
                 .unwrap();
             let tables = Atlas::from(&registry).tables(&registry);
+            // Use the same time and climate inputs as the gameplay schedule.
+            let welcome = Welcome::builder()
+                .block_codes(registry.codes())
+                .pose(PlayerPose {
+                    position: DVec3::ZERO,
+                    yaw: 0.,
+                    pitch: 0.,
+                })
+                .calendar(default())
+                .time(GameTime::NEW_WORLD)
+                .climate_seed(0)
+                .polar_equator_distance(Latitude::POLAR_EQUATOR_DISTANCE)
+                .view_radius(1)
+                .border(10000)
+                .build();
             let mut app = App::new();
-            app.add_plugins(MinimalPlugins)
-                .init_resource::<ClientChunks>()
-                .init_resource::<RenderOrigin>()
+            app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
+                .insert_state(ClientState::Playing)
+                .insert_resource(ClientClock::from(&welcome))
+                .insert_resource(ClientClimate::from(&welcome))
+                .add_message::<ColumnClimate>()
+                .add_message::<TimeSync>()
+                // Exercise the same roof invalidation path as the gameplay plugin.
+                .init_resource::<crate::weather::RainHeightmap>()
                 .insert_resource(Motion::from(DVec3::ZERO))
                 .init_resource::<Assets<Mesh>>()
                 .init_resource::<Assets<Image>>()
@@ -360,17 +490,51 @@ mod tests {
                 .add_message::<ChunkData>()
                 .add_message::<BlockChanged>()
                 .add_message::<ChunkUnload>()
-                .add_systems(
-                    Update,
-                    (
-                        ClientChunks::apply_messages,
-                        RenderOrigin::recenter,
-                        MeshQueue::update,
-                    )
-                        .chain(),
-                );
+                // Use the real set ordering for race and rebasing tests.
+                .add_plugins((RenderPlugin, crate::climate::ClimatePlugin));
             Terrain::install(&mut app, Image::default());
             Self(app)
+        }
+
+        /// Stream one exposed block away from all chunk seams.
+        fn block(&mut self, pos: ChunkPos, id: BlockId) {
+            let mut storage = ChunkStorage::Uniform(BlockId::AIR);
+            storage.set(LocalIndex::new(3, 4, 5), id);
+            self.0.world_mut().write_message(ChunkData { pos, storage });
+        }
+
+        /// A warm, dry cell gives the fixture map a pure green climate color.
+        fn climate(&mut self, column: IVec2) {
+            self.0.world_mut().write_message(ColumnClimate {
+                column,
+                temperature: Box::new([70; COLUMN_CELLS]),
+                rainfall: Box::new([0; COLUMN_CELLS]),
+            });
+        }
+
+        /// Read the first upward-facing vertex from the actual published cutout.
+        fn leaf_color(&self, pos: ChunkPos) -> [f32; 4] {
+            let world = self.0.world();
+            let (_, handle) = world.resource::<MeshQueue>().entities[&pos]
+                [RenderLayer::Cutout as usize]
+                .as_ref()
+                .unwrap();
+            let mesh = world.resource::<Assets<Mesh>>().get(handle).unwrap();
+            let bevy::mesh::VertexAttributeValues::Float32x4(colors) =
+                mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap()
+            else {
+                unreachable!()
+            };
+            colors[0]
+        }
+
+        /// Cross a bucket boundary using the normal authoritative sync path.
+        fn change_bucket(&mut self) {
+            self.0.world_mut().write_message(TimeSync {
+                time: GameTime { total_hours: 1200. },
+                paused: true,
+            });
+            self.0.update();
         }
 
         /// Bound the wait for worker completion without assuming a frame count.
@@ -387,10 +551,141 @@ mod tests {
         }
     }
 
+    /// A bucket transition must skip water, retired chunks and removed leaves.
+    #[test]
+    fn bucket_change_remeshes_only_tinted_chunks() {
+        let mut mirror = Mirror::new();
+        let [leaf, water, removed, retired] =
+            [0, 2, 4, 6].map(|x| ChunkPos(IVec3::X * x));
+        for pos in [leaf, removed, retired] {
+            mirror.block(pos, BlockId(2));
+        }
+        mirror.block(water, BlockId(3));
+        // Keep this leaf below the tropical threshold so a bucket changes its color.
+        mirror.0.world_mut().write_message(ColumnClimate {
+            column: leaf.0.xz(),
+            temperature: Box::new([10; COLUMN_CELLS]),
+            rainfall: Box::new([0; COLUMN_CELLS]),
+        });
+        mirror.settle();
+        let spring = mirror.leaf_color(leaf);
+        mirror.block(removed, BlockId(3));
+        mirror
+            .0
+            .world_mut()
+            .write_message(ChunkUnload { pos: retired });
+        mirror.settle();
+        mirror.change_bucket();
+        let queue = mirror.0.world().resource::<MeshQueue>();
+        assert_eq!(queue.pending.len(), 1);
+        assert!(queue.pending[&leaf].task.is_some());
+        mirror.settle();
+        assert_ne!(mirror.leaf_color(leaf), spring);
+    }
+
+    /// Count real worker submissions separately from queued seasonal work.
+    #[test]
+    fn remesh_rate_limited_to_64_per_frame() {
+        let mut mirror = Mirror::new();
+        for x in 0..(2 * MeshQueue::TINT_BUDGET + 2) as i32 {
+            mirror.block(ChunkPos(IVec3::X * x), BlockId(2));
+        }
+        mirror.settle();
+        mirror.change_bucket();
+        for waiting in [MeshQueue::TINT_BUDGET + 2, 2, 0] {
+            let queue = mirror.0.world().resource::<MeshQueue>();
+            assert_eq!(
+                queue
+                    .pending
+                    .values()
+                    .filter(|job| job.task.is_none())
+                    .count(),
+                waiting
+            );
+            mirror.0.update();
+        }
+        mirror.settle();
+    }
+
+    /// Missing grids publish neutral vertices and refresh only their own column.
+    #[test]
+    fn chunk_without_climate_uses_neutral_tint_then_remeshes() {
+        let mut mirror = Mirror::new();
+        let pos = ChunkPos(IVec3::new(-1, 5, 3));
+        let other = ChunkPos(IVec3::ZERO);
+        mirror.block(pos, BlockId(2));
+        mirror.block(other, BlockId(2));
+        mirror.settle();
+        assert_eq!(mirror.leaf_color(pos), [1.; 4]);
+        mirror.climate(pos.0.xz());
+        mirror.0.update();
+        let queue = mirror.0.world().resource::<MeshQueue>();
+        assert_eq!(queue.pending.len(), 1);
+        assert!(queue.pending.contains_key(&pos));
+        mirror.settle();
+        assert_eq!(mirror.leaf_color(pos), [0., 1., 0., 1.]);
+        assert_eq!(mirror.leaf_color(other), [1.; 4]);
+    }
+
+    /// Late climate cannot hold a geometry edit behind the seasonal budget.
+    #[test]
+    fn stale_tint_does_not_delay_geometry() {
+        let mut mirror = Mirror::new();
+        let pos = ChunkPos(IVec3::ZERO);
+        mirror.block(pos, BlockId(2));
+        mirror.0.update();
+        mirror.climate(pos.0.xz());
+        // Stop on the first publication, before the next frame can submit a retint.
+        let start = Instant::now();
+        loop {
+            mirror.0.update();
+            let queue = mirror.0.world().resource::<MeshQueue>();
+            if queue.entities.contains_key(&pos) {
+                assert!(queue.pending[&pos].tint_only);
+                assert!(queue.pending[&pos].task.is_none());
+                assert_eq!(mirror.leaf_color(pos), [1.; 4]);
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::yield_now();
+        }
+        // Water has no tint mask, while the rock fixture tints its top face.
+        mirror.block(pos, BlockId(3));
+        mirror.0.update();
+        let queue = mirror.0.world().resource::<MeshQueue>();
+        assert!(!queue.pending[&pos].tint_only);
+        assert!(queue.pending[&pos].task.is_some());
+        mirror.settle();
+        assert!(
+            !mirror
+                .0
+                .world()
+                .resource::<MeshQueue>()
+                .tinted
+                .contains(&pos)
+        );
+    }
+
+    /// A grid arriving between submission and the first poll must also win.
+    #[test]
+    fn climate_arriving_during_first_mesh_replaces_neutral_result() {
+        let mut mirror = Mirror::new();
+        let pos = ChunkPos(IVec3::ZERO);
+        mirror.block(pos, BlockId(2));
+        mirror.0.update();
+        mirror.climate(pos.0.xz());
+        mirror.settle();
+        assert_eq!(mirror.leaf_color(pos), [0., 1., 0., 1.]);
+    }
+
     /// Preserve fractional eye offsets that would disappear in absolute f32 space.
     #[test]
     fn relative_is_exact_far_from_origin() {
-        let origin = RenderOrigin(IVec3::new(29_000_000, 160, -29_000_000));
+        let origin = RenderOrigin(IVec3::new(
+            29_000_000,
+            ClimateClock::SEA_LEVEL,
+            -29_000_000,
+        ));
         let offset = DVec3::new(0.125, 0.75, -0.25);
         assert_eq!(
             origin.relative(origin.0.as_dvec3() + offset),
@@ -416,7 +711,7 @@ mod tests {
         let layers = world.resource::<MeshQueue>().entities[&pos].clone();
         assert_eq!(layers.iter().flatten().count(), 3);
         world.resource_mut::<Motion>().pose.position =
-            DVec3::new(-513.25, 160., 35.5);
+            DVec3::new(-513.25, f64::from(ClimateClock::SEA_LEVEL), 35.5);
         mirror.0.update();
         let world = mirror.0.world();
         assert_eq!(
@@ -440,9 +735,9 @@ mod tests {
         mirror
             .0
             .add_systems(Startup, Motion::spawn)
-            .add_systems(Update, Motion::follow.after(RenderOrigin::recenter));
+            .add_systems(Update, Motion::follow.in_set(ClientSet::Present));
         mirror.0.world_mut().resource_mut::<Motion>().pose.position =
-            DVec3::new(29_000_001.5, 160., -0.5);
+            DVec3::new(29_000_001.5, f64::from(ClimateClock::SEA_LEVEL), -0.5);
         mirror.0.update();
         let world = mirror.0.world_mut();
         let camera = world
@@ -647,6 +942,63 @@ mod tests {
         };
         assert_eq!(words.as_ptr(), allocation);
         assert!(app.world().resource::<Messages<ChunkData>>().is_empty());
+    }
+
+    /// A roof edit changes one cell, while replacement and unload affect only its grid.
+    #[test]
+    fn heightmap_invalidated_only_for_edited_column() {
+        use crate::weather::RainHeightmap;
+        let Mirror(mut app) = Mirror::new();
+        for column in [IVec2::NEG_X, IVec2::ZERO] {
+            for pos in ChunkPos::column_layers(column) {
+                let block = match pos.0.y {
+                    0 => BlockId(1),
+                    1 => BlockId(3), // Water must leave the submerged rock as the roof.
+                    _ => BlockId::AIR,
+                };
+                app.world_mut().write_message(ChunkData {
+                    pos,
+                    storage: ChunkStorage::Uniform(block),
+                });
+            }
+        }
+        app.update();
+        let pos = voxelith_core::BlockPos(IVec3::new(-1, 90, 0));
+        let roofs = |app: &App| {
+            [-2, -1, 0]
+                .map(|x| app.world().resource::<RainHeightmap>().height(x, 0))
+        };
+        assert_eq!(roofs(&app), [Some(31); 3]);
+        // Bypass notifications for the two controls. An accidental broader
+        // rescan would pick up these hidden changes and report 90 instead of 31.
+        for x in [-2, 0] {
+            let control = voxelith_core::BlockPos(pos.0.with_x(x));
+            let mut chunks = app.world_mut().resource_mut::<ClientChunks>();
+            Arc::make_mut(chunks.0.get_mut(&control.chunk()).unwrap())
+                .set(control.local(), BlockId(1));
+        }
+        app.world_mut().write_message(BlockChanged {
+            pos,
+            block: BlockId(2),
+        });
+        app.update();
+        assert_eq!(roofs(&app), [Some(31), Some(90), Some(31)]);
+        app.world_mut().write_message(BlockChanged {
+            pos,
+            block: BlockId::AIR,
+        });
+        app.update();
+        assert_eq!(roofs(&app), [Some(31); 3]);
+        app.world_mut().write_message(ChunkData {
+            pos: pos.chunk(),
+            storage: ChunkStorage::Uniform(BlockId(1)),
+        });
+        app.update();
+        assert_eq!(roofs(&app), [Some(95), Some(95), Some(31)]);
+        app.world_mut()
+            .write_message(ChunkUnload { pos: pos.chunk() });
+        app.update();
+        assert_eq!(roofs(&app), [None, None, Some(31)]);
     }
 
     /// An edit must not mutate an earlier version still held by a mesh worker.

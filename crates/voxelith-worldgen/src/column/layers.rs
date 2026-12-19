@@ -1,6 +1,6 @@
 use super::Surface;
 use crate::{
-    BlockLayers, Generator, LayerBlock, LayerGate, climate::ColumnClimate,
+    BlockLayers, Generator, LayerBlock, LayerGate, climate::CellClimate,
 };
 use voxelith_core::BlockId;
 
@@ -50,8 +50,7 @@ impl BlockLayers {
             };
             return;
         }
-        let fertility =
-            ColumnClimate::fertility(s.temperature, s.rainfall, s.y);
+        let fertility = CellClimate::fertility(s.temperature, s.rainfall, s.y);
         let depth = (4 - altitude / 40).clamp(1, 4).cast_unsigned() as usize;
         let mut soil = std::iter::once(&mut *top)
             .chain(solids)

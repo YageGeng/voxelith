@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{BlockPos, ChunkPos, WorldBorder};
-use voxelith_protocol::{ChunkData, ChunkUnload, PlayerPose};
+use voxelith_protocol::{ChunkData, ChunkUnload, ColumnClimate, PlayerPose};
 
 use crate::{ChunkMap, save::SaveQueue, session::Session, world::ColumnLoader};
 
@@ -19,6 +19,9 @@ pub struct Interest {
     pending: VecDeque<ChunkPos>,
     #[builder(default)]
     pub(crate) sent: HashSet<ChunkPos>,
+    // Track delivery per client even when several clients share the same grid.
+    #[builder(default)]
+    climate_sent: HashSet<IVec2>,
 }
 
 impl Interest {
@@ -83,6 +86,10 @@ impl Interest {
                 resubscribed = true;
                 interest.recenter(center, jobs.border());
                 let buffer = interest.radius.saturating_add(1);
+                // Horizontal eviction drops every sent layer in a column together.
+                interest
+                    .climate_sent
+                    .retain(|&column| Self::distance(center, column) <= buffer);
                 interest.sent.retain(|&pos| {
                     if Self::distance(center, pos.0.xz()) <= buffer {
                         return true;
@@ -117,6 +124,7 @@ impl Interest {
         mut clients: Query<'_, '_, (Entity, &mut Self)>,
         chunks: Res<'_, ChunkMap>,
         jobs: Res<'_, ColumnLoader>,
+        mut climates: MessageWriter<'_, ToClients<ColumnClimate>>,
         mut data: MessageWriter<'_, ToClients<ChunkData>>,
     ) {
         for (client, mut interest) in &mut clients {
@@ -132,8 +140,17 @@ impl Interest {
                 let Some(chunk) = chunks.0.get(&pos) else {
                     break;
                 };
+                // Only a ready layer starts a subscription, never a skipped failure.
+                let targets = SendTargets::Single(client.into());
+                let column = pos.0.xz();
+                if interest.climate_sent.insert(column) {
+                    climates.write(ToClients {
+                        targets,
+                        message: jobs.climate(column).clone(),
+                    });
+                }
                 data.write(ToClients {
-                    targets: SendTargets::Single(client.into()),
+                    targets,
                     message: ChunkData {
                         pos,
                         storage: chunk.storage.clone(),

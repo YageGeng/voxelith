@@ -8,6 +8,7 @@ workspace = true
 
 [dependencies]
 # Internal crates
+voxelith-climate = { workspace = true }
 voxelith-core = { workspace = true }
 
 # Engine

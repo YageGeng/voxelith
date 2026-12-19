@@ -9,7 +9,7 @@ use voxelith_protocol::{LocalServerEnd, LocalServerPlugin, ProtocolPlugin};
 use voxelith_worldgen::{Generator, WorldGenConfig, WorldGenError};
 
 use crate::{
-    ServerPlugin, WorldSave,
+    ServerPlugin, WorldClock, WorldSave,
     world::{ColumnLoader, Registry},
 };
 
@@ -45,7 +45,7 @@ impl ServerConfig {
         let registry = Arc::new(BlockRegistry::load(&self.content_root)?);
         // Validate the pack before creating a world, then use its saved identity.
         let terrain = WorldGenConfig::load(&self.content_root, &registry)?;
-        let save =
+        let (save, time) =
             WorldSave::open_or_create(&self.world_dir, self.seed, self.border)?;
         let mut config = self;
         config.seed = save.seed();
@@ -56,25 +56,32 @@ impl ServerConfig {
         let spawn = generator.spawn_point();
         tracing::info!("selected world spawn {spawn:?}");
         let mut app = App::new();
-        app.insert_resource(config)
-            .insert_resource(
-                ColumnLoader::builder()
-                    .generator(generator)
-                    .spawn(spawn)
-                    .save(save.clone())
-                    .registry(Arc::clone(&registry))
-                    .build(),
-            )
-            .insert_resource(save)
-            .insert_resource(Registry(registry))
-            .add_plugins((
-                MinimalPlugins.build().disable::<ScheduleRunnerPlugin>(),
-                StatesPlugin,
-                RepliconPlugins,
-                ProtocolPlugin,
-                LocalServerPlugin(transport),
-                ServerPlugin,
-            ));
+        // Restore the calendar from the same metadata as the generator identity.
+        app.insert_resource(
+            WorldClock::builder()
+                .calendar(save.calendar())
+                .time(time)
+                .build(),
+        )
+        .insert_resource(config)
+        .insert_resource(
+            ColumnLoader::builder()
+                .generator(generator)
+                .spawn(spawn)
+                .save(save.clone())
+                .registry(Arc::clone(&registry))
+                .build(),
+        )
+        .insert_resource(save)
+        .insert_resource(Registry(registry))
+        .add_plugins((
+            MinimalPlugins.build().disable::<ScheduleRunnerPlugin>(),
+            StatesPlugin,
+            RepliconPlugins,
+            ProtocolPlugin,
+            LocalServerPlugin(transport),
+            ServerPlugin,
+        ));
         Ok(app)
     }
 }

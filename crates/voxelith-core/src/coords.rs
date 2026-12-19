@@ -8,6 +8,8 @@ use crate::{Aabb, Face};
 pub const CHUNK_SIZE: i32 = 32;
 /// Storage, codecs and mesh scans share the same cell count.
 pub const CELL_COUNT: usize = CHUNK_SIZE.pow(3) as usize;
+/// A horizontal layer shared by climate grids, tints and heightmaps.
+pub const COLUMN_CELLS: usize = (CHUNK_SIZE * CHUNK_SIZE) as usize;
 pub const WORLD_HEIGHT: i32 = 384;
 pub const CHUNK_LAYERS: i32 = WORLD_HEIGHT / CHUNK_SIZE;
 
@@ -187,7 +189,10 @@ mod tests {
     #[test]
     fn local_index_layout() {
         let index = LocalIndex::new(1, 2, 3);
-        assert_eq!(index.0, 1 + 3 * 32 + 2 * 1024);
+        assert_eq!(
+            usize::from(index.0),
+            1 + 3 * CHUNK_SIZE as usize + 2 * COLUMN_CELLS
+        );
         assert_eq!(index.xyz(), (1, 2, 3));
         assert_eq!(LocalIndex::new(31, 31, 31).0, 32767);
     }

@@ -12,9 +12,12 @@ use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockRegistry, CHUNK_LAYERS, Chunk, ChunkPos, ChunkStorage,
 };
+use voxelith_protocol::ColumnClimate;
 use voxelith_worldgen::Generator;
 
-use crate::{ServerError, WorldSave, save::SaveQueue, streaming::Interest};
+use crate::{
+    ServerError, WorldClock, WorldSave, save::SaveQueue, streaming::Interest,
+};
 
 #[derive(Resource)]
 pub(crate) struct Registry(pub Arc<BlockRegistry>);
@@ -31,30 +34,22 @@ impl ChunkMap {
         mut jobs: ResMut<'_, ColumnLoader>,
         clients: Query<'_, '_, &Interest>,
         mut departed: RemovedComponents<'_, '_, Interest>,
-        mut queue: ResMut<'_, SaveQueue>,
+        (mut queue, clock): (ResMut<'_, SaveQueue>, Res<'_, WorldClock>),
     ) {
         // Stable subscriptions cannot orphan chunks. Avoid scanning the entire
         // map on every tick while players stay within their current chunks.
         if departed.read().count() == 0 && !resubscribed {
             return;
         }
-        // Include each client's own unsent demand and retained outer ring.
-        let needed =
-            |pos: ChunkPos| clients.iter().any(|interest| interest.covers(pos));
-        // A retained outer ring owns only previously sent layers. Never publish
-        // an entire new column for that ring after the player moves away.
-        jobs.tasks.retain(|&column, _| {
-            clients.iter().any(|interest| interest.wants_column(column))
-        });
-        jobs.failed.retain(|&pos| needed(pos));
-        // Transfer responsibility for dirty data before removing the live copy.
+        // Evict first so grid retention sees the final set of resident layers.
         chunks.0.retain(|&pos, chunk| {
-            if needed(pos) {
+            if clients.iter().any(|interest| interest.covers(pos)) {
                 return true;
             }
-            queue.enqueue(pos, chunk);
+            queue.enqueue(pos, chunk, clock.time());
             false
         });
+        jobs.retain(&chunks, &clients);
     }
 }
 
@@ -78,7 +73,10 @@ pub struct ColumnLoader {
     save: WorldSave,
     registry: Arc<BlockRegistry>,
     #[builder(default)]
-    tasks: HashMap<IVec2, Task<ColumnResults>>,
+    tasks: HashMap<IVec2, Task<(ColumnResults, Option<ColumnClimate>)>>,
+    // Share the quantised grids across subscribers and partial layer reloads.
+    #[builder(default)]
+    climates: HashMap<IVec2, ColumnClimate>,
     #[builder(default)]
     failed: HashSet<ChunkPos>,
 }
@@ -90,6 +88,43 @@ impl ColumnLoader {
     /// Return the world spawn chosen during server initialization.
     pub fn spawn(&self) -> DVec3 {
         self.spawn
+    }
+
+    /// Expose only the derived weather seed to the handshake.
+    pub(crate) fn climate_seed(&self) -> u64 {
+        self.generator.climate_seed()
+    }
+
+    /// Use the terrain generator's latitude scale for the client weather model.
+    pub(crate) fn polar_equator_distance(&self) -> f64 {
+        self.generator.polar_equator_distance()
+    }
+
+    /// Retain active jobs, relevant failures and grids still needed by the loader.
+    fn retain(
+        &mut self,
+        chunks: &ChunkMap,
+        clients: &Query<'_, '_, &Interest>,
+    ) {
+        // The outer ring only owns previously sent layers, never a full new job.
+        self.tasks.retain(|&column, _| {
+            clients.iter().any(|interest| interest.wants_column(column))
+        });
+        self.failed
+            .retain(|&pos| clients.iter().any(|interest| interest.covers(pos)));
+        // A reload may skip climate generation when a sibling already has a grid.
+        self.climates.retain(|&column, _| {
+            self.tasks.contains_key(&column)
+                || ChunkPos::column_layers(column)
+                    .any(|pos| chunks.0.contains_key(&pos))
+        });
+    }
+
+    /// Every published layer has a grid from the same or an earlier column job.
+    pub(crate) fn climate(&self, column: IVec2) -> &ColumnClimate {
+        self.climates
+            .get(&column)
+            .expect("published column has climate")
     }
 
     /// Use the generator's saved world extent for interest clipping.
@@ -138,6 +173,8 @@ impl ColumnLoader {
                 };
             (pos, source)
         });
+        // A retained sibling already pins the column's immutable climate.
+        let needs_climate = !self.climates.contains_key(&column);
         let generator = Arc::clone(&self.generator);
         let registry = Arc::clone(&self.registry);
         let save = self.save.clone();
@@ -160,7 +197,13 @@ impl ColumnLoader {
                     },
                 };
             }
-            results
+            // A wholly corrupt column has no resident layer to own a new grid.
+            let climate = (needs_climate
+                && results.iter().any(|layer| matches!(layer, Some(Ok(_)))))
+            .then(|| {
+                ColumnClimate::from((column, &generator.column_climate(column)))
+            });
+            (results, climate)
         }));
     }
 
@@ -170,11 +213,20 @@ impl ColumnLoader {
         mut chunks: ResMut<'_, ChunkMap>,
         queue: Res<'_, SaveQueue>,
     ) {
-        let Self { tasks, failed, .. } = &mut *jobs;
+        let Self {
+            tasks,
+            failed,
+            climates,
+            ..
+        } = &mut *jobs;
         tasks.retain(|&column, task| {
-            let Some(results) = check_ready(task) else {
+            let Some((results, climate)) = check_ready(task) else {
                 return true;
             };
+            // Publish the grid before exposing any layers to subscribers.
+            if let Some(climate) = climate {
+                climates.insert(column, climate);
+            }
             for (pos, result) in ChunkPos::column_layers(column).zip(results) {
                 // Only live chunks can be edited or queued. This is the sole job
                 // for this column and it skipped all live layers, so a pin can
@@ -246,12 +298,15 @@ mod tests {
         loader.failed.insert(failed);
         let mut edit = Chunk::uniform(BlockId::AIR);
         edit.set_edited(pinned.origin().local(), BlockId(2));
+        let time = world.resource::<WorldClock>().time();
         let mut queue = world.resource_mut::<SaveQueue>();
-        queue.enqueue(pinned, &edit);
+        queue.enqueue(pinned, &edit, time);
         loader.request(disk, &chunks, &queue);
 
         let task = loader.tasks.remove(&IVec2::ZERO).unwrap();
-        let [live, failed, pinned, disk, ..] = block_on(task);
+        // The worker also returns climate for the first load of this column.
+        let ([live, failed, pinned, disk, ..], climate) = block_on(task);
+        assert!(climate.is_some());
         assert!(live.is_none() && failed.is_none());
         assert_eq!(pinned.unwrap().unwrap(), edit.storage);
         assert_eq!(disk.unwrap().unwrap(), saved);

@@ -2,12 +2,15 @@ use bevy::{
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
     input::mouse::AccumulatedMouseScroll,
     prelude::*,
+    text::FontSource,
 };
+use voxelith_climate::{CalendarConfig, GameTime, Season};
 use voxelith_core::{BlockId, BlockPos, BlockRegistry};
 
 use crate::{
     boot::{ClientState, Registry},
     chunks::{ClientChunks, TerrainQuery, WorldBounds},
+    climate::{ClientSet, ClimateQuery, Form, LocalWeather},
     player::Motion,
 };
 
@@ -20,8 +23,9 @@ impl Plugin for HudPlugin {
             .add_systems(OnEnter(ClientState::Playing), Hud::spawn)
             .add_systems(
                 Update,
+                // Read the same clock and column snapshot as the sky.
                 (Hotbar::select, DebugText::update, UnderwaterTint::update)
-                    .after(ClientChunks::apply_messages)
+                    .in_set(ClientSet::Present)
                     .run_if(in_state(ClientState::Playing)),
             );
     }
@@ -127,7 +131,14 @@ impl UnderwaterTint {
 
 impl Hud {
     /// Center the reticle independently of the sizes of both text panels.
-    fn spawn(mut commands: Commands<'_, '_>) {
+    fn spawn(
+        mut commands: Commands<'_, '_>,
+        mut fonts: ResMut<'_, Assets<Font>>,
+    ) {
+        // Bevy's default font lacks Chinese. Embed just the HUD glyphs as a fallback.
+        let cjk = fonts.add(Font::from_bytes(
+            include_bytes!("../fonts/hud-cjk.otf").to_vec(),
+        ));
         commands
             .spawn((
                 Self,
@@ -164,7 +175,13 @@ impl Hud {
                         children![(
                             DebugText,
                             Text::default(),
-                            TextFont::from_font_size(16.)
+                            TextFont {
+                                font: FontSource::list([
+                                    Handle::<Font>::default(),
+                                    cjk
+                                ]),
+                                ..TextFont::from_font_size(16.)
+                            }
                         )]
                     ),
                     (
@@ -206,11 +223,44 @@ impl Hud {
 }
 
 impl DebugText {
+    /// Keep calendar time visible even while waiting for the player's climate grid.
+    fn climate_line(
+        time: GameTime,
+        cfg: &CalendarConfig,
+        local: Option<LocalWeather>,
+    ) -> String {
+        let date = time.date(cfg);
+        let stamp = format!(
+            "第{}年 {:02}-{:02} {:02}:{:02}",
+            date.year, date.month, date.day, date.hour, date.minute
+        );
+        let Some(local) = local else {
+            return format!("{stamp}  —  —  —");
+        };
+        let temp = local.temperature;
+        let rain = local.precipitation;
+        let season = match time.season(cfg, local.latitude.northern) {
+            Season::Spring => "春",
+            Season::Summer => "夏",
+            Season::Autumn => "秋",
+            Season::Winter => "冬",
+        };
+        let weather = if rain <= 0. {
+            "晴".to_owned()
+        } else if local.form() == Form::Snow {
+            format!("雪 {rain:.2}")
+        } else {
+            format!("雨 {rain:.2}")
+        };
+        format!("{stamp}  {season}  {temp:.1}°C  {weather}")
+    }
+
     /// Show the smoothed frame rate and the same feet position used for physics.
     pub fn update(
         motion: Res<'_, Motion>,
         chunks: Res<'_, ClientChunks>,
         bounds: Res<'_, WorldBounds>,
+        climate: ClimateQuery<'_>,
         diagnostics: Res<'_, DiagnosticsStore>,
         mut text: Single<'_, '_, &mut Text, With<Self>>,
     ) {
@@ -225,8 +275,14 @@ impl DebugText {
         // The nearer of the X and Z walls determines the remaining distance.
         let distance =
             bounds.border.distance(motion.pose.position).max(0.).floor();
+        // Use feet coordinates for climate, matching the sky even at column seams.
+        let weather = Self::climate_line(
+            climate.clock.now(),
+            &climate.clock.config,
+            climate.at_player(),
+        );
         let label = format!(
-            "FPS    {fps:.0}\nXYZ    {x:.2}  {y:.2}  {z:.2}\nChunk  {}  {}  {}\nColumn {} {}   Border {distance:.0}\nLoaded {loaded}",
+            "FPS    {fps:.0}\nXYZ    {x:.2}  {y:.2}  {z:.2}\nChunk  {}  {}  {}\nColumn {} {}   Border {distance:.0}\nLoaded {loaded}\n{weather}",
             chunk.x, chunk.y, chunk.z, chunk.x, chunk.z
         );
         if text.0 != label {
@@ -240,6 +296,42 @@ mod tests {
     use super::*;
     use std::path::Path;
     use voxelith_core::BlockRegistry;
+
+    /// Format dates, local seasons, precipitation phase and unavailable readings.
+    #[test]
+    fn hud_line_format() {
+        let cfg = CalendarConfig {
+            days_per_month: 30,
+            ..default()
+        };
+        let time = GameTime {
+            total_hours: (5. * 30. + 13.) * 24. + 13.4,
+        };
+        use voxelith_climate::Latitude;
+        let local = |z, temperature, precipitation| {
+            Some(LocalWeather {
+                latitude: Latitude::at(z, Latitude::POLAR_EQUATOR_DISTANCE),
+                temperature,
+                precipitation,
+            })
+        };
+        assert_eq!(
+            DebugText::climate_line(time, &cfg, local(0, 21.3, 0.42)),
+            "第1年 06-14 13:24  夏  21.3°C  雨 0.42"
+        );
+        assert_eq!(
+            DebugText::climate_line(time, &cfg, local(40_000, -2., 0.5)),
+            "第1年 06-14 13:24  冬  -2.0°C  雪 0.50"
+        );
+        assert_eq!(
+            DebugText::climate_line(time, &cfg, local(0, 4., 0.)),
+            "第1年 06-14 13:24  夏  4.0°C  晴"
+        );
+        assert_eq!(
+            DebugText::climate_line(time, &cfg, None),
+            "第1年 06-14 13:24  —  —  —"
+        );
+    }
 
     /// Wading leaves the HUD clear until the eye crosses the fluid surface.
     #[test]
@@ -263,6 +355,8 @@ mod tests {
                 border: WorldBorder(100),
             })
             .insert_resource(Motion::from(DVec3::new(-0.1, 1., 0.)))
+            // The debug panel installs a bundled Chinese fallback.
+            .init_resource::<Assets<Font>>()
             .add_systems(Startup, Hud::spawn)
             .add_systems(Update, UnderwaterTint::update);
         let mut tint = app
@@ -296,6 +390,8 @@ mod tests {
             .insert_resource(Registry(registry))
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<AccumulatedMouseScroll>()
+            // The debug panel installs a bundled Chinese fallback.
+            .init_resource::<Assets<Font>>()
             .add_systems(Startup, Hud::spawn)
             .add_systems(Update, Hotbar::select);
         app.update();

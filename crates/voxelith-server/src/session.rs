@@ -7,7 +7,7 @@ use voxelith_protocol::{
 };
 
 use crate::{
-    ServerConfig,
+    ServerConfig, WorldClock,
     save::SaveQueue,
     streaming::Interest,
     world::{ColumnLoader, Registry},
@@ -31,6 +31,7 @@ pub(crate) struct Handshake<'w> {
 #[derive(SystemParam)]
 pub(crate) struct Admission<'w> {
     config: Res<'w, ServerConfig>,
+    clock: Res<'w, WorldClock>,
     registry: Res<'w, Registry>,
     loader: Res<'w, ColumnLoader>,
 }
@@ -119,7 +120,12 @@ impl Session {
                 // Use the reopened world's limit, even if the new-world default changed.
                 message: Welcome::builder()
                     .block_codes(admission.registry.0.codes())
-                    .spawn(pose.position)
+                    // Returning players resume their saved view and the current world time.
+                    .pose(pose)
+                    .calendar(admission.clock.calendar())
+                    .time(admission.clock.time())
+                    .climate_seed(admission.loader.climate_seed())
+                    .polar_equator_distance(admission.loader.polar_equator_distance())
                     .view_radius(view_radius)
                     .border(admission.loader.border())
                     .build(),
@@ -133,6 +139,7 @@ impl Session {
         remove: On<'_, '_, Remove<Self>>,
         sessions: Query<'_, '_, &Self>,
         players: Query<'_, '_, (&PlayerName, &PlayerPose)>,
+        clock: Res<'_, WorldClock>,
         mut pending: ResMut<'_, SaveQueue>,
         mut commands: Commands<'_, '_>,
     ) {
@@ -140,7 +147,7 @@ impl Session {
             // The removal observer is the last point where the pose is available.
             if let Ok((name, pose)) = players.get(session.player) {
                 // Freeze the final pose before despawning, without blocking removal.
-                if let Err(err) = pending.player(&name.0, pose) {
+                if let Err(err) = pending.player(&name.0, pose, clock.time()) {
                     tracing::error!("cannot queue departing player: {err}");
                 }
             }

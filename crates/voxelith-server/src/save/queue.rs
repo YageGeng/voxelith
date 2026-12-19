@@ -5,20 +5,28 @@ use bevy::{
     tasks::{IoTaskPool, Task, block_on, futures::check_ready},
 };
 use typed_builder::TypedBuilder;
+use voxelith_climate::GameTime;
 use voxelith_core::{BlockRegistry, Chunk, ChunkPos, ChunkStorage};
 use voxelith_protocol::{PlayerName, PlayerPose};
 
 use super::WorldSave;
-use crate::{ChunkMap, ServerError, world::Registry};
+use crate::{ChunkMap, ServerError, WorldClock, world::Registry};
 
 /// Cloning a batch shares the frozen storage, independent of live edits.
 #[derive(Default, Clone)]
 struct Snapshots {
+    // Only changed instants need a metadata write. Failed writes return no acknowledgement.
+    time: Option<GameTime>,
     chunks: HashMap<ChunkPos, Arc<ChunkStorage>>,
     players: HashMap<PathBuf, PlayerPose>,
 }
 
 impl Snapshots {
+    /// Check whether a save request still has work after older acknowledgements.
+    fn is_empty(&self) -> bool {
+        self.time.is_none() && self.chunks.is_empty() && self.players.is_empty()
+    }
+
     /// Attempt every file and retain only successful writes as acknowledgements.
     fn write(
         &mut self,
@@ -26,6 +34,13 @@ impl Snapshots {
         registry: &BlockRegistry,
     ) -> Result<(), ServerError> {
         let mut result = Ok(());
+        if let Some(time) = self.time
+            && let Err(err) = save.save_time(time)
+        {
+            // Never advance saved_time on a failed metadata replacement.
+            self.time = None;
+            result = Err(err);
+        }
         self.chunks.retain(|&pos, storage| {
             if let Err(err) = save.save_chunk(pos, storage, registry) {
                 result = Err(err);
@@ -53,6 +68,7 @@ impl Snapshots {
 #[derive(Resource, TypedBuilder)]
 pub(crate) struct SaveQueue {
     save: WorldSave,
+    saved_time: GameTime,
     registry: Arc<BlockRegistry>,
     #[builder(default, setter(skip))]
     latest: Snapshots,
@@ -66,6 +82,8 @@ impl FromWorld for SaveQueue {
     /// Bind all queued writes and reconnects to the same validated world.
     fn from_world(world: &mut World) -> Self {
         Self::builder()
+            // The clock starts at the instant already persisted by open_or_create.
+            .saved_time(world.resource::<WorldClock>().time())
             .save(world.resource::<WorldSave>().clone())
             .registry(Arc::clone(&world.resource::<Registry>().0))
             .build()
@@ -73,13 +91,19 @@ impl FromWorld for SaveQueue {
 }
 
 impl SaveQueue {
+    /// Freeze the request time even if another batch delays dispatch.
+    fn schedule(&mut self, time: GameTime) {
+        self.latest.time = (time != self.saved_time).then_some(time);
+        self.ready = !self.latest.is_empty();
+    }
+
     /// Freeze edited storage before eviction or further simulation.
-    pub fn enqueue(&mut self, pos: ChunkPos, chunk: &Chunk) {
+    pub fn enqueue(&mut self, pos: ChunkPos, chunk: &Chunk, time: GameTime) {
         if chunk.dirty {
             self.latest
                 .chunks
                 .insert(pos, Arc::new(chunk.storage.clone()));
-            self.ready = true;
+            self.schedule(time);
         }
     }
 
@@ -109,11 +133,12 @@ impl SaveQueue {
         &mut self,
         name: &str,
         pose: &PlayerPose,
+        time: GameTime,
     ) -> Result<(), ServerError> {
         self.latest
             .players
             .insert(self.save.player_path(name)?, *pose);
-        self.ready = true;
+        self.schedule(time);
         Ok(())
     }
 
@@ -122,35 +147,42 @@ impl SaveQueue {
         &mut self,
         chunks: &ChunkMap,
         players: &Query<'_, '_, (&PlayerName, &PlayerPose)>,
+        time: GameTime,
     ) -> Result<(), ServerError> {
         for (&pos, chunk) in &chunks.0 {
-            self.enqueue(pos, chunk);
+            self.enqueue(pos, chunk, time);
         }
         let mut result = Ok(());
         for (name, pose) in players {
-            if let Err(err) = self.player(&name.0, pose) {
+            if let Err(err) = self.player(&name.0, pose, time) {
                 result = Err(err);
             }
         }
-        // Retry even if every subscriber has left since the failure.
-        self.ready =
-            !self.latest.chunks.is_empty() || !self.latest.players.is_empty();
+        // Include clock-only changes and failed writes, but skip idle minutes.
+        self.schedule(time);
         result
     }
 
     /// Snapshot at the minute boundary without waiting for disk access.
     pub fn autosave(
+        clock: Res<'_, WorldClock>,
         mut queue: ResMut<'_, Self>,
         chunks: Res<'_, ChunkMap>,
         players: Query<'_, '_, (&PlayerName, &PlayerPose)>,
     ) {
-        if let Err(err) = queue.capture(&chunks, &players) {
+        if let Err(err) = queue.capture(&chunks, &players, clock.time()) {
             tracing::error!("cannot queue autosave: {err}");
         }
     }
 
     /// An older completion cannot clear a replacement or a subsequently edited chunk.
     fn confirm(&mut self, saved: Snapshots, chunks: &mut ChunkMap) {
+        if let Some(time) = saved.time {
+            self.saved_time = time;
+            if self.latest.time == Some(time) {
+                self.latest.time = None;
+            }
+        }
         for (pos, storage) in saved.chunks {
             if self
                 .latest
@@ -171,6 +203,8 @@ impl SaveQueue {
                 self.latest.players.remove(&path);
             }
         }
+        // A save requested during the write may now be fully acknowledged.
+        self.ready &= !self.latest.is_empty();
     }
 
     /// Poll once per tick and dispatch any replacements after the prior batch.
@@ -201,6 +235,7 @@ impl SaveQueue {
 
     /// Join the worker before synchronously retrying failures and final edits.
     pub fn flush(
+        clock: Res<'_, WorldClock>,
         mut queue: ResMut<'_, Self>,
         mut chunks: ResMut<'_, ChunkMap>,
         players: Query<'_, '_, (&PlayerName, &PlayerPose)>,
@@ -208,10 +243,13 @@ impl SaveQueue {
         if let Some(writer) = queue.writer.take() {
             queue.confirm(block_on(writer), &mut chunks);
         }
-        let captured = queue.capture(&chunks, &players);
+        let captured = queue.capture(&chunks, &players, clock.time());
+        // Joining the previous writer may have left nothing to flush.
+        if !std::mem::take(&mut queue.ready) {
+            return captured;
+        }
         let mut batch = queue.latest.clone();
         let result = batch.write(&queue.save, &queue.registry);
-        queue.ready = false;
         queue.confirm(batch, &mut chunks);
         captured.and(result)
     }
@@ -226,30 +264,117 @@ mod tests {
 
     use super::*;
 
+    /// Own an isolated queue and its private save directory for each writer test.
+    struct Harness {
+        app: App,
+        dir: PathBuf,
+    }
+
+    impl Harness {
+        /// Load the queue from the same initial instant as the paused clock.
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("voxelith-{name}-{}", std::process::id()));
+            fs::create_dir(&dir).expect("private test world");
+            let (save, time) = WorldSave::open_or_create(&dir, 0, 32).unwrap();
+            let registry = Arc::new(
+                BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+                    .unwrap(),
+            );
+            let mut app = App::new();
+            app.add_plugins(MinimalPlugins)
+                .insert_resource(
+                    WorldClock::builder()
+                        .calendar(save.calendar())
+                        .time(time)
+                        .build(),
+                )
+                .insert_resource(save)
+                .insert_resource(Registry(registry))
+                .init_resource::<SaveQueue>()
+                .init_resource::<ChunkMap>();
+            Self { app, dir }
+        }
+    }
+
+    impl Drop for Harness {
+        /// Remove only the directory created by this test.
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.dir).expect("clean test world");
+        }
+    }
+
+    /// An unchanged paused clock must not dispatch a batch or log a save.
+    #[test]
+    fn idle_autosave_writes_nothing() {
+        let mut h = Harness::new("idle");
+        let world = h.app.world_mut();
+        assert!(world.resource::<WorldClock>().paused());
+        world.run_system_once(SaveQueue::autosave).unwrap();
+        assert!(!world.resource::<SaveQueue>().ready);
+        world.run_system_once(SaveQueue::update).unwrap();
+        assert!(world.resource::<SaveQueue>().writer.is_none());
+    }
+
+    /// Dispatch the captured instant without consulting the live clock again.
+    #[test]
+    fn time_change_alone_triggers_save() {
+        let mut h = Harness::new("time");
+        let world = h.app.world_mut();
+        let calendar = world.resource::<WorldClock>().calendar();
+        let time = GameTime::NEW_WORLD.advanced(120., &calendar);
+        world.insert_resource(
+            WorldClock::builder().calendar(calendar).time(time).build(),
+        );
+        world.run_system_once(SaveQueue::autosave).unwrap();
+        let clock = world.remove_resource::<WorldClock>().unwrap();
+        world.run_system_once(SaveQueue::update).unwrap();
+        // Inspect the first write before any additional capture could mask an error.
+        let mut queue = world.resource_mut::<SaveQueue>();
+        let saved = block_on(queue.writer.take().expect("clock-only write"));
+        assert_eq!(WorldSave::open_or_create(&h.dir, 0, 32).unwrap().1, time);
+        queue.confirm(saved, &mut ChunkMap::default());
+        assert_eq!(queue.saved_time, time);
+        world.insert_resource(clock);
+        world.run_system_once(SaveQueue::autosave).unwrap();
+        assert!(!world.resource::<SaveQueue>().ready);
+    }
+
+    /// A failed metadata replacement must remain eligible for a clock-only retry.
+    #[test]
+    fn failed_time_write_retries_while_paused() {
+        let mut h = Harness::new("retry-time");
+        let blocked = h.dir.join("world.json.tmp");
+        fs::create_dir(&blocked).expect("block metadata replacement");
+        let world = h.app.world_mut();
+        let calendar = world.resource::<WorldClock>().calendar();
+        let time = GameTime::NEW_WORLD.advanced(120., &calendar);
+        world.insert_resource(
+            WorldClock::builder().calendar(calendar).time(time).build(),
+        );
+        assert!(world.run_system_once(SaveQueue::flush).unwrap().is_err());
+        assert_eq!(
+            world.resource::<SaveQueue>().saved_time,
+            GameTime::NEW_WORLD
+        );
+        fs::remove_dir(blocked).expect("restore writes");
+        world.run_system_once(SaveQueue::autosave).unwrap();
+        assert!(world.resource::<SaveQueue>().ready);
+        world.run_system_once(SaveQueue::flush).unwrap().unwrap();
+        assert_eq!(WorldSave::open_or_create(&h.dir, 0, 32).unwrap().1, time);
+    }
+
     /// The shutdown system must join a pending writer before committing newer edits.
     #[test]
     fn shutdown_waits_for_inflight_saves() {
-        let dir = std::env::temp_dir()
-            .join(format!("voxelith-flush-{}", std::process::id()));
-        fs::create_dir(&dir).expect("private test world");
-        // Supply the extent required by format 2 for this isolated world.
-        let save = WorldSave::open_or_create(&dir, 0, 32).unwrap();
-        let registry = Arc::new(
-            BlockRegistry::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-                .unwrap(),
-        );
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
-            .insert_resource(save.clone())
-            .insert_resource(Registry(Arc::clone(&registry)))
-            .init_resource::<SaveQueue>()
-            .init_resource::<ChunkMap>();
-        let world = app.world_mut();
+        let mut h = Harness::new("flush");
+        let world = h.app.world_mut();
+        let time = world.resource::<WorldClock>().time();
         let pos = ChunkPos(IVec3::ZERO);
         let cell = pos.origin().local();
         let mut chunk = Chunk::uniform(BlockId::AIR);
         chunk.set_edited(cell, BlockId(1));
-        world.resource_mut::<SaveQueue>().enqueue(pos, &chunk);
+        world.resource_mut::<SaveQueue>().enqueue(pos, &chunk, time);
         world.run_system_once(SaveQueue::update).unwrap();
         assert!(world.resource::<SaveQueue>().writer.is_some());
 
@@ -262,9 +387,13 @@ mod tests {
         assert!(queue.latest.chunks.is_empty());
         assert!(!world.resource::<ChunkMap>().0[&pos].dirty);
         assert_eq!(
-            save.load_chunk(pos, &registry).unwrap().unwrap().get(cell),
+            queue
+                .save
+                .load_chunk(pos, &queue.registry)
+                .unwrap()
+                .unwrap()
+                .get(cell),
             BlockId(2)
         );
-        fs::remove_dir_all(dir).expect("clean test world");
     }
 }

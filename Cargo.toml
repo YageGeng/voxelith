@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/voxelith-climate",
     "crates/voxelith-client",
     "crates/voxelith-core",
     "crates/voxelith-mesh",
@@ -54,6 +55,7 @@ mem_forget = "warn"
 
 [workspace.dependencies]
 # Internal crates
+voxelith-climate = { path = "crates/voxelith-climate" }
 voxelith-core = { path = "crates/voxelith-core" }
 voxelith-mesh = { path = "crates/voxelith-mesh" }
 voxelith-protocol = { path = "crates/voxelith-protocol" }
@@ -69,6 +71,8 @@ bevy_replicon = { version = "0.45", default-features = false, features = ["clien
 glam = "=0.33"
 # Terrain fields use single-octave OpenSimplex at f64 coordinates.
 noise = "0.9"
+# Keep cubic interpolation in the caller's native floating-point precision.
+num-traits = "0.2"
 
 # Serialization
 postcard = { version = "1", default-features = false, features = ["use-std"] }
@@ -79,6 +83,8 @@ serde_path_to_error = "0.1"
 # Infrastructure
 async-channel = "2"
 clap = { version = "4", features = ["derive"] }
+# Sample visual particle positions independently of world generation.
+fastrand = "2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 thiserror = "2"
 tracing = "0.1"

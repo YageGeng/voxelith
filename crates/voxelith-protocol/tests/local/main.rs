@@ -4,6 +4,7 @@ use bevy::{
     math::DVec3, prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy,
 };
 use bevy_replicon::prelude::*;
+use voxelith_core::COLUMN_CELLS;
 use voxelith_protocol::*;
 
 struct Harness<const N: usize> {
@@ -92,7 +93,7 @@ fn client_message_reaches_server() {
         .resource_mut::<Messages<FromClient<Hello>>>();
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
-    assert_eq!(hello.protocol_version, 2);
+    assert_eq!(hello.protocol_version, 3);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -101,11 +102,23 @@ fn client_message_reaches_server() {
 #[test]
 fn server_message_reaches_client() {
     let (mut server, mut client, entity) = Harness::pair();
+    // Exercise orientation and the entire calendar payload in the same handshake.
+    let pose = PlayerPose {
+        position: DVec3::new(29_000_000.5, 64.0, -0.5),
+        yaw: 0.5,
+        pitch: -0.25,
+    };
     server.world_mut().write_message(ToClients {
         targets: SendTargets::Single(entity.into()),
         message: Welcome::builder()
             .block_codes(vec!["core:air".into(), "base:granite".into()])
-            .spawn(DVec3::new(29_000_000.5, 64.0, -0.5))
+            .pose(pose)
+            .calendar(default())
+            .time(voxelith_climate::GameTime::NEW_WORLD)
+            .climate_seed(u64::MAX)
+            .polar_equator_distance(
+                voxelith_climate::Latitude::POLAR_EQUATOR_DISTANCE,
+            )
             .view_radius(8)
             .border(29_000_100)
             .build(),
@@ -116,10 +129,30 @@ fn server_message_reaches_client() {
     let mut inbox = client.world_mut().resource_mut::<Messages<Welcome>>();
     let welcome = inbox.drain().next().expect("received welcome");
     assert_eq!(welcome.block_codes, ["core:air", "base:granite"]);
-    assert_eq!(welcome.spawn, DVec3::new(29_000_000.5, 64.0, -0.5));
+    assert_eq!(welcome.pose, pose);
+    assert_eq!(welcome.climate_seed, u64::MAX);
+    assert_eq!(welcome.time, voxelith_climate::GameTime::NEW_WORLD);
     assert_eq!(welcome.view_radius, 8);
     // A non-default limit must survive the transport alongside the spawn.
     assert_eq!(welcome.border, 29_000_100);
+}
+
+/// Exercise rounding ties and saturation beyond the normal terrain range.
+#[test]
+fn climate_rounds_and_clamps_both_fields() {
+    // Build the shared grid directly so protocol tests require no generator.
+    let mut grid = voxelith_climate::ClimateGrid {
+        temperature: Box::new([0.; COLUMN_CELLS]),
+        rainfall: Box::new([0.; COLUMN_CELLS]),
+    };
+    grid.temperature[..4].copy_from_slice(&[-100., -0.25, 0.25, 100.]);
+    grid.rainfall[..4].copy_from_slice(&[-1., 0., 0.5, 2.]);
+    let wire = ColumnClimate::from((IVec2::ZERO, &grid));
+    assert_eq!(wire.temperature[..4], [i8::MIN, -1, 1, i8::MAX]);
+    assert_eq!(wire.rainfall[..4], [0, 0, 128, 255]);
+    // Pin decoding independently of the server's exact wire comparisons.
+    assert!((wire.temperature_at(1, 0) + 0.5).abs() < f32::EPSILON);
+    assert!((wire.rainfall_at(2, 0) - 128. / 255.).abs() < f32::EPSILON);
 }
 
 /// Both player components must arrive on the same replicated entity.
@@ -290,6 +323,9 @@ fn protocol_delivery_guarantees() {
     for id in [
         registry.server_message_channel::<Welcome>(),
         registry.server_message_channel::<Rejected>(),
+        // Both v3 climate messages must survive packet loss in order.
+        registry.server_message_channel::<TimeSync>(),
+        registry.server_message_channel::<ColumnClimate>(),
         registry.server_message_channel::<ChunkData>(),
         registry.server_message_channel::<ChunkUnload>(),
         registry.server_message_channel::<BlockChanged>(),

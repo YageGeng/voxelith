@@ -13,7 +13,7 @@ mod trees;
 use std::sync::{Arc, OnceLock};
 
 use cache::LruCache;
-pub use climate::{ClimateSample, Latitude};
+pub use climate::ClimateSample;
 use column::ColumnTerrain;
 use config::{
     BlockLayers, CrownShape, GenDirection, Landform, LayerBlock, LayerGate,
@@ -25,8 +25,11 @@ use region::{RegionFields, RegionMaps, RegionPos};
 pub use seed::WorldSeed;
 use seed::{Field2, Field3};
 use typed_builder::TypedBuilder;
+// Shared climate types are exposed by their owning crate.
+use voxelith_climate::{ClimateClock, ClimateGrid, Latitude};
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, ChunkStorage, WorldBorder,
+    BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, ChunkStorage,
+    WorldBorder,
 };
 
 /// Own the seed-specific fields and share immutable maps across concurrent queries.
@@ -51,7 +54,13 @@ pub struct Generator {
 }
 
 impl Generator {
-    pub const SEA_LEVEL: i32 = 160;
+    // Terrain and runtime cooling must use the same reference altitude.
+    pub const SEA_LEVEL: i32 = ClimateClock::SEA_LEVEL;
+
+    /// Return the latitude scale shared by terrain sampling and session admission.
+    pub fn polar_equator_distance(&self) -> f64 {
+        Latitude::POLAR_EQUATOR_DISTANCE
+    }
 
     /// Construct all horizontal noise tables once, before the first cache miss.
     pub fn new(seed: i64, border: i32, config: WorldGenConfig) -> Self {
@@ -82,6 +91,35 @@ impl Generator {
     /// Sample the sea-level climate at world block coordinates.
     pub fn climate_at(&self, x: i32, z: i32) -> ClimateSample {
         self.region((x, z).into()).climate(self.seed, x, z).into()
+    }
+
+    /// Derive a stable weather seed without sending the terrain seed to clients.
+    pub fn climate_seed(&self) -> u64 {
+        self.seed.hash(0, 0, 0, WorldSeed::CLIMATE)
+    }
+
+    /// Sample both annual fields with a single region cache lookup per column.
+    pub fn column_climate(&self, column: IVec2) -> ClimateGrid {
+        // Aligned columns fit in one region, including at negative boundaries.
+        let origin = column * CHUNK_SIZE;
+        let region = self.region((origin.x, origin.y).into());
+        let mut data = ClimateGrid {
+            temperature: Box::new([0.; COLUMN_CELLS]),
+            rainfall: Box::new([0.; COLUMN_CELLS]),
+        };
+        for (i, (temperature, rainfall)) in data
+            .temperature
+            .iter_mut()
+            .zip(data.rainfall.iter_mut())
+            .enumerate()
+        {
+            let x = origin.x + i as i32 % CHUNK_SIZE;
+            let z = origin.y + i as i32 / CHUNK_SIZE;
+            let cell = region.climate(self.seed, x, z);
+            *temperature = cell.temperature;
+            *rainfall = cell.rainfall;
+        }
+        data
     }
 
     /// Share terrain between full generation and neighbouring surface queries.

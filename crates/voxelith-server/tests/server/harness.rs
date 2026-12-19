@@ -1,5 +1,6 @@
 use std::{
     cell::OnceCell,
+    fs,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
@@ -11,7 +12,8 @@ use bevy::{
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, ChunkPos, WorldBorder,
+    BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, ChunkPos,
+    WorldBorder,
 };
 use voxelith_protocol::*;
 use voxelith_server::{ChunkMap, ColumnLoader, ServerConfig, ServerPlugin};
@@ -41,6 +43,19 @@ impl<T: Message + Clone> Inbox<T> {
 pub struct TestWorld(pub ServerConfig);
 
 impl TestWorld {
+    /// Read the actual on-disk metadata after a save boundary.
+    pub fn metadata(&self) -> serde_json::Value {
+        let bytes =
+            fs::read(self.0.world_dir.join("world.json")).expect("metadata");
+        serde_json::from_slice(&bytes).expect("world JSON")
+    }
+
+    /// Install a metadata fixture before the server opens the world.
+    pub fn write_metadata(&self, metadata: &serde_json::Value) {
+        fs::write(self.0.world_dir.join("world.json"), metadata.to_string())
+            .expect("metadata fixture");
+    }
+
     /// Locate files from actual chunk coordinates, including negative columns.
     pub fn chunk_path(&self, pos: ChunkPos) -> PathBuf {
         let [x, y, z] = pos.0.to_array();
@@ -86,6 +101,20 @@ pub struct Harness {
 }
 
 impl Harness {
+    /// Count fixed updates through the first tick reaching the requested duration.
+    pub fn ticks(duration: Duration) -> usize {
+        duration.as_nanos().div_ceil(ServerPlugin::TICK.as_nanos()) as usize
+    }
+
+    /// Allow only accumulated floating-point error in game-hour comparisons.
+    #[track_caller]
+    pub fn assert_hours(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "expected {expected} hours, got {actual}"
+        );
+    }
+
     /// Count full-height chunks in an unclipped square subscription.
     pub fn chunks_for(radius: u32) -> usize {
         (2 * radius as usize + 1).pow(2) * CHUNK_LAYERS as usize
@@ -152,6 +181,9 @@ impl Harness {
         ));
         Inbox::<Welcome>::install(&mut app);
         Inbox::<Rejected>::install(&mut app);
+        // Keep clock corrections and column metadata across fixed ticks.
+        Inbox::<TimeSync>::install(&mut app);
+        Inbox::<ColumnClimate>::install(&mut app);
         Inbox::<ChunkData>::install(&mut app);
         Inbox::<ChunkUnload>::install(&mut app);
         Inbox::<BlockChanged>::install(&mut app);
@@ -244,6 +276,36 @@ impl Harness {
             },
         );
         self.pump(2);
+    }
+
+    /// Move the authoritative pose beyond the retention ring, then return to reload.
+    pub fn round_trip(&mut self) {
+        // Isolate interest changes from travel over hills and through trees.
+        let target = Self::target(self.spawn).chunk();
+        for offset in [3 * CHUNK_SIZE, 0] {
+            let world = self.server.world_mut();
+            world
+                .query::<&mut PlayerPose>()
+                .single_mut(world)
+                .expect("single active player")
+                .position = self.spawn + DVec3::Z * f64::from(offset);
+            self.pump(2);
+            if offset != 0 {
+                // Every sibling must leave memory before comparing regenerated layers.
+                let chunks = &self.server.world().resource::<ChunkMap>().0;
+                assert!(chunks.keys().all(|pos| pos.0.xz() != target.0.xz()));
+            }
+        }
+        self.pump_until(
+            |h| {
+                h.received::<ChunkData>(0)
+                    .iter()
+                    .filter(|c| c.pos == target)
+                    .count()
+                    == 2
+            },
+            500,
+        );
     }
 
     /// Read all messages delivered to a particular client.
