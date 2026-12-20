@@ -33,18 +33,22 @@ impl TestWorld {
         // Seed the player file directly so production writes always go through SaveQueue.
         fs::write(
             world.0.world_dir.join("players/Player0.json"),
-            serde_json::to_vec(&PlayerSave {
-                inventory: default(),
-                game_mode: None,
-                pose: PlayerPose {
-                    position: Self::SHORE
-                        .block(LocalIndex::new(3, 3, 2))
-                        .0
-                        .as_dvec3(),
-                    yaw: 0.,
-                    pitch: 0.,
-                },
-            })
+            // Use fresh v6 meters for the shoreline observer.
+            serde_json::to_vec(
+                &PlayerSave::builder()
+                    .inventory(default())
+                    // Seed the snapshot at the winter clock used above.
+                    .last_spoil_hour(Self::WINTER as i64)
+                    .pose(PlayerPose {
+                        position: Self::SHORE
+                            .block(LocalIndex::new(3, 3, 2))
+                            .0
+                            .as_dvec3(),
+                        yaw: 0.,
+                        pitch: 0.,
+                    })
+                    .build(),
+            )
             .expect("serialize shore pose"),
         )
         .expect("place player by shore");
@@ -94,7 +98,8 @@ impl Harness {
     }
 
     /// Reload saved cells at an exact season without advancing through intermediate years.
-    fn reopen_at(self, hour: f64) -> Self {
+    // Spoilage tests reuse this restart to skip offline hours.
+    pub(super) fn reopen_at(self, hour: f64) -> Self {
         drop(self.server);
         let mut meta = self.save.metadata();
         *meta.get_mut("total_hours").expect("world time") = hour.into();

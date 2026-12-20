@@ -84,14 +84,14 @@ impl TerrainQuery<'_> {
             .is_some_and(|def| def.fluid)
     }
 
-    /// Let the ray hit loose resources without making them obstruct movement.
+    /// Forage is neither solid nor replaceable, but its visible shape must receive clicks.
     pub(crate) fn selection_boxes(&self, pos: BlockPos, out: &mut Vec<Aabb>) {
         if !self.bounds.border.contains_block(pos) {
             out.push(ShapeBox::FULL.to_aabb(pos));
-        } else if let Some(def) =
-            self.block(pos).and_then(|id| self.content.0.blocks.def(id))
+        } else if let Some(id) = self.block(pos)
+            && id != BlockId::AIR
+            && let Some(def) = self.content.0.blocks.def(id)
             && !def.fluid
-            && (def.solid || def.replaceable)
         {
             out.extend(def.shape.boxes().iter().map(|part| part.to_aabb(pos)));
         }
@@ -372,12 +372,15 @@ mod tests {
         );
     }
 
-    /// Loose resources must be mineable without blocking movement or targeting water.
+    /// Loose resources and forage must be selectable through air without blocking movement.
     #[test]
     fn loose_items_are_selectable_without_collision() {
         for (code, selectable) in [
             ("base:loose-stones", true),
             ("base:loose-sticks", true),
+            ("base:berry-bush-blueberry-ripe", true),
+            ("base:berry-bush-blueberry", true),
+            ("base:mushroom-bolete", true),
             ("base:water-fresh", false),
         ] {
             let mut session =
@@ -392,7 +395,7 @@ mod tests {
             let mut boxes = Vec::new();
             terrain.collision_boxes(pos, &mut boxes);
             assert!(boxes.is_empty(), "{code}");
-            // Both loose shapes cover this point inside their first box.
+            // Aim through the loose shapes and the narrow bolete stem.
             let hit = voxelith_core::Ray {
                 origin: pos.0.as_dvec3() + DVec3::new(0.4, 2., 0.4),
                 dir: DVec3::NEG_Y,

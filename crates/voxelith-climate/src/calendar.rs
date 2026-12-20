@@ -103,6 +103,18 @@ pub struct CalendarDate {
     pub minute: u8,
 }
 
+impl CalendarDate {
+    /// Shift southern months by half a year without changing the harvest year.
+    pub fn local_month(&self, northern: bool) -> u32 {
+        let shift = if northern {
+            0
+        } else {
+            CalendarConfig::MONTHS / 2
+        };
+        (u32::from(self.month) - 1 + shift) % CalendarConfig::MONTHS + 1
+    }
+}
+
 /// Local season for the current hemisphere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Season {
@@ -169,13 +181,8 @@ impl GameTime {
 
     /// Shift the northern month bands by six months south of the equator.
     pub fn season(&self, cfg: &CalendarConfig, northern: bool) -> Season {
-        let month = u32::from(self.date(cfg).month);
-        let shift = if northern {
-            0
-        } else {
-            CalendarConfig::MONTHS / 2
-        };
-        match (month - 1 + shift) % CalendarConfig::MONTHS + 1 {
+        // Keep season bands and fruiting months on the same hemisphere boundary.
+        match self.date(cfg).local_month(northern) {
             3..=5 => Season::Spring,
             6..=8 => Season::Summer,
             9..=11 => Season::Autumn,

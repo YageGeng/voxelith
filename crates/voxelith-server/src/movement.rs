@@ -2,16 +2,26 @@ use std::time::Duration;
 
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use bevy_replicon::prelude::*;
-use voxelith_core::{Aabb, BlockId, BlockPos, Content};
+use voxelith_core::{Aabb, BlockId, BlockPos, Content, GameMode, WorldBorder};
 use voxelith_protocol::{Correction, PlayerMove, PlayerPose};
 
-use crate::{ChunkMap, WorldSave, session::Session, world::Registry};
+use crate::{
+    ChunkMap, PlayerInventory, PlayerVitals, WorldSave, session::Session,
+    world::Registry,
+};
 
 #[derive(SystemParam)]
 pub(crate) struct Movement<'w> {
     save: Res<'w, WorldSave>,
     chunks: Res<'w, ChunkMap>,
     registry: Res<'w, Registry>,
+}
+
+/// Keep movement traffic together with the simulation inputs it produces.
+#[derive(SystemParam)]
+pub(crate) struct MovementMessages<'w, 's> {
+    moves: MessageReader<'w, 's, FromClient<PlayerMove>>,
+    corrections: MessageWriter<'w, ToClients<Correction>>,
 }
 
 impl Movement<'_> {
@@ -66,9 +76,7 @@ impl Movement<'_> {
         }
         // The wall constrains the full body even where terrain has yet to load.
         let bounds = PlayerPose::bounds_at(movement.position);
-        if !voxelith_core::WorldBorder(self.save.border())
-            .contains_body(&bounds)
-        {
+        if !WorldBorder(self.save.border()).contains_body(&bounds) {
             return false;
         }
         // Players and drops must agree on partial-cell collision geometry.
@@ -91,33 +99,63 @@ impl Movement<'_> {
         world: Movement<'_>,
         time: Res<'_, Time<Fixed>>,
         mut sessions: Query<'_, '_, &mut Session>,
-        mut players: Query<'_, '_, &mut PlayerPose>,
-        mut moves: MessageReader<'_, '_, FromClient<PlayerMove>>,
-        mut corrections: MessageWriter<'_, ToClients<Correction>>,
+        mut players: Query<
+            '_,
+            '_,
+            (&mut PlayerPose, &PlayerInventory, &mut PlayerVitals),
+        >,
+        mut messages: MovementMessages<'_, '_>,
     ) {
         let now = time.elapsed();
-        for movement in moves.read() {
+        for movement in messages.moves.read() {
             let ClientId::Client(client) = movement.client_id else {
                 continue;
             };
             let Ok(mut session) = sessions.get_mut(client) else {
                 continue;
             };
-            let Ok(mut pose) = players.get_mut(session.player) else {
+            let Ok((mut pose, inventory, mut state)) =
+                players.get_mut(session.player)
+            else {
                 continue;
             };
+            // Ignore stale movement outright while waiting for a respawn.
+            if state.vitals.dead.is_some() {
+                continue;
+            }
             let last = session.last_move.replace(now).unwrap_or(now);
             let elapsed = now.saturating_sub(last).max(time.timestep());
-            if world.valid(pose.position, &movement.message.0, elapsed) {
-                *pose = movement.message.0;
-            } else {
-                corrections.write(ToClients {
+            let next = movement.message.0;
+            if !world.valid(pose.position, &next, elapsed) {
+                messages.corrections.write(ToClients {
                     targets: SendTargets::Single(movement.client_id),
                     message: Correction {
                         position: pose.position,
                     },
                 });
+                continue;
             }
+            let previous = pose.position;
+            *pose = next;
+            if inventory.mode != GameMode::Survival {
+                continue;
+            }
+            // Preserve the measured interval and count only validated samples in bursts.
+            let (distance, _, samples) =
+                session.horizontal_motion.get_or_insert((0., elapsed, 0));
+            *distance += previous.xz().distance(next.position.xz());
+            *samples += 1;
+            // Probe the same partial collision boxes used to validate the move.
+            let grounded = PlayerPose::bounds_at(next.position)
+                .sweep(DVec3::NEG_Y * PlayerPose::GROUND_PROBE, |cell, out| {
+                    world.collision_boxes(cell, out)
+                })
+                .1
+                .y;
+            let wet =
+                world.is_fluid(BlockPos(next.position.floor().as_ivec3()));
+            // Update death immediately so later samples cannot move a dead player.
+            state.track_fall(next.position.y, grounded, wet, now.as_secs_f64());
         }
     }
 }

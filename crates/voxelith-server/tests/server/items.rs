@@ -27,11 +27,11 @@ impl Harness {
 
     /// Feed ordinary drops through the same queue used by mining.
     fn drop_stones(&mut self, pos: DVec3, count: u16) -> ItemStack {
-        let stack = ItemStack {
-            item: self.content.items.id("base:stone").expect("stone"),
-            count,
-            durability: None,
-        };
+        // Use stack defaults so non-food fixtures carry no spoilage.
+        let stack = ItemStack::builder()
+            .item(self.content.items.id("base:stone").expect("stone"))
+            .count(count)
+            .build();
         self.server.world_mut().write_message(
             DropSpawn::builder()
                 .pos(pos)
@@ -127,6 +127,31 @@ fn drops_merge_within_one_block() {
             .iter()
             .any(|i| i.1.durability == Some(2) && i.1.count == 30)
     );
+
+    // Ground entities must use the same weighted age as an inventory merge.
+    let item = h.content.items.id("base:blueberry").expect("berries");
+    for (count, age) in [(3, 600), (1, 0)] {
+        let stack = ItemStack::builder()
+            .item(item)
+            .count(count)
+            .spoil(Some(age))
+            .build();
+        h.server.world_mut().write_message(
+            DropSpawn::builder()
+                .pos(p)
+                .stack(stack)
+                .velocity(Vec3::ZERO)
+                .build(),
+        );
+    }
+    h.pump(10);
+    assert!(
+        h.ground_items()
+            .iter()
+            .any(|(_, stack, _)| stack.item == item
+                && stack.count == 4
+                && stack.spoil == Some(450))
+    );
 }
 
 /// A partial pickup changes one slot and returns a single private receipt.
@@ -134,11 +159,15 @@ fn drops_merge_within_one_block() {
 fn pickup_respects_capacity_and_delay() {
     let mut h = Harness::item_floor();
     let stack = h.drop_stones(h.spawn + DVec3::Y, 5);
-    let full = Some(ItemStack { count: 64, ..stack });
+    // Vary only capacity, retaining all metadata from the dropped stack.
+    let mut filled = stack;
+    filled.count = 64;
+    let full = Some(filled);
     let mut player = h.player(0);
     player.inventory.hotbar.fill(full);
     player.inventory.backpack.fill(full);
-    player.inventory.backpack[29] = Some(ItemStack { count: 62, ..stack });
+    filled.count = 62;
+    player.inventory.backpack[29] = Some(filled);
     h.pump(9);
     assert_eq!(h.ground_items()[0].1, stack);
     assert_eq!(h.received::<InventorySnapshot>(0).len(), 1);
@@ -157,11 +186,12 @@ fn full_inventory_leaves_drops_on_ground() {
     let mut h = Harness::item_floor();
     let pos = Harness::target(h.spawn);
     h.stamp(pos, h.content.blocks.id("base:loose-stones").unwrap());
-    let full = Some(ItemStack {
-        item: h.content.items.id("base:stone").unwrap(),
-        count: 64,
-        durability: None,
-    });
+    let full = Some(
+        ItemStack::builder()
+            .item(h.content.items.id("base:stone").unwrap())
+            .count(64)
+            .build(),
+    );
     let mut player = h.player(0);
     player.inventory.hotbar.fill(full);
     player.inventory.backpack.fill(full);

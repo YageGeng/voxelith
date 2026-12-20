@@ -95,11 +95,7 @@ fn surface_height_matches_generated_column() {
     let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
         .unwrap()
         .blocks;
-    let fresh = registry.id("base:water-fresh").unwrap();
-    let salt = registry.id("base:water-salt").unwrap();
-    // Terrain height excludes both loose items and overhanging vegetation.
-    let stones = registry.id("base:loose-stones").unwrap();
-    let sticks = registry.id("base:loose-sticks").unwrap();
+    // Non-solid forage and loose items never contribute to the terrain height.
     let trees: Vec<_> = terrain.0.tree_blocks().collect();
     let world = Generator::new(
         19,
@@ -114,8 +110,7 @@ fn surface_height_matches_generated_column() {
                     .rev()
                     .find(|&y| {
                         let id = col.at(x, y, z);
-                        ![BlockId::AIR, fresh, salt, stones, sticks]
-                            .contains(&id)
+                        registry.def(id).is_some_and(|block| block.solid)
                             && !trees
                                 .iter()
                                 .any(|&(log, leaves)| id == log || id == leaves)

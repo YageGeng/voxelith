@@ -1,0 +1,186 @@
+//! Modal death prompt driven exclusively by replicated life transitions.
+use bevy::{prelude::*, ui::RelativeCursorPosition};
+use voxelith_core::DamageCause;
+use voxelith_protocol::Respawn;
+
+use super::{InventoryScreen, UiFont, inventory_screen::InventoryView};
+use crate::{ClientState, interaction::Pointer, vitals::LocalVitals};
+
+#[derive(Component)]
+pub(super) struct DeathScreen;
+
+#[derive(Component)]
+pub(super) struct RespawnButton;
+
+impl DeathScreen {
+    /// Cancel inventory presentation without predicting a close or disturbing kept stacks.
+    pub(super) fn sync(
+        mut commands: Commands<'_, '_>,
+        local: Res<'_, LocalVitals>,
+        mut pointer: Pointer<'_, '_>,
+        screen: Query<'_, '_, Entity, With<Self>>,
+        mut view: InventoryView<'_, '_>,
+        font: Res<'_, UiFont>,
+    ) {
+        let Some(cause) = local.dead() else {
+            if let Ok(id) = screen.single() {
+                commands.entity(id).despawn();
+                // Leave capture to the next fresh click so a held respawn press cannot mine.
+                view.present(true);
+            }
+            return;
+        };
+        pointer.set_capture(false);
+        if !screen.is_empty() {
+            return;
+        }
+        *view.screen = InventoryScreen::default();
+        view.present(false);
+        let cause = match cause {
+            DamageCause::Fall => "摔落",
+            DamageCause::Drowning => "溺水",
+            DamageCause::Starvation => "饥饿",
+        };
+        commands.spawn((
+            Self,
+            DespawnOnExit(ClientState::Playing),
+            GlobalZIndex(5),
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: px(12),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0., 0., 0., 0.66)),
+            children![
+                (Text::new("你死了"), font.at(48.), TextShadow::default()),
+                (
+                    Text::new(cause),
+                    font.at(24.),
+                    TextColor(Color::srgb(1., 0.78, 0.66)),
+                    TextShadow::default()
+                ),
+                (
+                    RelativeCursorPosition::default(),
+                    RespawnButton,
+                    Node {
+                        width: px(184),
+                        height: px(50),
+                        margin: UiRect::top(px(22)),
+                        border: UiRect::all(px(2)),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BorderColor::all(super::Slot::GOLD),
+                    BackgroundColor::default(),
+                    children![(Text::new("重生"), font.at(21.))]
+                )
+            ],
+        ));
+    }
+
+    /// Send one request per press and leave the modal up until the owner is alive.
+    pub(super) fn respond(
+        button: Single<
+            '_,
+            '_,
+            (&RelativeCursorPosition, &mut BackgroundColor),
+            With<RespawnButton>,
+        >,
+        buttons: Res<'_, ButtonInput<MouseButton>>,
+        mut requests: MessageWriter<'_, Respawn>,
+    ) {
+        let (hover, mut background) = button.into_inner();
+        let color = if !hover.cursor_over() {
+            Color::srgb(0.105, 0.15, 0.18)
+        } else if buttons.just_pressed(MouseButton::Left) {
+            // A short click may have been released before the next rendered frame.
+            requests.write(Respawn);
+            Color::srgb(0.07, 0.09, 0.12)
+        } else {
+            Color::srgb(0.24, 0.32, 0.37)
+        };
+        background.set_if_neq(BackgroundColor(color));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ClientInventory, tests::Harness};
+    use bevy::window::{CursorGrabMode, CursorOptions};
+    use voxelith_core::Vitals;
+    use voxelith_protocol::{PlayerName, ReplicatedVitals};
+
+    /// Only an owner death may interrupt gameplay, even with another player present.
+    #[test]
+    fn death_screen_releases_cursor() {
+        let mut session = Harness::new();
+        let world = session.0.world_mut();
+        let mut cursor = world.query::<&mut CursorOptions>();
+        cursor.single_mut(world).unwrap().grab_mode = CursorGrabMode::Locked;
+        cursor.single_mut(world).unwrap().visible = false;
+        let mut dead = Vitals::fresh();
+        dead.dead = Some(DamageCause::Drowning);
+        dead.health = 0.;
+        world.spawn((PlayerName("Other".into()), ReplicatedVitals(dead)));
+        let owner = world
+            .spawn((
+                PlayerName("Player".into()),
+                ReplicatedVitals(Vitals::fresh()),
+            ))
+            .id();
+        session.0.update();
+        assert!(!cursor.single(session.0.world()).unwrap().visible);
+        let world = session.0.world_mut();
+        world.entity_mut(owner).insert(ReplicatedVitals(dead));
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Digit2);
+        session.0.update();
+        let world = session.0.world_mut();
+        assert!(cursor.single(world).unwrap().visible);
+        assert_eq!(
+            cursor.single(world).unwrap().grab_mode,
+            CursorGrabMode::None
+        );
+        assert_eq!(world.resource::<ClientInventory>().inventory.selected, 0);
+        assert!(world.query::<&Text>().iter(world).any(|t| t.0 == "溺水"));
+        world
+            .query_filtered::<&mut RelativeCursorPosition, With<RespawnButton>>(
+            )
+            .single_mut(world)
+            .unwrap()
+            .cursor_over = true;
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        session.0.update();
+        let world = session.0.world_mut();
+        assert_eq!(world.resource::<Messages<Respawn>>().len(), 1);
+        let mut screen = world.query::<&DeathScreen>();
+        screen.single(world).unwrap();
+        // The respawn press remains down when a local server responds immediately.
+        world.resource_mut::<ButtonInput<MouseButton>>().clear();
+        world
+            .entity_mut(owner)
+            .insert(ReplicatedVitals(Vitals::respawned()));
+        session.0.update();
+        let world = session.0.world();
+        assert!(screen.iter(world).next().is_none());
+        assert!(
+            world
+                .resource::<ButtonInput<MouseButton>>()
+                .pressed(MouseButton::Left)
+        );
+        assert!(cursor.single(world).unwrap().visible);
+        assert_eq!(
+            cursor.single(world).unwrap().grab_mode,
+            CursorGrabMode::None
+        );
+    }
+}

@@ -188,8 +188,8 @@ mod tests {
     fn loads_base_worldgen() {
         let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
         let registry = Content::load(&root).unwrap().blocks;
-        // Loose stones and sticks extend the terrain palette by two.
-        assert_eq!(Fixture { root, registry }.check_references(), 35);
+        // Worldgen references both forage blocks but never the ripe variant.
+        assert_eq!(Fixture { root, registry }.check_references(), 37);
     }
 
     impl Fixture {
@@ -217,6 +217,10 @@ mod tests {
             if let Some(scatter) = layers.scatter {
                 ids.extend([scatter.stones, scatter.sticks]);
                 ids.extend(scatter.ground);
+            }
+            // Include the optional plant palette in the reference walk.
+            if let Some(forage) = layers.forage {
+                ids.extend([forage.blueberry, forage.bolete]);
             }
             // Count seasonal blocks alongside the permanent surface palette.
             ids.extend(layers.snow_layers);

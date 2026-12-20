@@ -171,11 +171,9 @@ impl Harness {
 
     /// Supply an authoritative stack because v5 placement carries no item ID.
     pub fn equip(&mut self, client: usize, block: BlockId) {
-        self.player(client).inventory.hotbar[0] = Some(ItemStack {
-            item: ItemId(block.0),
-            count: 1,
-            durability: None,
-        });
+        // Use stack defaults so non-food fixtures carry no spoilage.
+        self.player(client).inventory.hotbar[0] =
+            Some(ItemStack::builder().item(ItemId(block.0)).count(1).build());
     }
 
     /// Read all server-side spawn requests across the simulated ticks.
@@ -225,6 +223,8 @@ impl Harness {
         Inbox::<BlockBatch>::install(&mut app);
         Inbox::<BlockChanged>::install(&mut app);
         Inbox::<Correction>::install(&mut app);
+        // Record hit feedback separately on each connected client.
+        Inbox::<Hurt>::install(&mut app);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             ServerPlugin::TICK,
         ));

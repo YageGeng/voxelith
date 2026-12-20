@@ -1,17 +1,24 @@
 //! Shared inventory transitions for client prediction and server validation.
 mod craft;
 mod mining;
+mod spoil;
 
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{Content, ItemId};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TypedBuilder,
+)]
 pub struct ItemStack {
     pub item: ItemId,
     pub count: u16,
+    #[builder(default)]
     pub durability: Option<u16>,
+    /// Fresh-equivalent minutes are present only on food.
+    #[builder(default)]
+    pub spoil: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,11 +66,15 @@ pub enum GameMode {
 type Slot = Option<ItemStack>;
 
 /// Save the qualified code because pack edits can reassign every runtime ID.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TypedBuilder)]
 pub struct SavedStack {
     pub item: String,
     pub count: u16,
+    #[builder(default)]
     pub durability: Option<u16>,
+    /// Fresh-equivalent minutes are present only on food.
+    #[builder(default)]
+    pub spoil: Option<u32>,
 }
 
 impl From<(ItemStack, &Content)> for SavedStack {
@@ -73,11 +84,13 @@ impl From<(ItemStack, &Content)> for SavedStack {
             .items
             .def(stack.item)
             .expect("registered runtime item");
-        Self {
-            item: def.code.clone(),
-            count: stack.count,
-            durability: stack.durability,
-        }
+        // Keep age with the saved code across registry changes.
+        Self::builder()
+            .item(def.code.clone())
+            .count(stack.count)
+            .durability(stack.durability)
+            .spoil(stack.spoil)
+            .build()
     }
 }
 
@@ -88,11 +101,19 @@ impl SavedStack {
             tracing::warn!("dropping unknown saved item {}", self.item);
             return None;
         };
-        Some(ItemStack {
-            item,
-            count: self.count,
-            durability: self.durability,
-        })
+        // Reconcile age with the current pack if the item changed food status.
+        let def = content
+            .items
+            .def(item)
+            .expect("saved code resolved to a registered item");
+        Some(
+            ItemStack::builder()
+                .item(item)
+                .count(self.count)
+                .durability(self.durability)
+                .spoil(def.food.map(|_| self.spoil.unwrap_or_default()))
+                .build(),
+        )
     }
 }
 
@@ -183,25 +204,54 @@ impl From<bool> for Outcome {
 pub struct Reject(pub &'static str);
 
 impl ItemStack {
+    /// Initialize harvests, crafted items and creative picks with full wear and zero food age.
+    pub fn fresh(item: ItemId, count: u16, content: &Content) -> Slot {
+        let def = content.items.def(item)?;
+        Some(
+            ItemStack::builder()
+                .item(item)
+                .count(count)
+                .durability(def.tool.map(|tool| tool.durability))
+                .spoil(def.food.map(|_| 0))
+                .build(),
+        )
+    }
+
     /// Only stacks with identical remaining wear can share a slot.
     fn compatible(&self, other: &Self) -> bool {
         self.item == other.item && self.durability == other.durability
     }
 
-    /// Fill one empty or compatible slot and report how many items moved.
-    fn put(self, slot: &mut Slot, limit: u16) -> u16 {
-        if slot.is_some_and(|other| !self.compatible(&other)) {
+    /// Merge up to the limit, returning the amount the caller must remove from the donor.
+    pub fn merge_from(&mut self, donor: Self, limit: u16) -> u16 {
+        if !self.compatible(&donor) {
             return 0;
         }
-        let count = slot.map_or(0, |other| other.count);
-        let moved = self.count.min(limit.saturating_sub(count));
-        if moved > 0 {
-            *slot = Some(Self {
-                count: count + moved,
-                ..self
-            });
+        let moved = donor.count.min(limit.saturating_sub(self.count));
+        if moved == 0 {
+            return 0;
         }
+        // Weight only transferred units. Widen before multiplying and floor just once.
+        if self.spoil.is_some() || donor.spoil.is_some() {
+            let total = u64::from(self.spoil.unwrap_or_default())
+                * u64::from(self.count)
+                + u64::from(donor.spoil.unwrap_or_default()) * u64::from(moved);
+            self.spoil = Some((total / u64::from(self.count + moved)) as u32);
+        }
+        self.count += moved;
         moved
+    }
+
+    /// Fill an empty slot or use the same weighted merge as ground drops.
+    fn put(mut self, slot: &mut Slot, limit: u16) -> u16 {
+        if let Some(other) = slot {
+            return other.merge_from(self, limit);
+        }
+        self.count = self.count.min(limit);
+        if self.count > 0 {
+            *slot = Some(self);
+        }
+        self.count
     }
 
     /// Remove up to the requested amount and clear the exhausted slot.
@@ -212,7 +262,9 @@ impl ItemStack {
             return None;
         }
         stack.count -= count;
-        let taken = Self { count, ..*stack };
+        // Splitting preserves wear and age on both portions.
+        let mut taken = *stack;
+        taken.count = count;
         if stack.count == 0 {
             *slot = None;
         }
@@ -230,16 +282,6 @@ impl ItemStack {
 }
 
 impl ItemContext<'_> {
-    /// Give crafted and creative tools their full initial durability.
-    fn fresh(&self, item: ItemId, count: u16) -> Slot {
-        let def = self.content.items.def(item)?;
-        Some(ItemStack {
-            item,
-            count,
-            durability: def.tool.map(|tool| tool.durability),
-        })
-    }
-
     /// Merge across all destinations before opening any new stacks.
     fn store<const N: usize>(
         &self,
@@ -252,7 +294,7 @@ impl ItemContext<'_> {
         let Some(def) = self.content.items.def(stack.item) else {
             return Some(stack);
         };
-        // Rolls and crafted tools already carry wear, so preserve it on every transfer.
+        // Producers initialize food age, so storage only transfers or merges it.
         for empty in [false, true] {
             for slot in groups.iter_mut().flat_map(|group| group.iter_mut()) {
                 if slot.is_none() != empty {
@@ -269,6 +311,15 @@ impl ItemContext<'_> {
 }
 
 impl Inventory {
+    /// Visit every stored slot, including transient crafting and cursor stacks.
+    pub fn slots_mut(&mut self) -> impl Iterator<Item = &mut Slot> {
+        self.hotbar
+            .iter_mut()
+            .chain(&mut self.backpack)
+            .chain(&mut self.craft)
+            .chain([&mut self.cursor])
+    }
+
     /// Apply one validated request and return any stacks that must enter the world.
     pub fn apply(
         &mut self,
@@ -297,7 +348,7 @@ impl Inventory {
                     .items
                     .def(item)
                     .ok_or(Reject("unknown item"))?;
-                let stack = ctx.fresh(item, def.max_stack);
+                let stack = ItemStack::fresh(item, def.max_stack, ctx.content);
                 Ok((std::mem::replace(&mut self.cursor, stack) != stack).into())
             },
             InventoryAction::Drop { all } => {
@@ -407,13 +458,15 @@ impl Inventory {
 
     /// Pay for one placement after the server validates the block item.
     pub fn consume_selected(&mut self, ctx: &ItemContext<'_>) -> bool {
-        if ctx.mode == GameMode::Creative {
-            return true;
-        }
+        // Placement alone is free in creative mode.
+        ctx.mode == GameMode::Creative || self.take_selected().is_some()
+    }
+
+    /// Remove one held item even in creative mode and preserve its current freshness.
+    pub fn take_selected(&mut self) -> Slot {
         self.hotbar
             .get_mut(usize::from(self.selected))
             .and_then(|slot| ItemStack::take(slot, 1))
-            .is_some()
     }
 
     /// Spend one use on the selected stack; the caller checks BlockDef::wears first.

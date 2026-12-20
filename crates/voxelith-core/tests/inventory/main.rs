@@ -3,12 +3,13 @@ use std::path::Path;
 use voxelith_core::{
     BlockDef, BlockRegistry,
     ClickButton::{self, Left, Right},
-    Content,
+    Content, FoodCategory, FoodDef,
     GameMode::{Creative, Survival},
     Inventory,
     InventoryAction::{self, *},
-    ItemContext, ItemDef, ItemId, ItemStack, Outcome,
+    ItemContext, ItemDef, ItemId, ItemStack, Outcome, RenderLayer, SavedStack,
     SlotRef::{self, *},
+    ToolKind,
 };
 
 /// Resolve all fixtures from the same definitions used by gameplay.
@@ -31,24 +32,14 @@ impl Pack {
         }
     }
 
-    /// Build a stack with the pack's initial durability.
+    /// Use gameplay initialization so fixtures also carry fresh food ages.
     fn stack(&self, code: &str, count: u16) -> ItemStack {
         let item = self
             .0
             .items
             .id(&format!("base:{code}"))
             .expect("fixture item");
-        ItemStack {
-            item,
-            count,
-            durability: self
-                .0
-                .items
-                .def(item)
-                .expect("item")
-                .tool
-                .map(|tool| tool.durability),
-        }
+        ItemStack::fresh(item, count, &self.0).expect("item")
     }
 
     /// Look up the held item for a mining query.
@@ -455,4 +446,132 @@ fn close_overflow_returns_leftover() {
         Ok(Outcome::Thrown(vec![pack.stack("stone", 2)]))
     );
     assert_eq!(inv.backpack[0], stone(64));
+}
+
+/// Pin both slopes and the constant tails of the temperature curve.
+#[test]
+fn spoil_rate_piecewise() {
+    for (temp, rate) in
+        [(-5., 0.1), (10., 0.55), (20., 1.), (30., 1.75), (50., 2.5)]
+    {
+        assert!((FoodDef::rate(temp) - rate).abs() < f32::EPSILON);
+    }
+}
+
+/// Weight only the transferred berries and preserve the age of the remainder.
+#[test]
+fn spoil_merge_weighted_average() {
+    let pack = Pack::load();
+    let ctx = pack.context();
+    let mut inv = Inventory::default();
+    let mut berries = pack.stack("blueberry", 3);
+    berries.age(600., &pack.0);
+    inv.hotbar[0] = Some(berries);
+    let fresh = pack.stack("blueberry", 1);
+    assert_eq!(fresh.spoil, Some(0));
+    assert_eq!(inv.insert(fresh, &ctx), None);
+    let merged = inv.hotbar[0].expect("merged berries");
+    assert_eq!((merged.count, merged.spoil), (4, Some(450)));
+    assert_eq!(
+        SavedStack::from((merged, &pack.0)).resolve(&pack.0),
+        Some(merged)
+    );
+
+    // A nearly full stack accepts just one berry, rounding 600/64 down.
+    inv.hotbar[0] = Some(pack.stack("blueberry", 63));
+    inv.cursor = Some(berries);
+    pack.click(&mut inv, Hotbar(0), Left, false);
+    assert_eq!(inv.hotbar[0].expect("full").spoil, Some(9));
+    let remainder = inv.cursor.expect("leftover berries");
+    assert_eq!((remainder.count, remainder.spoil), (2, Some(600)));
+}
+
+/// Keep full nutrition before decay and halve it midway through decay.
+#[test]
+fn food_value_scales_with_freshness() {
+    let pack = Pack::load();
+    let food = pack.held("blueberry").expect("item").food.expect("food");
+    for (hour, factor) in [(71, 1.), (72, 1.), (96, 0.5), (120, 0.)] {
+        assert!((food.freshness(hour * 60) - factor).abs() < f32::EPSILON);
+        // The tooltip counts down to the same minute as stack conversion.
+        let remaining = food.remaining_hours(hour * 60);
+        assert!((remaining - (120 - hour) as f32).abs() < f32::EPSILON);
+    }
+    assert!(food.remaining_hours(7201).abs() < f32::EPSILON);
+}
+
+/// Expire the entire stack at the exact boundary, even on a long catch-up.
+#[test]
+fn rots_into_after_total_hours() {
+    let pack = Pack::load();
+    let mut berries = pack.stack("blueberry", 5);
+    berries.age(7199., &pack.0);
+    assert_eq!(berries.spoil, Some(7199));
+    for delta in [1., f32::MAX] {
+        let mut aged = berries;
+        aged.age(delta, &pack.0);
+        assert_eq!(aged, pack.stack("rot", 5));
+        assert_eq!(aged.spoil, None);
+    }
+}
+
+/// Check nutrition, plant geometry, and the complete stacks produced by drops and picks.
+#[test]
+fn food_items_and_bush_blocks_load() {
+    let pack = Pack::load();
+    let rot = pack.held("rot").expect("rot");
+    assert!(rot.food.is_none());
+    assert_eq!(rot.max_stack, 64);
+    for (name, satiety, category, hours) in [
+        ("blueberry", 100., FoodCategory::Fruit, 72.),
+        ("bolete", 120., FoodCategory::Vegetable, 48.),
+    ] {
+        let food = pack.held(name).expect("item").food.expect("food");
+        assert_eq!(food.category, category);
+        assert_eq!(food.rots_into, pack.stack("rot", 1).item);
+        assert_eq!(
+            [food.satiety, food.fresh_hours, food.rot_hours],
+            [satiety, hours, 48.]
+        );
+    }
+    for code in ["berry-bush-blueberry", "berry-bush-blueberry-ripe"] {
+        let bush = pack.block(code);
+        assert!(!bush.solid && !bush.replaceable);
+        assert_eq!(bush.render, RenderLayer::Cutout);
+        assert_eq!(bush.tool, Some(ToolKind::Knife));
+        let [drop] = bush.drops.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!([bush.hardness, drop.chance], [0.5, 0.5]);
+        assert_eq!(
+            (drop.item, drop.count.clone()),
+            (pack.stack("stick", 1).item, 1..=1)
+        );
+    }
+    let mushroom = pack.block("mushroom-bolete");
+    assert!(!mushroom.solid && !mushroom.shape.is_full());
+    assert!(mushroom.hardness.abs() < f32::EPSILON);
+    let [drop] = mushroom.drops.as_slice() else {
+        unreachable!()
+    };
+    let stack = drop
+        .roll(&mut fastrand::Rng::with_seed(0))
+        .expect("guaranteed bolete");
+    assert_eq!(stack, pack.stack("bolete", 1));
+    assert_eq!(stack.spoil, Some(0));
+    // A pack can turn a saved non-food into food. Resolve age before pickup.
+    let mut inv = Inventory::default();
+    let mut saved = SavedStack::from((stack, &pack.0));
+    saved.spoil = None;
+    let pickup = saved.resolve(&pack.0).expect("registered food");
+    assert_eq!(pickup, stack);
+    assert_eq!(inv.insert(pickup, &pack.context()), None);
+    assert_eq!(inv.hotbar[0], Some(stack));
+    let ctx = ItemContext {
+        content: &pack.0,
+        mode: Creative,
+    };
+    inv.apply(&CreativePick(stack.item), &ctx)
+        .expect("creative pick");
+    assert_eq!(inv.cursor.expect("picked food").spoil, Some(0));
 }

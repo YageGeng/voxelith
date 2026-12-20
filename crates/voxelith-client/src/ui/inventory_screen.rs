@@ -6,7 +6,7 @@ use bevy::{
     ui::RelativeCursorPosition,
 };
 use voxelith_core::{
-    ClickButton, GameMode, Inventory, InventoryAction, SlotRef,
+    ClickButton, GameMode, Inventory, InventoryAction, ItemId, SlotRef,
 };
 
 use super::{Displayed, Slot};
@@ -21,14 +21,40 @@ pub(crate) struct InventoryScreen {
 
 #[derive(Component)]
 struct Overlay;
+
+/// Share both display roots so death can dismiss the panel without predicting a close.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct InventoryView<'w, 's> {
+    pub screen: ResMut<'w, InventoryScreen>,
+    hud: Single<'w, 's, &'static mut Node, (With<Hud>, Without<Overlay>)>,
+    overlay: Single<'w, 's, &'static mut Node, With<Overlay>>,
+}
+
+impl InventoryView<'_, '_> {
+    /// Hide both displays while dead and restore only the active one during play.
+    pub(super) fn present(&mut self, alive: bool) {
+        self.hud.display = if alive && !self.screen.open {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        self.overlay.display = if alive && self.screen.open {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+}
+
 #[derive(Component)]
 struct Panel;
 #[derive(Component)]
 struct Catalog;
 #[derive(Component)]
 struct FloatingStack;
-#[derive(Component)]
-struct Tooltip;
+/// Cache only the food inputs that affect the label, including displayed tenths of an hour.
+#[derive(Component, Default)]
+struct Tooltip(Option<(ItemId, u32, f64)>);
 
 impl InventoryScreen {
     pub(crate) const KEY: KeyCode = KeyCode::KeyE;
@@ -40,13 +66,12 @@ impl InventoryScreen {
 
     /// Switch both displays together so the reticle and duplicate hotbar never overlap the panel.
     fn toggle(
-        mut screen: ResMut<'_, Self>,
+        mut view: InventoryView<'_, '_>,
         keys: Res<'_, ButtonInput<KeyCode>>,
         mut pointer: Pointer<'_, '_>,
-        mut hud: Single<'_, '_, &mut Node, (With<Hud>, Without<Overlay>)>,
-        mut overlay: Single<'_, '_, &mut Node, With<Overlay>>,
         mut actions: Actions<'_>,
     ) {
+        let screen = &mut view.screen;
         // Only a real close consumes a gameplay frame, never initial overlay creation.
         if screen.just_closed {
             screen.just_closed = false;
@@ -59,14 +84,10 @@ impl InventoryScreen {
         screen.open = !screen.open;
         screen.just_closed = !screen.open;
         pointer.set_capture(!screen.open);
-        if screen.open {
-            hud.display = Display::None;
-            overlay.display = Display::Flex;
-        } else {
-            hud.display = Display::Flex;
-            overlay.display = Display::None;
+        if !screen.open {
             actions.send(InventoryAction::Close);
         }
+        view.present(true);
     }
 
     /// Translate a single press into a protocol request, including clicks on empty slots.
@@ -154,15 +175,11 @@ impl InventoryScreen {
     /// Position the carried stack and the hovered item code in logical pixels.
     fn follow(
         window: Single<'_, '_, &Window>,
+        weather: Res<'_, crate::LocalWeather>,
         content: Res<'_, ClientContent>,
         slots: Query<'_, '_, (&Displayed, &RelativeCursorPosition)>,
         mut floating: Single<'_, '_, &mut Node, With<FloatingStack>>,
-        mut tooltip: Single<
-            '_,
-            '_,
-            (&mut Text, &mut Visibility),
-            With<Tooltip>,
-        >,
+        tooltip: Single<'_, '_, (&mut Text, &mut Visibility, &mut Tooltip)>,
     ) {
         let Some(mouse) = window.cursor_position() else {
             if floating.display != Display::None {
@@ -186,14 +203,40 @@ impl InventoryScreen {
             .iter()
             .find(|(_, pos)| pos.cursor_over())
             .and_then(|(shown, _)| shown.0)
-            .and_then(|stack| content.0.items.def(stack.item));
-        if let Some(def) = hovered {
-            if tooltip.0.0 != def.code {
-                tooltip.0.0.clone_from(&def.code);
+            .and_then(|stack| {
+                Some((
+                    stack.item,
+                    content.0.items.def(stack.item)?,
+                    stack.spoil,
+                ))
+            });
+        let (mut text, mut visibility, mut cached) = tooltip.into_inner();
+        if let Some((item, def, spoil)) = hovered {
+            // Estimate game hours at the current temperature, without forecasting weather.
+            if let Some((food, minutes)) = def.food.zip(spoil) {
+                let status = super::Freshness::from((food, minutes));
+                let rate = weather.0.map_or(1., |local| {
+                    voxelith_core::FoodDef::rate(local.temperature)
+                });
+                let hours = status.remaining / rate;
+                // Match {:.1} rounding without allocating as the temperature drifts.
+                let tenths = (f64::from(hours) * 10.).round_ties_even();
+                let key = (item, minutes, tenths);
+                if cached.0 != Some(key) {
+                    cached.0 = Some(key);
+                    let label = if status.fresh { "新鲜" } else { "变质" };
+                    text.0 = format!(
+                        "{}\n{label}  剩余 {hours:.1} 游戏小时",
+                        def.code
+                    );
+                }
+            } else if text.0 != def.code {
+                cached.0 = None;
+                text.0.clone_from(&def.code);
             }
-            tooltip.1.set_if_neq(Visibility::Inherited);
+            visibility.set_if_neq(Visibility::Inherited);
         } else {
-            tooltip.1.set_if_neq(Visibility::Hidden);
+            visibility.set_if_neq(Visibility::Hidden);
         }
     }
 
@@ -280,6 +323,7 @@ impl InventoryScreen {
         content: Res<'_, ClientContent>,
         player: Res<'_, ClientInventory>,
         mut screen: ResMut<'_, Self>,
+        font: Res<'_, super::UiFont>,
     ) {
         *screen = Self::default();
         commands
@@ -351,10 +395,11 @@ impl InventoryScreen {
                 .with_children(|pointer| {
                     Slot::Cursor.spawn(pointer);
                     pointer.spawn((
-                        Tooltip,
+                        Tooltip::default(),
                         Visibility::Hidden,
                         Text::default(),
-                        TextFont::from_font_size(15.),
+                        // Food status lines share the embedded Chinese glyphs.
+                        font.at(15.),
                         BackgroundColor(Color::srgba(0.015, 0.03, 0.04, 0.96)),
                         Node {
                             position_type: PositionType::Absolute,
@@ -477,12 +522,9 @@ mod tests {
                 .items
                 .id("base:stone")
                 .unwrap();
+            // Use stack defaults so non-food fixtures carry no spoilage.
             world.resource_mut::<ClientInventory>().inventory.cursor =
-                Some(ItemStack {
-                    item: stone,
-                    count: 5,
-                    durability: None,
-                });
+                Some(ItemStack::builder().item(stone).count(5).build());
             world.resource_mut::<ButtonInput<KeyCode>>().press(key);
             session.0.update();
             assert_eq!(session.actions(), [InventoryAction::Close]);
@@ -513,6 +555,97 @@ mod tests {
         }
     }
 
+    /// A death with the panel open must not issue a close that changes kept items.
+    #[test]
+    fn death_dismisses_inventory_without_close() {
+        use voxelith_core::{DamageCause, Vitals};
+        use voxelith_protocol::{PlayerName, ReplicatedVitals};
+        let mut session = Harness::with_inventory();
+        let world = session.0.world_mut();
+        let mut meters = Vitals::fresh();
+        meters.dead = Some(DamageCause::Starvation);
+        meters.health = 0.;
+        world.spawn((PlayerName("Player".into()), ReplicatedVitals(meters)));
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyE);
+        session.0.update();
+        assert!(session.actions().is_empty());
+        let world = session.0.world_mut();
+        assert!(!world.resource::<InventoryScreen>().open);
+        assert_eq!(
+            world
+                .query_filtered::<&Node, With<Overlay>>()
+                .single(world)
+                .unwrap()
+                .display,
+            Display::None
+        );
+    }
+
+    /// A hover follows the displayed stack through the fresh-to-decaying transition.
+    #[test]
+    fn food_tooltip_follows_spoilage() {
+        let mut session = Harness::with_inventory();
+        let world = session.0.world_mut();
+        let item = world
+            .resource::<ClientContent>()
+            .0
+            .items
+            .id("base:blueberry")
+            .unwrap();
+        let mut slots = world.query::<(&Slot, &mut RelativeCursorPosition)>();
+        slots
+            .iter_mut(world)
+            .find(|(slot, _)| **slot == Slot::Cell(SlotRef::Hotbar(0)))
+            .unwrap()
+            .1
+            .cursor_over = true;
+        let mut tooltip = world.query_filtered::<&Text, With<Tooltip>>();
+        for (age, line) in [
+            (0, "新鲜  剩余 120.0 游戏小时"),
+            (96, "变质  剩余 24.0 游戏小时"),
+        ] {
+            session
+                .0
+                .world_mut()
+                .resource_mut::<ClientInventory>()
+                .inventory
+                .hotbar[0] = Some(
+                ItemStack::builder()
+                    .item(item)
+                    .count(1)
+                    .spoil(Some(age * 60))
+                    .build(),
+            );
+            session.0.update();
+            assert_eq!(
+                tooltip.single(session.0.world()).unwrap().0,
+                format!("base:blueberry\n{line}")
+            );
+        }
+
+        // Weather can change between inventory snapshots. Repaint only at visible precision.
+        use bevy::ecs::system::RunSystemOnce;
+        let world = session.0.world_mut();
+        let mut label = world.query_filtered::<Ref<'_, Text>, With<Tooltip>>();
+        for (temperature, changed, hours) in
+            [(20.001, false, "24.0"), (40., true, "9.6")]
+        {
+            world.resource_mut::<crate::LocalWeather>().0 =
+                Some(crate::climate::WeatherSample {
+                    latitude: voxelith_climate::Latitude::at(0, 80.),
+                    temperature,
+                    precipitation: 0.,
+                });
+            world.clear_trackers();
+            world.run_system_once(InventoryScreen::follow).unwrap();
+            let text = label.single(world).unwrap();
+            assert_eq!(text.is_changed(), changed);
+            assert!(text.0.contains(hours));
+        }
+    }
+
     /// A stationary pointer must not invalidate layout, including after it leaves the window.
     #[test]
     fn stationary_cursor_keeps_layout_clean() {
@@ -539,16 +672,19 @@ mod tests {
     fn outside_click_never_drops_hotbar() {
         let mut session = Harness::with_inventory();
         let world = session.0.world_mut();
-        let stack = Some(ItemStack {
-            item: world
-                .resource::<ClientContent>()
-                .0
-                .items
-                .id("base:stone")
-                .unwrap(),
-            count: 5,
-            durability: None,
-        });
+        let stack = Some(
+            ItemStack::builder()
+                .item(
+                    world
+                        .resource::<ClientContent>()
+                        .0
+                        .items
+                        .id("base:stone")
+                        .unwrap(),
+                )
+                .count(5)
+                .build(),
+        );
         let mut player = world.resource_mut::<ClientInventory>();
         player.inventory.hotbar[0] = stack;
         let mut authoritative = player.inventory.clone();
@@ -679,16 +815,15 @@ mod tests {
         let stone = items.id("base:stone").unwrap();
         let pick = items.id("base:stone-pickaxe").unwrap();
         let mut player = world.resource_mut::<ClientInventory>();
-        player.inventory.hotbar[0] = Some(ItemStack {
-            item: stone,
-            count: 17,
-            durability: None,
-        });
-        player.inventory.hotbar[1] = Some(ItemStack {
-            item: pick,
-            count: 1,
-            durability: Some(25),
-        });
+        player.inventory.hotbar[0] =
+            Some(ItemStack::builder().item(stone).count(17).build());
+        player.inventory.hotbar[1] = Some(
+            ItemStack::builder()
+                .item(pick)
+                .count(1)
+                .durability(Some(25))
+                .build(),
+        );
         session.0.update();
         let world = session.0.world_mut();
         let mut bar = world.query_filtered::<(&Slot, &Node, &BorderColor, Option<&Children>), Without<RelativeCursorPosition>>();

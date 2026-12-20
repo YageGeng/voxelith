@@ -1,0 +1,8 @@
+{
+  "code": "mushroom-bolete",
+  "hardness": 0.0,
+  "drops": [{"item": "bolete", "count": [1, 1], "chance": 1.0}],
+  "solid": false,
+  "shape": {"boxes": [[6, 0, 6, 10, 4, 10], [5, 4, 5, 11, 6, 11], [6, 6, 6, 10, 7, 10]]},
+  "textures": {"all": "block/mushroom_bolete"}
+}

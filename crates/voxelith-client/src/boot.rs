@@ -313,8 +313,15 @@ impl Handshake {
         // Publish both time and weather before the first gameplay update.
         commands.insert_resource(ClientClock::from(welcome));
         commands.insert_resource(ClientClimate::from(welcome));
+        // Public replicas carry names, so retain the local identity past the handshake.
+        commands.insert_resource(crate::vitals::LocalVitals {
+            name: self.hello.player_name.clone(),
+            meters: None,
+        });
         commands.insert_resource(motion);
         // Terrain and inventory share one negotiated registry, including colormaps.
+        // Cache the harvest ID only after negotiation has fixed the registry order.
+        commands.insert_resource(crate::interaction::RipeBush::from(&content));
         commands.insert_resource(ClientContent(content));
         Ok(())
     }

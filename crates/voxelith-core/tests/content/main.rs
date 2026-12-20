@@ -80,14 +80,16 @@ impl Fixtures {
 #[test]
 fn loads_base_pack() {
     let reg = Fixtures::base();
-    // Include both loose ground blocks in the ordered table.
-    assert_eq!(reg.len(), 41);
+    // Include both bush forms and the mushroom in the ordered table.
+    assert_eq!(reg.len(), 44);
     assert_eq!(
         reg.codes(),
         [
             "core:air",
             "base:andesite",
             "base:basalt",
+            "base:berry-bush-blueberry",
+            "base:berry-bush-blueberry-ripe",
             "base:bricks",
             "base:cobblestone",
             "base:granite",
@@ -103,6 +105,7 @@ fn loads_base_pack() {
             "base:log-pine",
             "base:loose-sticks",
             "base:loose-stones",
+            "base:mushroom-bolete",
             "base:planks",
             "base:sand",
             "base:sandstone",
@@ -366,8 +369,10 @@ fn corrupt_saved_chunk_rejected() {
             bits,
             words,
             0u8,
-            // Include the v5 item list so validation reaches the malformed palette.
+            // Include empty items, harvests and the hour to reach palette validation.
             0u8,
+            0u8,
+            0i64,
         ))
         .unwrap();
         assert!(matches!(
@@ -379,8 +384,10 @@ fn corrupt_saved_chunk_rejected() {
         0u8,
         "core:air",
         vec![(u16::MAX, voxelith_core::EnvOffset::default())],
-        // Keep the offset as the only malformed field in the v5 fixture.
+        // Keep the offset as the only malformed field in the timestamped v6 fixture.
         0u8,
+        0u8,
+        0i64,
     ))
     .unwrap();
     assert!(matches!(
@@ -389,7 +396,7 @@ fn corrupt_saved_chunk_rejected() {
     ));
 }
 
-/// A reordered item must retain wear, and removed codes must not erase other drops.
+/// Reordering keeps tool wear and food age, dropping only removed codes.
 #[test]
 fn saved_items_survive_content_reorder() {
     use voxelith_core::{ItemStack, SavedItem};
@@ -398,18 +405,27 @@ fn saved_items_survive_content_reorder() {
     let blocks = content.blocks.codes();
     let mut codes = content.items.codes();
     let mut chunk = Chunk::uniform(BlockId::AIR);
-    for (code, durability) in
-        [("base:stone-pickaxe", Some(17)), ("base:stick", None)]
-    {
-        chunk.items.push(SavedItem {
-            pos: glam::DVec3::Y,
-            stack: ItemStack {
-                item: content.items.id(code).unwrap(),
-                count: 1,
-                durability,
-            },
-            age: 4.,
-        });
+    for (code, durability, spoil) in [
+        ("base:stone-pickaxe", Some(17), None),
+        ("base:blueberry", None, Some(137)),
+        ("base:stick", None, None),
+    ] {
+        // Exercise both lifetime classes through code remapping.
+        chunk.items.push(
+            SavedItem::builder()
+                .pos(glam::DVec3::Y)
+                .stack(
+                    ItemStack::builder()
+                        .item(content.items.id(code).unwrap())
+                        .count(1)
+                        .durability(durability)
+                        .spoil(spoil)
+                        .build(),
+                )
+                .age(4.)
+                .keep_separate(spoil.is_some())
+                .build(),
+        );
     }
     let bytes = chunk.to_saved_bytes(&content);
     codes[blocks.len() - 1..].reverse();
@@ -418,8 +434,13 @@ fn saved_items_survive_content_reorder() {
     let item = reordered.items.id("base:stone-pickaxe").unwrap();
     assert_ne!(item, chunk.items[0].stack.item);
     chunk.items[0].stack.item = item;
+    // Both the saved berry and its decay product must follow the new IDs.
+    let berry = reordered.items.id("base:blueberry").unwrap();
+    chunk.items[1].stack.item = berry;
+    let food = reordered.items.def(berry).unwrap().food.unwrap();
+    assert_eq!(food.rots_into, reordered.items.id("base:rot").unwrap());
     let restored = Chunk::from_saved_bytes(&bytes, &reordered).unwrap();
-    assert_eq!(restored.items, chunk.items[..1]);
+    assert_eq!(restored.items, chunk.items[..2]);
 
     codes.push("test:missing".into());
     assert!(
@@ -739,7 +760,8 @@ fn item_and_block_codes_share_namespace() {
     assert_eq!(items.def(ItemId(3)).unwrap().block, Some(BlockId(3)));
     assert!(items.def(ItemId(0)).is_none());
     assert!(items.id("core:air").is_none());
-    assert_eq!(items.len(), content.blocks.len() - 1 + 6);
+    // The standalone suffix also contains two foods and their decay product.
+    assert_eq!(items.len(), content.blocks.len() - 1 + 9);
     for (id, block) in content.blocks.iter().skip(1) {
         let item = items.id(&block.code).unwrap();
         assert_eq!(items.def(item).unwrap().block, Some(id));
@@ -987,5 +1009,72 @@ fn base_recipes_load() {
                     Ingredient::Item(id(log)),
                     Ingredient::Tool(ToolKind::Axe)
                 ])));
+    }
+}
+
+/// An omitted product in a standalone pack must resolve outside its namespace.
+#[test]
+fn food_defaults_to_base_rot() {
+    let dir = Fixtures::crafting();
+    let base = dir.path().join("base");
+    std::fs::create_dir_all(base.join("items")).unwrap();
+    std::fs::create_dir(base.join("textures")).unwrap();
+    std::fs::write(base.join("pack.json"), r#"{"id":"base"}"#).unwrap();
+    std::fs::write(base.join("textures/rot.png"), []).unwrap();
+    std::fs::write(
+        base.join("items/rot.json"),
+        r#"{"code":"rot","texture":"rot"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("test/items/apple.json"),
+        r#"{"code":"apple","texture":"rock","food":{
+            "satiety":1,"category":"fruit","fresh_hours":1,"rot_hours":1
+        }}"#,
+    )
+    .unwrap();
+    let items = Content::load(dir.path()).unwrap().items;
+    let apple = items.def(items.id("test:apple").unwrap()).unwrap();
+    assert_eq!(apple.food.unwrap().rots_into, items.id("base:rot").unwrap());
+}
+
+/// Reject products that cannot represent a complete, nonperishable stack without wear.
+#[test]
+fn rejects_invalid_rot_products() {
+    for (product, limit, reason) in [
+        ("axe", 1, "tool"),
+        ("pear", 64, "food"),
+        ("compost", 64, "full stack"),
+    ] {
+        let dir = Fixtures::crafting();
+        let items = dir.path().join("test/items");
+        // Pear follows apple in registry order and itself has a valid product.
+        std::fs::write(
+            items.join("pear.json"),
+            r#"{"code":"pear","texture":"rock","food":{
+                "satiety":1,"category":"fruit","fresh_hours":1,"rot_hours":1,
+                "rots_into":"andesite"
+            }}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            items.join("compost.json"),
+            r#"{"code":"compost","texture":"rock","max_stack":63}"#,
+        )
+        .unwrap();
+        let apple = serde_json::json!({
+            "code": "apple", "texture": "rock", "max_stack": limit,
+            "food": {
+                "satiety": 1, "category": "fruit", "fresh_hours": 1,
+                "rot_hours": 1, "rots_into": product
+            }
+        });
+        std::fs::write(items.join("apple.json"), apple.to_string()).unwrap();
+        let error = Content::load(dir.path()).unwrap_err();
+        assert!(
+            matches!(error, ContentError::Invalid {path, reason: detail, ..}
+            if path == "food.rots_into" && detail.contains(reason)),
+            "{product}"
+        );
     }
 }

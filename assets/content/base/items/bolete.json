@@ -1,0 +1,10 @@
+{
+  "code": "bolete",
+  "texture": "item/bolete",
+  "food": {
+    "satiety": 120,
+    "category": "vegetable",
+    "fresh_hours": 48,
+    "rot_hours": 48
+  }
+}

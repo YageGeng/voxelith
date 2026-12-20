@@ -90,7 +90,7 @@ impl<'a> ColumnPass<'a> {
         }
     }
 
-    /// Share world-space grid ownership and border clipping between trees and loose items.
+    /// Share grid ownership and border clipping across trees, loose items and forage.
     pub(crate) fn jittered_sites(
         &self,
         spacing: i32,
@@ -343,6 +343,8 @@ mod tests {
     #[test]
     fn loose_items_deterministic_and_on_surface() {
         let mut grove = Grove::load();
+        // Isolate loose items so plants cannot change the reference diff.
+        grove.config.layers.forage = None;
         let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
             .unwrap()
             .blocks;
@@ -415,12 +417,137 @@ mod tests {
         }
     }
 
+    /// Compare complete columns with a loose-items-only reference at the same seed.
+    #[test]
+    fn bushes_and_mushrooms_deterministic_and_placed() {
+        let mut grove = Grove::load();
+        let forage = grove.config.layers.forage.unwrap();
+        // The ground is the last row of a chunk. Both plants and the entire
+        // canopy check belong to the next chunk, even if it began as sky.
+        let y = voxelith_core::SEA_LEVEL + CHUNK_SIZE - 1;
+        grove.surface.y = y;
+        let layer = ((y + 1) / CHUNK_SIZE).cast_unsigned() as usize;
+        let leaves = grove
+            .config
+            .trees
+            .species
+            .iter()
+            .map(|tree| tree.leaves)
+            .collect::<Vec<_>>();
+        for (temperature, forest) in [
+            (5., 0.2),
+            (20., 0.6),
+            (4., 0.4),
+            (21., 0.4),
+            (10., 0.19),
+            (10., 0.61),
+            (10., 1.),
+            (-12., 1.),
+        ] {
+            grove.surface.temperature = temperature;
+            grove.surface.forest = forest;
+            let world = grove.world(1);
+            let repeat = grove.world(1);
+            grove.config.layers.forage = None;
+            let reference = grove.world(1);
+            grove.config.layers.forage = Some(forage);
+
+            let grass = &grove.config.layers.grass;
+            let mut bushes = false;
+            let mut boletes = false;
+            for column in
+                [IVec2::NEG_ONE, IVec2::NEG_X, IVec2::NEG_Y, IVec2::ZERO]
+            {
+                let generated = world.generate_column(column);
+                assert!(generated == repeat.generate_column(column));
+                let before = reference.generate_column(column);
+                for i in 0..COLUMN_CELLS {
+                    let at = |dy| {
+                        generated[layer].get(LocalIndex::from_column(i, dy))
+                    };
+                    let id = at(0);
+                    let old = before[layer].get(LocalIndex::from_column(i, 0));
+                    if id == old {
+                        continue;
+                    }
+                    // A changed cell must have been empty even after loose items were placed.
+                    assert_eq!(old, BlockId::AIR);
+                    let ground = generated[layer - 1].get(
+                        LocalIndex::from_column(i, (CHUNK_SIZE - 1) as u8),
+                    );
+                    let grassy = grass.values().any(|&g| g == ground);
+                    if id == forage.blueberry {
+                        assert!(grassy && (5.0..=20.0).contains(&temperature));
+                        assert!((0.2..=0.6).contains(&forest));
+                        bushes = true;
+                    } else {
+                        assert_eq!(id, forage.bolete);
+                        assert!(
+                            forest >= 0.5
+                                && (grassy || grass.contains_key(&ground))
+                        );
+                        assert!((1..=12).any(|dy| leaves.contains(&at(dy))));
+                        boletes = true;
+                    }
+                }
+            }
+            assert_eq!(
+                bushes,
+                (5.0..=20.0).contains(&temperature)
+                    && (0.2..=0.6).contains(&forest)
+            );
+            if forest >= 1. && temperature > 0. {
+                assert!(boletes);
+            }
+        }
+    }
+
+    /// Hold candidate draws fixed while moving the canopy and blocking every target.
+    #[test]
+    fn forage_respects_canopy_limit_and_occupied_cells() {
+        let mut grove = Grove::load();
+        let loose = grove.config.layers.scatter.take().unwrap();
+        let layers = &grove.config.layers;
+        let forage = layers.forage.unwrap();
+        let (&soil, &grass) = layers.grass.iter().next().unwrap();
+        let leaf = grove.config.trees.species[0].leaves;
+        let world = grove.world(1);
+        let pass = ColumnPass::new(&world, IVec2::ZERO);
+        grove.surface.y = 0;
+        grove.surface.forest = 0.5;
+        let surfaces = [grove.surface; COLUMN_CELLS];
+        // Use bare soil to isolate mushrooms and grass to exercise both grids.
+        for (ground, distance, occupied, bush, mushroom) in [
+            (soil, 12, BlockId::AIR, false, true),
+            (soil, 13, BlockId::AIR, false, false),
+            (grass, 12, BlockId::AIR, true, true),
+            (grass, 12, loose.stones, false, false),
+            (grass, 12, loose.sticks, false, false),
+            (grass, 12, layers.fresh_water, false, false),
+            (layers.snow_layers[0], 12, BlockId::AIR, false, false),
+        ] {
+            let mut cells = vec![BlockId::AIR; CELL_COUNT];
+            let rows = cells.as_chunks_mut::<COLUMN_CELLS>().0;
+            rows[0].fill(ground);
+            rows[1].fill(occupied);
+            rows[1 + distance].fill(leaf);
+            pass.scatter(&surfaces, &mut cells);
+            let targets = &cells[COLUMN_CELLS..2 * COLUMN_CELLS];
+            assert_eq!(targets.contains(&forage.blueberry), bush);
+            assert_eq!(targets.contains(&forage.bolete), mushroom);
+            if occupied != BlockId::AIR {
+                assert!(targets.iter().all(|&id| id == occupied));
+            }
+        }
+    }
+
     /// Compare each half against a single world-space rendering, including negative coordinates.
     #[test]
     fn tree_parts_match_across_column_border() {
         let mut grove = Grove::load();
         // Isolate the tree rasterizer so the reference can still check every air cell.
         grove.config.layers.scatter = None;
+        grove.config.layers.forage = None;
         for seed in 0..32 {
             let world = grove.world(seed);
             let mut roots = grove.roots(&world);

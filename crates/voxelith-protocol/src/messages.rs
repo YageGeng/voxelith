@@ -5,8 +5,8 @@ use typed_builder::TypedBuilder;
 // The wire format needs only shared climate values, independent of terrain generation.
 use voxelith_climate::{CalendarConfig, ClimateGrid, GameTime};
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, COLUMN_CELLS, ChunkPos, ChunkStorage, GameMode,
-    Inventory, InventoryAction, ItemStack, LocalIndex,
+    Aabb, BlockId, BlockPos, BlockShape, COLUMN_CELLS, ChunkPos, ChunkStorage,
+    GameMode, Inventory, InventoryAction, ItemStack, LocalIndex,
 };
 
 #[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +15,34 @@ pub struct Hello {
     pub player_name: String,
     /// The server caps this request independently for each connection.
     pub view_radius: u32,
+}
+
+/// Share meters and the lethal cause without server-side hazard timers.
+#[derive(
+    Component, Deref, Clone, Copy, Debug, PartialEq, Serialize, Deserialize,
+)]
+pub struct ReplicatedVitals(pub voxelith_core::Vitals);
+
+/// Request a server-selected spawn only after death.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct Respawn;
+
+/// Notify only the hit player, independently of public meter updates.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct Hurt {
+    pub cause: voxelith_core::DamageCause,
+}
+
+/// Request berries at a cell without predicting the reward or replacement.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct Harvest {
+    pub pos: BlockPos,
 }
 
 /// Carry exactly the pose the server will apply on acceptance.
@@ -67,6 +95,12 @@ pub struct InventorySnapshot {
     Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
 )]
 pub struct MiningTarget(pub Option<BlockPos>);
+
+/// Hold a hotbar slot to eat or release it with None. The last input wins.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct UseItem(pub Option<u8>);
 
 #[derive(
     Message, Clone, Debug, PartialEq, Serialize, Deserialize, TypedBuilder,
@@ -236,6 +270,11 @@ pub struct PlayerPose {
 // Keep client physics, edit reach and server validation in the same f64 world frame.
 impl PlayerPose {
     pub const REACH: f64 = 8.;
+    // Infer sprinting from accepted batches using the same cadence and speeds as prediction.
+    pub const MOVEMENT_HZ: f64 = 60.;
+    pub const SPRINT_SPEED: f64 = 8.;
+    pub const WALK_SPEED: f64 = 4.3;
+    pub const GROUND_PROBE: f64 = 0.001;
     pub const FLY_SPEED: f64 = 10.;
     pub const MAX_SPEED: f64 = 2. * Self::FLY_SPEED;
     pub const MOVEMENT_SLACK: f64 = 1.;
@@ -257,6 +296,17 @@ impl PlayerPose {
             min: feet - extent,
             max: feet + extent + DVec3::Y * Self::HEIGHT,
         }
+    }
+
+    /// Apply the same exposed fluid surface to server breathing and client fog.
+    pub fn eye_underwater(&self, is_fluid: impl Fn(BlockPos) -> bool) -> bool {
+        let eye = self.eye();
+        let cell = eye.floor().as_ivec3();
+        // A second fluid cell above fills the gap over the exposed surface.
+        is_fluid(BlockPos(cell))
+            && (eye.y
+                < f64::from(cell.y) + f64::from(BlockShape::FLUID_SURFACE)
+                || is_fluid(BlockPos(cell + IVec3::Y)))
     }
 
     /// Locate the origin for targeting and reach checks.

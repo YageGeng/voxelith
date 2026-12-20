@@ -27,6 +27,10 @@
       "base:sand", "base:gravel"
     ]
   },
+  "forage": {
+    "blueberry": "base:berry-bush-blueberry",
+    "bolete": "base:mushroom-bolete"
+  },
   "beach": "base:sand",
   "lakebed": "base:gravel",
   "oceanbed": "base:sand",

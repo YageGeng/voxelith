@@ -4,8 +4,13 @@ use bevy::{
     prelude::*,
     window::{CursorGrabMode, CursorOptions},
 };
-use voxelith_core::{Aabb, BlockId, BlockPos, ItemId, Ray, RayHit};
-use voxelith_protocol::{MiningTarget, PlaceBlock, PlayerPose};
+use voxelith_core::{
+    Aabb, BlockId, BlockPos, Content, FoodDef, GameMode, ItemId, Ray, RayHit,
+    Vitals,
+};
+use voxelith_protocol::{
+    Harvest, MiningTarget, PlaceBlock, PlayerPose, UseItem,
+};
 
 use crate::{
     ClientContent, ClientInventory, ClientSet, boot::ClientState,
@@ -18,14 +23,16 @@ impl Plugin for InteractionPlugin {
     /// Target the current camera ray and use the slot selected this frame.
     fn build(&self, app: &mut App) {
         // Motion is sampled before Update. Predict placement before refreshing the HUD.
+        // Run even when death gates the input set so active holds send their stops.
         let interact = Pointer::interact
-            .in_set(ClientSet::Input)
-            .after(ClientInventory::hotkeys);
+            .after(ClientSet::Input)
+            .before(ClientSet::Present);
         app.init_resource::<MiningProgress>()
+            .init_resource::<EatingProgress>()
             .add_systems(OnEnter(ClientState::Playing), Cracks::spawn)
             .add_systems(
                 Update,
-                (interact, Cracks::show.in_set(ClientSet::Present))
+                (interact, (Cracks::show, EatingProgress::show).in_set(ClientSet::Present))
                     .run_if(in_state(ClientState::Playing)),
             )
             // A failed session no longer has gameplay systems to release the cursor.
@@ -202,16 +209,108 @@ impl Cracks {
     }
 }
 
-/// Route v5 pointer actions through their separate ordered channels.
+/// Track only the locally predicted hold, never consume a stack before the server does.
+#[derive(Resource, Default)]
+pub(crate) struct EatingProgress {
+    held: Option<(u8, ItemId)>,
+    elapsed: f32,
+}
+
+#[derive(Component)]
+struct EatingRing;
+
+impl EatingProgress {
+    /// Position the ring above slot children, which are rebuilt on inventory corrections.
+    pub(crate) fn spawn(bar: &mut ChildSpawnerCommands<'_>) {
+        bar.spawn((
+            EatingRing,
+            ZIndex(1),
+            BorderGradient::default(),
+            Node {
+                position_type: PositionType::Absolute,
+                display: Display::None,
+                width: px(crate::ui::Slot::SIZE),
+                height: px(crate::ui::Slot::SIZE),
+                border: UiRect::all(px(3)),
+                border_radius: BorderRadius::MAX,
+                ..default()
+            },
+        ));
+    }
+
+    /// Move a hard conic color stop clockwise as the current bite progresses.
+    fn show(
+        progress: Res<'_, Self>,
+        ring: Single<
+            '_,
+            '_,
+            (&mut Node, &mut BorderGradient),
+            With<EatingRing>,
+        >,
+    ) {
+        use crate::ui::Slot;
+        let (mut ring, mut border) = ring.into_inner();
+        let Some((index, _)) = progress.held else {
+            if ring.display != Display::None {
+                ring.display = Display::None;
+            }
+            return;
+        };
+        // Only the gradient animates between changes to the active slot.
+        let left = px(f32::from(index) * (Slot::SIZE + Slot::GAP));
+        if ring.display != Display::Flex || ring.left != left {
+            ring.display = Display::Flex;
+            ring.left = left;
+        }
+        let angle = std::f32::consts::TAU * progress.elapsed
+            / FoodDef::BITE_DURATION.as_secs_f32();
+        *border = ConicGradient::new(
+            UiPosition::CENTER,
+            vec![
+                AngularColorStop::new(Color::WHITE, 0.),
+                AngularColorStop::new(Color::WHITE, angle),
+                AngularColorStop::new(Color::srgba(0., 0., 0., 0.6), angle),
+                AngularColorStop::new(
+                    Color::srgba(0., 0., 0., 0.6),
+                    std::f32::consts::TAU,
+                ),
+            ],
+        )
+        .into();
+    }
+}
+
+/// Cache the negotiated harvest target, absent in packs without blueberries.
+#[derive(Resource)]
+pub(crate) struct RipeBush(Option<BlockId>);
+
+impl RipeBush {
+    const CODE: &str = "base:berry-bush-blueberry-ripe";
+}
+
+impl From<&Content> for RipeBush {
+    /// Resolve the block once per handshake, after applying the server's block order.
+    fn from(content: &Content) -> Self {
+        Self(content.blocks.id(Self::CODE))
+    }
+}
+
+/// Route v6 pointer actions through their separate ordered channels.
 #[derive(SystemParam)]
 struct InteractionMessages<'w, 's> {
     // Resolve the held stack after keyboard input and owner corrections.
     player: ResMut<'w, ClientInventory>,
     content: Res<'w, ClientContent>,
+    ripe: Res<'w, RipeBush>,
     previous: Local<'s, MiningInput>,
     progress: ResMut<'w, MiningProgress>,
     time: Res<'w, Time>,
     edits: MessageWriter<'w, PlaceBlock>,
+    // Food holds are independent of the mining target and can start on a miss.
+    local: Res<'w, crate::vitals::LocalVitals>,
+    eating: ResMut<'w, EatingProgress>,
+    uses: MessageWriter<'w, UseItem>,
+    harvests: MessageWriter<'w, Harvest>,
     // Starts and cancellations must share the same ordered channel.
     targets: MessageWriter<'w, MiningTarget>,
 }
@@ -289,7 +388,11 @@ impl Pointer<'_, '_> {
         screen: Res<'_, crate::InventoryScreen>,
     ) {
         // Cancel mining on open and consume the closing frame before normal capture resumes.
-        if screen.open || screen.just_closed {
+        if screen.open
+            || screen.just_closed
+            || interaction.local.dead().is_some()
+        {
+            interaction.hold(true);
             interaction.mine(None, &terrain);
             return;
         }
@@ -302,9 +405,16 @@ impl Pointer<'_, '_> {
         );
         if let Some(hit) = hit {
             interaction.progress.bounds = outline.draw(hit, &terrain);
-            if captured && pointer.buttons.just_pressed(MouseButton::Right) {
-                interaction.place(hit, &motion.pose, &terrain);
-            }
+        }
+        // Route only a new press. A harvest must never turn into eating as the bush changes.
+        let buttons = &pointer.buttons;
+        let held = buttons.pressed(MouseButton::Right);
+        // End the previous hold even if a release and a new press share one frame.
+        interaction.hold(
+            !captured || !held || buttons.just_released(MouseButton::Right),
+        );
+        if captured && buttons.just_pressed(MouseButton::Right) {
+            interaction.right_click(hit, &motion.pose, &terrain, held);
         }
         let target = hit
             .filter(|_| captured && pointer.buttons.pressed(MouseButton::Left))
@@ -315,6 +425,70 @@ impl Pointer<'_, '_> {
 }
 
 impl InteractionMessages<'_, '_> {
+    /// Resolve a ripe target before either held-item action, including empty hands.
+    fn right_click(
+        &mut self,
+        hit: Option<RayHit>,
+        pose: &PlayerPose,
+        terrain: &TerrainQuery<'_>,
+        held: bool,
+    ) {
+        let content = &self.content.0;
+        if let Some(hit) = hit
+            && let Some(id) = terrain.block(hit.pos)
+            && Some(id) == self.ripe.0
+        {
+            self.harvests.write(Harvest { pos: hit.pos });
+            return;
+        }
+        let bar = &self.player.inventory;
+        let Some(stack) = bar.selected_stack() else {
+            return;
+        };
+        let Some(def) = content.items.def(stack.item) else {
+            return;
+        };
+        if let Some(hit) = hit
+            && def.block.is_some()
+        {
+            self.place(hit, pose, terrain);
+        } else if held && def.food.is_some() && self.can_eat() {
+            // Short clicks still harvest or place but cannot complete a bite.
+            self.eating.held = Some((bar.selected, stack.item));
+            self.eating.elapsed = 0.;
+            self.uses.write(UseItem(Some(bar.selected)));
+        }
+    }
+
+    /// Suppress prediction for full survival players while still allowing creative eating.
+    fn can_eat(&self) -> bool {
+        self.player.mode == GameMode::Creative
+            || self
+                .local
+                .meters
+                .is_none_or(|v| v.satiety < Vitals::MAX_SATIETY)
+    }
+
+    /// The server repeats bites until cancellation. Only cycle the local ring in between.
+    fn hold(&mut self, released: bool) {
+        let Some((slot, item)) = self.eating.held else {
+            return;
+        };
+        let bar = &self.player.inventory;
+        if released
+            || bar.selected != slot
+            || bar.selected_stack().is_none_or(|s| s.item != item)
+            || !self.can_eat()
+        {
+            self.eating.held = None;
+            self.uses.write(UseItem(None));
+        } else {
+            self.eating.elapsed = (self.eating.elapsed
+                + self.time.delta_secs())
+                % FoodDef::BITE_DURATION.as_secs_f32();
+        }
+    }
+
     /// Predict only a reachable placement and never mutate the authoritative terrain mirror.
     fn place(
         &mut self,
@@ -372,6 +546,164 @@ mod tests {
     use super::*;
     use voxelith_core::{ItemStack, ShapeBox};
 
+    /// Route a single press once, then cancel food on slot changes and releases.
+    #[test]
+    fn right_click_priority() {
+        use crate::tests::Harness;
+        use bevy::ecs::system::SystemState;
+        use voxelith_core::{ChunkPos, Face};
+        let mut session = Harness::bundled(None);
+        let ripe = session.0.world().resource::<RipeBush>().0.unwrap();
+        session.block(ChunkPos(IVec3::ZERO), ripe);
+        let stone = session
+            .0
+            .world()
+            .resource::<ClientContent>()
+            .0
+            .blocks
+            .id("base:granite")
+            .unwrap();
+        // Supply a real non-replaceable neighbor for the placement branch.
+        session
+            .0
+            .world_mut()
+            .write_message(voxelith_protocol::BlockBatch {
+                chunk: ChunkPos(IVec3::ZERO),
+                changes: vec![(voxelith_core::LocalIndex::new(4, 4, 5), stone)],
+            });
+        session.0.update();
+        let world = session.0.world_mut();
+        world.init_resource::<MiningProgress>();
+        world.init_resource::<EatingProgress>();
+        let mut state = SystemState::<(
+            InteractionMessages<'_, '_>,
+            TerrainQuery<'_>,
+        )>::new(world);
+        let (mut input, terrain) = state.get_mut(world).unwrap();
+        let pos = BlockPos(IVec3::new(3, 4, 5));
+        let pose = PlayerPose {
+            position: pos.0.as_dvec3() + DVec3::Z * 3.,
+            yaw: 0.,
+            pitch: 0.,
+        };
+        let bush = RayHit {
+            pos,
+            face: Face::Up,
+        };
+        let other = RayHit {
+            pos: BlockPos(pos.0 + IVec3::X),
+            face: Face::Up,
+        };
+        for (index, code) in ["base:planks", "base:blueberry", "base:blueberry"]
+            .into_iter()
+            .enumerate()
+        {
+            let item = input.content.0.items.id(code).unwrap();
+            input.player.inventory.hotbar[index] =
+                Some(ItemStack::builder().item(item).count(2).build());
+        }
+        assert_eq!(terrain.block(other.pos), Some(stone));
+        input.right_click(Some(bush), &pose, &terrain, false);
+        input.right_click(Some(other), &pose, &terrain, false);
+        input.player.inventory.selected = 1;
+        input.right_click(Some(bush), &pose, &terrain, true);
+        input.right_click(Some(other), &pose, &terrain, false);
+        assert!(input.eating.held.is_none());
+        input.right_click(Some(other), &pose, &terrain, true);
+        input.player.inventory.selected = 2;
+        input.hold(false);
+        input.right_click(None, &pose, &terrain, true);
+        input.hold(true);
+        assert_eq!(
+            world
+                .resource_mut::<Messages<Harvest>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            [Harvest { pos }; 2]
+        );
+        assert_eq!(
+            world
+                .resource_mut::<Messages<PlaceBlock>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            [PlaceBlock {
+                pos: BlockPos(other.pos.0 + IVec3::Y),
+                slot: 0
+            }]
+        );
+        assert_eq!(
+            world
+                .resource_mut::<Messages<UseItem>>()
+                .drain()
+                .map(|m| m.0)
+                .collect::<Vec<_>>(),
+            [Some(1), None, Some(2), None]
+        );
+    }
+
+    /// Repeated bites advance only the local ring until a single release stops the server.
+    #[test]
+    fn continuous_eating_sends_only_edges() {
+        use crate::tests::Harness;
+        use bevy::ecs::system::SystemState;
+        let mut session = Harness::bundled(None);
+        session.0.update();
+        let world = session.0.world_mut();
+        world.init_resource::<MiningProgress>();
+        world.init_resource::<EatingProgress>();
+        world
+            .resource_mut::<Time>()
+            .advance_by(FoodDef::BITE_DURATION / 4);
+        let mut state = SystemState::<(
+            InteractionMessages<'_, '_>,
+            TerrainQuery<'_>,
+        )>::new(world);
+        let (mut input, terrain) = state.get_mut(world).unwrap();
+        let item = input.content.0.items.id("base:blueberry").unwrap();
+        input.player.inventory.hotbar[0] =
+            ItemStack::fresh(item, 5, &input.content.0);
+        input.right_click(None, &Harness::POSE, &terrain, true);
+        for frame in 1..=13u8 {
+            input.hold(false);
+            let expected = FoodDef::BITE_DURATION.as_secs_f32()
+                * f32::from(frame % 4)
+                / 4.;
+            assert!((input.eating.elapsed - expected).abs() < f32::EPSILON);
+        }
+        input.hold(true);
+        input.hold(true);
+        assert_eq!(
+            world
+                .resource_mut::<Messages<UseItem>>()
+                .drain()
+                .map(|m| m.0)
+                .collect::<Vec<_>>(),
+            [Some(0), None]
+        );
+    }
+
+    /// Advancing a bite should repaint the gradient without invalidating slot layout.
+    #[test]
+    fn eating_animation_keeps_layout_clean() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let ring = world
+            .spawn((EatingRing, Node::default(), BorderGradient::default()))
+            .id();
+        world.insert_resource(EatingProgress {
+            held: Some((2, ItemId(1))),
+            elapsed: 0.,
+        });
+        world.run_system_once(EatingProgress::show).unwrap();
+        assert_eq!(world.get::<Node>(ring).unwrap().display, Display::Flex);
+        world.clear_trackers();
+        world.resource_mut::<EatingProgress>().elapsed = 0.5;
+        world.run_system_once(EatingProgress::show).unwrap();
+        let ring = world.entity(ring);
+        assert!(!ring.get_ref::<Node>().unwrap().is_changed());
+        assert!(ring.get_ref::<BorderGradient>().unwrap().is_changed());
+    }
+
     /// Exercise real hold transitions as well as the boundaries of the displayed stage.
     #[test]
     fn crack_stage_follows_local_formula() {
@@ -386,6 +718,7 @@ mod tests {
         session.0.update();
         let world = session.0.world_mut();
         world.init_resource::<MiningProgress>();
+        world.init_resource::<EatingProgress>();
         let mut state = SystemState::<(
             InteractionMessages<'_, '_>,
             TerrainQuery<'_>,
@@ -394,11 +727,12 @@ mod tests {
         let target = Some(BlockPos(IVec3::new(3, 4, 5)));
         input.mine(target, &terrain);
         assert_eq!(input.progress.stage(), None);
-        let pick = ItemStack {
-            item: input.content.0.items.id("base:stone-pickaxe").unwrap(),
-            count: 1,
-            durability: Some(100),
-        };
+        // Use stack defaults so non-food fixtures carry no spoilage.
+        let pick = ItemStack::builder()
+            .item(input.content.0.items.id("base:stone-pickaxe").unwrap())
+            .count(1)
+            .durability(Some(100))
+            .build();
         // A held-stack change must restart the same target even without a new press.
         input.player.inventory.hotbar[0] = Some(pick);
         input.player.inventory.hotbar[1] = Some(pick);
@@ -436,16 +770,15 @@ mod tests {
         session.0.update();
         let world = session.0.world_mut();
         world.init_resource::<MiningProgress>();
+        world.init_resource::<EatingProgress>();
         let pos = BlockPos(IVec3::new(3, 4, 5));
         world
             .run_system_once(
                 move |mut input: InteractionMessages<'_, '_>,
                       terrain: TerrainQuery<'_>| {
-                    let stack = Some(ItemStack {
-                        item: ItemId(1),
-                        count: 1,
-                        durability: None,
-                    });
+                    let stack = Some(
+                        ItemStack::builder().item(ItemId(1)).count(1).build(),
+                    );
                     input.player.inventory.hotbar[0] = stack;
                     input.player.inventory.hotbar[4] = stack;
                     input.player.inventory.selected = 4;
@@ -495,17 +828,19 @@ mod tests {
         session.0.update();
         let world = session.0.world_mut();
         world.init_resource::<MiningProgress>();
+        world.init_resource::<EatingProgress>();
         let mut state = SystemState::<(
             InteractionMessages<'_, '_>,
             TerrainQuery<'_>,
         )>::new(world);
         let (mut input, terrain) = state.get_mut(world).unwrap();
         let target = Some(BlockPos(IVec3::new(3, 4, 5)));
-        input.player.inventory.hotbar[0] = Some(ItemStack {
-            item: input.content.0.items.id("base:planks").unwrap(),
-            count: 1,
-            durability: None,
-        });
+        input.player.inventory.hotbar[0] = Some(
+            ItemStack::builder()
+                .item(input.content.0.items.id("base:planks").unwrap())
+                .count(1)
+                .build(),
+        );
         input.mine(target, &terrain);
         input.progress.elapsed = 1.;
         input.player.inventory.hotbar[0].as_mut().unwrap().count += 1;

@@ -5,11 +5,15 @@ use bevy::{
 };
 use bevy_replicon::prelude::*;
 use voxelith_protocol::{
-    Hello, PROTOCOL_VERSION, PlayerName, PlayerPose, Rejected, Welcome,
+    Hello, PROTOCOL_VERSION, PlayerName, PlayerPose, Rejected,
+    ReplicatedVitals, Welcome,
 };
 
 use crate::{
-    PlayerInventory, PlayerSave, ServerConfig, WorldClock, WorldSave,
+    PlayerInventory, PlayerSave, PlayerVitals, ServerConfig, WorldClock,
+    WorldSave,
+    environment::Environment,
+    items::Spoilage,
     save::{ModeOverride, SaveQueue, SavedPlayer},
     streaming::Interest,
     world::Registry,
@@ -20,6 +24,8 @@ use crate::{
 pub(crate) struct Session {
     pub player: Entity,
     pub last_move: Option<Duration>,
+    // Track accepted samples separately because a burst can span multiple server ticks.
+    pub horizontal_motion: Option<(f64, Duration, u32)>,
 }
 
 #[derive(SystemParam)]
@@ -35,6 +41,8 @@ pub(crate) struct Admission<'w> {
     config: Res<'w, ServerConfig>,
     clock: Res<'w, WorldClock>,
     registry: Res<'w, Registry>,
+    // Admission can precede the first published climate grid.
+    environment: Res<'w, Environment>,
     // Read the same identity as movement and interest clipping.
     save: Res<'w, WorldSave>,
 }
@@ -55,15 +63,17 @@ impl Admission<'_> {
         pending
             .resume(&hello.player_name)
             .map(|saved| {
-                saved.unwrap_or_else(|| PlayerSave {
-                    inventory: default(),
-                    game_mode: None,
-                    pose: PlayerPose {
-                        // Returning players keep their saved pose.
-                        position: self.save.spawn(),
-                        yaw: 0.,
-                        pitch: 0.,
-                    },
+                // Only first-time players receive fresh vitals at the world spawn.
+                saved.unwrap_or_else(|| {
+                    PlayerSave::builder()
+                        .inventory(default())
+                        .last_spoil_hour(self.clock.time().whole_hours())
+                        .pose(PlayerPose {
+                            position: self.save.spawn(),
+                            yaw: 0.,
+                            pitch: 0.,
+                        })
+                        .build()
                 })
             })
             .map_err(|err| {
@@ -109,16 +119,27 @@ impl Session {
             let mode = saved.game_mode.unwrap_or(admission.save.game_mode);
             let pose = saved.pose;
             // Defer the initial private state until all same-tick inputs have run.
-            let inventory = PlayerInventory::builder()
+            let mut inventory = PlayerInventory::builder()
                 .inventory(saved.inventory.resolve(&admission.registry.0))
                 .mode(mode)
                 .build();
+            // Resolve saved item codes before aging and flush only the final inventory.
+            let time = admission.clock.time();
+            Spoilage::new(&admission.environment, time, &admission.registry.0)
+                .inventory(
+                    &mut inventory,
+                    pose.position,
+                    time.whole_hours().saturating_sub(saved.last_spoil_hour),
+                );
             let player = commands
                 .spawn((
                     Replicated,
                     PlayerName(hello.player_name.clone()),
                     pose,
                     inventory,
+                    // Replicate meters immediately, without publishing the fall peak.
+                    PlayerVitals::from(saved.vitals),
+                    ReplicatedVitals(saved.vitals),
                 ))
                 .id();
             if saved.game_mode.is_some() {
@@ -131,6 +152,7 @@ impl Session {
                 Self {
                     player,
                     last_move: None,
+                    horizontal_motion: None,
                 },
                 Interest::builder().radius(view_radius).build(),
             ));

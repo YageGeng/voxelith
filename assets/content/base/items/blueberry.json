@@ -1,0 +1,11 @@
+{
+  "code": "blueberry",
+  "texture": "item/blueberry",
+  "food": {
+    "satiety": 100,
+    "category": "fruit",
+    "fresh_hours": 72,
+    "rot_hours": 48,
+    "rots_into": "rot"
+  }
+}

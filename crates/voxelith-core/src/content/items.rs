@@ -2,6 +2,7 @@
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
@@ -31,6 +32,80 @@ pub struct ToolDef {
     pub durability: u16,
 }
 
+/// Nutritional groups are descriptive only until diet rules are introduced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FoodCategory {
+    Fruit,
+    Vegetable,
+    Grain,
+    Protein,
+    Dairy,
+}
+
+/// Resolve the decay product once, before any stacks enter simulation.
+#[derive(Debug, Clone, Copy, TypedBuilder)]
+pub struct FoodDef {
+    pub satiety: f32,
+    pub category: FoodCategory,
+    pub fresh_hours: f32,
+    pub rot_hours: f32,
+    pub rots_into: ItemId,
+}
+
+impl FoodDef {
+    // Omitted products always use the base pack, even for third-party foods.
+    const DEFAULT_PRODUCT: &str = "base:rot";
+    /// Shared duration of one uninterrupted bite on the server and HUD.
+    pub const BITE_DURATION: Duration = Duration::from_millis(1500);
+}
+
+#[derive(Deserialize, TypedBuilder)]
+#[serde(deny_unknown_fields)]
+struct FoodFile {
+    satiety: f32,
+    category: FoodCategory,
+    fresh_hours: f32,
+    rot_hours: f32,
+    #[builder(default)]
+    rots_into: Option<String>,
+}
+
+impl FoodFile {
+    /// Validate the decay curve and link even forward or cross-pack references.
+    fn resolve(
+        &self,
+        items: &ItemRegistry,
+        pack: &str,
+        file: &Path,
+    ) -> Result<FoodDef, ContentError> {
+        for (key, value) in [
+            ("food.satiety", self.satiety),
+            ("food.fresh_hours", self.fresh_hours),
+            ("food.rot_hours", self.rot_hours),
+        ] {
+            if !value.is_finite() || value < 0. {
+                return Err(ContentError::invalid(
+                    file,
+                    key,
+                    "expected a finite nonnegative value",
+                ));
+            }
+        }
+        let product = self
+            .rots_into
+            .as_deref()
+            .unwrap_or(FoodDef::DEFAULT_PRODUCT);
+        Ok(FoodDef::builder()
+            .satiety(self.satiety)
+            .category(self.category)
+            .fresh_hours(self.fresh_hours)
+            .rot_hours(self.rot_hours)
+            .rots_into(items.resolve(file, "food.rots_into", pack, product)?)
+            .build())
+    }
+}
+
 #[derive(Debug, Clone, TypedBuilder)]
 pub struct ItemDef {
     pub code: String,
@@ -39,6 +114,8 @@ pub struct ItemDef {
     pub max_stack: u16,
     #[builder(default)]
     pub tool: Option<ToolDef>,
+    #[builder(default)]
+    pub food: Option<FoodDef>,
     #[builder(default, setter(strip_option))]
     pub block: Option<BlockId>,
     #[builder(default)]
@@ -54,6 +131,8 @@ struct ItemFile {
     max_stack: Option<u16>,
     #[builder(default)]
     tool: Option<ToolDef>,
+    #[builder(default)]
+    food: Option<FoodFile>,
     #[serde(default)]
     temporary: bool,
 }
@@ -66,6 +145,9 @@ pub struct DropEntry {
     /// Resolve full tool wear once so even uncollected drops are complete stacks.
     #[builder(default)]
     pub durability: Option<u16>,
+    /// Drop rolls have no registry, so remember which stacks start fresh.
+    #[builder(default)]
+    pub perishable: bool,
 }
 
 #[derive(Deserialize)]
@@ -128,13 +210,14 @@ impl PendingBlock {
                 namespace,
                 &drop.item,
             )?;
-            let tool = items.def(item).expect("resolved drop item").tool;
+            let def = items.def(item).expect("resolved drop item");
             self.def.drops.push(
                 DropEntry::builder()
                     .item(item)
                     .count(min..=max)
                     .chance(drop.chance)
-                    .durability(tool.map(|tool| tool.durability))
+                    .durability(def.tool.map(|tool| tool.durability))
+                    .perishable(def.food.is_some())
                     .build(),
             );
         }
@@ -190,6 +273,18 @@ impl ItemRegistry {
             return Err(ContentError::InvalidRegistry(
                 "missing block items".into(),
             ));
+        }
+        // A decay product may follow its food in the negotiated item order.
+        for def in &mut items.defs {
+            if let Some(food) = &mut def.food {
+                let product = &self
+                    .def(food.rots_into)
+                    .expect("resolved decay product")
+                    .code;
+                food.rots_into = *items.ids.get(product).ok_or_else(|| {
+                    ContentError::MissingItems(vec![product.clone()])
+                })?;
+            }
         }
         Ok(items)
     }
@@ -291,13 +386,47 @@ impl ContentLoader {
         let mut standalone = Vec::new();
         for pack in packs {
             for file in pack.json_files("items", true)? {
-                let raw: ItemFile = PackLoader::read_json(&file)?;
-                standalone.push((raw.resolve(pack, &file)?, file));
+                let mut raw: ItemFile = PackLoader::read_json(&file)?;
+                // Food references can only be linked once all standalone IDs exist.
+                let food = raw.food.take();
+                standalone.push((
+                    raw.resolve(pack, &file)?,
+                    file,
+                    food,
+                    &pack.id,
+                ));
             }
         }
         standalone.sort_by(|a, b| a.0.code.cmp(&b.0.code));
-        for (def, file) in standalone {
+        let mut pending = Vec::new();
+        for (def, file, food, pack) in standalone {
+            let index = items.defs.len();
             items.insert(&file, |_| def)?;
+            if let Some(food) = food {
+                pending.push((index, file, food, pack));
+            }
+        }
+        for (index, file, food, pack) in &pending {
+            let resolved = food.resolve(&items, pack, file)?;
+            items.defs.get_mut(*index).expect("inserted food").food =
+                Some(resolved);
+        }
+        // Check after linking every food so forward references cannot hide a
+        // perishable product. Conversion replaces a whole stack without wear.
+        for (index, file, _, _) in pending {
+            let source = items.defs.get(index).expect("inserted food");
+            let food = source.food.expect("linked food");
+            let product = items.def(food.rots_into).expect("linked product");
+            let reason = if product.tool.is_some() {
+                "rot product cannot be a tool"
+            } else if product.food.is_some() {
+                "rot product cannot be food"
+            } else if product.max_stack < source.max_stack {
+                "rot product must hold a full stack of the source food"
+            } else {
+                continue;
+            };
+            return Err(ContentError::invalid(&file, "food.rots_into", reason));
         }
         Ok(items)
     }

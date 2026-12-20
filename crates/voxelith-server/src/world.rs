@@ -15,7 +15,7 @@ use voxelith_worldgen::ColumnEnvironment;
 use crate::{
     ItemBody, ServerError, WorldClock, WorldSave,
     environment::{Environment, Simulation},
-    items::{ItemSnapshots, LiveItem},
+    items::{ItemSnapshots, LiveItem, Spoilage},
     save::SaveQueue,
     streaming::Interest,
 };
@@ -302,6 +302,7 @@ impl ColumnLoader {
         mut chunks: ResMut<'_, ChunkMap>,
         queue: Res<'_, SaveQueue>,
         mut environment: ResMut<'_, Environment>,
+        (clock, registry): (Res<'_, WorldClock>, Res<'_, Registry>),
     ) {
         let Self {
             tasks,
@@ -326,6 +327,8 @@ impl ColumnLoader {
             if let Some(climate) = climate {
                 climates.insert(column, climate);
             }
+            // Sample at publication because the worker may have crossed an hour.
+            let decay = Spoilage::new(&environment, clock.time(), &registry.0);
             for (pos, result) in ChunkPos::column_layers(column).zip(results) {
                 // Only live chunks can be edited or queued. This is the sole job
                 // for this column and it skipped all live layers, so a pin can
@@ -336,6 +339,7 @@ impl ColumnLoader {
                         // The writer may have acknowledged a pin while loading.
                         chunk.dirty |= queue.is_pending(pos);
                         // Pinned and disk snapshots share a single publication path.
+                        decay.chunk(&mut chunk);
                         for item in &chunk.items {
                             ItemBody::restore(&mut commands, item);
                         }
@@ -398,6 +402,8 @@ mod tests {
                 Session {
                     player,
                     last_move: None,
+                    // No validated samples yet.
+                    horizontal_motion: None,
                 },
                 Interest::builder().radius(3).build(),
             ));

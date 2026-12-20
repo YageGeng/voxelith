@@ -30,7 +30,7 @@ impl ItemContext<'_> {
             let costs = recipe.shape.costs(&self.content.items, &grid)?;
             let (item, count) = recipe.output;
             Some(Craft {
-                output: self.fresh(item, count)?,
+                output: ItemStack::fresh(item, count, self.content)?,
                 costs,
             })
         })

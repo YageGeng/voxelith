@@ -1,0 +1,328 @@
+use bevy::{math::DVec3, prelude::*};
+use voxelith_climate::{ClimateClock, GameTime};
+use voxelith_core::{
+    BlockPos, DamageCause, FoodDef, GameMode, InventoryAction, ItemStack,
+    LocalIndex, Vitals,
+};
+use voxelith_protocol::*;
+use voxelith_server::{DropSpawn, WorldClock, WorldSave};
+
+use super::harness::Harness;
+
+impl Harness {
+    /// Put two berries in the selected slot with a known hunger deficit.
+    fn berries(spoil: u32) -> Self {
+        let mut h = Self::playing(1);
+        h.survival().vitals.satiety = 500.;
+        let item = h
+            .content
+            .items
+            .id("base:blueberry")
+            .expect("berry definition");
+        h.player(0).inventory.hotbar[0] = Some(
+            ItemStack::builder()
+                .item(item)
+                .count(2)
+                .spoil(Some(spoil))
+                .build(),
+        );
+        h
+    }
+
+    /// Persist a real departure before changing the world time on disk.
+    fn offline(mut self, hours: f64) -> Self {
+        let time = self.server.world().resource::<WorldClock>().time();
+        self.clients.clear();
+        self.pump_until(
+            |h| h.save.0.world_dir.join("players/Player0.json").is_file(),
+            300,
+        );
+        let saved = self
+            .server
+            .world()
+            .resource::<WorldSave>()
+            .load_player("Player0")
+            .expect("read player save")
+            .expect("departure saved");
+        assert_eq!(saved.last_spoil_hour, time.whole_hours());
+        self.reopen_at(time.total_hours + hours)
+    }
+}
+
+/// One transport frame precedes exactly thirty fixed ticks and one private update.
+#[test]
+fn eating_takes_1_5_s_and_adds_satiety() {
+    let mut h = Harness::berries(0);
+    h.send(0, UseItem(None));
+    h.send(0, UseItem(Some(0)));
+    h.pump(30);
+    assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 2);
+    assert_eq!(h.received::<InventorySnapshot>(0).len(), 1);
+    h.pump(1);
+    assert!((h.survival().vitals.satiety - (600. - 31. * 0.025)).abs() < 0.001);
+    assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 1);
+    h.pump(3);
+    assert_eq!(h.received::<InventorySnapshot>(0).len(), 2);
+    assert_eq!(
+        h.received::<InventorySnapshot>(0)[1].inventory.hotbar[0]
+            .unwrap()
+            .count,
+        1
+    );
+
+    // Creative mode consumes food without restoring a deficit or requiring one.
+    h.player(0).mode = GameMode::Creative;
+    let before = h.survival().vitals.satiety;
+    h.player(0).inventory.hotbar[0].as_mut().unwrap().count = 2;
+    h.send(0, UseItem(Some(0)));
+    h.pump(31);
+    assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 1);
+    assert_eq!(h.survival().vitals.satiety.to_bits(), before.to_bits());
+    h.survival().vitals.satiety = Vitals::MAX_SATIETY;
+    h.send(0, UseItem(Some(0)));
+    h.pump(31);
+    assert!(h.player(0).inventory.hotbar[0].is_none());
+    assert_eq!(
+        h.survival().vitals.satiety.to_bits(),
+        Vitals::MAX_SATIETY.to_bits()
+    );
+}
+
+/// A single press lasts until the selected food runs out.
+#[test]
+fn one_hold_eats_successive_bites() {
+    let mut h = Harness::berries(0);
+    h.player(0).inventory.hotbar[0].as_mut().unwrap().count = 3;
+    h.send(0, UseItem(Some(0)));
+    let bite = Harness::ticks(FoodDef::BITE_DURATION);
+    h.pump(1 + bite);
+    assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 2);
+    h.pump(bite);
+    assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 1);
+    h.pump(bite);
+    assert!(h.player(0).inventory.hotbar[0].is_none());
+    assert!((h.survival().vitals.satiety - (800. - 91. * 0.025)).abs() < 0.001);
+}
+
+/// Retransmitting a hold must neither reset progress nor override a later release.
+#[test]
+fn repeated_hold_keeps_progress_until_release() {
+    let mut h = Harness::berries(0);
+    let bite = Harness::ticks(FoodDef::BITE_DURATION);
+    for _ in 0..bite {
+        h.send(0, UseItem(Some(0)));
+        h.pump(1);
+    }
+    h.send(0, UseItem(None));
+    h.pump(1);
+    assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 1);
+    h.pump(bite);
+    assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 1);
+}
+
+/// Switching between identical stacks still cancels the first attempt.
+#[test]
+fn eating_cancelled_when_slot_changes() {
+    let mut h = Harness::berries(0);
+    let berries = h.player(0).inventory.hotbar[0];
+    h.player(0).inventory.hotbar[1] = berries;
+    h.send(0, UseItem(Some(0)));
+    h.pump(20);
+    h.send(
+        0,
+        InventoryRequest {
+            seq: 1,
+            action: InventoryAction::Select(1),
+        },
+    );
+    h.pump(20);
+    assert_eq!(h.player(0).inventory.hotbar[..2], [berries; 2]);
+    h.send(0, UseItem(Some(1)));
+    h.send(0, UseItem(None));
+    h.pump(32);
+    assert_eq!(h.player(0).inventory.hotbar[1], berries);
+    // Replacing the food in place must not transfer progress.
+    h.send(0, UseItem(Some(1)));
+    h.pump(20);
+    let bolete = h.content.items.id("base:bolete").unwrap();
+    h.player(0).inventory.hotbar[1].as_mut().unwrap().item = bolete;
+    h.pump(20);
+    assert_eq!(h.player(0).inventory.hotbar[1].unwrap().count, 2);
+    // A kept stack may outlive its owner, but an attempt must not survive death.
+    h.send(0, UseItem(Some(1)));
+    h.pump(20);
+    h.survival().vitals.dead = Some(DamageCause::Fall);
+    h.send(0, Respawn);
+    h.pump(20);
+    assert_eq!(h.player(0).inventory.hotbar[1].unwrap().count, 2);
+}
+
+/// The final few points of hunger still cost a whole berry.
+#[test]
+fn eating_clamps_to_max() {
+    let mut h = Harness::berries(0);
+    h.survival().vitals.satiety = Vitals::MAX_SATIETY - 1.;
+    h.send(0, UseItem(Some(0)));
+    h.pump(31);
+    assert_eq!(
+        h.survival().vitals.satiety.to_bits(),
+        Vitals::MAX_SATIETY.to_bits()
+    );
+    assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 1);
+    // Filling the meter releases the hold even when hunger resumes next tick.
+    h.pump(30);
+    assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 1);
+    // Fill the meter immediately before the request reaches the server.
+    h.send(0, UseItem(Some(0)));
+    h.pump(1);
+    h.survival().vitals.satiety = Vitals::MAX_SATIETY;
+    h.pump(31);
+    assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 1);
+}
+
+/// Halfway through the decay period a berry restores only fifty points.
+#[test]
+fn stale_food_gives_reduced_satiety() {
+    let mut h = Harness::berries((72 + 24) * 60);
+    h.send(0, UseItem(Some(0)));
+    h.pump(31);
+    assert!((h.survival().vitals.satiety - (550. - 31. * 0.025)).abs() < 0.001);
+}
+
+/// Admission includes every storage area in the very first private snapshot.
+#[test]
+fn offline_inventory_spoils_on_rejoin() {
+    let mut h = Harness::berries(7);
+    let inv = &mut h.player(0).inventory;
+    inv.backpack[29] = inv.hotbar[0];
+    inv.craft[8] = inv.hotbar[0];
+    inv.cursor = inv.hotbar[0];
+    let h = h.offline(2.);
+    let [snapshot] = h.received::<InventorySnapshot>(0) else {
+        panic!("expected one snapshot")
+    };
+    let inv = &snapshot.inventory;
+    let berry = inv.hotbar[0].unwrap();
+    // Independently sample the saved pose using the weather inputs from admission.
+    let welcome = &h.received::<Welcome>(0)[0];
+    let clock = ClimateClock::new(
+        welcome.climate_seed,
+        welcome.calendar,
+        welcome.polar_equator_distance,
+    );
+    let pos = BlockPos(welcome.pose.position.floor().as_ivec3());
+    let grid = h.generator().column_climate(pos.chunk().0.xz());
+    let (x, _, z) = pos.local().xyz();
+    let index = LocalIndex::column_index(x, z);
+    let temperature = clock.instant(&welcome.time).temperature(
+        ClimateClock::mean_at(grid.temperature[index], pos.0.y),
+        grid.rainfall[index],
+        &clock.latitude(pos.0.z),
+    );
+    assert_eq!(
+        berry.spoil.unwrap() as i32 - 7,
+        (120. * FoodDef::rate(temperature)).round() as i32
+    );
+    assert_eq!(
+        [inv.backpack[29], inv.craft[8], inv.cursor],
+        [Some(berry); 3]
+    );
+}
+
+/// Reload a high-altitude drop from its saved hour and preserve the stack size.
+#[test]
+fn unloaded_drops_spoil_on_load() {
+    let mut h = Harness::berries(11);
+    let pos = DVec3::new(h.spawn.x, 380., h.spawn.z);
+    let layer = BlockPos(pos.floor().as_ivec3()).chunk();
+    let stack = h.player(0).inventory.hotbar[0].unwrap();
+    h.server.world_mut().write_message(
+        DropSpawn::builder()
+            .pos(pos)
+            .stack(stack)
+            .velocity(Vec3::ZERO)
+            .build(),
+    );
+    h.pump(1);
+    h.clients.clear();
+    h.pump_until(
+        |h| {
+            h.save.chunk_path(layer).is_file()
+                && h.save.0.world_dir.join("players/Player0.json").is_file()
+        },
+        300,
+    );
+    let chunk = h
+        .server
+        .world()
+        .resource::<WorldSave>()
+        .load_chunk(layer, &h.content)
+        .unwrap()
+        .unwrap();
+    assert_eq!(chunk.saved_hour, GameTime::NEW_WORLD.whole_hours());
+    let mut h = h.reopen_at(GameTime::NEW_WORLD.total_hours + 3.);
+    let world = h.server.world_mut();
+    let drop = world.query::<&DroppedItem>().single(world).unwrap();
+    assert_eq!(drop.stack.spoil, Some(11 + 3 * 6));
+    assert_eq!(drop.stack.count, 2);
+}
+
+/// Even the coldest possible elapsed minutes exceed u32 without wrapping.
+#[test]
+fn long_offline_spoils_to_rot_without_overflow() {
+    let mut h = Harness::berries(5).offline(f64::from(u32::MAX) + 1.);
+    let stack = h.player(0).inventory.hotbar[0].unwrap();
+    assert_eq!(stack.item, h.content.items.id("base:rot").unwrap());
+    assert_eq!((stack.count, stack.spoil), (2, None));
+}
+
+/// A polar drop and a temperate inventory cross the same single hour boundary.
+#[test]
+fn cold_column_spoils_slower() {
+    // Use fifty fixed ticks per hour so two boundaries fit before any autosave.
+    let initial = Harness::connected(1);
+    let mut metadata = initial.save.metadata();
+    metadata["calendar"]["minutes_per_day"] = 1.0.into();
+    initial.save.write_metadata(&metadata);
+    drop(initial.server);
+    let mut h = Harness::open(initial.save, 1);
+    h.hello(0, PROTOCOL_VERSION);
+    h.pump(3);
+    let stack = ItemStack::builder()
+        .item(h.content.items.id("base:blueberry").unwrap())
+        .count(2)
+        .spoil(Some(0))
+        .build();
+    h.player(0).inventory.hotbar[0] = Some(stack);
+    // A second stack in the same hour must not cause another snapshot.
+    let mut stale = stack;
+    stale.spoil = Some(120 * 60 - 1);
+    h.player(0).inventory.cursor = Some(stale);
+    // Outside the subscription the entity waits for terrain and stays at this site.
+    h.server.world_mut().write_message(
+        DropSpawn::builder()
+            .pos(DVec3::new(0., 380., -30_000.))
+            .stack(stack)
+            .velocity(Vec3::ZERO)
+            .build(),
+    );
+    h.pump(50);
+    let warm = h.player(0).inventory.hotbar[0].unwrap().spoil.unwrap();
+    let world = h.server.world_mut();
+    let cold = world
+        .query::<&DroppedItem>()
+        .single(world)
+        .unwrap()
+        .stack
+        .spoil
+        .unwrap();
+    assert_eq!(cold, 6);
+    assert!(warm > cold);
+    let rot = h.content.items.id("base:rot").unwrap();
+    assert_eq!(h.player(0).inventory.cursor.unwrap().item, rot);
+    assert_eq!(h.received::<InventorySnapshot>(0).len(), 2);
+    // Only the nonperishable rot remains at the second hour.
+    h.player(0).inventory.hotbar[0] = None;
+    h.pump(50);
+    assert_eq!(h.received::<InventorySnapshot>(0).len(), 2);
+}

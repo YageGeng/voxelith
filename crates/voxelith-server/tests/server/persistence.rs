@@ -6,11 +6,12 @@ use std::{
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
     BlockId, BlockPos, ChunkPos, Content, GameMode, Inventory, ItemId,
-    ItemStack,
+    ItemStack, Vitals,
 };
 use voxelith_protocol::*;
 use voxelith_server::{
-    ChunkMap, PlayerSave, ServerError, ServerHandle, ServerPlugin, WorldSave,
+    ChunkMap, PlayerSave, ServerError, ServerHandle, ServerPlugin, WorldClock,
+    WorldSave,
 };
 
 use super::harness::{Harness, Inbox, TestWorld};
@@ -34,7 +35,7 @@ impl Harness {
     }
 
     /// Disconnect the last player, discard memory and join the same world.
-    fn restart(mut self) -> Self {
+    pub(super) fn restart(mut self) -> Self {
         let edited = !self.received::<BlockChanged>(0).is_empty();
         self.clients.clear();
         // The manual harness has no ServerHandle to join the departure batch.
@@ -57,26 +58,26 @@ impl Harness {
         save: &TestWorld,
     ) -> (ServerHandle, App, std::path::PathBuf) {
         let (server, client) = LocalTransport::pair();
-        // Seed the threaded player through the same v5 file used at admission.
+        // Seed the threaded player through the same v6 file used at admission.
         let content = Content::load(&save.0.content_root).expect("base pack");
         let registry = &content.blocks;
-        let (disk, _) = WorldSave::open_or_create(&save.0, registry)
+        let (disk, time) = WorldSave::open_or_create(&save.0, registry)
             .expect("threaded world");
         let mut inventory = Inventory::default();
-        inventory.hotbar[0] = Some(ItemStack {
-            item: ItemId(1),
-            count: 1,
-            durability: None,
-        });
-        let player = PlayerSave {
-            pose: PlayerPose {
+        // Use stack defaults so non-food fixtures carry no spoilage.
+        inventory.hotbar[0] =
+            Some(ItemStack::builder().item(ItemId(1)).count(1).build());
+        let player = PlayerSave::builder()
+            .pose(PlayerPose {
                 position: disk.spawn(),
                 yaw: 0.,
                 pitch: 0.,
-            },
-            game_mode: Some(GameMode::Creative),
-            inventory: (&inventory, &content).into(),
-        };
+            })
+            // Save the seed inventory at the actual world hour.
+            .last_spoil_hour(time.whole_hours())
+            .game_mode(Some(GameMode::Creative))
+            .inventory((&inventory, &content).into())
+            .build();
         let player_path = save.0.world_dir.join("players/Ada.json");
         fs::write(
             &player_path,
@@ -204,15 +205,16 @@ fn welcome_carries_saved_orientation() {
     );
 }
 
-/// New worlds persist the calendar and start at 06:00 on May 1.
+/// Format six worlds persist the calendar and start at 06:00 on May 1.
 #[test]
-fn world_json_format_5() {
+fn world_json_format_6() {
     let h = Harness::connected(1);
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 5,
+            "format_version": 6,
             "game_mode": "survival",
+            "death_penalty": "drop",
             "seed": h.save.0.seed,
             "border": voxelith_core::WorldBorder::DEFAULT_RADIUS,
             "calendar": {"minutes_per_day": 48.0, "days_per_month": 9},
@@ -225,11 +227,7 @@ fn world_json_format_5() {
 #[test]
 fn total_hours_persist_across_restart() {
     let h = Harness::playing(1);
-    let time = h
-        .server
-        .world()
-        .resource::<voxelith_server::WorldClock>()
-        .time();
+    let time = h.server.world().resource::<WorldClock>().time();
     assert!(
         time.total_hours > voxelith_climate::GameTime::NEW_WORLD.total_hours
     );
@@ -244,7 +242,6 @@ fn total_hours_persist_across_restart() {
 #[test]
 fn saved_calendar_controls_clock_and_welcome() {
     use voxelith_climate::{CalendarConfig, GameTime};
-    use voxelith_server::WorldClock;
 
     let save = TestWorld::new();
     let calendar = CalendarConfig {
@@ -252,8 +249,9 @@ fn saved_calendar_controls_clock_and_welcome() {
         days_per_month: 12,
     };
     let time = GameTime { total_hours: 42.5 };
+    // Use the current header so the saved calendar reaches the clock.
     let metadata = serde_json::json!({
-        "format_version": 5, "seed": save.0.seed, "border": save.0.border,
+        "format_version": 6, "seed": save.0.seed, "border": save.0.border,
         "calendar": calendar, "total_hours": time.total_hours
     });
     save.write_metadata(&metadata);
@@ -312,6 +310,8 @@ fn format_version_mismatch_errors() {
         serde_json::json!({"format_version":2,"border":32,"seed":0}),
         serde_json::json!({"format_version":3,"border":32,"seed":0}),
         serde_json::json!({"format_version":4,"border":32,"seed":0}),
+        // Pre-harvest saves cannot supply a per-cell year.
+        serde_json::json!({"format_version":5,"border":32,"seed":0}),
     ] {
         dir.write_metadata(&metadata);
         assert!(matches!(WorldSave::open_or_create(&dir.0, &registry),
@@ -325,8 +325,8 @@ fn unknown_block_code_in_save_errors() {
     let mut h = Harness::connected(1);
     let pos = BlockPos(h.spawn.floor().as_ivec3()).chunk();
     let path = h.save.chunk_path(pos);
-    // Version five needs empty offset and item lists after the unknown code.
-    let bytes = b"\x00\x06x:gone\x00\x00";
+    // Include all three empty lists and the saved hour so only the code is invalid.
+    let bytes = b"\x00\x06x:gone\x00\x00\x00\x00";
     fs::write(&path, bytes).expect("fixture");
     let save = h.server.world().resource::<WorldSave>();
     assert!(
@@ -391,6 +391,13 @@ fn player_name_sanitized() {
     h.pump(4);
     assert_eq!(h.received::<Welcome>(0)[0].view_radius, 1);
     assert_eq!(h.received::<Rejected>(1).len(), 1);
+    // Capture the live meters before departure stops the online clock.
+    let world = h.server.world_mut();
+    let vitals = world
+        .query::<&voxelith_server::PlayerVitals>()
+        .single(world)
+        .unwrap()
+        .vitals;
     h.clients.clear();
     // Wait for the background rename before reading the sanitized path.
     h.pump_until(
@@ -400,9 +407,27 @@ fn player_name_sanitized() {
     let dir = &h.save.0.world_dir;
     assert!(!dir.join("evil.json").exists());
     let data = fs::read(dir.join("players/evil.json")).expect("safe name");
+    // Compare the decoded f32 values rather than their shortened JSON decimals.
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&data).expect("json"),
-        serde_json::json!({"pose":{"position":h.spawn.to_array(),"yaw":0.0,"pitch":0.0}, "inventory": Inventory::default(), "game_mode":null})
+        serde_json::from_slice::<PlayerSave>(&data).expect("json"),
+        PlayerSave::builder()
+            .pose(PlayerPose {
+                position: h.spawn,
+                yaw: 0.,
+                pitch: 0.
+            })
+            .inventory(default())
+            .last_spoil_hour(h.server.world().resource::<WorldClock>().time().whole_hours())
+            // Reload restores public meters and resets session-only timers.
+            .vitals(
+                Vitals::builder()
+                    .health(vitals.health)
+                    .satiety(vitals.satiety)
+                    .air(vitals.air)
+                    .dead(vitals.dead)
+                    .build(),
+            )
+            .build()
     );
     assert!(
         h.server
@@ -430,11 +455,7 @@ fn autosave_after_sixty_seconds() {
     assert!(!path.exists());
     h.pump(1);
     // Check the saved instant against the snapshot tick, not the later acknowledgement.
-    let time = h
-        .server
-        .world()
-        .resource::<voxelith_server::WorldClock>()
-        .time();
+    let time = h.server.world().resource::<WorldClock>().time();
     // A queued snapshot stays dirty until the tick that observes success.
     assert!(h.server.world().resource::<ChunkMap>().0[&pos].dirty);
     h.pump_until(
@@ -606,22 +627,28 @@ fn player_inventory_survives_content_reorder() {
     assert_ne!(old_id, current_id);
 
     let mut inventory = Inventory::builder().selected(3).build();
-    let pick = ItemStack {
-        item: old_id,
-        count: 1,
-        durability: Some(23),
-    };
+    let pick = ItemStack::builder()
+        .item(old_id)
+        .count(1)
+        .durability(Some(23))
+        .build();
     inventory.hotbar[3] = Some(pick);
     inventory.cursor = Some(pick);
-    let player = PlayerSave {
-        pose: PlayerPose {
+    let player = PlayerSave::builder()
+        .pose(PlayerPose {
             position: h.spawn,
             yaw: 0.,
             pitch: 0.,
-        },
-        game_mode: None,
-        inventory: (&inventory, &previous).into(),
-    };
+        })
+        .last_spoil_hour(
+            h.server
+                .world()
+                .resource::<WorldClock>()
+                .time()
+                .whole_hours(),
+        )
+        .inventory((&inventory, &previous).into())
+        .build();
     let mut json = serde_json::to_value(player).unwrap();
     assert_eq!(json["inventory"]["hotbar"][3]["item"], "base:stone-pickaxe");
     // A removed cursor item must not displace or invalidate the held tool.
@@ -633,10 +660,10 @@ fn player_inventory_survives_content_reorder() {
     .unwrap();
     h.hello(0, PROTOCOL_VERSION);
     h.pump(3);
-    inventory.hotbar[3] = Some(ItemStack {
-        item: current_id,
-        ..pick
-    });
+    // Reordering changes only the runtime ID, preserving all stack metadata.
+    let mut restored = pick;
+    restored.item = current_id;
+    inventory.hotbar[3] = Some(restored);
     inventory.cursor = None;
     assert_eq!(h.received::<InventorySnapshot>(0)[0].inventory, inventory);
 }
@@ -646,11 +673,13 @@ fn player_inventory_survives_content_reorder() {
 fn inventory_persists_in_player_save() {
     let mut h = Harness::playing(1);
     let mut inventory = Inventory::builder().selected(2).build();
-    let stack = Some(ItemStack {
-        item: h.content.items.id("base:stone-pickaxe").unwrap(),
-        count: 1,
-        durability: Some(27),
-    });
+    let stack = Some(
+        ItemStack::builder()
+            .item(h.content.items.id("base:stone-pickaxe").unwrap())
+            .count(1)
+            .durability(Some(27))
+            .build(),
+    );
     inventory.hotbar[2] = stack;
     inventory.backpack[29] = stack;
     inventory.craft[8] = stack;
@@ -674,10 +703,9 @@ fn inventory_persists_in_player_save() {
     meta["game_mode"] = "creative".into();
     h.save.write_metadata(&meta);
     let path = h.save.0.world_dir.join("players/Player0.json");
-    let player = PlayerSave {
-        game_mode: Some(GameMode::Survival),
-        ..saved
-    };
+    // Reuse the complete v6 snapshot when changing only the override.
+    let mut player = saved;
+    player.game_mode = Some(GameMode::Survival);
     fs::write(&path, serde_json::to_vec(&player).unwrap()).unwrap();
     let mut h = Harness::open(h.save, 2);
     h.hello(0, PROTOCOL_VERSION);
@@ -696,10 +724,172 @@ fn inventory_persists_in_player_save() {
     let inherited = h.save.0.world_dir.join("players/Player1.json");
     h.pump_until(|_| path.exists() && inherited.exists(), 300);
     let disk = h.server.world().resource::<WorldSave>();
-    assert_eq!(disk.load_player("Player0").unwrap().unwrap(), player);
+    // The survival override drains satiety while the creative default does not.
+    let departed = disk.load_player("Player0").unwrap().unwrap();
+    assert!(departed.vitals.satiety < player.vitals.satiety);
+    player.vitals = departed.vitals;
+    assert_eq!(departed, player);
     assert_eq!(
         disk.load_player("Player1").unwrap().unwrap().game_mode,
         None
     );
     assert_eq!(h.save.metadata()["game_mode"], "creative");
+}
+
+impl Harness {
+    /// Publish a saved green bush in July of year two with all clients in reach.
+    fn berry_patch(count: usize) -> (Self, BlockPos) {
+        let world = TestWorld::new();
+        let content = Content::load(&world.0.content_root).expect("base pack");
+        let (save, _) = WorldSave::open_or_create(&world.0, &content.blocks)
+            .expect("summer world");
+        let mut meta = world.metadata();
+        // A non-default calendar catches hard-coded nine-day months.
+        *meta.get_mut("calendar").expect("world calendar") =
+            serde_json::json!({"minutes_per_day": 1., "days_per_month": 4});
+        *meta.get_mut("total_hours").expect("world time") =
+            (18 * 4 * 24).into();
+        world.write_metadata(&meta);
+        let pos = Self::target(save.spawn());
+        let mut chunk = voxelith_core::Chunk::uniform(BlockId::AIR);
+        chunk.set_environment(
+            pos.local(),
+            content
+                .blocks
+                .id("base:berry-bush-blueberry")
+                .expect("green bush"),
+        );
+        save.save_chunk(pos.chunk(), &chunk, &content)
+            .expect("save green bush");
+        let mut h = Self::open(world, count);
+        for client in 0..count {
+            h.hello(client, PROTOCOL_VERSION);
+        }
+        h.pump_until(
+            |h| {
+                (0..count).all(|client| {
+                    h.received::<ChunkData>(client).len() == Self::chunks_for(1)
+                })
+            },
+            300,
+        );
+        let chunk = h
+            .server
+            .world()
+            .resource::<ChunkMap>()
+            .0
+            .get(&pos.chunk())
+            .expect("published bush layer");
+        assert_eq!(
+            chunk.get(pos.local()),
+            h.content
+                .blocks
+                .id("base:berry-bush-blueberry-ripe")
+                .expect("ripe bush")
+        );
+        assert!(!chunk.dirty);
+        (h, pos)
+    }
+}
+
+/// Harvest broadcasts one edit and pays only for a reachable ripe target.
+#[test]
+fn harvest_ripe_bush_marks_year() {
+    let (mut h, pos) = Harness::berry_patch(1);
+    let far = BlockPos(pos.0 + IVec3::X * 12);
+    h.stamp(
+        far,
+        h.content
+            .blocks
+            .id("base:berry-bush-blueberry-ripe")
+            .unwrap(),
+    );
+    h.send(0, Harvest { pos: far });
+    h.send(0, Harvest { pos });
+    h.pump(2);
+    let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
+    let block = h.content.blocks.id("base:berry-bush-blueberry").unwrap();
+    assert_eq!(chunk.get(pos.local()), block);
+    assert_eq!(chunk.harvested.get(&pos.local()), Some(&2));
+    assert!(chunk.dirty);
+    assert_eq!(h.received::<BlockChanged>(0), [BlockChanged { pos, block }]);
+    assert_eq!(h.drops().len(), 1);
+    let stack = h.drops()[0].stack;
+    assert_eq!(stack.item, h.content.items.id("base:blueberry").unwrap());
+    assert!((2..=4).contains(&stack.count));
+    assert_eq!(stack.spoil, Some(0));
+}
+
+/// A removed bush must not leave a harvest restriction on its former cell.
+#[test]
+fn mining_a_picked_bush_clears_its_year() {
+    let (mut h, pos) = Harness::berry_patch(1);
+    h.send(0, Harvest { pos });
+    h.pump(2);
+    let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
+    assert!(chunk.harvested.contains_key(&pos.local()));
+    // Instant mining isolates the edit from automatic berry pickup changing the held item.
+    h.player(0).mode = GameMode::Creative;
+    h.send(0, MiningTarget(Some(pos)));
+    h.pump(2);
+    let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
+    assert_eq!(chunk.get(pos.local()), BlockId::AIR);
+    assert!(!chunk.harvested.contains_key(&pos.local()));
+}
+
+/// Both clients flush before the next server tick, so only the first can win.
+#[test]
+fn two_players_harvest_same_bush_once() {
+    let (mut h, pos) = Harness::berry_patch(2);
+    h.send(0, Harvest { pos });
+    h.send(1, Harvest { pos });
+    h.pump(2);
+    assert_eq!(h.drops().len(), 1);
+    for client in 0..2 {
+        assert_eq!(h.received::<BlockChanged>(client).len(), 1);
+    }
+}
+
+/// Reloading from disk during the same season must not regenerate the berries.
+#[test]
+fn harvested_map_persists() {
+    let (mut h, pos) = Harness::berry_patch(1);
+    h.send(0, Harvest { pos });
+    h.pump(2);
+    let h = h.restart();
+    let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
+    assert_eq!(chunk.harvested.get(&pos.local()), Some(&2));
+    assert_eq!(
+        chunk.get(pos.local()),
+        h.content.blocks.id("base:berry-bush-blueberry").unwrap()
+    );
+    assert!(!chunk.dirty);
+}
+
+/// Hourly jobs publish a batch for a new bush while leaving a picked one green.
+#[test]
+fn hourly_bush_refresh_respects_harvest() {
+    let (mut h, pos) = Harness::berry_patch(1);
+    h.send(0, Harvest { pos });
+    h.pump(2);
+    let other = BlockPos(pos.0 + IVec3::X);
+    let green = h.content.blocks.id("base:berry-bush-blueberry").unwrap();
+    let ripe = h
+        .content
+        .blocks
+        .id("base:berry-bush-blueberry-ripe")
+        .unwrap();
+    h.stamp(other, green);
+    h.pump_until(
+        |h| {
+            h.received::<BlockBatch>(0).iter().any(|batch| {
+                batch.chunk == other.chunk()
+                    && batch.changes.contains(&(other.local(), ripe))
+            })
+        },
+        200,
+    );
+    let chunks = &h.server.world().resource::<ChunkMap>().0;
+    assert_eq!(chunks[&pos.chunk()].get(pos.local()), green);
+    assert_eq!(chunks[&other.chunk()].get(other.local()), ripe);
 }

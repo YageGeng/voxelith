@@ -47,7 +47,7 @@ impl TestWorld {
 
 impl Harness {
     /// Isolate motion from terrain and place solid ground directly beneath the feet.
-    fn movement_fixture(&mut self) {
+    pub(super) fn movement_fixture(&mut self) {
         for chunk in self
             .server
             .world_mut()

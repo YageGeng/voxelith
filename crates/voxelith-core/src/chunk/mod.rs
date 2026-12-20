@@ -202,11 +202,16 @@ impl EnvOffset {
 }
 
 /// Use runtime stacks in memory and code-based stacks in the disk codec.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TypedBuilder,
+)]
 pub struct SavedItem<S = ItemStack> {
     pub pos: DVec3,
     pub stack: S,
     pub age: f32,
+    // Preserve death-drop identity and its extended lifetime across eviction.
+    #[builder(default)]
+    pub keep_separate: bool,
 }
 
 /// A chunk tracks player edits separately from generated storage.
@@ -219,9 +224,15 @@ pub struct Chunk {
     /// Player removal offsets are server-side state, separate from wire storage.
     #[builder(default)]
     pub env_offsets: Arc<BTreeMap<LocalIndex, EnvOffset>>,
+    /// Calendar year of the last harvest at each bush, kept off the wire.
+    #[builder(default)]
+    pub harvested: BTreeMap<LocalIndex, u16>,
     /// Last save snapshot; live entities remain authoritative between saves.
     #[builder(default)]
     pub items: Vec<SavedItem>,
+    /// Completed game hour represented by the stored drops, independent of terrain.
+    #[builder(default)]
+    pub saved_hour: i64,
 }
 
 impl From<ChunkStorage> for Chunk {

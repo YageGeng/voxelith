@@ -10,19 +10,26 @@ use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, GameTime};
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
-    Chunk, ChunkPos, ContentError, LocalIndex, WORLD_HEIGHT,
+    BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, Chunk, ChunkPos,
+    Content, ContentError, LocalIndex, WORLD_HEIGHT,
 };
 use voxelith_protocol::BlockBatch;
 use voxelith_worldgen::{
     ColumnEnvironment, ColumnSurface, EnvironmentModel, Generator,
 };
 
-use crate::{ChunkMap, Interest, WorldClock, world::ColumnResults};
+use crate::{
+    ChunkMap, Interest, WorldClock, harvest::BlueberryBush,
+    world::ColumnResults,
+};
 
 /// The loader and hourly workers share regional history and resolved block IDs.
 pub(crate) struct Simulation {
-    model: EnvironmentModel,
+    // Food uses the same weather fields as seasonal replay.
+    pub(crate) model: EnvironmentModel,
+    // Fruit ripeness uses the same calendar as the snow and ice replay.
+    calendar: CalendarConfig,
+    pub bush: BlueberryBush,
 }
 
 /// Retain the expected block separately from its replacement until publication.
@@ -57,7 +64,7 @@ impl Simulation {
         Some(update.potentials)
     }
 
-    /// Scan the complete snapshot and compare only exposed overlay candidates.
+    /// Scan exposed snow and ice separately from bushes at any height.
     #[expect(
         clippy::indexing_slicing,
         reason = "surface heights and cell indices are bounded by the fixed column dimensions"
@@ -117,6 +124,16 @@ impl Simulation {
                 }
             }
         }
+        // Include covered bushes in the same checked batch as surface overlays.
+        let date = time.date(&self.calendar);
+        for (chunk, changes) in layers.into_iter().zip(&mut changes) {
+            self.bush.collect_changes(
+                chunk,
+                column.y * CHUNK_SIZE,
+                date,
+                changes,
+            );
+        }
         ColumnUpdate {
             potentials: Arc::new(potentials),
             changes,
@@ -165,6 +182,7 @@ impl ColumnUpdate {
 #[derive(Resource, TypedBuilder)]
 pub(crate) struct Environment {
     pub simulation: Arc<Simulation>,
+    // Only the overlay scheduler owns this cursor.
     last_hour: i64,
     #[builder(default)]
     pending: VecDeque<IVec2>,
@@ -180,14 +198,20 @@ impl Environment {
     /// Validate overlay definitions before any worker can use the world.
     pub fn new(
         generator: Arc<Generator>,
-        registry: &BlockRegistry,
+        content: &Content,
         calendar: CalendarConfig,
         time: GameTime,
     ) -> Result<Self, ContentError> {
         Ok(Self::builder()
             .simulation(Arc::new(Simulation {
                 // Replay must use the same calendar as the server clock.
-                model: EnvironmentModel::new(generator, registry, calendar)?,
+                model: EnvironmentModel::new(
+                    generator,
+                    &content.blocks,
+                    calendar,
+                )?,
+                calendar,
+                bush: content.try_into()?,
             }))
             .last_hour(time.whole_hours())
             .build())
@@ -339,7 +363,7 @@ impl Environment {
 mod tests {
     use super::*;
     use std::path::Path;
-    use voxelith_core::Content;
+    use voxelith_core::BlockRegistry;
     use voxelith_core::WorldBorder;
     use voxelith_worldgen::WorldGenConfig;
 
@@ -355,8 +379,9 @@ mod tests {
         fn new() -> Self {
             let path = Path::new(BlockRegistry::BUNDLED_CONTENT);
             // Resolve the test palette through the server startup loader.
-            let registry = Content::load(path).unwrap().blocks;
-            let config = WorldGenConfig::load(path, &registry).unwrap();
+            let content = Content::load(path).unwrap();
+            let registry = &content.blocks;
+            let config = WorldGenConfig::load(path, registry).unwrap();
             let generator = Arc::new(Generator::new(
                 42,
                 WorldBorder::DEFAULT_RADIUS,
@@ -367,7 +392,7 @@ mod tests {
             layers[4] = Chunk::uniform(registry.id("base:granite").unwrap());
             let env = Environment::new(
                 generator,
-                &registry,
+                &content,
                 CalendarConfig::default(),
                 GameTime::NEW_WORLD,
             )
@@ -375,8 +400,67 @@ mod tests {
             Self {
                 env,
                 layers,
-                registry,
+                registry: content.blocks,
             }
+        }
+    }
+
+    /// Even a sheltered bush follows the local calendar and ignores stale jobs.
+    #[test]
+    fn bush_ripens_in_local_summer_only() {
+        let mut h = Harness::new();
+        let green = h.registry.id("base:berry-bush-blueberry").unwrap();
+        let ripe = h.registry.id("base:berry-bush-blueberry-ripe").unwrap();
+        let bush = LocalIndex::new(4, 1, 7);
+        let roof = LocalIndex::new(4, 4, 7);
+        let stone = h.registry.id("base:granite").unwrap();
+        h.layers[5].set_environment(roof, stone);
+        for (z, month, old, expected) in [
+            (0, 7, green, ripe),
+            (0, 5, ripe, green),
+            (800, 1, green, ripe),
+            (800, 7, ripe, green),
+        ] {
+            h.layers[5].set_environment(bush, old);
+            let update = h.env.simulation.compute(
+                IVec2::new(0, z),
+                h.layers.each_ref(),
+                GameTime {
+                    total_hours: f64::from(month - 1) * 9. * 24.,
+                },
+            );
+            update.apply(5, &mut h.layers[5]);
+            assert_eq!(h.layers[5].get(bush), expected);
+            assert!(!h.layers[5].dirty);
+            // A mined or replaced bush must not reappear when a job finishes.
+            h.layers[5].set_environment(bush, stone);
+            update.apply(5, &mut h.layers[5]);
+            assert_eq!(h.layers[5].get(bush), stone);
+        }
+    }
+
+    /// Only the harvested cell waits until the next calendar year's season.
+    #[test]
+    fn harvested_bush_stays_unripe_until_next_year() {
+        let mut h = Harness::new();
+        let green = h.registry.id("base:berry-bush-blueberry").unwrap();
+        let ripe = h.registry.id("base:berry-bush-blueberry-ripe").unwrap();
+        let bush = LocalIndex(0);
+        h.layers[5].harvested.insert(bush, 1);
+        h.layers[5].set_environment(bush, green);
+        h.layers[5].set_environment(LocalIndex(1), green);
+        for (month, expected) in [(7, green), (8, green), (19, ripe)] {
+            let update = h.env.simulation.compute(
+                IVec2::ZERO,
+                h.layers.each_ref(),
+                GameTime {
+                    total_hours: f64::from(month - 1) * 9. * 24.,
+                },
+            );
+            update.apply(5, &mut h.layers[5]);
+            assert_eq!(h.layers[5].get(bush), expected);
+            assert_eq!(h.layers[5].get(LocalIndex(1)), ripe);
+            assert!(!h.layers[5].dirty);
         }
     }
 

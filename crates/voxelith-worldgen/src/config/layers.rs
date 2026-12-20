@@ -15,6 +15,14 @@ pub(crate) struct Scatter<T> {
     pub ground: Vec<T>,
 }
 
+/// Only the unripe bush belongs to terrain generation. Ripening is seasonal.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Forage<T> {
+    pub blueberry: T,
+    pub bolete: T,
+}
+
 #[derive(Debug, Clone, TypedBuilder)]
 pub(crate) struct BlockLayers {
     pub layers: Vec<BlockLayer>,
@@ -22,6 +30,9 @@ pub(crate) struct BlockLayers {
     // Packs without loose items can omit the entire placement rule.
     #[builder(default)]
     pub scatter: Option<Scatter<BlockId>>,
+    // Keep forage independent of loose items for packs that provide only one.
+    #[builder(default)]
+    pub forage: Option<Forage<BlockId>>,
     pub beach: BlockId,
     pub lakebed: BlockId,
     pub oceanbed: BlockId,
@@ -74,6 +85,9 @@ struct LayersFile {
     grass: HashMap<String, String>,
     #[builder(default)]
     scatter: Option<Scatter<String>>,
+    // Older terrain packs can omit both plants.
+    #[builder(default)]
+    forage: Option<Forage<String>>,
     beach: String,
     lakebed: String,
     oceanbed: String,
@@ -191,7 +205,16 @@ impl ConfigFile<'_> {
             }),
             None => None,
         };
+        // Resolve plant IDs once, alongside the substrate and water mappings.
+        let forage = match data.forage {
+            Some(rule) => Some(Forage {
+                blueberry: self.block(rule.blueberry)?,
+                bolete: self.block(rule.bolete)?,
+            }),
+            None => None,
+        };
         Ok(BlockLayers::builder()
+            .forage(forage)
             .scatter(scatter)
             .lake_ice(self.block(data.lake_ice)?)
             .snow_layers(snow_layers)

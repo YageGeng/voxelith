@@ -13,11 +13,9 @@ use voxelith_protocol::{
 fn prediction_reconciles_to_snapshot() {
     let Harness(mut app, _peer) = Harness::new();
     let mut inventory = Inventory::default();
-    inventory.hotbar[0] = Some(ItemStack {
-        item: ItemId(1),
-        count: 5,
-        durability: None,
-    });
+    // Use stack defaults so non-food fixtures carry no spoilage.
+    inventory.hotbar[0] =
+        Some(ItemStack::builder().item(ItemId(1)).count(5).build());
     let snapshot = InventorySnapshot::builder()
         .ack(0)
         .revision(7)
@@ -86,11 +84,8 @@ fn prediction_reconciles_to_snapshot() {
 fn stale_snapshot_replays_unacked_actions() {
     let Harness(mut app, _peer) = Harness::new();
     let mut inventory = Inventory::default();
-    inventory.hotbar[1] = Some(ItemStack {
-        item: ItemId(1),
-        count: 4,
-        durability: None,
-    });
+    inventory.hotbar[1] =
+        Some(ItemStack::builder().item(ItemId(1)).count(4).build());
     let mut snapshot = InventorySnapshot::builder()
         .ack(0)
         .revision(1)
@@ -154,11 +149,7 @@ fn dropped_item_entity_gets_mesh() {
         .world_mut()
         .spawn((
             DroppedItem {
-                stack: ItemStack {
-                    item: ItemId(1),
-                    count: 1,
-                    durability: None,
-                },
+                stack: ItemStack::builder().item(ItemId(1)).count(1).build(),
             },
             ItemPosition(DVec3::new(3.5, 5.125, 5.5)),
         ))

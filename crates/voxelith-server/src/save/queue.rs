@@ -12,8 +12,9 @@ use voxelith_protocol::{PlayerName, PlayerPose};
 
 use super::{PlayerSave, WorldSave};
 use crate::{
-    ChunkMap, PlayerInventory, ServerError, WorldClock,
-    items::{ItemSnapshots, LiveItem},
+    ChunkMap, PlayerInventory, PlayerVitals, ServerError, WorldClock,
+    environment::Environment,
+    items::{ItemSnapshots, LiveItem, Spoilage},
     world::Registry,
 };
 
@@ -26,6 +27,7 @@ pub(crate) type SavedPlayer<'a> = (
     &'a PlayerName,
     &'a PlayerPose,
     &'a PlayerInventory,
+    &'a PlayerVitals,
     Option<&'a ModeOverride>,
 );
 
@@ -117,7 +119,10 @@ impl SaveQueue {
     /// Freeze edited storage before eviction or further simulation.
     pub fn enqueue(&mut self, pos: ChunkPos, chunk: &Chunk, time: GameTime) {
         if chunk.dirty {
-            self.latest.chunks.insert(pos, Arc::new(chunk.clone()));
+            // Stamp the frozen copy now, before another save can advance the batch time.
+            let mut snapshot = chunk.clone();
+            snapshot.saved_hour = time.whole_hours();
+            self.latest.chunks.insert(pos, Arc::new(snapshot));
             self.schedule(time);
         }
     }
@@ -146,15 +151,18 @@ impl SaveQueue {
     /// Coalesce saves by the sanitized path so aliases cannot race each other.
     pub fn player(
         &mut self,
-        (name, pose, player, overridden): SavedPlayer<'_>,
+        (name, pose, player, state, overridden): SavedPlayer<'_>,
         time: GameTime,
     ) -> Result<(), ServerError> {
-        let snapshot = PlayerSave {
-            pose: *pose,
-            // Preserve the same item codes in queued reconnects and disk saves.
-            inventory: (&player.inventory, self.registry.as_ref()).into(),
-            game_mode: overridden.map(|_| player.mode),
-        };
+        // Freeze death and the post-penalty inventory at the same boundary.
+        let snapshot = PlayerSave::builder()
+            .pose(*pose)
+            .inventory((&player.inventory, self.registry.as_ref()).into())
+            .game_mode(overridden.map(|_| player.mode))
+            .vitals(state.vitals)
+            // Reconnects can read this copy before the disk writer finishes.
+            .last_spoil_hour(time.whole_hours())
+            .build();
         self.latest
             .players
             .insert(self.save.player_path(&name.0)?, snapshot);
@@ -224,6 +232,8 @@ impl SaveQueue {
                     // A removal can change only offsets between matching snapshots.
                     && chunk.storage == snapshot.storage
                     && chunk.env_offsets == snapshot.env_offsets
+                    // A bush can return to the same form in a later harvest year.
+                    && chunk.harvested == snapshot.harvested
                     // A drop can change without touching terrain or offsets.
                     && chunk.items == snapshot.items
                 {
@@ -292,7 +302,7 @@ impl SaveQueue {
     /// Join the worker before synchronously retrying failures and final edits.
     pub fn flush(
         mut commands: Commands<'_, '_>,
-        clock: Res<'_, WorldClock>,
+        (clock, environment): (Res<'_, WorldClock>, Res<'_, Environment>),
         mut queue: ResMut<'_, Self>,
         mut chunks: ResMut<'_, ChunkMap>,
         players: Query<'_, '_, SavedPlayer<'_>>,
@@ -309,6 +319,9 @@ impl SaveQueue {
         for (pos, drops) in snapshots.unloaded() {
             match queue.unloaded_chunk(pos) {
                 Ok(mut chunk) => {
+                    // Only the preexisting drops need catch-up before sharing the new timestamp.
+                    Spoilage::new(&environment, clock.time(), &queue.registry)
+                        .chunk(&mut chunk);
                     for (entity, item) in drops {
                         chunk.items.push(item);
                         // The queue owns the group even if the write needs a retry.
@@ -393,6 +406,15 @@ mod tests {
                         .time(time)
                         .build(),
                 )
+                // Shutdown uses live weather to reconcile previously unloaded drops.
+                .insert_resource(
+                    Environment::new(
+                        Arc::clone(&save.generator),
+                        &registry,
+                        save.calendar(),
+                        time,
+                    ).unwrap(),
+                )
                 .insert_resource(save)
                 .insert_resource(Registry(registry))
                 .init_resource::<SaveQueue>()
@@ -414,16 +436,18 @@ mod tests {
         let mut h = Harness::new("idle-drops");
         let world = h.app.world_mut();
         let pos = ChunkPos(IVec3::ZERO);
-        let stack = ItemStack {
-            item: world
-                .resource::<Registry>()
-                .0
-                .items
-                .id("base:stone")
-                .unwrap(),
-            count: 2,
-            durability: None,
-        };
+        // Use stack defaults so non-food fixtures carry no spoilage.
+        let stack = ItemStack::builder()
+            .item(
+                world
+                    .resource::<Registry>()
+                    .0
+                    .items
+                    .id("base:stone")
+                    .unwrap(),
+            )
+            .count(2)
+            .build();
         world
             .resource_mut::<ChunkMap>()
             .0
@@ -458,17 +482,19 @@ mod tests {
         let saved = ChunkPos(IVec3::ZERO);
         let fresh = ChunkPos(IVec3::Y);
         let registry = Arc::clone(&world.resource::<Registry>().0);
-        let stack = ItemStack {
-            item: registry.items.id("base:stone").unwrap(),
-            count: 3,
-            durability: None,
-        };
+        let stack = ItemStack::builder()
+            .item(registry.items.id("base:stone").unwrap())
+            .count(3)
+            .build();
         let mut chunk = Chunk::uniform(BlockId(1));
-        chunk.items.push(SavedItem {
-            pos: saved.origin().0.as_dvec3(),
-            stack,
-            age: 10.,
-        });
+        // This preexisting drop uses the ordinary lifetime.
+        chunk.items.push(
+            SavedItem::builder()
+                .pos(saved.origin().0.as_dvec3())
+                .stack(stack)
+                .age(10.)
+                .build(),
+        );
         world
             .resource::<WorldSave>()
             .save_chunk(saved, &chunk, &registry)

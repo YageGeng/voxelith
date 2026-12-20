@@ -7,18 +7,146 @@ use bevy::{
 };
 use bevy_replicon::prelude::Replicated;
 use typed_builder::TypedBuilder;
+use voxelith_climate::GameTime;
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, Chunk, ChunkPos, ItemContext, SavedItem,
+    Aabb, BlockId, BlockPos, Chunk, ChunkPos, Content, FoodDef, ItemContext,
+    SavedItem,
 };
 use voxelith_protocol::{DroppedItem, ItemPosition, PlayerPose};
+use voxelith_worldgen::EnvironmentModel;
 
-use crate::{DropSpawn, PlayerInventory, movement::Movement, session::Session};
+use crate::{
+    DropSpawn, PlayerInventory, PlayerVitals, WorldClock,
+    environment::Environment, movement::Movement, session::Session,
+    world::Registry,
+};
+
+/// Track live decay independently of the asynchronous overlay scheduler.
+#[derive(Resource)]
+pub(crate) struct SpoilageHour(pub i64);
+
+/// Apply the current weather to a single interval of live or suspended game time.
+pub(crate) struct Spoilage<'a> {
+    model: &'a EnvironmentModel,
+    time: GameTime,
+    content: &'a Content,
+}
+
+impl<'a> Spoilage<'a> {
+    const MINUTES_PER_HOUR: f32 = 60.;
+
+    /// Borrow the weather model and item definitions shared with the running world.
+    pub(crate) fn new(
+        environment: &'a Environment,
+        time: GameTime,
+        content: &'a Content,
+    ) -> Self {
+        Self {
+            model: &environment.simulation.model,
+            time,
+            // Aging applies equally in both modes, including to unowned drops.
+            content,
+        }
+    }
+
+    /// Convert complete hours at this position to fresh-equivalent minutes.
+    fn minutes(&self, pos: DVec3, hours: i64) -> f32 {
+        let cell = BlockPos(pos.floor().as_ivec3());
+        let temperature = self.model.temperature(cell, self.time);
+        // Multiply in floating point before ItemStack::age saturates to u32.
+        hours as f32 * Self::MINUTES_PER_HOUR * FoodDef::rate(temperature)
+    }
+
+    /// Sample once per owner, including transient slots that may be open at logout.
+    pub(crate) fn inventory(
+        &self,
+        player: &mut PlayerInventory,
+        pos: DVec3,
+        hours: i64,
+    ) {
+        if hours <= 0 {
+            return;
+        }
+        let inv = &mut player.inventory;
+        let mut minutes = None;
+        let mut changed = false;
+        for stack in inv
+            .slots_mut()
+            .flatten()
+            .filter(|stack| stack.spoil.is_some())
+        {
+            let before = *stack;
+            stack.age(
+                *minutes.get_or_insert_with(|| self.minutes(pos, hours)),
+                self.content,
+            );
+            // A saturated custom food timer may already be at its maximum.
+            changed |= *stack != before;
+        }
+        if changed {
+            player.changed();
+        }
+    }
+
+    /// Catch up disk and pinned drops before restoring or appending live entities.
+    pub(crate) fn chunk(&self, chunk: &mut Chunk) {
+        let hour = self.time.whole_hours();
+        let hours = hour.saturating_sub(chunk.saved_hour);
+        if hours <= 0 {
+            return;
+        }
+        for item in &mut chunk.items {
+            if item.stack.spoil.is_some() {
+                let before = item.stack;
+                item.stack.age(self.minutes(item.pos, hours), self.content);
+                chunk.dirty |= item.stack != before;
+            }
+        }
+        chunk.saved_hour = hour;
+    }
+
+    /// Settle the previous hour before the loader publishes any caught-up stacks.
+    pub(crate) fn hourly(
+        environment: Res<'_, Environment>,
+        mut settled: ResMut<'_, SpoilageHour>,
+        clock: Res<'_, WorldClock>,
+        registry: Res<'_, Registry>,
+        mut players: Query<'_, '_, (&PlayerPose, &mut PlayerInventory)>,
+        mut drops: Query<'_, '_, (&ItemPosition, &mut DroppedItem)>,
+    ) {
+        let hour = clock.time().whole_hours();
+        if hour == settled.0 {
+            return;
+        }
+        // A clock rewind starts a new interval without reversing any decay.
+        let hours = hour.saturating_sub(settled.0);
+        settled.0 = hour;
+        if hours <= 0 {
+            return;
+        }
+        let decay = Spoilage::new(&environment, clock.time(), &registry.0);
+        for (pose, mut player) in &mut players {
+            decay.inventory(&mut player, pose.position, hours);
+        }
+        for (pos, mut drop) in &mut drops {
+            // Avoid dirtying replicated non-food components.
+            if drop.stack.spoil.is_some() {
+                let mut aged = *drop;
+                aged.stack.age(decay.minutes(pos.0, hours), decay.content);
+                drop.set_if_neq(aged);
+            }
+        }
+    }
+}
 
 /// Motion and timers are server-only. Pickup delay is measured from birth.
 #[derive(Component, TypedBuilder)]
 pub struct ItemBody {
     pub velocity: Vec3,
+    #[builder(default)]
     pub age: Duration,
+    // Only the server needs the merge policy and its associated recovery window.
+    pub keep_separate: bool,
     pickup_delay: Duration,
     // Retain the actual supporting face, including off-centre slab contacts.
     #[builder(default, setter(skip))]
@@ -38,8 +166,18 @@ impl ItemBody {
     const GROUND_RETENTION: f32 = 0.1;
     const PICKUP_RADIUS: f64 = 1.5;
     const LIFETIME: Duration = Duration::from_secs(600);
+    const RECOVERY_WINDOW: Duration = Duration::from_secs(1800);
     const STOP_SPEED: f32 = 0.001;
     const HALF: DVec3 = DVec3::splat(0.125);
+
+    /// Derive the same lifetime on first spawn and after a chunk reload.
+    pub fn lifetime(&self) -> Duration {
+        if self.keep_separate {
+            Self::RECOVERY_WINDOW
+        } else {
+            Self::LIFETIME
+        }
+    }
 
     /// Publish drops from both mining and inventory operations in their creation tick.
     pub(crate) fn spawn(
@@ -53,7 +191,7 @@ impl ItemBody {
                 DroppedItem { stack: drop.stack },
                 Self::builder()
                     .velocity(drop.velocity)
-                    .age(Duration::ZERO)
+                    .keep_separate(drop.keep_separate)
                     .pickup_delay(drop.pickup_delay)
                     .build(),
             ));
@@ -62,17 +200,20 @@ impl ItemBody {
 
     /// Restore only durable state, with no residual throw impulse.
     pub(crate) fn restore(commands: &mut Commands<'_, '_>, saved: &SavedItem) {
+        let mut body = Self::builder()
+            .velocity(Vec3::ZERO)
+            .keep_separate(saved.keep_separate)
+            .pickup_delay(DropSpawn::PICKUP_DELAY)
+            .build();
+        // Clamp against the restored policy before converting large saved ages.
+        body.age = Duration::from_secs_f32(
+            saved.age.min(body.lifetime().as_secs_f32()),
+        );
         commands.spawn((
             Replicated,
             ItemPosition(saved.pos),
             DroppedItem { stack: saved.stack },
-            Self::builder()
-                .velocity(Vec3::ZERO)
-                .age(Duration::from_secs_f32(
-                    saved.age.min(Self::LIFETIME.as_secs_f32()),
-                ))
-                .pickup_delay(DropSpawn::PICKUP_DELAY)
-                .build(),
+            body,
         ));
     }
 
@@ -176,19 +317,26 @@ impl ItemBody {
             (Entity, &ItemPosition, &mut DroppedItem, &Self),
         >,
         sessions: Query<'_, '_, &Session>,
-        mut players: Query<'_, '_, (&PlayerPose, &mut PlayerInventory)>,
+        mut players: Query<
+            '_,
+            '_,
+            (&PlayerPose, &mut PlayerInventory, &PlayerVitals),
+        >,
     ) {
         for (entity, pos, mut item, body) in &mut items {
             if body.age < body.pickup_delay {
                 continue;
             }
             for session in &sessions {
-                let Ok((pose, mut player)) = players.get_mut(session.player)
+                let Ok((pose, mut player, state)) =
+                    players.get_mut(session.player)
                 else {
                     continue;
                 };
-                if pos.0.distance_squared(pose.position)
-                    > Self::PICKUP_RADIUS.powi(2)
+                // A corpse cannot collect its own drops after the pickup delay.
+                if state.vitals.dead.is_some()
+                    || pos.0.distance_squared(pose.position)
+                        > Self::PICKUP_RADIUS.powi(2)
                     || !world.resident(pos.0)
                 {
                     continue;
@@ -264,9 +412,10 @@ impl ItemSimulation<'_, '_> {
             }
             // Accumulate exact fixed steps, converting to seconds only at save boundaries.
             body.age += time.delta();
-            if body.age >= ItemBody::LIFETIME {
+            if body.age >= body.lifetime() {
                 sim.commands.entity(entity).despawn();
-            } else if due {
+            } else if due && !body.keep_separate {
+                // Exclude both donor and recipient roles before sorting.
                 active.push((entity, position.0));
             }
         }
@@ -293,11 +442,7 @@ impl ItemSimulation<'_, '_> {
                         .get_many_mut([a, b])
                         .expect("distinct live drops");
                 // Deferred despawns still appear in this query until the next system.
-                if target.stack.count == 0
-                    || donor.stack.count == 0
-                    || target.stack.item != donor.stack.item
-                    || target.stack.durability != donor.stack.durability
-                {
+                if target.stack.count == 0 || donor.stack.count == 0 {
                     continue;
                 }
                 let Some(def) =
@@ -305,14 +450,14 @@ impl ItemSimulation<'_, '_> {
                 else {
                     continue;
                 };
-                let moved = donor
-                    .stack
-                    .count
-                    .min(def.max_stack.saturating_sub(target.stack.count));
+                // Stage the weighted merge so full or incompatible drops do not
+                // trigger Bevy change detection and redundant replication.
+                let mut merged = target.stack;
+                let moved = merged.merge_from(donor.stack, def.max_stack);
                 if moved == 0 {
                     continue;
                 }
-                target.stack.count += moved;
+                target.stack = merged;
                 donor.stack.count -= moved;
                 // A newly thrown item cannot bypass its delay by merging.
                 body.pickup_delay = body.pickup_delay.max(
@@ -341,11 +486,12 @@ impl From<&Query<'_, '_, LiveItem<'_>>> for ItemSnapshots {
             let chunk = BlockPos(pos.0.floor().as_ivec3()).chunk();
             snapshots.0.entry(chunk).or_default().push((
                 entity,
-                SavedItem {
-                    pos: pos.0,
-                    stack: item.stack,
-                    age: body.age.as_secs_f32(),
-                },
+                SavedItem::builder()
+                    .pos(pos.0)
+                    .stack(item.stack)
+                    .age(body.age.as_secs_f32())
+                    .keep_separate(body.keep_separate)
+                    .build(),
             ));
         }
         snapshots
@@ -366,11 +512,16 @@ impl ItemSnapshots {
                 commands.entity(*entity).despawn();
             }
         }
-        // Age alone never warrants a terrain write. Keep it current in case
-        // a later edit needs to serialize this chunk before the next autosave.
+        // Preserve the idle-write optimization for ordinary drops. Death drops
+        // must retain elapsed recovery time even across repeated evictions.
         if chunk.items.len() == items.len()
             && chunk.items.iter().zip(&items).all(|(old, (_, new))| {
-                old.pos == new.pos && old.stack == new.stack
+                // A replacement stack may look identical but have a different lifetime.
+                old.pos == new.pos
+                    && old.stack == new.stack
+                    && old.keep_separate == new.keep_separate
+                    && (!new.keep_separate
+                        || old.age.to_bits() == new.age.to_bits())
             })
         {
             for (old, (_, new)) in chunk.items.iter_mut().zip(items) {

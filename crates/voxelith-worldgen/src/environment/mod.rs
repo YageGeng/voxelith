@@ -109,6 +109,22 @@ impl EnvironmentModel {
             .build())
     }
 
+    /// Sample live weather at a cell even before its terrain has been published.
+    pub fn temperature(
+        &self,
+        pos: voxelith_core::BlockPos,
+        time: GameTime,
+    ) -> f32 {
+        let [x, y, z] = pos.0.to_array();
+        // Use the same annual fields, elevation and latitude as client weather.
+        let cell = self.generator.region((x, z).into()).climate(x, z);
+        self.clock.instant(&time).temperature(
+            cell.temperature_at(y),
+            cell.rainfall,
+            &self.clock.latitude(z),
+        )
+    }
+
     /// Interpolate the same hourly snapshot at independent snow and lake heights.
     pub fn column(
         &self,

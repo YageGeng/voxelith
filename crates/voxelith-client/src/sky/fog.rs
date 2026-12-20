@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use voxelith_core::{BlockPos, BlockShape, CHUNK_SIZE};
+use voxelith_core::{BlockPos, CHUNK_SIZE};
 
 use super::{Body, SkyColors, SkyLayer, SkyState, SkyView};
 use crate::{chunks::TerrainQuery, player::Motion};
@@ -48,11 +48,12 @@ impl From<FogRange> for FogFalloff {
 }
 
 #[derive(Resource, Default)]
-pub(super) struct SkyEye {
+// Other presentation systems can observe the current immersion state.
+pub(crate) struct SkyEye {
     // Share the camera cell across latitude, fluid and temperature lookups.
     pub(super) cell: IVec3,
     // Eye position and adaptation differ on entry and during recovery in air.
-    pub(super) underwater: bool,
+    pub(crate) underwater: bool,
     seconds: f32,
 }
 
@@ -74,7 +75,7 @@ impl SkyEye {
     }
 
     /// Resolve the fluid boundary once before any layer chooses its visibility or color.
-    pub(super) fn update(
+    pub(crate) fn update(
         mut eye: ResMut<'_, Self>,
         time: Res<'_, Time<Real>>,
         motion: Res<'_, Motion>,
@@ -87,13 +88,9 @@ impl SkyEye {
             With<SkyLayer>,
         >,
     ) {
-        let position = motion.pose.eye();
-        eye.cell = position.floor().as_ivec3();
-        // Only the exposed top cell leaves an air gap above its fluid surface.
-        eye.underwater = terrain.fluid(BlockPos(eye.cell))
-            && (position.y
-                < f64::from(eye.cell.y) + f64::from(BlockShape::FLUID_SURFACE)
-                || terrain.fluid(BlockPos(eye.cell + IVec3::Y)));
+        eye.cell = motion.pose.eye().floor().as_ivec3();
+        // Sample the shared breathing boundary against client terrain.
+        eye.underwater = motion.pose.eye_underwater(|pos| terrain.fluid(pos));
         // Clouds and bodies share the same visibility decision at the water surface.
         for (body, mut visibility) in &mut layers {
             let hidden =

@@ -38,10 +38,14 @@ impl BlockDef {
 impl DropEntry {
     /// Test this entry once and sample its inclusive count only on success.
     pub fn roll(&self, rng: &mut fastrand::Rng) -> Option<ItemStack> {
-        (rng.f32() < self.chance).then(|| ItemStack {
-            item: self.item,
-            count: rng.u16(self.count.clone()),
-            durability: self.durability,
+        // Food starts aging on the ground, before any pickup occurs.
+        (rng.f32() < self.chance).then(|| {
+            ItemStack::builder()
+                .item(self.item)
+                .count(rng.u16(self.count.clone()))
+                .durability(self.durability)
+                .spoil(self.perishable.then_some(0))
+                .build()
         })
     }
 }

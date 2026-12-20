@@ -1,0 +1,11 @@
+{
+  "code": "berry-bush-blueberry-ripe",
+  "hardness": 0.5,
+  "tool": "knife",
+  "tier": 0,
+  "drops": [{"item": "stick", "count": [1, 1], "chance": 0.5}],
+  "solid": false,
+  "replaceable": false,
+  "render": "cutout",
+  "textures": {"all": "block/berry_bush_blueberry_ripe"}
+}

@@ -1,4 +1,5 @@
 use bevy::{
+    ecs::system::SystemParam,
     input::mouse::AccumulatedMouseMotion,
     math::{DQuat, DVec3},
     prelude::*,
@@ -9,25 +10,34 @@ use typed_builder::TypedBuilder;
 use voxelith_core::{Aabb, BlockPos, ChunkPos, ShapeBox};
 use voxelith_protocol::{Correction, PlayerMove, PlayerPose};
 
-use crate::{boot::ClientState, chunks::TerrainQuery, render::RenderOrigin};
+use crate::{
+    boot::ClientState, chunks::TerrainQuery, render::RenderOrigin,
+    vitals::LocalVitals,
+};
 
 pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     /// Sample once per frame and follow the last fixed step before targeting.
     fn build(&self, app: &mut App) {
-        app.insert_resource(Time::<Fixed>::from_hz(60.))
+        // The server uses this cadence to account for batched movement.
+        app.insert_resource(Time::<Fixed>::from_hz(PlayerPose::MOVEMENT_HZ))
             .init_resource::<MoveInput>()
             .add_systems(OnEnter(ClientState::Playing), Motion::spawn)
             .add_systems(
                 RunFixedMainLoop,
+                // Read this frame's replicas before sampling or running any fixed ticks.
                 Motion::sample
+                    .after(LocalVitals::sync)
                     .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)
                     .run_if(in_state(ClientState::Playing)),
             )
             .add_systems(
                 FixedUpdate,
-                Motion::simulate.run_if(in_state(ClientState::Playing)),
+                // Keep reading respawn corrections while dead, but freeze prediction.
+                Motion::simulate
+                    .run_if(in_state(ClientState::Playing))
+                    .run_if(LocalVitals::alive),
             )
             .add_systems(
                 Update,
@@ -58,6 +68,15 @@ struct MoveInput {
     direction: DVec3,
     sprint: bool,
     toggle_fly: bool,
+}
+
+/// Sample keyboard and mouse against the same capture and survival state.
+#[derive(SystemParam)]
+struct Controls<'w, 's> {
+    keys: Res<'w, ButtonInput<KeyCode>>,
+    mouse: Res<'w, AccumulatedMouseMotion>,
+    cursor: Single<'w, 's, &'static CursorOptions>,
+    vitals: Res<'w, LocalVitals>,
 }
 
 /// Local simulation is independent of the server's replicated pose.
@@ -144,14 +163,14 @@ impl Motion {
     const JUMP: f64 = 9.;
     // Separate swimming speed and collision probes from the integration constants.
     const WATER_SPEED: f64 = 0.5;
-    const GROUND_PROBE: f64 = 0.001;
+    // Use the same contact tolerance as authoritative landings.
+    const GROUND_PROBE: f64 = PlayerPose::GROUND_PROBE;
     const WADE_DEPTH: f64 = 1.;
     const WATER_GRAVITY: f64 = 8.;
     const SINK: f64 = 2.;
     const SWIM_UP: f64 = 3.;
-    const WALK: f64 = 4.3;
-    // Leave headroom below PlayerPose::MAX_SPEED for sprinting.
-    const SPRINT: f64 = 8.0;
+    // Share the walk threshold with server-side sprint inference.
+    const WALK: f64 = PlayerPose::WALK_SPEED;
     const SENSITIVITY: f32 = 0.002;
 
     /// Locate the feet using floor division even on the negative side of spawn.
@@ -184,7 +203,7 @@ impl Motion {
         } else {
             let wet = terrain.wet(terrain.body);
             let speed = if input.sprint {
-                Self::SPRINT
+                PlayerPose::SPRINT_SPEED
             } else {
                 Self::WALK
             };
@@ -265,10 +284,14 @@ impl Motion {
         mut motion: ResMut<'_, Self>,
         mut input: ResMut<'_, MoveInput>,
         mut corrections: MessageReader<'_, '_, Correction>,
-        keys: Res<'_, ButtonInput<KeyCode>>,
-        mouse: Res<'_, AccumulatedMouseMotion>,
-        cursor: Single<'_, '_, &CursorOptions>,
+        controls: Controls<'_, '_>,
     ) {
+        let Controls {
+            keys,
+            mouse,
+            cursor,
+            vitals,
+        } = controls;
         if let Some(correction) = corrections.read().last() {
             tracing::debug!(
                 "server correction from predicted {:?} to {:?}",
@@ -281,7 +304,9 @@ impl Motion {
             motion.vertical_speed = 0.;
         }
         // Input sampling precedes Update, where the inventory releases capture.
-        if keys.just_pressed(crate::InventoryScreen::KEY)
+        // The death screen releases capture later in Update, after this sample.
+        if vitals.dead().is_some()
+            || keys.just_pressed(crate::InventoryScreen::KEY)
             || cursor.grab_mode != CursorGrabMode::Locked
             || keys.pressed(KeyCode::Escape)
         {
@@ -760,7 +785,8 @@ mod tests {
         };
         motion.step(input, 1., Motion::floor, |_| false);
         let expected = DVec3::Y
-            + (DVec3::NEG_X + DVec3::NEG_Z).normalize() * Motion::SPRINT;
+            + (DVec3::NEG_X + DVec3::NEG_Z).normalize()
+                * PlayerPose::SPRINT_SPEED;
         assert!(motion.pose.position.distance(expected) < 0.001);
     }
 

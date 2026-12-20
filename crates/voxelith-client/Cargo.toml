@@ -29,6 +29,9 @@ voxelith-server = { workspace = true }
 bevy = { workspace = true, features = [
     "async_executor", "bevy_asset", "bevy_core_pipeline", "bevy_gizmos_render", "bevy_log",
     "bevy_pbr", "bevy_render", "bevy_ui_render", "bevy_winit",
+    # Chinese UI text needs ICU4X dictionary segmentation; without it every
+    # relayout logs "No segmentation model for complex script".
+    "complex_script_segmentation",
     "default_font", "multi_threaded", "png", "wayland", "x11",
 ] }
 bevy_replicon = { workspace = true }

@@ -414,13 +414,93 @@ def leaves(name, rng):
     return rows
 
 
+def blueberry_bush(name, rng):
+    """Keep foliage identical through seasonal changes and add fruit only when ripe."""
+    foliage = random.Random("blueberry foliage")
+    rows = [[(0, 0, 0, 0)] * SIZE for _ in range(SIZE)]
+    # Overlapping, two-tone leaf clusters leave holes through the cutout block.
+    for _ in range(105):
+        x, y = foliage.randrange(SIZE), foliage.randrange(SIZE)
+        green = shift((64, 119, 55), foliage.randint(-28, 26))
+        direction = foliage.choice((-1, 1))
+        for dy, line in enumerate(("  ll", " llld", "lldd", "dd")):
+            for dx, key in enumerate(line):
+                if key != " ":
+                    color = shift(green, 10 if key == "l" else -16)
+                    rows[(y + dy) % SIZE][(x + dx * direction) % SIZE] = (*color, OPAQUE)
+    if name.endswith("_ripe"):
+        # Scatter small bunches, using the inventory sprite's blue ramp.
+        for x, y in ((3, 5), (19, 2), (11, 15), (24, 20), (2, 25)):
+            for offset in (0, 4):
+                top = y + rng.randint(-2, 1)
+                for dy, line in enumerate((" uu ", "u*uv", "uuvv", " vv ")):
+                    for dx, key in enumerate(line):
+                        if key != " ":
+                            rows[top + dy][x + offset + dx] = (*ITEM_PALETTE[key], OPAQUE)
+    return rows
+
+
+def mushroom_bolete(name, rng):
+    """Match the chestnut cap and cream stem to the boxes' projected side UVs."""
+    rows = grained((159, 76, 34), rng, patch=18, grain=8)
+    # The stem occupies the bottom four sixteenths, below the cap's pale rim.
+    for y in range(23, SIZE):
+        color = (207, 156, 84) if y == 23 else (231, 203, 151)
+        rows[y] = [(*shift(color, rng.randint(-17, 12)), OPAQUE) for _ in range(SIZE)]
+    return rows
+
+
 # Draw at two pixels per texel. Each stone face has a bright cutting edge,
 # a midtone and a dark facet, with separate colours for bark and bindings.
 ITEM_PALETTE = {
+    # Berry bloom, foliage, chestnut caps and pale mushroom flesh.
+    "*": (167, 200, 255), "u": (75, 104, 194), "v": (41, 47, 110),
+    "g": (72, 116, 48), "l": (142, 180, 67), "m": (102, 94, 43),
+    "c": (157, 70, 31), "t": (245, 222, 172), "a": (193, 150, 99),
     "+": (213, 222, 223), "o": (152, 163, 170), "s": (91, 102, 115),
     "w": (181, 120, 64), "b": (113, 67, 39), "=": (232, 184, 110),
 }
 ITEM_SPRITES = {
+    "blueberry": (2, 2, [
+        "  lll    lg",
+        "   llgg glg",
+        "    ggwwgg",
+        "   uuu  uuu",
+        "  u*uvvu*uuv",
+        "  uuuvvuuuvv",
+        "  uuvvvuuvvv",
+        "   vvuuuvvv",
+        "    u*uvu",
+        "    uuuvv",
+        "    uuvvv",
+        "     vvv",
+    ]),
+    "bolete": (2, 2, [
+        "    wwww",
+        "  w==wwwcc",
+        " ww=wwccccb",
+        " wwwwcccccb",
+        "wcccccccbbbb",
+        "bbaaaaaaaabb",
+        "    taaa",
+        "    ttta",
+        "   ttttaa",
+        "   ttttaa",
+        "   tttaaa",
+        "    aaaa",
+    ]),
+    "rot": (2, 3, [
+        "      gg",
+        "   g  mg  l",
+        "    mbbmg",
+        "  mmlggbbb",
+        " mbglgmbwwb",
+        " gmggmbbbmm",
+        "mbbbwmmlgggb",
+        "bbmmmggggmbb",
+        " bbbggmbbbb",
+        "   bbbbb",
+    ]),
     "stone": (3, 4, [
         "    ++++",
         "  +++++oo",
@@ -490,7 +570,7 @@ ITEM_SPRITES = {
 
 
 def item_icon(name):
-    """Composite a chipped stone head over a diagonal handle and outline the silhouette."""
+    """Outline each sprite after adding a diagonal handle to stone tools."""
     pixels = {}
     if name.startswith("stone_"):
         for x in range(2, 12 if name != "stone_knife" else 7):
@@ -537,6 +617,10 @@ def crack_stages():
 
 
 GENERATORS = {
+    # Seasonal forms and the mushroom use their own colours without a tint map.
+    "berry_bush_blueberry": blueberry_bush,
+    "berry_bush_blueberry_ripe": blueberry_bush,
+    "mushroom_bolete": mushroom_bolete,
     # Loose pieces need opaque material on every face of their small boxes.
     "loose_stones": lambda name, rng: rock("andesite", rng),
     "loose_sticks": lambda name, rng: log_side("log_oak_side", rng),

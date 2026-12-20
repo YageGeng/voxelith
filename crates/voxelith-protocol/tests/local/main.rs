@@ -93,8 +93,8 @@ fn client_message_reaches_server() {
         .resource_mut::<Messages<FromClient<Hello>>>();
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
-    // Version five negotiates inventory IDs.
-    assert_eq!(hello.protocol_version, 5);
+    // Version six adds harvest requests to the negotiated channels.
+    assert_eq!(hello.protocol_version, 6);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -387,10 +387,14 @@ fn protocol_delivery_guarantees() {
     assert_eq!(channels.client_channels()[movement], Channel::Unreliable);
     for id in [
         registry.client_message_channel::<Hello>(),
-        // Each v5 action stream preserves its own message order.
+        // Harvest joins the other independently ordered action streams.
         registry.client_message_channel::<InventoryRequest>(),
         registry.client_message_channel::<MiningTarget>(),
         registry.client_message_channel::<PlaceBlock>(),
+        registry.client_message_channel::<Harvest>(),
+        // Survival actions must preserve holds, cancellations and respawn requests.
+        registry.client_message_channel::<UseItem>(),
+        registry.client_message_channel::<Respawn>(),
     ] {
         assert_eq!(
             channels.client_channels()[id.expect("client channel")],
@@ -410,6 +414,8 @@ fn protocol_delivery_guarantees() {
         registry.server_message_channel::<BlockBatch>(),
         registry.server_message_channel::<BlockChanged>(),
         registry.server_message_channel::<Correction>(),
+        // Hit feedback is delivered separately from replicated meters.
+        registry.server_message_channel::<Hurt>(),
     ] {
         assert_eq!(
             channels.server_channels()[id.expect("server channel")],

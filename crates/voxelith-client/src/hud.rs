@@ -1,7 +1,6 @@
 use bevy::{
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
     prelude::*,
-    text::FontSource,
 };
 use voxelith_climate::{CalendarConfig, GameTime, Season};
 
@@ -10,7 +9,7 @@ use crate::{
     chunks::{ClientChunks, WorldBounds},
     climate::{ClimateView, Form, WeatherSample},
     player::Motion,
-    ui::Slot,
+    ui::{Slot, VitalBar},
 };
 
 pub struct HudPlugin;
@@ -116,16 +115,15 @@ impl SelectionPanel {
 }
 
 impl Hud {
+    // Share the hotbar anchor with the survival tracks above it.
+    pub(crate) const HOTBAR_BOTTOM: f32 = 16.;
+
     /// Center the reticle independently of the sizes of both text panels.
     fn spawn(
         mut commands: Commands<'_, '_>,
-        mut fonts: ResMut<'_, Assets<Font>>,
+        font: Res<'_, crate::ui::UiFont>,
         player: Res<'_, ClientInventory>,
     ) {
-        // Bevy's default font lacks Chinese. Embed just the HUD glyphs as a fallback.
-        let cjk = fonts.add(Font::from_bytes(
-            include_bytes!("../fonts/hud-cjk.otf").to_vec(),
-        ));
         commands
             .spawn((
                 Self,
@@ -154,13 +152,8 @@ impl Hud {
                         children![(
                             DebugText,
                             Text::default(),
-                            TextFont {
-                                font: FontSource::list([
-                                    Handle::<Font>::default(),
-                                    cjk
-                                ]),
-                                ..TextFont::from_font_size(16.)
-                            }
+                            // Share one Chinese fallback across all overlays.
+                            font.at(16.)
                         )]
                     ),
                     (
@@ -173,8 +166,10 @@ impl Hud {
                         },
                         Node {
                             position_type: PositionType::Absolute,
-                            // Leave room for the ten-slot bar below the transient name.
-                            bottom: px(72),
+                            // Keep the transient name above the oxygen track.
+                            bottom: px(VitalBar::BOTTOM
+                                + VitalBar::HEIGHT
+                                + 6.),
                             padding: UiRect::axes(px(16), px(9)),
                             ..default()
                         },
@@ -190,10 +185,12 @@ impl Hud {
             ))
             .with_children(|root| {
                 // Bind each frame to its negotiated inventory index, including digit zero.
+                let count = player.inventory.hotbar.len() as u8;
+                VitalBar::spawn(root, count);
                 root.spawn((
                     Node {
                         position_type: PositionType::Absolute,
-                        bottom: px(16),
+                        bottom: px(Self::HOTBAR_BOTTOM),
                         column_gap: px(Slot::GAP),
                         ..default()
                     },
@@ -201,10 +198,12 @@ impl Hud {
                 ))
                 .with_children(|bar| {
                     // HUD slots share the inventory layout but never opt into hit testing.
-                    for index in 0..player.inventory.hotbar.len() as u8 {
+                    for index in 0..count {
                         Slot::Cell(voxelith_core::SlotRef::Hotbar(index))
                             .spawn(bar);
                     }
+                    // Keep the progress ring independent of slot icon rebuilds.
+                    crate::interaction::EatingProgress::spawn(bar);
                 });
                 // Use pixel-aligned bars instead of relying on a font's plus sign metrics.
                 for (width, height, color) in [
@@ -347,12 +346,13 @@ mod tests {
                     .unwrap();
             let mut player = ClientInventory::builder().mode(default()).build();
             for (slot, code) in [(0, "base:granite"), (9, "base:bricks")] {
-                player.inventory.hotbar[slot] =
-                    Some(voxelith_core::ItemStack {
-                        item: content.items.id(code).unwrap(),
-                        count: 1,
-                        durability: None,
-                    });
+                // Use stack defaults so non-food fixtures carry no spoilage.
+                player.inventory.hotbar[slot] = Some(
+                    voxelith_core::ItemStack::builder()
+                        .item(content.items.id(code).unwrap())
+                        .count(1)
+                        .build(),
+                );
             }
             let mut app = App::new();
             app.insert_resource(player)
@@ -362,6 +362,7 @@ mod tests {
                 .init_resource::<ButtonInput<KeyCode>>()
                 .init_resource::<AccumulatedMouseScroll>()
                 .init_resource::<Assets<Font>>()
+                .init_resource::<crate::ui::UiFont>()
                 .add_systems(Startup, Hud::spawn)
                 .add_systems(
                     Update,
@@ -405,7 +406,7 @@ mod tests {
     #[test]
     fn hud_hidden_until_f3() {
         let mut app = App::new();
-        app.init_resource::<Assets<Font>>()
+        app.init_resource::<Assets<Font>>().init_resource::<crate::ui::UiFont>()
             // The HUD now sizes its row from the actual player inventory.
             .insert_resource(ClientInventory::builder().mode(default()).build())
             .init_resource::<ButtonInput<KeyCode>>()

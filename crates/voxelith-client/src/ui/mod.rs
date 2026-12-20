@@ -1,5 +1,7 @@
 //! Shared item visuals for the HUD and the inventory overlay.
+mod death_screen;
 mod inventory_screen;
+mod vitals;
 
 pub(crate) use inventory_screen::InventoryPlugin;
 pub(crate) use inventory_screen::InventoryScreen;
@@ -7,19 +9,57 @@ pub(crate) use inventory_screen::InventoryScreen;
 use std::collections::HashMap;
 
 use bevy::{prelude::*, ui::RelativeCursorPosition};
-use voxelith_core::{ItemId, ItemStack, SlotRef};
+use death_screen::DeathScreen;
+pub(crate) use vitals::VitalBar;
+use voxelith_core::{FoodDef, ItemId, ItemStack, SlotRef};
 
 use crate::{
     ClientContent, ClientInventory, ClientSet, ClientState, items::ItemVisuals,
     render::Terrain,
 };
 
+/// Keep the embedded CJK subset shared across the HUD and both screens.
+#[derive(Resource)]
+pub(crate) struct UiFont(Handle<Font>);
+
+impl FromWorld for UiFont {
+    /// Register the subset once so tooltips and death prompts work without system fonts.
+    fn from_world(world: &mut World) -> Self {
+        Self(world.resource_mut::<Assets<Font>>().add(Font::from_bytes(
+            include_bytes!("../../fonts/hud-cjk.otf").to_vec(),
+        )))
+    }
+}
+
+impl UiFont {
+    /// Preserve the default Latin face for item codes and numeric readings.
+    pub(crate) fn at(&self, size: f32) -> TextFont {
+        TextFont {
+            font: bevy::text::FontSource::list([
+                Handle::<Font>::default(),
+                self.0.clone(),
+            ]),
+            ..TextFont::from_font_size(size)
+        }
+    }
+}
+
 pub(crate) struct UiPlugin;
 
 impl Plugin for UiPlugin {
     /// Share icon loading and slot presentation even when only the HUD is visible.
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(ClientState::Playing), ItemIcons::load)
+        self.register_vitals(app);
+        app.init_resource::<UiFont>()
+            .add_systems(OnEnter(ClientState::Playing), ItemIcons::load)
+            .add_systems(
+                Update,
+                (
+                    DeathScreen::sync.before(ClientSet::Input),
+                    DeathScreen::respond.after(DeathScreen::sync),
+                )
+                    .run_if(in_state(ClientState::Playing)),
+            )
             .add_systems(
                 Update,
                 Slot::refresh
@@ -123,11 +163,14 @@ impl Slot {
             Self::Cell(SlotRef::CraftOutput) => {
                 inventory.craft_output(&player.context(&content.0))
             },
-            Self::Creative(item) => Some(ItemStack {
-                item,
-                count: 1,
-                durability: None,
-            }),
+            // Give food previews a fresh age while keeping tool wear off the palette.
+            Self::Creative(item) => Some(
+                ItemStack::builder()
+                    .item(item)
+                    .count(1)
+                    .spoil(content.0.items.def(item)?.food.map(|_| 0))
+                    .build(),
+            ),
             Self::Cursor => inventory.cursor,
         }
     }
@@ -184,6 +227,36 @@ impl Slot {
     }
 }
 
+/// Share the decay boundary between the meter and the hover text.
+struct Freshness {
+    fresh: bool,
+    fraction: f32,
+    remaining: f32,
+}
+
+impl From<(FoodDef, u32)> for Freshness {
+    /// Use core's nutritional fraction and count equivalent hours until rot conversion.
+    fn from((food, minutes): (FoodDef, u32)) -> Self {
+        let hours = minutes as f32 / 60.;
+        Self {
+            fresh: hours < food.fresh_hours,
+            fraction: food.freshness(minutes),
+            remaining: food.remaining_hours(minutes),
+        }
+    }
+}
+
+impl Freshness {
+    /// Start decay at yellow and fade the green channel as nutritional value falls.
+    fn color(&self) -> Color {
+        if self.fresh {
+            Color::srgb(0.2, 0.9, 0.3)
+        } else {
+            Color::srgb(1., self.fraction, 0.)
+        }
+    }
+}
+
 impl ItemIcons {
     /// Overlay counts on stackable items and show remaining uses against the tool maximum.
     fn draw(
@@ -202,26 +275,20 @@ impl ItemIcons {
                 },
             ));
         }
-        if stack.count > 1 {
-            parent.spawn((
-                Text::new(stack.count.to_string()),
-                TextFont::from_font_size(14.),
-                TextShadow::default(),
-                BackgroundColor(Color::srgba(0., 0., 0., 0.65)),
-                Node {
-                    position_type: PositionType::Absolute,
-                    bottom: px(0),
-                    right: px(0),
-                    padding: UiRect::horizontal(px(2)),
-                    ..default()
-                },
-            ));
-        }
-        if let Some(uses) = stack.durability
-            && let Some(tool) =
-                content.0.items.def(stack.item).and_then(|def| def.tool)
-        {
-            let fraction = f32::from(uses) / f32::from(tool.durability);
+        // Reuse the durability track so every stack location shows the same food age.
+        let Some(def) = content.0.items.def(stack.item) else {
+            return;
+        };
+        let meter = if let Some(age) = def.food.zip(stack.spoil) {
+            let status = Freshness::from(age);
+            Some((status.fraction, status.color()))
+        } else {
+            stack.durability.zip(def.tool).map(|(uses, tool)| {
+                let fraction = f32::from(uses) / f32::from(tool.durability);
+                (fraction, Color::srgb(1. - fraction, 0.85 * fraction, 0.3))
+            })
+        };
+        if let Some((fraction, color)) = meter {
             parent.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -237,12 +304,24 @@ impl ItemIcons {
                         height: percent(100),
                         ..default()
                     },
-                    BackgroundColor(Color::srgb(
-                        1. - fraction,
-                        0.85 * fraction,
-                        0.3
-                    ))
+                    BackgroundColor(color)
                 )],
+            ));
+        }
+        // Draw digits last so the freshness track cannot cover their baseline.
+        if stack.count > 1 {
+            parent.spawn((
+                Text::new(stack.count.to_string()),
+                TextFont::from_font_size(14.),
+                TextShadow::default(),
+                BackgroundColor(Color::srgba(0., 0., 0., 0.65)),
+                Node {
+                    position_type: PositionType::Absolute,
+                    bottom: px(0),
+                    right: px(0),
+                    padding: UiRect::horizontal(px(2)),
+                    ..default()
+                },
             ));
         }
     }
@@ -256,6 +335,28 @@ mod tests {
     use voxelith_core::TintSample;
     use voxelith_mesh::PackedTint;
     use voxelith_protocol::{DroppedItem, ItemPosition};
+
+    /// Sample the fresh plateau and the core decay curve through to expiry.
+    #[test]
+    fn freshness_bar_colors() {
+        let session = Harness::bundled(None);
+        let items = &session.0.world().resource::<ClientContent>().0.items;
+        let food = items
+            .def(items.id("base:blueberry").unwrap())
+            .unwrap()
+            .food
+            .unwrap();
+        for (hours, expected) in [
+            (0, Color::srgb(0.2, 0.9, 0.3)),
+            (72, Color::srgb(1., 1., 0.)),
+            (96, Color::srgb(1., 0.5, 0.)),
+            (120, Color::srgb(1., 0., 0.)),
+        ] {
+            let status = Freshness::from((food, hours * 60));
+            assert_eq!(status.color(), expected);
+            assert!((status.remaining - (120 - hours) as f32).abs() < 0.001);
+        }
+    }
 
     /// Compare actual icon colors and dropped vertices to each block's neutral map sample.
     #[test]
@@ -309,11 +410,8 @@ mod tests {
             let entity = world
                 .spawn((
                     DroppedItem {
-                        stack: ItemStack {
-                            item,
-                            count: 1,
-                            durability: None,
-                        },
+                        // Use stack defaults so non-food fixtures carry no spoilage.
+                        stack: ItemStack::builder().item(item).count(1).build(),
                     },
                     ItemPosition(DVec3::ZERO),
                 ))

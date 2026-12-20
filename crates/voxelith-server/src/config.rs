@@ -10,7 +10,7 @@ use voxelith_worldgen::WorldGenError;
 
 use crate::{
     ServerPlugin, WorldClock, WorldSave, environment::Environment,
-    world::Registry,
+    items::SpoilageHour, world::Registry,
 };
 
 #[derive(Resource, TypedBuilder, Clone)]
@@ -56,10 +56,12 @@ impl ServerConfig {
                 .time(time)
                 .build(),
         )
-        // Both publication and hourly work must respect the saved calendar.
+        // Preserve a boundary crossed on the very first online tick.
+        .insert_resource(SpoilageHour(time.whole_hours()))
+        // Both publication and hourly work need the harvest definitions and calendar.
         .insert_resource(Environment::new(
             Arc::clone(&save.generator),
-            &registry.blocks,
+            &registry,
             save.calendar(),
             time,
         )?)

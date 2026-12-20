@@ -15,7 +15,8 @@ use crate::{
 };
 use celestial::{Body, Celestial, CelestialMaterial};
 use dome::SkyMaterial;
-use fog::SkyEye;
+// Expose immersion for systems that run after the fog boundary update.
+pub(crate) use fog::SkyEye;
 use typed_builder::TypedBuilder;
 use voxelith_climate::SunPosition;
 
@@ -30,7 +31,7 @@ struct SkyView<'w> {
 
 /// Unfogged geometry must follow the same water crossing, even during a paused frame.
 #[derive(Component)]
-struct SkyLayer;
+pub(crate) struct SkyLayer;
 
 pub struct SkyPlugin;
 

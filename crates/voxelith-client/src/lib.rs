@@ -14,6 +14,7 @@ mod render;
 mod sky;
 // Share slot rendering between the persistent HUD and the inventory screen.
 mod ui;
+mod vitals;
 mod weather;
 
 use std::path::PathBuf;
@@ -43,7 +44,8 @@ impl Plugin for ClientSchedule {
             (
                 ClientSet::Mirror,
                 ClientSet::Climate,
-                ClientSet::Input,
+                // Gate all gameplay input together while waiting for a respawn.
+                ClientSet::Input.run_if(vitals::LocalVitals::alive),
                 ClientSet::Present,
             )
                 .chain(),
@@ -101,6 +103,7 @@ impl Plugin for GameplayPlugin {
             // Install climate and precipitation independently of mesh publication.
             climate::ClimatePlugin,
             weather::WeatherPlugin,
+            vitals::VitalsPlugin,
             player::PlayerPlugin,
             hud::HudPlugin,
             // Install inventory input in the same schedule as the HUD.

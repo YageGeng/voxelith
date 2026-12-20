@@ -1,5 +1,7 @@
 use bevy::{math::DVec3, prelude::*};
-use voxelith_core::{BlockId, BlockPos, GameMode, InventoryAction, ItemStack};
+use voxelith_core::{
+    BlockId, BlockPos, DamageCause, GameMode, InventoryAction, ItemStack,
+};
 use voxelith_protocol::*;
 use voxelith_server::ChunkMap;
 
@@ -13,10 +15,13 @@ impl Harness {
         h.stamp(pos, h.content.blocks.id("base:granite").expect("granite"));
         let item = h.content.items.id("base:stone-pickaxe").expect("pickaxe");
         h.player(0).mode = mode;
-        h.player(0).inventory.hotbar[0] = uses.map(|n| ItemStack {
-            item,
-            count: 1,
-            durability: Some(n),
+        // Use stack defaults so non-food fixtures carry no spoilage.
+        h.player(0).inventory.hotbar[0] = uses.map(|n| {
+            ItemStack::builder()
+                .item(item)
+                .count(1)
+                .durability(Some(n))
+                .build()
         });
         h.send(0, MiningTarget(Some(pos)));
         h.pump(2);
@@ -48,6 +53,21 @@ fn mining_completes_after_required_ticks() {
     h.pump(150);
     assert_eq!(h.cell(pos), granite);
     assert!(h.drops().is_empty());
+}
+
+/// Death cancels the timer even when the player keeps the same tool and respawns in reach.
+#[test]
+fn death_cancels_mining_before_respawn() {
+    let (mut h, pos) = Harness::mining(Some(8), GameMode::Survival);
+    let granite = h.cell(pos);
+    h.pump(20);
+    // Isolate target validation from inventory loss and movement.
+    h.survival().vitals.dead = Some(DamageCause::Fall);
+    h.send(0, Respawn);
+    h.pump(45);
+    assert!(h.survival().vitals.dead.is_none());
+    assert_eq!(h.cell(pos), granite);
+    assert_eq!(h.player(0).inventory.hotbar[0].unwrap().durability, Some(8));
 }
 
 /// A replacement of equal hardness must invalidate the original block identity.
@@ -109,11 +129,7 @@ fn mining_cancels_on_stop_reach_or_stack_change() {
 fn break_spawns_drops_and_uses_durability() {
     let (mut h, pos) = Harness::mining(Some(8), GameMode::Survival);
     let stone = h.content.items.id("base:stone").unwrap();
-    let full = Some(ItemStack {
-        item: stone,
-        count: 64,
-        durability: None,
-    });
+    let full = Some(ItemStack::builder().item(stone).count(64).build());
     h.player(0).inventory.backpack.fill(full);
     h.player(0).inventory.hotbar[1..].fill(full);
     h.pump(41);
@@ -221,11 +237,10 @@ fn invalid_inventory_action_rejected_with_snapshot() {
 #[test]
 fn close_overflow_drops_at_feet() {
     let mut h = Harness::bounded(8);
-    let stack = ItemStack {
-        item: h.content.items.id("base:stone").unwrap(),
-        count: 64,
-        durability: None,
-    };
+    let stack = ItemStack::builder()
+        .item(h.content.items.id("base:stone").unwrap())
+        .count(64)
+        .build();
     let mut player = h.player(0);
     player.inventory.hotbar.fill(Some(stack));
     player.inventory.backpack.fill(Some(stack));
@@ -312,11 +327,8 @@ fn creative_placement_requires_block_and_keeps_stack() {
     let request = PlaceBlock { pos, slot: 0 };
     h.player(0).mode = GameMode::Creative;
     let stone = h.content.items.id("base:stone").unwrap();
-    h.player(0).inventory.hotbar[0] = Some(ItemStack {
-        item: stone,
-        count: 1,
-        durability: None,
-    });
+    h.player(0).inventory.hotbar[0] =
+        Some(ItemStack::builder().item(stone).count(1).build());
     h.send(0, request);
     h.pump(2);
     assert_eq!(h.cell(pos), BlockId::AIR);

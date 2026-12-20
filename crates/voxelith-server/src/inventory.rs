@@ -9,7 +9,7 @@ use voxelith_core::{
 };
 use voxelith_protocol::{InventoryRequest, InventorySnapshot, PlayerPose};
 
-use crate::{session::Session, world::Registry};
+use crate::{PlayerVitals, session::Session, world::Registry};
 
 /// Only the owning session receives this component's contents.
 #[derive(Component, TypedBuilder)]
@@ -40,6 +40,9 @@ pub struct DropSpawn {
     pub velocity: Vec3,
     #[builder(default = DropSpawn::PICKUP_DELAY)]
     pub pickup_delay: Duration,
+    // Ordinary throws and mining rewards can still merge.
+    #[builder(default)]
+    pub keep_separate: bool,
 }
 
 impl PlayerInventory {
@@ -89,7 +92,7 @@ impl PlayerInventory {
     pub(crate) fn receive(
         registry: Res<'_, Registry>,
         sessions: Query<'_, '_, &Session>,
-        mut players: Query<'_, '_, (&PlayerPose, &mut Self)>,
+        mut players: Query<'_, '_, (&PlayerPose, &mut Self, &PlayerVitals)>,
         mut requests: MessageReader<'_, '_, FromClient<InventoryRequest>>,
         mut drops: MessageWriter<'_, DropSpawn>,
     ) {
@@ -100,7 +103,8 @@ impl PlayerInventory {
             let Ok(session) = sessions.get(client) else {
                 continue;
             };
-            let Ok((pose, mut player)) = players.get_mut(session.player) else {
+            let Ok((pose, mut player, state)) = players.get_mut(session.player)
+            else {
                 continue;
             };
             let ctx = ItemContext {
@@ -110,6 +114,10 @@ impl PlayerInventory {
             // A rejected or redundant prediction still retires its sequence.
             player.ack = request.seq;
             player.acknowledge();
+            // Retire predicted input even when death forbids the transition.
+            if state.vitals.dead.is_some() {
+                continue;
+            }
             let action = &request.message.action;
             match player.inventory.apply(action, &ctx) {
                 Ok(Outcome::Unchanged) => {},

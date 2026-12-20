@@ -30,8 +30,17 @@ impl WorldSeed {
     pub(crate) const STRATA: u32 =
         Self::DENSITY + crate::Landform::OCTAVES as u32;
 
-    // Reserve high channels for scatter without renumbering existing rock beds.
+    /// Jitter bolete sites independently of loose items on the same grid.
+    pub(crate) const BOLETE_JITTER: [u32; 2] = [u32::MAX - 8, u32::MAX - 7];
+    /// Draw bolete density independently of the candidate offset.
+    pub(crate) const BOLETE_DRAW: u32 = u32::MAX - 6;
+    /// Jitter blueberry sites without shifting any existing seed channels.
+    pub(crate) const BLUEBERRY_JITTER: [u32; 2] = [u32::MAX - 5, u32::MAX - 4];
+    /// Draw blueberry density independently of the candidate offset.
+    pub(crate) const BLUEBERRY_DRAW: u32 = u32::MAX - 3;
+    /// Reserve high channels for scatter without renumbering existing rock beds.
     pub(crate) const SCATTER_JITTER: [u32; 2] = [u32::MAX - 2, u32::MAX - 1];
+    /// Share one draw between mutually exclusive loose items.
     pub(crate) const SCATTER_DRAW: u32 = u32::MAX;
 
     /// Draw an eligible index in pack order, retaining the last for rounding ties.

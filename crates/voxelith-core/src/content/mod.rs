@@ -9,7 +9,11 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 pub use colormap::{BlockTint, Colormap, ColormapId, SeasonTint, TintSample};
-pub use items::{DropEntry, ItemDef, ItemId, ItemRegistry, ToolDef, ToolKind};
+// Expose food metadata alongside tools for shared gameplay rules.
+pub use items::{
+    DropEntry, FoodCategory, FoodDef, ItemDef, ItemId, ItemRegistry, ToolDef,
+    ToolKind,
+};
 use items::{DropFile, PendingBlock};
 pub(crate) use recipes::RecipeGrid;
 pub use recipes::{Ingredient, Recipe, RecipeBook, RecipeShape};

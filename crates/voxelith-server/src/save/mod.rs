@@ -12,20 +12,38 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, GameTime};
 use voxelith_core::{
-    BlockRegistry, Chunk, ChunkPos, Content, GameMode, SavedInventory,
+    BlockRegistry, Chunk, ChunkPos, Content, GameMode, SavedInventory, Vitals,
 };
 use voxelith_protocol::PlayerPose;
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
 use crate::{ServerConfig, ServerError};
 
+/// Choose whether a death releases the entire inventory into the world.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum DeathPenalty {
+    #[default]
+    Drop,
+    Keep,
+}
+
 /// Preserve the optional override separately from the effective session mode.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TypedBuilder)]
 pub struct PlayerSave {
     pub pose: PlayerPose,
+    #[builder(default)]
     pub game_mode: Option<GameMode>,
+    // Only new admissions get fresh meters. Existing files must contain v6 state.
+    #[builder(default = Vitals::fresh())]
+    pub vitals: Vitals,
     // Runtime IDs can change between sessions when packs are edited.
     pub inventory: SavedInventory,
+    /// Count offline decay from the same instant as the inventory snapshot.
+    // A world-start default would charge new players for time before admission.
+    pub last_spoil_hour: i64,
 }
 
 /// Immutable paths and identity shared with background chunk readers.
@@ -40,6 +58,7 @@ pub struct WorldSave {
     border: i32,
     calendar: CalendarConfig,
     pub(crate) game_mode: GameMode,
+    pub(crate) death_penalty: DeathPenalty,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, TypedBuilder)]
@@ -50,9 +69,12 @@ struct Metadata {
     border: i32,
     calendar: CalendarConfig,
     total_hours: f64,
-    // A v5 world may omit its default mode. The header still rejects v4.
+    // The default mode remains optional after the v6 header check.
     #[serde(default)]
     game_mode: GameMode,
+    // An omitted penalty on a v6 world uses the normal drop rule.
+    #[serde(default)]
+    death_penalty: DeathPenalty,
 }
 
 // Read the version independently because other formats have different fields.
@@ -92,38 +114,40 @@ impl WorldSave {
         let dir = &config.world_dir;
         let path = dir.join("world.json");
         let bytes = Self::read(&path)?;
-        let (seed, border, calendar, game_mode, time) = if let Some(bytes) =
-            &bytes
-        {
-            let Header { format_version } = serde_json::from_slice(bytes)
-                .map_err(|e| ServerError::at(&path, e))?;
-            if format_version != i64::from(Chunk::SAVE_FORMAT) {
-                return Err(ServerError::at(
-                    &path,
-                    format!("unsupported format_version {format_version}"),
-                ));
-            }
-            // Return the initial instant separately so only the live clock advances.
-            let meta: Metadata = serde_json::from_slice(bytes)
-                .map_err(|e| ServerError::at(&path, e))?;
-            (
-                meta.seed,
-                meta.border,
-                meta.calendar,
-                meta.game_mode,
-                GameTime {
-                    total_hours: meta.total_hours,
-                },
-            )
-        } else {
-            (
-                config.seed,
-                config.border,
-                CalendarConfig::default(),
-                GameMode::default(),
-                GameTime::NEW_WORLD,
-            )
-        };
+        let (seed, border, calendar, game_mode, death_penalty, time) =
+            if let Some(bytes) = &bytes {
+                let Header { format_version } =
+                    serde_json::from_slice(bytes)
+                        .map_err(|e| ServerError::at(&path, e))?;
+                if format_version != i64::from(Chunk::SAVE_FORMAT) {
+                    return Err(ServerError::at(
+                        &path,
+                        format!("unsupported format_version {format_version}"),
+                    ));
+                }
+                // Return the initial instant separately so only the live clock advances.
+                let meta: Metadata = serde_json::from_slice(bytes)
+                    .map_err(|e| ServerError::at(&path, e))?;
+                (
+                    meta.seed,
+                    meta.border,
+                    meta.calendar,
+                    meta.game_mode,
+                    meta.death_penalty,
+                    GameTime {
+                        total_hours: meta.total_hours,
+                    },
+                )
+            } else {
+                (
+                    config.seed,
+                    config.border,
+                    CalendarConfig::default(),
+                    GameMode::default(),
+                    DeathPenalty::default(),
+                    GameTime::NEW_WORLD,
+                )
+            };
         // A negative half-extent would invert the limits and could overflow on negation.
         if border < 0 {
             return Err(ServerError::at(&path, "negative world border"));
@@ -139,6 +163,7 @@ impl WorldSave {
             .border(border)
             .calendar(calendar)
             .game_mode(game_mode)
+            .death_penalty(death_penalty)
             .build();
         if bytes.is_none() {
             fs::create_dir_all(dir).map_err(|e| ServerError::at(dir, e))?;
@@ -199,6 +224,7 @@ impl WorldSave {
             .border(self.border)
             .calendar(self.calendar)
             .game_mode(self.game_mode)
+            .death_penalty(self.death_penalty)
             .total_hours(time.total_hours)
             .build();
         Self::write_json(&self.dir.join("world.json"), &metadata)

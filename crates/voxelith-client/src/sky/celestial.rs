@@ -100,7 +100,8 @@ impl MaterialExtension for Horizon {
 pub(super) type CelestialMaterial = ExtendedMaterial<StandardMaterial, Horizon>;
 
 #[derive(Component)]
-pub(super) enum Body {
+// SkyEye::update exposes its query signature for system ordering.
+pub(crate) enum Body {
     Sun,
     Moon,
     Stars,

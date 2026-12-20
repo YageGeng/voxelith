@@ -8,17 +8,19 @@ pub mod coords;
 pub mod inventory;
 pub mod raycast;
 pub mod shape;
+// Keep survival rules independent of the server's simulation clock.
+pub mod vitals;
 
 pub use aabb::Aabb;
 pub use block::{BlockId, Face};
 // Let the server capture drops without coupling core saves to Bevy.
 pub use chunk::{Chunk, ChunkStorage, CodecError, EnvOffset, SavedItem};
-// Share resolved block, item and recipe data with all gameplay consumers.
+// Share resolved block, food, item and recipe data with all gameplay consumers.
 pub use content::{
     BlockDef, BlockRegistry, BlockTint, Colormap, ColormapId, Content,
-    ContentError, DropEntry, Ingredient, ItemDef, ItemId, ItemRegistry, Recipe,
-    RecipeBook, RecipeShape, RenderLayer, SeasonTint, TintSample, ToolDef,
-    ToolKind,
+    ContentError, DropEntry, FoodCategory, FoodDef, Ingredient, ItemDef,
+    ItemId, ItemRegistry, Recipe, RecipeBook, RecipeShape, RenderLayer,
+    SeasonTint, TintSample, ToolDef, ToolKind,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
@@ -33,6 +35,8 @@ pub use inventory::{
 pub use raycast::{Ray, RayHit};
 // Share the same cell geometry with physics and rendering.
 pub use shape::{BlockShape, ShapeBox};
+// Expose the same vitals types to simulation, saves and replication.
+pub use vitals::{DamageCause, FallTracker, Vitals, VitalsInput};
 
 /// Clamp and ease a unit fraction. This owner-less cubic is pure math shared
 /// by terrain and tinting (f32) and the clock and sun (f64).

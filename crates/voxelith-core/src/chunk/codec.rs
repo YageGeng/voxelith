@@ -25,8 +25,8 @@ enum SavedStorage<C, W> {
 }
 
 impl Chunk {
-    /// Version five rejects worlds predating player inventories.
-    pub const SAVE_FORMAT: u32 = 5;
+    /// Version six adds per-cell harvest years and food age.
+    pub const SAVE_FORMAT: u32 = 6;
 
     /// Borrow both registry strings and packed words for the duration of encoding.
     pub fn to_saved_bytes(&self, content: &Content) -> Vec<u8> {
@@ -51,14 +51,26 @@ impl Chunk {
         let items: Vec<_> = self
             .items
             .iter()
-            .map(|item| SavedItem {
-                pos: item.pos,
-                stack: SavedStack::from((item.stack, content)),
-                age: item.age,
+            .map(|item| {
+                SavedItem::builder()
+                .pos(item.pos)
+                .stack(SavedStack::from((item.stack, content)))
+                .age(item.age)
+                // Store the lifetime class independently of the item code.
+                .keep_separate(item.keep_separate)
+                .build()
             })
             .collect();
-        postcard::to_allocvec(&(storage, self.env_offsets.as_ref(), items))
-            .expect("chunk serialization into a vector")
+        // Append the sparse harvest map without copying its entries.
+        postcard::to_allocvec(&(
+            storage,
+            self.env_offsets.as_ref(),
+            items,
+            &self.harvested,
+            // A single timestamp covers the whole drop snapshot in format six.
+            self.saved_hour,
+        ))
+        .expect("chunk serialization into a vector")
     }
 
     /// Resolve every code once and validate packed indices against that same palette.
@@ -66,11 +78,14 @@ impl Chunk {
         bytes: &[u8],
         content: &Content,
     ) -> Result<Self, CodecError> {
-        let (saved, env_offsets, items) = postcard::from_bytes::<(
-            SavedStorage<&str, Vec<u64>>,
-            Vec<(LocalIndex, EnvOffset)>,
-            Vec<SavedItem<SavedStack>>,
-        )>(bytes)?;
+        let (saved, env_offsets, items, harvested, saved_hour) =
+            postcard::from_bytes::<(
+                SavedStorage<&str, Vec<u64>>,
+                Vec<(LocalIndex, EnvOffset)>,
+                Vec<SavedItem<SavedStack>>,
+                Vec<(LocalIndex, u16)>,
+                i64,
+            )>(bytes)?;
         let resolve = |code: &str| {
             content
                 .blocks
@@ -98,6 +113,8 @@ impl Chunk {
             ),
         };
         let mut chunk = Self::from(storage);
+        // Keep the original time until publication, even for delayed worker results.
+        chunk.saved_hour = saved_hour;
         // Reject invalid indices and non-finite potentials before worker access.
         let offsets = Arc::make_mut(&mut chunk.env_offsets);
         for (index, offset) in env_offsets {
@@ -114,6 +131,14 @@ impl Chunk {
                 ));
             }
         }
+        // Decode pairs first so duplicate harvest records cannot silently win.
+        for (index, year) in harvested {
+            if chunk.harvested.insert(index, year).is_some() {
+                return Err(CodecError::Corrupt(
+                    "duplicate harvest cell".into(),
+                ));
+            }
+        }
         // Never publish corrupt positions or timers to the physics loop.
         if items.iter().any(|item| {
             !item.pos.is_finite()
@@ -127,11 +152,15 @@ impl Chunk {
         chunk.items = items
             .into_iter()
             .filter_map(|item| {
-                Some(SavedItem {
-                    pos: item.pos,
-                    stack: item.stack.resolve(content)?,
-                    age: item.age,
-                })
+                Some(
+                    SavedItem::builder()
+                    .pos(item.pos)
+                    .stack(item.stack.resolve(content)?)
+                    .age(item.age)
+                    // A restored death drop must still be excluded from merges.
+                    .keep_separate(item.keep_separate)
+                    .build(),
+                )
             })
             .collect();
         Ok(chunk)
