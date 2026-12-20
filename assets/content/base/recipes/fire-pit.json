@@ -1,0 +1,6 @@
+{
+  "shape": ["STS", "T T", "STS"],
+  "keys": {"S": "stone", "T": "stick"},
+  "output": {"item": "fire-pit", "count": 1},
+  "temporary": true
+}

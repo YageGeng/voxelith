@@ -1,4 +1,4 @@
-//! Client-side skylight independent of the renderer and world generator.
+//! Client-side sky and block light independent of the renderer and world generator.
 mod chunk;
 mod engine;
 
@@ -7,20 +7,22 @@ use std::collections::HashSet;
 use voxelith_core::{BlockRegistry, ChunkPos, ChunkStorage};
 
 pub use chunk::ChunkLight;
-pub use engine::SkyLight;
+pub use engine::WorldLight;
 
-/// Registry-indexed attenuation and occlusion, including a zero entry for air.
+/// Registry-indexed attenuation, occlusion and emission, including a zero entry for air.
 #[derive(Clone)]
 pub struct LightTables {
     pub opacity: Box<[u8]>,
     /// Covered faces in Face::ALL order. Transmissive cubes use zero.
     pub faces: Box<[u8]>,
+    /// Intrinsic block light before applying the opacity override.
+    pub emission: Box<[u8]>,
 }
 
 impl From<&BlockRegistry> for LightTables {
-    /// Use negotiated IDs for both tables, including built-in air at index zero.
+    /// Use negotiated IDs for all three tables, including built-in air at index zero.
     fn from(registry: &BlockRegistry) -> Self {
-        let (opacity, faces): (Vec<_>, Vec<_>) = registry
+        let (opacity, faces, emission): (Vec<_>, Vec<_>, Vec<_>) = registry
             .iter()
             .map(|(_, def)| {
                 // Transmissive cubes (including air) attenuate without sealing faces.
@@ -31,12 +33,13 @@ impl From<&BlockRegistry> for LightTables {
                 } else {
                     def.shape.covered_faces()
                 };
-                (def.light_opacity, mask)
+                (def.light_opacity, mask, def.light_emission)
             })
-            .unzip();
+            .collect();
         Self {
             opacity: opacity.into(),
             faces: faces.into(),
+            emission: emission.into(),
         }
     }
 }

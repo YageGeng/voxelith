@@ -79,3 +79,28 @@ fn unknown_item_code_rejected_at_handshake() {
     assert!(reason.contains("missing:pick") && reason.contains("missing:axe"));
     assert!(!world.contains_resource::<voxelith_client::ClientInventory>());
 }
+
+/// A missing ignition input must stop admission before any gameplay state is installed.
+#[test]
+fn missing_stick_rejected_at_handshake() {
+    let mut welcome = Harness::welcome(&Harness::layers());
+    welcome.item_codes.retain(|code| code != "base:stick");
+    let Harness(mut app, _peer) = Harness::connect(Harness::layer_content());
+    app.world_mut().write_message(welcome);
+    app.update();
+    app.update();
+    let world = app.world_mut();
+    assert_eq!(
+        *world.resource::<State<ClientState>>().get(),
+        ClientState::Failed
+    );
+    assert!(
+        world
+            .query::<&Text>()
+            .single(world)
+            .unwrap()
+            .0
+            .contains("base:stick")
+    );
+    assert!(!world.contains_resource::<voxelith_client::ClientInventory>());
+}

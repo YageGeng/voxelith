@@ -8,16 +8,21 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
-use voxelith_core::{CHUNK_LAYERS, Chunk, ChunkPos, Content};
+use voxelith_core::{
+    BlockId, BlockPos, CHUNK_LAYERS, Chunk, ChunkPos, Content, FireContent,
+    FireState,
+};
 use voxelith_protocol::ColumnClimate;
 use voxelith_worldgen::ColumnEnvironment;
 
 use crate::{
     ItemBody, ServerError, WorldClock, WorldSave,
     environment::{Environment, Simulation},
+    fire::Fires,
     items::{ItemSnapshots, LiveItem, Spoilage},
     save::SaveQueue,
     streaming::Interest,
+    terrain::TerrainWriter,
 };
 
 /// Reuse one ID space across background readers and authoritative gameplay.
@@ -28,15 +33,59 @@ pub(crate) struct Registry(pub Arc<Content>);
 #[derive(Resource, Default)]
 pub struct ChunkMap(pub HashMap<ChunkPos, Chunk>);
 
+/// Reconcile disk and pending snapshots against the same world rules.
+pub(crate) struct ChunkCatchUp<'a> {
+    pub environment: &'a Environment,
+    pub content: &'a Content,
+    pub blocks: FireContent,
+}
+
+impl ChunkCatchUp<'_> {
+    /// Burn first so spoilage ages the resulting stack over the original interval.
+    pub(crate) fn apply(
+        &self,
+        pos: ChunkPos,
+        chunk: &mut Chunk,
+        now: GameTime,
+    ) {
+        self.blocks.on_load(chunk, now.total_hours, self.content);
+        let hours = now
+            .whole_hours()
+            .saturating_sub(chunk.saved_time.floor() as i64);
+        if hours > 0 {
+            Spoilage::new(self.environment, now, self.content)
+                .chunk(pos, chunk, hours);
+        }
+        // Advance only after both consumers have seen the original snapshot time.
+        chunk.saved_time = now.total_hours;
+    }
+}
+
 /// Capture departing entities and terrain in the same queued snapshot.
 #[derive(SystemParam)]
 pub(crate) struct Eviction<'w, 's> {
     commands: Commands<'w, 's>,
     items: Query<'w, 's, LiveItem<'static>>,
     chunks: ResMut<'w, ChunkMap>,
+    // Fire entities leave with the same snapshot as ground items.
+    fires: ResMut<'w, Fires>,
 }
 
 impl ChunkMap {
+    /// Read a resident fire without assuming the requested layer has loaded.
+    pub(crate) fn fire(&self, pos: BlockPos) -> Option<&FireState> {
+        self.0.get(&pos.chunk())?.fires.get(&pos.local())
+    }
+
+    /// Borrow the dirty flag separately so failed transfers and passive burns stay clean.
+    pub(crate) fn fire_mut(
+        &mut self,
+        pos: BlockPos,
+    ) -> Option<(&mut FireState, &mut bool)> {
+        let chunk = self.0.get_mut(&pos.chunk())?;
+        Some((chunk.fires.get_mut(&pos.local())?, &mut chunk.dirty))
+    }
+
     /// Keep per-column grids alive until the last resident sibling is evicted.
     pub(crate) fn has_layer(&self, column: IVec2) -> bool {
         ChunkPos::column_layers(column).any(|pos| self.0.contains_key(&pos))
@@ -82,6 +131,7 @@ impl ChunkMap {
             mut commands,
             items,
             mut chunks,
+            mut fires,
         } = eviction;
         // Moving within the retention ring often evicts nothing.
         let mut snapshots = None;
@@ -92,6 +142,8 @@ impl ChunkMap {
             snapshots
                 .get_or_insert_with(|| ItemSnapshots::from(&items))
                 .capture(pos, chunk, Some(&mut commands));
+            // Stop live burning before this snapshot becomes a catch-up source.
+            fires.unload(pos, chunk, &mut commands);
             queue.enqueue(pos, chunk, clock.time());
             false
         });
@@ -118,6 +170,8 @@ pub(crate) type ColumnResults =
 #[derive(TypedBuilder)]
 struct LoadedColumn {
     layers: ColumnResults,
+    // The main thread checks support only after installing all new siblings.
+    changed: Vec<BlockPos>,
     #[builder(default)]
     climate: Option<ColumnClimate>,
     #[builder(default)]
@@ -233,7 +287,14 @@ impl ColumnJob {
                 },
             };
         }
-        let potentials = simulation.materialize(&mut results, column, time);
+        let mut changed = Vec::new();
+        let potentials = simulation.materialize(
+            &mut results,
+            column,
+            time,
+            retained,
+            &mut changed,
+        );
         for (result, live) in results.iter_mut().zip(retained) {
             if live {
                 *result = None;
@@ -247,6 +308,7 @@ impl ColumnJob {
         });
         LoadedColumn::builder()
             .layers(results)
+            .changed(changed)
             .climate(climate)
             .potentials(potentials)
             .build()
@@ -297,12 +359,11 @@ impl ColumnLoader {
 
     /// Publish a ready column without overwriting live edits or corrupt files.
     pub(crate) fn poll(
-        mut commands: Commands<'_, '_>,
         mut jobs: ResMut<'_, Self>,
-        mut chunks: ResMut<'_, ChunkMap>,
+        mut terrain: TerrainWriter<'_, '_>,
         queue: Res<'_, SaveQueue>,
         mut environment: ResMut<'_, Environment>,
-        (clock, registry): (Res<'_, WorldClock>, Res<'_, Registry>),
+        clock: Res<'_, WorldClock>,
     ) {
         let Self {
             tasks,
@@ -313,6 +374,7 @@ impl ColumnLoader {
         tasks.retain(|&column, task| {
             let Some(LoadedColumn {
                 layers: results,
+                mut changed,
                 climate,
                 potentials,
             }) = check_ready(task)
@@ -328,7 +390,11 @@ impl ColumnLoader {
                 climates.insert(column, climate);
             }
             // Sample at publication because the worker may have crossed an hour.
-            let decay = Spoilage::new(&environment, clock.time(), &registry.0);
+            let catch_up = ChunkCatchUp {
+                environment: &environment,
+                content: &terrain.registry.0,
+                blocks: terrain.fires.blocks,
+            };
             for (pos, result) in ChunkPos::column_layers(column).zip(results) {
                 // Only live chunks can be edited or queued. This is the sole job
                 // for this column and it skipped all live layers, so a pin can
@@ -339,16 +405,27 @@ impl ColumnLoader {
                         // The writer may have acknowledged a pin while loading.
                         chunk.dirty |= queue.is_pending(pos);
                         // Pinned and disk snapshots share a single publication path.
-                        decay.chunk(&mut chunk);
+                        // Remember even torches that expire before the first snapshot.
+                        changed.extend(
+                            chunk.fires.keys().map(|&index| pos.block(index)),
+                        );
+                        catch_up.apply(pos, &mut chunk, clock.time());
                         for item in &chunk.items {
-                            ItemBody::restore(&mut commands, item);
+                            ItemBody::restore(&mut terrain.commands, item);
                         }
-                        chunks.0.insert(pos, chunk);
+                        terrain.chunks.0.insert(pos, chunk);
                     },
                     Some(Err(err)) => {
                         tracing::error!("cannot load chunk {pos:?}: {err}");
                         failed.insert(pos);
                     },
+                }
+            }
+            // Use the final block, since an earlier settlement may have removed it.
+            for pos in changed {
+                if let Some(block) = terrain.block(pos) {
+                    // New layers have no previous index entries.
+                    terrain.after_write(pos, BlockId::AIR, block);
                 }
             }
             false
@@ -361,7 +438,7 @@ mod tests {
     use std::fs;
 
     use bevy::{ecs::system::RunSystemOnce, tasks::block_on};
-    use voxelith_core::{BlockId, BlockRegistry};
+    use voxelith_core::BlockRegistry;
     use voxelith_protocol::LocalTransport;
 
     use super::*;

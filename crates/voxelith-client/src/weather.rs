@@ -21,7 +21,7 @@ use crate::{
     climate::{Form, LocalWeather},
     player::Motion,
     render::RenderOrigin,
-    sky::SkyState,
+    sky::Lightmap,
 };
 
 pub struct WeatherPlugin;
@@ -186,7 +186,7 @@ struct WeatherView<'w> {
     motion: Res<'w, Motion>,
     origin: Res<'w, RenderOrigin>,
     heights: Res<'w, RainHeightmap>,
-    sky: Res<'w, SkyState>,
+    lightmap: Res<'w, Lightmap>,
 }
 
 impl Form {
@@ -328,10 +328,11 @@ impl Precipitation {
         let local = weather.0;
         let intensity = local.map_or(0., |weather| weather.precipitation);
         if let Some(weather) = local {
-            field.form = weather.form();
+            // Derive particle form from the shared weather sample.
+            field.form = weather.into();
         }
-        // AssetMut emits a change only on a mutable dereference.
-        let color = field.form.color(view.sky.table[15].truncate());
+        // Sample sky alone so fire flicker never colors precipitation.
+        let color = field.form.color(view.lightmap.open_sky());
         let mut material =
             materials.get_mut(&material.0).expect("weather material");
         if material.base_color != color {
@@ -408,7 +409,7 @@ mod tests {
     /// Dimming must affect RGB for both forms while preserving alpha.
     #[test]
     fn weather_material_follows_sky() {
-        let night = SkyState::lightmap(0., 1.)[15].truncate();
+        let night = Lightmap(Lightmap::sample(0., 1., 0.)).open_sky();
         for form in [Form::Snow, Form::Rain] {
             let day = form.color(Vec3::ONE).to_srgba();
             let dark = form.color(night).to_srgba();

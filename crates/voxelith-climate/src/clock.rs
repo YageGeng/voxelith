@@ -1,7 +1,7 @@
 use glam::DVec3;
 use noise::{Fbm, MultiFractal, NoiseFn, OpenSimplex};
 use typed_builder::TypedBuilder;
-use voxelith_core::{SplitMix64, smootherstep, smoothstep};
+use voxelith_core::{BlockPos, SplitMix64, smootherstep, smoothstep};
 
 use crate::{CalendarConfig, GameTime, Latitude};
 
@@ -126,7 +126,38 @@ pub struct WeatherInstant<'a> {
     anomaly: [f64; 2],
 }
 
+/// Local conditions at one block, including the latitude used for seasonal display.
+#[derive(Clone, Copy)]
+pub struct WeatherSample {
+    pub latitude: Latitude,
+    pub temperature: f32,
+    pub precipitation: f32,
+}
+
+impl WeatherSample {
+    /// Exactly the threshold temperature still produces rain.
+    pub fn is_snow(&self) -> bool {
+        self.temperature < ClimateClock::SNOW_BELOW
+    }
+}
+
 impl WeatherInstant<'_> {
+    /// Apply altitude and latitude to the annual means shared by both peers.
+    pub fn sample(
+        &self,
+        pos: BlockPos,
+        sea_level_mean: f32,
+        rainfall: f32,
+    ) -> WeatherSample {
+        let latitude = self.clock.latitude(pos.0.z);
+        let mean = ClimateClock::mean_at(sea_level_mean, pos.0.y);
+        WeatherSample {
+            latitude,
+            temperature: self.temperature(mean, rainfall, &latitude),
+            precipitation: self.precipitation(pos.0.x, pos.0.z, rainfall),
+        }
+    }
+
     /// Sample a single elevation using the same arithmetic as replay.
     pub fn temperature(
         &self,

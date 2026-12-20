@@ -7,11 +7,13 @@ pub enum DamageCause {
     Fall,
     Drowning,
     Starvation,
+    // Burns use an independent damage window.
+    Fire,
 }
 
 impl DamageCause {
     // Contiguous discriminants index one independent cooldown per cause.
-    const COUNT: usize = Self::Starvation as usize + 1;
+    const COUNT: usize = Self::Fire as usize + 1;
 }
 
 // Tick inputs are transient and never cross a save or network boundary.
@@ -83,6 +85,8 @@ impl Vitals {
     const STARVATION_INTERVAL: f64 = 5.;
     const DROWNING_INTERVAL: f64 = 1.;
     const STARVATION_DAMAGE: f32 = 0.5;
+    /// Damage per successful contact with a burning pit.
+    pub const FIRE_DAMAGE: f32 = 1.;
     const DROWNING_DAMAGE: f32 = 1.;
     const HIT_COOLDOWN: f64 = 0.5;
     const AIR_REFILL_PER_SECOND: f32 = 5.;

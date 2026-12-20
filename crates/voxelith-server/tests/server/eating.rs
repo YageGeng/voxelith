@@ -10,6 +10,11 @@ use voxelith_server::{DropSpawn, WorldClock, WorldSave};
 use super::harness::Harness;
 
 impl Harness {
+    /// Untargeted holds select the food branch of protocol v7.
+    fn eat(slot: u8) -> HoldUse {
+        HoldUse(Some(Hold { slot, target: None }))
+    }
+
     /// Put two berries in the selected slot with a known hunger deficit.
     fn berries(spoil: u32) -> Self {
         let mut h = Self::playing(1);
@@ -51,10 +56,10 @@ impl Harness {
 
 /// One transport frame precedes exactly thirty fixed ticks and one private update.
 #[test]
-fn eating_takes_1_5_s_and_adds_satiety() {
+fn eating_still_works_via_holduse() {
     let mut h = Harness::berries(0);
-    h.send(0, UseItem(None));
-    h.send(0, UseItem(Some(0)));
+    h.send(0, HoldUse(None));
+    h.send(0, Harness::eat(0));
     h.pump(30);
     assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 2);
     assert_eq!(h.received::<InventorySnapshot>(0).len(), 1);
@@ -74,12 +79,12 @@ fn eating_takes_1_5_s_and_adds_satiety() {
     h.player(0).mode = GameMode::Creative;
     let before = h.survival().vitals.satiety;
     h.player(0).inventory.hotbar[0].as_mut().unwrap().count = 2;
-    h.send(0, UseItem(Some(0)));
+    h.send(0, Harness::eat(0));
     h.pump(31);
     assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 1);
     assert_eq!(h.survival().vitals.satiety.to_bits(), before.to_bits());
     h.survival().vitals.satiety = Vitals::MAX_SATIETY;
-    h.send(0, UseItem(Some(0)));
+    h.send(0, Harness::eat(0));
     h.pump(31);
     assert!(h.player(0).inventory.hotbar[0].is_none());
     assert_eq!(
@@ -93,7 +98,7 @@ fn eating_takes_1_5_s_and_adds_satiety() {
 fn one_hold_eats_successive_bites() {
     let mut h = Harness::berries(0);
     h.player(0).inventory.hotbar[0].as_mut().unwrap().count = 3;
-    h.send(0, UseItem(Some(0)));
+    h.send(0, Harness::eat(0));
     let bite = Harness::ticks(FoodDef::BITE_DURATION);
     h.pump(1 + bite);
     assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 2);
@@ -110,10 +115,10 @@ fn repeated_hold_keeps_progress_until_release() {
     let mut h = Harness::berries(0);
     let bite = Harness::ticks(FoodDef::BITE_DURATION);
     for _ in 0..bite {
-        h.send(0, UseItem(Some(0)));
+        h.send(0, Harness::eat(0));
         h.pump(1);
     }
-    h.send(0, UseItem(None));
+    h.send(0, HoldUse(None));
     h.pump(1);
     assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 1);
     h.pump(bite);
@@ -126,7 +131,7 @@ fn eating_cancelled_when_slot_changes() {
     let mut h = Harness::berries(0);
     let berries = h.player(0).inventory.hotbar[0];
     h.player(0).inventory.hotbar[1] = berries;
-    h.send(0, UseItem(Some(0)));
+    h.send(0, Harness::eat(0));
     h.pump(20);
     h.send(
         0,
@@ -137,19 +142,19 @@ fn eating_cancelled_when_slot_changes() {
     );
     h.pump(20);
     assert_eq!(h.player(0).inventory.hotbar[..2], [berries; 2]);
-    h.send(0, UseItem(Some(1)));
-    h.send(0, UseItem(None));
+    h.send(0, Harness::eat(1));
+    h.send(0, HoldUse(None));
     h.pump(32);
     assert_eq!(h.player(0).inventory.hotbar[1], berries);
     // Replacing the food in place must not transfer progress.
-    h.send(0, UseItem(Some(1)));
+    h.send(0, Harness::eat(1));
     h.pump(20);
     let bolete = h.content.items.id("base:bolete").unwrap();
     h.player(0).inventory.hotbar[1].as_mut().unwrap().item = bolete;
     h.pump(20);
     assert_eq!(h.player(0).inventory.hotbar[1].unwrap().count, 2);
     // A kept stack may outlive its owner, but an attempt must not survive death.
-    h.send(0, UseItem(Some(1)));
+    h.send(0, Harness::eat(1));
     h.pump(20);
     h.survival().vitals.dead = Some(DamageCause::Fall);
     h.send(0, Respawn);
@@ -162,7 +167,7 @@ fn eating_cancelled_when_slot_changes() {
 fn eating_clamps_to_max() {
     let mut h = Harness::berries(0);
     h.survival().vitals.satiety = Vitals::MAX_SATIETY - 1.;
-    h.send(0, UseItem(Some(0)));
+    h.send(0, Harness::eat(0));
     h.pump(31);
     assert_eq!(
         h.survival().vitals.satiety.to_bits(),
@@ -173,7 +178,7 @@ fn eating_clamps_to_max() {
     h.pump(30);
     assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 1);
     // Fill the meter immediately before the request reaches the server.
-    h.send(0, UseItem(Some(0)));
+    h.send(0, Harness::eat(0));
     h.pump(1);
     h.survival().vitals.satiety = Vitals::MAX_SATIETY;
     h.pump(31);
@@ -184,7 +189,7 @@ fn eating_clamps_to_max() {
 #[test]
 fn stale_food_gives_reduced_satiety() {
     let mut h = Harness::berries((72 + 24) * 60);
-    h.send(0, UseItem(Some(0)));
+    h.send(0, Harness::eat(0));
     h.pump(31);
     assert!((h.survival().vitals.satiety - (550. - 31. * 0.025)).abs() < 0.001);
 }
@@ -259,7 +264,11 @@ fn unloaded_drops_spoil_on_load() {
         .load_chunk(layer, &h.content)
         .unwrap()
         .unwrap();
-    assert_eq!(chunk.saved_hour, GameTime::NEW_WORLD.whole_hours());
+    // Fractional save time must not advance food before the next hour.
+    assert_eq!(
+        chunk.saved_time.floor() as i64,
+        GameTime::NEW_WORLD.whole_hours()
+    );
     let mut h = h.reopen_at(GameTime::NEW_WORLD.total_hours + 3.);
     let world = h.server.world_mut();
     let drop = world.query::<&DroppedItem>().single(world).unwrap();

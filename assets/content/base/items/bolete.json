@@ -1,6 +1,7 @@
 {
   "code": "bolete",
   "texture": "item/bolete",
+  "cooks_into": "roasted-bolete",
   "food": {
     "satiety": 120,
     "category": "vegetable",

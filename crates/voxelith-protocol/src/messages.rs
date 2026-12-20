@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use typed_builder::TypedBuilder;
 // The wire format needs only shared climate values, independent of terrain generation.
-use voxelith_climate::{CalendarConfig, ClimateGrid, GameTime};
+use voxelith_climate::{
+    CalendarConfig, ClimateGrid, GameTime, WeatherInstant, WeatherSample,
+};
 use voxelith_core::{
     Aabb, BlockId, BlockPos, BlockShape, COLUMN_CELLS, ChunkPos, ChunkStorage,
     GameMode, Inventory, InventoryAction, ItemStack, LocalIndex,
@@ -37,12 +39,13 @@ pub struct Hurt {
     pub cause: voxelith_core::DamageCause,
 }
 
-/// Request berries at a cell without predicting the reward or replacement.
+/// Request one instant action without predicting the reward or replacement.
 #[derive(
     Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
 )]
-pub struct Harvest {
+pub struct Interact {
     pub pos: BlockPos,
+    pub slot: u8,
 }
 
 /// Carry exactly the pose the server will apply on acceptance.
@@ -74,6 +77,17 @@ pub struct DroppedItem {
     pub stack: ItemStack,
 }
 
+/// Replicate whole fuel minutes and percent cooked, leaving precise timers on the server.
+#[derive(
+    Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct FirePit {
+    pub pos: BlockPos,
+    /// Round up so zero means the server will reject ignition for lack of fuel.
+    pub fuel_minutes: u16,
+    pub rack: Option<(ItemStack, u8)>,
+}
+
 /// World-space centre of the quarter-block pickup box.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ItemPosition(pub DVec3);
@@ -96,11 +110,18 @@ pub struct InventorySnapshot {
 )]
 pub struct MiningTarget(pub Option<BlockPos>);
 
-/// Hold a hotbar slot to eat or release it with None. The last input wins.
+/// Start a held action or release it with None. The last input wins.
 #[derive(
     Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
 )]
-pub struct UseItem(pub Option<u8>);
+pub struct HoldUse(pub Option<Hold>);
+
+/// A targeted hold attempts ignition. Food use has no target.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hold {
+    pub slot: u8,
+    pub target: Option<BlockPos>,
+}
 
 #[derive(
     Message, Clone, Debug, PartialEq, Serialize, Deserialize, TypedBuilder,
@@ -173,6 +194,16 @@ impl ColumnClimate {
                 )
             },
         )
+    }
+
+    /// Sample both peers from the same quantized grid, including at chunk seams.
+    pub fn weather_at(
+        &self,
+        pos: BlockPos,
+        instant: &WeatherInstant<'_>,
+    ) -> WeatherSample {
+        let (x, _, z) = pos.local().xyz();
+        instant.sample(pos, self.temperature_at(x, z), self.rainfall_at(x, z))
     }
 
     /// Decode half-degree units at local horizontal coordinates.

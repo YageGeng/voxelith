@@ -1,0 +1,11 @@
+{
+  "code": "torch",
+  "hardness": 0,
+  "needs_support": true,
+  "light_emission": 14,
+  "solid": false,
+  "render": "cutout",
+  "shape": {"boxes": [[7, 0, 7, 9, 10, 9]]},
+  "item_texture": "item/torch",
+  "textures": {"all": "block/torch"}
+}

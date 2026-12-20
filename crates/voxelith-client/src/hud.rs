@@ -7,7 +7,8 @@ use voxelith_climate::{CalendarConfig, GameTime, Season};
 use crate::{
     ClientContent, ClientInventory, ClientSet, ClientState,
     chunks::{ClientChunks, WorldBounds},
-    climate::{ClimateView, Form, WeatherSample},
+    climate::{ClimateView, WeatherSample},
+    interaction::Aim,
     player::Motion,
     ui::{Slot, VitalBar},
 };
@@ -52,6 +53,54 @@ struct SelectionPanel {
     timer: Timer,
     // A slot may change item without a digit or wheel event.
     last: Option<(u8, voxelith_core::ItemId)>,
+    // Count, spoilage and position do not affect the text.
+    pit: Option<PitLabel>,
+}
+
+/// Cache only the inputs that affect the persistent pit label.
+#[derive(Clone, Copy, PartialEq)]
+enum PitLabel {
+    Cooking { minutes: u16, percent: Option<u8> },
+    Cooked,
+}
+
+impl PitLabel {
+    /// Keep a bare title until the replica arrives and ignore further fuel changes once cooked.
+    fn targeted(aim: &Aim, content: &ClientContent) -> Option<Self> {
+        let Aim::Pit { replica, .. } = aim else {
+            return None;
+        };
+        let percent =
+            if let Some((stack, percent)) = replica.and_then(|pit| pit.rack) {
+                if content.0.items.def(stack.item)?.cooks_into.is_none() {
+                    return Some(Self::Cooked);
+                }
+                Some(percent)
+            } else {
+                None
+            };
+        Some(Self::Cooking {
+            minutes: replica.map_or(0, |pit| pit.fuel_minutes),
+            percent,
+        })
+    }
+}
+
+impl std::fmt::Display for PitLabel {
+    /// Omit empty sections and replace the details with a single completion notice.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self::Cooking { minutes, percent } = self else {
+            return f.write_str("火塘 · 已烤熟");
+        };
+        f.write_str("火塘")?;
+        if *minutes > 0 {
+            write!(f, " · 燃料 {:.1} 小时", f32::from(*minutes) / 60.)?;
+        }
+        if let Some(p) = percent {
+            write!(f, " · 烤制 {p}%")?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Component)]
@@ -83,10 +132,12 @@ impl SelectionPanel {
     /// Duration in seconds that the block-name label stays visible.
     const VISIBLE_SECONDS: f32 = 2.0;
 
-    /// Keep the existing transient label in sync with the predicted held item.
+    /// Let a targeted pit override the slot label without extending its timeout.
     fn update(
         time: Res<'_, Time>,
         player: Res<'_, ClientInventory>,
+        // Headless sessions can present slot labels without pointer interaction.
+        aim: Option<Res<'_, Aim>>,
         content: Res<'_, ClientContent>,
         mut text: Single<'_, '_, &mut Text, With<SelectionText>>,
         mut panel: Single<'_, '_, (&mut Self, &mut Visibility)>,
@@ -94,18 +145,32 @@ impl SelectionPanel {
         let bar = &player.inventory;
         let selected =
             bar.selected_stack().map(|stack| (bar.selected, stack.item));
-        if panel.0.last != selected {
+        let changed = panel.0.last != selected;
+        if changed {
             panel.0.last = selected;
             panel.0.timer.reset();
-            if let Some((slot, item)) = selected
+        } else if !panel.0.timer.is_finished() {
+            panel.0.timer.tick(time.delta());
+        }
+        let pit = aim
+            .as_deref()
+            .and_then(|aim| PitLabel::targeted(aim, &content));
+        let visible = pit.is_some()
+            || (selected.is_some() && !panel.0.timer.is_finished());
+        if pit != panel.0.pit || (pit.is_none() && changed) {
+            use std::fmt::Write;
+            panel.0.pit = pit;
+            // Keep the same backing string across percentage and fuel updates.
+            if let Some(label) = pit {
+                text.0.clear();
+                write!(text.0, "{label}").expect("writing to a string");
+            } else if visible
+                && let Some((slot, item)) = selected
                 && let Some(def) = content.0.items.def(item)
             {
                 text.0 = format!("[{}]  {}", (slot + 1) % 10, def.code);
             }
-        } else {
-            panel.0.timer.tick(time.delta());
         }
-        let visible = selected.is_some() && !panel.0.timer.is_finished();
         panel.1.set_if_neq(if visible {
             Visibility::Visible
         } else {
@@ -159,6 +224,7 @@ impl Hud {
                     (
                         SelectionPanel {
                             last: None,
+                            pit: None,
                             timer: Timer::from_seconds(
                                 SelectionPanel::VISIBLE_SECONDS,
                                 TimerMode::Once,
@@ -178,7 +244,8 @@ impl Hud {
                         children![(
                             SelectionText,
                             Text::default(),
-                            TextFont::from_font_size(20.)
+                            // The same label now displays Chinese pit details.
+                            font.at(20.)
                         )]
                     ),
                 ],
@@ -203,7 +270,7 @@ impl Hud {
                             .spawn(bar);
                     }
                     // Keep the progress ring independent of slot icon rebuilds.
-                    crate::interaction::EatingProgress::spawn(bar);
+                    crate::interaction::UseProgress::spawn(bar);
                 });
                 // Use pixel-aligned bars instead of relying on a font's plus sign metrics.
                 for (width, height, color) in [
@@ -249,9 +316,10 @@ impl DebugText {
             Season::Autumn => "秋",
             Season::Winter => "冬",
         };
+        // Use the same snow threshold as the server's rain check.
         let weather = if rain <= 0. {
             "晴".to_owned()
-        } else if local.form() == Form::Snow {
+        } else if local.is_snow() {
             format!("雪 {rain:.2}")
         } else {
             format!("雨 {rain:.2}")
@@ -355,7 +423,8 @@ mod tests {
                 );
             }
             let mut app = App::new();
-            app.insert_resource(player)
+            app.init_resource::<Aim>()
+                .insert_resource(player)
                 .insert_resource(ClientContent(content))
                 .add_message::<voxelith_protocol::InventoryRequest>()
                 .init_resource::<Time>()
@@ -370,6 +439,69 @@ mod tests {
                 );
             app
         }
+    }
+
+    /// Check real selection text, including the slot timeout and unchanged-frame writes.
+    #[test]
+    fn pit_label_text() {
+        use voxelith_core::{BlockPos, ItemStack};
+        use voxelith_protocol::FirePit;
+        let mut app = SelectionPanel::selection_app();
+        app.update();
+        let world = app.world_mut();
+        let mut label =
+            world.query_filtered::<Ref<'_, Text>, With<SelectionText>>();
+        let mut visibility =
+            world.query_filtered::<&Visibility, With<SelectionPanel>>();
+        let content = &world.resource::<ClientContent>().0;
+        let raw = ItemStack::fresh(
+            content.items.id("base:bolete").unwrap(),
+            1,
+            content,
+        )
+        .unwrap();
+        let cooked = ItemStack::fresh(
+            content.items.id("base:roasted-bolete").unwrap(),
+            1,
+            content,
+        )
+        .unwrap();
+        let pos = BlockPos(IVec3::ZERO);
+        for (fuel_minutes, rack, expected) in [
+            (150, Some((raw, 60)), "火塘 · 燃料 2.5 小时 · 烤制 60%"),
+            (150, Some((cooked, 100)), "火塘 · 已烤熟"),
+            (0, Some((cooked, 100)), "火塘 · 已烤熟"),
+            (60, None, "火塘 · 燃料 1.0 小时"),
+            (0, None, "火塘"),
+        ] {
+            app.insert_resource(Aim::Pit {
+                pos,
+                lit: true,
+                replica: Some(FirePit {
+                    pos,
+                    fuel_minutes,
+                    rack,
+                }),
+            });
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_secs(3));
+            app.update();
+            assert_eq!(label.single(app.world()).unwrap().0, expected);
+            assert_eq!(
+                *visibility.single(app.world()).unwrap(),
+                Visibility::Visible
+            );
+            app.world_mut().clear_trackers();
+            app.update();
+            assert!(!label.single(app.world()).unwrap().is_changed());
+        }
+        app.insert_resource(Aim::Other);
+        app.update();
+        assert_eq!(
+            *visibility.single(app.world()).unwrap(),
+            Visibility::Hidden
+        );
     }
 
     /// The label follows real inventory slots, including digit zero.

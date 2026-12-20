@@ -289,10 +289,15 @@ impl Handshake {
             .ok_or_else(|| {
                 format!("invalid view radius {}", welcome.view_radius)
             })?;
+        // Resolve required IDs before publishing any partially usable gameplay state.
+        let fire = voxelith_core::FireContent::try_from(&content)
+            .map_err(|e| e.to_string())?;
+        commands.insert_resource(crate::interaction::ClientFire(fire));
         // Bind both prediction and drop geometry to the same negotiated IDs.
         let tables = Arc::new(self.atlas.tables(&content.blocks));
         commands.insert_resource(ItemVisuals::new(
             &content,
+            fire.pit,
             &self.atlas,
             &tables,
         ));

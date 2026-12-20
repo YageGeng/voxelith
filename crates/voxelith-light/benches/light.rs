@@ -6,7 +6,7 @@ use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, ChunkPos, ChunkStorage,
     Content, WORLD_HEIGHT, WorldBorder,
 };
-use voxelith_light::{BlockSource, LightTables, SkyLight};
+use voxelith_light::{BlockSource, LightTables, WorldLight};
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
 #[derive(Default)]
@@ -31,7 +31,7 @@ fn main() {
     let center = spawn.chunk().0.xz();
     let mut blocks = Terrain::default();
     // Match production attenuation and covered-face rules for every block.
-    let mut sky = SkyLight::new(LightTables::from(&registry));
+    let mut sky = WorldLight::new(LightTables::from(&registry));
     for z in -1..=1 {
         for x in -1..=1 {
             let col = center + IVec2::new(x, z);
@@ -51,7 +51,14 @@ fn main() {
             BatchSize::SmallInput,
         )
     });
+    // Prepare the same lit column for both edit benchmarks.
     sky.light_column(center, &blocks);
+    assert_eq!(
+        sky.chunk(spawn.chunk())
+            .expect("lit spawn layer")
+            .block(spawn.local()),
+        0
+    );
     let layer = blocks.0.get_mut(&spawn.chunk()).expect("spawn layer");
     assert_eq!(layer.get(spawn.local()), BlockId::AIR);
     layer.set(spawn.local(), registry.id("base:andesite").expect("stone"));

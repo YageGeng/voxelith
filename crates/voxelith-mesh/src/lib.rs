@@ -21,6 +21,50 @@ pub struct UvRect {
 }
 
 impl UvRect {
+    /// Wrap a cutout panel's outer texels around its one-unit rim.
+    fn panel(self, face: Face, part: ShapeBox) -> Self {
+        let [x0, _, z0] = part.min;
+        let [x1, _, z1] = part.max;
+        let thin_x = x1 - x0 == 1;
+        let thin_z = z1 - z0 == 1;
+        if thin_x == thin_z {
+            return self.projected(face, part);
+        }
+        // The front and back show the whole sprite. Sampling the middle of
+        // the sprite on the rim would leave disconnected opaque bars.
+        let [u, v] = self.min;
+        let [s, t] = self.max;
+        let du = (s - u) / 16.;
+        let dv = (t - v) / 16.;
+        match face {
+            Face::Up => Self {
+                min: self.min,
+                max: [s, v + dv],
+            },
+            Face::Down => Self {
+                min: [u, t - dv],
+                max: self.max,
+            },
+            Face::West if thin_z => Self {
+                min: self.min,
+                max: [u + du, t],
+            },
+            Face::East if thin_z => Self {
+                min: [s - du, v],
+                max: self.max,
+            },
+            Face::North if thin_x => Self {
+                min: [s - du, v],
+                max: self.max,
+            },
+            Face::South if thin_x => Self {
+                min: self.min,
+                max: [u + du, t],
+            },
+            _ => self,
+        }
+    }
+
     /// Crop a face in its original orientation without sampling the slot gutter.
     fn projected(self, face: Face, part: ShapeBox) -> Self {
         let [x0, y0, z0] = part.min;
@@ -68,6 +112,10 @@ pub struct MeshBlock {
     #[builder(default)]
     pub overlay: Option<MeshOverlay>,
     pub uvs: [UvRect; 6],
+    /// A zero count leaves the face at its static atlas coordinates.
+    pub frames: [u8; 6],
+    /// Overrides follow the canonical shape order, including the implicit cube.
+    pub parts: Box<[Option<(UvRect, u8)>]>,
     // Keep the local colormap index independent of negotiated block IDs.
     #[builder(default)]
     pub tint: Option<BlockTint>,
@@ -153,8 +201,8 @@ pub struct ChunkMeshData {
     pub uvs: Vec<[f32; 2]>,
     /// One RGB10 word per vertex, with implicit opaque alpha.
     pub colors: Vec<u32>,
-    /// UV_1 stores normalized skylight and the display-space shade times AO.
-    pub light: Vec<[f32; 2]>,
+    /// Quarter-level sky and block sums, shade times AO in percent, and flat frame count.
+    pub light: Vec<[u8; 4]>,
     pub indices: Vec<u32>,
     /// Track visible tint masks even while the climate grid is missing.
     pub tinted: bool,
@@ -259,6 +307,25 @@ impl MeshInput<'_> {
                 {
                     continue;
                 }
+                // A buried run of identical opaque cubes has no visible faces.
+                // Compare whole slices so a worker can reject 32 cells at once.
+                let ids = &mesher.volume.ids;
+                let id = ids[row];
+                let width = CHUNK_SIZE as usize;
+                if !rim
+                    && id != BlockId::AIR
+                    && ids[row - 1..row + width + 1].iter().all(|&v| v == id)
+                    && self.block(id).is_some_and(|b| {
+                        b.shape.is_full() && b.layer == RenderLayer::Opaque
+                    })
+                    && [Volume::PLANE, Volume::SIDE].into_iter().all(|d| {
+                        ids[row - d..row - d + width] == ids[row..row + width]
+                            && ids[row + d..row + d + width]
+                                == ids[row..row + width]
+                    })
+                {
+                    continue;
+                }
                 for x in (0..CHUNK_SIZE).step_by(if rim {
                     last.cast_unsigned() as usize
                 } else {
@@ -300,10 +367,14 @@ impl ChunkMesher<'_> {
     /// Cull full shared planes before computing lighting or projecting box faces.
     #[expect(
         clippy::indexing_slicing,
-        reason = "center cells have one padded sample along each axis"
+        reason = "center cells have one padded sample per axis and cubes have one parts entry"
     )]
     fn cell(&mut self, index: usize, pos: BlockPos) {
         let id = self.volume.ids[index];
+        // Mixed surface rows contain air gaps that need no material lookup.
+        if id == BlockId::AIR {
+            return;
+        }
         let Some(block) = self.input.block(id) else {
             return;
         };
@@ -331,6 +402,13 @@ impl ChunkMesher<'_> {
             .build();
         for (face, outside) in Face::ALL.into_iter().zip(neighbors) {
             let other = self.volume.ids[outside];
+            // Skip the second table lookup on buried sides of exposed cubes.
+            if other == id
+                && block.layer == RenderLayer::Opaque
+                && block.shape.is_full()
+            {
+                continue;
+            }
             let neighbor = self.input.block(other);
             let hidden = neighbor.is_some_and(|b| {
                 b.hides(&cell, face, other == id, || {
@@ -344,6 +422,19 @@ impl ChunkMesher<'_> {
             let strip = !hidden
                 && fluid
                 && neighbor.is_some_and(|b| b.layer == RenderLayer::Fluid);
+            // Skip per-part iteration and plane caching for the common single-box case.
+            // The spawn benchmark benefits even with compact vertex lighting.
+            if matches!(block.shape, BlockShape::Cube)
+                && !cell.lowered
+                && !strip
+            {
+                let light =
+                    self.volume.lighting(cell.index, outside, face, true);
+                let quad =
+                    Quad::new(cell.pos, face, None, light, cell.rotation);
+                self.emit(&cell, quad, face, None, block.parts[0]);
+                continue;
+            }
             self.face(&cell, face, outside, hidden, strip);
         }
     }
@@ -351,7 +442,7 @@ impl ChunkMesher<'_> {
     /// Share at most two lighting samples across every box on this face.
     #[expect(
         clippy::indexing_slicing,
-        reason = "the boundary flag indexes the two sample planes"
+        reason = "the flag selects one of two planes and parts follow the shape box order"
     )]
     fn face(
         &mut self,
@@ -364,16 +455,18 @@ impl ChunkMesher<'_> {
         let block = cell.block;
         // Cubes expose the same canonical box list as partial shapes.
         let mut lighting = [None; 2];
-        for &part in block.shape.boxes() {
+        for (i, &part) in block.shape.boxes().iter().enumerate() {
             let boundary = part.flush(face);
-            if hidden && boundary {
+            // Full unions retain individual textures, but their internal planes are buried.
+            if (hidden && boundary) || (!boundary && block.shape.is_full()) {
                 continue;
             }
             let light =
                 *lighting[usize::from(boundary)].get_or_insert_with(|| {
                     self.volume.lighting(cell.index, outside, face, boundary)
                 });
-            let part = (!block.shape.is_full()).then_some(part);
+            let part =
+                (!matches!(block.shape, BlockShape::Cube)).then_some(part);
             let mut quad =
                 Quad::new(cell.pos, face, part, light, cell.rotation);
             // Water keeps its frame UVs and original boundary light samples.
@@ -387,7 +480,7 @@ impl ChunkMesher<'_> {
                     };
                 }
             }
-            self.emit(cell, quad, face, part);
+            self.emit(cell, quad, face, part, block.parts[i]);
         }
     }
 }
@@ -441,12 +534,14 @@ impl ChunkMesher<'_> {
         clippy::indexing_slicing,
         reason = "Face discriminants address exactly six masks and tiles"
     )]
+    #[inline]
     fn emit(
         &mut self,
         cell: &MeshCell<'_>,
         mut quad: Quad,
         face: Face,
         part: Option<ShapeBox>,
+        texture: Option<(UvRect, u8)>,
     ) {
         let block = cell.block;
         let index = face as usize;
@@ -460,9 +555,18 @@ impl ChunkMesher<'_> {
         };
         let project =
             |tile: UvRect| part.map_or(tile, |p| tile.projected(face, p));
+        // A part overrides the source tile before the usual box projection.
+        let (uv, frames) =
+            texture.unwrap_or((block.uvs[index], block.frames[index]));
+        // Thin cutout panels wrap their rim even when the sprite is static.
+        let tile = match part {
+            Some(p) if block.layer == RenderLayer::Cutout => uv.panel(face, p),
+            _ => project(uv),
+        };
         self.meshes[block.layer].push_face(
             &quad,
-            project(block.uvs[index]),
+            tile,
+            frames,
             block.tint.filter(|t| t.faces[index]).map(sample),
         );
         if let Some(overlay) = block.overlay.filter(|o| o.faces[index]) {
@@ -477,6 +581,7 @@ impl ChunkMesher<'_> {
             self.meshes[RenderLayer::Cutout].push_face(
                 &quad,
                 project(overlay.uv),
+                0,
                 block.tint.filter(|_| overlay.tint).map(sample),
             );
         }
@@ -492,6 +597,7 @@ struct Quad {
 
 impl Quad {
     /// Preserve the original cube basis and scale it only for partial shapes.
+    #[inline]
     fn new(
         pos: BlockPos,
         face: Face,
@@ -548,6 +654,7 @@ impl ChunkMeshData {
         &mut self,
         quad: &Quad,
         tile: UvRect,
+        frames: u8,
         tint: Option<PackedTint>,
     ) {
         // Reserve only layers that actually emit faces. A modest first
@@ -567,7 +674,11 @@ impl ChunkMeshData {
         let mut uv = [[u0, v1], [u1, v1], [u1, v0], [u0, v0]];
         uv.rotate_left(quad.rotation);
         self.uvs.extend(uv);
-        self.light.extend(quad.light.uv);
+        self.light.extend(
+            quad.light
+                .corners
+                .map(|[sky, block, shade]| [sky, block, shade, frames]),
+        );
         self.tinted |= tint.is_some();
         // All four vertices share a packed tint and an implicit alpha of one.
         self.colors.extend([tint.unwrap_or(PackedTint::WHITE).0; 4]);
@@ -645,6 +756,8 @@ mod tests {
                         .light_opacity(if layer == RenderLayer::Opaque {ChunkLight::MAX} else {1})
                         .random_rotation(false)
                         .uvs(tiles)
+                        .frames([0; 6])
+                        .parts(Box::new([None]))
                         .tint(tint)
                         .build(),
                 )
@@ -672,6 +785,31 @@ mod tests {
             ]
         }
 
+        /// Exercise the real pack decoder, including per-part override validation.
+        fn shape(boxes: serde_json::Value) -> BlockShape {
+            let dir = tempfile::tempdir().expect("create pack root");
+            let pack = dir.path().join("test");
+            std::fs::create_dir_all(pack.join("blocks"))
+                .expect("create blocks directory");
+            std::fs::create_dir_all(pack.join("textures"))
+                .expect("create textures directory");
+            std::fs::write(pack.join("pack.json"), r#"{"id":"test"}"#)
+                .expect("write pack metadata");
+            std::fs::write(pack.join("textures/right.png"), [])
+                .expect("write fixture texture");
+            let block = serde_json::json!({"code":"part","solid":true,"textures":{"all":"right"},"shape":{"boxes":boxes}});
+            std::fs::write(pack.join("blocks/part.json"), block.to_string())
+                .expect("write shape fixture");
+            let blocks = voxelith_core::Content::load(dir.path())
+                .expect("load shape fixture")
+                .blocks;
+            blocks
+                .def(blocks.id("test:part").expect("registered shape"))
+                .expect("registered block")
+                .shape
+                .clone()
+        }
+
         /// Give the additional ID stone's tiles so only its geometry changes.
         fn shaped(&self, parts: Vec<ShapeBox>) -> ChunkMeshData {
             self.shaped_lit(parts, &ChunkLight::Uniform(ChunkLight::MAX))
@@ -690,9 +828,8 @@ mod tests {
                 .iter()
                 .map(|part| [part.min, part.max].concat())
                 .collect();
-            block.shape =
-                serde_json::from_value(serde_json::json!({"boxes": boxes}))
-                    .expect("valid test shape");
+            block.shape = Self::shape(serde_json::json!(boxes));
+            block.parts = vec![None; block.shape.boxes().len()].into();
             block.occluder = block.shape.is_full();
             block.light_opacity = if block.shape.is_full() {
                 ChunkLight::MAX
@@ -890,10 +1027,11 @@ mod tests {
                                     max: [16, 14, 16],
                                 })
                             },
-                            FaceLight::uniform(face, ChunkLight::MAX),
+                            FaceLight::uniform(face, ChunkLight::MAX.into()),
                             0,
                         ),
                         block.uvs[face as usize],
+                        0,
                         tint.map(PackedTint::from),
                     );
                 }
@@ -1012,7 +1150,7 @@ mod tests {
             mesh.positions[..4],
             [[8., 8., 10.], [9., 8., 10.], [9., 8., 9.], [8., 8., 9.],]
         );
-        assert_eq!(mesh.light[..4], [[1., 1.]; 4]);
+        assert_eq!(mesh.light[..4], [[60, 0, 100, 0]; 4]);
         assert_eq!(mesh.colors, [PackedTint::WHITE.0; 24]);
     }
 
@@ -1369,9 +1507,8 @@ mod tests {
     fn shade_by_face() {
         let mesh = Fixtures::mesh_blocks(&[LocalIndex(0)], [None; 6]);
         assert_eq!(mesh.colors.len(), 24);
-        for (i, shade) in [1.0, 0.5, 0.8, 0.8, 0.6, 0.6].into_iter().enumerate()
-        {
-            assert_eq!(mesh.light[4 * i..4 * i + 4], [[1., shade]; 4]);
+        for (i, shade) in [100, 50, 80, 80, 60, 60].into_iter().enumerate() {
+            assert_eq!(mesh.light[4 * i..4 * i + 4], [[60, 0, shade, 0]; 4]);
         }
     }
 
@@ -1396,14 +1533,14 @@ mod tests {
     fn enclosed_corner_vertex_ao_is_0_4() {
         let mesh = Fixtures::corner(true);
         assert_eq!(mesh.positions[1], [9., 8., 10.]);
-        assert_eq!(mesh.light[1], [1., 0.4]);
+        assert_eq!(mesh.light[1], [60, 0, 40, 0]);
     }
 
     /// Light cannot leak diagonally through two touching side blockers.
     #[test]
     fn corner_excluded_when_both_sides_occlude() {
         let mesh = Fixtures::corner(false);
-        assert_eq!(mesh.light[1], [1., 0.4]);
+        assert_eq!(mesh.light[1], [60, 0, 40, 0]);
     }
 
     /// A diagonal neighbour contributes even when both edge chunks are absent.
@@ -1430,20 +1567,20 @@ mod tests {
         assert_eq!(
             input.mesh_at(ChunkPos(Default::default()))[RenderLayer::Opaque]
                 .light[1],
-            [1., 1.]
+            [60, 0, 100, 0]
         );
         input.light[17] = Some(&ChunkLight::Uniform(0));
         assert_eq!(
             input.mesh_at(ChunkPos(Default::default()))[RenderLayer::Opaque]
                 .light[1],
-            [1., 0.8]
+            [60, 0, 80, 0]
         );
         // A stale light snapshot cannot stand in for missing block data.
         input.chunks[17] = None;
         assert_eq!(
             input.mesh_at(ChunkPos(Default::default()))[RenderLayer::Opaque]
                 .light[1],
-            [1., 1.]
+            [60, 0, 100, 0]
         );
     }
 
@@ -1461,7 +1598,7 @@ mod tests {
             let mesh = fixture.lit(&blocks, &light);
             assert_eq!(
                 mesh[RenderLayer::Opaque].light[1],
-                [12. / 15., if solid { 0.8 } else { 1. }]
+                [48, 0, if solid { 80 } else { 100 }, 0]
             );
         }
     }
@@ -1474,7 +1611,87 @@ mod tests {
         let light =
             Fixtures::contrast(ChunkLight::MAX, LocalIndex::new(8, 7, 9), 6);
         let mesh = fixture.shaped_lit(vec![Fixtures::SLAB], &light);
-        assert_eq!(mesh.light[..4], [[6. / 15., 1.]; 4]);
+        assert_eq!(mesh.light[..4], [[24, 0, 100, 0]; 4]);
+    }
+
+    /// Static panels also wrap the outermost sprite texels on their thin rims.
+    #[test]
+    fn static_cutout_panel_wraps_rim() {
+        let fixture = Fixtures::row(&[(8, Fixtures::STONE)]);
+        let mut blocks = Fixtures::blocks();
+        let block = blocks[1].as_mut().unwrap();
+        block.shape =
+            Fixtures::shape(serde_json::json!([[2, 0, 7, 14, 12, 8]]));
+        block.layer = RenderLayer::Cutout;
+        let tile = block.uvs[Face::Up as usize];
+        let meshes =
+            fixture.lit(&blocks, &ChunkLight::Uniform(ChunkLight::MAX));
+        let mesh = &meshes[RenderLayer::Cutout];
+        assert_eq!(mesh.light[0][3], 0);
+        assert_eq!(
+            mesh.uvs[0],
+            [tile.min[0], tile.min[1] + (tile.max[1] - tile.min[1]) / 16.]
+        );
+        assert_eq!(mesh.uvs[2], [tile.max[0], tile.min[1]]);
+    }
+
+    /// A full union still has separate textured halves and no visible internal seam.
+    #[test]
+    fn full_union_preserves_part_textures() {
+        let fixture = Fixtures::row(&[(8, Fixtures::STONE)]);
+        let mut blocks = Fixtures::blocks();
+        let block = blocks[1].as_mut().unwrap();
+        block.shape = Fixtures::shape(
+            serde_json::json!([[0,0,0,8,16,16],{"box":[8,0,0,16,16,16],"texture":"right"}]),
+        );
+        assert!(block.shape.is_full());
+        block.parts = Box::new([None, Some((block.uvs[1], 8))]);
+        let meshes =
+            fixture.lit(&blocks, &ChunkLight::Uniform(ChunkLight::MAX));
+        let mesh = &meshes[RenderLayer::Opaque];
+        assert_eq!(mesh.face_count(), 10);
+        assert_eq!(mesh.light[0][3], 0);
+        assert_eq!(mesh.light[4][3], 8);
+        assert_eq!(mesh.positions[1][0], 8.5);
+        assert_eq!(mesh.positions[4][0], 8.5);
+    }
+
+    /// A torch beside an opaque cell substitutes the face sample for both channels.
+    #[test]
+    fn block_light_smoothed_per_channel() {
+        let mut fixture = Fixtures::row(&[(8, Fixtures::STONE)]);
+        let side = LocalIndex::new(9, 8, 9);
+        fixture.0.set(side, Fixtures::STONE);
+        let mut cells = Box::new([0xc9; CELL_COUNT]);
+        cells[usize::from(side.0)] = 0;
+        cells[usize::from(LocalIndex::new(8, 8, 9).0)] = 0xd9;
+        cells[usize::from(LocalIndex::new(8, 8, 10).0)] = 0xe9;
+        let mesh = fixture.lit(&Fixtures::blocks(), &ChunkLight::Dense(cells));
+        assert_eq!(
+            mesh[RenderLayer::Opaque].light[1],
+            [36, 13 + 13 + 14 + 12, 80, 0]
+        );
+    }
+
+    /// Full packed light is valid even next to a missing neighbour.
+    #[test]
+    fn fallback_block_light_is_zero() {
+        let mut fixture = Fixtures(ChunkStorage::Uniform(BlockId::AIR));
+        fixture.0.set(LocalIndex::new(8, 31, 8), Fixtures::STONE);
+        let mesh = fixture.lit(&Fixtures::blocks(), &ChunkLight::Uniform(0xff));
+        let light = &mesh[RenderLayer::Opaque].light;
+        assert_eq!(light[..4], [[60, 0, 100, 0]; 4]);
+        assert_eq!(light[4..8], [[60, 60, 50, 0]; 4]);
+    }
+
+    /// Only block light distinguishes the diagonals in a dark room.
+    #[test]
+    fn diagonal_uses_max_channel() {
+        let fixture = Fixtures::row(&[(8, Fixtures::STONE)]);
+        let light = Fixtures::contrast(0xf0, LocalIndex::new(7, 8, 10), 0);
+        let mesh = fixture.lit(&Fixtures::blocks(), &light);
+        assert_eq!(mesh[RenderLayer::Opaque].light[0], [0, 45, 100, 0]);
+        assert_eq!(mesh[RenderLayer::Opaque].indices[..6], [0, 1, 3, 1, 2, 3]);
     }
 
     /// Only vertex zero sees the dark diagonal sample, without any occluders.
@@ -1485,21 +1702,20 @@ mod tests {
             Fixtures::contrast(ChunkLight::MAX, LocalIndex::new(7, 8, 10), 0);
         let meshes = fixture.lit(&Fixtures::blocks(), &light);
         let mesh = &meshes[RenderLayer::Opaque];
-        assert_eq!(mesh.light[0], [0.75, 1.]);
+        assert_eq!(mesh.light[0], [45, 0, 100, 0]);
         assert_eq!(mesh.indices[..6], [0, 1, 3, 1, 2, 3]);
         assert_eq!(mesh.indices[6..12], [4, 5, 6, 4, 6, 7]);
     }
 
-    /// Open sky leaves the tint white and puts display-space shade in UV_1.
+    /// Open sky leaves the tint white and puts display-space shade in the light attribute.
     #[test]
     fn shade_moves_from_color_to_uv1() {
         let meshes = Fixtures::row(&[(8, Fixtures::STONE)])
             .lit(&Fixtures::blocks(), &ChunkLight::Uniform(ChunkLight::MAX));
         let mesh = &meshes[RenderLayer::Opaque];
         assert_eq!(mesh.colors, [PackedTint::WHITE.0; 24]);
-        for (i, shade) in [1., 0.5, 0.8, 0.8, 0.6, 0.6].into_iter().enumerate()
-        {
-            assert_eq!(mesh.light[i * 4..i * 4 + 4], [[1., shade]; 4]);
+        for (i, shade) in [100, 50, 80, 80, 60, 60].into_iter().enumerate() {
+            assert_eq!(mesh.light[i * 4..i * 4 + 4], [[60, 0, shade, 0]; 4]);
         }
     }
 

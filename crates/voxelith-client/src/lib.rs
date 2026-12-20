@@ -82,7 +82,8 @@ pub use climate::{ClientClock, LocalWeather};
 pub use inventory::{ClientContent, ClientInventory};
 pub use light::ClientLight;
 pub use player::Motion;
-pub use render::{FluidMaterial, TerrainMaterial};
+// Both blended layers use the terrain material.
+pub use render::TerrainMaterial;
 pub use sky::{SkyCyclePlugin, SkyState};
 use ui::InventoryScreen;
 

@@ -9,7 +9,7 @@
   "fluid": true,
   "light_opacity": 1,
   "textures": {
-    "all": "block/water_still"
+    "all": {"strip": "block/water_still"}
   },
   "tint": { "colormap": "water" }
 }

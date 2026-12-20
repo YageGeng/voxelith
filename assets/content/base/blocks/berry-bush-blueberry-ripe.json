@@ -1,5 +1,6 @@
 {
   "code": "berry-bush-blueberry-ripe",
+  "needs_support": true,
   "hardness": 0.5,
   "tool": "knife",
   "tier": 0,

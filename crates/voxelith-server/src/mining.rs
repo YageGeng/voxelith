@@ -1,19 +1,13 @@
 //! Server-timed mining. Clients supply a target but never the time or reward.
 use std::time::Duration;
 
-use bevy::{
-    ecs::{entity::EntityHashMap, system::SystemParam},
-    math::DVec3,
-    prelude::*,
-};
+use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{BlockId, BlockPos, GameMode, ItemId};
 use voxelith_protocol::MiningTarget;
 
-use crate::{
-    DropSpawn, Edits, PlayerInventory, session::Session, world::Registry,
-};
+use crate::{Edits, PlayerInventory, session::Session, terrain::TerrainWriter};
 
 /// Bind progress to the original block, slot and tool, independently of stack count.
 #[derive(Component, TypedBuilder)]
@@ -96,7 +90,6 @@ impl Mining {
         time: Res<'_, Time<Fixed>>,
         mut edits: Edits<'_, '_>,
         mut players: Query<'_, '_, (Entity, &mut Self, &mut PlayerInventory)>,
-        mut effects: MiningEffects<'_, '_>,
     ) {
         for (id, mut mining, mut player) in &mut players {
             if edits.target(id, mining.pos) != Ok(mining.block)
@@ -113,52 +106,27 @@ impl Mining {
             }
             commands.entity(id).remove::<Self>();
             edits.apply(mining.pos, None);
-            effects.complete(&mining, &mut player);
+            mining.complete(&mut edits.terrain, &mut player);
         }
     }
-}
 
-/// Resolve rewards and wear from the same authoritative content.
-#[derive(SystemParam)]
-pub(crate) struct MiningEffects<'w, 's> {
-    registry: Res<'w, Registry>,
-    drops: MessageWriter<'w, DropSpawn>,
-    rng: Local<'s, fastrand::Rng>,
-}
-
-impl MiningEffects<'_, '_> {
-    const BLOCK_CENTER: DVec3 = DVec3::splat(0.5);
-    const HALF_SPREAD: f32 = 0.5;
-
-    /// Roll each entry independently and charge only a matching survival tool.
-    fn complete(&mut self, mining: &Mining, player: &mut PlayerInventory) {
+    /// Use the shared terrain drop table, charging only matching survival tools.
+    fn complete(
+        &self,
+        terrain: &mut TerrainWriter<'_, '_>,
+        player: &mut PlayerInventory,
+    ) {
         if player.mode != GameMode::Survival {
             return;
         }
-        let content = &self.registry.0;
+        let content = &terrain.registry.0;
         let def = content
             .blocks
-            .def(mining.block)
+            .def(self.block)
             .expect("validated mining target");
-        let center = mining.pos.0.as_dvec3() + Self::BLOCK_CENTER;
-        for entry in &def.drops {
-            if let Some(stack) = entry.roll(&mut self.rng) {
-                let velocity = Vec3::new(
-                    self.rng.f32() - Self::HALF_SPREAD,
-                    1. + self.rng.f32(),
-                    self.rng.f32() - Self::HALF_SPREAD,
-                );
-                self.drops.write(
-                    DropSpawn::builder()
-                        .pos(center)
-                        .stack(stack)
-                        .velocity(velocity)
-                        .build(),
-                );
-            }
-        }
+        terrain.drops.spill(self.pos, def, true);
         // A world drop alone does not change private inventory state.
-        let held = mining.held.and_then(|(item, _)| content.items.def(item));
+        let held = self.held.and_then(|(item, _)| content.items.def(item));
         if def.wears(held) {
             player.inventory.damage_selected();
             player.changed();

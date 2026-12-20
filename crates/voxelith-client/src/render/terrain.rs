@@ -1,28 +1,38 @@
 use super::origin::{ChunkEntity, RenderOrigin};
 use crate::{
     atlas::{AtlasLayout, PackedAtlas},
-    sky::SkyState,
+    sky::Lightmap,
 };
 use bevy::{
     asset::{AssetPath, RenderAssetUsages, embedded_path},
     ecs::system::EntityCommands,
-    mesh::Indices,
-    pbr::{ExtendedMaterial, MaterialExtension},
+    mesh::{Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef},
+    pbr::{
+        ExtendedMaterial, MaterialExtension, MaterialExtensionKey,
+        MaterialExtensionPipeline,
+    },
     prelude::*,
-    render::render_resource::{AsBindGroup, Face, PrimitiveTopology},
+    render::render_resource::{
+        AsBindGroup, Face, PrimitiveTopology, RenderPipelineDescriptor,
+        SpecializedMeshPipelineError, VertexFormat,
+    },
+    render::storage::ShaderBuffer,
     shader::ShaderRef,
 };
-use voxelith_core::{ChunkPos, RenderLayer};
+use voxelith_core::{ChunkPos, RenderLayer, TextureRef};
 use voxelith_mesh::{ChunkMeshData, UvRect};
 
 pub type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainLight>;
 
-/// Display-space sky colors indexed by the mesher's unscaled light levels.
+/// Display-space sky and block colors indexed by the mesher's unscaled light levels.
 #[derive(Asset, AsBindGroup, Clone, TypePath)]
 pub struct TerrainLight {
-    // Reserve the lower binding numbers for StandardMaterial.
-    #[uniform(100)]
-    lightmap: [Vec4; 16],
+    // A stable shared binding avoids re-specializing every mesh on flicker ticks.
+    #[storage(100, read_only)]
+    lightmap: Handle<ShaderBuffer>,
+    // Store stride and animation rate together to align the binding.
+    #[uniform(101)]
+    animation: Vec4,
 }
 
 impl MaterialExtension for TerrainLight {
@@ -37,88 +47,85 @@ impl MaterialExtension for TerrainLight {
             .with_source("embedded")
             .into()
     }
-}
 
-pub type FluidMaterial = ExtendedMaterial<StandardMaterial, FluidLight>;
-
-/// Share terrain lighting while animating every fluid chunk with one uniform.
-#[derive(Asset, AsBindGroup, Clone, TypePath)]
-pub struct FluidLight {
-    #[uniform(100)]
-    lightmap: [Vec4; 16],
-    #[uniform(101)]
-    // Only strip geometry is static. Bevy supplies the animation clock.
-    frames: u32,
-}
-
-impl MaterialExtension for FluidLight {
-    /// Fluids share the terrain vertex layout and RGB10 decoder.
-    fn vertex_shader() -> ShaderRef {
-        TerrainLight::vertex_shader()
-    }
-
-    /// Offset UVs only during fluid sampling.
-    fn fragment_shader() -> ShaderRef {
-        AssetPath::from_path_buf(embedded_path!("fluid.wesl"))
-            .with_source("embedded")
-            .into()
+    /// Bind the two light channels, shade and frame count at the old UV_1 location.
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        layout: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        descriptor.vertex.buffers = vec![layout.0.get_layout(&[
+            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
+            Mesh::ATTRIBUTE_UV_0.at_shader_location(2),
+            Terrain::LIGHT.at_shader_location(3),
+            Mesh::ATTRIBUTE_COLOR.at_shader_location(5),
+        ])?];
+        Ok(())
     }
 }
 
-/// All chunks share three atlas materials and one animated strip material.
+/// Blended blocks and fluids use the same double-sided material.
 #[derive(Resource)]
 pub struct Terrain {
     materials: [Handle<TerrainMaterial>; 3],
-    fluid: Handle<FluidMaterial>,
+    lightmap: Handle<ShaderBuffer>,
     // Retain dimensions alongside the GPU handles for UI crops after image upload.
     atlases: [(Handle<Image>, Vec2); 2],
 }
 
 impl Terrain {
-    /// Upload textures once and retain only the negotiated UV layout for the handshake.
+    pub(crate) const LIGHT: MeshVertexAttribute = MeshVertexAttribute::new(
+        "TerrainLight",
+        0x564f584c,
+        VertexFormat::Uint8x4,
+    );
+
+    /// Upload the two sheets once and resolve each pass's normalized frame stride.
     pub fn install(app: &mut App, atlas: PackedAtlas) -> AtlasLayout {
         let PackedAtlas {
             terrain,
-            fluid,
+            translucent,
             layout,
         } = atlas;
-        // Seed every binding with the same sky sample used before the first clock update.
-        let lightmap = SkyState::default().table;
-        // A pack without fluids needs no separate GPU texture.
+        // Keep the allocation size constant so Bevy rewrites the existing GPU buffer.
+        let table = app.world().resource::<Lightmap>().0.to_vec();
+        let lightmap = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .add(ShaderBuffer::from(table));
         let mut images = app.world_mut().resource_mut::<Assets<Image>>();
-        let size = terrain.size().as_vec2();
-        let strip_size =
-            fluid.as_ref().map_or(size, |image| image.size().as_vec2());
-        let texture = images.add(terrain);
-        let strip =
-            fluid.map_or_else(|| texture.clone(), |image| images.add(image));
+        let atlases = [terrain, translucent].map(|image| {
+            let size = image.size().as_vec2();
+            (images.add(image), size)
+        });
         let mut materials =
             app.world_mut().resource_mut::<Assets<TerrainMaterial>>();
-        // Preserve the first three RenderLayer discriminants for atlas-backed meshes.
-        let materials =
-            [AlphaMode::Opaque, AlphaMode::Mask(0.5), AlphaMode::Blend].map(
-                |mode| {
-                    materials.add(TerrainMaterial {
-                        base: Self::material(&texture, mode),
-                        extension: TerrainLight { lightmap },
-                    })
+        let materials = [
+            (RenderLayer::Opaque, AlphaMode::Opaque),
+            (RenderLayer::Cutout, AlphaMode::Mask(0.5)),
+            (RenderLayer::Translucent, AlphaMode::Blend),
+        ]
+        .map(|(layer, mode)| {
+            let [base, blended] = &atlases;
+            let texture = if layer.blended() { blended } else { base };
+            materials.add(TerrainMaterial {
+                base: Self::material(&texture.0, mode),
+                extension: TerrainLight {
+                    lightmap: lightmap.clone(),
+                    animation: Vec4::new(
+                        layout.stride(layer),
+                        TextureRef::FRAME_SECONDS.recip(),
+                        0.,
+                        0.,
+                    ),
                 },
-            );
-        // Fluids animate independently of the three static atlas layers.
-        let fluid = app
-            .world_mut()
-            .resource_mut::<Assets<FluidMaterial>>()
-            .add(FluidMaterial {
-                base: Self::material(&strip, AlphaMode::Blend),
-                extension: FluidLight {
-                    lightmap,
-                    frames: layout.frames,
-                },
-            });
+            })
+        });
         app.insert_resource(Self {
             materials,
-            fluid,
-            atlases: [(texture, size), (strip, strip_size)],
+            atlases,
+            lightmap,
         });
         layout
     }
@@ -129,12 +136,8 @@ impl Terrain {
         layer: RenderLayer,
         uv: UvRect,
     ) -> (Handle<Image>, Rect) {
-        let [terrain, fluid] = &self.atlases;
-        let (image, size) = if layer == RenderLayer::Fluid {
-            fluid
-        } else {
-            terrain
-        };
+        let [base, blended] = &self.atlases;
+        let (image, size) = if layer.blended() { blended } else { base };
         let rect = Rect {
             min: (Vec2::from(uv.min) * *size).round(),
             max: (Vec2::from(uv.max) * *size).round(),
@@ -142,41 +145,20 @@ impl Terrain {
         (image.clone(), rect)
     }
 
-    /// Compare through shared access so unchanged sky buckets never mark assets dirty.
+    /// Upload only changed light samples, leaving all terrain materials untouched.
     pub(super) fn apply_sky(
         terrain: Res<'_, Self>,
-        sky: Res<'_, SkyState>,
-        mut materials: ResMut<'_, Assets<TerrainMaterial>>,
-        mut fluids: ResMut<'_, Assets<FluidMaterial>>,
+        lightmap: Res<'_, Lightmap>,
+        mut buffers: ResMut<'_, Assets<ShaderBuffer>>,
     ) {
-        let table = sky.table;
-        for handle in &terrain.materials {
-            if materials
-                .get(handle)
-                .expect("installed terrain")
-                .extension
-                .lightmap
-                != table
-            {
-                materials
-                    .get_mut(handle)
-                    .expect("installed terrain")
-                    .extension
-                    .lightmap = table;
-            }
-        }
-        if fluids
-            .get(&terrain.fluid)
-            .expect("installed fluid")
-            .extension
-            .lightmap
-            != table
-        {
-            fluids
-                .get_mut(&terrain.fluid)
-                .expect("installed fluid")
-                .extension
-                .lightmap = table;
+        if lightmap.is_changed() {
+            let mut buffer = buffers
+                .get_mut(&terrain.lightmap)
+                .expect("installed lightmap");
+            buffer
+                .cast_slice_mut::<Vec4>()
+                .expect("CPU lightmap")
+                .copy_from_slice(&lightmap.0);
         }
     }
 
@@ -225,18 +207,18 @@ impl Terrain {
         entity: &mut EntityCommands<'_>,
         layer: RenderLayer,
     ) {
-        // Bevy dispatches the two fragment shaders by their material component type.
-        if layer == RenderLayer::Fluid {
-            entity.insert(MeshMaterial3d(self.fluid.clone()));
+        // Fluids retain separate geometry for water-surface culling.
+        let layer = if layer.blended() {
+            RenderLayer::Translucent
         } else {
-            let handle =
-                self.materials.get(layer as usize).expect("atlas layer");
-            entity.insert(MeshMaterial3d(handle.clone()));
-        }
+            layer
+        };
+        let handle = self.materials.get(layer as usize).expect("atlas layer");
+        entity.insert(MeshMaterial3d(handle.clone()));
     }
 
     /// Transfer the mesher's buffers without retaining a second CPU copy.
-    // Replicated pickups share the packed R1 vertex layout.
+    // Replicated pickups share the same dual-channel vertex layout.
     pub(crate) fn mesh(data: ChunkMeshData) -> Mesh {
         Mesh::new(
             PrimitiveTopology::TriangleList,
@@ -244,8 +226,8 @@ impl Terrain {
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, data.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, data.uvs)
-        // Keep light and shade available independently of seasonal tint.
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, data.light)
+        // Preserve all four bytes without normalized conversion or float expansion.
+        .with_inserted_attribute(Self::LIGHT, bevy::mesh::VertexAttributeValues::Uint8x4(data.light))
         // Keep Bevy's color semantic and location while supplying linear RGB10 words.
         .with_inserted_attribute(
             bevy::mesh::MeshVertexAttribute {
@@ -264,23 +246,28 @@ mod tests {
     use crate::tests::Harness;
 
     impl Terrain {
-        /// Inspect all installed bindings without exposing handles to sky systems.
-        pub(crate) fn tables(world: &World) -> [[Vec4; 16]; 4] {
+        /// Verify every material uses the same buffer and inspect its uploaded contents.
+        pub(crate) fn table(world: &World) -> [Vec4; 256] {
             let materials = world.resource::<Assets<TerrainMaterial>>();
             let terrain = world.resource::<Terrain>();
-            let [opaque, cutout, translucent] =
-                terrain.materials.each_ref().map(|handle| {
-                    materials.get(handle).unwrap().extension.lightmap
-                });
-            let fluid = world
-                .resource::<Assets<FluidMaterial>>()
-                .get(&terrain.fluid)
-                .unwrap();
-            [opaque, cutout, translucent, fluid.extension.lightmap]
+            for handle in &terrain.materials {
+                assert_eq!(
+                    materials.get(handle).unwrap().extension.lightmap,
+                    terrain.lightmap
+                );
+            }
+            world
+                .resource::<Assets<ShaderBuffer>>()
+                .get(&terrain.lightmap)
+                .unwrap()
+                .cast_slice::<Vec4>()
+                .unwrap()
+                .try_into()
+                .unwrap()
         }
     }
 
-    /// Generic translucent terrain remains double-sided after fluids move to a separate layer.
+    /// Both blended layers must show the water surface from underneath.
     #[test]
     fn translucent_material_is_double_sided() {
         // Inspect the same installed handles used by a connected session.

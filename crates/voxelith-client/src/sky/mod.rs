@@ -5,6 +5,8 @@ mod clouds;
 mod dome;
 mod fog;
 
+use std::time::Duration;
+
 use bevy::{asset::embedded_asset, ecs::system::SystemParam, prelude::*};
 
 use crate::{
@@ -59,13 +61,16 @@ pub struct SkyCyclePlugin;
 impl Plugin for SkyCyclePlugin {
     /// Evaluate weather after this frame's grid updates and before presentation.
     fn build(&self, app: &mut App) {
-        app.init_resource::<SkyState>().add_systems(
-            Update,
-            SkyState::update
-                .after(LocalWeather::update)
-                .in_set(ClientSet::Climate)
-                .run_if(in_state(ClientState::Playing)),
-        );
+        app.init_resource::<SkyState>()
+            .init_resource::<Flicker>()
+            .init_resource::<Lightmap>()
+            .add_systems(
+                Update,
+                SkyState::update
+                    .after(LocalWeather::update)
+                    .in_set(ClientSet::Climate)
+                    .run_if(in_state(ClientState::Playing)),
+            );
     }
 }
 
@@ -97,6 +102,101 @@ impl Plugin for SkyViewPlugin {
     }
 }
 
+/// One random walk drives all world lighting, including replicated items.
+#[derive(Resource, Default)]
+struct Flicker {
+    value: f32,
+    elapsed: Duration,
+}
+
+impl Flicker {
+    const TICK: Duration = Duration::from_millis(50);
+    const IMPULSE: f32 = 0.1;
+    const DAMPING: f32 = 0.9;
+
+    /// Preserve fractional ticks and publish just the final value after a slow frame.
+    fn advance(&mut self, dt: Duration) -> bool {
+        self.elapsed += dt;
+        let previous = self.value;
+        while self.elapsed >= Self::TICK {
+            self.elapsed -= Self::TICK;
+            self.step(std::array::from_fn(|_| fastrand::f32()));
+        }
+        self.value.to_bits() != previous.to_bits()
+    }
+
+    /// Advance exactly one 50 ms tick, damping after the random impulse.
+    fn step(&mut self, [a, b, c, d]: [f32; 4]) {
+        self.value += (a - b) * c * d * Self::IMPULSE;
+        self.value *= Self::DAMPING;
+    }
+}
+
+/// Keep the 4 KiB table independent of continuous solar motion and material assets.
+#[derive(Resource)]
+pub(crate) struct Lightmap(pub [Vec4; 256]);
+
+impl FromWorld for Lightmap {
+    /// Seed the shared table once before terrain installation.
+    fn from_world(world: &mut World) -> Self {
+        let sky = world.resource::<SkyState>();
+        Self(Self::sample(
+            sky.daylight,
+            sky.rain,
+            world.resource::<Flicker>().value,
+        ))
+    }
+}
+
+impl Lightmap {
+    /// Fog and precipitation use the row with full sky and no block light.
+    pub(crate) fn open_sky(&self) -> Vec3 {
+        self.0[Self::OPEN_SKY].truncate()
+    }
+
+    /// Index the open sky without adding any block light to weather or fog.
+    const OPEN_SKY: usize = 15 * 16;
+
+    /// Combine both display-space contributions before the shared brightness lift.
+    fn unlifted(sky: Vec3, block: usize, flicker: f32) -> Vec3 {
+        const AMBIENT: Vec3 = Vec3::splat(10. / 255.);
+        const WARM: Vec3 = Vec3::new(1., 216. / 255., 140. / 255.);
+        let b = block as f32 / 15.;
+        let tint = WARM.lerp(Vec3::ONE, 0.9 * (2. * b - 1.).powi(2));
+        let light = tint * (b / (4. - 3. * b)) * (1.4 + flicker);
+        (AMBIENT + sky + light).clamp(Vec3::ZERO, Vec3::ONE)
+    }
+
+    /// Lay out one contiguous row of block levels for each sky level.
+    pub(crate) fn sample(
+        daylight: f32,
+        rain: f32,
+        flicker: f32,
+    ) -> [Vec4; 256] {
+        const NIGHT: Vec3 = Vec3::new(122. / 255., 122. / 255., 1.);
+        const BRIGHTNESS: f32 = 0.5;
+        let sky_color = NIGHT.lerp(Vec3::ONE, daylight);
+        let sky_factor = (0.24 + 0.76 * daylight) * (1. - 0.3125 * rain);
+        std::array::from_fn(|index| {
+            let s = (index / 16) as f32 / 15.;
+            let curve = s / (4. - 3. * s);
+            let color = Self::unlifted(
+                sky_color * curve * sky_factor,
+                index % 16,
+                flicker,
+            );
+            let peak = color.max_element();
+            // An entirely black input has no hue to normalize.
+            let lifted = if peak > 0. {
+                color * (1. - (1. - peak).powi(4)) / peak
+            } else {
+                Vec3::ZERO
+            };
+            color.lerp(lifted, BRIGHTNESS).extend(1.)
+        })
+    }
+}
+
 /// Cache one display-space lighting sample across all presentation systems.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, TypedBuilder)]
 #[builder(builder_method(vis = ""), builder_type(vis = ""))]
@@ -105,7 +205,6 @@ pub struct SkyState {
     pub daylight: f32,
     pub rain: f32,
     colors: SkyColors,
-    pub(crate) table: [Vec4; 16],
 }
 
 impl Default for SkyState {
@@ -121,37 +220,13 @@ impl SkyState {
         (value.clamp(0., 1.) * 256.).round() / 256.
     }
 
-    /// Generate display-space levels for terrain, precipitation and underwater fog.
-    pub(crate) fn lightmap(daylight: f32, rain: f32) -> [Vec4; 16] {
-        const NIGHT: Vec3 = Vec3::new(122. / 255., 122. / 255., 1.);
-        const AMBIENT: Vec3 = Vec3::splat(10. / 255.);
-        const BRIGHTNESS: f32 = 0.5;
-        let sky_color = NIGHT.lerp(Vec3::ONE, daylight);
-        let sky_factor = (0.24 + 0.76 * daylight) * (1. - 0.3125 * rain);
-        std::array::from_fn(|level| {
-            let s = level as f32 / 15.;
-            let curve = s / (4. - 3. * s);
-            let color = (AMBIENT + sky_color * curve * sky_factor)
-                .clamp(Vec3::ZERO, Vec3::ONE);
-            let peak = color.max_element();
-            // An entirely black input has no hue to normalize.
-            let lifted = if peak > 0. {
-                color * (1. - (1. - peak).powi(4)) / peak
-            } else {
-                Vec3::ZERO
-            };
-            color.lerp(lifted, BRIGHTNESS).extend(1.)
-        })
-    }
-
-    /// Build the derived colors and light levels together for one weather bucket.
+    /// Build atmospheric colors only, leaving lightmap generation to the final sample.
     fn sample(sun: SunPosition, rain: f32, daylight: f32) -> Self {
         Self::builder()
             .sun(sun)
             .rain(rain)
             .daylight(daylight)
             .colors(SkyColors::at(daylight, rain))
-            .table(SkyState::lightmap(daylight, rain))
             .build()
     }
 
@@ -170,6 +245,9 @@ impl SkyState {
     /// Sample the atmosphere without acquiring any terrain or material resources.
     fn update(
         mut sky: ResMut<'_, Self>,
+        mut flicker: ResMut<'_, Flicker>,
+        mut lightmap: ResMut<'_, Lightmap>,
+        time: Res<'_, Time>,
         view: ClimateView<'_>,
         motion: Res<'_, Motion>,
     ) {
@@ -192,9 +270,18 @@ impl SkyState {
         );
         let sun =
             SunPosition::at(&latitude, &clock.now(), climate.fields.calendar());
-        let mut next = *sky;
-        next.refresh(sun, rain);
-        sky.set_if_neq(next);
+        // Preserve change detection for paused skies without copying the whole sample.
+        let moved = sky.sun != sun;
+        let changed = sky.bypass_change_detection().refresh(sun, rain);
+        if moved || changed {
+            sky.set_changed();
+        }
+        // Advance even when the weather changed, then build at most one table.
+        let flickered = !clock.paused && flicker.advance(time.delta());
+        if changed || flickered {
+            lightmap.0 =
+                Lightmap::sample(sky.daylight, sky.rain, flicker.value);
+        }
     }
 }
 
@@ -245,10 +332,8 @@ mod tests {
         let initial = sky;
         assert!(!sky.refresh(SunPosition { elevation: 0.00001 }, 0.001));
         assert_eq!(sky.colors, initial.colors);
-        assert_eq!(sky.table, initial.table);
         assert!(sky.refresh(initial.sun, 0.003));
         assert_ne!(sky.colors, initial.colors);
-        assert_ne!(sky.table, initial.table);
         assert!(!sky.refresh(initial.sun, 0.004));
         assert!(sky.refresh(initial.sun, 2.));
         assert!(!sky.refresh(initial.sun, 1.));
@@ -278,7 +363,7 @@ mod tests {
         assert_eq!(wet.fog, day.fog * 0.5);
     }
 
-    /// A rainy midnight changes every layer's uniform without requeuing tinted geometry.
+    /// A rainy midnight changes the shared buffer without requeuing tinted geometry.
     #[test]
     fn time_change_does_not_remesh() {
         let mut mirror = Harness::new();
@@ -297,7 +382,7 @@ mod tests {
         mirror.settle();
         let world = mirror.0.world_mut();
         assert!(world.resource::<MeshQueue>().tinted(pos));
-        let noon = Terrain::tables(world);
+        let noon = Terrain::table(world);
         // Keep both samples in the same seasonal tint bucket.
         let time = GameTime { total_hours: 24. };
         let rain =
@@ -309,29 +394,136 @@ mod tests {
         mirror.0.update();
         let world = mirror.0.world();
         assert!(world.resource::<MeshQueue>().idle());
-        let midnight = Terrain::tables(world);
+        let midnight = Terrain::table(world);
         assert_ne!(noon, midnight);
         assert_eq!(
             midnight,
-            [SkyState::lightmap(0., (rain * 256.).round() / 256.); 4]
+            Lightmap::sample(
+                0.,
+                (rain * 256.).round() / 256.,
+                world.resource::<Flicker>().value
+            )
         );
+    }
+
+    /// Compare pre-lift warmth and every lifted sky row against the R1 formula.
+    #[test]
+    fn lightmap_block_reference_values() {
+        for (level, expected) in [
+            (15, Vec3::ONE),
+            (12, Vec3::new(0.74, 0.67, 0.53)),
+            (8, Vec3::new(0.35, 0.30, 0.21)),
+            (0, Vec3::splat(0.04)),
+        ] {
+            assert!(
+                Lightmap::unlifted(Vec3::ZERO, level, 0.)
+                    .abs_diff_eq(expected, 0.01)
+            );
+        }
+        let table = Lightmap::sample(0.5, 0.4, 0.2);
+        for sky in 0..16 {
+            let s = sky as f32 / 15.;
+            let tint =
+                Vec3::new(122. / 255., 122. / 255., 1.).lerp(Vec3::ONE, 0.5);
+            let color = Vec3::splat(10. / 255.)
+                + tint * (s / (4. - 3. * s)) * 0.62 * 0.875;
+            let peak = color.max_element();
+            let lifted = color * (1. - (1. - peak).powi(4)) / peak;
+            assert!(
+                table[sky * 16]
+                    .truncate()
+                    .abs_diff_eq(color.lerp(lifted, 0.5), 1e-6)
+            );
+        }
+    }
+
+    /// A single flicker tick must update the buffer without invalidating any material.
+    #[test]
+    fn flicker_only_modifies_shared_buffer() {
+        use crate::TerrainMaterial;
+        use bevy::render::storage::ShaderBuffer;
+
+        let mut mirror = Harness::new();
+        let world = mirror.0.world_mut();
+        // Start far enough from zero that even the maximum impulse cannot cancel decay.
+        world.resource_mut::<Flicker>().value = 0.95;
+        // The fixture starts at clear noon with no elapsed time or fire sources.
+        mirror.0.update();
+        let world = mirror.0.world_mut();
+        let before = Terrain::table(world);
+        let sky = world.resource::<SkyState>();
+        let bucket = (sky.daylight, sky.rain);
+        world
+            .resource_mut::<Messages<AssetEvent<TerrainMaterial>>>()
+            .clear();
+        world
+            .resource_mut::<Messages<AssetEvent<ShaderBuffer>>>()
+            .clear();
+        world.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            Flicker::TICK,
+        ));
+        mirror.0.update();
+        let world = mirror.0.world();
+        let sky = world.resource::<SkyState>();
+        assert_eq!(bucket, (sky.daylight, sky.rain));
+        assert_ne!(before, Terrain::table(world));
+        assert!(
+            world
+                .resource::<Messages<AssetEvent<TerrainMaterial>>>()
+                .is_empty()
+        );
+        let events = world.resource::<Messages<AssetEvent<ShaderBuffer>>>();
+        let mut cursor = events.get_cursor();
+        let mut changes = cursor.read(events);
+        assert!(matches!(changes.next(), Some(AssetEvent::Modified { .. })));
+        assert!(changes.next().is_none());
+    }
+
+    /// A slow frame consumes all complete ticks and carries the remainder forward.
+    #[test]
+    fn flicker_preserves_fractional_ticks() {
+        let mut flicker = Flicker {
+            value: 0.95,
+            elapsed: Duration::ZERO,
+        };
+        assert!(!flicker.advance(Duration::from_millis(49)));
+        assert!(flicker.advance(Duration::from_millis(102)));
+        assert_eq!(flicker.elapsed, Duration::from_millis(1));
+        assert!(!flicker.advance(Duration::from_millis(48)));
+    }
+
+    /// Bound a repeatable walk and verify decay without further random impulses.
+    #[test]
+    fn flicker_bounded_and_decays() {
+        let mut rng = fastrand::Rng::with_seed(19);
+        let mut flicker = Flicker::default();
+        for _ in 0..10_000 {
+            flicker.step(std::array::from_fn(|_| rng.f32()));
+            assert!(flicker.value.abs() <= 0.9);
+        }
+        let initial = flicker.value;
+        assert!(initial.abs() > 1e-6);
+        for i in 1..=20 {
+            flicker.step([0.; 4]);
+            assert!((flicker.value - initial * 0.9_f32.powi(i)).abs() < 1e-6);
+        }
     }
 
     /// Pin the overworld endpoints and rule out inverted light gradients.
     #[test]
     fn lightmap_matches_reference_values() {
-        let day = SkyState::lightmap(1., 0.);
-        let night = SkyState::lightmap(0., 0.);
-        assert!(day[15].abs_diff_eq(Vec4::ONE, 0.01));
+        let day = Lightmap::sample(1., 0., 0.);
+        let night = Lightmap::sample(0., 0., 0.);
+        assert!(day[Lightmap::OPEN_SKY].abs_diff_eq(Vec4::ONE, 0.01));
         assert!(day[0].truncate().abs_diff_eq(Vec3::splat(0.093), 0.01));
         assert!(
-            night[15]
+            night[Lightmap::OPEN_SKY]
                 .truncate()
                 .abs_diff_eq(Vec3::new(0.278, 0.278, 0.505), 0.01)
         );
-        for table in [day, night, SkyState::lightmap(0.5, 1.)] {
-            for pair in table.windows(2) {
-                assert!(pair[0].cmple(pair[1]).all());
+        for table in [day, night, Lightmap::sample(0.5, 1., 0.)] {
+            for pair in table.windows(17).step_by(16) {
+                assert!(pair[0].cmple(pair[16]).all());
             }
         }
     }
@@ -344,12 +536,16 @@ mod tests {
                 elevation: (degree as f32).to_radians(),
             };
             // The open-sky lightmap entry must brighten in every channel.
-            let open = SkyState::lightmap(sun.daylight(), 0.)[15];
+            let open =
+                Lightmap::sample(sun.daylight(), 0., 0.)[Lightmap::OPEN_SKY];
             assert!(open.cmpge(previous).all());
             previous = open;
             // Daylight saturates six degrees either side of the horizon.
             if degree <= -6 {
-                assert_eq!(open, SkyState::lightmap(0., 0.)[15]);
+                assert_eq!(
+                    open,
+                    Lightmap::sample(0., 0., 0.)[Lightmap::OPEN_SKY]
+                );
             } else if degree >= 6 {
                 assert_eq!(open, Vec4::ONE);
             }
@@ -362,11 +558,16 @@ mod tests {
         let sun = SunPosition {
             elevation: -3_f32.to_radians(),
         };
-        let dry = SkyState::lightmap(sun.daylight(), 0.);
+        let dry = Lightmap::sample(sun.daylight(), 0., 0.);
         for rain in [0.5, 1.] {
-            let rainy = SkyState::lightmap(sun.daylight(), rain);
+            let rainy = Lightmap::sample(sun.daylight(), rain, 0.);
             assert_eq!(rainy[0], dry[0]);
-            assert!(rainy[15].truncate().cmplt(dry[15].truncate()).all());
+            assert!(
+                rainy[Lightmap::OPEN_SKY]
+                    .truncate()
+                    .cmplt(dry[Lightmap::OPEN_SKY].truncate())
+                    .all()
+            );
         }
     }
 }

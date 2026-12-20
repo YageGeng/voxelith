@@ -21,6 +21,8 @@ pub enum ToolKind {
     Axe,
     Shovel,
     Knife,
+    // Ignition consumes wear separately from mining.
+    Firestarter,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, TypedBuilder)]
@@ -116,10 +118,22 @@ pub struct ItemDef {
     pub tool: Option<ToolDef>,
     #[builder(default)]
     pub food: Option<FoodDef>,
+    #[builder(default)]
+    pub fuel_hours: Option<f32>,
+    #[builder(default)]
+    pub cooks_into: Option<ItemId>,
     #[builder(default, setter(strip_option))]
     pub block: Option<BlockId>,
     #[builder(default)]
     pub temporary: bool,
+}
+
+impl ItemDef {
+    /// Keep placement IDs for sprite items while sharing one cube rule across atlas and mesh creation.
+    pub fn cube_block(&self, blocks: &BlockRegistry) -> Option<BlockId> {
+        let id = self.block?;
+        blocks.def(id)?.item_texture.is_none().then_some(id)
+    }
 }
 
 #[derive(Deserialize, TypedBuilder)]
@@ -133,6 +147,10 @@ struct ItemFile {
     tool: Option<ToolDef>,
     #[builder(default)]
     food: Option<FoodFile>,
+    #[builder(default)]
+    fuel_hours: Option<super::FuelHours>,
+    #[builder(default)]
+    cooks_into: Option<String>,
     #[serde(default)]
     temporary: bool,
 }
@@ -159,10 +177,15 @@ pub(super) struct DropFile {
 }
 
 /// Keep the source until standalone items in later packs have IDs.
+#[derive(TypedBuilder)]
 pub(super) struct PendingBlock {
     pub def: BlockDef,
     pub file: PathBuf,
+    #[builder(default)]
     pub drops: Option<Vec<DropFile>>,
+    // Retain fuel only until the corresponding item is registered.
+    #[builder(default)]
+    pub fuel_hours: Option<super::FuelHours>,
 }
 
 impl PendingBlock {
@@ -172,6 +195,10 @@ impl PendingBlock {
         items: &ItemRegistry,
     ) -> Result<BlockDef, ContentError> {
         let Some(drops) = self.drops else {
+            // A state without an inventory form cannot default to a self drop.
+            if self.def.no_item {
+                return Ok(self.def);
+            }
             self.def.drops.push(
                 DropEntry::builder()
                     .item(
@@ -247,6 +274,8 @@ impl ItemRegistry {
             return Err(ContentError::MissingItems(missing));
         }
         let mut items = Self::default();
+        // State-only blocks do not occupy slots in the dense block-item prefix.
+        let mut prefix = blocks.iter().filter(|(_, def)| !def.no_item);
         for (index, code) in codes.iter().enumerate() {
             let id = u16::try_from(index + 1).map_err(|_overflow| {
                 ContentError::InvalidRegistry("too many items".into())
@@ -259,7 +288,7 @@ impl ItemRegistry {
             // A local-only block cannot silently become a standalone server item.
             let block = blocks.id(code);
             if block.is_some() != def.block.is_some()
-                || block != (index + 1 < blocks.len()).then_some(BlockId(id))
+                || block != prefix.next().map(|(id, _)| id)
                 || items.ids.insert(code.clone(), ItemId(id)).is_some()
             {
                 return Err(ContentError::InvalidRegistry(format!(
@@ -269,22 +298,24 @@ impl ItemRegistry {
             def.block = block;
             items.defs.push(def);
         }
-        if items.len() + 1 < blocks.len() {
+        if prefix.next().is_some() {
             return Err(ContentError::InvalidRegistry(
                 "missing block items".into(),
             ));
         }
-        // A decay product may follow its food in the negotiated item order.
+        // Both products can appear after their source in the negotiated list.
+        let remap =
+            |id| {
+                let code = &self.def(id).expect("resolved product").code;
+                items.ids.get(code).copied().ok_or_else(|| {
+                    ContentError::MissingItems(vec![code.clone()])
+                })
+            };
         for def in &mut items.defs {
             if let Some(food) = &mut def.food {
-                let product = &self
-                    .def(food.rots_into)
-                    .expect("resolved decay product")
-                    .code;
-                food.rots_into = *items.ids.get(product).ok_or_else(|| {
-                    ContentError::MissingItems(vec![product.clone()])
-                })?;
+                food.rots_into = remap(food.rots_into)?;
             }
+            def.cooks_into = def.cooks_into.map(remap).transpose()?;
         }
         Ok(items)
     }
@@ -341,12 +372,12 @@ impl ItemRegistry {
     fn insert(
         &mut self,
         file: &Path,
-        build: impl FnOnce(ItemId) -> ItemDef,
+        def: ItemDef,
     ) -> Result<(), ContentError> {
         let id = u16::try_from(self.defs.len() + 1).map_err(|_overflow| {
             ContentError::invalid(file, "code", "item ID exceeds u16 capacity")
         })?;
-        let def = build(ItemId(id));
+
         if def.code == BlockRegistry::AIR
             || self.ids.insert(def.code.clone(), ItemId(id)).is_some()
         {
@@ -368,20 +399,36 @@ impl ContentLoader {
         packs: &[PackLoader],
     ) -> Result<ItemRegistry, ContentError> {
         let mut items = ItemRegistry::default();
-        for block in &self.blocks {
-            // The resolved north face already includes the sides/all fallbacks.
-            let icon = block
-                .def
-                .textures
-                .get(Face::North as usize)
-                .expect("six faces");
-            items.insert(&block.file, |id| {
+        for (index, block) in self.blocks.iter().enumerate() {
+            // Block IDs retain their full order even when a state has no item.
+            if block.def.no_item {
+                continue;
+            }
+            let block_id = u16::try_from(index + 1).map_err(|_overflow| {
+                ContentError::invalid(
+                    &block.file,
+                    "code",
+                    "block ID exceeds u16 capacity",
+                )
+            })?;
+            // Only ordinary cubes inherit the resolved north face as their icon.
+            let icon = block.def.item_texture.as_deref().unwrap_or_else(|| {
+                block
+                    .def
+                    .textures
+                    .get(Face::North as usize)
+                    .expect("six faces")
+                    .path()
+            });
+            items.insert(
+                &block.file,
                 ItemDef::builder()
                     .code(block.def.code.clone())
-                    .texture(icon.clone())
-                    .block(BlockId(id.0))
-                    .build()
-            })?;
+                    .texture(icon.to_owned())
+                    .fuel_hours(block.fuel_hours.map(|hours| hours.0))
+                    .block(BlockId(block_id))
+                    .build(),
+            )?;
         }
         let mut standalone = Vec::new();
         for pack in packs {
@@ -389,19 +436,36 @@ impl ContentLoader {
                 let mut raw: ItemFile = PackLoader::read_json(&file)?;
                 // Food references can only be linked once all standalone IDs exist.
                 let food = raw.food.take();
+                let cooking = raw.cooks_into.take();
                 standalone.push((
                     raw.resolve(pack, &file)?,
                     file,
                     food,
+                    cooking,
                     &pack.id,
                 ));
             }
         }
         standalone.sort_by(|a, b| a.0.code.cmp(&b.0.code));
         let mut pending = Vec::new();
-        for (def, file, food, pack) in standalone {
+        let mut cooking = Vec::new();
+        for (def, file, food, product, pack) in standalone {
             let index = items.defs.len();
-            items.insert(&file, |_| def)?;
+            if self
+                .blocks
+                .binary_search_by(|block| block.def.code.cmp(&def.code))
+                .is_ok()
+            {
+                return Err(ContentError::invalid(
+                    &file,
+                    "code",
+                    format!("duplicate item or block code {}", def.code),
+                ));
+            }
+            items.insert(&file, def)?;
+            if let Some(product) = product {
+                cooking.push((index, file.clone(), product, pack));
+            }
             if let Some(food) = food {
                 pending.push((index, file, food, pack));
             }
@@ -410,6 +474,22 @@ impl ContentLoader {
             let resolved = food.resolve(&items, pack, file)?;
             items.defs.get_mut(*index).expect("inserted food").food =
                 Some(resolved);
+        }
+        // Only now can a forward reference be checked for edible output.
+        for (index, file, product, pack) in cooking {
+            let id = items.resolve(&file, "cooks_into", pack, &product)?;
+            if items.def(id).is_none_or(|item| item.food.is_none()) {
+                return Err(ContentError::invalid(
+                    &file,
+                    "cooks_into",
+                    "expected a food product",
+                ));
+            }
+            items
+                .defs
+                .get_mut(index)
+                .expect("registered item")
+                .cooks_into = Some(id);
         }
         // Check after linking every food so forward references cannot hide a
         // perishable product. Conversion replaces a whole stack without wear.
@@ -485,6 +565,7 @@ impl ItemFile {
             .texture(texture)
             .max_stack(max_stack)
             .tool(self.tool)
+            .fuel_hours(self.fuel_hours.map(|hours| hours.0))
             .temporary(self.temporary)
             .build())
     }

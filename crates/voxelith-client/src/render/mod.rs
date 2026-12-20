@@ -14,7 +14,7 @@ pub(crate) use origin::RenderOrigin;
 pub(crate) use queue::MeshQueue;
 // The session host owns asset stores, while terrain installation remains internal.
 pub(crate) use terrain::Terrain;
-pub use terrain::{FluidMaterial, TerrainMaterial};
+pub use terrain::TerrainMaterial;
 
 pub(crate) struct RenderPlugin;
 
@@ -47,15 +47,12 @@ pub struct TerrainPlugin;
 impl Plugin for TerrainPlugin {
     /// Keep GPU registration independent of chunk streaming and atlas decoding.
     fn build(&self, app: &mut App) {
-        // Keep the imported library loaded even when neither fragment shader is in use yet.
+        // Keep the imported library loaded before terrain materials are in use.
         embedded_asset!(app, "lightmap.wesl");
         let shader = load_embedded_asset!(app, "lightmap.wesl");
         app.insert_resource(LightmapShader { _handle: shader });
         embedded_asset!(app, "terrain.wesl");
-        embedded_asset!(app, "fluid.wesl");
-        app.add_plugins((
-            MaterialPlugin::<TerrainMaterial>::default(),
-            MaterialPlugin::<FluidMaterial>::default(),
-        ));
+        // Fluid and translucent chunks share a single shader and material.
+        app.add_plugins(MaterialPlugin::<TerrainMaterial>::default());
     }
 }

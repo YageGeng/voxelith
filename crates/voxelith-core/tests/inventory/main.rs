@@ -319,6 +319,10 @@ fn mining_time_formula() {
     let axe = pack.held("stone-axe");
     let granite = pack.block("granite");
     let log = pack.block("log-oak");
+    // The loader prevents blocks from requesting ignition tools.
+    let drill = pack.held("bow-drill");
+    assert!(!log.wears(drill));
+    assert_eq!(log.mining_seconds(drill, Survival), Some(3.));
     assert!(granite.wears(pick));
     assert!(!granite.wears(axe));
     assert!(!granite.wears(None));

@@ -9,16 +9,16 @@ use bevy_replicon::prelude::Replicated;
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, Chunk, ChunkPos, Content, FoodDef, ItemContext,
-    SavedItem,
+    Aabb, BlockId, BlockPos, Chunk, ChunkPos, Content, FireState, FoodDef,
+    ItemContext, SavedItem,
 };
 use voxelith_protocol::{DroppedItem, ItemPosition, PlayerPose};
 use voxelith_worldgen::EnvironmentModel;
 
 use crate::{
-    DropSpawn, PlayerInventory, PlayerVitals, WorldClock,
-    environment::Environment, movement::Movement, session::Session,
-    world::Registry,
+    ChunkMap, DropSpawn, PlayerInventory, PlayerVitals, WorldClock,
+    environment::Environment, fire::Fires, movement::Movement,
+    session::Session, world::Registry,
 };
 
 /// Track live decay independently of the asynchronous overlay scheduler.
@@ -88,12 +88,28 @@ impl<'a> Spoilage<'a> {
         }
     }
 
-    /// Catch up disk and pinned drops before restoring or appending live entities.
-    pub(crate) fn chunk(&self, chunk: &mut Chunk) {
-        let hour = self.time.whole_hours();
-        let hours = hour.saturating_sub(chunk.saved_hour);
-        if hours <= 0 {
-            return;
+    /// Report whether a resident or suspended rack changed after food aging.
+    fn rack(&self, pos: BlockPos, fire: &mut FireState, hours: i64) -> bool {
+        let FireState::Pit {
+            rack: Some(rack), ..
+        } = fire
+        else {
+            return false;
+        };
+        if rack.stack.spoil.is_none() {
+            return false;
+        }
+        let before = rack.stack;
+        rack.stack
+            .age(self.minutes(pos.0.as_dvec3(), hours), self.content);
+        before != rack.stack
+    }
+
+    /// Age suspended food before restoring or appending live entities.
+    pub(crate) fn chunk(&self, pos: ChunkPos, chunk: &mut Chunk, hours: i64) {
+        // Loaded snapshots are not yet indexed, so visit their own sparse fire map.
+        for (&index, fire) in &mut chunk.fires {
+            chunk.dirty |= self.rack(pos.block(index), fire, hours);
         }
         for item in &mut chunk.items {
             if item.stack.spoil.is_some() {
@@ -102,14 +118,14 @@ impl<'a> Spoilage<'a> {
                 chunk.dirty |= item.stack != before;
             }
         }
-        chunk.saved_hour = hour;
     }
 
     /// Settle the previous hour before the loader publishes any caught-up stacks.
     pub(crate) fn hourly(
         environment: Res<'_, Environment>,
-        mut settled: ResMut<'_, SpoilageHour>,
-        clock: Res<'_, WorldClock>,
+        (clock, mut settled): (Res<'_, WorldClock>, ResMut<'_, SpoilageHour>),
+        // Pair the resident index with the chunks it addresses.
+        (mut chunks, fires): (ResMut<'_, ChunkMap>, Res<'_, Fires>),
         registry: Res<'_, Registry>,
         mut players: Query<'_, '_, (&PlayerPose, &mut PlayerInventory)>,
         mut drops: Query<'_, '_, (&ItemPosition, &mut DroppedItem)>,
@@ -125,6 +141,12 @@ impl<'a> Spoilage<'a> {
             return;
         }
         let decay = Spoilage::new(&environment, clock.time(), &registry.0);
+        // Only resident racks participate here. The loader settles new ones separately.
+        for pos in fires.pits() {
+            if let Some((fire, dirty)) = chunks.fire_mut(pos) {
+                *dirty |= decay.rack(pos, fire, hours);
+            }
+        }
         for (pose, mut player) in &mut players {
             decay.inventory(&mut player, pose.position, hours);
         }
@@ -235,7 +257,8 @@ impl ItemBody {
                     continue;
                 };
                 if def.solid
-                    && def.shape.boxes().iter().any(|part| {
+                    // A decorative flame cannot keep a resting drop suspended.
+                    && def.shape.collision_boxes().any(|part| {
                         let face = part.to_aabb(cell);
                         // Shape heights are exact sixteenths at world coordinates.
                         face.max.y.to_bits() == min.y.to_bits()

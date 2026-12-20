@@ -4983,6 +4983,7 @@ version = "0.1.0"
 dependencies = [
  "fastrand",
  "glam",
+ "image",
  "num-traits",
  "postcard",
  "serde",
@@ -5014,6 +5015,7 @@ dependencies = [
  "glam",
  "image",
  "serde_json",
+ "tempfile",
  "typed-builder",
  "voxelith-climate",
  "voxelith-core",

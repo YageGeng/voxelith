@@ -1,7 +1,7 @@
 use super::harness::Harness;
-use bevy::prelude::*;
+use bevy::{prelude::*, render::storage::ShaderBuffer};
 use std::time::Duration;
-use voxelith_client::{FluidMaterial, TerrainMaterial};
+use voxelith_client::TerrainMaterial;
 use voxelith_climate::GameTime;
 use voxelith_protocol::TimeSync;
 
@@ -20,23 +20,26 @@ fn stable_sky_keeps_materials_unchanged() {
     });
     mirror.0.update();
     let changes = |world: &World| {
-        (
-            world
-                .resource_ref::<Assets<TerrainMaterial>>()
-                .last_changed(),
-            world.resource_ref::<Assets<FluidMaterial>>().last_changed(),
-        )
+        // The shared store includes the material bound to water.
+        world
+            .resource_ref::<Assets<TerrainMaterial>>()
+            .last_changed()
     };
     let initial = changes(mirror.0.world());
+    let buffers = |world: &World| {
+        world.resource_ref::<Assets<ShaderBuffer>>().last_changed()
+    };
+    let day = buffers(mirror.0.world());
     mirror.0.update();
     mirror.0.update();
     assert_eq!(changes(mirror.0.world()), initial);
+    assert_eq!(buffers(mirror.0.world()), day);
     mirror.0.world_mut().write_message(TimeSync {
         time: GameTime { total_hours: 24. },
         paused: true,
     });
     mirror.0.update();
-    let night = changes(mirror.0.world());
-    assert_ne!(night.0, initial.0);
-    assert_ne!(night.1, initial.1);
+    // Even a complete day-to-night change only invalidates the lightmap.
+    assert_ne!(buffers(mirror.0.world()), day);
+    assert_eq!(changes(mirror.0.world()), initial);
 }

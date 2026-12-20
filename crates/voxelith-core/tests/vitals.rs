@@ -103,7 +103,11 @@ fn invulnerability_window() {
     assert!(!player.damage(1., DamageCause::Fall, 0.3));
     assert!(player.damage(1., DamageCause::Drowning, 0.3));
     assert!(player.damage(1., DamageCause::Fall, 0.5));
-    assert!((player.health - 12.).abs() < 0.001);
+    // A simultaneous burn gets its own half-second cooldown.
+    assert!(player.damage(1., DamageCause::Fire, 0.5));
+    assert!(!player.damage(1., DamageCause::Fire, 0.99));
+    assert!(player.damage(1., DamageCause::Fire, 1.));
+    assert!((player.health - 10.).abs() < 0.001);
 }
 
 /// Depleting air is safe until the first full second without oxygen.

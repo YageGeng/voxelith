@@ -5,7 +5,7 @@ use thiserror::Error;
 
 use super::packed::RawPalette;
 use super::{Chunk, ChunkStorage, EnvOffset, LocalIndex, SavedItem};
-use crate::{Content, SavedStack};
+use crate::{Content, FireState, Rack, SavedStack};
 
 #[derive(Debug, Error)]
 pub enum CodecError {
@@ -25,8 +25,8 @@ enum SavedStorage<C, W> {
 }
 
 impl Chunk {
-    /// Version six adds per-cell harvest years and food age.
-    pub const SAVE_FORMAT: u32 = 6;
+    /// Version seven adds sparse fires and fractional game hours.
+    pub const SAVE_FORMAT: u32 = 7;
 
     /// Borrow both registry strings and packed words for the duration of encoding.
     pub fn to_saved_bytes(&self, content: &Content) -> Vec<u8> {
@@ -61,14 +61,24 @@ impl Chunk {
                 .build()
             })
             .collect();
-        // Append the sparse harvest map without copying its entries.
+        // Racks follow the same stable item-code policy as ground drops.
+        let fires: Vec<_> = self
+            .fires
+            .iter()
+            .map(|(&index, &fire)| {
+                // Only the item identity changes representation on disk.
+                let saved =
+                    fire.map_stack(|stack| SavedStack::from((stack, content)));
+                (index, saved)
+            })
+            .collect();
         postcard::to_allocvec(&(
             storage,
             self.env_offsets.as_ref(),
             items,
             &self.harvested,
-            // A single timestamp covers the whole drop snapshot in format six.
-            self.saved_hour,
+            fires,
+            self.saved_time,
         ))
         .expect("chunk serialization into a vector")
     }
@@ -78,13 +88,14 @@ impl Chunk {
         bytes: &[u8],
         content: &Content,
     ) -> Result<Self, CodecError> {
-        let (saved, env_offsets, items, harvested, saved_hour) =
+        let (saved, env_offsets, items, harvested, fires, saved_time) =
             postcard::from_bytes::<(
                 SavedStorage<&str, Vec<u64>>,
                 Vec<(LocalIndex, EnvOffset)>,
                 Vec<SavedItem<SavedStack>>,
                 Vec<(LocalIndex, u16)>,
-                i64,
+                Vec<(LocalIndex, FireState<SavedStack>)>,
+                f64,
             )>(bytes)?;
         let resolve = |code: &str| {
             content
@@ -114,7 +125,17 @@ impl Chunk {
         };
         let mut chunk = Self::from(storage);
         // Keep the original time until publication, even for delayed worker results.
-        chunk.saved_hour = saved_hour;
+        if !saved_time.is_finite() {
+            return Err(CodecError::Corrupt("invalid save time".into()));
+        }
+        chunk.saved_time = saved_time;
+        // Decode pairs before insertion so repeated keys cannot hide corrupt fires.
+        for (index, saved) in fires {
+            let fire = saved.resolve(content)?;
+            if chunk.fires.insert(index, fire).is_some() {
+                return Err(CodecError::Corrupt("duplicate fire cell".into()));
+            }
+        }
         // Reject invalid indices and non-finite potentials before worker access.
         let offsets = Arc::make_mut(&mut chunk.env_offsets);
         for (index, offset) in env_offsets {
@@ -164,5 +185,42 @@ impl Chunk {
             })
             .collect();
         Ok(chunk)
+    }
+}
+
+impl FireState<SavedStack> {
+    /// Reject invalid timers and discard only the rack if its item disappeared.
+    fn resolve(self, content: &Content) -> Result<FireState, CodecError> {
+        match self {
+            Self::Torch { hours_left }
+                if hours_left > 0. && hours_left <= FireState::TORCH_HOURS =>
+            {
+                Ok(FireState::Torch { hours_left })
+            },
+            Self::Pit { fuel_hours, rack }
+                if (0. ..=FireState::MAX_FUEL_HOURS).contains(&fuel_hours) =>
+            {
+                if rack.as_ref().is_some_and(|rack| {
+                    !rack.cooked_hours.is_finite()
+                        || rack.cooked_hours < 0.
+                        || !(1..=FireState::RACK_MAX)
+                            .contains(&rack.stack.count)
+                }) {
+                    return Err(CodecError::Corrupt(
+                        "invalid fire rack".into(),
+                    ));
+                }
+                Ok(FireState::Pit {
+                    fuel_hours,
+                    rack: rack.and_then(|rack| {
+                        Some(Rack {
+                            stack: rack.stack.resolve(content)?,
+                            cooked_hours: rack.cooked_hours,
+                        })
+                    }),
+                })
+            },
+            _ => Err(CodecError::Corrupt("invalid fire duration".into())),
+        }
     }
 }

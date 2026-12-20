@@ -14,8 +14,9 @@ use super::{PlayerSave, WorldSave};
 use crate::{
     ChunkMap, PlayerInventory, PlayerVitals, ServerError, WorldClock,
     environment::Environment,
-    items::{ItemSnapshots, LiveItem, Spoilage},
-    world::Registry,
+    fire::Fires,
+    items::{ItemSnapshots, LiveItem},
+    world::{ChunkCatchUp, Registry},
 };
 
 /// Keep explicit overrides even when they equal the current world default.
@@ -118,13 +119,16 @@ impl SaveQueue {
 
     /// Freeze edited storage before eviction or further simulation.
     pub fn enqueue(&mut self, pos: ChunkPos, chunk: &Chunk, time: GameTime) {
-        if chunk.dirty {
-            // Stamp the frozen copy now, before another save can advance the batch time.
-            let mut snapshot = chunk.clone();
-            snapshot.saved_hour = time.whole_hours();
-            self.latest.chunks.insert(pos, Arc::new(snapshot));
-            self.schedule(time);
+        // Linear burning replays from the last snapshot until a durable edit occurs.
+        if !chunk.dirty {
+            return;
         }
+        // Stamp the frozen copy now, before another save can advance the batch time.
+        let mut snapshot = chunk.clone();
+        // Preserve partial hours for a later fire catch-up.
+        snapshot.saved_time = time.total_hours;
+        self.latest.chunks.insert(pos, Arc::new(snapshot));
+        self.schedule(time);
     }
 
     /// Keep the latest edit alive across writer acknowledgements without copying cells.
@@ -181,6 +185,7 @@ impl SaveQueue {
         // Include item-only changes and removals on autosave and shutdown.
         for (&pos, chunk) in &mut chunks.0 {
             snapshots.capture(pos, chunk, None);
+            // Use the same dirty gate as eviction, even for resident fires.
             self.enqueue(pos, chunk, time);
         }
         let mut result = Ok(());
@@ -236,6 +241,8 @@ impl SaveQueue {
                     && chunk.harvested == snapshot.harvested
                     // A drop can change without touching terrain or offsets.
                     && chunk.items == snapshot.items
+                    // Ordinary burning advances during I/O. A refuel or changed rack must survive it.
+                    && chunk.matches_fire_snapshot(&snapshot)
                 {
                     chunk.dirty = false;
                 }
@@ -302,7 +309,11 @@ impl SaveQueue {
     /// Join the worker before synchronously retrying failures and final edits.
     pub fn flush(
         mut commands: Commands<'_, '_>,
-        (clock, environment): (Res<'_, WorldClock>, Res<'_, Environment>),
+        (clock, environment, fires): (
+            Res<'_, WorldClock>,
+            Res<'_, Environment>,
+            Res<'_, Fires>,
+        ),
         mut queue: ResMut<'_, Self>,
         mut chunks: ResMut<'_, ChunkMap>,
         players: Query<'_, '_, SavedPlayer<'_>>,
@@ -319,9 +330,13 @@ impl SaveQueue {
         for (pos, drops) in snapshots.unloaded() {
             match queue.unloaded_chunk(pos) {
                 Ok(mut chunk) => {
-                    // Only the preexisting drops need catch-up before sharing the new timestamp.
-                    Spoilage::new(&environment, clock.time(), &queue.registry)
-                        .chunk(&mut chunk);
+                    // Pending drops must not erase elapsed burn time on an unloaded layer.
+                    ChunkCatchUp {
+                        environment: &environment,
+                        content: &queue.registry,
+                        blocks: fires.blocks,
+                    }
+                    .apply(pos, &mut chunk, clock.time());
                     for (entity, item) in drops {
                         chunk.items.push(item);
                         // The queue owns the group even if the write needs a retry.
@@ -416,6 +431,8 @@ mod tests {
                     ).unwrap(),
                 )
                 .insert_resource(save)
+                // Flush reconciles suspended fires as well as ground items.
+                .insert_resource(Fires::try_from(registry.as_ref()).unwrap())
                 .insert_resource(Registry(registry))
                 .init_resource::<SaveQueue>()
                 .init_resource::<ChunkMap>();
@@ -487,6 +504,14 @@ mod tests {
             .count(3)
             .build();
         let mut chunk = Chunk::uniform(BlockId(1));
+        // Appending a drop must first burn an unloaded torch from its old fractional time.
+        let index = saved.origin().local();
+        chunk.set_edited(index, registry.blocks.id("base:torch").unwrap());
+        chunk
+            .fires
+            .insert(index, voxelith_core::FireState::Torch { hours_left: 48. });
+        chunk.saved_time =
+            world.resource::<WorldClock>().time().total_hours - 1.25;
         // This preexisting drop uses the ordinary lifetime.
         chunk.items.push(
             SavedItem::builder()
@@ -521,6 +546,10 @@ mod tests {
             let disk = save.load_chunk(pos, &registry).unwrap().unwrap();
             if pos == saved {
                 assert_eq!(disk.storage, chunk.storage);
+                assert_eq!(
+                    disk.fires[&index],
+                    voxelith_core::FireState::Torch { hours_left: 46.75 }
+                );
                 assert_eq!(disk.items[0], chunk.items[0]);
                 assert_eq!(disk.items.len(), 2);
             } else {
@@ -530,6 +559,29 @@ mod tests {
             assert_eq!(added.stack, stack);
             assert_eq!(added.pos, (pos.origin().0 + IVec3::ONE).as_dvec3());
         }
+    }
+
+    /// Passive burn can replay from disk without scheduling another chunk write.
+    #[test]
+    fn clean_burning_pit_autosave_writes_nothing() {
+        let mut h = Harness::new("clean-burning-pit");
+        let world = h.app.world_mut();
+        let pos = ChunkPos(IVec3::ZERO);
+        let index = pos.origin().local();
+        let mut chunk = Chunk::uniform(BlockId::AIR);
+        chunk.set_environment(index, world.resource::<Fires>().blocks.lit);
+        chunk.fires.insert(
+            index,
+            voxelith_core::FireState::Pit {
+                fuel_hours: 1.5,
+                rack: None,
+            },
+        );
+        world.resource_mut::<ChunkMap>().0.insert(pos, chunk);
+        world.run_system_once(SaveQueue::autosave).unwrap();
+        let queue = world.resource::<SaveQueue>();
+        assert!(queue.latest.is_empty());
+        assert!(!queue.ready);
     }
 
     /// An unchanged paused clock must not dispatch a batch or log a save.

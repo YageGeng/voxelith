@@ -4,7 +4,12 @@ mod eating;
 mod edits;
 // Exercise seasonal publication, streaming and persistence over the real transport.
 mod environment;
+// Exercise live fires, offline replay and support loss through the transport.
+mod fire;
 mod harness;
+// Drive both v7 actions through the same ordered channels as the game.
+mod interact;
+mod support;
 // Exercise v5 over the same client transport as existing edit tests.
 mod inventory;
 // Exercise the authoritative drop lifecycle over the local transport.

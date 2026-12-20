@@ -1,0 +1,5 @@
+{
+  "code": "bow-drill",
+  "texture": "item/bow_drill",
+  "tool": {"kind": "firestarter", "tier": 0, "speed": 1.0, "durability": 10}
+}

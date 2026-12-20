@@ -4,6 +4,8 @@ pub mod chunk;
 // Expose pack loading to both ends of a session.
 pub mod content;
 pub mod coords;
+// Keep live and catch-up burning on one clock-independent rule.
+pub mod fire;
 // Keep predicted actions and authoritative checks on the same implementation.
 pub mod inventory;
 pub mod raycast;
@@ -20,12 +22,14 @@ pub use content::{
     BlockDef, BlockRegistry, BlockTint, Colormap, ColormapId, Content,
     ContentError, DropEntry, FoodCategory, FoodDef, Ingredient, ItemDef,
     ItemId, ItemRegistry, Recipe, RecipeBook, RecipeShape, RenderLayer,
-    SeasonTint, TintSample, ToolDef, ToolKind,
+    SeasonTint, TextureRef, TintSample, ToolDef, ToolKind,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
     ChunkPos, LocalIndex, SEA_LEVEL, WORLD_HEIGHT, WorldBorder,
 };
+// Share the same negotiated fire IDs and click priorities on both peers.
+pub use fire::{FireContent, FireEvents, FireState, PitAction, Rack};
 // Make gameplay values available alongside their content definitions.
 pub use inventory::{
     ClickButton, GameMode, Inventory, InventoryAction, ItemContext, ItemStack,

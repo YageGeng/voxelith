@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BlockId, CELL_COUNT, ItemStack, LocalIndex};
+use crate::{BlockId, CELL_COUNT, FireState, ItemStack, LocalIndex};
 use glam::DVec3;
 use typed_builder::TypedBuilder;
 
@@ -230,9 +230,12 @@ pub struct Chunk {
     /// Last save snapshot; live entities remain authoritative between saves.
     #[builder(default)]
     pub items: Vec<SavedItem>,
-    /// Completed game hour represented by the stored drops, independent of terrain.
+    /// Both pit variants and burning torches have persistent state.
     #[builder(default)]
-    pub saved_hour: i64,
+    pub fires: BTreeMap<LocalIndex, FireState>,
+    /// Fractional hours matter for fire catch-up even between spoilage ticks.
+    #[builder(default)]
+    pub saved_time: f64,
 }
 
 impl From<ChunkStorage> for Chunk {
@@ -257,7 +260,43 @@ impl Chunk {
 
     /// Detach the palette on the first write while a worker still reads it.
     pub fn set_environment(&mut self, index: LocalIndex, id: BlockId) {
+        // Replacing a block invalidates its state. Pit transitions must carry
+        // their rack and fuel across the edit explicitly.
+        if self.fires.contains_key(&index) && self.get(index) != id {
+            self.fires.remove(&index);
+        }
         Arc::make_mut(&mut self.storage).set(index, id);
+    }
+
+    /// Ignore passive countdowns when acknowledging saves, but retain new fuel and rack edits.
+    pub fn matches_fire_snapshot(&self, saved: &Self) -> bool {
+        self.fires.len() == saved.fires.len()
+            && self.fires.iter().all(|(index, state)| {
+                match (state, saved.fires.get(index)) {
+                    (
+                        FireState::Torch { hours_left },
+                        Some(FireState::Torch { hours_left: old }),
+                    ) => hours_left <= old,
+                    (
+                        FireState::Pit { fuel_hours, rack },
+                        Some(FireState::Pit {
+                            fuel_hours: old,
+                            rack: previous,
+                        }),
+                    ) => {
+                        fuel_hours <= old
+                            && match (rack, previous) {
+                                (None, None) => true,
+                                (Some(a), Some(b)) => {
+                                    a.stack == b.stack
+                                        && a.cooked_hours >= b.cooked_hours
+                                },
+                                _ => false,
+                            }
+                    },
+                    _ => false,
+                }
+            })
     }
 
     /// Apply a player edit and mark the chunk for persistence.

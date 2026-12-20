@@ -11,8 +11,8 @@ pub use local::{
 };
 pub use messages::*;
 
-/// Version 6 adds harvesting, survival feedback and respawn.
-pub const PROTOCOL_VERSION: u32 = 6;
+/// Version 7 unifies block interactions and held actions for fire and food.
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -26,12 +26,12 @@ impl Plugin for ProtocolPlugin {
             // and placement carries its slot independently of selection.
             .add_client_message::<InventoryRequest>(Channel::Ordered)
             .add_client_message::<MiningTarget>(Channel::Ordered)
-            // Keep use and release ordered across both v6 peers.
-            .add_client_message::<UseItem>(Channel::Ordered)
+            // Keep use and release ordered across both v7 peers.
+            .add_client_message::<HoldUse>(Channel::Ordered)
             .add_client_message::<PlaceBlock>(Channel::Ordered)
-            // Register harvest requests on both peers before client input lands.
-            .add_client_message::<Harvest>(Channel::Ordered)
-            // Survival requests and private feedback share the v6 registration order.
+            // Resolve instant actions against authoritative terrain and inventory.
+            .add_client_message::<Interact>(Channel::Ordered)
+            // Survival requests and private feedback share the v7 registration order.
             .add_client_message::<Respawn>(Channel::Ordered)
             .add_server_message::<Hurt>(Channel::Ordered)
             .add_server_message::<Welcome>(Channel::Ordered)
@@ -52,6 +52,8 @@ impl Plugin for ProtocolPlugin {
             .replicate::<ReplicatedVitals>()
             // Both peers must register the same public drop components.
             .replicate::<DroppedItem>()
-            .replicate::<ItemPosition>();
+            .replicate::<ItemPosition>()
+            // Pits have their own lifetime, independent of moving drops.
+            .replicate::<FirePit>();
     }
 }

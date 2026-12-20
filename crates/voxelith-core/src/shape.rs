@@ -2,7 +2,7 @@
 use glam::DVec3;
 use serde::Deserialize;
 
-use crate::{Aabb, BlockPos, Face};
+use crate::{Aabb, BlockPos, Face, content::TextureName};
 
 /// Integer sixteenths keep shared faces exact even near the world border.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,12 +56,43 @@ impl ShapeBox {
 )]
 enum ShapeData {
     Name(String),
-    Boxes { boxes: Vec<[u8; 6]> },
+    Boxes { boxes: Vec<PartFile> },
 }
 
-/// A union of boxes, canonicalized to the common cube at load time.
-#[derive(Clone, Debug, PartialEq, Eq, Default, Deserialize)]
+/// Decorative planes render without raising the floor or intercepting clicks.
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum PartFile {
+    Plain([u8; 6]),
+    Detailed {
+        #[serde(rename = "box")]
+        bounds: [u8; 6],
+        texture: Option<TextureName>,
+        #[serde(default)]
+        no_collision: bool,
+    },
+}
+
+/// Separate pack-relative overrides from geometry before resolving PNG paths.
+#[derive(Deserialize)]
 #[serde(try_from = "ShapeData")]
+pub(crate) struct ShapeFile {
+    pub shape: BlockShape,
+    pub textures: Box<[Option<TextureName>]>,
+}
+
+impl Default for ShapeFile {
+    /// An implicit cube inherits all six block textures.
+    fn default() -> Self {
+        Self {
+            shape: BlockShape::Cube,
+            textures: Box::new([None]),
+        }
+    }
+}
+
+/// A union of boxes, canonicalized when no overrides need the original parts.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum BlockShape {
     #[default]
     Cube,
@@ -69,32 +100,56 @@ pub enum BlockShape {
 }
 
 /// Only the pack decoder can create partial geometry with a matching face mask.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, typed_builder::TypedBuilder)]
+#[builder(builder_method(vis = ""), builder_type(vis = ""))]
 pub struct ValidatedBoxes {
     parts: Vec<ShapeBox>,
     covered: u8,
+    no_collision: u8,
+    full: bool,
 }
 
-impl TryFrom<ShapeData> for BlockShape {
+impl TryFrom<ShapeData> for ShapeFile {
     type Error = String;
 
     /// Validate every box before checking coverage, even after a full box.
     fn try_from(data: ShapeData) -> Result<Self, Self::Error> {
         let boxes = match data {
-            ShapeData::Name(name) if name == "cube" => return Ok(Self::Cube),
+            ShapeData::Name(name) if name == "cube" => {
+                return Ok(Self::default());
+            },
             ShapeData::Name(name) => {
                 return Err(format!("unknown shape {name}"));
             },
             ShapeData::Boxes { boxes } => boxes,
         };
-        if boxes.len() > Self::MAX_BOXES {
+        if boxes.len() > BlockShape::MAX_BOXES {
             return Err(format!(
                 "shape.boxes allows at most {} boxes",
-                Self::MAX_BOXES
+                BlockShape::MAX_BOXES
             ));
         }
         let mut parts = Vec::with_capacity(boxes.len());
-        for (i, [x0, y0, z0, x1, y1, z1]) in boxes.into_iter().enumerate() {
+        let mut textures = Vec::with_capacity(boxes.len());
+        // Each part owns one bit in the collision mask.
+        const { assert!(BlockShape::MAX_BOXES <= u8::BITS as usize) };
+        let mut no_collision = 0;
+        for (i, data) in boxes.into_iter().enumerate() {
+            let (bounds, texture) = match data {
+                PartFile::Plain(bounds) => (bounds, None),
+                PartFile::Detailed {
+                    bounds,
+                    texture,
+                    no_collision: decorative,
+                } => {
+                    if decorative {
+                        no_collision |= 1 << i;
+                    }
+                    (bounds, texture)
+                },
+            };
+            textures.push(texture);
+            let [x0, y0, z0, x1, y1, z1] = bounds;
             let part = ShapeBox {
                 min: [x0, y0, z0],
                 max: [x1, y1, z1],
@@ -118,8 +173,10 @@ impl TryFrom<ShapeData> for BlockShape {
                 }
             }
         }
-        if rows == [[u16::MAX; 16]; 16] {
-            return Ok(Self::Cube);
+        // Canonicalizing a textured union would lose its box-to-texture mapping.
+        let full = rows == [[u16::MAX; 16]; 16];
+        if full && no_collision == 0 && textures.iter().all(Option::is_none) {
+            return Ok(Self::default());
         }
         let mut covered = 0;
         for face in Face::ALL {
@@ -137,7 +194,17 @@ impl TryFrom<ShapeData> for BlockShape {
                 covered |= 1 << face as u8;
             }
         }
-        Ok(Self::Boxes(ValidatedBoxes { parts, covered }))
+        Ok(Self {
+            shape: BlockShape::Boxes(
+                ValidatedBoxes::builder()
+                    .parts(parts)
+                    .covered(covered)
+                    .no_collision(no_collision)
+                    .full(full)
+                    .build(),
+            ),
+            textures: textures.into_boxed_slice(),
+        })
     }
 }
 
@@ -146,9 +213,24 @@ impl BlockShape {
     /// Exposed fluid geometry and eye immersion share this height.
     pub const FLUID_SURFACE: f32 = 14.0 / 16.0;
 
-    /// The loader canonicalizes every full union to a cube.
+    /// Material boundaries can preserve the geometry of a full union.
     pub fn is_full(&self) -> bool {
-        matches!(self, Self::Cube)
+        match self {
+            Self::Cube => true,
+            Self::Boxes(parts) => parts.full,
+        }
+    }
+
+    /// Exclude decorative parts from both physics and picking, regardless of block solidity.
+    pub fn collision_boxes(&self) -> impl Iterator<Item = &ShapeBox> {
+        let skip = match self {
+            Self::Cube => 0,
+            Self::Boxes(parts) => parts.no_collision,
+        };
+        self.boxes()
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, part)| (skip & (1 << i) == 0).then_some(part))
     }
 
     /// Return the precomputed boundary mask in Face::ALL order.
@@ -176,7 +258,9 @@ mod tests {
     #[test]
     fn strict_shape_schema() {
         assert_eq!(
-            serde_json::from_str::<BlockShape>(r#""cube""#).expect("cube"),
+            serde_json::from_str::<ShapeFile>(r#""cube""#)
+                .expect("cube")
+                .shape,
             BlockShape::Cube
         );
         for json in [
@@ -189,10 +273,7 @@ mod tests {
             r#"{"boxes":[[0,0,0,16,16,16],[8,0,0,7,16,16]]}"#,
             r#"[[[0,0,0,16,8,16]]]"#,
         ] {
-            assert!(
-                serde_json::from_str::<BlockShape>(json).is_err(),
-                "{json}"
-            );
+            assert!(serde_json::from_str::<ShapeFile>(json).is_err(), "{json}");
         }
     }
 }

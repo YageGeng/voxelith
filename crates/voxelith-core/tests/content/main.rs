@@ -6,7 +6,8 @@ use std::path::Path;
 use voxelith_core::{
     Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, Chunk, ChunkStorage,
     CodecError, Content, ContentError, DropEntry, Face, Ingredient, ItemId,
-    LocalIndex, RecipeShape, RenderLayer, ShapeBox, TintSample, ToolKind,
+    LocalIndex, RecipeShape, RenderLayer, ShapeBox, TextureRef, TintSample,
+    ToolKind,
 };
 
 /// Resolve both shipped and intentionally invalid packs from this crate.
@@ -19,8 +20,20 @@ impl Fixtures {
             .iter()
             .map(|part| [part.min, part.max].concat())
             .collect();
-        serde_json::from_value(serde_json::json!({ "boxes": boxes }))
-            .expect("valid shape fixture")
+        let dir = Self::crafting();
+        let block = serde_json::json!({"code":"rock","solid":true,"textures":{"all":"rock"},"shape":{"boxes":boxes}});
+        std::fs::write(
+            dir.path().join("test/blocks/rock.json"),
+            block.to_string(),
+        )
+        .expect("write shape fixture");
+        let content = Content::load(dir.path()).expect("load shape fixture");
+        content
+            .blocks
+            .def(content.blocks.id("test:rock").expect("registered shape"))
+            .expect("registered block")
+            .shape
+            .clone()
     }
 
     /// Create an isolated pack for testing invalid definitions without editing assets.
@@ -80,8 +93,8 @@ impl Fixtures {
 #[test]
 fn loads_base_pack() {
     let reg = Fixtures::base();
-    // Include both bush forms and the mushroom in the ordered table.
-    assert_eq!(reg.len(), 44);
+    // Include both lit and unlit forms in the ordered table.
+    assert_eq!(reg.len(), 48);
     assert_eq!(
         reg.codes(),
         [
@@ -92,6 +105,8 @@ fn loads_base_pack() {
             "base:berry-bush-blueberry-ripe",
             "base:bricks",
             "base:cobblestone",
+            "base:fire-pit",
+            "base:fire-pit-lit",
             "base:granite",
             "base:gravel",
             "base:ice",
@@ -127,6 +142,8 @@ fn loads_base_pack() {
             "base:soil-low-grass",
             "base:soil-medium",
             "base:soil-medium-grass",
+            "base:torch",
+            "base:torch-out",
             "base:water-fresh",
             "base:water-salt",
         ]
@@ -138,20 +155,30 @@ fn loads_base_pack() {
     let air = reg.def(BlockId::AIR).unwrap();
     assert_eq!(air.code, "core:air");
     assert!(!air.solid);
-    assert!(air.textures.iter().all(|p| p.as_os_str().is_empty()));
+    assert!(air.textures.iter().all(|p| p.path().as_os_str().is_empty()));
     let grass = reg.def(reg.id("base:soil-medium-grass").unwrap()).unwrap();
     assert!(grass.solid);
     assert!(
         grass
             .textures
             .iter()
-            .all(|p| p.is_absolute() && p.is_file())
+            .all(|p| p.path().is_absolute() && p.path().is_file())
     );
-    assert!(grass.textures[Face::Up as usize].ends_with("grass_top.png"));
     assert!(
-        grass.textures[Face::North as usize].ends_with("grass_side_medium.png")
+        grass.textures[Face::Up as usize]
+            .path()
+            .ends_with("grass_top.png")
     );
-    assert!(grass.textures[Face::Down as usize].ends_with("soil_medium.png"));
+    assert!(
+        grass.textures[Face::North as usize]
+            .path()
+            .ends_with("grass_side_medium.png")
+    );
+    assert!(
+        grass.textures[Face::Down as usize]
+            .path()
+            .ends_with("soil_medium.png")
+    );
     // Water adds an annual map alongside the four vegetation maps.
     assert_eq!(reg.colormaps().len(), 5);
     let leaves = reg.def(reg.id("base:leaves-oak").unwrap()).unwrap();
@@ -289,7 +316,13 @@ fn saved_chunk_roundtrip() {
     let mut codes = content.blocks.codes();
     codes[1..].reverse();
     let mut items = content.items.codes();
-    items[..codes.len() - 1].reverse();
+    // State-only blocks have no entry in the corresponding item prefix.
+    let prefix = content
+        .items
+        .iter()
+        .take_while(|(_, def)| def.block.is_some())
+        .count();
+    items[..prefix].reverse();
     let reversed = content.reordered(&codes, &items).unwrap();
     let partial = content.reordered(&codes[..1], &[]).unwrap();
     let uniform = ChunkStorage::Uniform(granite);
@@ -369,10 +402,11 @@ fn corrupt_saved_chunk_rejected() {
             bits,
             words,
             0u8,
-            // Include empty items, harvests and the hour to reach palette validation.
+            // Include empty items, harvests, fires and time to reach palette validation.
             0u8,
             0u8,
-            0i64,
+            0u8,
+            0f64,
         ))
         .unwrap();
         assert!(matches!(
@@ -384,10 +418,11 @@ fn corrupt_saved_chunk_rejected() {
         0u8,
         "core:air",
         vec![(u16::MAX, voxelith_core::EnvOffset::default())],
-        // Keep the offset as the only malformed field in the timestamped v6 fixture.
+        // Keep the offset as the only malformed field in the timestamped v7 fixture.
         0u8,
         0u8,
-        0i64,
+        0u8,
+        0f64,
     ))
     .unwrap();
     assert!(matches!(
@@ -428,7 +463,12 @@ fn saved_items_survive_content_reorder() {
         );
     }
     let bytes = chunk.to_saved_bytes(&content);
-    codes[blocks.len() - 1..].reverse();
+    let prefix = content
+        .items
+        .iter()
+        .take_while(|(_, def)| def.block.is_some())
+        .count();
+    codes[prefix..].reverse();
     codes.retain(|code| code != "base:stick");
     let reordered = content.reordered(&blocks, &codes).unwrap();
     let item = reordered.items.id("base:stone-pickaxe").unwrap();
@@ -671,49 +711,39 @@ fn temperature_stops_validation() {
     }
 }
 
-/// A second fluid cannot replace the shared strip, even on just one face.
+/// A pack may override a single fluid face with an independent strip.
 #[test]
-fn fluids_share_one_texture() {
+fn fluids_accept_independent_strips() {
     let registry = Fixtures::base();
     for (_, fluid) in registry.iter().filter(|(_, def)| def.fluid) {
-        assert!(
-            fluid
-                .textures
-                .iter()
-                .all(|p| p.ends_with("block/water_still.png"))
-        );
+        for texture in &fluid.textures {
+            assert!(matches!(texture, TextureRef::Strip { frames: 32, .. }));
+            assert!(texture.path().ends_with("block/water_still.png"));
+        }
     }
-    let dir = Fixtures::pack();
+    let dir = Fixtures::crafting();
     let pack = dir.path().join("test");
-    std::fs::create_dir(pack.join("blocks")).unwrap();
-    std::fs::create_dir(pack.join("textures")).unwrap();
-    for name in ["a", "b"] {
-        std::fs::write(pack.join(format!("textures/{name}.png")), []).unwrap();
-        let block = serde_json::json!({
-            "code": name, "solid": false, "fluid": true,
-            "textures": {"all": name}
-        });
-        std::fs::write(
-            pack.join(format!("blocks/{name}.json")),
-            block.to_string(),
-        )
-        .unwrap();
+    for (name, height) in [("a", 32), ("b", 48)] {
+        image::RgbaImage::new(16, height)
+            .save(pack.join(format!("textures/{name}.png")))
+            .unwrap();
     }
-    let error = Content::load(dir.path()).unwrap_err().to_string();
-    assert!(
-        error.contains("b.json") && error.contains("textures.all"),
-        "{error}"
-    );
-    let override_face = serde_json::json!({
-        "code": "b", "solid": false, "fluid": true,
-        "textures": {"all": "a", "west": "b"}
+    let block = serde_json::json!({
+        "code": "water", "solid": false, "fluid": true,
+        "textures": {"all": {"strip":"a"}, "west": {"strip":"b"}}
     });
-    std::fs::write(pack.join("blocks/b.json"), override_face.to_string())
-        .unwrap();
-    let error = Content::load(dir.path()).unwrap_err().to_string();
+    std::fs::write(pack.join("blocks/water.json"), block.to_string()).unwrap();
+    let blocks = Content::load(dir.path()).unwrap().blocks;
+    let water = blocks.def(blocks.id("test:water").unwrap()).unwrap();
     assert!(
-        error.contains("b.json") && error.contains("textures.west"),
-        "{error}"
+        water.textures[Face::West as usize]
+            .path()
+            .ends_with("b.png")
+    );
+    assert!(
+        water.textures[Face::East as usize]
+            .path()
+            .ends_with("a.png")
     );
 }
 
@@ -760,14 +790,22 @@ fn item_and_block_codes_share_namespace() {
     assert_eq!(items.def(ItemId(3)).unwrap().block, Some(BlockId(3)));
     assert!(items.def(ItemId(0)).is_none());
     assert!(items.id("core:air").is_none());
-    // The standalone suffix also contains two foods and their decay product.
-    assert_eq!(items.len(), content.blocks.len() - 1 + 9);
+    // Air and the lit pit are state-only, followed by eleven standalone items.
+    assert_eq!(items.len(), content.blocks.len() - 2 + 11);
     for (id, block) in content.blocks.iter().skip(1) {
+        if block.no_item {
+            assert!(items.id(&block.code).is_none());
+            continue;
+        }
         let item = items.id(&block.code).unwrap();
         assert_eq!(items.def(item).unwrap().block, Some(id));
+        // Only explicit sprites may diverge from the north-face fallback.
         assert_eq!(
             items.def(item).unwrap().texture,
-            block.textures[Face::North as usize]
+            block
+                .item_texture
+                .as_deref()
+                .unwrap_or_else(|| block.textures[Face::North as usize].path())
         );
     }
     let dir = Fixtures::crafting();
@@ -958,8 +996,10 @@ fn base_recipes_load() {
         Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
     let id = |name: &str| content.items.id(&format!("base:{name}")).unwrap();
     let recipes = content.recipes.all();
-    assert_eq!(recipes.len(), 11);
+    assert_eq!(recipes.len(), 13);
     for (output, count, rows) in [
+        ("bow-drill", 1, "T  / T /  T"),
+        ("fire-pit", 1, "STS/T T/STS"),
         ("stone-pickaxe", 1, "SSS/ T / T "),
         ("stone-axe", 1, "SS/ST/ T"),
         ("stone-shovel", 1, "S/T/T"),
@@ -974,9 +1014,14 @@ fn base_recipes_load() {
             .find(|r| r.output == (id(output), count))
             .unwrap();
         let item = content.items.def(id(output)).unwrap();
-        assert_eq!(recipe.temporary, output.starts_with("stone-"));
-        assert_eq!(item.temporary, recipe.temporary);
-        assert_eq!(item.tool.is_some(), item.temporary);
+        // The two temporary grids produce permanent fire content.
+        let stone = output.starts_with("stone-");
+        assert_eq!(
+            recipe.temporary,
+            stone || matches!(output, "bow-drill" | "fire-pit")
+        );
+        assert_eq!(item.temporary, stone);
+        assert_eq!(item.tool.is_some(), stone || output == "bow-drill");
         let cells = rows
             .chars()
             .filter(|c| *c != '/')
@@ -1077,4 +1122,249 @@ fn rejects_invalid_rot_products() {
             "{product}"
         );
     }
+}
+
+/// Sprite overrides must preserve placement while ordinary blocks keep their cube.
+#[test]
+fn fire_item_textures_override_block_faces() {
+    let content =
+        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    for (code, path, cube) in [
+        ("base:torch", "item/torch.png", false),
+        ("base:torch-out", "item/torch_out.png", false),
+        ("base:fire-pit", "item/fire_pit.png", false),
+        ("base:planks", "block/planks.png", true),
+    ] {
+        let item = content.items.def(content.items.id(code).unwrap()).unwrap();
+        assert_eq!(item.block, content.blocks.id(code));
+        assert_eq!(item.cube_block(&content.blocks).is_some(), cube, "{code}");
+        assert!(item.texture.ends_with(path), "{code}");
+    }
+}
+
+/// Pin the full set of supported blocks, fuels, light sources and fire products.
+#[test]
+fn fire_content_loads() {
+    let content =
+        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let items = &content.items;
+    let item = |code| items.def(items.id(code).unwrap()).unwrap();
+    let drill = item("base:bow-drill").tool.unwrap();
+    assert_eq!((drill.kind, drill.durability), (ToolKind::Firestarter, 10));
+    assert_eq!(
+        item("base:bolete").cooks_into,
+        items.id("base:roasted-bolete")
+    );
+    let food = item("base:roasted-bolete").food.unwrap();
+    assert_eq!(
+        (
+            food.satiety,
+            food.fresh_hours,
+            food.rot_hours,
+            food.category
+        ),
+        (200., 96., 48., voxelith_core::FoodCategory::Vegetable)
+    );
+    assert_eq!(item("base:stick").fuel_hours, None);
+    assert_eq!(items.id("base:fire-pit-lit"), None);
+    for (_, block) in content.blocks.iter() {
+        let code = block.code.as_str();
+        assert_eq!(
+            block.needs_support,
+            matches!(
+                code,
+                "base:loose-stones"
+                    | "base:loose-sticks"
+                    | "base:berry-bush-blueberry"
+                    | "base:berry-bush-blueberry-ripe"
+                    | "base:mushroom-bolete"
+                    | "base:torch"
+                    | "base:torch-out"
+                    | "base:fire-pit"
+                    | "base:fire-pit-lit"
+            ),
+            "{code}"
+        );
+        assert_eq!(
+            block.light_emission,
+            match code {
+                "base:torch" => 14,
+                "base:fire-pit-lit" => 15,
+                _ => 0,
+            }
+        );
+        let fuel = match code {
+            "base:planks" => Some(1.),
+            code if code.starts_with("base:log-") => Some(3.),
+            _ => None,
+        };
+        if let Some(id) = items.id(code) {
+            assert_eq!(items.def(id).unwrap().fuel_hours, fuel);
+        }
+        if matches!(
+            code,
+            "base:torch"
+                | "base:torch-out"
+                | "base:fire-pit"
+                | "base:fire-pit-lit"
+        ) {
+            let torch = code.starts_with("base:torch");
+            assert_eq!(block.render, RenderLayer::Cutout);
+            assert_eq!(block.solid, !torch);
+            assert_eq!(
+                (block.hardness, block.tool),
+                (if torch { 0. } else { 0.5 }, None)
+            );
+            let drop = if torch { code } else { "base:fire-pit" };
+            assert_eq!(
+                block.drops,
+                [DropEntry::builder()
+                    .item(items.id(drop).unwrap())
+                    .count(1..=1)
+                    .chance(1.)
+                    .build()]
+            );
+        }
+    }
+}
+
+/// Only the two flame planes override the log material and neither is solid.
+#[test]
+fn box_texture_and_strip_refs_parse() {
+    let blocks = Fixtures::base();
+    for (_, block) in blocks.iter() {
+        assert_eq!(block.shape.boxes().len(), block.part_textures.len());
+    }
+    let id = blocks.id("base:fire-pit-lit").unwrap();
+    let pit = blocks.def(id).unwrap();
+    assert_eq!(pit.part_textures.len(), 6);
+    assert!(pit.part_textures[..4].iter().all(Option::is_none));
+    for texture in &pit.part_textures[4..] {
+        let texture = texture.as_ref().expect("flame override");
+        assert!(matches!(texture, TextureRef::Strip { frames: 8, .. }));
+        assert!(texture.path().ends_with("block/fire.png"));
+        assert_eq!(image::image_dimensions(texture).unwrap(), (16, 128));
+    }
+    let mut collision = Vec::new();
+    blocks.collision_boxes(id, BlockPos(glam::IVec3::ZERO), &mut collision);
+    assert_eq!(collision.len(), 4);
+    assert!(collision.iter().all(|part| part.max.y <= 7. / 16.));
+}
+
+/// Reject malformed fire values and strips with file-local key diagnostics.
+#[test]
+fn content_rejects_bad_fire_fields() {
+    let dir = Fixtures::crafting();
+    let pack = dir.path().join("test");
+    image::RgbaImage::new(16, 40)
+        .save(pack.join("textures/bad.png"))
+        .unwrap();
+    for (key, value) in [
+        // A missing sprite must report its own key instead of a face error.
+        ("item_texture", r#""item/missing""#),
+        ("tool", r#""firestarter""#),
+        ("light_emission", "16"),
+        ("fuel_hours", "0"),
+        ("fuel_hours", "NaN"),
+        ("fuel_hours", "1e100"),
+        ("textures", r#"{"all":{"strip":"bad"}}"#),
+    ] {
+        let textures = if key == "textures" {
+            ""
+        } else {
+            r#","textures":{"all":"rock"}"#
+        };
+        std::fs::write(
+            pack.join("blocks/bad.json"),
+            format!(
+                r#"{{"code":"bad","solid":false,"{key}":{value}{textures}}}"#
+            ),
+        )
+        .unwrap();
+        let error = Content::load(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("bad.json") && error.contains(key), "{error}");
+    }
+    std::fs::remove_file(pack.join("blocks/bad.json")).unwrap();
+    for (key, value) in [
+        ("fuel_hours", "-1"),
+        ("cooks_into", r#""axe""#),
+        ("cooks_into", r#""missing""#),
+    ] {
+        std::fs::write(
+            pack.join("items/bad.json"),
+            format!(r#"{{"code":"bad","texture":"rock","{key}":{value}}}"#),
+        )
+        .unwrap();
+        let error = Content::load(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("bad.json") && error.contains(key), "{error}");
+    }
+}
+
+/// Reject unsupported layouts even on a headless server without an atlas.
+#[test]
+fn strip_layout_limits_are_checked_by_core() {
+    let dir = Fixtures::crafting();
+    let pack = dir.path().join("test");
+    std::fs::write(
+        pack.join("blocks/rock.json"),
+        r#"{"code":"rock","solid":true,"textures":{"all":{"strip":"rock"}}}"#,
+    )
+    .unwrap();
+    for (width, height) in [(3, 6), (1, 256), (1, 255)] {
+        image::RgbaImage::new(width, height)
+            .save(pack.join("textures/rock.png"))
+            .unwrap();
+        let result = Content::load(dir.path());
+        if height == 255 {
+            let blocks = result.unwrap().blocks;
+            assert_eq!(
+                blocks
+                    .def(blocks.id("test:rock").unwrap())
+                    .unwrap()
+                    .textures[0]
+                    .frames(),
+                255
+            );
+        } else {
+            assert!(result.unwrap_err().to_string().contains("textures.all"));
+        }
+    }
+}
+
+/// A product with another cooking target must receive a fresh quarter hour.
+#[test]
+fn chained_cooking_resets_each_batch() {
+    use voxelith_core::{FireState, ItemStack, Rack};
+    let dir = Fixtures::crafting();
+    let items = dir.path().join("test/items");
+    for (code, next) in
+        [("raw", Some("warm")), ("warm", Some("hot")), ("hot", None)]
+    {
+        let food = serde_json::json!({
+            "code": code, "texture": "rock", "cooks_into": next,
+            "food": {"category":"vegetable","satiety":1,"fresh_hours":1,"rot_hours":1,"rots_into":"andesite"}
+        });
+        std::fs::write(items.join(format!("{code}.json")), food.to_string())
+            .unwrap();
+    }
+    let content = Content::load(dir.path()).unwrap();
+    let stack = |code| {
+        ItemStack::fresh(content.items.id(code).unwrap(), 1, &content).unwrap()
+    };
+    let mut pit = FireState::Pit {
+        fuel_hours: 1.,
+        rack: Some(Rack {
+            stack: stack("test:raw"),
+            cooked_hours: 0.,
+        }),
+    };
+    assert!(pit.burn(0.25, &content).cooked);
+    assert!(!pit.burn(0.125, &content).cooked);
+    assert!(
+        matches!(pit, FireState::Pit { rack: Some(rack), .. } if rack.stack == stack("test:warm"))
+    );
+    assert!(pit.burn(0.125, &content).cooked);
+    assert!(
+        matches!(pit, FireState::Pit { rack: Some(rack), .. } if rack.stack == stack("test:hot") && rack.cooked_hours == 0.)
+    );
 }

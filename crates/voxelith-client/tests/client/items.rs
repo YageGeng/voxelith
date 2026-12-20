@@ -143,7 +143,8 @@ fn stale_snapshot_replays_unacked_actions() {
 /// Attach geometry to the actual replica and refresh its light when the column arrives.
 #[test]
 fn dropped_item_entity_gets_mesh() {
-    let mut session = Harness::new();
+    // A torch changes only the block nibble relative to the open-sky fallback.
+    let mut session = Harness::bundled(None);
     let entity = session
         .0
         .world_mut()
@@ -164,10 +165,30 @@ fn dropped_item_entity_gets_mesh() {
     );
     let position = world.get::<Transform>(entity).unwrap().translation;
     assert_eq!(position.xz(), Vec2::new(3.5, 5.5));
-    session.block(
-        voxelith_core::ChunkPos(IVec3::ZERO),
-        voxelith_core::BlockId(1),
-    );
+    let torch = world
+        .resource::<ClientContent>()
+        .0
+        .blocks
+        .id("base:torch")
+        .unwrap();
+    let pos = voxelith_core::ChunkPos(IVec3::ZERO);
+    session.block(pos, torch);
     session.0.update();
-    assert_ne!(session.0.world().get::<Mesh3d>(entity).unwrap().0, mesh.0);
+    let world = session.0.world();
+    let lit = world.get::<Mesh3d>(entity).unwrap();
+    assert_ne!(lit.0, mesh.0);
+    let assets = world.resource::<Assets<Mesh>>();
+    let data = assets.get(lit).unwrap();
+    let levels = data
+        .attributes()
+        .find_map(|(_, values)| match values {
+            bevy::mesh::VertexAttributeValues::Uint8x4(values) => Some(values),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(levels[0], [60, 52, 100, 0]);
+    // Removing the torch should reuse the original sky-only mesh.
+    session.block(pos, voxelith_core::BlockId::AIR);
+    session.0.update();
+    assert_eq!(session.0.world().get::<Mesh3d>(entity).unwrap().0, mesh.0);
 }

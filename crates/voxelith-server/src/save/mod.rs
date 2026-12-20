@@ -36,7 +36,7 @@ pub struct PlayerSave {
     pub pose: PlayerPose,
     #[builder(default)]
     pub game_mode: Option<GameMode>,
-    // Only new admissions get fresh meters. Existing files must contain v6 state.
+    // Only new admissions get fresh meters. Existing files must contain survival state.
     #[builder(default = Vitals::fresh())]
     pub vitals: Vitals,
     // Runtime IDs can change between sessions when packs are edited.
@@ -69,10 +69,10 @@ struct Metadata {
     border: i32,
     calendar: CalendarConfig,
     total_hours: f64,
-    // The default mode remains optional after the v6 header check.
+    // The default mode remains optional after the format 7 header check.
     #[serde(default)]
     game_mode: GameMode,
-    // An omitted penalty on a v6 world uses the normal drop rule.
+    // An omitted penalty on a format 7 world uses the normal drop rule.
     #[serde(default)]
     death_penalty: DeathPenalty,
 }

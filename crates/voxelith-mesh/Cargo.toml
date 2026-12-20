@@ -33,6 +33,7 @@ image = { workspace = true }
 
 # Development
 criterion = { workspace = true }
+tempfile = { workspace = true }
 
 # Only Criterion understands the baseline arguments passed to cargo bench.
 [lib]

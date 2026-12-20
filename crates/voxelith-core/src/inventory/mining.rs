@@ -6,6 +6,7 @@ impl BlockDef {
     /// Use the same tool match for timing, tier checks and wear.
     fn matching_tool(&self, held: Option<&ItemDef>) -> Option<ToolDef> {
         held.and_then(|item| item.tool)
+            // The loader excludes ignition tools from block requirements.
             .filter(|tool| Some(tool.kind) == self.tool)
     }
 

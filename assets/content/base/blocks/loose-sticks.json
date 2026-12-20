@@ -1,5 +1,6 @@
 {
   "code": "loose-sticks",
+  "needs_support": true,
   "hardness": 0.0,
   "tool": null,
   "tier": 0,

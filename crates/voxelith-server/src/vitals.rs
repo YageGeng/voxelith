@@ -1,14 +1,16 @@
 //! Authoritative survival and respawn transitions.
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
-use voxelith_core::{DamageCause, FallTracker, GameMode, Vitals, VitalsInput};
+use voxelith_core::{
+    DamageCause, FallTracker, GameMode, ShapeBox, Vitals, VitalsInput,
+};
 use voxelith_protocol::{
     Correction, Hurt, PlayerPose, ReplicatedVitals, Respawn,
 };
 
 use crate::{
-    DeathPenalty, DropSpawn, PlayerInventory, WorldSave, movement::Movement,
-    session::Session,
+    DeathPenalty, DropSpawn, PlayerInventory, WorldSave, fire::Fires,
+    movement::Movement, session::Session,
 };
 
 /// Keep validated fall history private while exposing the core meters to gameplay.
@@ -100,6 +102,7 @@ impl PlayerVitals {
     /// Advance only online survival players using the last accepted eye position.
     pub(crate) fn tick(
         world: Movement<'_>,
+        fires: Res<'_, Fires>,
         time: Res<'_, Time<Fixed>>,
         mut sessions: Query<'_, '_, (Entity, &mut Session)>,
         mut players: Query<
@@ -139,6 +142,21 @@ impl PlayerVitals {
                         .build(),
                 );
                 state.pending_hits.extend(hits);
+                // Flames occupy the whole cell for damage, independent of collision geometry.
+                if PlayerPose::bounds_at(pose.position).intersects(
+                    |pos, out| {
+                        if world.block(pos) == Some(fires.blocks.lit) {
+                            out.push(ShapeBox::FULL.to_aabb(pos));
+                        }
+                    },
+                ) && state.vitals.damage(
+                    // Keep contact damage with the other survival constants.
+                    Vitals::FIRE_DAMAGE,
+                    DamageCause::Fire,
+                    time.elapsed_secs_f64(),
+                ) {
+                    state.pending_hits.push(DamageCause::Fire);
+                }
             }
             if !state.pending_hits.is_empty() {
                 effects.resolve(

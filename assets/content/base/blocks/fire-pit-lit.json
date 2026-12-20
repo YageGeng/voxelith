@@ -1,0 +1,19 @@
+{
+  "code": "fire-pit-lit",
+  "hardness": 0.5,
+  "needs_support": true,
+  "no_item": true,
+  "light_emission": 15,
+  "drops": [{"item": "fire-pit", "count": [1, 1], "chance": 1.0}],
+  "solid": true,
+  "render": "cutout",
+  "shape": {"boxes": [
+    [2, 0, 0, 6, 4, 16],
+    [10, 0, 0, 14, 4, 16],
+    [0, 4, 2, 16, 7, 6],
+    [0, 4, 10, 16, 7, 14],
+    {"box": [1, 4, 7, 15, 16, 8], "texture": {"strip": "block/fire"}, "no_collision": true},
+    {"box": [7, 4, 1, 8, 16, 15], "texture": {"strip": "block/fire"}, "no_collision": true}
+  ]},
+  "textures": {"all": "block/fire_pit"}
+}

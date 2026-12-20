@@ -450,9 +450,61 @@ def mushroom_bolete(name, rng):
     return rows
 
 
+def fire_pit(name, rng):
+    """Lay horizontal split bark and charcoal seams along the stacked logs."""
+    rows = grained((116, 68, 39), rng, patch=20, grain=11)
+    for y, row in enumerate(rows):
+        if y in (0, 17, 23, 24, 31):
+            rows[y] = [(*shift((57, 34, 26), rng.randint(-9, 9)), OPAQUE) for _ in row]
+            continue
+        for _ in range(3):
+            start = rng.randrange(SIZE)
+            shade = rng.choice((-43, -22, 32, 55))
+            for x in range(start, min(start + rng.randint(3, 12), SIZE)):
+                row[x] = (*shift(row[x][:3], shade), OPAQUE)
+    return rows
+
+
+def fire(name, rng):
+    """Loop three swaying tongues of flame through eight 16-pixel frames."""
+    rows = []
+    palette = [(0, 0, 0, 0), (218, 57, 17, 255), (255, 128, 16, 255),
+               (255, 209, 46, 255), (255, 248, 165, 255)]
+    for frame in range(8):
+        phase = tau * frame / 8
+        for y in range(16):
+            row = []
+            for x in range(16):
+                heat = 0
+                for center, peak in ((4, 10), (8, 14), (12, 9)):
+                    sway = 1.4 * sin(phase + y * 0.52 + center) * (16 - y) / 16
+                    height = peak + 1.6 * sin(phase + center)
+                    heat = max(heat, height + y - 15 - 2.6 * abs(x - center - sway))
+                row.append(palette[min(4, int(heat / 2.4 + 1)) if heat > 0 else 0])
+            rows.append(row)
+    return rows
+
+
+def torch(name, rng):
+    """Align the glowing or spent wick with the projected tip of the shaft."""
+    rows = grained((142, 85, 42), rng)
+    for y in range(21):
+        if y >= 19:
+            color = (85, 49, 29)
+        elif name == "torch_out":
+            color = (58, 53, 51) if y < 16 else (38, 31, 29)
+        else:
+            color = (255, 237, 119) if y < 16 else (255, 132, 23)
+        rows[y] = [(*shift(color, rng.randint(-12, 12)), OPAQUE) for _ in range(SIZE)]
+    return rows
+
+
 # Draw at two pixels per texel. Each stone face has a bright cutting edge,
 # a midtone and a dark facet, with separate colours for bark and bindings.
 ITEM_PALETTE = {
+    # Torch flame, hot core and the cool ash on a spent wick.
+    "r": (225, 69, 18), "f": (255, 141, 22), "y": (255, 219, 58),
+    "h": (255, 253, 201), "k": (55, 49, 51), "d": (87, 76, 73),
     # Berry bloom, foliage, chestnut caps and pale mushroom flesh.
     "*": (167, 200, 255), "u": (75, 104, 194), "v": (41, 47, 110),
     "g": (72, 116, 48), "l": (142, 180, 67), "m": (102, 94, 43),
@@ -461,6 +513,53 @@ ITEM_PALETTE = {
     "w": (181, 120, 64), "b": (113, 67, 39), "=": (232, 184, 110),
 }
 ITEM_SPRITES = {
+    # Both torches share the same wrapped grip and diagonal shaft.
+    "torch": (1, 1, [
+        "          f",
+        "         ff  r",
+        "       r fyf f",
+        "       ffyyyff",
+        "       fyhhyf",
+        "       ryhhyf",
+        "       bfffrr",
+        "      =wbbb",
+        "      b==b",
+        "     wwb",
+        "    =wb",
+        "   wwb",
+        "  wwb",
+        "  bb",
+    ]),
+    "torch_out": (1, 1, [
+        "",
+        "          os",
+        "        osddo",
+        "        dkdkk",
+        "       sdkkk",
+        "       dkkdk",
+        "       bdkbk",
+        "      awbbb",
+        "      baab",
+        "     wwb",
+        "    =wb",
+        "   wwb",
+        "  wwb",
+        "  bb",
+    ]),
+    # Cross the logs over a stone ring and expose the cut ends in front.
+    "fire_pit": (1, 3, [
+        "   ==w    =wb",
+        "   wwww  =wwb",
+        " ++ bwww=wwb",
+        "+oos b=wwbb+o",
+        "oss =wwbwwboos",
+        "  ==wwbbwwwbs",
+        " =t=bbb bb=t=b",
+        "+=a=b +oo =a=b",
+        "oobbo+ooossbb",
+        " sssoossssoo",
+        "     ss  ss",
+    ]),
     "blueberry": (2, 2, [
         "  lll    lg",
         "   llgg glg",
@@ -488,6 +587,38 @@ ITEM_SPRITES = {
         "   ttttaa",
         "   tttaaa",
         "    aaaa",
+    ]),
+    # Toasted cap with dark grill marks and a browned stem.
+    "roasted_bolete": (2, 2, [
+        "    aaaa",
+        "  a=wbbwca",
+        " wwcbwwcbc=",
+        " wcbwwcbcwb",
+        "ccbbccbbccbb",
+        "bbwwwwwwwwbb",
+        "    =wwb",
+        "    =awb",
+        "   a=awwb",
+        "   aawwwb",
+        "   wwwwbb",
+        "    bbbb",
+    ]),
+    # The spindle passes through the cord above a notched hearth board.
+    "bow_drill": (1, 1, [
+        "      bb",
+        "     a==b",
+        "      wb",
+        "      wb     w",
+        "      wb  w=w",
+        "      w=ww  t",
+        "    w=wb   t",
+        "  www wbt t",
+        " ww   twbt",
+        "w ttttwb",
+        "      wb",
+        "      wb",
+        "  awwwbbwwwa",
+        "   bbbbbbbb",
     ]),
     "rot": (2, 3, [
         "      gg",
@@ -617,6 +748,11 @@ def crack_stages():
 
 
 GENERATORS = {
+    # Fire uses its own 16-pixel frames while static tiles retain atlas size.
+    "fire_pit": fire_pit,
+    "fire": fire,
+    "torch": torch,
+    "torch_out": torch,
     # Seasonal forms and the mushroom use their own colours without a tint map.
     "berry_bush_blueberry": blueberry_bush,
     "berry_bush_blueberry_ripe": blueberry_bush,

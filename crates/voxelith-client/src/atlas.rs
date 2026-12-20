@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -7,31 +10,47 @@ use bevy::{
     prelude::{Image, Vec3},
 };
 use image::{Rgba, RgbaImage};
-use voxelith_core::{BlockRegistry, Content, RenderLayer};
+use voxelith_core::{BlockRegistry, Content, RenderLayer, TextureRef};
 use voxelith_mesh::{MeshBlock, MeshOverlay, UvRect};
 
+/// Blended geometry shares a sheet, independent of opaque and masked geometry.
+#[derive(Default)]
 pub struct Atlas {
-    tiles: BTreeMap<PathBuf, TileSlot>,
-    side: u32,
-    fluid: Option<PathBuf>,
+    terrain: Sources,
+    translucent: Sources,
 }
 
-/// Fluid UVs depend on the frame count decoded from the registry strip.
+#[derive(Default)]
+struct Sources(BTreeMap<PathBuf, Source>);
+
+#[derive(Default)]
+struct Source {
+    cutout: bool,
+    // Zero denotes a static tile, otherwise core supplies the validated strip length.
+    frames: u8,
+}
+
 #[derive(Debug)]
 pub struct AtlasLayout {
+    terrain: Sheet,
+    translucent: Sheet,
+}
+
+#[derive(Debug)]
+struct Sheet {
     tiles: BTreeMap<PathBuf, TileSlot>,
-    side: u32,
-    pub frames: u32,
+    grid: TileGrid,
 }
 
 #[derive(Debug)]
 pub struct PackedAtlas {
     pub terrain: Image,
-    pub fluid: Option<Image>,
+    pub translucent: Image,
     pub layout: AtlasLayout,
 }
 
-/// Both the square atlas and the one-column strip use identically padded slots.
+/// Every frame uses an independently padded slot at every mip level.
+#[derive(Debug)]
 struct TileGrid {
     columns: u32,
     rows: u32,
@@ -45,52 +64,47 @@ impl From<&Content> for Atlas {
         for (_, item) in content
             .items
             .iter()
-            .filter(|(_, item)| item.block.is_none())
+            // Block sprites need their own cutout slot just like standalone items.
+            .filter(|(_, item)| item.cube_block(&content.blocks).is_none())
         {
-            let index = atlas.tiles.len() as u32;
             atlas
-                .tiles
+                .terrain
+                .0
                 .entry(item.texture.clone())
-                .or_insert(TileSlot {
-                    index,
-                    cutout: true,
-                })
+                .or_default()
                 .cutout = true;
         }
-        atlas.side = (atlas.tiles.len() as u32).saturating_sub(1).isqrt() + 1;
         atlas
     }
 }
 
 impl From<&BlockRegistry> for Atlas {
-    /// Allocate a single slot for each texture referenced by the local packs.
+    /// Collect both face and part textures before negotiating runtime IDs.
     fn from(registry: &BlockRegistry) -> Self {
-        let mut tiles = BTreeMap::new();
-        let mut fluid = None;
+        let mut atlas = Self::default();
         for (_, def) in registry.iter().skip(1) {
-            // The registry has validated a single shared strip across all fluid faces.
-            if def.fluid && fluid.is_none() {
-                fluid = Some(def.textures[0].clone());
-            }
-            // Keep cutout overlays in the atlas even on a fluid base.
-            let base = def
+            let sources = if def.render.blended() {
+                &mut atlas.translucent
+            } else {
+                &mut atlas.terrain
+            };
+            for texture in def
                 .textures
                 .iter()
-                .filter(|_| !def.fluid)
-                .map(|path| (path, def.render == RenderLayer::Cutout));
-            let overlay =
-                def.overlay.as_ref().map(|layer| (&layer.texture, true));
-            for (path, cutout) in base.chain(overlay) {
-                let index = tiles.len() as u32;
-                tiles
-                    .entry(path.clone())
-                    .or_insert(TileSlot { index, cutout })
-                    .cutout |= cutout;
+                .chain(def.part_textures.iter().flatten())
+            {
+                let source =
+                    sources.0.entry(texture.path().to_owned()).or_default();
+                source.cutout |= def.render == RenderLayer::Cutout;
+                source.frames = source.frames.max(texture.frames());
+            }
+            // Overlays always render in the masked pass, even on blended bases.
+            if let Some(o) = &def.overlay {
+                atlas.terrain.0.entry(o.texture.clone()).or_default().cutout =
+                    true;
             }
         }
-        // Reserve at least one tile even when the only registered block is air.
-        let side = (tiles.len() as u32).saturating_sub(1).isqrt() + 1;
-        Self { tiles, side, fluid }
+        atlas
     }
 }
 
@@ -181,98 +195,110 @@ impl TileSlot {
 }
 
 impl Atlas {
-    /// Pack registry artwork at its native resolution, keeping fluids separate.
+    /// Pack both sheets with the same animation and filtering rules.
     pub fn pack(self) -> Result<PackedAtlas, String> {
-        let mut decoded = Vec::with_capacity(self.tiles.len());
-        let mut tile_size = None;
-        for (path, &slot) in &self.tiles {
-            let tile = image::open(path)
-                .map_err(|err| format!("{}: {err}", path.display()))?
-                .into_rgba8();
-            let (width, height) = tile.dimensions();
-            if !width.is_power_of_two() || width != height {
-                return Err(format!(
-                    "{}: expected a square texture with power-of-two sides, got {width}x{height}",
-                    path.display()
-                ));
-            }
-            // A single native stride keeps every tile aligned at every mip.
-            let expected = tile_size.get_or_insert(width);
-            if width != *expected {
-                return Err(format!(
-                    "{}: expected {expected}x{expected} atlas tile, got {width}x{height}",
-                    path.display()
-                ));
-            }
-            decoded.push((slot, tile));
-        }
-        let terrain = TileGrid {
-            columns: self.side,
-            rows: self.side,
-            // Empty and single-pixel atlases still need integral gutters.
-            tile_size: tile_size.unwrap_or(2).max(2),
-        }
-        .pack(decoded);
-        // Derive UV stride and the shader loop length from the same validated strip.
-        let (fluid, frames) = if let Some(path) = &self.fluid {
-            let pixels = image::open(path)
-                .map_err(|err| format!("{}: {err}", path.display()))?
-                .into_rgba8();
-            let (width, height) = pixels.dimensions();
-            if !width.is_power_of_two() || !height.is_multiple_of(width) {
-                return Err(format!(
-                    "{}: expected a vertical strip of square power-of-two frames, got {width}x{height}",
-                    path.display()
-                ));
-            }
-            let count = height / width;
-            (Some(TileGrid::strip(pixels, count)), count)
-        } else {
-            (None, 1)
-        };
+        let (terrain, base) = self.terrain.pack()?;
+        let (translucent, blended) = self.translucent.pack()?;
         Ok(PackedAtlas {
             terrain,
-            fluid,
+            translucent,
             layout: AtlasLayout {
-                tiles: self.tiles,
-                side: self.side,
-                frames,
+                terrain: base,
+                translucent: blended,
             },
         })
     }
 }
 
-impl TileGrid {
-    /// Split before filtering so no mip ever samples another animation frame.
-    fn strip(pixels: RgbaImage, count: u32) -> Image {
-        let size = pixels.width();
-        let frames = (0..count)
-            .map(|index| {
+impl Sources {
+    /// Place tall strips first, then fill the remaining column space with tiles.
+    fn pack(self) -> Result<(Image, Sheet), String> {
+        let mut decoded = Vec::with_capacity(self.0.len());
+        let mut tile_size = 2;
+        let mut total = 0;
+        for (path, source) in self.0 {
+            let pixels = image::open(&path)
+                .map_err(|err| format!("{}: {err}", path.display()))?
+                .into_rgba8();
+            let (width, height) = pixels.dimensions();
+            // Static images are decoded here for the first time. Reject stale strip
+            // dimensions before cropping if artwork changed since pack loading.
+            let count = source.frames.max(1);
+            if !width.is_power_of_two()
+                || width.checked_mul(u32::from(count)) != Some(height)
+            {
+                return Err(format!(
+                    "{}: expected {count} square power-of-two frames, got {width}x{height}",
+                    path.display()
+                ));
+            }
+            total += u32::from(count);
+            tile_size = tile_size.max(width);
+            decoded.push((path, source, pixels, count));
+        }
+        decoded.sort_by_key(|entry| std::cmp::Reverse(entry.3));
+        // Limit the width for very tall strips without wrapping any frame.
+        let rows = (total.max(1) - 1).isqrt() + 1;
+        let rows =
+            rows.max(decoded.first().map_or(1, |entry| u32::from(entry.3)));
+        let columns = total.div_ceil(rows).max(1);
+        let mut heights = vec![0u32; columns as usize];
+        let mut tiles = BTreeMap::new();
+        let mut frames = Vec::with_capacity(total as usize);
+        let mut used_rows = 1;
+        for (path, source, pixels, count) in decoded {
+            let (column, height) = heights
+                .iter_mut()
+                .enumerate()
+                .min_by_key(|(_, h)| **h)
+                .expect("at least one column");
+            let index = *height * columns + column as u32;
+            *height += u32::from(count);
+            used_rows = used_rows.max(*height);
+            let slot = TileSlot {
+                index,
+                cutout: source.cutout,
+            };
+            tiles.insert(path, slot);
+            let width = pixels.width();
+            for i in 0..u32::from(count) {
+                // Upscale smaller artwork with nearest sampling before building isolated mips.
                 let frame = image::imageops::crop_imm(
                     &pixels,
                     0,
-                    index * size,
-                    size,
-                    size,
-                )
-                .to_image();
-                (
+                    i * width,
+                    width,
+                    width,
+                );
+                let tile = if width == tile_size {
+                    frame.to_image()
+                } else {
+                    image::imageops::resize(
+                        &*frame,
+                        tile_size,
+                        tile_size,
+                        image::imageops::FilterType::Nearest,
+                    )
+                };
+                frames.push((
                     TileSlot {
-                        index,
-                        cutout: false,
+                        index: index + i * columns,
+                        ..slot
                     },
-                    frame,
-                )
-            })
-            .collect();
-        TileGrid {
-            columns: 1,
-            rows: count,
-            tile_size: size.max(2),
+                    tile,
+                ));
+            }
         }
-        .pack(frames)
+        let grid = TileGrid {
+            columns,
+            rows: used_rows,
+            tile_size,
+        };
+        Ok((grid.pack(frames), Sheet { tiles, grid }))
     }
+}
 
+impl TileGrid {
     /// Upload one texture with a complete chain of isolated, padded levels.
     fn pack(&self, mut decoded: Vec<(TileSlot, RgbaImage)>) -> Image {
         // A 2N stride leaves N/2 texels of clamped padding on each side.
@@ -307,7 +333,7 @@ impl TileGrid {
         size: u32,
     ) -> RgbaImage {
         let stride = size * 2;
-        // A strip has one column and one row per frame.
+        // Frame indices already include the full row stride.
         let mut pixels =
             RgbaImage::new(self.columns * stride, self.rows * stride);
         for (slot, tile) in decoded {
@@ -336,8 +362,23 @@ impl TileGrid {
 
 impl AtlasLayout {
     /// Resolve both standalone sprites and block faces against the same padded slots.
-    pub(crate) fn uv(&self, path: &PathBuf) -> UvRect {
-        self.rect(self.tiles.get(path).expect("local texture").index)
+    pub(crate) fn uv(&self, path: &Path) -> UvRect {
+        self.terrain
+            .rect(self.terrain.tiles.get(path).expect("local texture").index)
+    }
+
+    /// Convert a padded slot into a normalized V offset for this material.
+    pub(crate) fn stride(&self, layer: RenderLayer) -> f32 {
+        1. / self.sheet(layer).grid.rows as f32
+    }
+
+    /// Keep water and ordinary blended blocks on the same sheet.
+    fn sheet(&self, layer: RenderLayer) -> &Sheet {
+        if layer.blended() {
+            &self.translucent
+        } else {
+            &self.terrain
+        }
     }
 
     /// Map the server's subset of local definitions to the packed tile slots.
@@ -349,22 +390,26 @@ impl AtlasLayout {
             // Reordering block IDs preserves local map IDs and face masks.
             let full = def.shape.is_full();
             // Resolve both layers against the same slots after ID negotiation.
-            let uv = |path: &PathBuf| self.uv(path);
             let overlay = def.overlay.as_ref().map(|o| MeshOverlay {
                 faces: o.faces,
-                uv: uv(&o.texture),
+                uv: self.uv(&o.texture),
                 tint: o.tint,
             });
-            // The fluid shader offsets the middle half of the first padded frame.
-            let uvs = if def.fluid {
-                let frames = self.frames as f32;
-                [UvRect {
-                    min: [0.25, 0.25 / frames],
-                    max: [0.75, 0.75 / frames],
-                }; 6]
-            } else {
-                def.textures.each_ref().map(uv)
+            // Resolve animation per reference, so a single-frame strip can also be static.
+            let sheet = self.sheet(def.render);
+            let resolve = |texture: &TextureRef| {
+                let slot = sheet
+                    .tiles
+                    .get(texture.path())
+                    .expect("registered texture");
+                (sheet.rect(slot.index), texture.frames())
             };
+            let faces = def.textures.each_ref().map(resolve);
+            let parts = def
+                .part_textures
+                .iter()
+                .map(|part| part.as_ref().map(resolve))
+                .collect();
             blocks.push(Some(
                 MeshBlock::builder()
                     .layer(def.render)
@@ -375,22 +420,25 @@ impl AtlasLayout {
                     .random_rotation(def.random_rotation)
                     .overlay(overlay)
                     .tint(def.tint)
-                    .uvs(uvs)
+                    .uvs(faces.map(|f| f.0)).frames(faces.map(|f| f.1)).parts(parts)
                     .build(),
             ));
         }
         BlockTables { blocks }
     }
+}
 
+impl Sheet {
     /// Return normalized bounds for one packed texture.
     fn rect(&self, tile: u32) -> UvRect {
         // Each tile spans the middle half of its slot at every resolution.
-        let x = (tile % self.side) as f32;
-        let y = (tile / self.side) as f32;
-        let side = self.side as f32;
+        let x = (tile % self.grid.columns) as f32;
+        let y = (tile / self.grid.columns) as f32;
+        let w = self.grid.columns as f32;
+        let h = self.grid.rows as f32;
         UvRect {
-            min: [(x + 0.25) / side, (y + 0.25) / side],
-            max: [(x + 0.75) / side, (y + 0.75) / side],
+            min: [(x + 0.25) / w, (y + 0.25) / h],
+            max: [(x + 0.75) / w, (y + 0.75) / h],
         }
     }
 }
@@ -429,7 +477,7 @@ mod tests {
                     atlas: packed.layout,
                     registry,
                 },
-                packed.fluid.unwrap(),
+                packed.translucent,
             )
         }
 
@@ -461,7 +509,18 @@ mod tests {
         // Distinct solid frames reveal any cross-frame filtering.
         let pixels =
             RgbaImage::from_fn(8, 24, |_, y| Rgba(colors[(y / 8) as usize]));
-        let strip = TileGrid::strip(pixels, 3);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("strip.png");
+        pixels.save(&path).unwrap();
+        let (strip, _) = Sources(BTreeMap::from([(
+            path,
+            Source {
+                frames: 3,
+                cutout: false,
+            },
+        )]))
+        .pack()
+        .unwrap();
         assert_eq!(strip.size().to_array(), [16, 48]);
         assert_eq!(strip.texture_descriptor.mip_level_count, 3);
         let mut bytes = strip.data.as_deref().unwrap();
@@ -475,19 +534,147 @@ mod tests {
         assert!(bytes.is_empty());
     }
 
+    /// Two fluid strips with distinct periods can occupy the same atlas.
+    #[test]
+    fn independent_strips_share_one_sheet() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sources = Sources::default();
+        for count in [3, 5] {
+            let path = dir.path().join(format!("{count}.png"));
+            RgbaImage::from_fn(4, 4 * count, |_, y| {
+                Rgba([count as u8, (y / 4) as u8, 0, 255])
+            })
+            .save(&path)
+            .unwrap();
+            sources.0.insert(
+                path,
+                Source {
+                    frames: count as u8,
+                    cutout: false,
+                },
+            );
+        }
+        let (image, sheet) = sources.pack().unwrap();
+        assert_eq!(sheet.tiles.len(), 2);
+        for (path, slot) in &sheet.tiles {
+            let count = image::image_dimensions(path).unwrap().1 / 4;
+            let first =
+                Vec2::from(sheet.rect(slot.index).min) * image.size().as_vec2();
+            for i in 0..count {
+                let pixel = first.as_uvec2() + bevy::math::UVec2::Y * (i * 8);
+                assert_eq!(
+                    image.pixel_bytes(pixel.extend(0)).unwrap(),
+                    [count as u8, i as u8, 0, 255]
+                );
+            }
+        }
+    }
+
     /// Derive water mesh UVs from the actual frame count in the base pack.
     #[test]
     fn fluid_layer_and_frame_uv() {
         let (shore, strip) = Shore::new();
-        assert_eq!(shore.atlas.frames, 32);
+        assert_eq!(shore.atlas.stride(RenderLayer::Fluid), 1. / 32.);
         assert_eq!(strip.height(), 32 * strip.width());
-        assert_eq!(shore.atlas.tiles.len(), 1);
+        assert_eq!(shore.atlas.terrain.tiles.len(), 1);
         let meshes = shore.mesh(false);
         assert_eq!(meshes[RenderLayer::Translucent].face_count(), 0);
         let water = &meshes[RenderLayer::Fluid];
         assert_eq!(water.face_count(), 6);
+        assert!(water.light.iter().all(|l| l[3] == 32));
         assert!(water.uvs.iter().all(|&[u, v]| (0.25..=0.75).contains(&u)
             && (0.25 / 32.0..=0.75 / 32.0).contains(&v)));
+    }
+
+    /// Check all frame origins against the original pixels in both shipped sheets.
+    #[test]
+    fn strip_frames_packed_contiguously() {
+        let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+            .unwrap()
+            .blocks;
+        let packed = Atlas::from(&registry).pack().unwrap();
+        for (name, layer, image, count) in [
+            ("fire.png", RenderLayer::Cutout, &packed.terrain, 8u8),
+            (
+                "water_still.png",
+                RenderLayer::Fluid,
+                &packed.translucent,
+                32,
+            ),
+        ] {
+            let sheet = packed.layout.sheet(layer);
+            let (path, slot) = sheet
+                .tiles
+                .iter()
+                .find(|(path, _)| path.ends_with(name))
+                .unwrap();
+            let source = image::open(path).unwrap().into_rgba8();
+            let origin = Vec2::from(sheet.rect(slot.index).min);
+            for i in 0..count {
+                let uv = origin
+                    + Vec2::Y * f32::from(i) * packed.layout.stride(layer);
+                let start = (uv * image.size().as_vec2()).round().as_uvec2();
+                // A 16px flame shares padded slots with 32px terrain artwork.
+                let scale = sheet.grid.tile_size / source.width();
+                for y in 0..sheet.grid.tile_size {
+                    for x in 0..sheet.grid.tile_size {
+                        let pixel = start + bevy::math::UVec2::new(x, y);
+                        assert_eq!(
+                            image.pixel_bytes(pixel.extend(0)).unwrap(),
+                            source
+                                .get_pixel(
+                                    x / scale,
+                                    y / scale + u32::from(i) * source.width()
+                                )
+                                .0
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The four logs retain their own UVs while both crossed flame boxes animate.
+    #[test]
+    fn box_texture_override_meshes_part_uv() {
+        use voxelith_core::{ChunkPos, ChunkStorage, LocalIndex};
+        use voxelith_mesh::{ColumnTints, MeshInput};
+        let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+            .unwrap()
+            .blocks
+            .reordered(&["core:air".into(), "base:fire-pit-lit".into()])
+            .unwrap();
+        let layout = Atlas::from(&registry).pack().unwrap().layout;
+        let tables = layout.tables(&registry);
+        let block = tables.blocks[1].as_ref().unwrap();
+        let mut center = ChunkStorage::Uniform(BlockId::AIR);
+        center.set(LocalIndex::new(4, 4, 4), BlockId(1));
+        let mut chunks = [None; 27];
+        chunks[13] = Some(&center);
+        let meshes = MeshInput::builder()
+            .chunks(chunks)
+            .light([None; 27])
+            .blocks(&tables.blocks)
+            .tints(&ColumnTints::default())
+            .build()
+            .mesh_at(ChunkPos(Default::default()));
+        let mesh = &meshes[RenderLayer::Cutout];
+        assert_eq!(mesh.face_count(), 36);
+        let (fire, frames) = block.parts[4].unwrap();
+        assert_eq!(frames, 8);
+        assert_ne!(fire, block.uvs[0]);
+        // Thin top caps must not project a bright horizontal bar above the flame.
+        for uv in &mesh.uvs[16..24] {
+            assert!(uv[1] <= fire.min[1] + (fire.max[1] - fire.min[1]) / 16.);
+        }
+        for (i, (&uv, light)) in mesh.uvs.iter().zip(&mesh.light).enumerate() {
+            let flame = i / 4 % 6 >= 4;
+            let rect = if flame { fire } else { block.uvs[0] };
+            assert_eq!(light[3], if flame { 8 } else { 0 });
+            assert!((0..2).all(|axis| {
+                (rect.min[axis]..=rect.max[axis]).contains(&uv[axis])
+            }));
+        }
     }
 
     /// The opaque ice bottom and the inset water top must both survive culling.
@@ -528,20 +715,9 @@ mod tests {
             RgbaImage::from_pixel(16, 16, Rgba(color))
                 .save(&path)
                 .unwrap();
-            tiles.insert(
-                path,
-                TileSlot {
-                    index: index as u32,
-                    ..TileSlot::default()
-                },
-            );
+            tiles.insert(path, Source::default());
         }
-        let atlas = Atlas {
-            tiles,
-            side: 2,
-            fluid: None,
-        };
-        let packed = atlas.pack().unwrap().terrain;
+        let (packed, _) = Sources(tiles).pack().unwrap();
         assert_eq!(packed.texture_descriptor.mip_level_count, 4);
         let mut bytes = packed.data.as_deref().unwrap();
         for stride in [32, 16, 8, 4] {
@@ -618,11 +794,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("invalid.png");
         for (width, height) in [(4, 8), (3, 3)] {
-            let atlas = Atlas {
-                tiles: BTreeMap::from([(path.clone(), TileSlot::default())]),
-                side: 1,
-                fluid: None,
-            };
+            let atlas =
+                Sources(BTreeMap::from([(path.clone(), Source::default())]));
             RgbaImage::new(width, height).save(&path).unwrap();
             let error = atlas.pack().unwrap_err();
             assert!(error.contains("invalid.png"));
@@ -676,9 +849,9 @@ mod tests {
             .canonicalize()
             .unwrap()
             .join("base/textures/block/grass_side_overlay.png");
-        let slot = atlas.tiles[&path];
+        let slot = atlas.terrain.tiles[&path];
         assert!(slot.cutout && overlay.tint);
-        assert_eq!(overlay.uv, atlas.rect(slot.index));
+        assert_eq!(overlay.uv, atlas.terrain.rect(slot.index));
         assert!(!soil.uvs.contains(&overlay.uv));
         for (rect, path) in soil
             .uvs
@@ -705,22 +878,24 @@ mod tests {
             layout: atlas,
             ..
         } = atlas.pack().unwrap();
-        for (path, &slot) in &atlas.tiles {
+        for (path, &slot) in &atlas.terrain.tiles {
             let tile = image::open(path).unwrap().into_rgba8();
-            let rect = atlas.rect(slot.index);
+            let rect = atlas.terrain.rect(slot.index);
             let size = packed.size().as_vec2();
             let start = (Vec2::from(rect.min) * size).round().as_ivec2();
             let end = (Vec2::from(rect.max) * size).round().as_ivec2();
-            // Derive the expected bounds from the shipped source image.
-            let width = tile.width() as i32;
+            // Smaller source frames repeat pixels up to the common slot size.
+            let width = atlas.terrain.grid.tile_size as i32;
+            let scale = width / tile.width() as i32;
             assert_eq!(end - start, IVec2::splat(width));
             let gutter = width / 2;
             for y in -gutter..width + gutter {
                 for x in -gutter..width + gutter {
                     let offset = IVec2::new(x, y);
                     let pixel = (start + offset).as_uvec2();
-                    let source = offset
+                    let source = (offset
                         .clamp(IVec2::ZERO, IVec2::splat(width - 1))
+                        / scale)
                         .as_uvec2();
                     assert_eq!(
                         packed.pixel_bytes(pixel.extend(0)).unwrap(),
@@ -740,8 +915,8 @@ mod tests {
         let atlas = Atlas::from(&registry);
         let atlas = atlas.pack().unwrap().layout;
         let mut previous = Vec::<UvRect>::new();
-        for &slot in atlas.tiles.values() {
-            let rect = atlas.rect(slot.index);
+        for &slot in atlas.terrain.tiles.values() {
+            let rect = atlas.terrain.rect(slot.index);
             let [x, y] = rect.min;
             let [u, v] = rect.max;
             assert!(0. <= x && x < u && u <= 1.);

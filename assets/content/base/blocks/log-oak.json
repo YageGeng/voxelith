@@ -1,5 +1,6 @@
 {
   "code": "log-oak",
+  "fuel_hours": 3,
   "hardness": 3.0,
   "tool": "axe",
   "tier": 0,

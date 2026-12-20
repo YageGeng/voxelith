@@ -5,7 +5,7 @@ use std::{
 
 use bevy::prelude::*;
 use voxelith_core::{BlockId, BlockPos, ChunkPos, ChunkStorage};
-use voxelith_light::{BlockSource, SkyLight};
+use voxelith_light::{BlockSource, WorldLight};
 
 use crate::{
     ClientContent,
@@ -22,8 +22,8 @@ impl BlockSource for ClientChunks {
 /// Keep incoming columns in stream order and batch edits across both message types.
 #[derive(Resource)]
 pub struct ClientLight {
-    // Light updates must stay synchronized with the pending column queue.
-    pub(crate) sky: SkyLight,
+    // One world tracks both sky and block levels for the pending column queue.
+    pub(crate) levels: WorldLight,
     ready: VecDeque<IVec2>,
     edits: Vec<(BlockPos, BlockId)>,
 }
@@ -32,9 +32,17 @@ impl ClientLight {
     const COLUMN_BUDGET: usize = 4;
     const TIME_BUDGET: Duration = Duration::from_millis(4);
 
-    /// Read the current skylight without invalidating the mirror's lighting queue.
-    pub fn sky(&self) -> &SkyLight {
-        &self.sky
+    /// Cache both item light levels in one byte, with open sky for pending columns.
+    pub(crate) fn sample(&self, cell: BlockPos) -> u8 {
+        self.levels.chunk(cell.chunk()).map_or(15, |chunk| {
+            let i = cell.local();
+            chunk.sky(i) | (chunk.block(i) << 4)
+        })
+    }
+
+    /// Read both packed channels without invalidating the mirror's lighting queue.
+    pub fn levels(&self) -> &WorldLight {
+        &self.levels
     }
 
     /// Build the tables only after the server has assigned block IDs.
@@ -43,7 +51,7 @@ impl ClientLight {
         content: Res<'_, ClientContent>,
     ) {
         commands.insert_resource(Self {
-            sky: SkyLight::new((&content.0.blocks).into()),
+            levels: WorldLight::new((&content.0.blocks).into()),
             ready: VecDeque::new(),
             edits: Vec::new(),
         });
@@ -58,7 +66,7 @@ impl ClientLight {
         (-1..=1).all(|z| {
             (-1..=1).all(|x| {
                 let neighbour = column + IVec2::new(x, z);
-                self.sky().is_lit(neighbour) || !chunks.complete(neighbour)
+                self.levels().is_lit(neighbour) || !chunks.complete(neighbour)
             })
         })
     }
@@ -72,7 +80,7 @@ impl ClientLight {
     ) {
         // Withdrawal uses the old light boundary and reads only surviving
         // neighbours. The engine returns no changes for an unlit arrival.
-        let changes = self.sky.unload_column(column, chunks);
+        let changes = self.levels.unload_column(column, chunks);
         if changes.chunks.is_empty() {
             // Duplicate arrivals are cheap no-ops when light_column runs.
             self.ready.push_back(column);
@@ -97,7 +105,7 @@ impl ClientLight {
         self.ready.retain(|&queued| queued != column);
         updates
             .dirty
-            .extend(self.sky.unload_column(column, chunks).chunks);
+            .extend(self.levels.unload_column(column, chunks).chunks);
     }
 
     /// Repair existing columns first, then start new columns while both budgets allow.
@@ -106,9 +114,13 @@ impl ClientLight {
         chunks: Res<'_, ClientChunks>,
         mut updates: ResMut<'_, ChunkChanges>,
     ) {
-        let Self { sky, ready, edits } = &mut *light;
+        let Self {
+            levels,
+            ready,
+            edits,
+        } = &mut *light;
         if !edits.is_empty() {
-            let mut changes = sky.edit(edits, &*chunks);
+            let mut changes = levels.edit(edits, &*chunks);
             // AO and geometry can change even if the opacity and light stay identical.
             for (pos, _) in edits.drain(..) {
                 changes.chunks.extend(chunks.remesh_targets(pos));
@@ -127,7 +139,7 @@ impl ClientLight {
             };
             updates
                 .dirty
-                .extend(sky.light_column(column, &*chunks).chunks);
+                .extend(levels.light_column(column, &*chunks).chunks);
         }
     }
 }
@@ -153,14 +165,14 @@ mod tests {
         let world = mirror.0.world();
         assert_eq!(world.resource::<ClientChunks>().0.len(), 11);
         assert!(world.resource::<MeshQueue>().idle());
-        assert!(!world.resource::<ClientLight>().sky.is_lit(IVec2::ZERO));
+        assert!(!world.resource::<ClientLight>().levels.is_lit(IVec2::ZERO));
         mirror.0.world_mut().write_message(ChunkData {
             pos: missing,
             storage: ChunkStorage::Uniform(BlockId::AIR).into(),
         });
         mirror.0.update();
         let world = mirror.0.world();
-        assert!(world.resource::<ClientLight>().sky.is_lit(IVec2::ZERO));
+        assert!(world.resource::<ClientLight>().levels.is_lit(IVec2::ZERO));
         let queue = world.resource::<MeshQueue>();
         for pos in ChunkPos::column_layers(IVec2::ZERO) {
             assert!(queue.job(pos).unwrap().1);
@@ -182,13 +194,18 @@ mod tests {
         mirror.fill_air_except(ChunkPos(IVec3::NEG_X));
         mirror.0.update();
         let world = mirror.0.world();
-        let sky = &world.resource::<ClientLight>().sky;
-        assert!(sky.is_lit(IVec2::ZERO));
-        assert!(!sky.is_lit(diagonal.0.xz()));
+        let levels = &world.resource::<ClientLight>().levels;
+        assert!(levels.is_lit(IVec2::ZERO));
+        assert!(!levels.is_lit(diagonal.0.xz()));
         assert!(world.resource::<MeshQueue>().job(center) == Some((1, false)));
         mirror.settle();
         let world = mirror.0.world();
-        assert!(world.resource::<ClientLight>().sky.is_lit(diagonal.0.xz()));
+        assert!(
+            world
+                .resource::<ClientLight>()
+                .levels
+                .is_lit(diagonal.0.xz())
+        );
         assert!(
             world
                 .resource::<MeshQueue>()
@@ -220,7 +237,7 @@ mod tests {
             .write_message(ChunkUnload { pos: east });
         mirror.0.update();
         let world = mirror.0.world();
-        assert!(!world.resource::<ClientLight>().sky.is_lit(IVec2::X));
+        assert!(!world.resource::<ClientLight>().levels.is_lit(IVec2::X));
         assert!(world.resource::<MeshQueue>().job(center).unwrap().1);
     }
 
@@ -238,10 +255,10 @@ mod tests {
         });
         mirror.0.update();
         let world = mirror.0.world();
-        let sky = &world.resource::<ClientLight>().sky;
+        let levels = &world.resource::<ClientLight>().levels;
         for pos in [bottom, ChunkPos(IVec3::Y)] {
             assert_eq!(
-                sky.chunk(pos).unwrap().get(LocalIndex::new(3, 5, 5)),
+                levels.chunk(pos).unwrap().sky(LocalIndex::new(3, 5, 5)),
                 14
             );
             assert!(world.resource::<MeshQueue>().job(pos).unwrap().1);
@@ -253,12 +270,13 @@ mod tests {
             .as_ref()
             .unwrap();
         let mesh = world.resource::<Assets<Mesh>>().get(handle).unwrap();
-        let bevy::mesh::VertexAttributeValues::Float32x2(uv) =
-            mesh.attribute(Mesh::ATTRIBUTE_UV_1).unwrap()
+        // Inspect sky independently of the new block, shade and frame components.
+        let bevy::mesh::VertexAttributeValues::Uint8x4(uv) =
+            mesh.attribute(crate::render::Terrain::LIGHT).unwrap()
         else {
             unreachable!()
         };
-        assert!(uv.iter().any(|&[level, _]| level < 1.));
+        assert!(uv.iter().any(|&[level, ..]| level < 4 * voxelith_light::ChunkLight::MAX));
     }
 
     /// Fixture leaves change AO without changing opacity, so light alone cannot flag this corner.

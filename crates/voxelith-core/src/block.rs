@@ -56,13 +56,13 @@ impl Face {
         }
     }
 
-    /// Return the display-space directional factor applied with AO in the shader.
-    pub const fn shade(self) -> f32 {
+    /// Store directional shade as an exact percentage for byte-packed vertex lighting.
+    pub const fn shade_percent(self) -> u8 {
         match self {
-            Self::Up => 1.0,
-            Self::Down => 0.5,
-            Self::North | Self::South => 0.8,
-            Self::East | Self::West => 0.6,
+            Self::Up => 100,
+            Self::Down => 50,
+            Self::North | Self::South => 80,
+            Self::East | Self::West => 60,
         }
     }
 }

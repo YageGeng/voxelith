@@ -5,7 +5,8 @@ use bevy::{
 };
 use std::sync::Arc;
 use typed_builder::TypedBuilder;
-use voxelith_climate::{ClimateClock, GameTime, Latitude};
+pub use voxelith_climate::WeatherSample;
+use voxelith_climate::{ClimateClock, GameTime};
 use voxelith_core::{
     BlockPos, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, ChunkPos, ChunkStorage,
     Colormap, ColormapId, SeasonTint, TintSample,
@@ -44,7 +45,8 @@ impl Plugin for ClimatePlugin {
 pub struct ClientClock {
     time: GameTime,
     target: GameTime,
-    paused: bool,
+    // Freeze the global fire flicker with the synchronized world clock.
+    pub(crate) paused: bool,
 }
 
 impl From<&Welcome> for ClientClock {
@@ -317,21 +319,13 @@ pub enum Form {
     Snow,
 }
 
-/// The player's feet determine both the climate cell and altitude correction.
-#[derive(Clone, Copy)]
-pub struct WeatherSample {
-    pub latitude: Latitude,
-    pub temperature: f32,
-    pub precipitation: f32,
-}
-
-impl WeatherSample {
-    /// Exactly the threshold temperature still produces rain.
-    pub(crate) fn form(&self) -> Form {
-        if self.temperature < ClimateClock::SNOW_BELOW {
-            Form::Snow
+impl From<WeatherSample> for Form {
+    /// Convert the shared phase decision to the particle type used for rendering.
+    fn from(sample: WeatherSample) -> Self {
+        if sample.is_snow() {
+            Self::Snow
         } else {
-            Form::Rain
+            Self::Rain
         }
     }
 }
@@ -358,18 +352,10 @@ impl LocalWeather {
     ) {
         let pos = BlockPos(motion.pose.position.floor().as_ivec3());
         local.0 = climate.columns.get(&pos.chunk().0.xz()).map(|column| {
-            let grid = &column.grid;
-            let (x, _, z) = pos.local().xyz();
-            let latitude = climate.fields.latitude(pos.0.z);
-            let mean =
-                ClimateClock::mean_at(grid.temperature_at(x, z), pos.0.y);
-            let rain = grid.rainfall_at(x, z);
-            let instant = climate.fields.instant(&clock.now());
-            WeatherSample {
-                latitude,
-                temperature: instant.temperature(mean, rain, &latitude),
-                precipitation: instant.precipitation(pos.0.x, pos.0.z, rain),
-            }
+            // Sample feet-level weather with the same grid decoder as server fires.
+            column
+                .grid
+                .weather_at(pos, &climate.fields.instant(&clock.now()))
         });
     }
 }
@@ -379,7 +365,7 @@ mod tests {
     use super::*;
     use crate::{ClientContent, tests::Harness};
     use std::path::Path;
-    use voxelith_climate::CalendarConfig;
+    use voxelith_climate::{CalendarConfig, Latitude};
     use voxelith_core::Content;
     use voxelith_core::{BlockId, LocalIndex};
     use voxelith_protocol::{BlockChanged, ChunkData};
@@ -542,8 +528,8 @@ mod tests {
             temperature: ClimateClock::SNOW_BELOW,
             precipitation: 1.,
         };
-        assert_eq!(local.form(), Form::Rain);
+        assert_eq!(Form::from(local), Form::Rain);
         local.temperature = ClimateClock::SNOW_BELOW.next_down();
-        assert_eq!(local.form(), Form::Snow);
+        assert_eq!(Form::from(local), Form::Snow);
     }
 }

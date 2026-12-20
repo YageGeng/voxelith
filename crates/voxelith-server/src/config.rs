@@ -9,7 +9,7 @@ use voxelith_protocol::{LocalEndpoint, LocalServerPlugin, ProtocolPlugin};
 use voxelith_worldgen::WorldGenError;
 
 use crate::{
-    ServerPlugin, WorldClock, WorldSave, environment::Environment,
+    ServerPlugin, WorldClock, WorldSave, environment::Environment, fire::Fires,
     items::SpoilageHour, world::Registry,
 };
 
@@ -67,6 +67,8 @@ impl ServerConfig {
         )?)
         .insert_resource(self)
         .insert_resource(save)
+        // Resolve fire variants before accepting edits or loading saved fires.
+        .insert_resource(Fires::try_from(registry.as_ref())?)
         .insert_resource(Registry(registry))
         .add_plugins((
             MinimalPlugins.build().disable::<ScheduleRunnerPlugin>(),

@@ -1,0 +1,10 @@
+{
+  "code": "roasted-bolete",
+  "texture": "item/roasted_bolete",
+  "food": {
+    "satiety": 200,
+    "category": "vegetable",
+    "fresh_hours": 96,
+    "rot_hours": 48
+  }
+}

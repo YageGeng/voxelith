@@ -1,13 +1,12 @@
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use typed_builder::TypedBuilder;
 
 use super::{
     BlockOverlay, BlockTint, Colormap, ContentError, DropEntry, RenderLayer,
-    ToolKind,
+    TextureRef, ToolKind,
 };
-use crate::{Aabb, BlockId, BlockPos, BlockShape};
+use crate::{Aabb, BlockId, BlockPos, BlockShape, Face};
 
 #[derive(Debug, Clone, TypedBuilder)]
 pub struct BlockDef {
@@ -34,16 +33,38 @@ pub struct BlockDef {
     pub fluid: bool,
     /// Resolved skylight attenuation, independent of collision.
     pub light_opacity: u8,
+    // Only placed-block properties survive item registration.
+    #[builder(default)]
+    pub light_emission: u8,
+    #[builder(default)]
+    pub needs_support: bool,
+    #[builder(default)]
+    pub no_item: bool,
+    /// A sprite override affects the item only, leaving the placed shape intact.
+    #[builder(default)]
+    pub item_texture: Option<PathBuf>,
     /// Rotate horizontal UVs by a position-dependent quarter turn count.
     #[builder(default)]
     pub random_rotation: bool,
     #[builder(default)]
     pub overlay: Option<BlockOverlay>,
     /// Absolute paths in Face::ALL order, empty for built-in air.
-    pub textures: [PathBuf; 6],
+    pub textures: [TextureRef; 6],
+    /// One override per retained box, including the implicit cube.
+    #[builder(default = Box::new([None]))]
+    pub part_textures: Box<[Option<TextureRef>]>,
     /// Preserve the original texture colors for air and blocks without tint.
     #[builder(default)]
     pub tint: Option<BlockTint>,
+}
+
+impl BlockDef {
+    /// Placement and passive attachment checks require the same complete solid top.
+    pub fn supports(&self) -> bool {
+        self.solid
+            && !self.fluid
+            && self.shape.covered_faces() & (1 << Face::Up as u8) != 0
+    }
 }
 
 #[derive(Debug, Clone, TypedBuilder)]
@@ -79,6 +100,7 @@ impl BlockRegistry {
             0,
             BlockDef::builder()
                 .code(Self::AIR.into())
+                .no_item(true)
                 .hardness(-1.)
                 .solid(false)
                 // Air bypasses the pack's opaque cube default.
@@ -127,7 +149,10 @@ impl BlockRegistry {
         out: &mut Vec<Aabb>,
     ) {
         if let Some(def) = self.def(id).filter(|def| def.solid) {
-            out.extend(def.shape.boxes().iter().map(|part| part.to_aabb(pos)));
+            // Decorative flames must never support a player.
+            out.extend(
+                def.shape.collision_boxes().map(|part| part.to_aabb(pos)),
+            );
         }
     }
 

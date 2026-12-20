@@ -8,8 +8,8 @@ use bevy::{
 };
 use std::{path::Path, time::Duration};
 use voxelith_client::{
-    ClientChunks, ClientSchedule, ClientSession, FluidMaterial, GameplayPlugin,
-    SessionPlugin, SkyCyclePlugin, TerrainMaterial,
+    ClientChunks, ClientSchedule, ClientSession, GameplayPlugin, SessionPlugin,
+    SkyCyclePlugin, TerrainMaterial,
 };
 use voxelith_climate::{CalendarConfig, GameTime, Latitude};
 use voxelith_core::{
@@ -53,6 +53,11 @@ impl Harness {
                 "test:leaves".into(),
                 "test:water".into(),
                 "test:glass".into(),
+                // Append required fire IDs without changing the layer fixture prefix.
+                "base:fire-pit".into(),
+                "base:fire-pit-lit".into(),
+                "base:torch".into(),
+                "base:torch-out".into(),
             ])
             .expect("resolve layer fixture IDs")
     }
@@ -70,11 +75,14 @@ impl Harness {
     /// Provide CPU asset stores in place of the window and GPU.
     pub(crate) fn connect(local: Content) -> Self {
         let Self(mut app, _) = Self::base();
-        app.init_resource::<Assets<Image>>()
+        // Publish real asset events for the shared lightmap and terrain materials.
+        app.add_plugins(AssetPlugin::default())
+            .init_asset::<bevy::render::storage::ShaderBuffer>()
+            .init_resource::<Assets<Image>>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
-            .init_resource::<Assets<TerrainMaterial>>()
-            .init_resource::<Assets<FluidMaterial>>()
+            // The terrain store also owns blended water materials.
+            .init_asset::<TerrainMaterial>()
             .init_resource::<Assets<Font>>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<AccumulatedMouseScroll>()
@@ -113,11 +121,22 @@ impl Harness {
     pub(crate) fn bundled(codes: Option<Vec<String>>) -> Self {
         let local = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
             .expect("load bundled content");
-        // A subset Welcome must retain the same prefix in both tables.
-        let blocks = codes.unwrap_or_else(|| local.blocks.codes());
+        // State-only blocks are absent from the negotiated item prefix.
+        let mut blocks = codes.unwrap_or_else(|| local.blocks.codes());
+        // Reduced test tables must still support the full fire interaction contract.
+        for code in [
+            "base:fire-pit",
+            "base:fire-pit-lit",
+            "base:torch",
+            "base:torch-out",
+        ] {
+            if !blocks.iter().any(|name| name == code) {
+                blocks.push(code.into());
+            }
+        }
         let items = blocks
             .iter()
-            .skip(1)
+            .filter(|code| local.items.id(code).is_some())
             .cloned()
             .chain(
                 local
@@ -147,9 +166,15 @@ impl Harness {
 
     /// Describe the layer fixture at noon with the camera at the origin.
     pub(crate) fn welcome(local: &BlockRegistry) -> Welcome {
+        // Follow the negotiated block-item prefix with the single standalone stick.
+        let items = local
+            .iter()
+            .filter(|(_, def)| !def.no_item)
+            .map(|(_, def)| def.code.clone())
+            .chain(["base:stick".into()])
+            .collect();
         Welcome::builder()
-            // Air has no item in this block-only pack.
-            .item_codes(local.codes().into_iter().skip(1).collect())
+            .item_codes(items)
             .game_mode(default())
             .block_codes(local.codes())
             .pose(PlayerPose {

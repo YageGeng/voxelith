@@ -70,7 +70,7 @@ impl PendingMesh {
             .map(|neighbor| chunks.0.get(&neighbor).map(Arc::clone));
         // Share both immutable neighborhoods in the same slot order.
         let levels = neighborhood
-            .map(|neighbor| light.sky.chunk(neighbor).map(Arc::clone));
+            .map(|neighbor| light.levels.chunk(neighbor).map(Arc::clone));
         self.task = Some(AsyncComputeTaskPool::get().spawn(async move {
             // All borrows stay inside the worker's immutable snapshots.
             let data = MeshInput::builder()
@@ -276,7 +276,7 @@ impl MeshQueue {
         pending.retain(|&pos, job| {
             // Drop stale workers as well as new requests. Lighting a column
             // invalidates all of its layers again when they become meshable.
-            if !light.sky.is_lit(pos.0.xz()) {
+            if !light.levels.is_lit(pos.0.xz()) {
                 return false;
             }
             let column = pos.0.xz();
@@ -330,10 +330,7 @@ impl MeshQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        render::{FluidMaterial, TerrainMaterial},
-        tests::Harness,
-    };
+    use crate::{render::TerrainMaterial, tests::Harness};
     use std::time::{Duration, Instant};
     use voxelith_core::{BlockId, COLUMN_CELLS, ChunkStorage, LocalIndex};
     use voxelith_protocol::{
@@ -551,6 +548,7 @@ mod tests {
         let layers = entities[&pos].clone();
         let materials = world.resource::<Assets<TerrainMaterial>>();
         let mut atlas = None;
+        let mut blended = None;
         for (layer, mode) in [
             (RenderLayer::Opaque, AlphaMode::Opaque),
             (RenderLayer::Cutout, AlphaMode::Mask(0.5)),
@@ -566,17 +564,20 @@ mod tests {
             assert!(material.unlit);
             assert_eq!(material.alpha_mode, mode);
             let texture = material.base_color_texture.as_ref().unwrap().id();
-            assert_eq!(*atlas.get_or_insert(texture), texture);
+            if layer == RenderLayer::Translucent {
+                blended = Some(handle.0.id());
+            } else {
+                assert_eq!(*atlas.get_or_insert(texture), texture);
+            }
         }
 
         let [rock, leaves, glass, water] =
             layers.each_ref().map(|slot| slot.as_ref().unwrap().0);
-        let handle = world.get::<MeshMaterial3d<FluidMaterial>>(water).unwrap();
-        let fluid = &world
-            .resource::<Assets<FluidMaterial>>()
-            .get(&handle.0)
-            .unwrap()
-            .base;
+        let handle =
+            world.get::<MeshMaterial3d<TerrainMaterial>>(water).unwrap();
+        // Water must use the exact same atlas and pass as glass.
+        assert_eq!(Some(handle.0.id()), blended);
+        let fluid = &materials.get(&handle.0).unwrap().base;
         assert!(fluid.unlit && fluid.double_sided);
         assert_eq!(fluid.alpha_mode, AlphaMode::Blend);
         assert_eq!(fluid.cull_mode, None);
@@ -606,8 +607,8 @@ mod tests {
             let (entity, handle) = updated[i].as_ref().unwrap();
             assert_eq!(&world.get::<Mesh3d>(*entity).unwrap().0, handle);
             let mesh = world.resource::<Assets<Mesh>>().get(handle).unwrap();
-            // Every terrain shader invocation requires UV_1, even without normals.
-            assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1));
+            // Every terrain shader invocation requires both light channels, even without normals.
+            assert!(mesh.contains_attribute(Terrain::LIGHT));
             assert!(!mesh.contains_attribute(Mesh::ATTRIBUTE_NORMAL));
             // Two adjacent rocks expose ten faces and hide one side of the water.
             let faces = match layer {
@@ -675,7 +676,7 @@ mod tests {
                 .0
                 .world()
                 .resource::<ClientLight>()
-                .sky
+                .levels
                 .is_lit(pos.0.xz())
         );
         assert!(mirror.0.world().resource::<MeshQueue>().entities.is_empty());

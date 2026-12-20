@@ -5,7 +5,8 @@ use bevy::{math::DVec3, prelude::*};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    GameMode, Inventory, InventoryAction, ItemContext, ItemStack, Outcome,
+    BlockPos, GameMode, Inventory, InventoryAction, ItemContext, ItemStack,
+    Outcome,
 };
 use voxelith_protocol::{InventoryRequest, InventorySnapshot, PlayerPose};
 
@@ -142,6 +143,17 @@ impl DropSpawn {
     const THROW_SPEED: f32 = 6.;
     const THROW_LIFT: f32 = 2.;
     const THROW_DELAY: Duration = Duration::from_millis(1500);
+
+    const BLOCK_CENTER: DVec3 = DVec3::splat(0.5);
+
+    /// Spawn a block reward at the cell center with the default upward impulse.
+    pub(crate) fn at_block(pos: BlockPos, stack: ItemStack) -> Self {
+        Self::builder()
+            .pos(pos.0.as_dvec3() + Self::BLOCK_CENTER)
+            .stack(stack)
+            .velocity(Vec3::Y)
+            .build()
+    }
 
     /// Throw from the eye on Q or release overflow at the feet on close.
     fn thrown(

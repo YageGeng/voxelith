@@ -11,7 +11,7 @@ use voxelith_core::{
     BlockId, BlockPos, CELL_COUNT, CHUNK_SIZE, COLUMN_CELLS, ChunkPos,
     ChunkStorage, LocalIndex, WORLD_HEIGHT,
 };
-use voxelith_light::{BlockSource, ChunkLight, LightTables, SkyLight};
+use voxelith_light::{BlockSource, ChunkLight, LightTables, WorldLight};
 
 #[derive(Default)]
 struct World {
@@ -31,14 +31,22 @@ impl World {
     const LEAF: BlockId = BlockId(2);
     const WATER: BlockId = BlockId(3);
     const SLAB: BlockId = BlockId(4);
+    const TORCH: BlockId = BlockId(8);
+    const PIT: BlockId = BlockId(9);
+    const OUT: BlockId = BlockId(10);
+    const OPAQUE_EMITTER: BlockId = BlockId(11);
+    const DIM: BlockId = BlockId(12);
     const SIDE: usize = (3 * CHUNK_SIZE + 2) as usize;
     const PLANE: usize = Self::SIDE * Self::SIDE;
 
     /// Include a top slab, a vertical barrier and stronger attenuation for random edits.
-    fn engine() -> SkyLight {
-        SkyLight::new(LightTables {
-            opacity: Box::new([0, ChunkLight::MAX, 1, 1, 0, 0, 0, 4]),
-            faces: Box::new([0, 0, 0, 0, 2, 1, 16, 0]),
+    fn engine() -> WorldLight {
+        WorldLight::new(LightTables {
+            // IDs 8..=12 cover a torch, a pit, an extinguished source, an
+            // opaque emitter and a dim source that can borrow stronger light.
+            opacity: Box::new([0, 15, 1, 1, 0, 0, 0, 4, 0, 0, 0, 15, 0]),
+            faces: Box::new([0, 0, 0, 0, 2, 1, 16, 0, 0, 0, 0, 0, 0]),
+            emission: Box::new([0, 0, 0, 0, 0, 0, 0, 0, 14, 15, 0, 15, 5]),
         })
     }
 
@@ -60,7 +68,7 @@ impl World {
     }
 
     /// Record membership independently of the engine's ready flag.
-    fn light(&mut self, sky: &mut SkyLight, col: IVec2) {
+    fn light(&mut self, sky: &mut WorldLight, col: IVec2) {
         self.lit.insert(col);
         let changes = sky.light_column(col, self);
         for &pos in self.blocks.keys() {
@@ -89,9 +97,29 @@ impl World {
     }
 
     /// Sample by world coordinates to exercise chunk and local conversions.
-    fn at(sky: &SkyLight, p: IVec3) -> u8 {
+    fn at(sky: &WorldLight, p: IVec3) -> u8 {
         let pos = BlockPos(p);
-        sky.chunk(pos.chunk()).expect("lit").get(pos.local())
+        sky.chunk(pos.chunk()).expect("lit").sky(pos.local())
+    }
+
+    /// Read emitted light independently of the sky reference solver.
+    fn block(light: &WorldLight, p: IVec3) -> u8 {
+        let pos = BlockPos(p);
+        light.chunk(pos.chunk()).expect("lit").block(pos.local())
+    }
+
+    /// Compare every packed sample against a fresh load.
+    fn check_relight(&self, light: &WorldLight) {
+        let mut fresh = Self::engine();
+        for &col in &self.lit {
+            fresh.light_column(col, self);
+        }
+        for &pos in self.blocks.keys() {
+            assert!(
+                light.chunk(pos) == fresh.chunk(pos),
+                "mismatch at {pos:?}"
+            );
+        }
     }
 
     /// Map negative coordinates and one cell of padding on each side.
@@ -102,7 +130,7 @@ impl World {
 
     /// Rebuild all seeds and relax every non-fixed cell until no value changes.
     /// Missing columns remain black in the padding, independent of loaded blocks.
-    fn check(&self, sky: &SkyLight) {
+    fn check(&self, sky: &WorldLight) {
         let size = Self::PLANE * (WORLD_HEIGHT as usize + 2);
         let mut levels = vec![0u8; size];
         let mut faces = vec![0u8; size];
@@ -186,7 +214,7 @@ impl World {
             for local in 0..CELL_COUNT as u16 {
                 let cell = LocalIndex(local);
                 let p = pos.block(cell).0;
-                assert_eq!(chunk.get(cell), levels[Self::index(p)], "at {p:?}");
+                assert_eq!(chunk.sky(cell), levels[Self::index(p)], "at {p:?}");
             }
         }
     }
@@ -231,6 +259,27 @@ fn open_sky_column_is_full_brightness() {
             );
         }
     }
+}
+
+/// Exercise packed writes in both directions after seeding a full-bright sky layer.
+#[test]
+fn shaft_repair_and_extinguishing_preserve_the_other_channel() {
+    let mut world = World::default();
+    let mut light = World::engine();
+    let torch = ivec3(16, 70, 16);
+    world.load(IVec2::ZERO);
+    world.set(torch, World::TORCH);
+    world.light(&mut light, IVec2::ZERO);
+    assert_eq!(World::at(&light, torch), 15);
+    assert_eq!(World::block(&light, torch), 14);
+
+    // Put the roof beyond torch range so only direct sky changes at the source.
+    light.edit(&[world.set(torch + IVec3::Y * 16, World::STONE)], &world);
+    assert_eq!(World::at(&light, torch), 14);
+    assert_eq!(World::block(&light, torch), 14);
+    light.edit(&[world.set(torch, World::OUT)], &world);
+    assert_eq!(World::at(&light, torch), 14);
+    assert_eq!(World::block(&light, torch), 0);
 }
 
 /// Horizontal light under a roof attenuates from the open edge.
@@ -293,7 +342,7 @@ fn roof_darkens_below_and_removal_restores() {
     let changes = sky.edit(&[world.set(p, World::STONE)], &world);
     assert!(changes.chunks.contains(&ChunkPos(ivec3(-1, 2, -1))));
     assert!(World::at(&sky, p - IVec3::Y) < ChunkLight::MAX);
-    assert_eq!(before[3].1.get(LocalIndex(0)), ChunkLight::MAX);
+    assert_eq!(before[3].1.sky(LocalIndex(0)), ChunkLight::MAX);
     sky.edit(&[world.set(p, BlockId::AIR)], &world);
     for (pos, snapshot) in before {
         assert_eq!(snapshot, *sky.chunk(pos).expect("lit"));
@@ -420,4 +469,186 @@ fn unload_removes_light_that_came_from_column() {
     sky.unload_column(IVec2::X, &world);
     assert_eq!(World::at(&sky, p), 0);
     world.check(&sky);
+}
+
+/// Block light attenuates in every direction, including straight down.
+#[test]
+fn torch_light_falls_off_by_one() {
+    let mut world = World::default();
+    let mut light = World::engine();
+    world.load(IVec2::ZERO);
+    let p = ivec3(16, 90, 16);
+    world.set(p, World::TORCH);
+    world.light(&mut light, IVec2::ZERO);
+    for distance in 0..=14 {
+        for step in [IVec3::X, IVec3::NEG_Y] {
+            let q = p + distance * step;
+            assert_eq!(i32::from(World::block(&light, q)), 14 - distance);
+            assert_eq!(World::at(&light, q), 15);
+        }
+    }
+    assert_eq!(World::block(&light, p + ivec3(2, -3, 4)), 5);
+}
+
+/// Seal a tunnel so light cannot bypass the slab or wall from the side.
+#[test]
+fn block_light_respects_opacity_and_faces() {
+    let mut world = World::default();
+    let mut light = World::engine();
+    world.load(IVec2::ZERO);
+    let p = ivec3(12, 40, 12);
+    world.set(p, World::TORCH);
+    world.set(p + IVec3::X, World::LEAF);
+    world.set(p + 2 * IVec3::X, World::WATER);
+    world.set(p + 3 * IVec3::X, BlockId(7));
+    world.set(p + 5 * IVec3::X, BlockId::AIR);
+    world.set(p + IVec3::Y, World::SLAB);
+    world.set(p - IVec3::X, World::OPAQUE_EMITTER);
+    world.light(&mut light, IVec2::ZERO);
+    assert_eq!(
+        [1, 2, 3, 4, 5].map(|i| World::block(&light, p + i * IVec3::X)),
+        [13, 12, 8, 0, 0]
+    );
+    assert_eq!(World::block(&light, p + IVec3::Y), 0);
+    assert_eq!(World::block(&light, p - IVec3::X), 0);
+    assert_eq!(World::at(&light, p), 0);
+}
+
+/// Repeated edits cover overlapping sources, duplicate positions and the world ceiling.
+#[test]
+fn block_light_edit_matches_full_relight() {
+    let mut world = World::default();
+    let mut light = World::engine();
+    let mut rng = fastrand::Rng::with_seed(0x1a17);
+    for col in [IVec2::ZERO, IVec2::X] {
+        world.load(col);
+        for _ in 0..500 {
+            let p = ivec3(
+                col.x * 32 + rng.i32(0..32),
+                rng.i32(60..75),
+                rng.i32(0..32),
+            );
+            world.set(p, BlockId(rng.u16(0..8)));
+        }
+        world.light(&mut light, col);
+    }
+    let edge = ivec3(31, 64, 16);
+    let top = ivec3(32, WORLD_HEIGHT - 1, 16);
+    for (p, id) in [
+        (edge, World::PIT),
+        (edge + IVec3::X, World::TORCH),
+        (edge, World::OUT),
+        (edge + IVec3::X, BlockId::AIR),
+        // Removing the brighter neighbour must restore the dim source to 5.
+        (edge + IVec3::X, World::DIM),
+        (edge, World::PIT),
+        (edge, World::OUT),
+        (edge + IVec3::X, BlockId::AIR),
+        (top, World::TORCH),
+        (top, World::OUT),
+        (edge, World::TORCH),
+        (edge, World::PIT),
+        (edge, BlockId::AIR),
+    ] {
+        light.edit(&[world.set(p, id)], &world);
+        world.check_relight(&light);
+    }
+    for _ in 0..32 {
+        let mut edits = Vec::new();
+        for _ in 0..8 {
+            let p =
+                edge + ivec3(rng.i32(-3..=3), rng.i32(-3..=3), rng.i32(-3..=3));
+            edits.push(world.set(p, BlockId(rng.u16(0..13))));
+        }
+        edits.push(world.set(edge, World::TORCH));
+        edits.push(world.set(edge, World::OUT));
+        light.edit(&edits, &world);
+        world.check_relight(&light);
+    }
+}
+
+/// A newly lit neighbour imports light and can later leave on either side of the seam.
+#[test]
+fn block_light_crosses_into_late_column() {
+    let mut world = World::default();
+    let mut light = World::engine();
+    world.load(IVec2::ZERO);
+    world.load(IVec2::X);
+    let edge = ivec3(31, 64, 16);
+    world.light(&mut light, IVec2::ZERO);
+    let changes = light.edit(&[world.set(edge, World::TORCH)], &world);
+    assert!(changes.chunks.contains(&BlockPos(edge + IVec3::X).chunk()));
+    assert_eq!(World::block(&light, edge), 14);
+    assert!(!light.is_lit(IVec2::X));
+    world.light(&mut light, IVec2::X);
+    assert_eq!(World::block(&light, edge + IVec3::X), 13);
+    let before = light.clone();
+    world.lit.remove(&IVec2::X);
+    light.unload_column(IVec2::X, &world);
+    world.check_relight(&light);
+    world.light(&mut light, IVec2::X);
+    for &pos in world.blocks.keys() {
+        assert_eq!(before.chunk(pos), light.chunk(pos));
+    }
+    // Unload the emitter after its block data has already been discarded.
+    world.blocks.retain(|pos, _| pos.0.xz() != IVec2::ZERO);
+    light.unload_column(IVec2::ZERO, &world);
+    assert_eq!(World::block(&light, edge + IVec3::X), 0);
+    assert!(light.chunk(BlockPos(edge).chunk()).is_none());
+}
+
+/// Diagonal neighbours may arrive before either connecting column.
+#[test]
+fn block_light_order_independent() {
+    let mut world = World::grid();
+    // The eastern stone roof reaches y=65, so cross above it.
+    world.set(ivec3(31, 66, 31), World::PIT);
+    world.set(ivec3(-1, 61, -1), World::TORCH);
+    let mut a = World::engine();
+    let mut b = World::engine();
+    for x in -1..=1 {
+        for z in -1..=1 {
+            world.light(&mut a, ivec2(x, z));
+            world.light(&mut b, ivec2(-x, -z));
+        }
+    }
+    assert_eq!(World::block(&a, ivec3(32, 66, 32)), 13);
+    for &pos in world.blocks.keys() {
+        assert_eq!(a.chunk(pos), b.chunk(pos));
+    }
+}
+
+/// Stale palette entries must not light a column or survive a reload.
+#[test]
+fn stale_torch_palette_stays_dark() {
+    let mut world = World::grid();
+    let mut light = World::engine();
+    let p = ivec3(31, 66, 31);
+    world.set(p, World::TORCH);
+    world.set(p, World::OUT);
+    for x in -1..=1 {
+        for z in -1..=1 {
+            light.light_column(ivec2(x, z), &world);
+        }
+    }
+    for &pos in world.blocks.keys() {
+        let layer = light.chunk(pos).expect("lit");
+        assert!(
+            (0..CELL_COUNT as u16).all(|i| layer.block(LocalIndex(i)) == 0)
+        );
+    }
+    light.edit(&[world.set(p, World::TORCH)], &world);
+    // A distant emitter must not illuminate an out-of-range column.
+    let distant = ivec2(2, 0);
+    world.load(distant);
+    light.light_column(distant, &world);
+    assert_eq!(World::block(&light, ivec3(64, 66, 31)), 0);
+    let diagonal = IVec2::ONE;
+    light.unload_column(diagonal, &world);
+    light.light_column(diagonal, &world);
+    assert_eq!(World::block(&light, ivec3(32, 66, 32)), 12);
+    light.edit(&[world.set(p, World::OUT)], &world);
+    light.unload_column(diagonal, &world);
+    light.light_column(diagonal, &world);
+    assert_eq!(World::block(&light, ivec3(32, 66, 32)), 0);
 }

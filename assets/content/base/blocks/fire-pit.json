@@ -1,0 +1,15 @@
+{
+  "code": "fire-pit",
+  "hardness": 0.5,
+  "needs_support": true,
+  "solid": true,
+  "render": "cutout",
+  "shape": {"boxes": [
+    [2, 0, 0, 6, 4, 16],
+    [10, 0, 0, 14, 4, 16],
+    [0, 4, 2, 16, 7, 6],
+    [0, 4, 10, 16, 7, 14]
+  ]},
+  "item_texture": "item/fire_pit",
+  "textures": {"all": "block/fire_pit"}
+}

@@ -171,9 +171,19 @@ impl Harness {
 
     /// Supply an authoritative stack because v5 placement carries no item ID.
     pub fn equip(&mut self, client: usize, block: BlockId) {
-        // Use stack defaults so non-food fixtures carry no spoilage.
+        // A state-only block shifts the IDs of all later block items.
+        // Preserve deliberately invalid IDs for the rejection tests.
+        let item = match self.content.blocks.def(block) {
+            Some(def) if !def.no_item => self
+                .content
+                .items
+                .id(&def.code)
+                .expect("placeable block item"),
+            Some(_) => ItemId(0),
+            None => ItemId(block.0),
+        };
         self.player(client).inventory.hotbar[0] =
-            Some(ItemStack::builder().item(ItemId(block.0)).count(1).build());
+            Some(ItemStack::builder().item(item).count(1).build());
     }
 
     /// Read all server-side spawn requests across the simulated ticks.
@@ -321,6 +331,12 @@ impl Harness {
     pub fn round_trip(&mut self) {
         // Isolate interest changes from travel over hills and through trees.
         let target = Self::target(self.spawn).chunk();
+        // Repeated clean evictions must each wait for their own snapshot.
+        let previous = self
+            .received::<ChunkData>(0)
+            .iter()
+            .filter(|c| c.pos == target)
+            .count();
         for offset in [3 * CHUNK_SIZE, 0] {
             let world = self.server.world_mut();
             world
@@ -341,7 +357,7 @@ impl Harness {
                     .iter()
                     .filter(|c| c.pos == target)
                     .count()
-                    == 2
+                    == previous + 1
             },
             500,
         );

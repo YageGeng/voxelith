@@ -93,7 +93,10 @@ impl TerrainQuery<'_> {
             && let Some(def) = self.content.0.blocks.def(id)
             && !def.fluid
         {
-            out.extend(def.shape.boxes().iter().map(|part| part.to_aabb(pos)));
+            // Ignore decorative panels for both the ray and its outline, even on non-solid blocks.
+            out.extend(
+                def.shape.collision_boxes().map(|part| part.to_aabb(pos)),
+            );
         }
     }
 
@@ -333,7 +336,7 @@ mod tests {
         mirror.0.update();
         let world = mirror.0.world();
         assert!(!world.contains_resource::<MeshQueue>());
-        assert!(world.resource::<ClientLight>().sky.is_lit(IVec2::ZERO));
+        assert!(world.resource::<ClientLight>().levels.is_lit(IVec2::ZERO));
         let changes = world.resource::<ChunkChanges>();
         assert!(changes.dirty.contains(&pos));
         assert!(changes.retint.contains(&IVec2::ZERO));
@@ -403,6 +406,57 @@ mod tests {
             }
             .cast(|cell, out| terrain.selection_boxes(cell, out));
             assert_eq!(hit.map(|h| h.pos), selectable.then_some(pos), "{code}");
+        }
+    }
+
+    /// Keep the outline on the four logs even when the flame panels are rendered.
+    #[test]
+    fn pit_selection_ignores_flames() {
+        let mut session = Harness::bundled(Some(vec![
+            "core:air".into(),
+            "base:fire-pit".into(),
+            "base:fire-pit-lit".into(),
+        ]));
+        let pos = BlockPos(IVec3::new(3, 4, 5));
+        let [unlit, lit] = [BlockId(1), BlockId(2)].map(|id| {
+            session.block(ChunkPos(IVec3::ZERO), id);
+            session.0.update();
+            let world = session.0.world_mut();
+            let mut state =
+                bevy::ecs::system::SystemState::<TerrainQuery<'_>>::new(world);
+            let terrain = state.get(world).unwrap();
+            let mut boxes = Vec::new();
+            terrain.selection_boxes(pos, &mut boxes);
+            boxes
+        });
+        assert_eq!(lit, unlit);
+        assert_eq!(lit.len(), 4);
+        let top = lit.iter().map(|b| b.max.y).fold(0., f64::max);
+        assert_eq!(top, f64::from(pos.0.y) + 7. / 16.);
+    }
+
+    /// Shoot across a flame panel and then through the upper row of logs.
+    #[test]
+    fn ray_passes_through_flames_but_hits_logs() {
+        let mut session = Harness::bundled(Some(vec![
+            "core:air".into(),
+            "base:fire-pit-lit".into(),
+        ]));
+        session.block(ChunkPos(IVec3::ZERO), BlockId(1));
+        session.0.update();
+        let world = session.0.world_mut();
+        let mut state =
+            bevy::ecs::system::SystemState::<TerrainQuery<'_>>::new(world);
+        let terrain = state.get(world).unwrap();
+        let pos = BlockPos(IVec3::new(3, 4, 5));
+        for (height, expected) in [(0.75, None), (0.375, Some(pos))] {
+            let hit = voxelith_core::Ray {
+                origin: pos.0.as_dvec3() + DVec3::new(0.5, height, -1.),
+                dir: DVec3::Z,
+                max_dist: 3.,
+            }
+            .cast(|cell, out| terrain.selection_boxes(cell, out));
+            assert_eq!(hit.map(|h| h.pos), expected);
         }
     }
 

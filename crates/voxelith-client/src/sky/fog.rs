@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 use voxelith_core::{BlockPos, CHUNK_SIZE};
 
-use super::{Body, SkyColors, SkyLayer, SkyState, SkyView};
+use super::{Body, Lightmap, SkyColors, SkyLayer, SkyState, SkyView};
 use crate::{chunks::TerrainQuery, player::Motion};
 
 #[derive(Debug, PartialEq)]
@@ -66,12 +66,12 @@ impl SkyEye {
     }
 
     /// Brighten toward the normalized water tint before applying open-sky lighting.
-    fn color(temperature: f32, sky: &SkyState, vision: f32) -> Vec3 {
+    fn color(temperature: f32, lightmap: &Lightmap, vision: f32) -> Vec3 {
         let warm = ((temperature - 20.) / 10.).clamp(0., 1.);
         let tint = Vec3::new(5., 5., 51.).lerp(Vec3::new(4., 31., 51.), warm);
-        // Both temperature endpoints have strictly positive channels.
+        // Underwater adaptation follows sky alone, independent of fire flicker.
         (tint / 255.).lerp(tint / tint.max_element(), vision)
-            * sky.table[15].truncate()
+            * lightmap.open_sky()
     }
 
     /// Resolve the fluid boundary once before any layer chooses its visibility or color.
@@ -110,6 +110,7 @@ impl SkyEye {
     pub(super) fn apply(
         bounds: Res<'_, crate::chunks::WorldBounds>,
         view: SkyView<'_>,
+        lightmap: Res<'_, Lightmap>,
         mut camera: Single<'_, '_, &mut DistanceFog, With<Camera3d>>,
         clear: ResMut<'_, ClearColor>,
     ) {
@@ -121,7 +122,7 @@ impl SkyEye {
                 .unwrap_or(20.);
             (
                 // Quantize color uploads while preserving continuous visibility distance.
-                Self::color(mean, &sky, SkyState::quantize(vision)),
+                Self::color(mean, &lightmap, SkyState::quantize(vision)),
                 FogRange::underwater(vision),
             )
         } else {
@@ -214,6 +215,13 @@ mod tests {
             seconds: u64,
         ) -> DistanceFog {
             let world = self.0.world_mut();
+            // Fixed-sun fixtures intentionally skip the live sky cycle.
+            let sky = world.resource::<SkyState>();
+            world.insert_resource(Lightmap(Lightmap::sample(
+                sky.daylight,
+                sky.rain,
+                0.,
+            )));
             world.resource_mut::<Motion>().pose.position.y =
                 y - PlayerPose::EYE_HEIGHT;
             // Let the shared TimePlugin advance both real and virtual clocks once.
@@ -361,7 +369,7 @@ mod tests {
         });
         assert_eq!(day, Vec3::new(5., 5., 51.) / 255.);
         // The warm endpoint and linear midpoint must use the same daylight scale.
-        let noon = SkyState::sample(SunPosition { elevation: 1. }, 0., 1.);
+        let noon = Lightmap(Lightmap::sample(1., 0., 0.));
         let warm = Vec3::new(4., 31., 51.) / 255.;
         assert_eq!(SkyEye::color(30., &noon, 0.), warm);
         assert!(
@@ -369,8 +377,8 @@ mod tests {
                 .abs_diff_eq(day.lerp(warm, 0.5), 1e-6)
         );
         assert!(night.cmplt(day).all());
-        let ratio =
-            SkyState::lightmap(0., 0.)[15] / SkyState::lightmap(1., 0.)[15];
+        let ratio = Lightmap::sample(0., 0., 0.)[Lightmap::OPEN_SKY]
+            / Lightmap::sample(1., 0., 0.)[Lightmap::OPEN_SKY];
         assert!((night / day).abs_diff_eq(ratio.truncate(), 1e-6));
         // Full adaptation must not normalize away the night lighting.
         let adapted = view.frame(1.8, 30).color.to_srgba().to_vec3();

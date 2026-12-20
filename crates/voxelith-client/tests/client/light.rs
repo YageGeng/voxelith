@@ -16,9 +16,9 @@ fn replacement_precedes_new_columns() {
     }
     mirror.block(center, BlockId(2));
     mirror.0.update();
-    let sky = mirror.0.world().resource::<ClientLight>().sky();
-    assert!(sky.is_lit(IVec2::ZERO));
-    assert!(!sky.is_lit(IVec2::X * 7));
+    let levels = mirror.0.world().resource::<ClientLight>().levels();
+    assert!(levels.is_lit(IVec2::ZERO));
+    assert!(!levels.is_lit(IVec2::X * 7));
 }
 
 /// Replacing a solid roof must leave the same field as a fresh open column.
@@ -38,10 +38,10 @@ fn resent_chunk_relights_column() {
             .0
             .world()
             .resource::<ClientLight>()
-            .sky()
+            .levels()
             .chunk(bottom)
             .unwrap()
-            .get(LocalIndex(0)),
+            .sky(LocalIndex(0)),
         0
     );
     mirror.0.world_mut().write_message(ChunkData {
@@ -50,10 +50,11 @@ fn resent_chunk_relights_column() {
     });
     mirror.0.update();
     let world = mirror.0.world();
-    let mut fresh = voxelith_light::SkyLight::new((&Harness::layers()).into());
+    let mut fresh =
+        voxelith_light::WorldLight::new((&Harness::layers()).into());
     fresh.light_column(IVec2::ZERO, world.resource::<ClientChunks>());
-    let sky = world.resource::<ClientLight>().sky();
+    let levels = world.resource::<ClientLight>().levels();
     for pos in ChunkPos::column_layers(IVec2::ZERO) {
-        assert_eq!(sky.chunk(pos).unwrap(), fresh.chunk(pos).unwrap());
+        assert_eq!(levels.chunk(pos).unwrap(), fresh.chunk(pos).unwrap());
     }
 }

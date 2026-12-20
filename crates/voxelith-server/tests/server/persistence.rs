@@ -205,14 +205,14 @@ fn welcome_carries_saved_orientation() {
     );
 }
 
-/// Format six worlds persist the calendar and start at 06:00 on May 1.
+/// Format seven worlds persist the calendar and start at 06:00 on May 1.
 #[test]
-fn world_json_format_6() {
+fn world_json_format_7() {
     let h = Harness::connected(1);
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 6,
+            "format_version": 7,
             "game_mode": "survival",
             "death_penalty": "drop",
             "seed": h.save.0.seed,
@@ -251,7 +251,7 @@ fn saved_calendar_controls_clock_and_welcome() {
     let time = GameTime { total_hours: 42.5 };
     // Use the current header so the saved calendar reaches the clock.
     let metadata = serde_json::json!({
-        "format_version": 6, "seed": save.0.seed, "border": save.0.border,
+        "format_version": 7, "seed": save.0.seed, "border": save.0.border,
         "calendar": calendar, "total_hours": time.total_hours
     });
     save.write_metadata(&metadata);
@@ -312,6 +312,8 @@ fn format_version_mismatch_errors() {
         serde_json::json!({"format_version":4,"border":32,"seed":0}),
         // Pre-harvest saves cannot supply a per-cell year.
         serde_json::json!({"format_version":5,"border":32,"seed":0}),
+        // Integer-hour saves have no sparse fire state.
+        serde_json::json!({"format_version":6,"border":32,"seed":0}),
     ] {
         dir.write_metadata(&metadata);
         assert!(matches!(WorldSave::open_or_create(&dir.0, &registry),
@@ -325,9 +327,10 @@ fn unknown_block_code_in_save_errors() {
     let mut h = Harness::connected(1);
     let pos = BlockPos(h.spawn.floor().as_ivec3()).chunk();
     let path = h.save.chunk_path(pos);
-    // Include all three empty lists and the saved hour so only the code is invalid.
-    let bytes = b"\x00\x06x:gone\x00\x00\x00\x00";
-    fs::write(&path, bytes).expect("fixture");
+    // Include all four empty lists and the f64 timestamp so only the code is invalid.
+    let mut bytes = b"\x00\x06x:gone\x00\x00\x00\x00".to_vec();
+    bytes.extend_from_slice(&0f64.to_le_bytes());
+    fs::write(&path, &bytes).expect("fixture");
     let save = h.server.world().resource::<WorldSave>();
     assert!(
         matches!(save.load_chunk(pos, &h.content), Err(ServerError::World(msg)) if msg.contains("x:gone"))
@@ -620,7 +623,14 @@ fn player_inventory_survives_content_reorder() {
     let mut h = Harness::connected(1);
     let blocks = h.content.blocks.codes();
     let mut items = h.content.items.codes();
-    items[blocks.len() - 1..].reverse();
+    // The lit pit takes no item slot in the block prefix.
+    let prefix = h
+        .content
+        .items
+        .iter()
+        .take_while(|(_, def)| def.block.is_some())
+        .count();
+    items[prefix..].reverse();
     let previous = h.content.reordered(&blocks, &items).unwrap();
     let old_id = previous.items.id("base:stone-pickaxe").unwrap();
     let current_id = h.content.items.id("base:stone-pickaxe").unwrap();
@@ -792,9 +802,9 @@ impl Harness {
     }
 }
 
-/// Harvest broadcasts one edit and pays only for a reachable ripe target.
+/// The first interaction row broadcasts one edit and pays only for a reachable ripe target.
 #[test]
-fn harvest_ripe_bush_marks_year() {
+fn interact_harvests_ripe_bush() {
     let (mut h, pos) = Harness::berry_patch(1);
     let far = BlockPos(pos.0 + IVec3::X * 12);
     h.stamp(
@@ -804,8 +814,8 @@ fn harvest_ripe_bush_marks_year() {
             .id("base:berry-bush-blueberry-ripe")
             .unwrap(),
     );
-    h.send(0, Harvest { pos: far });
-    h.send(0, Harvest { pos });
+    h.send(0, Interact { pos: far, slot: 0 });
+    h.send(0, Interact { pos, slot: 0 });
     h.pump(2);
     let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
     let block = h.content.blocks.id("base:berry-bush-blueberry").unwrap();
@@ -824,7 +834,7 @@ fn harvest_ripe_bush_marks_year() {
 #[test]
 fn mining_a_picked_bush_clears_its_year() {
     let (mut h, pos) = Harness::berry_patch(1);
-    h.send(0, Harvest { pos });
+    h.send(0, Interact { pos, slot: 0 });
     h.pump(2);
     let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
     assert!(chunk.harvested.contains_key(&pos.local()));
@@ -841,8 +851,8 @@ fn mining_a_picked_bush_clears_its_year() {
 #[test]
 fn two_players_harvest_same_bush_once() {
     let (mut h, pos) = Harness::berry_patch(2);
-    h.send(0, Harvest { pos });
-    h.send(1, Harvest { pos });
+    h.send(0, Interact { pos, slot: 0 });
+    h.send(1, Interact { pos, slot: 0 });
     h.pump(2);
     assert_eq!(h.drops().len(), 1);
     for client in 0..2 {
@@ -854,7 +864,7 @@ fn two_players_harvest_same_bush_once() {
 #[test]
 fn harvested_map_persists() {
     let (mut h, pos) = Harness::berry_patch(1);
-    h.send(0, Harvest { pos });
+    h.send(0, Interact { pos, slot: 0 });
     h.pump(2);
     let h = h.restart();
     let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
@@ -870,7 +880,7 @@ fn harvested_map_persists() {
 #[test]
 fn hourly_bush_refresh_respects_harvest() {
     let (mut h, pos) = Harness::berry_patch(1);
-    h.send(0, Harvest { pos });
+    h.send(0, Interact { pos, slot: 0 });
     h.pump(2);
     let other = BlockPos(pos.0 + IVec3::X);
     let green = h.content.blocks.id("base:berry-bush-blueberry").unwrap();

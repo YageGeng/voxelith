@@ -6,7 +6,7 @@ use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, ChunkPos, ChunkStorage, Content,
     WorldBorder,
 };
-use voxelith_light::{BlockSource, LightTables, SkyLight};
+use voxelith_light::{BlockSource, LightTables, WorldLight};
 use voxelith_mesh::{ColumnTints, MeshBlock, MeshInput, MeshOverlay, UvRect};
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
@@ -31,7 +31,7 @@ fn main() {
     let center = BlockPos(world.spawn_point().floor().as_ivec3()).chunk();
     let mut terrain = Terrain::default();
     // Match production attenuation and covered-face rules for every block.
-    let mut sky = SkyLight::new(LightTables::from(&registry));
+    let mut sky = WorldLight::new(LightTables::from(&registry));
     for z in -1..=1 {
         for x in -1..=1 {
             let col = center.0.xz() + IVec2::new(x, z);
@@ -64,6 +64,8 @@ fn main() {
                     }))
                     .tint(def.tint)
                     .uvs([tile; 6])
+                    // Generated terrain has no per-box overrides.
+                    .frames([0; 6]).parts(vec![None; def.shape.boxes().len()].into())
                     .build()
             })
         })

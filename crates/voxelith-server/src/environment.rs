@@ -20,7 +20,7 @@ use voxelith_worldgen::{
 
 use crate::{
     ChunkMap, Interest, WorldClock, harvest::BlueberryBush,
-    world::ColumnResults,
+    terrain::TerrainWriter, world::ColumnResults,
 };
 
 /// The loader and hourly workers share regional history and resolved block IDs.
@@ -45,6 +45,8 @@ impl Simulation {
         layers: &mut ColumnResults,
         column: IVec2,
         time: GameTime,
+        retained: [bool; CHUNK_LAYERS as usize],
+        changed: &mut Vec<BlockPos>,
     ) -> Option<Arc<ColumnEnvironment>> {
         let snapshot =
             layers.each_ref().map(|layer| layer.as_ref()?.as_ref().ok());
@@ -56,9 +58,20 @@ impl Simulation {
             snapshot.map(|chunk| chunk.expect("complete column")),
             time,
         );
-        for (i, layer) in layers.iter_mut().enumerate() {
-            if let Some(Ok(chunk)) = layer {
-                update.apply(i, chunk);
+        for (i, ((pos, layer), live)) in ChunkPos::column_layers(column)
+            .zip(layers)
+            .zip(retained)
+            .enumerate()
+        {
+            // A sibling snapshot contributes to the scan but cannot commit any changes.
+            if !live && let Some(Ok(chunk)) = layer {
+                // Settle cross-layer attachments after publication, never on a partial snapshot.
+                changed.extend(
+                    update
+                        .apply(i, chunk)
+                        .into_iter()
+                        .map(|(index, _)| pos.block(index)),
+                );
             }
         }
         Some(update.potentials)
@@ -329,29 +342,37 @@ impl Environment {
     pub fn hourly(
         mut env: ResMut<'_, Self>,
         clock: Res<'_, WorldClock>,
-        mut chunks: ResMut<'_, ChunkMap>,
-        clients: Query<'_, '_, (Entity, &Interest)>,
+        mut terrain: TerrainWriter<'_, '_>,
         mut batches: MessageWriter<'_, ToClients<BlockBatch>>,
     ) {
-        env.schedule(clock.time(), &chunks);
+        env.schedule(clock.time(), &terrain.chunks);
         let Self { running, cache, .. } = &mut *env;
         running.retain(|&column, task| {
             let Some(update) = check_ready(task) else {
                 return true;
             };
             for (layer, pos) in ChunkPos::column_layers(column).enumerate() {
-                let Some(chunk) = chunks.0.get_mut(&pos) else {
+                let Some(chunk) = terrain.chunks.0.get_mut(&pos) else {
                     continue;
                 };
                 let changes = update.apply(layer, chunk);
                 if changes.is_empty() {
                     continue;
                 }
+                // Only accepted deltas can disturb support, including in the next layer.
+                for &(index, block) in &changes {
+                    terrain.settle_above(pos.block(index), block);
+                }
                 let message = BlockBatch {
                     chunk: pos,
                     changes,
                 };
-                Interest::broadcast(&clients, &mut batches, pos, message);
+                Interest::broadcast(
+                    &terrain.clients,
+                    &mut batches,
+                    pos,
+                    message,
+                );
             }
             cache.insert(column, update.potentials);
             false
@@ -563,8 +584,15 @@ mod tests {
                 .0
                 .extend(ChunkPos::column_layers(column).zip(layers.clone()));
         }
+        let content =
+            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
         let mut app = App::new();
+        app.insert_resource(crate::fire::Fires::try_from(&content).unwrap())
+            .insert_resource(crate::world::Registry(Arc::new(content)));
         app.add_plugins(MinimalPlugins)
+            // Hourly commits now use the same resources as live edits.
+            .add_message::<ToClients<voxelith_protocol::BlockChanged>>()
+            .add_message::<crate::DropSpawn>()
             .insert_resource(chunks)
             .insert_resource(env)
             .insert_resource(

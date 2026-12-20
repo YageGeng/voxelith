@@ -25,7 +25,7 @@ use serde::{
 use thiserror::Error;
 use typed_builder::TypedBuilder;
 
-use crate::{BlockShape, Face};
+use crate::{Face, shape::ShapeFile};
 
 #[derive(Debug, Error)]
 pub enum ContentError {
@@ -96,12 +96,17 @@ pub enum RenderLayer {
     Opaque,
     Cutout,
     Translucent,
-    // Only validated fluid definitions can bind the shared animation strip.
+    // Only the fluid flag selects this layer.
     #[serde(skip)]
     Fluid,
 }
 
 impl RenderLayer {
+    /// Share one blended atlas and material while retaining separate fluid geometry.
+    pub const fn blended(self) -> bool {
+        matches!(self, Self::Fluid | Self::Translucent)
+    }
+
     /// Visit every possible mesh slot when retiring a chunk.
     pub const ALL: [Self; 4] =
         [Self::Opaque, Self::Cutout, Self::Translucent, Self::Fluid];
@@ -122,7 +127,19 @@ struct Block {
     code: String,
     solid: bool,
     #[serde(default)]
-    shape: BlockShape,
+    shape: ShapeFile,
+    // Alternate visual states may have no inventory representation.
+    #[serde(default)]
+    no_item: bool,
+    // A flat inventory sprite can differ from every placed face.
+    #[builder(default)]
+    item_texture: Option<String>,
+    #[serde(default)]
+    needs_support: bool,
+    #[serde(default)]
+    light_emission: LightLevel,
+    #[builder(default)]
+    fuel_hours: Option<FuelHours>,
     #[serde(default)]
     replaceable: bool,
     #[serde(default)]
@@ -131,7 +148,7 @@ struct Block {
     fluid: bool,
     // Only omitted opacity follows the shape and render layer defaults.
     #[builder(default)]
-    light_opacity: Option<u8>,
+    light_opacity: Option<LightLevel>,
     #[serde(default)]
     random_rotation: bool,
     #[builder(default)]
@@ -207,17 +224,109 @@ struct Tint {
     faces: Option<Vec<FaceSelector>>,
 }
 
+/// Validate fuel at the JSON boundary for both blocks and standalone items.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(try_from = "f32")]
+struct FuelHours(f32);
+
+impl TryFrom<f32> for FuelHours {
+    type Error = &'static str;
+
+    /// Reject invalid durations before they can enter the burn clock.
+    fn try_from(hours: f32) -> Result<Self, Self::Error> {
+        if hours.is_finite() && hours > 0. {
+            Ok(Self(hours))
+        } else {
+            Err("expected positive finite fuel hours")
+        }
+    }
+}
+
+/// Both emission and attenuation must fit in one nibble.
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(try_from = "u8")]
+struct LightLevel(u8);
+
+impl TryFrom<u8> for LightLevel {
+    type Error = &'static str;
+
+    /// Keep invalid levels out of the packed lighting tables.
+    fn try_from(level: u8) -> Result<Self, Self::Error> {
+        if level <= 15 {
+            Ok(Self(level))
+        } else {
+            Err("expected 0..=15")
+        }
+    }
+}
+
+/// Only the pack schema accepts unresolved names.
 #[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum TextureName {
+    Static(String),
+    Strip { strip: String },
+}
+
+/// A resolved PNG and its validated animation layout.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TextureRef {
+    Static(PathBuf),
+    Strip { path: PathBuf, frames: u8 },
+}
+
+impl Default for TextureRef {
+    /// Built-in air reserves six empty face references.
+    fn default() -> Self {
+        Self::Static(PathBuf::new())
+    }
+}
+
+impl AsRef<Path> for TextureRef {
+    /// Pass either kind of reference to image readers.
+    fn as_ref(&self) -> &Path {
+        self.path()
+    }
+}
+
+impl TextureRef {
+    pub const FRAME_SECONDS: f32 = 0.1;
+
+    /// Return the underlying path independently of frame layout.
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Static(path) | Self::Strip { path, .. } => path,
+        }
+    }
+
+    /// Static tiles use zero to skip animation in the vertex stream.
+    pub fn frames(&self) -> u8 {
+        match self {
+            Self::Static(_) => 0,
+            Self::Strip { frames, .. } => *frames,
+        }
+    }
+}
+
+#[derive(Deserialize, TypedBuilder)]
 #[serde(deny_unknown_fields)]
 struct Textures {
-    all: Option<String>,
-    sides: Option<String>,
-    up: Option<String>,
-    down: Option<String>,
-    north: Option<String>,
-    south: Option<String>,
-    east: Option<String>,
-    west: Option<String>,
+    #[builder(default)]
+    all: Option<TextureName>,
+    #[builder(default)]
+    sides: Option<TextureName>,
+    #[builder(default)]
+    up: Option<TextureName>,
+    #[builder(default)]
+    down: Option<TextureName>,
+    #[builder(default)]
+    north: Option<TextureName>,
+    #[builder(default)]
+    south: Option<TextureName>,
+    #[builder(default)]
+    east: Option<TextureName>,
+    #[builder(default)]
+    west: Option<TextureName>,
 }
 
 /// Retain pack identity across colormap discovery and block resolution.
@@ -235,13 +344,11 @@ struct ContentLoader {
     colormaps: Vec<Colormap>,
     #[builder(default)]
     blocks: Vec<PendingBlock>,
-    #[builder(default)]
-    fluid_texture: Option<(PathBuf, String)>,
 }
 
 /// Borrow the source and pack namespace while resolving a single definition.
 struct BlockFile<'a> {
-    loader: &'a mut ContentLoader,
+    loader: &'a ContentLoader,
     pack: &'a PackLoader,
     file: &'a Path,
 }
@@ -452,25 +559,6 @@ impl Content {
 }
 
 impl BlockFile<'_> {
-    /// Resolve opacity independently of the dedicated fluid rendering layer.
-    fn light_opacity(&self, block: &Block) -> Result<u8, ContentError> {
-        let opacity = block.light_opacity.unwrap_or_else(|| {
-            if block.render == RenderLayer::Opaque && block.shape.is_full() {
-                15
-            } else {
-                0
-            }
-        });
-        if opacity > 15 {
-            return Err(ContentError::Invalid {
-                file: self.file.to_owned(),
-                path: "light_opacity".into(),
-                reason: format!("expected 0..=15, got {opacity}"),
-            });
-        }
-        Ok(opacity)
-    }
-
     /// Resolve local or cross-pack tint names once before meshing.
     fn tint(&self, tint: Tint) -> Result<BlockTint, ContentError> {
         let code = if tint.colormap.contains(':') {
@@ -511,67 +599,175 @@ impl BlockFile<'_> {
         })
     }
 
-    /// Require a single animation strip across every pack and fallback key.
-    fn check_strip(
-        &mut self,
+    /// Resolve each strip independently, including overrides on individual boxes.
+    fn texture(
+        &self,
+        texture: &TextureName,
         key: &str,
-        name: &str,
-    ) -> Result<(), ContentError> {
-        let root = &self.pack.root;
-        let (owner, expected) = self
-            .loader
-            .fluid_texture
-            .get_or_insert_with(|| (root.clone(), name.to_owned()));
-        if owner != root || expected != name {
-            return Err(ContentError::Invalid {
-                file: self.file.to_owned(),
-                path: format!("textures.{key}"),
-                reason: format!(
-                    "all fluids must use {expected} from {}, got {name} from {}",
-                    owner.display(),
-                    root.display()
-                ),
-            });
-        }
-        Ok(())
-    }
-
-    /// Report the affected face separately from a missing PNG or assignment.
-    fn textures(
-        &mut self,
-        block: &Block,
-    ) -> Result<[PathBuf; 6], ContentError> {
-        let mut textures: [PathBuf; 6] = Default::default();
-        for (face, path) in Face::ALL.into_iter().zip(&mut textures) {
-            let missing = |texture| ContentError::MissingTexture {
+        face: Option<Face>,
+    ) -> Result<TextureRef, ContentError> {
+        let name = match texture {
+            TextureName::Static(name) | TextureName::Strip { strip: name } => {
+                name
+            },
+        };
+        let path = self.pack.texture(name).ok_or_else(|| match face {
+            Some(face) => ContentError::MissingTexture {
                 file: self.file.to_owned(),
                 face,
-                texture,
+                texture: Some(name.to_string()),
+            },
+            None => ContentError::invalid(
+                self.file,
+                key,
+                format!("missing texture {name}"),
+            ),
+        })?;
+        if matches!(texture, TextureName::Static(_)) {
+            return Ok(TextureRef::Static(path));
+        }
+        // Read the PNG header without decoding the frames on headless servers.
+        let (width, height) =
+            image::image_dimensions(&path).map_err(|error| {
+                ContentError::invalid(
+                    self.file,
+                    key,
+                    format!("{name}: {error}"),
+                )
+            })?;
+        if !width.is_power_of_two()
+            || height == 0
+            || !height.is_multiple_of(width)
+        {
+            return Err(ContentError::invalid(
+                self.file,
+                key,
+                format!(
+                    "expected square power-of-two frames in {name}, got {width}x{height}"
+                ),
+            ));
+        }
+        let frames = u8::try_from(height / width).map_err(|_overflow| {
+            ContentError::invalid(
+                self.file,
+                key,
+                format!("more than 255 frames in {name}"),
+            )
+        })?;
+        Ok(TextureRef::Strip { path, frames })
+    }
+
+    /// Resolve explicit faces first, reading each selected fallback strip only once.
+    fn textures(
+        &self,
+        names: &Textures,
+    ) -> Result<[TextureRef; 6], ContentError> {
+        let mut textures: [TextureRef; 6] = Default::default();
+        let mut all = None;
+        let mut sides = None;
+        for (face, slot) in Face::ALL.into_iter().zip(&mut textures) {
+            let (key, explicit) = match face {
+                Face::Up => ("textures.up", &names.up),
+                Face::Down => ("textures.down", &names.down),
+                Face::North => ("textures.north", &names.north),
+                Face::South => ("textures.south", &names.south),
+                Face::East => ("textures.east", &names.east),
+                Face::West => ("textures.west", &names.west),
             };
-            let (key, name) =
-                block.textures.for_face(face).ok_or_else(|| missing(None))?;
-            let image = self
-                .pack
-                .texture(name)
-                .ok_or_else(|| missing(Some(name.into())))?;
-            if block.fluid {
-                self.check_strip(key, name)?;
+            if let Some(name) = explicit {
+                *slot = self.texture(name, key, Some(face))?;
+                continue;
             }
-            *path = image;
+            // Keep unused defaults lazy so a fully overridden name needs no PNG.
+            let (key, name, cached) = match (&names.sides, face) {
+                (
+                    Some(name),
+                    Face::North | Face::South | Face::East | Face::West,
+                ) => ("textures.sides", name, &mut sides),
+                _ => {
+                    let name = names.all.as_ref().ok_or_else(|| {
+                        ContentError::MissingTexture {
+                            file: self.file.to_owned(),
+                            face,
+                            texture: None,
+                        }
+                    })?;
+                    ("textures.all", name, &mut all)
+                },
+            };
+            *slot = match cached {
+                Some(existing) => TextureRef::clone(existing),
+                None => {
+                    cached.insert(self.texture(name, key, Some(face))?).clone()
+                },
+            };
         }
         Ok(textures)
     }
 
     /// Publish a definition only when all its file-local references are valid.
-    fn resolve(&mut self) -> Result<PendingBlock, ContentError> {
+    fn resolve(&self) -> Result<PendingBlock, ContentError> {
         let mut block: Block = PackLoader::read_json(self.file)?;
         let code = format!("{}:{}", self.pack.id, block.code);
-        let light_opacity = self.light_opacity(&block)?;
+        // Only omitted attenuation follows the shape and layer defaults.
+        let light_opacity = block.light_opacity.map_or_else(
+            || {
+                if block.render == RenderLayer::Opaque
+                    && block.shape.shape.is_full()
+                {
+                    15
+                } else {
+                    0
+                }
+            },
+            |level| level.0,
+        );
+        // Ignition tools must never become valid mining tools.
+        if block.tool == Some(ToolKind::Firestarter) {
+            return Err(ContentError::invalid(
+                self.file,
+                "tool",
+                "firestarter cannot mine blocks",
+            ));
+        }
         // Resolve semantic references before looking for face PNGs.
         let tint = block.tint.take().map(|t| self.tint(t)).transpose()?;
         let overlay =
             block.overlay.take().map(|o| self.overlay(o)).transpose()?;
-        let textures = self.textures(&block)?;
+        let textures = self.textures(&block.textures)?;
+        // Resolve the sprite in its source pack before block items are linked.
+        let item_texture = block
+            .item_texture
+            .map(|name| {
+                self.pack.texture(&name).ok_or_else(|| {
+                    ContentError::invalid(
+                        self.file,
+                        "item_texture",
+                        format!("missing texture {name}"),
+                    )
+                })
+            })
+            .transpose()?;
+        // Keep names out of the runtime part table, preserving the shape's order.
+        let ShapeFile {
+            shape,
+            textures: parts,
+        } = block.shape;
+        let part_textures = parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| {
+                part.as_ref()
+                    .map(|texture| {
+                        self.texture(
+                            texture,
+                            &format!("shape.boxes[{index}].texture"),
+                            None,
+                        )
+                    })
+                    .transpose()
+            })
+            .collect::<Result<_, _>>()?;
         // A required tier must identify the tool that unlocks this block.
         if block.tier > 0 && block.tool.is_none() {
             return Err(ContentError::invalid(
@@ -594,7 +790,12 @@ impl BlockFile<'_> {
             .tier(block.tier)
             .code(code)
             .solid(block.solid)
-            .shape(block.shape)
+            .shape(shape)
+            .part_textures(part_textures)
+            .no_item(block.no_item)
+            .item_texture(item_texture)
+            .light_emission(block.light_emission.0)
+            .needs_support(block.needs_support)
             .replaceable(block.replaceable)
             // Keep fluid rendering independent of collision and light opacity.
             .render(if block.fluid {
@@ -609,34 +810,13 @@ impl BlockFile<'_> {
             .textures(textures)
             .tint(tint)
             .build();
-        Ok(PendingBlock {
-            def,
-            file: self.file.to_owned(),
-            drops: block.drops,
-        })
-    }
-}
-
-impl Textures {
-    /// Explicit faces override horizontal sides, then the universal fallback.
-    fn for_face(&self, face: Face) -> Option<(&'static str, &str)> {
-        // Retain the selected JSON key for diagnostics on shared fluid faces.
-        let (key, texture) = match face {
-            Face::Up => ("up", &self.up),
-            Face::Down => ("down", &self.down),
-            Face::North => ("north", &self.north),
-            Face::South => ("south", &self.south),
-            Face::East => ("east", &self.east),
-            Face::West => ("west", &self.west),
-        };
-        texture
-            .as_deref()
-            .map(|name| (key, name))
-            .or_else(|| match face {
-                Face::Up | Face::Down => None,
-                _ => self.sides.as_deref().map(|name| ("sides", name)),
-            })
-            .or_else(|| self.all.as_deref().map(|name| ("all", name)))
+        // Fuel belongs to the pending inventory item, never to the placed block.
+        Ok(PendingBlock::builder()
+            .def(def)
+            .file(self.file.to_owned())
+            .drops(block.drops)
+            .fuel_hours(block.fuel_hours)
+            .build())
     }
 }
 

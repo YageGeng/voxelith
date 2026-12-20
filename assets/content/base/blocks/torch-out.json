@@ -1,0 +1,11 @@
+{
+  "code": "torch-out",
+  "hardness": 0,
+  "needs_support": true,
+  "light_emission": 0,
+  "solid": false,
+  "render": "cutout",
+  "shape": {"boxes": [[7, 0, 7, 9, 10, 9]]},
+  "item_texture": "item/torch_out",
+  "textures": {"all": "block/torch_out"}
+}

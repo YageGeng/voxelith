@@ -40,6 +40,8 @@ impl DeathScreen {
             DamageCause::Fall => "摔落",
             DamageCause::Drowning => "溺水",
             DamageCause::Starvation => "饥饿",
+            // Display the same cause for every lethal burn.
+            DamageCause::Fire => "烧伤",
         };
         commands.spawn((
             Self,
@@ -115,6 +117,27 @@ mod tests {
     use bevy::window::{CursorGrabMode, CursorOptions};
     use voxelith_core::Vitals;
     use voxelith_protocol::{PlayerName, ReplicatedVitals};
+
+    /// Present the replicated burn cause using the same label as other lethal hits.
+    #[test]
+    fn fire_death_shows_burns() {
+        let mut session = Harness::new();
+        let mut dead = Vitals::fresh();
+        dead.health = 0.;
+        dead.dead = Some(DamageCause::Fire);
+        session
+            .0
+            .world_mut()
+            .spawn((PlayerName("Player".into()), ReplicatedVitals(dead)));
+        session.0.update();
+        let world = session.0.world_mut();
+        assert!(
+            world
+                .query::<&Text>()
+                .iter(world)
+                .any(|text| text.0 == "烧伤")
+        );
+    }
 
     /// Only an owner death may interrupt gameplay, even with another player present.
     #[test]
