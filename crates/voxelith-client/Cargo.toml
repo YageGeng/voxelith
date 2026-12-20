@@ -37,6 +37,7 @@ bevy = { workspace = true, features = [
 bevy_replicon = { workspace = true }
 
 # Infrastructure
+bytemuck = { workspace = true }
 clap = { workspace = true }
 # Sample visual particle positions independently of world generation.
 fastrand = { workspace = true }

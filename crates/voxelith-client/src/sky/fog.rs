@@ -4,10 +4,11 @@ use voxelith_core::{BlockPos, CHUNK_SIZE};
 use super::{Body, Lightmap, SkyColors, SkyLayer, SkyState, SkyView};
 use crate::{chunks::TerrainQuery, player::Motion};
 
-#[derive(Debug, PartialEq)]
-struct FogRange {
-    start: f32,
-    end: f32,
+/// One linear interval feeds both standard materials and the atmosphere buffer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct FogRange {
+    pub(super) start: f32,
+    pub(super) end: f32,
 }
 
 impl FogRange {
@@ -38,7 +39,7 @@ impl FogRange {
 }
 
 impl From<FogRange> for FogFalloff {
-    /// Keep both air and water on Bevy's linear fog path.
+    /// Share the linear range with the dome buffer and standard materials.
     fn from(range: FogRange) -> Self {
         Self::Linear {
             start: range.start,
@@ -106,14 +107,14 @@ impl SkyEye {
         eye.seconds = (eye.seconds + rate * time.delta_secs()).clamp(0., 30.);
     }
 
-    /// Publish a shared horizon color for the dome, background and terrain.
+    /// Apply standard fog and forward the same horizon and range to the dome and terrain.
     pub(super) fn apply(
         bounds: Res<'_, crate::chunks::WorldBounds>,
         view: SkyView<'_>,
         lightmap: Res<'_, Lightmap>,
         mut camera: Single<'_, '_, &mut DistanceFog, With<Camera3d>>,
         clear: ResMut<'_, ClearColor>,
-    ) {
+    ) -> (Vec3, FogRange) {
         let SkyView { climate, sky, eye } = view;
         let (color, range) = if eye.underwater {
             let vision = eye.vision();
@@ -134,6 +135,7 @@ impl SkyEye {
         clear
             .map_unchanged(|clear| &mut clear.0)
             .set_if_neq(camera.color);
+        (color, range)
     }
 }
 
@@ -193,6 +195,8 @@ mod tests {
                 .init_resource::<Assets<Image>>()
                 .init_resource::<Assets<Mesh>>()
                 .init_resource::<Assets<CelestialMaterial>>()
+                // The dome and terrain now read the same fixed-size storage buffer.
+                .init_resource::<Assets<bevy::render::storage::ShaderBuffer>>()
                 .init_resource::<Assets<SkyMaterial>>()
                 .insert_state(ClientState::Playing)
                 .add_systems(OnEnter(ClientState::Playing), Motion::spawn)

@@ -7,7 +7,10 @@ mod fog;
 
 use std::time::Duration;
 
-use bevy::{asset::embedded_asset, ecs::system::SystemParam, prelude::*};
+use bevy::{
+    asset::embedded_asset, ecs::system::SystemParam, prelude::*,
+    shader::load_shader_library,
+};
 
 use crate::{
     ClientSet,
@@ -16,6 +19,7 @@ use crate::{
     player::Motion,
 };
 use celestial::{Body, Celestial, CelestialMaterial};
+pub(crate) use dome::Atmosphere;
 use dome::SkyMaterial;
 // Expose immersion for systems that run after the fog boundary update.
 pub(crate) use fog::SkyEye;
@@ -40,7 +44,13 @@ pub struct SkyPlugin;
 impl Plugin for SkyPlugin {
     /// Install the background once per session and follow the rebased camera.
     fn build(&self, app: &mut App) {
-        // Register the shader before MaterialPlugin can request it asynchronously.
+        #[expect(
+            clippy::mem_forget,
+            reason = "Bevy intentionally retains the shader handle for the lifetime of both pipelines"
+        )]
+        {
+            load_shader_library!(app, "atmosphere.wesl");
+        }
         embedded_asset!(app, "dome.wesl");
         embedded_asset!(app, "celestial.wesl");
         embedded_asset!(app, "clouds.wesl");
@@ -81,6 +91,8 @@ impl Plugin for SkyViewPlugin {
     /// Share the eye, body and dome ordering with camera-only sessions.
     fn build(&self, app: &mut App) {
         app.init_resource::<ClearColor>()
+            // Terrain installation may also initialize this handle in headless sessions.
+            .init_resource::<Atmosphere>()
             .init_resource::<SkyEye>()
             .add_systems(
                 OnEnter(ClientState::Playing),
@@ -91,8 +103,9 @@ impl Plugin for SkyViewPlugin {
                 // Publish the eye state before any unfogged sky layer reads it.
                 (
                     SkyEye::update,
-                    (SkyEye::apply, Celestial::update),
-                    SkyMaterial::update,
+                    Celestial::update,
+                    // Pass this frame's fog directly to the dome after orienting the sun.
+                    SkyEye::apply.pipe(SkyMaterial::update),
                 )
                     .chain()
                     .after(Motion::follow)

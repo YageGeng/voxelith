@@ -1,12 +1,14 @@
 use bevy::{
     asset::{AssetPath, embedded_path},
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
+    render::{render_resource::AsBindGroup, storage::ShaderBuffer},
     shader::ShaderRef,
 };
+
+use bytemuck::{Pod, Zeroable};
 use typed_builder::TypedBuilder;
 
-use super::{SkyEye, SkyState, celestial::Celestial};
+use super::{SkyView, celestial::Celestial, fog::FogRange};
 
 struct SunriseGlow {
     color: Vec3,
@@ -42,17 +44,32 @@ impl SunriseGlow {
 /// The dome bypasses PBR lighting and fog, with display-space gradient endpoints.
 #[derive(Asset, AsBindGroup, Clone, TypePath)]
 pub(super) struct SkyMaterial {
-    #[uniform(0)]
-    gradient: DomeUniform,
+    // The binding stays fixed as weather, twilight and water visibility change.
+    #[storage(102, read_only)]
+    atmosphere: Handle<ShaderBuffer>,
 }
 
-/// Upload all changing endpoints and twilight parameters in one aligned buffer.
-#[derive(ShaderType, Clone, TypedBuilder, PartialEq)]
-struct DomeUniform {
-    sky: Vec3,
-    horizon: Vec3,
+/// Mirror the four storage rows in atmosphere.wesl without implicit vec3 padding.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Pod, Zeroable, TypedBuilder)]
+struct AtmosphereData {
+    sky: Vec4,
+    horizon: Vec4,
     glow: Vec4,
-    azimuth: Vec2,
+    // The horizontal sun direction and linear fog interval share the last row.
+    direction_range: Vec4,
+}
+
+/// One storage allocation supplies the dome and all terrain material variants.
+#[derive(Resource)]
+pub(crate) struct Atmosphere(pub Handle<ShaderBuffer>);
+
+impl FromWorld for Atmosphere {
+    /// Allocate four aligned rows once, before either material is created.
+    fn from_world(world: &mut World) -> Self {
+        let mut buffers = world.resource_mut::<Assets<ShaderBuffer>>();
+        Self(buffers.add(ShaderBuffer::from(vec![AtmosphereData::zeroed()])))
+    }
 }
 
 impl Material for SkyMaterial {
@@ -74,41 +91,41 @@ impl SkyMaterial {
         mut commands: Commands<'_, '_>,
         mut meshes: ResMut<'_, Assets<Mesh>>,
         mut materials: ResMut<'_, Assets<Self>>,
+        atmosphere: Res<'_, Atmosphere>,
     ) {
         let sphere = Sphere::new(Self::RADIUS)
             .mesh()
             .uv(64, 32)
             .with_inverted_winding()
             .expect("indexed sphere triangles");
-        let initial = DomeUniform::builder()
-            .sky(Vec3::ZERO)
-            .horizon(Vec3::ZERO)
-            .glow(Vec4::ZERO)
-            .azimuth(Vec2::ZERO)
-            .build();
         commands.spawn((
             Mesh3d(meshes.add(sphere)),
-            MeshMaterial3d(materials.add(Self { gradient: initial })),
+            MeshMaterial3d(materials.add(Self {
+                atmosphere: atmosphere.0.clone(),
+            })),
         ));
     }
 
-    /// Read the actual camera fog so terrain, clear color and horizon cannot drift apart.
+    /// Use the fog decision directly so the shader needs no camera falloff conversion.
     pub(super) fn update(
-        camera: Single<'_, '_, (&Transform, &DistanceFog), With<Camera3d>>,
+        In((horizon, range)): In<(Vec3, FogRange)>,
+        camera: Single<'_, '_, &Transform, With<Camera3d>>,
         mut dome: Single<
             '_,
             '_,
-            (&mut Transform, &MeshMaterial3d<Self>),
-            Without<Camera3d>,
+            &mut Transform,
+            (With<MeshMaterial3d<Self>>, Without<Camera3d>),
         >,
-        mut materials: ResMut<'_, Assets<Self>>,
-        sky: Res<'_, SkyState>,
+        (atmosphere, mut buffers): (
+            Res<'_, Atmosphere>,
+            ResMut<'_, Assets<ShaderBuffer>>,
+        ),
+        view: SkyView<'_>,
         sun: Res<'_, Celestial>,
-        eye: Res<'_, SkyEye>,
     ) {
-        let (view, fog) = *camera;
-        dome.0.translation = view.translation;
-        let horizon = fog.color.to_srgba().to_vec3();
+        // Use the same eye and sky sample as the camera's fog calculation.
+        let SkyView { eye, sky, .. } = view;
+        dome.translation = camera.translation;
         // Flatten both gradient endpoints and suppress twilight through the water surface.
         let (zenith, glow) = if eye.underwater {
             (horizon, Vec4::ZERO)
@@ -118,24 +135,32 @@ impl SkyMaterial {
             let glow = SunriseGlow::at(angle);
             (sky.colors.sky, glow.color.extend(glow.alpha))
         };
-        let next = DomeUniform::builder()
-            .sky(zenith)
-            .horizon(horizon)
+        let azimuth = if glow.w > 0. {
+            (sun.direction.xz().normalize_or_zero() * 256.).round() / 256.
+        } else {
+            Vec2::ZERO
+        };
+        let next = AtmosphereData::builder()
+            .sky(zenith.extend(0.))
+            .horizon(horizon.extend(0.))
             .glow(glow)
-            .azimuth(if glow.w > 0. {
-                (sun.direction.xz().normalize_or_zero() * 256.).round() / 256.
-            } else {
-                Vec2::ZERO
-            })
+            .direction_range(Vec4::new(
+                azimuth.x,
+                azimuth.y,
+                range.start,
+                range.end,
+            ))
             .build();
-        // Keep both the asset and its store unchanged within the current fog bucket.
-        let handle = &dome.1.0;
-        let current = materials.get(handle).expect("installed dome material");
-        if current.gradient != next {
-            materials
+        let handle = &atmosphere.0;
+        let current = buffers.get(handle).expect("installed atmosphere");
+        if current.cast_slice::<AtmosphereData>() != Some(&[next]) {
+            // Only notify the renderer when a color bucket or the continuous range changes.
+            buffers
                 .get_mut(handle)
-                .expect("installed dome material")
-                .gradient = next;
+                .expect("installed atmosphere")
+                .cast_slice_mut::<AtmosphereData>()
+                .expect("CPU atmosphere")
+                .copy_from_slice(&[next]);
         }
     }
 }
@@ -143,7 +168,10 @@ impl SkyMaterial {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{sky::SkyLayer, tests::Harness};
+    use crate::{
+        sky::{SkyLayer, SkyState},
+        tests::Harness,
+    };
     use voxelith_climate::SunPosition;
 
     /// Pin each reference stop and the interpolation across the morning band.
@@ -170,27 +198,36 @@ mod tests {
 
     impl Harness {
         /// Look up the dome bound to the scene rather than inspecting an unused asset.
-        fn dome(&mut self) -> &DomeUniform {
+        fn dome(&mut self) -> AtmosphereData {
             let world = self.0.world_mut();
             let handle = world
                 .query::<&MeshMaterial3d<SkyMaterial>>()
                 .single(world)
                 .unwrap();
-            &world
+            let material = world
                 .resource::<Assets<SkyMaterial>>()
                 .get(&handle.0)
+                .unwrap();
+            assert_eq!(material.atmosphere, world.resource::<Atmosphere>().0);
+            let [data] = world
+                .resource::<Assets<ShaderBuffer>>()
+                .get(&material.atmosphere)
                 .unwrap()
-                .gradient
+                .cast_slice::<AtmosphereData>()
+                .unwrap()
+                .try_into()
+                .unwrap();
+            data
         }
     }
 
-    /// Avoid dirtying the material store for adaptation below a single color step.
+    /// Avoid uploading sub-bucket changes while the minimum water range applies.
     #[test]
     fn underwater_dome_changes_only_at_bucket_boundaries() {
         let mut view = Harness::view();
         view.frame(1.8, 0);
         let changed = |world: &World| {
-            world.resource_ref::<Assets<SkyMaterial>>().last_changed()
+            world.resource_ref::<Assets<ShaderBuffer>>().last_changed()
         };
         let initial = changed(view.0.world());
         // Apply the sub-bucket step through the harness clock.
@@ -204,7 +241,44 @@ mod tests {
         assert_ne!(changed(view.0.world()), initial);
     }
 
-    /// Check the uploaded horizon uniform against both other background paths.
+    /// A changing range must update the shared rows without touching either material store.
+    #[test]
+    fn fog_range_updates_only_the_shared_buffer() {
+        use crate::{
+            ClientContent, TerrainMaterial, atlas::Atlas, render::Terrain,
+        };
+
+        let mut view = Harness::view();
+        view.frame(2., 0);
+        // Install the real terrain passes alongside the fixture's fixed sun.
+        let atlas = Atlas::from(&view.0.world().resource::<ClientContent>().0)
+            .pack()
+            .unwrap();
+        view.0.init_resource::<Assets<TerrainMaterial>>();
+        Terrain::install(&mut view.0, atlas);
+        let changes = |world: &World| {
+            (
+                world.resource_ref::<Assets<SkyMaterial>>().last_changed(),
+                world
+                    .resource_ref::<Assets<TerrainMaterial>>()
+                    .last_changed(),
+            )
+        };
+        let initial = changes(view.0.world());
+        for (height, seconds, range) in [
+            (2., 0, Vec2::new(172.8, 192.)),
+            (1.8, 0, Vec2::new(-8., 24.)),
+            (1.8, 5, Vec2::new(-8., 57.6)),
+            (1.8, 25, Vec2::new(-8., 96.)),
+            (2., 0, Vec2::new(172.8, 192.)),
+        ] {
+            view.frame(height, seconds);
+            assert!(view.dome().direction_range.zw().abs_diff_eq(range, 1e-5));
+            assert_eq!(changes(view.0.world()), initial);
+        }
+    }
+
+    /// Check the uploaded horizon row against both other background paths.
     #[test]
     fn fog_and_dome_horizon_share_color() {
         let mut view = Harness::view();
@@ -221,8 +295,21 @@ mod tests {
                     view.0.world().resource::<ClearColor>().0,
                     fog.color
                 );
+                // Verify both endpoints and the sunward direction in the actual GPU layout.
                 let dome = view.dome();
-                assert_eq!(fog.color.to_srgba().to_vec3(), dome.horizon);
+                assert_eq!(
+                    dome.sky.truncate(),
+                    view.0.world().resource::<SkyState>().colors.sky
+                );
+                assert_eq!(
+                    fog.color.to_srgba().to_vec3(),
+                    dome.horizon.truncate()
+                );
+                assert_eq!(dome.glow.w, SunriseGlow::at(degrees).alpha);
+                assert_eq!(
+                    dome.direction_range.xy() != Vec2::ZERO,
+                    dome.glow.w > 0.
+                );
             }
         }
     }
@@ -246,7 +333,7 @@ mod tests {
             );
             assert_eq!(world.resource::<ClearColor>().0, fog.color);
             let dome = view.dome();
-            assert_eq!(dome.horizon, fog.color.to_srgba().to_vec3());
+            assert_eq!(dome.horizon.truncate(), fog.color.to_srgba().to_vec3());
             if expected == Visibility::Hidden {
                 assert_eq!(dome.sky, dome.horizon);
                 assert_eq!(dome.glow, Vec4::ZERO);

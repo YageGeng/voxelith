@@ -1,7 +1,7 @@
 use super::origin::{ChunkEntity, RenderOrigin};
 use crate::{
     atlas::{AtlasLayout, PackedAtlas},
-    sky::Lightmap,
+    sky::{Atmosphere, Lightmap},
 };
 use bevy::{
     asset::{AssetPath, RenderAssetUsages, embedded_path},
@@ -33,6 +33,9 @@ pub struct TerrainLight {
     // Store stride and animation rate together to align the binding.
     #[uniform(101)]
     animation: Vec4,
+    // Match the dome binding so both shaders can import the same storage declaration.
+    #[storage(102, read_only)]
+    atmosphere: Handle<ShaderBuffer>,
 }
 
 impl MaterialExtension for TerrainLight {
@@ -94,6 +97,12 @@ impl Terrain {
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
             .add(ShaderBuffer::from(table));
+        // CPU-only sessions can install terrain without the sky presentation plugin.
+        let atmosphere = app
+            .world_mut()
+            .get_resource_or_init::<Atmosphere>()
+            .0
+            .clone();
         let mut images = app.world_mut().resource_mut::<Assets<Image>>();
         let atlases = [terrain, translucent].map(|image| {
             let size = image.size().as_vec2();
@@ -113,6 +122,7 @@ impl Terrain {
                 base: Self::material(&texture.0, mode),
                 extension: TerrainLight {
                     lightmap: lightmap.clone(),
+                    atmosphere: atmosphere.clone(),
                     animation: Vec4::new(
                         layout.stride(layer),
                         TextureRef::FRAME_SECONDS.recip(),
@@ -172,6 +182,8 @@ impl Terrain {
             base_color_texture: Some(texture.clone()),
             alpha_mode,
             unlit: true,
+            // The terrain shader already blends toward the directional sky color.
+            fog_enabled: false,
             double_sided,
             // The water top face only points upward, so from underwater we see
             // its back face and back-face culling would remove the surface.
@@ -264,6 +276,22 @@ mod tests {
                 .unwrap()
                 .try_into()
                 .unwrap()
+        }
+    }
+
+    /// All terrain, fluid and item passes use the dome buffer instead of double fogging.
+    #[test]
+    fn terrain_materials_share_directional_fog() {
+        let Harness(app, _peer) = Harness::bundled(None);
+        let world = app.world();
+        let materials = world.resource::<Assets<TerrainMaterial>>();
+        for handle in &world.resource::<Terrain>().materials {
+            let material = materials.get(handle).unwrap();
+            assert!(!material.base.fog_enabled);
+            assert_eq!(
+                material.extension.atmosphere,
+                world.resource::<Atmosphere>().0
+            );
         }
     }
 

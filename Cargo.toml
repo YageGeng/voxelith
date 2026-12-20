@@ -84,6 +84,8 @@ serde_path_to_error = "0.1"
 
 # Infrastructure
 async-channel = "2"
+# Derive checked byte layouts for shared GPU buffers.
+bytemuck = { version = "1", features = ["derive"] }
 clap = { version = "4", features = ["derive"] }
 # Sample visual particle positions independently of world generation.
 fastrand = "2"

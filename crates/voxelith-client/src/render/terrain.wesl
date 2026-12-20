@@ -1,12 +1,13 @@
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_functions,
-    mesh_view_bindings::globals,
+    mesh_view_bindings::{globals, view},
     view_transformations::position_world_to_clip,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
 };
 import super::lightmap::shade;
+import super::super::sky::atmosphere::{dome, sky_color};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(101)
 var<uniform> animation: vec4<f32>;
@@ -47,7 +48,7 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) position: vec3<f3
     return out;
 }
 
-/// Animate the atlas before Bevy samples the material and applies alpha and fog.
+/// Animate the atlas before alpha testing and fog toward the corresponding sky ray.
 @fragment
 fn fragment(in: TerrainVaryings, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var surface: VertexOutput;
@@ -65,6 +66,15 @@ fn fragment(in: TerrainVaryings, @builtin(front_facing) is_front: bool) -> Fragm
     }
     let input = pbr_input_from_standard_material(surface, is_front);
     let color = alpha_discard(input.material.flags, input.material.alpha_cutoff, input.material.base_color);
-    let shaded = shade(color, in.light);
+    var shaded = shade(color, in.light);
+    // Skip the gradient for nearby surfaces and preserve water and sprite alpha.
+    let offset = in.world_position.xyz - view.world_position.xyz;
+    let radius = length(offset);
+    // The first pair holds the sun direction used by sky_color.
+    let range = dome.direction_range.zw;
+    if (radius > range.x) {
+        let fog = saturate((radius - range.x) / (range.y - range.x));
+        shaded = vec4(mix(shaded.rgb, sky_color(offset / radius), fog), shaded.a);
+    }
     return FragmentOutput(main_pass_post_lighting_processing(input, shaded));
 }
