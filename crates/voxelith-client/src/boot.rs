@@ -1,20 +1,18 @@
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc};
 
-use bevy::{
-    app::OnAppExitSystems, asset::RenderAssetUsages, image::ImageSampler,
-    prelude::*, text::LineBreak,
-};
+use crate::session::SessionResources;
+use bevy::{asset::RenderAssetUsages, image::ImageSampler, prelude::*};
 use bevy_replicon::prelude::{ClientState as ConnectionState, RepliconPlugins};
 use voxelith_core::{CHUNK_LAYERS, Content};
 use voxelith_mesh::clouds::CloudDensity;
 use voxelith_protocol::{
-    Hello, LocalClientPlugin, LocalEndpoint, LocalTransport, PROTOCOL_VERSION,
+    Hello, LocalClient, LocalClientPlugin, LocalEndpoint, PROTOCOL_VERSION,
     ProtocolPlugin, Rejected, Welcome,
 };
-use voxelith_server::{ServerConfig, ServerHandle};
 
 use crate::{
-    Cli, ClientContent, ClientInventory,
+    AppState, Cli, ClientContent, ClientInventory, ClientState, Failure,
+    SessionPlugin, SessionRequest, Settings,
     atlas::{Atlas, AtlasLayout, PackedAtlas},
     chunks::WorldBounds,
     climate::{ClientClimate, ClientClock},
@@ -23,14 +21,6 @@ use crate::{
     player::Motion,
     render::{MeshQueue, Terrain},
 };
-
-#[derive(States, Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
-pub enum ClientState {
-    #[default]
-    Connecting,
-    Playing,
-    Failed,
-}
 
 /// The base pack supplies both the sky sprites and the cloud mesher's density field.
 #[derive(Resource)]
@@ -87,122 +77,71 @@ impl Environment {
     }
 }
 
-#[derive(Resource, Default)]
-pub struct ServerThread(Option<ServerHandle>);
-
-impl ServerThread {
-    /// Detect a dead worker even if its transport never finishes connecting.
-    fn watch(
-        server: Res<'_, Self>,
-        mut transitions: MessageReader<
-            '_,
-            '_,
-            StateTransitionEvent<ConnectionState>,
-        >,
-        mut commands: Commands<'_, '_>,
-        mut next: ResMut<'_, NextState<ClientState>>,
-    ) {
-        // Replicon starts disconnected. Only a later transition ends the session.
-        let disconnected = transitions.read().any(|event| {
-            event.exited.is_some()
-                && event.entered == Some(ConnectionState::Disconnected)
-        });
-        let reason = if server.0.as_ref().is_some_and(ServerHandle::is_finished)
-        {
-            "Local server stopped"
-        } else if disconnected {
-            "Server stopped or disconnected"
-        } else {
-            return;
-        };
-        commands.insert_resource(Failure(reason.into()));
-        next.set(ClientState::Failed);
-    }
-
-    /// Take the handle once after window and application exit messages are sent.
-    pub fn shutdown(mut server: ResMut<'_, Self>) {
-        if let Some(handle) = server.0.take()
-            && let Err(err) = handle.shutdown(Duration::from_secs(10))
-        {
-            tracing::error!("local server shutdown failed: {err}");
-        }
-    }
+/// Keep the original pack and atlas across negotiations with different ID orders.
+/// Environment and Cracks retain their own shared GPU handles alongside this resource.
+#[derive(Resource)]
+pub struct ClientAssets {
+    local: Content,
+    atlas: AtlasLayout,
 }
 
 #[derive(Resource)]
-struct Handshake {
-    local: Content,
-    atlas: AtlasLayout,
-    hello: Hello,
-}
+pub(crate) struct Handshake(pub Hello);
 
-/// Manage session state and shutdown independently of who owns the server.
-pub struct SessionPlugin;
-
-impl Plugin for SessionPlugin {
-    /// Keep initialization failures and normal exits on the same shutdown path.
-    fn build(&self, app: &mut App) {
-        app.init_state::<ClientState>()
-            .init_resource::<ServerThread>()
-            .add_systems(OnEnter(ClientState::Failed), Failure::show)
-            .add_systems(
-                Update,
-                Failure::exit.run_if(in_state(ClientState::Failed)),
-            )
-            .add_systems(
-                Last,
-                ServerThread::shutdown
-                    .in_set(OnAppExitSystems)
-                    .run_if(on_message::<AppExit>),
-            );
-    }
-}
+/// Preserve asset errors for later attempts without ever opening an invalid save.
+#[derive(Resource)]
+pub(crate) struct AssetError(pub String);
 
 pub struct BootPlugin(pub Cli);
 
 impl Plugin for BootPlugin {
-    /// Route local startup errors through the same lifecycle as connection failures.
+    /// Validate content once, then let the menu and CLI share session entry.
     fn build(&self, app: &mut App) {
-        app.add_plugins(SessionPlugin);
-        if let Err(reason) = self.0.connect(app) {
-            app.insert_resource(Failure(reason));
+        app.add_plugins(SessionPlugin)
+            .insert_resource(self.0.clone());
+        let failed = if let Err(reason) = self.0.load_assets(app) {
+            app.insert_resource(AssetError(reason));
+            true
+        } else {
+            false
+        };
+        if let Some(dir) = self.0.world.clone() {
+            // Existing directories are open-only, even if their header disappears before startup.
+            let creation = matches!(dir.try_exists(), Ok(false)).then(|| {
+                voxelith_server::WorldCreation::for_directory(&dir, self.0.seed)
+            });
+            app.insert_resource(SessionRequest { dir, creation });
+        }
+        if failed || self.0.world.is_some() {
             app.world_mut()
-                .resource_mut::<NextState<ClientState>>()
-                .set(ClientState::Failed);
+                .resource_mut::<NextState<AppState>>()
+                .set(AppState::Session);
         }
     }
 }
 
 impl Cli {
-    /// Validate local assets before opening the save and connecting the apps.
-    fn connect(&self, app: &mut App) -> Result<(), String> {
-        // Preserve recipes and items for negotiation and prediction.
+    /// Keep a launch-only override out of the preferences saved by F11 and menus.
+    pub(crate) fn hello(&self, settings: &Settings) -> Hello {
+        Hello {
+            protocol_version: PROTOCOL_VERSION,
+            player_name: self.name.clone(),
+            view_radius: self.view_radius.unwrap_or(settings.view_distance),
+        }
+    }
+
+    /// Load both the terrain and sky before opening any save.
+    fn load_assets(&self, app: &mut App) -> Result<(), String> {
         let local = Content::load(&self.content).map_err(|e| e.to_string())?;
+        let image = Atlas::from(&local).pack()?;
         Cracks::install(app, &self.content)?;
-        // Validate the same content root for terrain and sky before opening a save.
-        let session = ClientSession::new(
-            local,
-            Hello {
-                protocol_version: PROTOCOL_VERSION,
-                player_name: self.name.clone(),
-                view_radius: self.view_radius,
-            },
-        )?;
         let environment = Environment::load(
             &self.content,
             &mut app.world_mut().resource_mut::<Assets<Image>>(),
         )?;
-        app.insert_resource(environment);
-        let config = ServerConfig::builder()
-            .world_dir(self.world.clone())
-            .content_root(self.content.clone())
-            .seed(self.seed)
-            .build();
-        let (server, client) = LocalTransport::pair();
-        let handle =
-            ServerHandle::spawn(config, server).map_err(|e| e.to_string())?;
-        app.insert_resource(ServerThread(Some(handle)));
-        session.connect(app, client);
+        let atlas = Terrain::install(app, image);
+        app.insert_resource(environment)
+            .insert_resource(ClientAssets { local, atlas });
         Ok(())
     }
 }
@@ -229,38 +168,44 @@ impl ClientSession {
     /// Attach an endpoint after installing SessionPlugin and the material stores.
     pub fn connect(self, app: &mut App, client: LocalEndpoint) {
         let atlas = Terrain::install(app, self.image);
-        app.add_plugins((
-            RepliconPlugins,
-            ProtocolPlugin,
-            LocalClientPlugin(client),
-        ))
-        .insert_resource(Handshake {
+        // External peers use the same admission and teardown as integrated servers.
+        app.insert_resource(ClientAssets {
             local: self.local,
             atlas,
-            hello: self.hello,
         })
-        .add_systems(OnEnter(ConnectionState::Connected), Handshake::greet)
-        .add_systems(
-            Update,
-            // Keep an explicit handshake rejection ahead of generic transport loss.
-            (
-                Handshake::receive.run_if(in_state(ClientState::Connecting)),
-                ServerThread::watch.run_if(not(resource_exists::<Failure>)),
-            )
-                .chain(),
-        );
+        .insert_resource(Handshake(self.hello))
+        .insert_resource(LocalClient::from(client));
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Session);
     }
 }
 
 impl Handshake {
+    /// Register Replicon and its message readers only once across reconnects.
+    pub(crate) fn install(app: &mut App) {
+        app.session_cleanup::<Self>()
+            .session_cleanup::<crate::interaction::ClientFire>()
+            .session_cleanup::<crate::interaction::RipeBush>()
+            .add_plugins((RepliconPlugins, ProtocolPlugin, LocalClientPlugin));
+        app.add_systems(OnEnter(ConnectionState::Connected), Self::greet)
+            .add_systems(
+                Update,
+                Self::receive
+                    .run_if(in_state(ClientState::Connecting))
+                    .run_if(resource_exists::<Self>),
+            );
+    }
+
     /// Queue one greeting once Replicon has an active transport.
     fn greet(session: Res<'_, Self>, mut outgoing: MessageWriter<'_, Hello>) {
-        outgoing.write(session.hello.clone());
+        outgoing.write(session.0.clone());
     }
 
     /// Resolve the server's IDs before publishing either registry or worker tables.
     fn accept(
         &self,
+        assets: &ClientAssets,
         welcome: &Welcome,
         commands: &mut Commands<'_, '_>,
     ) -> Result<(), String> {
@@ -269,7 +214,7 @@ impl Handshake {
             welcome.view_radius
         );
         // Deserialization rejects invalid calendars before admission.
-        let content = self
+        let content = assets
             .local
             .reordered(&welcome.block_codes, &welcome.item_codes)
             .map_err(|e| e.to_string())?;
@@ -294,11 +239,11 @@ impl Handshake {
             .map_err(|e| e.to_string())?;
         commands.insert_resource(crate::interaction::ClientFire(fire));
         // Bind both prediction and drop geometry to the same negotiated IDs.
-        let tables = Arc::new(self.atlas.tables(&content.blocks));
+        let tables = Arc::new(assets.atlas.tables(&content.blocks));
         commands.insert_resource(ItemVisuals::new(
             &content,
             fire.pit,
-            &self.atlas,
+            &assets.atlas,
             &tables,
         ));
         commands.insert_resource(
@@ -320,7 +265,7 @@ impl Handshake {
         commands.insert_resource(ClientClimate::from(welcome));
         // Public replicas carry names, so retain the local identity past the handshake.
         commands.insert_resource(crate::vitals::LocalVitals {
-            name: self.hello.player_name.clone(),
+            name: self.0.player_name.clone(),
             meters: None,
         });
         commands.insert_resource(motion);
@@ -332,9 +277,10 @@ impl Handshake {
     }
 
     /// Prioritize explicit rejections and leave the handshake exactly once.
-    fn receive(
+    pub(crate) fn receive(
         mut commands: Commands<'_, '_>,
         session: Res<'_, Self>,
+        assets: Res<'_, ClientAssets>,
         mut welcomes: MessageReader<'_, '_, Welcome>,
         mut rejections: MessageReader<'_, '_, Rejected>,
         mut next: ResMut<'_, NextState<ClientState>>,
@@ -342,7 +288,7 @@ impl Handshake {
         let result = if let Some(rejected) = rejections.read().next() {
             Err(rejected.reason.clone())
         } else if let Some(welcome) = welcomes.read().next() {
-            session.accept(welcome, &mut commands)
+            session.accept(&assets, welcome, &mut commands)
         } else {
             return;
         };
@@ -357,65 +303,38 @@ impl Handshake {
     }
 }
 
-#[derive(Resource)]
-pub struct Failure(pub String);
-
-impl Failure {
-    /// Render errors independently of terrain assets and the gameplay camera.
-    fn show(
-        mut commands: Commands<'_, '_>,
-        error: Res<'_, Self>,
-        previous: Option<Res<'_, PreviousState<ClientState>>>,
-    ) {
-        // Retain the startup diagnosis when the world was never entered.
-        let heading = if previous
-            .is_some_and(|state| *state.get() == ClientState::Playing)
-        {
-            "World session failed"
-        } else {
-            "Failed to enter world"
-        };
-        tracing::error!("client session failed: {}", error.0);
-        commands.spawn(Camera2d);
-        commands.spawn((
-            Node {
-                width: percent(100),
-                height: percent(100),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                padding: UiRect::all(px(32)),
-                ..default()
-            },
-            BackgroundColor(Color::srgb(0.06, 0.08, 0.12)),
-            children![(
-                Text::new(format!(
-                    "{heading}\n\n{}\n\nPress Esc to exit",
-                    error.0
-                )),
-                TextLayout::new(Justify::Center, LineBreak::WordOrCharacter),
-                Node {
-                    max_width: percent(100),
-                    ..default()
-                },
-            )],
-        ));
-    }
-
-    /// Use the same exit path for failure dismissal and window close.
-    fn exit(
-        keys: Res<'_, ButtonInput<KeyCode>>,
-        mut exit: MessageWriter<'_, AppExit>,
-    ) {
-        if keys.just_pressed(KeyCode::Escape) {
-            exit.write(AppExit::Success);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::Harness;
+    use crate::{DataDir, tests::Harness};
+
+    /// A later save must retain the disk radius even after an overridden greeting.
+    #[test]
+    fn cli_view_radius_overrides_without_saving() {
+        use clap::Parser;
+        let root = tempfile::tempdir().unwrap();
+        let cli = Cli::parse_from([
+            "voxelith",
+            "--view-radius",
+            "12",
+            "--data-dir",
+            root.path().to_str().unwrap(),
+        ]);
+        let data = DataDir::from(&cli);
+        assert_eq!(data.0, root.path());
+        let path = data.settings();
+        Settings::builder()
+            .view_distance(6)
+            .build()
+            .save(&path)
+            .unwrap();
+        let mut settings = Settings::load(&path);
+        assert_eq!(cli.hello(&settings).view_radius, 12);
+        settings.fullscreen = true;
+        settings.save(&path).unwrap();
+        let normal = Cli::parse_from(["voxelith"]);
+        assert_eq!(normal.hello(&Settings::load(&path)).view_radius, 6);
+    }
 
     /// Show the missing codes and prevent any mesh work with mismatched IDs.
     #[test]
@@ -429,14 +348,7 @@ mod tests {
             world.resource::<State<ClientState>>().get(),
             &ClientState::Failed
         );
-        assert!(
-            world
-                .query::<&Text>()
-                .single(world)
-                .unwrap()
-                .0
-                .contains("x:missing")
-        );
+        assert!(world.resource::<Failure>().0.contains("x:missing"));
         assert!(!world.contains_resource::<ClientContent>());
         assert!(!world.contains_resource::<MeshQueue>());
     }

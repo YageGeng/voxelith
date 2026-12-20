@@ -106,7 +106,7 @@ fn invalid_edits_rejected() {
 fn border_edit_rejected() {
     let mut h = Harness::bounded(2);
     let mut pos = Harness::target(h.spawn);
-    pos.0.x = h.save.0.border;
+    pos.0.x = h.received::<Welcome>(0)[0].border;
     h.equip(0, BlockId(1));
     assert!(
         h.server

@@ -145,9 +145,8 @@ impl Session {
             if saved.game_mode.is_some() {
                 commands.entity(player).insert(ModeOverride);
             }
-            // Clamp once so the welcome matches the lifetime of this subscription.
-            let view_radius =
-                hello.view_radius.min(admission.config.view_radius).max(1);
+            // The initial subscription and later view requests share the same limit.
+            let view_radius = admission.config.clamp_radius(hello.view_radius);
             commands.entity(client).insert((
                 Self {
                     player,

@@ -143,8 +143,8 @@ impl SkyEye {
 mod tests {
     use super::*;
     use crate::{
-        ClientContent,
-        boot::{ClientState, Environment},
+        ClientContent, ClientState,
+        boot::Environment,
         chunks::{ClientChunks, WorldBounds},
         climate::{ClientClimate, ClientClock},
         sky::{CelestialMaterial, SkyMaterial, SkyViewPlugin},
@@ -191,7 +191,7 @@ mod tests {
                     border: WorldBorder(welcome.border),
                 })
                 .insert_resource(Motion::from(welcome.pose))
-                .init_resource::<SkyState>()
+                .init_resource::<SkyState>().init_resource::<SkyEye>()
                 .init_resource::<Assets<Image>>()
                 .init_resource::<Assets<Mesh>>()
                 .init_resource::<Assets<CelestialMaterial>>()

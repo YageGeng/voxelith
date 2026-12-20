@@ -1,4 +1,5 @@
 //! Inventory layout, cursor ownership and translation of pointer input into shared actions.
+use crate::session::SessionResources;
 use crate::{interaction::Pointer, inventory::Actions};
 use bevy::{
     input::mouse::{AccumulatedMouseScroll, MouseScrollUnit},
@@ -9,8 +10,8 @@ use voxelith_core::{
     ClickButton, GameMode, Inventory, InventoryAction, ItemId, SlotRef,
 };
 
-use super::{Displayed, Slot};
-use crate::{ClientContent, ClientInventory, ClientState, hud::Hud};
+use super::{Displayed, Slot, UiFont};
+use crate::{ClientContent, ClientInventory, hud::Hud};
 
 /// The inventory owns the pointer until E or Escape returns it to the world.
 #[derive(Resource, Default)]
@@ -60,8 +61,9 @@ impl InventoryScreen {
     pub(crate) const KEY: KeyCode = KeyCode::KeyE;
 
     /// Skip pointer queries while gameplay owns the cursor.
-    pub(crate) fn is_open(screen: Res<'_, Self>) -> bool {
-        screen.open
+    pub(crate) fn is_open(screen: Option<Res<'_, Self>>) -> bool {
+        // Run conditions can be evaluated even while the session is absent.
+        screen.is_some_and(|screen| screen.open)
     }
 
     /// Switch both displays together so the reticle and duplicate hotbar never overlap the panel.
@@ -240,19 +242,6 @@ impl InventoryScreen {
         }
     }
 
-    /// Keep headings consistent with the HUD while separating each inventory region.
-    fn heading(parent: &mut ChildSpawnerCommands<'_>, label: &'static str) {
-        parent.spawn((
-            Text::new(label),
-            TextFont::from_font_size(14.),
-            TextColor(Slot::GOLD),
-            Node {
-                margin: UiRect::bottom(px(6)),
-                ..default()
-            },
-        ));
-    }
-
     /// Size wrapped rows from the cell width so UI scaling cannot shift the slot indices.
     fn grid(
         parent: &mut ChildSpawnerCommands<'_>,
@@ -281,11 +270,28 @@ impl InventoryScreen {
     }
 
     /// Build the three regions once and retain the same slots across open/close cycles.
-    fn sections(parent: &mut ChildSpawnerCommands<'_>, layout: &Inventory) {
+    fn sections(
+        parent: &mut ChildSpawnerCommands<'_>,
+        layout: &Inventory,
+        font: &UiFont,
+    ) {
+        // Share the tooltip font with the fixed labels and controls in this panel.
+        let heading = |parent: &mut ChildSpawnerCommands<'_>,
+                       label: &'static str| {
+            parent.spawn((
+                Text::new(label),
+                font.at(14.),
+                TextColor(Slot::GOLD),
+                Node {
+                    margin: UiRect::bottom(px(6)),
+                    ..default()
+                },
+            ));
+        };
         // Match the fixed arrays in core even when the negotiated inventory is empty.
         let columns = layout.hotbar.len() as u8;
         let craft = layout.craft.len() as u8;
-        Self::heading(parent, "CRAFTING");
+        heading(parent, "CRAFTING");
         parent.spawn(Node {
             align_items: AlignItems::Center,
             column_gap: px(16),
@@ -293,16 +299,17 @@ impl InventoryScreen {
             ..default()
         }).with_children(|row| {
             Self::grid(row, craft.isqrt(), craft, SlotRef::Craft);
-            row.spawn((Text::new(">"), TextFont::from_font_size(26.), TextColor(Slot::GOLD)));
+            row.spawn((Text::new(">"), font.at(26.), TextColor(Slot::GOLD)));
             Slot::Cell(SlotRef::CraftOutput).spawn(row).insert(RelativeCursorPosition::default());
             row.spawn((
                 Text::new("LMB       Take / place\nRMB       Split / put 1\nShift+LMB Quick move\n\nE / Esc   Close"),
-                TextFont::from_font_size(13.),
-                TextColor(Color::srgb(0.73, 0.81, 0.83)),
+                font.at(13.),
+                // Match secondary text in the world list.
+                TextColor(Slot::MUTED),
                 Node { margin: UiRect::left(px(12)), ..default() },
             ));
         });
-        Self::heading(parent, "BACKPACK");
+        heading(parent, "BACKPACK");
         Self::grid(
             parent,
             columns,
@@ -313,7 +320,7 @@ impl InventoryScreen {
             height: px(18),
             ..default()
         });
-        Self::heading(parent, "HOTBAR");
+        heading(parent, "HOTBAR");
         Self::grid(parent, columns, columns, SlotRef::Hotbar);
     }
 
@@ -323,13 +330,14 @@ impl InventoryScreen {
         content: Res<'_, ClientContent>,
         player: Res<'_, ClientInventory>,
         mut screen: ResMut<'_, Self>,
-        font: Res<'_, super::UiFont>,
+        font: Res<'_, UiFont>,
     ) {
         *screen = Self::default();
         commands
             .spawn((
                 Overlay,
-                DespawnOnExit(ClientState::Playing),
+                // Keep this root scoped to its world, including the saving screen.
+                DespawnOnExit(crate::AppState::Session),
                 Node {
                     display: Display::None,
                     width: percent(100),
@@ -338,7 +346,7 @@ impl InventoryScreen {
                     justify_content: JustifyContent::Center,
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.01, 0.02, 0.04, 0.48)),
+                BackgroundColor(Slot::OVERLAY.with_alpha(0.48)),
             ))
             .with_children(|root| {
                 root.spawn((
@@ -350,8 +358,8 @@ impl InventoryScreen {
                         border: UiRect::all(px(2)),
                         ..default()
                     },
-                    BorderColor::all(Color::srgb(0.38, 0.47, 0.5)),
-                    BackgroundColor(Color::srgba(0.105, 0.15, 0.18, 0.98)),
+                    BorderColor::all(Slot::EDGE),
+                    BackgroundColor(Slot::PANEL.with_alpha(0.98)),
                 ))
                 .with_children(|panel| {
                     panel
@@ -360,7 +368,7 @@ impl InventoryScreen {
                             ..default()
                         })
                         .with_children(|parent| {
-                            Self::sections(parent, &player.inventory)
+                            Self::sections(parent, &player.inventory, &font)
                         });
                     panel
                         .spawn((
@@ -398,7 +406,7 @@ impl InventoryScreen {
                         Tooltip::default(),
                         Visibility::Hidden,
                         Text::default(),
-                        // Food status lines share the embedded Chinese glyphs.
+                        // Food status lines use the same system fallback as the HUD.
                         font.at(15.),
                         BackgroundColor(Color::srgba(0.015, 0.03, 0.04, 0.96)),
                         Node {
@@ -421,7 +429,8 @@ impl Plugin for InventoryPlugin {
     /// Run inventory input after server corrections and before gameplay hotkeys and presentation.
     fn build(&self, app: &mut App) {
         use crate::{ClientSet, ClientState};
-        app.init_resource::<InventoryScreen>()
+        // The session initializes the panel before play begins.
+        app.session_resource::<InventoryScreen>()
             .add_systems(OnEnter(ClientState::Playing), InventoryScreen::spawn)
             .add_systems(
                 Update,
@@ -434,6 +443,7 @@ impl Plugin for InventoryPlugin {
                         .in_set(ClientSet::Input)
                         .run_if(InventoryScreen::is_open),
                     InventoryScreen::scroll_catalog
+                        .run_if(crate::Paused::active)
                         .in_set(ClientSet::Present)
                         .run_if(InventoryScreen::is_open),
                     InventoryScreen::follow

@@ -35,7 +35,7 @@ pub(crate) type SavedPlayer<'a> = (
 /// Freeze offsets with the cells so reloading an outstanding edit restores both.
 #[derive(Default, Clone)]
 struct Snapshots {
-    // Only changed instants need a metadata write. Failed writes return no acknowledgement.
+    // Every nonempty save refreshes the catalog timestamp, even at a frozen instant.
     time: Option<GameTime>,
     chunks: HashMap<ChunkPos, Arc<Chunk>>,
     players: HashMap<PathBuf, PlayerSave>,
@@ -113,7 +113,9 @@ impl FromWorld for SaveQueue {
 impl SaveQueue {
     /// Freeze the request time even if another batch delays dispatch.
     fn schedule(&mut self, time: GameTime) {
-        self.latest.time = (time != self.saved_time).then_some(time);
+        // Skip idle autosaves but timestamp player and chunk writes at unchanged game time.
+        self.latest.time = (time != self.saved_time || !self.latest.is_empty())
+            .then_some(time);
         self.ready = !self.latest.is_empty();
     }
 
@@ -199,7 +201,7 @@ impl SaveQueue {
         result
     }
 
-    /// Snapshot at the minute boundary without waiting for disk access.
+    /// Snapshot on pause or at the minute boundary without waiting for disk access.
     pub fn autosave(
         clock: Res<'_, WorldClock>,
         mut queue: ResMut<'_, Self>,
@@ -353,10 +355,9 @@ impl SaveQueue {
                 },
             }
         }
-        // Joining the previous writer may have left nothing to flush.
-        if !std::mem::take(&mut queue.ready) {
-            return captured;
-        }
+        // Closing a paused or never-admitted session is still a final save.
+        queue.latest.time = Some(clock.time());
+        queue.ready = false;
         let mut batch = queue.latest.clone();
         let result = batch.write(&queue.save, &queue.registry);
         queue.confirm(batch, &mut chunks);
@@ -409,7 +410,12 @@ mod tests {
             let config = crate::ServerConfig::builder()
                 .world_dir(dir.clone())
                 .content_root(BlockRegistry::BUNDLED_CONTENT.into())
-                .border(32)
+                .creation(Some(
+                    crate::WorldCreation::builder()
+                        .name(name.into())
+                        .border(32)
+                        .build(),
+                ))
                 .build();
             let (save, time) =
                 WorldSave::open_or_create(&config, &registry.blocks).unwrap();

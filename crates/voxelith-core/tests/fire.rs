@@ -120,7 +120,8 @@ fn chunk_fires_roundtrip() {
         chunk.set_edited(index, content.blocks.id(code).unwrap());
         chunk.fires.insert(index, state);
     }
-    assert_eq!(Chunk::SAVE_FORMAT, 7);
+    // The shared version includes the world catalog header.
+    assert_eq!(Chunk::SAVE_FORMAT, 8);
     let bytes = chunk.to_saved_bytes(content);
     let restored = Chunk::from_saved_bytes(&bytes, content).unwrap();
     assert_eq!(restored.fires, chunk.fires);

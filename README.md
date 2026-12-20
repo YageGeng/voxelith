@@ -2,31 +2,63 @@
 
 Voxelith 是用 Rust 和 Bevy 构建的体素游戏。单人世界按种子生成，昼夜、四季和天气随游戏时间变化。你可以徒步穿过丘陵和森林，游过湖泊，挖开土层寻找不同的岩石，也可以飞行和自由搭建。
 
-客户端在独立线程启动内置服务端。服务端生成地形、校验移动和编辑、保存世界，并通过进程内协议 v7 同步区块、背包、掉落物、生命体征和火塘状态。客户端负责输入、碰撞和渲染，先显示背包操作和挖掘进度，收到服务端确认后才显示方块变化。
+客户端在独立线程启动内置服务端。服务端生成地形、校验移动和编辑、保存世界，并通过进程内协议 v8 同步区块、背包、掉落物、生命体征和火塘状态。客户端负责输入、碰撞和渲染，先显示背包操作和挖掘进度，收到服务端确认后才显示方块变化。
 
 ## 运行
 
-在仓库根目录使用 Rust stable 运行，需要可用的图形桌面和显卡驱动。
+在仓库根目录使用 Rust stable 运行，需要可用的图形桌面和显卡驱动。游戏使用系统字体，显示中文需要安装支持中文的字体，例如 Noto Sans CJK SC。
 
 ```sh
-cargo run --release -p voxelith-client -- --world saves/demo
+cargo run --release -p voxelith-client
 ```
 
-首次运行会创建世界。再次使用同一路径和玩家名即可回到上次保存的位置。窗口提示加载失败时，按 Esc 退出。
+在主菜单点击“单人游戏”，世界列表按最后游玩时间从新到旧排列。
+
+- **新建**时可以填写名字和种子，种子留空就随机生成。选择生存或创造模式、死亡时掉落或保留物品，设置一天时长（10–120 分钟，默认 48 分钟）和每月天数（3–30 天，默认 9 天），点击“创建并进入”开始游戏。
+- **进入**已有世界时，双击世界名，或选中后点击“进入”。使用同一玩家名会恢复上次保存的位置和背包。
+- **重命名**只改显示名称，存档目录不变。**删除**需要确认，确认后会删除整个世界目录，无法撤销。标为“无法读取”的世界只能删除。
+
+游戏中按 Esc 打开暂停菜单，窗口失去焦点也会自动暂停。单人世界会停止计时，火塘、掉落物和自动保存也会暂停。点击“继续游戏”或再按 Esc 恢复。选择“保存并退出到主菜单”，等“正在保存…”消失后就会回到世界列表。
+
+### 命令行参数
+
+例如，直接创建或打开指定目录中的世界，可以运行以下命令。
+
+```sh
+cargo run --release -p voxelith-client -- --world saves/demo --seed 1
+```
 
 | 参数 | 默认值 | 用途 |
 | --- | --- | --- |
-| `--world <DIR>` | `saves/default` | 创建或打开世界目录 |
-| `--seed <i64>` | `0` | 决定新世界的地形和出生点，重开世界时沿用存档中的种子 |
+| `--data-dir <DIR>` | 系统数据目录下的 `voxelith/` | 指定[存档和设置](#存档)的根目录 |
+| `--world <DIR>` | 不指定，显示主菜单 | 跳过菜单，直接创建或打开指定路径，保存退出后回到主菜单的世界列表 |
+| `--seed <i64>` | `0` | 仅用于通过 `--world` 创建新世界。已有世界沿用存档中的种子 |
 | `--name <NAME>` | `Player` | 选择玩家存档，文件名只保留英文字母、数字、下划线和连字符 |
-| `--view-radius <N>` | `8` | 水平视距，以区块列为单位，内置服务端限制在 1 至 8 |
+| `--view-radius <N>` | 使用设置中的视距 | 仅本次运行覆盖进入世界时的水平视距，内置服务端限制在 1–16 列，命令行值不写回设置 |
 | `--content <DIR>` | 仓库的 `assets/content` | 指定包含各内容包的目录 |
+
+### 设置
+
+从主菜单或暂停菜单打开“设置”。视距在松开滑块后生效，其他设置即时生效。点击“完成”或按 Esc 会保存到数据目录的 `settings.json`，并返回打开设置的菜单。按 F11 切换全屏时会立即保存。
+
+| 设置 | 范围 | 默认值 |
+| --- | --- | --- |
+| 视距 | 2–16 列，每列宽 32 格 | 8 列 |
+| 视野角 | 30°–110° | 70° |
+| 亮度 | 0%–100% | 50% |
+| 全屏 | 开（无边框） / 关（窗口） | 关 |
+| 垂直同步 | 开 / 关 | 开 |
+| 界面缩放 | 75%–200%，每次调整 25 个百分点 | 100% |
+| 鼠标灵敏度 | 10%–200% | 100% |
+| 反转 Y 轴 | 开 / 关 | 关 |
 
 ## 操作
 
 | 输入 | 动作 |
 | --- | --- |
-| 首次单击左键或右键 / Esc | 锁定 / 释放光标。锁定时的点击不会编辑方块 |
+| 首次单击左键或右键 | 锁定光标，这次点击不会编辑方块 |
+| Esc | 打开暂停菜单或继续游戏。背包打开时先关闭背包，在菜单中返回上一页 |
+| F11 | 切换无边框全屏和窗口模式 |
 | 移动鼠标 | 转动视角 |
 | W、A、S、D | 前、左、后、右移动 |
 | 按住 Ctrl / 空格 | 步行时冲刺 / 跳跃 |
@@ -135,7 +167,7 @@ cargo run --release -p voxelith-client -- --world saves/demo
 
 ## 视角与光照
 
-垂直视场角为 70°。天空光穿过树叶和水时会逐渐减弱。平滑光照让屋檐下的地面从外向里逐渐变暗，环境光遮蔽（AO）让墙角和树干根部的阴影更明显。
+默认垂直视场角为 70°。天空光穿过树叶和水时会逐渐减弱。平滑光照让屋檐下的地面从外向里逐渐变暗，环境光遮蔽（AO）让墙角和树干根部的阴影更明显。
 
 燃烧的火塘发出 15 级方块光，插在地上的火把发出 14 级方块光。光向四周传播，每经过一格至少减弱 1 级。客户端分别计算天空光和方块光，再用 16×16 的光照贴图混合。封闭的洞穴里即使在白天也很暗，插上火把后，暖色的光会在岩壁上逐渐变暗，亮度随火光轻微闪动。
 
@@ -163,28 +195,32 @@ cargo run --release -p voxelith-client -- --world saves/demo
 
 ## 存档
 
+Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 更改。所有世界共用一份 `settings.json`。世界列表读取数据目录下的 `saves/<文件夹名>/`，新建时根据世界名生成文件夹名，重名时加编号。通过 `--world` 指定的目录如果在列表之外，再次打开时仍需指定路径。
+
 服务端每 60 秒自动保存。关闭窗口或在终端按一次 Ctrl+C 会触发最终保存。客户端最多等待服务端退出 10 秒。
 
 ```text
-saves/demo/
-├── world.json               世界格式版本、种子、水平边界、日历、当前时间、默认模式和死亡惩罚
-├── chunks/<x>_<y>_<z>.bin   区块编辑记录、蓝莓采摘年份、掉落物、火塘和火把状态、保存时间（调色板使用方块代码）
-└── players/<name>.json      玩家位置、朝向、生命体征、背包、快捷栏和个人模式设置
+~/.local/share/voxelith/
+├── settings.json                画面、显示和操作设置
+└── saves/<文件夹名>/
+    ├── world.json               格式版本、名称、最后游玩时间、种子、边界、日历、游戏时间、模式和死亡惩罚
+    ├── chunks/<x>_<y>_<z>.bin   区块编辑记录、蓝莓采摘年份、掉落物、火塘和火把状态、保存时间（调色板使用方块代码）
+    └── players/<name>.json      玩家位置、朝向、生命体征、背包、快捷栏和个人模式设置
 ```
 
-新世界的 `world.json` 示例（种子为 1）如下。
+`world.json` 中的 `name` 是显示名称，`last_played` 是每次保存时更新的 Unix 时间戳（秒）。下面是种子为 1 的新世界示例。
 
 ```json
-{"format_version": 7, "seed": 1, "border": 29999984, "calendar": {"minutes_per_day": 48.0, "days_per_month": 9}, "total_hours": 870.0, "game_mode": "survival", "death_penalty": "drop"}
+{"format_version": 8, "name": "松岭湖畔", "last_played": 1797756926, "seed": 1, "border": 29999984, "calendar": {"minutes_per_day": 48.0, "days_per_month": 9}, "total_hours": 870.0, "game_mode": "survival", "death_penalty": "drop"}
 ```
 
-**M3c1 只支持存档格式 7，无法打开旧版世界，也不提供存档迁移。** 请用新的 `--world` 目录创建世界，保留原存档。
+**当前只支持存档格式 8，无法打开格式 7 或更早的世界，也不提供存档迁移。** 请保留原存档，另建世界。
 
 `border` 指定 X 和 Z 轴上正负两个方向的边界，默认距原点 29,999,984 格。区块大小为 32×32×32，方块高度为 Y = 0–383，海平面为 Y = 160。没有存档的区块按需重新生成。自然积雪和湖面冻融不会单独产生区块存档，玩家铲雪和破冰的记录会随区块保存。
 
 重新加载区块时，服务端按经过的游戏时间补算燃料消耗、烤制进度和火把剩余时间，不补算这段时间的雨水影响。
 
-协议 v7 用 `Interact` 处理采摘和火塘的单次右键操作，用 `HoldUse` 处理持续点火和进食，分别取代 `Harvest` 和 `UseItem`。服务端通过 `FirePit` 同步燃料和架上食物，烧伤的伤害类型为 `Fire`。
+协议 v8 用 `Pause` 暂停或恢复单人世界。客户端用 `ViewDistance` 请求调整视距，服务端用 `ViewDistanceConfirmed` 回复实际视距。采摘和火塘的单次右键操作使用 `Interact`，持续点火和进食使用 `HoldUse`。服务端通过 `FirePit` 同步燃料和架上食物，烧伤的伤害类型为 `Fire`。
 
 ### 切换游戏模式
 
@@ -225,4 +261,4 @@ cargo run --release -p voxelith-worldgen --example map -- --seed 1 --x -2048 --z
 
 客户端使用双精度世界坐标和浮动渲染原点。方块纹理放大时使用最近邻采样，树叶镂空，水面半透明。天空颜色和地形亮度随时间和降水变化。尚未加入实时阴影、反射、闪电或风。
 
-设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)和 [M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)。
+设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)和 [U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)。

@@ -6,4 +6,6 @@ mod harness;
 mod items;
 mod light;
 mod render;
+mod session;
+mod settings;
 mod sky;

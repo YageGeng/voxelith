@@ -1,6 +1,7 @@
 //! Render replicated pickups using the terrain atlas, lightmap and floating origin.
 use std::{collections::HashMap, f32::consts::TAU};
 
+use crate::session::SessionResources;
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{BlockPos, Content, Face, ItemId, RenderLayer, TintSample};
 use voxelith_mesh::{ChunkMeshData, PackedTint, UvRect};
@@ -18,7 +19,9 @@ impl Plugin for ItemPlugin {
     /// Attach after lighting and animate after deferred mesh insertion, including on spawn.
     fn build(&self, app: &mut App) {
         // Replica positions are fixed for the lifetime of a server pit entity.
-        app.init_resource::<PitIndex>()
+        // Session entry installs the index before the first replicated pit.
+        app.session_resource::<PitIndex>()
+            .session_cleanup::<ItemVisuals>()
             .add_observer(PitIndex::add)
             .add_observer(PitIndex::remove)
             .add_systems(

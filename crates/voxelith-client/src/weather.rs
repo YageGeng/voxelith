@@ -15,8 +15,7 @@ use voxelith_core::{
 use voxelith_protocol::BlockChanged;
 
 use crate::{
-    ClientSet,
-    boot::ClientState,
+    ClientSet, ClientState,
     chunks::ClientChunks,
     climate::{Form, LocalWeather},
     player::Motion,
@@ -240,7 +239,8 @@ impl Precipitation {
             })),
             Visibility::Hidden,
             NoFrustumCulling,
-            DespawnOnExit(ClientState::Playing),
+            // Keep this root scoped to its world, including the saving screen.
+            DespawnOnExit(crate::AppState::Session),
         ));
     }
 

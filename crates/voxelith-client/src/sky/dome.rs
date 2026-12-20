@@ -99,6 +99,8 @@ impl SkyMaterial {
             .with_inverted_winding()
             .expect("indexed sphere triangles");
         commands.spawn((
+            // No scene geometry may survive a world switch.
+            DespawnOnExit(crate::AppState::Session),
             Mesh3d(meshes.add(sphere)),
             MeshMaterial3d(materials.add(Self {
                 atmosphere: atmosphere.0.clone(),

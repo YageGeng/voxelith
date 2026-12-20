@@ -1,0 +1,170 @@
+use super::harness::Harness;
+use bevy::{
+    input::mouse::AccumulatedMouseMotion,
+    prelude::*,
+    window::{
+        CursorGrabMode, CursorOptions, MonitorSelection, PresentMode,
+        PrimaryWindow, WindowMode,
+    },
+};
+use std::fs;
+use tempfile::tempdir;
+use voxelith_client::{DataDir, Motion, Settings};
+
+/// Persist every setting, creating the data directory on first use.
+#[test]
+fn settings_roundtrip() {
+    let root = tempdir().unwrap();
+    let data = DataDir(root.path().join("game"));
+    let settings = Settings::builder()
+        .view_distance(12)
+        .fov(84.)
+        .brightness(0.2)
+        .fullscreen(true)
+        .vsync(false)
+        .ui_scale(1.25)
+        .sensitivity(1.7)
+        .invert_y(true)
+        .build();
+    settings.save(&data.settings()).unwrap();
+    assert_eq!(Settings::load(&data.settings()), settings);
+    assert_eq!(data.saves(), root.path().join("game/saves"));
+    let window = settings.window();
+    assert_eq!(window.title, "Voxelith");
+    assert_eq!(
+        window.mode,
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    );
+    assert_eq!(window.present_mode, PresentMode::AutoNoVsync);
+}
+
+/// Recover from both absent and unreadable JSON without overwriting the file.
+#[test]
+fn settings_missing_file_defaults() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("settings.json");
+    assert_eq!(Settings::load(&path), Settings::default());
+    assert!(!path.exists());
+    fs::write(&path, "{").unwrap();
+    assert_eq!(Settings::load(&path), Settings::default());
+    assert_eq!(fs::read_to_string(path).unwrap(), "{");
+}
+
+/// Preserve valid siblings even if a different value fails deserialization.
+#[test]
+fn settings_clamp_and_fallback_per_field() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("settings.json");
+    fs::write(
+        &path,
+        r#"{"fov":500,"view_distance":99,"brightness":"x","vsync":false}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        Settings::load(&path),
+        Settings::builder()
+            .fov(110.)
+            .view_distance(16)
+            .vsync(false)
+            .build()
+    );
+    fs::write(&path, r#"{"view_distance":-1,"ui_scale":1.4,"sensitivity":0,"brightness":2,"invert_y":true}"#).unwrap();
+    assert_eq!(
+        Settings::load(&path),
+        Settings::builder()
+            .view_distance(2)
+            .ui_scale(1.5)
+            .sensitivity(0.1)
+            .brightness(1.)
+            .invert_y(true)
+            .build()
+    );
+}
+
+/// Check real mouse sampling and camera updates without recreating the session.
+#[test]
+fn fov_and_sensitivity_apply_live() {
+    let Harness(mut app, _peer) = Harness::new();
+    let world = app.world_mut();
+    world
+        .query::<&mut CursorOptions>()
+        .single_mut(world)
+        .unwrap()
+        .grab_mode = CursorGrabMode::Locked;
+    world.resource_mut::<AccumulatedMouseMotion>().delta = Vec2::splat(10.);
+    app.update();
+    let before = app.world().resource::<Motion>().pose;
+    assert!((before.yaw + 0.02).abs() < 1e-6);
+    assert!((before.pitch + 0.02).abs() < 1e-6);
+    app.insert_resource(
+        Settings::builder()
+            .fov(95.)
+            .sensitivity(2.)
+            .invert_y(true)
+            .build(),
+    );
+    app.update();
+    let world = app.world_mut();
+    let after = world.resource::<Motion>().pose;
+    assert!((after.yaw - before.yaw + 0.04).abs() < 1e-6);
+    assert!((after.pitch - before.pitch - 0.04).abs() < 1e-6);
+    let Projection::Perspective(camera) = world
+        .query_filtered::<&Projection, With<Camera3d>>()
+        .single(world)
+        .unwrap()
+    else {
+        panic!("expected perspective camera");
+    };
+    assert!((camera.fov - 95_f32.to_radians()).abs() < 1e-6);
+    // A live edit unrelated to FOV must leave the camera change tick untouched.
+    let mut projections =
+        world.query_filtered::<Ref<'_, Projection>, With<Camera3d>>();
+    let tick = projections.single(world).unwrap().last_changed();
+    world.resource_mut::<Settings>().invert_y = false;
+    app.update();
+    assert_eq!(
+        projections.single(app.world()).unwrap().last_changed(),
+        tick
+    );
+}
+
+/// Apply display changes even outside gameplay, and persist F11 immediately.
+#[test]
+fn ui_scale_applies() {
+    let root = tempdir().unwrap();
+    let data = DataDir(root.path().into());
+    let path = data.settings();
+    let Harness(mut app, _) = Harness::base();
+    app.insert_resource(data)
+        .init_resource::<ButtonInput<KeyCode>>();
+    let window = app
+        .world_mut()
+        .spawn((Window::default(), PrimaryWindow))
+        .id();
+    app.update();
+    app.insert_resource(
+        Settings::builder().ui_scale(1.75).vsync(false).build(),
+    );
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::F11);
+    app.update();
+    assert!((app.world().resource::<UiScale>().0 - 1.75).abs() < 1e-6);
+    let current = app.world().get::<Window>(window).unwrap();
+    assert_eq!(
+        current.mode,
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    );
+    assert_eq!(current.present_mode, PresentMode::AutoNoVsync);
+    assert!(Settings::load(&path).fullscreen);
+    // A second key press restores windowed mode and persists the reverse transition.
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    keys.reset_all();
+    keys.press(KeyCode::F11);
+    app.world_mut().resource_mut::<Settings>().vsync = true;
+    app.update();
+    let current = app.world().get::<Window>(window).unwrap();
+    assert_eq!(current.mode, WindowMode::Windowed);
+    assert_eq!(current.present_mode, PresentMode::AutoVsync);
+    assert_eq!(Settings::load(&path), *app.world().resource::<Settings>());
+}

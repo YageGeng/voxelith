@@ -9,7 +9,7 @@ use bevy::{
 use std::{path::Path, time::Duration};
 use voxelith_client::{
     ClientChunks, ClientSchedule, ClientSession, GameplayPlugin, SessionPlugin,
-    SkyCyclePlugin, TerrainMaterial,
+    SettingsPlugin, SkyCyclePlugin, TerrainMaterial,
 };
 use voxelith_climate::{CalendarConfig, GameTime, Latitude};
 use voxelith_core::{
@@ -65,15 +65,18 @@ impl Harness {
     /// Share the frame ordering and deterministic clock even without a renderer.
     pub(crate) fn base() -> Self {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, StatesPlugin, ClientSchedule))
-            .insert_resource(TimeUpdateStrategy::ManualDuration(
-                Duration::ZERO,
-            ));
+        app.add_plugins((
+            MinimalPlugins,
+            StatesPlugin,
+            ClientSchedule,
+            SettingsPlugin,
+        ))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         Self(app, None)
     }
 
-    /// Provide CPU asset stores in place of the window and GPU.
-    pub(crate) fn connect(local: Content) -> Self {
+    /// Share CPU asset stores and input with the real integrated server tests.
+    pub(crate) fn stores() -> App {
         let Self(mut app, _) = Self::base();
         // Publish real asset events for the shared lightmap and terrain materials.
         app.add_plugins(AssetPlugin::default())
@@ -83,15 +86,21 @@ impl Harness {
             .init_resource::<Assets<StandardMaterial>>()
             // The terrain store also owns blended water materials.
             .init_asset::<TerrainMaterial>()
-            .init_resource::<Assets<Font>>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<AccumulatedMouseScroll>()
             .init_resource::<AccumulatedMouseMotion>()
-            .add_plugins((SkyCyclePlugin, SessionPlugin));
+            .add_plugins(SkyCyclePlugin);
         // Pointer capture reads the same window and button state as the real client.
         app.init_resource::<ButtonInput<MouseButton>>();
         app.world_mut()
             .spawn((Window::default(), CursorOptions::default()));
+        app
+    }
+
+    /// Attach a controlled protocol peer in place of the integrated server.
+    pub(crate) fn connect(local: Content) -> Self {
+        let mut app = Self::stores();
+        app.add_plugins(SessionPlugin);
         let (server, client) = LocalTransport::pair();
         ClientSession::new(
             local,

@@ -6,8 +6,8 @@ use voxelith_core::{Aabb, BlockId, BlockPos, Content, GameMode, WorldBorder};
 use voxelith_protocol::{Correction, PlayerMove, PlayerPose};
 
 use crate::{
-    ChunkMap, PlayerInventory, PlayerVitals, WorldSave, session::Session,
-    world::Registry,
+    ChunkMap, PlayerInventory, PlayerVitals, WorldClock, WorldSave,
+    session::Session, world::Registry,
 };
 
 #[derive(SystemParam)]
@@ -97,7 +97,7 @@ impl Movement<'_> {
     /// Reset elapsed time even on rejection. Each sample gets at least one tick.
     pub fn receive(
         world: Movement<'_>,
-        time: Res<'_, Time<Fixed>>,
+        (time, clock): (Res<'_, Time<Fixed>>, Res<'_, WorldClock>),
         mut sessions: Query<'_, '_, &mut Session>,
         mut players: Query<
             '_,
@@ -106,7 +106,8 @@ impl Movement<'_> {
         >,
         mut messages: MovementMessages<'_, '_>,
     ) {
-        let now = time.elapsed();
+        // Pausing must not accumulate a movement allowance or age fall damage.
+        let now = clock.elapsed;
         for movement in messages.moves.read() {
             let ClientId::Client(client) = movement.client_id else {
                 continue;

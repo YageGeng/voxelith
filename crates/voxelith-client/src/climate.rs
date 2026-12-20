@@ -1,5 +1,6 @@
 //! Mirror the session clock and reconstruct local weather from streamed annual means.
 
+use crate::session::SessionResources;
 use bevy::{
     ecs::system::SystemParam, platform::collections::HashMap, prelude::*,
 };
@@ -15,8 +16,7 @@ use voxelith_mesh::{ColumnTints, PackedTint};
 use voxelith_protocol::{ChunkUnload, ColumnClimate, TimeSync, Welcome};
 
 use crate::{
-    ClientSet,
-    boot::ClientState,
+    ClientSet, ClientState,
     chunks::{ChunkChanges, ClientChunks},
     player::Motion,
 };
@@ -26,17 +26,21 @@ pub struct ClimatePlugin;
 impl Plugin for ClimatePlugin {
     /// Update the clock and evict grids before presentation samples the climate.
     fn build(&self, app: &mut App) {
-        app.init_resource::<LocalWeather>().add_systems(
-            Update,
-            (
-                ClientClock::update.in_set(ClientSet::Mirror),
-                // A newly streamed or evicted grid must affect every consumer this frame.
-                (ClientClimate::apply_messages, LocalWeather::update)
-                    .chain()
-                    .in_set(ClientSet::Climate),
-            )
-                .run_if(in_state(ClientState::Playing)),
-        );
+        // The session creates a fresh weather sample alongside the clock.
+        app.session_resource::<LocalWeather>()
+            .session_cleanup::<ClientClock>()
+            .session_cleanup::<ClientClimate>()
+            .add_systems(
+                Update,
+                (
+                    ClientClock::update.in_set(ClientSet::Mirror),
+                    // A newly streamed or evicted grid must affect every consumer this frame.
+                    (ClientClimate::apply_messages, LocalWeather::update)
+                        .chain()
+                        .in_set(ClientSet::Climate),
+                )
+                    .run_if(in_state(ClientState::Playing)),
+            );
     }
 }
 

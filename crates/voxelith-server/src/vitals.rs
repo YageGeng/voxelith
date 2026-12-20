@@ -9,8 +9,8 @@ use voxelith_protocol::{
 };
 
 use crate::{
-    DeathPenalty, DropSpawn, PlayerInventory, WorldSave, fire::Fires,
-    movement::Movement, session::Session,
+    DeathPenalty, DropSpawn, PlayerInventory, WorldClock, WorldSave,
+    fire::Fires, movement::Movement, session::Session,
 };
 
 /// Keep validated fall history private while exposing the core meters to gameplay.
@@ -103,7 +103,8 @@ impl PlayerVitals {
     pub(crate) fn tick(
         world: Movement<'_>,
         fires: Res<'_, Fires>,
-        time: Res<'_, Time<Fixed>>,
+        // Cooldowns use the same pause-aware instant as landing damage.
+        (time, clock): (Res<'_, Time<Fixed>>, Res<'_, WorldClock>),
         mut sessions: Query<'_, '_, (Entity, &mut Session)>,
         mut players: Query<
             '_,
@@ -136,7 +137,7 @@ impl PlayerVitals {
                 let hits = state.vitals.tick(
                     &VitalsInput::builder()
                         .dt(time.delta_secs())
-                        .now(time.elapsed_secs_f64())
+                        .now(clock.elapsed.as_secs_f64())
                         .sprinting(sprinting)
                         .eye_underwater(underwater)
                         .build(),
@@ -153,7 +154,7 @@ impl PlayerVitals {
                     // Keep contact damage with the other survival constants.
                     Vitals::FIRE_DAMAGE,
                     DamageCause::Fire,
-                    time.elapsed_secs_f64(),
+                    clock.elapsed.as_secs_f64(),
                 ) {
                     state.pending_hits.push(DamageCause::Fire);
                 }

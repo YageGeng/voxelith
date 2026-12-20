@@ -8,7 +8,12 @@ pub(crate) use inventory_screen::InventoryScreen;
 
 use std::collections::HashMap;
 
-use bevy::{prelude::*, ui::RelativeCursorPosition};
+use crate::session::SessionResources;
+use bevy::{
+    prelude::*,
+    text::{FontCx, FontSource},
+    ui::RelativeCursorPosition,
+};
 use death_screen::DeathScreen;
 pub(crate) use vitals::VitalBar;
 use voxelith_core::{FoodDef, ItemId, ItemStack, SlotRef};
@@ -18,29 +23,51 @@ use crate::{
     render::Terrain,
 };
 
-/// Keep the embedded CJK subset shared across the HUD and both screens.
+/// Share one system font stack across menus and gameplay, including user-entered names.
 #[derive(Resource)]
-pub(crate) struct UiFont(Handle<Font>);
+pub struct UiFont(FontSource);
 
 impl FromWorld for UiFont {
-    /// Register the subset once so tooltips and death prompts work without system fonts.
+    /// Check Bevy's font database once, even when both UI plugins request the resource.
     fn from_world(world: &mut World) -> Self {
-        Self(world.resource_mut::<Assets<Font>>().add(Font::from_bytes(
-            include_bytes!("../../fonts/hud-cjk.otf").to_vec(),
-        )))
+        // A generic fallback can resolve without providing any Chinese glyphs.
+        let families = Self::FAMILIES.join(", ");
+        let available =
+            world.get_resource_mut::<FontCx>().is_some_and(|mut fonts| {
+                Self::FAMILIES
+                    .iter()
+                    .copied()
+                    .filter(|&name| name != "sans-serif")
+                    .any(|name| fonts.collection.family_by_name(name).is_some())
+            });
+        if !available {
+            tracing::warn!(
+                "No configured CJK font found. Chinese text may display as boxes. Searched {}",
+                families
+            );
+        }
+        Self(FontSource::families(families))
     }
 }
 
 impl UiFont {
-    /// Preserve the default Latin face for item codes and numeric readings.
+    // Keep lookup order identical to the fallback stack sent to Bevy.
+    pub const FAMILIES: &[&str] = &[
+        "Noto Sans CJK SC",
+        "Noto Sans SC",
+        "Source Han Sans SC",
+        "Microsoft YaHei",
+        "PingFang SC",
+        "sans-serif",
+    ];
+    pub(crate) const DETAIL: f32 = 15.;
+    pub(crate) const BODY: f32 = 17.;
+    pub(crate) const ACTION: f32 = 19.;
+    pub(crate) const HEADING: f32 = 28.;
+
+    /// Keep the same family order at every size so fallback also covers mixed scripts.
     pub(crate) fn at(&self, size: f32) -> TextFont {
-        TextFont {
-            font: bevy::text::FontSource::list([
-                Handle::<Font>::default(),
-                self.0.clone(),
-            ]),
-            ..TextFont::from_font_size(size)
-        }
+        TextFont::from(self.0.clone()).with_font_size(size)
     }
 }
 
@@ -50,13 +77,17 @@ impl Plugin for UiPlugin {
     /// Share icon loading and slot presentation even when only the HUD is visible.
     fn build(&self, app: &mut App) {
         self.register_vitals(app);
-        app.init_resource::<UiFont>()
+        app.session_cleanup::<ItemIcons>()
+            .init_resource::<UiFont>()
             .add_systems(OnEnter(ClientState::Playing), ItemIcons::load)
             .add_systems(
                 Update,
                 (
                     DeathScreen::sync.before(ClientSet::Input),
-                    DeathScreen::respond.after(DeathScreen::sync),
+                    // The pause overlay owns the mouse even over a death prompt.
+                    DeathScreen::respond
+                        .after(DeathScreen::sync)
+                        .run_if(crate::Paused::active),
                 )
                     .run_if(in_state(ClientState::Playing)),
             )
@@ -113,7 +144,19 @@ struct Displayed(Option<ItemStack>);
 impl Slot {
     pub const SIZE: f32 = 40.;
     pub(crate) const GAP: f32 = 4.;
-    const GOLD: Color = Color::srgb(1., 0.78, 0.39);
+    // Share the inventory accent with the front end.
+    pub(crate) const GOLD: Color = Color::srgb(1., 0.78, 0.39);
+
+    // Shared surface colors keep overlays and menus consistent at different opacities.
+    pub(crate) const PANEL: Color = Color::srgb(0.105, 0.15, 0.18);
+    pub(crate) const DARK: Color = Color::srgb(0.04, 0.07, 0.09);
+    pub(crate) const EDGE: Color = Color::srgb(0.33, 0.42, 0.47);
+    pub(crate) const SELECTED: Color = Color::srgb(0.34, 0.28, 0.17);
+    pub(crate) const HOVER: Color = Color::srgb(0.24, 0.32, 0.37);
+    pub(crate) const MUTED: Color = Color::srgb(0.72, 0.81, 0.85);
+    pub(crate) const OVERLAY: Color = Color::srgba(0.01, 0.025, 0.04, 0.60);
+    pub(crate) const GRADIENT_START: Color = Color::srgb(0.045, 0.075, 0.1);
+    pub(crate) const GRADIENT_END: Color = Color::srgb(0.13, 0.22, 0.26);
 
     /// Give every slot a fixed footprint even when it has no children.
     pub fn spawn<'a>(
@@ -136,8 +179,7 @@ impl Slot {
             BorderColor::default(),
         ));
         if !cursor {
-            entity
-                .insert(BackgroundColor(Color::srgba(0.04, 0.07, 0.09, 0.88)));
+            entity.insert(BackgroundColor(Self::DARK.with_alpha(0.88)));
         }
         entity
     }
@@ -181,6 +223,8 @@ impl Slot {
         player: Res<'_, ClientInventory>,
         content: Res<'_, ClientContent>,
         icons: Res<'_, ItemIcons>,
+        // Counts in the HUD and inventory follow the same typography as labels.
+        font: Res<'_, UiFont>,
         mut slots: Query<
             '_,
             '_,
@@ -220,7 +264,7 @@ impl Slot {
             cell.despawn_children();
             if let Some(stack) = stack {
                 cell.with_children(|parent| {
-                    icons.draw(parent, stack, &content)
+                    icons.draw(parent, stack, &content, &font)
                 });
             }
         }
@@ -264,6 +308,7 @@ impl ItemIcons {
         parent: &mut ChildSpawnerCommands<'_>,
         stack: ItemStack,
         content: &ClientContent,
+        font: &UiFont,
     ) {
         if let Some(icon) = self.0.get(&stack.item) {
             parent.spawn((
@@ -312,7 +357,7 @@ impl ItemIcons {
         if stack.count > 1 {
             parent.spawn((
                 Text::new(stack.count.to_string()),
-                TextFont::from_font_size(14.),
+                font.at(14.),
                 TextShadow::default(),
                 BackgroundColor(Color::srgba(0., 0., 0., 0.65)),
                 Node {

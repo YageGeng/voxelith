@@ -19,6 +19,24 @@ pub struct Hello {
     pub view_radius: u32,
 }
 
+/// Request a new column radius from the server.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct ViewDistance(pub u32);
+
+/// Keep replies on a separate wire type so Replicon never resends them as requests.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct ViewDistanceConfirmed(pub u32);
+
+/// Suspend or resume simulation on a pausable server.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct Pause(pub bool);
+
 /// Share meters and the lethal cause without server-side hazard timers.
 #[derive(
     Component, Deref, Clone, Copy, Debug, PartialEq, Serialize, Deserialize,

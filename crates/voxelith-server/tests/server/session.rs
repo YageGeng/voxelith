@@ -31,7 +31,7 @@ fn hello_gets_welcome() {
             // Terrain and weather share a fixed latitude scale.
             .polar_equator_distance(voxelith_climate::Latitude::POLAR_EQUATOR_DISTANCE)
             .view_radius(1)
-            .border(h.save.0.border)
+            .border(voxelith_core::WorldBorder::DEFAULT_RADIUS)
             .build()]
     );
     let world = h.clients[0].world_mut();

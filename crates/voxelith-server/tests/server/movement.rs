@@ -3,7 +3,7 @@ use std::fs;
 use bevy::math::{DVec3, IVec3};
 use voxelith_core::{BlockId, BlockPos, Chunk};
 use voxelith_protocol::{
-    ChunkData, Correction, PROTOCOL_VERSION, PlayerMove, PlayerPose,
+    ChunkData, Correction, PROTOCOL_VERSION, PlayerMove, PlayerPose, Welcome,
 };
 use voxelith_server::ChunkMap;
 
@@ -226,7 +226,8 @@ fn border_move_rejected() {
     let mut h = Harness::bounded(2);
     h.movement_fixture();
     let mut position = h.spawn + DVec3::Y;
-    position.x = f64::from(h.save.0.border) - PlayerPose::HALF_WIDTH;
+    position.x =
+        f64::from(h.received::<Welcome>(0)[0].border) - PlayerPose::HALF_WIDTH;
     h.move_to(position);
     assert!(h.received::<Correction>(0).is_empty());
     h.move_to(position + DVec3::X * 0.1);

@@ -1,13 +1,18 @@
 use std::collections::VecDeque;
 
-use bevy::{platform::collections::HashSet, prelude::*};
+use bevy::{
+    ecs::entity::EntityHashMap, platform::collections::HashSet, prelude::*,
+};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{BlockPos, ChunkPos, WorldBorder};
-use voxelith_protocol::{ChunkData, ChunkUnload, ColumnClimate, PlayerPose};
+use voxelith_protocol::{
+    ChunkData, ChunkUnload, ColumnClimate, PlayerPose, ViewDistance,
+    ViewDistanceConfirmed,
+};
 
 use crate::{
-    ChunkMap,
+    ChunkMap, ServerConfig,
     session::Session,
     world::{ColumnLoader, ColumnRequests},
 };
@@ -31,6 +36,36 @@ pub(crate) struct Interest {
 impl Interest {
     /// Bound per-client traffic while filling the default view in 28 ticks.
     const BUDGET: usize = 128;
+
+    /// Apply only the last ordered request per admitted peer, even during pause.
+    pub(crate) fn resize(
+        config: Res<'_, ServerConfig>,
+        mut clients: Query<'_, '_, &mut Self, With<Session>>,
+        mut requests: MessageReader<'_, '_, FromClient<ViewDistance>>,
+        mut replies: MessageWriter<'_, ToClients<ViewDistanceConfirmed>>,
+        mut latest: Local<'_, EntityHashMap<u32>>,
+    ) {
+        for request in requests.read() {
+            if let ClientId::Client(client) = request.client_id {
+                latest.insert(client, request.message.0);
+            }
+        }
+        for (client, requested) in latest.drain() {
+            let Ok(mut interest) = clients.get_mut(client) else {
+                continue;
+            };
+            let radius = config.clamp_radius(requested);
+            if radius != interest.radius {
+                // Force a fresh plan at the same position but retain all sent snapshots.
+                interest.radius = radius;
+                interest.center = None;
+            }
+            replies.write(ToClients {
+                targets: SendTargets::Single(client.into()),
+                message: ViewDistanceConfirmed(radius),
+            });
+        }
+    }
 
     /// Deliver edits and seasonal deltas only to peers with the base snapshot.
     pub(crate) fn broadcast<T: Message + Clone>(
@@ -67,7 +102,7 @@ impl Interest {
         dx.max(dz)
     }
 
-    /// Rebuild full-height demand only on a horizontal crossing or first join.
+    /// Rebuild full-height demand on a horizontal crossing, a resize or first join.
     fn recenter(&mut self, center: ChunkPos, border: i32) {
         self.pending.clear();
         // Ignore columns that only touch a wall, matching the client's load count.
@@ -113,7 +148,13 @@ impl Interest {
             if interest.center.map(|old| old.0.xz()) != Some(center.0.xz()) {
                 resubscribed = true;
                 interest.recenter(center, requests.save.border());
-                let buffer = interest.radius.saturating_add(1);
+                // Keep a travel buffer only for movement. An explicit shrink should
+                // release the outer ring even for a one-column change.
+                let buffer = if interest.center.is_some() {
+                    interest.radius.saturating_add(1)
+                } else {
+                    interest.radius
+                };
                 // Horizontal eviction drops every sent layer in a column together.
                 interest
                     .climate_sent

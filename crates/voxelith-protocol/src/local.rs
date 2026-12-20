@@ -162,34 +162,37 @@ impl ServerPackets<'_, '_> {
     }
 }
 
-/// Connect one client app to its paired server.
-pub struct LocalClientPlugin(pub LocalEndpoint);
+/// Install one set of pumps shared by all sessions in this client app.
+pub struct LocalClientPlugin;
 
 #[derive(Resource)]
-struct LocalClient(Connection);
+pub struct LocalClient(Connection);
+
+impl From<LocalEndpoint> for LocalClient {
+    /// Give the active session exclusive ownership of this endpoint's channels.
+    fn from(endpoint: LocalEndpoint) -> Self {
+        Self(endpoint.take())
+    }
+}
 
 impl Plugin for LocalClientPlugin {
-    /// Transfer the client endpoint and drive its lifecycle in Replicon's sets.
+    /// Sessions replace only the LocalClient resource, never the packet systems.
     fn build(&self, app: &mut App) {
-        let connection = self.0.take();
-        app.insert_resource(LocalClient(connection))
-            .add_systems(
-                PreUpdate,
-                (
-                    ClientPackets::receive
-                        .run_if(resource_exists::<LocalClient>),
-                    LocalClient::disconnect
-                        .run_if(resource_removed::<LocalClient>),
-                )
-                    .chain()
-                    .in_set(ClientSystems::ReceivePackets),
+        app.add_systems(
+            PreUpdate,
+            (
+                ClientPackets::receive.run_if(resource_exists::<LocalClient>),
+                LocalClient::disconnect.run_if(resource_removed::<LocalClient>),
             )
-            .add_systems(
-                PostUpdate,
-                ClientPackets::send
-                    .run_if(resource_exists::<LocalClient>)
-                    .in_set(ClientSystems::SendPackets),
-            );
+                .chain()
+                .in_set(ClientSystems::ReceivePackets),
+        )
+        .add_systems(
+            PostUpdate,
+            ClientPackets::send
+                .run_if(resource_exists::<LocalClient>)
+                .in_set(ClientSystems::SendPackets),
+        );
     }
 }
 

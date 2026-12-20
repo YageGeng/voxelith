@@ -1,0 +1,43 @@
+use super::{MenuAction, MenuScreen, UiFont};
+use crate::ui::Slot;
+use bevy::prelude::*;
+
+impl MenuScreen {
+    /// Anchor the version to the viewport independently of the centered title stack.
+    pub(super) fn title(mut commands: Commands<'_, '_>, font: Res<'_, UiFont>) {
+        Self::Title.page(
+            &mut commands,
+            false,
+            MenuScreen::TITLE_WIDTH,
+            |panel| {
+                panel.spawn((
+                    Text::new("Voxelith"),
+                    font.at(64.),
+                    TextColor(Slot::GOLD),
+                    TextShadow::default(),
+                    Node {
+                        align_self: AlignSelf::Center,
+                        margin: UiRect::bottom(px(16)),
+                        ..default()
+                    },
+                ));
+                font.button(panel, "单人游戏", MenuAction::Singleplayer, true);
+                font.button(panel, "设置", MenuAction::Settings, true);
+                font.button(panel, "退出", MenuAction::Quit, true);
+            },
+        );
+        commands.spawn((
+            DespawnOnExit(Self::Title),
+            GlobalZIndex(11),
+            Text::new(env!("CARGO_PKG_VERSION")),
+            font.at(UiFont::DETAIL),
+            TextColor(Slot::MUTED),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(16),
+                bottom: px(12),
+                ..default()
+            },
+        ));
+    }
+}

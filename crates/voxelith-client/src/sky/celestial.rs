@@ -165,6 +165,8 @@ impl Celestial {
                 ..default()
             };
             commands.spawn((
+                // No scene geometry may survive a world switch.
+                DespawnOnExit(crate::AppState::Session),
                 body,
                 SkyLayer,
                 Mesh3d(meshes.add(mesh)),

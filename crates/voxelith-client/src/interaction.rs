@@ -1,3 +1,4 @@
+use crate::session::SessionResources;
 use bevy::{
     ecs::system::SystemParam,
     math::DVec3,
@@ -13,7 +14,7 @@ use voxelith_protocol::{
 };
 
 use crate::{
-    ClientContent, ClientInventory, ClientSet, boot::ClientState,
+    ClientContent, ClientInventory, ClientSet, ClientState,
     chunks::TerrainQuery, items::PitIndex, player::Motion,
     render::RenderOrigin,
 };
@@ -26,13 +27,20 @@ impl Plugin for InteractionPlugin {
         // Motion is sampled before Update. Predict placement before refreshing the HUD.
         // Run even when death gates the input set so active holds send their stops.
         let interact = Pointer::interact
+            .run_if(crate::Paused::active)
             .after(ClientSet::Input)
             .before(ClientSet::Present);
         // Interaction owns the ray result even in clients without a HUD.
-        app.init_resource::<Aim>()
-            .init_resource::<MiningProgress>()
-            .init_resource::<UseProgress>()
+        // A new world must never inherit a previous mining or use target.
+        app.session_resource::<Aim>()
+            .session_resource::<MiningProgress>()
+            .session_resource::<UseProgress>()
             .add_systems(OnEnter(ClientState::Playing), Cracks::spawn)
+            // Gameplay input is gated on pause, so release both channels at the transition.
+            .add_systems(
+                OnEnter(crate::MenuScreen::Pause),
+                Pointer::cancel.run_if(in_state(ClientState::Playing)),
+            )
             .add_systems(
                 Update,
                 (interact, (Cracks::show, UseProgress::show).in_set(ClientSet::Present))
@@ -88,10 +96,15 @@ impl Outline<'_, '_> {
 }
 
 /// Client-only animation clock. Server block changes remain authoritative.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, typed_builder::TypedBuilder)]
 struct MiningProgress {
+    // The previous target must expire together with this world's animation.
+    #[builder(default)]
+    previous: MiningInput,
+    #[builder(default)]
     bounds: Option<Aabb>,
     elapsed: f32,
+    #[builder(default, setter(strip_option))]
     required: Option<f32>,
 }
 
@@ -170,7 +183,8 @@ impl Cracks {
     ) {
         commands.spawn((
             CrackOverlay,
-            DespawnOnExit(ClientState::Playing),
+            // Keep this root scoped to its world, including the saving screen.
+            DespawnOnExit(crate::AppState::Session),
             Mesh3d(meshes.add(Cuboid::default())),
             MeshMaterial3d::<StandardMaterial>::default(),
             Transform::default(),
@@ -342,7 +356,6 @@ struct InteractionMessages<'w, 's> {
     aim: ResMut<'w, Aim>,
     index: Res<'w, PitIndex>,
     pits: Query<'w, 's, &'static FirePit>,
-    previous: Local<'s, MiningInput>,
     progress: ResMut<'w, MiningProgress>,
     time: Res<'w, Time>,
     edits: MessageWriter<'w, PlaceBlock>,
@@ -360,7 +373,6 @@ struct InteractionMessages<'w, 's> {
 pub(crate) struct Pointer<'w, 's> {
     window: Single<'w, 's, (&'static Window, &'static mut CursorOptions)>,
     buttons: Res<'w, ButtonInput<MouseButton>>,
-    keys: Res<'w, ButtonInput<KeyCode>>,
 }
 
 impl Pointer<'_, '_> {
@@ -404,8 +416,8 @@ impl Pointer<'_, '_> {
 
     /// Release on focus loss and never edit with the click used to grab.
     fn captured(&mut self) -> bool {
-        // Holding Escape after closing the inventory must not unlock the pointer again.
-        if !self.window.0.focused || self.keys.just_pressed(KeyCode::Escape) {
+        // Escape is routed by the menu before gameplay systems run.
+        if !self.window.0.focused {
             self.set_capture(false);
         } else if self.window.1.grab_mode == CursorGrabMode::Locked {
             return true;
@@ -416,6 +428,23 @@ impl Pointer<'_, '_> {
             self.set_capture(true);
         }
         false
+    }
+
+    /// End active holds even when a remote server ignores pause requests.
+    fn cancel(
+        mut mining: ResMut<'_, MiningProgress>,
+        mut using: ResMut<'_, UseProgress>,
+        mut targets: MessageWriter<'_, MiningTarget>,
+        mut uses: MessageWriter<'_, HoldUse>,
+    ) {
+        if mining.previous.target.is_some() {
+            *mining = default();
+            targets.write(MiningTarget(None));
+        }
+        if using.held.is_some() {
+            *using = default();
+            uses.write(HoldUse(None));
+        }
     }
 
     /// Cast in world space and cancel the previous attempt even on a complete miss.
@@ -638,13 +667,13 @@ impl InteractionMessages<'_, '_> {
                 .selected_stack()
                 .map(|stack| (stack.item, stack.durability)),
         };
-        if *self.previous == input {
+        if self.progress.previous == input {
             if target.is_some() {
                 self.progress.elapsed += self.time.delta_secs();
             }
             return;
         }
-        if target.is_some() || self.previous.target.is_some() {
+        if target.is_some() || self.progress.previous.target.is_some() {
             self.targets.write(MiningTarget(target));
         }
         self.progress.elapsed = 0.;
@@ -654,7 +683,7 @@ impl InteractionMessages<'_, '_> {
             .target
             .and_then(|(_, id)| content.blocks.def(id))
             .and_then(|block| block.mining_seconds(held, self.player.mode));
-        *self.previous = input;
+        self.progress.previous = input;
     }
 }
 
@@ -718,6 +747,48 @@ mod tests {
                 .init_resource::<UseProgress>();
             session
         }
+    }
+
+    /// Entering the pause page cancels both holds without waiting for another input frame.
+    #[test]
+    fn pause_cancels_active_holds() {
+        let mut app = App::new();
+        app.add_plugins((bevy::state::app::StatesPlugin, InteractionPlugin))
+            .insert_state(ClientState::Playing)
+            .add_message::<MiningTarget>()
+            .add_message::<HoldUse>()
+            .init_resource::<MiningProgress>()
+            .init_resource::<UseProgress>();
+        let world = app.world_mut();
+        world.resource_mut::<MiningProgress>().previous.target =
+            Some((BlockPos(IVec3::ZERO), BlockId(1)));
+        world.resource_mut::<UseProgress>().held = Some((
+            Hold {
+                slot: 0,
+                target: None,
+            },
+            ItemStack::builder().item(ItemId(1)).count(1).build(),
+        ));
+        // Returning from settings crosses the same boundary without starting new holds.
+        for _ in 0..2 {
+            world.run_schedule(OnEnter(crate::MenuScreen::Pause));
+        }
+        assert!(world.resource::<MiningProgress>().previous.target.is_none());
+        assert!(world.resource::<UseProgress>().held.is_none());
+        assert_eq!(
+            world
+                .resource_mut::<Messages<MiningTarget>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            [MiningTarget(None)]
+        );
+        assert_eq!(
+            world
+                .resource_mut::<Messages<HoldUse>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            [HoldUse(None)]
+        );
     }
 
     /// Every click writes exactly one prioritized request or leaves all channels empty.
@@ -1290,11 +1361,13 @@ mod tests {
                     Outline::bounds(&boxes)
                 })
                 .unwrap();
-            world.insert_resource(MiningProgress {
-                bounds,
-                elapsed: 0.5,
-                required: Some(1.),
-            });
+            world.insert_resource(
+                MiningProgress::builder()
+                    .bounds(bounds)
+                    .elapsed(0.5)
+                    .required(1.)
+                    .build(),
+            );
             world.run_system_once(Cracks::show).unwrap();
             let mut overlay = world.query_filtered::<(&Transform, &Visibility), With<CrackOverlay>>();
             let (transform, visibility) = overlay.single(world).unwrap();
@@ -1326,12 +1399,13 @@ mod tests {
                     .press(KeyCode::Escape);
             }
             state.get_mut(&mut world).unwrap().set_capture(true);
-            assert!(!state.get_mut(&mut world).unwrap().captured());
+            // Escape alone no longer changes capture.
+            assert_eq!(state.get_mut(&mut world).unwrap().captured(), focused);
             let cursor = world.get::<CursorOptions>(id).unwrap();
-            assert!(cursor.visible);
-            assert_eq!(cursor.grab_mode, CursorGrabMode::None);
+            assert_ne!(cursor.visible, focused);
+            assert_eq!(cursor.grab_mode == CursorGrabMode::Locked, focused);
             world.clear_trackers();
-            assert!(!state.get_mut(&mut world).unwrap().captured());
+            assert_eq!(state.get_mut(&mut world).unwrap().captured(), focused);
             assert!(
                 !world
                     .entity(id)

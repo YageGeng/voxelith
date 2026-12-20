@@ -1,7 +1,10 @@
 //! End-to-end checks over the same local transport as single-player.
 // Exercise timed use and climate aging through the real transport.
 mod eating;
+// Exercise directory confinement and live controls against real saves.
+mod catalog;
 mod edits;
+mod pause;
 // Exercise seasonal publication, streaming and persistence over the real transport.
 mod environment;
 // Exercise live fires, offline replay and support loss through the transport.

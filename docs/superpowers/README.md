@@ -14,7 +14,8 @@
 | [specs/2026-12-19-r2-sky-water-design.md](specs/2026-12-19-r2-sky-water-design.md) | 现行 | R2 天空与水（对标 MC）：天空穹顶与日出日落光晕、逐像素匹配穹顶颜色的距离雾、日月星（随纬度季节）、随天气变化云量的立体云、按温度上色的动画水与流体层、水面降低、水下雾 |
 | [specs/2026-12-19-m3a-items-design.md](specs/2026-12-19-m3a-items-design.md) | 部分现行 | M3a 物品与背包：物品/配方数据、方块硬度与掉落、工具等级、服务端计时挖掘、掉落物实体、快捷栏 10 + 背包 30 + 3×3 合成、生存/创造模式、地面散落物、存档格式 5、协议 v5；存档格式 5 和协议 v5 已被 [M3b 设计](specs/2026-12-19-m3b-vitals-design.md) 取代 |
 | [specs/2026-12-19-m3b-vitals-design.md](specs/2026-12-19-m3b-vitals-design.md) | 部分现行 | M3b 生命：同步生命值/饱食度/氧气和死因、摔落与溺水与饥饿伤害、死亡与重生（death_penalty 配置）、进食、按温度腐烂、蓝莓丛季节成熟与采摘、牛肝菌；存档格式 6、协议 v6、`Harvest` 和 `UseItem` 已被 [M3c1 光与火设计](specs/2026-12-19-m3c1-fire-light-design.md) 取代 |
-| [specs/2026-12-19-m3c1-fire-light-design.md](specs/2026-12-19-m3c1-fire-light-design.md) | 现行 | M3c1 光与火（参考 MC、voxel-horizon、Veloren）：客户端方块光（高 4 位、16×16 光照贴图、闪烁）、通用动画贴图、每盒贴图、火塘燃料/烤制/雨水浇灭/烧伤、火把燃尽、支撑掉落、弓钻点火、`Interact`/`HoldUse`、存档格式 7、协议 v7 |
+| [specs/2026-12-19-m3c1-fire-light-design.md](specs/2026-12-19-m3c1-fire-light-design.md) | 部分现行 | M3c1 光与火（参考 MC、voxel-horizon、Veloren）：客户端方块光（高 4 位、16×16 光照贴图、闪烁）、通用动画贴图、每盒贴图、火塘燃料/烤制/雨水浇灭/烧伤、火把燃尽、支撑掉落、弓钻点火、`Interact`/`HoldUse`。存档格式 7 和协议 v7 已被 [U1 菜单、存档与设置设计](specs/2026-12-20-u1-menus-settings-design.md) 中的存档格式 8 和协议 v8 取代 |
+| [specs/2026-12-20-u1-menus-settings-design.md](specs/2026-12-20-u1-menus-settings-design.md) | 现行 | U1 菜单、存档与设置：主菜单、世界列表（新建/重命名/删除，name 与 last_played）、单人暂停（pausable 服务器、Pause 消息）、设置（视距/视野角/亮度/全屏/垂直同步/界面缩放/灵敏度/反转 Y，settings.json）、AppState 会话状态机与清理、系统字体渲染、存档格式 8、协议 v8 |
 
 ## Plans
 
@@ -29,3 +30,4 @@
 | [plans/2026-12-19-m3a-items.md](plans/2026-12-19-m3a-items.md) | 历史 | M3a 的 8 个实施任务（内容数据、core 背包/合成/挖掘逻辑、worldgen 散落物、协议 v5 与服务端背包挖掘、服务端掉落物、客户端预测与渲染、客户端界面、验收）已全部完成。执行中有两处修正：散落物不作为积雪的支撑面（spec §2.4 已改）；准星可以选中无碰撞的散落物 |
 | [plans/2026-12-19-m3b-vitals.md](plans/2026-12-19-m3b-vitals.md) | 历史 | M3b 的 8 个实施任务（core 食物与腐烂、core 生命规则、worldgen 浆果丛与蘑菇、服务端浆果成熟与采摘、服务端生命/伤害/死亡/重生、服务端进食与腐烂结算、客户端界面与输入、验收）已全部完成；验收中修复了无碰撞的采集物无法被准星选中的问题 |
 | [plans/2026-12-19-m3c1-fire-light.md](plans/2026-12-19-m3c1-fire-light.md) | 历史 | M3c1 的 7 个实施任务（core 内容/火状态/存档格式 7、光照引擎方块光通道、网格/动画帧条/光照贴图、服务端火模拟/支撑/烧伤、协议 v7 交互、客户端右键与火塘显示、验收），已全部完成。计时测试按规格采用 1 游戏小时等于现实 120 秒（计划误写为 60 秒），燃料上限测试按每根原木增加 3 小时调整。新增 `no_item`（燃烧的火塘没有物品，方块与物品 ID 不再一一对应，改查注册表）和逐盒 `no_collision`（火焰面片），core 引入 `image` 校验动画帧条。添柴超限时拒绝操作，不再尝试放置方块。扩充 HUD 中文字体子集。验收时内联光照写入，修复无光源列点亮耗时超标，并补测天空光与方块光独立更新。验收后补充 `item_texture` 物品图标，火塘射线和选框排除装饰火焰 |
+| [plans/2026-12-20-u1-menus-settings.md](plans/2026-12-20-u1-menus-settings.md) | 历史 | U1 的 6 个实施任务（服务端创建参数/世界目录/存档格式 8/协议 v8 视距与暂停、客户端设置与数据目录、会话状态机与暂停、菜单界面、系统字体、验收）已全部完成。因 Replicon 的同类型双向消息共用队列，视距请求用 `ViewDistance`，回复用 `ViewDistanceConfirmed`。种子移入 `WorldCreation`，删除 `ServerConfig.seed`。按用户决定改用系统字体，取消 GB2312 字体子集工具。中文输入仅通过注入 IME 预编辑和提交事件验证，未验证真实候选窗。已在隔离的虚拟 KWin 会话中验收 12 张截图，并核对重进前后的玩家位置、朝向和背包 |

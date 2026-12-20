@@ -29,16 +29,25 @@ voxelith-server = { workspace = true }
 bevy = { workspace = true, features = [
     "async_executor", "bevy_asset", "bevy_core_pipeline", "bevy_gizmos_render", "bevy_log",
     "bevy_pbr", "bevy_render", "bevy_ui_render", "bevy_winit",
+    # Headless menu controls and pointer routing for editable text.
+    "bevy_ui_widgets", "ui_picking",
     # Chinese UI text needs ICU4X dictionary segmentation; without it every
     # relayout logs "No segmentation model for complex script".
     "complex_script_segmentation",
+    # Resolve menu and in-game text through the platform font database.
+    "system_font_discovery",
     "default_font", "multi_threaded", "png", "wayland", "x11",
 ] }
 bevy_replicon = { workspace = true }
 
+# Serialization
+serde = { workspace = true }
+serde_json = { workspace = true }
+
 # Infrastructure
 bytemuck = { workspace = true }
 clap = { workspace = true }
+dirs = { workspace = true }
 # Sample visual particle positions independently of world generation.
 fastrand = { workspace = true }
 image = { workspace = true }
@@ -47,4 +56,6 @@ typed-builder = { workspace = true }
 
 [dev-dependencies]
 # Development
+# Disable system discovery in the missing-font fixture only.
+fontique = { workspace = true }
 tempfile = { workspace = true }

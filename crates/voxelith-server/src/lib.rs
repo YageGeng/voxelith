@@ -17,6 +17,7 @@ mod inventory;
 mod items;
 mod mining;
 mod movement;
+// Expose the catalog and save types only through the crate root.
 mod save;
 mod session;
 mod streaming;
@@ -32,7 +33,7 @@ use std::time::Duration;
 use bevy::{prelude::*, time::common_conditions::on_timer};
 
 pub use clock::WorldClock;
-pub use config::{ServerConfig, ServerError};
+pub use config::{ServerConfig, ServerError, WorldCreation};
 // Hold state and death policy belong to the server simulation.
 use edits::Edits;
 use held_use::HeldUse;
@@ -42,14 +43,19 @@ pub use inventory::{DropSpawn, PlayerInventory};
 pub use items::ItemBody;
 use mining::Mining;
 use movement::Movement;
-pub(crate) use save::DeathPenalty;
-pub use save::{PlayerSave, WorldSave};
+pub use save::{
+    Catalog, DeathPenalty, PlayerSave, WorldEntry, WorldSave, WorldSummary,
+};
 use session::Session;
 pub(crate) use streaming::Interest;
 pub use thread::ServerHandle;
 pub use vitals::PlayerVitals;
 pub use world::ChunkMap;
 pub(crate) use world::ColumnLoader;
+
+/// Freeze simulation and its periodic timer while networking and disk I/O continue.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Gameplay;
 
 /// Install the game simulation after the transport and protocol plugins.
 pub struct ServerPlugin;
@@ -71,46 +77,62 @@ impl Plugin for ServerPlugin {
             .init_resource::<save::SaveQueue>()
             .add_message::<DropSpawn>()
             .add_observer(Session::disconnect)
-            // Publish settled pits before streaming, independently of respawn and vitals.
+            // Process controls before evaluating the gate, including on the resume tick.
             .add_systems(
                 FixedUpdate,
-                fire::Fires::publish.after(Mining::tick).before(Interest::send),
+                (Session::hello, Interest::resize, WorldClock::control).chain(),
+            )
+            .configure_sets(
+                FixedUpdate,
+                Gameplay.after(WorldClock::control).run_if(WorldClock::running),
             )
             .add_systems(
                 FixedUpdate,
                 (
-                    Session::hello,
-                    // Settle live stacks after admission but before loading drops or moving them on death.
-                    // Burn only previously resident fires. New layers catch up to the current instant.
-                    (WorldClock::advance, fire::Fires::tick, fire::Fires::rain, items::Spoilage::hourly).chain(),
-                    // Apply lethal hits before any inventory or terrain request.
-                    // Check fullness before this tick's passive hunger drain.
-                    (Movement::receive, HeldUse::receive, PlayerVitals::tick).chain(),
-                    // Free finished slots before prefetch so every tick can refill them.
+                    (
+                        // Advance resident fires before new layers catch up to this tick.
+                        WorldClock::advance,
+                        fire::Fires::tick,
+                        fire::Fires::rain,
+                        items::Spoilage::hourly,
+                        // Apply lethal hits before any inventory or terrain request.
+                        Movement::receive,
+                        HeldUse::receive,
+                        PlayerVitals::tick,
+                    ).chain().in_set(Gameplay),
+                    // Streaming remains live while paused. Publication uses the frozen clock.
                     ColumnLoader::poll,
-                    // Only horizontal subscription changes can orphan layers.
                     Interest::plan.pipe(ChunkMap::unload),
-                    // Match the client's batch-before-edit order for same-tick writes.
-                    environment::Environment::hourly,
-                    // Apply selection before rechecking either hold against the live stack.
-                    (PlayerInventory::receive, HeldUse::eat, HeldUse::ignite).chain(),
-                    Edits::receive,
-                    // Revalidate mining against any bush just picked by another player.
-                    interact::Interactions::receive,
-                    Mining::receive,
-                    Mining::tick,
-                    // Flush spawns, expired items and merged donors before pickup.
-                    (ItemBody::spawn, items::ItemSimulation::simulate, ItemBody::pickup).chain(),
-                    // Consume stale actions while still dead, then snap and publish once.
-                    (PlayerVitals::respawn, PlayerVitals::publish).chain(),
+                    (
+                        // Match the client's batch-before-edit order for same-tick writes.
+                        environment::Environment::hourly,
+                        PlayerInventory::receive,
+                        HeldUse::eat,
+                        HeldUse::ignite,
+                        Edits::receive,
+                        interact::Interactions::receive,
+                        Mining::receive,
+                        Mining::tick,
+                        // Flush spawns, expired items and merged donors before pickup.
+                        ItemBody::spawn,
+                        items::ItemSimulation::simulate,
+                        ItemBody::pickup,
+                        // Consume stale actions while still dead, then snap and publish once.
+                        PlayerVitals::respawn,
+                        PlayerVitals::publish,
+                        PlayerInventory::flush,
+                    ).chain().in_set(Gameplay),
+                    // Newly streamed pits need replicas even when their fuel is frozen.
+                    fire::Fires::publish,
                     Interest::send,
-                    // Dispatch both evictions and autosaves outside the fixed tick.
-                    save::SaveQueue::autosave.run_if(on_timer(Self::AUTOSAVE)),
+                    // Tick the timer only during gameplay and coalesce coincident saves.
+                    save::SaveQueue::autosave.run_if(WorldClock::running.and_then(
+                        on_timer(Self::AUTOSAVE).or_else(WorldClock::suspending),
+                    )),
+                    // Finish outstanding writes and dispatch evictions even while paused.
                     save::SaveQueue::update,
-                    // Reconcile once after all mutations, including same-tick pickups.
-                    PlayerInventory::flush,
-                )
-                    .chain(),
+                    WorldClock::suspend.run_if(WorldClock::suspending),
+                ).chain(),
             );
     }
 }

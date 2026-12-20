@@ -25,8 +25,8 @@ enum SavedStorage<C, W> {
 }
 
 impl Chunk {
-    /// Version seven adds sparse fires and fractional game hours.
-    pub const SAVE_FORMAT: u32 = 7;
+    /// Version eight adds the display name and last save time to world metadata.
+    pub const SAVE_FORMAT: u32 = 8;
 
     /// Borrow both registry strings and packed words for the duration of encoding.
     pub fn to_saved_bytes(&self, content: &Content) -> Vec<u8> {

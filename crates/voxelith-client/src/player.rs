@@ -1,3 +1,4 @@
+use crate::session::SessionResources;
 use bevy::{
     ecs::system::SystemParam,
     input::mouse::AccumulatedMouseMotion,
@@ -11,7 +12,7 @@ use voxelith_core::{Aabb, BlockPos, ChunkPos, ShapeBox};
 use voxelith_protocol::{Correction, PlayerMove, PlayerPose};
 
 use crate::{
-    boot::ClientState, chunks::TerrainQuery, render::RenderOrigin,
+    ClientState, Settings, chunks::TerrainQuery, render::RenderOrigin,
     vitals::LocalVitals,
 };
 
@@ -21,8 +22,11 @@ impl Plugin for PlayerPlugin {
     /// Sample once per frame and follow the last fixed step before targeting.
     fn build(&self, app: &mut App) {
         // The server uses this cadence to account for batched movement.
-        app.insert_resource(Time::<Fixed>::from_hz(PlayerPose::MOVEMENT_HZ))
-            .init_resource::<MoveInput>()
+        app.session_resource::<MoveInput>()
+            .session_cleanup::<LastSent>()
+            .session_cleanup::<Motion>()
+            .insert_resource(Time::<Fixed>::from_hz(PlayerPose::MOVEMENT_HZ))
+            // Session entry resets sampled controls before fixed prediction.
             .add_systems(OnEnter(ClientState::Playing), Motion::spawn)
             .add_systems(
                 RunFixedMainLoop,
@@ -37,7 +41,8 @@ impl Plugin for PlayerPlugin {
                 // Keep reading respawn corrections while dead, but freeze prediction.
                 Motion::simulate
                     .run_if(in_state(ClientState::Playing))
-                    .run_if(LocalVitals::alive),
+                    .run_if(LocalVitals::alive)
+                    .run_if(crate::Paused::active),
             )
             .add_systems(
                 Update,
@@ -75,8 +80,10 @@ struct MoveInput {
 struct Controls<'w, 's> {
     keys: Res<'w, ButtonInput<KeyCode>>,
     mouse: Res<'w, AccumulatedMouseMotion>,
+    settings: Res<'w, Settings>,
     cursor: Single<'w, 's, &'static CursorOptions>,
     vitals: Res<'w, LocalVitals>,
+    paused: Option<Res<'w, crate::Paused>>,
 }
 
 /// Local simulation is independent of the server's replicated pose.
@@ -289,8 +296,10 @@ impl Motion {
         let Controls {
             keys,
             mouse,
+            settings,
             cursor,
             vitals,
+            paused,
         } = controls;
         if let Some(correction) = corrections.read().last() {
             tracing::debug!(
@@ -305,7 +314,9 @@ impl Motion {
         }
         // Input sampling precedes Update, where the inventory releases capture.
         // The death screen releases capture later in Update, after this sample.
-        if vitals.dead().is_some()
+        // Still drain corrections during pause without accepting mouse or keyboard input.
+        if paused.is_some_and(|p| p.0)
+            || vitals.dead().is_some()
             || keys.just_pressed(crate::InventoryScreen::KEY)
             || cursor.grab_mode != CursorGrabMode::Locked
             || keys.pressed(KeyCode::Escape)
@@ -313,9 +324,15 @@ impl Motion {
             *input = default();
             return;
         }
-        motion.pose.yaw -= mouse.delta.x * Self::SENSITIVITY;
-        motion.pose.pitch = (motion.pose.pitch
-            - mouse.delta.y * Self::SENSITIVITY)
+        // Preserve the original radians per pixel at the default sensitivity.
+        let sensitivity = Self::SENSITIVITY * settings.sensitivity;
+        let vertical = if settings.invert_y {
+            -mouse.delta.y
+        } else {
+            mouse.delta.y
+        };
+        motion.pose.yaw -= mouse.delta.x * sensitivity;
+        motion.pose.pitch = (motion.pose.pitch - vertical * sensitivity)
             .clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
         let down = |key| f64::from(keys.pressed(key));
         input.direction = DVec3::new(
@@ -377,18 +394,21 @@ impl Motion {
     }
 
     /// Spawn the gameplay camera without post-processing the unlit terrain.
-    pub(crate) fn spawn(mut commands: Commands<'_, '_>) {
+    pub(crate) fn spawn(
+        mut commands: Commands<'_, '_>,
+        settings: Res<'_, Settings>,
+    ) {
         // Re-entering play starts a new stream even at the same spawn.
         commands.insert_resource(LastSent::default());
         commands.spawn((
-            // A disconnected session hands the window to the failure camera.
-            DespawnOnExit(ClientState::Playing),
+            // Keep this root scoped to its world, including the saving screen.
+            DespawnOnExit(crate::AppState::Session),
             Camera3d::default(),
             // The sky plugin updates this camera's air or water range each frame.
             DistanceFog::default(),
-            // Match the reference vertical field of view at any aspect ratio.
+            // Use the saved vertical field of view even if settings predate this camera.
             Projection::Perspective(PerspectiveProjection {
-                fov: 70_f32.to_radians(),
+                fov: settings.fov.to_radians(),
                 ..default()
             }),
             // MSAA can shade outside subpixel faces far beyond the atlas gutter.
@@ -430,7 +450,8 @@ mod tests {
     #[test]
     fn camera_fov_is_70_degrees() {
         let mut app = App::new();
-        app.add_systems(Startup, Motion::spawn);
+        app.init_resource::<Settings>()
+            .add_systems(Startup, Motion::spawn);
         app.update();
         let world = app.world_mut();
         let projection = world

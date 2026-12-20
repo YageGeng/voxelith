@@ -202,6 +202,8 @@ impl Terrain {
         mesh: Mesh3d,
     ) -> Entity {
         let mut entity = commands.spawn((
+            // No scene geometry may survive a world switch.
+            DespawnOnExit(crate::AppState::Session),
             mesh,
             ChunkEntity(pos),
             // A worker may have started before the last origin change.

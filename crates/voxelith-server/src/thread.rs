@@ -11,7 +11,8 @@ use crate::{ServerConfig, ServerError, ServerPlugin, save::SaveQueue};
 
 /// Own the single-player worker without moving Bevy's non-Send App across threads.
 pub struct ServerHandle {
-    stop: Sender<Sender<()>>,
+    // Only bounded window-close waits need a separate acknowledgement.
+    stop: Sender<Option<Sender<()>>>,
     worker: JoinHandle<Result<(), ServerError>>,
 }
 
@@ -22,7 +23,7 @@ impl ServerHandle {
         transport: LocalEndpoint,
     ) -> Result<Self, ServerError> {
         let (started, ready) = mpsc::channel();
-        let (stop, requests) = mpsc::channel::<Sender<()>>();
+        let (stop, requests) = mpsc::channel::<Option<Sender<()>>>();
         let worker = thread::Builder::new()
             .name("voxelith-server".into())
             .spawn(move || {
@@ -38,7 +39,7 @@ impl ServerHandle {
                     match requests.recv_timeout(
                         ServerPlugin::TICK.saturating_sub(tick.elapsed()),
                     ) {
-                        Ok(reply) => break Some(reply),
+                        Ok(reply) => break reply,
                         Err(RecvTimeoutError::Disconnected) => break None,
                         Err(RecvTimeoutError::Timeout) => {},
                     }
@@ -69,16 +70,23 @@ impl ServerHandle {
         Ok(handle)
     }
 
+    /// Request the final flush without giving up ownership of the running worker.
+    pub fn request_stop(&self) {
+        // A closed receiver means the worker has already left its update loop.
+        let _ = self.stop.send(None);
+    }
+
     /// Let the client detect worker exits and panics without blocking the frame.
     pub fn is_finished(&self) -> bool {
         self.worker.is_finished()
     }
 
-    /// Bound the caller's wait even when a filesystem operation is stalled.
+    /// Bound window-close waits. A timeout detaches the worker, so reusable sessions
+    /// must instead request stop and retain the handle until it can be joined.
     pub fn shutdown(self, timeout: Duration) -> Result<(), ServerError> {
         let (reply, done) = mpsc::channel();
         // recv_timeout also polls an already completed reply with a zero budget.
-        if self.stop.send(reply).is_ok()
+        if self.stop.send(Some(reply)).is_ok()
             && matches!(
                 done.recv_timeout(timeout),
                 Err(RecvTimeoutError::Timeout)
@@ -93,7 +101,7 @@ impl ServerHandle {
     }
 
     /// Forward startup and final save errors, including unexpected worker exits.
-    fn join(self) -> Result<(), ServerError> {
+    pub fn join(self) -> Result<(), ServerError> {
         self.worker.join().map_err(|_panic| {
             ServerError::World("server thread panicked".into())
         })?

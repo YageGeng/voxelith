@@ -4,7 +4,8 @@ mod origin;
 mod queue;
 mod terrain;
 
-use crate::{ClientSet, boot::ClientState, light::ClientLight};
+use crate::session::SessionResources;
+use crate::{ClientSet, ClientState, light::ClientLight};
 use bevy::{
     asset::{embedded_asset, load_embedded_asset},
     prelude::*,
@@ -21,17 +22,24 @@ pub(crate) struct RenderPlugin;
 impl Plugin for RenderPlugin {
     /// Keep frame scheduling usable with CPU asset stores alone.
     fn build(&self, app: &mut App) {
-        app.init_resource::<RenderOrigin>().add_systems(
-            Update,
-            (
-                RenderOrigin::recenter.in_set(ClientSet::Mirror),
-                Terrain::apply_sky.in_set(ClientSet::Present),
-                MeshQueue::update
-                    .after(ClientLight::update)
-                    .in_set(ClientSet::Present),
-            )
-                .run_if(in_state(ClientState::Playing)),
-        );
+        // Recreate the origin with each mirror to avoid inheriting distant offsets.
+        app.session_resource::<RenderOrigin>()
+            .session_cleanup::<MeshQueue>()
+            .add_systems(
+                Update,
+                (
+                    RenderOrigin::recenter.in_set(ClientSet::Mirror),
+                    Terrain::apply_sky.in_set(ClientSet::Present),
+                    // Leave pending worker results with their owner until teardown.
+                    MeshQueue::update
+                        .run_if(
+                            resource_exists::<voxelith_protocol::LocalClient>,
+                        )
+                        .after(ClientLight::update)
+                        .in_set(ClientSet::Present),
+                )
+                    .run_if(in_state(ClientState::Playing)),
+            );
     }
 }
 

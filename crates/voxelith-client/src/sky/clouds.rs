@@ -17,8 +17,8 @@ use voxelith_climate::{ClimateClock, GameTime};
 use voxelith_mesh::clouds::{CloudDensity, CloudMesher, RainGrid};
 
 use crate::{
-    ClientSet,
-    boot::{ClientState, Environment},
+    ClientSet, ClientState,
+    boot::Environment,
     climate::{ClientClimate, ClientClock},
     player::Motion,
     render::RenderOrigin,
@@ -186,6 +186,8 @@ impl CloudLayer {
         mut materials: ResMut<'_, Assets<CloudMaterial>>,
     ) {
         commands.spawn((
+            // No scene geometry may survive a world switch.
+            DespawnOnExit(crate::AppState::Session),
             Self::builder()
                 .density(Arc::clone(&environment.clouds))
                 .build(),

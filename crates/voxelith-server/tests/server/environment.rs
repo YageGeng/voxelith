@@ -20,7 +20,13 @@ impl TestWorld {
     /// Put the viewer near a known cold site, optionally with an edited shoreline.
     fn winter(shore: bool) -> Self {
         let mut world = Self::new();
-        world.0.seed = 42;
+        // Pin the winter site through the new-world parameters.
+        world.0.creation = Some(
+            voxelith_server::WorldCreation::builder()
+                .name("winter".into())
+                .seed(42)
+                .build(),
+        );
         // Match the block IDs assigned at server startup.
         let content =
             Content::load(&world.0.content_root).expect("load bundled blocks");

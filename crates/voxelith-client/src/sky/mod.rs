@@ -7,14 +7,14 @@ mod fog;
 
 use std::time::Duration;
 
+use crate::session::SessionResources;
 use bevy::{
     asset::embedded_asset, ecs::system::SystemParam, prelude::*,
     shader::load_shader_library,
 };
 
 use crate::{
-    ClientSet,
-    boot::ClientState,
+    ClientSet, ClientState, Settings,
     climate::{ClientClimate, ClimateView, LocalWeather},
     player::Motion,
 };
@@ -71,8 +71,9 @@ pub struct SkyCyclePlugin;
 impl Plugin for SkyCyclePlugin {
     /// Evaluate weather after this frame's grid updates and before presentation.
     fn build(&self, app: &mut App) {
-        app.init_resource::<SkyState>()
-            .init_resource::<Flicker>()
+        app.session_resource::<SkyState>()
+            .session_resource::<Flicker>()
+            // Keep the GPU table across worlds, but reset the sky sample and flicker.
             .init_resource::<Lightmap>()
             .add_systems(
                 Update,
@@ -85,15 +86,20 @@ impl Plugin for SkyCyclePlugin {
 }
 
 /// Present a sampled sky using CPU assets, independently of GPU registration.
-struct SkyViewPlugin;
+pub struct SkyViewPlugin;
 
 impl Plugin for SkyViewPlugin {
     /// Share the eye, body and dome ordering with camera-only sessions.
     fn build(&self, app: &mut App) {
-        app.init_resource::<ClearColor>()
+        app.session_resource::<SkyEye>()
+            .session_cleanup::<Celestial>()
+            // CPU-only views also need the two material stores without GPU registration.
+            .init_resource::<Assets<SkyMaterial>>()
+            .init_resource::<Assets<CelestialMaterial>>()
+            .init_resource::<ClearColor>()
             // Terrain installation may also initialize this handle in headless sessions.
             .init_resource::<Atmosphere>()
-            .init_resource::<SkyEye>()
+            // Eye adaptation starts fresh on each session entry.
             .add_systems(
                 OnEnter(ClientState::Playing),
                 (SkyMaterial::spawn, Celestial::spawn),
@@ -152,11 +158,13 @@ pub(crate) struct Lightmap(pub [Vec4; 256]);
 impl FromWorld for Lightmap {
     /// Seed the shared table once before terrain installation.
     fn from_world(world: &mut World) -> Self {
-        let sky = world.resource::<SkyState>();
-        Self(Self::sample(
+        // The shared material is installed before any session exists.
+        let sky = SkyState::default();
+        Self(Self::generate(
             sky.daylight,
             sky.rain,
-            world.resource::<Flicker>().value,
+            Flicker::default().value,
+            world.resource::<Settings>().brightness,
         ))
     }
 }
@@ -181,13 +189,13 @@ impl Lightmap {
     }
 
     /// Lay out one contiguous row of block levels for each sky level.
-    pub(crate) fn sample(
+    fn generate(
         daylight: f32,
         rain: f32,
         flicker: f32,
+        brightness: f32,
     ) -> [Vec4; 256] {
         const NIGHT: Vec3 = Vec3::new(122. / 255., 122. / 255., 1.);
-        const BRIGHTNESS: f32 = 0.5;
         let sky_color = NIGHT.lerp(Vec3::ONE, daylight);
         let sky_factor = (0.24 + 0.76 * daylight) * (1. - 0.3125 * rain);
         std::array::from_fn(|index| {
@@ -205,9 +213,17 @@ impl Lightmap {
             } else {
                 Vec3::ZERO
             };
-            color.lerp(lifted, BRIGHTNESS).extend(1.)
+            color.lerp(lifted, brightness).extend(1.)
         })
     }
+}
+
+/// Sample the display lift and the flame animation together, even with a paused clock.
+#[derive(SystemParam)]
+struct SkyLighting<'w> {
+    settings: Res<'w, Settings>,
+    flicker: ResMut<'w, Flicker>,
+    lightmap: ResMut<'w, Lightmap>,
 }
 
 /// Cache one display-space lighting sample across all presentation systems.
@@ -258,12 +274,16 @@ impl SkyState {
     /// Sample the atmosphere without acquiring any terrain or material resources.
     fn update(
         mut sky: ResMut<'_, Self>,
-        mut flicker: ResMut<'_, Flicker>,
-        mut lightmap: ResMut<'_, Lightmap>,
+        lighting: SkyLighting<'_>,
         time: Res<'_, Time>,
         view: ClimateView<'_>,
         motion: Res<'_, Motion>,
     ) {
+        let SkyLighting {
+            settings,
+            mut flicker,
+            mut lightmap,
+        } = lighting;
         let ClimateView {
             climate,
             clock,
@@ -291,9 +311,14 @@ impl SkyState {
         }
         // Advance even when the weather changed, then build at most one table.
         let flickered = !clock.paused && flicker.advance(time.delta());
-        if changed || flickered {
-            lightmap.0 =
-                Lightmap::sample(sky.daylight, sky.rain, flicker.value);
+        // A persistent lightmap needs a fresh sample on entry and on paused edits.
+        if changed || flickered || settings.is_changed() || sky.is_added() {
+            lightmap.0 = Lightmap::generate(
+                sky.daylight,
+                sky.rain,
+                flicker.value,
+                settings.brightness,
+            );
         }
     }
 }
@@ -337,6 +362,51 @@ mod tests {
     use voxelith_climate::{ClimateClock, GameTime, Latitude};
     use voxelith_core::{BlockId, COLUMN_CELLS, ChunkPos};
     use voxelith_protocol::{ColumnClimate, TimeSync};
+
+    impl Lightmap {
+        /// Keep existing sky, fog and weather fixtures pinned to the original lift.
+        pub(crate) fn sample(
+            daylight: f32,
+            rain: f32,
+            flicker: f32,
+        ) -> [Vec4; 256] {
+            Self::generate(daylight, rain, flicker, 0.5)
+        }
+    }
+
+    /// Check all entries at the original lift and change brightness with a frozen clock.
+    #[test]
+    fn brightness_changes_lightmap() {
+        let Harness(mut app, _peer) = Harness::new();
+        app.world_mut().write_message(TimeSync {
+            time: GameTime { total_hours: 12. },
+            paused: true,
+        });
+        app.update();
+        let world = app.world();
+        let sky = world.resource::<SkyState>();
+        let baseline = Terrain::table(world);
+        assert_eq!(
+            baseline,
+            Lightmap::sample(
+                sky.daylight,
+                sky.rain,
+                world.resource::<Flicker>().value
+            )
+        );
+        app.world_mut().resource_mut::<Settings>().brightness = 0.;
+        app.update();
+        let dark = Terrain::table(app.world());
+        app.world_mut().resource_mut::<Settings>().brightness = 1.;
+        app.update();
+        let bright = Terrain::table(app.world());
+        assert_ne!(dark, bright);
+        assert_ne!(baseline, dark);
+        assert_ne!(baseline, bright);
+        app.world_mut().resource_mut::<Settings>().brightness = 0.5;
+        app.update();
+        assert_eq!(Terrain::table(app.world()), baseline);
+    }
 
     /// Keep small weather changes out of all material stores until a bucket changes.
     #[test]

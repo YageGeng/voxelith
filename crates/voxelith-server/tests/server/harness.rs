@@ -17,7 +17,8 @@ use voxelith_core::{
 };
 use voxelith_protocol::*;
 use voxelith_server::{
-    ChunkMap, DropSpawn, PlayerInventory, ServerConfig, ServerPlugin, WorldSave,
+    ChunkMap, DropSpawn, PlayerInventory, ServerConfig, ServerPlugin,
+    WorldCreation, WorldSave,
 };
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
@@ -76,6 +77,7 @@ impl TestWorld {
         std::fs::create_dir(&dir).expect("private world directory");
         Self(
             ServerConfig::builder()
+                .creation(Some(WorldCreation::for_directory(&dir, 0)))
                 .world_dir(dir)
                 .content_root(root)
                 .view_radius(1)
@@ -194,7 +196,7 @@ impl Harness {
     /// Use a small world so the spawn is within walking distance of a wall.
     pub fn bounded(border: i32) -> Self {
         let mut world = TestWorld::new();
-        world.0.border = border;
+        world.0.creation.as_mut().expect("new world options").border = border;
         // Cover even the farthest column if the spawn lies at one wall.
         let width = WorldBorder(border).chunk_range().count();
         world.0.view_radius = (width - 1) as u32;
@@ -218,14 +220,17 @@ impl Harness {
             StatesPlugin,
             RepliconPlugins,
             ProtocolPlugin,
-            LocalClientPlugin(end),
-        ));
+            LocalClientPlugin,
+        ))
+        .insert_resource(LocalClient::from(end));
         Inbox::<Welcome>::install(&mut app);
         // Keep owner-only snapshots for privacy and reconciliation assertions.
         Inbox::<InventorySnapshot>::install(&mut app);
         Inbox::<Rejected>::install(&mut app);
         // Keep clock corrections and column metadata across fixed ticks.
         Inbox::<TimeSync>::install(&mut app);
+        // Collect every confirmation to detect redundant replies in a tick.
+        Inbox::<ViewDistanceConfirmed>::install(&mut app);
         Inbox::<ColumnClimate>::install(&mut app);
         Inbox::<ChunkData>::install(&mut app);
         Inbox::<ChunkUnload>::install(&mut app);

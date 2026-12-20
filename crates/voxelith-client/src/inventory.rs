@@ -1,4 +1,5 @@
 //! Predict owner-only inventory changes against the negotiated content.
+use crate::session::SessionResources;
 use bevy::{
     ecs::system::SystemParam, input::mouse::AccumulatedMouseScroll, prelude::*,
 };
@@ -35,17 +36,19 @@ pub(crate) struct ClientInventoryPlugin;
 impl Plugin for ClientInventoryPlugin {
     /// Correct predictions before this frame's input and update slots afterwards.
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            Update,
-            (
-                ClientInventory::reconcile.in_set(ClientSet::Mirror),
-                // The open screen owns wheel input for the creative block list.
-                ClientInventory::hotkeys
-                    .run_if(not(crate::InventoryScreen::is_open))
-                    .in_set(ClientSet::Input),
-            )
-                .run_if(in_state(ClientState::Playing)),
-        );
+        app.session_cleanup::<ClientContent>()
+            .session_cleanup::<ClientInventory>()
+            .add_systems(
+                Update,
+                (
+                    ClientInventory::reconcile.in_set(ClientSet::Mirror),
+                    // The open screen owns wheel input for the creative block list.
+                    ClientInventory::hotkeys
+                        .run_if(not(crate::InventoryScreen::is_open))
+                        .in_set(ClientSet::Input),
+                )
+                    .run_if(in_state(ClientState::Playing)),
+            );
     }
 }
 

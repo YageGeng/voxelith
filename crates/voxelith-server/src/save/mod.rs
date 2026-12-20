@@ -1,10 +1,16 @@
+// Keep menu operations independent of the running server and its writer.
+mod catalog;
+pub use catalog::{Catalog, WorldEntry, WorldSummary};
+
 mod queue;
 pub(crate) use queue::{ModeOverride, SaveQueue, SavedPlayer};
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use bevy::{math::DVec3, prelude::Resource};
@@ -24,7 +30,7 @@ use crate::{ServerConfig, ServerError};
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum DeathPenalty {
+pub enum DeathPenalty {
     #[default]
     Drop,
     Keep,
@@ -51,6 +57,8 @@ pub struct PlayerSave {
 #[builder(builder_method(vis = "pub(self)"), builder_type(vis = "pub(self)"))]
 pub struct WorldSave {
     dir: PathBuf,
+    // Renaming is an offline operation, so the name is stable for the session.
+    name: String,
     // The generator caches the spawn and derives weather from the saved seed.
     pub(crate) generator: Arc<Generator>,
     // Only immutable fields belong in copies held by background readers.
@@ -61,19 +69,18 @@ pub struct WorldSave {
     pub(crate) death_penalty: DeathPenalty,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, TypedBuilder)]
+#[derive(Clone, Debug, Serialize, Deserialize, TypedBuilder)]
 #[serde(deny_unknown_fields)]
 struct Metadata {
     format_version: u32,
+    name: String,
+    last_played: u64,
     seed: i64,
     border: i32,
     calendar: CalendarConfig,
     total_hours: f64,
-    // The default mode remains optional after the format 7 header check.
-    #[serde(default)]
+    // Format eight must preserve both rules explicitly, even when they match the defaults.
     game_mode: GameMode,
-    // An omitted penalty on a format 7 world uses the normal drop rule.
-    #[serde(default)]
     death_penalty: DeathPenalty,
 }
 
@@ -87,6 +94,36 @@ impl ServerError {
     /// Retain the failing save path for both codec and filesystem errors.
     fn at(path: &Path, error: impl std::fmt::Display) -> Self {
         Self::World(format!("{}: {error}", path.display()))
+    }
+}
+
+impl Metadata {
+    /// Share version and world validation between actual admission and the menu.
+    fn decode(path: &Path, bytes: &[u8]) -> Result<Self, ServerError> {
+        // Parse valid saves once. Older layouts may only share the version field.
+        let decoded = serde_json::from_slice::<Self>(bytes);
+        let format_version = match &decoded {
+            Ok(meta) => i64::from(meta.format_version),
+            Err(err) => {
+                serde_json::from_slice::<Header>(bytes)
+                    .map_err(|_header_error| ServerError::at(path, err))?
+                    .format_version
+            },
+        };
+        if format_version != i64::from(Chunk::SAVE_FORMAT) {
+            return Err(ServerError::at(
+                path,
+                format!("unsupported format_version {format_version}"),
+            ));
+        }
+        let meta = decoded.map_err(|e| ServerError::at(path, e))?;
+        if meta.border < 0 {
+            return Err(ServerError::at(path, "negative world border"));
+        }
+        if meta.total_hours < 0. {
+            return Err(ServerError::at(path, "negative world time"));
+        }
+        Ok(meta)
     }
 }
 
@@ -114,21 +151,12 @@ impl WorldSave {
         let dir = &config.world_dir;
         let path = dir.join("world.json");
         let bytes = Self::read(&path)?;
-        let (seed, border, calendar, game_mode, death_penalty, time) =
+        // Read the saved identity as a unit. Creation choices never override it.
+        let (name, seed, border, calendar, game_mode, death_penalty, time) =
             if let Some(bytes) = &bytes {
-                let Header { format_version } =
-                    serde_json::from_slice(bytes)
-                        .map_err(|e| ServerError::at(&path, e))?;
-                if format_version != i64::from(Chunk::SAVE_FORMAT) {
-                    return Err(ServerError::at(
-                        &path,
-                        format!("unsupported format_version {format_version}"),
-                    ));
-                }
-                // Return the initial instant separately so only the live clock advances.
-                let meta: Metadata = serde_json::from_slice(bytes)
-                    .map_err(|e| ServerError::at(&path, e))?;
+                let meta = Metadata::decode(&path, bytes)?;
                 (
+                    meta.name,
                     meta.seed,
                     meta.border,
                     meta.calendar,
@@ -139,25 +167,25 @@ impl WorldSave {
                     },
                 )
             } else {
+                // A catalog entry can disappear between selection and admission.
+                // Fail before creating any files or mixing a new seed into old chunks.
+                let creation = config.creation.as_ref().ok_or_else(|| {
+                    ServerError::at(&path, "missing world metadata")
+                })?;
+                creation.validate().map_err(|e| ServerError::at(&path, e))?;
                 (
-                    config.seed,
-                    config.border,
-                    CalendarConfig::default(),
-                    GameMode::default(),
-                    DeathPenalty::default(),
+                    creation.name.clone(),
+                    creation.seed,
+                    creation.border,
+                    creation.calendar,
+                    creation.game_mode,
+                    creation.death_penalty,
                     GameTime::NEW_WORLD,
                 )
             };
-        // A negative half-extent would invert the limits and could overflow on negation.
-        if border < 0 {
-            return Err(ServerError::at(&path, "negative world border"));
-        }
-        // Calendar fields were validated during metadata deserialization.
-        if time.total_hours < 0. {
-            return Err(ServerError::at(&path, "negative world time"));
-        }
         let save = Self::builder()
             .dir(dir.to_owned())
+            .name(name)
             .generator(Arc::new(Generator::new(seed, border, terrain)))
             .seed(seed)
             .border(border)
@@ -220,6 +248,9 @@ impl WorldSave {
     fn save_time(&self, time: GameTime) -> Result<(), ServerError> {
         let metadata = Metadata::builder()
             .format_version(Chunk::SAVE_FORMAT)
+            .name(self.name.clone())
+            // Wall time orders saves even when the simulated clock is paused.
+            .last_played(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs())
             .seed(self.seed)
             .border(self.border)
             .calendar(self.calendar)
@@ -242,7 +273,21 @@ impl WorldSave {
     /// Replace one file atomically, preserving the previous save on failure.
     fn write(path: &Path, data: &[u8]) -> Result<(), ServerError> {
         let temp = path.with_added_extension("tmp");
-        fs::write(&temp, data)
+        // Never follow a stale temporary link outside the world during a catalog rename.
+        // Discard an interrupted write before atomically claiming its temporary name.
+        fs::File::create_new(&temp)
+            .or_else(|e| {
+                if e.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(e);
+                }
+                fs::remove_file(&temp)?;
+                fs::File::create_new(&temp)
+            })
+            .and_then(|mut file| {
+                // Keep the previous version in place if the device rejects the flush.
+                file.write_all(data)?;
+                file.sync_all()
+            })
             .and_then(|()| fs::rename(&temp, path))
             .map_err(|e| ServerError::at(path, e))
             // Report bulk writes once per flush, keeping file paths for debugging.

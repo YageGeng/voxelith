@@ -166,7 +166,8 @@ impl HurtFlash {
     fn spawn(mut commands: Commands<'_, '_>) {
         commands.spawn((
             Self(Duration::ZERO),
-            DespawnOnExit(ClientState::Playing),
+            // Keep this root scoped to its world, including the saving screen.
+            DespawnOnExit(crate::AppState::Session),
             GlobalZIndex(10),
             Node {
                 width: percent(100),

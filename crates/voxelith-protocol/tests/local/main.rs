@@ -35,7 +35,9 @@ impl<const N: usize> Harness<N> {
             let (server_end, client_end) = LocalTransport::pair();
             server.add_plugins(LocalServerPlugin(server_end));
             let mut client = Self::headless();
-            client.add_plugins(LocalClientPlugin(client_end));
+            client
+                .add_plugins(LocalClientPlugin)
+                .insert_resource(LocalClient::from(client_end));
             client
         });
         for app in std::iter::once(&mut server).chain(&mut clients) {
@@ -93,8 +95,8 @@ fn client_message_reaches_server() {
         .resource_mut::<Messages<FromClient<Hello>>>();
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
-    // Version six adds harvest requests to the negotiated channels.
-    assert_eq!(hello.protocol_version, 7);
+    // Version eight negotiates pause and live view changes.
+    assert_eq!(hello.protocol_version, 8);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -381,12 +383,21 @@ fn protocol_delivery_guarantees() {
     let app = Harness::<1>::headless();
     let registry = app.world().resource::<RemoteMessageRegistry>();
     let channels = app.world().resource::<RepliconChannels>();
+    // A bidirectional registration would let Replicon echo replies as new requests.
+    assert_eq!(registry.server_message_channel::<ViewDistance>(), None);
+    assert_eq!(
+        registry.client_message_channel::<ViewDistanceConfirmed>(),
+        None
+    );
     let movement = registry
         .client_message_channel::<PlayerMove>()
         .expect("movement channel");
     assert_eq!(channels.client_channels()[movement], Channel::Unreliable);
     for id in [
         registry.client_message_channel::<Hello>(),
+        // Both controls must preserve the final setting in a burst.
+        registry.client_message_channel::<ViewDistance>(),
+        registry.client_message_channel::<Pause>(),
         // Interact joins the other independently ordered action streams.
         registry.client_message_channel::<InventoryRequest>(),
         registry.client_message_channel::<MiningTarget>(),
@@ -403,6 +414,8 @@ fn protocol_delivery_guarantees() {
     }
     for id in [
         registry.server_message_channel::<Welcome>(),
+        // Confirmations cannot overtake an earlier radius.
+        registry.server_message_channel::<ViewDistanceConfirmed>(),
         registry.server_message_channel::<InventorySnapshot>(),
         registry.server_message_channel::<Rejected>(),
         // Both v3 climate messages must survive packet loss in order.

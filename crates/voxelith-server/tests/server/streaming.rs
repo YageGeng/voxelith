@@ -7,7 +7,7 @@ use bevy_replicon::{
 };
 use voxelith_core::{BlockId, BlockPos, CHUNK_SIZE, ChunkPos, WORLD_HEIGHT};
 use voxelith_protocol::*;
-use voxelith_server::ChunkMap;
+use voxelith_server::{ChunkMap, WorldClock};
 
 use super::harness::{Harness, TestWorld};
 
@@ -343,4 +343,111 @@ fn resubscribed_column_resends_climate() {
         .collect();
     assert_eq!(received.len(), 2);
     assert_eq!(received[0], received[1]);
+}
+
+/// A radius change rebuilds demand even if the player never moves.
+#[test]
+fn view_distance_clamps_and_streams() {
+    let mut save = TestWorld::new();
+    save.0.view_radius = 16;
+    let mut h = Harness::open(save, 1);
+    h.send(
+        0,
+        Hello {
+            protocol_version: PROTOCOL_VERSION,
+            player_name: "Player0".into(),
+            view_radius: 1,
+        },
+    );
+    h.pump_until(
+        |h| h.received::<ChunkData>(0).len() == Harness::chunks_for(1),
+        300,
+    );
+    h.send(0, ViewDistance(20));
+    h.pump_until(
+        |h| h.received::<ChunkData>(0).len() >= Harness::chunks_for(2),
+        500,
+    );
+    assert_eq!(
+        h.received::<ViewDistanceConfirmed>(0),
+        [ViewDistanceConfirmed(16)]
+    );
+    h.send(0, ViewDistance(0));
+    h.pump(4);
+    assert_eq!(
+        h.received::<ViewDistanceConfirmed>(0),
+        [ViewDistanceConfirmed(16), ViewDistanceConfirmed(1)]
+    );
+    let sent = h.received::<ChunkData>(0);
+    let removed: HashSet<_> =
+        h.received::<ChunkUnload>(0).iter().map(|c| c.pos).collect();
+    assert_eq!(sent.len() - removed.len(), Harness::chunks_for(1));
+    let center = BlockPos(h.spawn.floor().as_ivec3()).chunk().0.xz();
+    assert!(sent.iter().all(|c| removed.contains(&c.pos)
+        == ((c.pos.0.xz() - center).abs().max_element() > 1)));
+    h.send(0, ViewDistance(2));
+    let expected = removed.len() + Harness::chunks_for(2);
+    h.pump_until(|h| h.received::<ChunkData>(0).len() == expected, 500);
+}
+
+/// Coalesce each peer's burst before planning, including while simulation is frozen.
+#[test]
+fn view_distance_latest_request_wins() {
+    let mut save = TestWorld::new();
+    save.0.view_radius = 2;
+    save.0.pausable = true;
+    let mut h = Harness::open(save, 1);
+    h.send(
+        0,
+        Hello {
+            protocol_version: PROTOCOL_VERSION,
+            player_name: "Player0".into(),
+            view_radius: 1,
+        },
+    );
+    h.pump_until(
+        |h| h.received::<ChunkData>(0).len() == Harness::chunks_for(1),
+        300,
+    );
+    h.send(0, Pause(true));
+    h.pump(2);
+    for radius in [2, 1, 20] {
+        h.send(0, ViewDistance(radius));
+    }
+    h.pump(3);
+    assert!(h.received::<TimeSync>(0).last().unwrap().paused);
+    assert_eq!(
+        h.received::<ViewDistanceConfirmed>(0),
+        [ViewDistanceConfirmed(2)]
+    );
+    let frozen = h.received::<TimeSync>(0).last().unwrap().time;
+    h.pump_until(
+        |h| h.received::<ChunkData>(0).len() >= Harness::chunks_for(2),
+        500,
+    );
+    h.pump(4);
+    // A confirmation must never be retransmitted as a fresh request.
+    assert_eq!(
+        h.received::<ViewDistanceConfirmed>(0),
+        [ViewDistanceConfirmed(2)]
+    );
+    let sent = h.received::<ChunkData>(0);
+    assert_eq!(sent.len(), Harness::chunks_for(2));
+    assert_eq!(
+        sent.iter().map(|c| c.pos).collect::<HashSet<_>>().len(),
+        sent.len()
+    );
+    assert!(h.received::<ChunkUnload>(0).is_empty());
+    // Both the wire subscription and the resident map shrink before resuming.
+    h.send(0, ViewDistance(1));
+    h.pump(3);
+    assert_eq!(
+        h.received::<ChunkUnload>(0).len(),
+        Harness::chunks_for(2) - Harness::chunks_for(1)
+    );
+    assert_eq!(
+        h.server.world().resource::<ChunkMap>().0.len(),
+        Harness::chunks_for(1)
+    );
+    assert_eq!(h.server.world().resource::<WorldClock>().time(), frozen);
 }

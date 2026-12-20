@@ -1,4 +1,5 @@
 //! Local survival state shared by movement, interactions and presentation.
+use crate::session::SessionResources;
 use bevy::prelude::*;
 use voxelith_core::{DamageCause, Vitals};
 use voxelith_protocol::{PlayerName, ReplicatedVitals};
@@ -10,7 +11,7 @@ pub(crate) struct VitalsPlugin;
 impl Plugin for VitalsPlugin {
     /// Apply replicated life transitions before input sampling and any fixed ticks.
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.session_cleanup::<LocalVitals>().add_systems(
             RunFixedMainLoop,
             LocalVitals::sync
                 .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)

@@ -87,6 +87,7 @@ async-channel = "2"
 # Derive checked byte layouts for shared GPU buffers.
 bytemuck = { version = "1", features = ["derive"] }
 clap = { version = "4", features = ["derive"] }
+dirs = "6"
 # Sample visual particle positions independently of world generation.
 fastrand = "2"
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -96,6 +97,8 @@ typed-builder = "0.24"
 
 # Development
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+# Construct isolated font collections for headless UI tests.
+fontique = { version = "0.11", default-features = false }
 tempfile = "3"
 
 [profile.dev]

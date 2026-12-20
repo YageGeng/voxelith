@@ -1,0 +1,141 @@
+use super::harness::TestWorld;
+use std::{collections::HashSet, fs};
+use voxelith_core::{Content, GameMode};
+use voxelith_server::{Catalog, WorldCreation, WorldSave};
+
+/// Unsafe names and collisions must produce distinct, portable direct children.
+#[test]
+fn folder_names_are_sanitized_and_unique() {
+    let root = TestWorld::new();
+    let saves = &root.0.world_dir;
+    let catalog = Catalog::new(saves.clone());
+    let mut seen = HashSet::new();
+    for name in [
+        "../x",
+        "a/b",
+        "a\\b",
+        "   ",
+        &"树".repeat(300),
+        "🌲",
+        "World",
+        "world",
+        ".",
+        "..",
+        "a/b",
+    ] {
+        let dir = catalog.new_folder(name);
+        let folder = dir.file_name().unwrap().to_str().unwrap();
+        assert!(!folder.contains(['/', '\\']));
+        assert!(seen.insert(folder.to_lowercase()));
+        fs::create_dir(&dir).unwrap();
+        assert_eq!(
+            dir.canonicalize().unwrap().parent(),
+            Some(saves.canonicalize().unwrap().as_path())
+        );
+    }
+}
+
+/// Read only the headers and keep corrupt directories available for removal.
+#[test]
+fn catalog_lists_sorts_and_marks_unreadable() {
+    let root = TestWorld::new();
+    let catalog = Catalog::new(root.0.world_dir.clone());
+    let fixture = TestWorld::new();
+    let registry = Content::load(&fixture.0.content_root).unwrap().blocks;
+    WorldSave::open_or_create(&fixture.0, &registry).unwrap();
+    let mut meta = fixture.metadata();
+    for time in [3, 1, 2] {
+        let name =
+            Catalog::unique_name(&catalog.list(), WorldCreation::DEFAULT_NAME);
+        let dir = catalog.new_folder(&name);
+        fs::create_dir(&dir).unwrap();
+        meta["last_played"] = time.into();
+        meta["name"] = name.into();
+        fs::write(dir.join("world.json"), meta.to_string()).unwrap();
+    }
+    assert_eq!(
+        Catalog::unique_name(&catalog.list(), WorldCreation::DEFAULT_NAME),
+        "新的世界 (4)"
+    );
+    let bad = catalog.new_folder("bad");
+    fs::create_dir(&bad).unwrap();
+    fs::write(bad.join("world.json"), b"{").unwrap();
+    let entries = catalog.list();
+    assert_eq!(entries.len(), 4);
+    for (entry, (time, name)) in entries.iter().zip([
+        (3, WorldCreation::DEFAULT_NAME),
+        (2, "新的世界 (3)"),
+        (1, "新的世界 (2)"),
+    ]) {
+        let summary = entry.summary.as_ref().unwrap();
+        assert_eq!(summary.last_played, time);
+        assert_eq!(summary.name, name);
+        assert_eq!(summary.game_mode, GameMode::Survival);
+        assert_eq!(entry.dir, root.0.world_dir.join(&entry.folder));
+    }
+    assert!(
+        entries[3]
+            .summary
+            .as_ref()
+            .unwrap_err()
+            .contains("world.json")
+    );
+    assert_eq!(entries[3].dir, bad);
+    catalog.delete(&bad).unwrap();
+}
+
+/// Mutations must preserve the folder identity and reject unrelated paths.
+#[test]
+fn catalog_rename_and_delete() {
+    let root = TestWorld::new();
+    let saves = root.0.world_dir.join("saves");
+    let catalog = Catalog::new(saves.clone());
+    let mut config = root.0.clone();
+    config.world_dir = catalog.new_folder("first");
+    let registry = Content::load(&config.content_root).unwrap().blocks;
+    WorldSave::open_or_create(&config, &registry).unwrap();
+    let dir = &config.world_dir;
+    let read = || {
+        serde_json::from_slice::<serde_json::Value>(
+            &fs::read(dir.join("world.json")).unwrap(),
+        )
+        .unwrap()
+    };
+    let mut expected = read();
+    // Renaming must reject incomplete rules without repairing or rewriting them.
+    for field in ["game_mode", "death_penalty"] {
+        let mut incomplete = expected.clone();
+        incomplete.as_object_mut().unwrap().remove(field);
+        fs::write(dir.join("world.json"), incomplete.to_string()).unwrap();
+        assert!(catalog.rename(dir, "invalid").is_err());
+        assert_eq!(read(), incomplete);
+    }
+    fs::write(dir.join("world.json"), expected.to_string()).unwrap();
+    // Never write through a stale temporary link.
+    let outside = root.0.world_dir.join("outside");
+    fs::write(&outside, "unchanged").unwrap();
+    fs::hard_link(&outside, dir.join("world.json.tmp")).unwrap();
+    expected["name"] = "renamed".into();
+    catalog.rename(dir, "renamed").unwrap();
+    assert_eq!(read(), expected);
+    assert_eq!(fs::read_to_string(outside).unwrap(), "unchanged");
+    assert!(catalog.delete(&saves.join("..")).is_err());
+    assert!(catalog.delete(&saves).is_err());
+    assert!(catalog.delete(&root.0.world_dir).is_err());
+    assert!(catalog.delete(&dir.join("chunks")).is_err());
+    #[cfg(unix)]
+    {
+        let link = saves.join("link");
+        std::os::unix::fs::symlink(&root.0.world_dir, &link).unwrap();
+        // Listing skips directory links, but all links reserve their names for creation.
+        let dangling = saves.join("dangling");
+        std::os::unix::fs::symlink(saves.join("missing"), &dangling).unwrap();
+        assert_eq!(catalog.list().len(), 1);
+        assert_eq!(catalog.new_folder("link"), saves.join("link (2)"));
+        assert_eq!(catalog.new_folder("dangling"), saves.join("dangling (2)"));
+        assert!(catalog.delete(&link).is_err());
+        assert!(catalog.rename(&link, "escaped").is_err());
+    }
+    catalog.delete(dir).unwrap();
+    assert!(!dir.exists());
+}

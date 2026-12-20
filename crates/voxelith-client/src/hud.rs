@@ -24,7 +24,8 @@ impl Plugin for HudPlugin {
                 Update,
                 // Read the same clock and column snapshot as the sky.
                 (
-                    DebugPanel::toggle,
+                    // Menu keystrokes cannot change the gameplay overlay.
+                    DebugPanel::toggle.run_if(crate::Paused::active),
                     // Format only after F3 has made the panel visible this frame.
                     DebugText::update
                         .after(DebugPanel::toggle)
@@ -192,8 +193,8 @@ impl Hud {
         commands
             .spawn((
                 Self,
-                // Remove the reticle and panels before displaying a session error.
-                DespawnOnExit(ClientState::Playing),
+                // Keep this root scoped to its world, including the saving screen.
+                DespawnOnExit(crate::AppState::Session),
                 Node {
                     width: percent(100),
                     height: percent(100),
@@ -430,7 +431,7 @@ mod tests {
                 .init_resource::<Time>()
                 .init_resource::<ButtonInput<KeyCode>>()
                 .init_resource::<AccumulatedMouseScroll>()
-                .init_resource::<Assets<Font>>()
+                // System family selection needs no asset store.
                 .init_resource::<crate::ui::UiFont>()
                 .add_systems(Startup, Hud::spawn)
                 .add_systems(
@@ -538,7 +539,8 @@ mod tests {
     #[test]
     fn hud_hidden_until_f3() {
         let mut app = App::new();
-        app.init_resource::<Assets<Font>>().init_resource::<crate::ui::UiFont>()
+        // Use the same system stack as the selection panel.
+        app.init_resource::<crate::ui::UiFont>()
             // The HUD now sizes its row from the actual player inventory.
             .insert_resource(ClientInventory::builder().mode(default()).build())
             .init_resource::<ButtonInput<KeyCode>>()

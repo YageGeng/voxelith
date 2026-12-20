@@ -442,7 +442,7 @@ mod tests {
     use voxelith_protocol::LocalTransport;
 
     use super::*;
-    use crate::ServerConfig;
+    use crate::{ServerConfig, WorldCreation};
 
     /// With just one slot freed per tick, both disjoint head columns must start first.
     #[test]
@@ -455,6 +455,7 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let (server, _client) = LocalTransport::pair();
         let mut app = ServerConfig::builder()
+            .creation(Some(WorldCreation::for_directory(&dir, 0)))
             .world_dir(dir.clone())
             .content_root(BlockRegistry::BUNDLED_CONTENT.into())
             .build()
@@ -523,6 +524,7 @@ mod tests {
         fs::create_dir(&dir).expect("private test world");
         let (server, _client) = LocalTransport::pair();
         let mut app = ServerConfig::builder()
+            .creation(Some(WorldCreation::for_directory(&dir, 0)))
             .world_dir(dir.clone())
             .content_root(BlockRegistry::BUNDLED_CONTENT.into())
             .build()
@@ -572,6 +574,7 @@ mod tests {
         fs::create_dir(&dir).expect("private test world");
         let (server, _client) = LocalTransport::pair();
         let mut app = ServerConfig::builder()
+            .creation(Some(WorldCreation::for_directory(&dir, 0)))
             .world_dir(dir.clone())
             .content_root(BlockRegistry::BUNDLED_CONTENT.into())
             .build()

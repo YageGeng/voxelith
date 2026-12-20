@@ -1,7 +1,7 @@
 use super::harness::Harness;
 use bevy::prelude::*;
 use bevy_replicon::prelude::ClientState as ConnectionState;
-use voxelith_client::{ClientState, Motion};
+use voxelith_client::{ClientState, Failure, Motion};
 
 /// Dropping the endpoint must fail both a pending greeting and active play.
 #[test]
@@ -30,14 +30,7 @@ fn client_fails_when_server_stops() {
             *world.resource::<State<ClientState>>().get(),
             ClientState::Failed
         );
-        assert!(
-            world
-                .query::<&Text>()
-                .single(world)
-                .unwrap()
-                .0
-                .contains("Server stopped")
-        );
+        assert!(world.resource::<Failure>().0.contains("Server stopped"));
     }
 }
 
@@ -75,7 +68,7 @@ fn unknown_item_code_rejected_at_handshake() {
         *world.resource::<State<ClientState>>().get(),
         ClientState::Failed
     );
-    let reason = &world.query::<&Text>().single(world).unwrap().0;
+    let reason = &world.resource::<Failure>().0;
     assert!(reason.contains("missing:pick") && reason.contains("missing:axe"));
     assert!(!world.contains_resource::<voxelith_client::ClientInventory>());
 }
@@ -94,13 +87,6 @@ fn missing_stick_rejected_at_handshake() {
         *world.resource::<State<ClientState>>().get(),
         ClientState::Failed
     );
-    assert!(
-        world
-            .query::<&Text>()
-            .single(world)
-            .unwrap()
-            .0
-            .contains("base:stick")
-    );
+    assert!(world.resource::<Failure>().0.contains("base:stick"));
     assert!(!world.contains_resource::<voxelith_client::ClientInventory>());
 }

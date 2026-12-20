@@ -1,17 +1,22 @@
 use std::sync::Arc;
 
+use crate::session::SessionResources;
 use bevy::{
     ecs::system::SystemParam,
     platform::collections::{HashMap, HashSet},
     prelude::*,
 };
+use bevy_replicon::prelude::ClientState as ConnectionState;
 use voxelith_core::{
     Aabb, BlockId, BlockPos, CHUNK_SIZE, ChunkPos, ChunkStorage, ShapeBox,
 };
-use voxelith_protocol::{BlockBatch, BlockChanged, ChunkData, ChunkUnload};
+use voxelith_protocol::{
+    BlockBatch, BlockChanged, ChunkData, ChunkUnload, ViewDistance,
+    ViewDistanceConfirmed,
+};
 
 use crate::{
-    ClientContent, ClientSet, boot::ClientState, climate::ClientClimate,
+    ClientContent, ClientSet, ClientState, Settings, climate::ClientClimate,
     light::ClientLight, weather::RainHeightmap,
 };
 
@@ -21,15 +26,56 @@ pub(crate) struct ChunkPlugin;
 impl Plugin for ChunkPlugin {
     /// Apply authoritative data before climate sampling and finish lighting before publication.
     fn build(&self, app: &mut App) {
-        app.init_resource::<ClientChunks>()
-            .init_resource::<ChunkChanges>()
-            .init_resource::<RainHeightmap>()
-            // Negotiated block IDs are available only after the handshake.
+        // Session entry owns the mirror, but lighting requires negotiated block IDs.
+        // Negotiate view changes alongside incoming column updates.
+        app.session_resource::<ClientChunks>()
+            .session_resource::<ChunkChanges>()
+            .session_resource::<RainHeightmap>()
+            .session_resource::<RequestedView>()
+            .session_cleanup::<ClientLight>()
+            .session_cleanup::<WorldBounds>()
+            .add_systems(
+                Update,
+                (RequestedView::send, WorldBounds::confirm)
+                    .in_set(crate::ClientSet::Mirror)
+                    .run_if(in_state(ClientState::Playing))
+                    .run_if(in_state(ConnectionState::Connected)),
+            )
             .add_systems(OnEnter(ClientState::Playing), ClientLight::install)
-            .add_systems(Update, (
-                ChunkMessages::apply_messages.in_set(ClientSet::Mirror),
-                ClientLight::update.in_set(ClientSet::Present),
-            ).run_if(in_state(ClientState::Playing)));
+            .add_systems(
+                Update,
+                (
+                    ChunkMessages::apply_messages.in_set(ClientSet::Mirror),
+                    // The mirror can advance independently of a transport or menu.
+                    ClientLight::update.in_set(ClientSet::Present),
+                )
+                    .run_if(in_state(ClientState::Playing)),
+            );
+    }
+}
+
+/// Remember the preference at connection time independently of the effective view.
+#[derive(Resource)]
+struct RequestedView(u32);
+
+impl FromWorld for RequestedView {
+    /// The greeting already covers the initial radius, including any CLI override.
+    fn from_world(world: &mut World) -> Self {
+        Self(world.resource::<Settings>().view_distance)
+    }
+}
+
+impl RequestedView {
+    /// Send only committed view changes while the server has an admitted player.
+    fn send(
+        mut previous: ResMut<'_, Self>,
+        settings: Res<'_, Settings>,
+        mut requests: MessageWriter<'_, ViewDistance>,
+    ) {
+        if settings.is_changed() && settings.view_distance != previous.0 {
+            previous.0 = settings.view_distance;
+            requests.write(ViewDistance(previous.0));
+        }
     }
 }
 
@@ -51,6 +97,18 @@ pub struct WorldBounds {
     // Fog ends at the server-approved distance even when it capped the request.
     pub view_radius: u32,
     pub border: voxelith_core::WorldBorder,
+}
+
+impl WorldBounds {
+    /// Apply only the latest ordered confirmation before fog and mesh presentation.
+    fn confirm(
+        mut bounds: ResMut<'_, Self>,
+        mut confirmations: MessageReader<'_, '_, ViewDistanceConfirmed>,
+    ) {
+        if let Some(confirmed) = confirmations.read().last() {
+            bounds.view_radius = confirmed.0;
+        }
+    }
 }
 
 /// Physics and targeting share the negotiated shapes but differ for loose resources.
@@ -305,6 +363,34 @@ mod tests {
     use bevy::math::DVec3;
     use voxelith_core::LocalIndex;
 
+    /// Wait for the server cap and never echo it or unrelated preference changes.
+    #[test]
+    fn view_distance_change_sends_and_confirmation_updates_bounds() {
+        use crate::Settings;
+        use voxelith_protocol::ViewDistance;
+        let Harness(mut app, _peer) = Harness::new();
+        app.update();
+        assert!(app.world().resource::<Messages<ViewDistance>>().is_empty());
+        app.world_mut().resource_mut::<Settings>().view_distance = 14;
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(
+            world
+                .resource_mut::<Messages<ViewDistance>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            [ViewDistance(14)]
+        );
+        assert_eq!(world.resource::<WorldBounds>().view_radius, 1);
+        world.write_message(ViewDistanceConfirmed(7));
+        world.write_message(ViewDistanceConfirmed(10));
+        world.resource_mut::<Settings>().fullscreen = true;
+        app.update();
+        assert_eq!(app.world().resource::<WorldBounds>().view_radius, 10);
+        assert_eq!(app.world().resource::<Settings>().view_distance, 14);
+        assert!(app.world().resource::<Messages<ViewDistance>>().is_empty());
+    }
+
     /// Exercise the real message, climate and light schedule without any render resources.
     #[test]
     fn mirror_tracks_changes_without_rendering() {
@@ -318,6 +404,10 @@ mod tests {
         let mut mirror = Harness::base();
         mirror
             .0
+            .init_resource::<ClientChunks>()
+            .init_resource::<ChunkChanges>()
+            .init_resource::<RainHeightmap>()
+            .init_resource::<crate::LocalWeather>()
             .insert_state(ClientState::Playing)
             .insert_resource(crate::climate::ClientClock::from(&welcome))
             .insert_resource(ClientClimate::from(&welcome))

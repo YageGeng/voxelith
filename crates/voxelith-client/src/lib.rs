@@ -9,8 +9,12 @@ mod interaction;
 mod inventory;
 mod items;
 mod light;
+// Keep the window menus separate from in-game HUD lifetimes.
+mod menu;
 mod player;
 mod render;
+mod session;
+mod settings;
 mod sky;
 // Share slot rendering between the persistent HUD and the inventory screen.
 mod ui;
@@ -19,7 +23,7 @@ mod weather;
 
 use std::path::PathBuf;
 
-use bevy::prelude::*;
+use bevy::{log::LogPlugin, prelude::*};
 use clap::Parser;
 use typed_builder::TypedBuilder;
 use voxelith_core::BlockRegistry;
@@ -45,7 +49,9 @@ impl Plugin for ClientSchedule {
                 ClientSet::Mirror,
                 ClientSet::Climate,
                 // Gate all gameplay input together while waiting for a respawn.
-                ClientSet::Input.run_if(vitals::LocalVitals::alive),
+                ClientSet::Input
+                    .run_if(vitals::LocalVitals::alive)
+                    .run_if(Paused::active),
                 ClientSet::Present,
             )
                 .chain(),
@@ -54,13 +60,19 @@ impl Plugin for ClientSchedule {
 }
 
 /// Startup options shared by argument parsing and the local boot plugin.
-#[derive(Parser, TypedBuilder)]
+// Retain launch preferences while swapping worlds in the same app.
+#[derive(Parser, TypedBuilder, Clone, Resource)]
 #[builder(builder_method(vis = ""), builder_type(vis = ""))]
 #[command(version, about = "Explore a local Voxelith world")]
 pub struct Cli {
     /// Save directory to create or reopen.
-    #[arg(long, default_value = "saves/default")]
-    world: PathBuf,
+    #[arg(long)]
+    #[builder(default)]
+    world: Option<PathBuf>,
+    /// Root directory for saves and settings.
+    #[arg(long)]
+    #[builder(default)]
+    data_dir: Option<PathBuf>,
     /// Seed used only for a new world.
     #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
     seed: i64,
@@ -68,24 +80,33 @@ pub struct Cli {
     #[arg(long, default_value = "Player")]
     name: String,
     /// Requested horizontal view distance in chunk columns.
-    #[arg(long, default_value_t = 8)]
-    view_radius: u32,
+    #[arg(long)]
+    #[builder(default)]
+    view_radius: Option<u32>,
     /// Directory containing the installed content packs.
     #[arg(long, default_value = BlockRegistry::BUNDLED_CONTENT)]
     content: PathBuf,
 }
 
 // Keep the module tree private so consumers depend only on session boundaries.
-pub use boot::{ClientSession, ClientState, SessionPlugin};
+pub use boot::{BootPlugin, ClientAssets, ClientSession};
 pub use chunks::ClientChunks;
 pub use climate::{ClientClock, LocalWeather};
 pub use inventory::{ClientContent, ClientInventory};
 pub use light::ClientLight;
+pub use menu::{MenuAction, MenuPlugin};
 pub use player::Motion;
+pub use session::{
+    AppState, ClientState, Failure, HostedWorld, MenuScreen, Paused,
+    SessionPlugin, SessionRequest,
+};
 // Both blended layers use the terrain material.
 pub use render::TerrainMaterial;
-pub use sky::{SkyCyclePlugin, SkyState};
+pub use settings::{DataDir, Settings, SettingsPlugin};
+pub use sky::{SkyCyclePlugin, SkyState, SkyViewPlugin};
 use ui::InventoryScreen;
+// Expose the ordered family list for clients validating their font installation.
+pub use ui::UiFont;
 
 /// Install the world mirror and its consumers after session admission is configured.
 pub struct GameplayPlugin;
@@ -117,23 +138,34 @@ impl Cli {
     /// Build the windowed client, leaving the event loop to the executable.
     pub fn into_app(self) -> App {
         let mut app = App::new();
-        app.add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "Voxelith".into(),
-                ..default()
-            }),
-            ..default()
-        }))
-        .add_plugins((
-            ClientSchedule,
-            // Allocate shader stores before boot uploads the atlas.
-            render::TerrainPlugin,
-            // Install sky assets separately from the terrain bindings.
-            sky::SkyPlugin,
-            boot::BootPlugin(self),
-            GameplayPlugin,
-            interaction::InteractionPlugin,
-        ));
+        // Install logging first so recovery warnings are visible before window creation.
+        app.add_plugins(LogPlugin::default());
+        let data = DataDir::from(&self);
+        let settings = Settings::load(&data.settings());
+        let window = settings.window();
+        app.insert_resource(data)
+            .insert_resource(UiScale(settings.ui_scale))
+            .insert_resource(settings)
+            .add_plugins(DefaultPlugins.build().disable::<LogPlugin>().set(
+                WindowPlugin {
+                    primary_window: Some(window),
+                    ..default()
+                },
+            ))
+            .add_plugins((
+                ClientSchedule,
+                // Apply preferences before sky and terrain allocate their shared tables.
+                SettingsPlugin,
+                // Allocate shader stores before boot uploads the atlas.
+                render::TerrainPlugin,
+                // Install sky assets separately from the terrain bindings.
+                sky::SkyPlugin,
+                boot::BootPlugin(self),
+                GameplayPlugin,
+                // The window owns menus even when no world is loaded.
+                MenuPlugin,
+                interaction::InteractionPlugin,
+            ));
         app
     }
 }

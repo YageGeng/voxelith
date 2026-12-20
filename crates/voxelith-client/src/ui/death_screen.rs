@@ -3,8 +3,8 @@ use bevy::{prelude::*, ui::RelativeCursorPosition};
 use voxelith_core::DamageCause;
 use voxelith_protocol::Respawn;
 
-use super::{InventoryScreen, UiFont, inventory_screen::InventoryView};
-use crate::{ClientState, interaction::Pointer, vitals::LocalVitals};
+use super::{InventoryScreen, Slot, UiFont, inventory_screen::InventoryView};
+use crate::{interaction::Pointer, vitals::LocalVitals};
 
 #[derive(Component)]
 pub(super) struct DeathScreen;
@@ -45,7 +45,8 @@ impl DeathScreen {
         };
         commands.spawn((
             Self,
-            DespawnOnExit(ClientState::Playing),
+            // Keep this root scoped to its world, including the saving screen.
+            DespawnOnExit(crate::AppState::Session),
             GlobalZIndex(5),
             Node {
                 width: percent(100),
@@ -77,7 +78,7 @@ impl DeathScreen {
                         align_items: AlignItems::Center,
                         ..default()
                     },
-                    BorderColor::all(super::Slot::GOLD),
+                    BorderColor::all(Slot::GOLD),
                     BackgroundColor::default(),
                     children![(Text::new("重生"), font.at(21.))]
                 )
@@ -97,14 +98,15 @@ impl DeathScreen {
         mut requests: MessageWriter<'_, Respawn>,
     ) {
         let (hover, mut background) = button.into_inner();
+        // Share menu surfaces while retaining the immediate press response.
         let color = if !hover.cursor_over() {
-            Color::srgb(0.105, 0.15, 0.18)
+            Slot::PANEL
         } else if buttons.just_pressed(MouseButton::Left) {
             // A short click may have been released before the next rendered frame.
             requests.write(Respawn);
-            Color::srgb(0.07, 0.09, 0.12)
+            Slot::DARK
         } else {
-            Color::srgb(0.24, 0.32, 0.37)
+            Slot::HOVER
         };
         background.set_if_neq(BackgroundColor(color));
     }
