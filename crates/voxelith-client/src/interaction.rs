@@ -345,17 +345,31 @@ impl From<&Content> for RipeBush {
     }
 }
 
-/// Route v7 pointer actions through their separate ordered channels.
+/// Resolve what the crosshair points at from terrain and replicated pits.
 #[derive(SystemParam)]
-struct InteractionMessages<'w, 's> {
-    // Resolve the held stack after keyboard input and owner corrections.
-    player: ResMut<'w, ClientInventory>,
+struct Targeting<'w, 's> {
     content: Res<'w, ClientContent>,
     ripe: Res<'w, RipeBush>,
     fire: Res<'w, ClientFire>,
     aim: ResMut<'w, Aim>,
     index: Res<'w, PitIndex>,
     pits: Query<'w, 's, &'static FirePit>,
+}
+
+/// The one effect of a new right click, decided before anything is sent.
+enum RightClick {
+    Interact(Interact),
+    // Ignition and eating continue until the button or the stack changes.
+    Hold(Hold, ItemStack),
+    Place(BlockPos),
+}
+
+/// Turn pointer input into predictions and requests to the server.
+#[derive(SystemParam)]
+struct Interaction<'w, 's> {
+    target: Targeting<'w, 's>,
+    // Resolve the held stack after keyboard input and owner corrections.
+    player: ResMut<'w, ClientInventory>,
     progress: ResMut<'w, MiningProgress>,
     time: Res<'w, Time>,
     edits: MessageWriter<'w, PlaceBlock>,
@@ -453,7 +467,7 @@ impl Pointer<'_, '_> {
         motion: Res<'_, Motion>,
         terrain: TerrainQuery<'_>,
         mut outline: Outline<'_, '_>,
-        mut interaction: InteractionMessages<'_, '_>,
+        mut interaction: Interaction<'_, '_>,
         screen: Res<'_, crate::InventoryScreen>,
     ) {
         // Cancel mining on open and consume the closing frame before normal capture resumes.
@@ -461,7 +475,7 @@ impl Pointer<'_, '_> {
             || screen.just_closed
             || interaction.local.dead().is_some()
         {
-            interaction.aim.set_if_neq(Aim::Other);
+            interaction.target.aim.set_if_neq(Aim::Other);
             interaction.hold(true);
             interaction.mine(None, &terrain);
             return;
@@ -476,7 +490,7 @@ impl Pointer<'_, '_> {
         if let Some(hit) = hit {
             interaction.progress.bounds = outline.draw(hit, &terrain);
         }
-        interaction.aim(hit, &terrain);
+        interaction.target.update(hit, &terrain);
         // Route only a new press. A harvest must never turn into eating as the bush changes.
         let buttons = &pointer.buttons;
         let held = buttons.pressed(MouseButton::Right);
@@ -495,9 +509,9 @@ impl Pointer<'_, '_> {
     }
 }
 
-impl InteractionMessages<'_, '_> {
+impl Targeting<'_, '_> {
     /// Resolve the ray once for both held-use validation and the selection label.
-    fn aim(&mut self, hit: Option<RayHit>, terrain: &TerrainQuery<'_>) {
+    fn update(&mut self, hit: Option<RayHit>, terrain: &TerrainQuery<'_>) {
         let target = hit.and_then(|hit| {
             let pos = hit.pos;
             let id = terrain.block(pos)?;
@@ -541,8 +555,49 @@ impl InteractionMessages<'_, '_> {
         }
         Some((pos, action))
     }
+}
 
+impl Interaction<'_, '_> {
     /// Reserve bush and pit interactions before falling back to placement or eating.
+    fn decide(
+        &self,
+        hit: Option<RayHit>,
+        terrain: &TerrainQuery<'_>,
+        held: bool,
+    ) -> Option<RightClick> {
+        let bar = &self.player.inventory;
+        let slot = bar.selected;
+        let stack = bar.selected_stack().copied();
+        if let Aim::Ripe(pos) = *self.target.aim {
+            return Some(RightClick::Interact(Interact { pos, slot }));
+        }
+        if let Some((pos, action)) = self.target.pit_action(stack.as_ref()) {
+            let PitAction::Ignite(drill) = action else {
+                return Some(RightClick::Interact(Interact { pos, slot }));
+            };
+            let hold = Hold {
+                slot,
+                target: Some(pos),
+            };
+            return held.then_some(RightClick::Hold(hold, drill));
+        }
+        let stack = stack?;
+        let def = self.target.content.0.items.def(stack.item)?;
+        if let Some(hit) = hit
+            && def.block.is_some()
+        {
+            let pos = if terrain.replaceable(hit.pos) {
+                hit.pos
+            } else {
+                BlockPos(hit.pos.0.checked_add(hit.face.normal())?)
+            };
+            return Some(RightClick::Place(pos));
+        }
+        (held && def.food.is_some() && self.can_eat())
+            .then_some(RightClick::Hold(Hold { slot, target: None }, stack))
+    }
+
+    /// Send the decision and predict only a reachable placement.
     fn right_click(
         &mut self,
         hit: Option<RayHit>,
@@ -550,46 +605,30 @@ impl InteractionMessages<'_, '_> {
         terrain: &TerrainQuery<'_>,
         held: bool,
     ) {
-        let bar = &self.player.inventory;
-        let slot = bar.selected;
-        let stack = bar.selected_stack().copied();
-        if let Aim::Ripe(pos) = *self.aim {
-            self.interactions.write(Interact { pos, slot });
-        } else if let Some((pos, action)) = self.pit_action(stack.as_ref()) {
-            match action {
-                PitAction::Ignite(drill) => {
-                    if held {
-                        self.start(
-                            Hold {
-                                slot,
-                                target: Some(pos),
-                            },
-                            drill,
-                        );
-                    }
-                },
-                _ => {
-                    self.interactions.write(Interact { pos, slot });
-                },
-            }
-        } else if let Some(stack) = stack
-            && let Some(def) = self.content.0.items.def(stack.item)
-        {
-            if let Some(hit) = hit
-                && def.block.is_some()
-            {
-                self.place(hit, pose, terrain);
-            } else if held && def.food.is_some() && self.can_eat() {
-                self.start(Hold { slot, target: None }, stack);
-            }
+        let Some(action) = self.decide(hit, terrain, held) else {
+            return;
+        };
+        match action {
+            RightClick::Interact(request) => {
+                self.interactions.write(request);
+            },
+            RightClick::Hold(hold, stack) => {
+                // Keep the original hand for cancellation without predicting
+                // inventory changes.
+                self.use_progress.held = Some((hold, stack));
+                self.use_progress.elapsed = 0.;
+                self.uses.write(HoldUse(Some(hold)));
+            },
+            RightClick::Place(pos) => {
+                if pose.can_reach(pos)
+                    && let Some(slot) =
+                        self.player.predict_place(&self.target.content.0)
+                {
+                    // Selection and placement can reach the server on different ticks.
+                    self.edits.write(PlaceBlock { pos, slot });
+                }
+            },
         }
-    }
-
-    /// Keep the original hand for cancellation without predicting inventory changes.
-    fn start(&mut self, hold: Hold, stack: ItemStack) {
-        self.use_progress.held = Some((hold, stack));
-        self.use_progress.elapsed = 0.;
-        self.uses.write(HoldUse(Some(hold)));
     }
 
     /// Suppress prediction for full survival players while still allowing creative eating.
@@ -617,7 +656,7 @@ impl InteractionMessages<'_, '_> {
             },
             Some(target) => {
                 bar.selected_stack() == Some(&original)
-                    && matches!(self.pit_action(Some(&original)), Some((pos, PitAction::Ignite(_))) if pos == target)
+                    && matches!(self.target.pit_action(Some(&original)), Some((pos, PitAction::Ignite(_))) if pos == target)
             },
         };
         if released || bar.selected != hold.slot || !valid {
@@ -632,28 +671,6 @@ impl InteractionMessages<'_, '_> {
             } else {
                 elapsed % duration
             };
-        }
-    }
-
-    /// Predict only a reachable placement and never mutate the authoritative terrain mirror.
-    fn place(
-        &mut self,
-        hit: RayHit,
-        pose: &PlayerPose,
-        terrain: &TerrainQuery<'_>,
-    ) {
-        let pos = if terrain.replaceable(hit.pos) {
-            hit.pos
-        } else if let Some(next) = hit.pos.0.checked_add(hit.face.normal()) {
-            BlockPos(next)
-        } else {
-            return;
-        };
-        if pose.can_reach(pos)
-            && let Some(slot) = self.player.predict_place(&self.content.0)
-        {
-            // Selection and placement can reach the server on different ticks.
-            self.edits.write(PlaceBlock { pos, slot });
         }
     }
 
@@ -677,7 +694,7 @@ impl InteractionMessages<'_, '_> {
             self.targets.write(MiningTarget(target));
         }
         self.progress.elapsed = 0.;
-        let content = &self.content.0;
+        let content = &self.target.content.0;
         let held = input.held.and_then(|(item, _)| content.items.def(item));
         self.progress.required = input
             .target
@@ -728,10 +745,9 @@ mod tests {
                 (60, ItemStack::fresh(raw, 4, content)),
                 (60, ItemStack::fresh(cooked, 1, content)),
             ];
-            world.write_message(voxelith_protocol::BlockBatch {
-                chunk,
-                changes,
-            });
+            world.write_message(voxelith_protocol::TerrainEvent::Batch(
+                voxelith_protocol::BlockBatch { chunk, changes },
+            ));
             for (i, (fuel_minutes, stack)) in racks.into_iter().enumerate() {
                 world.spawn(FirePit {
                     pos: BlockPos(IVec3::new(4 + i as i32, 4, 5)),
@@ -808,10 +824,8 @@ mod tests {
         use Action::*;
         let mut session = Harness::click_scene();
         let world = session.0.world_mut();
-        let mut state = SystemState::<(
-            InteractionMessages<'_, '_>,
-            TerrainQuery<'_>,
-        )>::new(world);
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
         // X coordinates index the adjacent targets in click_scene.
         for (x, code, expected) in [
             (3, "", Instant),
@@ -847,7 +861,7 @@ mod tests {
                 ..Harness::POSE
             };
             let (mut input, terrain) = state.get_mut(world).unwrap();
-            let content = &input.content.0;
+            let content = &input.target.content.0;
             let stack = (!code.is_empty()).then(|| {
                 ItemStack::fresh(
                     content.items.id(&format!("base:{code}")).unwrap(),
@@ -859,7 +873,7 @@ mod tests {
             input.player.inventory.selected = 2;
             input.player.inventory.hotbar[2] = stack;
             input.use_progress.held = None;
-            input.aim(hit, &terrain);
+            input.target.update(hit, &terrain);
             input.right_click(hit, &pose, &terrain, true);
             let mut actions = Vec::new();
             for message in world.resource_mut::<Messages<Interact>>().drain() {
@@ -903,20 +917,18 @@ mod tests {
         world
             .resource_mut::<Time>()
             .advance_by(std::time::Duration::from_secs(1));
-        let mut state = SystemState::<(
-            InteractionMessages<'_, '_>,
-            TerrainQuery<'_>,
-        )>::new(world);
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
         let (mut input, terrain) = state.get_mut(world).unwrap();
         let pos = BlockPos(IVec3::new(4, 4, 5));
         let hit = Some(RayHit {
             pos,
             face: Face::Up,
         });
-        let drill = input.content.0.items.id("base:bow-drill").unwrap();
+        let drill = input.target.content.0.items.id("base:bow-drill").unwrap();
         input.player.inventory.hotbar[0] =
-            ItemStack::fresh(drill, 1, &input.content.0);
-        input.aim(hit, &terrain);
+            ItemStack::fresh(drill, 1, &input.target.content.0);
+        input.target.update(hit, &terrain);
         input.right_click(hit, &Harness::POSE, &terrain, true);
         for second in 1..=4u8 {
             input.hold(false);
@@ -951,10 +963,8 @@ mod tests {
         use voxelith_core::Face;
         let mut session = Harness::click_scene();
         let world = session.0.world_mut();
-        let mut state = SystemState::<(
-            InteractionMessages<'_, '_>,
-            TerrainQuery<'_>,
-        )>::new(world);
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
         let pos = BlockPos(IVec3::new(4, 4, 5));
         let hit = Some(RayHit {
             pos,
@@ -972,7 +982,7 @@ mod tests {
         let mut exhausted = drill;
         exhausted.durability = Some(0);
         input.player.inventory.hotbar[0] = Some(exhausted);
-        input.aim(hit, &terrain);
+        input.target.update(hit, &terrain);
         input.right_click(hit, &Harness::POSE, &terrain, true);
         assert!(input.use_progress.held.is_none());
         assert!(world.resource::<Messages<HoldUse>>().is_empty());
@@ -984,14 +994,14 @@ mod tests {
         ] {
             let (mut input, terrain) = state.get_mut(world).unwrap();
             input.player.inventory.hotbar[0] = Some(drill);
-            input.aim(hit, &terrain);
+            input.target.update(hit, &terrain);
             input.right_click(hit, &Harness::POSE, &terrain, true);
-            input.aim(target, &terrain);
+            input.target.update(target, &terrain);
             if let Aim::Pit {
                 lit: burning,
                 replica: Some(pit),
                 ..
-            } = &mut *input.aim
+            } = &mut *input.target.aim
             {
                 *burning = lit;
                 pit.fuel_minutes = fuel;
@@ -1027,10 +1037,8 @@ mod tests {
         use voxelith_core::Face;
         let mut session = Harness::click_scene();
         let world = session.0.world_mut();
-        let mut state = SystemState::<(
-            InteractionMessages<'_, '_>,
-            TerrainQuery<'_>,
-        )>::new(world);
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
         let (mut input, terrain) = state.get_mut(world).unwrap();
         let pos = BlockPos(IVec3::new(3, 4, 5));
         let pose = PlayerPose {
@@ -1050,25 +1058,25 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            let item = input.content.0.items.id(code).unwrap();
+            let item = input.target.content.0.items.id(code).unwrap();
             input.player.inventory.hotbar[index] =
                 Some(ItemStack::builder().item(item).count(2).build());
         }
-        input.aim(Some(bush), &terrain);
+        input.target.update(Some(bush), &terrain);
         input.right_click(Some(bush), &pose, &terrain, false);
-        input.aim(Some(other), &terrain);
+        input.target.update(Some(other), &terrain);
         input.right_click(Some(other), &pose, &terrain, false);
         input.player.inventory.selected = 1;
-        input.aim(Some(bush), &terrain);
+        input.target.update(Some(bush), &terrain);
         input.right_click(Some(bush), &pose, &terrain, true);
-        input.aim(Some(other), &terrain);
+        input.target.update(Some(other), &terrain);
         input.right_click(Some(other), &pose, &terrain, false);
         assert!(input.use_progress.held.is_none());
-        input.aim(Some(other), &terrain);
+        input.target.update(Some(other), &terrain);
         input.right_click(Some(other), &pose, &terrain, true);
         input.player.inventory.selected = 2;
         input.hold(false);
-        input.aim(None, &terrain);
+        input.target.update(None, &terrain);
         input.right_click(None, &pose, &terrain, true);
         input.hold(true);
         assert_eq!(
@@ -1123,14 +1131,12 @@ mod tests {
         world
             .resource_mut::<Time>()
             .advance_by(FoodDef::BITE_DURATION / 4);
-        let mut state = SystemState::<(
-            InteractionMessages<'_, '_>,
-            TerrainQuery<'_>,
-        )>::new(world);
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
         let (mut input, terrain) = state.get_mut(world).unwrap();
-        let item = input.content.0.items.id("base:blueberry").unwrap();
+        let item = input.target.content.0.items.id("base:blueberry").unwrap();
         input.player.inventory.hotbar[0] =
-            ItemStack::fresh(item, 5, &input.content.0);
+            ItemStack::fresh(item, 5, &input.target.content.0);
         input.right_click(None, &Harness::POSE, &terrain, true);
         for frame in 1..=13u8 {
             input.hold(false);
@@ -1203,17 +1209,23 @@ mod tests {
         world.init_resource::<Aim>();
         world.init_resource::<MiningProgress>();
         world.init_resource::<UseProgress>();
-        let mut state = SystemState::<(
-            InteractionMessages<'_, '_>,
-            TerrainQuery<'_>,
-        )>::new(world);
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
         let (mut input, terrain) = state.get_mut(world).unwrap();
         let target = Some(BlockPos(IVec3::new(3, 4, 5)));
         input.mine(target, &terrain);
         assert_eq!(input.progress.stage(), None);
         // Use stack defaults so non-food fixtures carry no spoilage.
         let pick = ItemStack::builder()
-            .item(input.content.0.items.id("base:stone-pickaxe").unwrap())
+            .item(
+                input
+                    .target
+                    .content
+                    .0
+                    .items
+                    .id("base:stone-pickaxe")
+                    .unwrap(),
+            )
             .count(1)
             .durability(Some(100))
             .build();
@@ -1259,7 +1271,7 @@ mod tests {
         let pos = BlockPos(IVec3::new(3, 4, 5));
         world
             .run_system_once(
-                move |mut input: InteractionMessages<'_, '_>,
+                move |mut input: Interaction<'_, '_>,
                       terrain: TerrainQuery<'_>| {
                     let stack = Some(
                         ItemStack::builder().item(ItemId(1)).count(1).build(),
@@ -1272,14 +1284,11 @@ mod tests {
                         yaw: 0.,
                         pitch: 0.,
                     };
-                    input.place(
-                        RayHit {
-                            pos,
-                            face: Face::Up,
-                        },
-                        &pose,
-                        &terrain,
-                    );
+                    let hit = RayHit {
+                        pos,
+                        face: Face::Up,
+                    };
+                    input.right_click(Some(hit), &pose, &terrain, true);
                     input.player.inventory.selected = 0;
                     assert_eq!(input.player.inventory.hotbar[0], stack);
                     assert_eq!(input.player.inventory.hotbar[4], None);
@@ -1315,15 +1324,13 @@ mod tests {
         world.init_resource::<Aim>();
         world.init_resource::<MiningProgress>();
         world.init_resource::<UseProgress>();
-        let mut state = SystemState::<(
-            InteractionMessages<'_, '_>,
-            TerrainQuery<'_>,
-        )>::new(world);
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
         let (mut input, terrain) = state.get_mut(world).unwrap();
         let target = Some(BlockPos(IVec3::new(3, 4, 5)));
         input.player.inventory.hotbar[0] = Some(
             ItemStack::builder()
-                .item(input.content.0.items.id("base:planks").unwrap())
+                .item(input.target.content.0.items.id("base:planks").unwrap())
                 .count(1)
                 .build(),
         );

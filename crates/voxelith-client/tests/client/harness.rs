@@ -21,7 +21,7 @@ use voxelith_core::{
 };
 use voxelith_protocol::{
     ChunkData, ColumnClimate, Hello, LocalEndpoint, LocalTransport,
-    PROTOCOL_VERSION, PlayerPose, Welcome,
+    PROTOCOL_VERSION, PlayerPose, TerrainEvent, Welcome,
 };
 
 /// Keep the server endpoint alive until a test deliberately disconnects it.
@@ -225,21 +225,25 @@ impl Harness {
                     .snapshot(pos)
                     .is_none()
             {
-                self.0.world_mut().write_message(ChunkData {
-                    pos,
-                    storage: ChunkStorage::Uniform(BlockId::AIR).into(),
-                });
+                self.0.world_mut().write_message(TerrainEvent::Data(
+                    ChunkData {
+                        pos,
+                        storage: ChunkStorage::Uniform(BlockId::AIR).into(),
+                    },
+                ));
             }
         }
     }
 
     /// A warm, dry cell gives the fixture map a pure green climate color.
     pub(crate) fn send_climate(&mut self, column: IVec2) {
-        self.0.world_mut().write_message(ColumnClimate {
-            column,
-            temperature: Box::new([70; COLUMN_CELLS]),
-            rainfall: Box::new([0; COLUMN_CELLS]),
-        });
+        self.0.world_mut().write_message(TerrainEvent::Climate(
+            ColumnClimate {
+                column,
+                temperature: Box::new([70; COLUMN_CELLS]),
+                rainfall: Box::new([0; COLUMN_CELLS]),
+            },
+        ));
     }
 
     /// Stream one exposed block away from all chunk seams.
@@ -247,10 +251,12 @@ impl Harness {
         self.fill_air_except(pos);
         let mut storage = ChunkStorage::Uniform(BlockId::AIR);
         storage.set(LocalIndex::new(3, 4, 5), id);
-        self.0.world_mut().write_message(ChunkData {
-            pos,
-            storage: storage.into(),
-        });
+        self.0
+            .world_mut()
+            .write_message(TerrainEvent::Data(ChunkData {
+                pos,
+                storage: storage.into(),
+            }));
     }
 
     /// Update until a worker has lit a column, then stop in that same frame.

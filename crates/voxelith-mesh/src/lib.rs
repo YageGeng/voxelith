@@ -8,8 +8,9 @@ use glam::{IVec3, ivec3};
 use typed_builder::TypedBuilder;
 use volume::{FaceLight, Volume};
 use voxelith_core::{
-    BlockId, BlockPos, BlockShape, BlockTint, CHUNK_SIZE, COLUMN_CELLS,
-    ChunkPos, ChunkStorage, ColormapId, Face, RenderLayer, ShapeBox,
+    BlockDef, BlockId, BlockPos, BlockShape, BlockTint, CHUNK_SIZE,
+    COLUMN_CELLS, ChunkPos, ChunkStorage, ColormapId, Face, RenderLayer,
+    ShapeBox, TextureRef,
 };
 use voxelith_light::ChunkLight;
 
@@ -100,6 +101,8 @@ pub struct MeshOverlay {
 }
 
 /// One negotiated ID resolves both visibility and all six atlas tiles.
+///
+/// Prefer [`MeshBlock::new`], which keeps `parts` in step with `shape`.
 #[derive(Clone, Debug, TypedBuilder)]
 pub struct MeshBlock {
     pub layer: RenderLayer,
@@ -387,7 +390,7 @@ impl ChunkMesher<'_> {
     /// Cull full shared planes before computing lighting or projecting box faces.
     #[expect(
         clippy::indexing_slicing,
-        reason = "center cells have one padded sample per axis and cubes have one parts entry"
+        reason = "center cells have one padded sample per axis"
     )]
     fn cell(&mut self, index: usize, pos: BlockPos) {
         let id = self.volume.ids[index];
@@ -459,7 +462,7 @@ impl ChunkMesher<'_> {
                     self.volume.lighting(cell.index, outside, face, true);
                 let quad =
                     Quad::new(cell.pos, face, None, light, cell.rotation);
-                self.emit(&cell, quad, face, None, block.parts[0]);
+                self.emit(&cell, quad, face, None, block.part(0));
                 continue;
             }
             self.face(&cell, face, outside, hidden, strip);
@@ -469,7 +472,7 @@ impl ChunkMesher<'_> {
     /// Share at most two lighting samples across every box on this face.
     #[expect(
         clippy::indexing_slicing,
-        reason = "the flag selects one of two planes and parts follow the shape box order"
+        reason = "the flag selects one of two planes"
     )]
     fn face(
         &mut self,
@@ -507,12 +510,44 @@ impl ChunkMesher<'_> {
                     };
                 }
             }
-            self.emit(cell, quad, face, part, block.parts[i]);
+            self.emit(cell, quad, face, part, block.part(i));
         }
     }
 }
 
 impl MeshBlock {
+    /// Derive the shape-dependent fields together, so the mesher can index them.
+    ///
+    /// `resolve` places a texture and returns its animation frame count.
+    pub fn new(
+        def: &BlockDef,
+        overlay: Option<MeshOverlay>,
+        resolve: impl Fn(&TextureRef) -> (UvRect, u8),
+    ) -> Self {
+        let faces = def.textures.each_ref().map(&resolve);
+        // Definitions without overrides still need one slot per box.
+        let parts = (0..def.shape.boxes().len())
+            .map(|i| def.part_textures.get(i)?.as_ref().map(&resolve))
+            .collect();
+        Self::builder()
+            .layer(def.render)
+            .shape(def.shape.clone())
+            .occluder(def.solid && def.shape.is_full())
+            .light_opacity(def.light_opacity)
+            .random_rotation(def.random_rotation)
+            .overlay(overlay)
+            .uvs(faces.map(|face| face.0))
+            .frames(faces.map(|face| face.1))
+            .parts(parts)
+            .tint(def.tint)
+            .build()
+    }
+
+    /// Read a box override, so a table built by hand cannot crash a worker.
+    fn part(&self, index: usize) -> Option<(UvRect, u8)> {
+        self.parts.get(index).copied().flatten()
+    }
+
     /// Decide whether this neighbour covers the shared boundary of a cell.
     fn hides(
         &self,
@@ -1759,6 +1794,25 @@ mod tests {
         assert_eq!(mesh.light[0], [45, 0, 100, 0]);
         assert_eq!(mesh.indices[..6], [0, 1, 3, 1, 2, 3]);
         assert_eq!(mesh.indices[6..12], [4, 5, 6, 4, 6, 7]);
+    }
+
+    /// A table built by hand may lack overrides, which must not lose the geometry.
+    #[test]
+    fn missing_parts_fall_back_to_face_textures() {
+        let fixture = Fixtures::row(&[(8, Fixtures::STONE)]);
+        let light = ChunkLight::Uniform(ChunkLight::MAX);
+        let mut blocks = Fixtures::blocks();
+        let slab = Fixtures::shape(serde_json::json!([[0, 0, 0, 16, 8, 16]]));
+        for shape in [BlockShape::Cube, slab] {
+            let mut block = blocks[1].take().unwrap();
+            block.shape = shape;
+            block.parts = Box::new([None]);
+            blocks[1] = Some(block.clone());
+            let expected = fixture.lit(&blocks, &light);
+            block.parts = Box::new([]);
+            blocks[1] = Some(block);
+            assert_eq!(fixture.lit(&blocks, &light), expected);
+        }
     }
 
     /// Open sky leaves the tint white and puts display-space shade in the light attribute.

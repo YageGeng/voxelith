@@ -11,7 +11,7 @@ use voxelith_core::{
 };
 use voxelith_protocol::*;
 use voxelith_server::{
-    ChunkMap, DeathPenalty, PlayerSave, ServerError, ServerHandle,
+    Catalog, ChunkMap, DeathPenalty, PlayerSave, ServerError, ServerHandle,
     ServerPlugin, WorldClock, WorldCreation, WorldSave,
 };
 
@@ -42,11 +42,20 @@ impl Harness {
         // The manual harness has no ServerHandle to join the departure batch.
         let player = self.save.0.world_dir.join("players/Player0.json");
         let chunk = self.save.chunk_path(Self::target(self.spawn).chunk());
+        let journal = self.save.0.world_dir.join("journal.bin");
         self.pump_until(
-            |_| player.is_file() && (!edited || chunk.is_file()),
+            |_| {
+                player.is_file()
+                    && (!edited || chunk.is_file())
+                    && !journal.exists()
+            },
             300,
         );
         drop(self.server);
+        // The writer can outlive the server for a moment and still own the lock.
+        fs::File::open(self.save.0.world_dir.join("session.lock"))
+            .and_then(|lock| lock.lock())
+            .expect("released world");
         let mut h = Self::open(self.save, 1);
         h.hello(0, PROTOCOL_VERSION);
         let expected = Self::chunks_for(h.save.0.view_radius);
@@ -85,6 +94,8 @@ impl Harness {
             serde_json::to_vec(&player).expect("encode player"),
         )
         .expect("seed player");
+        // The server takes over the world lock.
+        drop(disk);
         let handle =
             ServerHandle::spawn(save.0.clone(), server).expect("spawn");
         let mut client = Self::client(client);
@@ -305,6 +316,8 @@ fn missing_world_header_is_open_only() {
     let dir = &save.0.world_dir;
     fs::remove_file(dir.join("world.json")).unwrap();
     fs::remove_dir(dir.join("players")).unwrap();
+    // A failed open must not even leave a new lock file behind.
+    fs::remove_file(dir.join("session.lock")).unwrap();
     let marker = dir.join("chunks/keep.bin");
     fs::write(&marker, b"original").unwrap();
     save.0.creation = None;
@@ -350,11 +363,12 @@ fn format_version_mismatch_errors() {
     }
 }
 
-/// A corrupt first chunk must neither block its neighbours nor be regenerated.
+/// A corrupt chunk must neither block its neighbours nor be regenerated.
 #[test]
 fn unknown_block_code_in_save_errors() {
     let mut h = Harness::connected(1);
-    let pos = BlockPos(h.spawn.floor().as_ivec3()).chunk();
+    let spawn = BlockPos(h.spawn.floor().as_ivec3()).chunk();
+    let pos = ChunkPos(spawn.0 + IVec3::X);
     let path = h.save.chunk_path(pos);
     // Include all four empty lists and the f64 timestamp so only the code is invalid.
     let mut bytes = b"\x00\x06x:gone\x00\x00\x00\x00".to_vec();
@@ -369,9 +383,69 @@ fn unknown_block_code_in_save_errors() {
     h.pump_until(|h| h.received::<ChunkData>(0).len() >= expected, 300);
     assert!(!h.received::<ChunkData>(0).iter().any(|c| c.pos == pos));
     assert!(!h.server.world().resource::<ChunkMap>().0.contains_key(&pos));
-    h.clients.clear();
-    h.pump(3);
+    assert!(h.received::<Rejected>(0).is_empty());
+    // A player inside the damaged chunk could never move, so say why and leave.
+    h.move_player(pos.origin().0.as_dvec3());
+    h.pump(4);
+    let rejected = h.received::<Rejected>(0);
+    assert_eq!(rejected[0].reason, "failed.damaged_chunk");
+    assert_eq!(rejected.len(), 1);
+    assert!(h.clients[0].world().get_resource::<LocalClient>().is_none());
     assert_eq!(fs::read(path).expect("unchanged"), bytes);
+}
+
+/// A second server must not touch a running world, and menus must leave it alone.
+#[test]
+fn running_world_is_exclusive() {
+    let h = Harness::connected(1);
+    let config = h.save.0.clone();
+    let dir = &config.world_dir;
+    let before = h.save.metadata();
+    let catalog = Catalog::new(dir.parent().unwrap().into());
+    let in_use = |result: Result<(), ServerError>| matches!(result, Err(ServerError::World(msg)) if msg.contains("in use"));
+    let (server, _client) = LocalTransport::pair();
+    assert!(in_use(config.clone().build_app(server).map(drop)));
+    assert!(in_use(catalog.rename(dir, "stolen")));
+    assert!(in_use(catalog.delete(dir)));
+    assert_eq!(h.save.metadata(), before);
+    // Dropping the server releases the world without any cleanup.
+    drop(h.server);
+    catalog.rename(dir, "free").unwrap();
+    assert_eq!(h.save.metadata()["name"], "free");
+    let (server, _client) = LocalTransport::pair();
+    drop(config.build_app(server).unwrap());
+}
+
+/// A content pack that fails late in startup must not leave a new world behind.
+#[test]
+fn invalid_content_creates_no_world() {
+    /// Copy a content tree that the test can damage.
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        fs::create_dir(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let mut save = TestWorld::new();
+    // Borrow a second private directory for the damaged pack.
+    let pack = TestWorld::new();
+    let root = pack.0.world_dir.join("content");
+    copy(&save.0.content_root, &root);
+    fs::remove_file(root.join("base/blocks/torch-out.json")).unwrap();
+    Content::load(&root).expect("a loadable pack without spent torches");
+    save.0.content_root = root;
+    let (server, _client) = LocalTransport::pair();
+    assert!(matches!(
+        save.0.clone().build_app(server),
+        Err(ServerError::Content(_))
+    ));
+    assert_eq!(fs::read_dir(&save.0.world_dir).unwrap().count(), 0);
 }
 
 /// The final save runs with the player still connected and generation pending.
@@ -394,7 +468,7 @@ fn shutdown_saves_and_returns() {
     );
 }
 
-/// A failed atomic replacement must reach the caller without skipping players.
+/// A failed replacement must reach the caller, and the next open must finish it.
 #[test]
 fn shutdown_reports_save_failure() {
     let dir = TestWorld::new();
@@ -403,7 +477,77 @@ fn shutdown_reports_save_failure() {
     assert!(
         matches!(server.shutdown(Duration::from_secs(10)), Err(ServerError::World(msg)) if msg.contains(&path.display().to_string()))
     );
-    assert!(dir.0.world_dir.join("players/Ada.json").is_file());
+    // The player file comes later, so the disk still holds two instants.
+    let player = dir.0.world_dir.join("players/Ada.json");
+    let journal = dir.0.world_dir.join("journal.bin");
+    assert!(!player.exists() && journal.is_file());
+    fs::remove_dir(path.with_added_extension("tmp")).expect("restore writes");
+    // Renaming first must not let the journal bring back the old name.
+    Catalog::new(dir.0.world_dir.parent().unwrap().into())
+        .rename(&dir.0.world_dir, "renamed")
+        .unwrap();
+    assert!(path.is_file() && player.is_file() && !journal.exists());
+    let registry = Content::load(&dir.0.content_root).unwrap().blocks;
+    WorldSave::open_or_create(&dir.0, &registry).unwrap();
+    assert_eq!(dir.metadata()["name"], "renamed");
+}
+
+/// A crash after the commit but before any replacement must not lose the save.
+#[test]
+fn open_replays_a_committed_journal() {
+    let dir = TestWorld::new();
+    let registry = Content::load(&dir.0.content_root).unwrap().blocks;
+    drop(WorldSave::open_or_create(&dir.0, &registry).unwrap());
+    let mut metadata = dir.metadata();
+    metadata["total_hours"] = 1234.5.into();
+    let journal = dir.0.world_dir.join("journal.bin");
+    let files = [
+        ("chunks/0_0_0.bin", b"chunk".to_vec()),
+        ("world.json", serde_json::to_vec(&metadata).unwrap()),
+    ];
+    fs::write(&journal, postcard::to_stdvec(files.as_slice()).unwrap())
+        .unwrap();
+    drop(WorldSave::open_or_create(&dir.0, &registry).unwrap());
+    assert_eq!(dir.metadata(), metadata);
+    assert_eq!(
+        fs::read(dir.0.world_dir.join(files[0].0)).unwrap(),
+        files[0].1
+    );
+    assert!(!journal.exists());
+}
+
+/// A shared world must not write outside its directory or lose a damaged journal.
+#[test]
+fn invalid_journal_refuses_to_open() {
+    let dir = TestWorld::new();
+    let registry = Content::load(&dir.0.content_root).unwrap().blocks;
+    drop(WorldSave::open_or_create(&dir.0, &registry).unwrap());
+    let before = dir.metadata();
+    let absolute = dir.0.world_dir.join("chunks/x").display().to_string();
+    let mut journals = vec![b"\xff\xff".to_vec()];
+    for path in [
+        "../evil",
+        "chunks/../../evil",
+        "players",
+        "chunks/a/b",
+        "session.lock",
+        "",
+        &absolute,
+    ] {
+        // The valid first entry must not be applied either.
+        let files = [("world.json", b"{}".to_vec()), (path, b"evil".to_vec())];
+        journals.push(postcard::to_stdvec(files.as_slice()).unwrap());
+    }
+    let journal = dir.0.world_dir.join("journal.bin");
+    for bytes in journals {
+        fs::write(&journal, &bytes).unwrap();
+        assert!(matches!(
+            WorldSave::open_or_create(&dir.0, &registry),
+            Err(ServerError::World(msg)) if msg.contains("save journal")
+        ));
+        assert_eq!(fs::read(&journal).unwrap(), bytes);
+        assert_eq!(dir.metadata(), before);
+    }
 }
 
 /// Both reading and writing must stay inside the players directory.
@@ -583,11 +727,12 @@ fn failed_async_save_is_retried() {
     let blocked = path.with_added_extension("tmp");
     fs::create_dir(&blocked).expect("force rename failure");
     h.clients.clear();
-    // The batch writes players after chunks, proving the blocked write ran.
-    h.pump_until(
-        |h| h.save.0.world_dir.join("players/Player0.json").is_file(),
-        300,
-    );
+    // The committed journal proves that the writer reached the blocked chunk.
+    let journal = h.save.0.world_dir.join("journal.bin");
+    h.pump_until(|_| journal.is_file(), 300);
+    // Another batch can start only after the first one has failed.
+    h.pump(Harness::ticks(ServerPlugin::AUTOSAVE));
+    assert!(!h.save.0.world_dir.join("players/Player0.json").exists());
     assert!(!path.exists());
     assert!(h.server.world().resource::<ChunkMap>().0.is_empty());
     fs::remove_dir(blocked).expect("restore writes");
@@ -820,6 +965,7 @@ impl Harness {
         );
         save.save_chunk(pos.chunk(), &chunk, &content)
             .expect("save green bush");
+        drop(save);
         let mut h = Self::open(world, count);
         for client in 0..count {
             h.hello(client, PROTOCOL_VERSION);

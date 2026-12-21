@@ -1,10 +1,6 @@
 use std::collections::HashSet;
 
 use bevy::{math::DVec3, prelude::*};
-use bevy_replicon::{
-    prelude::{ServerMessages, ServerSystems},
-    shared::message::registry::RemoteMessageRegistry,
-};
 use voxelith_core::{BlockId, BlockPos, CHUNK_SIZE, ChunkPos, WORLD_HEIGHT};
 use voxelith_protocol::*;
 use voxelith_server::{ChunkMap, WorldClock};
@@ -258,76 +254,40 @@ fn view_radius_clamped() {
     assert!(!h.server.world().resource::<ChunkMap>().0.contains_key(&old));
 }
 
-/// Preserve cross-channel order before the local transport drains the packets.
-#[derive(Resource, Default)]
-struct StreamOrder(Vec<usize>);
-
-impl StreamOrder {
-    /// Record only column and chunk envelopes, leaving their payloads to the client.
-    fn record(
-        messages: Res<'_, ServerMessages>,
-        registry: Res<'_, RemoteMessageRegistry>,
-        mut order: ResMut<'_, Self>,
-    ) {
-        let climate = registry
-            .server_message_channel::<ColumnClimate>()
-            .expect("climate channel");
-        let chunk = registry
-            .server_message_channel::<ChunkData>()
-            .expect("chunk channel");
-        order
-            .0
-            .extend(messages.iter_sent().filter_map(|(_, channel, _)| {
-                (channel == climate || channel == chunk).then_some(channel)
-            }));
-    }
-}
-
-/// Match actual packet order to the two ordered client inboxes across batches.
+/// A column's climate must arrive once and before any of its layers.
 #[test]
 fn column_climate_precedes_chunk_data_once() {
     let mut save = TestWorld::new();
     save.0.view_radius = 2;
     let mut h = Harness::open(save, 1);
-    h.server.init_resource::<StreamOrder>().add_systems(
-        PostUpdate,
-        StreamOrder::record
-            .after(ServerSystems::Send)
-            .before(ServerSystems::SendPackets),
-    );
     h.hello(0, PROTOCOL_VERSION);
     let count = Harness::chunks_for(h.save.0.view_radius);
     h.pump_until(|h| h.received::<ChunkData>(0).len() >= count, 500);
-    let world = h.server.world();
-    let climate = world
-        .resource::<RemoteMessageRegistry>()
-        .server_message_channel::<ColumnClimate>()
-        .unwrap();
-    let mut columns = h.received::<ColumnClimate>(0).iter();
-    let mut chunks = h.received::<ChunkData>(0).iter();
     let mut seen = HashSet::new();
-    for &channel in &world.resource::<StreamOrder>().0 {
-        if channel == climate {
-            let data = columns.next().expect("delivered climate");
-            assert!(seen.insert(data.column));
-            // Compare every quantised cell using the same wire format as the loader.
-            assert_eq!(
-                *data,
-                ColumnClimate::from((
-                    data.column,
-                    &h.generator().column_climate(data.column)
-                ))
-            );
-        } else {
-            assert!(
-                seen.contains(
-                    &chunks.next().expect("delivered chunk").pos.0.xz()
-                )
-            );
+    let mut chunks = 0;
+    for event in h.received::<TerrainEvent>(0) {
+        match event {
+            TerrainEvent::Climate(data) => {
+                assert!(seen.insert(data.column));
+                // Compare every quantised cell using the same wire format as the loader.
+                assert_eq!(
+                    *data,
+                    ColumnClimate::from((
+                        data.column,
+                        &h.generator().column_climate(data.column)
+                    ))
+                );
+            },
+            TerrainEvent::Data(data) => {
+                assert!(seen.contains(&data.pos.0.xz()));
+                chunks += 1;
+            },
+            // The hourly update can already touch the first columns.
+            _ => {},
         }
     }
     assert_eq!(seen.len(), count / voxelith_core::CHUNK_LAYERS as usize);
-    assert!(columns.next().is_none() && chunks.next().is_none());
+    assert_eq!(chunks, count);
 }
 
 /// A returning subscription receives its climate again after the last layer leaves.

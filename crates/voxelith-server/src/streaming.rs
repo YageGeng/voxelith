@@ -7,13 +7,13 @@ use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{BlockPos, ChunkPos, WorldBorder};
 use voxelith_protocol::{
-    ChunkData, ChunkUnload, ColumnClimate, PlayerPose, ViewDistance,
+    ChunkData, ChunkUnload, PlayerPose, TerrainEvent, ViewDistance,
     ViewDistanceConfirmed,
 };
 
 use crate::{
     ChunkMap, ServerConfig,
-    session::Session,
+    session::{Refusals, Session},
     world::{ColumnLoader, ColumnRequests},
 };
 
@@ -36,6 +36,8 @@ pub(crate) struct Interest {
 impl Interest {
     /// Bound per-client traffic while filling the default view in 28 ticks.
     const BUDGET: usize = 128;
+    /// A text key, since the client translates the reasons it knows.
+    const DAMAGED: &str = "failed.damaged_chunk";
 
     /// Apply only the last ordered request per admitted peer, even during pause.
     pub(crate) fn resize(
@@ -68,17 +70,17 @@ impl Interest {
     }
 
     /// Deliver edits and seasonal deltas only to peers with the base snapshot.
-    pub(crate) fn broadcast<T: Message + Clone>(
+    pub(crate) fn broadcast(
         clients: &Query<'_, '_, (Entity, &Self)>,
-        messages: &mut MessageWriter<'_, ToClients<T>>,
+        events: &mut MessageWriter<'_, ToClients<TerrainEvent>>,
         pos: ChunkPos,
-        message: T,
+        event: TerrainEvent,
     ) {
         for (peer, interest) in clients {
             if interest.sent.contains(&pos) {
-                messages.write(ToClients {
+                events.write(ToClients {
                     targets: SendTargets::Single(peer.into()),
-                    message: message.clone(),
+                    message: event.clone(),
                 });
             }
         }
@@ -135,7 +137,8 @@ impl Interest {
         players: Query<'_, '_, &PlayerPose>,
         mut requests: ColumnRequests<'_>,
         mut next: Local<'_, usize>,
-        mut unloads: MessageWriter<'_, ToClients<ChunkUnload>>,
+        mut events: MessageWriter<'_, ToClients<TerrainEvent>>,
+        mut refusals: Refusals<'_>,
     ) -> bool {
         // Sending a snapshot changes Interest but never removes a subscription.
         let mut resubscribed = false;
@@ -145,6 +148,17 @@ impl Interest {
                 continue;
             };
             let center = BlockPos(pose.position.floor().as_ivec3()).chunk();
+            // Movement needs both layers, so a damaged one would trap the player.
+            if [center, ChunkPos(center.0 - IVec3::Y)]
+                .into_iter()
+                .any(|pos| requests.is_failed(pos))
+            {
+                tracing::error!(
+                    "disconnecting {client}: damaged chunk at {center:?}"
+                );
+                refusals.refuse(client, Self::DAMAGED);
+                continue;
+            }
             if interest.center.map(|old| old.0.xz()) != Some(center.0.xz()) {
                 resubscribed = true;
                 interest.recenter(center, requests.save.border());
@@ -163,9 +177,9 @@ impl Interest {
                     if Self::distance(center, pos.0.xz()) <= buffer {
                         return true;
                     }
-                    unloads.write(ToClients {
+                    events.write(ToClients {
                         targets: SendTargets::Single(client.into()),
-                        message: ChunkUnload { pos },
+                        message: TerrainEvent::Unload(ChunkUnload { pos }),
                     });
                     false
                 });
@@ -207,8 +221,7 @@ impl Interest {
         mut clients: Query<'_, '_, (Entity, &mut Self)>,
         chunks: Res<'_, ChunkMap>,
         jobs: Res<'_, ColumnLoader>,
-        mut climates: MessageWriter<'_, ToClients<ColumnClimate>>,
-        mut data: MessageWriter<'_, ToClients<ChunkData>>,
+        mut events: MessageWriter<'_, ToClients<TerrainEvent>>,
     ) {
         for (client, mut interest) in &mut clients {
             for _ in 0..Self::BUDGET {
@@ -227,18 +240,20 @@ impl Interest {
                 let targets = SendTargets::Single(client.into());
                 let column = pos.0.xz();
                 if interest.climate_sent.insert(column) {
-                    climates.write(ToClients {
+                    events.write(ToClients {
                         targets,
-                        message: jobs.climate(column).clone(),
+                        message: TerrainEvent::Climate(
+                            jobs.climate(column).clone(),
+                        ),
                     });
                 }
-                data.write(ToClients {
+                events.write(ToClients {
                     targets,
-                    message: ChunkData {
+                    message: TerrainEvent::Data(ChunkData {
                         pos,
                         // Share one immutable snapshot across subscribers until the next edit.
                         storage: std::sync::Arc::clone(&chunk.storage),
-                    },
+                    }),
                 });
                 interest.pending.pop_front();
                 interest.sent.insert(pos);

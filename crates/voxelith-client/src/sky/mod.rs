@@ -361,7 +361,7 @@ mod tests {
     };
     use voxelith_climate::{ClimateClock, GameTime, Latitude};
     use voxelith_core::{BlockId, COLUMN_CELLS, ChunkPos};
-    use voxelith_protocol::{ColumnClimate, TimeSync};
+    use voxelith_protocol::{ColumnClimate, TerrainEvent, TimeSync};
 
     impl Lightmap {
         /// Keep existing sky, fog and weather fixtures pinned to the original lift.
@@ -453,11 +453,11 @@ mod tests {
         let pos = ChunkPos(IVec3::ZERO);
         mirror.block(pos, BlockId(2));
         let world = mirror.0.world_mut();
-        world.write_message(ColumnClimate {
+        world.write_message(TerrainEvent::Climate(ColumnClimate {
             column: IVec2::ZERO,
             temperature: Box::new([70; COLUMN_CELLS]),
             rainfall: Box::new([255; COLUMN_CELLS]),
-        });
+        }));
         world.write_message(TimeSync {
             time: GameTime { total_hours: 12. },
             paused: true,

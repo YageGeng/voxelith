@@ -82,6 +82,34 @@ impl World {
         }
     }
 
+    /// Detach columns, edit what remains, then withdraw their light like a client worker.
+    fn withdraw(
+        &mut self,
+        light: &mut WorldLight,
+        gone: &[IVec2],
+        edits: &[(IVec3, BlockId)],
+    ) {
+        let detached: Vec<_> = gone
+            .iter()
+            .map(|&col| {
+                self.lit.remove(&col);
+                light.detach(col).expect("lit column")
+            })
+            .collect();
+        let edits: Vec<_> =
+            edits.iter().map(|&(p, id)| self.set(p, id)).collect();
+        light.edit(&edits, self);
+        let mut region = light.region(
+            gone.iter()
+                .flat_map(|&col| ChunkPos::column_neighborhood(col)),
+        );
+        for column in detached {
+            region.merge(column);
+        }
+        region.unload_columns(gone, self);
+        light.merge(region);
+    }
+
     /// Apply an edit before notifying the engine and retain the old ID.
     fn set(&mut self, p: IVec3, id: BlockId) -> (BlockPos, BlockId) {
         let pos = BlockPos(p);
@@ -431,23 +459,17 @@ fn incremental_matches_full_recompute() {
             0 | 1 if !world.lit.contains(&col) => world.light(&mut sky, col),
             0 | 1 => {
                 // An edit may reach the neighbours before the withdrawal does.
-                let detached = sky.detach(col).expect("lit column");
-                world.lit.remove(&col);
                 let start = col * 32 + IVec2::splat(15);
-                let mut edits = Vec::new();
-                for _ in 0..rng.usize(0..=12) {
-                    let xz = (start
-                        + ivec2(rng.i32(-20..=20), rng.i32(-20..=20)))
-                    .clamp(IVec2::splat(-32), IVec2::splat(63));
-                    let id = BlockId(rng.u16(0..8));
-                    let y = rng.i32(56..=66);
-                    edits.push(world.set(ivec3(xz.x, y, xz.y), id));
-                }
-                sky.edit(&edits, &world);
-                let mut region = sky.region(ChunkPos::column_neighborhood(col));
-                region.merge(detached);
-                region.unload_column(col, &world);
-                sky.merge(region);
+                let edits: Vec<_> = (0..rng.usize(0..=12))
+                    .map(|_| {
+                        let xz = (start
+                            + ivec2(rng.i32(-20..=20), rng.i32(-20..=20)))
+                        .clamp(IVec2::splat(-32), IVec2::splat(63));
+                        let id = BlockId(rng.u16(0..8));
+                        (ivec3(xz.x, rng.i32(56..=66), xz.y), id)
+                    })
+                    .collect();
+                world.withdraw(&mut sky, &[col], &edits);
             },
             kind => {
                 let count = if kind == 2 { 1 } else { rng.usize(2..=12) };
@@ -486,7 +508,7 @@ fn unload_removes_light_that_came_from_column() {
     assert_eq!(World::at(&sky, p), 14);
     world.lit.remove(&IVec2::X);
     world.blocks.retain(|pos, _| pos.0.xz() != IVec2::X);
-    sky.unload_column(IVec2::X, &world);
+    sky.unload_columns(&[IVec2::X], &world);
     assert_eq!(World::at(&sky, p), 0);
     world.check(&sky);
 }
@@ -604,7 +626,7 @@ fn block_light_crosses_into_late_column() {
     assert_eq!(World::block(&light, edge + IVec3::X), 13);
     let before = light.clone();
     world.lit.remove(&IVec2::X);
-    light.unload_column(IVec2::X, &world);
+    light.unload_columns(&[IVec2::X], &world);
     world.check_relight(&light);
     world.light(&mut light, IVec2::X);
     for &pos in world.blocks.keys() {
@@ -612,7 +634,7 @@ fn block_light_crosses_into_late_column() {
     }
     // Unload the emitter after its block data has already been discarded.
     world.blocks.retain(|pos, _| pos.0.xz() != IVec2::ZERO);
-    light.unload_column(IVec2::ZERO, &world);
+    light.unload_columns(&[IVec2::ZERO], &world);
     assert_eq!(World::block(&light, edge + IVec3::X), 0);
     assert!(light.chunk(BlockPos(edge).chunk()).is_none());
 }
@@ -664,11 +686,66 @@ fn stale_torch_palette_stays_dark() {
     light.light_column(distant, &world);
     assert_eq!(World::block(&light, ivec3(64, 66, 31)), 0);
     let diagonal = IVec2::ONE;
-    light.unload_column(diagonal, &world);
+    light.unload_columns(&[diagonal], &world);
     light.light_column(diagonal, &world);
     assert_eq!(World::block(&light, ivec3(32, 66, 32)), 12);
     light.edit(&[world.set(p, World::OUT)], &world);
-    light.unload_column(diagonal, &world);
+    light.unload_columns(&[diagonal], &world);
     light.light_column(diagonal, &world);
     assert_eq!(World::block(&light, ivec3(32, 66, 32)), 0);
+}
+
+/// Columns that leave together take all their light with them, even around a corner.
+#[test]
+fn batch_unload_withdraws_light_that_crossed_several_columns() {
+    let mut world = World::default();
+    let mut light = World::engine();
+    let kept = ivec2(1, 1);
+    let gone = [ivec2(2, 2), ivec2(1, 2), ivec2(2, 1)];
+    for col in gone.into_iter().chain([kept]) {
+        world.load(col);
+    }
+    world.set(ivec3(64, 64, 64), World::TORCH);
+    for col in gone.into_iter().chain([kept]) {
+        world.light(&mut light, col);
+    }
+    let corner = ivec3(63, 64, 63);
+    assert_eq!(World::block(&light, corner), 12);
+    world.withdraw(&mut light, &gone, &[]);
+    assert_eq!(World::block(&light, corner), 0);
+    world.check_relight(&light);
+}
+
+/// Leave random groups while edits land in the light their sources left behind.
+#[test]
+fn batch_unload_matches_full_relight() {
+    for seed in 37..61 {
+        let mut rng = fastrand::Rng::with_seed(seed);
+        let mut world = World::grid();
+        let mut light = World::engine();
+        // Sparse sources near the seams reach across them but rarely overlap.
+        for _ in 0..2 {
+            let xz = ivec2(rng.i32(-6..=38), rng.i32(-6..=38));
+            world.set(ivec3(xz.x, 67, xz.y), World::TORCH);
+        }
+        let mut cols: Vec<_> =
+            ChunkPos::column_neighborhood(IVec2::ZERO).collect();
+        rng.shuffle(&mut cols);
+        for &col in &cols {
+            world.light(&mut light, col);
+        }
+        let gone = cols.split_off(rng.usize(3..=8));
+        let edits: Vec<_> = (0..rng.usize(0..=24))
+            .map(|_| {
+                let p = ivec3(
+                    rng.i32(-12..=44),
+                    rng.i32(66..=68),
+                    rng.i32(-12..=44),
+                );
+                (p, BlockId(rng.u16(0..8)))
+            })
+            .collect();
+        world.withdraw(&mut light, &gone, &edits);
+        world.check_relight(&light);
+    }
 }

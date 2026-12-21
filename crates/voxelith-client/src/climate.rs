@@ -13,13 +13,9 @@ use voxelith_core::{
     Colormap, ColormapId, SeasonTint, TintSample,
 };
 use voxelith_mesh::{ColumnTints, PackedTint};
-use voxelith_protocol::{ChunkUnload, ColumnClimate, TimeSync, Welcome};
+use voxelith_protocol::{ColumnClimate, TimeSync, Welcome};
 
-use crate::{
-    ClientSet, ClientState,
-    chunks::{ChunkChanges, ClientChunks},
-    player::Motion,
-};
+use crate::{ClientSet, ClientState, player::Motion};
 
 pub struct ClimatePlugin;
 
@@ -34,10 +30,7 @@ impl Plugin for ClimatePlugin {
                 Update,
                 (
                     ClientClock::update.in_set(ClientSet::Mirror),
-                    // A newly streamed or evicted grid must affect every consumer this frame.
-                    (ClientClimate::apply_messages, LocalWeather::update)
-                        .chain()
-                        .in_set(ClientSet::Climate),
+                    LocalWeather::update.in_set(ClientSet::Climate),
                 )
                     .run_if(in_state(ClientState::Playing)),
             );
@@ -171,36 +164,20 @@ impl From<&Welcome> for ClientClimate {
 }
 
 impl ClientClimate {
-    /// Retain grids that precede their first layer and evict only on a final unload.
-    pub fn apply_messages(
-        mut climate: ResMut<'_, Self>,
-        mut grids: ResMut<'_, Messages<ColumnClimate>>,
-        mut unloads: MessageReader<'_, '_, ChunkUnload>,
-        chunks: Res<'_, ClientChunks>,
-        mut changes: ResMut<'_, ChunkChanges>,
-    ) {
-        for grid in grids.drain() {
-            // Invalidate only this subscription, including late or corrected grids.
-            let column = grid.column;
-            climate.columns.insert(
-                column,
-                ClimateColumn {
-                    grid,
-                    tints: default(),
-                },
-            );
-            // Notify presentation without requiring a mesh queue.
-            changes.retint.insert(column);
-        }
-        // The chunk mirror has already applied all data and unloads for this frame.
-        for unload in unloads.read() {
-            let column = unload.pos.0.xz();
-            if !ChunkPos::column_layers(column)
-                .any(|pos| chunks.0.contains_key(&pos))
-            {
-                climate.columns.remove(&column);
-            }
-        }
+    /// Bind a new or corrected grid and discard the colors of the old one.
+    pub fn insert(&mut self, grid: ColumnClimate) {
+        self.columns.insert(
+            grid.column,
+            ClimateColumn {
+                grid,
+                tints: default(),
+            },
+        );
+    }
+
+    /// Evict the grid together with the last layer of its column.
+    pub fn remove(&mut self, column: IVec2) {
+        self.columns.remove(&column);
     }
 
     /// A stale palette entry costs one spare grid and avoids scanning every cell.
@@ -372,7 +349,7 @@ mod tests {
     use voxelith_climate::{CalendarConfig, Latitude};
     use voxelith_core::Content;
     use voxelith_core::{BlockId, LocalIndex};
-    use voxelith_protocol::{BlockChanged, ChunkData};
+    use voxelith_protocol::{BlockChanged, ChunkData, TerrainEvent};
 
     /// Compare every cell across an equator with the unoptimized public sampler.
     #[test]
@@ -482,16 +459,16 @@ mod tests {
         let world = app.world_mut();
         let registry = &world.resource::<ClientContent>().0.blocks;
         let oak = registry.id("base:leaves-oak").unwrap();
-        world.write_message(ColumnClimate {
+        world.write_message(TerrainEvent::Climate(ColumnClimate {
             column: IVec2::ZERO,
             temperature: Box::new([10; COLUMN_CELLS]),
             rainfall: Box::new([0; COLUMN_CELLS]),
-        });
+        }));
         for pos in [pos, upper] {
-            world.write_message(ChunkData {
+            world.write_message(TerrainEvent::Data(ChunkData {
                 pos,
                 storage: ChunkStorage::Uniform(BlockId::AIR).into(),
-            });
+            }));
         }
         let count = |app: &mut App| {
             app.update();
@@ -511,15 +488,20 @@ mod tests {
         };
         assert_eq!(count(&mut app), 0);
         for (layer, block) in [(pos, oak), (upper, oak), (pos, BlockId::AIR)] {
-            app.world_mut().write_message(BlockChanged {
-                pos: layer.origin(),
-                block,
-            });
+            app.world_mut()
+                .write_message(TerrainEvent::Edit(BlockChanged {
+                    pos: layer.origin(),
+                    block,
+                }));
             assert_eq!(count(&mut app), 1);
         }
-        app.world_mut().write_message(ChunkUnload { pos: upper });
+        app.world_mut().write_message(TerrainEvent::Unload(
+            voxelith_protocol::ChunkUnload { pos: upper },
+        ));
         assert_eq!(count(&mut app), 1);
-        app.world_mut().write_message(ChunkUnload { pos });
+        app.world_mut().write_message(TerrainEvent::Unload(
+            voxelith_protocol::ChunkUnload { pos },
+        ));
         assert_eq!(count(&mut app), 0);
         assert!(app.world().resource::<ClientClimate>().layers.is_empty());
     }

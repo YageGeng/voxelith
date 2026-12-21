@@ -87,6 +87,14 @@ impl CalendarConfig {
         Self::HOURS_PER_DAY / (self.minutes_per_day * 60.0)
     }
 
+    /// Start new worlds at 06:00 on May 1, whatever the length of a month.
+    pub fn new_world(&self) -> GameTime {
+        let days = 4 * self.days_per_month;
+        GameTime {
+            total_hours: f64::from(days) * Self::HOURS_PER_DAY + 6.,
+        }
+    }
+
     /// Divide the configured year into equal half-month tint intervals.
     fn bucket_hours(&self) -> f64 {
         self.hours_per_year() / f64::from(Self::BUCKETS_PER_YEAR)
@@ -131,6 +139,7 @@ pub struct GameTime {
 }
 
 impl GameTime {
+    /// The start of a world with the default calendar.
     pub const NEW_WORLD: Self = Self { total_hours: 870.0 };
 
     /// Count completed hours for nonnegative simulation and replay timestamps.
@@ -259,6 +268,15 @@ mod tests {
         let d = t.date(&cfg);
         assert_eq!((d.year, d.month, d.day, d.hour, d.minute), (1, 5, 1, 6, 0));
         assert_eq!(t.advanced(120.0, &cfg).date(&cfg).hour, 7);
+        assert_eq!(cfg.new_world(), t);
+        for days_per_month in [1, 3, 30, 255] {
+            let cfg = CalendarConfig {
+                days_per_month,
+                ..cfg
+            };
+            let d = cfg.new_world().date(&cfg);
+            assert_eq!((d.year, d.month, d.day, d.hour), (1, 5, 1, 6));
+        }
     }
 
     /// A minute before midnight and midnight must fall in different months.

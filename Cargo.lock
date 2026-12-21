@@ -5167,7 +5167,9 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "bevy_replicon",
+ "criterion",
  "fastrand",
+ "postcard",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

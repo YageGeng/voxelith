@@ -59,10 +59,12 @@ impl LightJob {
         let (departed, arrived) = (detached.clone(), columns.clone());
         let task = AsyncComputeTaskPool::get().spawn(async move {
             let mut changes = LightChanges::default();
-            for (column, light) in departed {
+            let (departed, lights): (Vec<_>, Vec<_>) =
+                departed.into_iter().unzip();
+            for light in lights {
                 region.merge(light);
-                region.unload_column(column, &blocks);
             }
+            region.unload_columns(&departed, &blocks);
             for column in arrived {
                 changes
                     .chunks
@@ -78,7 +80,7 @@ impl LightJob {
     }
 }
 
-/// Keep incoming columns in stream order and batch edits across both message types.
+/// Keep incoming columns in stream order and batch the edits of one frame.
 #[derive(Resource, TypedBuilder)]
 #[builder(builder_method(vis = ""), builder_type(vis = ""))]
 pub struct ClientLight {
@@ -120,6 +122,11 @@ impl ClientLight {
                 .levels(WorldLight::new((&content.0.blocks).into()))
                 .build(),
         );
+    }
+
+    /// Check that no column is waiting for or undergoing its first lighting.
+    pub(crate) fn idle(&self) -> bool {
+        self.ready.is_empty() && self.detached.is_empty() && self.job.is_none()
     }
 
     /// Delay a lit column only while a complete neighbour awaits its first light.
@@ -243,16 +250,11 @@ mod tests {
     use super::*;
     use crate::{render::MeshQueue, tests::Harness};
     use voxelith_core::{LocalIndex, RenderLayer};
-    use voxelith_protocol::{BlockChanged, ChunkData, ChunkUnload};
+    use voxelith_protocol::{
+        BlockChanged, ChunkData, ChunkUnload, TerrainEvent,
+    };
 
     impl ClientLight {
-        /// Check that no column is waiting for or undergoing its first lighting.
-        pub(crate) fn idle(&self) -> bool {
-            self.ready.is_empty()
-                && self.detached.is_empty()
-                && self.job.is_none()
-        }
-
         /// Replace the running job with one that never finishes.
         fn stall(&mut self) {
             let job = self.job.as_mut().expect("running job");
@@ -267,19 +269,25 @@ mod tests {
         let mut mirror = Harness::new();
         let missing = ChunkPos(IVec3::Y * 5);
         mirror.fill_air_except(missing);
-        mirror.0.world_mut().write_message(BlockChanged {
-            pos: ChunkPos(IVec3::ZERO).origin(),
-            block: BlockId(1),
-        });
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Edit(BlockChanged {
+                pos: ChunkPos(IVec3::ZERO).origin(),
+                block: BlockId(1),
+            }));
         mirror.0.update();
         let world = mirror.0.world();
         assert_eq!(world.resource::<ClientChunks>().0.len(), 11);
         assert!(world.resource::<MeshQueue>().idle());
         assert!(!world.resource::<ClientLight>().levels.is_lit(IVec2::ZERO));
-        mirror.0.world_mut().write_message(ChunkData {
-            pos: missing,
-            storage: ChunkStorage::Uniform(BlockId::AIR).into(),
-        });
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Data(ChunkData {
+                pos: missing,
+                storage: ChunkStorage::Uniform(BlockId::AIR).into(),
+            }));
         mirror.light(IVec2::ZERO);
         let world = mirror.0.world();
         let queue = world.resource::<MeshQueue>();
@@ -344,7 +352,7 @@ mod tests {
         mirror
             .0
             .world_mut()
-            .write_message(ChunkUnload { pos: east });
+            .write_message(TerrainEvent::Unload(ChunkUnload { pos: east }));
         mirror.0.update();
         let world = mirror.0.world();
         assert!(!world.resource::<ClientLight>().levels.is_lit(IVec2::X));
@@ -359,20 +367,25 @@ mod tests {
         // Seal the center so that its only light crosses the eastern border.
         let roof = ChunkPos(IVec3::Y * 5);
         mirror.fill_air_except(roof);
-        mirror.0.world_mut().write_message(ChunkData {
-            pos: roof,
-            storage: ChunkStorage::Uniform(BlockId(1)).into(),
-        });
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Data(ChunkData {
+                pos: roof,
+                storage: ChunkStorage::Uniform(BlockId(1)).into(),
+            }));
         mirror.settle();
         mirror.block(ChunkPos(IVec3::X), BlockId(1));
         mirror.0.update();
         mirror.0.world_mut().resource_mut::<ClientLight>().stall();
         // Stone on the border blocks part of the light the job would send back.
         for y in 4..9 {
-            mirror.0.world_mut().write_message(BlockChanged {
-                pos: center.block(LocalIndex::new(31, y, 5)),
-                block: BlockId(1),
-            });
+            mirror.0.world_mut().write_message(TerrainEvent::Edit(
+                BlockChanged {
+                    pos: center.block(LocalIndex::new(31, y, 5)),
+                    block: BlockId(1),
+                },
+            ));
         }
         mirror.light(IVec2::X);
         let world = mirror.0.world();
@@ -397,10 +410,13 @@ mod tests {
         mirror.block(bottom, BlockId(1));
         mirror.settle();
         let roof = ChunkPos(IVec3::Y * 2);
-        mirror.0.world_mut().write_message(BlockChanged {
-            pos: roof.block(LocalIndex::new(3, 4, 5)),
-            block: BlockId(1),
-        });
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Edit(BlockChanged {
+                pos: roof.block(LocalIndex::new(3, 4, 5)),
+                block: BlockId(1),
+            }));
         mirror.0.update();
         let world = mirror.0.world();
         let levels = &world.resource::<ClientLight>().levels;
@@ -436,13 +452,12 @@ mod tests {
         mirror.block(own, BlockId::AIR);
         mirror.block(diagonal, BlockId(1));
         mirror.settle();
-        mirror
-            .0
-            .world_mut()
-            .write_message(voxelith_protocol::BlockBatch {
+        mirror.0.world_mut().write_message(TerrainEvent::Batch(
+            voxelith_protocol::BlockBatch {
                 chunk: own,
                 changes: vec![(LocalIndex::new(31, 5, 31), BlockId(2))],
-            });
+            },
+        ));
         mirror.0.update();
         assert!(
             mirror
@@ -461,16 +476,22 @@ mod tests {
         let mut mirror = Harness::new();
         let center = ChunkPos(IVec3::ZERO);
         mirror.fill_air_except(center);
-        mirror.0.world_mut().write_message(ChunkData {
-            pos: center,
-            storage: ChunkStorage::Uniform(BlockId(1)).into(),
-        });
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Data(ChunkData {
+                pos: center,
+                storage: ChunkStorage::Uniform(BlockId(1)).into(),
+            }));
         mirror.settle();
         for _ in 0..2 {
-            mirror.0.world_mut().write_message(ChunkData {
-                pos: ChunkPos(IVec3::X),
-                storage: ChunkStorage::Uniform(BlockId::AIR).into(),
-            });
+            mirror
+                .0
+                .world_mut()
+                .write_message(TerrainEvent::Data(ChunkData {
+                    pos: ChunkPos(IVec3::X),
+                    storage: ChunkStorage::Uniform(BlockId::AIR).into(),
+                }));
             mirror.0.update();
             let queue = mirror.0.world().resource::<MeshQueue>();
             assert!(queue.job(center).is_none());
@@ -486,17 +507,23 @@ mod tests {
         mirror.fill_air_except(center);
         let mut storage = ChunkStorage::Uniform(BlockId::AIR);
         storage.set(LocalIndex::new(31, 7, 9), BlockId(3));
-        mirror.0.world_mut().write_message(ChunkData {
-            pos: center,
-            storage: storage.into(),
-        });
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Data(ChunkData {
+                pos: center,
+                storage: storage.into(),
+            }));
         mirror.settle();
         let east = ChunkPos(IVec3::X);
         mirror.fill_air_except(east);
-        mirror.0.world_mut().write_message(ChunkData {
-            pos: east,
-            storage: ChunkStorage::Uniform(BlockId(3)).into(),
-        });
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Data(ChunkData {
+                pos: east,
+                storage: ChunkStorage::Uniform(BlockId(3)).into(),
+            }));
         mirror.light(IVec2::X);
         assert!(
             mirror
@@ -511,7 +538,7 @@ mod tests {
         mirror
             .0
             .world_mut()
-            .write_message(ChunkUnload { pos: east });
+            .write_message(TerrainEvent::Unload(ChunkUnload { pos: east }));
         mirror.0.update();
         let queue = mirror.0.world().resource::<MeshQueue>();
         assert!(queue.job(center).is_none());

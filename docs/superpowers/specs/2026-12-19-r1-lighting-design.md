@@ -117,7 +117,7 @@ impl SkyLight {
     pub fn edit(&mut self, cells: &[(BlockPos, BlockId)], blocks: &impl BlockSource) -> LightChanges;
     /// Remove a column and the light that flowed out of it into lit neighbours.
     /// Meshes keep the seam they were built with, so no changes are reported.
-    pub fn unload_column(&mut self, column: IVec2, blocks: &impl BlockSource);
+    pub fn unload_columns(&mut self, columns: &[IVec2], blocks: &impl BlockSource);
     /// Workers light a copied region, then the owner merges it back.
     pub fn region(&self, columns: impl IntoIterator<Item = IVec2>) -> Self;
     pub fn detach(&mut self, column: IVec2) -> Option<Self>;
@@ -140,7 +140,7 @@ pub struct LightChanges { pub chunks: HashSet<ChunkPos> }
 
   放置和拆除方块会改变竖井，所以需要沿该格向下修正竖井。
 - **卸载**：以被卸载列的边界为移除源，在相邻列中执行移除阶段和重新传播阶段，然后丢弃该列的数据。
-- **快照替换**：已点亮的列如果收到同一位置的新 `ChunkData`，先执行 `unload_column`，再执行 `light_column`。
+- **快照替换**：已点亮的列如果收到同一位置的新 `ChunkData`，先执行 `unload_columns`，再执行 `light_column`。
 
 ### 2.5 客户端接入
 

@@ -178,9 +178,9 @@ impl InventoryScreen {
         }
     }
 
-    /// Position the carried stack and the hovered item name in logical pixels.
+    /// Position the carried stack and the hovered item name at the pointer.
     fn follow(
-        window: Single<'_, '_, &Window>,
+        (window, scale): (Single<'_, '_, &Window>, Res<'_, UiScale>),
         weather: Res<'_, crate::LocalWeather>,
         names: ItemNames<'_>,
         slots: Query<'_, '_, (&Displayed, &RelativeCursorPosition)>,
@@ -193,7 +193,8 @@ impl InventoryScreen {
         if locale.is_changed() {
             cached.0 = None;
         }
-        let Some(mouse) = window.cursor_position() else {
+        // Layout lengths grow with the interface scale, but the pointer does not.
+        let Some(mouse) = window.cursor_position().map(|p| p / scale.0) else {
             if floating.display != Display::None {
                 floating.display = Display::None;
             }
@@ -735,6 +736,30 @@ mod tests {
             world.clear_trackers();
             world.run_system_once(InventoryScreen::follow).unwrap();
             assert!(!floating.single(world).unwrap().is_changed());
+        }
+    }
+
+    /// The carried stack stays under the pointer at every interface scale.
+    #[test]
+    fn floating_stack_follows_scaled_pointer() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut session = Harness::with_inventory();
+        let world = session.0.world_mut();
+        for scale in [0.75, 1., 2.] {
+            world.insert_resource(UiScale(scale));
+            world.run_system_once(InventoryScreen::follow).unwrap();
+            let node = world
+                .query_filtered::<&Node, With<FloatingStack>>()
+                .single(world)
+                .unwrap();
+            for edge in [node.left, node.top] {
+                let Val::Px(edge) = edge else {
+                    panic!("absolute position");
+                };
+                // The fixture parks the pointer at 240 logical window pixels.
+                let center = (edge + Slot::SIZE / 2.) * scale;
+                assert!((center - 240.).abs() < 1e-3, "{center} at {scale}");
+            }
         }
     }
 

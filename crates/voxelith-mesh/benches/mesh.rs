@@ -50,23 +50,12 @@ fn main() {
         .iter()
         .map(|(id, def)| {
             (id != BlockId::AIR).then(|| {
-                MeshBlock::builder()
-                    .layer(def.render)
-                    .shape(def.shape.clone())
-                    // Only solid full cubes contribute ambient occlusion.
-                    .occluder(def.solid && def.shape.is_full())
-                    .light_opacity(def.light_opacity)
-                    .random_rotation(def.random_rotation)
-                    .overlay(def.overlay.as_ref().map(|o| MeshOverlay {
-                        faces: o.faces,
-                        uv: tile,
-                        tint: o.tint,
-                    }))
-                    .tint(def.tint)
-                    .uvs([tile; 6])
-                    // Generated terrain has no per-box overrides.
-                    .frames([0; 6]).parts(vec![None; def.shape.boxes().len()].into())
-                    .build()
+                let overlay = def.overlay.as_ref().map(|o| MeshOverlay {
+                    faces: o.faces,
+                    uv: tile,
+                    tint: o.tint,
+                });
+                MeshBlock::new(def, overlay, |_| (tile, 0))
             })
         })
         .collect();

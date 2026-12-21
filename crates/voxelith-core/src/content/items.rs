@@ -176,6 +176,18 @@ pub(super) struct DropFile {
     chance: f32,
 }
 
+/// A standalone item whose references wait until every item has an ID.
+#[derive(TypedBuilder)]
+struct PendingItem<'a> {
+    def: ItemDef,
+    file: PathBuf,
+    pack: &'a str,
+    #[builder(default)]
+    food: Option<FoodFile>,
+    #[builder(default)]
+    cooks_into: Option<String>,
+}
+
 /// Keep the source until standalone items in later packs have IDs.
 #[derive(TypedBuilder)]
 pub(super) struct PendingBlock {
@@ -373,13 +385,14 @@ impl ItemRegistry {
         &mut self,
         file: &Path,
         def: ItemDef,
-    ) -> Result<(), ContentError> {
+    ) -> Result<ItemId, ContentError> {
         let id = u16::try_from(self.defs.len() + 1).map_err(|_overflow| {
             ContentError::invalid(file, "code", "item ID exceeds u16 capacity")
         })?;
+        let id = ItemId(id);
 
         if def.code == BlockRegistry::AIR
-            || self.ids.insert(def.code.clone(), ItemId(id)).is_some()
+            || self.ids.insert(def.code.clone(), id).is_some()
         {
             return Err(ContentError::invalid(
                 file,
@@ -388,7 +401,14 @@ impl ItemRegistry {
             ));
         }
         self.defs.push(def);
-        Ok(())
+        Ok(id)
+    }
+
+    /// Finish a definition whose references had to wait for other IDs.
+    fn def_mut(&mut self, id: ItemId) -> &mut ItemDef {
+        self.defs
+            .get_mut(usize::from(id.0) - 1)
+            .expect("registered item")
     }
 }
 
@@ -436,66 +456,62 @@ impl ContentLoader {
                 let mut raw: ItemFile = PackLoader::read_json(&file)?;
                 // Food references can only be linked once all standalone IDs exist.
                 let food = raw.food.take();
-                let cooking = raw.cooks_into.take();
-                standalone.push((
-                    raw.resolve(pack, &file)?,
-                    file,
-                    food,
-                    cooking,
-                    &pack.id,
-                ));
+                let cooks_into = raw.cooks_into.take();
+                standalone.push(
+                    PendingItem::builder()
+                        .def(raw.resolve(pack, &file)?)
+                        .file(file)
+                        .pack(&pack.id)
+                        .food(food)
+                        .cooks_into(cooks_into)
+                        .build(),
+                );
             }
         }
-        standalone.sort_by(|a, b| a.0.code.cmp(&b.0.code));
-        let mut pending = Vec::new();
-        let mut cooking = Vec::new();
-        for (def, file, food, product, pack) in standalone {
-            let index = items.defs.len();
+        standalone.sort_by(|a, b| a.def.code.cmp(&b.def.code));
+        let mut pending = Vec::with_capacity(standalone.len());
+        for item in standalone {
             if self
                 .blocks
-                .binary_search_by(|block| block.def.code.cmp(&def.code))
+                .binary_search_by(|block| block.def.code.cmp(&item.def.code))
                 .is_ok()
             {
                 return Err(ContentError::invalid(
-                    &file,
+                    &item.file,
                     "code",
-                    format!("duplicate item or block code {}", def.code),
+                    format!("duplicate item or block code {}", item.def.code),
                 ));
             }
-            items.insert(&file, def)?;
-            if let Some(product) = product {
-                cooking.push((index, file.clone(), product, pack));
-            }
-            if let Some(food) = food {
-                pending.push((index, file, food, pack));
-            }
+            let id = items.insert(&item.file, item.def.clone())?;
+            pending.push((id, item));
         }
-        for (index, file, food, pack) in &pending {
-            let resolved = food.resolve(&items, pack, file)?;
-            items.defs.get_mut(*index).expect("inserted food").food =
-                Some(resolved);
+        for (id, item) in &pending {
+            if let Some(food) = &item.food {
+                let food = food.resolve(&items, item.pack, &item.file)?;
+                items.def_mut(*id).food = Some(food);
+            }
         }
         // Only now can a forward reference be checked for edible output.
-        for (index, file, product, pack) in cooking {
-            let id = items.resolve(&file, "cooks_into", pack, &product)?;
-            if items.def(id).is_none_or(|item| item.food.is_none()) {
+        for (id, item) in &pending {
+            let Some(product) = &item.cooks_into else {
+                continue;
+            };
+            let product =
+                items.resolve(&item.file, "cooks_into", item.pack, product)?;
+            if items.def(product).is_none_or(|def| def.food.is_none()) {
                 return Err(ContentError::invalid(
-                    &file,
+                    &item.file,
                     "cooks_into",
                     "expected a food product",
                 ));
             }
-            items
-                .defs
-                .get_mut(index)
-                .expect("registered item")
-                .cooks_into = Some(id);
+            items.def_mut(*id).cooks_into = Some(product);
         }
         // Check after linking every food so forward references cannot hide a
         // perishable product. Conversion replaces a whole stack without wear.
-        for (index, file, _, _) in pending {
-            let source = items.defs.get(index).expect("inserted food");
-            let food = source.food.expect("linked food");
+        for (id, PendingItem { file, .. }) in &pending {
+            let source = items.def(*id).expect("registered item");
+            let Some(food) = source.food else { continue };
             let product = items.def(food.rots_into).expect("linked product");
             let reason = if product.tool.is_some() {
                 "rot product cannot be a tool"
@@ -506,7 +522,7 @@ impl ContentLoader {
             } else {
                 continue;
             };
-            return Err(ContentError::invalid(&file, "food.rots_into", reason));
+            return Err(ContentError::invalid(file, "food.rots_into", reason));
         }
         Ok(items)
     }

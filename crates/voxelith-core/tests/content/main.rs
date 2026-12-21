@@ -1332,9 +1332,9 @@ fn strip_layout_limits_are_checked_by_core() {
     }
 }
 
-/// A product with another cooking target must receive a fresh quarter hour.
+/// Each stage needs its own quarter hour, however the burn is divided.
 #[test]
-fn chained_cooking_resets_each_batch() {
+fn chained_cooking_splits_heat_between_stages() {
     use voxelith_core::{FireState, ItemStack, Rack};
     let dir = Fixtures::crafting();
     let items = dir.path().join("test/items");
@@ -1352,13 +1352,14 @@ fn chained_cooking_resets_each_batch() {
     let stack = |code| {
         ItemStack::fresh(content.items.id(code).unwrap(), 1, &content).unwrap()
     };
-    let mut pit = FireState::Pit {
+    let fresh = FireState::Pit {
         fuel_hours: 1.,
         rack: Some(Rack {
             stack: stack("test:raw"),
             cooked_hours: 0.,
         }),
     };
+    let mut pit = fresh;
     assert!(pit.burn(0.25, &content).cooked);
     assert!(!pit.burn(0.125, &content).cooked);
     assert!(
@@ -1368,4 +1369,13 @@ fn chained_cooking_resets_each_batch() {
     assert!(
         matches!(pit, FireState::Pit { rack: Some(rack), .. } if rack.stack == stack("test:hot") && rack.cooked_hours == 0.)
     );
+    // A catch-up burns many hours at once and must reach the same state.
+    for eighths in [3_u8, 4, 6] {
+        let (mut once, mut steps) = (fresh, fresh);
+        once.burn(f32::from(eighths) / 8., &content);
+        for _ in 0..eighths {
+            steps.burn(0.125, &content);
+        }
+        assert_eq!(once, steps, "{eighths} eighths");
+    }
 }

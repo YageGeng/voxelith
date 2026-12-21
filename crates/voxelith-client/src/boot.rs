@@ -3,7 +3,7 @@ use std::{path::Path, sync::Arc};
 use crate::session::SessionResources;
 use bevy::{asset::RenderAssetUsages, image::ImageSampler, prelude::*};
 use bevy_replicon::prelude::{ClientState as ConnectionState, RepliconPlugins};
-use voxelith_core::{CHUNK_LAYERS, Content, Translations};
+use voxelith_core::{Content, Translations};
 use voxelith_mesh::clouds::CloudDensity;
 use voxelith_protocol::{
     Hello, LocalClient, LocalClientPlugin, LocalEndpoint, PROTOCOL_VERSION,
@@ -228,17 +228,6 @@ impl Handshake {
         }
         // Preserve the saved view before the first movement packet.
         let motion = Motion::from(welcome.pose);
-        // Match the server's clipped interest square so edge spawns finish loading.
-        let center = motion.chunk().0;
-        let border = voxelith_core::WorldBorder(welcome.border);
-        let width =
-            |axis| border.interest_extent(axis, welcome.view_radius).count();
-        let count = width(center.x)
-            .checked_mul(width(center.z))
-            .and_then(|area| area.checked_mul(CHUNK_LAYERS as usize))
-            .ok_or_else(|| {
-                format!("invalid view radius {}", welcome.view_radius)
-            })?;
         // Resolve required IDs before publishing any partially usable gameplay state.
         let fire = voxelith_core::FireContent::try_from(&content)
             .map_err(|e| e.to_string())?;
@@ -254,15 +243,10 @@ impl Handshake {
         commands.insert_resource(
             ClientInventory::builder().mode(welcome.game_mode).build(),
         );
-        commands.insert_resource(
-            MeshQueue::builder()
-                .tables(tables)
-                .initial_count(count)
-                .build(),
-        );
+        commands.insert_resource(MeshQueue::builder().tables(tables).build());
         // Physics and fog use the negotiated world limits.
         commands.insert_resource(WorldBounds {
-            border,
+            border: voxelith_core::WorldBorder(welcome.border),
             view_radius: welcome.view_radius,
         });
         // Publish both time and weather before the first gameplay update.

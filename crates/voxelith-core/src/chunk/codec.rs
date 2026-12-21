@@ -201,8 +201,8 @@ impl FireState<SavedStack> {
                 if (0. ..=FireState::MAX_FUEL_HOURS).contains(&fuel_hours) =>
             {
                 if rack.as_ref().is_some_and(|rack| {
-                    !rack.cooked_hours.is_finite()
-                        || rack.cooked_hours < 0.
+                    // A full interval would already have been cooked.
+                    !(0. ..FireState::COOK_HOURS).contains(&rack.cooked_hours)
                         || !(1..=FireState::RACK_MAX)
                             .contains(&rack.stack.count)
                 }) {

@@ -9,28 +9,37 @@ impl Generator {
         *self.spawn.get_or_init(|| self.find_spawn())
     }
 
-    /// Follow a square spiral clipped to the search radius and the world border.
+    /// Walk outwards in square rings, clipped to the radius and the world border.
     fn find_spawn(&self) -> DVec3 {
         const STEP: i32 = 16;
         const RADIUS: i32 = 2048;
-        if let Some(feet) = self.spawn_at(IVec2::ZERO) {
-            return feet;
-        }
-        for ring in 1..=self.rules().border.0.min(RADIUS) / STEP {
-            // Start one step east of the previous ring's last point.
-            let mut p = IVec2::new(ring, 1 - ring) * STEP;
-            for dir in [IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y, IVec2::X] {
-                for _ in 0..2 * ring {
-                    if p.length_squared() <= RADIUS * RADIUS
-                        && let Some(feet) = self.spawn_at(p)
-                    {
-                        return feet;
-                    }
-                    p += dir * STEP;
-                }
-            }
-        }
-        DVec3::new(0.5, f64::from(self.surface_height(0, 0) + 1), 0.5)
+        let rings = self.rules().border.0.min(RADIUS) / STEP;
+        (0..=rings)
+            .flat_map(Self::ring)
+            .map(|cell| cell * STEP)
+            .filter(|p| p.length_squared() <= RADIUS * RADIUS)
+            .find_map(|p| self.spawn_at(p))
+            .unwrap_or_else(|| {
+                let y = self.surface_height(0, 0) + 1;
+                DVec3::new(0.5, f64::from(y), 0.5)
+            })
+    }
+
+    /// Visit every cell at this Chebyshev distance from the origin exactly once.
+    fn ring(radius: i32) -> impl Iterator<Item = IVec2> {
+        // Each side starts on one corner and leaves the next to its successor.
+        let sides = [IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y, IVec2::X];
+        let corners = [(1, -1), (1, 1), (-1, 1), (-1, -1)];
+        let center = (radius == 0).then_some(IVec2::ZERO);
+        center
+            .into_iter()
+            .chain(corners.into_iter().zip(sides).flat_map(
+                move |((x, y), side)| {
+                    (0..2 * radius).map(move |step| {
+                        IVec2::new(x, y) * radius + side * step
+                    })
+                },
+            ))
     }
 
     /// Reject submerged terrain before paying for a fully decorated column.
@@ -71,5 +80,24 @@ impl Generator {
             return None;
         }
         Some(IVec3::new(p.x, y + 1, p.y).as_dvec3() + DVec3::new(0.5, 0.0, 0.5))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    /// Together the rings cover a full square without gaps or repeats.
+    #[test]
+    fn rings_cover_the_square_once() {
+        let mut seen = HashSet::new();
+        for radius in 0..6 {
+            for cell in Generator::ring(radius) {
+                assert_eq!(cell.abs().max_element(), radius);
+                assert!(seen.insert(cell), "repeated {cell}");
+            }
+        }
+        assert_eq!(seen.len(), 11 * 11);
     }
 }

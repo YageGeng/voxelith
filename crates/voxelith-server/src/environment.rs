@@ -6,21 +6,22 @@ use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
-use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, GameTime};
 use voxelith_core::{
     BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, Chunk, ChunkPos,
     Content, ContentError, LocalIndex, WORLD_HEIGHT,
 };
-use voxelith_protocol::BlockBatch;
+use voxelith_protocol::{BlockBatch, TerrainEvent};
 use voxelith_worldgen::{
     ColumnEnvironment, ColumnSurface, EnvironmentModel, Generator,
 };
 
 use crate::{
-    ChunkMap, Interest, WorldClock, harvest::BlueberryBush,
-    terrain::TerrainWriter, world::ColumnResults,
+    ChunkMap, Interest, WorldClock,
+    harvest::BlueberryBush,
+    terrain::TerrainWriter,
+    world::{LoadedLayer, LoadedLayers},
 };
 
 /// The loader and hourly workers share regional history and resolved block IDs.
@@ -42,14 +43,12 @@ impl Simulation {
     /// Materialize before publication, without inferring surfaces across corrupt layers.
     pub(crate) fn materialize(
         &self,
-        layers: &mut ColumnResults,
+        layers: &mut LoadedLayers,
         column: IVec2,
         time: GameTime,
-        retained: [bool; CHUNK_LAYERS as usize],
         changed: &mut Vec<BlockPos>,
     ) -> Option<Arc<ColumnEnvironment>> {
-        let snapshot =
-            layers.each_ref().map(|layer| layer.as_ref()?.as_ref().ok());
+        let snapshot = layers.each_ref().map(LoadedLayer::chunk);
         if snapshot.iter().any(Option::is_none) {
             return None;
         }
@@ -58,13 +57,11 @@ impl Simulation {
             snapshot.map(|chunk| chunk.expect("complete column")),
             time,
         );
-        for (i, ((pos, layer), live)) in ChunkPos::column_layers(column)
-            .zip(layers)
-            .zip(retained)
-            .enumerate()
+        for (i, (pos, layer)) in
+            ChunkPos::column_layers(column).zip(layers).enumerate()
         {
             // A sibling snapshot contributes to the scan but cannot commit any changes.
-            if !live && let Some(Ok(chunk)) = layer {
+            if let LoadedLayer::Ready(chunk) = layer {
                 // Settle cross-layer attachments after publication, never on a partial snapshot.
                 changed.extend(
                     update
@@ -326,8 +323,14 @@ impl Environment {
             let Some(layers) = chunks.column(column) else {
                 continue;
             };
-            // Both the palette and the sparse removal history are copy-on-write.
-            let snapshot = layers.map(Chunk::clone);
+            // Leave out drops and fires, which the scan never reads.
+            let snapshot = layers.map(|chunk| {
+                Chunk::builder()
+                    .storage(Arc::clone(&chunk.storage))
+                    .env_offsets(Arc::clone(&chunk.env_offsets))
+                    .harvested(chunk.harvested.clone())
+                    .build()
+            });
             let worker = Arc::clone(simulation);
             running.insert(
                 column,
@@ -343,7 +346,6 @@ impl Environment {
         mut env: ResMut<'_, Self>,
         clock: Res<'_, WorldClock>,
         mut terrain: TerrainWriter<'_, '_>,
-        mut batches: MessageWriter<'_, ToClients<BlockBatch>>,
     ) {
         env.schedule(clock.time(), &terrain.chunks);
         let Self { running, cache, .. } = &mut *env;
@@ -359,20 +361,20 @@ impl Environment {
                 if changes.is_empty() {
                     continue;
                 }
-                // Only accepted deltas can disturb support, including in the next layer.
-                for &(index, block) in &changes {
-                    terrain.settle_above(pos.block(index), block);
-                }
-                let message = BlockBatch {
-                    chunk: pos,
-                    changes,
-                };
+                // Publish first, because settling can edit the same cells again.
                 Interest::broadcast(
                     &terrain.clients,
-                    &mut batches,
+                    &mut terrain.events,
                     pos,
-                    message,
+                    TerrainEvent::Batch(BlockBatch {
+                        chunk: pos,
+                        changes: changes.clone(),
+                    }),
                 );
+                // Only accepted deltas can disturb support, including in the next layer.
+                for (index, block) in changes {
+                    terrain.settle_above(pos.block(index), block);
+                }
             }
             cache.insert(column, update.potentials);
             false
@@ -591,7 +593,7 @@ mod tests {
             .insert_resource(crate::world::Registry(Arc::new(content)));
         app.add_plugins(MinimalPlugins)
             // Hourly commits now use the same resources as live edits.
-            .add_message::<ToClients<voxelith_protocol::BlockChanged>>()
+            .add_message::<bevy_replicon::prelude::ToClients<TerrainEvent>>()
             .add_message::<crate::DropSpawn>()
             .insert_resource(chunks)
             .insert_resource(env)
@@ -601,7 +603,6 @@ mod tests {
                     .calendar(default())
                     .build(),
             )
-            .add_message::<ToClients<BlockBatch>>()
             .add_systems(Update, Environment::hourly);
         let mut remaining = 33;
         for _ in 0..300 {

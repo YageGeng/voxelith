@@ -48,7 +48,7 @@ impl WorldLight {
 
     /// Take a lit column out without relighting its neighbours.
     ///
-    /// Merge it back, one column at a time, and unload it to withdraw its light.
+    /// Merge it back and unload it to withdraw its light.
     pub fn detach(&mut self, column: IVec2) -> Option<Self> {
         if !self.is_lit(column) {
             return None;
@@ -162,7 +162,9 @@ impl WorldLight {
                 }
             }
             // Keep removals even when this batch extinguishes the last source.
-            if before != after || (had_emitters && previous != current) {
+            // A detached source leaves light behind without being counted here.
+            let lit = had_emitters || update.level(pos, Channel::Block) > 0;
+            if before != after || (lit && previous != current) {
                 sources.push((pos, previous.1, after));
             }
             if current == previous {
@@ -197,30 +199,35 @@ impl WorldLight {
 
     /// Withdraw light at the old boundary without reading any unloaded blocks.
     ///
-    /// Meshes keep the seam they were built with, so no changes are reported.
-    pub fn unload_column(&mut self, column: IVec2, blocks: &impl BlockSource) {
-        if !self.is_lit(column) {
-            return;
-        }
+    /// Columns that left together must be passed together, because light may have
+    /// crossed several of them. Meshes keep the seam they were built with, so no
+    /// changes are reported.
+    pub fn unload_columns(
+        &mut self,
+        columns: &[IVec2],
+        blocks: &impl BlockSource,
+    ) {
         let mut update = Update::builder().world(self).blocks(blocks).build();
         update.writes.untracked = true;
-        // Collect both old frontiers before dropping the departing snapshots.
-        let block = update.world.nearby_emitters(column);
-        let block_removals = if block {
-            update.borders(column, true, Channel::Block);
-            std::mem::take(&mut update.remove)
-        } else {
-            VecDeque::new()
-        };
-        update.borders(column, true, Channel::Sky);
-        for pos in ChunkPos::column_layers(column) {
+        // Collect every old frontier before dropping any departing snapshot.
+        let mut removals = Channel::ALL.map(|channel| {
+            for &column in columns {
+                if update.world.is_lit(column)
+                    && (channel == Channel::Sky
+                        || update.world.nearby_emitters(column))
+                {
+                    update.borders(column, true, channel);
+                }
+            }
+            (channel, std::mem::take(&mut update.remove))
+        });
+        for pos in columns.iter().copied().flat_map(ChunkPos::column_layers) {
             update.world.chunks.remove(&pos);
             update.world.emitters.remove(&pos);
         }
-        update.settle(Channel::Sky);
-        if block {
-            update.remove = block_removals;
-            update.settle(Channel::Block);
+        for (channel, remove) in &mut removals {
+            update.remove.append(remove);
+            update.settle(*channel);
         }
         update.finish();
     }
@@ -268,23 +275,9 @@ impl Writes {
         if self.untracked {
             return;
         }
-        let (x, y, z) = local.xyz();
-        let last = (CHUNK_SIZE - 1) as u8;
-        if [x, y, z].into_iter().all(|v| v > 0 && v < last) {
-            return;
-        }
-        // Offsets avoid overflow at the signed world coordinate limits.
-        let range = |v| -i32::from(v == 0)..=i32::from(v == last);
-        for dy in range(y) {
-            for dz in range(z) {
-                for dx in range(x) {
-                    let p = ChunkPos(own.0 + ivec3(dx, dy, dz));
-                    if p != own && p.in_world() {
-                        self.changes.chunks.insert(p);
-                    }
-                }
-            }
-        }
+        self.changes
+            .chunks
+            .extend(own.sampling(local).filter(|&p| p != own && p.in_world()));
     }
 }
 

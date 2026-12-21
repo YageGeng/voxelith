@@ -28,11 +28,24 @@ pub(crate) struct Session {
     pub horizontal_motion: Option<(f64, Duration, u32)>,
 }
 
+/// Send a reason ahead of every disconnect that the server starts.
 #[derive(SystemParam)]
-pub(crate) struct Handshake<'w> {
-    welcomes: MessageWriter<'w, ToClients<Welcome>>,
+pub(crate) struct Refusals<'w> {
     rejections: MessageWriter<'w, ToClients<Rejected>>,
     disconnects: MessageWriter<'w, DisconnectRequest>,
+}
+
+impl Refusals<'_> {
+    /// Close one connection after its reason has been flushed.
+    pub(crate) fn refuse(&mut self, client: Entity, reason: impl Into<String>) {
+        self.rejections.write(ToClients {
+            targets: SendTargets::Single(client.into()),
+            message: Rejected {
+                reason: reason.into(),
+            },
+        });
+        self.disconnects.write(DisconnectRequest { client });
+    }
 }
 
 /// Read the validated world resources needed to admit a player.
@@ -89,7 +102,10 @@ impl Session {
         mut commands: Commands<'_, '_>,
         clients: Query<'_, '_, (), (With<AuthorizedClient>, Without<Self>)>,
         mut greetings: MessageReader<'_, '_, FromClient<Hello>>,
-        mut replies: Handshake<'_>,
+        (mut welcomes, mut refusals): (
+            MessageWriter<'_, ToClients<Welcome>>,
+            Refusals<'_>,
+        ),
         admission: Admission<'_>,
         pending: Res<'_, SaveQueue>,
     ) {
@@ -107,11 +123,7 @@ impl Session {
             let saved = match admission.player(hello, &pending) {
                 Ok(player) => player,
                 Err(reason) => {
-                    replies.rejections.write(ToClients {
-                        targets,
-                        message: Rejected { reason },
-                    });
-                    replies.disconnects.write(DisconnectRequest { client });
+                    refusals.refuse(client, reason);
                     continue;
                 },
             };
@@ -156,7 +168,7 @@ impl Session {
                 Interest::builder().radius(view_radius).build(),
             ));
             // Air has no inventory entry, so preserve the registry's one-based order.
-            replies.welcomes.write(ToClients {
+            welcomes.write(ToClients {
                 targets,
                 // Use the reopened world's limit, even if the new-world default changed.
                 message: Welcome::builder()
@@ -191,7 +203,7 @@ impl Session {
             // The removal observer is the last point where the pose is available.
             if let Ok(player) = players.get(session.player) {
                 // Freeze the final inventory with the pose before despawning, without blocking removal.
-                if let Err(err) = pending.player(player, clock.time()) {
+                if let Err(err) = pending.depart(player, clock.time()) {
                     tracing::error!("cannot queue departing player: {err}");
                 }
             }

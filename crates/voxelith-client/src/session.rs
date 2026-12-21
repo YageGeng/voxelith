@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use bevy::{app::OnAppExitSystems, input::InputSystems, prelude::*};
 use bevy_replicon::prelude::Remote;
-use voxelith_protocol::{LocalClient, LocalTransport, Pause};
+use voxelith_protocol::{LocalClient, LocalTransport, Pause, Rejected};
 use voxelith_server::{ServerConfig, ServerHandle, WorldCreation};
 
 use crate::{
@@ -199,8 +199,9 @@ impl HostedWorld {
         }
     }
 
-    /// Reject unexpected thread and channel exits even during admission.
+    /// Report rejections during play, and unexpected thread and channel exits.
     fn watch(
+        mut rejections: MessageReader<'_, '_, Rejected>,
         server: Option<Res<'_, Self>>,
         client: Option<Res<'_, LocalClient>>,
         mut commands: Commands<'_, '_>,
@@ -209,7 +210,9 @@ impl HostedWorld {
         // A previous host's disconnect event can still be buffered on immediate re-entry.
         // The transport drops its own endpoint only after draining any final rejection.
         let stopped = server.is_some_and(|host| host.handle.is_finished());
-        let reason = if stopped {
+        let reason = if let Some(rejected) = rejections.read().last() {
+            rejected.reason.as_str()
+        } else if stopped {
             "failed.server_stopped"
         } else if client.is_none() {
             "failed.disconnected"

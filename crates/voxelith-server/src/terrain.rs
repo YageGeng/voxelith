@@ -2,7 +2,7 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{BlockDef, BlockId, BlockPos};
-use voxelith_protocol::BlockChanged;
+use voxelith_protocol::{BlockChanged, TerrainEvent};
 
 use crate::{ChunkMap, DropSpawn, Interest, fire::Fires, world::Registry};
 
@@ -14,17 +14,30 @@ pub(crate) struct TerrainWriter<'w, 's> {
     pub(crate) fires: ResMut<'w, Fires>,
     pub(crate) commands: Commands<'w, 's>,
     pub(crate) clients: Query<'w, 's, (Entity, &'static Interest)>,
-    changes: MessageWriter<'w, ToClients<BlockChanged>>,
+    pub(crate) events: MessageWriter<'w, ToClients<TerrainEvent>>,
     pub(crate) drops: BlockDrops<'w, 's>,
 }
 
 impl TerrainWriter<'_, '_> {
     /// Look up a neighbor without assuming that adjacent layers loaded successfully.
     pub(crate) fn block(&self, pos: BlockPos) -> Option<BlockId> {
-        self.chunks
-            .0
-            .get(&pos.chunk())
-            .map(|chunk| chunk.get(pos.local()))
+        self.chunks.block(pos)
+    }
+
+    /// Serve callers outside the schedule through the same path as player edits.
+    pub(crate) fn set(
+        In((pos, block)): In<(BlockPos, BlockId)>,
+        mut terrain: TerrainWriter<'_, '_>,
+        mut environment: ResMut<'_, crate::environment::Environment>,
+    ) {
+        // A later bush here must not inherit the removed plant's harvest.
+        if !environment.simulation.bush.contains(block)
+            && let Some(chunk) = terrain.chunks.0.get_mut(&pos.chunk())
+        {
+            chunk.harvested.remove(&pos.local());
+        }
+        terrain.write(pos, block);
+        environment.edited(pos.chunk().0.xz());
     }
 
     /// Publish a durable edit, spilling a removed rack once before settling its neighbors.
@@ -38,9 +51,9 @@ impl TerrainWriter<'_, '_> {
         }
         Interest::broadcast(
             &self.clients,
-            &mut self.changes,
+            &mut self.events,
             pos.chunk(),
-            BlockChanged { pos, block },
+            TerrainEvent::Edit(BlockChanged { pos, block }),
         );
         self.after_write(pos, old, block);
     }

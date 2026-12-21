@@ -14,9 +14,8 @@ use voxelith_protocol::{LocalEndpoint, LocalServerPlugin, ProtocolPlugin};
 use voxelith_worldgen::WorldGenError;
 
 use crate::{
-    DeathPenalty, ServerPlugin, WorldClock, WorldSave,
-    environment::Environment, fire::Fires, items::SpoilageHour,
-    world::Registry,
+    DeathPenalty, ServerPlugin, WorldClock, environment::Environment,
+    fire::Fires, items::SpoilageHour, save::OpenWorld, world::Registry,
 };
 
 /// Menu choices used only for a world's first metadata write.
@@ -104,7 +103,18 @@ impl ServerConfig {
         // Keep all negotiated definitions together for inventory and terrain rules.
         let registry = Arc::new(Content::load(&self.content_root)?);
         // Saved generation parameters take precedence without changing startup options.
-        let (save, time) = WorldSave::open_or_create(&self, &registry.blocks)?;
+        let world = OpenWorld::load(&self, &registry.blocks)?;
+        // Both publication and hourly work need the harvest definitions and calendar.
+        let environment = Environment::new(
+            Arc::clone(&world.save.generator),
+            &registry,
+            world.save.calendar(),
+            world.time,
+        )?;
+        // Resolve fire variants before accepting edits or loading saved fires.
+        let fires = Fires::try_from(registry.as_ref())?;
+        // The whole pack is valid, so a new world may now reach the disk.
+        let (save, time) = world.commit()?;
         let spawn = save.spawn();
         tracing::info!("selected world spawn {spawn:?}");
         let mut app = App::new();
@@ -117,17 +127,10 @@ impl ServerConfig {
         )
         // Preserve a boundary crossed on the very first online tick.
         .insert_resource(SpoilageHour(time.whole_hours()))
-        // Both publication and hourly work need the harvest definitions and calendar.
-        .insert_resource(Environment::new(
-            Arc::clone(&save.generator),
-            &registry,
-            save.calendar(),
-            time,
-        )?)
+        .insert_resource(environment)
         .insert_resource(self)
         .insert_resource(save)
-        // Resolve fire variants before accepting edits or loading saved fires.
-        .insert_resource(Fires::try_from(registry.as_ref())?)
+        .insert_resource(fires)
         .insert_resource(Registry(registry))
         .add_plugins((
             MinimalPlugins.build().disable::<ScheduleRunnerPlugin>(),

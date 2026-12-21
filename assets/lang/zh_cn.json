@@ -58,6 +58,7 @@
   "failed.to_worlds": "返回世界列表",
   "failed.no_world": "未选择要进入的世界",
   "failed.server_stopped": "本地服务器意外停止",
+  "failed.damaged_chunk": "此处的存档区块已损坏，无法进入。文件已原样保留，详情见日志",
   "failed.disconnected": "服务器已停止或连接已断开",
   "death.title": "你死了",
   "death.respawn": "重生",

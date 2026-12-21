@@ -58,6 +58,7 @@
   "failed.to_worlds": "Back to worlds",
   "failed.no_world": "No world was selected",
   "failed.server_stopped": "The local server stopped unexpectedly",
+  "failed.damaged_chunk": "The saved chunk here is damaged and cannot be entered. The file was kept, see the log for details",
   "failed.disconnected": "The server stopped or disconnected",
   "death.title": "You died",
   "death.respawn": "Respawn",

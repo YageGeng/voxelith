@@ -168,7 +168,7 @@ pub struct TimeSync {
 }
 
 /// One X-fastest climate grid shared by all vertical layers.
-#[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColumnClimate {
     pub column: IVec2,
     #[serde(
@@ -271,7 +271,7 @@ pub struct Rejected {
     pub reason: String,
 }
 
-#[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChunkData {
     pub pos: ChunkPos,
     // ponytail: Keep storage uncompressed until M5 adds network transport.
@@ -279,26 +279,35 @@ pub struct ChunkData {
     pub storage: Arc<ChunkStorage>,
 }
 
-#[derive(
-    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
-)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChunkUnload {
     pub pos: ChunkPos,
 }
 
-#[derive(
-    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
-)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockChanged {
     pub pos: BlockPos,
     pub block: BlockId,
 }
 
 /// Coalesce all environmental writes to a layer in one hourly update.
-#[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockBatch {
     pub chunk: ChunkPos,
     pub changes: Vec<(LocalIndex, BlockId)>,
+}
+
+/// Everything that changes the client's terrain, in the order it happened.
+///
+/// Separate message types would lose their relative order, so a client that is
+/// behind could keep an old edit or unload a chunk that was sent again.
+#[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TerrainEvent {
+    Climate(ColumnClimate),
+    Data(ChunkData),
+    Unload(ChunkUnload),
+    Batch(BlockBatch),
+    Edit(BlockChanged),
 }
 
 #[derive(Message, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]

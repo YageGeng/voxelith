@@ -95,8 +95,8 @@ fn client_message_reaches_server() {
         .resource_mut::<Messages<FromClient<Hello>>>();
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
-    // Version eight negotiates pause and live view changes.
-    assert_eq!(hello.protocol_version, 8);
+    // The greeting carries the version that both sides compare.
+    assert_eq!(hello.protocol_version, 9);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -418,14 +418,9 @@ fn protocol_delivery_guarantees() {
         registry.server_message_channel::<ViewDistanceConfirmed>(),
         registry.server_message_channel::<InventorySnapshot>(),
         registry.server_message_channel::<Rejected>(),
-        // Both v3 climate messages must survive packet loss in order.
         registry.server_message_channel::<TimeSync>(),
-        registry.server_message_channel::<ColumnClimate>(),
-        registry.server_message_channel::<ChunkData>(),
-        registry.server_message_channel::<ChunkUnload>(),
-        // Seasonal writes require the same delivery guarantee as player edits.
-        registry.server_message_channel::<BlockBatch>(),
-        registry.server_message_channel::<BlockChanged>(),
+        // Snapshots, edits and unloads must keep their relative order.
+        registry.server_message_channel::<TerrainEvent>(),
         registry.server_message_channel::<Correction>(),
         // Hit feedback is delivered separately from replicated meters.
         registry.server_message_channel::<Hurt>(),

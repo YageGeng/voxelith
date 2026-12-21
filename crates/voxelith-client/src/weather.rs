@@ -366,7 +366,9 @@ mod tests {
     use super::*;
     use crate::tests::Harness;
     use std::sync::Arc;
-    use voxelith_protocol::{BlockChanged, ChunkData, ChunkUnload};
+    use voxelith_protocol::{
+        BlockChanged, ChunkData, ChunkUnload, TerrainEvent,
+    };
 
     impl RainHeightmap {
         /// Cover the full test disk on both sides of the origin.
@@ -573,10 +575,10 @@ mod tests {
                     1 => BlockId(3), // Water must leave the submerged rock as the roof.
                     _ => BlockId::AIR,
                 };
-                app.world_mut().write_message(ChunkData {
+                app.world_mut().write_message(TerrainEvent::Data(ChunkData {
                     pos,
                     storage: ChunkStorage::Uniform(block).into(),
-                });
+                }));
             }
         }
         app.update();
@@ -594,26 +596,30 @@ mod tests {
             Arc::make_mut(chunks.0.get_mut(&control.chunk()).unwrap())
                 .set(control.local(), BlockId(1));
         }
-        app.world_mut().write_message(BlockChanged {
-            pos,
-            block: BlockId(2),
-        });
+        app.world_mut()
+            .write_message(TerrainEvent::Edit(BlockChanged {
+                pos,
+                block: BlockId(2),
+            }));
         app.update();
         assert_eq!(roofs(&app), [Some(31), Some(90), Some(31)]);
-        app.world_mut().write_message(BlockChanged {
-            pos,
-            block: BlockId::AIR,
-        });
+        app.world_mut()
+            .write_message(TerrainEvent::Edit(BlockChanged {
+                pos,
+                block: BlockId::AIR,
+            }));
         app.update();
         assert_eq!(roofs(&app), [Some(31); 3]);
-        app.world_mut().write_message(ChunkData {
+        app.world_mut().write_message(TerrainEvent::Data(ChunkData {
             pos: pos.chunk(),
             storage: ChunkStorage::Uniform(BlockId(1)).into(),
-        });
+        }));
         app.update();
         assert_eq!(roofs(&app), [Some(95), Some(95), Some(31)]);
         app.world_mut()
-            .write_message(ChunkUnload { pos: pos.chunk() });
+            .write_message(TerrainEvent::Unload(ChunkUnload {
+                pos: pos.chunk(),
+            }));
         app.update();
         assert_eq!(roofs(&app), [None, None, Some(31)]);
     }

@@ -8,10 +8,10 @@ use bevy::{
 };
 use bevy_replicon::prelude::ClientState as ConnectionState;
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, CHUNK_SIZE, ChunkPos, ChunkStorage, ShapeBox,
+    Aabb, BlockId, BlockPos, ChunkPos, ChunkStorage, ShapeBox,
 };
 use voxelith_protocol::{
-    BlockBatch, BlockChanged, ChunkData, ChunkUnload, ViewDistance,
+    BlockBatch, BlockChanged, ChunkData, TerrainEvent, ViewDistance,
     ViewDistanceConfirmed,
 };
 
@@ -100,6 +100,14 @@ pub struct WorldBounds {
 }
 
 impl WorldBounds {
+    /// List the columns that the server streams around a center, as it clips them.
+    pub(crate) fn columns(&self, center: IVec2) -> impl Iterator<Item = IVec2> {
+        let extent = |axis| self.border.interest_extent(axis, self.view_radius);
+        let rows = extent(center.y);
+        extent(center.x)
+            .flat_map(move |x| rows.clone().map(move |z| IVec2::new(x, z)))
+    }
+
     /// Apply only the latest ordered confirmation before fog and mesh presentation.
     fn confirm(
         mut bounds: ResMut<'_, Self>,
@@ -179,13 +187,9 @@ struct ChunkMessages<'w, 's> {
     updates: ResMut<'w, ChunkChanges>,
     // Keep the set allocation across successive streaming frames.
     columns: Local<'s, HashSet<IVec2>>,
-    data: ResMut<'w, Messages<ChunkData>>,
-    // Batches and player edits share validation and all per-cell effects.
-    batches: MessageReader<'w, 's, BlockBatch>,
-    changes: MessageReader<'w, 's, BlockChanged>,
     // Track tint dependencies alongside the snapshots that establish them.
     climate: ResMut<'w, ClientClimate>,
-    unloads: MessageReader<'w, 's, ChunkUnload>,
+    events: ResMut<'w, Messages<TerrainEvent>>,
 }
 
 impl ClientChunks {
@@ -199,18 +203,14 @@ impl ClientChunks {
         &self,
         pos: BlockPos,
     ) -> impl Iterator<Item = ChunkPos> {
-        // Work in local coordinates so padding cannot overflow world coordinates.
-        let own = pos.chunk();
-        let local = pos.0 - own.origin().0;
-        let range = |v| -i32::from(v == 0)..=i32::from(v == CHUNK_SIZE - 1);
-        range(local.y)
-            .flat_map(move |y| {
-                range(local.z).flat_map(move |z| {
-                    range(local.x)
-                        .map(move |x| ChunkPos(own.0 + IVec3::new(x, y, z)))
-                })
-            })
+        pos.chunk()
+            .sampling(pos.local())
             .filter(|p| self.0.contains_key(p))
+    }
+
+    /// The server skips damaged layers, so one arrival shows that it sent a column.
+    pub(crate) fn started(&self, column: IVec2) -> bool {
+        ChunkPos::column_layers(column).any(|pos| self.0.contains_key(&pos))
     }
 
     /// A missing layer anywhere in the column may conceal a roof.
@@ -220,130 +220,125 @@ impl ClientChunks {
 }
 
 impl ChunkMessages<'_, '_> {
-    /// Process snapshots, edits and unloads in protocol order, even without a renderer.
+    /// Replay the server's changes in their order, even without a renderer.
     fn apply_messages(mut messages: ChunkMessages<'_, '_>) {
         // Bound retained notifications when there is no presentation consumer.
         messages.updates.dirty.clear();
         messages.updates.retired.clear();
         messages.updates.retint.clear();
-        messages.snapshots();
-        messages.edits();
-        messages.unloads();
-    }
-
-    /// Install complete snapshots and scan each affected roof only once.
-    fn snapshots(&mut self) {
-        // Drain the shared snapshot handle directly into the mirror.
-        for data in self.data.drain() {
-            let pos = data.pos;
-            if let Err(err) =
-                data.storage.validate_ids(self.content.0.blocks.len())
-            {
-                tracing::error!("invalid chunk {pos:?}: {err}");
-                continue;
+        let events: Vec<_> = messages.events.drain().collect();
+        for event in events {
+            match event {
+                TerrainEvent::Climate(grid) => {
+                    // Notify presentation without requiring a mesh queue.
+                    messages.updates.retint.insert(grid.column);
+                    messages.climate.insert(grid);
+                },
+                TerrainEvent::Data(data) => messages.snapshot(data),
+                TerrainEvent::Batch(batch) => messages.batch(&batch),
+                TerrainEvent::Edit(change) => messages.edit(change),
+                TerrainEvent::Unload(unload) => messages.unload(unload.pos),
             }
-            // The origin and every cell must fit in signed block coordinates.
-            if !pos.in_world() || pos.checked_origin().is_none() {
-                tracing::error!("invalid chunk position {pos:?}");
-                continue;
-            }
-            self.climate.track_layer(
-                pos,
-                Some(&data.storage),
-                &self.content.0.blocks,
+        }
+        // Scan each streamed roof only once, whatever happened to it above.
+        for column in messages.columns.drain() {
+            messages.heights.refresh(
+                column,
+                &messages.chunks,
+                &messages.content.0.blocks,
             );
-            // Column lighting owns all 3x3 seam invalidations, including
-            // replacement snapshots. Partial arrivals need no eager remesh.
-            let column = pos.0.xz();
-            self.chunks.0.insert(pos, data.storage);
-            self.columns.insert(column);
-            if self.chunks.complete(column) {
-                self.light.queue_column(column);
-            }
-        }
-        for column in self.columns.drain() {
-            self.heights
-                .refresh(column, &self.chunks, &self.content.0.blocks);
         }
     }
 
-    /// Apply player edits after batches so the latest cell value wins.
-    fn edits(&mut self) {
-        // Validate the origin before translating any untrusted local indices.
-        let batches = self
-            .batches
-            .read()
-            .filter(|batch| {
-                batch.chunk.in_world() && batch.chunk.checked_origin().is_some()
-            })
-            .flat_map(|batch| {
-                batch
-                    .changes
-                    .iter()
-                    .filter(|(index, _)| {
-                        usize::from(index.0) < voxelith_core::CELL_COUNT
-                    })
-                    .map(move |&(index, block)| BlockChanged {
-                        pos: batch.chunk.block(index),
-                        block,
-                    })
-            });
-        // Both message types pass through this single cell mutation point.
-        for change in batches.chain(self.changes.read().copied()) {
-            let pos = change.pos;
-            if self.content.0.blocks.def(change.block).is_none() {
-                tracing::debug!(
-                    "ignored unknown block {:?} at {pos:?}",
-                    change.block
-                );
-                continue;
-            }
-            let Some(storage) = self.chunks.0.get_mut(&pos.chunk()) else {
-                tracing::debug!("ignored edit at {pos:?} in unloaded chunk");
-                continue;
-            };
-            // Preserve any version still being read by a worker.
-            let map = |id| {
-                self.content
-                    .0
-                    .blocks
-                    .def(id)
-                    .and_then(|def| def.tint)
-                    .map(|t| t.colormap)
-            };
-            let previous = storage.get(pos.local());
-            Arc::make_mut(storage).set(pos.local(), change.block);
-            // Geometry and light invalidations are coalesced once per frame.
-            self.light.record_edit(pos, previous);
-            // Ordinary edits leave the set of required color grids unchanged.
-            if map(previous) != map(change.block) {
-                self.climate.track_layer(
-                    pos.chunk(),
-                    Some(storage),
-                    &self.content.0.blocks,
-                );
-            }
-            // A border edit can affect adjacent meshes but only one rain cell.
-            self.heights
-                .edit(change, &self.chunks, &self.content.0.blocks);
+    /// Install a complete layer after checking that it fits this session.
+    fn snapshot(&mut self, data: ChunkData) {
+        let pos = data.pos;
+        if let Err(err) = data.storage.validate_ids(self.content.0.blocks.len())
+        {
+            tracing::error!("invalid chunk {pos:?}: {err}");
+            return;
         }
+        // The origin and every cell must fit in signed block coordinates.
+        if !pos.in_world() || pos.checked_origin().is_none() {
+            tracing::error!("invalid chunk position {pos:?}");
+            return;
+        }
+        self.climate.track_layer(
+            pos,
+            Some(&data.storage),
+            &self.content.0.blocks,
+        );
+        // Column lighting owns all 3x3 seam invalidations, including
+        // replacement snapshots. Partial arrivals need no eager remesh.
+        let column = pos.0.xz();
+        self.chunks.0.insert(pos, data.storage);
+        self.columns.insert(column);
+        if self.chunks.complete(column) {
+            self.light.queue_column(column);
+        }
+    }
+
+    /// Apply one environmental update through the same path as player edits.
+    fn batch(&mut self, batch: &BlockBatch) {
+        // Validate the origin before translating any untrusted local indices.
+        if !batch.chunk.in_world() || batch.chunk.checked_origin().is_none() {
+            tracing::error!("invalid batch position {:?}", batch.chunk);
+            return;
+        }
+        for &(index, block) in &batch.changes {
+            if usize::from(index.0) < voxelith_core::CELL_COUNT {
+                self.edit(BlockChanged {
+                    pos: batch.chunk.block(index),
+                    block,
+                });
+            }
+        }
+    }
+
+    /// Change one cell and record everything derived from it.
+    fn edit(&mut self, change: BlockChanged) {
+        let pos = change.pos;
+        let blocks = &self.content.0.blocks;
+        if blocks.def(change.block).is_none() {
+            tracing::debug!(
+                "ignored unknown block {:?} at {pos:?}",
+                change.block
+            );
+            return;
+        }
+        let Some(storage) = self.chunks.0.get_mut(&pos.chunk()) else {
+            tracing::debug!("ignored edit at {pos:?} in unloaded chunk");
+            return;
+        };
+        let map =
+            |id| blocks.def(id).and_then(|def| def.tint).map(|t| t.colormap);
+        let previous = storage.get(pos.local());
+        // Preserve any version still being read by a worker.
+        Arc::make_mut(storage).set(pos.local(), change.block);
+        // Geometry and light invalidations are coalesced once per frame.
+        self.light.record_edit(pos, previous);
+        // Ordinary edits leave the set of required color grids unchanged.
+        if map(previous) != map(change.block) {
+            self.climate.track_layer(pos.chunk(), Some(storage), blocks);
+        }
+        // A border edit can affect adjacent meshes but only one rain cell.
+        self.heights.edit(change, &self.chunks, blocks);
     }
 
     /// Withdraw light before removing the first layer from a complete column.
-    fn unloads(&mut self) {
-        for unload in self.unloads.read() {
-            let column = unload.pos.0.xz();
-            // Only the first departing layer breaks a complete column.
-            if self.chunks.0.contains_key(&unload.pos)
-                && self.chunks.complete(column)
-            {
-                self.light.unload_column(column);
-            }
-            self.chunks.0.remove(&unload.pos);
-            self.climate
-                .track_layer(unload.pos, None, &self.content.0.blocks);
-            self.heights.unload(unload.pos.0.xz());
-            self.updates.retired.insert(unload.pos);
+    fn unload(&mut self, pos: ChunkPos) {
+        let column = pos.0.xz();
+        // Only the first departing layer breaks a complete column.
+        if self.chunks.0.contains_key(&pos) && self.chunks.complete(column) {
+            self.light.unload_column(column);
+        }
+        self.chunks.0.remove(&pos);
+        self.climate.track_layer(pos, None, &self.content.0.blocks);
+        self.heights.unload(column);
+        self.updates.retired.insert(pos);
+        // A column that returns brings its own grid with the first layer.
+        if !self.chunks.started(column) {
+            self.climate.remove(column);
         }
     }
 }
@@ -383,6 +378,92 @@ mod tests {
         assert!(app.world().resource::<Messages<ViewDistance>>().is_empty());
     }
 
+    /// A client that is several server ticks behind must still end in the same state.
+    #[test]
+    fn late_events_apply_in_server_order() {
+        use voxelith_protocol::{ChunkUnload, ColumnClimate};
+        let Harness(mut app, _peer) = Harness::new();
+        app.update();
+        let column = IVec2::new(1, 0);
+        let cell = ChunkPos(IVec3::new(1, 0, 0)).origin();
+        let grid = || {
+            TerrainEvent::Climate(ColumnClimate {
+                column,
+                temperature: Box::new([0; voxelith_core::COLUMN_CELLS]),
+                rainfall: Box::new([0; voxelith_core::COLUMN_CELLS]),
+            })
+        };
+        let data = |block| {
+            ChunkPos::column_layers(column).map(move |pos| {
+                TerrainEvent::Data(ChunkData {
+                    pos,
+                    storage: ChunkStorage::Uniform(block).into(),
+                })
+            })
+        };
+        let unload = || {
+            ChunkPos::column_layers(column)
+                .map(|pos| TerrainEvent::Unload(ChunkUnload { pos }))
+        };
+        let edit = |block| {
+            TerrainEvent::Edit(BlockChanged {
+                pos: cell,
+                block: BlockId(block),
+            })
+        };
+        let batch = |block| {
+            TerrainEvent::Batch(BlockBatch {
+                chunk: cell.chunk(),
+                changes: vec![(cell.local(), BlockId(block))],
+            })
+        };
+        // Compare the outcome with the block and rain height a slow client must see.
+        let mut check = |events: Vec<TerrainEvent>, expected, height| {
+            app.world_mut().write_message_batch(events);
+            app.update();
+            let world = app.world();
+            let chunks = world.resource::<ClientChunks>();
+            let found = chunks.0.get(&cell.chunk());
+            assert_eq!(found.map(|c| c.get(cell.local()).0), expected);
+            assert_eq!(chunks.complete(column), expected.is_some());
+            assert_eq!(
+                world.resource::<RainHeightmap>().height(cell.0.x, cell.0.z),
+                height
+            );
+            assert_eq!(
+                world
+                    .resource::<ClientClimate>()
+                    .annual_rainfall(cell.0.xz())
+                    .is_some(),
+                expected.is_some()
+            );
+        };
+        let resent = || {
+            std::iter::once(grid())
+                .chain(data(BlockId::AIR))
+                .collect::<Vec<_>>()
+        };
+        let top = voxelith_core::WORLD_HEIGHT - 1;
+        // An old edit must not survive in a newer snapshot.
+        let mut events = resent();
+        events.push(edit(1));
+        events.extend(unload());
+        events.extend(resent());
+        check(events, Some(0), Some(-1));
+        // A chunk that left and returned must stay, with its later edits.
+        let mut events: Vec<_> = unload().collect();
+        events.push(grid());
+        events.extend(data(BlockId(1)));
+        events.push(edit(0));
+        check(events, Some(0), Some(top));
+        // Both kinds of edits follow their own order.
+        check(vec![edit(1), batch(0)], Some(0), Some(top));
+        check(vec![batch(0), edit(1)], Some(1), Some(top));
+        let mut events = resent();
+        events.extend(unload());
+        check(events, None, None);
+    }
+
     /// Exercise the real message, climate and light schedule without any render resources.
     #[test]
     fn mirror_tracks_changes_without_rendering() {
@@ -405,12 +486,8 @@ mod tests {
             .insert_resource(ClientClimate::from(&welcome))
             .insert_resource(crate::player::Motion::from(welcome.pose))
             .insert_resource(ClientContent(content))
-            .add_message::<voxelith_protocol::ColumnClimate>()
             .add_message::<voxelith_protocol::TimeSync>()
-            .add_message::<ChunkData>()
-            .add_message::<BlockBatch>()
-            .add_message::<BlockChanged>()
-            .add_message::<ChunkUnload>()
+            .add_message::<TerrainEvent>()
             .add_plugins((ChunkPlugin, crate::climate::ClimatePlugin));
         let pos = ChunkPos(IVec3::ZERO);
         mirror.block(pos, BlockId(1));
@@ -424,7 +501,9 @@ mod tests {
         let changes = mirror.0.world().resource::<ChunkChanges>();
         assert!(changes.dirty.contains(&pos));
 
-        mirror.0.world_mut().write_message(ChunkUnload { pos });
+        mirror.0.world_mut().write_message(TerrainEvent::Unload(
+            voxelith_protocol::ChunkUnload { pos },
+        ));
         mirror.0.update();
         let world = mirror.0.world();
         assert!(!world.resource::<ClientChunks>().0.contains_key(&pos));
@@ -580,15 +659,17 @@ mod tests {
         let a = LocalIndex::new(1, 2, 3);
         let b = LocalIndex::new(2, 2, 3);
         let world = app.world_mut();
-        world.write_message(voxelith_protocol::BlockBatch {
-            chunk,
-            // An out-of-range local index must not spill into the next layer.
-            changes: vec![
-                (a, BlockId(1)),
-                (LocalIndex(u16::MAX), BlockId(1)),
-                (b, BlockId(3)),
-            ],
-        });
+        world.write_message(TerrainEvent::Batch(
+            voxelith_protocol::BlockBatch {
+                chunk,
+                // An out-of-range local index must not spill into the next layer.
+                changes: vec![
+                    (a, BlockId(1)),
+                    (LocalIndex(u16::MAX), BlockId(1)),
+                    (b, BlockId(3)),
+                ],
+            },
+        ));
         app.update();
         let storage = &app.world().resource::<ClientChunks>().0[&chunk];
         assert_eq!((storage.get(a), storage.get(b)), (BlockId(1), BlockId(3)));
@@ -608,19 +689,19 @@ mod tests {
             .resource_mut::<ClientChunks>()
             .0
             .insert(pos, Arc::new(ChunkStorage::Uniform(BlockId::AIR)));
-        world.write_message(ChunkData {
+        world.write_message(TerrainEvent::Data(ChunkData {
             pos,
             // Structural corruption is rejected by serde before this system runs.
             storage: ChunkStorage::Uniform(BlockId(999)).into(),
-        });
-        world.write_message(BlockChanged {
+        }));
+        world.write_message(TerrainEvent::Edit(BlockChanged {
             pos: pos.origin(),
             block: BlockId(999),
-        });
-        world.write_message(BlockChanged {
+        }));
+        world.write_message(TerrainEvent::Edit(BlockChanged {
             pos: ChunkPos(IVec3::X).origin(),
             block: BlockId(1),
-        });
+        }));
         app.update();
         let chunks = app.world().resource::<ClientChunks>();
         assert_eq!(chunks.0.len(), 1);

@@ -387,8 +387,6 @@ impl AtlasLayout {
         let mut blocks = Vec::with_capacity(registry.len());
         blocks.push(None);
         for (_, def) in registry.iter().skip(1) {
-            // Reordering block IDs preserves local map IDs and face masks.
-            let full = def.shape.is_full();
             // Resolve both layers against the same slots after ID negotiation.
             let overlay = def.overlay.as_ref().map(|o| MeshOverlay {
                 faces: o.faces,
@@ -404,25 +402,7 @@ impl AtlasLayout {
                     .expect("registered texture");
                 (sheet.rect(slot.index), texture.frames())
             };
-            let faces = def.textures.each_ref().map(resolve);
-            let parts = def
-                .part_textures
-                .iter()
-                .map(|part| part.as_ref().map(resolve))
-                .collect();
-            blocks.push(Some(
-                MeshBlock::builder()
-                    .layer(def.render)
-                    // Mesh jobs share this table, so keep coverage on the shape.
-                    .shape(def.shape.clone())
-                    .occluder(def.solid && full)
-                    .light_opacity(def.light_opacity)
-                    .random_rotation(def.random_rotation)
-                    .overlay(overlay)
-                    .tint(def.tint)
-                    .uvs(faces.map(|f| f.0)).frames(faces.map(|f| f.1)).parts(parts)
-                    .build(),
-            ));
+            blocks.push(Some(MeshBlock::new(def, overlay, resolve)));
         }
         BlockTables { blocks }
     }

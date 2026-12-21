@@ -1,4 +1,9 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    thread,
+    time::Duration,
+};
 
 use bevy::{
     platform::collections::HashMap,
@@ -10,7 +15,7 @@ use voxelith_climate::GameTime;
 use voxelith_core::{Chunk, ChunkPos, Content};
 use voxelith_protocol::{PlayerName, PlayerPose};
 
-use super::{PlayerSave, WorldSave};
+use super::{Journal, PlayerSave, WorldSave};
 use crate::{
     ChunkMap, PlayerInventory, PlayerVitals, ServerError, WorldClock,
     environment::Environment,
@@ -47,40 +52,43 @@ impl Snapshots {
         self.time.is_none() && self.chunks.is_empty() && self.players.is_empty()
     }
 
-    /// Attempt every file and retain only successful writes as acknowledgements.
+    /// Replace every file of this instant, or leave a journal that will.
     fn write(
-        &mut self,
+        &self,
         save: &WorldSave,
         registry: &Content,
     ) -> Result<(), ServerError> {
-        let mut result = Ok(());
-        if let Some(time) = self.time
-            && let Err(err) = save.save_time(time)
-        {
-            // Never advance saved_time on a failed metadata replacement.
-            self.time = None;
-            result = Err(err);
+        let mut journal = Journal::default();
+        let mut push = |path: &Path, data| {
+            let path = path
+                .strip_prefix(&save.dir)
+                .expect("save files inside the world");
+            journal.push(path, data);
+        };
+        for (&pos, chunk) in &self.chunks {
+            push(&save.chunk_path(pos), chunk.to_saved_bytes(registry));
         }
-        self.chunks.retain(|&pos, chunk| {
-            if let Err(err) = save.save_chunk(pos, chunk, registry) {
-                result = Err(err);
-                return false;
-            }
-            true
-        });
-        self.players.retain(|path, player| {
-            if let Err(err) = WorldSave::write_json(path, player) {
-                result = Err(err);
-                return false;
-            }
-            true
-        });
-        tracing::info!(
-            "save finished (chunks={}, players={})",
-            self.chunks.len(),
-            self.players.len()
-        );
-        result
+        for (path, player) in &self.players {
+            let bytes = serde_json::to_vec(player)
+                .map_err(|e| ServerError::at(path, e))?;
+            push(path, bytes);
+        }
+        if let Some(time) = self.time {
+            let path = save.dir.join("world.json");
+            let bytes = serde_json::to_vec(&save.metadata(time))
+                .map_err(|e| ServerError::at(&path, e))?;
+            push(&path, bytes);
+        }
+        journal
+            .write(&save.dir)
+            .inspect(|()| {
+                tracing::info!(
+                    "save finished (chunks={}, players={})",
+                    self.chunks.len(),
+                    self.players.len()
+                );
+            })
+            .inspect_err(|e| tracing::error!("save batch failed: {e}"))
     }
 }
 
@@ -90,12 +98,17 @@ pub(crate) struct SaveQueue {
     save: WorldSave,
     saved_time: GameTime,
     registry: Arc<Content>,
+    // Everything not yet on disk, including chunks that left memory since.
     #[builder(default, setter(skip))]
     latest: Snapshots,
+    // One captured instant waiting for the writer. Later evictions stay out of it.
     #[builder(default, setter(skip))]
-    writer: Option<Task<Snapshots>>,
+    batch: Option<Snapshots>,
+    // The writer returns a batch only once all of it is on disk.
     #[builder(default, setter(skip))]
-    ready: bool,
+    writer: Option<Task<Option<Snapshots>>>,
+    #[builder(default, setter(skip))]
+    requested: bool,
 }
 
 impl FromWorld for SaveQueue {
@@ -111,15 +124,20 @@ impl FromWorld for SaveQueue {
 }
 
 impl SaveQueue {
-    /// Freeze the request time even if another batch delays dispatch.
+    const FLUSH_ATTEMPTS: u32 = 3;
+    const RETRY_DELAY: Duration = Duration::from_millis(200);
+
+    /// Freeze one consistent instant even if another batch delays dispatch.
     fn schedule(&mut self, time: GameTime) {
         // Skip idle autosaves but timestamp player and chunk writes at unchanged game time.
         self.latest.time = (time != self.saved_time || !self.latest.is_empty())
             .then_some(time);
-        self.ready = !self.latest.is_empty();
+        self.batch = (!self.latest.is_empty()).then(|| self.latest.clone());
     }
 
-    /// Freeze edited storage before eviction or further simulation.
+    /// Hold edited storage until the next capture includes the players too.
+    ///
+    /// Writing it alone could save an item in both a chunk and a backpack.
     pub fn enqueue(&mut self, pos: ChunkPos, chunk: &Chunk, time: GameTime) {
         // Linear burning replays from the last snapshot until a durable edit occurs.
         if !chunk.dirty {
@@ -130,7 +148,6 @@ impl SaveQueue {
         // Preserve partial hours for a later fire catch-up.
         snapshot.saved_time = time.total_hours;
         self.latest.chunks.insert(pos, Arc::new(snapshot));
-        self.schedule(time);
     }
 
     /// Keep the latest edit alive across writer acknowledgements without copying cells.
@@ -172,8 +189,22 @@ impl SaveQueue {
         self.latest
             .players
             .insert(self.save.player_path(&name.0)?, snapshot);
-        self.schedule(time);
         Ok(())
+    }
+
+    /// Keep a departing player and capture the rest of the world this tick.
+    pub fn depart(
+        &mut self,
+        player: SavedPlayer<'_>,
+        time: GameTime,
+    ) -> Result<(), ServerError> {
+        self.requested = true;
+        self.player(player, time)
+    }
+
+    /// Report a departure that should not wait for the minute boundary.
+    pub fn requested(queue: Res<'_, Self>) -> bool {
+        queue.requested
     }
 
     /// Include current players and live edits as well as previously failed writes.
@@ -201,7 +232,7 @@ impl SaveQueue {
         result
     }
 
-    /// Snapshot on pause or at the minute boundary without waiting for disk access.
+    /// Snapshot on pause, departure or the minute boundary without waiting for disk access.
     pub fn autosave(
         clock: Res<'_, WorldClock>,
         mut queue: ResMut<'_, Self>,
@@ -209,6 +240,7 @@ impl SaveQueue {
         players: Query<'_, '_, SavedPlayer<'_>>,
         items: Query<'_, '_, LiveItem<'_>>,
     ) {
+        queue.requested = false;
         if let Err(err) = queue.capture(
             &mut chunks,
             &mut ItemSnapshots::from(&items),
@@ -255,8 +287,6 @@ impl SaveQueue {
                 self.latest.players.remove(&path);
             }
         }
-        // A save requested during the write may now be fully acknowledged.
-        self.ready &= !self.latest.is_empty();
     }
 
     /// Poll once per tick and dispatch any replacements after the prior batch.
@@ -269,19 +299,19 @@ impl SaveQueue {
                 return;
             };
             queue.writer = None;
-            queue.confirm(saved, &mut chunks);
+            if let Some(saved) = saved {
+                queue.confirm(saved, &mut chunks);
+            }
         }
-        if !std::mem::take(&mut queue.ready) {
+        let Some(batch) = queue.batch.take() else {
             return;
-        }
-        let mut batch = queue.latest.clone();
+        };
         let save = queue.save.clone();
         let registry = Arc::clone(&queue.registry);
         queue.writer = Some(IoTaskPool::get().spawn(async move {
-            // The writer logs each failed path. Leave it queued until the next
-            // save request instead of retrying a broken disk every tick.
-            let _ = batch.write(&save, &registry);
-            batch
+            // The writer logs failures. Everything stays queued until the next
+            // capture instead of retrying a broken disk every tick.
+            batch.write(&save, &registry).is_ok().then_some(batch)
         }));
     }
 
@@ -321,10 +351,12 @@ impl SaveQueue {
         players: Query<'_, '_, SavedPlayer<'_>>,
         items: Query<'_, '_, LiveItem<'_>>,
     ) -> Result<(), ServerError> {
-        if let Some(writer) = queue.writer.take() {
-            queue.confirm(block_on(writer), &mut chunks);
+        if let Some(writer) = queue.writer.take()
+            && let Some(saved) = block_on(writer)
+        {
+            queue.confirm(saved, &mut chunks);
         }
-        let mut snapshots = ItemSnapshots::from(&items);
+        let mut snapshots = ItemSnapshots::from(&items).last_copy();
         let mut captured =
             queue.capture(&mut chunks, &mut snapshots, &players, clock.time());
         // Until shutdown these entities wait in the world for the normal loader.
@@ -357,10 +389,21 @@ impl SaveQueue {
         }
         // Closing a paused or never-admitted session is still a final save.
         queue.latest.time = Some(clock.time());
-        queue.ready = false;
-        let mut batch = queue.latest.clone();
-        let result = batch.write(&queue.save, &queue.registry);
-        queue.confirm(batch, &mut chunks);
+        queue.batch = None;
+        let batch = queue.latest.clone();
+        // Nothing can retry after this, so outlast a short disk problem.
+        let mut result = batch.write(&queue.save, &queue.registry);
+        for attempt in 1..Self::FLUSH_ATTEMPTS {
+            if result.is_ok() {
+                break;
+            }
+            tracing::warn!("retrying the final save (attempt {})", attempt + 1);
+            thread::sleep(Self::RETRY_DELAY);
+            result = batch.write(&queue.save, &queue.registry);
+        }
+        if result.is_ok() {
+            queue.confirm(batch, &mut chunks);
+        }
         captured.and(result)
     }
 }
@@ -494,7 +537,7 @@ mod tests {
         let chunk = &world.resource::<ChunkMap>().0[&pos];
         assert_eq!(chunk.items[0].age.to_bits(), 60_f32.to_bits());
         assert!(!chunk.dirty);
-        assert!(!world.resource::<SaveQueue>().ready);
+        assert!(world.resource::<SaveQueue>().batch.is_none());
     }
 
     /// Preserve existing terrain and drops, and handle a layer with no save yet.
@@ -587,7 +630,7 @@ mod tests {
         world.run_system_once(SaveQueue::autosave).unwrap();
         let queue = world.resource::<SaveQueue>();
         assert!(queue.latest.is_empty());
-        assert!(!queue.ready);
+        assert!(queue.batch.is_none());
     }
 
     /// An unchanged paused clock must not dispatch a batch or log a save.
@@ -597,7 +640,7 @@ mod tests {
         let world = h.app.world_mut();
         assert!(world.resource::<WorldClock>().paused());
         world.run_system_once(SaveQueue::autosave).unwrap();
-        assert!(!world.resource::<SaveQueue>().ready);
+        assert!(world.resource::<SaveQueue>().batch.is_none());
         world.run_system_once(SaveQueue::update).unwrap();
         assert!(world.resource::<SaveQueue>().writer.is_none());
     }
@@ -617,13 +660,14 @@ mod tests {
         world.run_system_once(SaveQueue::update).unwrap();
         // Inspect the first write before any additional capture could mask an error.
         let mut queue = world.resource_mut::<SaveQueue>();
-        let saved = block_on(queue.writer.take().expect("clock-only write"));
+        let saved = block_on(queue.writer.take().expect("clock-only write"))
+            .expect("successful write");
         assert_eq!(queue.save.persisted_time(), time);
         queue.confirm(saved, &mut ChunkMap::default());
         assert_eq!(queue.saved_time, time);
         world.insert_resource(clock);
         world.run_system_once(SaveQueue::autosave).unwrap();
-        assert!(!world.resource::<SaveQueue>().ready);
+        assert!(world.resource::<SaveQueue>().batch.is_none());
     }
 
     /// A failed metadata replacement must remain eligible for a clock-only retry.
@@ -645,7 +689,7 @@ mod tests {
         );
         fs::remove_dir(blocked).expect("restore writes");
         world.run_system_once(SaveQueue::autosave).unwrap();
-        assert!(world.resource::<SaveQueue>().ready);
+        assert!(world.resource::<SaveQueue>().batch.is_some());
         world.run_system_once(SaveQueue::flush).unwrap().unwrap();
         assert_eq!(world.resource::<WorldSave>().persisted_time(), time);
     }
@@ -661,6 +705,7 @@ mod tests {
         let mut chunk = Chunk::uniform(BlockId::AIR);
         chunk.set_edited(cell, BlockId(1));
         world.resource_mut::<SaveQueue>().enqueue(pos, &chunk, time);
+        world.run_system_once(SaveQueue::autosave).unwrap();
         world.run_system_once(SaveQueue::update).unwrap();
         assert!(world.resource::<SaveQueue>().writer.is_some());
 

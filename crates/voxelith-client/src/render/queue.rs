@@ -2,7 +2,7 @@ use super::{RenderOrigin, Terrain};
 use crate::{
     ClientContent,
     atlas::BlockTables,
-    chunks::{ChunkChanges, ClientChunks},
+    chunks::{ChunkChanges, ClientChunks, WorldBounds},
     climate::{ClientClimate, ClientClock},
     light::ClientLight,
     player::Motion,
@@ -19,21 +19,37 @@ use voxelith_climate::GameTime;
 use voxelith_core::{BlockPos, ChunkPos, RenderLayer};
 use voxelith_mesh::{ChunkMeshes, ColumnTints, MeshInput};
 
-/// Keep the negotiated maps and clock together when submitting and validating jobs.
+/// Read everything that a mesh depends on when submitting and validating jobs.
 #[derive(SystemParam)]
-pub(super) struct MeshClimate<'w> {
+pub(super) struct MeshScene<'w> {
+    chunks: Res<'w, ClientChunks>,
+    light: Res<'w, ClientLight>,
     climate: ResMut<'w, ClientClimate>,
     clock: Res<'w, ClientClock>,
     // Borrow the same negotiated registry used for item prediction.
     content: Res<'w, ClientContent>,
 }
 
-impl MeshClimate<'_> {
+impl MeshScene<'_> {
+    /// Sample the season once per bucket, so nearby frames share their tints.
+    fn midpoint(&self) -> GameTime {
+        self.clock
+            .now()
+            .bucket_midpoint(self.climate.fields.calendar())
+    }
+
     /// Resolve tints lazily only for a submission or a completed tinted mesh.
     fn tints(&mut self, pos: ChunkPos, midpoint: GameTime) -> Arc<ColumnTints> {
         self.climate
             .column_tints(pos.0.xz(), midpoint, &self.content.0.blocks)
     }
+}
+
+/// Limit the work of one frame and fix the instant that colors it.
+struct MeshFrame {
+    submits: usize,
+    publishes: usize,
+    midpoint: GameTime,
 }
 
 /// Return the exact snapshot alongside the geometry to detect climate races.
@@ -58,9 +74,8 @@ impl PendingMesh {
     /// Move immutable snapshots into a worker without retaining ECS borrows.
     fn submit(
         &mut self,
-        chunks: &ClientChunks,
+        scene: &MeshScene<'_>,
         pos: ChunkPos,
-        light: &ClientLight,
         tables: Arc<BlockTables>,
         tints: Arc<ColumnTints>,
     ) {
@@ -68,10 +83,10 @@ impl PendingMesh {
         // Corner samples cross edges and corners as well as face boundaries.
         let neighborhood = MeshInput::neighborhood(pos);
         let chunks = neighborhood
-            .map(|neighbor| chunks.0.get(&neighbor).map(Arc::clone));
+            .map(|neighbor| scene.chunks.0.get(&neighbor).map(Arc::clone));
         // Share both immutable neighborhoods in the same slot order.
         let levels = neighborhood
-            .map(|neighbor| light.levels.chunk(neighbor).map(Arc::clone));
+            .map(|neighbor| scene.light.levels.chunk(neighbor).map(Arc::clone));
         self.task = Some(AsyncComputeTaskPool::get().spawn(async move {
             // All borrows stay inside the worker's immutable snapshots.
             let data = MeshInput::builder()
@@ -88,7 +103,7 @@ impl PendingMesh {
     /// Reject obsolete geometry but publish a current revision even if its tint expired.
     fn poll(
         &mut self,
-        season: &mut MeshClimate<'_>,
+        scene: &mut MeshScene<'_>,
         pos: ChunkPos,
         midpoint: GameTime,
     ) -> Option<ChunkMeshes> {
@@ -99,7 +114,7 @@ impl PendingMesh {
         }
         // Retain only the follow-up recolor. The completed geometry is ready now.
         self.tint_only =
-            data.tinted() && !Arc::ptr_eq(&tints, &season.tints(pos, midpoint));
+            data.tinted() && !Arc::ptr_eq(&tints, &scene.tints(pos, midpoint));
         Some(data)
     }
 }
@@ -177,8 +192,9 @@ pub(crate) struct MeshQueue {
     pending: HashMap<ChunkPos, PendingMesh>,
     #[builder(default, setter(skip))]
     entities: HashMap<ChunkPos, LayerEntities>,
-    #[builder(default, setter(strip_option))]
-    initial_count: Option<usize>,
+    // Hitches cannot be noticed until the initial terrain is complete.
+    #[builder(default = true, setter(skip))]
+    loading: bool,
     // Only published meshes with visible tint masks need seasonal updates.
     #[builder(default, setter(skip))]
     tinted: HashSet<ChunkPos>,
@@ -251,105 +267,129 @@ impl MeshQueue {
     /// Poll only outstanding jobs and publish meshes from the latest revision.
     pub(super) fn update(
         mut changes: ResMut<'_, ChunkChanges>,
-        chunks: Res<'_, ClientChunks>,
-        (light, motion): (Res<'_, ClientLight>, Res<'_, Motion>),
+        bounds: Res<'_, WorldBounds>,
+        motion: Res<'_, Motion>,
         mut queue: ResMut<'_, Self>,
-        mut season: MeshClimate<'_>,
+        mut scene: MeshScene<'_>,
         mut publisher: MeshPublisher<'_, '_>,
     ) {
         queue.apply_changes(&mut changes, &mut publisher.commands);
-        let midpoint = season
-            .clock
-            .now()
-            .bucket_midpoint(season.climate.fields.calendar());
+        let midpoint = scene.midpoint();
         queue.retint_bucket(
-            midpoint.season_bucket(season.climate.fields.calendar()),
+            midpoint.season_bucket(scene.climate.fields.calendar()),
         );
-        let Self {
-            tables,
-            pending,
-            entities,
-            initial_count,
-            tinted,
-            readiness,
-            ..
-        } = &mut *queue;
-        readiness.clear();
-        // Hitches cannot be noticed until the initial terrain is complete.
-        let (mut submits, mut publishes) = if initial_count.is_some() {
+        queue.readiness.clear();
+        let mut frame = queue.frame(midpoint);
+        let eye = BlockPos(motion.pose.eye().floor().as_ivec3()).chunk();
+        for pos in queue.nearest(eye) {
+            queue.advance(pos, &mut scene, &mut frame, &mut publisher);
+        }
+        queue.finish_loading(&scene, &bounds, eye);
+    }
+
+    /// Fill the first view at once, then keep every frame short.
+    fn frame(&self, midpoint: GameTime) -> MeshFrame {
+        let (submits, publishes) = if self.loading {
             (usize::MAX, usize::MAX)
         } else {
             (Self::SUBMIT_BUDGET, Self::PUBLISH_BUDGET)
         };
-        // Closest to the eye first, so streaming cannot delay an edit.
-        let eye = BlockPos(motion.pose.eye().floor().as_ivec3()).chunk();
-        let mut order: Vec<_> = pending
+        MeshFrame {
+            submits,
+            publishes,
+            midpoint,
+        }
+    }
+
+    /// Order geometry from the eye outwards, so streaming cannot delay an edit.
+    fn nearest(&self, eye: ChunkPos) -> Vec<ChunkPos> {
+        let mut order: Vec<_> = self
+            .pending
             .iter()
             .map(|(&pos, job)| {
                 (job.tint_only, pos.0.distance_squared(eye.0), pos)
             })
             .collect();
         order.sort_unstable_by_key(|&(tint, distance, _)| (tint, distance));
-        for (_, _, pos) in order {
-            let Some(job) = pending.get_mut(&pos) else {
-                continue;
-            };
-            // Drop stale workers as well as new requests. Lighting a column
-            // invalidates all of its layers again when they become meshable.
-            let column = pos.0.xz();
-            if !light.levels.is_lit(column) {
-                pending.remove(&pos);
-                continue;
-            }
-            let ready = readiness
-                .entry(column)
-                .or_insert_with(|| light.column_ready(&chunks, column));
-            if !*ready {
-                // Keep the request in case a waiting neighbour loses a layer
-                // before lighting and therefore never emits LightChanges.
-                job.task = None;
-                continue;
-            }
-            // Leave finished work in its task until a later frame can upload it.
-            if publishes == 0 && job.task.is_some() {
-                continue;
-            }
-            let Some(data) = job.poll(&mut season, pos, midpoint) else {
-                // Charge actual submissions, including rescheduled stale workers.
-                if job.task.is_none() && submits > 0 {
-                    submits -= 1;
-                    job.submit(
-                        &chunks,
-                        pos,
-                        &light,
-                        Arc::clone(tables),
-                        season.tints(pos, midpoint),
-                    );
-                }
-                continue;
-            };
-            // A subsequent edit promotes this queued recolor to immediate geometry.
-            if !job.tint_only {
-                pending.remove(&pos);
-            }
-            // Replace membership even when an edit removed the last tinted face.
-            if data.tinted() {
-                tinted.insert(pos);
-            } else {
-                tinted.remove(&pos);
-            }
-            publishes -= 1;
-            publisher.publish(entities, pos, data);
+        order.into_iter().map(|(_, _, pos)| pos).collect()
+    }
+
+    /// Move one pending mesh as far as its inputs and the frame's budget allow.
+    fn advance(
+        &mut self,
+        pos: ChunkPos,
+        scene: &mut MeshScene<'_>,
+        frame: &mut MeshFrame,
+        publisher: &mut MeshPublisher<'_, '_>,
+    ) {
+        let Some(job) = self.pending.get_mut(&pos) else {
+            return;
+        };
+        // Drop stale workers as well as new requests. Lighting a column
+        // invalidates all of its layers again when they become meshable.
+        let column = pos.0.xz();
+        if !scene.light.levels.is_lit(column) {
+            self.pending.remove(&pos);
+            return;
         }
-        if pending.is_empty()
-            && initial_count.is_some_and(|n| chunks.0.len() >= n)
+        let ready = self
+            .readiness
+            .entry(column)
+            .or_insert_with(|| scene.light.column_ready(&scene.chunks, column));
+        if !*ready {
+            // Keep the request in case a waiting neighbour loses a layer
+            // before lighting and therefore never emits LightChanges.
+            job.task = None;
+            return;
+        }
+        // Leave finished work in its task until a later frame can upload it.
+        if frame.publishes == 0 && job.task.is_some() {
+            return;
+        }
+        let Some(data) = job.poll(scene, pos, frame.midpoint) else {
+            // Charge actual submissions, including rescheduled stale workers.
+            if job.task.is_none() && frame.submits > 0 {
+                frame.submits -= 1;
+                let tints = scene.tints(pos, frame.midpoint);
+                job.submit(scene, pos, Arc::clone(&self.tables), tints);
+            }
+            return;
+        };
+        // A subsequent edit promotes this queued recolor to immediate geometry.
+        if !job.tint_only {
+            self.pending.remove(&pos);
+        }
+        // Replace membership even when an edit removed the last tinted face.
+        if data.tinted() {
+            self.tinted.insert(pos);
+        } else {
+            self.tinted.remove(&pos);
+        }
+        frame.publishes -= 1;
+        publisher.publish(&mut self.entities, pos, data);
+    }
+
+    /// Start limiting frames once the current view is complete.
+    fn finish_loading(
+        &mut self,
+        scene: &MeshScene<'_>,
+        bounds: &WorldBounds,
+        eye: ChunkPos,
+    ) {
+        // Read the current view, because a smaller one may never send the rest.
+        if self.loading
+            && self.pending.is_empty()
+            && scene.light.idle()
+            && bounds
+                .columns(eye.0.xz())
+                .all(|column| scene.chunks.started(column))
         {
             tracing::info!(
                 "loaded {} chunks ({} nonempty chunks)",
-                chunks.0.len(),
-                entities.len()
+                scene.chunks.0.len(),
+                self.entities.len()
             );
-            *initial_count = None;
+            self.loading = false;
         }
     }
 }
@@ -361,7 +401,8 @@ mod tests {
     use std::time::{Duration, Instant};
     use voxelith_core::{BlockId, COLUMN_CELLS, ChunkStorage, LocalIndex};
     use voxelith_protocol::{
-        BlockChanged, ChunkData, ChunkUnload, ColumnClimate, TimeSync,
+        BlockChanged, ChunkData, ChunkUnload, ColumnClimate, TerrainEvent,
+        TimeSync,
     };
 
     // Keep assertions about worker state and layer slots inside the library.
@@ -453,18 +494,20 @@ mod tests {
         }
         mirror.block(water, BlockId(3));
         // Keep this leaf below the tropical threshold so a bucket changes its color.
-        mirror.0.world_mut().write_message(ColumnClimate {
-            column: leaf.0.xz(),
-            temperature: Box::new([10; COLUMN_CELLS]),
-            rainfall: Box::new([0; COLUMN_CELLS]),
-        });
+        mirror.0.world_mut().write_message(TerrainEvent::Climate(
+            ColumnClimate {
+                column: leaf.0.xz(),
+                temperature: Box::new([10; COLUMN_CELLS]),
+                rainfall: Box::new([0; COLUMN_CELLS]),
+            },
+        ));
         mirror.settle();
         let spring = mirror.leaf_color(leaf);
         mirror.block(removed, BlockId(3));
         mirror
             .0
             .world_mut()
-            .write_message(ChunkUnload { pos: retired });
+            .write_message(TerrainEvent::Unload(ChunkUnload { pos: retired }));
         mirror.settle();
         mirror.change_bucket();
         let queue = mirror.0.world().resource::<MeshQueue>();
@@ -472,6 +515,30 @@ mod tests {
         assert!(queue.pending[&leaf].task.is_some());
         mirror.settle();
         assert_ne!(mirror.leaf_color(leaf), spring);
+    }
+
+    /// Loading ends for the view the server confirms, even one that shrank meanwhile.
+    #[test]
+    fn loading_ends_after_the_view_shrinks() {
+        let mut mirror = Harness::new();
+        mirror
+            .0
+            .world_mut()
+            .resource_mut::<WorldBounds>()
+            .view_radius = 4;
+        for x in -1..=1 {
+            for z in -1..=1 {
+                mirror.block(ChunkPos(IVec3::new(x, 0, z)), BlockId(1));
+            }
+        }
+        mirror.settle();
+        assert!(mirror.0.world().resource::<MeshQueue>().loading);
+        mirror
+            .0
+            .world_mut()
+            .write_message(voxelith_protocol::ViewDistanceConfirmed(1));
+        mirror.0.update();
+        assert!(!mirror.0.world().resource::<MeshQueue>().loading);
     }
 
     /// Count real worker submissions separately from queued seasonal work.
@@ -482,6 +549,7 @@ mod tests {
             mirror.block(ChunkPos(IVec3::X * x), BlockId(2));
         }
         mirror.settle();
+        mirror.0.world_mut().resource_mut::<MeshQueue>().loading = false;
         mirror.change_bucket();
         for waiting in [MeshQueue::SUBMIT_BUDGET + 2, 2, 0] {
             let queue = mirror.0.world().resource::<MeshQueue>();
@@ -571,10 +639,13 @@ mod tests {
         for id in 1..=4 {
             storage.set(cell(id), BlockId(id.into()));
         }
-        mirror.0.world_mut().write_message(ChunkData {
-            pos,
-            storage: storage.into(),
-        });
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Data(ChunkData {
+                pos,
+                storage: storage.into(),
+            }));
         mirror.settle();
         let world = mirror.0.world();
         let entities = &world.resource::<MeshQueue>().entities;
@@ -619,11 +690,14 @@ mod tests {
             fluid.base_color_texture.as_ref().unwrap().id(),
             atlas.unwrap()
         );
-        mirror.0.world_mut().write_message(BlockChanged {
-            // Grow the opaque layer while removing the only cutout.
-            pos: pos.block(cell(2)),
-            block: BlockId(1),
-        });
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Edit(BlockChanged {
+                // Grow the opaque layer while removing the only cutout.
+                pos: pos.block(cell(2)),
+                block: BlockId(1),
+            }));
         mirror.settle();
         let world = mirror.0.world();
         assert!(world.get_entity(leaves).is_err());
@@ -653,7 +727,10 @@ mod tests {
             assert_eq!(mesh.count_vertices(), faces * 4);
         }
 
-        mirror.0.world_mut().write_message(ChunkUnload { pos });
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Unload(ChunkUnload { pos }));
         mirror.0.update();
         let world = mirror.0.world();
         assert!(world.get_entity(rock).is_err());
@@ -671,10 +748,13 @@ mod tests {
         let mut storage = ChunkStorage::Uniform(BlockId::AIR);
         storage.set(LocalIndex::new(31, 7, 9), BlockId(1));
         mirror.fill_air_except(pos);
-        mirror.0.world_mut().write_message(ChunkData {
-            pos,
-            storage: storage.into(),
-        });
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Data(ChunkData {
+                pos,
+                storage: storage.into(),
+            }));
         let faces = |mirror: &mut Harness| {
             mirror.settle();
             let world = mirror.0.world();
@@ -686,14 +766,20 @@ mod tests {
             meshes.get(handle).unwrap().count_vertices() / 4
         };
         assert_eq!(faces(&mut mirror), 5);
-        mirror.0.world_mut().write_message(ChunkData {
-            pos: east,
-            storage: ChunkStorage::Uniform(BlockId::AIR).into(),
-        });
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Data(ChunkData {
+                pos: east,
+                storage: ChunkStorage::Uniform(BlockId::AIR).into(),
+            }));
         mirror.fill_air_except(east);
         assert_eq!(faces(&mut mirror), 6);
         for pos in ChunkPos::column_layers(east.0.xz()) {
-            mirror.0.world_mut().write_message(ChunkUnload { pos });
+            mirror
+                .0
+                .world_mut()
+                .write_message(TerrainEvent::Unload(ChunkUnload { pos }));
         }
         mirror.0.update();
         assert!(mirror.0.world().resource::<MeshQueue>().idle());
@@ -711,12 +797,15 @@ mod tests {
             mirror.block(pos, BlockId(1));
         }
         mirror.settle();
+        mirror.0.world_mut().resource_mut::<MeshQueue>().loading = false;
         // Interior edits invalidate exactly one chunk each in the same frame.
         for pos in chunks {
-            mirror.0.world_mut().write_message(BlockChanged {
-                pos: pos.block(LocalIndex::new(9, 9, 9)),
-                block: BlockId(1),
-            });
+            mirror.0.world_mut().write_message(TerrainEvent::Edit(
+                BlockChanged {
+                    pos: pos.block(LocalIndex::new(9, 9, 9)),
+                    block: BlockId(1),
+                },
+            ));
         }
         mirror.0.update();
         let start = Instant::now();
@@ -749,22 +838,31 @@ mod tests {
         let mut mirror = Harness::new();
         let pos = ChunkPos(IVec3::ZERO);
         mirror.fill_air_except(pos);
-        mirror.0.world_mut().write_message(ChunkData {
-            pos,
-            storage: ChunkStorage::Uniform(BlockId(1)).into(),
-        });
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Data(ChunkData {
+                pos,
+                storage: ChunkStorage::Uniform(BlockId(1)).into(),
+            }));
         mirror.0.update();
-        mirror.0.world_mut().write_message(ChunkData {
-            pos,
-            storage: ChunkStorage::Uniform(BlockId::AIR).into(),
-        });
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Data(ChunkData {
+                pos,
+                storage: ChunkStorage::Uniform(BlockId::AIR).into(),
+            }));
         mirror.settle();
         assert!(mirror.0.world().resource::<MeshQueue>().entities.is_empty());
 
-        mirror.0.world_mut().write_message(BlockChanged {
-            pos: pos.origin(),
-            block: BlockId(1),
-        });
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Edit(BlockChanged {
+                pos: pos.origin(),
+                block: BlockId(1),
+            }));
         mirror.settle();
         // A single opaque block must not allocate any transparent layer.
         let entities = &mirror.0.world().resource::<MeshQueue>().entities;
@@ -774,7 +872,10 @@ mod tests {
             .unwrap()
             .0;
         assert!(mirror.0.world().get::<Mesh3d>(entity).is_some());
-        mirror.0.world_mut().write_message(ChunkUnload { pos });
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Unload(ChunkUnload { pos }));
         mirror.0.update();
         assert!(mirror.0.world().get_entity(entity).is_err());
         // A partial unload retires this entity but keeps the other air layers.

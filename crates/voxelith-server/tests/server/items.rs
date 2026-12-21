@@ -3,7 +3,7 @@ use voxelith_core::{
     BlockId, BlockPos, CHUNK_SIZE, InventoryAction, ItemStack,
 };
 use voxelith_protocol::*;
-use voxelith_server::{ChunkMap, DropSpawn, ItemBody, WorldSave};
+use voxelith_server::{ChunkMap, DropSpawn, ItemBody, ServerPlugin, WorldSave};
 
 use super::harness::Harness;
 
@@ -298,8 +298,12 @@ fn dropped_items_persist_with_chunk() {
         .unwrap()
         .position
         .z += f64::from(3 * CHUNK_SIZE);
-    h.pump_until(|h| h.save.chunk_path(pos).is_file(), 300);
+    h.pump(20);
     assert!(h.ground_items().is_empty());
+    // Writing the chunk without its player could duplicate a carried item.
+    assert!(!h.save.chunk_path(pos).exists());
+    h.pump(Harness::ticks(ServerPlugin::AUTOSAVE));
+    h.pump_until(|h| h.save.chunk_path(pos).is_file(), 300);
     let disk = h
         .server
         .world()
@@ -426,4 +430,51 @@ fn staggered_drops_share_one_merge_timer() {
     let items = h.ground_items();
     assert_eq!(items.len(), 2);
     assert!(items.iter().any(|(_, stack, _)| stack.count == 2));
+}
+
+/// Items leave the inventory even above the world, so they must stay saveable.
+#[test]
+fn drops_above_the_world_fall_back_into_it() {
+    let mut h = Harness::playing(1);
+    let top = f64::from(voxelith_core::WORLD_HEIGHT);
+    h.move_player(h.spawn.with_y(top + 40.));
+    let world = h.server.world_mut();
+    world
+        .query::<&mut PlayerPose>()
+        .single_mut(world)
+        .unwrap()
+        .pitch = std::f32::consts::FRAC_PI_2;
+    h.equip(0, BlockId(1));
+    h.send(
+        0,
+        InventoryRequest {
+            seq: 1,
+            action: InventoryAction::Drop { all: true },
+        },
+    );
+    h.pump_until(|h| !h.drops().is_empty(), 4);
+    let start = h.ground_items();
+    assert_eq!(start.len(), 1);
+    assert!(start[0].0.y < top);
+    // The upward throw must not pin the item to the ceiling.
+    h.pump(20);
+    assert!(h.ground_items()[0].0.y < top - 1.);
+}
+
+/// The last copy in memory keeps its age, so repeated visits cannot renew a drop.
+#[test]
+fn drop_age_survives_repeated_unloads() {
+    let mut h = Harness::playing(1);
+    let p = DVec3::new(h.spawn.x, 300.125, h.spawn.z);
+    let floor = BlockPos(p.floor().as_ivec3() - IVec3::Y);
+    h.stamp(floor, h.content.blocks.id("base:granite").unwrap());
+    h.drop_stones(p, 7);
+    let mut age = 0.;
+    for _ in 0..3 {
+        h.pump(40);
+        h.round_trip();
+        let next = h.ground_items()[0].2;
+        assert!(next >= age + 1.9, "{next} after {age}");
+        age = next;
+    }
 }

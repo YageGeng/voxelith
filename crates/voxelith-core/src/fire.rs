@@ -250,20 +250,23 @@ impl FireState {
             cooked: false,
         };
         // Finished food has no cooking target and retains its existing spoilage.
-        if let Some(rack) = rack
-            && let Some(product) = content
-                .items
-                .def(rack.stack.item)
-                .and_then(|item| item.cooks_into)
-        {
-            rack.cooked_hours += spent;
-            if rack.cooked_hours >= Self::COOK_HOURS {
-                rack.stack =
-                    ItemStack::fresh(product, rack.stack.count, content)
-                        .expect("resolved cooking product");
-                // A further cooking target must earn its own full interval.
-                rack.cooked_hours = 0.;
+        if let Some(rack) = rack {
+            let product =
+                |rack: &Rack| content.items.def(rack.stack.item)?.cooks_into;
+            let mut heat = spent;
+            while let Some(next) = product(rack) {
+                rack.cooked_hours += std::mem::take(&mut heat);
+                if rack.cooked_hours < Self::COOK_HOURS {
+                    break;
+                }
+                rack.stack = ItemStack::fresh(next, rack.stack.count, content)
+                    .expect("resolved cooking product");
+                // Later stages keep the surplus, so one long burn equals many short ones.
+                rack.cooked_hours -= Self::COOK_HOURS;
                 events.cooked = true;
+            }
+            if events.cooked && product(rack).is_none() {
+                rack.cooked_hours = 0.;
             }
         }
         events

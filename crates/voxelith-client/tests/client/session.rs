@@ -528,6 +528,32 @@ fn failed_save_and_quit_shows_one_dismissible_failure() {
     assert!(!game.client.0.world().contains_resource::<Failure>());
 }
 
+/// A damaged chunk under the player must lead to a readable, dismissible failure.
+#[test]
+fn damaged_spawn_chunk_is_reported() {
+    let mut game = Game::new(false);
+    game.enter(Some(Game::creative()));
+    let pose = game
+        .client
+        .0
+        .world()
+        .resource::<voxelith_client::Motion>()
+        .pose;
+    game.quit();
+    let [x, y, z] = pose.position.floor().as_ivec3().to_array().map(|v| v >> 5);
+    let chunk = game.dir().join(format!("chunks/{x}_{y}_{z}.bin"));
+    fs::write(&chunk, b"damaged").unwrap();
+    game.request(None);
+    game.until(|w| **w.resource::<State<MenuScreen>>() == MenuScreen::Failed);
+    assert_eq!(
+        game.client.0.world().resource::<Failure>().0,
+        "failed.damaged_chunk"
+    );
+    game.tap(KeyCode::Escape);
+    game.until(|w| **w.resource::<State<AppState>>() == AppState::MainMenu);
+    assert_eq!(fs::read(chunk).unwrap(), b"damaged");
+}
+
 /// Hold a real server inside player loading while the client dismisses a rejection.
 #[cfg(unix)]
 #[test]

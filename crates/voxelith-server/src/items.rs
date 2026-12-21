@@ -10,7 +10,7 @@ use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
     Aabb, BlockId, BlockPos, Chunk, ChunkPos, Content, FireState, FoodDef,
-    ItemContext, SavedItem,
+    ItemContext, SavedItem, WORLD_HEIGHT,
 };
 use voxelith_protocol::{DroppedItem, ItemPosition, PlayerPose};
 use voxelith_worldgen::EnvironmentModel;
@@ -207,9 +207,14 @@ impl ItemBody {
         mut requests: MessageReader<'_, '_, DropSpawn>,
     ) {
         for drop in requests.read() {
+            // Players may fly past the world, but only a layer can store an item.
+            let mut pos = drop.pos;
+            pos.y = pos
+                .y
+                .clamp(Self::HALF.y, f64::from(WORLD_HEIGHT) - Self::HALF.y);
             commands.spawn((
                 Replicated,
-                ItemPosition(drop.pos),
+                ItemPosition(pos),
                 DroppedItem { stack: drop.stack },
                 Self::builder()
                     .velocity(drop.velocity)
@@ -310,6 +315,10 @@ impl ItemBody {
             bounds.sweep(velocity.as_dvec3() * f64::from(dt), boxes);
         // Keep ownership in a resident chunk even when a fast fall skips a cell.
         if !world.resident(pos + applied) {
+            // Nothing ever loads above the world, so let the throw fall back.
+            if (pos + applied).y >= f64::from(WORLD_HEIGHT) {
+                self.velocity.y = 0.;
+            }
             return pos;
         }
         if blocked.y && velocity.y < 0. {
@@ -499,7 +508,11 @@ pub(crate) type LiveItem<'a> =
 
 /// Group once per save boundary, including entities that crossed chunk seams.
 #[derive(Default)]
-pub(crate) struct ItemSnapshots(HashMap<ChunkPos, Vec<(Entity, SavedItem)>>);
+pub(crate) struct ItemSnapshots {
+    groups: HashMap<ChunkPos, Vec<(Entity, SavedItem)>>,
+    // Autosaves skip aging alone, but the last copy in memory must not lose it.
+    last_copy: bool,
+}
 
 impl From<&Query<'_, '_, LiveItem<'_>>> for ItemSnapshots {
     /// Classify by the current centre, using floor division at negative coordinates.
@@ -507,7 +520,7 @@ impl From<&Query<'_, '_, LiveItem<'_>>> for ItemSnapshots {
         let mut snapshots = Self::default();
         for (entity, pos, item, body) in items {
             let chunk = BlockPos(pos.0.floor().as_ivec3()).chunk();
-            snapshots.0.entry(chunk).or_default().push((
+            snapshots.groups.entry(chunk).or_default().push((
                 entity,
                 SavedItem::builder()
                     .pos(pos.0)
@@ -522,6 +535,12 @@ impl From<&Query<'_, '_, LiveItem<'_>>> for ItemSnapshots {
 }
 
 impl ItemSnapshots {
+    /// Treat elapsed age as a change, because these entities leave memory next.
+    pub(crate) fn last_copy(mut self) -> Self {
+        self.last_copy = true;
+        self
+    }
+
     /// Replace even an emptied list, retiring entities only on actual eviction.
     pub(crate) fn capture(
         &mut self,
@@ -529,21 +548,21 @@ impl ItemSnapshots {
         chunk: &mut Chunk,
         evict: Option<&mut Commands<'_, '_>>,
     ) {
-        let items = self.0.remove(&pos).unwrap_or_default();
+        let items = self.groups.remove(&pos).unwrap_or_default();
         if let Some(commands) = evict {
             for (entity, _) in &items {
                 commands.entity(*entity).despawn();
             }
         }
         // Preserve the idle-write optimization for ordinary drops. Death drops
-        // must retain elapsed recovery time even across repeated evictions.
+        // must retain elapsed recovery time even across a crash.
         if chunk.items.len() == items.len()
             && chunk.items.iter().zip(&items).all(|(old, (_, new))| {
                 // A replacement stack may look identical but have a different lifetime.
                 old.pos == new.pos
                     && old.stack == new.stack
                     && old.keep_separate == new.keep_separate
-                    && (!new.keep_separate
+                    && (!(new.keep_separate || self.last_copy)
                         || old.age.to_bits() == new.age.to_bits())
             })
         {
@@ -561,6 +580,6 @@ impl ItemSnapshots {
     pub(crate) fn unloaded(
         self,
     ) -> impl Iterator<Item = (ChunkPos, Vec<(Entity, SavedItem)>)> {
-        self.0.into_iter()
+        self.groups.into_iter()
     }
 }

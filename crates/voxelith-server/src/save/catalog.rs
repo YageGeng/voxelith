@@ -9,7 +9,7 @@ use typed_builder::TypedBuilder;
 use voxelith_climate::CalendarConfig;
 use voxelith_core::GameMode;
 
-use super::{Metadata, WorldSave};
+use super::{Journal, Metadata, WorldLock, WorldSave};
 use crate::ServerError;
 
 /// Discover worlds without starting a generator or creating missing files.
@@ -222,6 +222,9 @@ impl Catalog {
     /// Rename an offline world without changing its folder or last-played time.
     pub fn rename(&self, dir: &Path, name: &str) -> Result<(), ServerError> {
         self.check_dir(dir)?;
+        let _lock = WorldLock::acquire(dir)?;
+        // An unfinished save would restore the old name on the next open.
+        Journal::recover(dir)?;
         let path = dir.join("world.json");
         let bytes = Self::read(&path)?;
         // The complete format-eight record can round-trip without synthesizing missing rules.
@@ -235,6 +238,7 @@ impl Catalog {
     /// Delete a direct child even when its header is missing or incompatible.
     pub fn delete(&self, dir: &Path) -> Result<(), ServerError> {
         self.check_dir(dir)?;
+        let _lock = WorldLock::acquire(dir)?;
         fs::remove_dir_all(dir).map_err(|e| ServerError::at(dir, e))?;
         tracing::info!("deleted world {}", dir.display());
         Ok(())

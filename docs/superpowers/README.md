@@ -15,8 +15,9 @@
 | [specs/2026-12-19-m3a-items-design.md](specs/2026-12-19-m3a-items-design.md) | 部分现行 | M3a 物品与背包：物品/配方数据、方块硬度与掉落、工具等级、服务端计时挖掘、掉落物实体、快捷栏 10 + 背包 30 + 3×3 合成、生存/创造模式、地面散落物、存档格式 5、协议 v5；存档格式 5 和协议 v5 已被 [M3b 设计](specs/2026-12-19-m3b-vitals-design.md) 取代 |
 | [specs/2026-12-19-m3b-vitals-design.md](specs/2026-12-19-m3b-vitals-design.md) | 部分现行 | M3b 生命：同步生命值/饱食度/氧气和死因、摔落与溺水与饥饿伤害、死亡与重生（death_penalty 配置）、进食、按温度腐烂、蓝莓丛季节成熟与采摘、牛肝菌；存档格式 6、协议 v6、`Harvest` 和 `UseItem` 已被 [M3c1 光与火设计](specs/2026-12-19-m3c1-fire-light-design.md) 取代 |
 | [specs/2026-12-19-m3c1-fire-light-design.md](specs/2026-12-19-m3c1-fire-light-design.md) | 部分现行 | M3c1 光与火（参考 MC、voxel-horizon、Veloren）：客户端方块光（高 4 位、16×16 光照贴图、闪烁）、通用动画贴图、每盒贴图、火塘燃料/烤制/雨水浇灭/烧伤、火把燃尽、支撑掉落、弓钻点火、`Interact`/`HoldUse`。存档格式 7 和协议 v7 已被 [U1 菜单、存档与设置设计](specs/2026-12-20-u1-menus-settings-design.md) 中的存档格式 8 和协议 v8 取代 |
-| [specs/2026-12-20-u1-menus-settings-design.md](specs/2026-12-20-u1-menus-settings-design.md) | 部分现行 | U1 菜单、存档与设置：主菜单、世界列表（新建/重命名/删除，name 与 last_played）、单人暂停（pausable 服务器、Pause 消息）、设置（视距/视野角/亮度/全屏/垂直同步/界面缩放/灵敏度/反转 Y，settings.json）、AppState 会话状态机与清理、系统字体渲染、存档格式 8、协议 v8；写死的中文界面文字、默认世界名和“不做语言切换”已被 [多语言设计](specs/2026-12-20-i18n-design.md) 取代 |
+| [specs/2026-12-20-u1-menus-settings-design.md](specs/2026-12-20-u1-menus-settings-design.md) | 部分现行 | U1 菜单、存档与设置：主菜单、世界列表（新建/重命名/删除，name 与 last_played）、单人暂停（pausable 服务器、Pause 消息）、设置（视距/视野角/亮度/全屏/垂直同步/界面缩放/灵敏度/反转 Y，settings.json）、AppState 会话状态机与清理、系统字体渲染、存档格式 8、协议 v8；写死的中文界面文字、默认世界名和“不做语言切换”已被 [多语言设计](specs/2026-12-20-i18n-design.md) 取代；协议 v8 和逐文件保存已被 [存档批次与地形事件设计](specs/2026-12-21-save-journal-terrain-events-design.md) 取代 |
 | [specs/2026-12-20-i18n-design.md](specs/2026-12-20-i18n-design.md) | 现行 | 多语言：界面文字 `assets/lang/` 与内容包方块、物品名 `lang/` 分开存放、中英文、跟随系统或在设置中切换语言、`settings.json` 的 `language` |
+| [specs/2026-12-21-save-journal-terrain-events-design.md](specs/2026-12-21-save-journal-terrain-events-design.md) | 现行 | 存档批次与地形事件：同一时刻的区块、玩家和世界时间先写日志再替换文件，崩溃后自动补完；世界独占锁；校验通过后才创建世界；区块快照、修改、卸载和气候合并为一个有序的 `TerrainEvent`，协议 v9 |
 
 ## Plans
 

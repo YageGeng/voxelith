@@ -2,6 +2,12 @@
 mod catalog;
 pub use catalog::{Catalog, WorldEntry, WorldSummary};
 
+mod journal;
+use journal::Journal;
+
+mod lock;
+use lock::WorldLock;
+
 mod queue;
 pub(crate) use queue::{ModeOverride, SaveQueue, SavedPlayer};
 
@@ -67,6 +73,9 @@ pub struct WorldSave {
     calendar: CalendarConfig,
     pub(crate) game_mode: GameMode,
     pub(crate) death_penalty: DeathPenalty,
+    // Background writers share the lock, so the last one releases it.
+    #[builder(default, setter(skip))]
+    lock: Option<Arc<WorldLock>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TypedBuilder)]
@@ -127,15 +136,25 @@ impl Metadata {
     }
 }
 
-impl WorldSave {
-    /// Reject incompatible saves before starting gameplay or modifying their data.
-    pub fn open_or_create(
+/// A validated world whose directory has not been changed yet.
+///
+/// Startup can still fail on the content pack, which must not leave a new
+/// world behind.
+pub(crate) struct OpenWorld {
+    pub(crate) save: WorldSave,
+    pub(crate) time: GameTime,
+    // Existing worlds are locked before their first byte is read.
+    lock: Option<WorldLock>,
+}
+
+impl OpenWorld {
+    /// Read an existing world, or describe the requested one without writing it.
+    pub(crate) fn load(
         config: &ServerConfig,
         registry: &BlockRegistry,
-    ) -> Result<(Self, GameTime), ServerError> {
-        // Validate content before creating any files for a new world.
+    ) -> Result<Self, ServerError> {
         let terrain = WorldGenConfig::load(&config.content_root, registry)?;
-        Self::open(config, terrain).inspect_err(|err| {
+        Self::read(config, terrain).inspect_err(|err| {
             tracing::error!(
                 "failed to open world {}: {err}",
                 config.world_dir.display()
@@ -144,13 +163,19 @@ impl WorldSave {
     }
 
     /// Adopt the saved seed and border together so terrain cannot change on reopen.
-    fn open(
+    fn read(
         config: &ServerConfig,
         terrain: WorldGenConfig,
-    ) -> Result<(Self, GameTime), ServerError> {
+    ) -> Result<Self, ServerError> {
         let dir = &config.world_dir;
         let path = dir.join("world.json");
-        let bytes = Self::read(&path)?;
+        // Leave directories without a world untouched, including by a lock file.
+        let lock =
+            path.exists().then(|| WorldLock::acquire(dir)).transpose()?;
+        if lock.is_some() {
+            Journal::recover(dir)?;
+        }
+        let bytes = WorldSave::read(&path)?;
         // Read the saved identity as a unit. Creation choices never override it.
         let (name, seed, border, calendar, game_mode, death_penalty, time) =
             if let Some(bytes) = &bytes {
@@ -180,10 +205,10 @@ impl WorldSave {
                     creation.calendar,
                     creation.game_mode,
                     creation.death_penalty,
-                    GameTime::NEW_WORLD,
+                    creation.calendar.new_world(),
                 )
             };
-        let save = Self::builder()
+        let save = WorldSave::builder()
             .dir(dir.to_owned())
             .name(name)
             .generator(Arc::new(Generator::new(seed, border, terrain)))
@@ -193,16 +218,37 @@ impl WorldSave {
             .game_mode(game_mode)
             .death_penalty(death_penalty)
             .build();
-        if bytes.is_none() {
-            fs::create_dir_all(dir).map_err(|e| ServerError::at(dir, e))?;
-            save.save_time(time)?;
-        }
+        Ok(Self { save, time, lock })
+    }
+
+    /// Write a new world, or adopt the existing one, and keep it locked.
+    pub(crate) fn commit(self) -> Result<(WorldSave, GameTime), ServerError> {
+        let Self {
+            mut save,
+            time,
+            lock,
+        } = self;
+        let dir = &save.dir;
+        let action = if lock.is_some() { "opened" } else { "created" };
+        let lock = match lock {
+            Some(lock) => lock,
+            None => {
+                fs::create_dir_all(dir).map_err(|e| ServerError::at(dir, e))?;
+                let lock = WorldLock::acquire(dir)?;
+                let path = dir.join("world.json");
+                // Another process may have created the same world in the meantime.
+                if path.exists() {
+                    return Err(ServerError::at(&path, "world already exists"));
+                }
+                WorldSave::write_json(&path, &save.metadata(time))?;
+                lock
+            },
+        };
         for subdir in [dir.join("chunks"), dir.join("players")] {
             fs::create_dir_all(&subdir)
                 .map_err(|e| ServerError::at(&subdir, e))?;
         }
         // Report the persisted identity only after the world is usable.
-        let action = if bytes.is_some() { "opened" } else { "created" };
         tracing::info!(
             "{action} world {} (seed={}, border={}, calendar={:?}, total_hours={})",
             dir.display(),
@@ -211,7 +257,28 @@ impl WorldSave {
             save.calendar,
             time.total_hours
         );
+        save.lock = Some(Arc::new(lock));
         Ok((save, time))
+    }
+}
+
+impl WorldSave {
+    /// Reject incompatible saves before starting gameplay or modifying their data.
+    pub fn open_or_create(
+        config: &ServerConfig,
+        registry: &BlockRegistry,
+    ) -> Result<(Self, GameTime), ServerError> {
+        OpenWorld::load(config, registry)?.commit()
+    }
+
+    /// Copy the paths and generator for a job that only reads.
+    ///
+    /// Cancelled loads can outlive the server and must not keep the world locked.
+    pub(crate) fn reader(&self) -> Self {
+        Self {
+            lock: None,
+            ..self.clone()
+        }
     }
 
     /// Return the seed recorded when this world was created.
@@ -245,8 +312,8 @@ impl WorldSave {
     }
 
     /// Combine the immutable world identity with the captured instant for disk.
-    fn save_time(&self, time: GameTime) -> Result<(), ServerError> {
-        let metadata = Metadata::builder()
+    fn metadata(&self, time: GameTime) -> Metadata {
+        Metadata::builder()
             .format_version(Chunk::SAVE_FORMAT)
             .name(self.name.clone())
             // Wall time orders saves even when the simulated clock is paused.
@@ -257,8 +324,7 @@ impl WorldSave {
             .game_mode(self.game_mode)
             .death_penalty(self.death_penalty)
             .total_hours(time.total_hours)
-            .build();
-        Self::write_json(&self.dir.join("world.json"), &metadata)
+            .build()
     }
 
     /// Only a missing file permits fresh generation or a default spawn.

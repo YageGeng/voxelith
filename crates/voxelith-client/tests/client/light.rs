@@ -2,7 +2,7 @@ use super::harness::Harness;
 use bevy::prelude::*;
 use voxelith_client::{ClientChunks, ClientLight};
 use voxelith_core::{BlockId, ChunkPos, ChunkStorage, LocalIndex};
-use voxelith_protocol::ChunkData;
+use voxelith_protocol::{ChunkData, TerrainEvent};
 
 /// Already published terrain must relight ahead of a full batch of arrivals.
 #[test]
@@ -26,10 +26,13 @@ fn resent_chunk_relights_column() {
     let mut mirror = Harness::new();
     let roof = ChunkPos(IVec3::Y * 5);
     mirror.fill_air_except(roof);
-    mirror.0.world_mut().write_message(ChunkData {
-        pos: roof,
-        storage: ChunkStorage::Uniform(BlockId(1)).into(),
-    });
+    mirror
+        .0
+        .world_mut()
+        .write_message(TerrainEvent::Data(ChunkData {
+            pos: roof,
+            storage: ChunkStorage::Uniform(BlockId(1)).into(),
+        }));
     mirror.wait_for_terrain(|_| true);
     let bottom = ChunkPos(IVec3::ZERO);
     assert_eq!(
@@ -43,10 +46,13 @@ fn resent_chunk_relights_column() {
             .sky(LocalIndex(0)),
         0
     );
-    mirror.0.world_mut().write_message(ChunkData {
-        pos: roof,
-        storage: ChunkStorage::Uniform(BlockId::AIR).into(),
-    });
+    mirror
+        .0
+        .world_mut()
+        .write_message(TerrainEvent::Data(ChunkData {
+            pos: roof,
+            storage: ChunkStorage::Uniform(BlockId::AIR).into(),
+        }));
     mirror.light(IVec2::ZERO);
     let world = mirror.0.world();
     let mut fresh =

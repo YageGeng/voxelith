@@ -7,6 +7,10 @@ pub(super) enum Channel {
     Block,
 }
 
+impl Channel {
+    pub(super) const ALL: [Self; 2] = [Self::Sky, Self::Block];
+}
+
 /// Immutable snapshots share an allocation until the first changed cell.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ChunkLight {

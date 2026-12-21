@@ -16,8 +16,8 @@ pub use local::{
 };
 pub use messages::*;
 
-/// Version 8 adds ordered pause and view-distance controls.
-pub const PROTOCOL_VERSION: u32 = 8;
+/// Version 9 sends all terrain changes through one ordered message.
+pub const PROTOCOL_VERSION: u32 = 9;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -50,12 +50,7 @@ impl Plugin for ProtocolPlugin {
             // A rejection must leave before disconnect, even between replication ticks.
             .make_message_independent::<Rejected>()
             .add_server_message::<TimeSync>(Channel::Ordered)
-            // Replicon batches by registration order before the local FIFO drains.
-            .add_server_message::<ColumnClimate>(Channel::Ordered)
-            .add_server_message::<ChunkData>(Channel::Ordered)
-            .add_server_message::<ChunkUnload>(Channel::Ordered)
-            .add_server_message::<BlockBatch>(Channel::Ordered)
-            .add_server_message::<BlockChanged>(Channel::Ordered)
+            .add_server_message::<TerrainEvent>(Channel::Ordered)
             .add_server_message::<Correction>(Channel::Ordered)
             .replicate::<PlayerName>()
             .replicate::<PlayerPose>()

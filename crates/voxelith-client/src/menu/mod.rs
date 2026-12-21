@@ -166,8 +166,10 @@ impl MenuAction {
         buttons: Query<'_, '_, (Entity, &Self)>,
         mut commands: Commands<'_, '_>,
     ) {
-        if !(keys.just_pressed(KeyCode::Enter)
-            || keys.just_pressed(KeyCode::NumpadEnter))
+        // The press that opened a page must not also confirm it, unseen.
+        if screen.is_changed()
+            || !(keys.just_pressed(KeyCode::Enter)
+                || keys.just_pressed(KeyCode::NumpadEnter))
             || fields.iter().any(EditableText::is_composing)
         {
             return;
@@ -723,6 +725,22 @@ mod tests {
             });
         }
         assert!(!ui.1.path().join("saves/world").exists());
+    }
+
+    /// Enter in the frame that opens the dialog belongs to the previous page.
+    #[test]
+    fn enter_cannot_confirm_a_dialog_opened_in_the_same_frame() {
+        let mut ui = Menus::new();
+        ui.save("delete");
+        ui.0.update();
+        ui.click(MenuAction::Singleplayer);
+        ui.click(MenuAction::Select(0));
+        ui.0.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Enter);
+        ui.click(MenuAction::Delete);
+        assert_eq!(ui.screen(), MenuScreen::ConfirmDelete);
+        assert!(ui.1.path().join("saves/world").is_dir());
     }
 
     /// The refreshed list reads the renamed header in the original folder.

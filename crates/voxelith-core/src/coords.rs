@@ -123,6 +123,9 @@ impl BlockPos {
     }
 
     /// List the chunks whose visible faces can change after this edit.
+    ///
+    /// Only face neighbours count. Smooth light and occlusion also reach
+    /// diagonals, see [`ChunkPos::sampling`].
     pub fn touching_chunks(self) -> Vec<ChunkPos> {
         if !self.in_world() {
             return Vec::new();
@@ -159,6 +162,22 @@ impl ChunkPos {
     pub fn column_neighborhood(column: IVec2) -> impl Iterator<Item = IVec2> {
         (-1..=1)
             .flat_map(move |z| (-1..=1).map(move |x| column + IVec2::new(x, z)))
+    }
+
+    /// Visit every chunk whose one-cell padding contains this cell of ours.
+    ///
+    /// Includes this chunk and diagonals, but also layers outside the world.
+    pub fn sampling(self, index: LocalIndex) -> impl Iterator<Item = Self> {
+        // Whole-chunk offsets cannot overflow at the world coordinate limits.
+        let (x, y, z) = index.xyz();
+        let range = |v: u8| {
+            -i32::from(v == 0)..=i32::from(i32::from(v) == CHUNK_SIZE - 1)
+        };
+        range(y).flat_map(move |y| {
+            range(z).flat_map(move |z| {
+                range(x).map(move |x| Self(self.0 + IVec3::new(x, y, z)))
+            })
+        })
     }
 
     /// Return the world position of the chunk's lowest-coordinate cell.
@@ -307,6 +326,18 @@ mod tests {
                 .touching_chunks()
                 .contains(&ChunkPos(ivec3(0, 1, 0)))
         );
+    }
+
+    /// A corner cell is padding for eight chunks and an inner cell for its own only.
+    #[test]
+    fn sampling_includes_diagonals() {
+        let own = ChunkPos(ivec3(5, 0, -3));
+        let found: Vec<_> = own.sampling(LocalIndex::new(0, 31, 0)).collect();
+        assert_eq!(found.len(), 8);
+        for pos in [own.0, own.0 + ivec3(-1, 1, -1), own.0 + ivec3(-1, 0, 0)] {
+            assert!(found.contains(&ChunkPos(pos)));
+        }
+        assert!(own.sampling(LocalIndex::new(1, 30, 2)).eq([own]));
     }
 
     /// Block and chunk bounds must agree at both ends of the world.

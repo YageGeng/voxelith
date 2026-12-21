@@ -30,6 +30,9 @@ use crate::{
 pub(crate) struct Registry(pub Arc<Content>);
 
 /// Only completed chunks are visible to simulation and subscribers.
+///
+/// Changing cells through the map skips fires, support, drops and clients.
+/// Use [`ChunkMap::set_block`] for gameplay edits.
 #[derive(Resource, Default)]
 pub struct ChunkMap(pub HashMap<ChunkPos, Chunk>);
 
@@ -72,6 +75,26 @@ pub(crate) struct Eviction<'w, 's> {
 }
 
 impl ChunkMap {
+    /// Read a cell without assuming the requested layer has loaded.
+    pub fn block(&self, pos: BlockPos) -> Option<BlockId> {
+        Some(self.0.get(&pos.chunk())?.get(pos.local()))
+    }
+
+    /// Edit a resident cell with all of its consequences, like a player would.
+    ///
+    /// Returns false without any change if the chunk is not loaded.
+    pub fn set_block(world: &mut World, pos: BlockPos, block: BlockId) -> bool {
+        let loaded = world.resource::<Self>().block(pos).is_some();
+        if loaded {
+            world
+                .run_system_cached_with(TerrainWriter::set, (pos, block))
+                .expect("server terrain resources");
+        } else {
+            tracing::warn!("ignored edit at {pos:?} in an unloaded chunk");
+        }
+        loaded
+    }
+
     /// Read a resident fire without assuming the requested layer has loaded.
     pub(crate) fn fire(&self, pos: BlockPos) -> Option<&FireState> {
         self.0.get(&pos.chunk())?.fires.get(&pos.local())
@@ -140,7 +163,7 @@ impl ChunkMap {
                 return true;
             }
             snapshots
-                .get_or_insert_with(|| ItemSnapshots::from(&items))
+                .get_or_insert_with(|| ItemSnapshots::from(&items).last_copy())
                 .capture(pos, chunk, Some(&mut commands));
             // Stop live burning before this snapshot becomes a catch-up source.
             fires.unload(pos, chunk, &mut commands);
@@ -162,14 +185,33 @@ enum LayerSource {
     Disk,
 }
 
-/// A skipped layer has no result, while a corrupt file fails only its own layer.
-pub(crate) type ColumnResults =
-    [Option<Result<Chunk, ServerError>>; CHUNK_LAYERS as usize];
+/// The outcome of one layer. A corrupt file fails only its own layer.
+pub(crate) enum LoadedLayer {
+    // An earlier job already reported this layer as damaged.
+    Skipped,
+    // A copy of the resident layer. The original stays authoritative.
+    Retained(Chunk),
+    Ready(Chunk),
+    Failed(ServerError),
+}
+
+impl LoadedLayer {
+    /// Borrow the terrain that a scan of the whole column can use.
+    pub(crate) fn chunk(&self) -> Option<&Chunk> {
+        match self {
+            Self::Retained(chunk) | Self::Ready(chunk) => Some(chunk),
+            Self::Skipped | Self::Failed(_) => None,
+        }
+    }
+}
+
+/// All layers of one column from bottom to top.
+pub(crate) type LoadedLayers = [LoadedLayer; CHUNK_LAYERS as usize];
 
 /// A ready job owns the layers and grids that can be published together.
 #[derive(TypedBuilder)]
 struct LoadedColumn {
-    layers: ColumnResults,
+    layers: LoadedLayers,
     // The main thread checks support only after installing all new siblings.
     changed: Vec<BlockPos>,
     #[builder(default)]
@@ -196,6 +238,11 @@ impl ColumnRequests<'_> {
         self.loader.tasks.len()
             >= AsyncComputeTaskPool::get().thread_num()
                 * ColumnLoader::JOBS_PER_THREAD
+    }
+
+    /// Report a damaged layer that this session will never load.
+    pub(crate) fn is_failed(&self, pos: ChunkPos) -> bool {
+        self.loader.is_failed(pos)
     }
 
     /// Charge a subscriber only for a newly submitted column, never a shared job.
@@ -228,7 +275,7 @@ impl ColumnRequests<'_> {
             .layers(layers)
             .needs_climate(!loader.climates.contains_key(&column))
             .registry(Arc::clone(&self.registry.0))
-            .save(self.save.clone())
+            .save(self.save.reader())
             .simulation(Arc::clone(&self.environment.simulation))
             .time(self.clock.time())
             .build();
@@ -264,50 +311,47 @@ impl ColumnJob {
             time,
         } = self;
         let generator = &save.generator;
-        // Generate the column together, keeping terrain only for missing files.
-        let mut results = generator
-            .generate_column(column)
-            .map(|storage| Some(Ok(Chunk::from(storage))));
-        let retained = layers
-            .each_ref()
-            .map(|(_, source)| matches!(source, LayerSource::Live(_)));
-        for (result, (pos, source)) in results.iter_mut().zip(layers) {
-            *result = match source {
-                LayerSource::Skip => None,
-                LayerSource::Live(chunk) => Some(Ok(chunk)),
-                LayerSource::Pinned(storage) => {
-                    // Poll reconciles the original write separately from any new decay.
-                    let mut chunk = Arc::unwrap_or_clone(storage);
-                    chunk.dirty = false;
-                    Some(Ok(chunk))
-                },
-                LayerSource::Disk => match save.load_chunk(pos, &registry) {
-                    Ok(None) => continue,
-                    saved => saved.transpose(),
-                },
-            };
-        }
+        // Only a missing file leaves a gap for generated terrain.
+        let layers = layers.map(|(pos, source)| match source {
+            LayerSource::Skip => Some(LoadedLayer::Skipped),
+            LayerSource::Live(chunk) => Some(LoadedLayer::Retained(chunk)),
+            LayerSource::Pinned(chunk) => {
+                // Poll reconciles the original write separately from any new decay.
+                let mut chunk = Arc::unwrap_or_clone(chunk);
+                chunk.dirty = false;
+                Some(LoadedLayer::Ready(chunk))
+            },
+            LayerSource::Disk => match save.load_chunk(pos, &registry) {
+                Ok(chunk) => chunk.map(LoadedLayer::Ready),
+                Err(err) => Some(LoadedLayer::Failed(err)),
+            },
+        });
+        // Layers generate together, but a fully saved column needs none of them.
+        let mut terrain = layers
+            .iter()
+            .any(Option::is_none)
+            .then(|| generator.generate_column(column))
+            .into_iter()
+            .flatten();
+        let mut layers = layers.map(|layer| {
+            let generated = terrain.next();
+            layer.unwrap_or_else(|| {
+                LoadedLayer::Ready(generated.expect("generated layer").into())
+            })
+        });
         let mut changed = Vec::new();
-        let potentials = simulation.materialize(
-            &mut results,
-            column,
-            time,
-            retained,
-            &mut changed,
-        );
-        for (result, live) in results.iter_mut().zip(retained) {
-            if live {
-                *result = None;
-            }
-        }
+        let potentials =
+            simulation.materialize(&mut layers, column, time, &mut changed);
         // A wholly corrupt column has no resident layer to own a new grid.
         let climate = (needs_climate
-            && results.iter().any(|layer| matches!(layer, Some(Ok(_)))))
+            && layers
+                .iter()
+                .any(|layer| matches!(layer, LoadedLayer::Ready(_))))
         .then(|| {
             ColumnClimate::from((column, &generator.column_climate(column)))
         });
         LoadedColumn::builder()
-            .layers(results)
+            .layers(layers)
             .changed(changed)
             .climate(climate)
             .potentials(potentials)
@@ -373,7 +417,7 @@ impl ColumnLoader {
         } = &mut *jobs;
         tasks.retain(|&column, task| {
             let Some(LoadedColumn {
-                layers: results,
+                layers,
                 mut changed,
                 climate,
                 potentials,
@@ -395,13 +439,13 @@ impl ColumnLoader {
                 content: &terrain.registry.0,
                 blocks: terrain.fires.blocks,
             };
-            for (pos, result) in ChunkPos::column_layers(column).zip(results) {
+            for (pos, layer) in ChunkPos::column_layers(column).zip(layers) {
                 // Only live chunks can be edited or queued. This is the sole job
                 // for this column and it skipped all live layers, so a pin can
                 // be acknowledged while loading but cannot acquire a newer edit.
-                match result {
-                    None => {},
-                    Some(Ok(mut chunk)) => {
+                match layer {
+                    LoadedLayer::Skipped | LoadedLayer::Retained(_) => {},
+                    LoadedLayer::Ready(mut chunk) => {
                         // The writer may have acknowledged a pin while loading.
                         chunk.dirty |= queue.is_pending(pos);
                         // Pinned and disk snapshots share a single publication path.
@@ -415,7 +459,7 @@ impl ColumnLoader {
                         }
                         terrain.chunks.0.insert(pos, chunk);
                     },
-                    Some(Err(err)) => {
+                    LoadedLayer::Failed(err) => {
                         tracing::error!("cannot load chunk {pos:?}: {err}");
                         failed.insert(pos);
                     },
@@ -624,9 +668,12 @@ mod tests {
             ..
         } = block_on(task);
         assert!(climate.is_some());
-        assert!(live.is_none() && failed.is_none());
-        assert_eq!(pinned.unwrap().unwrap().storage, edit.storage);
-        assert_eq!(disk.unwrap().unwrap().storage, saved.storage);
+        assert!(matches!(live, LoadedLayer::Retained(_)));
+        assert!(matches!(failed, LoadedLayer::Skipped));
+        for (layer, expected) in [(pinned, edit), (disk, saved)] {
+            assert!(matches!(&layer, LoadedLayer::Ready(_)));
+            assert_eq!(layer.chunk().unwrap().storage, expected.storage);
+        }
         fs::remove_dir_all(dir).expect("clean test world");
     }
 }

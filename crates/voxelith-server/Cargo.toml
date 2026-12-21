@@ -20,6 +20,7 @@ bevy_replicon = { workspace = true }
 
 # Serialization
 serde = { workspace = true }
+postcard = { workspace = true }
 serde_json = { workspace = true }
 
 # Infrastructure
@@ -27,3 +28,15 @@ fastrand = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 typed-builder = { workspace = true }
+
+[dev-dependencies]
+# Development
+criterion = { workspace = true }
+
+# Only Criterion understands the baseline arguments passed to cargo bench.
+[lib]
+bench = false
+
+[[bench]]
+name = "columns"
+harness = false

@@ -256,6 +256,35 @@ fn torch_burns_out_after_48_hours() {
     assert!(h.layer(pos).dirty);
 }
 
+/// Replacing a burning block through the public entry must retire its fire.
+#[test]
+fn set_block_retires_a_burning_torch() {
+    let h = Harness::connected(1);
+    let pos = Harness::target(h.spawn);
+    let now = GameTime::NEW_WORLD.total_hours;
+    h.seed_cell(
+        pos,
+        "base:torch",
+        Some(FireState::Torch { hours_left: 48. }),
+        now,
+    );
+    let mut h = h.reopen_at(now);
+    let world = h.server.world_mut();
+    assert!(ChunkMap::set_block(world, pos, BlockId::AIR));
+    // An unloaded cell must be refused rather than half applied.
+    let far = BlockPos(pos.0 + IVec3::X * 4096);
+    assert!(!ChunkMap::set_block(world, far, BlockId(1)));
+    h.pump(5);
+    let chunks = h.server.world().resource::<ChunkMap>();
+    assert_eq!(chunks.block(pos), Some(BlockId::AIR));
+    assert_eq!(chunks.block(far), None);
+    assert!(h.layer(pos).fires.is_empty());
+    assert!(h.received::<BlockChanged>(0).contains(&BlockChanged {
+        pos,
+        block: BlockId::AIR
+    }));
+}
+
 /// Rain spares a roofed pit, preserves raw food and fuel, and spends an exposed torch.
 #[test]
 fn rain_extinguishes_exposed_not_sheltered() {

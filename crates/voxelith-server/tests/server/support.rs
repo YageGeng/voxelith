@@ -1,7 +1,10 @@
 use bevy::prelude::*;
 use voxelith_climate::GameTime;
 use voxelith_core::{BlockId, BlockPos, FireState, GameMode, SEA_LEVEL};
-use voxelith_protocol::{BlockBatch, BlockChanged, MiningTarget, PlaceBlock};
+use voxelith_protocol::{
+    BlockBatch, BlockChanged, DroppedItem, MiningTarget, PROTOCOL_VERSION,
+    Pause, PlaceBlock, TimeSync,
+};
 
 use super::harness::Harness;
 
@@ -69,6 +72,43 @@ fn support_drops_attached_blocks() {
                 && d.stack.count == 3));
         }
     }
+}
+
+/// Loading continues behind a pause, and must not lose what it detaches.
+#[test]
+fn torch_dropped_by_a_paused_load_survives() {
+    let mut h = Harness::connected(1);
+    h.server
+        .world_mut()
+        .resource_mut::<voxelith_server::ServerConfig>()
+        .pausable = true;
+    let mut pos = Harness::target(h.spawn);
+    pos.0.y = SEA_LEVEL;
+    let now = GameTime::NEW_WORLD.total_hours;
+    let floor = BlockPos(pos.0 - IVec3::Y);
+    h.seed_cell(
+        pos,
+        "base:torch",
+        Some(FireState::Torch { hours_left: 48. }),
+        now,
+    );
+    h.seed_cell(BlockPos(pos.0 + 3 * IVec3::Y), "base:planks", None, now);
+    h.seed_cell(floor, "base:lake-ice", None, now);
+    h.hello(0, PROTOCOL_VERSION);
+    h.pump(1);
+    h.send(0, Pause(true));
+    h.pump(3);
+    assert!(h.received::<TimeSync>(0).last().unwrap().paused);
+    h.pump_until(|h| !h.drops().is_empty(), 300);
+    // The spawn request expires within two updates.
+    h.pump(5);
+    let world = h.server.world_mut();
+    let stacks: Vec<_> = world
+        .query::<&DroppedItem>()
+        .iter(world)
+        .map(|drop| drop.stack.item)
+        .collect();
+    assert_eq!(stacks, [h.content.items.id("base:torch").unwrap()]);
 }
 
 /// A live hourly thaw and a thaw during publication both cross the same chunk seam.

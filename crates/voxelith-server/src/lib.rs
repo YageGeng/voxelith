@@ -104,7 +104,7 @@ impl Plugin for ServerPlugin {
                     ColumnLoader::poll,
                     Interest::plan.pipe(ChunkMap::unload),
                     (
-                        // Match the client's batch-before-edit order for same-tick writes.
+                        // Clients replay changes in this order, so edits follow the season.
                         environment::Environment::hourly,
                         PlayerInventory::receive,
                         HeldUse::eat,
@@ -113,8 +113,11 @@ impl Plugin for ServerPlugin {
                         interact::Interactions::receive,
                         Mining::receive,
                         Mining::tick,
+                    ).chain().in_set(Gameplay),
+                    // Loading while paused can also detach blocks, and the messages expire.
+                    ItemBody::spawn,
+                    (
                         // Flush spawns, expired items and merged donors before pickup.
-                        ItemBody::spawn,
                         items::ItemSimulation::simulate,
                         ItemBody::pickup,
                         // Consume stale actions while still dead, then snap and publish once.
@@ -127,9 +130,11 @@ impl Plugin for ServerPlugin {
                     Interest::send,
                     // Tick the timer only during gameplay and coalesce coincident saves.
                     save::SaveQueue::autosave.run_if(WorldClock::running.and_then(
-                        on_timer(Self::AUTOSAVE).or_else(WorldClock::suspending),
+                        on_timer(Self::AUTOSAVE)
+                            .or_else(WorldClock::suspending)
+                            .or_else(save::SaveQueue::requested),
                     )),
-                    // Finish outstanding writes and dispatch evictions even while paused.
+                    // Finish outstanding writes even while paused.
                     save::SaveQueue::update,
                     WorldClock::suspend.run_if(WorldClock::suspending),
                 ).chain(),

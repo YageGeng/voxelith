@@ -7,7 +7,8 @@ use std::{
 };
 
 use bevy::{
-    math::DVec3, prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy,
+    ecs::system::SystemParam, math::DVec3, prelude::*,
+    state::app::StatesPlugin, time::TimeUpdateStrategy,
 };
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
@@ -24,7 +25,7 @@ use voxelith_worldgen::{Generator, WorldGenConfig};
 
 /// Retain the complete message history across Bevy's message cleanup.
 #[derive(Resource)]
-pub struct Inbox<T: Message>(pub Vec<T>);
+pub struct Inbox<T: Send + Sync + 'static>(pub Vec<T>);
 
 impl<T: Message + Clone> Inbox<T> {
     /// Record packets on the receiving app, including the last rejection.
@@ -39,6 +40,45 @@ impl<T: Message + Clone> Inbox<T> {
     fn install(app: &mut App) {
         app.insert_resource(Self(Vec::new()))
             .add_systems(Update, Self::record);
+    }
+}
+
+/// Every terrain change by kind, for tests that do not check the order.
+#[derive(SystemParam)]
+struct TerrainInboxes<'w> {
+    climates: ResMut<'w, Inbox<ColumnClimate>>,
+    data: ResMut<'w, Inbox<ChunkData>>,
+    unloads: ResMut<'w, Inbox<ChunkUnload>>,
+    batches: ResMut<'w, Inbox<BlockBatch>>,
+    edits: ResMut<'w, Inbox<BlockChanged>>,
+}
+
+impl TerrainInboxes<'_> {
+    /// Keep both the combined history and one history per kind.
+    fn install(app: &mut App) {
+        Inbox::<TerrainEvent>::install(app);
+        app.insert_resource(Inbox::<ColumnClimate>(Vec::new()))
+            .insert_resource(Inbox::<ChunkData>(Vec::new()))
+            .insert_resource(Inbox::<ChunkUnload>(Vec::new()))
+            .insert_resource(Inbox::<BlockBatch>(Vec::new()))
+            .insert_resource(Inbox::<BlockChanged>(Vec::new()))
+            .add_systems(Update, Self::sort);
+    }
+
+    /// Unpack each event exactly as a client would receive it.
+    fn sort(
+        mut events: MessageReader<'_, '_, TerrainEvent>,
+        mut inboxes: TerrainInboxes<'_>,
+    ) {
+        for event in events.read().cloned() {
+            match event {
+                TerrainEvent::Climate(m) => inboxes.climates.0.push(m),
+                TerrainEvent::Data(m) => inboxes.data.0.push(m),
+                TerrainEvent::Unload(m) => inboxes.unloads.0.push(m),
+                TerrainEvent::Batch(m) => inboxes.batches.0.push(m),
+                TerrainEvent::Edit(m) => inboxes.edits.0.push(m),
+            }
+        }
     }
 }
 
@@ -149,14 +189,13 @@ impl Harness {
     }
 
     /// Set a known starting cell without registering a player edit or dirtying the chunk.
+    ///
+    /// Use `ChunkMap::set_block` once the simulation tracks the cell.
     pub fn stamp(&mut self, pos: BlockPos, block: BlockId) {
-        self.server
-            .world_mut()
-            .resource_mut::<ChunkMap>()
-            .0
-            .get_mut(&pos.chunk())
-            .expect("loaded fixture chunk")
-            .set_environment(pos.local(), block);
+        let mut chunks = self.server.world_mut().resource_mut::<ChunkMap>();
+        let chunk = chunks.0.get_mut(&pos.chunk()).expect("loaded chunk");
+        assert!(!chunk.fires.contains_key(&pos.local()), "burning {pos:?}");
+        chunk.set_environment(pos.local(), block);
     }
 
     /// Resolve a test client by name so entity ordering never picks another owner.
@@ -231,12 +270,7 @@ impl Harness {
         Inbox::<TimeSync>::install(&mut app);
         // Collect every confirmation to detect redundant replies in a tick.
         Inbox::<ViewDistanceConfirmed>::install(&mut app);
-        Inbox::<ColumnClimate>::install(&mut app);
-        Inbox::<ChunkData>::install(&mut app);
-        Inbox::<ChunkUnload>::install(&mut app);
-        // Observe actual serialized environmental deltas.
-        Inbox::<BlockBatch>::install(&mut app);
-        Inbox::<BlockChanged>::install(&mut app);
+        TerrainInboxes::install(&mut app);
         Inbox::<Correction>::install(&mut app);
         // Record hit feedback separately on each connected client.
         Inbox::<Hurt>::install(&mut app);
@@ -332,6 +366,16 @@ impl Harness {
         self.pump(2);
     }
 
+    /// Place the only player without walking there or checking collisions.
+    pub fn move_player(&mut self, position: DVec3) {
+        let world = self.server.world_mut();
+        world
+            .query::<&mut PlayerPose>()
+            .single_mut(world)
+            .expect("single active player")
+            .position = position;
+    }
+
     /// Move the authoritative pose beyond the retention ring, then return to reload.
     pub fn round_trip(&mut self) {
         // Isolate interest changes from travel over hills and through trees.
@@ -343,12 +387,7 @@ impl Harness {
             .filter(|c| c.pos == target)
             .count();
         for offset in [3 * CHUNK_SIZE, 0] {
-            let world = self.server.world_mut();
-            world
-                .query::<&mut PlayerPose>()
-                .single_mut(world)
-                .expect("single active player")
-                .position = self.spawn + DVec3::Z * f64::from(offset);
+            self.move_player(self.spawn + DVec3::Z * f64::from(offset));
             self.pump(2);
             if offset != 0 {
                 // Every sibling must leave memory before comparing regenerated layers.
@@ -369,7 +408,7 @@ impl Harness {
     }
 
     /// Read all messages delivered to a particular client.
-    pub fn received<T: Message>(&self, client: usize) -> &[T] {
+    pub fn received<T: Send + Sync + 'static>(&self, client: usize) -> &[T] {
         &self
             .clients
             .get(client)
