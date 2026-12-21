@@ -116,7 +116,12 @@ impl SkyLight {
     /// Re-light after block changes that were already written to `blocks`; `previous` is the old ID.
     pub fn edit(&mut self, cells: &[(BlockPos, BlockId)], blocks: &impl BlockSource) -> LightChanges;
     /// Remove a column and the light that flowed out of it into lit neighbours.
-    pub fn unload_column(&mut self, column: IVec2, blocks: &impl BlockSource) -> LightChanges;
+    /// Meshes keep the seam they were built with, so no changes are reported.
+    pub fn unload_column(&mut self, column: IVec2, blocks: &impl BlockSource);
+    /// Workers light a copied region, then the owner merges it back.
+    pub fn region(&self, columns: impl IntoIterator<Item = IVec2>) -> Self;
+    pub fn detach(&mut self, column: IVec2) -> Option<Self>;
+    pub fn merge(&mut self, region: Self);
     pub fn chunk(&self, pos: ChunkPos) -> Option<&Arc<ChunkLight>>;
     pub fn is_lit(&self, column: IVec2) -> bool;
 }
@@ -140,7 +145,9 @@ pub struct LightChanges { pub chunks: HashSet<ChunkPos> }
 ### 2.5 客户端接入
 
 - `ClientChunks` 收到一列的全部 12 层后，把该列标记为可点亮。
-- 每帧最多点亮 4 列，或累计耗时达到 1 ms 就停止，以先到者为准（2026-12-20 由 4 ms 下调，减少快速移动时的卡顿）。
+- **后台点亮**（2026-12-20，取代原来“每帧最多 4 列或 4 ms”的主线程预算）：新列每批最多 8 列，在工作线程上点亮，同一时间只有一个任务。任务只持有这些列及其周围一圈的方块和光照快照，完成后由主线程合并。
+- **卸载和快照替换**：主线程只把该列的光照摘下，立即视为未点亮；从相邻列撤回光照由下一个后台任务完成，并且先于新列点亮。
+- **冲突**：玩家编辑仍在主线程同步处理。如果编辑、卸载或替换的是任务中的列，或者是任务中某列两列范围内的已点亮列，就作废该任务，把它的列放回队首重算。
 - T6 留下的统一逐格入口同时处理 `BlockChanged` 和 `BlockBatch`。写入方块后，调用一次 `SkyLight::edit`，同一帧内的改动合并成一次调用。
 - `LightChanges.chunks` 交给 `MeshQueue::invalidate`。列卸载时例外（2026-12-20）：相邻列保留原网格，不重建，等该列再次到达并点亮时再更新。
 - **网格预算**（2026-12-20）：初始加载完成后，每帧最多提交 64 个网格任务、发布 32 个网格，离玩家近的优先，单纯的季节重新上色排在最后。

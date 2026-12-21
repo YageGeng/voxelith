@@ -4,21 +4,20 @@ use voxelith_client::{ClientChunks, ClientLight};
 use voxelith_core::{BlockId, ChunkPos, ChunkStorage, LocalIndex};
 use voxelith_protocol::ChunkData;
 
-/// Already published terrain must relight ahead of a full frame of arrivals.
+/// Already published terrain must relight ahead of a full batch of arrivals.
 #[test]
 fn replacement_precedes_new_columns() {
     let mut mirror = Harness::new();
     let center = ChunkPos(IVec3::ZERO);
     mirror.block(center, BlockId(1));
     mirror.wait_for_terrain(|_| true);
-    for x in 4..8 {
+    for x in 4..13 {
         mirror.block(ChunkPos(IVec3::X * x), BlockId(1));
     }
     mirror.block(center, BlockId(2));
-    mirror.0.update();
+    mirror.light(IVec2::ZERO);
     let levels = mirror.0.world().resource::<ClientLight>().levels();
-    assert!(levels.is_lit(IVec2::ZERO));
-    assert!(!levels.is_lit(IVec2::X * 7));
+    assert!(!levels.is_lit(IVec2::X * 12));
 }
 
 /// Replacing a solid roof must leave the same field as a fresh open column.
@@ -48,7 +47,7 @@ fn resent_chunk_relights_column() {
         pos: roof,
         storage: ChunkStorage::Uniform(BlockId::AIR).into(),
     });
-    mirror.0.update();
+    mirror.light(IVec2::ZERO);
     let world = mirror.0.world();
     let mut fresh =
         voxelith_light::WorldLight::new((&Harness::layers()).into());

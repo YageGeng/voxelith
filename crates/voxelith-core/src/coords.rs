@@ -155,6 +155,12 @@ impl ChunkPos {
         (0..CHUNK_LAYERS).map(move |y| Self(IVec3::new(column.x, y, column.y)))
     }
 
+    /// Visit a column and the eight columns around it.
+    pub fn column_neighborhood(column: IVec2) -> impl Iterator<Item = IVec2> {
+        (-1..=1)
+            .flat_map(move |z| (-1..=1).map(move |x| column + IVec2::new(x, z)))
+    }
+
     /// Return the world position of the chunk's lowest-coordinate cell.
     #[inline]
     pub fn origin(self) -> BlockPos {

@@ -469,7 +469,7 @@ mod tests {
             .query_filtered::<(Entity, &ItemMesh, &Transform), With<RackItem>>(
             );
         session.block(ChunkPos(IVec3::ZERO), lit);
-        session.0.update();
+        session.light(IVec2::ZERO);
         assert!(items.iter(session.0.world()).next().is_none());
         session.0.world_mut().get_mut::<FirePit>(pit).unwrap().rack =
             Some((raw, 30));

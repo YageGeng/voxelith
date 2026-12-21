@@ -6,10 +6,13 @@ use bevy::{
     time::TimeUpdateStrategy,
     window::CursorOptions,
 };
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 use voxelith_client::{
-    ClientChunks, ClientSchedule, ClientSession, GameplayPlugin, SessionPlugin,
-    Settings, SettingsPlugin, SkyCyclePlugin, TerrainMaterial,
+    ClientChunks, ClientLight, ClientSchedule, ClientSession, GameplayPlugin,
+    SessionPlugin, Settings, SettingsPlugin, SkyCyclePlugin, TerrainMaterial,
 };
 use voxelith_climate::{CalendarConfig, GameTime, Latitude};
 use voxelith_core::{
@@ -248,5 +251,19 @@ impl Harness {
             pos,
             storage: storage.into(),
         });
+    }
+
+    /// Update until a worker has lit a column, then stop in that same frame.
+    pub(crate) fn light(&mut self, column: IVec2) {
+        let start = Instant::now();
+        loop {
+            self.0.update();
+            let light = self.0.world().resource::<ClientLight>();
+            if light.levels().is_lit(column) {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::yield_now();
+        }
     }
 }

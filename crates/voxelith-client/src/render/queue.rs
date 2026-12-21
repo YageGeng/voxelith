@@ -9,7 +9,7 @@ use crate::{
 };
 use bevy::{
     ecs::system::SystemParam,
-    platform::collections::{HashMap, HashSet, hash_map::Entry},
+    platform::collections::{HashMap, HashSet},
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
@@ -123,8 +123,6 @@ pub(super) struct MeshPublisher<'w, 's> {
     commands: Commands<'w, 's>,
     terrain: Res<'w, Terrain>,
     origin: Res<'w, RenderOrigin>,
-    // Work closest to the eye goes first, so streaming cannot delay an edit.
-    motion: Res<'w, Motion>,
     meshes: ResMut<'w, Assets<Mesh>>,
 }
 
@@ -254,7 +252,7 @@ impl MeshQueue {
     pub(super) fn update(
         mut changes: ResMut<'_, ChunkChanges>,
         chunks: Res<'_, ClientChunks>,
-        light: Res<'_, ClientLight>,
+        (light, motion): (Res<'_, ClientLight>, Res<'_, Motion>),
         mut queue: ResMut<'_, Self>,
         mut season: MeshClimate<'_>,
         mut publisher: MeshPublisher<'_, '_>,
@@ -283,8 +281,8 @@ impl MeshQueue {
         } else {
             (Self::SUBMIT_BUDGET, Self::PUBLISH_BUDGET)
         };
-        let eye =
-            BlockPos(publisher.motion.pose.eye().floor().as_ivec3()).chunk();
+        // Closest to the eye first, so streaming cannot delay an edit.
+        let eye = BlockPos(motion.pose.eye().floor().as_ivec3()).chunk();
         let mut order: Vec<_> = pending
             .iter()
             .map(|(&pos, job)| {
@@ -292,13 +290,17 @@ impl MeshQueue {
             })
             .collect();
         order.sort_unstable_by_key(|&(tint, distance, _)| (tint, distance));
-        let mut advance = |pos: ChunkPos, job: &mut PendingMesh| {
+        for (_, _, pos) in order {
+            let Some(job) = pending.get_mut(&pos) else {
+                continue;
+            };
             // Drop stale workers as well as new requests. Lighting a column
             // invalidates all of its layers again when they become meshable.
-            if !light.levels.is_lit(pos.0.xz()) {
-                return false;
-            }
             let column = pos.0.xz();
+            if !light.levels.is_lit(column) {
+                pending.remove(&pos);
+                continue;
+            }
             let ready = readiness
                 .entry(column)
                 .or_insert_with(|| light.column_ready(&chunks, column));
@@ -306,11 +308,11 @@ impl MeshQueue {
                 // Keep the request in case a waiting neighbour loses a layer
                 // before lighting and therefore never emits LightChanges.
                 job.task = None;
-                return true;
+                continue;
             }
             // Leave finished work in its task until a later frame can upload it.
             if publishes == 0 && job.task.is_some() {
-                return true;
+                continue;
             }
             let Some(data) = job.poll(&mut season, pos, midpoint) else {
                 // Charge actual submissions, including rescheduled stale workers.
@@ -324,8 +326,12 @@ impl MeshQueue {
                         season.tints(pos, midpoint),
                     );
                 }
-                return true;
+                continue;
             };
+            // A subsequent edit promotes this queued recolor to immediate geometry.
+            if !job.tint_only {
+                pending.remove(&pos);
+            }
             // Replace membership even when an edit removed the last tinted face.
             if data.tinted() {
                 tinted.insert(pos);
@@ -334,15 +340,6 @@ impl MeshQueue {
             }
             publishes -= 1;
             publisher.publish(entities, pos, data);
-            // A subsequent edit promotes this queued recolor to immediate geometry.
-            job.tint_only
-        };
-        for (_, _, pos) in order {
-            if let Entry::Occupied(mut job) = pending.entry(pos)
-                && !advance(pos, job.get_mut())
-            {
-                job.remove();
-            }
         }
         if pending.is_empty()
             && initial_count.is_some_and(|n| chunks.0.len() >= n)
@@ -402,7 +399,10 @@ mod tests {
             let start = Instant::now();
             loop {
                 self.0.update();
-                if self.0.world().resource::<MeshQueue>().pending.is_empty() {
+                let world = self.0.world();
+                if world.resource::<ClientLight>().idle()
+                    && world.resource::<MeshQueue>().pending.is_empty()
+                {
                     return;
                 }
                 assert!(start.elapsed() < Duration::from_secs(5));
@@ -524,7 +524,8 @@ mod tests {
         let mut mirror = Harness::new();
         let pos = ChunkPos(IVec3::ZERO);
         mirror.block(pos, BlockId(2));
-        mirror.0.update();
+        // Submit the first job before its tints arrive.
+        mirror.light(pos.0.xz());
         mirror.send_climate(pos.0.xz());
         // Stop on the first publication, before the next frame can submit a retint.
         let start = Instant::now();
@@ -543,6 +544,7 @@ mod tests {
         // Water has no tint mask, while the rock fixture tints its top face.
         mirror.block(pos, BlockId(3));
         mirror.0.update();
+        mirror.light(pos.0.xz());
         let queue = mirror.0.world().resource::<MeshQueue>();
         assert!(!queue.pending[&pos].tint_only);
         assert!(queue.pending[&pos].task.is_some());

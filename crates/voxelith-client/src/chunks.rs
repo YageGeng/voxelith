@@ -258,11 +258,7 @@ impl ChunkMessages<'_, '_> {
             self.chunks.0.insert(pos, data.storage);
             self.columns.insert(column);
             if self.chunks.complete(column) {
-                self.light.queue_column(
-                    column,
-                    &self.chunks,
-                    &mut self.updates,
-                );
+                self.light.queue_column(column);
             }
         }
         for column in self.columns.drain() {
@@ -341,7 +337,7 @@ impl ChunkMessages<'_, '_> {
             if self.chunks.0.contains_key(&unload.pos)
                 && self.chunks.complete(column)
             {
-                self.light.unload_column(column, &self.chunks);
+                self.light.unload_column(column);
             }
             self.chunks.0.remove(&unload.pos);
             self.climate
@@ -422,10 +418,11 @@ mod tests {
         mirror.0.update();
         let world = mirror.0.world();
         assert!(!world.contains_resource::<MeshQueue>());
-        assert!(world.resource::<ClientLight>().levels.is_lit(IVec2::ZERO));
         let changes = world.resource::<ChunkChanges>();
-        assert!(changes.dirty.contains(&pos));
         assert!(changes.retint.contains(&IVec2::ZERO));
+        mirror.light(IVec2::ZERO);
+        let changes = mirror.0.world().resource::<ChunkChanges>();
+        assert!(changes.dirty.contains(&pos));
 
         mirror.0.world_mut().write_message(ChunkUnload { pos });
         mirror.0.update();

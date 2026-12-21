@@ -1,11 +1,13 @@
-use std::{
-    collections::VecDeque,
-    time::{Duration, Instant},
-};
+use std::{collections::VecDeque, sync::Arc};
 
-use bevy::prelude::*;
+use bevy::{
+    platform::collections::HashSet,
+    prelude::*,
+    tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
+};
+use typed_builder::TypedBuilder;
 use voxelith_core::{BlockId, BlockPos, ChunkPos, ChunkStorage};
-use voxelith_light::{BlockSource, WorldLight};
+use voxelith_light::{BlockSource, LightChanges, WorldLight};
 
 use crate::{
     ClientContent,
@@ -19,20 +21,82 @@ impl BlockSource for ClientChunks {
     }
 }
 
+/// Relight on a worker from immutable copies of the affected surroundings.
+///
+/// Public only because the derived builder of `ClientLight` names it.
+pub struct LightJob {
+    detached: Vec<(IVec2, WorldLight)>,
+    columns: Vec<IVec2>,
+    task: Task<(WorldLight, LightChanges)>,
+}
+
+impl LightJob {
+    /// Batch columns so that throughput does not depend on the frame rate.
+    const COLUMNS: usize = 8;
+
+    /// Snapshot both inputs now, so later frames can keep changing the mirror.
+    fn spawn(
+        detached: Vec<(IVec2, WorldLight)>,
+        columns: Vec<IVec2>,
+        levels: &WorldLight,
+        chunks: &ClientChunks,
+    ) -> Self {
+        // Streamed rows overlap heavily, so visit each surrounding column once.
+        let surroundings: HashSet<_> = detached
+            .iter()
+            .map(|(column, _)| column)
+            .chain(&columns)
+            .flat_map(|&column| ChunkPos::column_neighborhood(column))
+            .collect();
+        let mut region = levels.region(surroundings.iter().copied());
+        let blocks = ClientChunks(
+            surroundings
+                .into_iter()
+                .flat_map(ChunkPos::column_layers)
+                .filter_map(|pos| Some((pos, Arc::clone(chunks.0.get(&pos)?))))
+                .collect(),
+        );
+        let (departed, arrived) = (detached.clone(), columns.clone());
+        let task = AsyncComputeTaskPool::get().spawn(async move {
+            let mut changes = LightChanges::default();
+            for (column, light) in departed {
+                region.merge(light);
+                region.unload_column(column, &blocks);
+            }
+            for column in arrived {
+                changes
+                    .chunks
+                    .extend(region.light_column(column, &blocks).chunks);
+            }
+            (region, changes)
+        });
+        Self {
+            detached,
+            columns,
+            task,
+        }
+    }
+}
+
 /// Keep incoming columns in stream order and batch edits across both message types.
-#[derive(Resource)]
+#[derive(Resource, TypedBuilder)]
+#[builder(builder_method(vis = ""), builder_type(vis = ""))]
 pub struct ClientLight {
     // One world tracks both sky and block levels for the pending column queue.
     pub(crate) levels: WorldLight,
+    #[builder(default)]
     ready: VecDeque<IVec2>,
+    // Neighbours still hold light from these columns until a job withdraws it.
+    #[builder(default)]
+    detached: Vec<(IVec2, WorldLight)>,
+    #[builder(default)]
     edits: Vec<(BlockPos, BlockId)>,
+    // One job at a time, because neighbouring columns write to each other.
+    #[builder(default)]
+    job: Option<LightJob>,
 }
 
 impl ClientLight {
-    const COLUMN_BUDGET: usize = 4;
-    // A column takes 1-2 ms, so streaming usually lights one per frame.
-    const TIME_BUDGET: Duration = Duration::from_millis(1);
-
     /// Cache both item light levels in one byte, with open sky for pending columns.
     pub(crate) fn sample(&self, cell: BlockPos) -> u8 {
         self.levels.chunk(cell.chunk()).map_or(15, |chunk| {
@@ -51,11 +115,11 @@ impl ClientLight {
         mut commands: Commands<'_, '_>,
         content: Res<'_, ClientContent>,
     ) {
-        commands.insert_resource(Self {
-            levels: WorldLight::new((&content.0.blocks).into()),
-            ready: VecDeque::new(),
-            edits: Vec::new(),
-        });
+        commands.insert_resource(
+            Self::builder()
+                .levels(WorldLight::new((&content.0.blocks).into()))
+                .build(),
+        );
     }
 
     /// Delay a lit column only while a complete neighbour awaits its first light.
@@ -64,51 +128,66 @@ impl ClientLight {
         chunks: &ClientChunks,
         column: IVec2,
     ) -> bool {
-        (-1..=1).all(|z| {
-            (-1..=1).all(|x| {
-                let neighbour = column + IVec2::new(x, z);
-                self.levels().is_lit(neighbour) || !chunks.complete(neighbour)
-            })
+        ChunkPos::column_neighborhood(column).all(|neighbour| {
+            self.levels.is_lit(neighbour) || !chunks.complete(neighbour)
         })
     }
 
-    /// Prioritize replacement snapshots so published terrain regains light promptly.
-    pub(crate) fn queue_column(
-        &mut self,
-        column: IVec2,
-        chunks: &ClientChunks,
-        updates: &mut ChunkChanges,
-    ) {
-        // Withdrawal uses the old light boundary and reads only surviving
-        // neighbours. The engine returns no changes for an unlit arrival.
-        let changes = self.levels.unload_column(column, chunks);
-        if changes.chunks.is_empty() {
-            // Duplicate arrivals are cheap no-ops when light_column runs.
-            self.ready.push_back(column);
-        } else {
-            updates.dirty.extend(changes.chunks);
-            self.ready.push_front(column);
+    /// Requeue the running job if a change to this column makes its copies stale.
+    fn interrupt(&mut self, column: IVec2) {
+        let lit = self.levels.is_lit(column);
+        // A change to a lit column spreads one column out, and so does the job.
+        if let Some(job) = self.job.take_if(|job| {
+            let departed = job.detached.iter().map(|(column, _)| column);
+            job.columns.iter().chain(departed).any(|&target| {
+                target == column
+                    || lit && target.chebyshev_distance(column) <= 2
+            })
+        }) {
+            tracing::debug!(
+                "relighting {} columns after a change at {column}",
+                job.columns.len() + job.detached.len()
+            );
+            self.detached.splice(0..0, job.detached);
+            for column in job.columns.into_iter().rev() {
+                self.ready.push_front(column);
+            }
         }
+    }
+
+    /// Prioritize replacement snapshots so published terrain regains light promptly.
+    pub(crate) fn queue_column(&mut self, column: IVec2) {
+        if self.detach(column) {
+            self.ready.push_front(column);
+        } else {
+            // Duplicate arrivals are dropped when the next job starts.
+            self.ready.push_back(column);
+        }
+    }
+
+    /// Mark a column unlit now and leave its neighbours to the next job.
+    fn detach(&mut self, column: IVec2) -> bool {
+        self.interrupt(column);
+        let Some(light) = self.levels.detach(column) else {
+            return false;
+        };
+        self.detached.push((column, light));
+        true
     }
 
     /// Retain the pre-write ID so the engine can remove old light paths.
     pub(crate) fn record_edit(&mut self, pos: BlockPos, previous: BlockId) {
+        self.interrupt(pos.chunk().0.xz());
         self.edits.push((pos, previous));
     }
 
     /// Cancel queued arrivals and withdraw light when the first layer departs.
-    pub(crate) fn unload_column(
-        &mut self,
-        column: IVec2,
-        chunks: &ClientChunks,
-    ) {
+    pub(crate) fn unload_column(&mut self, column: IVec2) {
+        self.detach(column);
         self.ready.retain(|&queued| queued != column);
-        // Neighbours keep their meshes, which still show the correct seam.
-        // The column's next arrival invalidates all of them.
-        self.levels.unload_column(column, chunks);
     }
 
-    /// Repair existing columns first, then start new columns while both budgets allow.
+    /// Merge the finished job, repair edited columns, then start the next job.
     pub(crate) fn update(
         mut light: ResMut<'_, Self>,
         chunks: Res<'_, ClientChunks>,
@@ -117,8 +196,18 @@ impl ClientLight {
         let Self {
             levels,
             ready,
+            detached,
             edits,
+            job,
         } = &mut *light;
+        // Conflicting changes have already withdrawn the job, so its region is current.
+        if let Some((region, changes)) =
+            job.as_mut().and_then(|job| check_ready(&mut job.task))
+        {
+            *job = None;
+            levels.merge(region);
+            updates.dirty.extend(changes.chunks);
+        }
         if !edits.is_empty() {
             let mut changes = levels.edit(edits, &*chunks);
             // AO and geometry can change even if the opacity and light stay identical.
@@ -128,18 +217,23 @@ impl ClientLight {
             updates.dirty.extend(changes.chunks);
         }
 
-        // Each column is atomic. Check elapsed time before starting the next one.
-        let start = Instant::now();
-        for _ in 0..Self::COLUMN_BUDGET {
-            if start.elapsed() >= Self::TIME_BUDGET {
-                break;
+        if job.is_none() {
+            let mut columns = Vec::with_capacity(LightJob::COLUMNS);
+            while columns.len() < LightJob::COLUMNS
+                && let Some(column) = ready.pop_front()
+            {
+                if !levels.is_lit(column)
+                    && !columns.contains(&column)
+                    && chunks.complete(column)
+                {
+                    columns.push(column);
+                }
             }
-            let Some(column) = ready.pop_front() else {
-                break;
-            };
-            updates
-                .dirty
-                .extend(levels.light_column(column, &*chunks).chunks);
+            if !columns.is_empty() || !detached.is_empty() {
+                let detached = std::mem::take(detached);
+                *job =
+                    Some(LightJob::spawn(detached, columns, levels, &chunks));
+            }
         }
     }
 }
@@ -150,6 +244,22 @@ mod tests {
     use crate::{render::MeshQueue, tests::Harness};
     use voxelith_core::{LocalIndex, RenderLayer};
     use voxelith_protocol::{BlockChanged, ChunkData, ChunkUnload};
+
+    impl ClientLight {
+        /// Check that no column is waiting for or undergoing its first lighting.
+        pub(crate) fn idle(&self) -> bool {
+            self.ready.is_empty()
+                && self.detached.is_empty()
+                && self.job.is_none()
+        }
+
+        /// Replace the running job with one that never finishes.
+        fn stall(&mut self) {
+            let job = self.job.as_mut().expect("running job");
+            job.task =
+                AsyncComputeTaskPool::get().spawn(std::future::pending());
+        }
+    }
 
     /// An incomplete column cannot start jobs even when a border edit requests one.
     #[test]
@@ -170,32 +280,30 @@ mod tests {
             pos: missing,
             storage: ChunkStorage::Uniform(BlockId::AIR).into(),
         });
-        mirror.0.update();
+        mirror.light(IVec2::ZERO);
         let world = mirror.0.world();
-        assert!(world.resource::<ClientLight>().levels.is_lit(IVec2::ZERO));
         let queue = world.resource::<MeshQueue>();
         for pos in ChunkPos::column_layers(IVec2::ZERO) {
             assert!(queue.job(pos).unwrap().1);
         }
     }
 
-    /// A complete diagonal waits behind the frame budget, but a partial side cannot block.
+    /// A complete diagonal waits behind the first batch, but a partial side cannot block.
     #[test]
     fn chunk_waits_for_complete_unlit_neighbour() {
         let mut mirror = Harness::new();
         let center = ChunkPos(IVec3::ZERO);
         let diagonal = ChunkPos(IVec3::new(1, 0, 1));
         mirror.block(center, BlockId(1));
-        // Fill the rest of the four-column budget away from the center.
-        for x in 4..7 {
+        // Fill the rest of the first batch away from the center.
+        for x in 4..3 + LightJob::COLUMNS as i32 {
             mirror.block(ChunkPos(IVec3::X * x), BlockId(1));
         }
         mirror.block(diagonal, BlockId(1));
         mirror.fill_air_except(ChunkPos(IVec3::NEG_X));
-        mirror.0.update();
+        mirror.light(IVec2::ZERO);
         let world = mirror.0.world();
         let levels = &world.resource::<ClientLight>().levels;
-        assert!(levels.is_lit(IVec2::ZERO));
         assert!(!levels.is_lit(diagonal.0.xz()));
         assert!(world.resource::<MeshQueue>().job(center) == Some((1, false)));
         mirror.settle();
@@ -222,11 +330,13 @@ mod tests {
         let center = ChunkPos(IVec3::ZERO);
         let east = ChunkPos(IVec3::X);
         mirror.block(center, BlockId(1));
-        for x in 4..7 {
+        for x in 4..3 + LightJob::COLUMNS as i32 {
             mirror.block(ChunkPos(IVec3::X * x), BlockId(1));
         }
         mirror.block(east, BlockId(1));
-        mirror.0.update();
+        mirror.light(IVec2::ZERO);
+        // The second batch holds the eastern column until the unload cancels it.
+        mirror.0.world_mut().resource_mut::<ClientLight>().stall();
         assert!(
             mirror.0.world().resource::<MeshQueue>().job(center)
                 == Some((1, false))
@@ -239,6 +349,44 @@ mod tests {
         let world = mirror.0.world();
         assert!(!world.resource::<ClientLight>().levels.is_lit(IVec2::X));
         assert!(world.resource::<MeshQueue>().job(center).unwrap().1);
+    }
+
+    /// An edit beside a running job restarts it with the current blocks and light.
+    #[test]
+    fn edit_beside_running_job_relights_column() {
+        let mut mirror = Harness::new();
+        let center = ChunkPos(IVec3::ZERO);
+        // Seal the center so that its only light crosses the eastern border.
+        let roof = ChunkPos(IVec3::Y * 5);
+        mirror.fill_air_except(roof);
+        mirror.0.world_mut().write_message(ChunkData {
+            pos: roof,
+            storage: ChunkStorage::Uniform(BlockId(1)).into(),
+        });
+        mirror.settle();
+        mirror.block(ChunkPos(IVec3::X), BlockId(1));
+        mirror.0.update();
+        mirror.0.world_mut().resource_mut::<ClientLight>().stall();
+        // Stone on the border blocks part of the light the job would send back.
+        for y in 4..9 {
+            mirror.0.world_mut().write_message(BlockChanged {
+                pos: center.block(LocalIndex::new(31, y, 5)),
+                block: BlockId(1),
+            });
+        }
+        mirror.light(IVec2::X);
+        let world = mirror.0.world();
+        let chunks = world.resource::<ClientChunks>();
+        let mut fresh = WorldLight::new((&Harness::layers()).into());
+        fresh.light_column(IVec2::ZERO, chunks);
+        fresh.light_column(IVec2::X, chunks);
+        let levels = &world.resource::<ClientLight>().levels;
+        for pos in [IVec2::ZERO, IVec2::X]
+            .into_iter()
+            .flat_map(ChunkPos::column_layers)
+        {
+            assert_eq!(levels.chunk(pos), fresh.chunk(pos), "{pos:?}");
+        }
     }
 
     /// Cover a shaft two layers above the bottom mesh and inspect its published light.
@@ -349,7 +497,7 @@ mod tests {
             pos: east,
             storage: ChunkStorage::Uniform(BlockId(3)).into(),
         });
-        mirror.0.update();
+        mirror.light(IVec2::X);
         assert!(
             mirror
                 .0

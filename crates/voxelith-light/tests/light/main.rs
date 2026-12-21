@@ -70,7 +70,11 @@ impl World {
     /// Record membership independently of the engine's ready flag.
     fn light(&mut self, sky: &mut WorldLight, col: IVec2) {
         self.lit.insert(col);
-        let changes = sky.light_column(col, self);
+        // Go through a partial copy, as client workers do. The full solvers
+        // below catch anything that lighting needs from outside the copy.
+        let mut region = sky.region(ChunkPos::column_neighborhood(col));
+        let changes = region.light_column(col, self);
+        sky.merge(region);
         for &pos in self.blocks.keys() {
             if (pos.0.xz() - col).abs().max_element() <= 1 {
                 assert!(changes.chunks.contains(&pos));
@@ -426,8 +430,24 @@ fn incremental_matches_full_recompute() {
         match rng.u8(0..5) {
             0 | 1 if !world.lit.contains(&col) => world.light(&mut sky, col),
             0 | 1 => {
+                // An edit may reach the neighbours before the withdrawal does.
+                let detached = sky.detach(col).expect("lit column");
                 world.lit.remove(&col);
-                sky.unload_column(col, &world);
+                let start = col * 32 + IVec2::splat(15);
+                let mut edits = Vec::new();
+                for _ in 0..rng.usize(0..=12) {
+                    let xz = (start
+                        + ivec2(rng.i32(-20..=20), rng.i32(-20..=20)))
+                    .clamp(IVec2::splat(-32), IVec2::splat(63));
+                    let id = BlockId(rng.u16(0..8));
+                    let y = rng.i32(56..=66);
+                    edits.push(world.set(ivec3(xz.x, y, xz.y), id));
+                }
+                sky.edit(&edits, &world);
+                let mut region = sky.region(ChunkPos::column_neighborhood(col));
+                region.merge(detached);
+                region.unload_column(col, &world);
+                sky.merge(region);
             },
             kind => {
                 let count = if kind == 2 { 1 } else { rng.usize(2..=12) };

@@ -173,7 +173,7 @@ fn dropped_item_entity_gets_mesh() {
         .unwrap();
     let pos = voxelith_core::ChunkPos(IVec3::ZERO);
     session.block(pos, torch);
-    session.0.update();
+    session.light(IVec2::ZERO);
     let world = session.0.world();
     let lit = world.get::<Mesh3d>(entity).unwrap();
     assert_ne!(lit.0, mesh.0);

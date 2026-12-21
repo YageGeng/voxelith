@@ -16,7 +16,7 @@ use crate::{BlockSource, ChunkLight, LightChanges, LightTables};
 /// Only complete columns have entries. Layer zero doubles as the ready flag.
 #[derive(Clone)]
 pub struct WorldLight {
-    tables: LightTables,
+    tables: Arc<LightTables>,
     chunks: HashMap<ChunkPos, Arc<ChunkLight>>,
     // Sparse counts keep emitter-free worlds on the sky-only fast path.
     emitters: HashMap<ChunkPos, usize>,
@@ -26,7 +26,7 @@ impl WorldLight {
     /// Start with no lit columns and registry-specific light properties.
     pub fn new(tables: LightTables) -> Self {
         Self {
-            tables,
+            tables: Arc::new(tables),
             chunks: HashMap::new(),
             emitters: HashMap::new(),
         }
@@ -37,15 +37,58 @@ impl WorldLight {
         self.chunks.get(&pos)
     }
 
+    /// Share the tables with a world that has no lit columns yet.
+    fn empty(&self) -> Self {
+        Self {
+            tables: Arc::clone(&self.tables),
+            chunks: HashMap::new(),
+            emitters: HashMap::new(),
+        }
+    }
+
+    /// Take a lit column out without relighting its neighbours.
+    ///
+    /// Merge it back, one column at a time, and unload it to withdraw its light.
+    pub fn detach(&mut self, column: IVec2) -> Option<Self> {
+        if !self.is_lit(column) {
+            return None;
+        }
+        let mut detached = self.empty();
+        for pos in ChunkPos::column_layers(column) {
+            detached.chunks.extend(self.chunks.remove_entry(&pos));
+            detached.emitters.extend(self.emitters.remove_entry(&pos));
+        }
+        Some(detached)
+    }
+
+    /// Copy these columns, sharing their layers until either side writes them.
+    ///
+    /// Lighting or unloading a column needs its whole neighbourhood.
+    pub fn region(&self, columns: impl IntoIterator<Item = IVec2>) -> Self {
+        let mut region = self.empty();
+        for pos in columns.into_iter().flat_map(ChunkPos::column_layers) {
+            if let Some(light) = self.chunks.get(&pos) {
+                region.chunks.insert(pos, Arc::clone(light));
+            }
+            if let Some(&count) = self.emitters.get(&pos) {
+                region.emitters.insert(pos, count);
+            }
+        }
+        region
+    }
+
+    /// Take over a detached column, or a region that did not change here since the copy.
+    pub fn merge(&mut self, region: Self) {
+        self.chunks.extend(region.chunks);
+        self.emitters.extend(region.emitters);
+    }
+
     /// Light travels fewer than 32 steps, so only the surrounding nine columns matter.
     fn nearby_emitters(&self, column: IVec2) -> bool {
         !self.emitters.is_empty()
-            && (-1..=1).any(|z| {
-                (-1..=1).any(|x| {
-                    ChunkPos::column_layers(column + IVec2::new(x, z))
-                        .any(|pos| self.emitters.contains_key(&pos))
-                })
-            })
+            && ChunkPos::column_neighborhood(column)
+                .flat_map(ChunkPos::column_layers)
+                .any(|pos| self.emitters.contains_key(&pos))
     }
 
     /// Check whether a column can be sampled by the mesher.
@@ -68,7 +111,7 @@ impl WorldLight {
         }
         let mut update = Update::builder().world(self).blocks(blocks).build();
         // Arrival already invalidates every possible recipient within 14 steps.
-        update.writes.arrival = true;
+        update.writes.untracked = true;
         update.invalidate_column(column);
         update.seed(column);
         update.light_channel(column, Channel::Sky);
@@ -153,16 +196,14 @@ impl WorldLight {
     }
 
     /// Withdraw light at the old boundary without reading any unloaded blocks.
-    pub fn unload_column(
-        &mut self,
-        column: IVec2,
-        blocks: &impl BlockSource,
-    ) -> LightChanges {
+    ///
+    /// Meshes keep the seam they were built with, so no changes are reported.
+    pub fn unload_column(&mut self, column: IVec2, blocks: &impl BlockSource) {
         if !self.is_lit(column) {
-            return LightChanges::default();
+            return;
         }
         let mut update = Update::builder().world(self).blocks(blocks).build();
-        update.invalidate_column(column);
+        update.writes.untracked = true;
         // Collect both old frontiers before dropping the departing snapshots.
         let block = update.world.nearby_emitters(column);
         let block_removals = if block {
@@ -181,7 +222,7 @@ impl WorldLight {
             update.remove = block_removals;
             update.settle(Channel::Block);
         }
-        update.finish()
+        update.finish();
     }
 }
 
@@ -211,20 +252,20 @@ impl LightTables {
 struct Writes {
     changes: LightChanges,
     dirty: HashSet<ChunkPos>,
-    arrival: bool,
+    untracked: bool,
 }
 
 impl Writes {
     /// Register a writable layer once per cache residency, before changing its cells.
     fn touch(&mut self, own: ChunkPos) {
-        if self.dirty.insert(own) && !self.arrival {
+        if self.dirty.insert(own) && !self.untracked {
             self.changes.chunks.insert(own);
         }
     }
 
     /// Only a border write can affect another chunk's one-cell padding.
     fn record(&mut self, own: ChunkPos, local: LocalIndex) {
-        if self.arrival {
+        if self.untracked {
             return;
         }
         let (x, y, z) = local.xyz();
@@ -325,14 +366,11 @@ impl<B: BlockSource> Update<'_, B> {
 
     /// Refresh all meshes switching between a real column and fallback samples.
     fn invalidate_column(&mut self, column: IVec2) {
-        for z in -1..=1 {
-            for x in -1..=1 {
-                let layers = ChunkPos::column_layers(column + IVec2::new(x, z));
-                self.writes.changes.chunks.extend(
-                    layers.filter(|&pos| self.blocks.chunk(pos).is_some()),
-                );
-            }
-        }
+        self.writes.changes.chunks.extend(
+            ChunkPos::column_neighborhood(column)
+                .flat_map(ChunkPos::column_layers)
+                .filter(|&pos| self.blocks.chunk(pos).is_some()),
+        );
     }
 
     /// Read block data only after establishing membership in a lit column.
