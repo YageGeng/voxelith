@@ -1,7 +1,9 @@
 //! Shared wire protocol and in-process transport for separate Bevy apps.
 
 mod local;
-mod messages;
+mod player;
+mod session;
+mod terrain;
 
 use bevy::prelude::*;
 use bevy_replicon::prelude::*;
@@ -14,7 +16,9 @@ pub use local::{
     LocalServerPlugin,
     LocalTransport,
 };
-pub use messages::*;
+pub use player::*;
+pub use session::*;
+pub use terrain::*;
 
 /// Version 9 sends all terrain changes through one ordered message.
 pub const PROTOCOL_VERSION: u32 = 9;

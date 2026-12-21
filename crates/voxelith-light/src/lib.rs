@@ -1,13 +1,14 @@
 //! Client-side sky and block light independent of the renderer and world generator.
 mod chunk;
-mod engine;
+mod propagate;
+mod world;
 
 use std::collections::HashSet;
 
 use voxelith_core::{BlockRegistry, ChunkPos, ChunkStorage};
 
 pub use chunk::ChunkLight;
-pub use engine::WorldLight;
+pub use world::WorldLight;
 
 /// Registry-indexed attenuation, occlusion and emission, including a zero entry for air.
 #[derive(Clone)]

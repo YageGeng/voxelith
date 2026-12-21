@@ -1,0 +1,151 @@
+//! Player state, the actions a player requests and the server's answers.
+use bevy::{math::DVec3, prelude::*};
+use serde::{Deserialize, Serialize};
+use typed_builder::TypedBuilder;
+use voxelith_core::{
+    Aabb, BlockPos, BlockShape, GameMode, Inventory, InventoryAction,
+};
+
+#[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerName(pub String);
+
+#[derive(Component, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlayerPose {
+    pub position: DVec3,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+// Keep client physics, edit reach and server validation in the same f64 world frame.
+impl PlayerPose {
+    pub const REACH: f64 = 8.;
+    // Infer sprinting from accepted batches using the same cadence and speeds as prediction.
+    pub const MOVEMENT_HZ: f64 = 60.;
+    pub const SPRINT_SPEED: f64 = 8.;
+    pub const WALK_SPEED: f64 = 4.3;
+    pub const GROUND_PROBE: f64 = 0.001;
+    pub const FLY_SPEED: f64 = 10.;
+    pub const MAX_SPEED: f64 = 2. * Self::FLY_SPEED;
+    pub const MOVEMENT_SLACK: f64 = 1.;
+
+    /// Measure to the cell centre in world precision, independent of hit shape.
+    pub fn can_reach(&self, pos: BlockPos) -> bool {
+        let center = pos.0.as_dvec3() + DVec3::splat(0.5);
+        self.eye().distance_squared(center) <= Self::REACH.powi(2)
+    }
+
+    pub const HALF_WIDTH: f64 = 0.3;
+    pub const HEIGHT: f64 = 1.8;
+    pub const EYE_HEIGHT: f64 = 1.62;
+
+    /// Build the collision box at a proposed feet position.
+    pub fn bounds_at(feet: DVec3) -> Aabb {
+        let extent = DVec3::new(Self::HALF_WIDTH, 0., Self::HALF_WIDTH);
+        Aabb {
+            min: feet - extent,
+            max: feet + extent + DVec3::Y * Self::HEIGHT,
+        }
+    }
+
+    /// Apply the same exposed fluid surface to server breathing and client fog.
+    pub fn eye_underwater(&self, is_fluid: impl Fn(BlockPos) -> bool) -> bool {
+        let eye = self.eye();
+        let cell = eye.floor().as_ivec3();
+        // A second fluid cell above fills the gap over the exposed surface.
+        is_fluid(BlockPos(cell))
+            && (eye.y
+                < f64::from(cell.y) + f64::from(BlockShape::FLUID_SURFACE)
+                || is_fluid(BlockPos(cell + IVec3::Y)))
+    }
+
+    /// Locate the origin for targeting and reach checks.
+    pub fn eye(&self) -> DVec3 {
+        self.position + DVec3::Y * Self::EYE_HEIGHT
+    }
+}
+
+/// Carry exactly the pose the server will apply on acceptance.
+#[derive(Message, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlayerMove(pub PlayerPose);
+
+#[derive(Message, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Correction {
+    pub position: DVec3,
+}
+
+/// Share meters and the lethal cause without server-side hazard timers.
+#[derive(
+    Component, Deref, Clone, Copy, Debug, PartialEq, Serialize, Deserialize,
+)]
+pub struct ReplicatedVitals(pub voxelith_core::Vitals);
+
+/// Notify only the hit player, independently of public meter updates.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct Hurt {
+    pub cause: voxelith_core::DamageCause,
+}
+
+/// Request a server-selected spawn only after death.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct Respawn;
+
+/// Request one instant action without predicting the reward or replacement.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct Interact {
+    pub pos: BlockPos,
+    pub slot: u8,
+}
+
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct PlaceBlock {
+    pub pos: BlockPos,
+    /// Capture the predicted hotbar slot because selection travels separately.
+    pub slot: u8,
+}
+
+/// The last target in a tick wins. None cancels the current attempt.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct MiningTarget(pub Option<BlockPos>);
+
+/// Start a held action or release it with None. The last input wins.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct HoldUse(pub Option<Hold>);
+
+/// A targeted hold attempts ignition. Food use has no target.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hold {
+    pub slot: u8,
+    pub target: Option<BlockPos>,
+}
+
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct InventoryRequest {
+    pub seq: u32,
+    pub action: InventoryAction,
+}
+
+/// Sent directly to the owner, including after a rejected prediction.
+#[derive(
+    Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TypedBuilder,
+)]
+pub struct InventorySnapshot {
+    /// Last inventory request applied or rejected by the server.
+    pub ack: u32,
+    pub revision: u32,
+    pub inventory: Inventory,
+    pub mode: GameMode,
+}

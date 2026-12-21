@@ -1,3 +1,4 @@
+//! Spread and withdraw light across the layers touched by one update.
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
@@ -11,231 +12,11 @@ use voxelith_core::{
 };
 
 use crate::chunk::Channel;
-use crate::{BlockSource, ChunkLight, LightChanges, LightTables};
-
-/// Only complete columns have entries. Layer zero doubles as the ready flag.
-#[derive(Clone)]
-pub struct WorldLight {
-    tables: Arc<LightTables>,
-    chunks: HashMap<ChunkPos, Arc<ChunkLight>>,
-    // Sparse counts keep emitter-free worlds on the sky-only fast path.
-    emitters: HashMap<ChunkPos, usize>,
-}
-
-impl WorldLight {
-    /// Start with no lit columns and registry-specific light properties.
-    pub fn new(tables: LightTables) -> Self {
-        Self {
-            tables: Arc::new(tables),
-            chunks: HashMap::new(),
-            emitters: HashMap::new(),
-        }
-    }
-
-    /// Borrow a copy-on-write snapshot for a mesh job.
-    pub fn chunk(&self, pos: ChunkPos) -> Option<&Arc<ChunkLight>> {
-        self.chunks.get(&pos)
-    }
-
-    /// Share the tables with a world that has no lit columns yet.
-    fn empty(&self) -> Self {
-        Self {
-            tables: Arc::clone(&self.tables),
-            chunks: HashMap::new(),
-            emitters: HashMap::new(),
-        }
-    }
-
-    /// Take a lit column out without relighting its neighbours.
-    ///
-    /// Merge it back and unload it to withdraw its light.
-    pub fn detach(&mut self, column: IVec2) -> Option<Self> {
-        if !self.is_lit(column) {
-            return None;
-        }
-        let mut detached = self.empty();
-        for pos in ChunkPos::column_layers(column) {
-            detached.chunks.extend(self.chunks.remove_entry(&pos));
-            detached.emitters.extend(self.emitters.remove_entry(&pos));
-        }
-        Some(detached)
-    }
-
-    /// Copy these columns, sharing their layers until either side writes them.
-    ///
-    /// Lighting or unloading a column needs its whole neighbourhood.
-    pub fn region(&self, columns: impl IntoIterator<Item = IVec2>) -> Self {
-        let mut region = self.empty();
-        for pos in columns.into_iter().flat_map(ChunkPos::column_layers) {
-            if let Some(light) = self.chunks.get(&pos) {
-                region.chunks.insert(pos, Arc::clone(light));
-            }
-            if let Some(&count) = self.emitters.get(&pos) {
-                region.emitters.insert(pos, count);
-            }
-        }
-        region
-    }
-
-    /// Take over a detached column, or a region that did not change here since the copy.
-    pub fn merge(&mut self, region: Self) {
-        self.chunks.extend(region.chunks);
-        self.emitters.extend(region.emitters);
-    }
-
-    /// Light travels fewer than 32 steps, so only the surrounding nine columns matter.
-    fn nearby_emitters(&self, column: IVec2) -> bool {
-        !self.emitters.is_empty()
-            && ChunkPos::column_neighborhood(column)
-                .flat_map(ChunkPos::column_layers)
-                .any(|pos| self.emitters.contains_key(&pos))
-    }
-
-    /// Check whether a column can be sampled by the mesher.
-    pub fn is_lit(&self, column: IVec2) -> bool {
-        self.chunks
-            .contains_key(&ChunkPos(ivec3(column.x, 0, column.y)))
-    }
-
-    /// Seed a complete column, then exchange light with its lit neighbours.
-    pub fn light_column(
-        &mut self,
-        column: IVec2,
-        blocks: &impl BlockSource,
-    ) -> LightChanges {
-        if self.is_lit(column)
-            || ChunkPos::column_layers(column)
-                .any(|pos| blocks.chunk(pos).is_none())
-        {
-            return LightChanges::default();
-        }
-        let mut update = Update::builder().world(self).blocks(blocks).build();
-        // Arrival already invalidates every possible recipient within 14 steps.
-        update.writes.untracked = true;
-        update.invalidate_column(column);
-        update.seed(column);
-        update.light_channel(column, Channel::Sky);
-        // A palette can retain unused entries, so count actual sources before deciding.
-        update.seed_emitters(column);
-        if update.world.nearby_emitters(column) {
-            update.light_channel(column, Channel::Block);
-        }
-        update.finish()
-    }
-
-    /// Relight changed shafts and sources using the final blocks and the first previous ID per cell.
-    pub fn edit(
-        &mut self,
-        cells: &[(BlockPos, BlockId)],
-        blocks: &impl BlockSource,
-    ) -> LightChanges {
-        let mut update = Update::builder().world(self).blocks(blocks).build();
-        let had_emitters = !update.world.emitters.is_empty();
-        let mut sources = Vec::new();
-        let mut shafts = HashMap::<IVec2, i32>::new();
-        let mut edited = HashSet::new();
-        for &(pos, old) in cells {
-            if !edited.insert(pos)
-                || !update.world.chunks.contains_key(&pos.chunk())
-            {
-                continue;
-            }
-            let chunk = pos.chunk();
-            let id = blocks.chunk(chunk).expect("lit layer").get(pos.local());
-            let tables = &update.world.tables;
-            let previous = tables.properties(old);
-            let current = tables.properties(id);
-            let before = tables.emission(old);
-            let after = tables.emission(id);
-            // Deduplication above pairs the first old ID with the final mirror state.
-            if (before > 0) != (after > 0) {
-                let counts = &mut update.world.emitters;
-                if after > 0 {
-                    *counts.entry(chunk).or_default() += 1;
-                } else {
-                    let count =
-                        counts.get_mut(&chunk).expect("counted emitter");
-                    *count -= 1;
-                    if *count == 0 {
-                        counts.remove(&chunk);
-                    }
-                }
-            }
-            // Keep removals even when this batch extinguishes the last source.
-            // A detached source leaves light behind without being counted here.
-            let lit = had_emitters || update.level(pos, Channel::Block) > 0;
-            if before != after || (lit && previous != current) {
-                sources.push((pos, previous.1, after));
-            }
-            if current == previous {
-                continue;
-            }
-            shafts
-                .entry(pos.0.xz())
-                .and_modify(|top| *top = (*top).max(pos.0.y))
-                .or_insert(pos.0.y);
-            // Even a formerly dark cell may have gained a new incident edge.
-            let level = update.level(pos, Channel::Sky);
-            update.remove.push_back((pos, level, previous.1));
-            update.write(pos, 0, Channel::Sky);
-        }
-        for (shaft, top) in shafts {
-            update.repair(shaft, top, &edited);
-        }
-        update.settle(Channel::Sky);
-        if !sources.is_empty() {
-            for (pos, mask, emission) in sources {
-                let old = update.level(pos, Channel::Block);
-                update.remove.push_back((pos, old, mask));
-                update.write(pos, emission, Channel::Block);
-                if emission > 0 {
-                    update.spread.push_back(pos);
-                }
-            }
-            update.settle(Channel::Block);
-        }
-        update.finish()
-    }
-
-    /// Withdraw light at the old boundary without reading any unloaded blocks.
-    ///
-    /// Columns that left together must be passed together, because light may have
-    /// crossed several of them. Meshes keep the seam they were built with, so no
-    /// changes are reported.
-    pub fn unload_columns(
-        &mut self,
-        columns: &[IVec2],
-        blocks: &impl BlockSource,
-    ) {
-        let mut update = Update::builder().world(self).blocks(blocks).build();
-        update.writes.untracked = true;
-        // Collect every old frontier before dropping any departing snapshot.
-        let mut removals = Channel::ALL.map(|channel| {
-            for &column in columns {
-                if update.world.is_lit(column)
-                    && (channel == Channel::Sky
-                        || update.world.nearby_emitters(column))
-                {
-                    update.borders(column, true, channel);
-                }
-            }
-            (channel, std::mem::take(&mut update.remove))
-        });
-        for pos in columns.iter().copied().flat_map(ChunkPos::column_layers) {
-            update.world.chunks.remove(&pos);
-            update.world.emitters.remove(&pos);
-        }
-        for (channel, remove) in &mut removals {
-            update.remove.append(remove);
-            update.settle(*channel);
-        }
-        update.finish();
-    }
-}
+use crate::{BlockSource, ChunkLight, LightChanges, LightTables, WorldLight};
 
 impl LightTables {
     /// Fully opaque cells cannot contribute even their own emission.
-    fn emission(&self, id: BlockId) -> u8 {
+    pub(super) fn emission(&self, id: BlockId) -> u8 {
         let i = usize::from(id.0);
         if self.opacity.get(i) == Some(&ChunkLight::MAX) {
             0
@@ -245,7 +26,7 @@ impl LightTables {
     }
 
     /// Read attenuation and coverage together for a negotiated block ID.
-    fn properties(&self, id: BlockId) -> (u8, u8) {
+    pub(super) fn properties(&self, id: BlockId) -> (u8, u8) {
         let i = usize::from(id.0);
         (
             *self.opacity.get(i).expect("registered opacity"),
@@ -256,10 +37,10 @@ impl LightTables {
 
 /// Track compaction separately from the meshes that need new samples.
 #[derive(Default)]
-struct Writes {
+pub(super) struct Writes {
     changes: LightChanges,
     dirty: HashSet<ChunkPos>,
-    untracked: bool,
+    pub(super) untracked: bool,
 }
 
 impl Writes {
@@ -340,17 +121,17 @@ impl<'a> Layer<'a> {
 
 /// Keep both queues local to one update so no partial state reaches a mesh job.
 #[derive(TypedBuilder)]
-struct Update<'a, B> {
-    world: &'a mut WorldLight,
+pub(super) struct Update<'a, B> {
+    pub(super) world: &'a mut WorldLight,
     blocks: &'a B,
     // Pass the channel with each operation so seeding cannot switch later waves.
     #[builder(default)]
-    writes: Writes,
+    pub(super) writes: Writes,
     #[builder(default)]
     // Preserve old face masks because the block source already contains edits.
-    remove: VecDeque<(BlockPos, u8, u8)>,
+    pub(super) remove: VecDeque<(BlockPos, u8, u8)>,
     #[builder(default)]
-    spread: VecDeque<BlockPos>,
+    pub(super) spread: VecDeque<BlockPos>,
 }
 
 impl<B: BlockSource> Update<'_, B> {
@@ -358,7 +139,7 @@ impl<B: BlockSource> Update<'_, B> {
     const DOWN: u8 = 1 << Face::Down as u8;
 
     /// Refresh all meshes switching between a real column and fallback samples.
-    fn invalidate_column(&mut self, column: IVec2) {
+    pub(super) fn invalidate_column(&mut self, column: IVec2) {
         self.writes.changes.chunks.extend(
             ChunkPos::column_neighborhood(column)
                 .flat_map(ChunkPos::column_layers)
@@ -373,14 +154,14 @@ impl<B: BlockSource> Update<'_, B> {
     }
 
     /// Treat missing chunks as black during transport, unlike mesh sampling.
-    fn level(&self, pos: BlockPos, channel: Channel) -> u8 {
+    pub(super) fn level(&self, pos: BlockPos, channel: Channel) -> u8 {
         self.world
             .chunk(pos.chunk())
             .map_or(0, |c| c.level(pos.local(), channel))
     }
 
     /// Mark the full padded sampling neighbourhood, including edges and corners.
-    fn write(&mut self, pos: BlockPos, value: u8, channel: Channel) {
+    pub(super) fn write(&mut self, pos: BlockPos, value: u8, channel: Channel) {
         let own = pos.chunk();
         let chunk = self.world.chunks.get_mut(&own).expect("lit layer");
         let local = pos.local();
@@ -435,7 +216,7 @@ impl<B: BlockSource> Update<'_, B> {
     }
 
     /// Find the lowest direct-sky cell in each shaft without allocating a layer list.
-    fn seed(&mut self, column: IVec2) {
+    pub(super) fn seed(&mut self, column: IVec2) {
         let mut heights = [WORLD_HEIGHT; COLUMN_CELLS];
         let mut open = [true; COLUMN_CELLS];
         let mut remaining = COLUMN_CELLS;
@@ -467,7 +248,7 @@ impl<B: BlockSource> Update<'_, B> {
     }
 
     /// Decode only candidate palettes and seed sources below roofs as well as in air.
-    fn seed_emitters(&mut self, column: IVec2) {
+    pub(super) fn seed_emitters(&mut self, column: IVec2) {
         for pos in ChunkPos::column_layers(column) {
             let storage = self.blocks.chunk(pos).expect("complete column");
             let tables = &self.world.tables;
@@ -494,7 +275,7 @@ impl<B: BlockSource> Update<'_, B> {
     }
 
     /// Settle local seeds before exchanging this channel with lit neighbours.
-    fn light_channel(&mut self, column: IVec2, channel: Channel) {
+    pub(super) fn light_channel(&mut self, column: IVec2, channel: Channel) {
         self.propagate(Some(column), channel);
         self.borders(column, false, channel);
         self.settle(channel);
@@ -533,7 +314,12 @@ impl<B: BlockSource> Update<'_, B> {
     }
 
     /// Compare opposite boundary strips before arrival propagation or withdrawal.
-    fn borders(&mut self, column: IVec2, unloading: bool, channel: Channel) {
+    pub(super) fn borders(
+        &mut self,
+        column: IVec2,
+        unloading: bool,
+        channel: Channel,
+    ) {
         for pos in ChunkPos::column_layers(column) {
             let own = self.world.chunk(pos).expect("lit column");
             for step in [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z] {
@@ -576,7 +362,12 @@ impl<B: BlockSource> Update<'_, B> {
 
     /// Re-evaluate direct sky once per edited x/z, including multiple roof
     /// changes in the same batch. Only seeds can have level 15.
-    fn repair(&mut self, shaft: IVec2, top: i32, edited: &HashSet<BlockPos>) {
+    pub(super) fn repair(
+        &mut self,
+        shaft: IVec2,
+        top: i32,
+        edited: &HashSet<BlockPos>,
+    ) {
         // Above the highest edit, the old direct-sky status is still valid.
         let above = BlockPos(ivec3(shaft.x, top + 1, shaft.y));
         let mut open = !above.in_world()
@@ -741,13 +532,13 @@ impl<B: BlockSource> Update<'_, B> {
     }
 
     /// Drain both phases before reusing the queues for the next channel.
-    fn settle(&mut self, channel: Channel) {
+    pub(super) fn settle(&mut self, channel: Channel) {
         self.withdraw(channel);
         self.propagate(None, channel);
     }
 
     /// Compact packed snapshots only once, after both channels have settled.
-    fn finish(self) -> LightChanges {
+    pub(super) fn finish(self) -> LightChanges {
         for pos in self.writes.dirty {
             let chunk =
                 self.world.chunks.get_mut(&pos).expect("modified layer");
