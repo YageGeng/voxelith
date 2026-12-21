@@ -8,7 +8,9 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BlockId, CELL_COUNT, FireState, ItemStack, LocalIndex};
+use crate::{
+    BlockId, CELL_COUNT, ChestSlots, FireState, ItemStack, LocalIndex,
+};
 use glam::DVec3;
 use typed_builder::TypedBuilder;
 
@@ -233,6 +235,9 @@ pub struct Chunk {
     /// Both pit variants and burning torches have persistent state.
     #[builder(default)]
     pub fires: BTreeMap<LocalIndex, FireState>,
+    /// Occupied chests only. A chest without an entry is empty.
+    #[builder(default)]
+    pub chests: BTreeMap<LocalIndex, ChestSlots>,
     /// Fractional hours matter for fire catch-up even between spoilage ticks.
     #[builder(default)]
     pub saved_time: f64,
@@ -264,6 +269,9 @@ impl Chunk {
         // their rack and fuel across the edit explicitly.
         if self.fires.contains_key(&index) && self.get(index) != id {
             self.fires.remove(&index);
+        }
+        if self.chests.contains_key(&index) && self.get(index) != id {
+            self.chests.remove(&index);
         }
         Arc::make_mut(&mut self.storage).set(index, id);
     }

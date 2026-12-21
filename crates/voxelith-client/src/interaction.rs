@@ -7,15 +7,20 @@ use bevy::{
 };
 use voxelith_core::{
     Aabb, BlockId, BlockPos, Content, FireContent, FireState, FoodDef,
-    GameMode, ItemId, ItemStack, PitAction, Ray, RayHit, Vitals,
+    GameMode, InventoryAction, ItemId, ItemStack, PitAction, Ray, RayHit,
+    Vitals,
 };
 use voxelith_protocol::{
-    FirePit, Hold, HoldUse, Interact, MiningTarget, PlaceBlock, PlayerPose,
+    FirePit, Hold, HoldUse, Interact, InventoryRequest, MiningTarget,
+    PlaceBlock, PlayerPose,
 };
 
 use crate::{
     ClientContent, ClientInventory, ClientSet, ClientState,
-    chunks::TerrainQuery, items::PitIndex, player::Motion,
+    chunks::TerrainQuery,
+    input::{Action, Input},
+    items::PitIndex,
+    player::Motion,
     render::RenderOrigin,
 };
 
@@ -324,6 +329,7 @@ pub(crate) enum Aim {
         lit: bool,
         replica: Option<FirePit>,
     },
+    Chest(BlockPos),
 }
 
 /// Cache fire IDs only after the Welcome tables have been applied.
@@ -362,6 +368,7 @@ enum RightClick {
     // Ignition and eating continue until the button or the stack changes.
     Hold(Hold, ItemStack),
     Place(BlockPos),
+    OpenChest(BlockPos),
 }
 
 /// Turn pointer input into predictions and requests to the server.
@@ -378,6 +385,7 @@ struct Interaction<'w, 's> {
     use_progress: ResMut<'w, UseProgress>,
     uses: MessageWriter<'w, HoldUse>,
     interactions: MessageWriter<'w, Interact>,
+    requests: MessageWriter<'w, InventoryRequest>,
     // Starts and cancellations must share the same ordered channel.
     targets: MessageWriter<'w, MiningTarget>,
 }
@@ -468,7 +476,7 @@ impl Pointer<'_, '_> {
         terrain: TerrainQuery<'_>,
         mut outline: Outline<'_, '_>,
         mut interaction: Interaction<'_, '_>,
-        screen: Res<'_, crate::InventoryScreen>,
+        (screen, input): (Res<'_, crate::InventoryScreen>, Res<'_, Input>),
     ) {
         // Cancel mining on open and consume the closing frame before normal capture resumes.
         if screen.open
@@ -492,17 +500,20 @@ impl Pointer<'_, '_> {
         }
         interaction.target.update(hit, &terrain);
         // Route only a new press. A harvest must never turn into eating as the bush changes.
-        let buttons = &pointer.buttons;
-        let held = buttons.pressed(MouseButton::Right);
+        let using = [Action::Use, Action::UseItem];
+        let held = using.iter().any(|action| input.pressed(*action));
         // End the previous hold even if a release and a new press share one frame.
         interaction.hold(
-            !captured || !held || buttons.just_released(MouseButton::Right),
+            !captured
+                || !held
+                || using.iter().any(|action| input.just_released(*action)),
         );
-        if captured && buttons.just_pressed(MouseButton::Right) {
-            interaction.right_click(hit, &motion.pose, &terrain, held);
+        let started = using.into_iter().find(|a| input.just_pressed(*a));
+        if let Some(action) = started.filter(|_| captured) {
+            interaction.right_click(hit, &motion.pose, &terrain, action, held);
         }
         let target = hit
-            .filter(|_| captured && pointer.buttons.pressed(MouseButton::Left))
+            .filter(|_| captured && input.pressed(Action::Attack))
             .filter(|hit| terrain.bounds.border.contains_block(hit.pos))
             .map(|hit| hit.pos);
         interaction.mine(target, &terrain);
@@ -517,6 +528,9 @@ impl Targeting<'_, '_> {
             let id = terrain.block(pos)?;
             if Some(id) == self.ripe.0 {
                 return Some(Aim::Ripe(pos));
+            }
+            if self.content.0.blocks.def(id).is_some_and(|b| b.container) {
+                return Some(Aim::Chest(pos));
             }
             let lit = self.fire.0.pit_lit(id)?;
             // Terrain and entity replication can arrive in different frames.
@@ -563,6 +577,7 @@ impl Interaction<'_, '_> {
         &self,
         hit: Option<RayHit>,
         terrain: &TerrainQuery<'_>,
+        using: Action,
         held: bool,
     ) -> Option<RightClick> {
         let bar = &self.player.inventory;
@@ -580,6 +595,11 @@ impl Interaction<'_, '_> {
                 target: Some(pos),
             };
             return held.then_some(RightClick::Hold(hold, drill));
+        }
+        if let Aim::Chest(pos) = *self.target.aim
+            && using != Action::UseItem
+        {
+            return Some(RightClick::OpenChest(pos));
         }
         let stack = stack?;
         let def = self.target.content.0.items.def(stack.item)?;
@@ -603,14 +623,23 @@ impl Interaction<'_, '_> {
         hit: Option<RayHit>,
         pose: &PlayerPose,
         terrain: &TerrainQuery<'_>,
+        using: Action,
         held: bool,
     ) {
-        let Some(action) = self.decide(hit, terrain, held) else {
+        let Some(action) = self.decide(hit, terrain, using, held) else {
             return;
         };
         match action {
             RightClick::Interact(request) => {
                 self.interactions.write(request);
+            },
+            RightClick::OpenChest(pos) => {
+                // The screen waits for the snapshot that carries the contents.
+                let request = self.player.act(
+                    InventoryAction::OpenChest(pos),
+                    &self.target.content.0,
+                );
+                self.requests.write(request);
             },
             RightClick::Hold(hold, stack) => {
                 // Keep the original hand for cancellation without predicting
@@ -726,6 +755,7 @@ mod tests {
                 "fire-pit",
                 "fire-pit",
                 "granite",
+                "chest",
             ]
             .into_iter()
             .enumerate()
@@ -814,14 +844,15 @@ mod tests {
         use bevy::ecs::system::SystemState;
         use voxelith_core::Face;
         #[derive(Debug, PartialEq)]
-        enum Action {
+        enum Effect {
             Instant,
             Ignite,
             Place,
             Eat,
+            Open,
             Nothing,
         }
-        use Action::*;
+        use Effect::*;
         let mut session = Harness::click_scene();
         let world = session.0.world_mut();
         let mut state =
@@ -850,6 +881,9 @@ mod tests {
             (4, "blueberry", Eat),
             (9, "blueberry", Eat),
             (9, "", Nothing),
+            (10, "", Open),
+            (10, "planks", Open),
+            (10, "blueberry", Open),
         ] {
             let pos = BlockPos(IVec3::new(x, 4, 5));
             let hit = Some(RayHit {
@@ -874,7 +908,7 @@ mod tests {
             input.player.inventory.hotbar[2] = stack;
             input.use_progress.held = None;
             input.target.update(hit, &terrain);
-            input.right_click(hit, &pose, &terrain, true);
+            input.right_click(hit, &pose, &terrain, Action::Use, true);
             let mut actions = Vec::new();
             for message in world.resource_mut::<Messages<Interact>>().drain() {
                 assert_eq!(message, Interact { pos, slot: 2 });
@@ -901,9 +935,46 @@ mod tests {
                     actions.push(Eat);
                 }
             }
+            for message in
+                world.resource_mut::<Messages<InventoryRequest>>().drain()
+            {
+                assert_eq!(message.action, InventoryAction::OpenChest(pos));
+                actions.push(Open);
+            }
             let want = (expected != Nothing).then_some(expected);
             assert_eq!(actions, want.as_slice(), "x={x}, hand={code}");
         }
+    }
+
+    /// The second use action skips the chest, so a block can be placed against it.
+    #[test]
+    fn use_item_places_against_chest() {
+        use crate::tests::Harness;
+        use bevy::ecs::system::SystemState;
+        let mut session = Harness::click_scene();
+        let world = session.0.world_mut();
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
+        let (mut input, terrain) = state.get_mut(world).unwrap();
+        let pos = BlockPos(IVec3::new(10, 4, 5));
+        let hit = Some(RayHit {
+            pos,
+            face: voxelith_core::Face::Up,
+        });
+        let pose = PlayerPose {
+            position: pos.0.as_dvec3() + DVec3::Z * 3.,
+            ..Harness::POSE
+        };
+        let content = &input.target.content.0;
+        let planks = content.items.id("base:planks").unwrap();
+        input.player.inventory.hotbar[0] = ItemStack::fresh(planks, 1, content);
+        input.target.update(hit, &terrain);
+        input.right_click(hit, &pose, &terrain, Action::UseItem, true);
+        assert_eq!(
+            world.resource_mut::<Messages<PlaceBlock>>().drain().count(),
+            1
+        );
+        assert!(world.resource::<Messages<InventoryRequest>>().is_empty());
     }
 
     /// A delayed block update must neither wrap the ignition ring nor resend the start.
@@ -929,7 +1000,7 @@ mod tests {
         input.player.inventory.hotbar[0] =
             ItemStack::fresh(drill, 1, &input.target.content.0);
         input.target.update(hit, &terrain);
-        input.right_click(hit, &Harness::POSE, &terrain, true);
+        input.right_click(hit, &Harness::POSE, &terrain, Action::Use, true);
         for second in 1..=4u8 {
             input.hold(false);
             assert!(
@@ -983,7 +1054,7 @@ mod tests {
         exhausted.durability = Some(0);
         input.player.inventory.hotbar[0] = Some(exhausted);
         input.target.update(hit, &terrain);
-        input.right_click(hit, &Harness::POSE, &terrain, true);
+        input.right_click(hit, &Harness::POSE, &terrain, Action::Use, true);
         assert!(input.use_progress.held.is_none());
         assert!(world.resource::<Messages<HoldUse>>().is_empty());
         for (target, durability, lit, fuel) in [
@@ -995,7 +1066,7 @@ mod tests {
             let (mut input, terrain) = state.get_mut(world).unwrap();
             input.player.inventory.hotbar[0] = Some(drill);
             input.target.update(hit, &terrain);
-            input.right_click(hit, &Harness::POSE, &terrain, true);
+            input.right_click(hit, &Harness::POSE, &terrain, Action::Use, true);
             input.target.update(target, &terrain);
             if let Aim::Pit {
                 lit: burning,
@@ -1063,21 +1134,21 @@ mod tests {
                 Some(ItemStack::builder().item(item).count(2).build());
         }
         input.target.update(Some(bush), &terrain);
-        input.right_click(Some(bush), &pose, &terrain, false);
+        input.right_click(Some(bush), &pose, &terrain, Action::Use, false);
         input.target.update(Some(other), &terrain);
-        input.right_click(Some(other), &pose, &terrain, false);
+        input.right_click(Some(other), &pose, &terrain, Action::Use, false);
         input.player.inventory.selected = 1;
         input.target.update(Some(bush), &terrain);
-        input.right_click(Some(bush), &pose, &terrain, true);
+        input.right_click(Some(bush), &pose, &terrain, Action::Use, true);
         input.target.update(Some(other), &terrain);
-        input.right_click(Some(other), &pose, &terrain, false);
+        input.right_click(Some(other), &pose, &terrain, Action::Use, false);
         assert!(input.use_progress.held.is_none());
         input.target.update(Some(other), &terrain);
-        input.right_click(Some(other), &pose, &terrain, true);
+        input.right_click(Some(other), &pose, &terrain, Action::Use, true);
         input.player.inventory.selected = 2;
         input.hold(false);
         input.target.update(None, &terrain);
-        input.right_click(None, &pose, &terrain, true);
+        input.right_click(None, &pose, &terrain, Action::Use, true);
         input.hold(true);
         assert_eq!(
             world
@@ -1137,7 +1208,7 @@ mod tests {
         let item = input.target.content.0.items.id("base:blueberry").unwrap();
         input.player.inventory.hotbar[0] =
             ItemStack::fresh(item, 5, &input.target.content.0);
-        input.right_click(None, &Harness::POSE, &terrain, true);
+        input.right_click(None, &Harness::POSE, &terrain, Action::Use, true);
         for frame in 1..=13u8 {
             input.hold(false);
             let expected = FoodDef::BITE_DURATION.as_secs_f32()
@@ -1288,7 +1359,13 @@ mod tests {
                         pos,
                         face: Face::Up,
                     };
-                    input.right_click(Some(hit), &pose, &terrain, true);
+                    input.right_click(
+                        Some(hit),
+                        &pose,
+                        &terrain,
+                        Action::Use,
+                        true,
+                    );
                     input.player.inventory.selected = 0;
                     assert_eq!(input.player.inventory.hotbar[0], stack);
                     assert_eq!(input.player.inventory.hotbar[4], None);
@@ -1387,26 +1464,19 @@ mod tests {
         }
     }
 
-    /// Repeated focus loss and held Escape must leave Bevy change detection quiet.
+    /// Repeated focus loss must leave Bevy change detection quiet.
     #[test]
     fn cursor_release_only_writes_once() {
         use bevy::ecs::system::SystemState;
         let mut world = World::new();
         world.init_resource::<ButtonInput<MouseButton>>();
-        world.init_resource::<ButtonInput<KeyCode>>();
         let id = world
             .spawn((Window::default(), CursorOptions::default()))
             .id();
         let mut state = SystemState::<Pointer<'_, '_>>::new(&mut world);
         for focused in [false, true] {
             world.get_mut::<Window>(id).unwrap().focused = focused;
-            if focused {
-                world
-                    .resource_mut::<ButtonInput<KeyCode>>()
-                    .press(KeyCode::Escape);
-            }
             state.get_mut(&mut world).unwrap().set_capture(true);
-            // Escape alone no longer changes capture.
             assert_eq!(state.get_mut(&mut world).unwrap().captured(), focused);
             let cursor = world.get::<CursorOptions>(id).unwrap();
             assert_ne!(cursor.visible, focused);

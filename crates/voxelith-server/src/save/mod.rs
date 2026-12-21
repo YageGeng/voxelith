@@ -119,7 +119,9 @@ impl Metadata {
                     .format_version
             },
         };
-        if format_version != i64::from(Chunk::SAVE_FORMAT) {
+        if !(i64::from(Chunk::OLDEST_FORMAT)..=i64::from(Chunk::SAVE_FORMAT))
+            .contains(&format_version)
+        {
             return Err(ServerError::at(
                 path,
                 format!("unsupported format_version {format_version}"),

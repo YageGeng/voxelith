@@ -1,3 +1,5 @@
+mod menu;
+
 use std::path::Path;
 
 use voxelith_core::{
@@ -121,10 +123,11 @@ fn click_semantics_match_spec() {
     pack.click(&mut inv, Hotbar(9), Right, false);
     pack.click(&mut inv, Hotbar(9), Right, false);
     assert_eq!((inv.cursor, inv.hotbar[9]), (stone(2), stone(2)));
-    assert_eq!(
-        pack.click(&mut inv, Backpack(0), Right, false),
-        Outcome::Unchanged
-    );
+    // Either button exchanges stacks of different kinds.
+    pack.click(&mut inv, Backpack(0), Right, false);
+    assert_eq!((inv.cursor, inv.backpack[0]), (stick, stone(2)));
+    pack.click(&mut inv, Backpack(0), Right, false);
+    assert_eq!((inv.cursor, inv.backpack[0]), (stone(2), stick));
     pack.click(&mut inv, Craft(0), Left, false);
     assert_eq!((inv.cursor, inv.craft[0]), (None, stone(5)));
     pack.click(&mut inv, Craft(0), Left, false);
@@ -147,10 +150,13 @@ fn click_semantics_match_spec() {
     // Q ignores a dragged stack; an empty cursor must never fall back to the hotbar.
     assert_eq!(inv.cursor, stick);
     assert_eq!(
-        inv.apply(&DropCursor, &ctx),
+        inv.apply(&DropCursor { all: true }, &ctx),
         Ok(Outcome::Thrown(vec![pack.stack("stick", 1)]))
     );
-    assert_eq!(inv.apply(&DropCursor, &ctx), Ok(Outcome::Unchanged));
+    assert_eq!(
+        inv.apply(&DropCursor { all: true }, &ctx),
+        Ok(Outcome::Unchanged)
+    );
     assert_eq!(inv.selected_stack(), stone(1).as_ref());
     pack.click(&mut inv, Backpack(0), Left, true);
     assert_eq!(
@@ -173,7 +179,7 @@ fn click_semantics_match_spec() {
     assert_eq!(inv.selected, 9);
 }
 
-/// Fill partial stacks before empty slots and retain any blocked remainder.
+/// Fill partial stacks before empty slots, and send ingredients on to the hotbar.
 #[test]
 fn shift_click_quick_move() {
     let pack = Pack::load();
@@ -196,7 +202,10 @@ fn shift_click_quick_move() {
     inv.backpack[4] = stone(61);
     inv.craft[8] = stone(4);
     pack.click(&mut inv, Craft(8), Left, true);
-    assert_eq!((inv.backpack[4], inv.craft[8]), (stone(64), stone(1)));
+    assert_eq!(
+        (inv.backpack[4], inv.hotbar[0], inv.craft[8]),
+        (stone(64), stone(8), None)
+    );
 }
 
 /// Take whole batches only and charge the matching wildcard tool once per batch.
@@ -433,6 +442,7 @@ fn close_overflow_returns_leftover() {
     let stone = |count| Some(pack.stack("stone", count));
     let stick = pack.stack("stick", 5);
     let mut inv = Inventory::builder()
+        .hotbar([stone(64); 10])
         .backpack([stone(64); 30])
         .cursor(stone(7))
         .build();
@@ -450,6 +460,11 @@ fn close_overflow_returns_leftover() {
         Ok(Outcome::Thrown(vec![pack.stack("stone", 2)]))
     );
     assert_eq!(inv.backpack[0], stone(64));
+    // The hotbar takes what the backpack cannot.
+    inv.hotbar[3] = None;
+    inv.cursor = stone(5);
+    assert_eq!(inv.apply(&Close, &ctx), Ok(Outcome::Changed));
+    assert_eq!(inv.hotbar[3], stone(5));
 }
 
 /// Pin both slopes and the constant tails of the temperature curve.

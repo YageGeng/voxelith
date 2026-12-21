@@ -457,7 +457,7 @@ fn mining_pit_returns_item_and_rack() {
 
 /// A completed cook persists the rack and exact remaining fuel at the save instant.
 #[test]
-fn format_8_roundtrip() {
+fn fires_survive_save() {
     let (mut h, pos) = Harness::pit_scene(true, 3., true);
     let elapsed = h.server.world().resource::<Time<Fixed>>().elapsed();
     h.pump(Harness::ticks(
@@ -481,7 +481,7 @@ fn format_8_roundtrip() {
         .unwrap()
         .unwrap();
     // The new header must preserve the existing fractional fire timers.
-    assert_eq!(h.save.metadata()["format_version"], 8);
+    assert_eq!(h.save.metadata()["format_version"], 9);
     Harness::assert_hours(disk.saved_time, at_save);
     assert_eq!(
         disk.fires[&pos.local()],

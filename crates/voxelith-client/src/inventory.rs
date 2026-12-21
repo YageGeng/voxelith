@@ -1,15 +1,17 @@
 //! Predict owner-only inventory changes against the negotiated content.
 use crate::session::SessionResources;
-use bevy::{
-    ecs::system::SystemParam, input::mouse::AccumulatedMouseScroll, prelude::*,
-};
+use bevy::{ecs::system::SystemParam, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Content, GameMode, Inventory, InventoryAction, ItemContext,
+    BlockPos, ContainerMenu, Content, GameMode, Inventory, InventoryAction,
+    ItemContext, ItemStack, SlotRef,
 };
-use voxelith_protocol::{InventoryRequest, InventorySnapshot};
+use voxelith_protocol::{ChestView, InventoryRequest, InventorySnapshot};
 
-use crate::{ClientSet, ClientState};
+use crate::{
+    ClientSet, ClientState,
+    input::{Action, Fact, Input},
+};
 
 /// Keep the full negotiated item and recipe tables available to gameplay and the UI.
 #[derive(Resource)]
@@ -21,6 +23,9 @@ pub struct ClientInventory {
     #[builder(default)]
     pub inventory: Inventory,
     pub mode: GameMode,
+    /// The chest the server opened for this player, cleared by a predicted close.
+    #[builder(default)]
+    pub(crate) chest: Option<ChestView>,
     #[builder(default)]
     pending: Vec<InventoryRequest>,
     #[builder(default)]
@@ -42,10 +47,7 @@ impl Plugin for ClientInventoryPlugin {
                 Update,
                 (
                     ClientInventory::reconcile.in_set(ClientSet::Mirror),
-                    // The open screen owns wheel input for the creative block list.
-                    ClientInventory::hotkeys
-                        .run_if(not(crate::InventoryScreen::is_open))
-                        .in_set(ClientSet::Input),
+                    ClientInventory::hotkeys.in_set(ClientSet::Input),
                 )
                     .run_if(in_state(ClientState::Playing)),
             );
@@ -55,7 +57,7 @@ impl Plugin for ClientInventoryPlugin {
 /// Bundle the negotiated context with the prediction and request endpoints.
 #[derive(SystemParam)]
 pub(crate) struct Actions<'w> {
-    content: Res<'w, ClientContent>,
+    pub(crate) content: Res<'w, ClientContent>,
     pub(crate) player: ResMut<'w, ClientInventory>,
     requests: MessageWriter<'w, InventoryRequest>,
 }
@@ -66,22 +68,16 @@ impl Actions<'_> {
         self.requests
             .write(self.player.act(action, &self.content.0));
     }
+
+    /// Select a hotbar slot unless it already is.
+    fn select(&mut self, index: usize) {
+        if index != usize::from(self.player.inventory.selected) {
+            self.send(InventoryAction::Select(index as u8));
+        }
+    }
 }
 
 impl ClientInventory {
-    const KEYS: [KeyCode; 10] = [
-        KeyCode::Digit1,
-        KeyCode::Digit2,
-        KeyCode::Digit3,
-        KeyCode::Digit4,
-        KeyCode::Digit5,
-        KeyCode::Digit6,
-        KeyCode::Digit7,
-        KeyCode::Digit8,
-        KeyCode::Digit9,
-        KeyCode::Digit0,
-    ];
-
     /// Resolve crafting and prediction against the last authoritative game mode.
     pub(crate) fn context<'a>(&self, content: &'a Content) -> ItemContext<'a> {
         ItemContext {
@@ -90,19 +86,81 @@ impl ClientInventory {
         }
     }
 
+    /// Read a cell from the current prediction, including the recipe preview.
+    pub(crate) fn stack(
+        &self,
+        slot: SlotRef,
+        content: &Content,
+    ) -> Option<ItemStack> {
+        let Inventory {
+            hotbar,
+            backpack,
+            craft,
+            ..
+        } = &self.inventory;
+        match slot {
+            SlotRef::Hotbar(i) => *hotbar.get(usize::from(i))?,
+            SlotRef::Backpack(i) => *backpack.get(usize::from(i))?,
+            SlotRef::Craft(i) => *craft.get(usize::from(i))?,
+            SlotRef::Chest(i) => {
+                *self.chest.as_ref()?.slots.0.get(usize::from(i))?
+            },
+            SlotRef::CraftOutput => {
+                self.inventory.craft_output(&self.context(content))
+            },
+        }
+    }
+
+    /// Name the chest on the screen, which every request carries.
+    pub(crate) fn viewed(&self) -> Option<BlockPos> {
+        self.chest.map(|chest| chest.pos)
+    }
+
+    /// Run one action on the inventory and the open chest together.
+    fn predict(&mut self, action: &InventoryAction, content: &Content) {
+        let ctx = self.context(content);
+        // The server owns side effects, and its snapshot corrects local rejections.
+        let _ = ContainerMenu {
+            inventory: &mut self.inventory,
+            chest: self.chest.as_mut().map(|chest| &mut chest.slots),
+            ctx: &ctx,
+        }
+        .apply(action);
+        if *action == InventoryAction::Close {
+            self.chest = None;
+        }
+    }
+
+    /// Show the result of an action that has not been sent yet.
+    pub(crate) fn predicted(
+        &self,
+        action: &InventoryAction,
+        content: &Content,
+    ) -> Self {
+        let mut copy = Self::builder()
+            .inventory(self.inventory.clone())
+            .mode(self.mode)
+            .chest(self.chest)
+            .build();
+        copy.predict(action, content);
+        copy
+    }
+
     /// Queue even locally rejected clicks because a newer snapshot may make them valid.
-    fn act(
+    pub(crate) fn act(
         &mut self,
         action: InventoryAction,
         content: &Content,
     ) -> InventoryRequest {
-        let _ = self.inventory.apply(&action, &self.context(content));
+        let chest = self.viewed();
+        self.predict(&action, content);
         self.seq = self.seq.wrapping_add(1);
         let request = InventoryRequest {
             seq: self.seq,
             action,
+            chest,
         };
-        self.pending.push(request);
+        self.pending.push(request.clone());
         request
     }
 
@@ -134,45 +192,50 @@ impl ClientInventory {
             player.revision = snapshot.revision;
             player.inventory.clone_from(&snapshot.inventory);
             player.mode = snapshot.mode;
+            player.chest = snapshot.chest;
             player.pending.retain(|request| {
                 (1..=i32::MAX as u32)
                     .contains(&request.seq.wrapping_sub(snapshot.ack))
             });
-            // Server snapshots own all side effects, including drops and placement costs.
-            let ctx = player.context(&content.0);
-            for request in &player.pending {
-                let _ = player.inventory.apply(&request.action, &ctx);
+            // Replay unanswered requests on top of the authoritative state.
+            let pending = std::mem::take(&mut player.pending);
+            for request in &pending {
+                // The server rejects a click that was aimed at another screen.
+                if !request.action.uses_container()
+                    || request.chest == player.viewed()
+                {
+                    player.predict(&request.action, &content.0);
+                }
             }
+            player.pending = pending;
         }
     }
 
-    /// Select before dropping so simultaneous inputs use the same slot on both peers.
-    pub(crate) fn hotkeys(
-        keys: Res<'_, ButtonInput<KeyCode>>,
-        scroll: Res<'_, AccumulatedMouseScroll>,
-        mut actions: Actions<'_>,
-    ) {
-        let current = usize::from(actions.player.inventory.selected);
+    /// Turn world actions into requests, in the order they were pressed.
+    pub(crate) fn hotkeys(input: Res<'_, Input>, mut actions: Actions<'_>) {
+        // An open screen applies the same actions to its own cells.
+        if !input.facts.has(Fact::World) {
+            return;
+        }
         let count = actions.player.inventory.hotbar.len();
-        let selected = Self::KEYS
-            .iter()
-            .position(|key| keys.just_pressed(*key))
-            .or_else(|| {
-                if scroll.delta.y > 0. {
-                    Some((current + count - 1) % count)
-                } else if scroll.delta.y < 0. {
-                    Some((current + 1) % count)
-                } else {
-                    None
-                }
-            });
-        if let Some(index) = selected {
-            actions.send(InventoryAction::Select(index as u8));
+        let mut selected = usize::from(actions.player.inventory.selected);
+        for (action, notches) in input.started() {
+            let notches = usize::from(notches) % count;
+            match action {
+                Action::Hotbar(index) => selected = usize::from(index),
+                Action::HotbarPrevious => {
+                    selected = (selected + count - notches) % count;
+                },
+                Action::HotbarNext => selected = (selected + notches) % count,
+                Action::Drop | Action::DropStack => {
+                    // Both peers must throw from the slot chosen before.
+                    actions.select(selected);
+                    let all = action == Action::DropStack;
+                    actions.send(InventoryAction::Drop { all });
+                },
+                _ => {},
+            }
         }
-        if keys.just_pressed(KeyCode::KeyQ) {
-            let all =
-                keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-            actions.send(InventoryAction::Drop { all });
-        }
+        actions.select(selected);
     }
 }

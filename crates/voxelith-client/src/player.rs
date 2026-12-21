@@ -13,7 +13,10 @@ use voxelith_core::{Aabb, BlockPos, ChunkPos, ShapeBox};
 use voxelith_protocol::{Correction, PlayerMove, PlayerPose};
 
 use crate::{
-    ClientState, Settings, chunks::TerrainQuery, render::RenderOrigin,
+    ClientState, Settings,
+    chunks::TerrainQuery,
+    input::{Action, Input},
+    render::RenderOrigin,
     vitals::LocalVitals,
 };
 
@@ -79,7 +82,7 @@ struct MoveInput {
 /// Sample keyboard and mouse against the same capture and survival state.
 #[derive(SystemParam)]
 struct Controls<'w, 's> {
-    keys: Res<'w, ButtonInput<KeyCode>>,
+    input: Res<'w, Input>,
     mouse: Res<'w, AccumulatedMouseMotion>,
     settings: Res<'w, Settings>,
     cursor: Single<'w, 's, &'static CursorOptions>,
@@ -287,6 +290,11 @@ impl Motion {
         (start + self.vertical_speed) * 0.5 * dt
     }
 
+    /// Expose the movement mode to key binding conditions.
+    pub(crate) fn is_flying(&self) -> bool {
+        self.flying
+    }
+
     /// Apply corrections and sample mouse and keyboard once per rendered frame.
     fn sample(
         mut motion: ResMut<'_, Self>,
@@ -295,7 +303,7 @@ impl Motion {
         controls: Controls<'_, '_>,
     ) {
         let Controls {
-            keys,
+            input: actions,
             mouse,
             settings,
             cursor,
@@ -318,9 +326,9 @@ impl Motion {
         // Still drain corrections during pause without accepting mouse or keyboard input.
         if paused.is_some_and(|p| p.0)
             || vitals.dead().is_some()
-            || keys.just_pressed(crate::InventoryScreen::KEY)
+            || actions.just_pressed(Action::ToggleInventory)
             || cursor.grab_mode != CursorGrabMode::Locked
-            || keys.pressed(KeyCode::Escape)
+            || actions.pressed(Action::Back)
         {
             *input = default();
             return;
@@ -335,19 +343,15 @@ impl Motion {
         motion.pose.yaw -= mouse.delta.x * sensitivity;
         motion.pose.pitch = (motion.pose.pitch - vertical * sensitivity)
             .clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
-        let down = |key| f64::from(keys.pressed(key));
+        let down = |action| f64::from(actions.pressed(action));
         input.direction = DVec3::new(
-            down(KeyCode::KeyD) - down(KeyCode::KeyA),
-            down(KeyCode::Space)
-                - f64::from(
-                    keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
-                ),
-            down(KeyCode::KeyS) - down(KeyCode::KeyW),
+            down(Action::MoveRight) - down(Action::MoveLeft),
+            down(Action::Jump) - down(Action::Descend),
+            down(Action::MoveBack) - down(Action::MoveForward),
         );
-        input.sprint =
-            keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+        input.sprint = actions.pressed(Action::Sprint);
         // A frame may run zero or several fixed ticks. Consume each toggle once.
-        input.toggle_fly ^= keys.just_pressed(KeyCode::KeyF);
+        input.toggle_fly ^= actions.just_pressed(Action::ToggleFly);
     }
 
     /// Wait for real terrain before integrating, but always send the first pose.

@@ -205,7 +205,8 @@ fn death_keeps_inventory_when_keep() {
         0,
         InventoryRequest {
             seq: 1,
-            action: InventoryAction::DropCursor,
+            action: InventoryAction::DropCursor { all: true },
+            chest: None,
         },
     );
     h.pump(3);

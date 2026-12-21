@@ -44,6 +44,17 @@ impl TerrainWriter<'_, '_> {
     pub(crate) fn write(&mut self, pos: BlockPos, block: BlockId) {
         let chunk = self.chunks.0.get_mut(&pos.chunk()).expect("resident edit");
         let old = chunk.get(pos.local());
+        // Any replacement releases the contents, including creative breaking.
+        if old != block
+            && let Some(chest) = chunk.chests.remove(&pos.local())
+        {
+            tracing::debug!(
+                "spilled the chest at {pos:?}: replaced by block {block:?}"
+            );
+            for stack in chest.0.into_iter().flatten() {
+                self.drops.writer.write(DropSpawn::at_block(pos, stack));
+            }
+        }
         if let Some(stack) =
             self.fires.blocks.replace(chunk, pos.local(), block)
         {

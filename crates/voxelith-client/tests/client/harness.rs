@@ -1,10 +1,14 @@
 use bevy::{
-    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
+    input::{
+        ButtonState,
+        keyboard::{Key, KeyboardInput, NativeKey},
+        mouse::AccumulatedMouseMotion,
+    },
     math::DVec3,
     prelude::*,
     state::app::StatesPlugin,
     time::TimeUpdateStrategy,
-    window::CursorOptions,
+    window::{CursorOptions, WindowEvent},
 };
 use std::{
     path::Path,
@@ -82,6 +86,29 @@ impl Harness {
         Self(app, None)
     }
 
+    /// Queue one change of a key, as the window would report it.
+    fn key(app: &mut App, key_code: KeyCode, state: ButtonState) {
+        app.world_mut()
+            .write_message(WindowEvent::from(KeyboardInput {
+                key_code,
+                logical_key: Key::Unidentified(NativeKey::Unidentified),
+                state,
+                text: None,
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+            }));
+    }
+
+    /// Press a key and keep it down.
+    pub(crate) fn press_key(app: &mut App, key: KeyCode) {
+        Self::key(app, key, ButtonState::Pressed);
+    }
+
+    /// Let go of a key.
+    pub(crate) fn release_key(app: &mut App, key: KeyCode) {
+        Self::key(app, key, ButtonState::Released);
+    }
+
     /// Share CPU asset stores and input with the real integrated server tests.
     pub(crate) fn stores() -> App {
         let Self(mut app, _) = Self::base();
@@ -93,8 +120,6 @@ impl Harness {
             .init_resource::<Assets<StandardMaterial>>()
             // The terrain store also owns blended water materials.
             .init_asset::<TerrainMaterial>()
-            .init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<AccumulatedMouseScroll>()
             .init_resource::<AccumulatedMouseMotion>()
             .add_plugins(SkyCyclePlugin);
         // Pointer capture reads the same window and button state as the real client.

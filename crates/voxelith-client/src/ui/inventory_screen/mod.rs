@@ -1,0 +1,1581 @@
+//! Inventory layout, cursor ownership and presentation of the open container.
+mod gesture;
+mod input;
+
+use bevy::{ecs::system::SystemParam, prelude::*, ui::RelativeCursorPosition};
+use voxelith_core::{
+    ChestSlots, GameMode, Inventory, InventoryAction, ItemId, SlotRef,
+};
+
+use self::input::ScreenInput;
+use super::{Displayed, Slot, UiFont};
+use crate::{
+    ClientContent, ClientInventory,
+    hud::Hud,
+    i18n::{ItemNames, LocalizedText},
+    input::{Action, Fact, Input},
+    interaction::Pointer,
+    inventory::Actions,
+    session::SessionResources,
+};
+
+/// The inventory owns the pointer until a key returns it to the world.
+#[derive(Resource, Default)]
+pub(crate) struct InventoryScreen {
+    pub(crate) open: bool,
+    pub(crate) just_closed: bool,
+    /// Show the opened chest in place of the crafting grid.
+    pub(crate) chest: bool,
+}
+
+/// The split a held drag would make, drawn in place of the live inventory.
+#[derive(Resource, Default)]
+pub(super) struct SpreadPreview(pub(super) Option<ClientInventory>);
+
+#[derive(Component)]
+struct Overlay;
+
+/// Share both display roots so death can dismiss the panel without predicting a close.
+#[derive(SystemParam)]
+pub(super) struct InventoryView<'w, 's> {
+    pub screen: ResMut<'w, InventoryScreen>,
+    hud: Single<'w, 's, &'static mut Node, (With<Hud>, Without<Overlay>)>,
+    overlay: Single<'w, 's, &'static mut Node, With<Overlay>>,
+    sections: SectionNodes<'w, 's>,
+}
+
+/// Kept apart from the display roots, whose nodes are borrowed at the same time.
+type SectionNodes<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut Node, &'static Section),
+    (Without<Overlay>, Without<Hud>),
+>;
+
+impl InventoryView<'_, '_> {
+    /// Switch between the world and a container, which shows the crafting grid at first.
+    fn show(&mut self, open: bool, pointer: &mut Pointer<'_, '_>) {
+        self.screen.open = open;
+        // Only a real close consumes a gameplay frame, never initial overlay creation.
+        self.screen.just_closed = !open;
+        self.screen.chest = false;
+        pointer.set_capture(!open);
+        self.present(true);
+    }
+
+    /// Hide both displays while dead and restore only the active one during play.
+    pub(super) fn present(&mut self, alive: bool) {
+        self.hud.display = if alive && !self.screen.open {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        self.overlay.display = if alive && self.screen.open {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        for (mut node, section) in &mut self.sections {
+            node.display = if (*section == Section::Chest) == self.screen.chest
+            {
+                Display::Flex
+            } else {
+                Display::None
+            };
+        }
+    }
+}
+
+/// The two upper areas that take turns above the backpack.
+#[derive(Component, PartialEq, Eq)]
+enum Section {
+    Craft,
+    Chest,
+}
+
+#[derive(Component)]
+struct Panel;
+#[derive(Component)]
+struct Catalog;
+#[derive(Component)]
+struct FloatingStack;
+/// Cache only the inputs that affect the label, including displayed tenths of an hour.
+#[derive(Component, Default)]
+struct Tooltip(Option<(ItemId, Option<(u32, f64)>)>);
+
+impl InventoryScreen {
+    /// Skip pointer queries while gameplay owns the cursor.
+    pub(crate) fn is_open(screen: Option<Res<'_, Self>>) -> bool {
+        // Run conditions can be evaluated even while the session is absent.
+        screen.is_some_and(|screen| screen.open)
+    }
+
+    /// Open the inventory with a key that was pressed in the world.
+    fn open(
+        mut view: InventoryView<'_, '_>,
+        input: Res<'_, Input>,
+        mut pointer: Pointer<'_, '_>,
+    ) {
+        if input.facts.has(Fact::World)
+            && input.just_pressed(Action::ToggleInventory)
+            // A chest that opened in this frame stays.
+            && !view.screen.open
+        {
+            view.show(true, &mut pointer);
+        }
+    }
+
+    /// Follow the server: its snapshots open a chest and close a lost one.
+    fn track_chest(
+        mut view: InventoryView<'_, '_>,
+        player: Res<'_, ClientInventory>,
+        mut pointer: Pointer<'_, '_>,
+    ) {
+        let chest = player.chest.is_some();
+        if view.screen.chest == chest {
+            return;
+        }
+        // A chest can also replace an inventory opened while the request was under way.
+        view.show(chest, &mut pointer);
+        view.screen.chest = chest;
+        view.present(true);
+    }
+
+    /// Feed this frame's input to the open container, and drop its gesture at any other time.
+    ///
+    /// This also runs while the game is paused, or a held drag would go on afterwards.
+    fn interact(
+        mut view: InventoryView<'_, '_>,
+        mut input: ScreenInput<'_, '_>,
+        mut pointer: Pointer<'_, '_>,
+        mut actions: Actions<'_>,
+    ) {
+        if !view.screen.open || !input.is_owner() {
+            input.idle(&actions);
+        } else if input.replay(&mut actions) {
+            actions.send(InventoryAction::Close);
+            input.idle(&actions);
+            view.show(false, &mut pointer);
+        }
+    }
+
+    /// Let world input through again one frame after a close.
+    fn settle(mut screen: ResMut<'_, Self>) {
+        if screen.just_closed {
+            screen.just_closed = false;
+        }
+    }
+
+    /// Offer the block list in creative mode only.
+    fn show_catalog(
+        player: Res<'_, ClientInventory>,
+        mut catalog: Single<'_, '_, &mut Node, With<Catalog>>,
+    ) {
+        let display = if player.mode == GameMode::Creative {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if catalog.display != display {
+            catalog.display = display;
+        }
+    }
+
+    /// Position the carried stack and the hovered item name at the pointer.
+    fn follow(
+        (window, scale): (Single<'_, '_, &Window>, Res<'_, UiScale>),
+        weather: Res<'_, crate::LocalWeather>,
+        names: ItemNames<'_>,
+        slots: Query<'_, '_, (&Displayed, &RelativeCursorPosition)>,
+        mut floating: Single<'_, '_, &mut Node, With<FloatingStack>>,
+        tooltip: Single<'_, '_, (&mut Text, &mut Visibility, &mut Tooltip)>,
+    ) {
+        let ItemNames { content, locale } = names;
+        let (mut text, mut visibility, mut cached) = tooltip.into_inner();
+        // The change is visible for one run only, which may not hover any item.
+        if locale.is_changed() {
+            cached.0 = None;
+        }
+        // Layout lengths grow with the interface scale, but the pointer does not.
+        let Some(mouse) = window.cursor_position().map(|p| p / scale.0) else {
+            if floating.display != Display::None {
+                floating.display = Display::None;
+            }
+            return;
+        };
+        // Avoid scheduling layout while the cursor is stationary.
+        let left = px(mouse.x - Slot::SIZE / 2.);
+        let top = px(mouse.y - Slot::SIZE / 2.);
+        if floating.display != Display::Flex
+            || floating.left != left
+            || floating.top != top
+        {
+            floating.display = Display::Flex;
+            floating.left = left;
+            floating.top = top;
+        }
+        // Reuse the rendered stack so hovering an output never matches the recipe twice.
+        let hovered = slots
+            .iter()
+            .find(|(_, pos)| pos.cursor_over())
+            .and_then(|(shown, _)| shown.0)
+            .and_then(|stack| {
+                Some((
+                    stack.item,
+                    content.0.items.def(stack.item)?,
+                    stack.spoil,
+                ))
+            });
+        if let Some((item, def, spoil)) = hovered {
+            // Estimate game hours at the current temperature, without forecasting weather.
+            let food = def.food.zip(spoil).map(|(food, minutes)| {
+                let status = super::Freshness::from((food, minutes));
+                let rate = weather.0.map_or(1., |local| {
+                    voxelith_core::FoodDef::rate(local.temperature)
+                });
+                (status.fresh, minutes, status.remaining / rate)
+            });
+            // Match {:.1} rounding without allocating as the temperature drifts.
+            let key = (
+                item,
+                food.map(|(_, minutes, hours)| {
+                    (minutes, (f64::from(hours) * 10.).round_ties_even())
+                }),
+            );
+            if cached.0 != Some(key) {
+                cached.0 = Some(key);
+                let mut label = locale.item(def).to_owned();
+                if let Some((fresh, _, hours)) = food {
+                    let line =
+                        if fresh { "food.fresh" } else { "food.spoiling" };
+                    label.push('\n');
+                    label.push_str(
+                        &locale
+                            .format(line, &[("hours", format!("{hours:.1}"))]),
+                    );
+                }
+                // Unrelated preference edits also clear the cache, so keep the layout clean.
+                text.set_if_neq(Text(label));
+            }
+            visibility.set_if_neq(Visibility::Inherited);
+        } else {
+            visibility.set_if_neq(Visibility::Hidden);
+        }
+    }
+
+    /// Size wrapped rows from the cell width so UI scaling cannot shift the slot indices.
+    fn grid(
+        parent: &mut ChildSpawnerCommands<'_>,
+        columns: u8,
+        count: u8,
+        region: fn(u8) -> SlotRef,
+    ) {
+        parent
+            .spawn(Node {
+                width: px(
+                    f32::from(columns) * (Slot::SIZE + Slot::GAP) - Slot::GAP
+                ),
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: px(Slot::GAP),
+                row_gap: px(Slot::GAP),
+                ..default()
+            })
+            .with_children(|grid| {
+                // Only inventory cells opt into pointer hit testing.
+                for index in 0..count {
+                    Slot::Cell(region(index))
+                        .spawn(grid)
+                        .insert(RelativeCursorPosition::default());
+                }
+            });
+    }
+
+    /// Build the three regions once and retain the same slots across open/close cycles.
+    fn sections(
+        parent: &mut ChildSpawnerCommands<'_>,
+        layout: &Inventory,
+        font: &UiFont,
+    ) {
+        // Share the tooltip font with the fixed labels and controls in this panel.
+        let heading = |parent: &mut ChildSpawnerCommands<'_>,
+                       label: &'static str| {
+            parent.spawn((
+                LocalizedText::from(label),
+                font.at(14.),
+                TextColor(Slot::GOLD),
+                Node {
+                    margin: UiRect::bottom(px(6)),
+                    ..default()
+                },
+            ));
+        };
+        // Match the fixed arrays in core even when the negotiated inventory is empty.
+        let columns = layout.hotbar.len() as u8;
+        let craft = layout.craft.len() as u8;
+        parent
+            .spawn((
+                Section::Chest,
+                Node {
+                    display: Display::None,
+                    flex_direction: FlexDirection::Column,
+                    margin: UiRect::bottom(px(18)),
+                    ..default()
+                },
+            ))
+            .with_children(|chest| {
+                heading(chest, "inventory.chest");
+                let cells = ChestSlots::LEN as u8;
+                Self::grid(chest, cells / 3, cells, SlotRef::Chest);
+            });
+        parent
+            .spawn((
+                Section::Craft,
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                },
+            ))
+            .with_children(|parent| {
+                heading(parent, "inventory.crafting");
+                parent
+                    .spawn(Node {
+                        align_items: AlignItems::Center,
+                        column_gap: px(16),
+                        margin: UiRect::bottom(px(18)),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        Self::grid(row, craft.isqrt(), craft, SlotRef::Craft);
+                        row.spawn((
+                            Text::new(">"),
+                            font.at(26.),
+                            TextColor(Slot::GOLD),
+                        ));
+                        Slot::Cell(SlotRef::CraftOutput)
+                            .spawn(row)
+                            .insert(RelativeCursorPosition::default());
+                        row.spawn((
+                            LocalizedText::from("inventory.help"),
+                            font.at(13.),
+                            // Match secondary text in the world list.
+                            TextColor(Slot::MUTED),
+                            Node {
+                                margin: UiRect::left(px(4)),
+                                ..default()
+                            },
+                        ));
+                    });
+            });
+        heading(parent, "inventory.backpack");
+        Self::grid(
+            parent,
+            columns,
+            layout.backpack.len() as u8,
+            SlotRef::Backpack,
+        );
+        parent.spawn(Node {
+            height: px(18),
+            ..default()
+        });
+        heading(parent, "inventory.hotbar");
+        Self::grid(parent, columns, columns, SlotRef::Hotbar);
+    }
+
+    /// Put the catalog beside the fixed panel and the pointer layer above both.
+    fn spawn(
+        mut commands: Commands<'_, '_>,
+        content: Res<'_, ClientContent>,
+        player: Res<'_, ClientInventory>,
+        mut screen: ResMut<'_, Self>,
+        font: Res<'_, UiFont>,
+    ) {
+        *screen = Self::default();
+        commands
+            .spawn((
+                Overlay,
+                // Keep this root scoped to its world, including the saving screen.
+                DespawnOnExit(crate::AppState::Session),
+                Node {
+                    display: Display::None,
+                    width: percent(100),
+                    height: percent(100),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                BackgroundColor(Slot::OVERLAY.with_alpha(0.48)),
+            ))
+            .with_children(|root| {
+                root.spawn((
+                    Panel,
+                    RelativeCursorPosition::default(),
+                    Node {
+                        padding: UiRect::all(px(22)),
+                        column_gap: px(20),
+                        border: UiRect::all(px(2)),
+                        ..default()
+                    },
+                    BorderColor::all(Slot::EDGE),
+                    BackgroundColor(Slot::PANEL.with_alpha(0.98)),
+                ))
+                .with_children(|panel| {
+                    panel
+                        .spawn(Node {
+                            flex_direction: FlexDirection::Column,
+                            ..default()
+                        })
+                        .with_children(|parent| {
+                            Self::sections(parent, &player.inventory, &font)
+                        });
+                    panel
+                        .spawn((
+                            Catalog,
+                            RelativeCursorPosition::default(),
+                            ScrollPosition::default(),
+                            Node {
+                                display: Display::None,
+                                flex_direction: FlexDirection::Column,
+                                row_gap: px(Slot::GAP),
+                                height: px(392),
+                                overflow: Overflow::scroll_y(),
+                                ..default()
+                            },
+                        ))
+                        .with_children(|list| {
+                            for (id, def) in content.0.items.iter() {
+                                if def.block.is_some() {
+                                    Slot::Creative(id).spawn(list).insert(
+                                        RelativeCursorPosition::default(),
+                                    );
+                                }
+                            }
+                        });
+                });
+                root.spawn((
+                    FloatingStack,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        ..default()
+                    },
+                ))
+                .with_children(|pointer| {
+                    Slot::Cursor.spawn(pointer);
+                    pointer.spawn((
+                        Tooltip::default(),
+                        Visibility::Hidden,
+                        Text::default(),
+                        // Food status lines use the same system fallback as the HUD.
+                        font.at(15.),
+                        BackgroundColor(Color::srgba(0.015, 0.03, 0.04, 0.96)),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: px(36),
+                            bottom: px(36),
+                            padding: UiRect::axes(px(8), px(4)),
+                            ..default()
+                        },
+                        TextLayout::no_wrap(),
+                    ));
+                });
+            });
+    }
+}
+
+pub(crate) struct InventoryPlugin;
+
+impl Plugin for InventoryPlugin {
+    /// Run inventory input after server corrections and before gameplay hotkeys and presentation.
+    fn build(&self, app: &mut App) {
+        use crate::{ClientSet, ClientState};
+        // The session initializes the panel before play begins.
+        app.session_resource::<InventoryScreen>()
+            .session_resource::<SpreadPreview>()
+            .add_systems(OnEnter(ClientState::Playing), InventoryScreen::spawn)
+            .add_systems(
+                Update,
+                (
+                    (
+                        InventoryScreen::settle.in_set(ClientSet::Input),
+                        InventoryScreen::track_chest.in_set(ClientSet::Input),
+                        InventoryScreen::interact,
+                        InventoryScreen::open.in_set(ClientSet::Input),
+                    )
+                        .chain()
+                        .before(ClientInventory::hotkeys),
+                    InventoryScreen::show_catalog
+                        .in_set(ClientSet::Present)
+                        .run_if(InventoryScreen::is_open),
+                    InventoryScreen::follow
+                        .after(Slot::refresh)
+                        .in_set(ClientSet::Present)
+                        .run_if(InventoryScreen::is_open),
+                )
+                    .run_if(in_state(ClientState::Playing)),
+            );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Motion, tests::Harness};
+    use bevy::{
+        input::{
+            ButtonState,
+            mouse::{AccumulatedMouseMotion, MouseButtonInput},
+        },
+        math::Affine2,
+        ui::UiGlobalTransform,
+        window::{
+            CursorGrabMode, CursorLeft, CursorMoved, CursorOptions, WindowEvent,
+        },
+    };
+    use voxelith_core::{ClickButton, ItemStack};
+    use voxelith_protocol::InventoryRequest;
+
+    impl Harness {
+        /// Add a focused window to the headless session and open the real overlay with E.
+        fn with_inventory() -> Self {
+            let mut session = Self::bundled(None);
+            // Keys count from the first whole frame of play.
+            session.0.update();
+            let world = session.0.world_mut();
+            world.insert_resource(crate::i18n::Lang::bundled());
+            let entity = world
+                .query_filtered::<Entity, With<CursorOptions>>()
+                .single(world)
+                .unwrap();
+            let mut window = Window {
+                focused: true,
+                ..default()
+            };
+            window.set_cursor_position(Some(Vec2::splat(240.)));
+            world.entity_mut(entity).insert((
+                window,
+                CursorOptions {
+                    visible: false,
+                    grab_mode: CursorGrabMode::Locked,
+                    ..default()
+                },
+            ));
+            world.init_resource::<ButtonInput<MouseButton>>();
+            world.resource_mut::<AccumulatedMouseMotion>().delta = Vec2::ONE;
+            session.tap(KeyCode::KeyE);
+            session
+        }
+
+        const FRAME: Vec2 = Vec2::new(5., 5.);
+        const OUTSIDE: Vec2 = Vec2::new(-50., -50.);
+
+        /// Place every slot in a synthetic layout, since no renderer computes one.
+        fn at(slot: Slot) -> Vec2 {
+            let (row, column) = match slot {
+                Slot::Cell(SlotRef::Hotbar(i)) => (0, u16::from(i)),
+                Slot::Cell(SlotRef::Backpack(i)) => (1, u16::from(i)),
+                Slot::Cell(SlotRef::Craft(i)) => (2, u16::from(i)),
+                Slot::Cell(SlotRef::Chest(i)) => (3, u16::from(i)),
+                Slot::Cell(SlotRef::CraftOutput) => (4, 0),
+                Slot::Creative(item) => (5, item.0),
+                Slot::Cursor => (6, 0),
+            };
+            Vec2::new(f32::from(column), row as f32) * 20. + 20.
+        }
+
+        /// Open the inventory over the synthetic layout.
+        fn with_layout() -> Self {
+            let mut session = Self::with_inventory();
+            let world = session.0.world_mut();
+            let mut slots = world.query::<(
+                &Slot,
+                &mut ComputedNode,
+                &mut UiGlobalTransform,
+            )>();
+            for (&slot, mut node, mut transform) in slots.iter_mut(world) {
+                node.size = Vec2::splat(10.);
+                *transform = Affine2::from_translation(Self::at(slot)).into();
+            }
+            let mut panel = world.query_filtered::<(&mut ComputedNode, &mut UiGlobalTransform), With<Panel>>();
+            let (mut node, mut transform) = panel.single_mut(world).unwrap();
+            node.size = Vec2::splat(4000.);
+            *transform = Affine2::from_translation(Vec2::splat(2000.)).into();
+            session
+        }
+
+        /// Give the headless session a focused window, as the desktop would.
+        fn focus(&mut self) {
+            let world = self.0.world_mut();
+            let entity = world
+                .query_filtered::<Entity, With<CursorOptions>>()
+                .single(world)
+                .unwrap();
+            world.entity_mut(entity).insert(Window {
+                focused: true,
+                ..default()
+            });
+            world.init_resource::<ButtonInput<MouseButton>>();
+        }
+
+        /// Address events to the only window.
+        fn window(&mut self) -> Entity {
+            let world = self.0.world_mut();
+            world
+                .query_filtered::<Entity, With<Window>>()
+                .single(world)
+                .unwrap()
+        }
+
+        /// Deliver one window event in its own frame.
+        fn event(&mut self, event: WindowEvent) {
+            self.0.world_mut().write_message(event);
+            self.0.update();
+        }
+
+        /// Move the pointer with or without a held button.
+        fn drag(&mut self, position: Vec2) {
+            let window = self.window();
+            self.event(WindowEvent::CursorMoved(CursorMoved {
+                window,
+                position,
+                delta: None,
+            }));
+        }
+
+        /// Change one button at the last pointer position.
+        fn button(&mut self, button: MouseButton, state: ButtonState) {
+            let window = self.window();
+            self.event(WindowEvent::MouseButtonInput(MouseButtonInput {
+                button,
+                state,
+                window,
+            }));
+        }
+
+        /// Point and press, leaving the button held.
+        fn press(&mut self, button: MouseButton, position: Vec2) {
+            self.drag(position);
+            self.button(button, ButtonState::Pressed);
+        }
+
+        /// Let go of a button wherever the pointer is.
+        fn release(&mut self, button: MouseButton) {
+            self.button(button, ButtonState::Released);
+        }
+
+        /// Set a modifier for the following events.
+        fn hold(&mut self, key: KeyCode, held: bool) {
+            if held {
+                Self::press_key(&mut self.0, key);
+            } else {
+                Self::release_key(&mut self.0, key);
+            }
+            self.0.update();
+        }
+
+        /// Press and release a key within one frame.
+        fn tap(&mut self, key: KeyCode) {
+            Self::press_key(&mut self.0, key);
+            Self::release_key(&mut self.0, key);
+            self.0.update();
+        }
+
+        /// Turn the wheel by whole notches for one frame.
+        fn scroll(&mut self, notches: f32) {
+            Self::turn_wheel(&mut self.0, notches);
+            self.0.update();
+        }
+
+        /// Advance the wall clock that separates double clicks.
+        fn wait(&mut self, millis: u64) {
+            let mut time = self.0.world_mut().resource_mut::<Time<Real>>();
+            time.advance_by(std::time::Duration::from_millis(millis));
+        }
+
+        /// Borrow the predicted inventory.
+        fn player(&mut self) -> Mut<'_, ClientInventory> {
+            self.0.world_mut().resource_mut::<ClientInventory>()
+        }
+
+        /// Build a fresh stack of a registered item.
+        fn stack(&self, code: &str, count: u16) -> Option<ItemStack> {
+            let content = &self.0.world().resource::<ClientContent>().0;
+            ItemStack::fresh(content.items.id(code).unwrap(), count, content)
+        }
+
+        /// Drain requests between simulated clicks because the transport can retain multiple frames.
+        fn actions(&mut self) -> Vec<InventoryAction> {
+            self.0
+                .world_mut()
+                .resource_mut::<Messages<InventoryRequest>>()
+                .drain()
+                .map(|request| request.action)
+                .collect()
+        }
+    }
+
+    /// Check both close bindings, including look suppression and predicted cursor cleanup.
+    #[test]
+    fn inventory_screen_toggles_cursor() {
+        for key in [KeyCode::KeyE, KeyCode::Escape] {
+            let mut session = Harness::with_inventory();
+            let world = session.0.world_mut();
+            let mut cursor = world.query::<&CursorOptions>();
+            assert!(world.resource::<InventoryScreen>().open);
+            assert!(cursor.single(world).unwrap().visible);
+            assert_eq!(
+                cursor.single(world).unwrap().grab_mode,
+                CursorGrabMode::None
+            );
+            assert_eq!(world.resource::<Motion>().pose, Harness::POSE);
+            let stone = world
+                .resource::<ClientContent>()
+                .0
+                .items
+                .id("base:stone")
+                .unwrap();
+            // Use stack defaults so non-food fixtures carry no spoilage.
+            world.resource_mut::<ClientInventory>().inventory.cursor =
+                Some(ItemStack::builder().item(stone).count(5).build());
+            session.tap(key);
+            assert_eq!(session.actions(), [InventoryAction::Close]);
+            let world = session.0.world();
+            assert!(!world.resource::<InventoryScreen>().open);
+            assert!(world.resource::<InventoryScreen>().just_closed);
+            assert!(!cursor.single(world).unwrap().visible);
+            assert_eq!(
+                cursor.single(world).unwrap().grab_mode,
+                CursorGrabMode::Locked
+            );
+            assert!(
+                world
+                    .resource::<ClientInventory>()
+                    .inventory
+                    .cursor
+                    .is_none()
+            );
+            session.0.update();
+            assert!(
+                !session.0.world().resource::<InventoryScreen>().just_closed
+            );
+        }
+    }
+
+    /// A death with the panel open must not issue a close that changes kept items.
+    #[test]
+    fn death_dismisses_inventory_without_close() {
+        use voxelith_core::{DamageCause, Vitals};
+        use voxelith_protocol::{PlayerName, ReplicatedVitals};
+        let mut session = Harness::with_inventory();
+        let world = session.0.world_mut();
+        let mut meters = Vitals::fresh();
+        meters.dead = Some(DamageCause::Starvation);
+        meters.health = 0.;
+        world.spawn((PlayerName("Player".into()), ReplicatedVitals(meters)));
+        session.tap(KeyCode::KeyE);
+        assert!(session.actions().is_empty());
+        let world = session.0.world_mut();
+        assert!(!world.resource::<InventoryScreen>().open);
+        assert_eq!(
+            world
+                .query_filtered::<&Node, With<Overlay>>()
+                .single(world)
+                .unwrap()
+                .display,
+            Display::None
+        );
+    }
+
+    /// A hover follows the displayed stack through the fresh-to-decaying transition.
+    #[test]
+    fn food_tooltip_follows_spoilage() {
+        let mut session = Harness::with_inventory();
+        let world = session.0.world_mut();
+        let item = world
+            .resource::<ClientContent>()
+            .0
+            .items
+            .id("base:blueberry")
+            .unwrap();
+        let mut slots = world.query::<(&Slot, &mut RelativeCursorPosition)>();
+        slots
+            .iter_mut(world)
+            .find(|(slot, _)| **slot == Slot::Cell(SlotRef::Hotbar(0)))
+            .unwrap()
+            .1
+            .cursor_over = true;
+        let mut tooltip = world.query_filtered::<&Text, With<Tooltip>>();
+        for (age, line) in [
+            (0, "新鲜  剩余 120.0 游戏小时"),
+            (96, "变质  剩余 24.0 游戏小时"),
+        ] {
+            session
+                .0
+                .world_mut()
+                .resource_mut::<ClientInventory>()
+                .inventory
+                .hotbar[0] = Some(
+                ItemStack::builder()
+                    .item(item)
+                    .count(1)
+                    .spoil(Some(age * 60))
+                    .build(),
+            );
+            session.0.update();
+            assert_eq!(
+                tooltip.single(session.0.world()).unwrap().0,
+                format!("蓝莓\n{line}")
+            );
+        }
+
+        // Weather can change between inventory snapshots. Repaint only at visible precision.
+        use bevy::ecs::system::RunSystemOnce;
+        let world = session.0.world_mut();
+        let mut label = world.query_filtered::<Ref<'_, Text>, With<Tooltip>>();
+        for (temperature, changed, hours) in
+            [(20.001, false, "24.0"), (40., true, "9.6")]
+        {
+            world.resource_mut::<crate::LocalWeather>().0 =
+                Some(crate::climate::WeatherSample {
+                    latitude: voxelith_climate::Latitude::at(0, 80.),
+                    temperature,
+                    precipitation: 0.,
+                });
+            world.clear_trackers();
+            world.run_system_once(InventoryScreen::follow).unwrap();
+            let text = label.single(world).unwrap();
+            assert_eq!(text.is_changed(), changed);
+            assert!(text.0.contains(hours));
+        }
+    }
+
+    /// A language change between two hovers of the same item must not reuse the old label.
+    #[test]
+    fn tooltip_relabels_after_unhovered_language_change() {
+        let mut session = Harness::with_inventory();
+        let world = session.0.world_mut();
+        let items = &world.resource::<ClientContent>().0.items;
+        let stone = items.id("base:stone").unwrap();
+        world.resource_mut::<ClientInventory>().inventory.hotbar[0] =
+            Some(ItemStack::builder().item(stone).count(1).build());
+        let mut slots = world.query::<(&Slot, &mut RelativeCursorPosition)>();
+        let mut tooltip = world.query_filtered::<&Text, With<Tooltip>>();
+        for (language, hovered, expected) in [
+            ("zh_cn", true, "石头"),
+            ("en_us", false, "石头"),
+            ("en_us", true, "Stone"),
+        ] {
+            let world = session.0.world_mut();
+            let mut settings = world.resource_mut::<crate::Settings>();
+            if settings.language != language {
+                settings.language = language.into();
+            }
+            for (slot, mut position) in slots.iter_mut(world) {
+                position.cursor_over =
+                    hovered && *slot == Slot::Cell(SlotRef::Hotbar(0));
+            }
+            // The first frame only fills the slot that the next one hovers.
+            session.0.update();
+            session.0.update();
+            assert_eq!(tooltip.single(session.0.world()).unwrap().0, expected);
+        }
+    }
+
+    /// A stationary pointer must not invalidate layout, including after it leaves the window.
+    #[test]
+    fn stationary_cursor_keeps_layout_clean() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut session = Harness::with_inventory();
+        let world = session.0.world_mut();
+        let mut floating =
+            world.query_filtered::<Ref<'_, Node>, With<FloatingStack>>();
+        for position in [Some(Vec2::splat(100.)), None] {
+            world
+                .query::<&mut Window>()
+                .single_mut(world)
+                .unwrap()
+                .set_cursor_position(position);
+            world.run_system_once(InventoryScreen::follow).unwrap();
+            world.clear_trackers();
+            world.run_system_once(InventoryScreen::follow).unwrap();
+            assert!(!floating.single(world).unwrap().is_changed());
+        }
+    }
+
+    /// The carried stack stays under the pointer at every interface scale.
+    #[test]
+    fn floating_stack_follows_scaled_pointer() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut session = Harness::with_inventory();
+        let world = session.0.world_mut();
+        for scale in [0.75, 1., 2.] {
+            world.insert_resource(UiScale(scale));
+            world.run_system_once(InventoryScreen::follow).unwrap();
+            let node = world
+                .query_filtered::<&Node, With<FloatingStack>>()
+                .single(world)
+                .unwrap();
+            for edge in [node.left, node.top] {
+                let Val::Px(edge) = edge else {
+                    panic!("absolute position");
+                };
+                // The fixture parks the pointer at 240 logical window pixels.
+                let center = (edge + Slot::SIZE / 2.) * scale;
+                assert!((center - 240.).abs() < 1e-3, "{center} at {scale}");
+            }
+        }
+    }
+
+    /// An outside click predicted against a full cursor may arrive after the cursor emptied.
+    #[test]
+    fn outside_click_never_drops_hotbar() {
+        let mut session = Harness::with_layout();
+        let stack = session.stack("base:stone", 5);
+        let mut player = session.player();
+        player.inventory.hotbar[0] = stack;
+        let mut authoritative = player.inventory.clone();
+        player.inventory.cursor = stack;
+        session.press(MouseButton::Left, Harness::OUTSIDE);
+        assert!(session.actions().is_empty());
+        session.release(MouseButton::Left);
+        let actions = session.actions();
+        assert_eq!(actions, [InventoryAction::DropCursor { all: true }]);
+        let world = session.0.world();
+        let player = world.resource::<ClientInventory>();
+        assert_eq!(player.inventory, authoritative);
+        let ctx = player.context(&world.resource::<ClientContent>().0);
+        authoritative.apply(&actions[0], &ctx).unwrap();
+        assert_eq!(authoritative.hotbar[0], stack);
+    }
+
+    /// The right button throws one item, and a drag that ends outside throws nothing.
+    #[test]
+    fn throws_need_a_whole_click_outside() {
+        let mut session = Harness::with_layout();
+        let stack = session.stack("base:stone", 5);
+        session.player().inventory.cursor = stack;
+        session.press(MouseButton::Right, Harness::OUTSIDE);
+        session.release(MouseButton::Right);
+        assert_eq!(
+            session.actions(),
+            [InventoryAction::DropCursor { all: false }]
+        );
+        session.press(MouseButton::Left, Harness::FRAME);
+        session.drag(Harness::OUTSIDE);
+        session.release(MouseButton::Left);
+        // Leaving the window cancels the gesture instead of throwing.
+        session.press(MouseButton::Left, Harness::OUTSIDE);
+        let window = session.window();
+        session.event(WindowEvent::CursorLeft(CursorLeft { window }));
+        session.release(MouseButton::Left);
+        assert!(session.actions().is_empty());
+        assert_eq!(session.player().inventory.cursor.unwrap().count, 4);
+    }
+
+    /// Drive actual slot components through every button/modifier pair and a creative pick.
+    #[test]
+    fn slot_click_maps_to_action() {
+        let mut session = Harness::with_layout();
+        for slot in [
+            SlotRef::Hotbar(9),
+            SlotRef::Backpack(29),
+            SlotRef::Craft(8),
+            SlotRef::CraftOutput,
+        ] {
+            for (mouse, button) in [
+                (MouseButton::Left, ClickButton::Left),
+                (MouseButton::Right, ClickButton::Right),
+            ] {
+                for shift in [false, true] {
+                    session.hold(KeyCode::ShiftRight, shift);
+                    session.press(mouse, Harness::at(Slot::Cell(slot)));
+                    session.release(mouse);
+                    // The right button has no quick move.
+                    let shift = shift && button == ClickButton::Left;
+                    assert_eq!(
+                        session.actions(),
+                        [InventoryAction::Click {
+                            slot,
+                            button,
+                            shift
+                        }]
+                    );
+                }
+            }
+        }
+        session.hold(KeyCode::ShiftRight, false);
+        let block = session.stack("base:bricks", 1).unwrap().item;
+        session.player().mode = GameMode::Creative;
+        session.press(MouseButton::Left, Harness::at(Slot::Creative(block)));
+        session.release(MouseButton::Left);
+        assert_eq!(session.actions(), [InventoryAction::CreativePick(block)]);
+        assert_eq!(session.player().inventory.cursor.unwrap().item, block);
+    }
+
+    /// A left drag previews its split on the cells and sends it once on release.
+    #[test]
+    fn left_drag_previews_and_spreads() {
+        let mut session = Harness::with_layout();
+        let stack = session.stack("base:stone", 7);
+        session.player().inventory.cursor = stack;
+        let stack = session.stack("base:stick", 1);
+        session.player().inventory.hotbar[1] = stack;
+        let cells = [0, 1, 2, 3].map(SlotRef::Hotbar);
+        session.press(MouseButton::Left, Harness::at(Slot::Cell(cells[0])));
+        for cell in &cells[1..] {
+            session.drag(Harness::at(Slot::Cell(*cell)));
+        }
+        assert!(session.actions().is_empty());
+        let world = session.0.world_mut();
+        let mut shown = world
+            .query_filtered::<(&Slot, &Displayed), With<RelativeCursorPosition>>();
+        let counts = cells.map(|cell| {
+            let (_, shown) = shown
+                .iter(world)
+                .find(|(slot, _)| **slot == Slot::Cell(cell))
+                .unwrap();
+            shown.0.map(|stack| stack.count)
+        });
+        // The stick between them takes no share, and the live cells stay empty.
+        assert_eq!(counts, [Some(2), Some(1), Some(2), Some(2)]);
+        assert_eq!(session.player().inventory.hotbar[0], None);
+        session.release(MouseButton::Left);
+        assert_eq!(
+            session.actions(),
+            [InventoryAction::Spread(vec![cells[0], cells[2], cells[3]])]
+        );
+        let player = session.player();
+        assert_eq!(player.inventory.cursor.unwrap().count, 1);
+        assert_eq!(player.inventory.hotbar[3].unwrap().count, 2);
+        assert!(session.0.world().resource::<SpreadPreview>().0.is_none());
+    }
+
+    /// Right drags drip one item per entry, starting with the cell they leave.
+    #[test]
+    fn right_drag_drips_single_items() {
+        let mut session = Harness::with_layout();
+        let stack = session.stack("base:stone", 9);
+        session.player().inventory.cursor = stack;
+        let stack = session.stack("base:stick", 1);
+        session.player().inventory.hotbar[1] = stack;
+        let at = |i| Harness::at(Slot::Cell(SlotRef::Hotbar(i)));
+        session.press(MouseButton::Right, at(0));
+        // The other button cannot interrupt a held drag.
+        session.press(MouseButton::Left, at(0));
+        assert!(session.actions().is_empty());
+        for i in [1, 2, 0] {
+            session.drag(at(i));
+        }
+        session.release(MouseButton::Right);
+        let counts = session
+            .player()
+            .inventory
+            .hotbar
+            .map(|slot| slot.map_or(0, |stack| stack.count));
+        assert_eq!(counts[..4], [2, 1, 1, 0]);
+        assert_eq!(session.player().inventory.cursor.unwrap().count, 6);
+        assert_eq!(session.actions().len(), 3);
+    }
+
+    /// An empty-handed left drag gathers its own kind, or quick-moves everything with Shift.
+    #[test]
+    fn left_sweep_gathers_or_moves() {
+        let at = |i| Harness::at(Slot::Cell(SlotRef::Hotbar(i)));
+        for shift in [false, true] {
+            let mut session = Harness::with_layout();
+            for (i, code) in ["base:stone", "base:stick", "base:stone"]
+                .into_iter()
+                .enumerate()
+            {
+                let stack = session.stack(code, 5);
+                session.player().inventory.hotbar[i] = stack;
+            }
+            session.hold(KeyCode::ShiftLeft, shift);
+            session.press(MouseButton::Left, at(0));
+            session.drag(at(1));
+            session.drag(at(2));
+            session.release(MouseButton::Left);
+            let inventory = session.player().inventory.clone();
+            if shift {
+                assert_eq!(inventory.hotbar, [None; 10]);
+                assert_eq!(inventory.backpack[0].unwrap().count, 10);
+            } else {
+                assert_eq!(inventory.cursor.unwrap().count, 10);
+                assert_eq!(inventory.hotbar[1].unwrap().count, 5);
+            }
+        }
+    }
+
+    /// Two quick presses collect or move all, while two slow ones stay single clicks.
+    #[test]
+    fn double_clicks_depend_on_time() {
+        let at = |i| Harness::at(Slot::Cell(SlotRef::Hotbar(i)));
+        for (shift, delay, expected) in [
+            (false, 100, Some(InventoryAction::Collect)),
+            (true, 100, None),
+            (false, 300, None),
+        ] {
+            let mut session = Harness::with_layout();
+            let stone = session.stack("base:stone", 5);
+            session.player().inventory.hotbar[0] = stone;
+            session.player().inventory.hotbar[7] = stone;
+            session.hold(KeyCode::ShiftLeft, shift);
+            session.press(MouseButton::Left, at(0));
+            session.release(MouseButton::Left);
+            session.wait(delay);
+            session.press(MouseButton::Left, at(0));
+            session.release(MouseButton::Left);
+            let click = |shift| InventoryAction::Click {
+                slot: SlotRef::Hotbar(0),
+                button: ClickButton::Left,
+                shift,
+            };
+            let second = match expected {
+                Some(action) => action,
+                None if shift => InventoryAction::QuickMoveAll {
+                    slot: SlotRef::Hotbar(0),
+                    item: stone.unwrap().item,
+                },
+                None => click(false),
+            };
+            assert_eq!(session.actions(), [click(shift), second]);
+        }
+    }
+
+    /// With a stack in hand, a Shift sweep moves its kind away and keeps the hand as it is.
+    #[test]
+    fn quick_sweep_keeps_the_carried_stack() {
+        let mut session = Harness::with_layout();
+        let stone = session.stack("base:stone", 4);
+        let stick = session.stack("base:stick", 1);
+        let mut player = session.player();
+        player.inventory.cursor = stone;
+        player.inventory.hotbar[..3].copy_from_slice(&[stone, stick, stone]);
+        let at = |i| Harness::at(Slot::Cell(SlotRef::Hotbar(i)));
+        session.hold(KeyCode::ShiftLeft, true);
+        session.press(MouseButton::Left, at(0));
+        session.drag(at(1));
+        session.drag(at(2));
+        session.release(MouseButton::Left);
+        let inventory = &session.player().inventory;
+        assert_eq!(inventory.cursor, stone);
+        assert_eq!(inventory.hotbar[..3], [None, stick, None]);
+        assert_eq!(inventory.backpack[0].unwrap().count, 8);
+    }
+
+    /// Placing a stack with a double click takes it back together with its kind.
+    #[test]
+    fn double_click_on_an_empty_cell_collects() {
+        let at = |i| Harness::at(Slot::Cell(SlotRef::Hotbar(i)));
+        for (dragged, count) in [(false, 11), (true, 5)] {
+            let mut session = Harness::with_layout();
+            session.player().inventory.cursor = session.stack("base:stone", 5);
+            session.player().inventory.hotbar[7] =
+                session.stack("base:stone", 6);
+            session.press(MouseButton::Left, at(0));
+            if dragged {
+                session.drag(Harness::FRAME);
+            }
+            session.release(MouseButton::Left);
+            session.wait(100);
+            session.press(MouseButton::Left, at(0));
+            session.release(MouseButton::Left);
+            let inventory = &session.player().inventory;
+            assert_eq!(inventory.cursor.unwrap().count, count);
+            assert_eq!(inventory.hotbar[0], None);
+        }
+    }
+
+    /// One held button owns the pointer even after its click already happened.
+    #[test]
+    fn held_button_blocks_everything_else() {
+        let mut session = Harness::with_layout();
+        session.player().inventory.hotbar[0] = session.stack("base:stone", 8);
+        let at = Harness::at(Slot::Cell(SlotRef::Hotbar(0)));
+        session.press(MouseButton::Right, at);
+        assert_eq!(session.actions().len(), 1);
+        session.press(MouseButton::Left, at);
+        session.release(MouseButton::Left);
+        session.scroll(-1.);
+        assert!(session.actions().is_empty());
+        session.release(MouseButton::Right);
+        session.press(MouseButton::Left, at);
+        session.release(MouseButton::Left);
+        assert_eq!(session.player().inventory.hotbar[0].unwrap().count, 8);
+    }
+
+    /// Bindings follow the conditions of the moment, for the close key and for the wheel too.
+    #[test]
+    fn container_bindings_follow_the_cell() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("keymap.json");
+        std::fs::write(
+            &path,
+            r#"[
+                {"context": "inventory && slot", "bindings": {
+                    "r": "toggle_inventory", "e": null,
+                    "wheel_down": "slot_primary"
+                }}
+            ]"#,
+        )
+        .unwrap();
+        let mut session = Harness::with_layout();
+        let world = session.0.world_mut();
+        world.insert_resource(crate::input::Keymap::load(&path));
+        session.player().inventory.cursor = session.stack("base:stone", 3);
+        let slot = SlotRef::Hotbar(0);
+        session.drag(Harness::at(Slot::Cell(slot)));
+        // A notch is a whole click, so the next one starts afresh.
+        session.scroll(-1.);
+        session.wait(300);
+        session.scroll(-1.);
+        let click = InventoryAction::Click {
+            slot,
+            button: ClickButton::Left,
+            shift: false,
+        };
+        assert_eq!(session.actions(), [click.clone(), click]);
+        session.tap(KeyCode::KeyE);
+        assert!(session.actions().is_empty());
+        session.tap(KeyCode::KeyR);
+        assert_eq!(session.actions(), [InventoryAction::Close]);
+    }
+
+    /// Every event of a slow frame counts once, in order, and for one screen only.
+    #[test]
+    fn slow_frames_keep_event_order() {
+        let mut session = Harness::with_layout();
+        session.player().inventory.hotbar[0] = session.stack("base:stone", 9);
+        let slot = SlotRef::Hotbar(0);
+        session.drag(Harness::at(Slot::Cell(slot)));
+        for key in [KeyCode::KeyQ, KeyCode::ControlLeft, KeyCode::KeyE] {
+            Harness::press_key(&mut session.0, key);
+        }
+        // This throw comes after the close, so it reaches neither screen.
+        session.tap(KeyCode::KeyG);
+        session.hold(KeyCode::ControlLeft, false);
+        assert_eq!(
+            session.actions(),
+            [
+                InventoryAction::Throw { slot, all: false },
+                InventoryAction::Close
+            ]
+        );
+        // The click that opens a screen must not go through to it.
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("keymap.json");
+        std::fs::write(
+            &path,
+            r#"[{"context": "world", "bindings": {"mouse_left": "toggle_inventory"}}]"#,
+        )
+        .unwrap();
+        let world = session.0.world_mut();
+        world.insert_resource(crate::input::Keymap::load(&path));
+        session.player().inventory.cursor = session.stack("base:stone", 3);
+        let window = session.window();
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            session.0.world_mut().write_message(WindowEvent::from(
+                MouseButtonInput {
+                    button: MouseButton::Left,
+                    state,
+                    window,
+                },
+            ));
+        }
+        session.0.update();
+        session.0.update();
+        assert!(session.0.world().resource::<InventoryScreen>().open);
+        assert!(session.actions().is_empty());
+    }
+
+    /// A pause ends the drag, and clicks on the pause page stay there.
+    #[test]
+    fn pause_cancels_the_gesture() {
+        let mut session = Harness::with_layout();
+        session.player().inventory.cursor = session.stack("base:stone", 8);
+        let at = |i| Harness::at(Slot::Cell(SlotRef::Hotbar(i)));
+        session.press(MouseButton::Left, at(0));
+        session.drag(at(1));
+        let split = |session: &Harness| {
+            session.0.world().resource::<SpreadPreview>().0.is_some()
+        };
+        assert!(split(&session));
+        session.0.insert_resource(crate::Paused(true));
+        session.0.update();
+        assert!(!split(&session));
+        session.release(MouseButton::Left);
+        session.button(MouseButton::Left, ButtonState::Pressed);
+        // The page closes in the frame of another click.
+        session.0.insert_resource(crate::Paused(false));
+        session.0.update();
+        session.drag(at(2));
+        session.release(MouseButton::Left);
+        assert!(session.actions().is_empty());
+        assert_eq!(session.player().inventory.cursor.unwrap().count, 8);
+    }
+
+    /// A drag that rests on its cells must not redraw them in every frame.
+    #[test]
+    fn resting_drag_keeps_its_preview() {
+        let mut session = Harness::with_layout();
+        session.player().inventory.cursor = session.stack("base:stone", 8);
+        let at = |i| Harness::at(Slot::Cell(SlotRef::Hotbar(i)));
+        session.press(MouseButton::Left, at(0));
+        session.drag(at(1));
+        session.0.update();
+        let tick = |session: &Harness| {
+            let world = session.0.world();
+            world.resource_ref::<SpreadPreview>().last_changed()
+        };
+        let before = tick(&session);
+        session.0.update();
+        assert_eq!(tick(&session), before);
+        session.drag(at(2));
+        assert_ne!(tick(&session), before);
+    }
+
+    /// Each wheel event serves the place it happened over, and partial notches stay there.
+    #[test]
+    fn wheel_belongs_to_the_place_under_it() {
+        let mut session = Harness::with_layout();
+        session.player().mode = GameMode::Creative;
+        session.player().inventory.hotbar[0] = session.stack("base:stone", 9);
+        let world = session.0.world_mut();
+        let mut catalog = world.query_filtered::<(
+            &mut ComputedNode,
+            &mut UiGlobalTransform,
+        ), With<Catalog>>();
+        let (mut node, mut transform) = catalog.single_mut(world).unwrap();
+        node.size = Vec2::splat(100.);
+        node.content_size = Vec2::new(100., 170.);
+        *transform = Affine2::from_translation(Vec2::splat(3000.)).into();
+        let slot = SlotRef::Hotbar(0);
+        let cell = Harness::at(Slot::Cell(slot));
+        session.drag(Harness::FRAME);
+        session.scroll(-0.8);
+        session.drag(cell);
+        session.scroll(-0.3);
+        assert!(session.actions().is_empty());
+        // The notch and the move to the list share a frame.
+        Harness::turn_wheel(&mut session.0, -1.);
+        session.drag(Vec2::splat(3000.));
+        assert_eq!(
+            session.actions(),
+            [InventoryAction::Scroll { slot, steps: 1 }]
+        );
+        let offset = |session: &mut Harness| {
+            let world = session.0.world_mut();
+            world
+                .query_filtered::<&ScrollPosition, With<Catalog>>()
+                .single(world)
+                .unwrap()
+                .0
+                .y
+        };
+        assert!(offset(&mut session).abs() < 1e-3);
+        session.scroll(-1.);
+        assert!((offset(&mut session) - 44.).abs() < 1e-3);
+        // Scrolling past the end leaves nothing to work off on the way back.
+        session.scroll(-5.);
+        session.scroll(1.);
+        assert!((offset(&mut session) - 26.).abs() < 1e-3);
+        assert!(session.actions().is_empty());
+    }
+
+    /// Another chest under the pointer ends the gesture that began over the first one.
+    #[test]
+    fn chest_switch_cancels_the_gesture() {
+        let mut session = Harness::with_layout();
+        let view = |x| voxelith_protocol::ChestView {
+            pos: voxelith_core::BlockPos(IVec3::X * x),
+            slots: ChestSlots::default(),
+        };
+        session.player().inventory.cursor = session.stack("base:stone", 8);
+        session.player().chest = Some(view(1));
+        // One frame opens the section, and the next one belongs to it.
+        session.0.update();
+        session.0.update();
+        let at = |i| Harness::at(Slot::Cell(SlotRef::Chest(i)));
+        session.press(MouseButton::Left, at(0));
+        session.drag(at(1));
+        session.player().chest = Some(view(2));
+        session.release(MouseButton::Left);
+        assert!(session.actions().is_empty());
+        session.press(MouseButton::Left, at(0));
+        session.release(MouseButton::Left);
+        let mut requests = session
+            .0
+            .world_mut()
+            .resource_mut::<Messages<InventoryRequest>>();
+        let request = requests.drain().next().unwrap();
+        assert_eq!(request.chest, Some(view(2).pos));
+        // An answer that shows a third chest must not predict that click into it.
+        let snapshot = voxelith_protocol::InventorySnapshot::builder()
+            .ack(0)
+            .revision(1)
+            .inventory(
+                Inventory::builder()
+                    .cursor(session.stack("base:stone", 8))
+                    .build(),
+            )
+            .mode(GameMode::Survival)
+            .chest(Some(view(3)))
+            .build();
+        session.0.world_mut().write_message(snapshot);
+        session.0.update();
+        let player = session.player();
+        assert_eq!(player.chest, Some(view(3)));
+        assert_eq!(player.inventory.cursor.unwrap().count, 8);
+    }
+
+    /// Hover keys and the wheel address the cell under the pointer, never the selection.
+    #[test]
+    fn hover_shortcuts_replace_hotbar_keys() {
+        let mut session = Harness::with_layout();
+        let stack = session.stack("base:stone", 9);
+        session.player().inventory.backpack[3] = stack;
+        let slot = SlotRef::Backpack(3);
+        session.drag(Harness::at(Slot::Cell(slot)));
+        session.tap(KeyCode::KeyQ);
+        session.scroll(-2.);
+        session.scroll(1.);
+        session.tap(KeyCode::Digit5);
+        assert_eq!(
+            session.actions(),
+            [
+                InventoryAction::Throw { slot, all: false },
+                InventoryAction::Scroll { slot, steps: 2 },
+                InventoryAction::Scroll { slot, steps: -1 },
+                InventoryAction::Swap { slot, hotbar: 4 },
+            ]
+        );
+        assert_eq!(session.player().inventory.selected, 0);
+        // Beside the cells, and with a stack in hand, the shortcuts do nothing.
+        session.drag(Harness::FRAME);
+        session.tap(KeyCode::KeyQ);
+        let stack = session.stack("base:stone", 1);
+        session.player().inventory.cursor = stack;
+        session.drag(Harness::at(Slot::Cell(slot)));
+        session.tap(KeyCode::Digit1);
+        session.scroll(-1.);
+        assert!(session.actions().is_empty());
+        // Closing hands the same keys back to the hotbar.
+        session.tap(KeyCode::KeyE);
+        session.tap(KeyCode::Digit5);
+        session.tap(KeyCode::KeyQ);
+        session.scroll(-1.);
+        assert_eq!(
+            session.actions(),
+            [
+                InventoryAction::Close,
+                InventoryAction::Select(4),
+                InventoryAction::Drop { all: false },
+                InventoryAction::Select(5),
+            ]
+        );
+    }
+
+    /// A snapshot opens the chest section, and the next one without a chest closes it.
+    #[test]
+    fn chest_screen_follows_snapshots() {
+        let mut session = Harness::bundled(None);
+        session
+            .0
+            .world_mut()
+            .insert_resource(crate::i18n::Lang::bundled());
+        session.focus();
+        session.0.update();
+        let pos = voxelith_core::BlockPos(IVec3::ONE);
+        let slots = voxelith_core::ChestSlots::default();
+        let display = |session: &mut Harness, section: Section| {
+            let world = session.0.world_mut();
+            world
+                .query::<(&Node, &Section)>()
+                .iter(world)
+                .find(|(_, s)| **s == section)
+                .unwrap()
+                .0
+                .display
+        };
+        for close in [false, true] {
+            session.player().chest =
+                Some(voxelith_protocol::ChestView { pos, slots });
+            session.0.update();
+            assert!(session.0.world().resource::<InventoryScreen>().open);
+            assert_eq!(display(&mut session, Section::Chest), Display::Flex);
+            assert_eq!(display(&mut session, Section::Craft), Display::None);
+            if close {
+                session.tap(KeyCode::Escape);
+                assert_eq!(session.actions(), [InventoryAction::Close]);
+                assert!(session.player().chest.is_none());
+            } else {
+                session.player().chest = None;
+                session.0.update();
+                assert!(session.actions().is_empty());
+            }
+            assert!(!session.0.world().resource::<InventoryScreen>().open);
+            session.0.update();
+            assert!(!session.0.world().resource::<InventoryScreen>().open);
+        }
+        session.tap(KeyCode::KeyE);
+        assert_eq!(display(&mut session, Section::Craft), Display::Flex);
+        assert_eq!(display(&mut session, Section::Chest), Display::None);
+    }
+
+    /// Inspect the real HUD children so counts, images, selection and wear all reach Bevy UI.
+    #[test]
+    fn hotbar_shows_count_and_durability() {
+        let mut session = Harness::bundled(None);
+        session.0.update();
+        let world = session.0.world_mut();
+        let items = &world.resource::<ClientContent>().0.items;
+        let stone = items.id("base:stone").unwrap();
+        let pick = items.id("base:stone-pickaxe").unwrap();
+        let mut player = world.resource_mut::<ClientInventory>();
+        player.inventory.hotbar[0] =
+            Some(ItemStack::builder().item(stone).count(17).build());
+        player.inventory.hotbar[1] = Some(
+            ItemStack::builder()
+                .item(pick)
+                .count(1)
+                .durability(Some(25))
+                .build(),
+        );
+        session.0.update();
+        let world = session.0.world_mut();
+        let mut bar = world.query_filtered::<(&Slot, &Node, &BorderColor, Option<&Children>), Without<RelativeCursorPosition>>();
+        let mut count = 0;
+        for (source, node, border, children) in bar.iter(world) {
+            let Slot::Cell(SlotRef::Hotbar(i)) = *source else {
+                continue;
+            };
+            count += 1;
+            assert_eq!((node.width, node.height), (px(40), px(40)));
+            assert_eq!(*border == BorderColor::all(Slot::GOLD), i == 0);
+            if i >= 2 {
+                assert!(children.is_none());
+                continue;
+            }
+            let children = children.unwrap();
+            assert!(
+                children
+                    .iter()
+                    .any(|child| world.get::<ImageNode>(child).is_some())
+            );
+            let label =
+                children.iter().find_map(|child| world.get::<Text>(child));
+            if i == 0 {
+                assert_eq!(label.unwrap().0, "17");
+            } else {
+                assert!(label.is_none());
+                let fill = children
+                    .iter()
+                    .find_map(|child| world.get::<Children>(child))
+                    .unwrap()
+                    .iter()
+                    .next()
+                    .unwrap();
+                assert_eq!(world.get::<Node>(fill).unwrap().width, percent(25));
+            }
+        }
+        assert_eq!(count, 10);
+    }
+}

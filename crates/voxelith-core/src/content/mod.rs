@@ -139,6 +139,8 @@ struct Block {
     #[serde(default)]
     needs_support: bool,
     #[serde(default)]
+    container: bool,
+    #[serde(default)]
     light_emission: LightLevel,
     #[builder(default)]
     fuel_hours: Option<FuelHours>,
@@ -801,6 +803,7 @@ impl BlockFile<'_> {
             .item_texture(item_texture)
             .light_emission(block.light_emission.0)
             .needs_support(block.needs_support)
+            .container(block.container)
             .replaceable(block.replaceable)
             // Keep fluid rendering independent of collision and light opacity.
             .render(if block.fluid {

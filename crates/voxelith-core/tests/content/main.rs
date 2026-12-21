@@ -95,7 +95,7 @@ impl Fixtures {
 fn loads_base_pack() {
     let reg = Fixtures::base();
     // Include both lit and unlit forms in the ordered table.
-    assert_eq!(reg.len(), 48);
+    assert_eq!(reg.len(), 49);
     assert_eq!(
         reg.codes(),
         [
@@ -105,6 +105,7 @@ fn loads_base_pack() {
             "base:berry-bush-blueberry",
             "base:berry-bush-blueberry-ripe",
             "base:bricks",
+            "base:chest",
             "base:cobblestone",
             "base:fire-pit",
             "base:fire-pit-lit",
@@ -997,7 +998,7 @@ fn base_recipes_load() {
         Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
     let id = |name: &str| content.items.id(&format!("base:{name}")).unwrap();
     let recipes = content.recipes.all();
-    assert_eq!(recipes.len(), 13);
+    assert_eq!(recipes.len(), 14);
     for (output, count, rows) in [
         ("bow-drill", 1, "T  / T /  T"),
         ("fire-pit", 1, "STS/T T/STS"),
@@ -1006,6 +1007,7 @@ fn base_recipes_load() {
         ("stone-shovel", 1, "S/T/T"),
         ("stone-knife", 1, "S/T"),
         ("stick", 4, "P/P"),
+        ("chest", 1, "PPP/P P/PPP"),
         ("cobblestone", 1, "SS/SS"),
         ("slab-planks", 6, "PPP"),
         ("slab-cobblestone", 6, "CCC"),

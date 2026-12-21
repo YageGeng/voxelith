@@ -2,7 +2,7 @@
 
 Voxelith 是用 Rust 和 Bevy 构建的体素游戏。单人世界按种子生成，昼夜、四季和天气随游戏时间变化。你可以徒步穿过丘陵和森林，游过湖泊，挖开土层寻找不同的岩石，也可以飞行和自由搭建。
 
-客户端在独立线程启动内置服务端。服务端生成地形、校验移动和编辑、保存世界，并通过进程内协议 v9 同步区块、背包、掉落物、生命体征和火塘状态。客户端负责输入、碰撞和渲染，先显示背包操作和挖掘进度，收到服务端确认后才显示方块变化。
+客户端在独立线程启动内置服务端。服务端生成地形、校验移动和编辑、保存世界，并通过进程内协议 v10 同步区块、背包、箱子、掉落物、生命体征和火塘状态。客户端负责输入、碰撞和渲染，先显示背包操作和挖掘进度，收到服务端确认后才显示方块变化。
 
 ## 运行
 
@@ -69,7 +69,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | 输入 | 动作 |
 | --- | --- |
 | 首次单击左键或右键 | 锁定光标，这次点击不会编辑方块 |
-| Esc | 打开暂停菜单或继续游戏。背包打开时先关闭背包，在菜单中返回上一页 |
+| Esc | 打开暂停菜单或继续游戏。背包或箱子打开时先关闭界面，在菜单中返回上一页 |
 | F11 | 切换无边框全屏和窗口模式 |
 | 移动鼠标 | 转动视角 |
 | W、A、S、D | 前、左、后、右移动 |
@@ -80,9 +80,23 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | 飞行时按空格 / Shift | 上升 / 下降 |
 | 数字键 1–9、0 / 滚轮 | 直接选择 / 循环切换快捷栏槽位，0 选第 10 格 |
 | 按住左键 | 挖掘准星指向的方块，松开或移开准星会中断挖掘 |
-| 右键 | 优先采摘成熟的蓝莓丛或操作火塘，其次放置方块。按住右键用弓钻点火或进食 |
-| E | 打开或关闭背包，背包打开时也可以按 Esc 关闭 |
+| 右键 | 优先采摘成熟的蓝莓丛、操作火塘或打开箱子，其次放置方块。按住右键用弓钻点火或进食 |
+| Shift + 右键 | 对准箱子时不打开，直接贴着箱子放置方块 |
+| E | 打开或关闭背包，也可以关闭箱子 |
 | Q / Ctrl+Q | 从当前快捷栏槽位丢出一个物品 / 整组物品 |
+
+### 自定义键位
+
+上表是默认键位。要修改时，在[数据目录](#存档)里新建 `keymap.json`，只写想改的部分，重启游戏后生效。例如把丢出物品从 Q 改到 G，并让 C 只在飞行时下降：
+
+```json
+[
+  {"context": "world", "bindings": {"q": null, "g": "drop"}},
+  {"context": "world && flying", "bindings": {"c": "descend"}}
+]
+```
+
+`context` 是生效条件，可以用 `!`、`&&`、`||` 和括号组合，省略时始终生效。`null` 表示取消绑定，只影响写出的这一个组合：上例里 `ctrl-q` 仍然丢出整叠。写错的条目会在日志里给出警告并被跳过。默认键位见 [`assets/keymap.json`](assets/keymap.json)，全部条件、动作和键名规则见[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)。
 
 在水里，水平移动速度减半，按住空格每秒上浮 3 格，松开后逐渐下沉，最快每秒 2 格。水不会流动。准星可以穿过水面选中水底的实心方块，普通方块可以替换水，火塘、火把等需要支撑的方块不能放进水里。
 
@@ -98,7 +112,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 靠近到 1.5 格内，有空位或能堆叠时会自动拾取掉落物。挖出的物品要等 0.5 秒才能拾取，主动丢出的物品要等 1.5 秒。普通掉落物在已加载的区块中累计停留 10 分钟后消失。
 
-**创造模式**下，按 E 打开背包，用滚轮浏览右侧的方块栏，单击方块取一整组，再放进快捷栏。放置不消耗物品，可以瞬间挖掉可破坏的方块，不产生掉落物，也不消耗工具耐久。玩家不会受伤，不消耗饱食度和氧气，快捷栏上方不显示状态条。切换模式的方法见[存档](#存档)。
+**创造模式**下，按 E 打开背包，把指针移到右侧的方块栏上用滚轮浏览，单击方块取一整组，再放进快捷栏。放置不消耗物品，可以瞬间挖掉可破坏的方块，不产生掉落物，也不消耗工具耐久。玩家不会受伤，不消耗饱食度和氧气，快捷栏上方不显示状态条。切换模式的方法见[存档](#存档)。
 
 ### 生命、饱食度与氧气
 
@@ -134,7 +148,23 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 ### 背包与合成
 
-按 E 打开背包，上方是 3×3 合成格和产出格，中间是 30 格背包，下方是快捷栏。左键拿起或放下一组，右键拿起一半或放下一个，Shift+左键在背包和快捷栏之间快速移动物品。关闭背包时，光标和合成格里的物品会收回背包，装不下的掉在脚边。
+按 E 打开背包，上方是 3×3 合成格和产出格，中间是 30 格背包，下方是快捷栏。背包和箱子界面使用同一套操作，这些快捷操作只在界面打开时生效：
+
+| 输入 | 动作 |
+| --- | --- |
+| 左键 / 右键 | 拿起或放下整组 / 拿起一半或放下一个。两种物品不同时互换 |
+| 拿着物品按左键拖动 | 把物品平分到划过的格子，松开前显示每格分到的数量 |
+| 拿着物品按右键拖动 | 每进入一格放一个 |
+| 空手按左键拖动 | 收集划过的同种物品 |
+| Shift + 左键，可拖动 | 在背包和快捷栏之间移动整组。打开箱子时，在箱子和随身物品之间移动 |
+| 双击 | 收集同种物品，凑满一组 |
+| Shift + 双击 | 移走同一区域里所有同种物品 |
+| 滚轮 | 向下滚动送走一个，向上滚动拿回一个 |
+| 1–9、0 | 把指向的格子与对应的快捷栏槽位互换 |
+| Q / Ctrl + Q | 扔出指向格子里的一个 / 整组物品 |
+| 在面板外单击左键 / 右键 | 扔出手上的整组 / 一个物品 |
+
+滚轮、数字键和 Q 需要手上没有拿着物品。关闭界面时，手上和合成格里的物品依次收回背包和快捷栏，装不下的掉在脚边。
 
 先收集 3 块石头和 2 根树枝，按下图摆好，点击产出格取出石镐。图中 `石` 表示石头，`枝` 表示树枝，`空` 表示留空。配方可以整体平移，不能镜像。**这四种石制工具的合成配方是临时的，M4 将改用打制（knapping）。**
 
@@ -144,6 +174,10 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 空 枝 空   石 枝 空   枝 空 空   枝 空 空
 空 枝 空   空 枝 空   枝 空 空   空 空 空
 ```
+
+### 箱子
+
+用 8 块木板围成一圈、中间留空，合成一个箱子。对准放好的箱子单击右键打开，界面上方是 27 格箱子，下方是背包和快捷栏。拆掉箱子时，里面的物品全部掉在原地。走远、死亡或箱子被拆时，界面会自动关闭。箱子里的食物按所在位置的气温腐烂。
 
 ### 生火、烤制与火把
 
@@ -214,26 +248,27 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 ```text
 ~/.local/share/voxelith/
 ├── settings.json                画面、显示和操作设置
+├── keymap.json                  自定义键位，可选，需要自己创建
 └── saves/<文件夹名>/
     ├── world.json               格式版本、名称、最后游玩时间、种子、边界、日历、游戏时间、模式和死亡惩罚
     ├── session.lock             世界运行期间的独占锁，同一个世界不能同时打开两次
-    ├── chunks/<x>_<y>_<z>.bin   区块编辑记录、蓝莓采摘年份、掉落物、火塘和火把状态、保存时间（调色板使用方块代码）
+    ├── chunks/<x>_<y>_<z>.bin   区块编辑记录、蓝莓采摘年份、掉落物、箱子内容、火塘和火把状态、保存时间（调色板使用方块代码）
     └── players/<name>.json      玩家位置、朝向、生命体征、背包、快捷栏和个人模式设置
 ```
 
 `world.json` 中的 `name` 是显示名称，`last_played` 是每次保存时更新的 Unix 时间戳（秒）。下面是种子为 1 的新世界示例。
 
 ```json
-{"format_version": 8, "name": "松岭湖畔", "last_played": 1797756926, "seed": 1, "border": 29999984, "calendar": {"minutes_per_day": 48.0, "days_per_month": 9}, "total_hours": 870.0, "game_mode": "survival", "death_penalty": "drop"}
+{"format_version": 9, "name": "松岭湖畔", "last_played": 1797756926, "seed": 1, "border": 29999984, "calendar": {"minutes_per_day": 48.0, "days_per_month": 9}, "total_hours": 870.0, "game_mode": "survival", "death_penalty": "drop"}
 ```
 
-**当前只支持存档格式 8，无法打开格式 7 或更早的世界，也不提供存档迁移。** 请保留原存档，另建世界。
+**当前的存档格式为 9，也能打开格式 8 的世界，首次保存后升级为格式 9。** 升级后，旧版游戏无法再打开这个世界。格式 7 或更早的世界无法打开，也不提供迁移，请保留原存档，另建世界。
 
 `border` 指定 X 和 Z 轴上正负两个方向的边界，默认距原点 29,999,984 格。区块大小为 32×32×32，方块高度为 Y = 0–383，海平面为 Y = 160。没有存档的区块按需重新生成。自然积雪和湖面冻融不会单独产生区块存档，玩家铲雪和破冰的记录会随区块保存。
 
 重新加载区块时，服务端按经过的游戏时间补算燃料消耗、烤制进度和火把剩余时间，不补算这段时间的雨水影响。
 
-协议 v9 用 `Pause` 暂停或恢复单人世界。客户端用 `ViewDistance` 请求调整视距，服务端用 `ViewDistanceConfirmed` 回复实际视距。采摘和火塘的单次右键操作使用 `Interact`，持续点火和进食使用 `HoldUse`。区块快照、方块修改和卸载都通过 `TerrainEvent` 按发生顺序发送。服务端通过 `FirePit` 同步燃料和架上食物，烧伤的伤害类型为 `Fire`。
+协议 v10 用 `Pause` 暂停或恢复单人世界。客户端用 `ViewDistance` 请求调整视距，服务端用 `ViewDistanceConfirmed` 回复实际视距。采摘和火塘的单次右键操作使用 `Interact`，持续点火和进食使用 `HoldUse`。区块快照、方块修改和卸载都通过 `TerrainEvent` 按发生顺序发送。服务端通过 `FirePit` 同步燃料和架上食物，烧伤的伤害类型为 `Fire`。背包和箱子的操作都使用 `InventoryRequest`，服务端用 `InventorySnapshot` 一并回复背包和打开的箱子。
 
 ### 切换游戏模式
 
@@ -274,4 +309,4 @@ cargo run --release -p voxelith-worldgen --example map -- --seed 1 --x -2048 --z
 
 客户端使用双精度世界坐标和浮动渲染原点。方块纹理放大时使用最近邻采样，树叶镂空，水面半透明。天空颜色和地形亮度随时间和降水变化。尚未加入实时阴影、反射、闪电或风。
 
-设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)和[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)。
+设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)、[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)、[容器与鼠标操作设计](docs/superpowers/specs/2026-12-21-container-interaction-design.md)和[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)。

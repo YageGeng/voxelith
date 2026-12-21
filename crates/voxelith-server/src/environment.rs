@@ -323,7 +323,7 @@ impl Environment {
             let Some(layers) = chunks.column(column) else {
                 continue;
             };
-            // Leave out drops and fires, which the scan never reads.
+            // Leave out drops, fires and chests, which the scan never reads.
             let snapshot = layers.map(|chunk| {
                 Chunk::builder()
                     .storage(Arc::clone(&chunk.storage))

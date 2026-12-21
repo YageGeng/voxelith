@@ -35,7 +35,6 @@ fn missing_cjk_font_warns_once() {
                 GameplayPlugin,
                 MenuPlugin,
             ))
-            .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>();
         app.world_mut().spawn(Window::default());
         app.update();

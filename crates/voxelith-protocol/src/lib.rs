@@ -20,8 +20,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 9 sends all terrain changes through one ordered message.
-pub const PROTOCOL_VERSION: u32 = 9;
+/// Version 10 adds chests and the drag, wheel and hover inventory actions.
+pub const PROTOCOL_VERSION: u32 = 10;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

@@ -14,17 +14,8 @@ impl Harness {
     /// Open the debug panel on the first gameplay frame for clock and weather checks.
     fn climate() -> Self {
         let mut session = Self::bundled(None);
-        session
-            .0
-            .world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::F3);
+        Harness::press_key(&mut session.0, KeyCode::F3);
         session.0.update();
-        session
-            .0
-            .world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .clear();
         session
     }
 

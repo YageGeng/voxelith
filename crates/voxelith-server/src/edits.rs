@@ -53,6 +53,28 @@ impl Edits<'_, '_> {
         self.terrain.block(pos).ok_or("chunk not loaded")
     }
 
+    /// Report a death that must block every request from this player.
+    pub(crate) fn is_dead(&self, player: Entity) -> bool {
+        self.players
+            .get(player)
+            .is_ok_and(|(_, state)| state.vitals.dead.is_some())
+    }
+
+    /// Require a reachable chest, both to open it and to keep it open.
+    pub(crate) fn container(
+        &self,
+        player: Entity,
+        pos: BlockPos,
+    ) -> Result<(), &'static str> {
+        let block = self.target(player, pos)?;
+        self.content()
+            .blocks
+            .def(block)
+            .is_some_and(|def| def.container)
+            .then_some(())
+            .ok_or("not a container")
+    }
+
     /// Publish a validated edit, resolving a mined cell through the M2b overlay rules.
     pub(crate) fn apply(&mut self, pos: BlockPos, placement: Option<BlockId>) {
         let chunk = self

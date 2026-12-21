@@ -38,6 +38,9 @@ pub struct BlockDef {
     pub light_emission: u8,
     #[builder(default)]
     pub needs_support: bool,
+    /// Store a chest of items and open it on a right click.
+    #[builder(default)]
+    pub container: bool,
     #[builder(default)]
     pub no_item: bool,
     /// A sprite override affects the item only, leaving the placed shape intact.

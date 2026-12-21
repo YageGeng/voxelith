@@ -3,8 +3,8 @@ mod death_screen;
 mod inventory_screen;
 mod vitals;
 
-pub(crate) use inventory_screen::InventoryPlugin;
-pub(crate) use inventory_screen::InventoryScreen;
+use inventory_screen::SpreadPreview;
+pub(crate) use inventory_screen::{InventoryPlugin, InventoryScreen};
 
 use std::collections::HashMap;
 
@@ -190,21 +190,8 @@ impl Slot {
         player: &ClientInventory,
         content: &ClientContent,
     ) -> Option<ItemStack> {
-        let inventory = &player.inventory;
         match self {
-            Self::Cell(SlotRef::Hotbar(i)) => {
-                *inventory.hotbar.get(usize::from(i))?
-            },
-            Self::Cell(SlotRef::Backpack(i)) => {
-                *inventory.backpack.get(usize::from(i))?
-            },
-            Self::Cell(SlotRef::Craft(i)) => {
-                *inventory.craft.get(usize::from(i))?
-            },
-            // Only a changed preview needs a crafting context.
-            Self::Cell(SlotRef::CraftOutput) => {
-                inventory.craft_output(&player.context(&content.0))
-            },
+            Self::Cell(slot) => player.stack(slot, &content.0),
             // Give food previews a fresh age while keeping tool wear off the palette.
             Self::Creative(item) => Some(
                 ItemStack::builder()
@@ -213,14 +200,15 @@ impl Slot {
                     .spoil(content.0.items.def(item)?.food.map(|_| 0))
                     .build(),
             ),
-            Self::Cursor => inventory.cursor,
+            Self::Cursor => player.inventory.cursor,
         }
     }
 
     /// Rebuild only changed stacks, retaining stable slot entities for pointer hit testing.
     fn refresh(
         mut commands: Commands<'_, '_>,
-        player: Res<'_, ClientInventory>,
+        // A drag shows its split before anything is sent.
+        (player, preview): (Res<'_, ClientInventory>, Res<'_, SpreadPreview>),
         content: Res<'_, ClientContent>,
         icons: Res<'_, ItemIcons>,
         // Counts in the HUD and inventory follow the same typography as labels.
@@ -252,10 +240,14 @@ impl Slot {
                 Color::srgba(0.49, 0.60, 0.65, 0.46)
             };
             border.set_if_neq(BorderColor::all(color));
-            if !player.is_changed() && !shown.is_added() {
+            if !player.is_changed()
+                && !preview.is_changed()
+                && !shown.is_added()
+            {
                 continue;
             }
-            let stack = slot.stack(&player, &content);
+            let stack =
+                slot.stack(preview.0.as_ref().unwrap_or(&player), &content);
             if shown.0 == stack {
                 continue;
             }

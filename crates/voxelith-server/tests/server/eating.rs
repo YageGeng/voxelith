@@ -138,6 +138,7 @@ fn eating_cancelled_when_slot_changes() {
         InventoryRequest {
             seq: 1,
             action: InventoryAction::Select(1),
+            chest: None,
         },
     );
     h.pump(20);

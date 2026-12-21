@@ -32,8 +32,9 @@ pub use coords::{
 pub use fire::{FireContent, FireEvents, FireState, PitAction, Rack};
 // Make gameplay values available alongside their content definitions.
 pub use inventory::{
-    ClickButton, GameMode, Inventory, InventoryAction, ItemContext, ItemStack,
-    Outcome, Reject, SavedInventory, SavedStack, SlotRef,
+    ChestSlots, ClickButton, ContainerMenu, GameMode, Inventory,
+    InventoryAction, ItemContext, ItemStack, Outcome, Reject, SavedInventory,
+    SavedStack, SlotRef,
 };
 // Export the bounded ray alongside its hit so callers can reuse a query.
 pub use raycast::{Ray, RayHit};

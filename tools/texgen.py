@@ -465,6 +465,24 @@ def fire_pit(name, rng):
     return rows
 
 
+def chest(name, rng):
+    """Frame planks with dark battens. The sides also show the lid seam and a lock."""
+    rows = grained((150, 104, 56), rng, patch=12, grain=9)
+    # The box insets every face by one sixteenth, so the frame starts there.
+    for y in range(SIZE):
+        for x in range(SIZE):
+            top = 4 if name == "chest_side" else 2
+            frame = x < 5 or x >= SIZE - 5 or y < top + 3 or y >= SIZE - 3
+            if name == "chest_top":
+                frame |= y >= SIZE - 5
+            seam = name == "chest_side" and y in (13, 14)
+            if frame or seam or (x + 1) % 8 == 0:
+                rows[y][x] = (*shift(rows[y][x][:3], -62 if seam else -34), OPAQUE)
+            if name == "chest_side" and 14 <= x < 18 and 11 <= y < 18:
+                rows[y][x] = (*shift((186, 188, 184), rng.randint(-14, 14)), OPAQUE)
+    return rows
+
+
 def fire(name, rng):
     """Loop three swaying tongues of flame through eight 16-pixel frames."""
     rows = []
@@ -750,6 +768,8 @@ def crack_stages():
 GENERATORS = {
     # Fire uses its own 16-pixel frames while static tiles retain atlas size.
     "fire_pit": fire_pit,
+    "chest_side": chest,
+    "chest_top": chest,
     "fire": fire,
     "torch": torch,
     "torch_out": torch,

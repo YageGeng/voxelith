@@ -16,7 +16,10 @@ impl DeathScreen {
     /// Cancel inventory presentation without predicting a close or disturbing kept stacks.
     pub(super) fn sync(
         mut commands: Commands<'_, '_>,
-        local: Res<'_, LocalVitals>,
+        (local, mut player): (
+            Res<'_, LocalVitals>,
+            ResMut<'_, crate::ClientInventory>,
+        ),
         mut pointer: Pointer<'_, '_>,
         screen: Query<'_, '_, Entity, With<Self>>,
         mut view: InventoryView<'_, '_>,
@@ -35,6 +38,8 @@ impl DeathScreen {
             return;
         }
         *view.screen = InventoryScreen::default();
+        // The server closes the chest of a dead player on its own.
+        player.chest = None;
         view.present(false);
         let cause = match cause {
             DamageCause::Fall => "death.fall",
@@ -170,9 +175,7 @@ mod tests {
         assert!(!cursor.single(session.0.world()).unwrap().visible);
         let world = session.0.world_mut();
         world.entity_mut(owner).insert(ReplicatedVitals(dead));
-        world
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::Digit2);
+        Harness::press_key(&mut session.0, KeyCode::Digit2);
         session.0.update();
         let world = session.0.world_mut();
         assert!(cursor.single(world).unwrap().visible);

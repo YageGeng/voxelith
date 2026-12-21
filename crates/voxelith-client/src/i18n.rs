@@ -4,7 +4,10 @@ use std::sync::LazyLock;
 use bevy::{ecs::system::SystemParam, prelude::*, ui::UiSystems};
 use voxelith_core::{ItemDef, Translations};
 
-use crate::{ClientContent, Settings};
+use crate::{
+    ClientContent, Settings,
+    input::{Action, Facts, Keymap},
+};
 
 /// Install the texts independently of menus and gameplay, which both display them.
 pub(crate) struct I18nPlugin;
@@ -28,6 +31,7 @@ pub(crate) struct Lang(pub Translations);
 pub(crate) struct Locale<'w> {
     settings: Res<'w, Settings>,
     lang: Res<'w, Lang>,
+    keymap: Res<'w, Keymap>,
 }
 
 impl Locale<'_> {
@@ -73,6 +77,8 @@ impl Locale<'_> {
     }
 
     /// Replace each `{name}` of the text, whose order may differ between languages.
+    ///
+    /// `{key:action}` shows the current keys of an action in a container.
     pub(crate) fn format(&self, key: &str, args: &[(&str, String)]) -> String {
         let mut rest = self.text(key);
         let mut text = String::with_capacity(rest.len());
@@ -83,6 +89,11 @@ impl Locale<'_> {
             text.push_str(before);
             if let Some((_, value)) = args.iter().find(|(n, _)| *n == name) {
                 text.push_str(value);
+            } else if let Some(action) = name
+                .strip_prefix("key:")
+                .and_then(|name| Action::try_from(name).ok())
+            {
+                text.push_str(&self.keys(action));
             } else {
                 // Leave a mistyped placeholder visible, like a missing key.
                 text.extend(["{", name, "}"]);
@@ -91,6 +102,21 @@ impl Locale<'_> {
         }
         text.push_str(rest);
         text
+    }
+
+    /// Show the current keys of an action, such as `Ctrl+Q`.
+    ///
+    /// Only the help of the container screen names keys so far.
+    fn keys(&self, action: Action) -> String {
+        let Some(keys) = self.keymap.keys(action, Facts::HOVERING) else {
+            return "—".into();
+        };
+        let label = |name: &str| {
+            let text = self.lang.0.get(self.code(), &format!("key.{name}"));
+            // Letters and function keys read the same in every language.
+            text.map_or_else(|| name.to_uppercase(), Into::into)
+        };
+        keys.split('-').map(label).collect::<Vec<_>>().join("+")
     }
 
     /// Name an item, falling back to its code.

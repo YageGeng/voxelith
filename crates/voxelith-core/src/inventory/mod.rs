@@ -1,12 +1,15 @@
 //! Shared inventory transitions for client prediction and server validation.
 mod craft;
+mod menu;
 mod mining;
 mod spoil;
 
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
-use crate::{Content, ItemId};
+use crate::{BlockPos, Content, ItemId};
+
+pub use menu::ContainerMenu;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TypedBuilder,
@@ -27,6 +30,8 @@ pub enum SlotRef {
     Backpack(u8),
     Craft(u8),
     CraftOutput,
+    /// A cell of the chest this player has open.
+    Chest(u8),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,7 +40,7 @@ pub enum ClickButton {
     Right,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InventoryAction {
     Click {
         slot: SlotRef,
@@ -48,9 +53,55 @@ pub enum InventoryAction {
     Drop {
         all: bool,
     },
-    /// Throw only the dragged stack, even when the hotbar is occupied.
-    DropCursor,
+    /// Throw one or all of the carried stack, even when the hotbar is occupied.
+    DropCursor {
+        all: bool,
+    },
     Close,
+    /// Split the carried stack evenly over the painted cells.
+    Spread(Vec<SlotRef>),
+    /// Fill the carried stack with matching items from every cell.
+    Collect,
+    /// Move every stack of an item out of one area. The first click of the
+    /// double click may have emptied the cell, so the item travels separately.
+    QuickMoveAll {
+        slot: SlotRef,
+        item: ItemId,
+    },
+    /// Take a whole matching stack onto the carried one.
+    Gather(SlotRef),
+    /// Put one carried item down without ever exchanging stacks.
+    Drip(SlotRef),
+    /// Send single items away when positive, or bring them back when negative.
+    Scroll {
+        slot: SlotRef,
+        steps: i8,
+    },
+    /// Exchange a cell with a hotbar slot.
+    Swap {
+        slot: SlotRef,
+        hotbar: u8,
+    },
+    /// Throw one item or the whole stack straight from a cell.
+    Throw {
+        slot: SlotRef,
+        all: bool,
+    },
+    /// Share the ordered channel with clicks, so they stay in order.
+    OpenChest(BlockPos),
+}
+
+impl InventoryAction {
+    /// Report whether the result depends on which container is open.
+    pub fn uses_container(&self) -> bool {
+        !matches!(
+            self,
+            Self::Select(_)
+                | Self::Drop { .. }
+                | Self::Close
+                | Self::OpenChest(_)
+        )
+    }
 }
 
 #[derive(
@@ -64,6 +115,16 @@ pub enum GameMode {
 }
 
 type Slot = Option<ItemStack>;
+
+/// The contents of one chest.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct ChestSlots(pub [Option<ItemStack>; ChestSlots::LEN]);
+
+impl ChestSlots {
+    pub const LEN: usize = 27;
+}
 
 /// Save the qualified code because pack edits can reassign every runtime ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TypedBuilder)]
@@ -199,6 +260,13 @@ impl From<bool> for Outcome {
     }
 }
 
+impl From<Slot> for Outcome {
+    /// A stack taken out of the inventory always enters the world.
+    fn from(stack: Slot) -> Self {
+        stack.map_or(Self::Unchanged, |stack| Self::Thrown(vec![stack]))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct Reject(pub &'static str);
@@ -218,7 +286,7 @@ impl ItemStack {
     }
 
     /// Only stacks with identical remaining wear can share a slot.
-    fn compatible(&self, other: &Self) -> bool {
+    pub fn compatible(&self, other: &Self) -> bool {
         self.item == other.item && self.durability == other.durability
     }
 
@@ -320,130 +388,18 @@ impl Inventory {
             .chain([&mut self.cursor])
     }
 
-    /// Apply one validated request and return any stacks that must enter the world.
+    /// Apply a request while no chest is open.
     pub fn apply(
         &mut self,
         action: &InventoryAction,
         ctx: &ItemContext<'_>,
     ) -> Result<Outcome, Reject> {
-        match *action {
-            InventoryAction::Click {
-                slot,
-                button,
-                shift,
-            } => self.click(slot, button, shift, ctx),
-            InventoryAction::Select(index) => {
-                if usize::from(index) >= self.hotbar.len() {
-                    return Err(Reject("invalid hotbar selection"));
-                }
-                Ok((std::mem::replace(&mut self.selected, index) != index)
-                    .into())
-            },
-            InventoryAction::CreativePick(item) => {
-                if ctx.mode != GameMode::Creative {
-                    return Err(Reject("creative mode required"));
-                }
-                let def = ctx
-                    .content
-                    .items
-                    .def(item)
-                    .ok_or(Reject("unknown item"))?;
-                let stack = ItemStack::fresh(item, def.max_stack, ctx.content);
-                Ok((std::mem::replace(&mut self.cursor, stack) != stack).into())
-            },
-            InventoryAction::Drop { all } => {
-                // Q always targets the selected slot, independently of drag state.
-                let source = self
-                    .hotbar
-                    .get_mut(usize::from(self.selected))
-                    .ok_or(Reject("invalid hotbar selection"))?;
-                let amount = if all { u16::MAX } else { 1 };
-                Ok(match ItemStack::take(source, amount) {
-                    Some(stack) => Outcome::Thrown(vec![stack]),
-                    None => Outcome::Unchanged,
-                })
-            },
-            InventoryAction::DropCursor => Ok(match self.cursor.take() {
-                Some(stack) => Outcome::Thrown(vec![stack]),
-                None => Outcome::Unchanged,
-            }),
-            InventoryAction::Close => {
-                let mut overflow = Vec::new();
-                let mut changed = false;
-                for slot in
-                    std::iter::once(&mut self.cursor).chain(&mut self.craft)
-                {
-                    if let Some(stack) = slot.take() {
-                        changed = true;
-                        overflow.extend(ctx.store(stack, [&mut self.backpack]));
-                    }
-                }
-                Ok(if overflow.is_empty() {
-                    changed.into()
-                } else {
-                    Outcome::Thrown(overflow)
-                })
-            },
+        ContainerMenu {
+            inventory: self,
+            chest: None,
+            ctx,
         }
-    }
-
-    /// Resolve network indices before moving items, keeping the output take-only.
-    fn click(
-        &mut self,
-        slot: SlotRef,
-        button: ClickButton,
-        shift: bool,
-        ctx: &ItemContext<'_>,
-    ) -> Result<Outcome, Reject> {
-        let (source, destination): (_, &mut [Slot]) = match slot {
-            SlotRef::Hotbar(i) => {
-                (self.hotbar.get_mut(usize::from(i)), &mut self.backpack)
-            },
-            SlotRef::Backpack(i) => {
-                (self.backpack.get_mut(usize::from(i)), &mut self.hotbar)
-            },
-            SlotRef::Craft(i) => {
-                (self.craft.get_mut(usize::from(i)), &mut self.backpack)
-            },
-            SlotRef::CraftOutput => {
-                return Ok(if button == ClickButton::Left {
-                    self.craft_batches(ctx, shift)
-                } else {
-                    Outcome::Unchanged
-                });
-            },
-        };
-        let source = source.ok_or(Reject("invalid inventory slot"))?;
-        let before = *source;
-        if shift && button == ClickButton::Left {
-            *source = source.and_then(|stack| ctx.store(stack, [destination]));
-        } else if let Some(mut held) = self.cursor {
-            if button == ClickButton::Left
-                && source.is_some_and(|s| !held.compatible(&s))
-            {
-                std::mem::swap(source, &mut self.cursor);
-            } else {
-                let def = ctx
-                    .content
-                    .items
-                    .def(held.item)
-                    .ok_or(Reject("unknown item"))?;
-                if button == ClickButton::Right {
-                    held.count = held.count.min(1);
-                }
-                ItemStack::take(
-                    &mut self.cursor,
-                    held.put(source, def.max_stack),
-                );
-            }
-        } else if let Some(stack) = source {
-            let amount = match button {
-                ClickButton::Left => stack.count,
-                ClickButton::Right => stack.count.div_ceil(2),
-            };
-            self.cursor = ItemStack::take(source, amount);
-        }
-        Ok((before != *source).into())
+        .apply(action)
     }
 
     /// Insert a pickup into player storage, returning only the unplaced portion.

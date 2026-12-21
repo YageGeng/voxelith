@@ -217,14 +217,14 @@ fn welcome_carries_saved_orientation() {
     );
 }
 
-/// Format eight worlds persist the display name, last save and calendar and start at 06:00 on May 1.
+/// Format nine worlds persist the display name, last save and calendar and start at 06:00 on May 1.
 #[test]
-fn world_json_format_8() {
+fn world_json_format_9() {
     let h = Harness::connected(1);
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 8,
+            "format_version": 9,
             "name": h.save.0.world_dir.file_name().unwrap().to_string_lossy(),
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "game_mode": "survival",
@@ -263,7 +263,7 @@ fn saved_calendar_controls_clock_and_welcome() {
         days_per_month: 12,
     };
     let time = GameTime { total_hours: 42.5 };
-    // Use the current header so the saved calendar reaches the clock.
+    // Format 8 stays readable, and its saved calendar reaches the clock.
     let metadata = serde_json::json!({
         "format_version": 8, "name": "custom", "last_played": 0, "seed": 0, "border": voxelith_core::WorldBorder::DEFAULT_RADIUS,
         "game_mode": "survival", "death_penalty": "drop",
@@ -1153,7 +1153,7 @@ fn create_world_writes_name_and_options() {
     let start = now();
     let mut h = Harness::open(save, 1);
     let meta = h.save.metadata();
-    assert_eq!(meta["format_version"], 8);
+    assert_eq!(meta["format_version"], 9);
     assert_eq!(meta["name"], "测试世界");
     assert_eq!(meta["game_mode"], "creative");
     assert_eq!(meta["death_penalty"], "keep");

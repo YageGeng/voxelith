@@ -51,12 +51,10 @@ fn prediction_reconciles_to_snapshot() {
 
     // Q must consume the restored count, and Ctrl+Q must clear the remainder.
     for all in [false, true] {
-        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-        keys.reset_all();
         if all {
-            keys.press(KeyCode::ControlRight);
+            Harness::press_key(&mut app, KeyCode::ControlRight);
         }
-        keys.press(KeyCode::KeyQ);
+        Harness::press_key(&mut app, KeyCode::KeyQ);
         app.update();
         let stack = app
             .world()
@@ -66,9 +64,6 @@ fn prediction_reconciles_to_snapshot() {
         assert_eq!(stack.map(|s| s.count), (!all).then_some(4));
     }
     // A rejection may acknowledge both requests without incrementing the revision.
-    app.world_mut()
-        .resource_mut::<ButtonInput<KeyCode>>()
-        .reset_all();
     let mut rejected = snapshot;
     rejected.ack = 2;
     app.world_mut().write_message(rejected.clone());
@@ -83,6 +78,8 @@ fn prediction_reconciles_to_snapshot() {
 #[test]
 fn stale_snapshot_replays_unacked_actions() {
     let Harness(mut app, _peer) = Harness::new();
+    // Keys count from the first whole frame of play.
+    app.update();
     let mut inventory = Inventory::default();
     inventory.hotbar[1] =
         Some(ItemStack::builder().item(ItemId(1)).count(4).build());
@@ -93,13 +90,9 @@ fn stale_snapshot_replays_unacked_actions() {
         .mode(GameMode::Survival)
         .build();
     app.world_mut().write_message(snapshot.clone());
-    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-    keys.press(KeyCode::Digit2);
-    keys.press(KeyCode::KeyQ);
+    Harness::press_key(&mut app, KeyCode::Digit2);
+    Harness::press_key(&mut app, KeyCode::KeyQ);
     app.update();
-    app.world_mut()
-        .resource_mut::<ButtonInput<KeyCode>>()
-        .reset_all();
     let requests: Vec<_> = app
         .world_mut()
         .resource_mut::<Messages<InventoryRequest>>()
@@ -110,11 +103,13 @@ fn stale_snapshot_replays_unacked_actions() {
         [
             InventoryRequest {
                 seq: 1,
-                action: InventoryAction::Select(1)
+                action: InventoryAction::Select(1),
+                chest: None,
             },
             InventoryRequest {
                 seq: 2,
-                action: InventoryAction::Drop { all: false }
+                action: InventoryAction::Drop { all: false },
+                chest: None,
             },
         ]
     );

@@ -5,7 +5,7 @@ use thiserror::Error;
 
 use super::packed::RawPalette;
 use super::{Chunk, ChunkStorage, EnvOffset, LocalIndex, SavedItem};
-use crate::{Content, FireState, Rack, SavedStack};
+use crate::{ChestSlots, Content, FireState, Rack, SavedStack};
 
 #[derive(Debug, Error)]
 pub enum CodecError {
@@ -25,8 +25,10 @@ enum SavedStorage<C, W> {
 }
 
 impl Chunk {
-    /// Version eight adds the display name and last save time to world metadata.
-    pub const SAVE_FORMAT: u32 = 8;
+    /// Version nine appends chest contents to every chunk.
+    pub const SAVE_FORMAT: u32 = 9;
+    /// Version eight chunks only lack the chest list, so both can share a world.
+    pub const OLDEST_FORMAT: u32 = 8;
 
     /// Borrow both registry strings and packed words for the duration of encoding.
     pub fn to_saved_bytes(&self, content: &Content) -> Vec<u8> {
@@ -72,6 +74,16 @@ impl Chunk {
                 (index, saved)
             })
             .collect();
+        let chests: Vec<_> = self
+            .chests
+            .iter()
+            .map(|(&index, chest)| {
+                let slots = chest.0.map(|slot| {
+                    slot.map(|stack| SavedStack::from((stack, content)))
+                });
+                (index, slots)
+            })
+            .collect();
         postcard::to_allocvec(&(
             storage,
             self.env_offsets.as_ref(),
@@ -79,6 +91,7 @@ impl Chunk {
             &self.harvested,
             fires,
             self.saved_time,
+            chests,
         ))
         .expect("chunk serialization into a vector")
     }
@@ -88,8 +101,8 @@ impl Chunk {
         bytes: &[u8],
         content: &Content,
     ) -> Result<Self, CodecError> {
-        let (saved, env_offsets, items, harvested, fires, saved_time) =
-            postcard::from_bytes::<(
+        let ((saved, env_offsets, items, harvested, fires, saved_time), rest) =
+            postcard::take_from_bytes::<(
                 SavedStorage<&str, Vec<u64>>,
                 Vec<(LocalIndex, EnvOffset)>,
                 Vec<SavedItem<SavedStack>>,
@@ -97,6 +110,14 @@ impl Chunk {
                 Vec<(LocalIndex, FireState<SavedStack>)>,
                 f64,
             )>(bytes)?;
+        // Format eight ends before the chest list, while format nine always writes one.
+        let chests = if rest.is_empty() {
+            Vec::new()
+        } else {
+            postcard::from_bytes::<
+                Vec<(LocalIndex, [Option<SavedStack>; ChestSlots::LEN])>,
+            >(rest)?
+        };
         let resolve = |code: &str| {
             content
                 .blocks
@@ -134,6 +155,18 @@ impl Chunk {
             let fire = saved.resolve(content)?;
             if chunk.fires.insert(index, fire).is_some() {
                 return Err(CodecError::Corrupt("duplicate fire cell".into()));
+            }
+        }
+        for (index, slots) in chests {
+            if slots.iter().flatten().any(|stack| stack.count == 0) {
+                return Err(CodecError::Corrupt("empty chest stack".into()));
+            }
+            // An item missing from the pack leaves the rest of the chest intact.
+            let slots = ChestSlots(
+                slots.map(|slot| slot.and_then(|s| s.resolve(content))),
+            );
+            if chunk.chests.insert(index, slots).is_some() {
+                return Err(CodecError::Corrupt("duplicate chest cell".into()));
             }
         }
         // Reject invalid indices and non-finite potentials before worker access.

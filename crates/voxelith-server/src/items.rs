@@ -9,8 +9,8 @@ use bevy_replicon::prelude::Replicated;
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, Chunk, ChunkPos, Content, FireState, FoodDef,
-    ItemContext, SavedItem, WORLD_HEIGHT,
+    Aabb, BlockId, BlockPos, ChestSlots, Chunk, ChunkPos, Content, FireState,
+    FoodDef, ItemContext, SavedItem, WORLD_HEIGHT,
 };
 use voxelith_protocol::{DroppedItem, ItemPosition, PlayerPose};
 use voxelith_worldgen::EnvironmentModel;
@@ -105,11 +105,32 @@ impl<'a> Spoilage<'a> {
         before != rack.stack
     }
 
+    /// Report whether any stack in a resident or suspended chest changed.
+    fn chest(&self, pos: BlockPos, chest: &mut ChestSlots, hours: i64) -> bool {
+        let before = *chest;
+        let mut minutes = None;
+        for stack in chest.0.iter_mut().flatten() {
+            if stack.spoil.is_some() {
+                stack.age(
+                    *minutes.get_or_insert_with(|| {
+                        self.minutes(pos.0.as_dvec3(), hours)
+                    }),
+                    self.content,
+                );
+            }
+        }
+        *chest != before
+    }
+
     /// Age suspended food before restoring or appending live entities.
     pub(crate) fn chunk(&self, pos: ChunkPos, chunk: &mut Chunk, hours: i64) {
         // Loaded snapshots are not yet indexed, so visit their own sparse fire map.
         for (&index, fire) in &mut chunk.fires {
             chunk.dirty |= self.rack(pos.block(index), fire, hours);
+        }
+        let Chunk { chests, dirty, .. } = chunk;
+        for (&index, chest) in chests {
+            *dirty |= self.chest(pos.block(index), chest, hours);
         }
         for item in &mut chunk.items {
             if item.stack.spoil.is_some() {
@@ -147,7 +168,20 @@ impl<'a> Spoilage<'a> {
                 *dirty |= decay.rack(pos, fire, hours);
             }
         }
+        let mut spoiled = Vec::new();
+        for (&layer, chunk) in &mut chunks.0 {
+            for (&index, chest) in &mut chunk.chests {
+                let pos = layer.block(index);
+                if decay.chest(pos, chest, hours) {
+                    chunk.dirty = true;
+                    spoiled.push(pos);
+                }
+            }
+        }
         for (pose, mut player) in &mut players {
+            if player.chest.is_some_and(|pos| spoiled.contains(&pos)) {
+                player.changed();
+            }
             decay.inventory(&mut player, pose.position, hours);
         }
         for (pos, mut drop) in &mut drops {

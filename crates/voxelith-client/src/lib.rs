@@ -7,6 +7,8 @@ mod climate;
 mod hud;
 // Menus and gameplay labels share one language preference.
 mod i18n;
+// Named actions separate every system from the physical keys.
+mod input;
 mod interaction;
 mod inventory;
 mod items;
@@ -145,7 +147,8 @@ impl Cli {
         let data = DataDir::from(&self);
         let settings = Settings::load(&data.settings());
         let window = settings.window();
-        app.insert_resource(data)
+        app.insert_resource(input::Keymap::load(&data.keymap()))
+            .insert_resource(data)
             .insert_resource(UiScale(settings.ui_scale))
             .insert_resource(settings)
             .add_plugins(DefaultPlugins.build().disable::<LogPlugin>().set(

@@ -1,0 +1,25 @@
+{
+  "code": "chest",
+  "container": true,
+  "hardness": 2.5,
+  "tool": "axe",
+  "tier": 0,
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [
+        1,
+        0,
+        1,
+        15,
+        14,
+        15
+      ]
+    ]
+  },
+  "textures": {
+    "all": "block/chest_side",
+    "up": "block/chest_top",
+    "down": "block/chest_top"
+  }
+}

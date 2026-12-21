@@ -135,17 +135,9 @@ impl Game {
 
     /// Press one key for one frame without a platform input plugin.
     fn tap(&mut self, key: KeyCode) {
-        self.client
-            .0
-            .world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(key);
+        Harness::press_key(&mut self.client.0, key);
         self.client.0.update();
-        self.client
-            .0
-            .world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .reset_all();
+        Harness::release_key(&mut self.client.0, key);
     }
 
     /// Use the same transition as the pause menu button and wait for the join.
@@ -220,7 +212,11 @@ fn enter_exit_twice_leaves_no_residue() {
         (2, InventoryAction::Close),
         (3, InventoryAction::Select(3)),
     ] {
-        world.write_message(InventoryRequest { seq, action });
+        world.write_message(InventoryRequest {
+            seq,
+            action,
+            chest: None,
+        });
     }
     game.until(|w| {
         w.resource::<Messages<InventorySnapshot>>()
@@ -362,9 +358,7 @@ fn failure_returns_to_menu() {
             .0
             .contains("failed.disconnected")
     );
-    app.world_mut()
-        .resource_mut::<ButtonInput<KeyCode>>()
-        .press(KeyCode::Escape);
+    Harness::press_key(app, KeyCode::Escape);
     app.update();
     assert_eq!(
         **app.world().resource::<State<AppState>>(),
@@ -400,9 +394,7 @@ fn pause_sends_and_gates_input() {
     world
         .resource_mut::<NextState<MenuScreen>>()
         .set(MenuScreen::Settings);
-    world
-        .resource_mut::<ButtonInput<KeyCode>>()
-        .press(KeyCode::KeyW);
+    Harness::press_key(&mut game.client.0, KeyCode::KeyW);
     game.tap(KeyCode::Digit4);
     assert_eq!(
         game.client

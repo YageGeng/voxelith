@@ -3,6 +3,7 @@
 mod eating;
 // Exercise directory confinement and live controls against real saves.
 mod catalog;
+mod chest;
 mod edits;
 mod pause;
 // Exercise seasonal publication, streaming and persistence over the real transport.

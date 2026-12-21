@@ -13,7 +13,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use typed_builder::TypedBuilder;
 
-use crate::{Cli, ClientSet, i18n::I18nPlugin};
+use crate::{
+    Cli, ClientSet,
+    i18n::I18nPlugin,
+    input::{Action, Input, InputPlugin},
+};
 
 /// Apply preferences for the entire window lifetime, including the title screen.
 pub struct SettingsPlugin;
@@ -22,7 +26,7 @@ impl Plugin for SettingsPlugin {
     /// Publish live edits before mirror consumers inspect view distance and lighting.
     fn build(&self, app: &mut App) {
         // Keep preferences active outside gameplay and in headless sessions.
-        app.add_plugins(I18nPlugin)
+        app.add_plugins((I18nPlugin, InputPlugin))
             .init_resource::<Settings>()
             .init_resource::<UiScale>()
             .add_systems(
@@ -57,6 +61,11 @@ impl DataDir {
     /// Locate the catalog of world folders.
     pub fn saves(&self) -> PathBuf {
         self.0.join("saves")
+    }
+
+    /// Locate the player's own key bindings.
+    pub(crate) fn keymap(&self) -> PathBuf {
+        self.0.join("keymap.json")
     }
 
     /// Resolve every offline operation against the same saves directory.
@@ -228,13 +237,13 @@ impl Settings {
         }
     }
 
-    /// Persist F11 independently of whether the settings screen is open.
+    /// Persist the shortcut independently of whether the settings screen is open.
     fn toggle_fullscreen(
-        keys: Res<'_, ButtonInput<KeyCode>>,
+        input: Res<'_, Input>,
         data: Res<'_, DataDir>,
         mut settings: ResMut<'_, Self>,
     ) {
-        if keys.just_pressed(KeyCode::F11) {
+        if input.just_pressed(Action::ToggleFullscreen) {
             settings.fullscreen = !settings.fullscreen;
             let path = data.settings();
             if let Err(err) = settings.save(&path) {

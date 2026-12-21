@@ -113,6 +113,8 @@ impl Plugin for ServerPlugin {
                         interact::Interactions::receive,
                         Mining::receive,
                         Mining::tick,
+                        // Overflow has to become saved drops in this tick, before any shutdown.
+                        PlayerInventory::close_lost,
                     ).chain().in_set(Gameplay),
                     // Loading while paused can also detach blocks, and the messages expire.
                     ItemBody::spawn,

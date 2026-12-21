@@ -18,7 +18,10 @@ use bevy::{
 
 use crate::{
     AppState, ClientState, DataDir, HostedWorld, MenuScreen, Paused,
-    SessionRequest, Settings, i18n::Locale, ui::UiFont,
+    SessionRequest, Settings,
+    i18n::Locale,
+    input::{Action, Input},
+    ui::UiFont,
 };
 use widgets::{Field, LanguagePick, SliderKind, Style, Toggle};
 use worlds::Worlds;
@@ -158,20 +161,15 @@ impl MenuScreen {
 }
 
 impl MenuAction {
-    /// Enter follows the visible primary action unless it belongs to an IME composition.
+    /// Activate the visible primary action of the page.
     fn confirm(
-        keys: Res<'_, ButtonInput<KeyCode>>,
+        input: Res<'_, Input>,
         screen: Res<'_, State<MenuScreen>>,
-        fields: Query<'_, '_, &EditableText>,
         buttons: Query<'_, '_, (Entity, &Self)>,
         mut commands: Commands<'_, '_>,
     ) {
         // The press that opened a page must not also confirm it, unseen.
-        if screen.is_changed()
-            || !(keys.just_pressed(KeyCode::Enter)
-                || keys.just_pressed(KeyCode::NumpadEnter))
-            || fields.iter().any(EditableText::is_composing)
-        {
+        if screen.is_changed() || !input.just_pressed(Action::Confirm) {
             return;
         }
         let Some(target) = screen.primary() else {
@@ -596,14 +594,18 @@ mod tests {
         });
         ui.0.update();
         assert!(ui.0.world().get::<Checked>(entity).is_some());
-        ui.0.world_mut().write_message(KeyboardInput {
+        let enter = KeyboardInput {
             window,
             key_code: KeyCode::Enter,
             logical_key: Key::Enter,
             state: ButtonState::Pressed,
             text: None,
             repeat: false,
-        });
+        };
+        // The window reports each key to focused widgets and to the bindings.
+        let world = ui.0.world_mut();
+        world.write_message(bevy::window::WindowEvent::from(enter.clone()));
+        world.write_message(enter);
         ui.0.update();
         let request = ui.0.world().resource::<SessionRequest>();
         assert_eq!(
@@ -666,9 +668,7 @@ mod tests {
         fs::remove_file(ui.1.path().join("saves/world/world.json")).unwrap();
         ui.click(MenuAction::ConfirmRename);
         assert_eq!(ui.screen(), MenuScreen::Failed);
-        ui.0.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::Enter);
+        crate::tests::Harness::press_key(&mut ui.0, KeyCode::Enter);
         ui.0.update();
         assert!(matches!(
             *ui.0.world().resource::<NextState<AppState>>(),
@@ -735,9 +735,7 @@ mod tests {
         ui.0.update();
         ui.click(MenuAction::Singleplayer);
         ui.click(MenuAction::Select(0));
-        ui.0.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::Enter);
+        crate::tests::Harness::press_key(&mut ui.0, KeyCode::Enter);
         ui.click(MenuAction::Delete);
         assert_eq!(ui.screen(), MenuScreen::ConfirmDelete);
         assert!(ui.1.path().join("saves/world").is_dir());
@@ -754,13 +752,8 @@ mod tests {
         ui.click(MenuAction::Rename);
         ui.type_in(Field::Name, "海岸");
         // Exercise keyboard confirmation through the same observer as the button.
-        ui.0.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::Enter);
+        crate::tests::Harness::press_key(&mut ui.0, KeyCode::Enter);
         ui.0.update();
-        ui.0.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .reset_all();
         ui.0.update();
         assert_eq!(ui.screen(), MenuScreen::Worlds);
         let w = ui.0.world_mut();

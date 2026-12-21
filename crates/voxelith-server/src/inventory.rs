@@ -5,18 +5,23 @@ use bevy::{math::DVec3, prelude::*};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockPos, GameMode, Inventory, InventoryAction, ItemContext, ItemStack,
-    Outcome,
+    BlockPos, ContainerMenu, GameMode, Inventory, InventoryAction, ItemContext,
+    ItemStack, Outcome,
 };
-use voxelith_protocol::{InventoryRequest, InventorySnapshot, PlayerPose};
+use voxelith_protocol::{
+    ChestView, InventoryRequest, InventorySnapshot, PlayerPose,
+};
 
-use crate::{PlayerVitals, session::Session, world::Registry};
+use crate::{ChunkMap, Edits, session::Session};
 
 /// Only the owning session receives this component's contents.
 #[derive(Component, TypedBuilder)]
 pub struct PlayerInventory {
     pub inventory: Inventory,
     pub mode: GameMode,
+    /// The open chest, revalidated every tick against the live terrain.
+    #[builder(default, setter(skip))]
+    pub(crate) chest: Option<BlockPos>,
     #[builder(default, setter(skip))]
     revision: u32,
     #[builder(default, setter(skip))]
@@ -63,6 +68,7 @@ impl PlayerInventory {
     pub(crate) fn flush(
         sessions: Query<'_, '_, (Entity, &Session)>,
         mut players: Query<'_, '_, &mut Self>,
+        chunks: Res<'_, ChunkMap>,
         mut replies: MessageWriter<'_, ToClients<InventorySnapshot>>,
     ) {
         for (client, session) in &sessions {
@@ -84,6 +90,10 @@ impl PlayerInventory {
                     .revision(player.revision)
                     .inventory(player.inventory.clone())
                     .mode(player.mode)
+                    .chest(player.chest.map(|pos| ChestView {
+                        pos,
+                        slots: chunks.chest(pos),
+                    }))
                     .build(),
             });
         }
@@ -91,11 +101,10 @@ impl PlayerInventory {
 
     /// Apply the same transition as prediction and route any overflow into the world.
     pub(crate) fn receive(
-        registry: Res<'_, Registry>,
+        mut edits: Edits<'_, '_>,
         sessions: Query<'_, '_, &Session>,
-        mut players: Query<'_, '_, (&PlayerPose, &mut Self, &PlayerVitals)>,
+        mut players: Query<'_, '_, (&PlayerPose, &mut Self)>,
         mut requests: MessageReader<'_, '_, FromClient<InventoryRequest>>,
-        mut drops: MessageWriter<'_, DropSpawn>,
     ) {
         for request in requests.read() {
             let ClientId::Client(client) = request.client_id else {
@@ -104,37 +113,128 @@ impl PlayerInventory {
             let Ok(session) = sessions.get(client) else {
                 continue;
             };
-            let Ok((pose, mut player, state)) = players.get_mut(session.player)
-            else {
+            let Ok((pose, mut player)) = players.get_mut(session.player) else {
                 continue;
-            };
-            let ctx = ItemContext {
-                content: &registry.0,
-                mode: player.mode,
             };
             // A rejected or redundant prediction still retires its sequence.
             player.ack = request.seq;
             player.acknowledge();
             // Retire predicted input even when death forbids the transition.
-            if state.vitals.dead.is_some() {
+            if edits.is_dead(session.player) {
                 continue;
             }
-            let action = &request.message.action;
-            match player.inventory.apply(action, &ctx) {
-                Ok(Outcome::Unchanged) => {},
-                Ok(outcome) => {
-                    player.changed();
-                    if let Outcome::Thrown(stacks) = outcome {
-                        for stack in stacks {
-                            drops.write(DropSpawn::thrown(pose, action, stack));
-                        }
-                    }
+            let InventoryRequest { action, chest, .. } = &request.message;
+            if action.uses_container() && *chest != player.chest {
+                tracing::debug!(
+                    "rejected inventory action from client {client}: aimed at {chest:?} instead of {:?}",
+                    player.chest
+                );
+                continue;
+            }
+            if let (InventoryAction::Close, Some(pos)) = (action, player.chest)
+            {
+                tracing::debug!(
+                    "closed the chest at {pos:?} for {}: requested by the player",
+                    session.player
+                );
+            }
+            let edited = match player.act(
+                session.player,
+                pose,
+                action,
+                &mut edits,
+            ) {
+                Ok(edited) => edited,
+                Err(reason) => {
+                    tracing::debug!(
+                        "rejected inventory action from client {client}: {reason}"
+                    );
+                    continue;
                 },
-                Err(reason) => tracing::debug!(
-                    "rejected inventory action from client {client}: {reason}"
-                ),
+            };
+            // Everyone looking into the same chest needs its new contents.
+            if let Some(chest) = edited {
+                for (_, mut viewer) in &mut players {
+                    if viewer.chest == Some(chest) {
+                        viewer.changed();
+                    }
+                }
             }
         }
+    }
+
+    /// Close chests that were broken, left behind or orphaned by a death.
+    pub(crate) fn close_lost(
+        mut edits: Edits<'_, '_>,
+        mut players: Query<'_, '_, (Entity, &PlayerPose, &mut Self)>,
+    ) {
+        for (id, pose, mut player) in &mut players {
+            let Some(pos) = player.chest else { continue };
+            let Err(reason) = edits.container(id, pos) else {
+                continue;
+            };
+            tracing::debug!("closed the chest at {pos:?} for {id}: {reason}");
+            player
+                .act(id, pose, &InventoryAction::Close, &mut edits)
+                .expect("closing is always valid");
+        }
+    }
+
+    /// Run one action against the open chest and report the chest it changed.
+    fn act(
+        &mut self,
+        id: Entity,
+        pose: &PlayerPose,
+        action: &InventoryAction,
+        edits: &mut Edits<'_, '_>,
+    ) -> Result<Option<BlockPos>, &'static str> {
+        if let InventoryAction::OpenChest(pos) = *action {
+            edits.container(id, pos)?;
+            tracing::debug!("opened the chest at {pos:?} for {id}");
+            self.chest = Some(pos);
+            // The answer carries the contents even when nothing else changed.
+            self.changed();
+            return Ok(None);
+        }
+        // Never store into a cell that stopped being a chest earlier in this tick.
+        if let Some(pos) = self.chest
+            && *action != InventoryAction::Close
+        {
+            edits.container(id, pos)?;
+        }
+        let before = self.chest.map(|pos| edits.terrain.chunks.chest(pos));
+        let mut slots = before;
+        let ctx = ItemContext {
+            content: edits.content(),
+            mode: self.mode,
+        };
+        let outcome = ContainerMenu {
+            inventory: &mut self.inventory,
+            chest: slots.as_mut(),
+            ctx: &ctx,
+        }
+        .apply(action)
+        .map_err(|reject| reject.0)?;
+        let edited = self.chest.filter(|_| slots != before);
+        if let Some((pos, slots)) = edited.zip(slots) {
+            edits.terrain.chunks.set_chest(pos, slots);
+        }
+        if *action == InventoryAction::Close && self.chest.take().is_some() {
+            self.changed();
+        }
+        if outcome != Outcome::Unchanged {
+            self.changed();
+        }
+        if let Outcome::Thrown(stacks) = outcome {
+            for stack in stacks {
+                edits
+                    .terrain
+                    .drops
+                    .writer
+                    .write(DropSpawn::thrown(pose, action, stack));
+            }
+        }
+        Ok(edited)
     }
 }
 
@@ -164,7 +264,9 @@ impl DropSpawn {
         let spawn = Self::builder().stack(stack);
         if matches!(
             action,
-            InventoryAction::Drop { .. } | InventoryAction::DropCursor
+            InventoryAction::Drop { .. }
+                | InventoryAction::DropCursor { .. }
+                | InventoryAction::Throw { .. }
         ) {
             // Match the client camera's yaw, pitch and negative-Z forward axis.
             let look = Quat::from_rotation_y(pose.yaw)

@@ -1,7 +1,7 @@
 //! Own the lifetime of a single world independently of the window and asset stores.
 use std::path::PathBuf;
 
-use bevy::{app::OnAppExitSystems, input::InputSystems, prelude::*};
+use bevy::{app::OnAppExitSystems, prelude::*};
 use bevy_replicon::prelude::Remote;
 use voxelith_protocol::{LocalClient, LocalTransport, Pause, Rejected};
 use voxelith_server::{ServerConfig, ServerHandle, WorldCreation};
@@ -9,6 +9,7 @@ use voxelith_server::{ServerConfig, ServerHandle, WorldCreation};
 use crate::{
     Cli, InventoryScreen, Settings,
     boot::{AssetError, Handshake},
+    input::{Action, Input},
     interaction::Pointer,
     vitals::LocalVitals,
 };
@@ -130,7 +131,7 @@ impl Plugin for SessionPlugin {
             .add_systems(OnEnter(AppState::Session), HostedWorld::enter)
             .add_systems(OnExit(AppState::Session), HostedWorld::teardown)
             .add_systems(OnEnter(ClientState::Failed), Failure::show)
-            .add_systems(PreUpdate, MenuScreen::navigate.after(InputSystems))
+            .add_systems(PreUpdate, MenuScreen::navigate.after(Input::update))
             .add_systems(
                 OnEnter(MenuScreen::Pause),
                 Paused::pause.run_if(in_state(ClientState::Playing)),
@@ -354,28 +355,16 @@ impl MenuScreen {
         }
     }
 
-    /// Resolve Escape before state transitions so fixed prediction cannot run a paused frame.
+    /// Go back before state transitions so fixed prediction cannot run a paused frame.
     fn navigate(
-        keys: Res<'_, ButtonInput<KeyCode>>,
-        editors: Query<'_, '_, &bevy::text::EditableText>,
+        input: Res<'_, Input>,
         window: Single<'_, '_, &Window>,
-        inventory: Option<Res<'_, InventoryScreen>>,
         context: crate::menu::MenuContext<'_>,
         mut nav: crate::menu::Navigation<'_, '_>,
     ) {
-        if **context.current == Self::None {
-            // Loss of focus also pauses when the inventory owns Escape.
-            if !window.focused {
-                nav.go_back(&context);
-                return;
-            }
-            if inventory.is_some_and(|i| i.open) {
-                return;
-            }
-        }
-        if keys.just_pressed(KeyCode::Escape)
-            && !editors.iter().any(bevy::text::EditableText::is_composing)
-        {
+        // Loss of focus also pauses while the inventory owns the keys.
+        let unfocused = **context.current == Self::None && !window.focused;
+        if unfocused || input.just_pressed(Action::Back) {
             nav.go_back(&context);
         }
     }

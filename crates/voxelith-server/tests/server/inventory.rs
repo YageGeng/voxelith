@@ -100,6 +100,7 @@ fn mining_cancels_on_stop_reach_or_stack_change() {
                     InventoryRequest {
                         seq: 1,
                         action: InventoryAction::Select(1),
+                        chest: None,
                     },
                 );
             },
@@ -181,6 +182,7 @@ fn place_consumes_selected_item() {
         InventoryRequest {
             seq: 1,
             action: InventoryAction::Select(7),
+            chest: None,
         },
     );
     h.send(0, PlaceBlock { pos, slot: 7 });
@@ -222,6 +224,7 @@ fn invalid_inventory_action_rejected_with_snapshot() {
         InventoryRequest {
             seq: 1,
             action: InventoryAction::Select(10),
+            chest: None,
         },
     );
     h.pump(2);
@@ -251,6 +254,7 @@ fn close_overflow_drops_at_feet() {
         InventoryRequest {
             seq: 1,
             action: InventoryAction::Close,
+            chest: None,
         },
     );
     h.pump(2);
@@ -280,6 +284,7 @@ fn drop_uses_eye_and_view_direction() {
         InventoryRequest {
             seq: 1,
             action: InventoryAction::Drop { all: false },
+            chest: None,
         },
     );
     h.pump(2);
@@ -397,6 +402,7 @@ fn snapshot_acks_last_seq() {
             InventoryRequest {
                 seq,
                 action: InventoryAction::Select(slot),
+                chest: None,
             },
         );
     }

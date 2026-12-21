@@ -1,5 +1,5 @@
 //! Match once per action and retain the exact cost of each occupied cell.
-use super::{Inventory, ItemContext, ItemStack, Outcome, Slot};
+use super::{Inventory, ItemContext, ItemStack, Slot};
 use crate::{Ingredient, content::RecipeGrid};
 
 struct Craft {
@@ -48,9 +48,9 @@ impl Inventory {
         &mut self,
         ctx: &ItemContext<'_>,
         shift: bool,
-    ) -> Outcome {
+    ) -> bool {
         let Some(Craft { output, costs }) = ctx.match_grid(&self.craft) else {
-            return Outcome::Unchanged;
+            return false;
         };
         let mut changed = false;
         loop {
@@ -86,6 +86,6 @@ impl Inventory {
                 break;
             }
         }
-        changed.into()
+        changed
     }
 }

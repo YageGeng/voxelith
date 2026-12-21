@@ -96,7 +96,7 @@ fn client_message_reaches_server() {
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
     // The greeting carries the version that both sides compare.
-    assert_eq!(hello.protocol_version, 9);
+    assert_eq!(hello.protocol_version, 10);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -116,8 +116,9 @@ fn ordered_mining_and_inventory_metadata_round_trip() {
     let request = InventoryRequest {
         seq: 42,
         action: InventoryAction::Select(3),
+        chest: None,
     };
-    client.world_mut().write_message(request);
+    client.world_mut().write_message(request.clone());
     client.update();
     server.update();
 

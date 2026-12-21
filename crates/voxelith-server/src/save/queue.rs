@@ -275,6 +275,7 @@ impl SaveQueue {
                     && chunk.harvested == snapshot.harvested
                     // A drop can change without touching terrain or offsets.
                     && chunk.items == snapshot.items
+                    && chunk.chests == snapshot.chests
                     // Ordinary burning advances during I/O. A refuel or changed rack must survive it.
                     && chunk.matches_fire_snapshot(&snapshot)
                 {

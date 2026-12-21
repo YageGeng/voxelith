@@ -9,8 +9,8 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_LAYERS, Chunk, ChunkPos, Content, FireContent,
-    FireState,
+    BlockId, BlockPos, CHUNK_LAYERS, ChestSlots, Chunk, ChunkPos, Content,
+    FireContent, FireState,
 };
 use voxelith_protocol::ColumnClimate;
 use voxelith_worldgen::ColumnEnvironment;
@@ -107,6 +107,28 @@ impl ChunkMap {
     ) -> Option<(&mut FireState, &mut bool)> {
         let chunk = self.0.get_mut(&pos.chunk())?;
         Some((chunk.fires.get_mut(&pos.local())?, &mut chunk.dirty))
+    }
+
+    /// Read a chest, which has no entry while it is empty.
+    pub(crate) fn chest(&self, pos: BlockPos) -> ChestSlots {
+        self.0
+            .get(&pos.chunk())
+            .and_then(|chunk| chunk.chests.get(&pos.local()))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Store changed contents and queue the chunk for the next save.
+    pub(crate) fn set_chest(&mut self, pos: BlockPos, slots: ChestSlots) {
+        let Some(chunk) = self.0.get_mut(&pos.chunk()) else {
+            return;
+        };
+        chunk.dirty = true;
+        if slots == ChestSlots::default() {
+            chunk.chests.remove(&pos.local());
+        } else {
+            chunk.chests.insert(pos.local(), slots);
+        }
     }
 
     /// Keep per-column grids alive until the last resident sibling is evicted.

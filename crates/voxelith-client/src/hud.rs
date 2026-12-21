@@ -10,6 +10,7 @@ use crate::{
     chunks::{ClientChunks, WorldBounds},
     climate::{ClimateView, WeatherSample},
     i18n::{ItemNames, Locale},
+    input::{Action, Input},
     interaction::Aim,
     player::Motion,
     ui::{Slot, VitalBar},
@@ -121,12 +122,12 @@ impl DebugPanel {
         **panel == Visibility::Visible
     }
 
-    /// Toggle the debug text block with F3.
+    /// Toggle the debug text block.
     fn toggle(
-        keys: Res<'_, ButtonInput<KeyCode>>,
+        input: Res<'_, Input>,
         mut panel: Single<'_, '_, &mut Visibility, With<Self>>,
     ) {
-        if keys.just_pressed(KeyCode::F3) {
+        if input.just_pressed(Action::ToggleDebug) {
             let next = if **panel == Visibility::Visible {
                 Visibility::Hidden
             } else {
@@ -415,9 +416,8 @@ impl DebugText {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::{
-        ecs::system::RunSystemOnce, input::mouse::AccumulatedMouseScroll,
-    };
+    use crate::tests::Harness;
+    use bevy::ecs::system::RunSystemOnce;
     use std::{path::Path, time::Duration};
     use voxelith_core::{BlockRegistry, Content};
 
@@ -439,7 +439,7 @@ mod tests {
                 precipitation,
             })
         };
-        let mut app = crate::tests::Harness::base().0;
+        let mut app = Harness::base().0;
         for (local, expected) in [
             (
                 local(0, 21.3, 0.42),
@@ -483,15 +483,18 @@ mod tests {
             app.insert_resource(
                 crate::Settings::builder().language("zh_cn").build(),
             )
-            .add_plugins(crate::SettingsPlugin)
+            .add_plugins((
+                bevy::state::app::StatesPlugin,
+                crate::SettingsPlugin,
+            ))
+            // Hotbar keys belong to a world that is being played.
+            .insert_state(ClientState::Playing)
             .insert_resource(crate::i18n::Lang::bundled())
             .init_resource::<Time>()
             .init_resource::<Aim>()
                 .insert_resource(player)
                 .insert_resource(ClientContent(content))
                 .add_message::<voxelith_protocol::InventoryRequest>()
-                .init_resource::<ButtonInput<KeyCode>>()
-                .init_resource::<AccumulatedMouseScroll>()
                 // System family selection needs no asset store.
                 .init_resource::<crate::ui::UiFont>()
                 .add_systems(Startup, Hud::spawn)
@@ -574,21 +577,18 @@ mod tests {
         let world = app.world_mut();
         let mut label = world.query_filtered::<&Text, With<SelectionText>>();
         assert_eq!(label.single(world).unwrap().0, "[1]  花岗岩");
-        world.resource_mut::<AccumulatedMouseScroll>().delta.y = 1.;
+        Harness::turn_wheel(&mut app, 1.);
         app.update();
         assert_eq!(label.single(app.world()).unwrap().0, "[0]  砖块");
-        app.world_mut()
-            .resource_mut::<AccumulatedMouseScroll>()
-            .delta
-            .y = -1.;
+        // Several notches in one frame all count, across the wrap.
+        Harness::turn_wheel(&mut app, -2.);
+        Harness::turn_wheel(&mut app, 1.);
         app.update();
         assert_eq!(
             app.world().resource::<ClientInventory>().inventory.selected,
             0
         );
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::Digit0);
+        Harness::press_key(&mut app, KeyCode::Digit0);
         app.update();
         assert_eq!(
             app.world().resource::<ClientInventory>().inventory.selected,
@@ -604,7 +604,7 @@ mod tests {
         app.init_resource::<crate::ui::UiFont>()
             // The HUD now sizes its row from the actual player inventory.
             .insert_resource(ClientInventory::builder().mode(default()).build())
-            .init_resource::<ButtonInput<KeyCode>>()
+            .add_plugins(crate::input::InputPlugin)
             .add_systems(Startup, Hud::spawn)
             .add_systems(Update, DebugPanel::toggle);
         app.update();
@@ -612,17 +612,10 @@ mod tests {
             .world_mut()
             .query_filtered::<&Visibility, With<DebugPanel>>();
         assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Hidden);
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::F3);
+        Harness::press_key(&mut app, KeyCode::F3);
         app.update();
         assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Visible);
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .reset_all();
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::F3);
+        Harness::press_key(&mut app, KeyCode::F3);
         app.update();
         assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Hidden);
     }
@@ -637,14 +630,9 @@ mod tests {
             .world_mut()
             .query_filtered::<&Visibility, With<SelectionPanel>>();
         assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Visible);
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::Digit0);
+        Harness::press_key(&mut app, KeyCode::Digit0);
         app.update();
         assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Visible);
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .reset_all();
         app.world_mut()
             .resource_mut::<Time>()
             .advance_by(Duration::from_millis(1900));

@@ -3,7 +3,8 @@ use bevy::{math::DVec3, prelude::*};
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Aabb, BlockPos, BlockShape, GameMode, Inventory, InventoryAction,
+    Aabb, BlockPos, BlockShape, ChestSlots, GameMode, Inventory,
+    InventoryAction,
 };
 
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,12 +131,12 @@ pub struct Hold {
     pub target: Option<BlockPos>,
 }
 
-#[derive(
-    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
-)]
+#[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InventoryRequest {
     pub seq: u32,
     pub action: InventoryAction,
+    /// The chest on the sender's screen, so no click can reach another one.
+    pub chest: Option<BlockPos>,
 }
 
 /// Sent directly to the owner, including after a rejected prediction.
@@ -148,4 +149,14 @@ pub struct InventorySnapshot {
     pub revision: u32,
     pub inventory: Inventory,
     pub mode: GameMode,
+    /// Travel with the inventory so one acknowledgement covers both sides of a move.
+    #[builder(default)]
+    pub chest: Option<ChestView>,
+}
+
+/// The chest its viewer has open.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChestView {
+    pub pos: BlockPos,
+    pub slots: ChestSlots,
 }

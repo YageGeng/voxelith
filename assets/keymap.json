@@ -1,0 +1,79 @@
+[
+  {
+    "bindings": {
+      "f11": "toggle_fullscreen"
+    }
+  },
+  {
+    "context": "!menu",
+    "bindings": {
+      "f3": "toggle_debug"
+    }
+  },
+  {
+    "context": "!composing",
+    "bindings": {
+      "escape": "back"
+    }
+  },
+  {
+    "context": "menu && !composing",
+    "bindings": {
+      "enter": "confirm",
+      "numpad_enter": "confirm"
+    }
+  },
+  {
+    "context": "world",
+    "bindings": {
+      "w": "move_forward",
+      "s": "move_back",
+      "a": "move_left",
+      "d": "move_right",
+      "space": "jump",
+      "shift": "descend",
+      "ctrl": "sprint",
+      "f": "toggle_fly",
+      "mouse_left": "attack",
+      "mouse_right": "use",
+      "shift-mouse_right": "use_item",
+      "wheel_up": "hotbar_previous",
+      "wheel_down": "hotbar_next",
+      "e": "toggle_inventory"
+    }
+  },
+  {
+    "context": "world || inventory && slot && !carrying",
+    "bindings": {
+      "1": "hotbar_1",
+      "2": "hotbar_2",
+      "3": "hotbar_3",
+      "4": "hotbar_4",
+      "5": "hotbar_5",
+      "6": "hotbar_6",
+      "7": "hotbar_7",
+      "8": "hotbar_8",
+      "9": "hotbar_9",
+      "0": "hotbar_10",
+      "q": "drop",
+      "ctrl-q": "drop_stack"
+    }
+  },
+  {
+    "context": "inventory",
+    "bindings": {
+      "e": "toggle_inventory",
+      "escape": "toggle_inventory",
+      "mouse_left": "slot_primary",
+      "mouse_right": "slot_secondary",
+      "shift-mouse_left": "slot_quick_move"
+    }
+  },
+  {
+    "context": "inventory && slot && !carrying",
+    "bindings": {
+      "wheel_up": "slot_pull",
+      "wheel_down": "slot_push"
+    }
+  }
+]

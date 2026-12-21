@@ -221,6 +221,7 @@ fn thrown_item_not_picked_up_for_1_5_s() {
         InventoryRequest {
             seq: 1,
             action: InventoryAction::Drop { all: true },
+            chest: None,
         },
     );
     h.pump_until(|h| !h.drops().is_empty(), 4);
@@ -450,6 +451,7 @@ fn drops_above_the_world_fall_back_into_it() {
         InventoryRequest {
             seq: 1,
             action: InventoryAction::Drop { all: true },
+            chest: None,
         },
     );
     h.pump_until(|h| !h.drops().is_empty(), 4);

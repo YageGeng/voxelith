@@ -1,0 +1,14 @@
+{
+  "shape": [
+    "PPP",
+    "P P",
+    "PPP"
+  ],
+  "keys": {
+    "P": "planks"
+  },
+  "output": {
+    "item": "chest",
+    "count": 1
+  }
+}

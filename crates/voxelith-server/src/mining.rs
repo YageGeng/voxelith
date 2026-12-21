@@ -105,6 +105,10 @@ impl Mining {
                 continue;
             }
             commands.entity(id).remove::<Self>();
+            let blocks = &edits.content().blocks;
+            if blocks.def(mining.block).is_some_and(|def| def.container) {
+                tracing::debug!("{id} broke the chest at {:?}", mining.pos);
+            }
             edits.apply(mining.pos, None);
             mining.complete(&mut edits.terrain, &mut player);
         }

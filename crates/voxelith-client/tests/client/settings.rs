@@ -136,8 +136,7 @@ fn ui_scale_applies() {
     let data = DataDir(root.path().into());
     let path = data.settings();
     let Harness(mut app, _) = Harness::base();
-    app.insert_resource(data)
-        .init_resource::<ButtonInput<KeyCode>>();
+    app.insert_resource(data);
     let window = app
         .world_mut()
         .spawn((Window::default(), PrimaryWindow))
@@ -146,9 +145,7 @@ fn ui_scale_applies() {
     app.insert_resource(
         Settings::builder().ui_scale(1.75).vsync(false).build(),
     );
-    app.world_mut()
-        .resource_mut::<ButtonInput<KeyCode>>()
-        .press(KeyCode::F11);
+    Harness::press_key(&mut app, KeyCode::F11);
     app.update();
     assert!((app.world().resource::<UiScale>().0 - 1.75).abs() < 1e-6);
     let current = app.world().get::<Window>(window).unwrap();
@@ -159,9 +156,7 @@ fn ui_scale_applies() {
     assert_eq!(current.present_mode, PresentMode::AutoNoVsync);
     assert!(Settings::load(&path).fullscreen);
     // A second key press restores windowed mode and persists the reverse transition.
-    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-    keys.reset_all();
-    keys.press(KeyCode::F11);
+    Harness::press_key(&mut app, KeyCode::F11);
     app.world_mut().resource_mut::<Settings>().vsync = true;
     app.update();
     let current = app.world().get::<Window>(window).unwrap();
