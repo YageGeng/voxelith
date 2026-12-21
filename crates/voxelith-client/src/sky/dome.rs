@@ -79,6 +79,11 @@ impl Material for SkyMaterial {
             .with_source("embedded")
             .into()
     }
+
+    /// Draw in the masked phase, after opaque terrain has hidden most of the sky.
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Mask(0.)
+    }
 }
 
 impl SkyMaterial {

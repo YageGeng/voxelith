@@ -4,7 +4,7 @@
 pub mod clouds;
 mod volume;
 
-use glam::ivec3;
+use glam::{IVec3, ivec3};
 use typed_builder::TypedBuilder;
 use volume::{FaceLight, Volume};
 use voxelith_core::{
@@ -261,6 +261,23 @@ impl MeshInput<'_> {
         })
     }
 
+    /// Find the sides without a loaded neighbour, where a camera never stands.
+    ///
+    /// They face the void below the world or lie past the view distance and point away from
+    /// the player. The arrival of a column remeshes its neighbours, which restores the faces.
+    fn unseen(&self) -> [bool; 6] {
+        Face::ALL.map(|face| {
+            let n = face.normal();
+            let slot = Self::CENTER as i32 + n.x + 3 * n.z + 9 * n.y;
+            // Players can fly above the topmost layer, which has no neighbour either.
+            face != Face::Up
+                && matches!(
+                    self.chunks.get(slot.cast_unsigned() as usize),
+                    Some(None)
+                )
+        })
+    }
+
     /// Resolve center and neighbor IDs through the same negotiated table.
     fn block(&self, id: BlockId) -> Option<&MeshBlock> {
         self.blocks
@@ -289,6 +306,7 @@ impl MeshInput<'_> {
         let mut mesher = ChunkMesher::builder()
             .input(self)
             .volume(Volume::from(self))
+            .unseen(self.unseen())
             .origin(chunk.origin())
             .build();
         let last = CHUNK_SIZE - 1;
@@ -348,6 +366,8 @@ impl MeshInput<'_> {
 struct ChunkMesher<'a> {
     input: &'a MeshInput<'a>,
     volume: Volume<'a>,
+    /// Sides, in Face::ALL order, whose boundary faces no camera can see.
+    unseen: [bool; 6],
     #[builder(default)]
     meshes: ChunkMeshes,
     origin: BlockPos,
@@ -400,7 +420,14 @@ impl ChunkMesher<'_> {
             .rotation(block.rotation(BlockPos(self.origin.0 + pos.0)))
             .lowered(fluid && !covered(self.volume.ids[index + Volume::PLANE]))
             .build();
-        for (face, outside) in Face::ALL.into_iter().zip(neighbors) {
+        for ((face, outside), unseen) in
+            Face::ALL.into_iter().zip(neighbors).zip(self.unseen)
+        {
+            if unseen
+                && BlockPos(pos.0 + face.normal()).chunk().0 != IVec3::ZERO
+            {
+                continue;
+            }
             let other = self.volume.ids[outside];
             // Skip the second table lookup on buried sides of exposed cubes.
             if other == id
@@ -865,13 +892,15 @@ mod tests {
 
         /// Mesh the fixture using the same block table as the reference scan.
         fn build(&self, neighbors: [Option<&ChunkStorage>; 6]) -> ChunkMeshes {
-            // The geometry oracle uses the unlit fallback on all six seams.
+            // The geometry oracle uses the unlit fallback on all six seams. Loaded air exposes
+            // a boundary face, unlike a missing chunk.
+            let air = ChunkStorage::Uniform(BlockId::AIR);
             let mut chunks = [None; MeshInput::SLOTS];
             chunks[MeshInput::CENTER] = Some(&self.0);
             for (slot, chunk) in
                 [22, 4, 10, 16, 14, 12].into_iter().zip(neighbors)
             {
-                chunks[slot] = chunk;
+                chunks[slot] = chunk.or(Some(&air));
             }
             MeshInput::builder()
                 .chunks(chunks)
@@ -882,13 +911,14 @@ mod tests {
                 .mesh_at(ChunkPos(Default::default()))
         }
 
-        /// Isolate a lit center chunk with open boundaries.
+        /// Isolate a lit center chunk between unlit air neighbours.
         fn lit(
             &self,
             blocks: &[Option<MeshBlock>],
             sky: &ChunkLight,
         ) -> ChunkMeshes {
-            let mut chunks = [None; MeshInput::SLOTS];
+            let air = ChunkStorage::Uniform(BlockId::AIR);
+            let mut chunks = [Some(&air); MeshInput::SLOTS];
             let mut light = [None; MeshInput::SLOTS];
             chunks[MeshInput::CENTER] = Some(&self.0);
             light[MeshInput::CENTER] = Some(sky);
@@ -1500,6 +1530,30 @@ mod tests {
         let mut neighbors = [None; 6];
         neighbors[Face::East as usize] = Some(&east);
         assert_eq!(Fixtures::mesh_blocks(&cells, neighbors).face_count(), 6);
+    }
+
+    /// A chunk without neighbours omits its outward walls and floor but keeps inner faces.
+    #[test]
+    fn faces_toward_missing_chunks_are_skipped() {
+        let tables = (Fixtures::blocks(), Fixtures::tints());
+        let mesh = |cell: LocalIndex| {
+            let mut center = ChunkStorage::Uniform(BlockId::AIR);
+            center.set(cell, Fixtures::STONE);
+            let mut chunks = [None; MeshInput::SLOTS];
+            chunks[MeshInput::CENTER] = Some(&center);
+            let input = MeshInput::builder()
+                .chunks(chunks)
+                .light([None; MeshInput::SLOTS])
+                .blocks(&tables.0)
+                .tints(&tables.1)
+                .build();
+            input.mesh_at(ChunkPos(IVec3::ZERO))[RenderLayer::Opaque]
+                .face_count()
+        };
+        // Low corner: down, north and west. High corner: south and east, but never up.
+        assert_eq!(mesh(LocalIndex::new(0, 0, 0)), 3);
+        assert_eq!(mesh(LocalIndex::new(31, 31, 31)), 4);
+        assert_eq!(mesh(LocalIndex::new(1, 1, 1)), 6);
     }
 
     /// Unlit chunks still supply directional shade and full skylight.

@@ -25,7 +25,7 @@ mod weather;
 
 use std::path::PathBuf;
 
-use bevy::{log::LogPlugin, prelude::*};
+use bevy::{ecs::schedule::SingleThreadedExecutor, log::LogPlugin, prelude::*};
 use clap::Parser;
 use typed_builder::TypedBuilder;
 use voxelith_core::BlockRegistry;
@@ -168,6 +168,14 @@ impl Cli {
                 MenuPlugin,
                 interaction::InteractionPlugin,
             ));
+        // These schedules hold hundreds of tiny systems, and waking workers for each costs more
+        // than it saves. Parallel queries and mesh jobs still use the task pools.
+        app.edit_schedule(Update, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        })
+        .edit_schedule(PostUpdate, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
         app
     }
 }

@@ -101,6 +101,11 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 fontique = { version = "0.11", default-features = false }
 tempfile = "3"
 
+[profile.release]
+# The frame loop crosses many small engine crates, so optimize across their boundaries.
+codegen-units = 1
+lto = "thin"
+
 [profile.dev]
 opt-level = 1
 # Line tables keep file and line numbers in backtraces while every test binary stays small;

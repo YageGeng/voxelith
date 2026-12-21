@@ -2,6 +2,7 @@ use crate::session::SessionResources;
 use bevy::{
     ecs::system::SystemParam,
     input::mouse::AccumulatedMouseMotion,
+    light::cluster::ClusterConfig,
     math::{DQuat, DVec3},
     prelude::*,
     render::view::{DebandDither, Tonemapping},
@@ -413,6 +414,8 @@ impl Motion {
             }),
             // MSAA can shade outside subpixel faces far beyond the atlas gutter.
             Msaa::Off,
+            // Every material is unlit, so one light cluster covers the view.
+            ClusterConfig::Single,
             Tonemapping::None,
             DebandDither::Disabled,
         ));

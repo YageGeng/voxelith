@@ -83,7 +83,7 @@ pub struct Settings {
     pub brightness: f32,
     #[builder(default)]
     pub fullscreen: bool,
-    #[builder(default = true)]
+    #[builder(default)]
     pub vsync: bool,
     #[builder(default = 1.)]
     pub ui_scale: f32,

@@ -1,10 +1,10 @@
 import bevy_pbr::render::{
-    forward_io::{VertexOutput, FragmentOutput},
+    forward_io::FragmentOutput,
     mesh_functions,
     mesh_view_bindings::{globals, view},
     view_transformations::position_world_to_clip,
-    pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
+    pbr_bindings::{base_color_sampler, base_color_texture, material},
+    pbr_functions::alpha_discard,
 };
 import super::lightmap::shade;
 import super::super::sky::atmosphere::{dome, sky_color};
@@ -20,10 +20,6 @@ struct TerrainVaryings {
     @location(3) light: vec3<f32>,
     @location(4) @interpolate(flat) frames: u32,
     @location(5) color: vec4<f32>,
-    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
-    @location(6) @interpolate(flat) instance_index: u32,
-    @if(VISIBILITY_RANGE_DITHER)
-    @location(7) @interpolate(flat) visibility_range_dither: i32,
 }
 
 /// Restore linear RGB10 and split animation metadata from interpolated lighting.
@@ -41,31 +37,22 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) position: vec3<f3
     out.frames = light.w;
     let rgb = vec3(tint, tint >> 10u, tint >> 20u) & vec3(1023u);
     out.color = vec4(vec3<f32>(rgb) / 1023.0, 1.0);
-    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
-    out.instance_index = instance;
-    @if(VISIBILITY_RANGE_DITHER)
-    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(instance, transform[3]);
     return out;
 }
 
 /// Animate the atlas before alpha testing and fog toward the corresponding sky ray.
+///
+/// The material is unlit without tonemapping, so sample its texture directly instead of
+/// assembling Bevy's full PBR input for every pixel.
 @fragment
-fn fragment(in: TerrainVaryings, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-    var surface: VertexOutput;
-    surface.position = in.position;
-    surface.world_position = in.world_position;
-    surface.uv = in.uv;
-    surface.color = in.color;
-    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
-    surface.instance_index = in.instance_index;
-    @if(VISIBILITY_RANGE_DITHER)
-    surface.visibility_range_dither = in.visibility_range_dither;
+fn fragment(in: TerrainVaryings) -> FragmentOutput {
+    var uv = in.uv;
     if (in.frames > 0u) {
         let frame = u32(globals.time * animation.y) % in.frames;
-        surface.uv.y += f32(frame) * animation.x;
+        uv.y += f32(frame) * animation.x;
     }
-    let input = pbr_input_from_standard_material(surface, is_front);
-    let color = alpha_discard(input.material.flags, input.material.alpha_cutoff, input.material.base_color);
+    let texel = in.color * textureSampleBias(base_color_texture, base_color_sampler, uv, view.mip_bias);
+    let color = alpha_discard(material.flags, material.alpha_cutoff, texel);
     var shaded = shade(color, in.light);
     // Skip the gradient for nearby surfaces and preserve water and sprite alpha.
     let offset = in.world_position.xyz - view.world_position.xyz;
@@ -76,5 +63,5 @@ fn fragment(in: TerrainVaryings, @builtin(front_facing) is_front: bool) -> Fragm
         let fog = saturate((radius - range.x) / (range.y - range.x));
         shaded = vec4(mix(shaded.rgb, sky_color(offset / radius), fog), shaded.a);
     }
-    return FragmentOutput(main_pass_post_lighting_processing(input, shaded));
+    return FragmentOutput(shaded);
 }

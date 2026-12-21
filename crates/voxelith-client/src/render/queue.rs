@@ -534,8 +534,10 @@ mod tests {
         let pos = ChunkPos(IVec3::ZERO);
         mirror.fill_air_except(pos);
         let mut storage = ChunkStorage::Uniform(BlockId::AIR);
+        // Stay off the borders, whose missing neighbours would hide outward faces.
+        let cell = |id: u8| LocalIndex::new(id, 1, 1);
         for id in 1..=4 {
-            storage.set(LocalIndex(id), BlockId(id));
+            storage.set(cell(id), BlockId(id.into()));
         }
         mirror.0.world_mut().write_message(ChunkData {
             pos,
@@ -587,7 +589,7 @@ mod tests {
         );
         mirror.0.world_mut().write_message(BlockChanged {
             // Grow the opaque layer while removing the only cutout.
-            pos: pos.block(LocalIndex(2)),
+            pos: pos.block(cell(2)),
             block: BlockId(1),
         });
         mirror.settle();
@@ -626,6 +628,42 @@ mod tests {
         assert!(world.get_entity(water).is_err());
         assert!(world.get_entity(glass).is_err());
         assert!(world.resource::<MeshQueue>().entities.is_empty());
+    }
+
+    /// A wall toward a missing column appears once air arrives and hides again on unload.
+    #[test]
+    fn boundary_faces_follow_neighbour_columns() {
+        let mut mirror = Harness::new();
+        let pos = ChunkPos(IVec3::ZERO);
+        let east = ChunkPos(IVec3::X);
+        let mut storage = ChunkStorage::Uniform(BlockId::AIR);
+        storage.set(LocalIndex::new(31, 7, 9), BlockId(1));
+        mirror.fill_air_except(pos);
+        mirror.0.world_mut().write_message(ChunkData {
+            pos,
+            storage: storage.into(),
+        });
+        let faces = |mirror: &mut Harness| {
+            mirror.settle();
+            let world = mirror.0.world();
+            let layers = &world.resource::<MeshQueue>().entities[&pos];
+            let (_, handle) = layers[RenderLayer::Opaque as usize]
+                .as_ref()
+                .expect("published rock");
+            let meshes = world.resource::<Assets<Mesh>>();
+            meshes.get(handle).unwrap().count_vertices() / 4
+        };
+        assert_eq!(faces(&mut mirror), 5);
+        mirror.0.world_mut().write_message(ChunkData {
+            pos: east,
+            storage: ChunkStorage::Uniform(BlockId::AIR).into(),
+        });
+        mirror.fill_air_except(east);
+        assert_eq!(faces(&mut mirror), 6);
+        for pos in ChunkPos::column_layers(east.0.xz()) {
+            mirror.0.world_mut().write_message(ChunkUnload { pos });
+        }
+        assert_eq!(faces(&mut mirror), 5);
     }
 
     /// Replacing a snapshot before polling must discard its mesh, even if already ready.

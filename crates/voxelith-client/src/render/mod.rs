@@ -8,6 +8,7 @@ use crate::session::SessionResources;
 use crate::{ClientSet, ClientState, light::ClientLight};
 use bevy::{
     asset::{embedded_asset, load_embedded_asset},
+    light::cluster::GlobalClusterSettings,
     prelude::*,
     shader::Shader,
 };
@@ -61,6 +62,16 @@ impl Plugin for TerrainPlugin {
         app.insert_resource(LightmapShader { _handle: shader });
         embedded_asset!(app, "terrain.wesl");
         // Fluid and translucent chunks share a single shader and material.
-        app.add_plugins(MaterialPlugin::<TerrainMaterial>::default());
+        app.add_plugins(MaterialPlugin::<TerrainMaterial>::default())
+            .add_systems(Startup, Self::disable_light_clustering);
+    }
+}
+
+impl TerrainPlugin {
+    /// Save the per-frame compute passes that would sort lights this unlit world never has.
+    fn disable_light_clustering(
+        mut settings: ResMut<'_, GlobalClusterSettings>,
+    ) {
+        settings.gpu_clustering = None;
     }
 }
