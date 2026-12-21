@@ -5,17 +5,18 @@ use crate::{
     chunks::{ChunkChanges, ClientChunks},
     climate::{ClientClimate, ClientClock},
     light::ClientLight,
+    player::Motion,
 };
 use bevy::{
     ecs::system::SystemParam,
-    platform::collections::{HashMap, HashSet},
+    platform::collections::{HashMap, HashSet, hash_map::Entry},
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use std::sync::Arc;
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
-use voxelith_core::{ChunkPos, RenderLayer};
+use voxelith_core::{BlockPos, ChunkPos, RenderLayer};
 use voxelith_mesh::{ChunkMeshes, ColumnTints, MeshInput};
 
 /// Keep the negotiated maps and clock together when submitting and validating jobs.
@@ -122,6 +123,8 @@ pub(super) struct MeshPublisher<'w, 's> {
     commands: Commands<'w, 's>,
     terrain: Res<'w, Terrain>,
     origin: Res<'w, RenderOrigin>,
+    // Work closest to the eye goes first, so streaming cannot delay an edit.
+    motion: Res<'w, Motion>,
     meshes: ResMut<'w, Assets<Mesh>>,
 }
 
@@ -189,7 +192,10 @@ pub(crate) struct MeshQueue {
 }
 
 impl MeshQueue {
-    const TINT_BUDGET: usize = 64;
+    // Spread a streamed row of columns over several frames. Uploading a mesh
+    // costs more than submitting its job because Bevy also extracts it.
+    const SUBMIT_BUDGET: usize = 64;
+    const PUBLISH_BUDGET: usize = 32;
 
     /// Refresh published layers only. Outstanding jobs check their own snapshots.
     fn refresh_column(&mut self, column: IVec2) {
@@ -202,7 +208,7 @@ impl MeshQueue {
 
     /// Coalesce repeated invalidations until the current worker finishes.
     fn invalidate(&mut self, pos: ChunkPos) {
-        // A geometry change must not wait behind the seasonal budget.
+        // A geometry change must not wait behind seasonal recolors.
         let job = self.pending.entry(pos).or_default();
         job.revision += 1;
         job.tint_only = false;
@@ -271,9 +277,22 @@ impl MeshQueue {
             ..
         } = &mut *queue;
         readiness.clear();
-        // Charge actual submissions, including stale workers rescheduled this frame.
-        let mut budget = Self::TINT_BUDGET;
-        pending.retain(|&pos, job| {
+        // Hitches cannot be noticed until the initial terrain is complete.
+        let (mut submits, mut publishes) = if initial_count.is_some() {
+            (usize::MAX, usize::MAX)
+        } else {
+            (Self::SUBMIT_BUDGET, Self::PUBLISH_BUDGET)
+        };
+        let eye =
+            BlockPos(publisher.motion.pose.eye().floor().as_ivec3()).chunk();
+        let mut order: Vec<_> = pending
+            .iter()
+            .map(|(&pos, job)| {
+                (job.tint_only, pos.0.distance_squared(eye.0), pos)
+            })
+            .collect();
+        order.sort_unstable_by_key(|&(tint, distance, _)| (tint, distance));
+        let mut advance = |pos: ChunkPos, job: &mut PendingMesh| {
             // Drop stale workers as well as new requests. Lighting a column
             // invalidates all of its layers again when they become meshable.
             if !light.levels.is_lit(pos.0.xz()) {
@@ -289,11 +308,14 @@ impl MeshQueue {
                 job.task = None;
                 return true;
             }
+            // Leave finished work in its task until a later frame can upload it.
+            if publishes == 0 && job.task.is_some() {
+                return true;
+            }
             let Some(data) = job.poll(&mut season, pos, midpoint) else {
-                if job.task.is_none() && (!job.tint_only || budget > 0) {
-                    if job.tint_only {
-                        budget -= 1;
-                    }
+                // Charge actual submissions, including rescheduled stale workers.
+                if job.task.is_none() && submits > 0 {
+                    submits -= 1;
                     job.submit(
                         &chunks,
                         pos,
@@ -310,10 +332,18 @@ impl MeshQueue {
             } else {
                 tinted.remove(&pos);
             }
+            publishes -= 1;
             publisher.publish(entities, pos, data);
             // A subsequent edit promotes this queued recolor to immediate geometry.
             job.tint_only
-        });
+        };
+        for (_, _, pos) in order {
+            if let Entry::Occupied(mut job) = pending.entry(pos)
+                && !advance(pos, job.get_mut())
+            {
+                job.remove();
+            }
+        }
         if pending.is_empty()
             && initial_count.is_some_and(|n| chunks.0.len() >= n)
         {
@@ -448,12 +478,12 @@ mod tests {
     #[test]
     fn remesh_rate_limited_to_64_per_frame() {
         let mut mirror = Harness::new();
-        for x in 0..(2 * MeshQueue::TINT_BUDGET + 2) as i32 {
+        for x in 0..(2 * MeshQueue::SUBMIT_BUDGET + 2) as i32 {
             mirror.block(ChunkPos(IVec3::X * x), BlockId(2));
         }
         mirror.settle();
         mirror.change_bucket();
-        for waiting in [MeshQueue::TINT_BUDGET + 2, 2, 0] {
+        for waiting in [MeshQueue::SUBMIT_BUDGET + 2, 2, 0] {
             let queue = mirror.0.world().resource::<MeshQueue>();
             assert_eq!(
                 queue
@@ -630,7 +660,7 @@ mod tests {
         assert!(world.resource::<MeshQueue>().entities.is_empty());
     }
 
-    /// A wall toward a missing column appears once air arrives and hides again on unload.
+    /// A wall toward a missing column appears once air arrives, and unloading costs no remesh.
     #[test]
     fn boundary_faces_follow_neighbour_columns() {
         let mut mirror = Harness::new();
@@ -663,7 +693,52 @@ mod tests {
         for pos in ChunkPos::column_layers(east.0.xz()) {
             mirror.0.world_mut().write_message(ChunkUnload { pos });
         }
-        assert_eq!(faces(&mut mirror), 5);
+        mirror.0.update();
+        assert!(mirror.0.world().resource::<MeshQueue>().idle());
+        assert_eq!(faces(&mut mirror), 6);
+    }
+
+    /// A burst of finished meshes uploads the nearest ones first and defers the rest.
+    #[test]
+    fn publish_budget_prefers_nearest_chunks() {
+        const WAITING: usize = 8;
+        let mut mirror = Harness::new();
+        let chunks = (0..(MeshQueue::PUBLISH_BUDGET + WAITING) as i32)
+            .map(|x| ChunkPos(IVec3::X * x));
+        for pos in chunks.clone() {
+            mirror.block(pos, BlockId(1));
+        }
+        mirror.settle();
+        // Interior edits invalidate exactly one chunk each in the same frame.
+        for pos in chunks {
+            mirror.0.world_mut().write_message(BlockChanged {
+                pos: pos.block(LocalIndex::new(9, 9, 9)),
+                block: BlockId(1),
+            });
+        }
+        mirror.0.update();
+        let start = Instant::now();
+        while !mirror
+            .0
+            .world()
+            .resource::<MeshQueue>()
+            .pending
+            .values()
+            .all(|job| job.task.as_ref().is_some_and(Task::is_finished))
+        {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::yield_now();
+        }
+        mirror.0.update();
+        let pending = &mirror.0.world().resource::<MeshQueue>().pending;
+        assert_eq!(pending.len(), WAITING);
+        // The player stands near the first chunk, so only the far end waits.
+        assert!(
+            pending
+                .keys()
+                .all(|pos| pos.0.x >= MeshQueue::PUBLISH_BUDGET as i32)
+        );
+        mirror.settle();
     }
 
     /// Replacing a snapshot before polling must discard its mesh, even if already ready.

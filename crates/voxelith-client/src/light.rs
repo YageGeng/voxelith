@@ -30,7 +30,8 @@ pub struct ClientLight {
 
 impl ClientLight {
     const COLUMN_BUDGET: usize = 4;
-    const TIME_BUDGET: Duration = Duration::from_millis(4);
+    // A column takes 1-2 ms, so streaming usually lights one per frame.
+    const TIME_BUDGET: Duration = Duration::from_millis(1);
 
     /// Cache both item light levels in one byte, with open sky for pending columns.
     pub(crate) fn sample(&self, cell: BlockPos) -> u8 {
@@ -100,12 +101,11 @@ impl ClientLight {
         &mut self,
         column: IVec2,
         chunks: &ClientChunks,
-        updates: &mut ChunkChanges,
     ) {
         self.ready.retain(|&queued| queued != column);
-        updates
-            .dirty
-            .extend(self.levels.unload_column(column, chunks).chunks);
+        // Neighbours keep their meshes, which still show the correct seam.
+        // The column's next arrival invalidates all of them.
+        self.levels.unload_column(column, chunks);
     }
 
     /// Repair existing columns first, then start new columns while both budgets allow.
@@ -359,14 +359,14 @@ mod tests {
                 .is_some()
         );
         mirror.settle();
-        // Withdrawing a lit neighbor restores fallback light on the surviving boundary.
+        // A departing neighbor leaves the published seam alone until it returns.
         mirror
             .0
             .world_mut()
             .write_message(ChunkUnload { pos: east });
         mirror.0.update();
         let queue = mirror.0.world().resource::<MeshQueue>();
-        assert!(queue.job(center).is_some());
+        assert!(queue.job(center).is_none());
         assert!(queue.layers(center).iter().any(Option::is_some));
         assert_eq!(queue.published(), 1);
         mirror.settle();

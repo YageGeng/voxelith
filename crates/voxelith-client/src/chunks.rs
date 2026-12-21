@@ -341,11 +341,7 @@ impl ChunkMessages<'_, '_> {
             if self.chunks.0.contains_key(&unload.pos)
                 && self.chunks.complete(column)
             {
-                self.light.unload_column(
-                    column,
-                    &self.chunks,
-                    &mut self.updates,
-                );
+                self.light.unload_column(column, &self.chunks);
             }
             self.chunks.0.remove(&unload.pos);
             self.climate
