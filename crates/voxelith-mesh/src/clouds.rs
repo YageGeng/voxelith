@@ -113,7 +113,9 @@ impl CloudMesher<'_> {
     const EXTENT: f32 = Self::RADIUS + Self::MARGIN;
     pub const PERIOD: f32 = Self::CELL * CloudDensity::SIDE as f32;
     // Drift is measured in blocks per game second, thresholds in rain intensity.
-    const SPEED: f64 = 0.6;
+    // The default 48-minute day runs game time 30x real time, so this drifts
+    // about 1.5 blocks per real second.
+    const SPEED: f64 = 0.05;
     const DRY: f32 = 0.05;
     const OVERCAST: f32 = 0.6;
 
@@ -291,9 +293,13 @@ mod tests {
     /// Preserve sub-cell motion and wrap at one complete tile.
     #[test]
     fn cloud_offset_from_game_time() {
-        for (seconds, expected) in
-            [(0., 0.), (1., 0.6), (20., 12.), (5120., 0.), (5121., 0.6)]
-        {
+        for (seconds, expected) in [
+            (0., 0.),
+            (1., 0.05),
+            (240., 12.),
+            (61440., 0.),
+            (61441., 0.05),
+        ] {
             assert!((CloudMesher::offset(seconds) - expected).abs() < 1e-6);
         }
     }

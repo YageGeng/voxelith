@@ -133,6 +133,11 @@ impl RackItem {
 }
 
 impl ItemVisuals {
+    // Seconds per full pickup turn and per bob cycle; both divide Bevy's
+    // 3600 s wrap period so the wrapped clock never causes a visible jump.
+    const SPIN_PERIOD: f32 = 6.;
+    const BOB_PERIOD: f32 = 3.;
+
     /// Resolve atlas rectangles once while the handshake still owns the layout.
     pub(crate) fn new(
         content: &Content,
@@ -257,10 +262,11 @@ impl ItemVisuals {
             (&ItemMesh, &ItemPosition, Has<RackItem>, &mut Transform),
         >,
     ) {
-        let angle = time.elapsed_secs_wrapped() * TAU;
-        let spin = Quat::from_rotation_y(angle);
+        let elapsed = time.elapsed_secs_wrapped();
+        let spin = Quat::from_rotation_y(elapsed / Self::SPIN_PERIOD * TAU);
         // Keep the bottom of a resting cube above the terrain throughout the bob.
-        let bob = Vec3::Y * (0.04 * (1. + angle.sin()));
+        let phase = elapsed / Self::BOB_PERIOD * TAU;
+        let bob = Vec3::Y * (0.04 * (1. + phase.sin()));
         for (key, position, rack, mut transform) in &mut items {
             // Rack sprites still face the camera but never inherit pickup spin or bob.
             let mut next =

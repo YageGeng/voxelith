@@ -60,7 +60,8 @@ fn item_falls_and_rests_on_ground() {
     let feet = h.spawn + DVec3::X * 3.;
     let stack = h.drop_stones(feet + DVec3::Y * 3., 2);
     h.pump(1);
-    assert!((h.ground_items()[0].0.y - feet.y - 2.95).abs() < 1e-6);
+    // One 20 Hz tick at 16 m/s² gravity falls 16 / 20² = 0.04 m.
+    assert!((h.ground_items()[0].0.y - feet.y - 2.96).abs() < 1e-6);
     h.pump(30);
     let rest = feet + DVec3::Y * 0.125;
     assert_eq!(h.ground_items()[0].0, rest);
@@ -72,7 +73,7 @@ fn item_falls_and_rests_on_ground() {
     assert_eq!((p.0, item.stack), (rest, stack));
     assert_eq!(client.query::<&ItemBody>().iter(client).count(), 0);
 
-    // A full second on the floor must leave one tenth of horizontal speed.
+    // A full second on the floor must leave 2% of horizontal speed.
     let world = h.server.world_mut();
     world
         .query::<&mut ItemBody>()
@@ -82,18 +83,19 @@ fn item_falls_and_rests_on_ground() {
     h.pump(20);
     let world = h.server.world_mut();
     let velocity = world.query::<&ItemBody>().single(world).unwrap().velocity;
-    assert!((velocity.x - 0.1).abs() < 1e-6);
+    assert!((velocity.x - 0.02).abs() < 1e-6);
 
     // Start a second drop in water with enough depth to measure terminal speed.
     let water = h.content.blocks.id("base:water-fresh").unwrap();
     let surface = feet + DVec3::Y * 5.5;
     h.stamp(BlockPos(surface.floor().as_ivec3()), water);
     h.drop_stones(surface, 1);
+    // The first tick reaches only 0.8 m/s, then the 1 m/s fluid cap holds: 0.04 + 7 * 0.05.
     h.pump(8);
     assert!(
         h.ground_items()
             .iter()
-            .any(|i| (i.0.y - surface.y + 0.4).abs() < 1e-6)
+            .any(|i| (i.0.y - surface.y + 0.39).abs() < 1e-6)
     );
 }
 

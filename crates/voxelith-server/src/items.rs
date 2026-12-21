@@ -217,9 +217,12 @@ type MovingItem<'a> = (
 );
 
 impl ItemBody {
-    const GRAVITY: f32 = 20.;
+    // Gentler than player gravity so thrown drops arc instead of slamming down.
+    const GRAVITY: f32 = 16.;
     const FLUID_FALL_LIMIT: f32 = -1.;
-    const GROUND_RETENTION: f32 = 0.1;
+    // Fraction of horizontal speed kept per second of ground contact; a 6 m/s
+    // landing slides about 1.5 m before resting.
+    const GROUND_RETENTION: f32 = 0.02;
     const PICKUP_RADIUS: f64 = 1.5;
     const LIFETIME: Duration = Duration::from_secs(600);
     const RECOVERY_WINDOW: Duration = Duration::from_secs(1800);
