@@ -25,6 +25,7 @@ fn settings_roundtrip() {
         .ui_scale(1.25)
         .sensitivity(1.7)
         .invert_y(true)
+        .language("zh_cn")
         .build();
     settings.save(&data.settings()).unwrap();
     assert_eq!(Settings::load(&data.settings()), settings);

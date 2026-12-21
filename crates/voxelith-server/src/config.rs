@@ -38,7 +38,7 @@ pub struct WorldCreation {
 }
 
 impl WorldCreation {
-    pub const DEFAULT_NAME: &str = "新的世界";
+    pub const DEFAULT_NAME: &str = "New World";
     // Only creation uses the menu limits. Existing saves use the climate codec's wider bounds.
     pub const MINUTES_PER_DAY: RangeInclusive<f64> = 10.0..=120.0;
     pub const DAYS_PER_MONTH: RangeInclusive<u32> = 3..=30;

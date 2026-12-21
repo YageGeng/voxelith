@@ -360,7 +360,7 @@ fn failure_returns_to_menu() {
         app.world()
             .resource::<Failure>()
             .0
-            .contains("Server stopped")
+            .contains("failed.disconnected")
     );
     app.world_mut()
         .resource_mut::<ButtonInput<KeyCode>>()

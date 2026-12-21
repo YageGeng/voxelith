@@ -21,9 +21,14 @@ impl MenuScreen {
                         ..default()
                     },
                 ));
-                font.button(panel, "单人游戏", MenuAction::Singleplayer, true);
-                font.button(panel, "设置", MenuAction::Settings, true);
-                font.button(panel, "退出", MenuAction::Quit, true);
+                font.button(
+                    panel,
+                    "title.singleplayer",
+                    MenuAction::Singleplayer,
+                    true,
+                );
+                font.button(panel, "menu.settings", MenuAction::Settings, true);
+                font.button(panel, "title.quit", MenuAction::Quit, true);
             },
         );
         commands.spawn((

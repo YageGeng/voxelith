@@ -18,22 +18,23 @@ impl MenuScreen {
             MenuScreen::SETTINGS_WIDTH,
             |panel| {
                 let font = &controls.font;
-                font.heading(panel, "设置");
-                font.section(panel, "画面");
+                font.heading(panel, "menu.settings");
+                font.section(panel, "settings.graphics");
                 for kind in
                     [SliderKind::View, SliderKind::Fov, SliderKind::Brightness]
                 {
                     controls.slider(panel, kind);
                 }
-                font.section(panel, "显示");
+                font.section(panel, "settings.display");
                 for kind in [Toggle::Fullscreen, Toggle::Vsync] {
                     controls.toggle(panel, kind);
                 }
                 controls.slider(panel, SliderKind::Scale);
-                font.section(panel, "操作");
+                controls.language(panel);
+                font.section(panel, "settings.controls");
                 controls.slider(panel, SliderKind::Sensitivity);
                 controls.toggle(panel, Toggle::Invert);
-                font.button(panel, "完成", MenuAction::Done, true);
+                font.button(panel, "menu.done", MenuAction::Done, true);
             },
         );
     }

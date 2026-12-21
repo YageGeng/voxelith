@@ -4,7 +4,7 @@ use voxelith_core::DamageCause;
 use voxelith_protocol::Respawn;
 
 use super::{InventoryScreen, Slot, UiFont, inventory_screen::InventoryView};
-use crate::{interaction::Pointer, vitals::LocalVitals};
+use crate::{i18n::LocalizedText, interaction::Pointer, vitals::LocalVitals};
 
 #[derive(Component)]
 pub(super) struct DeathScreen;
@@ -37,11 +37,11 @@ impl DeathScreen {
         *view.screen = InventoryScreen::default();
         view.present(false);
         let cause = match cause {
-            DamageCause::Fall => "摔落",
-            DamageCause::Drowning => "溺水",
-            DamageCause::Starvation => "饥饿",
+            DamageCause::Fall => "death.fall",
+            DamageCause::Drowning => "death.drowning",
+            DamageCause::Starvation => "death.starvation",
             // Display the same cause for every lethal burn.
-            DamageCause::Fire => "烧伤",
+            DamageCause::Fire => "death.fire",
         };
         commands.spawn((
             Self,
@@ -59,9 +59,13 @@ impl DeathScreen {
             },
             BackgroundColor(Color::srgba(0., 0., 0., 0.66)),
             children![
-                (Text::new("你死了"), font.at(48.), TextShadow::default()),
                 (
-                    Text::new(cause),
+                    LocalizedText::from("death.title"),
+                    font.at(48.),
+                    TextShadow::default()
+                ),
+                (
+                    LocalizedText::from(cause),
                     font.at(24.),
                     TextColor(Color::srgb(1., 0.78, 0.66)),
                     TextShadow::default()
@@ -80,7 +84,10 @@ impl DeathScreen {
                     },
                     BorderColor::all(Slot::GOLD),
                     BackgroundColor::default(),
-                    children![(Text::new("重生"), font.at(21.))]
+                    children![(
+                        LocalizedText::from("death.respawn"),
+                        font.at(21.)
+                    )]
                 )
             ],
         ));

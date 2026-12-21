@@ -1,6 +1,9 @@
 //! Shared presentation for Bevy's headless menu widgets.
 use super::{MenuAction, MenuScreen, Settings, UiFont};
-use crate::ui::Slot;
+use crate::{
+    i18n::{Lang, LocalizedText},
+    ui::Slot,
+};
 use bevy::ecs::system::SystemParam;
 use bevy::{
     input_focus::{
@@ -12,13 +15,14 @@ use bevy::{
     text::{EditableText, TextCursorStyle},
     ui::{Checked, InteractionDisabled, Pressed},
     ui_widgets::{
-        Button, Checkbox, ScrollArea, Slider, SliderPrecision, SliderRange,
-        SliderThumb, SliderValue, TextInput, TrackClick, ValueChange,
+        Activate, Button, Checkbox, ScrollArea, Slider, SliderPrecision,
+        SliderRange, SliderThumb, SliderValue, TextInput, TrackClick,
+        ValueChange,
     },
 };
 use typed_builder::TypedBuilder;
 use voxelith_climate::CalendarConfig;
-use voxelith_core::GameMode;
+use voxelith_core::{GameMode, Translations};
 use voxelith_server::{DeathPenalty, WorldCreation};
 
 /// Read initial values and typography once per page, independently of widget layout.
@@ -42,6 +46,10 @@ pub(super) enum Field {
     Name,
     Seed,
 }
+/// Cycle the interface language, which the open page then follows.
+#[derive(Component, PartialEq)]
+pub(super) struct LanguagePick;
+
 #[derive(Component, Clone, Copy, PartialEq)]
 pub(super) enum Toggle {
     Creative,
@@ -200,10 +208,10 @@ impl UiFont {
     pub(super) fn heading(
         &self,
         parent: &mut ChildSpawnerCommands<'_>,
-        label: &str,
+        label: &'static str,
     ) {
         parent.spawn((
-            Text::new(label),
+            LocalizedText::from(label),
             self.at(Self::HEADING),
             TextColor(Slot::GOLD),
             Node {
@@ -218,16 +226,20 @@ impl UiFont {
     pub(super) fn section(
         &self,
         parent: &mut ChildSpawnerCommands<'_>,
-        label: &str,
+        label: &'static str,
     ) {
-        parent.spawn((Text::new(label), self.at(18.), TextColor(Slot::GOLD)));
+        parent.spawn((
+            LocalizedText::from(label),
+            self.at(18.),
+            TextColor(Slot::GOLD),
+        ));
     }
 
     /// Render single-line actions with page-supplied availability.
     pub(super) fn button(
         &self,
         parent: &mut ChildSpawnerCommands<'_>,
-        label: &str,
+        label: &'static str,
         action: MenuAction,
         enabled: bool,
     ) {
@@ -248,7 +260,7 @@ impl UiFont {
             },
             |button| {
                 button.spawn((
-                    Text::new(label),
+                    LocalizedText::from(label),
                     self.at(Self::ACTION),
                     Pickable::IGNORE,
                 ));
@@ -260,7 +272,7 @@ impl UiFont {
     pub(super) fn actions(
         &self,
         parent: &mut ChildSpawnerCommands<'_>,
-        actions: &[(&str, MenuAction, bool)],
+        actions: &[(&'static str, MenuAction, bool)],
     ) {
         parent
             .spawn(Node {
@@ -282,7 +294,7 @@ impl UiFont {
     fn row(
         &self,
         parent: &mut ChildSpawnerCommands<'_>,
-        label: &str,
+        label: &'static str,
         content: impl FnOnce(&mut ChildSpawnerCommands<'_>),
     ) {
         parent
@@ -294,11 +306,11 @@ impl UiFont {
             })
             .with_children(|row| {
                 row.spawn((
-                    Text::new(label),
+                    LocalizedText::from(label),
                     self.at(Self::BODY),
                     Node {
+                        // A percentage limit would make multi-word labels reserve a second line.
                         width: px(145),
-                        max_width: percent(42),
                         ..default()
                     },
                 ));
@@ -310,7 +322,7 @@ impl UiFont {
     pub(super) fn field(
         &self,
         parent: &mut ChildSpawnerCommands<'_>,
-        label: &str,
+        label: &'static str,
         field: Field,
         value: &str,
     ) {
@@ -346,18 +358,17 @@ impl UiFont {
 }
 
 impl Controls<'_> {
-    /// Represent binary choices with a checkbox and an explicit current-value label.
-    pub(super) fn toggle(
+    /// Lay out every clickable value alike, whether it is a switch or a list of options.
+    fn choice(
         &self,
         parent: &mut ChildSpawnerCommands<'_>,
-        kind: Toggle,
+        label: &'static str,
+        value: LocalizedText,
+        control: impl Bundle,
     ) {
-        let on = kind.get(&self.settings);
-        let (label, value) = kind.spec(on);
         self.font.row(parent, label, |row| {
-            let mut toggle = row.spawn((
-                Checkbox,
-                kind,
+            row.spawn((
+                control,
                 Style::Normal,
                 Node {
                     height: px(34),
@@ -368,15 +379,38 @@ impl Controls<'_> {
                     ..default()
                 },
                 children![(
-                    Text::new(value),
+                    value,
                     self.font.at(UiFont::BODY),
                     Pickable::IGNORE
                 )],
             ));
-            if on {
-                toggle.insert(Checked);
-            }
         });
+    }
+
+    /// Represent binary choices with a checkbox and an explicit current-value label.
+    pub(super) fn toggle(
+        &self,
+        parent: &mut ChildSpawnerCommands<'_>,
+        kind: Toggle,
+    ) {
+        let on = kind.get(&self.settings);
+        let (label, value) = kind.spec(on);
+        let control = (Checkbox, kind);
+        if on {
+            self.choice(parent, label, value.into(), (control, Checked));
+        } else {
+            self.choice(parent, label, value.into(), control);
+        }
+    }
+
+    /// Show the current language under its own name, whichever language that is.
+    pub(super) fn language(&self, parent: &mut ChildSpawnerCommands<'_>) {
+        self.choice(
+            parent,
+            "settings.language",
+            LanguagePick::label(&self.settings),
+            (Button, LanguagePick),
+        );
     }
 
     /// Use integer ticks, including quarter units for interface scaling.
@@ -441,7 +475,7 @@ impl Controls<'_> {
             let slider = track.id();
             let label = row
                 .spawn((
-                    Text::new(spec.format(value)),
+                    spec.readout(value),
                     self.font.at(16.),
                     TextLayout::justify(Justify::Right),
                     Node {
@@ -457,16 +491,62 @@ impl Controls<'_> {
     }
 }
 
+impl LanguagePick {
+    /// The name key resolves in the new language, so it always names itself.
+    fn label(settings: &Settings) -> LocalizedText {
+        LocalizedText::from(if settings.language.is_empty() {
+            "settings.language_system"
+        } else {
+            Translations::NAME_KEY
+        })
+    }
+
+    /// Step through the system preference and every installed language in turn.
+    pub(super) fn change(
+        event: On<'_, '_, Activate>,
+        mut commands: Commands<'_, '_>,
+        buttons: Query<'_, '_, &Children, With<Self>>,
+        lang: Res<'_, Lang>,
+        mut settings: ResMut<'_, Settings>,
+    ) {
+        let Ok(children) = buttons.get(event.entity) else {
+            return;
+        };
+        // An uninstalled language already follows the system, so it also steps to the first.
+        let current = lang
+            .0
+            .languages()
+            .position(|code| code == settings.language)
+            .map_or(0, |index| index + 1);
+        let next = lang.0.languages().nth(current).unwrap_or_default();
+        settings.language = next.to_owned();
+        tracing::info!("selected interface language {next:?}");
+        if let Some(&label) = children.first() {
+            commands.entity(label).insert(Self::label(&settings));
+        }
+    }
+}
+
 impl Toggle {
     /// Pair each caption with its current value without relying on a checkmark glyph.
     fn spec(self, on: bool) -> (&'static str, &'static str) {
-        let switch = if on { "开" } else { "关" };
+        let switch = if on { "menu.on" } else { "menu.off" };
         match self {
-            Self::Creative => ("模式", if on { "创造" } else { "生存" }),
-            Self::Keep => ("死亡惩罚", if on { "保留" } else { "掉落" }),
-            Self::Fullscreen => ("全屏", switch),
-            Self::Vsync => ("垂直同步", switch),
-            Self::Invert => ("反转 Y 轴", switch),
+            Self::Creative => (
+                "create.mode",
+                if on {
+                    "create.creative"
+                } else {
+                    "create.survival"
+                },
+            ),
+            Self::Keep => (
+                "create.death_penalty",
+                if on { "create.keep" } else { "create.drop" },
+            ),
+            Self::Fullscreen => ("settings.fullscreen", switch),
+            Self::Vsync => ("settings.vsync", switch),
+            Self::Invert => ("settings.invert_y", switch),
         }
     }
 
@@ -505,7 +585,9 @@ impl Toggle {
             commands.entity(entity).remove::<Checked>();
         }
         if let Some(&label) = children.first() {
-            commands.entity(label).insert(Text::new(self.spec(on).1));
+            commands
+                .entity(label)
+                .insert(LocalizedText::from(self.spec(on).1));
         }
     }
 
@@ -554,9 +636,13 @@ impl Toggle {
 struct SliderSpec {
     label: &'static str,
     range: SliderRange,
+    /// Text key that places the value next to its unit.
     unit: &'static str,
     #[builder(default = 1.)]
     ticks_per_unit: f32,
+    /// Displayed amount per tick, which differs from the stored unit for percentages.
+    #[builder(default = 1.)]
+    shown_per_tick: f32,
     #[builder(default)]
     on_release: bool,
 }
@@ -575,20 +661,17 @@ impl SliderSpec {
         Self::builder()
             .label(label)
             .range(SliderRange::new(min * ticks, max * ticks))
-            .unit("%")
+            .unit("unit.percent")
             .ticks_per_unit(ticks)
+            .shown_per_tick(Self::PERCENT / ticks)
             .on_release(on_release)
             .build()
     }
 
     /// Convert the preview into player-facing units without changing stored settings.
-    fn format(&self, ticks: f32) -> String {
-        let value = if self.unit == "%" {
-            ticks / self.ticks_per_unit * Self::PERCENT
-        } else {
-            ticks
-        };
-        format!("{value:.0}{}", self.unit)
+    fn readout(&self, ticks: f32) -> LocalizedText {
+        let value = ticks * self.shown_per_tick;
+        LocalizedText::from(self.unit).with("value", format!("{value:.0}"))
     }
 }
 
@@ -597,51 +680,51 @@ impl SliderKind {
     fn spec(self) -> SliderSpec {
         match self {
             Self::Day => SliderSpec::builder()
-                .label("一天时长")
+                .label("create.day_length")
                 .range(SliderRange::new(
                     *WorldCreation::MINUTES_PER_DAY.start() as f32,
                     *WorldCreation::MINUTES_PER_DAY.end() as f32,
                 ))
-                .unit(" 分钟")
+                .unit("unit.minutes")
                 .build(),
             Self::Month => SliderSpec::builder()
-                .label("每月天数")
+                .label("create.month_length")
                 .range(SliderRange::new(
                     *WorldCreation::DAYS_PER_MONTH.start() as f32,
                     *WorldCreation::DAYS_PER_MONTH.end() as f32,
                 ))
-                .unit(" 天")
+                .unit("unit.days")
                 .build(),
             Self::View => SliderSpec::builder()
-                .label("视距")
+                .label("settings.view_distance")
                 .range(SliderRange::new(
                     Settings::MIN_VIEW_DISTANCE as f32,
                     Settings::MAX_VIEW_DISTANCE as f32,
                 ))
-                .unit(" 列")
+                .unit("unit.columns")
                 .on_release(true)
                 .build(),
             Self::Fov => SliderSpec::builder()
-                .label("视野角")
+                .label("settings.fov")
                 .range(SliderRange::new(Settings::MIN_FOV, Settings::MAX_FOV))
-                .unit("°")
+                .unit("unit.degrees")
                 .build(),
             Self::Brightness => SliderSpec::percentage(
-                "亮度",
+                "settings.brightness",
                 Settings::MIN_BRIGHTNESS,
                 Settings::MAX_BRIGHTNESS,
                 SliderSpec::PERCENT,
                 false,
             ),
             Self::Scale => SliderSpec::percentage(
-                "界面缩放",
+                "settings.ui_scale",
                 Settings::MIN_UI_SCALE,
                 Settings::MAX_UI_SCALE,
                 Settings::UI_SCALE_STEP.recip(),
                 true,
             ),
             Self::Sensitivity => SliderSpec::percentage(
-                "鼠标灵敏度",
+                "settings.sensitivity",
                 Settings::MIN_SENSITIVITY,
                 Settings::MAX_SENSITIVITY,
                 SliderSpec::PERCENT,
@@ -697,9 +780,7 @@ impl SliderKind {
         let value = range.clamp(event.value.round());
         if old.0.to_bits() != value.to_bits() {
             commands.entity(event.source).insert(SliderValue(value));
-            commands
-                .entity(readout.label)
-                .insert(Text::new(spec.format(value)));
+            commands.entity(readout.label).insert(spec.readout(value));
             if let Ok(mut thumb) = nodes.get_mut(readout.thumb) {
                 thumb.left = percent(range.thumb_position(value) * 100.);
             }

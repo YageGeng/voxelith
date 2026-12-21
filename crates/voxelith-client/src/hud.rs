@@ -1,5 +1,6 @@
 use bevy::{
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
+    ecs::system::SystemParam,
     prelude::*,
 };
 use voxelith_climate::{CalendarConfig, GameTime, Season};
@@ -8,6 +9,7 @@ use crate::{
     ClientContent, ClientInventory, ClientSet, ClientState,
     chunks::{ClientChunks, WorldBounds},
     climate::{ClimateView, WeatherSample},
+    i18n::{ItemNames, Locale},
     interaction::Aim,
     player::Motion,
     ui::{Slot, VitalBar},
@@ -85,22 +87,28 @@ impl PitLabel {
             percent,
         })
     }
-}
 
-impl std::fmt::Display for PitLabel {
     /// Omit empty sections and replace the details with a single completion notice.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self::Cooking { minutes, percent } = self else {
-            return f.write_str("火塘 · 已烤熟");
-        };
-        f.write_str("火塘")?;
-        if *minutes > 0 {
-            write!(f, " · 燃料 {:.1} 小时", f32::from(*minutes) / 60.)?;
+    fn text(self, locale: &Locale<'_>) -> String {
+        let mut parts = vec![locale.text("block.base.fire-pit").to_owned()];
+        match self {
+            Self::Cooked => parts.push(locale.text("pit.cooked").to_owned()),
+            Self::Cooking { minutes, percent } => {
+                if minutes > 0 {
+                    let hours = format!("{:.1}", f32::from(minutes) / 60.);
+                    parts.push(locale.format("pit.fuel", &[("hours", hours)]));
+                }
+                if let Some(p) = percent {
+                    parts.push(
+                        locale.format(
+                            "pit.cooking",
+                            &[("percent", p.to_string())],
+                        ),
+                    );
+                }
+            },
         }
-        if let Some(p) = percent {
-            write!(f, " · 烤制 {p}%")?;
-        }
-        Ok(())
+        parts.join(" · ")
     }
 }
 
@@ -139,10 +147,11 @@ impl SelectionPanel {
         player: Res<'_, ClientInventory>,
         // Headless sessions can present slot labels without pointer interaction.
         aim: Option<Res<'_, Aim>>,
-        content: Res<'_, ClientContent>,
+        names: ItemNames<'_>,
         mut text: Single<'_, '_, &mut Text, With<SelectionText>>,
         mut panel: Single<'_, '_, (&mut Self, &mut Visibility)>,
     ) {
+        let ItemNames { content, locale } = names;
         let bar = &player.inventory;
         let selected =
             bar.selected_stack().map(|stack| (bar.selected, stack.item));
@@ -158,18 +167,22 @@ impl SelectionPanel {
             .and_then(|aim| PitLabel::targeted(aim, &content));
         let visible = pit.is_some()
             || (selected.is_some() && !panel.0.timer.is_finished());
-        if pit != panel.0.pit || (pit.is_none() && changed) {
-            use std::fmt::Write;
+        if pit != panel.0.pit
+            || locale.is_changed()
+            || (pit.is_none() && changed)
+        {
             panel.0.pit = pit;
-            // Keep the same backing string across percentage and fuel updates.
             if let Some(label) = pit {
-                text.0.clear();
-                write!(text.0, "{label}").expect("writing to a string");
+                text.set_if_neq(Text(label.text(&locale)));
             } else if visible
                 && let Some((slot, item)) = selected
                 && let Some(def) = content.0.items.def(item)
             {
-                text.0 = format!("[{}]  {}", (slot + 1) % 10, def.code);
+                text.set_if_neq(Text(format!(
+                    "[{}]  {}",
+                    (slot + 1) % 10,
+                    locale.item(def)
+                )));
             }
         }
         panel.1.set_if_neq(if visible {
@@ -294,49 +307,71 @@ impl Hud {
     }
 }
 
+/// Player location within the loaded and bounded part of the world.
+#[derive(SystemParam)]
+struct DebugPosition<'w> {
+    motion: Res<'w, Motion>,
+    chunks: Res<'w, ClientChunks>,
+    bounds: Res<'w, WorldBounds>,
+}
+
 impl DebugText {
     /// Keep calendar time visible even while waiting for the player's climate grid.
     fn climate_line(
         time: GameTime,
         cfg: &CalendarConfig,
         local: Option<WeatherSample>,
+        locale: &Locale<'_>,
     ) -> String {
         let date = time.date(cfg);
-        let stamp = format!(
-            "第{}年 {:02}-{:02} {:02}:{:02}",
-            date.year, date.month, date.day, date.hour, date.minute
+        let stamp = locale.format(
+            "debug.date",
+            &[
+                ("year", date.year.to_string()),
+                ("month", format!("{:02}", date.month)),
+                ("day", format!("{:02}", date.day)),
+                ("time", format!("{:02}:{:02}", date.hour, date.minute)),
+            ],
         );
         let Some(local) = local else {
             return format!("{stamp}  —  —  —");
         };
         let temp = local.temperature;
         let rain = local.precipitation;
-        let season = match time.season(cfg, local.latitude.northern) {
-            Season::Spring => "春",
-            Season::Summer => "夏",
-            Season::Autumn => "秋",
-            Season::Winter => "冬",
-        };
+        let season =
+            locale.text(match time.season(cfg, local.latitude.northern) {
+                Season::Spring => "season.spring",
+                Season::Summer => "season.summer",
+                Season::Autumn => "season.autumn",
+                Season::Winter => "season.winter",
+            });
         // Use the same snow threshold as the server's rain check.
-        let weather = if rain <= 0. {
-            "晴".to_owned()
-        } else if local.is_snow() {
-            format!("雪 {rain:.2}")
-        } else {
-            format!("雨 {rain:.2}")
-        };
+        let weather = locale.format(
+            if rain <= 0. {
+                "weather.clear"
+            } else if local.is_snow() {
+                "weather.snow"
+            } else {
+                "weather.rain"
+            },
+            &[("value", format!("{rain:.2}"))],
+        );
         format!("{stamp}  {season}  {temp:.1}°C  {weather}")
     }
 
     /// Show the smoothed frame rate and the same feet position used for physics.
     fn update(
-        motion: Res<'_, Motion>,
-        chunks: Res<'_, ClientChunks>,
-        bounds: Res<'_, WorldBounds>,
+        position: DebugPosition<'_>,
         view: ClimateView<'_>,
         diagnostics: Res<'_, DiagnosticsStore>,
+        locale: Locale<'_>,
         mut text: Single<'_, '_, &mut Text, With<Self>>,
     ) {
+        let DebugPosition {
+            motion,
+            chunks,
+            bounds,
+        } = position;
         let fps = diagnostics
             .get(&FrameTimeDiagnosticsPlugin::FPS)
             .and_then(|d| d.smoothed())
@@ -353,11 +388,24 @@ impl DebugText {
             view.clock.now(),
             view.climate.fields.calendar(),
             view.local.0,
+            &locale,
         );
-        let label = format!(
-            "FPS    {fps:.0}\nXYZ    {x:.2}  {y:.2}  {z:.2}\nChunk  {}  {}  {}\nBorder {distance:.0}\nLoaded {loaded}\n{weather}",
-            chunk.x, chunk.y, chunk.z
+        let mut label = locale.format(
+            "debug.status",
+            &[
+                ("fps", format!("{fps:.0}")),
+                ("x", format!("{x:.2}")),
+                ("y", format!("{y:.2}")),
+                ("z", format!("{z:.2}")),
+                ("chunk_x", chunk.x.to_string()),
+                ("chunk_y", chunk.y.to_string()),
+                ("chunk_z", chunk.z.to_string()),
+                ("border", format!("{distance:.0}")),
+                ("loaded", loaded.to_string()),
+            ],
         );
+        label.push('\n');
+        label.push_str(&weather);
         if text.0 != label {
             text.0 = label;
         }
@@ -367,7 +415,9 @@ impl DebugText {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::input::mouse::AccumulatedMouseScroll;
+    use bevy::{
+        ecs::system::RunSystemOnce, input::mouse::AccumulatedMouseScroll,
+    };
     use std::{path::Path, time::Duration};
     use voxelith_core::{BlockRegistry, Content};
 
@@ -389,22 +439,27 @@ mod tests {
                 precipitation,
             })
         };
-        assert_eq!(
-            DebugText::climate_line(time, &cfg, local(0, 21.3, 0.42)),
-            "第1年 06-14 13:24  夏  21.3°C  雨 0.42"
-        );
-        assert_eq!(
-            DebugText::climate_line(time, &cfg, local(40_000, -2., 0.5)),
-            "第1年 06-14 13:24  冬  -2.0°C  雪 0.50"
-        );
-        assert_eq!(
-            DebugText::climate_line(time, &cfg, local(0, 4., 0.)),
-            "第1年 06-14 13:24  夏  4.0°C  晴"
-        );
-        assert_eq!(
-            DebugText::climate_line(time, &cfg, None),
-            "第1年 06-14 13:24  —  —  —"
-        );
+        let mut app = crate::tests::Harness::base().0;
+        for (local, expected) in [
+            (
+                local(0, 21.3, 0.42),
+                "第1年 06-14 13:24  夏  21.3°C  雨 0.42",
+            ),
+            (
+                local(40_000, -2., 0.5),
+                "第1年 06-14 13:24  冬  -2.0°C  雪 0.50",
+            ),
+            (local(0, 4., 0.), "第1年 06-14 13:24  夏  4.0°C  晴"),
+            (None, "第1年 06-14 13:24  —  —  —"),
+        ] {
+            let line = app
+                .world_mut()
+                .run_system_once(move |locale: Locale<'_>| {
+                    DebugText::climate_line(time, &cfg, local, &locale)
+                })
+                .unwrap();
+            assert_eq!(line, expected);
+        }
     }
 
     impl SelectionPanel {
@@ -424,11 +479,17 @@ mod tests {
                 );
             }
             let mut app = App::new();
-            app.init_resource::<Aim>()
+            // Install the texts without a time plugin, since tests advance the clock.
+            app.insert_resource(
+                crate::Settings::builder().language("zh_cn").build(),
+            )
+            .add_plugins(crate::SettingsPlugin)
+            .insert_resource(crate::i18n::Lang::bundled())
+            .init_resource::<Time>()
+            .init_resource::<Aim>()
                 .insert_resource(player)
                 .insert_resource(ClientContent(content))
                 .add_message::<voxelith_protocol::InventoryRequest>()
-                .init_resource::<Time>()
                 .init_resource::<ButtonInput<KeyCode>>()
                 .init_resource::<AccumulatedMouseScroll>()
                 // System family selection needs no asset store.
@@ -512,10 +573,10 @@ mod tests {
         app.update();
         let world = app.world_mut();
         let mut label = world.query_filtered::<&Text, With<SelectionText>>();
-        assert_eq!(label.single(world).unwrap().0, "[1]  base:granite");
+        assert_eq!(label.single(world).unwrap().0, "[1]  花岗岩");
         world.resource_mut::<AccumulatedMouseScroll>().delta.y = 1.;
         app.update();
-        assert_eq!(label.single(app.world()).unwrap().0, "[0]  base:bricks");
+        assert_eq!(label.single(app.world()).unwrap().0, "[0]  砖块");
         app.world_mut()
             .resource_mut::<AccumulatedMouseScroll>()
             .delta

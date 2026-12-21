@@ -1,6 +1,7 @@
 //! Strict content pack schemas, local textures and cross-pack colormaps.
 mod colormap;
 mod items;
+mod lang;
 mod recipes;
 mod registry;
 
@@ -15,6 +16,7 @@ pub use items::{
     ToolKind,
 };
 use items::{DropFile, PendingBlock};
+pub use lang::Translations;
 pub(crate) use recipes::RecipeGrid;
 pub use recipes::{Ingredient, Recipe, RecipeBook, RecipeShape};
 pub use registry::{BlockDef, BlockRegistry};
@@ -390,8 +392,8 @@ impl ContentLoader {
 
     /// Resolve each file against all previously discovered colormaps.
     fn load_blocks(&mut self, pack: &PackLoader) -> Result<(), ContentError> {
-        // Item and recipe packs may extend an existing block namespace.
-        let optional = ["colormaps", "items", "recipes"]
+        // Item, recipe and translation packs may extend an existing block namespace.
+        let optional = ["colormaps", "items", "lang", "recipes"]
             .iter()
             .any(|name| pack.root.join(name).is_dir());
         for file in pack.json_files("blocks", optional)? {
@@ -408,6 +410,25 @@ impl ContentLoader {
 }
 
 impl PackLoader {
+    /// Identify every pack in directory order, shared by definitions and translations.
+    fn discover(content_root: &Path) -> Result<Vec<Self>, ContentError> {
+        let root =
+            content_root
+                .canonicalize()
+                .map_err(|source| ContentError::Io {
+                    file: content_root.to_owned(),
+                    source,
+                })?;
+        Self::entries(&root)?
+            .into_iter()
+            .filter(|path| path.is_dir())
+            .map(|root| {
+                let pack: Pack = Self::read_json(&root.join("pack.json"))?;
+                Ok(Self { root, id: pack.id })
+            })
+            .collect()
+    }
+
     /// Apply the same relative path restrictions to item, overlay and base artwork.
     fn texture(&self, name: &str) -> Option<PathBuf> {
         let path = self.root.join("textures").join(format!("{name}.png"));
@@ -488,27 +509,11 @@ pub struct Content {
 impl Content {
     /// Load every pack, assigning IDs only after all definitions are resolved.
     pub fn load(content_root: &Path) -> Result<Self, ContentError> {
-        let root =
-            content_root
-                .canonicalize()
-                .map_err(|source| ContentError::Io {
-                    file: content_root.to_owned(),
-                    source,
-                })?;
-        let mut packs = Vec::new();
+        let packs = PackLoader::discover(content_root)?;
         let mut content = ContentLoader::builder().build();
         // A block may refer to a map in a later pack, so load all maps first.
-        for dir in PackLoader::entries(&root)?
-            .into_iter()
-            .filter(|p| p.is_dir())
-        {
-            let pack: Pack = PackLoader::read_json(&dir.join("pack.json"))?;
-            let loader = PackLoader {
-                root: dir,
-                id: pack.id,
-            };
-            content.load_colormaps(&loader)?;
-            packs.push(loader);
+        for pack in &packs {
+            content.load_colormaps(pack)?;
         }
         for pack in &packs {
             content.load_blocks(pack)?;

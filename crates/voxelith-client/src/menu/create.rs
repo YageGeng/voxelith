@@ -2,28 +2,33 @@ use super::{
     Field, Form, MenuAction, MenuScreen, SessionRequest, SliderKind, Toggle,
     Worlds, widgets::Controls,
 };
+use crate::i18n::Locale;
 use bevy::prelude::*;
 use voxelith_climate::CalendarConfig;
 use voxelith_core::GameMode;
 use voxelith_server::{Catalog, DeathPenalty, WorldCreation};
 
 impl MenuScreen {
+    /// Suggest the name in the player's language, which the save then keeps.
+    const DEFAULT_NAME: &str = "create.default_name";
+
     /// Reuse the listed names for both the initial suggestion and final submission.
     pub(super) fn create(
         mut commands: Commands<'_, '_>,
         controls: Controls<'_>,
         worlds: Res<'_, Worlds>,
+        locale: Locale<'_>,
     ) {
-        let name = worlds.unique_name(WorldCreation::DEFAULT_NAME);
+        let name = worlds.unique_name(locale.text(Self::DEFAULT_NAME));
         let font = &controls.font;
         Self::Create.page(
             &mut commands,
             false,
             MenuScreen::CREATE_WIDTH,
             |panel| {
-                font.heading(panel, "新建世界");
-                font.field(panel, "名字", Field::Name, &name);
-                font.field(panel, "种子（留空随机）", Field::Seed, "");
+                font.heading(panel, "create.title");
+                font.field(panel, "create.name", Field::Name, &name);
+                font.field(panel, "create.seed", Field::Seed, "");
                 for kind in [Toggle::Creative, Toggle::Keep] {
                     controls.toggle(panel, kind);
                 }
@@ -33,8 +38,8 @@ impl MenuScreen {
                 font.actions(
                     panel,
                     &[
-                        ("创建并进入", MenuAction::Create, true),
-                        ("取消", MenuAction::Back, true),
+                        ("create.submit", MenuAction::Create, true),
+                        ("menu.cancel", MenuAction::Back, true),
                     ],
                 );
             },
@@ -76,7 +81,7 @@ impl Form<'_, '_> {
     ) -> SessionRequest {
         let name = self.text(Field::Name);
         let name = worlds.unique_name(if name.is_empty() {
-            WorldCreation::DEFAULT_NAME
+            self.locale.text(MenuScreen::DEFAULT_NAME)
         } else {
             &name
         });

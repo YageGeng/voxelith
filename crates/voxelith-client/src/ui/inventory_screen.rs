@@ -11,7 +11,11 @@ use voxelith_core::{
 };
 
 use super::{Displayed, Slot, UiFont};
-use crate::{ClientContent, ClientInventory, hud::Hud};
+use crate::{
+    ClientContent, ClientInventory,
+    hud::Hud,
+    i18n::{ItemNames, LocalizedText},
+};
 
 /// The inventory owns the pointer until E or Escape returns it to the world.
 #[derive(Resource, Default)]
@@ -53,9 +57,9 @@ struct Panel;
 struct Catalog;
 #[derive(Component)]
 struct FloatingStack;
-/// Cache only the food inputs that affect the label, including displayed tenths of an hour.
+/// Cache only the inputs that affect the label, including displayed tenths of an hour.
 #[derive(Component, Default)]
-struct Tooltip(Option<(ItemId, u32, f64)>);
+struct Tooltip(Option<(ItemId, Option<(u32, f64)>)>);
 
 impl InventoryScreen {
     pub(crate) const KEY: KeyCode = KeyCode::KeyE;
@@ -174,15 +178,21 @@ impl InventoryScreen {
         }
     }
 
-    /// Position the carried stack and the hovered item code in logical pixels.
+    /// Position the carried stack and the hovered item name in logical pixels.
     fn follow(
         window: Single<'_, '_, &Window>,
         weather: Res<'_, crate::LocalWeather>,
-        content: Res<'_, ClientContent>,
+        names: ItemNames<'_>,
         slots: Query<'_, '_, (&Displayed, &RelativeCursorPosition)>,
         mut floating: Single<'_, '_, &mut Node, With<FloatingStack>>,
         tooltip: Single<'_, '_, (&mut Text, &mut Visibility, &mut Tooltip)>,
     ) {
+        let ItemNames { content, locale } = names;
+        let (mut text, mut visibility, mut cached) = tooltip.into_inner();
+        // The change is visible for one run only, which may not hover any item.
+        if locale.is_changed() {
+            cached.0 = None;
+        }
         let Some(mouse) = window.cursor_position() else {
             if floating.display != Display::None {
                 floating.display = Display::None;
@@ -212,29 +222,36 @@ impl InventoryScreen {
                     stack.spoil,
                 ))
             });
-        let (mut text, mut visibility, mut cached) = tooltip.into_inner();
         if let Some((item, def, spoil)) = hovered {
             // Estimate game hours at the current temperature, without forecasting weather.
-            if let Some((food, minutes)) = def.food.zip(spoil) {
+            let food = def.food.zip(spoil).map(|(food, minutes)| {
                 let status = super::Freshness::from((food, minutes));
                 let rate = weather.0.map_or(1., |local| {
                     voxelith_core::FoodDef::rate(local.temperature)
                 });
-                let hours = status.remaining / rate;
-                // Match {:.1} rounding without allocating as the temperature drifts.
-                let tenths = (f64::from(hours) * 10.).round_ties_even();
-                let key = (item, minutes, tenths);
-                if cached.0 != Some(key) {
-                    cached.0 = Some(key);
-                    let label = if status.fresh { "新鲜" } else { "变质" };
-                    text.0 = format!(
-                        "{}\n{label}  剩余 {hours:.1} 游戏小时",
-                        def.code
+                (status.fresh, minutes, status.remaining / rate)
+            });
+            // Match {:.1} rounding without allocating as the temperature drifts.
+            let key = (
+                item,
+                food.map(|(_, minutes, hours)| {
+                    (minutes, (f64::from(hours) * 10.).round_ties_even())
+                }),
+            );
+            if cached.0 != Some(key) {
+                cached.0 = Some(key);
+                let mut label = locale.item(def).to_owned();
+                if let Some((fresh, _, hours)) = food {
+                    let line =
+                        if fresh { "food.fresh" } else { "food.spoiling" };
+                    label.push('\n');
+                    label.push_str(
+                        &locale
+                            .format(line, &[("hours", format!("{hours:.1}"))]),
                     );
                 }
-            } else if text.0 != def.code {
-                cached.0 = None;
-                text.0.clone_from(&def.code);
+                // Unrelated preference edits also clear the cache, so keep the layout clean.
+                text.set_if_neq(Text(label));
             }
             visibility.set_if_neq(Visibility::Inherited);
         } else {
@@ -279,7 +296,7 @@ impl InventoryScreen {
         let heading = |parent: &mut ChildSpawnerCommands<'_>,
                        label: &'static str| {
             parent.spawn((
-                Text::new(label),
+                LocalizedText::from(label),
                 font.at(14.),
                 TextColor(Slot::GOLD),
                 Node {
@@ -291,25 +308,36 @@ impl InventoryScreen {
         // Match the fixed arrays in core even when the negotiated inventory is empty.
         let columns = layout.hotbar.len() as u8;
         let craft = layout.craft.len() as u8;
-        heading(parent, "CRAFTING");
-        parent.spawn(Node {
-            align_items: AlignItems::Center,
-            column_gap: px(16),
-            margin: UiRect::bottom(px(18)),
-            ..default()
-        }).with_children(|row| {
-            Self::grid(row, craft.isqrt(), craft, SlotRef::Craft);
-            row.spawn((Text::new(">"), font.at(26.), TextColor(Slot::GOLD)));
-            Slot::Cell(SlotRef::CraftOutput).spawn(row).insert(RelativeCursorPosition::default());
-            row.spawn((
-                Text::new("LMB       Take / place\nRMB       Split / put 1\nShift+LMB Quick move\n\nE / Esc   Close"),
-                font.at(13.),
-                // Match secondary text in the world list.
-                TextColor(Slot::MUTED),
-                Node { margin: UiRect::left(px(12)), ..default() },
-            ));
-        });
-        heading(parent, "BACKPACK");
+        heading(parent, "inventory.crafting");
+        parent
+            .spawn(Node {
+                align_items: AlignItems::Center,
+                column_gap: px(16),
+                margin: UiRect::bottom(px(18)),
+                ..default()
+            })
+            .with_children(|row| {
+                Self::grid(row, craft.isqrt(), craft, SlotRef::Craft);
+                row.spawn((
+                    Text::new(">"),
+                    font.at(26.),
+                    TextColor(Slot::GOLD),
+                ));
+                Slot::Cell(SlotRef::CraftOutput)
+                    .spawn(row)
+                    .insert(RelativeCursorPosition::default());
+                row.spawn((
+                    LocalizedText::from("inventory.help"),
+                    font.at(13.),
+                    // Match secondary text in the world list.
+                    TextColor(Slot::MUTED),
+                    Node {
+                        margin: UiRect::left(px(12)),
+                        ..default()
+                    },
+                ));
+            });
+        heading(parent, "inventory.backpack");
         Self::grid(
             parent,
             columns,
@@ -320,7 +348,7 @@ impl InventoryScreen {
             height: px(18),
             ..default()
         });
-        heading(parent, "HOTBAR");
+        heading(parent, "inventory.hotbar");
         Self::grid(parent, columns, columns, SlotRef::Hotbar);
     }
 
@@ -470,6 +498,7 @@ mod tests {
         fn with_inventory() -> Self {
             let mut session = Self::bundled(None);
             let world = session.0.world_mut();
+            world.insert_resource(crate::i18n::Lang::bundled());
             let entity = world
                 .query_filtered::<Entity, With<CursorOptions>>()
                 .single(world)
@@ -631,7 +660,7 @@ mod tests {
             session.0.update();
             assert_eq!(
                 tooltip.single(session.0.world()).unwrap().0,
-                format!("base:blueberry\n{line}")
+                format!("蓝莓\n{line}")
             );
         }
 
@@ -653,6 +682,38 @@ mod tests {
             let text = label.single(world).unwrap();
             assert_eq!(text.is_changed(), changed);
             assert!(text.0.contains(hours));
+        }
+    }
+
+    /// A language change between two hovers of the same item must not reuse the old label.
+    #[test]
+    fn tooltip_relabels_after_unhovered_language_change() {
+        let mut session = Harness::with_inventory();
+        let world = session.0.world_mut();
+        let items = &world.resource::<ClientContent>().0.items;
+        let stone = items.id("base:stone").unwrap();
+        world.resource_mut::<ClientInventory>().inventory.hotbar[0] =
+            Some(ItemStack::builder().item(stone).count(1).build());
+        let mut slots = world.query::<(&Slot, &mut RelativeCursorPosition)>();
+        let mut tooltip = world.query_filtered::<&Text, With<Tooltip>>();
+        for (language, hovered, expected) in [
+            ("zh_cn", true, "石头"),
+            ("en_us", false, "石头"),
+            ("en_us", true, "Stone"),
+        ] {
+            let world = session.0.world_mut();
+            let mut settings = world.resource_mut::<crate::Settings>();
+            if settings.language != language {
+                settings.language = language.into();
+            }
+            for (slot, mut position) in slots.iter_mut(world) {
+                position.cursor_over =
+                    hovered && *slot == Slot::Cell(SlotRef::Hotbar(0));
+            }
+            // The first frame only fills the slot that the next one hovers.
+            session.0.update();
+            session.0.update();
+            assert_eq!(tooltip.single(session.0.world()).unwrap().0, expected);
         }
     }
 
@@ -794,7 +855,7 @@ mod tests {
                 .single(world)
                 .unwrap()
                 .0,
-            "base:bricks"
+            "砖块"
         );
         world
             .query::<&mut Window>()

@@ -5,6 +5,8 @@ mod boot;
 mod chunks;
 mod climate;
 mod hud;
+// Menus and gameplay labels share one language preference.
+mod i18n;
 mod interaction;
 mod inventory;
 mod items;

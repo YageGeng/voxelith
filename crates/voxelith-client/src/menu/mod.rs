@@ -18,9 +18,9 @@ use bevy::{
 
 use crate::{
     AppState, ClientState, DataDir, HostedWorld, MenuScreen, Paused,
-    SessionRequest, Settings, ui::UiFont,
+    SessionRequest, Settings, i18n::Locale, ui::UiFont,
 };
-use widgets::{Field, SliderKind, Style, Toggle};
+use widgets::{Field, LanguagePick, SliderKind, Style, Toggle};
 use worlds::Worlds;
 
 pub struct MenuPlugin;
@@ -52,6 +52,7 @@ impl Plugin for MenuPlugin {
             .add_observer(MenuAction::activate)
             .add_observer(SliderKind::change)
             .add_observer(Toggle::change)
+            .add_observer(LanguagePick::change)
             .add_systems(
                 Update,
                 (
@@ -139,6 +140,8 @@ struct Form<'w, 's> {
     fields: Query<'w, 's, (&'static Field, &'static EditableText)>,
     toggles: Query<'w, 's, (&'static Toggle, Has<Checked>)>,
     sliders: Query<'w, 's, (&'static SliderKind, &'static SliderValue)>,
+    /// A blank name falls back to the default in the current language.
+    locale: Locale<'w>,
 }
 
 impl MenuScreen {
@@ -361,6 +364,10 @@ mod tests {
             for font in fonts.iter(world) {
                 assert_eq!(font.font, expected);
             }
+            // The same tour covers every label, so a mistyped key cannot reach a player.
+            let mut labels = world.query::<&crate::i18n::LocalizedText>();
+            let lang = world.resource::<crate::i18n::Lang>();
+            assert!(labels.iter(world).all(|label| label.resolves(lang)));
         };
         let mut ui = Menus::new();
         ui.save("测试世界");
@@ -468,13 +475,12 @@ mod tests {
     /// Use the next available display name and the shared server defaults.
     #[test]
     fn create_defaults_and_unique_name() {
-        for (existing, expected) in [
-            (false, voxelith_server::WorldCreation::DEFAULT_NAME),
-            (true, "新的世界 (2)"),
-        ] {
+        for (existing, expected) in
+            [(false, "新的世界"), (true, "新的世界 (2)")]
+        {
             let mut ui = Menus::new();
             if existing {
-                ui.save(voxelith_server::WorldCreation::DEFAULT_NAME);
+                ui.save("新的世界");
             }
             ui.0.update();
             ui.click(MenuAction::Singleplayer);
@@ -498,7 +504,7 @@ mod tests {
     #[test]
     fn creation_reuses_listed_names() {
         let mut ui = Menus::new();
-        let base = voxelith_server::WorldCreation::DEFAULT_NAME;
+        let base = "新的世界";
         ui.save(base);
         ui.0.update();
         ui.click(MenuAction::Singleplayer);
@@ -764,6 +770,36 @@ mod tests {
         let saved = Settings::load(&path);
         assert!(saved.invert_y);
         assert_eq!(saved.fov as i32, 95);
+    }
+
+    /// Each click steps the language, relabels the open page and is saved on exit.
+    #[test]
+    fn language_button_cycles_and_saves() {
+        let mut ui = Menus::new();
+        ui.0.update();
+        ui.click(MenuAction::Settings);
+        let button = ui.find(LanguagePick);
+        for (code, own_name) in [
+            ("", None),
+            ("en_us", Some("English")),
+            ("zh_cn", Some("简体中文")),
+        ] {
+            ui.0.world_mut().trigger(Activate { entity: button });
+            ui.0.update();
+            let world = ui.0.world_mut();
+            assert_eq!(world.resource::<Settings>().language, code);
+            let Some(own_name) = own_name else {
+                continue;
+            };
+            let texts: Vec<_> =
+                world.query::<&Text>().iter(world).map(|t| &t.0).collect();
+            let done = if code == "en_us" { "Done" } else { "完成" };
+            assert!(texts.iter().any(|text| *text == own_name));
+            assert!(texts.iter().any(|text| *text == done));
+        }
+        ui.click(MenuAction::Done);
+        let saved = Settings::load(&ui.1.path().join("settings.json"));
+        assert_eq!(saved.language, "zh_cn");
     }
 
     /// Intermediate thumb positions must never reach the view subscription.

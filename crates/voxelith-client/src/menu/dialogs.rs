@@ -1,6 +1,7 @@
 use super::{
     Field, Form, MenuAction, MenuScreen, UiFont, WorldActions, Worlds,
 };
+use crate::i18n::LocalizedText;
 use bevy::prelude::*;
 
 impl Worlds {
@@ -20,15 +21,16 @@ impl Worlds {
             MenuScreen::DIALOG_WIDTH,
             |panel| {
                 panel.spawn((
-                    Text::new(format!("确定删除「{name}」？此操作无法撤销")),
+                    LocalizedText::from("worlds.delete_question")
+                        .with("name", name.clone()),
                     font.at(20.),
                     TextLayout::linebreak(LineBreak::AnyCharacter),
                 ));
                 font.actions(
                     panel,
                     &[
-                        ("删除", MenuAction::ConfirmDelete, true),
-                        ("取消", MenuAction::Back, true),
+                        ("menu.delete", MenuAction::ConfirmDelete, true),
+                        ("menu.cancel", MenuAction::Back, true),
                     ],
                 );
             },
@@ -51,13 +53,13 @@ impl Worlds {
             false,
             MenuScreen::DIALOG_WIDTH,
             |panel| {
-                font.heading(panel, "重命名");
-                font.field(panel, "名字", Field::Name, &summary.name);
+                font.heading(panel, "menu.rename");
+                font.field(panel, "create.name", Field::Name, &summary.name);
                 font.actions(
                     panel,
                     &[
-                        ("确定", MenuAction::ConfirmRename, true),
-                        ("取消", MenuAction::Back, true),
+                        ("menu.confirm", MenuAction::ConfirmRename, true),
+                        ("menu.cancel", MenuAction::Back, true),
                     ],
                 );
             },

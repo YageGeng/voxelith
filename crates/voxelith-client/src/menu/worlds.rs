@@ -1,7 +1,7 @@
 use super::{
     DataDir, MenuAction, MenuScreen, Navigation, SessionRequest, Style, UiFont,
 };
-use crate::{HostedWorld, ui::Slot};
+use crate::{HostedWorld, i18n::Locale, ui::Slot};
 use bevy::{prelude::*, ui::InteractionDisabled, ui_widgets::ScrollArea};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use voxelith_climate::GameTime;
@@ -47,6 +47,7 @@ impl Worlds {
         font: Res<'_, UiFont>,
         host: Option<Res<'_, HostedWorld>>,
         mut worlds: ResMut<'_, Self>,
+        locale: Locale<'_>,
     ) {
         worlds.entries = data.catalog().list();
         worlds.selection = None;
@@ -59,7 +60,7 @@ impl Worlds {
             false,
             MenuScreen::LIST_WIDTH,
             |panel| {
-                font.heading(panel, "单人游戏");
+                font.heading(panel, "title.singleplayer");
                 panel
                     .spawn((
                         ScrollArea,
@@ -75,7 +76,8 @@ impl Worlds {
                     .with_children(|list| {
                         for (index, entry) in worlds.entries.iter().enumerate()
                         {
-                            let (name, detail) = Self::describe(entry, now);
+                            let (name, detail) =
+                                Self::describe(entry, now, &locale);
                             let action = MenuAction::Select(index);
                             let enabled =
                                 !host.as_deref().is_some_and(|host| {
@@ -115,11 +117,11 @@ impl Worlds {
                 font.actions(
                     panel,
                     &[
-                        ("进入", MenuAction::Enter, false),
-                        ("新建", MenuAction::New, true),
-                        ("重命名", MenuAction::Rename, false),
-                        ("删除", MenuAction::Delete, false),
-                        ("返回", MenuAction::Back, true),
+                        ("worlds.enter", MenuAction::Enter, false),
+                        ("worlds.new", MenuAction::New, true),
+                        ("menu.rename", MenuAction::Rename, false),
+                        ("menu.delete", MenuAction::Delete, false),
+                        ("menu.back", MenuAction::Back, true),
                     ],
                 );
             },
@@ -127,30 +129,46 @@ impl Worlds {
     }
 
     /// Render each world's own calendar and the elapsed time since its last save.
-    fn describe(entry: &WorldEntry, now: u64) -> (&str, String) {
+    fn describe<'a>(
+        entry: &'a WorldEntry,
+        now: u64,
+        locale: &Locale<'_>,
+    ) -> (&'a str, String) {
         let Ok(summary) = &entry.summary else {
-            return (&entry.folder, "无法读取".into());
+            return (
+                &entry.folder,
+                locale.text("worlds.unreadable").to_owned(),
+            );
         };
         let date = GameTime {
             total_hours: summary.total_hours,
         }
         .date(&summary.calendar);
         let mode = match summary.game_mode {
-            GameMode::Survival => "生存",
-            GameMode::Creative => "创造",
+            GameMode::Survival => "create.survival",
+            GameMode::Creative => "create.creative",
         };
         // Relative times avoid interpreting a UTC timestamp as local wall time.
-        let age = match now.saturating_sub(summary.last_played) {
-            0..60 => "刚刚".to_string(),
-            s @ 60..3600 => format!("{} 分钟前", s / 60),
-            s @ 3600..86400 => format!("{} 小时前", s / 3600),
-            s => format!("{} 天前", s / 86400),
+        let (key, value) = match now.saturating_sub(summary.last_played) {
+            0..60 => ("worlds.age_now", 0),
+            s @ 60..3600 => ("worlds.age_minutes", s / 60),
+            s @ 3600..86400 => ("worlds.age_hours", s / 3600),
+            s => ("worlds.age_days", s / 86400),
         };
         (
             &summary.name,
-            format!(
-                "{mode}   {}年{}月{}日     最后游玩 {age}",
-                date.year, date.month, date.day
+            locale.format(
+                "worlds.detail",
+                &[
+                    ("mode", locale.text(mode).to_owned()),
+                    ("year", date.year.to_string()),
+                    ("month", date.month.to_string()),
+                    ("day", date.day.to_string()),
+                    (
+                        "age",
+                        locale.format(key, &[("value", value.to_string())]),
+                    ),
+                ],
             ),
         )
     }

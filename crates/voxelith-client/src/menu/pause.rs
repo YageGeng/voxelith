@@ -1,5 +1,8 @@
 use super::{MenuAction, MenuScreen, UiFont};
-use crate::Failure;
+use crate::{
+    Failure,
+    i18n::{Locale, LocalizedText},
+};
 use bevy::prelude::*;
 
 impl MenuScreen {
@@ -10,11 +13,11 @@ impl MenuScreen {
             true,
             MenuScreen::PAUSE_WIDTH,
             |panel| {
-                font.button(panel, "继续游戏", MenuAction::Resume, true);
-                font.button(panel, "设置", MenuAction::Settings, true);
+                font.button(panel, "pause.resume", MenuAction::Resume, true);
+                font.button(panel, "menu.settings", MenuAction::Settings, true);
                 font.button(
                     panel,
-                    "保存并退出到主菜单",
+                    "pause.save_quit",
                     MenuAction::SaveAndQuit,
                     true,
                 );
@@ -34,7 +37,8 @@ impl MenuScreen {
             !camera.is_empty(),
             MenuScreen::SAVING_WIDTH,
             |panel| {
-                panel.spawn((Text::new("正在保存…"), font.at(24.)));
+                panel
+                    .spawn((LocalizedText::from("pause.saving"), font.at(24.)));
             },
         );
     }
@@ -49,6 +53,7 @@ impl MenuScreen {
         mut commands: Commands<'_, '_>,
         font: Res<'_, UiFont>,
         failure: Res<'_, Failure>,
+        locale: Locale<'_>,
         session: Option<Res<'_, State<crate::ClientState>>>,
     ) {
         Self::Failed.page(
@@ -57,15 +62,15 @@ impl MenuScreen {
             MenuScreen::FAILURE_WIDTH,
             |panel| {
                 panel.spawn((
-                    Text::new(&failure.0),
+                    Text::new(locale.text(&failure.0)),
                     font.at(19.),
                     TextLayout::linebreak(LineBreak::AnyCharacter),
                 ));
                 // Offline failures return directly to the list that opened the dialog.
                 let label = if session.is_some() {
-                    "返回主菜单"
+                    "failed.to_title"
                 } else {
-                    "返回世界列表"
+                    "failed.to_worlds"
                 };
                 font.button(panel, label, MenuAction::Back, true);
             },

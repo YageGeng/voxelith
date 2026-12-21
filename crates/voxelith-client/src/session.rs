@@ -101,6 +101,7 @@ pub struct HostedWorld {
     handle: ServerHandle,
 }
 
+/// A text key, or a diagnostic from the server or content loader shown verbatim.
 #[derive(Resource)]
 pub struct Failure(pub String);
 
@@ -188,7 +189,7 @@ impl HostedWorld {
             // Consume all creation parameters in one request.
             request.connect(world)
         } else {
-            Err("Missing world selection".into())
+            Err("failed.no_world".into())
         };
         if let Err(reason) = result {
             world.insert_resource(Failure(reason));
@@ -209,9 +210,9 @@ impl HostedWorld {
         // The transport drops its own endpoint only after draining any final rejection.
         let stopped = server.is_some_and(|host| host.handle.is_finished());
         let reason = if stopped {
-            "Local server stopped"
+            "failed.server_stopped"
         } else if client.is_none() {
-            "Server stopped or disconnected"
+            "failed.disconnected"
         } else {
             return;
         };

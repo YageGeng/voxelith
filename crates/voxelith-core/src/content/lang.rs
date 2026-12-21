@@ -1,0 +1,109 @@
+//! Display strings in flat `<locale>.json` maps from key to text.
+//!
+//! The game's own interface texts live in `assets/lang`. Each content pack names its blocks and
+//! items in its `lang` directory.
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+
+use super::{ContentError, ItemDef, PackLoader};
+
+/// Display strings of the game and its installed packs in every language.
+#[derive(Clone, Debug)]
+pub struct Translations {
+    /// Texts by key, per lowercase locale code such as `en_us`.
+    locales: BTreeMap<String, HashMap<String, String>>,
+}
+
+impl Default for Translations {
+    /// Embed the interface texts so the failure page stays readable without any content on disk.
+    fn default() -> Self {
+        let locales = [
+            ("en_us", include_str!("../../../../assets/lang/en_us.json")),
+            ("zh_cn", include_str!("../../../../assets/lang/zh_cn.json")),
+        ]
+        .map(|(code, json)| {
+            let table = serde_json::from_str(json)
+                .expect("embedded language files are valid");
+            (code.to_owned(), table)
+        });
+        Self {
+            locales: locales.into(),
+        }
+    }
+}
+
+impl Translations {
+    /// Language consulted when the selected one lacks a key.
+    pub const FALLBACK: &str = "en_us";
+    /// Key holding a language's name written in that language.
+    pub const NAME_KEY: &str = "language.name";
+
+    /// Overlay each pack's language files on the interface texts in directory order, so later
+    /// packs win.
+    pub fn load(content_root: &Path) -> Result<Self, ContentError> {
+        let mut translations = Self::default();
+        for pack in PackLoader::discover(content_root)? {
+            for file in pack.json_files("lang", true)? {
+                let table: HashMap<String, String> =
+                    PackLoader::read_json(&file)?;
+                let code = file
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .ok_or_else(|| {
+                        ContentError::invalid(
+                            &file,
+                            ".",
+                            "invalid language filename",
+                        )
+                    })?;
+                translations
+                    .locales
+                    .entry(code.to_owned())
+                    .or_default()
+                    .extend(table);
+            }
+        }
+        Ok(translations)
+    }
+
+    /// Text of `key` in `locale`, then in English, or `None` when neither defines it.
+    pub fn get(&self, locale: &str, key: &str) -> Option<&str> {
+        [locale, Self::FALLBACK].into_iter().find_map(|code| {
+            self.locales.get(code)?.get(key).map(String::as_str)
+        })
+    }
+
+    /// Item name in `locale`. Untranslated items show their code.
+    pub fn item_name<'a>(&'a self, locale: &str, def: &'a ItemDef) -> &'a str {
+        let kind = if def.block.is_some() { "block" } else { "item" };
+        let key = format!("{kind}.{}", def.code.replace(':', "."));
+        self.get(locale, &key).unwrap_or(&def.code)
+    }
+
+    /// Whether `locale` is selectable. A file without a language name only overlays texts.
+    pub fn offers(&self, locale: &str) -> bool {
+        self.locales
+            .get(locale)
+            .is_some_and(|table| table.contains_key(Self::NAME_KEY))
+    }
+
+    /// Selectable languages, ordered by code.
+    pub fn languages(&self) -> impl Iterator<Item = &str> {
+        self.locales
+            .keys()
+            .map(String::as_str)
+            .filter(|code| self.offers(code))
+    }
+
+    /// The selectable locale nearest to `wanted`: itself, another region, else English.
+    pub fn closest<'a>(&'a self, wanted: &'a str) -> &'a str {
+        if self.offers(wanted) {
+            return wanted;
+        }
+        // `zh_tw` reads `zh_cn` sooner than English.
+        let language = wanted.split('_').next();
+        self.languages()
+            .find(|code| code.split('_').next() == language)
+            .unwrap_or(Self::FALLBACK)
+    }
+}

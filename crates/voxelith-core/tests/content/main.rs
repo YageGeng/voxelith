@@ -1,5 +1,6 @@
 // Exercise the colormap schema and sampling through the public registry.
 mod colormap;
+mod lang;
 
 use std::path::Path;
 

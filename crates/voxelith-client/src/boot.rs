@@ -3,7 +3,7 @@ use std::{path::Path, sync::Arc};
 use crate::session::SessionResources;
 use bevy::{asset::RenderAssetUsages, image::ImageSampler, prelude::*};
 use bevy_replicon::prelude::{ClientState as ConnectionState, RepliconPlugins};
-use voxelith_core::{CHUNK_LAYERS, Content};
+use voxelith_core::{CHUNK_LAYERS, Content, Translations};
 use voxelith_mesh::clouds::CloudDensity;
 use voxelith_protocol::{
     Hello, LocalClient, LocalClientPlugin, LocalEndpoint, PROTOCOL_VERSION,
@@ -16,6 +16,7 @@ use crate::{
     atlas::{Atlas, AtlasLayout, PackedAtlas},
     chunks::WorldBounds,
     climate::{ClientClimate, ClientClock},
+    i18n::Lang,
     interaction::Cracks,
     items::ItemVisuals,
     player::Motion,
@@ -132,6 +133,10 @@ impl Cli {
 
     /// Load both the terrain and sky before opening any save.
     fn load_assets(&self, app: &mut App) -> Result<(), String> {
+        // Load texts first so a broken block definition still fails in the pack's language.
+        let lang =
+            Translations::load(&self.content).map_err(|e| e.to_string())?;
+        app.insert_resource(Lang(lang));
         let local = Content::load(&self.content).map_err(|e| e.to_string())?;
         let image = Atlas::from(&local).pack()?;
         Cracks::install(app, &self.content)?;

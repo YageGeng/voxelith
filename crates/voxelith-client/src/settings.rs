@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use typed_builder::TypedBuilder;
 
-use crate::{Cli, ClientSet};
+use crate::{Cli, ClientSet, i18n::I18nPlugin};
 
 /// Apply preferences for the entire window lifetime, including the title screen.
 pub struct SettingsPlugin;
@@ -22,7 +22,8 @@ impl Plugin for SettingsPlugin {
     /// Publish live edits before mirror consumers inspect view distance and lighting.
     fn build(&self, app: &mut App) {
         // Keep preferences active outside gameplay and in headless sessions.
-        app.init_resource::<Settings>()
+        app.add_plugins(I18nPlugin)
+            .init_resource::<Settings>()
             .init_resource::<UiScale>()
             .add_systems(
                 Update,
@@ -90,6 +91,9 @@ pub struct Settings {
     pub sensitivity: f32,
     #[builder(default)]
     pub invert_y: bool,
+    /// Locale code such as `zh_cn`. Empty or unavailable codes follow the system.
+    #[builder(default, setter(into))]
+    pub language: String,
 }
 
 impl Default for Settings {
@@ -158,6 +162,7 @@ impl Settings {
         read!(ui_scale);
         read!(sensitivity);
         read!(invert_y);
+        read!(language);
         let clamped = settings.clone().clamped();
         if !invalid.is_empty() || clamped != settings {
             tracing::warn!(

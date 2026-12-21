@@ -30,7 +30,12 @@ fn client_fails_when_server_stops() {
             *world.resource::<State<ClientState>>().get(),
             ClientState::Failed
         );
-        assert!(world.resource::<Failure>().0.contains("Server stopped"));
+        assert!(
+            world
+                .resource::<Failure>()
+                .0
+                .contains("failed.disconnected")
+        );
     }
 }
 

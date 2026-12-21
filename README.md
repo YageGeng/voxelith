@@ -49,8 +49,20 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | 全屏 | 开（无边框） / 关（窗口） | 关 |
 | 垂直同步 | 开 / 关 | 开 |
 | 界面缩放 | 75%–200%，每次调整 25 个百分点 | 100% |
+| 语言 | 跟随系统 / English / 简体中文，点击切换到下一种 | 跟随系统 |
 | 鼠标灵敏度 | 10%–200% | 100% |
 | 反转 Y 轴 | 开 / 关 | 关 |
+
+跟随系统时，游戏按 `LC_ALL`、`LC_MESSAGES`、`LANG` 环境变量选择语言，没有对应翻译就显示英文。本文引用的界面文字以简体中文为准。
+
+### 翻译
+
+文字分两处保存，文件名都是 `<语言代码>.json`，例如 `zh_cn.json`：
+
+- `assets/lang/`：游戏本体的界面文字。编译进程序，修改后要重新编译。
+- `assets/content/<包>/lang/`：该内容包的方块和物品名。启动时读取，修改后重启即可。
+
+添加新语言不用改代码：新建一个内容包（一个目录，内含 `{"id": "包名"}` 的 `pack.json`），把上面两处 `en_us.json` 的内容合并翻译到它的 `lang/<语言代码>.json`，`language.name` 填这种语言自己的名字，重启后就能在设置中选择。缺少的文字会显示英文。
 
 ## 操作
 
@@ -261,4 +273,4 @@ cargo run --release -p voxelith-worldgen --example map -- --seed 1 --x -2048 --z
 
 客户端使用双精度世界坐标和浮动渲染原点。方块纹理放大时使用最近邻采样，树叶镂空，水面半透明。天空颜色和地形亮度随时间和降水变化。尚未加入实时阴影、反射、闪电或风。
 
-设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)和 [U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)。
+设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)和[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)。

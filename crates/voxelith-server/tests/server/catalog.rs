@@ -55,7 +55,7 @@ fn catalog_lists_sorts_and_marks_unreadable() {
     }
     assert_eq!(
         Catalog::unique_name(&catalog.list(), WorldCreation::DEFAULT_NAME),
-        "新的世界 (4)"
+        "New World (4)"
     );
     let bad = catalog.new_folder("bad");
     fs::create_dir(&bad).unwrap();
@@ -64,8 +64,8 @@ fn catalog_lists_sorts_and_marks_unreadable() {
     assert_eq!(entries.len(), 4);
     for (entry, (time, name)) in entries.iter().zip([
         (3, WorldCreation::DEFAULT_NAME),
-        (2, "新的世界 (3)"),
-        (1, "新的世界 (2)"),
+        (2, "New World (3)"),
+        (1, "New World (2)"),
     ]) {
         let summary = entry.summary.as_ref().unwrap();
         assert_eq!(summary.last_played, time);

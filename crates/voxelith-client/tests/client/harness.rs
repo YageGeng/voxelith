@@ -9,7 +9,7 @@ use bevy::{
 use std::{path::Path, time::Duration};
 use voxelith_client::{
     ClientChunks, ClientSchedule, ClientSession, GameplayPlugin, SessionPlugin,
-    SettingsPlugin, SkyCyclePlugin, TerrainMaterial,
+    Settings, SettingsPlugin, SkyCyclePlugin, TerrainMaterial,
 };
 use voxelith_climate::{CalendarConfig, GameTime, Latitude};
 use voxelith_core::{
@@ -65,13 +65,17 @@ impl Harness {
     /// Share the frame ordering and deterministic clock even without a renderer.
     pub(crate) fn base() -> Self {
         let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            StatesPlugin,
-            ClientSchedule,
-            SettingsPlugin,
-        ))
-        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        // Pin the language so text assertions do not depend on the host's locale.
+        app.insert_resource(Settings::builder().language("zh_cn").build())
+            .add_plugins((
+                MinimalPlugins,
+                StatesPlugin,
+                ClientSchedule,
+                SettingsPlugin,
+            ))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(
+                Duration::ZERO,
+            ));
         Self(app, None)
     }
 
