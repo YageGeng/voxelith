@@ -1,8 +1,10 @@
 # Voxelith
 
+[English](README.en.md)
+
 Voxelith 是用 Rust 和 Bevy 构建的体素游戏。单人世界按种子生成，昼夜、四季和天气随游戏时间变化。你可以徒步穿过丘陵和森林，游过湖泊，挖开土层寻找不同的岩石，也可以飞行和自由搭建。
 
-客户端在独立线程启动内置服务端。服务端生成地形、校验移动和编辑、保存世界，并通过进程内协议 v10 同步区块、背包、箱子、掉落物、生命体征和火塘状态。客户端负责输入、碰撞和渲染，先显示背包操作和挖掘进度，收到服务端确认后才显示方块变化。
+客户端在独立线程启动内置服务端。服务端生成地形、校验移动和编辑、保存世界，并通过进程内协议 v11 同步区块、背包、箱子、掉落物、生命体征和火塘状态。客户端负责输入、碰撞和渲染，先显示背包操作和挖掘进度，收到服务端确认后才显示方块变化。
 
 ## 运行
 
@@ -252,23 +254,25 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 └── saves/<文件夹名>/
     ├── world.json               格式版本、名称、最后游玩时间、种子、边界、日历、游戏时间、模式和死亡惩罚
     ├── session.lock             世界运行期间的独占锁，同一个世界不能同时打开两次
-    ├── chunks/<x>_<y>_<z>.bin   区块编辑记录、蓝莓采摘年份、掉落物、箱子内容、火塘和火把状态、保存时间（调色板使用方块代码）
+    ├── chunks/<x>_<y>_<z>.bin   区块编辑记录、雪下植物、蓝莓采摘年份、掉落物、箱子内容、火塘和火把状态、保存时间（调色板使用方块代码）
     └── players/<name>.json      玩家位置、朝向、生命体征、背包、快捷栏和个人模式设置
 ```
 
 `world.json` 中的 `name` 是显示名称，`last_played` 是每次保存时更新的 Unix 时间戳（秒）。下面是种子为 1 的新世界示例。
 
 ```json
-{"format_version": 9, "name": "松岭湖畔", "last_played": 1797756926, "seed": 1, "border": 29999984, "calendar": {"minutes_per_day": 48.0, "days_per_month": 9}, "total_hours": 870.0, "game_mode": "survival", "death_penalty": "drop"}
+{"format_version": 10, "name": "松岭湖畔", "last_played": 1797756926, "seed": 1, "border": 29999984, "calendar": {"minutes_per_day": 48.0, "days_per_month": 9}, "total_hours": 870.0, "game_mode": "survival", "death_penalty": "drop"}
 ```
 
-**当前的存档格式为 9，也能打开格式 8 的世界，首次保存后升级为格式 9。** 升级后，旧版游戏无法再打开这个世界。格式 7 或更早的世界无法打开，也不提供迁移，请保留原存档，另建世界。
+**当前存档格式为 10。格式 8 和 9 的世界仍可打开，首次保存后升级为格式 10。** 旧区块没有雪下植物记录，读取时按空表处理。升级后，旧版游戏无法再打开这个世界。格式 7 或更早的世界无法打开，也不提供迁移，请保留原存档，另建世界。
 
 `border` 指定 X 和 Z 轴上正负两个方向的边界，默认距原点 29,999,984 格。区块大小为 32×32×32，方块高度为 Y = 0–383，海平面为 Y = 160。没有存档的区块按需重新生成。自然积雪和湖面冻融不会单独产生区块存档，玩家铲雪和破冰的记录会随区块保存。
 
 重新加载区块时，服务端按经过的游戏时间补算燃料消耗、烤制进度和火把剩余时间，不补算这段时间的雨水影响。
 
-协议 v10 用 `Pause` 暂停或恢复单人世界。客户端用 `ViewDistance` 请求调整视距，服务端用 `ViewDistanceConfirmed` 回复实际视距。采摘和火塘的单次右键操作使用 `Interact`，持续点火和进食使用 `HoldUse`。区块快照、方块修改和卸载都通过 `TerrainEvent` 按发生顺序发送。服务端通过 `FirePit` 同步燃料和架上食物，烧伤的伤害类型为 `Fire`。背包和箱子的操作都使用 `InventoryRequest`，服务端用 `InventorySnapshot` 一并回复背包和打开的箱子。
+协议 v11 通过区块快照 `ChunkData.buried` 和批量更新 `BlockBatch` 同步雪下植物。区块快照、方块修改和卸载都通过 `TerrainEvent` 按发生顺序发送。
+
+客户端用 `Pause` 暂停或恢复单人世界，用 `ViewDistance` 请求调整视距，服务端用 `ViewDistanceConfirmed` 回复实际视距。采摘和火塘的单次右键操作使用 `Interact`，持续点火和进食使用 `HoldUse`。服务端通过 `FirePit` 同步燃料和架上食物，烧伤的伤害类型为 `Fire`。背包和箱子的操作都使用 `InventoryRequest`，服务端用 `InventorySnapshot` 一并回复背包和打开的箱子。
 
 ### 切换游戏模式
 
@@ -295,6 +299,8 @@ total_hours = ((年 − 1) × 108 + (月 − 1) × 9 + (日 − 1)) × 24 + 小�
 
 服务端按区块列生成平原、丘陵、台地、山地和海岸。沿 Z 轴旅行可以跨越不同纬度，气温还会随海拔升高而下降。温度和降雨影响土壤肥力、冰雪分布以及橡树、桦树和松树的生长。地表下有沉积岩、变质岩、火成岩和花岗岩基底。海洋和湖泊分别有静态海水和淡水。
 
+湿润的温带草地上长着高低错落的草和成片的野花，林下以蕨类为主。草尖能从薄雪中露出，雪融化或被铲掉后，整株植物重新显露。
+
 在仓库根目录运行以下命令，可以预览种子 1 在原点周围的地形，无需启动客户端。
 
 ```sh
@@ -305,8 +311,8 @@ cargo run --release -p voxelith-worldgen --example map -- --seed 1 --x -2048 --z
 
 ## 当前范围
 
-目前只支持本地单人。尚未加入矿石、天然洞穴、河流、花草或多人联机。
+目前只支持本地单人。尚未加入矿石、天然洞穴、河流或多人联机。
 
 客户端使用双精度世界坐标和浮动渲染原点。方块纹理放大时使用最近邻采样，树叶镂空，水面半透明。天空颜色和地形亮度随时间和降水变化。尚未加入实时阴影、反射、闪电或风。
 
-设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)、[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)、[容器与鼠标操作设计](docs/superpowers/specs/2026-12-21-container-interaction-design.md)和[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)。
+设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)、[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)、[容器与鼠标操作设计](docs/superpowers/specs/2026-12-21-container-interaction-design.md)、[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)和[地表植被设计](docs/superpowers/specs/2026-12-21-ground-vegetation-design.md)。

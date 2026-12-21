@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use crate::session::SessionResources;
 use bevy::{
@@ -8,11 +8,11 @@ use bevy::{
 };
 use bevy_replicon::prelude::ClientState as ConnectionState;
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, ChunkPos, ChunkStorage, ShapeBox,
+    Aabb, BlockDef, BlockId, BlockPos, CELL_COUNT, CellState, ChunkPos,
+    ChunkStorage, LocalIndex, ShapeBox,
 };
 use voxelith_protocol::{
-    BlockBatch, BlockChanged, ChunkData, TerrainEvent, ViewDistance,
-    ViewDistanceConfirmed,
+    ChunkData, TerrainEvent, ViewDistance, ViewDistanceConfirmed,
 };
 
 use crate::{
@@ -29,6 +29,8 @@ impl Plugin for ChunkPlugin {
         // Session entry owns the mirror, but lighting requires negotiated block IDs.
         // Negotiate view changes alongside incoming column updates.
         app.session_resource::<ClientChunks>()
+            // Buried plants have exactly the same lifetime as the terrain mirror.
+            .session_resource::<ClientBuried>()
             .session_resource::<ChunkChanges>()
             .session_resource::<RainHeightmap>()
             .session_resource::<RequestedView>()
@@ -91,6 +93,20 @@ pub(crate) struct ChunkChanges {
 #[derive(Resource, Default)]
 pub struct ClientChunks(pub(crate) HashMap<ChunkPos, Arc<ChunkStorage>>);
 
+/// Keep buried plants separate so lighting and physics see only the visible block.
+#[derive(Resource, Default)]
+pub struct ClientBuried(HashMap<ChunkPos, Arc<BTreeMap<LocalIndex, BlockId>>>);
+
+impl ClientBuried {
+    /// Share the center layer's current table with a mesh worker.
+    pub(crate) fn snapshot(
+        &self,
+        pos: ChunkPos,
+    ) -> Option<&Arc<BTreeMap<LocalIndex, BlockId>>> {
+        self.0.get(&pos)
+    }
+}
+
 /// Bevy resource wrapping the server's continuous horizontal walls, independent of loaded terrain.
 #[derive(Resource)]
 pub struct WorldBounds {
@@ -150,7 +166,7 @@ impl TerrainQuery<'_> {
             .is_some_and(|def| def.fluid)
     }
 
-    /// Forage is neither solid nor replaceable, but its visible shape must receive clicks.
+    /// Pick the rendered block's shape even when it does not obstruct movement.
     pub(crate) fn selection_boxes(&self, pos: BlockPos, out: &mut Vec<Aabb>) {
         if !self.bounds.border.contains_block(pos) {
             out.push(ShapeBox::FULL.to_aabb(pos));
@@ -159,10 +175,9 @@ impl TerrainQuery<'_> {
             && let Some(def) = self.content.0.blocks.def(id)
             && !def.fluid
         {
-            // Ignore decorative panels for both the ray and its outline, even on non-solid blocks.
-            out.extend(
-                def.shape.collision_boxes().map(|part| part.to_aabb(pos)),
-            );
+            // The ray and outline must agree inside the cell visited by traversal.
+            // A buried plant never adds a second target to the visible snow.
+            out.extend(def.shape.selection_aabbs(pos));
         }
     }
 
@@ -180,6 +195,8 @@ impl TerrainQuery<'_> {
 #[derive(SystemParam)]
 struct ChunkMessages<'w, 's> {
     chunks: ResMut<'w, ClientChunks>,
+    // Replay buried plant changes in the same order as the visible blocks.
+    buried: ResMut<'w, ClientBuried>,
     // Borrow the same negotiated registry used for item prediction.
     content: Res<'w, ClientContent>,
     heights: ResMut<'w, RainHeightmap>,
@@ -187,7 +204,10 @@ struct ChunkMessages<'w, 's> {
     updates: ResMut<'w, ChunkChanges>,
     // Keep the set allocation across successive streaming frames.
     columns: Local<'s, HashSet<IVec2>>,
-    // Track tint dependencies alongside the snapshots that establish them.
+    // One snow batch can change hundreds of plants in the same layer.
+    tint_layers: Local<'s, HashSet<ChunkPos>>,
+    // Release the layer borrow before lighting and roof removals read the mirror.
+    visible_edits: Local<'s, Vec<(LocalIndex, BlockId, BlockId)>>,
     climate: ResMut<'w, ClientClimate>,
     events: ResMut<'w, Messages<TerrainEvent>>,
 }
@@ -198,14 +218,15 @@ impl ClientChunks {
         self.0.get(&pos)
     }
 
-    /// Include diagonal meshes sampling the edited cell for ambient occlusion.
-    pub(crate) fn remesh_targets(
+    /// Include loaded diagonal neighbours without requeuing the owner per cell.
+    pub(crate) fn remesh_neighbours(
         &self,
-        pos: BlockPos,
+        chunk: ChunkPos,
+        index: LocalIndex,
     ) -> impl Iterator<Item = ChunkPos> {
-        pos.chunk()
-            .sampling(pos.local())
-            .filter(|p| self.0.contains_key(p))
+        chunk
+            .sampling(index)
+            .filter(move |&pos| pos != chunk && self.0.contains_key(&pos))
     }
 
     /// The server skips damaged layers, so one arrival shows that it sent a column.
@@ -235,11 +256,18 @@ impl ChunkMessages<'_, '_> {
                     messages.climate.insert(grid);
                 },
                 TerrainEvent::Data(data) => messages.snapshot(data),
-                TerrainEvent::Batch(batch) => messages.batch(&batch),
-                TerrainEvent::Edit(change) => messages.edit(change),
+                TerrainEvent::Batch(batch) => {
+                    messages.edit_layer(batch.chunk, &batch.changes)
+                },
+                // Ordinary edits clear the plant even when the block ID is unchanged.
+                TerrainEvent::Edit(change) => messages.edit_layer(
+                    change.pos.chunk(),
+                    &[(change.pos.local(), change.block.into())],
+                ),
                 TerrainEvent::Unload(unload) => messages.unload(unload.pos),
             }
         }
+        messages.refresh_tint_layers();
         // Scan each streamed roof only once, whatever happened to it above.
         for column in messages.columns.drain() {
             messages.heights.refresh(
@@ -250,12 +278,44 @@ impl ChunkMessages<'_, '_> {
         }
     }
 
+    /// Scan each changed layer once after all visible and buried edits have settled.
+    fn refresh_tint_layers(&mut self) {
+        for pos in self.tint_layers.drain() {
+            let palette = self
+                .chunks
+                .snapshot(pos)
+                .into_iter()
+                .flat_map(|s| s.palette());
+            // A buried plant can require a map absent from the visible palette.
+            let plants = self
+                .buried
+                .snapshot(pos)
+                .into_iter()
+                .flat_map(|table| table.values());
+            self.climate.track_layer(
+                pos,
+                palette.chain(plants),
+                &self.content.0.blocks,
+            );
+        }
+    }
+
     /// Install a complete layer after checking that it fits this session.
     fn snapshot(&mut self, data: ChunkData) {
         let pos = data.pos;
-        if let Err(err) = data.storage.validate_ids(self.content.0.blocks.len())
-        {
+        let blocks = &self.content.0.blocks;
+        if let Err(err) = data.storage.validate_ids(blocks.len()) {
             tracing::error!("invalid chunk {pos:?}: {err}");
+            return;
+        }
+        // Reject the entire snapshot if a known block cannot actually be buried.
+        if let Some((index, id)) = data.buried.iter().find(|&(&index, &id)| {
+            usize::from(index.0) >= CELL_COUNT
+                || !blocks.def(id).is_some_and(BlockDef::buriable)
+        }) {
+            tracing::error!(
+                "invalid chunk {pos:?}: invalid buried block {id:?} at {index:?}"
+            );
             return;
         }
         // The origin and every cell must fit in signed block coordinates.
@@ -263,66 +323,105 @@ impl ChunkMessages<'_, '_> {
             tracing::error!("invalid chunk position {pos:?}");
             return;
         }
-        self.climate.track_layer(
-            pos,
-            Some(&data.storage),
-            &self.content.0.blocks,
-        );
         // Column lighting owns all 3x3 seam invalidations, including
         // replacement snapshots. Partial arrivals need no eager remesh.
         let column = pos.0.xz();
         self.chunks.0.insert(pos, data.storage);
+        self.buried.0.insert(pos, data.buried);
+        self.tint_layers.insert(pos);
         self.columns.insert(column);
         if self.chunks.complete(column) {
             self.light.queue_column(column);
         }
     }
 
-    /// Apply one environmental update through the same path as player edits.
-    fn batch(&mut self, batch: &BlockBatch) {
+    /// Apply a layer's ordered cells through one pair of copy-on-write snapshots.
+    fn edit_layer(
+        &mut self,
+        chunk: ChunkPos,
+        changes: &[(LocalIndex, CellState)],
+    ) {
         // Validate the origin before translating any untrusted local indices.
-        if !batch.chunk.in_world() || batch.chunk.checked_origin().is_none() {
-            tracing::error!("invalid batch position {:?}", batch.chunk);
+        if !chunk.in_world() || chunk.checked_origin().is_none() {
+            tracing::error!("invalid edit position {chunk:?}");
             return;
         }
-        for &(index, block) in &batch.changes {
-            if usize::from(index.0) < voxelith_core::CELL_COUNT {
-                self.edit(BlockChanged {
-                    pos: batch.chunk.block(index),
-                    block,
-                });
-            }
-        }
-    }
-
-    /// Change one cell and record everything derived from it.
-    fn edit(&mut self, change: BlockChanged) {
-        let pos = change.pos;
-        let blocks = &self.content.0.blocks;
-        if blocks.def(change.block).is_none() {
-            tracing::debug!(
-                "ignored unknown block {:?} at {pos:?}",
-                change.block
-            );
-            return;
-        }
-        let Some(storage) = self.chunks.0.get_mut(&pos.chunk()) else {
-            tracing::debug!("ignored edit at {pos:?} in unloaded chunk");
+        // A late edit cannot create a layer or a buried table after an unload.
+        let (Some(storage), Some(plants)) =
+            (self.chunks.0.get_mut(&chunk), self.buried.0.get_mut(&chunk))
+        else {
+            tracing::debug!("ignored edits in unloaded chunk {chunk:?}");
             return;
         };
-        let map =
-            |id| blocks.def(id).and_then(|def| def.tint).map(|t| t.colormap);
-        let previous = storage.get(pos.local());
-        // Preserve any version still being read by a worker.
-        Arc::make_mut(storage).set(pos.local(), change.block);
-        // Geometry and light invalidations are coalesced once per frame.
-        self.light.record_edit(pos, previous);
-        // Ordinary edits leave the set of required color grids unchanged.
-        if map(previous) != map(change.block) {
-            self.climate.track_layer(pos.chunk(), Some(storage), blocks);
+        let blocks = &self.content.0.blocks;
+        let (mut remesh, mut retint) = (false, false);
+        for &(index, cell) in changes {
+            if usize::from(index.0) >= CELL_COUNT {
+                continue;
+            }
+            // Invalid entries leave both halves intact without losing other cells.
+            let Some(new) = blocks.def(cell.block) else {
+                tracing::debug!(
+                    "ignored unknown block {:?} in {chunk:?} at {index:?}",
+                    cell.block
+                );
+                continue;
+            };
+            if let Some(id) = cell.buried
+                && !blocks.def(id).is_some_and(BlockDef::buriable)
+            {
+                tracing::debug!(
+                    "ignored invalid buried block {id:?} in {chunk:?} at {index:?}"
+                );
+                continue;
+            }
+            // Changing only snow depth must keep the plant table shared.
+            if plants.get(&index).copied() != cell.buried {
+                let table = Arc::make_mut(plants);
+                if let Some(id) = cell.buried {
+                    table.insert(index, id);
+                } else {
+                    table.remove(&index);
+                }
+                remesh = true;
+                retint = true;
+            }
+            let previous = storage.get(index);
+            if previous == cell.block {
+                continue;
+            }
+            let old = blocks.def(previous).expect("validated snapshot block");
+            Arc::make_mut(storage).set(index, cell.block);
+            retint |=
+                old.tint.map(|t| t.colormap) != new.tint.map(|t| t.colormap);
+            self.visible_edits.push((index, previous, cell.block));
+            remesh = true;
         }
-        // A border edit can affect adjacent meshes but only one rain cell.
-        self.heights.edit(change, &self.chunks, blocks);
+        // Both kinds of edit share a single notification for this layer.
+        if remesh {
+            self.updates.dirty.insert(chunk);
+        }
+        if retint {
+            self.tint_layers.insert(chunk);
+        }
+        if self.visible_edits.is_empty() {
+            return;
+        }
+        self.light.record_edits(
+            chunk,
+            &self.visible_edits,
+            &self.chunks,
+            &mut self.updates.dirty,
+        );
+        // Keep each changed roof in wire order, including repeated indices.
+        self.heights.edit_layer(
+            chunk,
+            self.visible_edits
+                .drain(..)
+                .map(|(index, _, block)| (index, block)),
+            &self.chunks,
+            blocks,
+        );
     }
 
     /// Withdraw light before removing the first layer from a complete column.
@@ -333,7 +432,9 @@ impl ChunkMessages<'_, '_> {
             self.light.unload_column(column);
         }
         self.chunks.0.remove(&pos);
-        self.climate.track_layer(pos, None, &self.content.0.blocks);
+        // A later subscription will supply a new table with its own snapshot.
+        self.buried.0.remove(&pos);
+        self.tint_layers.insert(pos);
         self.heights.unload(column);
         self.updates.retired.insert(pos);
         // A column that returns brings its own grid with the first layer.
@@ -348,7 +449,330 @@ mod tests {
     use super::*;
     use crate::{render::MeshQueue, tests::Harness};
     use bevy::math::DVec3;
-    use voxelith_core::LocalIndex;
+    use voxelith_core::RenderLayer;
+    use voxelith_protocol::{BlockBatch, BlockChanged};
+
+    impl Harness {
+        /// Include an upper half without its partner to exercise partial registries.
+        pub(crate) fn vegetation() -> Self {
+            Self::bundled(Some(vec![
+                "core:air".into(),
+                "base:snow-layer-1".into(),
+                "base:grass-medium".into(),
+                "base:cobblestone".into(),
+                "base:grass-double-upper".into(),
+            ]))
+        }
+    }
+
+    /// Late plant edits must never allocate a table without a layer snapshot.
+    #[test]
+    fn buried_edits_require_a_snapshot() {
+        // Exercise the actual event path before any layer has arrived.
+        let Harness(mut app, _peer) = Harness::vegetation();
+        let chunk = ChunkPos(IVec3::NEG_X);
+        app.world_mut()
+            .write_message(TerrainEvent::Batch(BlockBatch {
+                chunk,
+                changes: vec![(
+                    LocalIndex(0),
+                    CellState {
+                        block: BlockId(1),
+                        buried: Some(BlockId(2)),
+                    },
+                )],
+            }));
+        app.update();
+        assert!(
+            app.world()
+                .resource::<ClientBuried>()
+                .snapshot(chunk)
+                .is_none()
+        );
+    }
+
+    /// Adding or removing only a plant must update the cutout without changing light.
+    #[test]
+    fn batch_updates_client_buried() {
+        let mut mirror = Harness::vegetation();
+        let chunk = ChunkPos(IVec3::NEG_X);
+        let index = LocalIndex::new(3, 4, 5);
+        let (snow, grass) = (BlockId(1), BlockId(2));
+        mirror.block(chunk, snow);
+        mirror.send_climate(chunk.0.xz());
+        mirror.settle();
+        let world = mirror.0.world();
+        let storage = Arc::clone(&world.resource::<ClientChunks>().0[&chunk]);
+        let light = Arc::clone(
+            world.resource::<ClientLight>().levels.chunk(chunk).unwrap(),
+        );
+        for buried in [Some(grass), None] {
+            let cell = CellState {
+                block: snow,
+                buried,
+            };
+            mirror.0.world_mut().write_message(TerrainEvent::Batch(
+                BlockBatch {
+                    chunk,
+                    changes: vec![(index, cell)],
+                },
+            ));
+            mirror.0.update();
+            assert_eq!(
+                mirror.0.world().resource::<MeshQueue>().job(chunk),
+                Some((1, true))
+            );
+            mirror.settle();
+            let world = mirror.0.world();
+            let table =
+                world.resource::<ClientBuried>().snapshot(chunk).unwrap();
+            assert_eq!(table.get(&index).copied(), buried);
+            let layers = world.resource::<MeshQueue>().layers(chunk);
+            assert_eq!(
+                layers[RenderLayer::Cutout as usize].is_some(),
+                buried.is_some()
+            );
+            assert!(layers[RenderLayer::Opaque as usize].is_some());
+            if buried.is_some() {
+                // The column's only grass lives outside the visible palette.
+                assert_ne!(mirror.leaf_color(chunk), [1.; 4]);
+            }
+            assert!(Arc::ptr_eq(
+                &storage,
+                &world.resource::<ClientChunks>().0[&chunk]
+            ));
+            assert!(Arc::ptr_eq(
+                &light,
+                world.resource::<ClientLight>().levels.chunk(chunk).unwrap()
+            ));
+        }
+    }
+
+    /// Even rewriting the same snow must remove the buried cross from the next mesh.
+    #[test]
+    fn edit_clears_client_buried() {
+        let mut mirror = Harness::vegetation();
+        let pos = BlockPos(IVec3::new(3, 4, 5));
+        let chunk = pos.chunk();
+        let (snow, grass) = (BlockId(1), BlockId(2));
+        // Compare two real lighting jobs that differ only in their buried plant table.
+        mirror.block(chunk, snow);
+        mirror.send_climate(chunk.0.xz());
+        mirror.settle();
+        let world = mirror.0.world();
+        let bare = Arc::clone(
+            world.resource::<ClientLight>().levels.chunk(chunk).unwrap(),
+        );
+        let storage = Arc::clone(&world.resource::<ClientChunks>().0[&chunk]);
+        let buried = Arc::new(BTreeMap::from([(pos.local(), grass)]));
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Data(ChunkData {
+                pos: chunk,
+                storage,
+                buried: Arc::clone(&buried),
+            }));
+        mirror.settle();
+        assert_ne!(mirror.leaf_color(chunk), [1.; 4]);
+        let world = mirror.0.world_mut();
+        assert_eq!(
+            world.resource::<ClientLight>().levels.chunk(chunk),
+            Some(&bare)
+        );
+        assert!(Arc::ptr_eq(
+            &buried,
+            &world.resource::<ClientBuried>().0[&chunk]
+        ));
+        // The visible tips do not add another target above the thin snow layer.
+        let mut state =
+            bevy::ecs::system::SystemState::<TerrainQuery<'_>>::new(world);
+        let terrain = state.get(world).unwrap();
+        let mut boxes = Vec::new();
+        terrain.selection_boxes(pos, &mut boxes);
+        assert_eq!(
+            boxes,
+            [ShapeBox {
+                min: [0; 3],
+                max: [16, 2, 16]
+            }
+            .to_aabb(pos)]
+        );
+
+        world.write_message(TerrainEvent::Edit(BlockChanged {
+            pos,
+            block: snow,
+        }));
+        mirror.0.update();
+        assert_eq!(
+            mirror.0.world().resource::<MeshQueue>().job(chunk),
+            Some((1, true))
+        );
+        mirror.settle();
+        let world = mirror.0.world();
+        assert!(world.resource::<ClientBuried>().0[&chunk].is_empty());
+        assert!(
+            world.resource::<MeshQueue>().layers(chunk)
+                [RenderLayer::Cutout as usize]
+                .is_none()
+        );
+        assert_eq!(buried.get(&pos.local()), Some(&grass));
+    }
+
+    /// Placement clears one buried plant. Unloading drops the rest.
+    #[test]
+    fn placement_and_unload_retire_client_buried() {
+        use voxelith_protocol::ChunkUnload;
+        let Harness(mut app, _peer) = Harness::vegetation();
+        let chunk = ChunkPos(IVec3::ZERO);
+        let (first, other) = (LocalIndex(1), LocalIndex(2));
+        let (snow, grass) = (BlockId(1), BlockId(2));
+        let buried = CellState {
+            block: snow,
+            buried: Some(grass),
+        };
+        let bury = || {
+            TerrainEvent::Batch(BlockBatch {
+                chunk,
+                changes: vec![(first, buried), (other, buried)],
+            })
+        };
+        let world = app.world_mut();
+        world
+            .write_message(Harness::layer(chunk, ChunkStorage::Uniform(grass)));
+        // One batch changes both visible blocks, then placement clears the first plant.
+        world.write_message(bury());
+        world.write_message(TerrainEvent::Edit(BlockChanged {
+            pos: chunk.block(first),
+            block: BlockId(3),
+        }));
+        app.update();
+        let storage = &app.world().resource::<ClientChunks>().0[&chunk];
+        assert_eq!(
+            (storage.get(first), storage.get(other)),
+            (BlockId(3), snow)
+        );
+        let table = &app.world().resource::<ClientBuried>().0[&chunk];
+        assert_eq!(table.len(), 1);
+        assert_eq!(table.get(&other), Some(&grass));
+
+        app.world_mut()
+            .write_message(TerrainEvent::Unload(ChunkUnload { pos: chunk }));
+        // A late write cannot recreate a layer that has already left the mirror.
+        app.world_mut().write_message(bury());
+        app.update();
+        let client_buried = app.world().resource::<ClientBuried>();
+        assert!(client_buried.snapshot(chunk).is_none());
+    }
+
+    /// Unknown IDs, solid blocks and unpaired uppers cannot be hidden under snow.
+    #[test]
+    fn invalid_buried_id_preserves_visible_block() {
+        let mut mirror = Harness::vegetation();
+        let chunk = ChunkPos(IVec3::ZERO);
+        let index = LocalIndex::new(3, 4, 5);
+        let (snow, stone, upper) = (BlockId(1), BlockId(3), BlockId(4));
+        mirror.block(chunk, stone);
+        mirror.settle();
+        let mut storage = ChunkStorage::Uniform(BlockId::AIR);
+        storage.set(index, snow);
+        for id in [BlockId(u16::MAX), stone, upper] {
+            let invalid = CellState {
+                block: snow,
+                buried: Some(id),
+            };
+            for event in [
+                TerrainEvent::Data(ChunkData {
+                    pos: chunk,
+                    storage: storage.clone().into(),
+                    buried: BTreeMap::from([(index, id)]).into(),
+                }),
+                TerrainEvent::Batch(BlockBatch {
+                    chunk,
+                    changes: vec![(index, invalid)],
+                }),
+            ] {
+                mirror.0.world_mut().write_message(event);
+                mirror.0.update();
+                let world = mirror.0.world();
+                assert_eq!(
+                    world.resource::<ClientChunks>().0[&chunk].get(index),
+                    stone
+                );
+                assert!(world.resource::<ClientBuried>().0[&chunk].is_empty());
+                assert!(world.resource::<MeshQueue>().idle());
+            }
+        }
+    }
+
+    /// Pick the shifted grass and see the solid block through both gaps around it.
+    #[test]
+    fn selection_box_follows_cross_offset() {
+        let mut mirror = Harness::vegetation();
+        // At this negative world column the grass moves right, exposing x = 0.2.
+        let pos = BlockPos(IVec3::new(-29, 4, 5));
+        let behind = BlockPos(pos.0 + IVec3::Z);
+        let grass = BlockId(2);
+        mirror.block(pos.chunk(), grass);
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Edit(BlockChanged {
+                pos: behind,
+                block: BlockId(3),
+            }));
+        mirror.0.update();
+        let world = mirror.0.world_mut();
+        let mut state =
+            bevy::ecs::system::SystemState::<TerrainQuery<'_>>::new(world);
+        let terrain = state.get(world).unwrap();
+        // The unclipped selection box reaches x = 1.025 and z = 1.125.
+        // Starting inside that overhang must still hit the owner on entry.
+        let origin = pos.0.as_dvec3();
+        let from_overhang = voxelith_core::Ray {
+            origin: origin + DVec3::new(1.01, 0.5, 0.5),
+            dir: DVec3::NEG_X,
+            max_dist: 1.,
+        };
+        let pick = |cell, out: &mut Vec<_>| terrain.selection_boxes(cell, out);
+        assert_eq!(
+            from_overhang.cast(pick),
+            Some(voxelith_core::RayHit {
+                pos,
+                face: voxelith_core::Face::East
+            })
+        );
+        // A ray staying in the neighbouring cell does not intersect the outline.
+        assert!(
+            voxelith_core::Ray {
+                origin: origin + DVec3::new(1.01, 1., 0.5),
+                dir: DVec3::NEG_Y,
+                max_dist: 1.,
+            }
+            .cast(pick)
+            .is_none()
+        );
+        let mut boxes = Vec::new();
+        terrain.selection_boxes(pos, &mut boxes);
+        assert_eq!(
+            boxes,
+            [Aabb {
+                min: origin + DVec3::new(0.275, 0., 0.375),
+                max: origin + DVec3::new(1., 0.625, 1.),
+            }]
+        );
+        for (x, y, expected) in
+            [(0.5, 0.75, behind), (0.2, 0.5, behind), (0.5, 0.5, pos)]
+        {
+            let hit = voxelith_core::Ray {
+                origin: pos.0.as_dvec3() + DVec3::new(x, y, -1.),
+                dir: DVec3::Z,
+                max_dist: 3.,
+            }
+            .cast(|cell, out| terrain.selection_boxes(cell, out));
+            assert_eq!(hit.map(|h| h.pos), Some(expected));
+        }
+    }
 
     /// Wait for the server cap and never echo it or unrelated preference changes.
     #[test]
@@ -395,10 +819,7 @@ mod tests {
         };
         let data = |block| {
             ChunkPos::column_layers(column).map(move |pos| {
-                TerrainEvent::Data(ChunkData {
-                    pos,
-                    storage: ChunkStorage::Uniform(block).into(),
-                })
+                Harness::layer(pos, ChunkStorage::Uniform(block))
             })
         };
         let unload = || {
@@ -414,7 +835,7 @@ mod tests {
         let batch = |block| {
             TerrainEvent::Batch(BlockBatch {
                 chunk: cell.chunk(),
-                changes: vec![(cell.local(), BlockId(block))],
+                changes: vec![(cell.local(), BlockId(block).into())],
             })
         };
         // Compare the outcome with the block and rain height a slow client must see.
@@ -478,6 +899,8 @@ mod tests {
         mirror
             .0
             .init_resource::<ClientChunks>()
+            // The isolated mirror bypasses normal session resource initialization.
+            .init_resource::<ClientBuried>()
             .init_resource::<ChunkChanges>()
             .init_resource::<RainHeightmap>()
             .init_resource::<crate::LocalWeather>()
@@ -512,7 +935,7 @@ mod tests {
         assert!(changes.retint.is_empty());
     }
 
-    /// Corner sampling includes a loaded diagonal even across a missing face.
+    /// A batch queues its own mesh once and adds only sampled neighbours here.
     #[test]
     fn remesh_targets_for_border_edit() {
         let mut chunks = ClientChunks::default();
@@ -525,15 +948,15 @@ mod tests {
         }
         assert_eq!(
             chunks
-                .remesh_targets(BlockPos(IVec3::new(0, 5, 31)))
+                .remesh_neighbours(own, LocalIndex::new(0, 5, 31))
                 .collect::<Vec<_>>(),
-            [west, own, ChunkPos(IVec3::new(-1, 0, 1))]
+            [west, ChunkPos(IVec3::new(-1, 0, 1))]
         );
-        assert_eq!(
+        assert!(
             chunks
-                .remesh_targets(BlockPos(IVec3::new(1, 5, 1)))
-                .collect::<Vec<_>>(),
-            [own]
+                .remesh_neighbours(own, LocalIndex::new(1, 5, 1))
+                .next()
+                .is_none()
         );
     }
 
@@ -664,9 +1087,9 @@ mod tests {
                 chunk,
                 // An out-of-range local index must not spill into the next layer.
                 changes: vec![
-                    (a, BlockId(1)),
-                    (LocalIndex(u16::MAX), BlockId(1)),
-                    (b, BlockId(3)),
+                    (a, BlockId(1).into()),
+                    (LocalIndex(u16::MAX), BlockId(1).into()),
+                    (b, BlockId(3).into()),
                 ],
             },
         ));
@@ -679,6 +1102,71 @@ mod tests {
         );
     }
 
+    /// Mixed batches must preserve valid writes, repeated indices and both roofs.
+    #[test]
+    fn mixed_batch_keeps_cell_order_and_ignores_only_invalid_entries() {
+        let mut mirror = Harness::vegetation();
+        let chunk = ChunkPos(IVec3::NEG_X);
+        let (snow, grass, stone) = (BlockId(1), BlockId(2), BlockId(3));
+        let low = LocalIndex::new(3, 4, 5);
+        let high = LocalIndex::new(3, 8, 5);
+        let next = LocalIndex::new(4, 9, 5);
+        mirror.block(chunk, stone);
+        mirror.send_climate(chunk.0.xz());
+        mirror.settle();
+        let storage = Arc::clone(
+            mirror
+                .0
+                .world()
+                .resource::<ClientChunks>()
+                .snapshot(chunk)
+                .unwrap(),
+        );
+        let buried = CellState {
+            block: snow,
+            buried: Some(grass),
+        };
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Batch(BlockBatch {
+                chunk,
+                changes: vec![
+                    (high, grass.into()),
+                    (next, buried),
+                    (
+                        low,
+                        CellState {
+                            block: snow,
+                            buried: Some(stone),
+                        },
+                    ),
+                    (high, BlockId::AIR.into()),
+                    (next, BlockId(u16::MAX).into()),
+                ],
+            }));
+        mirror.0.update();
+        let world = mirror.0.world();
+        let updated = world.resource::<ClientChunks>().snapshot(chunk).unwrap();
+        assert_eq!(
+            [updated.get(low), updated.get(high), updated.get(next)],
+            [stone, BlockId::AIR, snow]
+        );
+        assert_eq!(storage.get(next), BlockId::AIR);
+        assert_eq!(
+            world.resource::<ClientBuried>().0[&chunk].get(&next),
+            Some(&grass)
+        );
+        let heights = world.resource::<RainHeightmap>();
+        assert_eq!(
+            [heights.height(-29, 5), heights.height(-28, 5)],
+            [Some(4), Some(9)]
+        );
+        assert_eq!(world.resource::<MeshQueue>().job(chunk), Some((1, true)));
+        mirror.settle();
+        assert_ne!(mirror.leaf_color(chunk), [1.; 4]);
+    }
+
     /// Bad snapshots and unknown edits must not reach the mesher or replace good data.
     #[test]
     fn invalid_messages_leave_the_mirror_intact() {
@@ -689,11 +1177,11 @@ mod tests {
             .resource_mut::<ClientChunks>()
             .0
             .insert(pos, Arc::new(ChunkStorage::Uniform(BlockId::AIR)));
-        world.write_message(TerrainEvent::Data(ChunkData {
+        // Structural corruption is rejected by serde before this system runs.
+        world.write_message(Harness::layer(
             pos,
-            // Structural corruption is rejected by serde before this system runs.
-            storage: ChunkStorage::Uniform(BlockId(999)).into(),
-        }));
+            ChunkStorage::Uniform(BlockId(999)),
+        ));
         world.write_message(TerrainEvent::Edit(BlockChanged {
             pos: pos.origin(),
             block: BlockId(999),

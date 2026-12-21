@@ -43,6 +43,8 @@ pub(crate) struct BlockLayers {
         [BlockId; crate::EnvironmentModel::MAX_SNOW_LAYERS as usize],
     pub fresh_water: BlockId,
     pub salt_water: BlockId,
+    // The generator does not retain the registry. Classify both body cells at load.
+    pub spawn_passable: Box<[bool]>,
 }
 
 #[derive(Debug, Clone)]
@@ -184,23 +186,33 @@ impl ConfigFile<'_> {
             .collect::<Result<Vec<_>, _>>()?;
         let mut grass = HashMap::with_capacity(data.grass.len());
         for (soil, surface) in data.grass {
-            grass.insert(self.block(soil)?, self.block(surface)?);
+            // Keep the map key and array indices in reference diagnostics.
+            let path = format!("grass[{soil}]");
+            grass.insert(
+                self.block(&soil, &path)?,
+                self.block(&surface, &path)?,
+            );
         }
         // Resolve every configured depth before starting any environment workers.
         let mut snow_layers =
             [BlockId::AIR; crate::EnvironmentModel::MAX_SNOW_LAYERS as usize];
-        for (id, code) in snow_layers.iter_mut().zip(data.snow_layers) {
-            *id = self.block(code)?;
+        for (i, (id, code)) in
+            snow_layers.iter_mut().zip(data.snow_layers).enumerate()
+        {
+            *id = self.block(&code, &format!("snow_layers[{i}]"))?;
         }
         // Resolve both item IDs and their substrate whitelist before generation.
         let scatter = match data.scatter {
             Some(rule) => Some(Scatter {
-                stones: self.block(rule.stones)?,
-                sticks: self.block(rule.sticks)?,
+                stones: self.block(&rule.stones, "scatter.stones")?,
+                sticks: self.block(&rule.sticks, "scatter.sticks")?,
                 ground: rule
                     .ground
-                    .into_iter()
-                    .map(|code| self.block(code))
+                    .iter()
+                    .enumerate()
+                    .map(|(i, code)| {
+                        self.block(code, &format!("scatter.ground[{i}]"))
+                    })
                     .collect::<Result<_, _>>()?,
             }),
             None => None,
@@ -208,24 +220,35 @@ impl ConfigFile<'_> {
         // Resolve plant IDs once, alongside the substrate and water mappings.
         let forage = match data.forage {
             Some(rule) => Some(Forage {
-                blueberry: self.block(rule.blueberry)?,
-                bolete: self.block(rule.bolete)?,
+                blueberry: self.block(&rule.blueberry, "forage.blueberry")?,
+                bolete: self.block(&rule.bolete, "forage.bolete")?,
             }),
             None => None,
         };
+        // Built-in air is not marked replaceable. Only harmless decorations
+        // may share its spawn clearance, even when a pack changes their IDs.
+        let spawn_passable = self
+            .registry
+            .iter()
+            .map(|(id, def)| {
+                id == BlockId::AIR
+                    || (!def.solid && def.replaceable && !def.fluid)
+            })
+            .collect();
         Ok(BlockLayers::builder()
+            .spawn_passable(spawn_passable)
             .forage(forage)
             .scatter(scatter)
-            .lake_ice(self.block(data.lake_ice)?)
+            .lake_ice(self.block(&data.lake_ice, "lake_ice")?)
             .snow_layers(snow_layers)
             .layers(layers)
             .grass(grass)
-            .beach(self.block(data.beach)?)
-            .lakebed(self.block(data.lakebed)?)
-            .oceanbed(self.block(data.oceanbed)?)
-            .ice(self.block(data.ice)?)
-            .fresh_water(self.block(data.fresh_water)?)
-            .salt_water(self.block(data.salt_water)?)
+            .beach(self.block(&data.beach, "beach")?)
+            .lakebed(self.block(&data.lakebed, "lakebed")?)
+            .oceanbed(self.block(&data.oceanbed, "oceanbed")?)
+            .ice(self.block(&data.ice, "ice")?)
+            .fresh_water(self.block(&data.fresh_water, "fresh_water")?)
+            .salt_water(self.block(&data.salt_water, "salt_water")?)
             .build())
     }
 
@@ -243,10 +266,13 @@ impl ConfigFile<'_> {
         }
         let gate = LayerGate::try_from(&rule).map_err(invalid)?;
         let block = match (rule.block, rule.by_fertility) {
-            (Some(code), None) => LayerBlock::Single(self.block(code)?),
+            // Report the original JSON position before fertility tiers are sorted.
+            (Some(code), None) => LayerBlock::Single(
+                self.block(&code, &format!("layers[{i}].block"))?,
+            ),
             (None, Some(options)) if !options.is_empty() => {
                 let mut choices = Vec::with_capacity(options.len());
-                for option in options {
+                for (j, option) in options.into_iter().enumerate() {
                     if !(0.0..=1.0).contains(&option.min_fertility) {
                         return Err(invalid(
                             "by_fertility min_fertility must be in 0..=1",
@@ -254,7 +280,10 @@ impl ConfigFile<'_> {
                     }
                     choices.push((
                         option.min_fertility,
-                        self.block(option.block)?,
+                        self.block(
+                            &option.block,
+                            &format!("layers[{i}].by_fertility[{j}].block"),
+                        )?,
                     ));
                 }
                 // First match wins, with file order breaking ties.

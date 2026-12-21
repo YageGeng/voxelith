@@ -1,0 +1,13 @@
+{
+  "code": "flower-lupine-upper",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "solid": false,
+  "replaceable": true,
+  "needs_support": true,
+  "render": "cutout",
+  "light_opacity": 0,
+  "shape": {"cross": [2, 0, 2, 14, 14, 14]},
+  "textures": {"all": "block/flower_lupine_upper"}
+}

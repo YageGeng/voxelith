@@ -13,8 +13,8 @@ use bevy::{
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, ChunkPos,
-    Content, ItemId, ItemStack, WorldBorder,
+    BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, CellState,
+    ChunkPos, Content, ItemId, ItemStack, WorldBorder,
 };
 use voxelith_protocol::*;
 use voxelith_server::{
@@ -105,6 +105,29 @@ impl TestWorld {
         self.0.world_dir.join(format!("chunks/{x}_{y}_{z}.bin"))
     }
 
+    /// Copy the bundled pack before a test changes definitions on disk.
+    pub(super) fn with_private_content() -> Self {
+        let mut save = Self::new();
+        let root = save.0.world_dir.join("content");
+        // Keep world generation intact and all fixture writes in the private save.
+        let mut dirs =
+            vec![(save.0.content_root.join("base"), root.join("base"))];
+        while let Some((source, target)) = dirs.pop() {
+            fs::create_dir_all(&target).expect("fixture directory");
+            for entry in fs::read_dir(source).expect("base pack") {
+                let entry = entry.expect("pack entry");
+                let dest = target.join(entry.file_name());
+                if entry.path().is_dir() {
+                    dirs.push((entry.path(), dest));
+                } else {
+                    fs::copy(entry.path(), dest).expect("copy pack file");
+                }
+            }
+        }
+        save.0.content_root = root;
+        save
+    }
+
     /// Allocate a private directory so cleanup can never remove a preexisting save.
     pub fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -192,10 +215,15 @@ impl Harness {
     ///
     /// Use `ChunkMap::set_block` once the simulation tracks the cell.
     pub fn stamp(&mut self, pos: BlockPos, block: BlockId) {
+        self.stamp_cell(pos, block.into());
+    }
+
+    /// Seed both the block and its buried plant without a simulated player edit.
+    pub fn stamp_cell(&mut self, pos: BlockPos, cell: CellState) {
         let mut chunks = self.server.world_mut().resource_mut::<ChunkMap>();
         let chunk = chunks.0.get_mut(&pos.chunk()).expect("loaded chunk");
         assert!(!chunk.fires.contains_key(&pos.local()), "burning {pos:?}");
-        chunk.set_environment(pos.local(), block);
+        chunk.set_cell_environment(pos.local(), cell);
     }
 
     /// Resolve a test client by name so entity ordering never picks another owner.

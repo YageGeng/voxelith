@@ -7,6 +7,8 @@ use voxelith_core::{
     ItemId, LocalIndex,
 };
 
+use crate::environment::CellChange;
+
 /// Workers and player edits use the same negotiated IDs.
 #[derive(Clone, Copy)]
 pub(crate) struct BlueberryBush {
@@ -88,7 +90,7 @@ impl BlueberryBush {
         chunk: &Chunk,
         origin_z: i32,
         date: CalendarDate,
-        changes: &mut Vec<(LocalIndex, BlockId, BlockId)>,
+        changes: &mut Vec<CellChange>,
     ) {
         if !chunk.storage.palette().iter().any(|&id| self.contains(id)) {
             return;
@@ -112,7 +114,12 @@ impl BlueberryBush {
                     self.green
                 };
                 if old != new {
-                    changes.push((index, old, new));
+                    // Neither bush form carries a plant under snow.
+                    changes.push(CellChange {
+                        index,
+                        expected: old.into(),
+                        new: new.into(),
+                    });
                 }
             }
         }

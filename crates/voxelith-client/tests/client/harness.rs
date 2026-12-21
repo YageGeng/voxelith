@@ -12,6 +12,7 @@ use bevy::{
 };
 use std::{
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use voxelith_client::{
@@ -239,6 +240,23 @@ impl Harness {
         Self::connect(Self::layer_content()).admit(welcome)
     }
 
+    /// Build a layer event from owned storage or a snapshot shared with the test.
+    pub(crate) fn layer(
+        pos: ChunkPos,
+        storage: impl Into<Arc<ChunkStorage>>,
+    ) -> TerrainEvent {
+        TerrainEvent::Data(ChunkData {
+            pos,
+            storage: storage.into(),
+            buried: default(),
+        })
+    }
+
+    /// Queue one layer through the same event stream as live terrain.
+    pub(crate) fn send_layer(&mut self, pos: ChunkPos, storage: ChunkStorage) {
+        self.0.world_mut().write_message(Self::layer(pos, storage));
+    }
+
     /// Supply the missing layers needed for lighting without replacing loaded data.
     pub(crate) fn fill_air_except(&mut self, target: ChunkPos) {
         for pos in ChunkPos::column_layers(target.0.xz()) {
@@ -250,12 +268,7 @@ impl Harness {
                     .snapshot(pos)
                     .is_none()
             {
-                self.0.world_mut().write_message(TerrainEvent::Data(
-                    ChunkData {
-                        pos,
-                        storage: ChunkStorage::Uniform(BlockId::AIR).into(),
-                    },
-                ));
+                self.send_layer(pos, ChunkStorage::Uniform(BlockId::AIR));
             }
         }
     }
@@ -276,12 +289,7 @@ impl Harness {
         self.fill_air_except(pos);
         let mut storage = ChunkStorage::Uniform(BlockId::AIR);
         storage.set(LocalIndex::new(3, 4, 5), id);
-        self.0
-            .world_mut()
-            .write_message(TerrainEvent::Data(ChunkData {
-                pos,
-                storage: storage.into(),
-            }));
+        self.send_layer(pos, storage);
     }
 
     /// Update until a worker has lit a column, then stop in that same frame.

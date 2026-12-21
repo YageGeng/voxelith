@@ -14,6 +14,23 @@ use crate::{
 use glam::DVec3;
 use typed_builder::TypedBuilder;
 
+/// Keep a cell's visible block and any plant buried beneath its snow together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CellState {
+    pub block: BlockId,
+    pub buried: Option<BlockId>,
+}
+
+impl From<BlockId> for CellState {
+    /// An ordinary block replacement carries no buried plant.
+    fn from(block: BlockId) -> Self {
+        Self {
+            block,
+            buried: None,
+        }
+    }
+}
+
 /// Uniform chunks allocate no cell array. Paletted chunks store indices
 /// starting at the least significant end of each word.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,6 +243,9 @@ pub struct Chunk {
     /// Player removal offsets are server-side state, separate from wire storage.
     #[builder(default)]
     pub env_offsets: Arc<BTreeMap<LocalIndex, EnvOffset>>,
+    /// Plants buried under snow, shared with snapshots until a plant changes.
+    #[builder(default)]
+    pub buried: Arc<BTreeMap<LocalIndex, BlockId>>,
     /// Calendar year of the last harvest at each bush, kept off the wire.
     #[builder(default)]
     pub harvested: BTreeMap<LocalIndex, u16>,
@@ -263,17 +283,40 @@ impl Chunk {
         self.storage.get(index)
     }
 
-    /// Detach the palette on the first write while a worker still reads it.
+    /// Read the visible block together with any plant buried at this index.
+    #[inline]
+    pub fn cell(&self, index: LocalIndex) -> CellState {
+        CellState {
+            block: self.get(index),
+            buried: self.buried.get(&index).copied(),
+        }
+    }
+
+    /// Plain writes remove any buried plant, even when the block is unchanged.
     pub fn set_environment(&mut self, index: LocalIndex, id: BlockId) {
+        self.set_cell_environment(index, id.into());
+    }
+
+    /// Apply a complete environmental change without marking a player edit.
+    pub fn set_cell_environment(&mut self, index: LocalIndex, cell: CellState) {
+        // Depth-only changes must keep the plant table shared with save snapshots.
+        if self.buried.get(&index).copied() != cell.buried {
+            let buried = Arc::make_mut(&mut self.buried);
+            if let Some(plant) = cell.buried {
+                buried.insert(index, plant);
+            } else {
+                buried.remove(&index);
+            }
+        }
+        // Buried-only changes leave block state and the shared palette intact.
+        if self.get(index) == cell.block {
+            return;
+        }
         // Replacing a block invalidates its state. Pit transitions must carry
         // their rack and fuel across the edit explicitly.
-        if self.fires.contains_key(&index) && self.get(index) != id {
-            self.fires.remove(&index);
-        }
-        if self.chests.contains_key(&index) && self.get(index) != id {
-            self.chests.remove(&index);
-        }
-        Arc::make_mut(&mut self.storage).set(index, id);
+        self.fires.remove(&index);
+        self.chests.remove(&index);
+        Arc::make_mut(&mut self.storage).set(index, cell.block);
     }
 
     /// Ignore passive countdowns when acknowledging saves, but retain new fuel and rack edits.

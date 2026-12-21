@@ -1,8 +1,11 @@
 //! Chunk snapshots and the scan that turns them into meshes.
+use std::collections::BTreeMap;
+
 use glam::ivec3;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_SIZE, ChunkPos, ChunkStorage, Face, RenderLayer,
+    BlockId, BlockPos, CHUNK_SIZE, ChunkPos, ChunkStorage, Face, LocalIndex,
+    RenderLayer,
 };
 use voxelith_light::ChunkLight;
 
@@ -15,6 +18,9 @@ use crate::{ChunkMeshes, ColumnTints, MeshBlock};
 pub struct MeshInput<'a> {
     /// X varies fastest, then Z, then Y. Only the center is required.
     pub chunks: [Option<&'a ChunkStorage>; MeshInput::SLOTS],
+    /// Only the center chunk emits plants buried under its snow layers.
+    #[builder(default)]
+    pub buried: Option<&'a BTreeMap<LocalIndex, BlockId>>,
     /// Missing light leaves the geometry visible under open sky.
     pub light: [Option<&'a ChunkLight>; MeshInput::SLOTS],
     /// Air has no entry, so it neither emits nor occludes faces.
@@ -136,6 +142,7 @@ impl MeshInput<'_> {
                 }
             }
         }
-        mesher.meshes
+        // Emit sparse plants only after all visible cells have been scanned.
+        mesher.finish()
     }
 }

@@ -4,6 +4,21 @@ use noise::{NoiseFn, OpenSimplex};
 #[derive(Debug, Copy, Clone)]
 pub(crate) struct WorldSeed(pub(crate) i64);
 
+/// The mixed prefix shared by independent channel draws at one block.
+pub(crate) struct PositionSeed(u64);
+
+impl PositionSeed {
+    /// Mix the channel last so the optimized draw preserves every old hash bit.
+    fn hash(&self, channel: u32) -> u64 {
+        voxelith_core::SplitMix64(self.0 ^ u64::from(channel)).draw()
+    }
+
+    /// Use exactly 53 random bits so rounding cannot produce the endpoint 1.0.
+    pub(crate) fn unit(&self, channel: u32) -> f64 {
+        (self.hash(channel) >> 11) as f64 / (1_u64 << 53) as f64
+    }
+}
+
 impl WorldSeed {
     // Coordinate draws and noise tables share one dense channel space.
     // Group weather and overlay channels before landform and tree draws.
@@ -30,6 +45,17 @@ impl WorldSeed {
     pub(crate) const STRATA: u32 =
         Self::DENSITY + crate::Landform::OCTAVES as u32;
 
+    /// Seed one patch field per flower, indexed by position in the pack.
+    pub(crate) const FLOWER_PATCH: u32 = 1 << 20;
+    /// Reserve 65,536 patch channels before density draws in the same list order.
+    pub(crate) const FLOWER_DRAW: u32 = Self::FLOWER_PATCH + (1 << 16);
+    /// Decide whether forest cover selects ferns instead of grass.
+    pub(crate) const FERN_DRAW: u32 = u32::MAX - 11;
+    /// Pick a species by weight within the selected fern or grass palette.
+    pub(crate) const VEGETATION_PICK: u32 = u32::MAX - 10;
+    /// Test ground cover independently of the species draw.
+    pub(crate) const VEGETATION_COVER: u32 = u32::MAX - 9;
+
     /// Jitter bolete sites independently of loose items on the same grid.
     pub(crate) const BOLETE_JITTER: [u32; 2] = [u32::MAX - 8, u32::MAX - 7];
     /// Draw bolete density independently of the candidate offset.
@@ -43,19 +69,19 @@ impl WorldSeed {
     /// Share one draw between mutually exclusive loose items.
     pub(crate) const SCATTER_DRAW: u32 = u32::MAX;
 
-    /// Draw an eligible index in pack order, retaining the last for rounding ties.
-    pub(crate) fn weighted_pick(
+    /// Draw a block ID or index in pack order, retaining the last for rounding ties.
+    pub(crate) fn weighted_pick<T>(
         unit: f64,
-        choices: impl Iterator<Item = (usize, f32)> + Clone,
-    ) -> Option<usize> {
+        choices: impl Iterator<Item = (T, f32)> + Clone,
+    ) -> Option<T> {
         let mut draw = unit
             * choices
                 .clone()
                 .map(|(_, weight)| f64::from(weight))
                 .sum::<f64>();
         let mut selected = None;
-        for (index, weight) in choices {
-            selected = Some(index);
+        for (choice, weight) in choices {
+            selected = Some(choice);
             draw -= f64::from(weight);
             if draw < 0.0 {
                 break;
@@ -64,8 +90,8 @@ impl WorldSeed {
         selected
     }
 
-    /// Mix each coordinate in order with the SplitMix64 finalizer.
-    pub(crate) fn hash(&self, x: i64, y: i64, z: i64, channel: u32) -> u64 {
+    /// Mix the four common words once for all vegetation decisions at this site.
+    pub(crate) fn at(&self, x: i64, y: i64, z: i64) -> PositionSeed {
         // Mix the seed separately so equal changes to seed and X cannot cancel.
         let mut state = 0_u64;
         for word in [
@@ -73,17 +99,21 @@ impl WorldSeed {
             x.cast_unsigned(),
             y.cast_unsigned(),
             z.cast_unsigned(),
-            u64::from(channel),
         ] {
             // Terrain feeds back the mixed output, unlike sequential weather draws.
             state = voxelith_core::SplitMix64(state ^ word).draw();
         }
-        state
+        PositionSeed(state)
     }
 
-    /// Use exactly 53 random bits so rounding cannot produce the endpoint 1.0.
+    /// Keep single-channel callers on the same mixing path as repeated draws.
+    pub(crate) fn hash(&self, x: i64, y: i64, z: i64, channel: u32) -> u64 {
+        self.at(x, y, z).hash(channel)
+    }
+
+    /// Draw a unit value for callers that only need one channel at this position.
     pub(crate) fn unit(&self, x: i64, y: i64, z: i64, channel: u32) -> f64 {
-        (self.hash(x, y, z, channel) >> 11) as f64 / (1_u64 << 53) as f64
+        self.at(x, y, z).unit(channel)
     }
 
     /// Derive a fixed OpenSimplex seed independent of sampling coordinates.
@@ -123,6 +153,86 @@ impl Field3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Compare cached draws with the original five consecutive SplitMix64 rounds.
+    #[test]
+    fn position_draws_preserve_the_original_sequence() {
+        for seed in [i64::MIN, -1, 0, 7, i64::MAX] {
+            let world = WorldSeed(seed);
+            for [x, y, z] in [[-1, 168, 0], [0, 0, 0], [i64::MAX, 7, i64::MIN]]
+            {
+                let position = world.at(x, y, z);
+                for channel in [
+                    0,
+                    WorldSeed::FLOWER_DRAW,
+                    WorldSeed::VEGETATION_PICK,
+                    u32::MAX,
+                ] {
+                    let mut state = 0;
+                    for word in [seed, x, y, z, i64::from(channel)] {
+                        state = voxelith_core::SplitMix64(
+                            state ^ word.cast_unsigned(),
+                        )
+                        .draw();
+                    }
+                    let unit = (state >> 11) as f64 / (1_u64 << 53) as f64;
+                    assert_eq!(world.hash(x, y, z, channel), state);
+                    assert_eq!(
+                        position.unit(channel).to_bits(),
+                        unit.to_bits()
+                    );
+                }
+            }
+        }
+    }
+
+    /// Every flower needs separate patch and density channels, including later species.
+    #[test]
+    fn flower_channels_are_disjoint() {
+        use WorldSeed as Seed;
+        let mut used = std::collections::HashSet::from([
+            Seed::CLIMATE,
+            Seed::SNOW_JITTER,
+            Seed::ICE_JITTER,
+            Seed::LANDFORM,
+            Seed::TREE_DENSITY,
+            Seed::SPECIES,
+            Seed::TREE_SEED,
+            Seed::TRUNK,
+            Seed::CROWN,
+            Seed::TEMPERATURE,
+            Seed::RAINFALL,
+            Seed::FOREST,
+            Seed::FERN_DRAW,
+            Seed::VEGETATION_PICK,
+            Seed::VEGETATION_COVER,
+            Seed::BOLETE_DRAW,
+            Seed::BLUEBERRY_DRAW,
+            Seed::SCATTER_DRAW,
+        ]);
+        for channels in [
+            Seed::CLIMATE_JITTER,
+            Seed::SITE,
+            Seed::TREE_JITTER,
+            Seed::LANDFORM_WARP,
+            Seed::OCEAN_WARP,
+            Seed::BOLETE_JITTER,
+            Seed::BLUEBERRY_JITTER,
+            Seed::SCATTER_JITTER,
+        ] {
+            used.extend(channels);
+        }
+        used.extend(Seed::CONTINENTS);
+        used.extend(Seed::DENSITY..=Seed::STRATA);
+        for i in 0..64 {
+            for channel in [Seed::FLOWER_PATCH + i, Seed::FLOWER_DRAW + i] {
+                assert!(
+                    used.insert(channel),
+                    "flower {i} reuses channel {channel}"
+                );
+            }
+        }
+    }
 
     /// Hash results must be repeatable and sensitive to every input dimension.
     #[test]

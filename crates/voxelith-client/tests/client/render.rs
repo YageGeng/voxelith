@@ -2,7 +2,6 @@ use super::harness::Harness;
 use bevy::{math::DVec3, prelude::*};
 use voxelith_client::{Motion, TerrainMaterial};
 use voxelith_core::{BlockId, ChunkPos, ChunkStorage};
-use voxelith_protocol::{ChunkData, TerrainEvent};
 
 /// A grid arriving between submission and the first poll must also win.
 #[test]
@@ -76,13 +75,7 @@ fn chunk_spawned_after_recentre_is_relative() {
     );
     let pos = ChunkPos(IVec3::new(906_250, 5, -1));
     mirror.fill_air_except(pos);
-    mirror
-        .0
-        .world_mut()
-        .write_message(TerrainEvent::Data(ChunkData {
-            pos,
-            storage: ChunkStorage::Uniform(BlockId(1)).into(),
-        }));
+    mirror.send_layer(pos, ChunkStorage::Uniform(BlockId(1)));
     let entity = mirror.wait_for_terrain(|_| true);
     let world = mirror.0.world();
     assert_eq!(

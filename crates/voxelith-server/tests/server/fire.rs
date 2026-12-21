@@ -481,7 +481,7 @@ fn fires_survive_save() {
         .unwrap()
         .unwrap();
     // The new header must preserve the existing fractional fire timers.
-    assert_eq!(h.save.metadata()["format_version"], 9);
+    assert_eq!(h.save.metadata()["format_version"], 10);
     Harness::assert_hours(disk.saved_time, at_save);
     assert_eq!(
         disk.fires[&pos.local()],

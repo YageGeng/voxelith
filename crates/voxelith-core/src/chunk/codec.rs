@@ -5,7 +5,7 @@ use thiserror::Error;
 
 use super::packed::RawPalette;
 use super::{Chunk, ChunkStorage, EnvOffset, LocalIndex, SavedItem};
-use crate::{ChestSlots, Content, FireState, Rack, SavedStack};
+use crate::{BlockDef, ChestSlots, Content, FireState, Rack, SavedStack};
 
 #[derive(Debug, Error)]
 pub enum CodecError {
@@ -24,10 +24,26 @@ enum SavedStorage<C, W> {
     Paletted { palette: Vec<C>, bits: u8, words: W },
 }
 
+/// Borrow the ordered plant entries while preserving the format-10 sequence length.
+struct SavedPlants<I>(I);
+
+impl<'a, I> Serialize for SavedPlants<I>
+where
+    I: Clone + ExactSizeIterator<Item = (LocalIndex, &'a str)>,
+{
+    /// Clone only the map cursor so Postcard can stream codes without a temporary Vec.
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.clone())
+    }
+}
+
 impl Chunk {
-    /// Version nine appends chest contents to every chunk.
-    pub const SAVE_FORMAT: u32 = 9;
-    /// Version eight chunks only lack the chest list, so both can share a world.
+    /// Format 10 appends buried plant codes after the format-9 chest list.
+    pub const SAVE_FORMAT: u32 = 10;
+    /// Format 8 lacks both tables and format 9 lacks only the buried plants.
     pub const OLDEST_FORMAT: u32 = 8;
 
     /// Borrow both registry strings and packed words for the duration of encoding.
@@ -84,6 +100,12 @@ impl Chunk {
                 (index, slots)
             })
             .collect();
+        // Resolve even plants absent from the palette as the serializer visits them.
+        let buried = SavedPlants(
+            self.buried
+                .iter()
+                .map(|(&index, &plant)| (index, code(plant))),
+        );
         postcard::to_allocvec(&(
             storage,
             self.env_offsets.as_ref(),
@@ -92,6 +114,7 @@ impl Chunk {
             fires,
             self.saved_time,
             chests,
+            buried,
         ))
         .expect("chunk serialization into a vector")
     }
@@ -110,11 +133,11 @@ impl Chunk {
                 Vec<(LocalIndex, FireState<SavedStack>)>,
                 f64,
             )>(bytes)?;
-        // Format eight ends before the chest list, while format nine always writes one.
-        let chests = if rest.is_empty() {
-            Vec::new()
+        // Format 8 ends at the timestamp. Retain the tail after format-9 chests.
+        let (chests, rest) = if rest.is_empty() {
+            (Vec::new(), rest)
         } else {
-            postcard::from_bytes::<
+            postcard::take_from_bytes::<
                 Vec<(LocalIndex, [Option<SavedStack>; ChestSlots::LEN])>,
             >(rest)?
         };
@@ -167,6 +190,37 @@ impl Chunk {
             );
             if chunk.chests.insert(index, slots).is_some() {
                 return Err(CodecError::Corrupt("duplicate chest cell".into()));
+            }
+        }
+        // Resolve all format-10 codes and reject duplicates before filtering, so
+        // pack changes cannot hide unknown codes or repeated cell indices.
+        if !rest.is_empty() {
+            // This is the last table, so an understated count must not hide data.
+            let (plants, tail) =
+                postcard::take_from_bytes::<Vec<(LocalIndex, &str)>>(rest)?;
+            if !tail.is_empty() {
+                return Err(CodecError::Corrupt(
+                    "trailing bytes after buried plants".into(),
+                ));
+            }
+            let buried = Arc::make_mut(&mut chunk.buried);
+            for (index, code) in plants {
+                if buried.insert(index, resolve(code)?).is_some() {
+                    return Err(CodecError::Corrupt(
+                        "duplicate buried cell".into(),
+                    ));
+                }
+            }
+            // A new pack can keep a code but change which blocks snow may bury.
+            let saved_count = buried.len();
+            buried.retain(|_, id| {
+                content.blocks.def(*id).is_some_and(BlockDef::buriable)
+            });
+            let dropped = saved_count - buried.len();
+            if dropped > 0 {
+                tracing::warn!(
+                    "dropped {dropped} non-buriable blocks from the saved chunk's buried plant table"
+                );
             }
         }
         // Reject invalid indices and non-finite potentials before worker access.

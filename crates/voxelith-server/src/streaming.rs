@@ -76,14 +76,25 @@ impl Interest {
         pos: ChunkPos,
         event: TerrainEvent,
     ) {
-        for (peer, interest) in clients {
-            if interest.sent.contains(&pos) {
-                events.write(ToClients {
-                    targets: SendTargets::Single(peer.into()),
-                    message: event.clone(),
-                });
-            }
+        // Reserve the original allocation for one subscriber. A local game
+        // therefore delivers a large seasonal batch without a deep copy.
+        let mut targets = clients
+            .iter()
+            .filter(|(_, interest)| interest.sent.contains(&pos))
+            .map(|(peer, _)| SendTargets::Single(peer.into()));
+        let Some(first) = targets.next() else {
+            return;
+        };
+        for target in targets {
+            events.write(ToClients {
+                targets: target,
+                message: event.clone(),
+            });
         }
+        events.write(ToClients {
+            targets: first,
+            message: event,
+        });
     }
 
     /// Include pending demand and the extra ring retained by this subscriber.
@@ -253,6 +264,8 @@ impl Interest {
                         pos,
                         // Share one immutable snapshot across subscribers until the next edit.
                         storage: std::sync::Arc::clone(&chunk.storage),
+                        // Keep buried plants consistent with this version of the snow.
+                        buried: std::sync::Arc::clone(&chunk.buried),
                     }),
                 });
                 interest.pending.pop_front();
@@ -265,6 +278,59 @@ impl Interest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Deliver the original allocation once, cloning only for additional subscribers.
+    #[test]
+    fn batch_broadcast_moves_one_copy_and_skips_unsubscribed_peers() {
+        use bevy::ecs::system::SystemState;
+        use voxelith_core::{BlockId, LocalIndex};
+        use voxelith_protocol::BlockBatch;
+
+        let mut world = World::new();
+        world.init_resource::<Messages<ToClients<TerrainEvent>>>();
+        let chunk = ChunkPos(IVec3::Y);
+        let mut state = SystemState::<(
+            Query<'_, '_, (Entity, &Interest)>,
+            MessageWriter<'_, ToClients<TerrainEvent>>,
+        )>::new(&mut world);
+        world.spawn(Interest::builder().radius(1).build());
+        for count in 1..=2 {
+            let mut interested = Interest::builder().radius(1).build();
+            interested.sent.insert(chunk);
+            world.spawn(interested);
+            let changes = vec![(LocalIndex(0), BlockId::AIR.into())];
+            let original = changes.as_ptr();
+            let (clients, mut events) = state.get_mut(&mut world).unwrap();
+            Interest::broadcast(
+                &clients,
+                &mut events,
+                chunk,
+                TerrainEvent::Batch(BlockBatch { chunk, changes }),
+            );
+            let deliveries: Vec<_> = world
+                .resource_mut::<Messages<ToClients<TerrainEvent>>>()
+                .drain()
+                .collect();
+            assert_eq!(deliveries.len(), count);
+            let mut owners = 0;
+            let mut peers = HashSet::new();
+            for event in &deliveries {
+                let SendTargets::Single(ClientId::Client(peer)) = event.targets
+                else {
+                    unreachable!()
+                };
+                assert!(
+                    world.get::<Interest>(peer).unwrap().sent.contains(&chunk)
+                );
+                assert!(peers.insert(peer));
+                let TerrainEvent::Batch(batch) = &event.message else {
+                    unreachable!()
+                };
+                owners += usize::from(batch.changes.as_ptr() == original);
+            }
+            assert_eq!(owners, 1);
+        }
+    }
 
     /// Even the most distant spawn layer must beat the nearest adjacent layer.
     #[test]

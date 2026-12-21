@@ -6,9 +6,7 @@ use voxelith_climate::{CalendarConfig, ClimateClock, GameTime, Latitude};
 use voxelith_core::{
     BlockId, BlockPos, CHUNK_SIZE, COLUMN_CELLS, ChunkPos, ChunkStorage,
 };
-use voxelith_protocol::{
-    ChunkData, ChunkUnload, ColumnClimate, TerrainEvent, TimeSync,
-};
+use voxelith_protocol::{ChunkUnload, ColumnClimate, TerrainEvent, TimeSync};
 
 impl Harness {
     /// Open the debug panel on the first gameplay frame for clock and weather checks.
@@ -166,10 +164,10 @@ fn climate_survives_partial_unload() {
     data.rainfall[3 * CHUNK_SIZE as usize - 1] = 204;
     app.world_mut().write_message(TerrainEvent::Climate(data));
     for layer in [lower, pos.chunk()] {
-        app.world_mut().write_message(TerrainEvent::Data(ChunkData {
-            pos: layer,
-            storage: ChunkStorage::Uniform(BlockId::AIR).into(),
-        }));
+        app.world_mut().write_message(Harness::layer(
+            layer,
+            ChunkStorage::Uniform(BlockId::AIR),
+        ));
     }
     app.update();
     app.world_mut()

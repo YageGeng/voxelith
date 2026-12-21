@@ -15,8 +15,10 @@ pub mod vitals;
 
 pub use aabb::Aabb;
 pub use block::{BlockId, Face};
-// Let the server capture drops without coupling core saves to Bevy.
-pub use chunk::{Chunk, ChunkStorage, CodecError, EnvOffset, SavedItem};
+// Share cell state and saved drops without coupling core storage to Bevy.
+pub use chunk::{
+    CellState, Chunk, ChunkStorage, CodecError, EnvOffset, SavedItem,
+};
 // Share resolved block, food, item and recipe data with all gameplay consumers.
 pub use content::{
     BlockDef, BlockRegistry, BlockTint, Colormap, ColormapId, Content,

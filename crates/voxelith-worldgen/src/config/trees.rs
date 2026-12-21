@@ -88,10 +88,16 @@ impl ConfigFile<'_> {
                     )));
                 }
             }
+            // Identify the exact trunk or canopy reference in a failed species.
             species.push(
                 TreeSpecies::builder()
-                    .log(self.block(tree.log)?)
-                    .leaves(self.block(tree.leaves)?)
+                    .log(self.block(&tree.log, &format!("species[{i}].log"))?)
+                    .leaves(
+                        self.block(
+                            &tree.leaves,
+                            &format!("species[{i}].leaves"),
+                        )?,
+                    )
                     .weight(tree.weight)
                     .climate(climate)
                     .min_forest(tree.min_forest)

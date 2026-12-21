@@ -3,6 +3,7 @@ mod landforms;
 mod layers;
 mod strata;
 mod trees;
+mod vegetation;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,7 @@ pub(crate) use strata::{GenDirection, RockGroup, RockStrata, Stratum};
 use thiserror::Error;
 pub(crate) use trees::{CrownShape, TreeSpecies, Trees};
 use typed_builder::TypedBuilder;
+pub(crate) use vegetation::{Flower, Plant, Vegetation};
 use voxelith_core::{BlockId, BlockRegistry};
 
 #[derive(Debug, Error)]
@@ -29,8 +31,13 @@ pub enum WorldGenError {
         path: String,
         source: serde_json::Error,
     },
-    #[error("{}: unknown block {code}", file.display())]
-    UnknownBlock { file: PathBuf, code: String },
+    // Preserve the original code separately from its nested field for callers.
+    #[error("{} at {path}: unknown block {code}", file.display())]
+    UnknownBlock {
+        file: PathBuf,
+        path: String,
+        code: String,
+    },
     #[error("{}: {reason}", file.display())]
     Invalid { file: PathBuf, reason: String },
     #[error("multiple packs provide worldgen: {0:?}")]
@@ -47,6 +54,8 @@ pub struct WorldGenConfig {
     pub(crate) strata: RockStrata,
     pub(crate) layers: BlockLayers,
     pub(crate) trees: Trees,
+    // The final placement pass uses the same resolved IDs as trees and scatter.
+    pub(crate) vegetation: Vegetation,
 }
 
 impl WorldGenConfig {
@@ -58,7 +67,7 @@ impl WorldGenConfig {
             .map(|tree| (tree.log, tree.leaves))
     }
 
-    /// Require exactly one direct child pack to supply all four files.
+    /// Require exactly one direct child pack to supply all world generation files.
     pub fn load(
         content_root: &Path,
         registry: &BlockRegistry,
@@ -98,6 +107,7 @@ impl WorldGenConfig {
             .strata(file("rockstrata.json").strata()?)
             .layers(file("blocklayers.json").layers()?)
             .trees(file("trees.json").trees()?)
+            .vegetation(file("vegetation.json").vegetation()?)
             .build())
     }
 }
@@ -133,13 +143,14 @@ impl ConfigFile<'_> {
         Ok(value)
     }
 
-    /// Resolve a fully qualified code once, before any generation work.
-    fn block(&self, code: String) -> Result<BlockId, WorldGenError> {
+    /// Resolve all pack references through one lookup and retain their field paths.
+    fn block(&self, code: &str, path: &str) -> Result<BlockId, WorldGenError> {
         self.registry
-            .id(&code)
+            .id(code)
             .ok_or_else(|| WorldGenError::UnknownBlock {
                 file: self.file.clone(),
-                code,
+                path: path.to_owned(),
+                code: code.to_owned(),
             })
     }
 
@@ -180,7 +191,11 @@ mod tests {
     #[test]
     fn loads_valid_worldgen() {
         let fixture = Fixture::open("valid");
-        assert_eq!(fixture.check_references(), fixture.registry.len() - 1);
+        // The fixture has one eligible soil but no decorative species.
+        assert_eq!(
+            fixture.check_references(),
+            (fixture.registry.len() - 1, [0, 0, 0])
+        );
     }
 
     /// Check shipped worldgen references independently of unrelated building blocks.
@@ -188,13 +203,16 @@ mod tests {
     fn loads_base_worldgen() {
         let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
         let registry = Content::load(&root).unwrap().blocks;
-        // Worldgen references both forage blocks but never the ripe variant.
-        assert_eq!(Fixture { root, registry }.check_references(), 37);
+        // The 12 roots and 3 uppers add 15 IDs. Both fallbacks reuse roots.
+        assert_eq!(
+            Fixture { root, registry }.check_references(),
+            (52, [12, 3, 2])
+        );
     }
 
     impl Fixture {
         /// Share the exhaustive ID walk between the fixture and the real pack.
-        fn check_references(&self) -> usize {
+        fn check_references(&self) -> (usize, [usize; 3]) {
             let reg = &self.registry;
             let config = WorldGenConfig::load(&self.root, reg)
                 .expect("valid worldgen pack");
@@ -246,11 +264,32 @@ mod tests {
             for tree in config.trees.species {
                 ids.extend([tree.log, tree.leaves]);
             }
+            // Walk the resolved palettes, including implicit upper halves that
+            // are absent from vegetation.json and per-entry short forms.
+            let rules = config.vegetation;
+            ids.extend(rules.ground);
+            let mut roots = HashSet::new();
+            let (mut uppers, mut fallbacks) = (0, 0);
+            for plant in rules
+                .grass
+                .into_iter()
+                .map(|(plant, _)| plant)
+                .chain(rules.ferns.blocks.into_iter().map(|(plant, _)| plant))
+                .chain(rules.flowers.into_iter().map(|flower| flower.plant))
+            {
+                assert!(roots.insert(plant.block), "duplicate root {plant:?}");
+                assert_eq!(reg.def(plant.block).unwrap().upper, plant.upper);
+                ids.insert(plant.block);
+                ids.extend(plant.upper);
+                ids.extend(plant.fallback);
+                uppers += usize::from(plant.upper.is_some());
+                fallbacks += usize::from(plant.fallback.is_some());
+            }
             assert!(
                 ids.iter()
                     .all(|&id| id != BlockId::AIR && reg.def(id).is_some())
             );
-            ids.len()
+            (ids.len(), [roots.len(), uppers, fallbacks])
         }
     }
 

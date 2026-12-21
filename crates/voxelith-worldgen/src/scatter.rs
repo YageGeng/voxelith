@@ -2,39 +2,12 @@
 use std::ops::RangeInclusive;
 
 use glam::IVec2;
-use voxelith_core::{
-    BlockId, CELL_COUNT, CHUNK_SIZE, COLUMN_CELLS, LocalIndex, WORLD_HEIGHT,
-};
+use voxelith_core::{BlockId, CHUNK_SIZE, COLUMN_CELLS, LocalIndex};
 
 use crate::{
     BlockLayers, WorldSeed,
-    column::{ColumnPass, Surface},
+    column::{ColumnPass, Surface, SurfaceSite},
 };
-
-/// A surface cell with a valid placement height in the receiving column.
-struct ScatterSite<'a> {
-    surface: &'a Surface,
-    ground: usize,
-}
-
-impl ScatterSite<'_> {
-    /// Reject water, trees and earlier placements before scanning soil or canopy.
-    fn vacant(&self, cells: &[BlockId]) -> bool {
-        // Unallocated sky is air until a successful placement extends the column.
-        cells
-            .get(self.ground + COLUMN_CELLS)
-            .is_none_or(|id| *id == BlockId::AIR)
-    }
-
-    /// Write a vacant site, allocating sky only after all placement checks pass.
-    fn place(&self, cells: &mut Vec<BlockId>, block: BlockId) {
-        let target = self.ground + COLUMN_CELLS;
-        if target >= cells.len() {
-            cells.resize((target / CELL_COUNT + 1) * CELL_COUNT, BlockId::AIR);
-        }
-        *cells.get_mut(target).expect("in-world scatter site") = block;
-    }
-}
 
 impl ColumnPass<'_> {
     /// Each world-aligned square contributes at most one loose block.
@@ -103,19 +76,16 @@ impl ColumnPass<'_> {
         spacing: i32,
         jitter: [u32; 2],
         draw: u32,
-    ) -> impl Iterator<Item = (IVec2, ScatterSite<'a>, f64)> {
+    ) -> impl Iterator<Item = (IVec2, SurfaceSite<'a>, f64)> {
         let seed = self.world.rules().seed;
         self.jittered_sites(spacing, jitter)
             .filter_map(move |(p, index)| {
                 let surface =
                     surfaces.get(index).expect("local scatter candidate");
-                let y = surface.y;
-                if !(0..WORLD_HEIGHT - 1).contains(&y) {
-                    return None;
-                }
-                let ground = y.cast_unsigned() as usize * COLUMN_CELLS + index;
-                let roll = seed.unit(p.x.into(), y.into(), p.y.into(), draw);
-                Some((p, ScatterSite { surface, ground }, roll))
+                let site = SurfaceSite::new(surface, index)?;
+                let roll =
+                    seed.unit(p.x.into(), surface.y.into(), p.y.into(), draw);
+                Some((p, site, roll))
             })
     }
 
@@ -146,7 +116,8 @@ impl ColumnPass<'_> {
                 && Self::BLUEBERRY_FOREST.contains(&site.surface.forest)
                 && grass.values().any(|id| id == ground)
             {
-                site.place(cells, forage.blueberry);
+                // Scatter always occupies the first cell above its original support.
+                site.place_above(cells, 1, forage.blueberry);
             }
         }
         for (_, site, roll) in self.scatter_sites(
@@ -177,7 +148,7 @@ impl ColumnPass<'_> {
                     rules.trees.species.iter().any(|tree| tree.leaves == *id)
                 });
             if canopy {
-                site.place(cells, forage.bolete);
+                site.place_above(cells, 1, forage.bolete);
             }
         }
     }
@@ -222,7 +193,7 @@ impl ColumnPass<'_> {
             } else {
                 continue;
             };
-            site.place(cells, block);
+            site.place_above(cells, 1, block);
         }
     }
 }

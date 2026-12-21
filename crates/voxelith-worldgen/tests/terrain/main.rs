@@ -1,13 +1,17 @@
-use std::{path::Path, sync::OnceLock, thread};
+use std::{collections::HashMap, path::Path, sync::OnceLock, thread};
 
-use glam::IVec2;
+use glam::{IVec2, IVec3};
 use voxelith_core::{
     BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, ChunkStorage, Content,
-    LocalIndex, WORLD_HEIGHT,
+    LocalIndex, WORLD_HEIGHT, WorldBorder,
 };
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
-struct Terrain(WorldGenConfig);
+/// Keep the registry used to resolve IDs available for checking generated cells.
+struct Terrain {
+    registry: BlockRegistry,
+    config: WorldGenConfig,
+}
 
 impl Terrain {
     /// Load real material IDs so chunk assertions survive registry reordering.
@@ -15,7 +19,9 @@ impl Terrain {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
         // Use the same validated palette as the server generator.
         let registry = Content::load(root).expect("bundled registry").blocks;
-        Self(WorldGenConfig::load(root, &registry).expect("bundled terrain"))
+        let config =
+            WorldGenConfig::load(root, &registry).expect("bundled terrain");
+        Self { registry, config }
     }
 }
 
@@ -31,6 +37,146 @@ impl Column {
     }
 }
 
+/// Keep both vertical neighbours of each cross, even across chunk seams.
+struct PlantSurvey {
+    registry: BlockRegistry,
+    cells: HashMap<IVec3, [BlockId; 3]>,
+}
+
+impl PlantSurvey {
+    const SIDE: i32 = 6;
+
+    /// Inspect all layers of a contiguous square around the first land spawn.
+    fn sample() -> &'static Self {
+        static SAMPLE: OnceLock<PlantSurvey> = OnceLock::new();
+        SAMPLE.get_or_init(|| {
+            let Terrain { registry, config } = Terrain::load();
+            let world = Generator::new(1, WorldBorder::DEFAULT_RADIUS, config);
+            let spawn = world.spawn_point().floor().as_ivec3();
+            let origin = IVec2::new(spawn.x, spawn.z)
+                .div_euclid(IVec2::splat(CHUNK_SIZE))
+                - IVec2::splat(Self::SIDE / 2);
+            let plant = |id| {
+                let def = registry.def(id).expect("generated block");
+                def.shape.is_cross()
+            };
+            let mut cells = HashMap::new();
+            for cz in 0..Self::SIDE {
+                for cx in 0..Self::SIDE {
+                    let column = Column(
+                        world.generate_column(origin + IVec2::new(cx, cz)),
+                    );
+                    for (layer, chunk) in column.0.iter().enumerate() {
+                        if !chunk.palette().iter().copied().any(plant) {
+                            continue;
+                        }
+                        for (i, &id) in chunk.to_cells().iter().enumerate() {
+                            if !plant(id) {
+                                continue;
+                            }
+                            let (x, dy, z) = LocalIndex(i as u16).xyz();
+                            let y = layer as i32 * CHUNK_SIZE + i32::from(dy);
+                            let p = IVec3::new(
+                                cx * CHUNK_SIZE + i32::from(x),
+                                y,
+                                cz * CHUNK_SIZE + i32::from(z),
+                            );
+                            let neighbours = [y - 1, y, y + 1].map(|h| {
+                                if (0..WORLD_HEIGHT).contains(&h) {
+                                    column.at(x, h, z)
+                                } else {
+                                    BlockId::AIR
+                                }
+                            });
+                            cells.insert(p, neighbours);
+                        }
+                    }
+                }
+            }
+            Self { registry, cells }
+        })
+    }
+}
+
+/// A plant cannot replace earlier decoration or float above an invalid substrate.
+#[test]
+fn vegetation_only_on_ground_blocks() {
+    let survey = PlantSurvey::sample();
+    // Identify base soils independently of the configured ground whitelist.
+    let soils = [
+        "base:soil-low-grass",
+        "base:soil-medium-grass",
+        "base:soil-high-grass",
+    ]
+    .map(|code| survey.registry.id(code).unwrap());
+    assert!(!survey.cells.is_empty());
+    for (pos, &[below, id, _]) in &survey.cells {
+        let def = survey.registry.def(id).unwrap();
+        if let Some(lower) = def.lower {
+            assert_eq!(below, lower, "{pos}");
+        } else {
+            assert!(soils.contains(&below), "{} at {pos}", def.code);
+        }
+    }
+}
+
+/// Both directions of every generated pair must agree with the registry.
+#[test]
+fn two_block_plants_are_paired() {
+    let survey = PlantSurvey::sample();
+    let mut count = 0;
+    for (pos, &[below, id, above]) in &survey.cells {
+        let def = survey.registry.def(id).unwrap();
+        if let Some(upper) = def.upper {
+            assert_eq!(above, upper, "{} at {pos}", def.code);
+            count += 1;
+        }
+        if let Some(lower) = def.lower {
+            assert_eq!(below, lower, "{} at {pos}", def.code);
+        }
+    }
+    assert!(count > 0, "no two-block plants sampled");
+}
+
+/// Dandelions should have same-height cardinal neighbours far more often than chance.
+#[test]
+fn flowers_grow_in_patches() {
+    let survey = PlantSurvey::sample();
+    let flower = survey.registry.id("base:flower-dandelion").unwrap();
+    let (mut neighbours, mut flowers, mut vegetated) = (0, 0, 0);
+    let interior = 1..PlantSurvey::SIDE * CHUNK_SIZE - 1;
+    for (&p, &[_, id, _]) in &survey.cells {
+        // Exclude only the outer ring, keeping real neighbours across column edges.
+        if !interior.contains(&p.x)
+            || !interior.contains(&p.z)
+            || survey.registry.def(id).unwrap().lower.is_some()
+        {
+            continue;
+        }
+        vegetated += 1;
+        if id == flower {
+            flowers += 1;
+            if [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z].iter().any(
+                |d| {
+                    survey
+                        .cells
+                        .get(&(p + *d))
+                        .is_some_and(|cell| cell[1] == flower)
+                },
+            ) {
+                neighbours += 1;
+            }
+        }
+    }
+    assert!(flowers >= 100, "only {flowers} dandelions");
+    let ratio = f64::from(neighbours) / f64::from(flowers);
+    let share = f64::from(flowers) / f64::from(vegetated);
+    eprintln!(
+        "Dandelion neighbours: {neighbours}/{flowers} = {ratio:.6}, share: {flowers}/{vegetated} = {share:.6}"
+    );
+    assert!(ratio >= 3.0 * share, "{ratio} vs. {share}");
+}
+
 /// Independent caches and reversed generation order must give identical bytes.
 #[test]
 fn deterministic_columns() {
@@ -43,13 +189,15 @@ fn deterministic_columns() {
                 [0, 1].map(|_| (random.draw() % 1_800_000) as i32 - 900_000),
             )
         })
+        // Seed -123 spawns on land in this column. Distant samples can be ocean.
+        .chain([IVec2::X])
         .collect();
     thread::scope(|s| {
         let run = |reverse: bool| {
             let world = Generator::new(
                 -123,
                 voxelith_core::WorldBorder::DEFAULT_RADIUS,
-                terrain.0.clone(),
+                terrain.config.clone(),
             );
             let mut order = positions.clone();
             if reverse {
@@ -64,7 +212,17 @@ fn deterministic_columns() {
         };
         let a = s.spawn(move || run(false));
         let b = s.spawn(move || run(true));
-        assert!(a.join().unwrap() == b.join().unwrap());
+        let columns = a.join().unwrap();
+        assert!(columns == b.join().unwrap());
+        // Ensure the order comparison exercises the final vegetation pass.
+        assert!(
+            columns
+                .iter()
+                .flatten()
+                .flat_map(ChunkStorage::palette)
+                .any(|&id| terrain.registry.def(id).unwrap().shape.is_cross()),
+            "no plants in the compared columns"
+        );
     });
 }
 
@@ -74,7 +232,7 @@ fn below_sea_level_air_becomes_water() {
     let world = Generator::new(
         12,
         voxelith_core::WorldBorder::DEFAULT_RADIUS,
-        Terrain::load().0,
+        Terrain::load().config,
     );
     for p in [IVec2::ZERO, IVec2::new(-17, 23), IVec2::splat(1234)] {
         let col = Column(world.generate_column(p));
@@ -92,15 +250,13 @@ fn below_sea_level_air_becomes_water() {
 #[test]
 fn surface_height_matches_generated_column() {
     let terrain = Terrain::load();
-    let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-        .unwrap()
-        .blocks;
+    let registry = &terrain.registry;
     // Non-solid forage and loose items never contribute to the terrain height.
-    let trees: Vec<_> = terrain.0.tree_blocks().collect();
+    let trees: Vec<_> = terrain.config.tree_blocks().collect();
     let world = Generator::new(
         19,
         voxelith_core::WorldBorder::DEFAULT_RADIUS,
-        terrain.0.clone(),
+        terrain.config,
     );
     for p in [IVec2::new(-1, -16), IVec2::splat(17), IVec2::new(1, -938)] {
         let col = Column(world.generate_column(p));
@@ -131,7 +287,7 @@ fn surface_height_matches_generated_column() {
 /// Clip partial columns at both walls and reject distant chunks before scaling.
 #[test]
 fn outside_border_is_air() {
-    let world = Generator::new(0, 12, Terrain::load().0);
+    let world = Generator::new(0, 12, Terrain::load().config);
     for p in [IVec2::X, IVec2::splat(-2), IVec2::splat(i32::MAX)] {
         assert!(
             world
@@ -163,7 +319,7 @@ impl Survey {
             let terrain = Terrain::load();
             thread::scope(|scope| {
                 let runs = [1, 2, 3, 4].map(|seed| {
-                    let config = terrain.0.clone();
+                    let config = terrain.config.clone();
                     scope.spawn(move || {
                         Self::measure(&Generator::new(
                             seed,
@@ -233,15 +389,13 @@ fn plains_are_common_and_flat() {
 #[test]
 fn spawn_on_land_above_sea() {
     let terrain = Terrain::load();
-    let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-        .unwrap()
-        .blocks;
+    let registry = &terrain.registry;
     let fresh = registry.id("base:water-fresh").unwrap();
     let salt = registry.id("base:water-salt").unwrap();
     let world = Generator::new(
         1,
         voxelith_core::WorldBorder::DEFAULT_RADIUS,
-        terrain.0.clone(),
+        terrain.config.clone(),
     );
     let feet = world.spawn_point();
     let p = feet.floor().as_ivec3();
@@ -259,7 +413,12 @@ fn spawn_on_land_above_sea() {
         ![BlockId::AIR, fresh, salt, registry.id("base:ice").unwrap()]
             .contains(&ground)
     );
-    assert!(!terrain.0.tree_blocks().any(|(_, leaves)| leaves == ground));
+    assert!(
+        !terrain
+            .config
+            .tree_blocks()
+            .any(|(_, leaves)| leaves == ground)
+    );
 }
 
 /// Cold and warm terrain caches must pick the same first viable candidate.
@@ -269,12 +428,12 @@ fn spawn_is_deterministic() {
     let a = Generator::new(
         7,
         voxelith_core::WorldBorder::DEFAULT_RADIUS,
-        terrain.0.clone(),
+        terrain.config.clone(),
     );
     let b = Generator::new(
         7,
         voxelith_core::WorldBorder::DEFAULT_RADIUS,
-        terrain.0,
+        terrain.config,
     );
     let first = a.spawn_point();
     assert_eq!(first, a.spawn_point());

@@ -51,6 +51,14 @@ impl CellBounds {
 }
 
 impl Aabb {
+    /// Move both corners by the same world-space offset without resizing the box.
+    pub fn translated(self, offset: DVec3) -> Self {
+        Self {
+            min: self.min + offset,
+            max: self.max + offset,
+        }
+    }
+
     /// Require positive overlap on all three axes so contact alone is safe.
     pub fn intersects(&self, boxes: impl Fn(BlockPos, &mut Vec<Aabb>)) -> bool {
         CellBounds::from(self).any(&boxes, &mut Vec::new(), |other| {
@@ -143,6 +151,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Translate both corners by the same signed offset, preserving the extents.
+    #[test]
+    fn translation_moves_both_corners() {
+        let bounds = Aabb {
+            min: dvec3(-1., 2., 3.),
+            max: dvec3(1., 3., 4.),
+        };
+        let moved = bounds.translated(dvec3(0.25, 1., -0.5));
+        assert_eq!(moved.min, dvec3(-0.75, 3., 2.5));
+        assert_eq!(moved.max, dvec3(1.25, 4., 3.5));
     }
 
     /// Stop at the slab top even when the feet already share its cell.

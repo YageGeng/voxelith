@@ -6,8 +6,8 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos, ChunkPos, ChunkStorage};
-use voxelith_light::{BlockSource, LightChanges, WorldLight};
+use voxelith_core::{BlockId, BlockPos, ChunkPos, ChunkStorage, LocalIndex};
+use voxelith_light::{BlockSource, LightChanges, LightTables, WorldLight};
 
 use crate::{
     ClientContent,
@@ -86,6 +86,8 @@ impl LightJob {
 pub struct ClientLight {
     // One world tracks both sky and block levels for the pending column queue.
     pub(crate) levels: WorldLight,
+    // Only these blocks can change without affecting neighbour geometry or light.
+    local_masks: Box<[Option<u8>]>,
     #[builder(default)]
     ready: VecDeque<IVec2>,
     // Neighbours still hold light from these columns until a job withdraws it.
@@ -117,9 +119,27 @@ impl ClientLight {
         mut commands: Commands<'_, '_>,
         content: Res<'_, ClientContent>,
     ) {
+        let tables = LightTables::from(&content.0.blocks);
+        // Air has a default cube shape but no geometry. Even zero-opacity
+        // slabs can seal a face, so retain the engine's actual light mask.
+        let local_masks = content
+            .0
+            .blocks
+            .iter()
+            .zip(&tables.faces)
+            .map(|((id, def), &mask)| {
+                (id == BlockId::AIR
+                    || (def.light_opacity == 0
+                        && def.light_emission == 0
+                        && !def.shape.is_full()
+                        && !def.fluid))
+                    .then_some(mask)
+            })
+            .collect();
         commands.insert_resource(
             Self::builder()
-                .levels(WorldLight::new((&content.0.blocks).into()))
+                .levels(WorldLight::new(tables))
+                .local_masks(local_masks)
                 .build(),
         );
     }
@@ -182,10 +202,32 @@ impl ClientLight {
         true
     }
 
-    /// Retain the pre-write ID so the engine can remove old light paths.
-    pub(crate) fn record_edit(&mut self, pos: BlockPos, previous: BlockId) {
-        self.interrupt(pos.chunk().0.xz());
-        self.edits.push((pos, previous));
+    /// Record each changed light path, interrupting a nearby job at most once per batch.
+    pub(crate) fn record_edits(
+        &mut self,
+        chunk: ChunkPos,
+        changes: &[(LocalIndex, BlockId, BlockId)],
+        chunks: &ClientChunks,
+        dirty: &mut HashSet<ChunkPos>,
+    ) {
+        let mask = |id: BlockId| {
+            self.local_masks.get(usize::from(id.0)).copied().flatten()
+        };
+        let before = self.edits.len();
+        for &(index, previous, block) in changes {
+            // The mirror already queued the owner's mesh, including plant edits.
+            if let Some(old) = mask(previous)
+                && mask(block) == Some(old)
+            {
+                continue;
+            }
+            // AO can change even if the lighting engine reports no level changes.
+            dirty.extend(chunks.remesh_neighbours(chunk, index));
+            self.edits.push((chunk.block(index), previous));
+        }
+        if self.edits.len() != before {
+            self.interrupt(chunk.0.xz());
+        }
     }
 
     /// Cancel queued arrivals and withdraw light when the first layer departs.
@@ -206,6 +248,7 @@ impl ClientLight {
             detached,
             edits,
             job,
+            ..
         } = &mut *light;
         // Conflicting changes have already withdrawn the job, so its region is current.
         if let Some((region, changes)) =
@@ -216,11 +259,9 @@ impl ClientLight {
             updates.dirty.extend(changes.chunks);
         }
         if !edits.is_empty() {
-            let mut changes = levels.edit(edits, &*chunks);
-            // AO and geometry can change even if the opacity and light stay identical.
-            for (pos, _) in edits.drain(..) {
-                changes.chunks.extend(chunks.remesh_targets(pos));
-            }
+            // Geometry was invalidated in local coordinates by the committing batch.
+            let changes = levels.edit(edits, &*chunks);
+            edits.clear();
             updates.dirty.extend(changes.chunks);
         }
 
@@ -250,9 +291,7 @@ mod tests {
     use super::*;
     use crate::{render::MeshQueue, tests::Harness};
     use voxelith_core::{LocalIndex, RenderLayer};
-    use voxelith_protocol::{
-        BlockChanged, ChunkData, ChunkUnload, TerrainEvent,
-    };
+    use voxelith_protocol::{BlockChanged, ChunkUnload, TerrainEvent};
 
     impl ClientLight {
         /// Replace the running job with one that never finishes.
@@ -260,6 +299,99 @@ mod tests {
             let job = self.job.as_mut().expect("running job");
             job.task =
                 AsyncComputeTaskPool::get().spawn(std::future::pending());
+        }
+    }
+
+    /// Transparent plants invalidate only their own mesh, even at a loaded seam.
+    #[test]
+    fn plant_edits_skip_border_lighting_but_stone_still_relights() {
+        use crate::{ClientSet, weather::RainHeightmap};
+        use voxelith_protocol::BlockBatch;
+
+        let mut mirror = Harness::vegetation();
+        let own = ChunkPos(IVec3::ZERO);
+        let east = ChunkPos(IVec3::X);
+        let index = LocalIndex::new(31, 5, 7);
+        let pos = own.block(index);
+        let (grass, stone) = (BlockId(2), BlockId(3));
+        mirror.block(own, BlockId::AIR);
+        mirror.block(east, stone);
+        mirror.send_climate(own.0.xz());
+        mirror.settle();
+        // Observe edits before the lighting system drains them in this frame.
+        mirror.0.add_systems(
+            Update,
+            (move |light: Res<'_, ClientLight>,
+                   chunks: Res<'_, ClientChunks>| {
+                if chunks.0[&own].get(index) != stone {
+                    assert!(light.edits.is_empty());
+                }
+            })
+            .after(ClientSet::Mirror)
+            .before(ClientSet::Present),
+        );
+        for (event, height, neighbour) in [
+            (
+                TerrainEvent::Batch(BlockBatch {
+                    chunk: own,
+                    changes: vec![(index, grass.into())],
+                }),
+                5,
+                false,
+            ),
+            (
+                TerrainEvent::Edit(BlockChanged {
+                    pos,
+                    block: BlockId::AIR,
+                }),
+                -1,
+                false,
+            ),
+            (
+                TerrainEvent::Edit(BlockChanged { pos, block: stone }),
+                5,
+                true,
+            ),
+        ] {
+            mirror.0.world_mut().write_message(event);
+            mirror.0.update();
+            let world = mirror.0.world();
+            let queue = world.resource::<MeshQueue>();
+            assert_eq!(queue.job(own), Some((1, true)));
+            assert_eq!(queue.job(east).is_some(), neighbour);
+            assert_eq!(
+                world.resource::<RainHeightmap>().height(31, 7),
+                Some(height)
+            );
+            assert!(world.resource::<ClientLight>().idle());
+            assert_eq!(
+                world.resource::<ClientLight>().sample(pos) & 15,
+                if neighbour { 0 } else { 15 }
+            );
+            mirror.settle();
+            if !neighbour && height == 5 {
+                assert_ne!(mirror.leaf_color(own), [1.; 4]);
+            }
+        }
+    }
+
+    /// A partial, zero-opacity slab still blocks direct sky through its bottom.
+    #[test]
+    fn snow_bottom_seals_and_reopens_the_shaft_below() {
+        let mut mirror = Harness::vegetation();
+        let chunk = ChunkPos(IVec3::ZERO);
+        let pos = chunk.block(LocalIndex::new(3, 4, 5));
+        let below = BlockPos(pos.0 - IVec3::Y);
+        mirror.block(chunk, BlockId::AIR);
+        mirror.settle();
+        for (block, expected) in [(BlockId(1), 14), (BlockId::AIR, 15)] {
+            mirror
+                .0
+                .world_mut()
+                .write_message(TerrainEvent::Edit(BlockChanged { pos, block }));
+            mirror.0.update();
+            let light = mirror.0.world().resource::<ClientLight>();
+            assert_eq!(light.sample(below) & 15, expected);
         }
     }
 
@@ -281,13 +413,7 @@ mod tests {
         assert_eq!(world.resource::<ClientChunks>().0.len(), 11);
         assert!(world.resource::<MeshQueue>().idle());
         assert!(!world.resource::<ClientLight>().levels.is_lit(IVec2::ZERO));
-        mirror
-            .0
-            .world_mut()
-            .write_message(TerrainEvent::Data(ChunkData {
-                pos: missing,
-                storage: ChunkStorage::Uniform(BlockId::AIR).into(),
-            }));
+        mirror.send_layer(missing, ChunkStorage::Uniform(BlockId::AIR));
         mirror.light(IVec2::ZERO);
         let world = mirror.0.world();
         let queue = world.resource::<MeshQueue>();
@@ -367,13 +493,7 @@ mod tests {
         // Seal the center so that its only light crosses the eastern border.
         let roof = ChunkPos(IVec3::Y * 5);
         mirror.fill_air_except(roof);
-        mirror
-            .0
-            .world_mut()
-            .write_message(TerrainEvent::Data(ChunkData {
-                pos: roof,
-                storage: ChunkStorage::Uniform(BlockId(1)).into(),
-            }));
+        mirror.send_layer(roof, ChunkStorage::Uniform(BlockId(1)));
         mirror.settle();
         mirror.block(ChunkPos(IVec3::X), BlockId(1));
         mirror.0.update();
@@ -455,7 +575,7 @@ mod tests {
         mirror.0.world_mut().write_message(TerrainEvent::Batch(
             voxelith_protocol::BlockBatch {
                 chunk: own,
-                changes: vec![(LocalIndex::new(31, 5, 31), BlockId(2))],
+                changes: vec![(LocalIndex::new(31, 5, 31), BlockId(2).into())],
             },
         ));
         mirror.0.update();
@@ -476,22 +596,13 @@ mod tests {
         let mut mirror = Harness::new();
         let center = ChunkPos(IVec3::ZERO);
         mirror.fill_air_except(center);
-        mirror
-            .0
-            .world_mut()
-            .write_message(TerrainEvent::Data(ChunkData {
-                pos: center,
-                storage: ChunkStorage::Uniform(BlockId(1)).into(),
-            }));
+        mirror.send_layer(center, ChunkStorage::Uniform(BlockId(1)));
         mirror.settle();
         for _ in 0..2 {
-            mirror
-                .0
-                .world_mut()
-                .write_message(TerrainEvent::Data(ChunkData {
-                    pos: ChunkPos(IVec3::X),
-                    storage: ChunkStorage::Uniform(BlockId::AIR).into(),
-                }));
+            mirror.send_layer(
+                ChunkPos(IVec3::X),
+                ChunkStorage::Uniform(BlockId::AIR),
+            );
             mirror.0.update();
             let queue = mirror.0.world().resource::<MeshQueue>();
             assert!(queue.job(center).is_none());
@@ -507,23 +618,11 @@ mod tests {
         mirror.fill_air_except(center);
         let mut storage = ChunkStorage::Uniform(BlockId::AIR);
         storage.set(LocalIndex::new(31, 7, 9), BlockId(3));
-        mirror
-            .0
-            .world_mut()
-            .write_message(TerrainEvent::Data(ChunkData {
-                pos: center,
-                storage: storage.into(),
-            }));
+        mirror.send_layer(center, storage);
         mirror.settle();
         let east = ChunkPos(IVec3::X);
         mirror.fill_air_except(east);
-        mirror
-            .0
-            .world_mut()
-            .write_message(TerrainEvent::Data(ChunkData {
-                pos: east,
-                storage: ChunkStorage::Uniform(BlockId(3)).into(),
-            }));
+        mirror.send_layer(east, ChunkStorage::Uniform(BlockId(3)));
         mirror.light(IVec2::X);
         assert!(
             mirror

@@ -9,8 +9,8 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, GameTime};
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, Chunk, ChunkPos,
-    Content, ContentError, LocalIndex, WORLD_HEIGHT,
+    BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, CellState,
+    Chunk, ChunkPos, Content, ContentError, LocalIndex, WORLD_HEIGHT,
 };
 use voxelith_protocol::{BlockBatch, TerrainEvent};
 use voxelith_worldgen::{
@@ -33,10 +33,17 @@ pub(crate) struct Simulation {
     pub bush: BlueberryBush,
 }
 
-/// Retain the expected block separately from its replacement until publication.
+/// Compare both visible and buried state before publishing a worker's change.
+pub(crate) struct CellChange {
+    pub index: LocalIndex,
+    pub expected: CellState,
+    pub new: CellState,
+}
+
+/// Keep each layer's checked changes with the potentials that produced them.
 pub(crate) struct ColumnUpdate {
     pub potentials: Arc<ColumnEnvironment>,
-    changes: [Vec<(LocalIndex, BlockId, BlockId)>; CHUNK_LAYERS as usize],
+    changes: [Vec<CellChange>; CHUNK_LAYERS as usize],
 }
 
 impl Simulation {
@@ -106,7 +113,6 @@ impl Simulation {
                     (y % CHUNK_SIZE).cast_unsigned() as u8,
                 );
                 let chunk = layers[layer];
-                let old = chunk.get(index);
                 // Ignore expired history before deciding the first visible block.
                 let offsets = chunk
                     .env_offsets
@@ -116,25 +122,37 @@ impl Simulation {
                     .unwrap_or_default();
                 // Offsets above the current potential also yield zero layers or
                 // liquid water. Clamp the stored values only on successful apply.
-                let new = if snow && blocks.snow.contains(&old) {
-                    blocks.snow[usize::from(
-                        potentials.snow_layers(cell, offsets.snow),
-                    )]
-                } else if !snow && (old == blocks.water || old == blocks.ice) {
-                    if potentials.frozen(cell, offsets.ice) {
+                let (expected, new) = if snow {
+                    let old = chunk.cell(index);
+                    // The negotiated palette owns burial and thaw eligibility.
+                    let depth = potentials.snow_layers(cell, offsets.snow);
+                    let Some(new) = blocks.snow_cell(old, depth) else {
+                        continue;
+                    };
+                    (old, new)
+                } else {
+                    // Lake changes never carry a buried plant.
+                    let old = chunk.get(index);
+                    if old != blocks.water && old != blocks.ice {
+                        continue;
+                    }
+                    let new = if potentials.frozen(cell, offsets.ice) {
                         blocks.ice
                     } else {
                         blocks.water
-                    }
-                } else {
-                    continue;
+                    };
+                    (CellState::from(old), CellState::from(new))
                 };
-                if new != old {
-                    changes[layer].push((index, old, new));
+                if new != expected {
+                    changes[layer].push(CellChange {
+                        index,
+                        expected,
+                        new,
+                    });
                 }
             }
         }
-        // Include covered bushes in the same checked batch as surface overlays.
+        // Include roofed bushes at any height in the same checked batch.
         let date = time.date(&self.calendar);
         for (chunk, changes) in layers.into_iter().zip(&mut changes) {
             self.bush.collect_changes(
@@ -161,7 +179,7 @@ impl ColumnUpdate {
         &self,
         layer: usize,
         chunk: &mut Chunk,
-    ) -> Vec<(LocalIndex, BlockId)> {
+    ) -> Vec<(LocalIndex, CellState)> {
         if !chunk.env_offsets.is_empty() {
             Arc::make_mut(&mut chunk.env_offsets).retain(|index, offset| {
                 let cell = index.column();
@@ -177,11 +195,11 @@ impl ColumnUpdate {
             });
         }
         let mut applied = Vec::new();
-        for &(index, expected, new) in &self.changes[layer] {
-            // Even a different allowed block (e.g. freshly exposed air) is stale.
-            if chunk.get(index) == expected {
-                chunk.set_environment(index, new);
-                applied.push((index, new));
+        for change in &self.changes[layer] {
+            // A same-block edit can remove a buried plant while the job runs.
+            if chunk.cell(change.index) == change.expected {
+                chunk.set_cell_environment(change.index, change.new);
+                applied.push((change.index, change.new));
             }
         }
         applied
@@ -262,7 +280,8 @@ impl Environment {
         let blocks = &self.simulation.model.blocks;
         let ice = current == blocks.ice;
         let index = pos.local();
-        if (ice || blocks.snow.contains(&current))
+        let snow = blocks.is_snow_layer(current);
+        if (ice || snow)
             && let Some(env) = self.cache.get(&pos.chunk().0.xz())
         {
             let cell = index.column();
@@ -288,7 +307,14 @@ impl Environment {
                 }
             }
         }
-        if ice { blocks.water } else { BlockId::AIR }
+        if ice {
+            blocks.water
+        } else if snow {
+            // Revealing the plant also clears its entry in the buried plant table.
+            chunk.buried.get(&index).copied().unwrap_or(BlockId::AIR)
+        } else {
+            BlockId::AIR
+        }
     }
 
     /// Recompute a running snapshot if an edit changed support or exposure elsewhere.
@@ -327,6 +353,8 @@ impl Environment {
             let snapshot = layers.map(|chunk| {
                 Chunk::builder()
                     .storage(Arc::clone(&chunk.storage))
+                    // Thaw and depth changes need this snapshot's buried plants.
+                    .buried(Arc::clone(&chunk.buried))
                     .env_offsets(Arc::clone(&chunk.env_offsets))
                     .harvested(chunk.harvested.clone())
                     .build()
@@ -349,6 +377,8 @@ impl Environment {
     ) {
         env.schedule(clock.time(), &terrain.chunks);
         let Self { running, cache, .. } = &mut *env;
+        // Reuse a compact list of accepted indices across all layers this tick.
+        let mut settle = Vec::new();
         running.retain(|&column, task| {
             let Some(update) = check_ready(task) else {
                 return true;
@@ -362,18 +392,20 @@ impl Environment {
                     continue;
                 }
                 // Publish first, because settling can edit the same cells again.
+                // Move the full batch to the event and retain only its indices.
+                settle.extend(changes.iter().map(|&(index, _)| index));
                 Interest::broadcast(
                     &terrain.clients,
                     &mut terrain.events,
                     pos,
                     TerrainEvent::Batch(BlockBatch {
                         chunk: pos,
-                        changes: changes.clone(),
+                        changes,
                     }),
                 );
-                // Only accepted deltas can disturb support, including in the next layer.
-                for (index, block) in changes {
-                    terrain.settle_above(pos.block(index), block);
+                // Earlier settlements may already have changed the accepted cells.
+                for index in settle.drain(..) {
+                    terrain.settle_above(pos.block(index));
                 }
             }
             cache.insert(column, update.potentials);
@@ -636,6 +668,16 @@ mod tests {
         let b = LocalIndex(1);
         let c = LocalIndex(2);
         let d = LocalIndex(3);
+        // Mining an upper half removes only the buried plant below.
+        let buried = LocalIndex(4);
+        let snow = worker.model.blocks.snow[1];
+        h.layers[5].set_cell_environment(
+            buried,
+            CellState {
+                block: snow,
+                buried: Some(h.registry.id("base:grass-double-lower").unwrap()),
+            },
+        );
         h.layers[5].set_environment(b, worker.model.blocks.snow[1]);
         h.layers[5].set_environment(d, worker.model.blocks.water);
         let update = worker.compute(
@@ -643,21 +685,29 @@ mod tests {
             h.layers.each_ref(),
             GameTime { total_hours: 2700. },
         );
-        for index in [a, b, c, d] {
-            assert!(update.changes[5].iter().any(|&(i, _, _)| i == index));
+        for index in [a, b, c, d, buried] {
+            assert!(
+                update.changes[5].iter().any(|change| change.index == index)
+            );
         }
         let planks = h.registry.id("base:planks").unwrap();
         let chunk = &mut h.layers[5];
         chunk.set_edited(a, planks);
         chunk.set_edited(b, BlockId::AIR);
         chunk.set_edited(d, planks);
+        chunk.set_edited(buried, snow);
         let applied = update.apply(5, chunk);
         assert_eq!(
             (chunk.get(a), chunk.get(b), chunk.get(d)),
             (planks, BlockId::AIR, planks)
         );
         assert_ne!(chunk.get(c), BlockId::AIR);
-        assert!(applied.iter().all(|&(i, _)| ![a, b, d].contains(&i)));
+        assert_eq!(chunk.cell(buried), snow.into());
+        assert!(
+            applied
+                .iter()
+                .all(|&(i, _)| ![a, b, d, buried].contains(&i))
+        );
         assert!(chunk.dirty);
     }
 }

@@ -40,6 +40,55 @@ impl Surface {
     }
 }
 
+/// Scatter and vegetation share the same vertical addressing and lazy sky allocation.
+pub(super) struct SurfaceSite<'a> {
+    pub(super) surface: &'a Surface,
+    pub(super) ground: usize,
+}
+
+impl<'a> SurfaceSite<'a> {
+    /// Exclude missing surfaces and the ceiling before computing a dense index.
+    pub(super) fn new(surface: &'a Surface, index: usize) -> Option<Self> {
+        (0..WORLD_HEIGHT - 1).contains(&surface.y).then(|| Self {
+            surface,
+            ground: surface.y.cast_unsigned() as usize * COLUMN_CELLS + index,
+        })
+    }
+
+    /// Reject water, trees and earlier placements before scanning soil or canopy.
+    pub(super) fn vacant(&self, cells: &[BlockId]) -> bool {
+        // Unallocated sky is air until a successful placement extends the column.
+        cells
+            .get(self.ground + COLUMN_CELLS)
+            .is_none_or(|id| *id == BlockId::AIR)
+    }
+
+    /// Place into a free cell above this surface without moving the ground index.
+    pub(super) fn place_above(
+        &self,
+        cells: &mut Vec<BlockId>,
+        height: usize,
+        block: BlockId,
+    ) -> bool {
+        // Check the real height before extending the column across a chunk seam.
+        let remaining =
+            (WORLD_HEIGHT - self.surface.y).cast_unsigned() as usize;
+        if !(1..remaining).contains(&height) {
+            return false;
+        }
+        let target = self.ground + height * COLUMN_CELLS;
+        if target >= cells.len() {
+            cells.resize((target / CELL_COUNT + 1) * CELL_COUNT, BlockId::AIR);
+        }
+        let cell = cells.get_mut(target).expect("in-world surface site");
+        if *cell != BlockId::AIR {
+            return false;
+        }
+        *cell = block;
+        true
+    }
+}
+
 /// Borrow generator inputs and pin the padded maps throughout one column operation.
 pub(crate) struct ColumnPass<'a> {
     pub(crate) world: &'a Generator,
@@ -252,6 +301,8 @@ impl<'a> ColumnPass<'a> {
         self.plant(&mut cells);
         // Recheck real air after flooding and tree overhangs have been resolved.
         self.scatter(&terrain.surfaces, &mut cells);
+        // Fill only the gaps left by trees, loose items, bushes and mushrooms.
+        self.vegetate(&terrain.surfaces, &mut cells);
         let (chunks, _) = cells.as_chunks::<CELL_COUNT>();
         std::array::from_fn(|i| {
             chunks.get(i).map_or(
@@ -345,6 +396,8 @@ mod tests {
         let mut grove = Grove::load();
         // Isolate loose items so plants cannot change the reference diff.
         grove.config.layers.forage = None;
+        // Otherwise a removed stone can expose one or two plant cells in the reference.
+        grove.config.vegetation.ground.clear();
         let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
             .unwrap()
             .blocks;
@@ -421,6 +474,8 @@ mod tests {
     #[test]
     fn bushes_and_mushrooms_deterministic_and_placed() {
         let mut grove = Grove::load();
+        // Keep the reference air above grass soil when forage is switched off.
+        grove.config.vegetation.ground.clear();
         let forage = grove.config.layers.forage.unwrap();
         // The ground is the last row of a chunk. Both plants and the entire
         // canopy check belong to the next chunk, even if it began as sky.
@@ -548,6 +603,8 @@ mod tests {
         // Isolate the tree rasterizer so the reference can still check every air cell.
         grove.config.layers.scatter = None;
         grove.config.layers.forage = None;
+        // The tree-only reference has no ground cover beneath the crowns.
+        grove.config.vegetation.ground.clear();
         for seed in 0..32 {
             let world = grove.world(seed);
             let mut roots = grove.roots(&world);
@@ -730,6 +787,8 @@ mod tests {
     #[test]
     fn spawn_body_is_clear() {
         let mut grove = Grove::load();
+        // Keep the foot cell empty so the leaf alone must reject the head-only case.
+        grove.config.vegetation.ground.clear();
         grove.config.trees.spacing = 1;
         grove.surface.forest = 0.0;
         let trees = &mut grove.config.trees.species;

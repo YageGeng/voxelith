@@ -9,7 +9,7 @@ use typed_builder::TypedBuilder;
 pub use voxelith_climate::WeatherSample;
 use voxelith_climate::{ClimateClock, GameTime};
 use voxelith_core::{
-    BlockPos, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, ChunkPos, ChunkStorage,
+    BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, ChunkPos,
     Colormap, ColormapId, SeasonTint, TintSample,
 };
 use voxelith_mesh::{ColumnTints, PackedTint};
@@ -141,7 +141,7 @@ pub(crate) struct ClientClimate {
     columns: HashMap<IVec2, ClimateColumn>,
     // Cloud workers must retain the same seeded fields beyond this frame.
     pub fields: Arc<ClimateClock>,
-    // Only layers with potentially tinted palettes need a map list.
+    // Only layers with potentially tinted blocks need a map list.
     #[builder(default)]
     layers: HashMap<ChunkPos, Vec<ColormapId>>,
     #[builder(default)]
@@ -180,26 +180,34 @@ impl ClientClimate {
         self.columns.remove(&column);
     }
 
-    /// A stale palette entry costs one spare grid and avoids scanning every cell.
-    pub fn track_layer(
+    /// Track the colormaps used by these block IDs and invalidate stale column tints.
+    pub fn track_layer<'a>(
         &mut self,
         pos: ChunkPos,
-        storage: Option<&ChunkStorage>,
+        ids: impl IntoIterator<Item = &'a BlockId>,
         registry: &BlockRegistry,
     ) {
-        let mut used: Vec<_> = storage
+        // Hundreds of buried plants usually share one map. Insert each map
+        // once in registry order so input order cannot invalidate the cache.
+        let mut used = Vec::new();
+        for map in ids
             .into_iter()
-            .flat_map(ChunkStorage::palette)
             .filter_map(|&id| registry.def(id)?.tint.map(|t| t.colormap))
-            .collect();
-        used.sort_unstable_by_key(|id| id.0);
-        used.dedup();
+        {
+            if let Err(index) =
+                used.binary_search_by_key(&map.0, |id: &ColormapId| id.0)
+            {
+                used.insert(index, map);
+            }
+        }
         if self.layers.get(&pos).map_or(&[][..], Vec::as_slice) == used {
             return;
         }
         if used.is_empty() {
             self.layers.remove(&pos);
         } else {
+            // Keep only the distinct IDs for the lifetime of this layer.
+            used.shrink_to_fit();
             self.layers.insert(pos, used);
         }
         // Drop obsolete grids immediately, including on a partial column unload.
@@ -348,8 +356,32 @@ mod tests {
     use std::path::Path;
     use voxelith_climate::{CalendarConfig, Latitude};
     use voxelith_core::Content;
-    use voxelith_core::{BlockId, LocalIndex};
-    use voxelith_protocol::{BlockChanged, ChunkData, TerrainEvent};
+    use voxelith_core::{ChunkStorage, LocalIndex};
+    use voxelith_protocol::{BlockChanged, TerrainEvent};
+
+    /// A meadow beneath snow needs one grass grid regardless of plant count.
+    #[test]
+    fn buried_meadow_keeps_only_distinct_maps() {
+        let registry =
+            &Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+                .unwrap()
+                .blocks;
+        let grass = registry.id("base:grass-medium").unwrap();
+        let snow = registry.id("base:snow-layer-1").unwrap();
+        let mut climate = ClientClimate::builder()
+            .fields(Arc::new(ClimateClock::new(17, default(), 40.)))
+            .build();
+        let pos = ChunkPos(IVec3::ZERO);
+        let ids = std::iter::once(&snow)
+            .chain(std::iter::repeat_n(&grass, COLUMN_CELLS));
+        climate.track_layer(pos, ids, registry);
+        let maps = &climate.layers[&pos];
+        assert_eq!(
+            maps,
+            &[registry.def(grass).unwrap().tint.unwrap().colormap]
+        );
+        assert_eq!(maps.capacity(), maps.len());
+    }
 
     /// Compare every cell across an equator with the unoptimized public sampler.
     #[test]
@@ -392,7 +424,8 @@ mod tests {
         storage.set(LocalIndex(0), oak);
         storage.set(LocalIndex(1), birch);
         storage.set(LocalIndex(2), water);
-        climate.track_layer(pos, Some(&storage), registry);
+        // This fixture has no snow, so the palette contains all color dependencies.
+        climate.track_layer(pos, storage.palette(), registry);
         let year = cfg.hours_per_year();
         let bucket = year / f64::from(CalendarConfig::BUCKETS_PER_YEAR);
         let mut previous = None;
@@ -465,10 +498,10 @@ mod tests {
             rainfall: Box::new([0; COLUMN_CELLS]),
         }));
         for pos in [pos, upper] {
-            world.write_message(TerrainEvent::Data(ChunkData {
+            world.write_message(Harness::layer(
                 pos,
-                storage: ChunkStorage::Uniform(BlockId::AIR).into(),
-            }));
+                ChunkStorage::Uniform(BlockId::AIR),
+            ));
         }
         let count = |app: &mut App| {
             app.update();

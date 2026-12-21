@@ -20,8 +20,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 10 adds chests and the drag, wheel and hover inventory actions.
-pub const PROTOCOL_VERSION: u32 = 10;
+/// Version 11 carries plants buried by snow in snapshots and seasonal batches.
+pub const PROTOCOL_VERSION: u32 = 11;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

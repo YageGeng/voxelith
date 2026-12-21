@@ -138,6 +138,9 @@ struct Block {
     item_texture: Option<String>,
     #[serde(default)]
     needs_support: bool,
+    // Only the lower half declares the pack-local code of its partner.
+    #[builder(default)]
+    upper: Option<String>,
     #[serde(default)]
     container: bool,
     #[serde(default)]
@@ -350,8 +353,65 @@ struct ContentLoader {
     blocks: Vec<PendingBlock>,
 }
 
+/// A pack-local declaration waiting for both halves to acquire their runtime IDs.
+struct PendingPair {
+    file: PathBuf,
+    lower: String,
+    upper: String,
+}
+
+impl PendingPair {
+    /// Link both directions only after validating the target and its exclusive owner.
+    fn resolve(&self, blocks: &mut BlockRegistry) -> Result<(), ContentError> {
+        // Include both codes even when the lower half's file name differs from its code.
+        let invalid = |reason: &str| {
+            ContentError::invalid(
+                &self.file,
+                "upper",
+                format!("{} references {}: {reason}", self.lower, self.upper),
+            )
+        };
+        let lower_id = blocks.id(&self.lower).expect("registered lower half");
+        let upper_id = blocks
+            .id(&self.upper)
+            .ok_or_else(|| invalid("unknown upper block"))?;
+        // Registered IDs are in range, so only a self-reference can alias here.
+        let [lower, upper] = blocks
+            .defs
+            .get_disjoint_mut([
+                usize::from(lower_id.0),
+                usize::from(upper_id.0),
+            ])
+            .map_err(|_overlap| {
+                invalid("a block cannot be its own upper half")
+            })?;
+        if !upper.shape.is_cross() {
+            return Err(invalid("upper block must have a cross shape"));
+        }
+        // Only upper halves must follow a partner when its support disappears.
+        if !upper.needs_support {
+            return Err(invalid("upper block must set needs_support to true"));
+        }
+        if upper.lower.is_some() {
+            return Err(invalid("upper block already has a lower half"));
+        }
+        // Whichever declaration arrives second would give one block both roles.
+        if lower.lower.is_some() || upper.upper.is_some() {
+            return Err(invalid(
+                "a block cannot be both an upper and a lower half",
+            ));
+        }
+        lower.upper = Some(upper_id);
+        upper.lower = Some(lower_id);
+        // Negotiated registries may later omit the lower ID but retain this half.
+        upper.is_upper = true;
+        Ok(())
+    }
+}
+
 /// Borrow the source and pack namespace while resolving a single definition.
 struct BlockFile<'a> {
+    // A file reads shared colormaps and returns its own deferred references.
     loader: &'a ContentLoader,
     pack: &'a PackLoader,
     file: &'a Path,
@@ -520,6 +580,17 @@ impl Content {
         for pack in &packs {
             content.load_blocks(pack)?;
         }
+        // Preserve file order for duplicate-owner errors before sorting by code.
+        let mut pairs = Vec::new();
+        for block in &mut content.blocks {
+            if let Some(upper) = block.upper.take() {
+                pairs.push(PendingPair {
+                    file: block.file.clone(),
+                    lower: block.def.code.clone(),
+                    upper,
+                });
+            }
+        }
         // Register every item before resolving cross-pack drops or recipe keys.
         content.blocks.sort_by(|a, b| a.def.code.cmp(&b.def.code));
         let items = content.load_items(&packs)?;
@@ -528,7 +599,11 @@ impl Content {
             .into_iter()
             .map(|block| block.resolve(&items))
             .collect::<Result<_, _>>()?;
-        let blocks = BlockRegistry::from_ordered(defs, content.colormaps)?;
+        // Validate each link in declaration order once all sorted IDs are final.
+        let mut blocks = BlockRegistry::from_ordered(defs, content.colormaps)?;
+        for pair in pairs {
+            pair.resolve(&mut blocks)?;
+        }
         let recipes = RecipeBook::load(&packs, &items)?;
         Ok(Self {
             blocks,
@@ -712,10 +787,18 @@ impl BlockFile<'_> {
         Ok(textures)
     }
 
-    /// Publish a definition only when all its file-local references are valid.
-    fn resolve(&self) -> Result<PendingBlock, ContentError> {
+    /// Resolve file-local fields and retain deferred references with their source.
+    fn resolve(self) -> Result<PendingBlock, ContentError> {
         let mut block: Block = PackLoader::read_json(self.file)?;
         let code = format!("{}:{}", self.pack.id, block.code);
+        // A cross's offset box is only for picking, never for solid collision.
+        if block.solid && block.shape.shape.is_cross() {
+            return Err(ContentError::invalid(
+                self.file,
+                "solid",
+                format!("{code} must set solid to false for a cross shape"),
+            ));
+        }
         // Only omitted attenuation follows the shape and layer defaults.
         let light_opacity = block.light_opacity.map_or_else(
             || {
@@ -822,6 +905,8 @@ impl BlockFile<'_> {
         Ok(PendingBlock::builder()
             .def(def)
             .file(self.file.to_owned())
+            // Resolve the partner strictly within the declaring pack.
+            .upper(block.upper.map(|upper| format!("{}:{upper}", self.pack.id)))
             .drops(block.drops)
             .fuel_hours(block.fuel_hours)
             .build())

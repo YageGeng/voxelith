@@ -1,6 +1,7 @@
 # M2b 雪与冰设计
 
 状态：部分现行（2026-12-19） 存档格式 4、协议 v4 和 `EditAction::Break` 已被 [M3a 设计](2026-12-19-m3a-items-design.md) 取代。
+雪只落在空气格的规则已被[地表植被设计](2026-12-21-ground-vegetation-design.md)部分取代：可被压的植物与雪片共存。
 前置：[M2a 时间与天气](2026-12-19-m2a-time-weather-design.md)、[M1 地形](2026-12-18-m1-terrain-design.md)
 
 ## 1. 目标

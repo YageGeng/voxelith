@@ -95,8 +95,8 @@ fn client_message_reaches_server() {
         .resource_mut::<Messages<FromClient<Hello>>>();
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
-    // The greeting carries the version that both sides compare.
-    assert_eq!(hello.protocol_version, 10);
+    // The greeting now selects the terrain format that carries buried plants.
+    assert_eq!(hello.protocol_version, 11);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -447,6 +447,30 @@ fn player_geometry_uses_feet() {
     assert!(pose.eye().abs_diff_eq(DVec3::new(1., 3.62, 3.), 1e-6));
 }
 
+/// Duplicate plant indices must fail before a map can overwrite the first value.
+#[test]
+fn chunk_data_rejects_duplicate_buried_indices() {
+    use voxelith_core::{BlockId, ChunkPos, ChunkStorage, LocalIndex};
+
+    // Postcard encodes a map like a length-prefixed sequence of pairs. Construct
+    // the latter to preserve repeated keys that a BTreeMap cannot represent.
+    let encode = |second| {
+        let plants = [(LocalIndex(7), BlockId(2)), (second, BlockId(3))];
+        postcard::to_allocvec(&(
+            ChunkPos(IVec3::ZERO),
+            ChunkStorage::Uniform(BlockId(1)),
+            plants.as_slice(),
+        ))
+        .unwrap()
+    };
+    let valid = encode(LocalIndex(31));
+    let chunk = postcard::from_bytes::<ChunkData>(&valid).unwrap();
+    assert_eq!(chunk.buried.len(), 2);
+    assert_eq!(postcard::to_allocvec(&chunk).unwrap(), valid);
+    postcard::from_bytes::<ChunkData>(&encode(LocalIndex(7)))
+        .expect_err("two plants in the same cell");
+}
+
 /// Reject bad session rates and out-of-range cells before Bevy delivers messages.
 #[test]
 fn invalid_wire_values_fail_deserialization() {
@@ -472,7 +496,8 @@ fn invalid_wire_values_fail_deserialization() {
     ] {
         let batch = BlockBatch {
             chunk: ChunkPos(IVec3::ZERO),
-            changes: vec![(LocalIndex(raw), BlockId::AIR)],
+            // Keep testing the index boundary with a complete v11 cell.
+            changes: vec![(LocalIndex(raw), BlockId::AIR.into())],
         };
         let bytes = postcard::to_allocvec(&batch).unwrap();
         assert_eq!(postcard::from_bytes::<BlockBatch>(&bytes).is_ok(), valid);

@@ -2,7 +2,7 @@
 use glam::DVec3;
 use serde::Deserialize;
 
-use crate::{Aabb, BlockPos, Face, content::TextureName};
+use crate::{Aabb, BlockPos, Face, SplitMix64, content::TextureName};
 
 /// Integer sixteenths keep shared faces exact even near the world border.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,14 +29,6 @@ impl ShapeBox {
         }
     }
 
-    /// Bound every dimension before turning coordinates into bit offsets.
-    fn is_valid(&self) -> bool {
-        self.min
-            .into_iter()
-            .zip(self.max)
-            .all(|(lo, hi)| lo < hi && hi <= 16)
-    }
-
     /// Translate a local box directly into double-precision world coordinates.
     pub fn to_aabb(&self, pos: BlockPos) -> Aabb {
         let origin = pos.0.as_dvec3();
@@ -47,15 +39,33 @@ impl ShapeBox {
     }
 }
 
+impl TryFrom<[u8; 6]> for ShapeBox {
+    type Error = &'static str;
+
+    /// Validate cross selection bounds and ordinary box parts in the same units.
+    fn try_from(
+        [x0, y0, z0, x1, y1, z1]: [u8; 6],
+    ) -> Result<Self, Self::Error> {
+        let min = [x0, y0, z0];
+        let max = [x1, y1, z1];
+        if min.into_iter().zip(max).all(|(lo, hi)| lo < hi && hi <= 16) {
+            Ok(Self { min, max })
+        } else {
+            Err("requires 0 <= min < max <= 16 on every axis")
+        }
+    }
+}
+
 /// Keep the pack syntax separate so only a string can name a built-in shape.
 #[derive(Deserialize)]
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "cube or an object with shape.boxes containing six integers per box"
+    expecting = "cube, shape.cross with six integers, or shape.boxes with six integers per box"
 )]
 enum ShapeData {
     Name(String),
+    Cross { cross: [u8; 6] },
     Boxes { boxes: Vec<PartFile> },
 }
 
@@ -91,11 +101,14 @@ impl Default for ShapeFile {
     }
 }
 
-/// A union of boxes, canonicalized when no overrides need the original parts.
+/// Cell-local geometry shared by rendering, collision, picking and face culling.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum BlockShape {
     #[default]
     Cube,
+    /// The box controls picking independently of the two rendered planes.
+    /// Even full-cell bounds never turn a cross into a cube.
+    Cross(ShapeBox),
     Boxes(ValidatedBoxes),
 }
 
@@ -120,6 +133,15 @@ impl TryFrom<ShapeData> for ShapeFile {
             },
             ShapeData::Name(name) => {
                 return Err(format!("unknown shape {name}"));
+            },
+            ShapeData::Cross { cross } => {
+                // Crosses inherit one texture slot and never enter the occupancy grid.
+                let bounds = ShapeBox::try_from(cross)
+                    .map_err(|reason| format!("shape.cross {reason}"))?;
+                return Ok(Self {
+                    shape: BlockShape::Cross(bounds),
+                    ..Self::default()
+                });
             },
             ShapeData::Boxes { boxes } => boxes,
         };
@@ -149,16 +171,9 @@ impl TryFrom<ShapeData> for ShapeFile {
                 },
             };
             textures.push(texture);
-            let [x0, y0, z0, x1, y1, z1] = bounds;
-            let part = ShapeBox {
-                min: [x0, y0, z0],
-                max: [x1, y1, z1],
-            };
-            if !part.is_valid() {
-                return Err(format!(
-                    "shape.boxes[{i}] requires 0 <= min < max <= 16 on every axis"
-                ));
-            }
+            // Keep the original part index when shared bounds validation fails.
+            let part = ShapeBox::try_from(bounds)
+                .map_err(|reason| format!("shape.boxes[{i}] {reason}"))?;
             parts.push(part);
         }
         // One occupancy grid resolves both complete unions and all six boundary masks.
@@ -213,10 +228,29 @@ impl BlockShape {
     /// Exposed fluid geometry and eye immersion share this height.
     pub const FLUID_SURFACE: f32 = 14.0 / 16.0;
 
+    /// Identify crossed planes independently of the size of their selection box.
+    pub const fn is_cross(&self) -> bool {
+        matches!(self, Self::Cross(_))
+    }
+
+    /// Shift crosses by up to a quarter block per axis, keeping both halves aligned.
+    pub fn offset(&self, pos: BlockPos) -> DVec3 {
+        if !self.is_cross() {
+            return DVec3::ZERO;
+        }
+        // Preserve both signed bit patterns and omit height and world seed.
+        let x = u64::from(pos.0.x.cast_unsigned());
+        let z = u64::from(pos.0.z.cast_unsigned());
+        let bits = SplitMix64((x << 32) | z).draw();
+        let shift = |n: u64| ((n & 0xf) as f64 / 15.0 - 0.5) * 0.5;
+        DVec3::new(shift(bits), 0., shift(bits >> 4))
+    }
+
     /// Material boundaries can preserve the geometry of a full union.
     pub fn is_full(&self) -> bool {
         match self {
             Self::Cube => true,
+            Self::Cross(_) => false,
             Self::Boxes(parts) => parts.full,
         }
     }
@@ -224,7 +258,8 @@ impl BlockShape {
     /// Exclude decorative parts from both physics and picking, regardless of block solidity.
     pub fn collision_boxes(&self) -> impl Iterator<Item = &ShapeBox> {
         let skip = match self {
-            Self::Cube => 0,
+            // Picking needs the cross box even though non-solid plants skip physics.
+            Self::Cube | Self::Cross(_) => 0,
             Self::Boxes(parts) => parts.no_collision,
         };
         self.boxes()
@@ -233,18 +268,35 @@ impl BlockShape {
             .filter_map(move |(i, part)| (skip & (1 << i) == 0).then_some(part))
     }
 
+    /// Yield nonempty world-space selection boxes after applying the shape offset
+    /// and clipping to the owning cell. Rendering keeps the full offset.
+    pub fn selection_aabbs(&self, pos: BlockPos) -> impl Iterator<Item = Aabb> {
+        // Ray traversal only visits the owner while inside its half-open cell.
+        let origin = pos.0.as_dvec3();
+        let offset = self.offset(pos);
+        self.collision_boxes().filter_map(move |part| {
+            let mut bounds = part.to_aabb(pos).translated(offset);
+            bounds.min = bounds.min.max(origin);
+            bounds.max = bounds.max.min(origin + DVec3::ONE);
+            bounds.min.cmplt(bounds.max).all().then_some(bounds)
+        })
+    }
+
     /// Return the precomputed boundary mask in Face::ALL order.
     pub fn covered_faces(&self) -> u8 {
         match self {
             Self::Cube => 0b11_1111,
+            // Selection bounds cannot occlude a neighbouring face.
+            Self::Cross(_) => 0,
             Self::Boxes(parts) => parts.covered,
         }
     }
 
-    /// Borrow local geometry without allocating a box list for cubes.
+    /// Borrow local geometry without allocating a box list for single-box shapes.
     pub fn boxes(&self) -> &[ShapeBox] {
         match self {
             Self::Cube => &[ShapeBox::FULL],
+            Self::Cross(bounds) => std::slice::from_ref(bounds),
             Self::Boxes(parts) => &parts.parts,
         }
     }
@@ -271,6 +323,12 @@ mod tests {
             r#"{"boxes":[[0,0,0,16,8.5,16]]}"#,
             r#"{"boxes":[[0,0,0,16,8]]}"#,
             r#"{"boxes":[[0,0,0,16,16,16],[8,0,0,7,16,16]]}"#,
+            // A cross has exactly one valid box and no competing shape keys.
+            r#"{"cross":[0,0,0,16,0,16]}"#,
+            r#"{"cross":[0,0,8,16,16,7]}"#,
+            r#"{"cross":[0,0,0,17,16,16]}"#,
+            r#"{"cross":[0,0,0,16,16]}"#,
+            r#"{"cross":[0,0,0,16,16,16],"boxes":[]}"#,
             r#"[[[0,0,0,16,8,16]]]"#,
         ] {
             assert!(serde_json::from_str::<ShapeFile>(json).is_err(), "{json}");

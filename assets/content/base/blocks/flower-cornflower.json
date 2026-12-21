@@ -1,0 +1,13 @@
+{
+  "code": "flower-cornflower",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "solid": false,
+  "replaceable": true,
+  "needs_support": true,
+  "render": "cutout",
+  "light_opacity": 0,
+  "shape": {"cross": [4, 0, 4, 12, 12, 12]},
+  "textures": {"all": "block/flower_cornflower"}
+}

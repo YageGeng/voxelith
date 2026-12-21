@@ -762,7 +762,7 @@ mod tests {
             .map(|(i, code)| {
                 (
                     LocalIndex::new(3 + i as u8, 4, 5),
-                    content.blocks.id(&format!("base:{code}")).unwrap(),
+                    content.blocks.id(&format!("base:{code}")).unwrap().into(),
                 )
             })
             .collect();

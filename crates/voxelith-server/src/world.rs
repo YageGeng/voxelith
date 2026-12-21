@@ -9,8 +9,9 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_LAYERS, ChestSlots, Chunk, ChunkPos, Content,
-    FireContent, FireState,
+    BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
+    CellState, ChestSlots, Chunk, ChunkPos, Content, FireContent, FireState,
+    LocalIndex,
 };
 use voxelith_protocol::ColumnClimate;
 use voxelith_worldgen::ColumnEnvironment;
@@ -78,6 +79,11 @@ impl ChunkMap {
     /// Read a cell without assuming the requested layer has loaded.
     pub fn block(&self, pos: BlockPos) -> Option<BlockId> {
         Some(self.0.get(&pos.chunk())?.get(pos.local()))
+    }
+
+    /// Include a buried plant when checking support across resident layers.
+    pub fn cell(&self, pos: BlockPos) -> Option<CellState> {
+        Some(self.0.get(&pos.chunk())?.cell(pos.local()))
     }
 
     /// Edit a resident cell with all of its consequences, like a player would.
@@ -218,6 +224,40 @@ pub(crate) enum LoadedLayer {
 }
 
 impl LoadedLayer {
+    /// Reconcile the two touching rows of a saved layer and a generated one.
+    fn repair_plant_seam(&mut self, above: &mut Self, blocks: &BlockRegistry) {
+        // A missing layer tells us nothing about support. Retained snapshots
+        // belong to live terrain and cannot be overwritten by a loader job.
+        let (Self::Ready(below), Self::Ready(above)) = (self, above) else {
+            return;
+        };
+        for column in 0..COLUMN_CELLS {
+            let top = LocalIndex::from_column(column, (CHUNK_SIZE - 1) as u8);
+            let bottom = LocalIndex::from_column(column, 0);
+            let base = below.cell(top);
+            let tip = above.get(bottom);
+            // Check both original cells so mismatched species lose both halves.
+            if let Some(lower) = blocks.def(tip).and_then(|def| def.lower)
+                && base.block != lower
+                && base.buried != Some(lower)
+            {
+                above.set_edited(bottom, BlockId::AIR);
+            }
+            let plant = base.buried.unwrap_or(base.block);
+            if let Some(upper) = blocks.def(plant).and_then(|def| def.upper)
+                && tip != upper
+            {
+                // Rewriting snow clears its buried entry without removing snow.
+                let block = if base.buried.is_some() {
+                    base.block
+                } else {
+                    BlockId::AIR
+                };
+                below.set_edited(top, block);
+            }
+        }
+    }
+
     /// Borrow the terrain that a scan of the whole column can use.
     pub(crate) fn chunk(&self) -> Option<&Chunk> {
         match self {
@@ -349,9 +389,10 @@ impl ColumnJob {
             },
         });
         // Layers generate together, but a fully saved column needs none of them.
-        let mut terrain = layers
-            .iter()
-            .any(Option::is_none)
+        // Preserve provenance until pairs spanning old and new terrain are checked.
+        let generated = layers.each_ref().map(Option::is_none);
+        let mut terrain = generated
+            .contains(&true)
             .then(|| generator.generate_column(column))
             .into_iter()
             .flatten();
@@ -361,6 +402,15 @@ impl ColumnJob {
                 LoadedLayer::Ready(generated.expect("generated layer").into())
             })
         });
+        // Never scan uniform-source seams or the interiors of mixed layers.
+        for (i, [lower, upper]) in generated.array_windows().enumerate() {
+            if lower != upper {
+                let [below, above] = layers
+                    .get_disjoint_mut([i, i + 1])
+                    .expect("adjacent layers in the column");
+                below.repair_plant_seam(above, &registry.blocks);
+            }
+        }
         let mut changed = Vec::new();
         let potentials =
             simulation.materialize(&mut layers, column, time, &mut changed);
@@ -504,11 +554,117 @@ mod tests {
     use std::fs;
 
     use bevy::{ecs::system::RunSystemOnce, tasks::block_on};
-    use voxelith_core::BlockRegistry;
     use voxelith_protocol::LocalTransport;
 
     use super::*;
     use crate::{ServerConfig, WorldCreation};
+
+    /// A valid lower half may be visible or under snow, but never another species.
+    #[test]
+    fn plant_seam_respects_buried_partners_and_rejects_mismatches() {
+        let blocks =
+            Content::load(std::path::Path::new(BlockRegistry::BUNDLED_CONTENT))
+                .unwrap()
+                .blocks;
+        let lower = blocks.id("base:grass-double-lower").unwrap();
+        let upper = blocks.id("base:grass-double-upper").unwrap();
+        let other = blocks.id("base:fern-large-upper").unwrap();
+        let snow = blocks.id("base:snow-layer-2").unwrap();
+        let mut below = Chunk::uniform(BlockId::AIR);
+        let mut above = Chunk::uniform(BlockId::AIR);
+        let hidden = CellState {
+            block: snow,
+            buried: Some(lower),
+        };
+        for (x, base) in [(0, lower.into()), (1, hidden)] {
+            below.set_cell_environment(LocalIndex::new(x, 31, 0), base);
+            above.set_environment(LocalIndex::new(x, 0, 0), upper);
+        }
+        let mut low = LoadedLayer::Ready(below.clone());
+        let mut high = LoadedLayer::Ready(above.clone());
+        low.repair_plant_seam(&mut high, &blocks);
+        for (layer, original) in [(&low, &below), (&high, &above)] {
+            let chunk = layer.chunk().unwrap();
+            assert!(!chunk.dirty);
+            assert!(Arc::ptr_eq(&chunk.storage, &original.storage));
+            assert!(Arc::ptr_eq(&chunk.buried, &original.buried));
+        }
+        // A different upper is not a substitute. Remove both halves but keep snow.
+        above.set_environment(LocalIndex(1), other);
+        let mut high = LoadedLayer::Ready(above);
+        low.repair_plant_seam(&mut high, &blocks);
+        let (low, high) = (low.chunk().unwrap(), high.chunk().unwrap());
+        assert!(low.dirty && high.dirty);
+        assert_eq!(low.cell(LocalIndex::new(1, 31, 0)), snow.into());
+        assert_eq!(high.get(LocalIndex(1)), BlockId::AIR);
+        assert_eq!(high.get(LocalIndex(0)), upper);
+    }
+
+    /// Pin one old layer between two newly generated layers of empty sky.
+    #[test]
+    fn mixed_column_repairs_only_orphaned_halves_at_generated_seams() {
+        let dir = std::env::temp_dir()
+            .join(format!("voxelith-plant-seams-{}", std::process::id()));
+        fs::create_dir(&dir).expect("private world");
+        let (server, _client) = LocalTransport::pair();
+        let mut app = ServerConfig::builder()
+            .creation(Some(WorldCreation::for_directory(&dir, 0)))
+            .world_dir(dir.clone())
+            .content_root(BlockRegistry::BUNDLED_CONTENT.into())
+            .build()
+            .build_app(server)
+            .unwrap();
+        let world = app.world_mut();
+        let blocks = &world.resource::<Registry>().0.blocks;
+        let lower = blocks.id("base:grass-double-lower").unwrap();
+        let upper = blocks.id("base:grass-double-upper").unwrap();
+        let snow = blocks.id("base:snow-layer-2").unwrap();
+        let single = blocks.id("base:fern").unwrap();
+        let pin = ChunkPos(IVec3::Y * 9);
+        let bottom = LocalIndex::new(1, 0, 3);
+        let top = LocalIndex::new(2, 31, 3);
+        let buried = LocalIndex::new(3, 31, 3);
+        let fern = LocalIndex::new(4, 31, 3);
+        let interior = LocalIndex::new(5, 4, 3);
+        let mut old = Chunk::uniform(BlockId::AIR);
+        old.set_edited(bottom, upper);
+        old.set_edited(top, lower);
+        old.set_cell_environment(
+            buried,
+            CellState {
+                block: snow,
+                buried: Some(lower),
+            },
+        );
+        old.set_edited(fern, single);
+        // An interior half is outside the mixed seam, even if it too lacks a partner.
+        old.set_edited(interior, lower);
+        let time = world.resource::<WorldClock>().time();
+        world.resource_mut::<SaveQueue>().enqueue(pin, &old, time);
+        world
+            .run_system_once(move |mut requests: ColumnRequests<'_>| {
+                assert!(requests.request(pin));
+            })
+            .unwrap();
+        let task = world
+            .resource_mut::<ColumnLoader>()
+            .tasks
+            .remove(&IVec2::ZERO)
+            .unwrap();
+        let column = block_on(task);
+        let repaired = column.layers[9].chunk().unwrap();
+        assert_eq!(repaired.cell(bottom), BlockId::AIR.into());
+        assert_eq!(repaired.cell(top), BlockId::AIR.into());
+        assert_eq!(repaired.cell(buried), snow.into());
+        assert_eq!(repaired.cell(fern), single.into());
+        assert_eq!(repaired.cell(interior), lower.into());
+        // Check before publication can mark the layer pending for the old save.
+        assert!(repaired.dirty);
+        assert!(!column.layers[8].chunk().unwrap().dirty);
+        assert!(!column.layers[10].chunk().unwrap().dirty);
+        assert_eq!(old.cell(buried).buried, Some(lower));
+        fs::remove_dir_all(dir).expect("clean test world");
+    }
 
     /// With just one slot freed per tick, both disjoint head columns must start first.
     #[test]

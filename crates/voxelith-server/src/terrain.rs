@@ -1,7 +1,7 @@
 //! Commit terrain edits and settle attachments across vertical layer seams.
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
-use voxelith_core::{BlockDef, BlockId, BlockPos};
+use voxelith_core::{BlockDef, BlockId, BlockPos, CellState};
 use voxelith_protocol::{BlockChanged, TerrainEvent};
 
 use crate::{ChunkMap, DropSpawn, Interest, fire::Fires, world::Registry};
@@ -22,6 +22,11 @@ impl TerrainWriter<'_, '_> {
     /// Look up a neighbor without assuming that adjacent layers loaded successfully.
     pub(crate) fn block(&self, pos: BlockPos) -> Option<BlockId> {
         self.chunks.block(pos)
+    }
+
+    /// Read visible and buried support from the layer that owns this cell.
+    pub(crate) fn cell(&self, pos: BlockPos) -> Option<CellState> {
+        self.chunks.cell(pos)
     }
 
     /// Serve callers outside the schedule through the same path as player edits.
@@ -77,34 +82,71 @@ impl TerrainWriter<'_, '_> {
         block: BlockId,
     ) {
         self.fires.index(pos, old, block, &mut self.commands);
-        self.settle_above(pos, block);
+        // Only a replaced upper half can remove its matching partner below.
+        let below = BlockPos(pos.0 - IVec3::Y);
+        // Keep definitions borrowed from the world across recursive terrain writes.
+        let registry = Res::clone(&self.registry);
+        let blocks = &registry.0.blocks;
+        if old != block
+            && let Some(lower) = blocks.def(old).and_then(|def| def.lower)
+            && let Some(cell) = self.cell(below)
+        {
+            if cell.block == lower {
+                // A paired lower half detaches just like an unsupported upper half.
+                self.detach(
+                    below,
+                    blocks.def(lower).expect("paired lower half"),
+                );
+            } else if cell.buried == Some(lower) {
+                // An ordinary same-block edit clears the plant but keeps the snow.
+                self.write(below, cell.block);
+            }
+        }
+        self.settle_above(pos);
     }
 
-    /// Seasonal writes can remove support but never replace fire blocks directly.
-    pub(crate) fn settle_above(&mut self, pos: BlockPos, block: BlockId) {
+    /// Check attachments against the live cell after an edit or seasonal change.
+    pub(crate) fn settle_above(&mut self, pos: BlockPos) {
         let above = BlockPos(pos.0 + IVec3::Y);
-        let Some(def) = self
-            .block(above)
-            .and_then(|id| self.registry.0.blocks.def(id))
-        else {
+        let Some(cell) = self.cell(above) else {
             return;
         };
-        if !def.needs_support
-            || self
-                .registry
-                .0
-                .blocks
-                .def(block)
-                .is_some_and(BlockDef::supports)
-        {
+        // Most seasonal changes have empty sky above. Avoid another chunk
+        // and buried-table lookup unless there could be an attachment.
+        if cell.block == BlockId::AIR && cell.buried.is_none() {
             return;
         }
-        // Passive removal pays the block's own table even if the miner is creative.
-        self.drops.spill(above, def, false);
-        if let Some(chunk) = self.chunks.0.get_mut(&above.chunk()) {
-            chunk.harvested.remove(&above.local());
+        let registry = Res::clone(&self.registry);
+        let blocks = &registry.0.blocks;
+        // Keep both kinds of attachment until the layer below is known.
+        let below = self.cell(pos);
+        let supported =
+            |id| below.is_none_or(|cell| blocks.supports_above(cell, id));
+        // Snow itself needs no attachment. Rewriting it drops only the hidden
+        // plant and continues settlement through any exposed upper half.
+        if let Some(plant) = cell.buried
+            && !supported(plant)
+        {
+            self.write(above, cell.block);
+            return;
         }
-        self.write(above, BlockId::AIR);
+        // A plant's upper half needs its own lower half, even under snow.
+        if let Some(def) = blocks.def(cell.block)
+            && def.needs_support
+            && !supported(cell.block)
+        {
+            self.detach(above, def);
+        }
+    }
+
+    /// Spill a detached block's rewards and clear its harvest history before removal.
+    fn detach(&mut self, pos: BlockPos, def: &BlockDef) {
+        // Passive removal pays the block's own table even if the miner is creative.
+        self.drops.spill(pos, def, false);
+        if let Some(chunk) = self.chunks.0.get_mut(&pos.chunk()) {
+            chunk.harvested.remove(&pos.local());
+        }
+        self.write(pos, BlockId::AIR);
     }
 }
 

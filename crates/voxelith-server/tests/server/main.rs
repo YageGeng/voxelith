@@ -22,5 +22,7 @@ mod movement;
 mod persistence;
 mod session;
 mod streaming;
+// Exercise plant support and paired edits through the local transport.
+mod vegetation;
 // Exercise survival over the real local transport.
 mod vitals;

@@ -6,7 +6,7 @@ use super::{
     BlockOverlay, BlockTint, Colormap, ContentError, DropEntry, RenderLayer,
     TextureRef, ToolKind,
 };
-use crate::{Aabb, BlockId, BlockPos, BlockShape, Face};
+use crate::{Aabb, BlockId, BlockPos, BlockShape, CellState, Face};
 
 #[derive(Debug, Clone, TypedBuilder)]
 pub struct BlockDef {
@@ -38,6 +38,15 @@ pub struct BlockDef {
     pub light_emission: u8,
     #[builder(default)]
     pub needs_support: bool,
+    /// The paired upper half declared by a two-block plant's lower half.
+    #[builder(default)]
+    pub upper: Option<BlockId>,
+    /// The only lower half that can support this upper half.
+    #[builder(default)]
+    pub lower: Option<BlockId>,
+    /// Preserve the upper role when a partial registry omits its lower half.
+    #[builder(default, setter(skip))]
+    pub(super) is_upper: bool,
     /// Store a chest of items and open it on a right click.
     #[builder(default)]
     pub container: bool,
@@ -62,6 +71,12 @@ pub struct BlockDef {
 }
 
 impl BlockDef {
+    /// Snow can bury supported single plants and lower halves, never upper halves.
+    pub fn buriable(&self) -> bool {
+        // Partner availability can change during registry negotiation.
+        self.shape.is_cross() && self.needs_support && !self.is_upper
+    }
+
     /// Placement and passive attachment checks require the same complete solid top.
     pub fn supports(&self) -> bool {
         self.solid
@@ -144,6 +159,17 @@ impl BlockRegistry {
         self.defs.get(usize::from(id.0))
     }
 
+    /// Keep an upper half attached to its own lower half even when snow buries it.
+    pub fn supports_above(&self, below: CellState, above: BlockId) -> bool {
+        match self.def(above) {
+            // An upper half with no negotiated partner has no valid support.
+            Some(def) if def.is_upper => def.lower.is_some_and(|lower| {
+                below.block == lower || below.buried == Some(lower)
+            }),
+            _ => self.def(below.block).is_some_and(BlockDef::supports),
+        }
+    }
+
     /// Append only solid geometry so callers can reuse their scratch buffer.
     pub fn collision_boxes(
         &self,
@@ -186,8 +212,15 @@ impl BlockRegistry {
                 "ID zero must be core:air".into(),
             ));
         }
-        // Retain every local map so even a partial block table keeps valid IDs.
-        Self::from_ordered(defs, self.colormaps.clone())
+        // Keep local colormap indices, but translate both plant links to wire IDs.
+        let mut registry = Self::from_ordered(defs, self.colormaps.clone())?;
+        let remap = |id| registry.ids.get(&self.def(id)?.code).copied();
+        for def in &mut registry.defs {
+            // Partial registries must never point at an unrelated block in an old slot.
+            def.upper = def.upper.and_then(remap);
+            def.lower = def.lower.and_then(remap);
+        }
+        Ok(registry)
     }
 
     /// Count all registered IDs, including air.

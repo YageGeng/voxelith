@@ -1,8 +1,7 @@
 //! Drags, wheel steps, hover keys and the chest behind the container screens.
 use super::*;
-use voxelith_core::{
-    BlockId, ChestSlots, Chunk, ContainerMenu, LocalIndex, Reject, SplitMix64,
-};
+// Save compatibility and chest persistence live with the chunk fixtures.
+use voxelith_core::{ChestSlots, ContainerMenu, Reject, SplitMix64};
 
 impl Pack {
     /// Apply one action with a chest open, as the server and the prediction do.
@@ -358,33 +357,4 @@ fn random_moves_conserve_items() {
         );
     }
     assert_eq!(items.map(|item| count(&mut inv, &chest, item)), expected);
-}
-
-/// Chests survive a save, and chunks written before chests existed still load.
-#[test]
-fn chest_roundtrip_and_older_chunks() {
-    let pack = Pack::load();
-    let id = pack.0.blocks.id("base:chest").expect("chest block");
-    assert!(pack.block("chest").container);
-    let mut chunk = Chunk::uniform(id);
-    chunk.saved_time = 3.5;
-    let empty = chunk.to_saved_bytes(&pack.0);
-    // The older layout ends right before the list, which is one zero byte when empty.
-    let (last, older) = empty.split_last().expect("encoded chunk");
-    assert_eq!(*last, 0);
-    let restored = Chunk::from_saved_bytes(older, &pack.0).expect("format 8");
-    assert_eq!(restored.saved_time.to_bits(), 3.5f64.to_bits());
-    assert!(restored.chests.is_empty());
-
-    let mut slots = ChestSlots::default();
-    slots.0[0] = Some(pack.stack("blueberry", 7));
-    slots.0[26] = Some(pack.stack("stone-axe", 1));
-    chunk.chests.insert(LocalIndex(9), slots);
-    let bytes = chunk.to_saved_bytes(&pack.0);
-    let mut restored = Chunk::from_saved_bytes(&bytes, &pack.0).expect("chest");
-    assert_eq!(restored.chests, chunk.chests);
-    Chunk::from_saved_bytes(&bytes[..bytes.len() - 1], &pack.0)
-        .expect_err("truncated chest list");
-    restored.set_edited(LocalIndex(9), BlockId::AIR);
-    assert!(restored.chests.is_empty());
 }

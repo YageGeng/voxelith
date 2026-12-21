@@ -12,23 +12,9 @@ use super::harness::{Harness, TestWorld};
 impl TestWorld {
     /// Add two solid partial shapes without requiring bundled slabs or snow.
     fn with_steps() -> Self {
-        let mut save = Self::new();
-        let root = save.0.world_dir.join("content");
-        // Keep world generation intact and all fixture writes in the private save.
-        let mut dirs =
-            vec![(save.0.content_root.join("base"), root.join("base"))];
-        while let Some((source, target)) = dirs.pop() {
-            fs::create_dir_all(&target).expect("fixture directory");
-            for entry in fs::read_dir(source).expect("base pack") {
-                let entry = entry.expect("pack entry");
-                let dest = target.join(entry.file_name());
-                if entry.path().is_dir() {
-                    dirs.push((entry.path(), dest));
-                } else {
-                    fs::copy(entry.path(), dest).expect("copy pack file");
-                }
-            }
-        }
+        // Step shapes and plant drop tests need independent copies of the base pack.
+        let save = Self::with_private_content();
+        let root = &save.0.content_root;
         for (code, height) in [("test-slab", 8), ("test-snow-3", 6)] {
             let block = serde_json::json!({
                 "code": code, "solid": true, "textures": {"all": "block/granite"},
@@ -40,7 +26,6 @@ impl TestWorld {
             )
             .expect("fixture block");
         }
-        save.0.content_root = root;
         save
     }
 }

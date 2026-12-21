@@ -1,0 +1,14 @@
+{
+  "code": "grass-short",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "solid": false,
+  "replaceable": true,
+  "needs_support": true,
+  "render": "cutout",
+  "light_opacity": 0,
+  "shape": {"cross": [3, 0, 3, 13, 6, 13]},
+  "textures": {"all": "block/grass_short"},
+  "tint": {"colormap": "grass"}
+}

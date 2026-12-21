@@ -43,7 +43,6 @@ mod tests {
     use super::*;
     use crate::{render::MeshQueue, tests::Harness};
     use voxelith_core::{BlockId, ChunkStorage, LocalIndex};
-    use voxelith_protocol::{ChunkData, TerrainEvent};
 
     /// Preserve fractional eye offsets that would disappear in absolute f32 space.
     #[test]
@@ -70,13 +69,7 @@ mod tests {
         for id in 1..=4 {
             storage.set(LocalIndex(id), BlockId(id));
         }
-        mirror
-            .0
-            .world_mut()
-            .write_message(TerrainEvent::Data(ChunkData {
-                pos,
-                storage: storage.into(),
-            }));
+        mirror.send_layer(pos, storage);
         mirror.settle();
         let world = mirror.0.world_mut();
         let layers = world.resource::<MeshQueue>().layers(pos).to_vec();

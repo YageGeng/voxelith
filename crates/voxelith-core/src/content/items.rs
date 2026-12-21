@@ -193,6 +193,9 @@ struct PendingItem<'a> {
 pub(super) struct PendingBlock {
     pub def: BlockDef,
     pub file: PathBuf,
+    // The pack-qualified partner cannot be linked until all block IDs exist.
+    #[builder(default)]
+    pub upper: Option<String>,
     #[builder(default)]
     pub drops: Option<Vec<DropFile>>,
     // Retain fuel only until the corresponding item is registered.

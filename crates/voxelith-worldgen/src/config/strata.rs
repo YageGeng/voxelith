@@ -62,7 +62,8 @@ impl ConfigFile<'_> {
     /// Preserve layer order and check every stratum against its group's budget.
     pub(super) fn strata(&self) -> Result<RockStrata, WorldGenError> {
         let data: StrataFile = self.read()?;
-        let base_rock = self.block(data.base_rock)?;
+        // Distinguish the foundation from individual beds on lookup errors.
+        let base_rock = self.block(&data.base_rock, "base_rock")?;
         // Keep readable group names in JSON and resolve them to dense indices once.
         let mut groups = [0.; 3];
         for (group, cap) in &data.groups {
@@ -97,7 +98,7 @@ impl ConfigFile<'_> {
             }
             strata.push(
                 Stratum::builder()
-                    .block(self.block(s.block)?)
+                    .block(self.block(&s.block, &format!("strata[{i}].block"))?)
                     .group(s.group)
                     .direction(s.direction)
                     .amplitude(s.amplitude)

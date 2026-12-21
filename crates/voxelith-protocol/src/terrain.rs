@@ -1,13 +1,13 @@
 //! Terrain changes and the objects that rest on the terrain.
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use bevy::{math::DVec3, prelude::*};
 use serde::{Deserialize, Serialize};
 // The wire format needs only shared climate values, independent of terrain generation.
 use voxelith_climate::{ClimateGrid, WeatherInstant, WeatherSample};
 use voxelith_core::{
-    BlockId, BlockPos, COLUMN_CELLS, ChunkPos, ChunkStorage, ItemStack,
-    LocalIndex,
+    BlockId, BlockPos, COLUMN_CELLS, CellState, ChunkPos, ChunkStorage,
+    ItemStack, LocalIndex,
 };
 
 /// One X-fastest climate grid shared by all vertical layers.
@@ -115,6 +115,51 @@ pub struct ChunkData {
     // ponytail: Keep storage uncompressed until M5 adds network transport.
     // The client must validate it against the session registry before use.
     pub storage: Arc<ChunkStorage>,
+    // The visible snow alone cannot identify the plant hidden in its cell.
+    #[serde(deserialize_with = "ChunkData::deserialize_buried")]
+    pub buried: Arc<BTreeMap<LocalIndex, BlockId>>,
+}
+
+impl ChunkData {
+    /// Read the v11 map directly so repeated cells cannot silently replace a plant.
+    fn deserialize_buried<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Arc<BTreeMap<LocalIndex, BlockId>>, D::Error> {
+        struct BuriedVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for BuriedVisitor {
+            type Value = BTreeMap<LocalIndex, BlockId>;
+
+            /// Describe the wire constraint when the field is not a map.
+            fn expecting(
+                &self,
+                formatter: &mut std::fmt::Formatter<'_>,
+            ) -> std::fmt::Result {
+                formatter.write_str("one buried plant per chunk cell")
+            }
+
+            /// Validate each cell before publishing the snapshot to the client.
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Self::Value, M::Error> {
+                let mut plants = BTreeMap::new();
+                while let Some((index, plant)) =
+                    map.next_entry::<LocalIndex, BlockId>()?
+                {
+                    if plants.insert(index, plant).is_some() {
+                        return Err(serde::de::Error::custom(format_args!(
+                            "duplicate buried plant at cell {}",
+                            index.0
+                        )));
+                    }
+                }
+                Ok(plants)
+            }
+        }
+
+        deserializer.deserialize_map(BuriedVisitor).map(Arc::new)
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,7 +177,8 @@ pub struct BlockChanged {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockBatch {
     pub chunk: ChunkPos,
-    pub changes: Vec<(LocalIndex, BlockId)>,
+    // Include the buried plant even when only the snow depth changes.
+    pub changes: Vec<(LocalIndex, CellState)>,
 }
 
 /// Everything that changes the client's terrain, in the order it happened.

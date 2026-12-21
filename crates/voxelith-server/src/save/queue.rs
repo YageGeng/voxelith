@@ -271,6 +271,8 @@ impl SaveQueue {
                     // A removal can change only offsets between matching snapshots.
                     && chunk.storage == snapshot.storage
                     && chunk.env_offsets == snapshot.env_offsets
+                    // Replacing snow at the same depth can clear only its plant.
+                    && chunk.buried == snapshot.buried
                     // A bush can return to the same form in a later harvest year.
                     && chunk.harvested == snapshot.harvested
                     // A drop can change without touching terrain or offsets.

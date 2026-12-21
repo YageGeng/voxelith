@@ -12,8 +12,6 @@ use voxelith_core::{
     ChunkPos, ChunkStorage, LocalIndex,
 };
 
-use voxelith_protocol::BlockChanged;
-
 use crate::{
     ClientSet, ClientState,
     chunks::ClientChunks,
@@ -109,38 +107,42 @@ impl RainHeightmap {
         }
     }
 
-    /// Only removal of the highest blocker can expose an unknown lower surface.
-    pub fn edit(
+    /// Update every changed roof against one borrowed grid for the layer.
+    pub fn edit_layer(
         &mut self,
-        change: BlockChanged,
+        chunk: ChunkPos,
+        changes: impl IntoIterator<Item = (LocalIndex, BlockId)>,
         chunks: &ClientChunks,
         registry: &BlockRegistry,
     ) {
-        let pos = change.pos;
-        let chunk = pos.chunk();
+        // Reuse the batch's local coordinates instead of unpacking a world position.
         let Some(grid) = self.columns.get_mut(&chunk.0.xz()) else {
             return;
         };
-        let cell = pos.local().column();
-        let top = grid.get_mut(cell).expect("horizontal cell");
-        if pos.0.y < *top {
-            return;
-        }
-        if Self::blocks(change.block, registry) {
-            *top = pos.0.y;
-        } else if pos.0.y == *top {
-            // The grid guarantees a complete column. Stop looking up layers at the first roof.
-            let mut ceiling = pos.local().xyz().1;
-            *top = (0..=chunk.0.y)
-                .rev()
-                .find_map(|layer| {
-                    let storage =
-                        chunks.0.get(&ChunkPos(chunk.0.with_y(layer)))?;
-                    let y = Self::layer_top(storage, registry, cell, ceiling);
-                    ceiling = CHUNK_SIZE as u8;
-                    y.map(|y| layer * CHUNK_SIZE + i32::from(y))
-                })
-                .unwrap_or(-1);
+        for (index, block) in changes {
+            let cell = index.column();
+            let mut ceiling = index.xyz().1;
+            let height = chunk.0.y * CHUNK_SIZE + i32::from(ceiling);
+            let top = grid.get_mut(cell).expect("horizontal cell");
+            if height < *top {
+                continue;
+            }
+            if Self::blocks(block, registry) {
+                *top = height;
+            } else if height == *top {
+                // The grid guarantees a complete column. Stop looking up layers at the first roof.
+                *top = (0..=chunk.0.y)
+                    .rev()
+                    .find_map(|layer| {
+                        let storage =
+                            chunks.0.get(&ChunkPos(chunk.0.with_y(layer)))?;
+                        let y =
+                            Self::layer_top(storage, registry, cell, ceiling);
+                        ceiling = CHUNK_SIZE as u8;
+                        y.map(|y| layer * CHUNK_SIZE + i32::from(y))
+                    })
+                    .unwrap_or(-1);
+            }
         }
     }
 
@@ -366,9 +368,7 @@ mod tests {
     use super::*;
     use crate::tests::Harness;
     use std::sync::Arc;
-    use voxelith_protocol::{
-        BlockChanged, ChunkData, ChunkUnload, TerrainEvent,
-    };
+    use voxelith_protocol::{BlockChanged, ChunkUnload, TerrainEvent};
 
     impl RainHeightmap {
         /// Cover the full test disk on both sides of the origin.
@@ -535,10 +535,7 @@ mod tests {
         let mut chunks = ClientChunks::default();
         let rock = BlockId(1);
         let water = BlockId(3);
-        let edit = |y, block| BlockChanged {
-            pos: BlockPos(IVec3::Y * y),
-            block,
-        };
+        let pos = |y| BlockPos(IVec3::Y * y);
         // A missing stack makes any accidental full scan observable on insertion.
         for (y, block, expected) in [
             (9, rock, 10),
@@ -547,7 +544,13 @@ mod tests {
             (35, rock, 35),
             (20, BlockId::AIR, 35),
         ] {
-            map.edit(edit(y, block), &chunks, registry);
+            // Supply the chunk and local index just like the terrain mirror.
+            map.edit_layer(
+                pos(y).chunk(),
+                [(pos(y).local(), block)],
+                &chunks,
+                registry,
+            );
             assert_eq!(map.height(0, 0), Some(expected));
         }
         for pos in ChunkPos::column_layers(IVec2::ZERO) {
@@ -555,12 +558,22 @@ mod tests {
                 .0
                 .insert(pos, Arc::new(ChunkStorage::Uniform(BlockId::AIR)));
         }
-        let lower = edit(10, rock).pos;
+        let lower = pos(10);
         Arc::make_mut(chunks.0.get_mut(&lower.chunk()).unwrap())
             .set(lower.local(), rock);
-        map.edit(edit(35, water), &chunks, registry);
+        map.edit_layer(
+            pos(35).chunk(),
+            [(pos(35).local(), water)],
+            &chunks,
+            registry,
+        );
         assert_eq!(map.height(0, 0), Some(10));
-        map.edit(edit(10, BlockId::AIR), &chunks, registry);
+        map.edit_layer(
+            lower.chunk(),
+            [(lower.local(), BlockId::AIR)],
+            &chunks,
+            registry,
+        );
         assert_eq!(map.height(0, 0), Some(-1));
     }
 
@@ -575,10 +588,10 @@ mod tests {
                     1 => BlockId(3), // Water must leave the submerged rock as the roof.
                     _ => BlockId::AIR,
                 };
-                app.world_mut().write_message(TerrainEvent::Data(ChunkData {
+                app.world_mut().write_message(Harness::layer(
                     pos,
-                    storage: ChunkStorage::Uniform(block).into(),
-                }));
+                    ChunkStorage::Uniform(block),
+                ));
             }
         }
         app.update();
@@ -610,10 +623,10 @@ mod tests {
             }));
         app.update();
         assert_eq!(roofs(&app), [Some(31); 3]);
-        app.world_mut().write_message(TerrainEvent::Data(ChunkData {
-            pos: pos.chunk(),
-            storage: ChunkStorage::Uniform(BlockId(1)).into(),
-        }));
+        app.world_mut().write_message(Harness::layer(
+            pos.chunk(),
+            ChunkStorage::Uniform(BlockId(1)),
+        ));
         app.update();
         assert_eq!(roofs(&app), [Some(95), Some(95), Some(31)]);
         app.world_mut()

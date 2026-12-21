@@ -7,12 +7,13 @@ mod config;
 // Keep seasonal overlays separate from immutable terrain.
 mod environment;
 mod region;
-// Place loose items after vegetation has claimed occupied cells.
+// Loose items and forage keep priority over decorative ground cover.
 mod scatter;
 mod seed;
-// Vegetation and spawn both read cached terrain without mutating it.
+// Tree placement and spawn selection both read the cached terrain.
 mod spawn;
 mod trees;
+mod vegetation;
 
 use std::sync::{Arc, OnceLock};
 
@@ -20,7 +21,7 @@ use cache::LruCache;
 use column::{ColumnPass, ColumnTerrain};
 use config::{
     BlockLayers, CrownShape, GenDirection, Landform, LayerBlock, LayerGate,
-    RockGroup, RockStrata, Stratum, TreeSpecies, Trees,
+    RockGroup, RockStrata, Stratum, TreeSpecies, Trees, Vegetation,
 };
 pub use config::{WorldGenConfig, WorldGenError};
 // Both surface extraction and server edits use the negotiated environment IDs.
@@ -31,6 +32,7 @@ use glam::{DVec3, IVec2, IVec3};
 use region::{RegionFields, RegionMaps, RegionPos};
 use seed::{Field2, Field3, WorldSeed};
 use typed_builder::TypedBuilder;
+use vegetation::FlowerPatch;
 // Shared climate types are exposed by their owning crate.
 use voxelith_climate::ClimateGrid;
 use voxelith_core::{
@@ -59,6 +61,8 @@ struct ColumnRules {
     landforms: Vec<Landform>,
     layers: BlockLayers,
     trees: Trees,
+    // Each flower retains its field and calibrated threshold for every column.
+    vegetation: Vegetation<FlowerPatch>,
     density: [Field3; Landform::OCTAVES],
     strata: RockStrata<(Stratum, Field2)>,
 }
@@ -85,6 +89,7 @@ impl Generator {
             .landforms(config.landforms)
             .layers(config.layers)
             .trees(config.trees)
+            .vegetation(config.vegetation.seeded(seed))
             .build();
         Self::builder()
             .rules(rules)
@@ -279,6 +284,8 @@ mod tests {
         let mut config = Terrain::load().0;
         // Isolate the density gap from trunks growing on the upper ledge.
         config.trees.species.clear();
+        // The air above the ledge measures density before ground cover is added.
+        config.vegetation.ground.clear();
         config.landforms.truncate(1);
         let form = &mut config.landforms[0];
         // With every dead zone at one, n is exactly 0.5. The narrow peak lies

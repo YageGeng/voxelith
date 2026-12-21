@@ -2,7 +2,7 @@ use super::{RenderOrigin, Terrain};
 use crate::{
     ClientContent,
     atlas::BlockTables,
-    chunks::{ChunkChanges, ClientChunks, WorldBounds},
+    chunks::{ChunkChanges, ClientBuried, ClientChunks, WorldBounds},
     climate::{ClientClimate, ClientClock},
     light::ClientLight,
     player::Motion,
@@ -23,6 +23,8 @@ use voxelith_mesh::{ChunkMeshes, ColumnTints, MeshInput};
 #[derive(SystemParam)]
 pub(super) struct MeshScene<'w> {
     chunks: Res<'w, ClientChunks>,
+    // Only the center chunk emits buried plants.
+    buried: Res<'w, ClientBuried>,
     light: Res<'w, ClientLight>,
     climate: ResMut<'w, ClientClimate>,
     clock: Res<'w, ClientClock>,
@@ -84,6 +86,12 @@ impl PendingMesh {
         let neighborhood = MeshInput::neighborhood(pos);
         let chunks = neighborhood
             .map(|neighbor| scene.chunks.0.get(&neighbor).map(Arc::clone));
+        // Pin only nonempty tables for the worker's sparse plant pass.
+        let buried = scene
+            .buried
+            .snapshot(pos)
+            .filter(|table| !table.is_empty())
+            .map(Arc::clone);
         // Share both immutable neighborhoods in the same slot order.
         let levels = neighborhood
             .map(|neighbor| scene.light.levels.chunk(neighbor).map(Arc::clone));
@@ -91,6 +99,7 @@ impl PendingMesh {
             // All borrows stay inside the worker's immutable snapshots.
             let data = MeshInput::builder()
                 .chunks(chunks.each_ref().map(Option::as_deref))
+                .buried(buried.as_deref())
                 .light(levels.each_ref().map(Option::as_deref))
                 .blocks(&tables.blocks)
                 .tints(&tints)
@@ -401,14 +410,13 @@ mod tests {
     use std::time::{Duration, Instant};
     use voxelith_core::{BlockId, COLUMN_CELLS, ChunkStorage, LocalIndex};
     use voxelith_protocol::{
-        BlockChanged, ChunkData, ChunkUnload, ColumnClimate, TerrainEvent,
-        TimeSync,
+        BlockChanged, ChunkUnload, ColumnClimate, TerrainEvent, TimeSync,
     };
 
     // Keep assertions about worker state and layer slots inside the library.
     impl Harness {
-        /// Read the first upward-facing vertex from the actual published cutout.
-        fn leaf_color(&self, pos: ChunkPos) -> [f32; 4] {
+        /// Check the published cutout tint for both leaves and buried grass.
+        pub(crate) fn leaf_color(&self, pos: ChunkPos) -> [f32; 4] {
             let world = self.0.world();
             let (_, handle) = world.resource::<MeshQueue>().entities[&pos]
                 [RenderLayer::Cutout as usize]
@@ -639,13 +647,7 @@ mod tests {
         for id in 1..=4 {
             storage.set(cell(id), BlockId(id.into()));
         }
-        mirror
-            .0
-            .world_mut()
-            .write_message(TerrainEvent::Data(ChunkData {
-                pos,
-                storage: storage.into(),
-            }));
+        mirror.send_layer(pos, storage);
         mirror.settle();
         let world = mirror.0.world();
         let entities = &world.resource::<MeshQueue>().entities;
@@ -748,13 +750,7 @@ mod tests {
         let mut storage = ChunkStorage::Uniform(BlockId::AIR);
         storage.set(LocalIndex::new(31, 7, 9), BlockId(1));
         mirror.fill_air_except(pos);
-        mirror
-            .0
-            .world_mut()
-            .write_message(TerrainEvent::Data(ChunkData {
-                pos,
-                storage: storage.into(),
-            }));
+        mirror.send_layer(pos, storage);
         let faces = |mirror: &mut Harness| {
             mirror.settle();
             let world = mirror.0.world();
@@ -766,13 +762,7 @@ mod tests {
             meshes.get(handle).unwrap().count_vertices() / 4
         };
         assert_eq!(faces(&mut mirror), 5);
-        mirror
-            .0
-            .world_mut()
-            .write_message(TerrainEvent::Data(ChunkData {
-                pos: east,
-                storage: ChunkStorage::Uniform(BlockId::AIR).into(),
-            }));
+        mirror.send_layer(east, ChunkStorage::Uniform(BlockId::AIR));
         mirror.fill_air_except(east);
         assert_eq!(faces(&mut mirror), 6);
         for pos in ChunkPos::column_layers(east.0.xz()) {
@@ -838,21 +828,9 @@ mod tests {
         let mut mirror = Harness::new();
         let pos = ChunkPos(IVec3::ZERO);
         mirror.fill_air_except(pos);
-        mirror
-            .0
-            .world_mut()
-            .write_message(TerrainEvent::Data(ChunkData {
-                pos,
-                storage: ChunkStorage::Uniform(BlockId(1)).into(),
-            }));
+        mirror.send_layer(pos, ChunkStorage::Uniform(BlockId(1)));
         mirror.0.update();
-        mirror
-            .0
-            .world_mut()
-            .write_message(TerrainEvent::Data(ChunkData {
-                pos,
-                storage: ChunkStorage::Uniform(BlockId::AIR).into(),
-            }));
+        mirror.send_layer(pos, ChunkStorage::Uniform(BlockId::AIR));
         mirror.settle();
         assert!(mirror.0.world().resource::<MeshQueue>().entities.is_empty());
 

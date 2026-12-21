@@ -2,7 +2,9 @@ use std::{collections::HashSet, fs, time::Duration};
 
 use bevy::prelude::*;
 use voxelith_climate::CalendarConfig;
-use voxelith_core::{BlockId, BlockPos, Chunk, ChunkPos, Content, LocalIndex};
+use voxelith_core::{
+    BlockId, BlockPos, Chunk, ChunkPos, Content, GameMode, LocalIndex,
+};
 use voxelith_protocol::{
     BlockBatch, BlockChanged, ChunkData, MiningTarget, PROTOCOL_VERSION,
     PlaceBlock, PlayerPose,
@@ -14,11 +16,44 @@ use super::harness::{Harness, TestWorld};
 impl TestWorld {
     // This shore accumulates snow in all three sampled winters and thaws in summer.
     const WINTER: f64 = 2700.;
-    const SUMMER: f64 = 3996.;
-    const SHORE: ChunkPos = ChunkPos(IVec3::new(16, 5, -320));
+    // Vegetation tests use this same exposed site and its summer baseline.
+    pub(super) const SUMMER: f64 = 3996.;
+    pub(super) const SHORE: ChunkPos = ChunkPos(IVec3::new(16, 5, -320));
+    pub(super) const TALL: LocalIndex = LocalIndex::new(2, 1, 0);
+    pub(super) const LOWER: LocalIndex = LocalIndex::new(3, 1, 0);
+    pub(super) const UPPER: LocalIndex = LocalIndex::new(3, 2, 0);
+    // Seed 42 gives both plots a snowfall, deeper snow and then a thaw.
+    pub(super) const LIGHT_SNOW: f64 = 4590.;
+    pub(super) const DEEP_SNOW: f64 = 4615.;
+    pub(super) const THAW: f64 = 6588.;
 
     /// Put the viewer near a known cold site, optionally with an edited shoreline.
-    fn winter(shore: bool) -> Self {
+    pub(super) fn winter(shore: bool) -> Self {
+        Self::lake(Self::WINTER, shore.then_some(&[]), None)
+    }
+
+    /// Save both grass plots in summer before the first server admission.
+    pub(super) fn planted_shore() -> Self {
+        Self::lake(
+            Self::SUMMER,
+            Some(&[
+                (LocalIndex::new(2, 0, 0), "base:soil-medium-grass"),
+                (LocalIndex::new(3, 0, 0), "base:soil-medium-grass"),
+                (Self::TALL, "base:grass-tall"),
+                (Self::LOWER, "base:grass-double-lower"),
+                (Self::UPPER, "base:grass-double-upper"),
+            ]),
+            // Skip hunger during season jumps, including after a reload.
+            Some(GameMode::Creative),
+        )
+    }
+
+    /// Leave natural terrain untouched unless a controlled shoreline is requested.
+    fn lake(
+        hour: f64,
+        shore: Option<&[(LocalIndex, &str)]>,
+        mode: Option<GameMode>,
+    ) -> Self {
         let mut world = Self::new();
         // Pin the winter site through the new-world parameters.
         world.0.creation = Some(
@@ -34,7 +69,7 @@ impl TestWorld {
         let (save, _) = WorldSave::open_or_create(&world.0, registry)
             .expect("create cold world");
         let mut meta = world.metadata();
-        *meta.get_mut("total_hours").expect("world time") = Self::WINTER.into();
+        *meta.get_mut("total_hours").expect("world time") = hour.into();
         world.write_metadata(&meta);
         // Seed the player file directly so production writes always go through SaveQueue.
         fs::write(
@@ -43,8 +78,9 @@ impl TestWorld {
             serde_json::to_vec(
                 &PlayerSave::builder()
                     .inventory(default())
-                    // Seed the snapshot at the winter clock used above.
-                    .last_spoil_hour(Self::WINTER as i64)
+                    .game_mode(mode)
+                    // Match player and world time at either starting season.
+                    .last_spoil_hour(hour as i64)
                     .pose(PlayerPose {
                         position: Self::SHORE
                             .block(LocalIndex::new(3, 3, 2))
@@ -58,7 +94,7 @@ impl TestWorld {
             .expect("serialize shore pose"),
         )
         .expect("place player by shore");
-        if shore {
+        if let Some(plot) = shore {
             // Control every possible roof above the site, retaining generated depths.
             let mut layer = Chunk::uniform(BlockId::AIR);
             for x in 0..8 {
@@ -80,6 +116,14 @@ impl TestWorld {
                     registry.id(code).expect("shore block"),
                 );
             }
+            // Install plot overrides in the same shoreline snapshot as their supports.
+            for &(index, code) in plot {
+                layer.set_environment(
+                    index,
+                    registry.id(code).expect("plot block"),
+                );
+            }
+            layer.saved_time = hour;
             save.save_chunk(Self::SHORE, &layer, &content)
                 .expect("save shoreline");
             for pos in ChunkPos::column_layers(Self::SHORE.0.xz()).skip(6) {
@@ -93,7 +137,7 @@ impl TestWorld {
 
 impl Harness {
     /// Wait for all subscriptions so hourly checks exercise deltas, not late snapshots.
-    fn at_lake(save: TestWorld) -> Self {
+    pub(super) fn at_lake(save: TestWorld) -> Self {
         let mut h = Self::open(save, 1);
         h.hello(0, PROTOCOL_VERSION);
         h.pump_until(
@@ -114,7 +158,7 @@ impl Harness {
     }
 
     /// Read the live layer after a checked change.
-    fn shore(&self) -> &Chunk {
+    pub(super) fn shore(&self) -> &Chunk {
         self.server
             .world()
             .resource::<ChunkMap>()
@@ -124,7 +168,11 @@ impl Harness {
     }
 
     /// Drive a real player edit through the transport and await its acknowledgement.
-    fn shore_edit(&mut self, index: LocalIndex, place: Option<BlockId>) {
+    pub(super) fn shore_edit(
+        &mut self,
+        index: LocalIndex,
+        place: Option<BlockId>,
+    ) {
         let pos = TestWorld::SHORE.block(index);
         // Both v5 operations must reach the original overlay edit path.
         if let Some(block) = place {
@@ -145,7 +193,7 @@ impl Harness {
     }
 
     /// Wait for the departure writer to finish saving the shoreline before reopening.
-    fn unload_shore(&mut self) {
+    pub(super) fn unload_shore(&mut self) {
         // Players are written after chunks in the same departure batch.
         let player = self.save.0.world_dir.join("players/Player0.json");
         fs::remove_file(&player).expect("remove previous player snapshot");
@@ -208,7 +256,10 @@ fn hourly_update_sends_one_batch_per_chunk() {
             for x in [2, 3] {
                 let index = LocalIndex::new(x, 1, 0);
                 assert_ne!(h.shore().get(index), BlockId::AIR);
-                assert!(batch.changes.contains(&(index, h.shore().get(index))));
+                // Like the live cell, bare snow has no buried plant.
+                assert!(
+                    batch.changes.contains(&(index, h.shore().cell(index)))
+                );
             }
         }
     }
@@ -245,10 +296,11 @@ fn unedited_chunks_not_saved_after_snowfall() {
     h.pump_until(
         |h| {
             h.received::<BlockBatch>(0).iter().any(|b| {
+                // A new visible layer proves the hourly scan ran.
                 b.chunk == snow.chunk()
-                    && b.changes
-                        .iter()
-                        .any(|&(i, id)| i == snow.local() && id != BlockId::AIR)
+                    && b.changes.iter().any(|&(i, cell)| {
+                        i == snow.local() && cell.block != BlockId::AIR
+                    })
             })
         },
         300,

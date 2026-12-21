@@ -1,20 +1,42 @@
+// Exercise the save codec with the same plant registry as the shape tests.
+mod chunk;
 // Exercise the colormap schema and sampling through the public registry.
 mod colormap;
 mod lang;
 
 use std::path::Path;
 
+use glam::{DVec3, ivec3};
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, Chunk, ChunkStorage,
-    CodecError, Content, ContentError, DropEntry, Face, Ingredient, ItemId,
-    LocalIndex, RecipeShape, RenderLayer, ShapeBox, TextureRef, TintSample,
-    ToolKind,
+    Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, CellState, Chunk,
+    ChunkStorage, CodecError, Content, ContentError, DropEntry, Face,
+    Ingredient, ItemId, LocalIndex, RecipeShape, RenderLayer, ShapeBox,
+    TextureRef, TintSample, ToolKind,
 };
 
 /// Resolve both shipped and intentionally invalid packs from this crate.
 struct Fixtures;
 
 impl Fixtures {
+    /// The pack owns each plant's selection bounds, so only list the codes here.
+    const VEGETATION: [&'static str; 15] = [
+        "base:grass-short",
+        "base:grass-medium",
+        "base:grass-tall",
+        "base:grass-double-lower",
+        "base:grass-double-upper",
+        "base:fern",
+        "base:fern-large-lower",
+        "base:fern-large-upper",
+        "base:flower-dandelion",
+        "base:flower-poppy",
+        "base:flower-cornflower",
+        "base:flower-daisy",
+        "base:flower-heather",
+        "base:flower-lupine-lower",
+        "base:flower-lupine-upper",
+    ];
+
     /// Exercise union tests through the same validated decoder as content packs.
     fn shape(parts: &[ShapeBox]) -> BlockShape {
         let boxes: Vec<_> = parts
@@ -71,21 +93,51 @@ impl Fixtures {
         dir
     }
 
+    /// Add a single plant, a forward-referenced pair and thin snow to the stone pack.
+    fn plants() -> tempfile::TempDir {
+        let dir = Self::crafting();
+        let blocks = dir.path().join("test/blocks");
+        for (code, bounds, upper) in [
+            ("plant", [2, 0, 2, 14, 10, 14], None),
+            ("plant-lower", [0, 0, 0, 16, 16, 16], Some("plant-upper")),
+            ("plant-upper", [2, 0, 2, 14, 12, 14], None),
+        ] {
+            // Only the lower half names a partner, which loads later in file order.
+            let block = serde_json::json!({
+                "code": code, "shape": {"cross": bounds}, "solid": false,
+                "needs_support": true, "no_item": true, "upper": upper,
+                "textures": {"all": "rock"}
+            });
+            std::fs::write(
+                blocks.join(format!("{code}.json")),
+                block.to_string(),
+            )
+            .expect("write plant fixture");
+        }
+        std::fs::write(
+            blocks.join("snow.json"),
+            r#"{"code":"snow","solid":true,"textures":{"all":"rock"},
+                "shape":{"boxes":[[0,0,0,16,2,16]]}}"#,
+        )
+        .expect("write snow fixture");
+        dir
+    }
+
     /// Load the shipped pack independently of the caller's working directory.
     fn base() -> BlockRegistry {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
         Content::load(root).expect("load base pack").blocks
     }
 
-    /// Resolve fixture paths consistently for valid and malformed packs.
-    fn load(name: &str) -> Result<BlockRegistry, ContentError> {
+    /// Accept checked-in fixture names and absolute paths to isolated test packs.
+    fn load(name: impl AsRef<Path>) -> Result<BlockRegistry, ContentError> {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/content/fixtures");
         Content::load(&fixtures.join(name)).map(|content| content.blocks)
     }
 
-    /// Exercise malformed packs through the same directory loader as real assets.
-    fn error(name: &str) -> ContentError {
+    /// Keep malformed temporary packs on the same path as checked-in fixtures.
+    fn error(name: impl AsRef<Path>) -> ContentError {
         Self::load(name).expect_err("invalid pack")
     }
 }
@@ -94,8 +146,8 @@ impl Fixtures {
 #[test]
 fn loads_base_pack() {
     let reg = Fixtures::base();
-    // Include both lit and unlit forms in the ordered table.
-    assert_eq!(reg.len(), 49);
+    // Both halves of tall plants occupy distinct slots in the ordered table.
+    assert_eq!(reg.len(), 64);
     assert_eq!(
         reg.codes(),
         [
@@ -107,9 +159,24 @@ fn loads_base_pack() {
             "base:bricks",
             "base:chest",
             "base:cobblestone",
+            "base:fern",
+            "base:fern-large-lower",
+            "base:fern-large-upper",
             "base:fire-pit",
             "base:fire-pit-lit",
+            "base:flower-cornflower",
+            "base:flower-daisy",
+            "base:flower-dandelion",
+            "base:flower-heather",
+            "base:flower-lupine-lower",
+            "base:flower-lupine-upper",
+            "base:flower-poppy",
             "base:granite",
+            "base:grass-double-lower",
+            "base:grass-double-upper",
+            "base:grass-medium",
+            "base:grass-short",
+            "base:grass-tall",
             "base:gravel",
             "base:ice",
             "base:lake-ice",
@@ -214,6 +281,50 @@ fn loads_base_pack() {
     assert!(layer8.shape.is_full());
     let slab = reg.def(reg.id("base:slab-planks").unwrap()).unwrap();
     assert!(!slab.shape.is_full());
+}
+
+/// Keep every shipped plant decorative and pair both halves of tall plants.
+#[test]
+fn base_pack_vegetation_is_decorative() {
+    let reg = Fixtures::base();
+    let grass = reg.def(reg.id("base:soil-medium-grass").unwrap()).unwrap();
+    let grass_map = grass.tint.unwrap().colormap;
+    for code in Fixtures::VEGETATION {
+        let id = reg.id(code).unwrap_or_else(|| panic!("missing {code}"));
+        let block = reg.def(id).unwrap();
+        // The shared cross geometry matters here, independent of each sprite's height.
+        assert!(block.shape.is_cross(), "{code}");
+        assert!(block.no_item && block.drops.is_empty(), "{code}");
+        assert!(!block.solid && block.replaceable, "{code}");
+        assert!(block.needs_support, "{code}");
+        assert_eq!(block.hardness, 0., "{code}");
+        assert_eq!(block.light_opacity, 0, "{code}");
+        assert_eq!(block.render, RenderLayer::Cutout, "{code}");
+
+        // All faces share one tile, but flowers keep their original colors.
+        let name = code.strip_prefix("base:").unwrap().replace('-', "_");
+        let tile = format!("block/{name}.png");
+        assert!(
+            block.textures.iter().all(|t| t.path().ends_with(&tile)),
+            "{code}"
+        );
+        if code.starts_with("base:flower-") {
+            assert!(block.tint.is_none(), "{code}");
+        } else {
+            let tint = block.tint.unwrap_or_else(|| panic!("untinted {code}"));
+            assert_eq!(tint.colormap, grass_map, "{code}");
+            assert_eq!(tint.faces, [true; 6], "{code}");
+        }
+
+        // Only a lower half declares a partner, and loading creates the reverse link.
+        if let Some(stem) = code.strip_suffix("-lower") {
+            let upper = reg.id(&format!("{stem}-upper")).unwrap();
+            assert_eq!(block.upper, Some(upper), "{code}");
+            assert_eq!(reg.def(upper).unwrap().lower, Some(id), "{code}");
+        } else {
+            assert!(block.upper.is_none(), "{code}");
+        }
+    }
 }
 
 /// Omitted layer and fluid fields default to ordinary stone.
@@ -500,6 +611,292 @@ fn shape_default_cube() {
     assert!(shape.is_full());
 }
 
+/// Keep a cross selectable without occluding neighbours or making a solid floor.
+#[test]
+fn cross_shape_parses_and_is_not_full() {
+    let dir = Fixtures::plants();
+    let reg = Fixtures::load(dir.path()).unwrap();
+    let id = reg.id("test:plant").unwrap();
+    let def = reg.def(id).unwrap();
+    let bounds = ShapeBox {
+        min: [2, 0, 2],
+        max: [14, 10, 14],
+    };
+    assert_eq!(def.shape, BlockShape::Cross(bounds));
+    assert!(!def.shape.is_full());
+    assert_eq!(def.shape.covered_faces(), 0);
+    assert_eq!(def.shape.boxes(), &[bounds]);
+    assert!(def.shape.collision_boxes().eq([&bounds]));
+    assert_eq!(def.part_textures.as_ref(), &[None]);
+    assert!(!def.supports());
+    assert!(def.buriable());
+    // An unattached cross is decoration that snow cannot bury.
+    let mut decoration = def.clone();
+    decoration.needs_support = false;
+    assert!(!decoration.buriable());
+    let mut hits = Vec::new();
+    reg.collision_boxes(id, BlockPos(ivec3(0, 64, 0)), &mut hits);
+    assert!(hits.is_empty());
+}
+
+/// Both plant halves need the same bounded horizontal shift, even at negative coordinates.
+#[test]
+fn cross_offset_is_bounded_and_positional() {
+    let cross = BlockShape::Cross(ShapeBox::FULL);
+    let offset = |x, y, z| cross.offset(BlockPos(ivec3(x, y, z)));
+    for x in -32..32 {
+        for z in -32..32 {
+            let delta = offset(x, 64, z);
+            assert!((-0.25..=0.25).contains(&delta.x));
+            assert!((-0.25..=0.25).contains(&delta.z));
+            assert_eq!(delta.y, 0.);
+            assert_eq!(offset(x, 10, z), offset(x, 90, z));
+        }
+    }
+    let origin = offset(0, 64, 0);
+    assert_ne!(origin, offset(1, 64, 0));
+    assert_ne!(origin, offset(0, 64, 1));
+    assert_ne!(origin.x, origin.z);
+    // Ordinary cubes and partial box unions stay on the grid.
+    let slab = Fixtures::shape(&[ShapeBox {
+        min: [0; 3],
+        max: [16, 8, 16],
+    }]);
+    let pos = BlockPos(ivec3(1, 64, 2));
+    assert_eq!(BlockShape::Cube.offset(pos), DVec3::ZERO);
+    assert_eq!(slab.offset(pos), DVec3::ZERO);
+}
+
+/// Clip both extremes of the plant offset without moving the rendered planes.
+#[test]
+fn cross_selection_stays_inside_the_owning_cell() {
+    let cross = BlockShape::Cross(ShapeBox {
+        min: [2, 0, 2],
+        max: [14, 10, 14],
+    });
+    // These coordinates select the two extreme shifts on both horizontal axes.
+    for (cell, shift, start, end) in [
+        (ivec3(7, 64, -8), -0.25, 0., 0.625),
+        (ivec3(6, 64, -6), 0.25, 0.375, 1.),
+    ] {
+        let pos = BlockPos(cell);
+        assert_eq!(cross.offset(pos), DVec3::new(shift, 0., shift));
+        let origin = cell.as_dvec3();
+        assert!(cross.selection_aabbs(pos).eq([Aabb {
+            min: origin + DVec3::new(start, 0., start),
+            max: origin + DVec3::new(end, 0.625, end),
+        }]));
+    }
+}
+
+/// A ray starting inside the overhang must still hit the owner's entry face.
+#[test]
+fn cross_selection_hits_at_the_cell_boundary() {
+    use voxelith_core::{Ray, RayHit};
+
+    let pos = BlockPos(ivec3(6, 64, -6));
+    let cross = BlockShape::Cross(ShapeBox::FULL);
+    let ray = Ray {
+        origin: pos.0.as_dvec3() + DVec3::new(1.125, 0.5, 0.5),
+        dir: DVec3::NEG_X,
+        max_dist: 0.125,
+    };
+    let hit = ray.cast(|cell, out| {
+        if cell == pos {
+            out.extend(cross.selection_aabbs(cell));
+        }
+    });
+    assert_eq!(
+        hit,
+        Some(RayHit {
+            pos,
+            face: Face::East
+        })
+    );
+}
+
+/// A narrow cross may only touch the cell boundary or fall entirely outside it.
+#[test]
+fn cross_selection_drops_empty_intersections() {
+    let pos = BlockPos(ivec3(7, 64, -8));
+    for width in [3, 4] {
+        let cross = BlockShape::Cross(ShapeBox {
+            min: [0; 3],
+            max: [width, 16, 16],
+        });
+        assert_eq!(cross.selection_aabbs(pos).next(), None);
+    }
+}
+
+/// Follow both IDs through negotiation, including a full-size cross selection box.
+#[test]
+fn upper_pairs_resolve_both_ways() {
+    let dir = Fixtures::plants();
+    let local = Fixtures::load(dir.path()).unwrap();
+    let mut codes = local.codes();
+    codes.swap(
+        usize::from(local.id("test:plant-lower").unwrap().0),
+        usize::from(local.id("test:plant-upper").unwrap().0),
+    );
+    let reordered = local.reordered(&codes).unwrap();
+    assert_eq!(reordered.codes(), codes);
+    for reg in [&local, &reordered] {
+        let lower_id = reg.id("test:plant-lower").unwrap();
+        let upper_id = reg.id("test:plant-upper").unwrap();
+        let lower = reg.def(lower_id).unwrap();
+        let upper = reg.def(upper_id).unwrap();
+        assert_eq!(lower.upper, Some(upper_id));
+        assert_eq!(upper.lower, Some(lower_id));
+        assert!(lower.buriable());
+        assert!(!upper.buriable());
+        assert!(!lower.shape.is_full());
+        assert_eq!(lower.shape.covered_faces(), 0);
+    }
+    // A partial table must drop links to an absent partner to avoid stale IDs.
+    for kept in ["test:plant-lower", "test:plant-upper"] {
+        let partial = local
+            .reordered(&[
+                "core:air".into(),
+                kept.into(),
+                "test:andesite".into(),
+            ])
+            .unwrap();
+        let kept_id = partial.id(kept).unwrap();
+        let def = partial.def(kept_id).unwrap();
+        assert_eq!((def.lower, def.upper), (None, None));
+        // Dropping the lower ID must never turn an upper into an ordinary plant.
+        let stone = partial.id("test:andesite").unwrap();
+        let is_lower = kept == "test:plant-lower";
+        assert_eq!(def.buriable(), is_lower);
+        assert_eq!(partial.supports_above(stone.into(), kept_id), is_lower);
+    }
+}
+
+/// Only the matching lower half supports an upper half, even under a snow layer.
+#[test]
+fn supports_above_follows_pair_and_buried_plant() {
+    let dir = Fixtures::plants();
+    let reg = Fixtures::load(dir.path()).unwrap();
+    let lower = reg.id("test:plant-lower").unwrap();
+    let upper = reg.id("test:plant-upper").unwrap();
+    let stone = reg.id("test:andesite").unwrap();
+    let snow = reg.id("test:snow").unwrap();
+    let plant = reg.id("test:plant").unwrap();
+    // Ordinary replacements must not preserve a formerly buried plant.
+    assert_eq!(CellState::from(snow).buried, None);
+    assert!(reg.supports_above(lower.into(), upper));
+    assert!(!reg.supports_above(stone.into(), upper));
+    assert!(!reg.supports_above(snow.into(), upper));
+    let buried = CellState {
+        block: snow,
+        buried: Some(lower),
+    };
+    assert!(reg.supports_above(buried, upper));
+    assert!(!reg.supports_above(
+        CellState {
+            buried: Some(plant),
+            ..buried
+        },
+        upper
+    ));
+    assert!(reg.supports_above(stone.into(), plant));
+    assert!(!reg.supports_above(BlockId::AIR.into(), plant));
+    assert!(!reg.supports_above(buried, plant));
+}
+
+/// Report the offending target and source field for all invalid upper references.
+#[test]
+fn upper_errors_rejected() {
+    let dir = Fixtures::plants();
+    let file = dir.path().join("test/blocks/second-lower.json");
+    // This later file sorts first by code. Duplicate owners must still blame
+    // the second declaration, even when block IDs are assigned in reverse order.
+    for upper in ["missing", "andesite", "plant-upper", "another-lower"] {
+        let block = serde_json::json!({
+            "code": "another-lower", "upper": upper, "solid": false,
+            "shape": {"cross": [2, 0, 2, 14, 16, 14]}, "textures": {"all": "rock"}
+        });
+        std::fs::write(&file, block.to_string()).unwrap();
+        let error = Fixtures::error(dir.path());
+        assert!(
+            matches!(&error, ContentError::Invalid { file: source, path, reason }
+                if source.ends_with("blocks/second-lower.json") && path == "upper"
+                    && reason.contains(&format!("test:{upper}"))),
+            "{error}"
+        );
+    }
+}
+
+/// Unsupported upper halves would float after their lower half disappears.
+#[test]
+fn upper_requires_support() {
+    let dir = Fixtures::plants();
+    let file = dir.path().join("test/blocks/plant-upper.json");
+    let mut block: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    // An omitted field defaults to false, just like an explicit opt-out.
+    block.as_object_mut().unwrap().remove("needs_support");
+    let mut disabled = block.clone();
+    disabled["needs_support"] = false.into();
+    for block in [block, disabled] {
+        std::fs::write(&file, block.to_string()).unwrap();
+        let error = Fixtures::error(dir.path());
+        assert!(
+            matches!(&error, ContentError::Invalid { file, path, reason }
+                if file.ends_with("blocks/plant-lower.json") && path == "upper"
+                    && reason.contains("test:plant-upper") && reason.contains("needs_support")),
+            "{error}"
+        );
+    }
+}
+
+/// A cross has a selection box only and cannot declare a solid collision shape.
+#[test]
+fn solid_cross_rejected() {
+    let dir = Fixtures::plants();
+    let file = dir.path().join("test/blocks/plant.json");
+    let mut block: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    block["solid"] = true.into();
+    std::fs::write(&file, block.to_string()).unwrap();
+    let error = Fixtures::error(dir.path());
+    assert!(
+        matches!(&error, ContentError::Invalid { file: source, path, reason }
+            if source.ends_with("blocks/plant.json") && path == "solid"
+                && reason.contains("test:plant")),
+        "{error}"
+    );
+}
+
+/// Reject the declaration that creates a chain or cycle in either load order.
+#[test]
+fn upper_pairs_reject_chains_and_cycles() {
+    let dir = Fixtures::plants();
+    let blocks = dir.path().join("test/blocks");
+    let file = blocks.join("plant-upper.json");
+    let mut block: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    // Loading the middle block first exercises the reverse conflict at the target.
+    for (name, offending) in [
+        ("plant-upper.json", "plant-upper.json"),
+        ("first.json", "plant-lower.json"),
+    ] {
+        let source = blocks.join(name);
+        for target in ["plant", "plant-lower"] {
+            block["upper"] = serde_json::json!(target);
+            std::fs::write(&source, block.to_string()).unwrap();
+            let error = Fixtures::error(dir.path());
+            assert!(
+                matches!(&error, ContentError::Invalid { file, path, reason }
+                    if file.ends_with(offending) && path == "upper"
+                        && reason.contains("test:plant-upper")),
+                "{error}"
+            );
+        }
+        std::fs::remove_file(source).unwrap();
+    }
+}
+
 /// Convert sixteenths directly to world coordinates and ignore non-solids.
 #[test]
 fn slab_shape_loads() {
@@ -519,6 +916,8 @@ fn slab_shape_loads() {
     let mut out = Vec::new();
     reg.collision_boxes(id, pos, &mut out);
     reg.collision_boxes(reg.id("test:water").unwrap(), pos, &mut out);
+    // An unshifted slab keeps the same geometry for picking and physics.
+    assert!(def.shape.selection_aabbs(pos).eq(out.iter().copied()));
     let min = pos.0.as_dvec3();
     assert_eq!(
         out,
@@ -792,8 +1191,9 @@ fn item_and_block_codes_share_namespace() {
     assert_eq!(items.def(ItemId(3)).unwrap().block, Some(BlockId(3)));
     assert!(items.def(ItemId(0)).is_none());
     assert!(items.id("core:air").is_none());
-    // Air and the lit pit are state-only, followed by eleven standalone items.
-    assert_eq!(items.len(), content.blocks.len() - 2 + 11);
+    // Air, the lit pit and decorative plants have no item. Eleven items are standalone.
+    let no_item = 2 + Fixtures::VEGETATION.len();
+    assert_eq!(items.len(), content.blocks.len() - no_item + 11);
     for (id, block) in content.blocks.iter().skip(1) {
         if block.no_item {
             assert!(items.id(&block.code).is_none());
@@ -1172,6 +1572,8 @@ fn fire_content_loads() {
     assert_eq!(items.id("base:fire-pit-lit"), None);
     for (_, block) in content.blocks.iter() {
         let code = block.code.as_str();
+        // Plants also need support, including the upper halves of paired plants.
+        let plant = Fixtures::VEGETATION.contains(&code);
         assert_eq!(
             block.needs_support,
             matches!(
@@ -1185,7 +1587,7 @@ fn fire_content_loads() {
                     | "base:torch-out"
                     | "base:fire-pit"
                     | "base:fire-pit-lit"
-            ),
+            ) || plant,
             "{code}"
         );
         assert_eq!(
@@ -1252,6 +1654,12 @@ fn box_texture_and_strip_refs_parse() {
     blocks.collision_boxes(id, BlockPos(glam::IVec3::ZERO), &mut collision);
     assert_eq!(collision.len(), 4);
     assert!(collision.iter().all(|part| part.max.y <= 7. / 16.));
+    // Decorative flames must stay out of the new selection iterator as well.
+    assert!(
+        pit.shape
+            .selection_aabbs(BlockPos(glam::IVec3::ZERO))
+            .eq(collision)
+    );
 }
 
 /// Reject malformed fire values and strips with file-local key diagnostics.

@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use std::sync::Arc;
 use voxelith_client::ClientChunks;
 use voxelith_core::{BlockId, ChunkPos, ChunkStorage, LocalIndex};
-use voxelith_protocol::{BlockChanged, ChunkData, TerrainEvent};
+use voxelith_protocol::{BlockChanged, TerrainEvent};
 
 /// Draining the only snapshot reader must transfer the packed allocation intact.
 #[test]
@@ -13,10 +13,8 @@ fn chunk_data_moves_palette_words_into_mirror() {
     let mut storage = ChunkStorage::Uniform(BlockId::AIR);
     storage.set(LocalIndex(1), BlockId(1));
     let storage = Arc::new(storage);
-    app.world_mut().write_message(TerrainEvent::Data(ChunkData {
-        pos,
-        storage: Arc::clone(&storage),
-    }));
+    app.world_mut()
+        .write_message(Harness::layer(pos, Arc::clone(&storage)));
     app.update();
     let chunks = app.world().resource::<ClientChunks>();
     assert!(Arc::ptr_eq(&storage, chunks.snapshot(pos).unwrap()));
@@ -30,10 +28,8 @@ fn edits_preserve_shared_snapshots() {
     let pos = ChunkPos(IVec3::ZERO);
     let old = Arc::new(ChunkStorage::Uniform(BlockId::AIR));
     // Keep the original handle while the mirror processes a real snapshot and edit.
-    app.world_mut().write_message(TerrainEvent::Data(ChunkData {
-        pos,
-        storage: Arc::clone(&old),
-    }));
+    app.world_mut()
+        .write_message(Harness::layer(pos, Arc::clone(&old)));
     app.update();
     assert!(Arc::ptr_eq(
         &old,

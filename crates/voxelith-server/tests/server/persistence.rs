@@ -217,14 +217,14 @@ fn welcome_carries_saved_orientation() {
     );
 }
 
-/// Format nine worlds persist the display name, last save and calendar and start at 06:00 on May 1.
+/// Format ten worlds persist the display name, last save and calendar and start at 06:00 on May 1.
 #[test]
-fn world_json_format_9() {
+fn world_json_format_10() {
     let h = Harness::connected(1);
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 9,
+            "format_version": 10,
             "name": h.save.0.world_dir.file_name().unwrap().to_string_lossy(),
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "game_mode": "survival",
@@ -419,27 +419,14 @@ fn running_world_is_exclusive() {
 /// A content pack that fails late in startup must not leave a new world behind.
 #[test]
 fn invalid_content_creates_no_world() {
-    /// Copy a content tree that the test can damage.
-    fn copy(from: &std::path::Path, to: &std::path::Path) {
-        fs::create_dir(to).unwrap();
-        for entry in fs::read_dir(from).unwrap() {
-            let entry = entry.unwrap();
-            let target = to.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
-                copy(&entry.path(), &target);
-            } else {
-                fs::copy(entry.path(), target).unwrap();
-            }
-        }
-    }
     let mut save = TestWorld::new();
-    // Borrow a second private directory for the damaged pack.
-    let pack = TestWorld::new();
-    let root = pack.0.world_dir.join("content");
-    copy(&save.0.content_root, &root);
-    fs::remove_file(root.join("base/blocks/torch-out.json")).unwrap();
-    Content::load(&root).expect("a loadable pack without spent torches");
-    save.0.content_root = root;
+    // Keep the damaged pack in a second fixture so the save directory must stay empty.
+    let pack = TestWorld::with_private_content();
+    save.0.content_root.clone_from(&pack.0.content_root);
+    fs::remove_file(save.0.content_root.join("base/blocks/torch-out.json"))
+        .unwrap();
+    Content::load(&save.0.content_root)
+        .expect("a loadable pack without spent torches");
     let (server, _client) = LocalTransport::pair();
     assert!(matches!(
         save.0.clone().build_app(server),
@@ -1089,7 +1076,8 @@ fn hourly_bush_refresh_respects_harvest() {
         |h| {
             h.received::<BlockBatch>(0).iter().any(|batch| {
                 batch.chunk == other.chunk()
-                    && batch.changes.contains(&(other.local(), ripe))
+                    // A ripe bush has no buried plant in its cell.
+                    && batch.changes.contains(&(other.local(), ripe.into()))
             })
         },
         200,
@@ -1153,7 +1141,7 @@ fn create_world_writes_name_and_options() {
     let start = now();
     let mut h = Harness::open(save, 1);
     let meta = h.save.metadata();
-    assert_eq!(meta["format_version"], 9);
+    assert_eq!(meta["format_version"], 10);
     assert_eq!(meta["name"], "测试世界");
     assert_eq!(meta["game_mode"], "creative");
     assert_eq!(meta["death_penalty"], "keep");

@@ -7,7 +7,7 @@ use glam::IVec2;
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
 use voxelith_core::{
-    BlockId, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
+    BlockId, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, CellState,
     ChunkStorage, ContentError, LocalIndex, RenderLayer, WORLD_HEIGHT,
 };
 
@@ -22,6 +22,8 @@ pub struct EnvironmentBlocks {
     pub water: BlockId,
     pub ice: BlockId,
     support: Box<[bool]>,
+    // The hourly scan resolves plant eligibility by ID without visiting definitions.
+    buriable: Box<[bool]>,
 }
 
 impl EnvironmentBlocks {
@@ -67,7 +69,40 @@ impl EnvironmentBlocks {
             .water(layers.fresh_water)
             .ice(layers.lake_ice)
             .support(support)
+            .buriable(registry.iter().map(|(_, def)| def.buriable()).collect())
             .build())
+    }
+
+    /// Keep the eligibility lookup internal so callers use the full snow transition.
+    fn buriable(&self, id: BlockId) -> bool {
+        self.buriable
+            .get(usize::from(id.0))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Recognize a mineable snow layer, excluding the zero-depth air entry.
+    pub fn is_snow_layer(&self, id: BlockId) -> bool {
+        id != BlockId::AIR && self.snow.contains(&id)
+    }
+
+    /// Apply a snow depth to an eligible cell, restoring its plant at thaw.
+    pub fn snow_cell(&self, old: CellState, depth: u8) -> Option<CellState> {
+        // Only the first layer moves a visible plant into the buried table.
+        let buried = if self.buriable(old.block) {
+            Some(old.block)
+        } else if old.block == BlockId::AIR || self.is_snow_layer(old.block) {
+            old.buried
+        } else {
+            return None;
+        };
+        Some(match depth {
+            0 => buried.unwrap_or(BlockId::AIR).into(),
+            _ => CellState {
+                block: *self.snow.get(usize::from(depth))?,
+                buried,
+            },
+        })
     }
 }
 
@@ -238,7 +273,7 @@ impl ColumnSurface {
                         continue;
                     }
                     let y = layer as i32 * CHUNK_SIZE + dy;
-                    // Seasonal ice must stay discoverable for the thaw. Permanent
+                    // Seasonal ice must remain visible to the thaw scan. Permanent
                     // ice instead shields the fresh water immediately below it.
                     if is_lake(&id) {
                         if !seen_lake && (air_above || id == blocks.ice) {
@@ -321,6 +356,39 @@ mod tests {
     use voxelith_core::Content;
     use voxelith_core::WorldBorder;
 
+    /// Depth changes must retain a buried plant and leave other occupants alone.
+    #[test]
+    fn snow_cell_preserves_plants_until_thaw() {
+        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+        let registry = Content::load(root).unwrap().blocks;
+        let config = WorldGenConfig::load(root, &registry).unwrap();
+        let generator = Generator::new(42, WorldBorder::DEFAULT_RADIUS, config);
+        let blocks = EnvironmentBlocks::new(&generator, &registry).unwrap();
+        let plant = registry.id("base:grass-double-lower").unwrap();
+        let thin = CellState {
+            block: blocks.snow[1],
+            buried: Some(plant),
+        };
+        let deep = CellState {
+            block: blocks.snow[8],
+            buried: Some(plant),
+        };
+        // An unchanged season must leave the visible plant or bare air intact.
+        let air = BlockId::AIR.into();
+        assert_eq!(blocks.snow_cell(air, 0), Some(air));
+        assert_eq!(blocks.snow_cell(plant.into(), 0), Some(plant.into()));
+        assert_eq!(blocks.snow_cell(plant.into(), 1), Some(thin));
+        assert_eq!(blocks.snow_cell(thin, 8), Some(deep));
+        assert_eq!(blocks.snow_cell(deep, 0), Some(plant.into()));
+
+        // Air is depth zero but is never a mineable layer.
+        assert!(!blocks.is_snow_layer(BlockId::AIR));
+        assert!(blocks.is_snow_layer(thin.block));
+        assert_eq!(blocks.snow_cell(air, 1), Some(thin.block.into()));
+        assert_eq!(blocks.snow_cell(thin.block.into(), 0), Some(air));
+        assert_eq!(blocks.snow_cell(blocks.water.into(), 1), None);
+    }
+
     /// The pack determines which cutouts support snow and which IDs represent overlays.
     #[test]
     fn environment_follows_resolved_palette() {
@@ -342,5 +410,18 @@ mod tests {
         assert_eq!(blocks.snow[1..], snow);
         assert!(blocks.support[usize::from(retained.0)]);
         assert!(!blocks.support[usize::from(removed.0)]);
+        // Only a supported plant or its lower half can share a snow cell.
+        for (code, eligible) in [
+            ("base:grass-tall", true),
+            ("base:grass-double-lower", true),
+            ("base:grass-double-upper", false),
+            ("base:loose-sticks", false),
+        ] {
+            assert_eq!(
+                blocks.buriable(registry.id(code).unwrap()),
+                eligible,
+                "{code}"
+            );
+        }
     }
 }
