@@ -7,6 +7,18 @@
   "drops": [{"item": "stone", "count": [1, 2], "chance": 1.0}],
   "solid": false,
   "replaceable": true,
-  "shape": {"boxes": [[3, 0, 4, 9, 3, 10], [10, 0, 8, 14, 2, 13]]},
-  "textures": {"all": "block/loose_stones"}
+  "shape": {"boxes": [
+    [9, 0, 1, 15, 2, 7],
+    [10, 2, 1, 15, 4, 6],
+    [1, 0, 9, 8, 2, 14],
+    [1, 2, 10, 7, 3, 14],
+    [3, 0, 2, 7, 1, 6],
+    [4, 1, 2, 7, 2, 5],
+    [10, 0, 10, 14, 1, 15],
+    [10, 1, 11, 13, 2, 15]
+  ]},
+  "textures": {
+    "all": "block/loose_stones",
+    "up": "block/loose_stones_top"
+  }
 }

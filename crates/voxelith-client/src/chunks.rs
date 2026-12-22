@@ -1062,13 +1062,14 @@ mod tests {
     /// Loose resources and forage must be selectable through air without blocking movement.
     #[test]
     fn loose_items_are_selectable_without_collision() {
-        for (code, selectable) in [
-            ("base:loose-stones", true),
-            ("base:loose-sticks", true),
-            ("base:berry-bush-blueberry-ripe", true),
-            ("base:berry-bush-blueberry", true),
-            ("base:mushroom-bolete", true),
-            ("base:water-fresh", false),
+        // Sample the gaps between stones and twigs and the cap's cut-away corner.
+        for (code, parts, replaceable, gap) in [
+            ("base:loose-stones", 8, true, Some([6.5, 6.5])),
+            ("base:loose-sticks", 7, true, Some([6.5, 6.5])),
+            ("base:berry-bush-blueberry-ripe", 1, false, None),
+            ("base:berry-bush-blueberry", 1, false, None),
+            ("base:mushroom-bolete", 8, false, Some([3.5, 3.5])),
+            ("base:water-fresh", 0, false, None),
         ] {
             let mut session =
                 Harness::bundled(Some(vec!["core:air".into(), code.into()]));
@@ -1082,14 +1083,24 @@ mod tests {
             let mut boxes = Vec::new();
             terrain.collision_boxes(pos, &mut boxes);
             assert!(boxes.is_empty(), "{code}");
-            // Aim through the loose shapes and the narrow bolete stem.
-            let hit = voxelith_core::Ray {
-                origin: pos.0.as_dvec3() + DVec3::new(0.4, 2., 0.4),
-                dir: DVec3::NEG_Y,
-                max_dist: 3.,
+            // Only the loose resources permit placement directly in the hit cell.
+            assert_eq!(terrain.replaceable(pos), replaceable, "{code}");
+            terrain.selection_boxes(pos, &mut boxes);
+            assert_eq!(boxes.len(), parts, "{code}");
+            let pick = |x, z| {
+                voxelith_core::Ray {
+                    origin: pos.0.as_dvec3() + DVec3::new(x / 16., 2., z / 16.),
+                    dir: DVec3::NEG_Y,
+                    max_dist: 3.,
+                }
+                .cast_with_owner(|cell, out| terrain.selection_boxes(cell, out))
+                .map(|hit| hit.pos)
+            };
+            // This ray crosses a twig, a stone and the stepped cap in their own cells.
+            assert_eq!(pick(4.5, 10.5), (parts > 0).then_some(pos), "{code}");
+            if let Some([x, z]) = gap {
+                assert_eq!(pick(x, z), None, "{code}");
             }
-            .cast_with_owner(|cell, out| terrain.selection_boxes(cell, out));
-            assert_eq!(hit.map(|h| h.pos), selectable.then_some(pos), "{code}");
         }
     }
 

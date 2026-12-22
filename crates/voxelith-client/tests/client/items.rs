@@ -152,10 +152,14 @@ fn dropped_item_entity_gets_mesh() {
         .id();
     session.0.update();
     let world = session.0.world();
-    let mesh = world.get::<Mesh3d>(entity).unwrap().clone();
+    // Only the replica moves; its single terrain layer owns the mesh and material.
+    let [layer] = world.get::<Children>(entity).unwrap()[..] else {
+        panic!("expected one pickup layer");
+    };
+    let mesh = world.get::<Mesh3d>(layer).unwrap().clone();
     assert!(
         world
-            .get::<MeshMaterial3d<TerrainMaterial>>(entity)
+            .get::<MeshMaterial3d<TerrainMaterial>>(layer)
             .is_some()
     );
     let position = world.get::<Transform>(entity).unwrap().translation;
@@ -170,7 +174,7 @@ fn dropped_item_entity_gets_mesh() {
     session.block(pos, torch);
     session.light(IVec2::ZERO);
     let world = session.0.world();
-    let lit = world.get::<Mesh3d>(entity).unwrap();
+    let lit = world.get::<Mesh3d>(layer).unwrap();
     assert_ne!(lit.0, mesh.0);
     let assets = world.resource::<Assets<Mesh>>();
     let data = assets.get(lit).unwrap();
@@ -185,5 +189,5 @@ fn dropped_item_entity_gets_mesh() {
     // Removing the torch should reuse the original sky-only mesh.
     session.block(pos, voxelith_core::BlockId::AIR);
     session.0.update();
-    assert_eq!(session.0.world().get::<Mesh3d>(entity).unwrap().0, mesh.0);
+    assert_eq!(session.0.world().get::<Mesh3d>(layer).unwrap().0, mesh.0);
 }

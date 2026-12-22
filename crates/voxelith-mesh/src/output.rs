@@ -1,9 +1,10 @@
 //! Vertex buffers for one chunk, split by render layer.
 use typed_builder::TypedBuilder;
-use voxelith_core::RenderLayer;
+use voxelith_core::{BlockId, BlockPos, RenderLayer};
 
 use crate::mesher::Quad;
-use crate::{PackedTint, UvRect};
+use crate::volume::Volume;
+use crate::{ColumnTints, MeshBlock, MeshInput, PackedTint, UvRect};
 
 /// Indexed triangles with independent vertices for each visible block face.
 #[derive(Debug, PartialEq, TypedBuilder)]
@@ -82,6 +83,38 @@ impl ChunkMeshData {
 pub struct ChunkMeshes(pub [ChunkMeshData; RenderLayer::ALL.len()]);
 
 impl ChunkMeshes {
+    /// Build one block at the origin under open sky, with no occluding neighbours.
+    pub fn of_block(
+        id: BlockId,
+        blocks: &[Option<MeshBlock>],
+        tints: &ColumnTints,
+    ) -> Self {
+        // Empty snapshots initialise the scratch volume to air and open sky.
+        let input = MeshInput::builder()
+            .chunks([None; MeshInput::SLOTS])
+            .light([None; MeshInput::SLOTS])
+            .blocks(blocks)
+            .tints(tints)
+            .build();
+        let origin = BlockPos(Default::default());
+        let mut mesher = input.mesher(origin, [false; 6]);
+        // Skip the chunk scan and visit just the first cell inside the one-cell halo.
+        let first = Volume::PLANE + Volume::SIDE + 1;
+        *mesher.volume.ids.get_mut(first).expect("padded origin") = id;
+        mesher.cell(first, origin);
+        // Only isolated models outlive the upload as templates for relighting.
+        // Release the chunk-sized reservations once, before caching any model.
+        let mut model = mesher.finish();
+        for layer in &mut model.0 {
+            layer.positions.shrink_to_fit();
+            layer.uvs.shrink_to_fit();
+            layer.colors.shrink_to_fit();
+            layer.light.shrink_to_fit();
+            layer.indices.shrink_to_fit();
+        }
+        model
+    }
+
     /// A single visible tinted quad makes the whole chunk season-dependent.
     pub fn tinted(&self) -> bool {
         self.0.iter().any(|layer| layer.tinted)
@@ -103,5 +136,91 @@ impl std::ops::IndexMut<RenderLayer> for ChunkMeshes {
         self.0
             .get_mut(layer as usize)
             .expect("registered render layer")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MeshOverlay;
+    use std::path::Path;
+    use voxelith_core::{
+        BlockRegistry, ChunkPos, ChunkStorage, Content, LocalIndex,
+    };
+
+    /// Compare every vertex, UV and light sample with a loaded, air-padded origin.
+    #[test]
+    fn block_model_matches_isolated_block() {
+        let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+            .unwrap()
+            .blocks;
+        let tile = UvRect {
+            min: [0.; 2],
+            max: [1.; 2],
+        };
+        let air = ChunkStorage::Uniform(BlockId::AIR);
+        let tints = ColumnTints::default();
+        let mut blocks = vec![None; registry.len()];
+        for code in
+            ["base:planks", "base:glass", "base:slab-planks", "base:sand"]
+        {
+            let id = registry.id(code).unwrap();
+            let def = registry.def(id).unwrap();
+            let overlay = def.overlay.as_ref().map(|frame| MeshOverlay {
+                faces: frame.faces,
+                uv: tile,
+                tint: frame.tint,
+            });
+            blocks[usize::from(id.0)] =
+                Some(MeshBlock::new(def, overlay, |_| (tile, 0)));
+            let model = ChunkMeshes::of_block(id, &blocks, &tints);
+            let mut center = air.clone();
+            center.set(LocalIndex::new(0, 0, 0), id);
+            let mut chunks = [Some(&air); MeshInput::SLOTS];
+            chunks[MeshInput::CENTER] = Some(&center);
+            let reference = MeshInput::builder()
+                .chunks(chunks)
+                .light([None; MeshInput::SLOTS])
+                .blocks(&blocks)
+                .tints(&tints)
+                .build()
+                .mesh_at(ChunkPos(Default::default()));
+            assert_eq!(model, reference, "{code}");
+            // Isolated models stay resident for the session, unlike chunk scratch space.
+            for layer in &model.0 {
+                let vertices = layer.positions.len();
+                let indices = layer.indices.len();
+                assert_eq!(layer.positions.capacity(), vertices, "{code}");
+                assert_eq!(layer.uvs.capacity(), vertices, "{code}");
+                assert_eq!(layer.colors.capacity(), vertices, "{code}");
+                assert_eq!(layer.light.capacity(), vertices, "{code}");
+                assert_eq!(layer.indices.capacity(), indices, "{code}");
+            }
+            let surface = &model[def.render];
+            assert_eq!(surface.face_count(), 6, "{code}");
+            assert!(
+                surface
+                    .light
+                    .iter()
+                    .all(|&[sky, block, ..]| (sky, block) == (60, 0))
+            );
+            match code {
+                "base:glass" => {
+                    assert_eq!(model[RenderLayer::Cutout].face_count(), 6)
+                },
+                "base:slab-planks" => {
+                    let heights = surface.positions.iter().map(|p| p[1]);
+                    assert_eq!(
+                        (
+                            heights.clone().min_by(f32::total_cmp),
+                            heights.max_by(f32::total_cmp)
+                        ),
+                        (Some(0.), Some(0.5))
+                    );
+                },
+                "base:sand" => assert!(def.random_rotation),
+                _ => {},
+            }
+        }
     }
 }

@@ -18,6 +18,8 @@ Choose **Singleplayer** to create or open a world. To skip the menu, append `-- 
 
 Press **E** to open your inventory. The block catalog on the right lists blocks by code in an 8-column grid. Hover over it to scroll one row per wheel notch. Click a block to pick up a full stack, then place it in your hotbar. The catalog is also available when you open a chest.
 
+The hotbar, inventory, chests, crafting grid, cursor, and creative catalog show 3D icons shaped like the blocks you place. Dropped blocks use quarter-scale models, so slabs stay half as tall as full blocks and glass keeps its frame and tint. Tools, food, torches, spent torches, and fire pits still use flat sprites.
+
 Terracotta, plaster, cloth, and glass each come in 16 colors. Plain terracotta and clear glass bring the total to **66 full blocks**. These blocks are currently available only from the creative catalog and have no crafting recipes. Terracotta has a fine grain, plaster has a smooth finish, and cloth has a woven texture. Cloth cannot fuel a fire.
 
 Colored glass tints the view through it. When you look through several glass blocks, their colors multiply. Reversing the order of the blocks gives the same tint. Clear glass shows only a thin border and highlights. Glass lets skylight through without tinting nearby blocks or darkening the floor along the wall.
@@ -49,6 +51,8 @@ A block file in `blocks/*.json` can define several blocks with a top-level `vari
 The array must be nonempty and contain unique names matching `[a-z0-9-]+`. Use `variants` and the literal `{variant}` placeholder in `code` together. The loader validates the block definition, replaces every literal `{variant}` in the source for each name, then validates each result. Field names cannot contain placeholders. A generated code that matches an existing block code is an error. Item, recipe, and language files do not expand variants. Give each block its own translation.
 
 For non-fluid blocks, `"render": "translucent"` applies a single-sided multiplicative color filter, as in [colored glass](assets/content/base/blocks/glass-colors.json). Blocks with `"fluid": true` use the fluid layer, which keeps double-sided alpha blending for water.
+
+Omit `item_texture` to let the client generate a 3D icon from the block model at startup. Dropped items use the same model. For a flat sprite in both the inventory and the world, set `"item_texture": "item/torch"` as in the [torch definition](assets/content/base/blocks/torch.json).
 
 ## Saves and protocol
 

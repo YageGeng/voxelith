@@ -1,5 +1,7 @@
 //! Publish terrain only after the simulation mirror, lighting and sky have settled.
 
+// Bake inventory images alongside terrain before the renderer takes the pixels.
+mod icons;
 mod origin;
 mod queue;
 mod terrain;
@@ -12,6 +14,7 @@ use bevy::{
     prelude::*,
     shader::Shader,
 };
+pub(crate) use icons::IconAtlas;
 pub(crate) use origin::RenderOrigin;
 pub(crate) use queue::MeshQueue;
 // The session host owns asset stores, while terrain installation remains internal.

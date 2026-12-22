@@ -1,6 +1,7 @@
 # M3c1 光与火设计
 
 状态：部分现行（2026-12-21）。方块的 `needs_support` 已由[群系设计第 4 节](2026-12-21-biomes-design.md#4-附着方式)的 `support` 取代。存档格式 7 和协议 v7 已由 [U1 菜单、存档与设置设计](2026-12-20-u1-menus-settings-design.md) 中的存档格式 8 和协议 v8 取代。
+第 3.3 节的 `item_texture` 规则以 [3D 物品图标设计第 2 节](2026-12-22-item-icons-design.md#2-哪些是-3d)为准。省略时，图标和掉落物都使用方块模型。火把、燃尽的火把和火塘仍指定平面贴图。
 前置：[M3b 生命](2026-12-19-m3b-vitals-design.md)、[M3a 物品与背包](2026-12-19-m3a-items-design.md)、[R1 光照](2026-12-19-r1-lighting-design.md)、[R2 天空与水](2026-12-19-r2-sky-water-design.md)、[M2a 时间与天气](2026-12-19-m2a-time-weather-design.md)
 后续：无。原定的 M3c2 体温（体温、潮湿、衣物、取暖）已于 2026-12-21 废弃，M3 暂不继续。本文已实现的光与火不受影响
 

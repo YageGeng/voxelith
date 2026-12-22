@@ -1,12 +1,14 @@
 //! Shared item visuals for the HUD and the inventory overlay.
 mod death_screen;
+// Slot presentation only needs the negotiated image nodes.
+mod icons;
 mod inventory_screen;
 mod vitals;
 
 use inventory_screen::SpreadPreview;
 pub(crate) use inventory_screen::{InventoryPlugin, InventoryScreen};
 
-use std::collections::HashMap;
+use icons::ItemIcons;
 
 use crate::session::SessionResources;
 use bevy::{
@@ -18,10 +20,7 @@ use death_screen::DeathScreen;
 pub(crate) use vitals::VitalBar;
 use voxelith_core::{FoodDef, ItemId, ItemStack, SlotRef};
 
-use crate::{
-    ClientContent, ClientInventory, ClientSet, ClientState, items::ItemVisuals,
-    render::Terrain,
-};
+use crate::{ClientContent, ClientInventory, ClientSet, ClientState};
 
 /// Share one system font stack across menus and gameplay, including user-entered names.
 #[derive(Resource)]
@@ -97,36 +96,6 @@ impl Plugin for UiPlugin {
                     .in_set(ClientSet::Present)
                     .run_if(in_state(ClientState::Playing)),
             );
-    }
-}
-
-/// Each icon references a crop of the same uploaded atlas used by dropped items.
-#[derive(Resource)]
-struct ItemIcons(HashMap<ItemId, ImageNode>);
-
-impl ItemIcons {
-    /// Reuse negotiated UVs and neutral colors without reopening pack files.
-    fn load(
-        mut commands: Commands<'_, '_>,
-        visuals: Res<'_, ItemVisuals>,
-        terrain: Res<'_, Terrain>,
-    ) {
-        let icons = visuals
-            .icons()
-            .map(|(id, layer, uv, tint)| {
-                let (image, rect) = terrain.tile(layer, uv);
-                let [r, g, b] = <[f32; 3]>::from(tint);
-                (
-                    id,
-                    ImageNode {
-                        color: Color::linear_rgb(r, g, b),
-                        rect: Some(rect),
-                        ..ImageNode::new(image)
-                    },
-                )
-            })
-            .collect();
-        commands.insert_resource(Self(icons));
     }
 }
 
@@ -293,85 +262,10 @@ impl Freshness {
     }
 }
 
-impl ItemIcons {
-    /// Overlay counts on stackable items and show remaining uses against the tool maximum.
-    fn draw(
-        &self,
-        parent: &mut ChildSpawnerCommands<'_>,
-        stack: ItemStack,
-        content: &ClientContent,
-        font: &UiFont,
-    ) {
-        if let Some(icon) = self.0.get(&stack.item) {
-            parent.spawn((
-                icon.clone(),
-                Node {
-                    width: px(32),
-                    height: px(32),
-                    ..default()
-                },
-            ));
-        }
-        // Reuse the durability track so every stack location shows the same food age.
-        let Some(def) = content.0.items.def(stack.item) else {
-            return;
-        };
-        let meter = if let Some(age) = def.food.zip(stack.spoil) {
-            let status = Freshness::from(age);
-            Some((status.fraction, status.color()))
-        } else {
-            stack.durability.zip(def.tool).map(|(uses, tool)| {
-                let fraction = f32::from(uses) / f32::from(tool.durability);
-                (fraction, Color::srgb(1. - fraction, 0.85 * fraction, 0.3))
-            })
-        };
-        if let Some((fraction, color)) = meter {
-            parent.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    bottom: px(0),
-                    width: px(32),
-                    height: px(3),
-                    ..default()
-                },
-                BackgroundColor(Color::BLACK),
-                children![(
-                    Node {
-                        width: percent(100. * fraction),
-                        height: percent(100),
-                        ..default()
-                    },
-                    BackgroundColor(color)
-                )],
-            ));
-        }
-        // Draw digits last so the freshness track cannot cover their baseline.
-        if stack.count > 1 {
-            parent.spawn((
-                Text::new(stack.count.to_string()),
-                font.at(14.),
-                TextShadow::default(),
-                BackgroundColor(Color::srgba(0., 0., 0., 0.65)),
-                Node {
-                    position_type: PositionType::Absolute,
-                    bottom: px(0),
-                    right: px(0),
-                    padding: UiRect::horizontal(px(2)),
-                    ..default()
-                },
-            ));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tests::Harness;
-    use bevy::{math::DVec3, mesh::VertexAttributeValues};
-    use voxelith_core::TintSample;
-    use voxelith_mesh::PackedTint;
-    use voxelith_protocol::{DroppedItem, ItemPosition};
 
     /// Sample the fresh plateau and the core decay curve through to expiry.
     #[test]
@@ -392,82 +286,6 @@ mod tests {
             let status = Freshness::from((food, hours * 60));
             assert_eq!(status.color(), expected);
             assert!((status.remaining - (120 - hours) as f32).abs() < 0.001);
-        }
-    }
-
-    /// Compare actual icon colors and dropped vertices to each block's neutral map sample.
-    #[test]
-    fn tinted_block_icons_use_colormap_default() {
-        let mut session = Harness::bundled(None);
-        session.0.update();
-        for code in [
-            "base:leaves-oak",
-            "base:leaves-birch",
-            "base:soil-high-grass",
-        ] {
-            let world = session.0.world_mut();
-            let content = &world.resource::<ClientContent>().0;
-            let item = content.items.id(code).unwrap();
-            let block = content
-                .blocks
-                .def(content.blocks.id(code).unwrap())
-                .unwrap();
-            let tint = block.tint.unwrap();
-            let map = &content.blocks.colormaps()[usize::from(tint.colormap.0)];
-            let expected = PackedTint::from(
-                map.sample_with(
-                    TintSample::builder()
-                        .mean_temperature(7.5)
-                        .rainfall(0.5)
-                        .season(default())
-                        .seasonal_temperature(7.5)
-                        .build(),
-                ),
-            );
-            let icon = &world.resource::<ItemIcons>().0[&item];
-            let [r, g, b] = <[f32; 3]>::from(expected);
-            assert_eq!(icon.color, Color::linear_rgb(r, g, b));
-            assert_ne!(expected, PackedTint::WHITE);
-            // The crop must select the tinted top itself, not a tinted copy of the dirt side.
-            let tile =
-                image::open(&block.textures[voxelith_core::Face::Up as usize])
-                    .unwrap()
-                    .into_rgba8();
-            let atlas =
-                world.resource::<Assets<Image>>().get(&icon.image).unwrap();
-            let rect = icon.rect.unwrap();
-            assert_eq!(
-                rect.size(),
-                Vec2::new(tile.width() as f32, tile.height() as f32)
-            );
-            for (x, y, pixel) in tile.enumerate_pixels() {
-                let pos = rect.min.as_uvec2() + UVec2::new(x, y);
-                assert_eq!(atlas.pixel_bytes(pos.extend(0)).unwrap(), pixel.0);
-            }
-            let entity = world
-                .spawn((
-                    DroppedItem {
-                        // Use stack defaults so non-food fixtures carry no spoilage.
-                        stack: ItemStack::builder().item(item).count(1).build(),
-                    },
-                    ItemPosition(DVec3::ZERO),
-                ))
-                .id();
-            session.0.update();
-            let world = session.0.world();
-            let handle = &world.get::<Mesh3d>(entity).unwrap().0;
-            let mesh = world.resource::<Assets<Mesh>>().get(handle).unwrap();
-            let VertexAttributeValues::Uint32(colors) =
-                mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap()
-            else {
-                unreachable!()
-            };
-            // Soil keeps its untinted base on all faces except the grass top.
-            let faces = tint.faces.map(|tinted| {
-                [u32::from(if tinted { expected } else { PackedTint::WHITE });
-                    4]
-            });
-            assert_eq!(colors.as_slice(), faces.as_flattened());
         }
     }
 }

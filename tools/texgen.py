@@ -487,13 +487,158 @@ def blueberry_bush(name, rng):
     return rows
 
 
+def loose_sticks(name, rng):
+    """Align oak bark grain and crossing shadows with the stacked twig boxes."""
+    base = (146, 98, 56)
+    rows = grained(base, rng, patch=9, grain=7)
+    grooves = (8, 20, -28, -6, 14, 22, -22, -4)
+    for y, row in enumerate(rows):
+        groove = grooves[y % len(grooves)]
+        for x, pixel in enumerate(row):
+            streak = -10 if (x + (y // 2) * 5) % 11 == 0 else 0
+            row[x] = (*shift(pixel[:3], groove + streak), OPAQUE)
+
+    # Turn the grain on the two upper twigs, stopping at the side UVs in row 24.
+    for x0, y0 in ((6, 0), (22, 12)):
+        for y in range(y0, 24):
+            for dx, shade in enumerate((-18, 16, 22, -24)):
+                paint_pixel(rows, x0 + dx, y, shift(base, shade + rng.randint(-8, 8)))
+
+    # Shade only the exposed bark next to each crossing and along the ground.
+    for x0, y0, y1 in ((6, 18, 22), (6, 4, 6), (22, 18, 22)):
+        for y in range(y0, y1):
+            for dx in (-2, -1, 4, 5):
+                x = x0 + dx
+                paint_pixel(rows, x, y, shift(rows[y][x][:3], -28))
+    rows[-1] = [(*shift(pixel[:3], -22), OPAQUE) for pixel in rows[-1]]
+    return rows
+
+
+def loose_sticks_end(name, rng):
+    """Expose pale heartwood on cut faces while retaining bark on the tip boxes."""
+    rows = grained((140, 94, 54), rng, patch=7, grain=7)
+    grooves = (6, 16, -24, -6, 10, 18, -18, -4)
+    for y, row in enumerate(rows):
+        groove = grooves[y % len(grooves)]
+        rows[y] = [(*shift(pixel[:3], groove), OPAQUE) for pixel in row]
+
+    # East and west faces need brighter cuts than the broad south-facing tip.
+    # Only the 4x4 ends have room for a bark rim and a darker central pith.
+    cut = ("reer", "ehhe", "ehpe", "reer")
+    bright = (138, 92, 52), (248, 218, 154)
+    warm = (112, 72, 40), (240, 202, 134)
+    for x, y, pattern, (rim, heart) in (
+        (10, 28, cut, bright), (18, 28, cut, bright),
+        (26, 28, ("hh",) * 4, bright), (4, 28, ("hh",) * 4, bright),
+        (20, 26, ("hh",) * 2, bright),
+        (6, 24, cut, warm), (22, 26, ("hhhh",) * 2, bright),
+    ):
+        palette = {
+            "r": rim, "e": blend_rgb(rim, heart, 0.6),
+            "h": heart, "p": (214, 168, 100),
+        }
+        stamp(rows, x, y, pattern, palette, rng, jitter=8)
+
+    # Carry the upper twigs' grain across the top of each separate tip.
+    for y in range(28, 30):
+        for x0 in (6, 22):
+            for dx, shade in enumerate((-16, 14, 20, -20)):
+                color = shift((146, 98, 56), shade + rng.randint(-6, 6))
+                paint_pixel(rows, x0 + dx, y, color)
+    return rows
+
+
+def loose_stones(name, rng):
+    """Darken the andesite sides gently where each stone meets the ground."""
+    rows = grained(COLORS["andesite"], rng, patch=8, grain=7)
+    flecks(rows, rng, (96, 98, 104), 38, spread=7)
+    flecks(rows, rng, (144, 146, 150), 22, spread=6)
+    # The four-sixteenth-high model samples only the last eight side rows.
+    for y, shade in enumerate((6, 6, 6, 6, 0, -4, -10, -18), start=24):
+        rows[y] = [(*shift(pixel[:3], shade), OPAQUE) for pixel in rows[y]]
+    return rows
+
+
+def loose_stones_top(name, rng):
+    """Give each stone its own muted mineral tint and softly rounded edges."""
+    rows = grained((138, 140, 144), rng, patch=7, grain=6)
+    flecks(rows, rng, (104, 106, 112), 34, spread=6)
+    flecks(rows, rng, (152, 154, 158), 20, spread=5)
+    # Each footprint covers both steps so their exposed ledges share one colour.
+    for x0, y0, x1, y1, tint in (
+        (18, 2, 30, 14, (142, 145, 150)),
+        (2, 18, 16, 28, (135, 136, 138)),
+        (6, 4, 14, 12, (131, 136, 143)),
+        (20, 20, 28, 30, (143, 145, 148)),
+    ):
+        cx, cy = (x0 + x1 - 1) / 2, (y0 + y1 - 1) / 2
+        rx, ry = (x1 - x0) / 2, (y1 - y0) / 2
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                d = hypot((x - cx) / rx, (y - cy) / ry)
+                shade = round(max(0, 1 - d) * 8 - max(0, d - 0.85) * 14)
+                shade += rng.randint(-6, 6)
+                roll = rng.random()
+                fleck = -16 if roll < 0.08 else 10 if roll < 0.13 else 0
+                paint_pixel(rows, x, y, shift(tint, shade + fleck))
+    return rows
+
+
 def mushroom_bolete(name, rng):
-    """Match the chestnut cap and cream stem to the boxes' projected side UVs."""
-    rows = grained((159, 76, 34), rng, patch=18, grain=8)
-    # The stem occupies the bottom four sixteenths, below the cap's pale rim.
-    for y in range(23, SIZE):
-        color = (207, 156, 84) if y == 23 else (231, 203, 151)
-        rows[y] = [(*shift(color, rng.randint(-17, 12)), OPAQUE) for _ in range(SIZE)]
+    """Mottle the entire stepped cap in chestnut tones without horizontal bands."""
+    coarse = [[rng.randint(-12, 12) for _ in range(SIZE // 4)] for _ in range(SIZE // 4)]
+    patches = [[rng.randint(-7, 7) for _ in range(SIZE // 2)] for _ in range(SIZE // 2)]
+    rows = blank_canvas()
+    # Both axes interpolate between coarse patch centres, clamped at the tile edges.
+    samples = []
+    for i in range(SIZE):
+        position = max(0.0, min(len(coarse) - 1, (i + 0.5) / 4 - 0.5))
+        start = min(len(coarse) - 2, int(position))
+        samples.append((start, position - start))
+    for y, (iy, fy) in enumerate(samples):
+        for x, (ix, fx) in enumerate(samples):
+            top = coarse[iy][ix] * (1 - fx) + coarse[iy][ix + 1] * fx
+            bottom = coarse[iy + 1][ix] * (1 - fx) + coarse[iy + 1][ix + 1] * fx
+            shade = round(top * (1 - fy) + bottom * fy)
+            shade += patches[y // 2][x // 2] + rng.randint(-5, 5)
+            roll = rng.random()
+            speck = -15 if roll < 0.05 else 12 if roll < 0.09 else 0
+            paint_pixel(rows, x, y, shift((154, 78, 36), shade + speck))
+    return rows
+
+
+def mushroom_bolete_stem(name, rng):
+    """Map pale stem fibres and the buff pore layer to the three lower boxes."""
+    cream = (238, 216, 172)
+    buff = (204, 166, 108)
+    rows = blank_canvas()
+    fibers = [rng.randint(-6, 6) for _ in range(SIZE)]
+    for y in range(SIZE):
+        for x in range(SIZE):
+            # The stem's upper ledge shares its UV region with the cap underside.
+            if y < 20:
+                if 10 <= x < 22 and y >= 10:
+                    rgb = shift(cream, fibers[x] + rng.randint(-6, 6))
+                else:
+                    pore = (x + y) % 2 == 0 and rng.random() < 0.42
+                    rgb = shift((170, 134, 80) if pore else buff, rng.randint(-8, 8))
+            elif y < 24:
+                # The pore cushion brightens towards the rim below the cap.
+                base = blend_rgb(buff, (236, 204, 144), (y - 20) / 3)
+                pore = -14 if rng.random() < 0.22 else 0
+                rgb = shift(base, pore + rng.randint(-6, 6))
+            elif y < 26:
+                rgb = shift((190, 160, 118), fibers[x] + rng.randint(-6, 6))
+            elif y < 30:
+                # Round the neck with a warm gradient over the vertical fibres.
+                edge = min(1.0, abs(x - 15.5) / 7.5 * 0.55)
+                base = blend_rgb((246, 228, 190), cream, edge)
+                speck = -14 if rng.random() < 0.07 else 0
+                rgb = shift(base, fibers[x] + speck + rng.randint(-5, 5))
+            else:
+                base = blend_rgb(cream, (198, 164, 116), (y - 29) / 2.5)
+                rgb = shift(base, fibers[x] + rng.randint(-6, 5))
+            paint_pixel(rows, x, y, rgb)
     return rows
 
 
@@ -2833,7 +2978,7 @@ PLAIN_TERRACOTTA = (169, 108, 84)
 CLEAR_GLASS_FRAME = (200, 224, 232)
 # Minimum linear luminance for coloured glass filters so stacked panes stay legible.
 GLASS_MIN_LUMINANCE = 0.21
-# Interior specular glint coordinates (10 pixels, strictly <= 12) shared by frame and icon.
+# Interior glints on each cutout frame stay within the 12-pixel limit.
 GLASS_HIGHLIGHTS = (
     (4, 8, 0.72),
     (5, 7, 0.80),
@@ -3006,7 +3151,7 @@ def glass_filter(name, rng):
 
 
 def _glass_bevel(x, y, *, light, shadow, dark_corner, mixed_corner):
-    """Shade one outer rim pixel with the same upper-left light on tiles and icons."""
+    """Shade one outer rim pixel with light from the upper left."""
     top_left = (x == 0) + (y == 0)
     bottom_right = (x == SIZE - 1) + (y == SIZE - 1)
     if top_left == 2:
@@ -3028,7 +3173,7 @@ def glass_frame(name, rng):
         for x in range(SIZE):
             if x not in (0, SIZE - 1) and y not in (0, SIZE - 1):
                 continue
-            # Keep the block rim softer than the icon and preserve its noise sequence.
+            # Sample noise only along the rim to preserve the frame texture.
             bevel = _glass_bevel(
                 x, y, light=12, shadow=-14, dark_corner=-18, mixed_corner=0
             )
@@ -3038,57 +3183,6 @@ def glass_frame(name, rng):
     glint_target = (248, 253, 255) if dye_name is None else (255, 255, 255)
     for hx, hy, strength in GLASS_HIGHLIGHTS:
         paint_pixel(rows, hx, hy, blend_rgb(rim, glint_target, strength))
-    return rows
-
-
-def glass_item(name, rng):
-    """Generate an opaque inventory icon combining glass tint, sheen, and bevelled frame."""
-    dye_name = None if name == "glass" else name.removeprefix("glass_")
-    rim = _glass_frame_color(dye_name)
-    filt = _glass_filter_color(dye_name)
-    # Blend the optical filter with the base dye so dark stained glass stays rich in slots.
-    body = None if dye_name is None else blend_rgb(DYES[dye_name], filt, 0.55)
-    glint_target = (248, 253, 255) if dye_name is None else (255, 255, 255)
-    rows = []
-
-    for y in range(SIZE):
-        row = []
-        for x in range(SIZE):
-            # Diagonal light falloff across the pane gives a glossy sheet-of-glass read.
-            diag = (x + y) / (2.0 * (SIZE - 1))
-            if dye_name is None:
-                pane = blend_rgb((222, 239, 247), (160, 196, 216), diag)
-            else:
-                scale = 1.04 - 0.24 * diag
-                pane = tuple(max(0, min(255, round(c * scale))) for c in body)
-
-            # Two crisp diagonal reflection bands across the interior suggest specular glass.
-            band = x + y
-            if 9 <= band <= 13:
-                pane = blend_rgb(pane, glint_target, 0.22)
-            elif 18 <= band <= 20:
-                pane = blend_rgb(pane, glint_target, 0.12)
-
-            edge = min(x, y, SIZE - 1 - x, SIZE - 1 - y)
-            if edge == 0:
-                # Stronger contrast keeps the same bevel visible in inventory slots.
-                bevel = _glass_bevel(
-                    x, y, light=14, shadow=-18, dark_corner=-22, mixed_corner=-4
-                )
-                pixel = shift(rim, bevel + rng.randint(-2, 2))
-            elif edge == 1:
-                # Thin inner glass thickness bevel bridges the outer rim into the pane.
-                inner = blend_rgb(rim, pane, 0.52)
-                inner_bevel = 8 if (x == 1 or y == 1) and not (x == SIZE - 2 or y == SIZE - 2) else -8
-                pixel = shift(inner, inner_bevel)
-            else:
-                pixel = shift(pane, rng.randint(-2, 2))
-            row.append((*pixel, OPAQUE))
-        rows.append(row)
-
-    # Mirror the block frame's specular glint pixels on the icon for instant recognition.
-    for hx, hy, strength in GLASS_HIGHLIGHTS:
-        paint_pixel(rows, hx, hy, blend_rgb(rim, glint_target, min(0.92, strength + 0.08)))
     return rows
 
 
@@ -3114,9 +3208,12 @@ GENERATORS = {
     "berry_bush_blueberry": blueberry_bush,
     "berry_bush_blueberry_ripe": blueberry_bush,
     "mushroom_bolete": mushroom_bolete,
-    # Loose pieces need opaque material on every face of their small boxes.
-    "loose_stones": lambda name, rng: rock("andesite", rng),
-    "loose_sticks": lambda name, rng: log_side("log_oak_side", rng),
+    "mushroom_bolete_stem": mushroom_bolete_stem,
+    # Separate cut ends and stone tops follow the new ground models' face UVs.
+    "loose_sticks": loose_sticks,
+    "loose_sticks_end": loose_sticks_end,
+    "loose_stones": loose_stones,
+    "loose_stones_top": loose_stones_top,
     "granite": rock,
     "andesite": rock,
     "basalt": rock,
@@ -3218,18 +3315,16 @@ GENERATORS = {
     "lily_pad": lily_pad,
 }
 
-# Register coloured building-block textures and glass inventory icons from DYES.
+# Glass items reuse these same block filters and frames.
 GENERATORS["terracotta"] = terracotta
 GENERATORS["glass"] = glass_filter
 GENERATORS["glass_frame"] = glass_frame
-ITEM_GENERATORS = {"glass": glass_item}
 for _dye in DYES:
     GENERATORS[f"terracotta_{_dye}"] = terracotta
     GENERATORS[f"plaster_{_dye}"] = plaster
     GENERATORS[f"cloth_{_dye}"] = cloth
     GENERATORS[f"glass_{_dye}"] = glass_filter
     GENERATORS[f"glass_frame_{_dye}"] = glass_frame
-    ITEM_GENERATORS[f"glass_{_dye}"] = glass_item
 
 
 def luminance(rows):
@@ -3297,10 +3392,6 @@ def main():
     misc.mkdir(exist_ok=True)
     for name in ITEM_SPRITES:
         (items / f"{name}.png").write_bytes(encode(item_icon(name)))
-    for name, generate in ITEM_GENERATORS.items():
-        (items / f"{name}.png").write_bytes(
-            encode(generate(name, random.Random(f"item_{name}")))
-        )
     for stage, rows in enumerate(crack_stages()):
         (misc / f"destroy_stage_{stage}.png").write_bytes(encode(rows))
 

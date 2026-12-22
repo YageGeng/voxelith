@@ -20,7 +20,7 @@ use crate::{
     interaction::Cracks,
     items::ItemVisuals,
     player::Motion,
-    render::{MeshQueue, Terrain},
+    render::{IconAtlas, MeshQueue, Terrain},
 };
 
 /// The base pack supplies both the sky sprites and the cloud mesher's density field.
@@ -83,7 +83,44 @@ impl Environment {
 #[derive(Resource)]
 pub struct ClientAssets {
     local: Content,
-    atlas: AtlasLayout,
+    // The UI resolves both sprite UVs and baked rectangles against each new ID table.
+    pub(crate) atlas: AtlasLayout,
+    pub(crate) icons: IconAtlas<Handle<Image>>,
+}
+
+/// Both entry points validate the CPU images before a session can start.
+struct PreparedAssets {
+    local: Content,
+    terrain: PackedAtlas,
+    icons: IconAtlas,
+}
+
+impl TryFrom<Content> for PreparedAssets {
+    type Error = String;
+
+    /// Bake while terrain pixels are still on the CPU, before either upload.
+    fn try_from(local: Content) -> Result<Self, Self::Error> {
+        let terrain = Atlas::from(&local).pack()?;
+        let icons = IconAtlas::bake(&local, &terrain)?;
+        Ok(Self {
+            local,
+            terrain,
+            icons,
+        })
+    }
+}
+
+impl PreparedAssets {
+    /// Publish both layouts together so every handshake uses the matching images.
+    fn install(self, app: &mut App) {
+        let atlas = Terrain::install(app, self.terrain);
+        let icons = self.icons.upload(app);
+        app.insert_resource(ClientAssets {
+            local: self.local,
+            atlas,
+            icons,
+        });
+    }
 }
 
 #[derive(Resource)]
@@ -138,48 +175,41 @@ impl Cli {
             Translations::load(&self.content).map_err(|e| e.to_string())?;
         app.insert_resource(Lang(lang));
         let local = Content::load(&self.content).map_err(|e| e.to_string())?;
-        let image = Atlas::from(&local).pack()?;
+        // Validate the same terrain and icons as an externally supplied session.
+        let assets = PreparedAssets::try_from(local)?;
         Cracks::install(app, &self.content)?;
         let environment = Environment::load(
             &self.content,
             &mut app.world_mut().resource_mut::<Assets<Image>>(),
         )?;
-        let atlas = Terrain::install(app, image);
-        app.insert_resource(environment)
-            .insert_resource(ClientAssets { local, atlas });
+        assets.install(app);
+        app.insert_resource(environment);
         Ok(())
     }
 }
 
 /// Validated content and greeting for one connection to a local endpoint.
 pub struct ClientSession {
-    local: Content,
-    image: PackedAtlas,
+    assets: PreparedAssets,
     hello: Hello,
 }
 
 impl ClientSession {
     /// Pack textures before opening a save so invalid content cannot start a server.
     pub fn new(local: Content, hello: Hello) -> Result<Self, String> {
-        // Share the terrain atlas and R1 material with standalone item sprites.
-        let image = Atlas::from(&local).pack()?;
+        // Keep all fallible asset work here, before the caller starts the server.
         Ok(Self {
-            local,
-            image,
+            assets: PreparedAssets::try_from(local)?,
             hello,
         })
     }
 
     /// Attach an endpoint after installing SessionPlugin and the material stores.
     pub fn connect(self, app: &mut App, client: LocalEndpoint) {
-        let atlas = Terrain::install(app, self.image);
+        self.assets.install(app);
         // External peers use the same admission and teardown as integrated servers.
-        app.insert_resource(ClientAssets {
-            local: self.local,
-            atlas,
-        })
-        .insert_resource(Handshake(self.hello))
-        .insert_resource(LocalClient::from(client));
+        app.insert_resource(Handshake(self.hello))
+            .insert_resource(LocalClient::from(client));
         app.world_mut()
             .resource_mut::<NextState<AppState>>()
             .set(AppState::Session);

@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 
 use bevy::{
@@ -64,8 +65,8 @@ impl From<&Content> for Atlas {
         for (_, item) in content
             .items
             .iter()
-            // Block sprites need their own cutout slot just like standalone items.
-            .filter(|(_, item)| item.cube_block(&content.blocks).is_none())
+            // Only sprites need a cutout slot beyond the model's own face tiles.
+            .filter(|(_, item)| item.model_block(&content.blocks).is_none())
         {
             atlas
                 .terrain
@@ -121,21 +122,52 @@ struct TileSlot {
     cutout: bool,
 }
 
-impl TileSlot {
-    /// Box-filter a single unpadded tile in linear light with straight-alpha output.
-    fn downsample(self, tile: &RgbaImage) -> RgbaImage {
-        let size = tile.width() / 2;
-        let mut next = RgbaImage::from_fn(size, size, |x, y| {
+/// Terrain and icons filter individual RGBA tiles before packing their sheets.
+pub(crate) trait TileFilter {
+    /// Share the transfer table between filtering and face shading.
+    fn linear_channels() -> &'static [f32; 256];
+
+    /// Halve a square tile, weighting its colors by alpha.
+    fn downsample(&self) -> Self;
+}
+
+impl TileFilter for RgbaImage {
+    /// Decode each possible sRGB byte once for both mip filtering and icon shading.
+    fn linear_channels() -> &'static [f32; 256] {
+        static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
+            std::array::from_fn(|i| Srgba::gamma_function(i as f32 / 255.))
+        });
+        &LINEAR
+    }
+
+    /// Filter terrain and icon tiles in linear light with straight-alpha output.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "all byte values index the 256-entry sRGB table"
+    )]
+    fn downsample(&self) -> Self {
+        let size = self.width() / 2;
+        let linear = Self::linear_channels();
+        RgbaImage::from_fn(size, size, |x, y| {
+            let (x, y) = (x * 2, y * 2);
+            let samples = [
+                self[(x, y)],
+                self[(x + 1, y)],
+                self[(x, y + 1)],
+                self[(x + 1, y + 1)],
+            ];
+            // Uniform texels dominate the transparent margins and magnified pixel art.
+            let [first, b, c, d] = samples;
+            if first == b && b == c && c == d {
+                return if first[3] == 0 { Rgba([0; 4]) } else { first };
+            }
             let mut rgb = Vec3::ZERO;
             let mut alpha = 0.;
-            for v in 2 * y..2 * y + 2 {
-                for u in 2 * x..2 * x + 2 {
-                    let color = LinearRgba::from(Srgba::from_u8_array(
-                        tile.get_pixel(u, v).0,
-                    ));
-                    rgb += color.to_vec3() * color.alpha;
-                    alpha += color.alpha;
-                }
+            for Rgba([r, g, b, a]) in samples {
+                let color = [r, g, b].map(|v| linear[usize::from(v)]);
+                let weight = f32::from(a) / 255.;
+                rgb += Vec3::from(color) * weight;
+                alpha += weight;
             }
             // Transparent PNG texels often contain black or unrelated RGB.
             if alpha == 0. {
@@ -144,7 +176,14 @@ impl TileSlot {
             let mut color = LinearRgba::from_vec3(rgb / alpha);
             color.alpha = alpha * 0.25;
             Rgba(Srgba::from(color).to_u8_array())
-        });
+        })
+    }
+}
+
+impl TileSlot {
+    /// Preserve mask coverage only for terrain, since UI images blend their edges.
+    fn downsample(self, tile: &RgbaImage) -> RgbaImage {
+        let mut next = tile.downsample();
         self.preserve_coverage(tile, &mut next);
         next
     }

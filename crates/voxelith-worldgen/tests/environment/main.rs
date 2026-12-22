@@ -344,7 +344,7 @@ fn support_includes_leaves_excludes_slabs() {
     assert_eq!(surface.support[2], None);
 }
 
-/// Loose items leave the overlay target at the occupied cell, never above it.
+/// Loose items and boletes neither support snow nor disappear under it.
 #[test]
 fn snow_skips_loose_item_cells() {
     let world = World::new();
@@ -353,17 +353,25 @@ fn snow_skips_loose_item_cells() {
         (0, 160, "base:loose-stones"),
         (1, 159, "base:granite"),
         (1, 160, "base:loose-sticks"),
+        (2, 159, "base:granite"),
+        (2, 160, "base:mushroom-bolete"),
     ]);
-    assert_eq!(surface.support[..2], [Some(159); 2]);
-    for code in ["base:loose-stones", "base:loose-sticks"] {
-        // M2b writes only air and existing snow layers at support + 1.
-        assert!(
-            !world
-                .model
-                .blocks
-                .snow
-                .contains(&world.registry.id(code).unwrap())
-        );
+    assert_eq!(surface.support[..3], [Some(159); 3]);
+    for code in [
+        "base:loose-stones",
+        "base:loose-sticks",
+        "base:mushroom-bolete",
+    ] {
+        let id = world.registry.id(code).unwrap();
+        assert!(!world.model.blocks.snow.contains(&id), "{code}");
+        // Snow can now bury plants, but these box models must keep their cell.
+        for depth in [1, 8] {
+            assert_eq!(
+                world.model.blocks.snow_cell(id.into(), depth),
+                None,
+                "{code}"
+            );
+        }
     }
 }
 

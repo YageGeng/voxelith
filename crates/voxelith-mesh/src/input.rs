@@ -71,6 +71,20 @@ impl MeshInput<'_> {
             .as_ref()
     }
 
+    /// Share the padded volume and lighting path between terrain and isolated models.
+    pub(super) fn mesher(
+        &self,
+        origin: BlockPos,
+        unseen: [bool; 6],
+    ) -> ChunkMesher<'_> {
+        ChunkMesher::builder()
+            .input(self)
+            .volume(Volume::from(self))
+            .unseen(unseen)
+            .origin(origin)
+            .build()
+    }
+
     /// Hash world positions for texture rotation while keeping vertices local.
     #[expect(
         clippy::indexing_slicing,
@@ -88,12 +102,8 @@ impl MeshInput<'_> {
         } else {
             false
         };
-        let mut mesher = ChunkMesher::builder()
-            .input(self)
-            .volume(Volume::from(self))
-            .unseen(self.unseen())
-            .origin(chunk.origin())
-            .build();
+        // Only world chunks hide boundary faces towards missing neighbours.
+        let mut mesher = self.mesher(chunk.origin(), self.unseen());
         let last = CHUNK_SIZE - 1;
         for y in 0..CHUNK_SIZE {
             for z in 0..CHUNK_SIZE {

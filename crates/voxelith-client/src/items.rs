@@ -3,8 +3,10 @@ use std::{collections::HashMap, f32::consts::TAU};
 
 use crate::session::SessionResources;
 use bevy::{math::DVec3, prelude::*};
-use voxelith_core::{BlockPos, Content, Face, ItemId, RenderLayer, TintSample};
-use voxelith_mesh::{ChunkMeshData, PackedTint, UvRect};
+use voxelith_core::{BlockPos, Content, ItemId, RenderLayer};
+use voxelith_mesh::{
+    ChunkMeshData, ChunkMeshes, ColumnTints, PackedTint, UvRect,
+};
 use voxelith_protocol::{DroppedItem, FirePit, ItemPosition};
 
 use crate::{
@@ -39,16 +41,27 @@ impl Plugin for ItemPlugin {
 pub(crate) struct ItemVisuals {
     shapes: HashMap<ItemId, ItemShape>,
     rack_offset: DVec3,
-    meshes: HashMap<(ItemId, u8), Handle<Mesh>>,
+    meshes: HashMap<(ItemId, u8), ItemLayers<Handle<Mesh>>>,
 }
 
+// Most negotiated items are models, so keep them inline in the per-session table.
+#[expect(clippy::large_enum_variant, reason = "avoid boxing every block model")]
 enum ItemShape {
-    Cube(RenderLayer, [(UvRect, PackedTint); 6]),
+    Model(ChunkMeshes),
     Sprite(UvRect),
 }
 
-#[derive(Component, PartialEq)]
-struct ItemMesh(ItemId, u8);
+// Align the cached handles and each replica's children with the terrain material slots.
+type ItemLayers<T> = [Option<T>; RenderLayer::ALL.len()];
+
+/// Keep motion and inherited visibility on the replica after moving its meshes to children.
+#[derive(Component)]
+#[require(Transform, Visibility)]
+struct ItemMesh {
+    item: ItemId,
+    level: u8,
+    layers: ItemLayers<Entity>,
+}
 
 // Only the source of the item ID differs between pickups and rack displays.
 type ItemSource = AnyOf<(&'static DroppedItem, &'static RackItem)>;
@@ -138,27 +151,26 @@ impl ItemVisuals {
     const SPIN_PERIOD: f32 = 6.;
     const BOB_PERIOD: f32 = 3.;
 
-    /// Resolve atlas rectangles once while the handshake still owns the layout.
+    /// Resolve isolated models and sprite rectangles once per negotiated item table.
     pub(crate) fn new(
         content: &Content,
         pit: voxelith_core::BlockId,
         atlas: &AtlasLayout,
         tables: &BlockTables,
     ) -> Self {
+        // Use the same neutral climate and terrain geometry as the baked icons.
+        let tints = ColumnTints::neutral(content.blocks.colormaps());
         let shapes = content
             .items
             .iter()
             .map(|(id, def)| {
-                // A sprite override must also drive pickups and rack displays.
-                let shape = match def.cube_block(&content.blocks) {
-                    Some(block) => {
-                        let row = tables
-                            .blocks
-                            .get(usize::from(block.0))
-                            .and_then(Option::as_ref)
-                            .expect("negotiated block item");
-                        ItemShape::cube(row, content)
-                    },
+                // The same model or sprite choice drives icons, pickups and racks.
+                let shape = match def.model_block(&content.blocks) {
+                    Some(block) => ItemShape::Model(ChunkMeshes::of_block(
+                        block,
+                        &tables.blocks,
+                        &tints,
+                    )),
                     None => ItemShape::Sprite(atlas.uv(&def.texture)),
                 };
                 (id, shape)
@@ -181,25 +193,6 @@ impl ItemVisuals {
             rack_offset: surface + DVec3::Y * f64::from(ItemShape::HALF),
             meshes: HashMap::new(),
         }
-    }
-
-    /// Prefer a tinted face for grass, otherwise use the registry's north face convention.
-    pub(crate) fn icons(
-        &self,
-    ) -> impl Iterator<Item = (ItemId, RenderLayer, UvRect, PackedTint)> {
-        self.shapes.iter().map(|(&id, shape)| match shape {
-            ItemShape::Cube(layer, faces) => {
-                let &(uv, color) = faces
-                    .iter()
-                    .find(|(_, color)| *color != PackedTint::WHITE)
-                    .or_else(|| faces.get(Face::North as usize))
-                    .expect("cube includes a north face");
-                (id, *layer, uv, color)
-            },
-            ItemShape::Sprite(uv) => {
-                (id, RenderLayer::Cutout, *uv, PackedTint::WHITE)
-            },
-        })
     }
 
     /// Resample stationary items when a roof changes or a column finishes lighting.
@@ -230,23 +223,38 @@ impl ItemVisuals {
             let cell = BlockPos(position.0.floor().as_ivec3());
             // A torch edit can change only the high nibble of a stationary drop.
             let level = light.sample(cell);
-            let key = ItemMesh(id, level);
-            if previous == Some(&key) {
+            if previous.is_some_and(|old| (old.item, old.level) == (id, level))
+            {
                 continue;
             }
             let Some(shape) = shapes.get(&id) else {
                 continue;
             };
-            let handle = cache
+            let handles = cache
                 .entry((id, level))
-                .or_insert_with(|| meshes.add(shape.mesh(level)));
-            let layer = match shape {
-                ItemShape::Cube(layer, _) => *layer,
-                ItemShape::Sprite(_) => RenderLayer::Cutout,
-            };
-            let mut replica = commands.entity(entity);
-            replica.insert((key, Mesh3d(handle.clone())));
-            terrain.bind(&mut replica, layer);
+                .or_insert_with(|| shape.meshes(level, &mut meshes));
+            // Relighting changes only the handles. An item change can also add or
+            // retire layers, without disturbing any other children of the replica.
+            let mut layers = previous.map(|old| old.layers).unwrap_or_default();
+            for ((layer, handle), slot) in
+                RenderLayer::ALL.into_iter().zip(handles).zip(&mut layers)
+            {
+                if let Some(handle) = handle {
+                    let child = slot.get_or_insert_with(|| {
+                        let mut child = commands.spawn(ChildOf(entity));
+                        terrain.bind(&mut child, layer);
+                        child.id()
+                    });
+                    commands.entity(*child).insert(Mesh3d(handle.clone()));
+                } else if let Some(child) = slot.take() {
+                    commands.entity(child).despawn();
+                }
+            }
+            commands.entity(entity).insert(ItemMesh {
+                item: id,
+                level,
+                layers,
+            });
         }
     }
 
@@ -271,8 +279,10 @@ impl ItemVisuals {
             // Rack sprites still face the camera but never inherit pickup spin or bob.
             let mut next =
                 Transform::from_translation(origin.relative(position.0));
-            if matches!(visuals.shapes.get(&key.0), Some(ItemShape::Sprite(_)))
-            {
+            if matches!(
+                visuals.shapes.get(&key.item),
+                Some(ItemShape::Sprite(_))
+            ) {
                 next.rotation = camera.rotation;
             }
             if !rack {
@@ -288,123 +298,315 @@ impl ItemShape {
     // Use the same half extent for mesh generation and rack placement.
     const HALF: f32 = 0.125;
 
-    /// Match the terrain face mask using a climate midpoint without season or frost.
-    fn cube(row: &voxelith_mesh::MeshBlock, content: &Content) -> Self {
-        let mut faces = row.uvs.map(|uv| (uv, PackedTint::WHITE));
-        if let Some(tint) = row.tint {
-            let map = content
-                .blocks
-                .colormaps()
-                .get(usize::from(tint.colormap.0))
-                .expect("registered colormap");
-            // Items have no climate column. Use the middle of -20..35 C and 0..1 rainfall.
-            let neutral = TintSample::builder()
-                .mean_temperature(7.5)
-                .rainfall(0.5)
-                .season(default())
-                .seasonal_temperature(7.5)
-                .build();
-            let color = PackedTint::from(map.sample_with(neutral));
-            for ((_, face), tinted) in faces.iter_mut().zip(tint.faces) {
-                if tinted {
-                    *face = color;
-                }
-            }
-        }
-        Self::Cube(row.layer, faces)
-    }
-
-    /// Emit centered quarter-block geometry with packed tint and both light channels.
-    fn mesh(&self, level: u8) -> Mesh {
-        let mut data = ChunkMeshData::default();
-        match self {
-            Self::Cube(_, faces) => {
-                for (face, &(uv, tint)) in Face::ALL.into_iter().zip(faces) {
-                    let normal = face.normal().as_vec3();
-                    let right = match face {
-                        Face::Up | Face::Down => Vec3::X,
-                        _ => Vec3::Y.cross(normal),
-                    };
-                    Self::quad(
-                        &mut data,
-                        normal,
-                        right,
-                        normal.cross(right),
-                        uv,
-                        tint,
-                    );
-                }
-            },
-            Self::Sprite(uv) => {
-                // Reverse winding on the back so the cutout remains visible during rotation.
-                Self::quad(
-                    &mut data,
-                    Vec3::ZERO,
-                    Vec3::X,
-                    Vec3::Y,
-                    *uv,
-                    PackedTint::WHITE,
-                );
-                data.indices.extend([2, 1, 0, 3, 2, 0]);
-            },
-        }
-        let count = data.positions.len();
-        // Item artwork is static and receives no face shade or ambient occlusion.
-        // Repeat a single sample in all four corners of the terrain light average.
-        data.light.resize(
-            count,
-            [
-                (level & voxelith_light::ChunkLight::MAX) * 4,
-                (level >> 4) * 4,
-                100,
-                0,
-            ],
-        );
-        Terrain::mesh(data)
-    }
-
-    /// Project one outward-facing rectangle with image V pointing down.
-    fn quad(
-        data: &mut ChunkMeshData,
-        center: Vec3,
-        right: Vec3,
-        up: Vec3,
-        uv: UvRect,
-        tint: PackedTint,
-    ) {
-        let i = data.positions.len() as u32;
-        let [u, v] = uv.min;
-        let [s, t] = uv.max;
-        data.positions.extend(
-            [
-                center - right - up,
-                center + right - up,
-                center + right + up,
-                center - right + up,
-            ]
-            .map(|p| (p * Self::HALF).to_array()),
-        );
-        // Keep untinted soil sides distinct from the grass top.
-        data.colors.extend([u32::from(tint); 4]);
-        data.uvs.extend([[u, t], [s, t], [s, v], [u, v]]);
-        data.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+    /// Upload one mesh per occupied layer for this shared item and light level.
+    fn meshes(
+        &self,
+        level: u8,
+        meshes: &mut Assets<Mesh>,
+    ) -> ItemLayers<Handle<Mesh>> {
+        // Each channel replaces the sum of four terrain corner samples.
+        let sky = (level & voxelith_light::ChunkLight::MAX) * 4;
+        let block = (level >> 4) * 4;
+        RenderLayer::ALL.map(|layer| {
+            let data = match self {
+                Self::Model(model) => {
+                    let source = &model[layer];
+                    if source.indices.is_empty() {
+                        return None;
+                    }
+                    // Scale around the cell center, not the shape's center, so
+                    // slabs and thin snow keep the same bottom as full cubes.
+                    let positions = source
+                        .positions
+                        .iter()
+                        .map(|p| p.map(|axis| (axis - 0.5) * (2. * Self::HALF)))
+                        .collect();
+                    // Preserve the mesher's directional shade and animation strip.
+                    let light = source
+                        .light
+                        .iter()
+                        .map(|&[_, _, shade, frames]| {
+                            [sky, block, shade, frames]
+                        })
+                        .collect();
+                    ChunkMeshData::builder()
+                        .positions(positions)
+                        .uvs(source.uvs.clone())
+                        .colors(source.colors.clone())
+                        .light(light)
+                        .indices(source.indices.clone())
+                        .build()
+                },
+                Self::Sprite(uv) if layer == RenderLayer::Cutout => {
+                    // Keep the original unshaded quad visible from both sides as it spins.
+                    let h = Self::HALF;
+                    let ([u, v], [s, t]) = (uv.min, uv.max);
+                    ChunkMeshData::builder()
+                        .positions(vec![
+                            [-h, -h, 0.],
+                            [h, -h, 0.],
+                            [h, h, 0.],
+                            [-h, h, 0.],
+                        ])
+                        .uvs(vec![[u, t], [s, t], [s, v], [u, v]])
+                        .colors(vec![u32::from(PackedTint::WHITE); 4])
+                        .light(vec![[sky, block, 100, 0]; 4])
+                        .indices(vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0])
+                        .build()
+                },
+                Self::Sprite(_) => return None,
+            };
+            Some(meshes.add(Terrain::mesh(data)))
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ClientContent, tests::Harness};
-    use voxelith_core::{ChunkPos, ItemStack};
+    use crate::{ClientContent, TerrainMaterial, tests::Harness};
+    use bevy::mesh::{
+        Indices,
+        VertexAttributeValues::{Float32x2, Float32x3, Uint8x4, Uint32},
+    };
+    use voxelith_core::{BlockId, ChunkPos, ItemStack};
+    use voxelith_protocol::{BlockChanged, TerrainEvent};
 
-    /// UI slots must use the same sprite rectangles as pickups and rack displays.
+    impl Harness {
+        /// Collect the expected layers one frame after spawning above the fixture's torch.
+        fn spawn_drop<const N: usize>(
+            &mut self,
+            code: &str,
+        ) -> (Entity, [Entity; N]) {
+            let world = self.0.world_mut();
+            let content = &world.resource::<ClientContent>().0;
+            let item = content.items.id(code).unwrap();
+            let stack = ItemStack::fresh(item, 1, content).unwrap();
+            let entity = world
+                .spawn((
+                    DroppedItem { stack },
+                    ItemPosition(DVec3::new(3.5, 5.125, 5.5)),
+                ))
+                .id();
+            self.0.update();
+            let world = self.0.world();
+            let layers = world.get::<Children>(entity).expect("drop layers");
+            assert!(world.get::<Mesh3d>(entity).is_none(), "{code}");
+            (
+                entity,
+                layers[..].try_into().expect("one child per nonempty layer"),
+            )
+        }
+
+        /// Inspect the vertex buffers actually attached to a rendered layer.
+        fn layer_mesh(&self, entity: Entity) -> &Mesh {
+            let world = self.0.world();
+            let handle = world.get::<Mesh3d>(entity).unwrap();
+            world.resource::<Assets<Mesh>>().get(handle).unwrap()
+        }
+    }
+
+    /// Partial blocks rest at the cube's bottom, including the inset chest.
     #[test]
-    fn fire_items_use_sprite_icons_and_planks_keep_cube_faces() {
+    fn slab_and_chest_drops_match_their_shape() {
+        let mut session = Harness::bundled(None);
+        // One sixteenth of a quarter-sized block is 1/64 of a world unit.
+        for (code, min, max) in [
+            ("base:slab-planks", [-8., -8., -8.], [8., 0., 8.]),
+            ("base:chest", [-7., -8., -7.], [7., 6., 7.]),
+            // Preserve each ground model's footprint and height after scaling.
+            ("base:loose-sticks", [-8., -8., -8.], [7., -4., 7.]),
+            ("base:loose-stones", [-7., -8., -7.], [7., -4., 7.]),
+            ("base:mushroom-bolete", [-5., -8., -5.], [5., 1., 5.]),
+        ] {
+            let (_, [layer]) = session.spawn_drop(code);
+            let points = session
+                .layer_mesh(layer)
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3()
+                .unwrap()
+                .iter()
+                .copied()
+                .map(Vec3::from_array);
+            assert_eq!(
+                points.clone().reduce(Vec3::min),
+                Some(Vec3::from(min) / 64.),
+                "{code}"
+            );
+            assert_eq!(
+                points.reduce(Vec3::max),
+                Some(Vec3::from(max) / 64.),
+                "{code}"
+            );
+        }
+    }
+
+    /// Only the outer frame should be masked; the inner pane filters the scene.
+    #[test]
+    fn glass_drop_has_filter_and_frame() {
+        let mut session = Harness::bundled(None);
+        let (_, layers) = session.spawn_drop::<2>("base:glass-red");
+        let world = session.0.world();
+        let materials = world.resource::<Assets<TerrainMaterial>>();
+        let modes = layers.map(|layer| {
+            let handle =
+                world.get::<MeshMaterial3d<TerrainMaterial>>(layer).unwrap();
+            let mode = materials.get(handle).unwrap().base.alpha_mode;
+            let vertices = session
+                .layer_mesh(layer)
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3()
+                .unwrap();
+            assert_eq!(vertices.len(), 24);
+            // The mesher offsets the frame slightly beyond the pane on every face.
+            let frame = vertices
+                .iter()
+                .all(|p| Vec3::from(*p).abs().max_element() > 0.125);
+            assert_eq!(
+                mode,
+                if frame {
+                    AlphaMode::Mask(0.5)
+                } else {
+                    AlphaMode::Multiply
+                }
+            );
+            mode
+        });
+        assert!(modes.contains(&AlphaMode::Multiply));
+        assert!(modes.contains(&AlphaMode::Mask(0.5)));
+    }
+
+    /// Relight both glass meshes in place without flattening the face shades.
+    #[test]
+    fn drop_layers_follow_light() {
+        let mut session = Harness::bundled(None);
+        // Edit an already lit column so neither refresh can use the open-sky fallback.
+        session.block(ChunkPos(IVec3::ZERO), BlockId::AIR);
+        session.light(IVec2::ZERO);
+        let (drop, layers) = session.spawn_drop::<2>("base:glass");
+        let world = session.0.world();
+        let original = layers.map(|e| world.get::<Mesh3d>(e).unwrap().clone());
+        let torch = world
+            .resource::<ClientContent>()
+            .0
+            .blocks
+            .id("base:torch")
+            .unwrap();
+        let beside = |block| {
+            TerrainEvent::Edit(BlockChanged {
+                pos: BlockPos(IVec3::new(4, 5, 5)),
+                block,
+            })
+        };
+        session.0.world_mut().write_message(beside(torch));
+        session.0.update();
+        let world = session.0.world();
+        assert_eq!(world.get::<Children>(drop).unwrap()[..], layers);
+        let expected =
+            [100, 50, 80, 80, 60, 60].map(|shade| [[60, 52, shade, 0]; 4]);
+        let light = Uint8x4(expected.as_flattened().to_vec());
+        for (&layer, old) in layers.iter().zip(&original) {
+            assert_ne!(world.get::<Mesh3d>(layer).unwrap(), old);
+            assert_eq!(
+                session.layer_mesh(layer).attribute(Terrain::LIGHT).unwrap(),
+                &light
+            );
+        }
+        // Removing the torch must restore both original cached meshes.
+        session.0.world_mut().write_message(beside(BlockId::AIR));
+        session.0.update();
+        for (layer, old) in layers.into_iter().zip(original) {
+            assert_eq!(session.0.world().get::<Mesh3d>(layer).unwrap(), &old);
+        }
+    }
+
+    /// Server pickup and merging both remove the replica without a final render tick.
+    #[test]
+    fn despawned_drop_leaves_no_layers() {
+        let mut session = Harness::bundled(None);
+        let (drop, layers) = session.spawn_drop::<2>("base:glass");
+        let world = session.0.world_mut();
+        world.despawn(drop);
+        assert!(
+            layers
+                .into_iter()
+                .all(|layer| world.get_entity(layer).is_err())
+        );
+    }
+
+    /// A standalone stick and an overridden torch keep the original double-sided quad.
+    #[test]
+    fn sprite_drops_are_unchanged() {
+        let mut session = Harness::bundled(None);
+        for code in ["base:torch", "base:stick"] {
+            let (drop, [layer]) = session.spawn_drop(code);
+            let world = session.0.world_mut();
+            // The fixture clock is at zero, before any pickup spin is applied.
+            let mut camera =
+                world.query_filtered::<&Transform, With<Camera3d>>();
+            assert_eq!(
+                world.get::<Transform>(drop).unwrap().rotation,
+                camera.single(world).unwrap().rotation
+            );
+            let items = &world.resource::<ClientContent>().0.items;
+            let path = &items.def(items.id(code).unwrap()).unwrap().texture;
+            let uv = world.resource::<crate::ClientAssets>().atlas.uv(path);
+            let ([u, v], [s, t]) = (uv.min, uv.max);
+            let mesh = session.layer_mesh(layer);
+            let h = 0.125;
+            let white = u32::from(PackedTint::WHITE);
+            assert_eq!(
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap(),
+                &Float32x3(vec![
+                    [-h, -h, 0.],
+                    [h, -h, 0.],
+                    [h, h, 0.],
+                    [-h, h, 0.]
+                ])
+            );
+            assert_eq!(
+                mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap(),
+                &Float32x2(vec![[u, t], [s, t], [s, v], [u, v]])
+            );
+            assert_eq!(
+                mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap(),
+                &Uint32(vec![white; 4])
+            );
+            assert_eq!(
+                mesh.attribute(Terrain::LIGHT).unwrap(),
+                &Uint8x4(vec![[60, 0, 100, 0]; 4])
+            );
+            assert_eq!(
+                mesh.indices().unwrap(),
+                &Indices::U32(vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0])
+            );
+        }
+    }
+
+    /// A water drop must retain the full animation strip, unlike a baked icon.
+    #[test]
+    fn water_drop_keeps_animation_frames() {
+        let mut session = Harness::bundled(None);
+        let (_, [layer]) = session.spawn_drop("base:water-fresh");
+        let Uint8x4(light) =
+            session.layer_mesh(layer).attribute(Terrain::LIGHT).unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(light.len(), 24);
+        assert!(light.iter().all(|v| v[3] == 32));
+    }
+
+    /// Sprite overrides also apply to pickups, while planks keep their six model faces.
+    #[test]
+    fn fire_drops_use_sprites_and_planks_keep_model_faces() {
         let session = Harness::bundled(None);
         let world = session.0.world();
         let content = &world.resource::<ClientContent>().0;
         let visuals = world.resource::<ItemVisuals>();
-        let layout = crate::atlas::Atlas::from(content).pack().unwrap().layout;
+        let layout = &world.resource::<crate::ClientAssets>().atlas;
         for code in ["base:torch", "base:torch-out", "base:fire-pit"] {
             let id = content.items.id(code).unwrap();
             let uv = layout.uv(&content.items.def(id).unwrap().texture);
@@ -412,18 +614,19 @@ mod tests {
                 matches!(visuals.shapes[&id], ItemShape::Sprite(rect) if rect == uv),
                 "{code}"
             );
-            assert_eq!(
-                visuals.icons().find(|icon| icon.0 == id),
-                Some((id, RenderLayer::Cutout, uv, PackedTint::WHITE))
-            );
         }
         let planks = content.items.id("base:planks").unwrap();
-        assert!(matches!(visuals.shapes[&planks], ItemShape::Cube(..)));
-        let face = layout.uv(&content.items.def(planks).unwrap().texture);
-        assert_eq!(
-            visuals.icons().find(|icon| icon.0 == planks),
-            Some((planks, RenderLayer::Opaque, face, PackedTint::WHITE))
-        );
+        let def = content.items.def(planks).unwrap();
+        let face = layout.uv(&def.texture);
+        // Every model face must still use the complete, untinted planks tile.
+        let ItemShape::Model(model) = &visuals.shapes[&planks] else {
+            panic!("expected a planks model");
+        };
+        let planks_mesh = &model[RenderLayer::Opaque];
+        let ([u, v], [s, t]) = (face.min, face.max);
+        assert_eq!(planks_mesh.face_count(), 6);
+        assert_eq!(planks_mesh.uvs, [[u, t], [s, t], [s, v], [u, v]].repeat(6));
+        assert_eq!(planks_mesh.colors, [u32::from(PackedTint::WHITE); 24]);
     }
 
     /// A late removal must not hide the replacement replica at the same block.
@@ -482,9 +685,9 @@ mod tests {
         session.0.update();
         let world = session.0.world();
         let (entity, key, transform) = items.single(world).unwrap();
-        assert_eq!(key.0, raw.item);
-        assert_eq!(key.1, world.resource::<ClientLight>().sample(pos));
-        assert_eq!(key.1 >> 4, 15);
+        assert_eq!(key.item, raw.item);
+        assert_eq!(key.level, world.resource::<ClientLight>().sample(pos));
+        assert_eq!(key.level >> 4, 15);
         assert_eq!(transform.translation, Vec3::new(3.25, 4.5625, 5.75));
         let original = *transform;
         session.0.insert_resource(
@@ -497,7 +700,7 @@ mod tests {
         session.0.update();
         let (same, key, transform) = items.single(session.0.world()).unwrap();
         assert_eq!(same, entity);
-        assert_eq!(key.0, cooked.item);
+        assert_eq!(key.item, cooked.item);
         assert_eq!(*transform, original);
         session.0.world_mut().get_mut::<FirePit>(pit).unwrap().rack = None;
         session.0.update();

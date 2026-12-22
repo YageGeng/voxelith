@@ -624,6 +624,8 @@ fn coloured_blocks_are_complete() {
             let item_id = content.items.id(&code).expect(&code);
             let item = content.items.def(item_id).unwrap();
             assert_eq!(item.block, Some(id), "{code}");
+            // Glass now uses its block model just like the other building materials.
+            assert_eq!(item.model_block(&content.blocks), Some(id), "{code}");
             assert!(
                 block.solid && block.shape.is_full() && !block.fluid,
                 "{code}"
@@ -660,20 +662,9 @@ fn coloured_blocks_are_complete() {
                         .ends_with(format!("block/glass_frame{suffix}.png")),
                     "{code}"
                 );
-                assert!(
-                    item.texture.ends_with(format!("item/glass{suffix}.png")),
-                    "{code}"
-                );
-                assert!(item.cube_block(&content.blocks).is_none(), "{code}");
                 assert!(textures.insert(frame.texture.as_path()), "{code}");
-                assert!(textures.insert(item.texture.as_path()), "{code}");
             } else {
                 assert_eq!(block.render, RenderLayer::Opaque, "{code}");
-                assert_eq!(
-                    item.cube_block(&content.blocks),
-                    Some(id),
-                    "{code}"
-                );
                 assert_eq!(
                     block.drops,
                     [DropEntry::builder()
@@ -698,7 +689,8 @@ fn coloured_blocks_are_complete() {
         }
     }
     assert_eq!(names.map(|seen| seen.len()), [66, 66]);
-    assert_eq!(textures.len(), 100);
+    // Every block has one base texture, and the seventeen panes also have frames.
+    assert_eq!(textures.len(), 83);
 }
 
 /// Omitted layer and fluid fields default to ordinary stone.
@@ -1911,6 +1903,41 @@ fn item_and_block_codes_share_namespace() {
     );
 }
 
+/// The same grounded, disjoint parts must fit in a cell for picking, icons and drops.
+#[test]
+fn small_ground_models_fit_without_overlap() {
+    let blocks = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+        .unwrap()
+        .blocks;
+    for (code, count) in [
+        ("base:loose-sticks", 7),
+        ("base:loose-stones", 8),
+        ("base:mushroom-bolete", 8),
+    ] {
+        let block = blocks.def(blocks.id(code).unwrap()).unwrap();
+        assert!(!block.no_item && block.item_texture.is_none(), "{code}");
+        let parts = block.shape.boxes();
+        assert_eq!(parts.len(), count, "{code}");
+        assert!(parts.iter().any(|part| part.flush(Face::Down)), "{code}");
+        for (i, part) in parts.iter().enumerate() {
+            // Inspect the original bounds before selection clips them to the cell.
+            assert!(
+                (0..3).all(|axis| part.min[axis] < part.max[axis]
+                    && part.max[axis] <= 16),
+                "{code}: {part:?}"
+            );
+            for other in &parts[..i] {
+                // Touching faces are intentional at twig crossings and cap steps.
+                assert!(
+                    (0..3).any(|axis| part.max[axis] <= other.min[axis]
+                        || other.max[axis] <= part.min[axis]),
+                    "{code}: {part:?} overlaps {other:?}"
+                );
+            }
+        }
+    }
+}
+
 /// Distinguish omitted drops from explicit empty tables and named yields.
 #[test]
 fn block_mining_fields_and_defaults() {
@@ -2440,12 +2467,12 @@ fn rejects_invalid_rot_products() {
     }
 }
 
-/// Sprite overrides must preserve placement while ordinary blocks keep their cube.
+/// Sprite overrides must preserve placement while other items use their block model.
 #[test]
 fn fire_item_textures_override_block_faces() {
     let content =
         Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
-    for (code, path, cube) in [
+    for (code, path, uses_model) in [
         ("base:torch", "item/torch.png", false),
         ("base:torch-out", "item/torch_out.png", false),
         ("base:fire-pit", "item/fire_pit.png", false),
@@ -2453,7 +2480,11 @@ fn fire_item_textures_override_block_faces() {
     ] {
         let item = content.items.def(content.items.id(code).unwrap()).unwrap();
         assert_eq!(item.block, content.blocks.id(code));
-        assert_eq!(item.cube_block(&content.blocks).is_some(), cube, "{code}");
+        assert_eq!(
+            item.model_block(&content.blocks).is_some(),
+            uses_model,
+            "{code}"
+        );
         assert!(item.texture.ends_with(path), "{code}");
     }
 }

@@ -136,8 +136,8 @@ pub struct ItemDef {
 }
 
 impl ItemDef {
-    /// Keep placement IDs for sprite items while sharing one cube rule across atlas and mesh creation.
-    pub fn cube_block(&self, blocks: &BlockRegistry) -> Option<BlockId> {
+    /// Select the placed model for icons and drops when no item sprite is specified.
+    pub fn model_block(&self, blocks: &BlockRegistry) -> Option<BlockId> {
         let id = self.block?;
         blocks.def(id)?.item_texture.is_none().then_some(id)
     }
@@ -485,22 +485,24 @@ impl ContentLoader {
                     "block ID exceeds u16 capacity",
                 )
             })?;
-            // Only ordinary cubes inherit the resolved north face as their icon.
-            let icon = block.def.item_texture.as_deref().unwrap_or_else(|| {
-                block
-                    .def
-                    .textures
-                    .get(Face::North as usize)
-                    .expect("six faces")
-                    .path()
-            });
+            // The north face supplies only a fallback path for model items.
+            // Their icons and drops use the complete block geometry.
+            let texture =
+                block.def.item_texture.as_deref().unwrap_or_else(|| {
+                    block
+                        .def
+                        .textures
+                        .get(Face::North as usize)
+                        .expect("six faces")
+                        .path()
+                });
             // Only a real inventory form can declare a recipe tag.
             let tags = items.intern_tags(&block.file, &block.tags)?;
             items.insert(
                 &block.file,
                 ItemDef::builder()
                     .code(block.def.code.clone())
-                    .texture(icon.to_owned())
+                    .texture(texture.to_owned())
                     .tags(tags)
                     .fuel_hours(block.fuel_hours.map(|hours| hours.0))
                     .block(BlockId(block_id))

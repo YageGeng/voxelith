@@ -6,6 +6,5 @@
   "solid": true,
   "render": "translucent",
   "overlay": {"faces": ["sides", "up", "down"], "texture": "block/glass_frame", "tint": false},
-  "item_texture": "item/glass",
   "textures": {"all": "block/glass"}
 }

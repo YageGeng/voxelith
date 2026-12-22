@@ -4,6 +4,15 @@
   "hardness": 0.0,
   "drops": [{"item": "bolete", "count": [1, 1], "chance": 1.0}],
   "solid": false,
-  "shape": {"boxes": [[6, 0, 6, 10, 4, 10], [5, 4, 5, 11, 6, 11], [6, 6, 6, 10, 7, 10]]},
+  "shape": {"boxes": [
+    {"box": [5, 0, 5, 11, 2, 11], "texture": "block/mushroom_bolete_stem"},
+    {"box": [6, 2, 6, 10, 4, 10], "texture": "block/mushroom_bolete_stem"},
+    {"box": [4, 4, 4, 12, 6, 12], "texture": "block/mushroom_bolete_stem"},
+    [4, 6, 3, 12, 7, 13],
+    [3, 6, 4, 4, 7, 12],
+    [12, 6, 4, 13, 7, 12],
+    [4, 7, 4, 12, 8, 12],
+    [5, 8, 5, 11, 9, 11]
+  ]},
   "textures": {"all": "block/mushroom_bolete"}
 }
