@@ -4,10 +4,7 @@ use std::sync::LazyLock;
 use bevy::{ecs::system::SystemParam, prelude::*, ui::UiSystems};
 use voxelith_core::{ItemDef, Translations};
 
-use crate::{
-    ClientContent, Settings,
-    input::{Action, Facts, Keymap},
-};
+use crate::{ClientContent, Settings};
 
 /// Install the texts independently of menus and gameplay, which both display them.
 pub(crate) struct I18nPlugin;
@@ -26,12 +23,11 @@ impl Plugin for I18nPlugin {
 #[derive(Resource, Default)]
 pub(crate) struct Lang(pub Translations);
 
-/// Resolve texts against the current preference for labels built from live values.
+/// Resolve labels from language settings and translations alone.
 #[derive(SystemParam)]
 pub(crate) struct Locale<'w> {
     settings: Res<'w, Settings>,
     lang: Res<'w, Lang>,
-    keymap: Res<'w, Keymap>,
 }
 
 impl Locale<'_> {
@@ -76,9 +72,7 @@ impl Locale<'_> {
         self.lang.0.get(self.code(), key).unwrap_or(key)
     }
 
-    /// Replace each `{name}` of the text, whose order may differ between languages.
-    ///
-    /// `{key:action}` shows the current keys of an action in a container.
+    /// Substitute only caller-provided values, in the order chosen by the translation.
     pub(crate) fn format(&self, key: &str, args: &[(&str, String)]) -> String {
         let mut rest = self.text(key);
         let mut text = String::with_capacity(rest.len());
@@ -89,11 +83,6 @@ impl Locale<'_> {
             text.push_str(before);
             if let Some((_, value)) = args.iter().find(|(n, _)| *n == name) {
                 text.push_str(value);
-            } else if let Some(action) = name
-                .strip_prefix("key:")
-                .and_then(|name| Action::try_from(name).ok())
-            {
-                text.push_str(&self.keys(action));
             } else {
                 // Leave a mistyped placeholder visible, like a missing key.
                 text.extend(["{", name, "}"]);
@@ -102,21 +91,6 @@ impl Locale<'_> {
         }
         text.push_str(rest);
         text
-    }
-
-    /// Show the current keys of an action, such as `Ctrl+Q`.
-    ///
-    /// Only the help of the container screen names keys so far.
-    fn keys(&self, action: Action) -> String {
-        let Some(keys) = self.keymap.keys(action, Facts::HOVERING) else {
-            return "—".into();
-        };
-        let label = |name: &str| {
-            let text = self.lang.0.get(self.code(), &format!("key.{name}"));
-            // Letters and function keys read the same in every language.
-            text.map_or_else(|| name.to_uppercase(), Into::into)
-        };
-        keys.split('-').map(label).collect::<Vec<_>>().join("+")
     }
 
     /// Name an item, falling back to its code.
@@ -197,9 +171,11 @@ mod tests {
     /// Values are inserted verbatim and an unknown placeholder stays visible.
     #[test]
     fn format_expands_each_placeholder_once() {
-        let mut app = Harness::base().0;
-        let text = app
-            .world_mut()
+        // Formatting labels must work without installing the input plugin.
+        let mut world = World::new();
+        world.insert_resource(Settings::builder().language("zh_cn").build());
+        world.init_resource::<Lang>();
+        let text = world
             .run_system_once(|locale: Locale<'_>| {
                 let name = "{name} {x".to_owned();
                 (

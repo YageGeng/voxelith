@@ -33,15 +33,11 @@ pub(crate) enum Fact {
     Composing,
 }
 
-/// The facts that hold at one moment.
+/// Facts sampled from live input, including the slot under the pointer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Facts(u16);
 
 impl Facts {
-    /// An empty hand over a cell, where every shortcut of a container works.
-    pub(crate) const HOVERING: Self =
-        Self(1 << Fact::Inventory as u16 | 1 << Fact::Slot as u16);
-
     /// Record whether one fact holds.
     pub(crate) fn set(&mut self, fact: Fact, holds: bool) {
         let bit = 1 << fact as u16;

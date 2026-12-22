@@ -8,7 +8,9 @@ mod keymap;
 use bevy::{input::mouse::MouseScrollUnit, prelude::*, window::WindowEvent};
 use serde::Deserialize;
 
-pub(crate) use context::{Fact, Facts};
+// Only input processing needs to construct a full set of facts.
+pub(crate) use context::Fact;
+use context::Facts;
 pub(crate) use keymap::{Key, Keymap, Modifiers};
 
 /// Something the player can do with a key. Keymap files use the snake case names.

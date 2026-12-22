@@ -4,7 +4,6 @@ use std::{fs, io, path::Path};
 use bevy::prelude::*;
 use serde::{Deserialize, de::IntoDeserializer};
 use serde_json::{Map, Value};
-use typed_builder::TypedBuilder;
 
 use super::{
     Action,
@@ -200,16 +199,11 @@ impl TryFrom<&str> for Chord {
     }
 }
 
-/// One rule. Without an action it hides earlier rules for the same key.
-#[derive(Clone, Debug, TypedBuilder)]
+/// A parsed binding without an action hides earlier rules for the same key.
 struct Binding {
     chord: Chord,
-    #[builder(default)]
     condition: Option<Condition>,
-    #[builder(default)]
     action: Option<Action>,
-    /// The keys as written in the file, kept for labels.
-    keys: String,
 }
 
 /// One group in a keymap file, whose bindings keep the order of the file.
@@ -305,14 +299,12 @@ impl Keymap {
                 match Chord::try_from(keys.as_str())
                     .and_then(|chord| Ok((chord, action?)))
                 {
-                    Ok((chord, action)) => self.0.push(
-                        Binding::builder()
-                            .chord(chord)
-                            .condition(condition.clone())
-                            .action(action)
-                            .keys(keys)
-                            .build(),
-                    ),
+                    // Only diagnostics need the original spelling of a chord.
+                    Ok((chord, action)) => self.0.push(Binding {
+                        chord,
+                        condition: condition.clone(),
+                        action,
+                    }),
                     Err(err) => {
                         problems.push(format!("binding `{keys}` ({err})"));
                     },
@@ -346,19 +338,6 @@ impl Keymap {
             })
             .max_by_key(|binding| binding.chord.modifiers.0.count_ones())?
             .action
-    }
-
-    /// Find the newest keys that trigger an action under these facts.
-    pub(crate) fn keys(&self, action: Action, facts: Facts) -> Option<&str> {
-        self.0
-            .iter()
-            .rev()
-            .find(|binding| {
-                let Chord { key, modifiers } = binding.chord;
-                binding.action == Some(action)
-                    && self.resolve(key, modifiers, facts) == Some(action)
-            })
-            .map(|binding| binding.keys.as_str())
     }
 }
 
@@ -456,11 +435,15 @@ mod tests {
             Some(Action::Sprint)
         );
         assert_eq!(keymap.action("e", &world), Some(Action::ToggleInventory));
-        // The world rules leave the container alone, and so does its help text.
-        assert_eq!(keymap.keys(Action::Drop, Facts::HOVERING), Some("q"));
+        // A world-only override leaves Q active over a slot; a global unbind removes it.
+        let slot = [Fact::Inventory, Fact::Slot];
+        assert_eq!(keymap.action("q", &slot), Some(Action::Drop));
+        assert_eq!(keymap.action("g", &slot), None);
         fs::write(&path, r#"[{"bindings": {"q": null}}]"#).unwrap();
         let keymap = Keymap::load(&path);
-        assert_eq!(keymap.keys(Action::Drop, Facts::HOVERING), None);
+        assert_eq!(keymap.action("q", &slot), None);
+        assert_eq!(keymap.action("q", &world), None);
+        assert_eq!(keymap.action("ctrl-q", &slot), Some(Action::DropStack));
         // A broken file leaves every shipped key in place.
         fs::write(&path, "[{").unwrap();
         let keymap = Keymap::load(&path);

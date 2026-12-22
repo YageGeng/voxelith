@@ -305,7 +305,7 @@ impl InventoryScreen {
         layout: &Inventory,
         font: &UiFont,
     ) {
-        // Share the tooltip font with the fixed labels and controls in this panel.
+        // Keep section headings consistent with the hover tooltip's typeface.
         let heading = |parent: &mut ChildSpawnerCommands<'_>,
                        label: &'static str| {
             parent.spawn((
@@ -360,19 +360,10 @@ impl InventoryScreen {
                             font.at(26.),
                             TextColor(Slot::GOLD),
                         ));
+                        // End the row at the result slot, leaving the space beside it clear.
                         Slot::Cell(SlotRef::CraftOutput)
                             .spawn(row)
                             .insert(RelativeCursorPosition::default());
-                        row.spawn((
-                            LocalizedText::from("inventory.help"),
-                            font.at(13.),
-                            // Match secondary text in the world list.
-                            TextColor(Slot::MUTED),
-                            Node {
-                                margin: UiRect::left(px(4)),
-                                ..default()
-                            },
-                        ));
                     });
             });
         heading(parent, "inventory.backpack");
