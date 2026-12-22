@@ -1,7 +1,7 @@
 {
   "code": "torch-out",
   "hardness": 0,
-  "needs_support": true,
+  "support": "below",
   "light_emission": 0,
   "solid": false,
   "render": "cutout",

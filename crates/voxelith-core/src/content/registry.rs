@@ -1,4 +1,8 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 
 use typed_builder::TypedBuilder;
 
@@ -7,6 +11,17 @@ use super::{
     TextureRef, ToolKind,
 };
 use crate::{Aabb, BlockId, BlockPos, BlockShape, CellState, Face};
+
+/// A block's required neighbor, expressed in the current registry's ID space.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlockSupport {
+    /// Rest on a solid block with a complete top face.
+    Below,
+    /// Rest on one of these blocks regardless of its geometry.
+    BelowAny(Box<[BlockId]>),
+    /// Hang from a solid bottom face or another block of the same kind.
+    Above,
+}
 
 #[derive(Debug, Clone, TypedBuilder)]
 pub struct BlockDef {
@@ -36,8 +51,9 @@ pub struct BlockDef {
     // Only placed-block properties survive item registration.
     #[builder(default)]
     pub light_emission: u8,
+    /// Omission leaves the block independent of both vertical neighbors.
     #[builder(default)]
-    pub needs_support: bool,
+    pub support: Option<BlockSupport>,
     /// The paired upper half declared by a two-block plant's lower half.
     #[builder(default)]
     pub upper: Option<BlockId>,
@@ -71,17 +87,103 @@ pub struct BlockDef {
 }
 
 impl BlockDef {
-    /// Snow can bury supported single plants and lower halves, never upper halves.
+    /// Snow can bury ground-attached single plants and lower halves.
     pub fn buriable(&self) -> bool {
-        // Partner availability can change during registry negotiation.
-        self.shape.is_cross() && self.needs_support && !self.is_upper
+        // Hanging crosses stay exposed, and negotiation can omit a lower partner.
+        self.shape.is_cross()
+            && matches!(
+                self.support,
+                Some(BlockSupport::Below | BlockSupport::BelowAny(_))
+            )
+            && !self.is_upper
     }
 
-    /// Placement and passive attachment checks require the same complete solid top.
+    /// Both attachment directions require full coverage on the touching face.
+    fn solid_face(&self, face: Face) -> bool {
+        self.solid && self.shape.covered_faces() & (1 << face as u8) != 0
+    }
+
+    /// An upper half follows its lower partner even when declared as hanging.
+    pub fn hangs(&self) -> bool {
+        !self.is_upper && matches!(self.support, Some(BlockSupport::Above))
+    }
+
+    /// Ordinary ground attachments also exclude fluids.
     pub fn supports(&self) -> bool {
-        self.solid
-            && !self.fluid
-            && self.shape.covered_faces() & (1 << Face::Up as u8) != 0
+        !self.fluid && self.solid_face(Face::Up)
+    }
+}
+
+/// An upper half keeps its role even when negotiation omits its partner.
+#[derive(Debug)]
+enum Attachment {
+    Upper(Option<BlockId>),
+    Single(Option<BlockSupport>),
+}
+
+/// Share only ID-based attachment data with generators, independent of textures and drops.
+#[derive(Debug)]
+pub struct BlockAttachments {
+    rules: Box<[Attachment]>,
+    floors: Box<[bool]>,
+    ceilings: Box<[bool]>,
+}
+
+impl From<&BlockRegistry> for BlockAttachments {
+    /// Compile the final ID order once, with one shared table for all hanging plants.
+    fn from(registry: &BlockRegistry) -> Self {
+        let defs = &registry.defs;
+        let rules = defs
+            .iter()
+            .map(|def| {
+                if def.is_upper {
+                    Attachment::Upper(def.lower)
+                } else {
+                    Attachment::Single(def.support.clone())
+                }
+            })
+            .collect();
+        Self {
+            rules,
+            floors: defs.iter().map(BlockDef::supports).collect(),
+            ceilings: defs
+                .iter()
+                .map(|def| def.solid_face(Face::Down))
+                .collect(),
+        }
+    }
+}
+
+impl BlockAttachments {
+    /// Check the same contract for generated, placed, buried and restored blocks.
+    pub fn is_attached(
+        &self,
+        block: BlockId,
+        below: CellState,
+        above: Option<BlockId>,
+    ) -> bool {
+        let Some(rule) = self.rules.get(usize::from(block.0)) else {
+            return false;
+        };
+        match rule {
+            Attachment::Upper(lower) => lower.is_some_and(|id| {
+                below.block == id || below.buried == Some(id)
+            }),
+            Attachment::Single(None) => true,
+            Attachment::Single(Some(BlockSupport::Below)) => {
+                self.floors.get(usize::from(below.block.0)) == Some(&true)
+            },
+            Attachment::Single(Some(BlockSupport::BelowAny(ids))) => {
+                ids.contains(&below.block)
+            },
+            // Each vine may hang from its own kind without a solid bottom face.
+            Attachment::Single(Some(BlockSupport::Above)) => {
+                above.is_some_and(|id| {
+                    id == block
+                        || self.ceilings.get(usize::from(id.0)) == Some(&true)
+                })
+            },
+        }
     }
 }
 
@@ -93,6 +195,9 @@ pub struct BlockRegistry {
     ids: HashMap<String, BlockId>,
     // Block ID negotiation must leave local colormap indices intact.
     colormaps: Vec<Colormap>,
+    // Deferred pairs and negotiated IDs must be final before a lookup is compiled.
+    #[builder(default)]
+    attachments: OnceLock<Arc<BlockAttachments>>,
 }
 
 impl BlockRegistry {
@@ -159,15 +264,19 @@ impl BlockRegistry {
         self.defs.get(usize::from(id.0))
     }
 
-    /// Keep an upper half attached to its own lower half even when snow buries it.
-    pub fn supports_above(&self, below: CellState, above: BlockId) -> bool {
-        match self.def(above) {
-            // An upper half with no negotiated partner has no valid support.
-            Some(def) if def.is_upper => def.lower.is_some_and(|lower| {
-                below.block == lower || below.buried == Some(lower)
-            }),
-            _ => self.def(below.block).is_some_and(BlockDef::supports),
-        }
+    /// Expose the compact immutable lookup without keeping the full registry alive.
+    pub fn attachments(&self) -> &Arc<BlockAttachments> {
+        self.attachments.get_or_init(|| Arc::new(self.into()))
+    }
+
+    /// Delegate live checks to the same ID table as world generation.
+    pub fn is_attached(
+        &self,
+        block: BlockId,
+        below: CellState,
+        above: Option<BlockId>,
+    ) -> bool {
+        self.attachments().is_attached(block, below, above)
     }
 
     /// Append only solid geometry so callers can reuse their scratch buffer.
@@ -212,13 +321,17 @@ impl BlockRegistry {
                 "ID zero must be core:air".into(),
             ));
         }
-        // Keep local colormap indices, but translate both plant links to wire IDs.
+        // Keep local colormap indices, but translate all block references to wire IDs.
         let mut registry = Self::from_ordered(defs, self.colormaps.clone())?;
         let remap = |id| registry.ids.get(&self.def(id)?.code).copied();
         for def in &mut registry.defs {
             // Partial registries must never point at an unrelated block in an old slot.
             def.upper = def.upper.and_then(remap);
             def.lower = def.lower.and_then(remap);
+            if let Some(BlockSupport::BelowAny(ids)) = &mut def.support {
+                // An empty negotiated list allows nothing, unlike absent support.
+                *ids = ids.iter().copied().filter_map(remap).collect();
+            }
         }
         Ok(registry)
     }

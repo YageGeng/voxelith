@@ -16,9 +16,21 @@ Choose **Singleplayer** to create or open a world. To skip the menu, append `-- 
 
 ## Terrain and vegetation
 
-Plains, hills, plateaus, mountains, and coasts vary with the seed. Latitude and elevation affect the temperature. Freshwater lakes can freeze in winter.
+Plains, hills, plateaus, mountains, wetlands, and coasts vary with the seed. Latitude and elevation affect the temperature. Freshwater lakes can freeze in winter.
 
-Grasses and wildflowers fill wet temperate meadows, and ferns dominate the forest floor. Tall grass pokes through shallow snow. Plants reappear when the snow melts or you dig it away.
+Ecosystems blend as temperature, rainfall, forest cover, soil fertility, and terrain change. Dwarf shrubs and lichens grow on tundra, while spruce and pine share the taiga. Look for bunchgrass and sagebrush on the steppe, cacti and dead bushes in deserts, umbrella-shaped acacias on the savanna, and vines hanging from giant rainforest trees.
+
+Shallow pools dot low-lying wetlands. Cottongrass and dwarf spruce grow in cold peat bogs. Reeds, cattails, and lily pads surround temperate willow swamps. Mangroves take root in tropical wetlands and shallow coastal waters.
+
+Grasses and wildflowers fill wet temperate meadows, and ferns dominate the forest floor. In the taiga, look for blueberries at forest edges and boletes on podzol beneath the canopy. Tall grass pokes through shallow snow. Plants reappear when the snow melts or you dig it away.
+
+Craft a log with an axe to get four matching planks. Oak, birch, pine, spruce, acacia, jungle, willow, and mangrove each have their own planks. Mix any of the eight kinds when crafting chests, plank slabs, or sticks.
+
+To preview the terrain without opening the game, run the map example from the repository root. It colors the ground and water beneath vegetation and marks roots by log type. The optional SVG legend lists the block codes sampled in the image.
+
+```sh
+cargo run --release -p voxelith-worldgen --example map -- --seed 1 --x -2048 --z -2048 --size 4096 --out map.png --legend map.legend.svg
+```
 
 ## Saves and protocol
 

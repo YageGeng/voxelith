@@ -1,0 +1,4 @@
+{
+  "ingredients": ["log-mangrove", {"tool": "axe"}],
+  "output": {"item": "planks-mangrove", "count": 4}
+}

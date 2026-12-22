@@ -1,4 +1,4 @@
 {
   "ingredients": ["log-pine", {"tool": "axe"}],
-  "output": {"item": "planks", "count": 4}
+  "output": {"item": "planks-pine", "count": 4}
 }

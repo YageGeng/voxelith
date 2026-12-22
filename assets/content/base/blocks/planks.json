@@ -1,5 +1,6 @@
 {
   "code": "planks",
+  "tags": ["planks"],
   "fuel_hours": 1,
   "hardness": 2.0,
   "tool": "axe",

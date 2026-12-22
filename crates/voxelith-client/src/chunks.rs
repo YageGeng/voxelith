@@ -166,19 +166,45 @@ impl TerrainQuery<'_> {
             .is_some_and(|def| def.fluid)
     }
 
-    /// Pick the rendered block's shape even when it does not obstruct movement.
-    pub(crate) fn selection_boxes(&self, pos: BlockPos, out: &mut Vec<Aabb>) {
+    /// Return the owner of the visible selection boxes in the visited cell.
+    pub(crate) fn selection_boxes(
+        &self,
+        pos: BlockPos,
+        out: &mut Vec<Aabb>,
+    ) -> BlockPos {
         if !self.bounds.border.contains_block(pos) {
             out.push(ShapeBox::FULL.to_aabb(pos));
-        } else if let Some(id) = self.block(pos)
-            && id != BlockId::AIR
-            && let Some(def) = self.content.0.blocks.def(id)
-            && !def.fluid
-        {
-            // The ray and outline must agree inside the cell visited by traversal.
-            // A buried plant never adds a second target to the visible snow.
-            out.extend(def.shape.selection_aabbs(pos));
+            return pos;
         }
+        let definition = |at| {
+            let id = self.block(at)?;
+            self.content.0.blocks.def(id).filter(|_| id != BlockId::AIR)
+        };
+        let Some(def) = definition(pos) else {
+            return pos;
+        };
+        // A horizontal ray can enter the pad without visiting its storage cell.
+        // Only a floating shape may be selected through the liquid beneath it.
+        let (owner, shape, offset) = if def.fluid {
+            let above = BlockPos(pos.0 + IVec3::Y);
+            let Some(plant) = definition(above) else {
+                return pos;
+            };
+            let offset = plant.shape.fluid_offset(|| true);
+            if offset == 0. {
+                return pos;
+            }
+            (above, &plant.shape, offset)
+        } else {
+            let offset = def
+                .shape
+                .fluid_offset(|| self.fluid(BlockPos(pos.0 - IVec3::Y)));
+            (pos, &def.shape, offset)
+        };
+        // Clip horizontal cross offsets before applying the vertical waterline shift.
+        let shift = bevy::math::DVec3::Y * f64::from(offset);
+        out.extend(shape.selection_aabbs(owner).map(|b| b.translated(shift)));
+        owner
     }
 
     /// Movement still collides only with solids and the world border.
@@ -705,6 +731,79 @@ mod tests {
         }
     }
 
+    /// Freezing below a pad must update its real mesh, outline and target across a seam.
+    #[test]
+    fn floating_pad_tracks_freeze_and_thaw_across_layers() {
+        use voxelith_core::{Face, Ray, RayHit};
+        let mut mirror = Harness::bundled(Some(vec![
+            "core:air".into(),
+            "base:water-fresh".into(),
+            "base:lake-ice".into(),
+            "base:lily-pad".into(),
+        ]));
+        let pad = BlockPos(IVec3::new(3, 32, 5));
+        let lake = BlockPos(pad.0 - IVec3::Y);
+        mirror.block(pad.chunk(), BlockId::AIR);
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Edit(BlockChanged {
+                pos: pad,
+                block: BlockId(3),
+            }));
+        for (support, bottom) in [(1, -0.125), (2, 0.), (1, -0.125)] {
+            // Only the water layer changes after the first frame.
+            mirror.0.world_mut().write_message(TerrainEvent::Batch(
+                BlockBatch {
+                    chunk: lake.chunk(),
+                    changes: vec![(lake.local(), BlockId(support).into())],
+                },
+            ));
+            mirror.settle();
+            let world = mirror.0.world_mut();
+            let layers = world.resource::<MeshQueue>().layers(pad.chunk());
+            let (_, handle) =
+                layers[RenderLayer::Cutout as usize].as_ref().unwrap();
+            let mesh = world.resource::<Assets<Mesh>>().get(handle).unwrap();
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(vertices)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                unreachable!()
+            };
+            let heights = || vertices.iter().map(|v| f64::from(v[1]));
+            assert_eq!(heights().reduce(f64::min), Some(bottom));
+            assert_eq!(heights().reduce(f64::max), Some(bottom + 1. / 16.));
+
+            let mut state =
+                bevy::ecs::system::SystemState::<TerrainQuery<'_>>::new(world);
+            let terrain = state.get(world).unwrap();
+            let mut boxes = Vec::new();
+            terrain.selection_boxes(pad, &mut boxes);
+            let base = pad.0.as_dvec3() + DVec3::Y * bottom;
+            assert_eq!(
+                boxes,
+                [Aabb {
+                    min: base,
+                    max: base + DVec3::new(1., 1. / 16., 1.)
+                }]
+            );
+            // A grazing ray visits the water cell without crossing the pad's storage cell.
+            for (offset, dir, face) in [
+                (DVec3::new(-0.5, 1. / 32., 0.5), DVec3::X, Face::West),
+                (DVec3::new(0.5, 0.5, 0.5), DVec3::NEG_Y, Face::Up),
+                (DVec3::new(0.5, -0.5, 0.5), DVec3::Y, Face::Down),
+            ] {
+                let hit = Ray {
+                    origin: base + offset,
+                    dir,
+                    max_dist: 0.75,
+                }
+                .cast_with_owner(|pos, out| terrain.selection_boxes(pos, out));
+                assert_eq!(hit, Some(RayHit { pos: pad, face }));
+            }
+        }
+    }
+
     /// Pick the shifted grass and see the solid block through both gaps around it.
     #[test]
     fn selection_box_follows_cross_offset() {
@@ -736,7 +835,7 @@ mod tests {
         };
         let pick = |cell, out: &mut Vec<_>| terrain.selection_boxes(cell, out);
         assert_eq!(
-            from_overhang.cast(pick),
+            from_overhang.cast_with_owner(pick),
             Some(voxelith_core::RayHit {
                 pos,
                 face: voxelith_core::Face::East
@@ -749,7 +848,7 @@ mod tests {
                 dir: DVec3::NEG_Y,
                 max_dist: 1.,
             }
-            .cast(pick)
+            .cast_with_owner(pick)
             .is_none()
         );
         let mut boxes = Vec::new();
@@ -769,7 +868,7 @@ mod tests {
                 dir: DVec3::Z,
                 max_dist: 3.,
             }
-            .cast(|cell, out| terrain.selection_boxes(cell, out));
+            .cast_with_owner(|cell, out| terrain.selection_boxes(cell, out));
             assert_eq!(hit.map(|h| h.pos), Some(expected));
         }
     }
@@ -989,7 +1088,7 @@ mod tests {
                 dir: DVec3::NEG_Y,
                 max_dist: 3.,
             }
-            .cast(|cell, out| terrain.selection_boxes(cell, out));
+            .cast_with_owner(|cell, out| terrain.selection_boxes(cell, out));
             assert_eq!(hit.map(|h| h.pos), selectable.then_some(pos), "{code}");
         }
     }
@@ -1040,7 +1139,7 @@ mod tests {
                 dir: DVec3::Z,
                 max_dist: 3.,
             }
-            .cast(|cell, out| terrain.selection_boxes(cell, out));
+            .cast_with_owner(|cell, out| terrain.selection_boxes(cell, out));
             assert_eq!(hit.map(|h| h.pos), expected);
         }
     }
@@ -1064,7 +1163,7 @@ mod tests {
                 max_dist: 4.,
             };
             let hit = ray
-                .cast(|pos, out| terrain.selection_boxes(pos, out))
+                .cast_with_owner(|pos, out| terrain.selection_boxes(pos, out))
                 .unwrap();
             assert_eq!(hit.pos.0, dir.as_ivec3() * cell);
         }

@@ -10,16 +10,17 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 pub use colormap::{BlockTint, Colormap, ColormapId, SeasonTint, TintSample};
-// Expose food metadata alongside tools for shared gameplay rules.
+// Expose item tags alongside the definitions and recipes that refer to them.
 pub use items::{
-    DropEntry, FoodCategory, FoodDef, ItemDef, ItemId, ItemRegistry, ToolDef,
-    ToolKind,
+    DropEntry, FoodCategory, FoodDef, ItemDef, ItemId, ItemRegistry, TagId,
+    ToolDef, ToolKind,
 };
 use items::{DropFile, PendingBlock};
 pub use lang::Translations;
 pub(crate) use recipes::RecipeGrid;
 pub use recipes::{Ingredient, Recipe, RecipeBook, RecipeShape};
-pub use registry::{BlockDef, BlockRegistry};
+// Public attachment rules contain resolved IDs, never pack-local strings.
+pub use registry::{BlockAttachments, BlockDef, BlockRegistry, BlockSupport};
 use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, IntoDeserializer},
@@ -114,6 +115,18 @@ impl RenderLayer {
         [Self::Opaque, Self::Cutout, Self::Translucent, Self::Fluid];
 }
 
+/// The pack may specify a direction or a set of fully qualified block codes.
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    deny_unknown_fields,
+    expecting = "below, above, or an object with a below list of block codes"
+)]
+enum SupportFile {
+    Direction(String),
+    BelowAny { below: Vec<String> },
+}
+
 #[derive(Deserialize, TypedBuilder)]
 #[serde(deny_unknown_fields)]
 struct Block {
@@ -133,11 +146,15 @@ struct Block {
     // Alternate visual states may have no inventory representation.
     #[serde(default)]
     no_item: bool,
+    // These groups apply to the inventory form only.
+    #[serde(default)]
+    tags: Vec<String>,
     // A flat inventory sprite can differ from every placed face.
     #[builder(default)]
     item_texture: Option<String>,
-    #[serde(default)]
-    needs_support: bool,
+    // Only an explicit attachment constrains a block's neighbors.
+    #[builder(default)]
+    support: Option<SupportFile>,
     // Only the lower half declares the pack-local code of its partner.
     #[builder(default)]
     upper: Option<String>,
@@ -351,6 +368,58 @@ struct ContentLoader {
     colormaps: Vec<Colormap>,
     #[builder(default)]
     blocks: Vec<PendingBlock>,
+    // Lists can name blocks in packs discovered later.
+    #[builder(default)]
+    supports: Vec<PendingSupport>,
+}
+
+/// A ground attachment whose allowed neighbors still need runtime IDs.
+struct PendingSupport {
+    file: PathBuf,
+    code: String,
+    below: Vec<String>,
+}
+
+impl PendingSupport {
+    /// Resolve full codes after registration, preserving the offending list index.
+    fn resolve(self, blocks: &mut BlockRegistry) -> Result<(), ContentError> {
+        if self.below.is_empty() {
+            return Err(ContentError::invalid(
+                &self.file,
+                "support.below",
+                "expected at least one block code",
+            ));
+        }
+        let ids: Box<[crate::BlockId]> = self
+            .below
+            .iter()
+            .enumerate()
+            .map(|(index, code)| {
+                // Use the exact code so a missing namespace cannot silently bind locally.
+                blocks.id(code).ok_or_else(|| {
+                    ContentError::invalid(
+                        &self.file,
+                        format!("support.below[{index}]"),
+                        format!("unknown block {code}"),
+                    )
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        // Mark the resolved shape so mesh workers and picking use the same waterline.
+        let floats = ids
+            .iter()
+            .any(|&id| blocks.def(id).is_some_and(|b| b.fluid));
+        let id = blocks.id(&self.code).expect("registered attachment");
+        let def = blocks
+            .defs
+            .get_mut(usize::from(id.0))
+            .expect("registered block");
+        if let crate::BlockShape::Boxes(parts) = &mut def.shape {
+            parts.floating = floats && !def.solid;
+        }
+        def.support = Some(BlockSupport::BelowAny(ids));
+        Ok(())
+    }
 }
 
 /// A pack-local declaration waiting for both halves to acquire their runtime IDs.
@@ -388,9 +457,9 @@ impl PendingPair {
         if !upper.shape.is_cross() {
             return Err(invalid("upper block must have a cross shape"));
         }
-        // Only upper halves must follow a partner when its support disappears.
-        if !upper.needs_support {
-            return Err(invalid("upper block must set needs_support to true"));
+        // An upper must opt into attachment checks before the pair takes priority.
+        if upper.support.is_none() {
+            return Err(invalid("upper block must declare support"));
         }
         if upper.lower.is_some() {
             return Err(invalid("upper block already has a lower half"));
@@ -411,8 +480,8 @@ impl PendingPair {
 
 /// Borrow the source and pack namespace while resolving a single definition.
 struct BlockFile<'a> {
-    // A file reads shared colormaps and returns its own deferred references.
-    loader: &'a ContentLoader,
+    // A file reads shared colormaps and queues any cross-pack support list.
+    loader: &'a mut ContentLoader,
     pack: &'a PackLoader,
     file: &'a Path,
 }
@@ -599,8 +668,12 @@ impl Content {
             .into_iter()
             .map(|block| block.resolve(&items))
             .collect::<Result<_, _>>()?;
-        // Validate each link in declaration order once all sorted IDs are final.
+        // A list also counts as a declaration when validating an upper half.
         let mut blocks = BlockRegistry::from_ordered(defs, content.colormaps)?;
+        for support in content.supports {
+            support.resolve(&mut blocks)?;
+        }
+        // Preserve declaration order for competing lower halves.
         for pair in pairs {
             pair.resolve(&mut blocks)?;
         }
@@ -641,6 +714,34 @@ impl Content {
 }
 
 impl BlockFile<'_> {
+    /// Resolve directions immediately and queue named supports until all IDs exist.
+    fn support(
+        &mut self,
+        code: &str,
+        support: Option<SupportFile>,
+    ) -> Result<Option<BlockSupport>, ContentError> {
+        match support {
+            None => Ok(None),
+            Some(SupportFile::Direction(name)) => match name.as_str() {
+                "below" => Ok(Some(BlockSupport::Below)),
+                "above" => Ok(Some(BlockSupport::Above)),
+                _ => Err(ContentError::invalid(
+                    self.file,
+                    "support",
+                    format!("unknown attachment direction {name}"),
+                )),
+            },
+            Some(SupportFile::BelowAny { below }) => {
+                self.loader.supports.push(PendingSupport {
+                    file: self.file.to_owned(),
+                    code: code.to_owned(),
+                    below,
+                });
+                Ok(None)
+            },
+        }
+    }
+
     /// Resolve local or cross-pack tint names once before meshing.
     fn tint(&self, tint: Tint) -> Result<BlockTint, ContentError> {
         let code = if tint.colormap.contains(':') {
@@ -788,7 +889,7 @@ impl BlockFile<'_> {
     }
 
     /// Resolve file-local fields and retain deferred references with their source.
-    fn resolve(self) -> Result<PendingBlock, ContentError> {
+    fn resolve(mut self) -> Result<PendingBlock, ContentError> {
         let mut block: Block = PackLoader::read_json(self.file)?;
         let code = format!("{}:{}", self.pack.id, block.code);
         // A cross's offset box is only for picking, never for solid collision.
@@ -874,6 +975,8 @@ impl BlockFile<'_> {
                 "expected finite seconds",
             ));
         }
+        // Capture the source code for deferred lists before moving it into the definition.
+        let support = self.support(&code, block.support)?;
         let def = BlockDef::builder()
             .hardness(hardness)
             .tool(block.tool)
@@ -885,7 +988,7 @@ impl BlockFile<'_> {
             .no_item(block.no_item)
             .item_texture(item_texture)
             .light_emission(block.light_emission.0)
-            .needs_support(block.needs_support)
+            .support(support)
             .container(block.container)
             .replaceable(block.replaceable)
             // Keep fluid rendering independent of collision and light opacity.
@@ -901,13 +1004,14 @@ impl BlockFile<'_> {
             .textures(textures)
             .tint(tint)
             .build();
-        // Fuel belongs to the pending inventory item, never to the placed block.
+        // Keep fuel and tags on the pending item until inventory registration.
         Ok(PendingBlock::builder()
             .def(def)
             .file(self.file.to_owned())
             // Resolve the partner strictly within the declaring pack.
             .upper(block.upper.map(|upper| format!("{}:{upper}", self.pack.id)))
             .drops(block.drops)
+            .tags(block.tags)
             .fuel_hours(block.fuel_hours)
             .build())
     }

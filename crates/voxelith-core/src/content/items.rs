@@ -14,6 +14,10 @@ use crate::{BlockId, Face};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ItemId(pub u16);
 
+/// An item group shared across packs and independent of negotiated item IDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TagId(pub u16);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ToolKind {
@@ -112,6 +116,9 @@ impl FoodFile {
 pub struct ItemDef {
     pub code: String,
     pub texture: PathBuf,
+    /// Resolve names once so recipe previews need only compare small IDs.
+    #[builder(default)]
+    pub tags: Box<[TagId]>,
     #[builder(default = 64)]
     pub max_stack: u16,
     #[builder(default)]
@@ -141,6 +148,9 @@ impl ItemDef {
 struct ItemFile {
     code: String,
     texture: String,
+    // Existing item files need no declaration when they belong to no group.
+    #[serde(default)]
+    tags: Vec<String>,
     #[builder(default)]
     max_stack: Option<u16>,
     #[builder(default)]
@@ -198,7 +208,8 @@ pub(super) struct PendingBlock {
     pub upper: Option<String>,
     #[builder(default)]
     pub drops: Option<Vec<DropFile>>,
-    // Retain fuel only until the corresponding item is registered.
+    // Retain tags and fuel only until the corresponding item is registered.
+    pub tags: Vec<String>,
     #[builder(default)]
     pub fuel_hours: Option<super::FuelHours>,
 }
@@ -271,6 +282,8 @@ impl PendingBlock {
 pub struct ItemRegistry {
     defs: Vec<ItemDef>,
     ids: HashMap<String, ItemId>,
+    // All packs contribute to one namespace so their ingredients can mix.
+    tags: HashMap<String, TagId>,
 }
 
 impl ItemRegistry {
@@ -288,7 +301,11 @@ impl ItemRegistry {
         if !missing.is_empty() {
             return Err(ContentError::MissingItems(missing));
         }
-        let mut items = Self::default();
+        // Cloned item definitions and recipes still refer to the local tag IDs.
+        let mut items = Self {
+            tags: self.tags.clone(),
+            ..Self::default()
+        };
         // State-only blocks do not occupy slots in the dense block-item prefix.
         let mut prefix = blocks.iter().filter(|(_, def)| !def.no_item);
         for (index, code) in codes.iter().enumerate() {
@@ -343,6 +360,40 @@ impl ItemRegistry {
     /// Look up a fully qualified item code.
     pub fn id(&self, code: &str) -> Option<ItemId> {
         self.ids.get(code).copied()
+    }
+
+    /// Look up a shared tag without implicitly declaring it from a recipe.
+    pub fn tag(&self, name: &str) -> Option<TagId> {
+        self.tags.get(name).copied()
+    }
+
+    /// Intern block and standalone item tags in the same deterministic load order.
+    fn intern_tags(
+        &mut self,
+        file: &Path,
+        names: &[String],
+    ) -> Result<Box<[TagId]>, ContentError> {
+        names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                if let Some(tag) = self.tag(name) {
+                    return Ok(tag);
+                }
+                // Tag zero is usable because there is no reserved air tag.
+                let id =
+                    u16::try_from(self.tags.len()).map_err(|_overflow| {
+                        ContentError::invalid(
+                            file,
+                            format!("tags[{index}]"),
+                            "tag ID exceeds u16 capacity",
+                        )
+                    })?;
+                let tag = TagId(id);
+                self.tags.insert(name.clone(), tag);
+                Ok(tag)
+            })
+            .collect()
     }
 
     /// Count usable items only.
@@ -443,11 +494,14 @@ impl ContentLoader {
                     .expect("six faces")
                     .path()
             });
+            // Only a real inventory form can declare a recipe tag.
+            let tags = items.intern_tags(&block.file, &block.tags)?;
             items.insert(
                 &block.file,
                 ItemDef::builder()
                     .code(block.def.code.clone())
                     .texture(icon.to_owned())
+                    .tags(tags)
                     .fuel_hours(block.fuel_hours.map(|hours| hours.0))
                     .block(BlockId(block_id))
                     .build(),
@@ -462,7 +516,7 @@ impl ContentLoader {
                 let cooks_into = raw.cooks_into.take();
                 standalone.push(
                     PendingItem::builder()
-                        .def(raw.resolve(pack, &file)?)
+                        .def(raw.resolve(pack, &file, &mut items)?)
                         .file(file)
                         .pack(&pack.id)
                         .food(food)
@@ -532,11 +586,12 @@ impl ContentLoader {
 }
 
 impl ItemFile {
-    /// Validate tool properties and resolve icons with the block texture policy.
+    /// Validate tools, resolve icons and share the block items' tag namespace.
     fn resolve(
         self,
         pack: &PackLoader,
         file: &Path,
+        items: &mut ItemRegistry,
     ) -> Result<ItemDef, ContentError> {
         let max_stack = if let Some(tool) = self.tool {
             // Only an omitted limit may inherit the tool default.
@@ -582,6 +637,7 @@ impl ItemFile {
         Ok(ItemDef::builder()
             .code(format!("{}:{}", pack.id, self.code))
             .texture(texture)
+            .tags(items.intern_tags(file, &self.tags)?)
             .max_stack(max_stack)
             .tool(self.tool)
             .fuel_hours(self.fuel_hours.map(|hours| hours.0))

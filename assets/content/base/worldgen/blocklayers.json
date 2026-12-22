@@ -2,7 +2,12 @@
   "layers": [
     { "name": "glacier", "max_temp": -18, "block": "base:ice", "thickness": 3 },
     { "name": "snowfield", "min_temp": -18, "max_temp": -10, "block": "base:snow", "thickness": 1 },
+    { "name": "bog", "landforms": ["wetland"], "max_temp": 5, "block": "base:peat", "thickness": 4 },
+    { "name": "marsh", "landforms": ["wetland"], "min_temp": 5.0000005, "block": "base:mud", "thickness": 4 },
+    { "name": "red-desert", "min_temp": 26, "max_rain": 0.12, "block": "base:sand-red", "thickness": 4 },
     { "name": "desert", "min_temp": 20, "max_rain": 0.25, "block": "base:sand", "thickness": 4 },
+    { "name": "tundra", "min_temp": -14, "max_temp": -3, "block": "base:soil-tundra", "thickness": 4 },
+    { "name": "podzol", "max_temp": 4, "min_forest": 0.5, "block": "base:podzol", "thickness": 4 },
     {
       "name": "topsoil",
       "by_fertility": [
@@ -29,11 +34,16 @@
   },
   "forage": {
     "blueberry": "base:berry-bush-blueberry",
-    "bolete": "base:mushroom-bolete"
+    "bolete": "base:mushroom-bolete",
+    "ground": [
+      "base:soil-high-grass", "base:soil-medium-grass", "base:soil-low-grass",
+      "base:podzol"
+    ]
   },
   "beach": "base:sand",
   "lakebed": "base:gravel",
   "oceanbed": "base:sand",
+  "shallows": { "block": "base:mud", "min_temp": 20, "min_rain": 0.5, "max_depth": 3 },
   "ice": "base:ice",
   "lake_ice": "base:lake-ice",
   "snow_layers": [

@@ -1,0 +1,14 @@
+{
+  "code": "soil-tundra",
+  "hardness": 1.0,
+  "tool": "shovel",
+  "tier": 0,
+  "drops": [{"item": "soil-tundra", "count": [1, 1], "chance": 1.0}],
+  "solid": true,
+  "random_rotation": true,
+  "textures": {
+    "all": "block/soil_high",
+    "up": "block/soil_tundra_top",
+    "sides": "block/soil_tundra_side"
+  }
+}

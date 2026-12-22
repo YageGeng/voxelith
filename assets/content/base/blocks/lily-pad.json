@@ -1,0 +1,14 @@
+{
+  "code": "lily-pad",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "solid": false,
+  "replaceable": true,
+  "support": {"below": ["base:water-fresh", "base:lake-ice"]},
+  "render": "cutout",
+  "light_opacity": 0,
+  "shape": {"boxes": [[0, 0, 0, 16, 1, 16]]},
+  "textures": {"all": "block/lily_pad"},
+  "tint": {"colormap": "grass"}
+}

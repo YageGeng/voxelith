@@ -1,0 +1,13 @@
+{
+  "code": "planks-willow",
+  "tags": ["planks"],
+  "fuel_hours": 1,
+  "hardness": 2.0,
+  "tool": "axe",
+  "tier": 0,
+  "drops": [{"item": "planks-willow", "count": [1, 1], "chance": 1.0}],
+  "solid": true,
+  "textures": {
+    "all": "block/planks_willow"
+  }
+}

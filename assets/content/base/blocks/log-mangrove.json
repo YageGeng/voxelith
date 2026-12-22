@@ -1,0 +1,14 @@
+{
+  "code": "log-mangrove",
+  "fuel_hours": 3,
+  "hardness": 3.0,
+  "tool": "axe",
+  "tier": 0,
+  "drops": [{"item": "log-mangrove", "count": [1, 1], "chance": 1.0}],
+  "solid": true,
+  "textures": {
+    "all": "block/log_mangrove_side",
+    "up": "block/log_mangrove_top",
+    "down": "block/log_mangrove_top"
+  }
+}

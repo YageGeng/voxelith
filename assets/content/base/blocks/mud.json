@@ -1,0 +1,12 @@
+{
+  "code": "mud",
+  "hardness": 1.0,
+  "tool": "shovel",
+  "tier": 0,
+  "drops": [{"item": "mud", "count": [1, 1], "chance": 1.0}],
+  "solid": true,
+  "random_rotation": true,
+  "textures": {
+    "all": "block/mud"
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "climate": {"cold_dry":"#44b640","cold_wet":"#36bc3c","hot_dry":"#46c238","hot_wet":"#32c836"},
+  "season": [],
+  "frost":"#dceae4"
+}

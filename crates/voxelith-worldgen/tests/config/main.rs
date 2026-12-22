@@ -29,6 +29,195 @@ impl Fixture {
         WorldGenConfig::load(&self.root, &self.registry)
             .expect_err("invalid config")
     }
+
+    /// Isolate edits to the biome rules while keeping the fixture's resolved palette.
+    fn editable(mut self, case: &str) -> std::io::Result<Self> {
+        let root = std::env::temp_dir()
+            .join(format!("voxelith-{case}-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let dir = root.join("base/worldgen");
+        fs::create_dir_all(&dir)?;
+        for file in fs::read_dir(self.root.join("base/worldgen"))? {
+            let file = file?;
+            fs::copy(file.path(), dir.join(file.file_name()))?;
+        }
+        self.root = root;
+        Ok(self)
+    }
+}
+
+/// Load the real pack and check that narrower climate rules precede their fallbacks.
+#[test]
+fn base_layers_reference_new_grounds() {
+    let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+    let registry = Content::load(root).unwrap().blocks;
+    WorldGenConfig::load(root, &registry)
+        .expect("resolve bundled ground blocks");
+    // Names and file order are pack data, discarded once the gates are resolved.
+    let path = root.join("base/worldgen/blocklayers.json");
+    let rules: serde_json::Value =
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let layers = rules["layers"].as_array().unwrap();
+    let mut iter = layers.iter();
+    for (name, block) in [
+        ("glacier", "base:ice"),
+        ("snowfield", "base:snow"),
+        ("red-desert", "base:sand-red"),
+        ("desert", "base:sand"),
+        ("tundra", "base:soil-tundra"),
+        ("podzol", "base:podzol"),
+    ] {
+        let layer = iter
+            .find(|l| l["name"] == name)
+            .unwrap_or_else(|| panic!("missing or out of order: {name}"));
+        assert_eq!(layer["block"], block, "{name}");
+    }
+    assert!(iter.any(|l| l["name"] == "topsoil"));
+    assert_eq!(rules["shallows"]["block"], "base:mud");
+}
+
+/// A misspelled second code must report the original array position and value.
+#[test]
+fn unknown_landform_in_gate_rejected() {
+    let fixture = Fixture::open("valid").editable("layer-landforms").unwrap();
+    let path = fixture.root.join("base/worldgen/blocklayers.json");
+    let mut rules: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    rules["layers"][2]["landforms"] = json!(["lakeland", "missing-form"]);
+    fs::write(&path, rules.to_string()).unwrap();
+    let message = fixture.error().to_string();
+    fs::remove_dir_all(fixture.root).unwrap();
+    assert!(
+        message.contains("blocklayers.json")
+            && message.contains("layers[2].landforms[1]")
+            && message.contains("missing-form"),
+        "{message}"
+    );
+}
+
+/// Reject invalid cover, rainfall, depth and material references before generation.
+#[test]
+fn invalid_layer_limits_name_the_field() {
+    let fixture = Fixture::open("valid").editable("layer-limits").unwrap();
+    let path = fixture.root.join("base/worldgen/blocklayers.json");
+    let rules: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for (pointer, value, field) in [
+        ("/layers/7/min_forest", json!(-0.1), "layers[7].min_forest"),
+        ("/layers/7/min_forest", json!(1.1), "layers[7].min_forest"),
+        ("/shallows/min_rain", json!(1.1), "shallows.min_rain"),
+        ("/shallows/max_depth", json!(0), "shallows.max_depth"),
+        ("/shallows/block", json!("base:missing"), "shallows.block"),
+    ] {
+        let mut invalid = rules.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value;
+        fs::write(&path, invalid.to_string()).unwrap();
+        let message = fixture.error().to_string();
+        assert!(
+            message.contains("blocklayers.json") && message.contains(field),
+            "{message}"
+        );
+    }
+    fs::remove_dir_all(fixture.root).unwrap();
+}
+
+/// Resolve the forage whitelist through the same indexed errors as loose-item ground.
+#[test]
+fn unknown_forage_ground_reports_index() {
+    let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
+    let registry = Content::load(&root).unwrap().blocks;
+    let fixture = Fixture { root, registry }
+        .editable("forage-ground")
+        .unwrap();
+    let file = fixture.root.join("base/worldgen/blocklayers.json");
+    let mut rules: serde_json::Value =
+        serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    rules["forage"]["ground"] = json!(["base:podzol", "base:missing"]);
+    fs::write(file, rules.to_string()).unwrap();
+    let err = fixture.error();
+    fs::remove_dir_all(fixture.root).unwrap();
+    assert!(matches!(err, WorldGenError::UnknownBlock { path, code, .. }
+        if path == "forage.ground[1]" && code == "base:missing"));
+}
+
+/// Allow index 255, but reject a further form before it could alias index zero.
+#[test]
+fn landform_indices_fit_in_a_byte() {
+    let fixture = Fixture::open("defaults")
+        .editable("landform-count")
+        .unwrap();
+    let path = fixture.root.join("base/worldgen/landforms.json");
+    let mut rules: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let forms = rules["landforms"].as_array_mut().unwrap();
+    for i in 1..=255 {
+        let mut form = forms[0].clone();
+        form["code"] = json!(format!("form-{i}"));
+        forms.push(form);
+    }
+    fs::write(&path, rules.to_string()).unwrap();
+    WorldGenConfig::load(&fixture.root, &fixture.registry).unwrap();
+    let mut extra = rules["landforms"][0].clone();
+    extra["code"] = json!("overflow");
+    rules["landforms"].as_array_mut().unwrap().push(extra);
+    fs::write(&path, rules.to_string()).unwrap();
+    let message = fixture.error().to_string();
+    fs::remove_dir_all(fixture.root).unwrap();
+    assert!(message.contains("landforms.json") && message.contains("256"));
+}
+
+/// Resolve fluid ground, scalar weights and optional fields before rejecting bad ranges.
+#[test]
+fn communities_validate() {
+    let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
+    let registry = Content::load(&root).unwrap().blocks;
+    let fixture = Fixture { root, registry }.editable("communities").unwrap();
+    let file = fixture.root.join("base/worldgen/vegetation.json");
+    let valid = json!({"communities": [
+        {"name":"pond", "ground":["base:water-fresh"],
+         "cover":{"rain":[[0,0.15]]}, "plants":[{"block":"base:lily-pad","weight":1}]},
+        {"name":"desert", "ground":["base:sand","base:sand-red"],
+         "cover":{"rain":[[0,0.03],[0.25,0.08]]},
+         "climate":{"min_temp":20,"max_temp":35,"min_rain":0,"max_rain":0.25,
+                    "min_forest":0,"max_forest":0.5},
+         "plants":[{"block":"base:cactus","weight":1,"stack":[1,3]}]}
+    ]});
+    fs::write(&file, valid.to_string()).unwrap();
+    WorldGenConfig::load(&fixture.root, &fixture.registry)
+        .expect("valid communities");
+    for (pointer, value, expected) in [
+        ("/name", json!(" "), "name"),
+        ("/ground", json!([]), "ground"),
+        ("/ground/1", json!("base:missing"), "ground[1]"),
+        ("/climate/max_temp", json!(19), "climate.max_temp"),
+        ("/climate/min_rain", json!(0.3), "climate.max_rain"),
+        ("/climate/min_forest", json!(0.6), "climate.max_forest"),
+        ("/climate/min_forest", json!(-0.1), "climate.min_forest"),
+        ("/climate/max_forest", json!(1.1), "climate.max_forest"),
+        ("/climate/min_rain", json!(-0.1), "climate.min_rain"),
+        ("/climate/max_rain", json!(1.1), "climate.max_rain"),
+        ("/plants/0/block", json!("base:missing"), "plants[0].block"),
+        ("/plants/0/weight", json!(-1), "plants[0].weight"),
+        ("/plants/0/stack", json!([0, 1]), "plants[0].stack"),
+        ("/plants/0/stack", json!([3, 2]), "plants[0].stack"),
+        // A repeated lower half could never form a valid double-height plant.
+        (
+            "/plants/0/block",
+            json!("base:reed-lower"),
+            "plants[0].stack",
+        ),
+    ] {
+        let mut bad = valid.clone();
+        *bad["communities"][1].pointer_mut(pointer).unwrap() = value;
+        fs::write(&file, bad.to_string()).unwrap();
+        let message = fixture.error().to_string();
+        assert!(
+            message.contains("vegetation.json")
+                && message.contains(&format!("communities[1].{expected}")),
+            "{message}"
+        );
+    }
+    fs::remove_dir_all(fixture.root).unwrap();
 }
 
 /// Corrupt one field per fixture and require its precise path in the load error.
@@ -48,30 +237,31 @@ fn invalid_vegetation_names_the_field() {
     }
     // A one-block wavelength and both probability endpoints are legal. Grass
     // weights are relative, so values above one must remain valid.
-    let valid = json!({
+    let valid = json!({"communities": [{
+        "name": "meadow",
         "ground": ["base:soil-high-grass"],
         "cover": {"rain": [[0, 0], [1, 1]], "forest_penalty": 0},
-        "grass": [{"block": "base:grass-double-lower",
+        "plants": [{"block": "base:grass-double-lower",
                    "fallback": "base:grass-short", "weight": [[0, 1.25]]}],
-        "ferns": {"min_forest": 0, "share": [[0, 0], [1, 1]],
+        "understory": {"min_forest": 0, "share": [[0, 0], [1, 1]],
                   "blocks": [{"block": "base:fern-large-lower",
                               "fallback": "base:grass-medium", "weight": 1}]},
         "flowers": [{"block": "base:flower-lupine-lower",
                      "fallback": "base:flower-daisy", "min_temp": 2,
                      "max_temp": 22, "min_rain": 0.4, "patch": 1,
                      "cover": 0.05, "density": 0.4}]
-    });
+    }]});
     let file = dir.join("vegetation.json");
     fs::write(&file, valid.to_string()).unwrap();
     WorldGenConfig::load(&root, &registry).expect("valid vegetation fixture");
     for (pointer, value, path) in [
         ("/ground/0", json!("base:missing"), "ground[0]"),
-        ("/ground/0", json!("base:water-fresh"), "ground[0]"),
-        ("/grass/0/block", json!("base:granite"), "grass[0].block"),
+        ("/ground/0", json!("base:grass-short"), "ground[0]"),
+        ("/plants/0/block", json!("base:granite"), "plants[0].block"),
         (
-            "/ferns/blocks/0/block",
+            "/understory/blocks/0/block",
             json!("base:granite"),
-            "ferns.blocks[0].block",
+            "understory.blocks[0].block",
         ),
         (
             "/flowers/0/block",
@@ -90,19 +280,19 @@ fn invalid_vegetation_names_the_field() {
         ),
         // A single root cannot declare a fallback, and neither half can be one.
         (
-            "/grass/0/block",
+            "/plants/0/block",
             json!("base:grass-short"),
-            "grass[0].fallback",
+            "plants[0].fallback",
         ),
         (
-            "/grass/0/fallback",
+            "/plants/0/fallback",
             json!("base:missing"),
-            "grass[0].fallback",
+            "plants[0].fallback",
         ),
         (
-            "/ferns/blocks/0/fallback",
+            "/understory/blocks/0/fallback",
             json!("base:granite"),
-            "ferns.blocks[0].fallback",
+            "understory.blocks[0].fallback",
         ),
         (
             "/flowers/0/fallback",
@@ -116,18 +306,22 @@ fn invalid_vegetation_names_the_field() {
         ),
         ("/cover/rain", json!([[0, 0], [0, 1]]), "cover.rain"),
         (
-            "/grass/0/weight",
+            "/plants/0/weight",
             json!([[1, 1], [0, 1]]),
-            "grass[0].weight",
+            "plants[0].weight",
         ),
-        ("/grass/0/weight", json!([[0, -1]]), "grass[0].weight"),
-        ("/ferns/share", json!([[0, -1]]), "ferns.share"),
-        ("/ferns/share/1/1", json!(1.25), "ferns.share"),
+        ("/plants/0/weight", json!([[0, -1]]), "plants[0].weight"),
+        ("/understory/share", json!([[0, -1]]), "understory.share"),
+        ("/understory/share/1/1", json!(1.25), "understory.share"),
         ("/cover/rain/1/1", json!(1.25), "cover.rain"),
         ("/cover/rain/0/1", json!(-0.1), "cover.rain"),
         ("/cover/rain", json!([]), "cover.rain"),
         ("/cover/forest_penalty", json!(-0.1), "cover.forest_penalty"),
-        ("/ferns/min_forest", json!(1.1), "ferns.min_forest"),
+        (
+            "/understory/min_forest",
+            json!(1.1),
+            "understory.min_forest",
+        ),
         ("/flowers/0/cover", json!(1.1), "flowers[0].cover"),
         ("/flowers/0/density", json!(-0.1), "flowers[0].density"),
         (
@@ -143,12 +337,17 @@ fn invalid_vegetation_names_the_field() {
         ("/flowers/0/patch", json!(-1), "flowers[0].patch"),
     ] {
         let mut fixture = valid.clone();
-        *fixture.pointer_mut(pointer).expect("fixture field") = value;
+        // Preserve the full community index even for typed block errors.
+        let path = &format!("communities[0].{path}");
+        *fixture["communities"][0]
+            .pointer_mut(pointer)
+            .expect("fixture field") = value;
         fs::write(&file, fixture.to_string()).unwrap();
         let err = WorldGenConfig::load(&root, &registry).expect_err(path);
         let message = err.to_string();
         // Unknown roots, supports and fallbacks use the same typed error.
-        if fixture.pointer(pointer).unwrap() == "base:missing" {
+        if fixture["communities"][0].pointer(pointer).unwrap() == "base:missing"
+        {
             assert!(
                 matches!(&err, WorldGenError::UnknownBlock { code, path: actual, .. }
                 if code == "base:missing" && actual == path),

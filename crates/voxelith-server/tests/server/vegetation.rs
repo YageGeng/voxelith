@@ -98,8 +98,8 @@ impl Harness {
         depth
     }
 
-    /// Cross a season in one fixed step and wait for this layer's next delivery.
-    fn advance_shore_to(&mut self, hour: f64) {
+    /// Drive both snow burial and lake freezing through the live hourly worker.
+    pub(super) fn advance_shore_to(&mut self, hour: f64) {
         let before = self.received::<BlockBatch>(0).len();
         let world = self.server.world_mut();
         let clock = world.resource::<WorldClock>();

@@ -80,6 +80,10 @@ impl ConfigFile<'_> {
         if data.landforms.is_empty() {
             return Err(self.invalid("landforms must not be empty"));
         }
+        // Surface cells and layer gates share a zero-based, one-byte index.
+        if data.landforms.len() > usize::from(u8::MAX) + 1 {
+            return Err(self.invalid("landforms allows at most 256 entries"));
+        }
         for (i, form) in data.landforms.iter().enumerate() {
             let invalid =
                 |reason: &str| self.invalid(format!("landforms[{i}].{reason}"));

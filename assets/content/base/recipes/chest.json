@@ -5,7 +5,7 @@
     "PPP"
   ],
   "keys": {
-    "P": "planks"
+    "P": {"tag": "planks"}
   },
   "output": {
     "item": "chest",

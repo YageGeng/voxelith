@@ -74,7 +74,8 @@ impl Inventory {
                     Some(Ingredient::Tool(_)) => {
                         slot.take_if(ItemStack::damage);
                     },
-                    Some(Ingredient::Item(_)) => {
+                    // A tag still consumes one item per occupied cell.
+                    Some(Ingredient::Item(_) | Ingredient::Tag(_)) => {
                         ItemStack::take(slot, 1);
                     },
                     None => continue,

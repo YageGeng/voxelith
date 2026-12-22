@@ -1,6 +1,6 @@
 # M1 无限地形设计
 
-状态：部分现行（2026-12-18）。world.json 格式、`Welcome.spawn`、`Latitude` 所在位置已被 [M2a 设计](2026-12-19-m2a-time-weather-design.md) 取代。视觉约束、无光照材质和顶点颜色明暗已被 [R1 光照设计](2026-12-19-r1-lighting-design.md) 取代。水下全屏色调已被 [R2 设计](2026-12-19-r2-sky-water-design.md) 的水下雾取代。地貌密度的八度数量已在 2026-12-19 的全局 review 中改为 8 个：去掉了波长 4 格的那一阶，它与 4 格采样网格发生混叠。噪声通道也重新连续编号，生成结果因此改变。现以代码和 `landforms.json` 为准。
+状态：部分现行（2026-12-18）。world.json 格式、`Welcome.spawn`、`Latitude` 所在位置已被 [M2a 设计](2026-12-19-m2a-time-weather-design.md) 取代。视觉约束、无光照材质和顶点颜色明暗已被 [R1 光照设计](2026-12-19-r1-lighting-design.md) 取代。水下全屏色调已被 [R2 设计](2026-12-19-r2-sky-water-design.md) 的水下雾取代。地貌密度的八度数量已在 2026-12-19 的全局 review 中改为 8 个：去掉了波长 4 格的那一阶，它与 4 格采样网格发生混叠。噪声通道也重新连续编号，生成结果因此改变。现以代码和 `landforms.json` 为准。地表层与湿地水洼、`trees.json` 的树形和扎根条件、跨柱搜索范围及地图上的树根标记以[群系设计](2026-12-21-biomes-design.md)为准。
 前置：[M0 地基设计](2026-12-18-m0-foundation-design.md)
 调研背景：[参考项目调研](../../research/2026-12-18-reference-survey.md)
 

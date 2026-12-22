@@ -8,10 +8,10 @@ use std::path::Path;
 
 use glam::{DVec3, ivec3};
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, CellState, Chunk,
-    ChunkStorage, CodecError, Content, ContentError, DropEntry, Face,
-    Ingredient, ItemId, LocalIndex, RecipeShape, RenderLayer, ShapeBox,
-    TextureRef, TintSample, ToolKind,
+    Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, BlockSupport,
+    BlockTint, CellState, Chunk, ChunkStorage, CodecError, Content,
+    ContentError, DropEntry, Face, Ingredient, ItemId, LocalIndex, RecipeShape,
+    RenderLayer, ShapeBox, TextureRef, TintSample, ToolKind,
 };
 
 /// Resolve both shipped and intentionally invalid packs from this crate.
@@ -36,6 +36,98 @@ impl Fixtures {
         "base:flower-lupine-lower",
         "base:flower-lupine-upper",
     ];
+
+    /// All biome plants lack items, but only the marked ones use the grass map.
+    const BIOME_PLANTS: [(&'static str, bool); 16] = [
+        ("base:shrub-dwarf", true),
+        ("base:cottongrass", false),
+        ("base:lichen", true),
+        ("base:bunchgrass", true),
+        ("base:sagebrush", false),
+        ("base:dead-bush", false),
+        ("base:grass-savanna-lower", true),
+        ("base:grass-savanna-upper", true),
+        ("base:vine", true),
+        ("base:flower-orchid", false),
+        ("base:reed-lower", true),
+        ("base:reed-upper", true),
+        ("base:cattail-lower", false),
+        ("base:cattail-upper", false),
+        ("base:cactus", false),
+        ("base:lily-pad", true),
+    ];
+
+    /// Check selection geometry, attachment and color for both plant collections.
+    fn check_plant(reg: &BlockRegistry, code: &str, tinted: bool) {
+        let id = |name: &str| reg.id(name).expect(name);
+        let plant = reg.def(id(code)).expect("registered plant");
+        assert!(plant.no_item && plant.drops.is_empty(), "{code}");
+        // Use the grass surface as the reference even for the original short grass.
+        let tint = tinted.then(|| BlockTint {
+            colormap: reg
+                .def(id("base:soil-medium-grass"))
+                .expect("registered grass surface")
+                .tint
+                .expect("grass tint")
+                .colormap,
+            faces: [true; 6],
+        });
+        assert_eq!(plant.tint, tint, "{code}");
+        let support = match code {
+            "base:cactus" => BlockSupport::BelowAny(Box::new([
+                id("base:sand"),
+                id("base:sand-red"),
+                id("base:cactus"),
+            ])),
+            "base:lily-pad" => BlockSupport::BelowAny(Box::new([
+                id("base:water-fresh"),
+                id("base:lake-ice"),
+            ])),
+            "base:vine" => BlockSupport::Above,
+            _ => BlockSupport::Below,
+        };
+        assert_eq!(plant.support, Some(support), "{code}");
+
+        // The cactus must collide even though a pack can disable individual boxes.
+        if code == "base:cactus" {
+            assert!(plant.solid && !plant.replaceable);
+            assert_eq!(plant.hardness, 0.4);
+            let shape = ShapeBox::try_from([1, 0, 1, 15, 16, 15])
+                .expect("cactus bounds");
+            assert_eq!(plant.shape.boxes(), [shape]);
+            assert!(plant.shape.collision_boxes().copied().eq([shape]));
+            return;
+        }
+        assert!(!plant.solid && plant.replaceable, "{code}");
+        assert_eq!(plant.hardness, 0., "{code}");
+        assert_eq!(plant.light_opacity, 0, "{code}");
+        assert_eq!(plant.render, RenderLayer::Cutout, "{code}");
+        // Every decoration has a single tile, including each half of a tall plant.
+        let name = code
+            .strip_prefix("base:")
+            .expect("base plant")
+            .replace('-', "_");
+        let tile = format!("block/{name}.png");
+        assert!(
+            plant.textures.iter().all(|t| t.path().ends_with(&tile)),
+            "{code}"
+        );
+        if code == "base:lily-pad" {
+            let pad = ShapeBox::try_from([0, 0, 0, 16, 1, 16])
+                .expect("lily pad bounds");
+            assert_eq!(plant.shape.boxes(), [pad]);
+        } else {
+            assert!(plant.shape.is_cross(), "{code}");
+        }
+        // Check both directions so the two halves cannot cross species.
+        let upper = code
+            .strip_suffix("-lower")
+            .map(|s| id(&format!("{s}-upper")));
+        let lower = code
+            .strip_suffix("-upper")
+            .map(|s| id(&format!("{s}-lower")));
+        assert_eq!((plant.upper, plant.lower), (upper, lower), "{code}");
+    }
 
     /// Exercise union tests through the same validated decoder as content packs.
     fn shape(parts: &[ShapeBox]) -> BlockShape {
@@ -102,10 +194,15 @@ impl Fixtures {
             ("plant-lower", [0, 0, 0, 16, 16, 16], Some("plant-upper")),
             ("plant-upper", [2, 0, 2, 14, 12, 14], None),
         ] {
-            // Only the lower half names a partner, which loads later in file order.
+            // Give the upper a conflicting list to prove the pair takes priority.
+            let support = if code == "plant-upper" {
+                serde_json::json!({"below": ["test:andesite"]})
+            } else {
+                serde_json::json!("below")
+            };
             let block = serde_json::json!({
                 "code": code, "shape": {"cross": bounds}, "solid": false,
-                "needs_support": true, "no_item": true, "upper": upper,
+                "support": support, "no_item": true, "upper": upper,
                 "textures": {"all": "rock"}
             });
             std::fs::write(
@@ -121,6 +218,53 @@ impl Fixtures {
         )
         .expect("write snow fixture");
         dir
+    }
+
+    /// Exercise hanging and selective plants against different supporting faces.
+    fn attachments() -> BlockRegistry {
+        let dir = Self::plants();
+        let blocks = dir.path().join("test/blocks");
+        for (code, mut block) in [
+            ("sand", serde_json::json!({"solid": true})),
+            ("soil", serde_json::json!({"solid": true})),
+            (
+                "leaves",
+                serde_json::json!({"solid": true, "render": "cutout"}),
+            ),
+            (
+                "shelf",
+                serde_json::json!({
+                    "solid": true, "shape": {"boxes": [[0, 8, 0, 16, 16, 16]]}
+                }),
+            ),
+            (
+                "vine",
+                serde_json::json!({
+                    "solid": false, "shape": {"cross": [2, 0, 2, 14, 16, 14]},
+                    "support": "above"
+                }),
+            ),
+            // Both codes sort after the referencing file, including a non-solid.
+            (
+                "bush",
+                serde_json::json!({
+                    "solid": false, "shape": {"cross": [2, 0, 2, 14, 10, 14]},
+                    "support": {"below": ["test:sand", "test:vine"]}
+                }),
+            ),
+        ] {
+            // All variants use the same texture to isolate the attachment rule.
+            let fields = block.as_object_mut().expect("block object");
+            fields.insert("code".into(), code.into());
+            fields
+                .insert("textures".into(), serde_json::json!({"all": "rock"}));
+            std::fs::write(
+                blocks.join(format!("{code}.json")),
+                block.to_string(),
+            )
+            .expect("write attachment fixture");
+        }
+        Self::load(dir.path()).expect("load attachments")
     }
 
     /// Load the shipped pack independently of the caller's working directory.
@@ -146,8 +290,8 @@ impl Fixtures {
 #[test]
 fn loads_base_pack() {
     let reg = Fixtures::base();
-    // Both halves of tall plants occupy distinct slots in the ordered table.
-    assert_eq!(reg.len(), 64);
+    // Include all 38 biome blocks and the reserved air slot in ID order.
+    assert_eq!(reg.len(), 102);
     assert_eq!(
         reg.codes(),
         [
@@ -157,8 +301,14 @@ fn loads_base_pack() {
             "base:berry-bush-blueberry",
             "base:berry-bush-blueberry-ripe",
             "base:bricks",
+            "base:bunchgrass",
+            "base:cactus",
+            "base:cattail-lower",
+            "base:cattail-upper",
             "base:chest",
             "base:cobblestone",
+            "base:cottongrass",
+            "base:dead-bush",
             "base:fern",
             "base:fern-large-lower",
             "base:fern-large-upper",
@@ -170,29 +320,59 @@ fn loads_base_pack() {
             "base:flower-heather",
             "base:flower-lupine-lower",
             "base:flower-lupine-upper",
+            "base:flower-orchid",
             "base:flower-poppy",
             "base:granite",
             "base:grass-double-lower",
             "base:grass-double-upper",
             "base:grass-medium",
+            "base:grass-savanna-lower",
+            "base:grass-savanna-upper",
             "base:grass-short",
             "base:grass-tall",
             "base:gravel",
             "base:ice",
             "base:lake-ice",
+            "base:leaves-acacia",
             "base:leaves-birch",
+            "base:leaves-jungle",
+            "base:leaves-mangrove",
             "base:leaves-oak",
             "base:leaves-pine",
+            "base:leaves-spruce",
+            "base:leaves-willow",
+            "base:lichen",
+            "base:lily-pad",
             "base:limestone",
+            "base:log-acacia",
             "base:log-birch",
+            "base:log-jungle",
+            "base:log-mangrove",
             "base:log-oak",
             "base:log-pine",
+            "base:log-spruce",
+            "base:log-willow",
             "base:loose-sticks",
             "base:loose-stones",
+            "base:mud",
             "base:mushroom-bolete",
+            "base:peat",
             "base:planks",
+            "base:planks-acacia",
+            "base:planks-birch",
+            "base:planks-jungle",
+            "base:planks-mangrove",
+            "base:planks-pine",
+            "base:planks-spruce",
+            "base:planks-willow",
+            "base:podzol",
+            "base:reed-lower",
+            "base:reed-upper",
+            "base:sagebrush",
             "base:sand",
+            "base:sand-red",
             "base:sandstone",
+            "base:shrub-dwarf",
             "base:slab-cobblestone",
             "base:slab-planks",
             "base:slate",
@@ -211,8 +391,10 @@ fn loads_base_pack() {
             "base:soil-low-grass",
             "base:soil-medium",
             "base:soil-medium-grass",
+            "base:soil-tundra",
             "base:torch",
             "base:torch-out",
+            "base:vine",
             "base:water-fresh",
             "base:water-salt",
         ]
@@ -248,8 +430,8 @@ fn loads_base_pack() {
             .path()
             .ends_with("soil_medium.png")
     );
-    // Water adds an annual map alongside the four vegetation maps.
-    assert_eq!(reg.colormaps().len(), 5);
+    // Each of the eight woods has its own map alongside grass and water.
+    assert_eq!(reg.colormaps().len(), 10);
     let leaves = reg.def(reg.id("base:leaves-oak").unwrap()).unwrap();
     assert!(leaves.tint.is_some());
     let tint = grass.tint.expect("grass tint");
@@ -283,47 +465,84 @@ fn loads_base_pack() {
     assert!(!slab.shape.is_full());
 }
 
-/// Keep every shipped plant decorative and pair both halves of tall plants.
+/// Keep the original ground vegetation decorative and pair both halves.
 #[test]
 fn base_pack_vegetation_is_decorative() {
     let reg = Fixtures::base();
-    let grass = reg.def(reg.id("base:soil-medium-grass").unwrap()).unwrap();
-    let grass_map = grass.tint.unwrap().colormap;
+    // Only flowers among the original crosses preserve their painted colors.
     for code in Fixtures::VEGETATION {
-        let id = reg.id(code).unwrap_or_else(|| panic!("missing {code}"));
-        let block = reg.def(id).unwrap();
-        // The shared cross geometry matters here, independent of each sprite's height.
-        assert!(block.shape.is_cross(), "{code}");
-        assert!(block.no_item && block.drops.is_empty(), "{code}");
-        assert!(!block.solid && block.replaceable, "{code}");
-        assert!(block.needs_support, "{code}");
-        assert_eq!(block.hardness, 0., "{code}");
-        assert_eq!(block.light_opacity, 0, "{code}");
-        assert_eq!(block.render, RenderLayer::Cutout, "{code}");
+        Fixtures::check_plant(&reg, code, !code.starts_with("base:flower-"));
+    }
+}
 
-        // All faces share one tile, but flowers keep their original colors.
-        let name = code.strip_prefix("base:").unwrap().replace('-', "_");
-        let tile = format!("block/{name}.png");
-        assert!(
-            block.textures.iter().all(|t| t.path().ends_with(&tile)),
+/// Verify the biome woods, shovel drops and plant rules in the shipped registry.
+#[test]
+fn base_pack_biome_blocks() {
+    let content =
+        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let reg = &content.blocks;
+    let id =
+        |code: &str| reg.id(code).unwrap_or_else(|| panic!("missing {code}"));
+    let block = |code: &str| reg.def(id(code)).unwrap();
+    let grass = block("base:grass-short").tint.unwrap();
+    let mut maps = std::collections::HashSet::from([
+        grass.colormap,
+        block("base:water-fresh").tint.unwrap().colormap,
+    ]);
+    // All woods share the oak mining properties, but each canopy has its own map.
+    for wood in [
+        "oak", "birch", "pine", "spruce", "acacia", "jungle", "willow",
+        "mangrove",
+    ] {
+        let log = block(&format!("base:log-{wood}"));
+        let leaves = block(&format!("base:leaves-{wood}"));
+        let planks = if wood == "oak" {
+            block("base:planks")
+        } else {
+            block(&format!("base:planks-{wood}"))
+        };
+        for (def, tool, hardness) in [
+            (log, ToolKind::Axe, 3.0),
+            (leaves, ToolKind::Knife, 0.3),
+            (planks, ToolKind::Axe, 2.0),
+        ] {
+            assert!(def.solid && def.shape.is_full(), "{}", def.code);
+            assert_eq!(
+                (def.tool, def.hardness, def.tier),
+                (Some(tool), hardness, 0),
+                "{}",
+                def.code
+            );
+        }
+        assert_eq!(leaves.render, RenderLayer::Cutout);
+        assert_eq!(leaves.light_opacity, 1);
+        assert_eq!(leaves.drops, block("base:leaves-oak").drops);
+        let tint = leaves.tint.unwrap();
+        assert_eq!(tint.faces, [true; 6]);
+        assert!(maps.insert(tint.colormap), "shared leaf map for {wood}");
+    }
+    for code in [
+        "base:soil-tundra",
+        "base:podzol",
+        "base:sand-red",
+        "base:mud",
+        "base:peat",
+    ] {
+        let ground = block(code);
+        assert!(ground.solid && ground.shape.is_full(), "{code}");
+        assert_eq!(ground.tool, Some(ToolKind::Shovel), "{code}");
+        assert_eq!(
+            ground.drops,
+            [DropEntry::builder()
+                .item(content.items.id(code).unwrap())
+                .count(1..=1)
+                .chance(1.)
+                .build()],
             "{code}"
         );
-        if code.starts_with("base:flower-") {
-            assert!(block.tint.is_none(), "{code}");
-        } else {
-            let tint = block.tint.unwrap_or_else(|| panic!("untinted {code}"));
-            assert_eq!(tint.colormap, grass_map, "{code}");
-            assert_eq!(tint.faces, [true; 6], "{code}");
-        }
-
-        // Only a lower half declares a partner, and loading creates the reverse link.
-        if let Some(stem) = code.strip_suffix("-lower") {
-            let upper = reg.id(&format!("{stem}-upper")).unwrap();
-            assert_eq!(block.upper, Some(upper), "{code}");
-            assert_eq!(reg.def(upper).unwrap().lower, Some(id), "{code}");
-        } else {
-            assert!(block.upper.is_none(), "{code}");
-        }
+    }
+    for (code, tinted) in Fixtures::BIOME_PLANTS {
+        Fixtures::check_plant(reg, code, tinted);
     }
 }
 
@@ -632,7 +851,7 @@ fn cross_shape_parses_and_is_not_full() {
     assert!(def.buriable());
     // An unattached cross is decoration that snow cannot bury.
     let mut decoration = def.clone();
-    decoration.needs_support = false;
+    decoration.support = None;
     assert!(!decoration.buriable());
     let mut hits = Vec::new();
     reg.collision_boxes(id, BlockPos(ivec3(0, 64, 0)), &mut hits);
@@ -768,40 +987,141 @@ fn upper_pairs_resolve_both_ways() {
         let stone = partial.id("test:andesite").unwrap();
         let is_lower = kept == "test:plant-lower";
         assert_eq!(def.buriable(), is_lower);
-        assert_eq!(partial.supports_above(stone.into(), kept_id), is_lower);
+        assert_eq!(partial.is_attached(kept_id, stone.into(), None), is_lower);
     }
 }
 
-/// Only the matching lower half supports an upper half, even under a snow layer.
+/// Resolve all three declarations, including references to later files.
 #[test]
-fn supports_above_follows_pair_and_buried_plant() {
-    let dir = Fixtures::plants();
-    let reg = Fixtures::load(dir.path()).unwrap();
-    let lower = reg.id("test:plant-lower").unwrap();
-    let upper = reg.id("test:plant-upper").unwrap();
-    let stone = reg.id("test:andesite").unwrap();
-    let snow = reg.id("test:snow").unwrap();
-    let plant = reg.id("test:plant").unwrap();
+fn support_kinds_parse() {
+    let reg = Fixtures::attachments();
+    let id = |code| reg.id(code).unwrap();
+    let support = |code| &reg.def(id(code)).unwrap().support;
+    assert_eq!(support("test:andesite"), &None);
+    assert_eq!(support("test:plant"), &Some(BlockSupport::Below));
+    assert_eq!(support("test:vine"), &Some(BlockSupport::Above));
+    assert_eq!(
+        support("test:bush"),
+        &Some(BlockSupport::BelowAny(Box::new([
+            id("test:sand"),
+            id("test:vine")
+        ])))
+    );
+}
+
+/// Negotiated lists must follow new IDs without admitting missing or unrelated blocks.
+#[test]
+fn support_lists_follow_registry_order() {
+    let local = Fixtures::attachments();
+    for include_sand in [true, false] {
+        let mut codes =
+            vec!["core:air".into(), "test:bush".into(), "test:soil".into()];
+        if include_sand {
+            codes.push("test:sand".into());
+        }
+        let reg = local.reordered(&codes).unwrap();
+        let bush = reg.id("test:bush").unwrap();
+        // Losing every allowed ID must leave a restricted, unsatisfied attachment.
+        assert!(!reg.is_attached(
+            bush,
+            reg.id("test:soil").unwrap().into(),
+            None
+        ));
+        if let Some(sand) = reg.id("test:sand") {
+            assert!(reg.is_attached(bush, sand.into(), None));
+        }
+    }
+}
+
+/// Only fully qualified, registered blocks can appear in a nonempty support list.
+#[test]
+fn support_list_rejects_unknown_block() {
+    let dir = Fixtures::crafting();
+    let file = dir.path().join("test/blocks/bush.json");
+    for (codes, key) in [
+        (vec!["test:andesite", "test:missing"], "support.below[1]"),
+        (vec!["andesite"], "support.below[0]"),
+        (vec![], "support.below"),
+    ] {
+        let block = serde_json::json!({
+            "code": "bush", "solid": false, "textures": {"all": "rock"},
+            "support": {"below": codes}
+        });
+        std::fs::write(&file, block.to_string()).unwrap();
+        let error = Fixtures::error(dir.path());
+        assert!(
+            matches!(&error, ContentError::Invalid { file: source, path, .. }
+                if source.ends_with("blocks/bush.json") && path == key),
+            "{error}"
+        );
+    }
+}
+
+/// Distinguish solid faces, exact block lists, hanging chains and paired plants.
+#[test]
+fn is_attached_by_kind() {
+    let reg = Fixtures::attachments();
+    let id = |code| reg.id(code).unwrap();
+    let lower = id("test:plant-lower");
+    let upper = id("test:plant-upper");
+    let stone = id("test:andesite");
+    let snow = id("test:snow");
+    let plant = id("test:plant");
+    let vine = id("test:vine");
+    let bush = id("test:bush");
+    let air = CellState::from(BlockId::AIR);
+    assert!(reg.is_attached(stone, air, None));
+    assert!(reg.is_attached(plant, stone.into(), None));
+    assert!(!reg.is_attached(plant, air, Some(stone)));
+    assert!(reg.is_attached(bush, id("test:sand").into(), None));
+    assert!(reg.is_attached(bush, vine.into(), None));
+    assert!(!reg.is_attached(bush, id("test:soil").into(), None));
+    // A thin bottom slab can anchor a vine, but a top slab cannot.
+    for anchor in [id("test:leaves"), snow, vine] {
+        assert!(reg.is_attached(vine, air, Some(anchor)));
+    }
+    for anchor in [Some(id("test:shelf")), Some(BlockId::AIR), None] {
+        assert!(!reg.is_attached(vine, stone.into(), anchor));
+    }
     // Ordinary replacements must not preserve a formerly buried plant.
     assert_eq!(CellState::from(snow).buried, None);
-    assert!(reg.supports_above(lower.into(), upper));
-    assert!(!reg.supports_above(stone.into(), upper));
-    assert!(!reg.supports_above(snow.into(), upper));
+    assert!(reg.is_attached(upper, lower.into(), None));
+    assert!(!reg.is_attached(upper, stone.into(), None));
+    assert!(!reg.is_attached(upper, snow.into(), None));
     let buried = CellState {
         block: snow,
         buried: Some(lower),
     };
-    assert!(reg.supports_above(buried, upper));
-    assert!(!reg.supports_above(
+    assert!(reg.is_attached(upper, buried, None));
+    assert!(!reg.is_attached(
+        upper,
         CellState {
             buried: Some(plant),
             ..buried
         },
-        upper
+        None
     ));
-    assert!(reg.supports_above(stone.into(), plant));
-    assert!(!reg.supports_above(BlockId::AIR.into(), plant));
-    assert!(!reg.supports_above(buried, plant));
+    assert!(!reg.is_attached(plant, buried, None));
+}
+
+/// Snow may only cover ground-attached crosses that are not upper halves.
+#[test]
+fn buriable_follows_support() {
+    let reg = Fixtures::attachments();
+    for (code, expected) in [
+        ("test:plant", true),
+        ("test:bush", true),
+        ("test:vine", false),
+        ("test:plant-lower", true),
+        ("test:plant-upper", false),
+    ] {
+        let def = reg.def(reg.id(code).unwrap()).unwrap();
+        assert_eq!(def.buriable(), expected, "{code}");
+    }
+    // A non-cross can require ground without being a plant.
+    let mut cube = reg.def(reg.id("test:andesite").unwrap()).unwrap().clone();
+    cube.support = Some(BlockSupport::Below);
+    assert!(!cube.buriable());
 }
 
 /// Report the offending target and source field for all invalid upper references.
@@ -829,25 +1149,21 @@ fn upper_errors_rejected() {
 
 /// Unsupported upper halves would float after their lower half disappears.
 #[test]
-fn upper_requires_support() {
+fn upper_without_support_rejected() {
     let dir = Fixtures::plants();
     let file = dir.path().join("test/blocks/plant-upper.json");
     let mut block: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    // An omitted field defaults to false, just like an explicit opt-out.
-    block.as_object_mut().unwrap().remove("needs_support");
-    let mut disabled = block.clone();
-    disabled["needs_support"] = false.into();
-    for block in [block, disabled] {
-        std::fs::write(&file, block.to_string()).unwrap();
-        let error = Fixtures::error(dir.path());
-        assert!(
-            matches!(&error, ContentError::Invalid { file, path, reason }
-                if file.ends_with("blocks/plant-lower.json") && path == "upper"
-                    && reason.contains("test:plant-upper") && reason.contains("needs_support")),
-            "{error}"
-        );
-    }
+    // An absent attachment must be diagnosed at the declaring lower half.
+    block.as_object_mut().unwrap().remove("support");
+    std::fs::write(&file, block.to_string()).unwrap();
+    let error = Fixtures::error(dir.path());
+    assert!(
+        matches!(&error, ContentError::Invalid { file, path, reason }
+            if file.ends_with("blocks/plant-lower.json") && path == "upper"
+                && reason.contains("test:plant-upper") && reason.contains("support")),
+        "{error}"
+    );
 }
 
 /// A cross has a selection box only and cannot declare a solid collision shape.
@@ -1006,10 +1322,18 @@ fn random_rotation_and_overlay_parse() {
                 | "base:soil-medium-grass"
                 | "base:soil-high-grass"
         );
+        // Biome grounds rotate like sand and soil without a tinted grass fringe.
         let rotates = grass
             || matches!(
                 def.code.as_str(),
-                "base:soil-medium" | "base:soil-high" | "base:sand"
+                "base:soil-medium"
+                    | "base:soil-high"
+                    | "base:sand"
+                    | "base:soil-tundra"
+                    | "base:podzol"
+                    | "base:sand-red"
+                    | "base:mud"
+                    | "base:peat"
             );
         assert_eq!(def.random_rotation, rotates, "{}", def.code);
         assert_eq!(def.overlay.is_some(), grass, "{}", def.code);
@@ -1191,8 +1515,8 @@ fn item_and_block_codes_share_namespace() {
     assert_eq!(items.def(ItemId(3)).unwrap().block, Some(BlockId(3)));
     assert!(items.def(ItemId(0)).is_none());
     assert!(items.id("core:air").is_none());
-    // Air, the lit pit and decorative plants have no item. Eleven items are standalone.
-    let no_item = 2 + Fixtures::VEGETATION.len();
+    // Cactus also lacks an item despite being solid, unlike ordinary ground.
+    let no_item = 2 + Fixtures::VEGETATION.len() + Fixtures::BIOME_PLANTS.len();
     assert_eq!(items.len(), content.blocks.len() - no_item + 11);
     for (id, block) in content.blocks.iter().skip(1) {
         if block.no_item {
@@ -1340,6 +1664,194 @@ fn tool_drops_roll_with_full_durability() {
     assert_eq!(stack.durability, Some(5));
 }
 
+/// Block items and standalone items share tags even when their runtime IDs change.
+#[test]
+fn tag_ingredient_matches_any_tagged_item() {
+    use voxelith_core::{GameMode, Inventory, ItemContext, ItemStack};
+
+    let dir = Fixtures::crafting();
+    let pack = dir.path().join("test");
+    for (file, body) in [
+        (
+            "blocks/rock.json",
+            r#"{"code":"andesite","solid":true,"textures":{"all":"rock"},"tags":["stone","hard"]}"#,
+        ),
+        (
+            "blocks/sand.json",
+            r#"{"code":"sand","solid":true,"textures":{"all":"rock"},"tags":["loose"]}"#,
+        ),
+        (
+            "items/pebble.json",
+            r#"{"code":"pebble","texture":"rock","tags":["stone"]}"#,
+        ),
+        (
+            "recipes/single.json",
+            r#"{"ingredients":[{"tag":"stone"}],"output":{"item":"axe","count":1}}"#,
+        ),
+        (
+            "recipes/loose.json",
+            r#"{"ingredients":[{"tag":"loose"}],"output":{"item":"pebble","count":1}}"#,
+        ),
+        (
+            "recipes/pair.json",
+            r#"{"ingredients":[{"tag":"stone"},{"tag":"hard"}],"output":{"item":"andesite","count":1}}"#,
+        ),
+    ] {
+        std::fs::write(pack.join(file), body).unwrap();
+    }
+    let local = Content::load(dir.path()).unwrap();
+    // Move both the shared block prefix and the standalone item suffix.
+    let blocks = ["core:air", "test:sand", "test:andesite"].map(String::from);
+    let items = ["test:sand", "test:andesite", "test:pebble", "test:axe"]
+        .map(String::from);
+    let remote = local.reordered(&blocks, &items).unwrap();
+    let stone = local.items.tag("stone").expect("shared tag");
+    for content in [&local, &remote] {
+        assert_eq!(content.items.tag("stone"), Some(stone));
+        assert_eq!(content.items.tag("missing"), None);
+        let ctx = ItemContext {
+            content,
+            mode: GameMode::Survival,
+        };
+        let stack = |code| {
+            ItemStack::fresh(content.items.id(code).unwrap(), 1, content)
+        };
+        let rock = stack("test:andesite");
+        let sand = stack("test:sand");
+        let pebble = stack("test:pebble");
+        let axe = stack("test:axe");
+        let mut inv = Inventory::default();
+        for (input, expected) in
+            [(rock, axe), (pebble, axe), (sand, pebble), (axe, None)]
+        {
+            inv.craft[0] = input;
+            assert_eq!(inv.craft_output(&ctx), expected);
+        }
+        // The first stack matches both tags. Only the pebble can be spared for "stone".
+        inv.craft[0] = rock;
+        inv.craft[8] = pebble;
+        assert_eq!(inv.craft_output(&ctx), rock);
+        inv.craft[0] = pebble;
+        assert_eq!(inv.craft_output(&ctx), None);
+    }
+}
+
+/// Preserve the first material slot when a second axe can pay the tool cost.
+#[test]
+fn shapeless_material_and_tool_costs_are_stable() {
+    use voxelith_core::{
+        ClickButton, GameMode, Inventory, InventoryAction, ItemContext,
+        ItemStack, SlotRef,
+    };
+
+    let dir = Fixtures::crafting();
+    let pack = dir.path().join("test");
+    std::fs::write(
+        pack.join("items/axe.json"),
+        r#"{"code":"axe","texture":"rock","tags":["sharp"],
+            "tool":{"kind":"axe","tier":2,"speed":3,"durability":5}}"#,
+    )
+    .unwrap();
+    for inputs in [
+        r#"["axe",{"tool":"axe"}]"#,
+        r#"[{"tag":"sharp"},{"tool":"axe"}]"#,
+        r#"[{"tool":"axe"},{"tag":"sharp"}]"#,
+    ] {
+        std::fs::write(
+            pack.join("recipes/cut.json"),
+            format!(r#"{{"ingredients":{inputs},"output":{{"item":"andesite","count":1}}}}"#),
+        ).unwrap();
+        let content = Content::load(dir.path()).unwrap();
+        let ctx = ItemContext {
+            content: &content,
+            mode: GameMode::Survival,
+        };
+        let axe = content.items.id("test:axe").unwrap();
+        let mut inv = Inventory::default();
+        inv.craft[0] = ItemStack::fresh(axe, 1, &content);
+        inv.craft[8] = ItemStack::fresh(axe, 1, &content);
+        inv.apply(
+            &InventoryAction::Click {
+                slot: SlotRef::CraftOutput,
+                button: ClickButton::Left,
+                shift: false,
+            },
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(inv.craft[0], None, "{inputs}");
+        assert_eq!(inv.craft[8].unwrap().durability, Some(4), "{inputs}");
+    }
+}
+
+/// Pin the source and nested tag field for both recipe syntaxes.
+#[test]
+fn unknown_tag_rejected() {
+    let dir = Fixtures::crafting();
+    // The loader canonicalizes the pack root, including any temporary directory aliases.
+    let root = dir.path().canonicalize().unwrap();
+    let recipe = root.join("test/recipes/missing.json");
+    for (body, key) in [
+        (
+            r#""ingredients":["andesite",{"tag":"missing"}]"#,
+            "ingredients[1].tag",
+        ),
+        (
+            r#""shape":["P"],"keys":{"P":{"tag":"missing"}}"#,
+            "keys.P.tag",
+        ),
+    ] {
+        std::fs::write(
+            &recipe,
+            format!(r#"{{{body},"output":{{"item":"andesite","count":1}}}}"#),
+        )
+        .unwrap();
+        let error = Content::load(dir.path()).unwrap_err();
+        assert!(
+            matches!(&error, ContentError::Invalid {file, path, reason}
+                if file == &recipe && path == key && reason.contains("missing")),
+            "{error}"
+        );
+    }
+}
+
+/// Reject intersecting tag, item and tool inputs, including non-greedy pairings.
+#[test]
+fn overlapping_tag_recipes_rejected() {
+    let dir = Fixtures::crafting();
+    let pack = dir.path().join("test");
+    std::fs::write(
+        pack.join("items/axe.json"),
+        r#"{"code":"axe","texture":"rock","tags":["hard","sharp"],
+            "tool":{"kind":"axe","tier":2,"speed":3,"durability":5}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pack.join("items/pebble.json"),
+        r#"{"code":"pebble","texture":"rock","tags":["hard","stone"]}"#,
+    )
+    .unwrap();
+    for (first, second) in [
+        (r#""axe""#, r#"{"tag":"sharp"}"#),
+        (r#"{"tag":"sharp"}"#, r#"{"tool":"axe"}"#),
+        (r#"{"tag":"hard"}"#, r#"{"tag":"stone"}"#),
+        (r#""axe","pebble""#, r#"{"tag":"hard"},{"tag":"sharp"}"#),
+    ] {
+        for (name, inputs) in [("first", first), ("second", second)] {
+            std::fs::write(
+                pack.join(format!("recipes/{name}.json")),
+                format!(r#"{{"ingredients":[{inputs}],"output":{{"item":"andesite","count":1}}}}"#),
+            ).unwrap();
+        }
+        let error = Content::load(dir.path()).unwrap_err();
+        assert!(
+            matches!(&error, ContentError::Invalid {file, reason, ..}
+                if file.ends_with("second.json") && reason.contains("first.json")),
+            "{error}"
+        );
+    }
+}
+
 /// Reject translated patterns, reordered multisets and overlapping tool predicates.
 #[test]
 fn ambiguous_recipes_rejected_at_load() {
@@ -1377,6 +1889,12 @@ fn ambiguous_recipes_rejected_at_load() {
         (r#""ingredients":["unknown"]"#, "ingredients[0]"),
         (r#""ingredients":[{"tool":"axe","typo":true}]"#, "typo"),
         (r#""ingredients":[{"tool":"saw"}]"#, "ingredients[0].tool"),
+        // Tag objects must be as strict as the original tool objects.
+        (r#""ingredients":[{"tag":23}]"#, "ingredients[0].tag"),
+        (
+            r#""ingredients":[{"tool":"axe","tag":"stone"}]"#,
+            "ingredients[0]",
+        ),
     ] {
         std::fs::write(
             recipes.join("first.json"),
@@ -1398,7 +1916,10 @@ fn base_recipes_load() {
         Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
     let id = |name: &str| content.items.id(&format!("base:{name}")).unwrap();
     let recipes = content.recipes.all();
-    assert_eq!(recipes.len(), 14);
+    // The same tag must be used in every cell that accepts mixed planks.
+    let planks = content.items.tag("planks").expect("plank tag");
+    // The eleven shaped recipes are joined by one recipe per wood species.
+    assert_eq!(recipes.len(), 19);
     for (output, count, rows) in [
         ("bow-drill", 1, "T  / T /  T"),
         ("fire-pit", 1, "STS/T T/STS"),
@@ -1432,7 +1953,7 @@ fn base_recipes_load() {
                 'S' => Some(Ingredient::Item(id("stone"))),
                 'T' => Some(Ingredient::Item(id("stick"))),
                 'C' => Some(Ingredient::Item(id("cobblestone"))),
-                'P' => Some(Ingredient::Item(id("planks"))),
+                'P' => Some(Ingredient::Tag(planks)),
                 _ => None,
             })
             .collect();
@@ -1449,14 +1970,44 @@ fn base_recipes_load() {
             }
         );
     }
-    for log in ["log-oak", "log-birch", "log-pine"] {
-        assert!(recipes.iter().any(|r| r.output == (id("planks"), 4)
-            && !r.temporary
-            && r.shape
-                == RecipeShape::Shapeless(vec![
-                    Ingredient::Item(id(log)),
-                    Ingredient::Tool(ToolKind::Axe)
-                ])));
+}
+
+/// Every log and an axe must yield four tagged planks of the same species.
+#[test]
+fn every_log_has_planks_recipe() {
+    let content =
+        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let recipes = content.recipes.all();
+    let planks = content.items.tag("planks").unwrap();
+    // Discover every log in the pack, including species added after this test.
+    for (log, item) in content.items.iter() {
+        let Some(wood) = item.code.strip_prefix("base:log-") else {
+            continue;
+        };
+        // Oak keeps its original output code for saved stacks.
+        let code = if wood == "oak" {
+            "base:planks".to_owned()
+        } else {
+            format!("base:planks-{wood}")
+        };
+        let output = content
+            .items
+            .id(&code)
+            .unwrap_or_else(|| panic!("missing {code}"));
+        assert!(
+            content.items.def(output).unwrap().tags.contains(&planks),
+            "{code}"
+        );
+        let shape = RecipeShape::Shapeless(vec![
+            Ingredient::Item(log),
+            Ingredient::Tool(ToolKind::Axe),
+        ]);
+        assert!(
+            recipes.iter().any(|r| r.output == (output, 4)
+                && !r.temporary
+                && r.shape == shape),
+            "missing axe recipe for {wood}"
+        );
     }
 }
 
@@ -1572,24 +2123,30 @@ fn fire_content_loads() {
     assert_eq!(items.id("base:fire-pit-lit"), None);
     for (_, block) in content.blocks.iter() {
         let code = block.code.as_str();
-        // Plants also need support, including the upper halves of paired plants.
-        let plant = Fixtures::VEGETATION.contains(&code);
-        assert_eq!(
-            block.needs_support,
-            matches!(
-                code,
-                "base:loose-stones"
-                    | "base:loose-sticks"
-                    | "base:berry-bush-blueberry"
-                    | "base:berry-bush-blueberry-ripe"
-                    | "base:mushroom-bolete"
-                    | "base:torch"
-                    | "base:torch-out"
-                    | "base:fire-pit"
-                    | "base:fire-pit-lit"
-            ) || plant,
-            "{code}"
-        );
+        // Biome plants have distinct supports checked by base_pack_biome_blocks.
+        if !Fixtures::BIOME_PLANTS
+            .iter()
+            .any(|&(plant, _)| plant == code)
+        {
+            let rooted = Fixtures::VEGETATION.contains(&code)
+                || matches!(
+                    code,
+                    "base:loose-stones"
+                        | "base:loose-sticks"
+                        | "base:berry-bush-blueberry"
+                        | "base:berry-bush-blueberry-ripe"
+                        | "base:mushroom-bolete"
+                        | "base:torch"
+                        | "base:torch-out"
+                        | "base:fire-pit"
+                        | "base:fire-pit-lit"
+                );
+            assert_eq!(
+                block.support,
+                rooted.then_some(BlockSupport::Below),
+                "{code}"
+            );
+        }
         assert_eq!(
             block.light_emission,
             match code {
@@ -1599,7 +2156,9 @@ fn fire_content_loads() {
             }
         );
         let fuel = match code {
+            // Each plank species retains the oak burn time.
             "base:planks" => Some(1.),
+            code if code.starts_with("base:planks-") => Some(1.),
             code if code.starts_with("base:log-") => Some(3.),
             _ => None,
         };

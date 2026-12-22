@@ -1,22 +1,23 @@
 //! Cache the terrain surface and only those holes that a heightmap loses.
 mod density;
 mod layers;
+// Wetlands need the original density heights on both sides of each seam.
+mod pools;
 mod strata;
 
 use glam::{IVec2, IVec3};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockId, BlockPos, CELL_COUNT, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
     ChunkStorage, LocalIndex, WORLD_HEIGHT,
 };
 
-use crate::{
-    Generator, climate::CellClimate, region::RegionMaps, trees::TreeRoot,
-};
+use crate::{Generator, region::RegionMaps, trees::TreeRoot};
 use density::Profile;
+pub(super) use pools::PoolFields;
 
-/// Each horizontal position needs only the climate evaluated at the rock surface.
+/// Cache the dominant landform alongside the climate at the rock surface.
 #[derive(Clone, Copy, TypedBuilder)]
 pub(super) struct Surface {
     // Cache exact conditions for both root selection and surface cover.
@@ -24,14 +25,22 @@ pub(super) struct Surface {
     pub(super) temperature: f32,
     pub(super) rainfall: f32,
     pub(super) forest: f32,
+    // Index zero is the map's fallback when no landform qualifies.
+    #[builder(default)]
+    pub(super) landform: u8,
+    // Raised pools have their own waterline, independent of sea-level flooding.
+    #[builder(default)]
+    pub(super) pool_depth: u8,
     oceanicity: f32,
 }
 
 impl Surface {
-    /// Reconstruct exact surface conditions from the same deterministic grid.
-    fn at(climate: &CellClimate, y: i32) -> Self {
+    /// Reuse the density profile so surface rules need no second map lookup.
+    fn at(profile: &Profile<'_>, y: i32) -> Self {
+        let climate = &profile.climate;
         Self::builder()
             .y(y)
+            .landform(profile.form.dominant)
             .temperature(climate.temperature_at(y))
             .rainfall(climate.rainfall)
             .forest(climate.forest_at(y))
@@ -104,14 +113,25 @@ struct Gap {
 }
 
 pub(crate) struct ColumnTerrain {
-    surfaces: Vec<Surface>,
-    pub(super) roots: Vec<TreeRoot>,
+    // Publish the uncarved terrain before a pool can ask for a neighbouring rim.
+    surfaces: Arc<[Surface]>,
     gaps: Vec<Gap>,
+    sites: OnceLock<Arc<ColumnSites>>,
+}
+
+/// Both height queries and neighbouring tree passes use the same finished beds.
+pub(crate) struct ColumnSites {
+    surfaces: Arc<[Surface]>,
+    // Replay only the carved sites when materializing a dense block column.
+    pools: Vec<u16>,
+    pub(super) roots: Vec<TreeRoot>,
 }
 
 impl ColumnTerrain {
     const HEIGHT: usize = WORLD_HEIGHT as usize;
+}
 
+impl ColumnSites {
     /// Include frozen lake ice in height queries while preserving the lakebed.
     pub(super) fn height(&self, local: IVec2) -> i32 {
         let index = LocalIndex::column_index(
@@ -223,22 +243,21 @@ impl<'a> ColumnPass<'a> {
                     start = i + 1;
                 }
             }
-            surfaces.push(Surface::at(&profile.climate, y));
+            surfaces.push(Surface::at(&profile, y));
         }
         self.terrain_from(surfaces, gaps)
     }
 
-    /// Store the exact climate once so decoration and root selection agree.
+    /// Defer roots until pool rims can safely read neighbouring cached terrain.
     fn terrain_from(
         &self,
         surfaces: Vec<Surface>,
         gaps: Vec<Gap>,
     ) -> ColumnTerrain {
-        let roots = self.roots_in(&surfaces);
         ColumnTerrain {
-            surfaces,
-            roots,
+            surfaces: surfaces.into(),
             gaps,
+            sites: OnceLock::new(),
         }
     }
 
@@ -297,12 +316,15 @@ impl<'a> ColumnPass<'a> {
                 row[index] = *id;
             }
         }
+        // A cache hit and a fresh height query both write the same pool beds.
+        let sites = terrain.sites(self.world, self.origin / CHUNK_SIZE);
+        rules.layers.fill_pools(sites, &mut cells);
         // Resolve tree overlaps before packing, while all layers are directly writable.
         self.plant(&mut cells);
         // Recheck real air after flooding and tree overhangs have been resolved.
-        self.scatter(&terrain.surfaces, &mut cells);
+        self.scatter(&sites.surfaces, &mut cells);
         // Fill only the gaps left by trees, loose items, bushes and mushrooms.
-        self.vegetate(&terrain.surfaces, &mut cells);
+        self.vegetate(&sites.surfaces, &mut cells);
         let (chunks, _) = cells.as_chunks::<CELL_COUNT>();
         std::array::from_fn(|i| {
             chunks.get(i).map_or(
@@ -390,6 +412,26 @@ mod tests {
         }
     }
 
+    /// A distant giant in the palette must not widen the search for tiny crowns.
+    #[test]
+    fn candidate_roots_use_their_own_reach() {
+        let mut grove = Grove::load();
+        grove.config.trees.spacing = 1;
+        // Only small trees can grow here, but the giant still affects discovery.
+        for tree in &mut grove.config.trees.species {
+            if !matches!(tree.shape, crate::TreeShape::Giant { .. }) {
+                tree.crown_radius = (1, 1);
+            }
+        }
+        let world = grove.world(7);
+        let roots = ColumnPass::new(&world, IVec2::ZERO).roots_near(IRect {
+            min: IVec2::ZERO,
+            max: IVec2::ZERO,
+        });
+        assert_eq!(roots.len(), 9);
+        assert!(roots.iter().all(|r| r.pos.xz().abs().max_element() <= 1));
+    }
+
     /// Compare each placement with the same terrain and trees before scattering.
     #[test]
     fn loose_items_deterministic_and_on_surface() {
@@ -397,7 +439,7 @@ mod tests {
         // Isolate loose items so plants cannot change the reference diff.
         grove.config.layers.forage = None;
         // Otherwise a removed stone can expose one or two plant cells in the reference.
-        grove.config.vegetation.ground.clear();
+        grove.config.vegetation.communities = Box::default();
         let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
             .unwrap()
             .blocks;
@@ -475,8 +517,10 @@ mod tests {
     fn bushes_and_mushrooms_deterministic_and_placed() {
         let mut grove = Grove::load();
         // Keep the reference air above grass soil when forage is switched off.
-        grove.config.vegetation.ground.clear();
-        let forage = grove.config.layers.forage.unwrap();
+        grove.config.vegetation.communities = Box::default();
+        // Keep only IDs across the temporary removal of the configured ground list.
+        let forage = grove.config.layers.forage.as_ref().unwrap();
+        let (blueberry, bolete) = (forage.blueberry, forage.bolete);
         // The ground is the last row of a chunk. Both plants and the entire
         // canopy check belong to the next chunk, even if it began as sky.
         let y = voxelith_core::SEA_LEVEL + CHUNK_SIZE - 1;
@@ -489,10 +533,17 @@ mod tests {
             .iter()
             .map(|tree| tree.leaves)
             .collect::<Vec<_>>();
+        let podzol = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+            .unwrap()
+            .blocks
+            .id("base:podzol")
+            .unwrap();
+        // Include the cold forest edge where both grids can land on podzol.
         for (temperature, forest) in [
             (5., 0.2),
             (20., 0.6),
             (4., 0.4),
+            (4., 0.5),
             (21., 0.4),
             (10., 0.19),
             (10., 0.61),
@@ -503,7 +554,7 @@ mod tests {
             grove.surface.forest = forest;
             let world = grove.world(1);
             let repeat = grove.world(1);
-            grove.config.layers.forage = None;
+            let forage = grove.config.layers.forage.take().unwrap();
             let reference = grove.world(1);
             grove.config.layers.forage = Some(forage);
 
@@ -530,16 +581,21 @@ mod tests {
                     let ground = generated[layer - 1].get(
                         LocalIndex::from_column(i, (CHUNK_SIZE - 1) as u8),
                     );
-                    let grassy = grass.values().any(|&g| g == ground);
-                    if id == forage.blueberry {
-                        assert!(grassy && (5.0..=20.0).contains(&temperature));
+                    let forage_ground = grass.values().any(|&g| g == ground)
+                        || ground == podzol;
+                    if id == blueberry {
+                        assert!(
+                            forage_ground
+                                && (-12.0..=20.0).contains(&temperature)
+                        );
                         assert!((0.2..=0.6).contains(&forest));
                         bushes = true;
                     } else {
-                        assert_eq!(id, forage.bolete);
+                        assert_eq!(id, bolete);
                         assert!(
                             forest >= 0.5
-                                && (grassy || grass.contains_key(&ground))
+                                && (forage_ground
+                                    || grass.contains_key(&ground))
                         );
                         assert!((1..=12).any(|dy| leaves.contains(&at(dy))));
                         boletes = true;
@@ -548,7 +604,7 @@ mod tests {
             }
             assert_eq!(
                 bushes,
-                (5.0..=20.0).contains(&temperature)
+                (-12.0..=20.0).contains(&temperature)
                     && (0.2..=0.6).contains(&forest)
             );
             if forest >= 1. && temperature > 0. {
@@ -563,19 +619,24 @@ mod tests {
         let mut grove = Grove::load();
         let loose = grove.config.layers.scatter.take().unwrap();
         let layers = &grove.config.layers;
-        let forage = layers.forage.unwrap();
+        let forage = layers.forage.as_ref().unwrap();
         let (&soil, &grass) = layers.grass.iter().next().unwrap();
         let leaf = grove.config.trees.species[0].leaves;
         let world = grove.world(1);
         let pass = ColumnPass::new(&world, IVec2::ZERO);
         grove.surface.y = 0;
         grove.surface.forest = 0.5;
-        let surfaces = [grove.surface; COLUMN_CELLS];
+        let podzol = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+            .unwrap()
+            .blocks
+            .id("base:podzol")
+            .unwrap();
         // Use bare soil to isolate mushrooms and grass to exercise both grids.
         for (ground, distance, occupied, bush, mushroom) in [
             (soil, 12, BlockId::AIR, false, true),
             (soil, 13, BlockId::AIR, false, false),
             (grass, 12, BlockId::AIR, true, true),
+            (podzol, 12, BlockId::AIR, true, true),
             (grass, 12, loose.stones, false, false),
             (grass, 12, loose.sticks, false, false),
             (grass, 12, layers.fresh_water, false, false),
@@ -586,7 +647,10 @@ mod tests {
             rows[0].fill(ground);
             rows[1].fill(occupied);
             rows[1 + distance].fill(leaf);
-            pass.scatter(&surfaces, &mut cells);
+            // Test the cold threshold independently of the topsoil selector.
+            grove.surface.temperature =
+                if ground == podzol { -12. } else { 6. };
+            pass.scatter(&[grove.surface; COLUMN_CELLS], &mut cells);
             let targets = &cells[COLUMN_CELLS..2 * COLUMN_CELLS];
             assert_eq!(targets.contains(&forage.blueberry), bush);
             assert_eq!(targets.contains(&forage.bolete), mushroom);
@@ -604,7 +668,7 @@ mod tests {
         grove.config.layers.scatter = None;
         grove.config.layers.forage = None;
         // The tree-only reference has no ground cover beneath the crowns.
-        grove.config.vegetation.ground.clear();
+        grove.config.vegetation.communities = Box::default();
         for seed in 0..32 {
             let world = grove.world(seed);
             let mut roots = grove.roots(&world);
@@ -663,7 +727,8 @@ mod tests {
         let mut grove = Grove::load();
         grove.config.trees.spacing = 3;
         for tree in &mut grove.config.trees.species {
-            tree.crown = crate::CrownShape::Round;
+            // Isolate crown overlap from bends, aerial roots and hanging vines.
+            tree.shape = crate::TreeShape::Round;
             tree.crown_radius = (3, 3);
             tree.trunk = (6, 6);
         }
@@ -712,6 +777,10 @@ mod tests {
     #[test]
     fn trees_respect_climate() {
         let mut grove = Grove::load();
+        // Keep snow and tundra from changing the substrate in the pine-only band.
+        grove.config.layers.layers.retain(|layer| {
+            matches!(layer.block, crate::LayerBlock::ByFertility(_))
+        });
         // Identify the bundled pine by its resolved log, without retaining pack names.
         let pine = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
             .unwrap()
@@ -726,7 +795,8 @@ mod tests {
                 .iter()
                 .all(|r| grove.config.trees.species[r.species].log != pine)
         );
-        grove.surface.temperature = -6.0;
+        // Spruce also grows at -6 C. Exercise pine below the spruce minimum.
+        grove.surface.temperature = -15.0;
         let roots = grove.roots(&grove.world(0));
         assert!(!roots.is_empty());
         assert!(
@@ -788,7 +858,7 @@ mod tests {
     fn spawn_body_is_clear() {
         let mut grove = Grove::load();
         // Keep the foot cell empty so the leaf alone must reject the head-only case.
-        grove.config.vegetation.ground.clear();
+        grove.config.vegetation.communities = Box::default();
         grove.config.trees.spacing = 1;
         grove.surface.forest = 0.0;
         let trees = &mut grove.config.trees.species;

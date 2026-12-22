@@ -1,4 +1,4 @@
 {
   "ingredients": ["log-birch", {"tool": "axe"}],
-  "output": {"item": "planks", "count": 4}
+  "output": {"item": "planks-birch", "count": 4}
 }

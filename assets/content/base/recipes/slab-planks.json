@@ -1,5 +1,5 @@
 {
   "shape": ["PPP"],
-  "keys": {"P": "planks"},
+  "keys": {"P": {"tag": "planks"}},
   "output": {"item": "slab-planks", "count": 6}
 }

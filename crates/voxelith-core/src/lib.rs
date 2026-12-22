@@ -19,12 +19,13 @@ pub use block::{BlockId, Face};
 pub use chunk::{
     CellState, Chunk, ChunkStorage, CodecError, EnvOffset, SavedItem,
 };
-// Share resolved block, food, item and recipe data with all gameplay consumers.
+// Expose attachment rules and item tag IDs alongside their owning definitions.
 pub use content::{
-    BlockDef, BlockRegistry, BlockTint, Colormap, ColormapId, Content,
-    ContentError, DropEntry, FoodCategory, FoodDef, Ingredient, ItemDef,
-    ItemId, ItemRegistry, Recipe, RecipeBook, RecipeShape, RenderLayer,
-    SeasonTint, TextureRef, TintSample, ToolDef, ToolKind, Translations,
+    BlockAttachments, BlockDef, BlockRegistry, BlockSupport, BlockTint,
+    Colormap, ColormapId, Content, ContentError, DropEntry, FoodCategory,
+    FoodDef, Ingredient, ItemDef, ItemId, ItemRegistry, Recipe, RecipeBook,
+    RecipeShape, RenderLayer, SeasonTint, TagId, TextureRef, TintSample,
+    ToolDef, ToolKind, Translations,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,

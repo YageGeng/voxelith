@@ -13,9 +13,13 @@ pub(crate) use layers::{BlockLayers, LayerBlock, LayerGate};
 use serde::de::DeserializeOwned;
 pub(crate) use strata::{GenDirection, RockGroup, RockStrata, Stratum};
 use thiserror::Error;
-pub(crate) use trees::{CrownShape, TreeSpecies, Trees};
+// A species now controls its entire form, including roots and hanging blocks.
+pub(crate) use trees::{TreeShape, TreeSpecies, Trees};
 use typed_builder::TypedBuilder;
-pub(crate) use vegetation::{Flower, Plant, Vegetation};
+// The final pass seeds each community with its own flower fields.
+pub(crate) use vegetation::{
+    Community, Flower, Plant, PlantBlocks, Vegetation, Weight,
+};
 use voxelith_core::{BlockId, BlockRegistry};
 
 #[derive(Debug, Error)]
@@ -101,12 +105,19 @@ impl WorldGenConfig {
             registry,
         };
         let (cover, forms) = file("landforms.json").landforms()?;
+        // Packs without a default tree whitelist retain their own grass soils.
+        let layers = file("blocklayers.json").layers(&forms)?;
+        let mut trees = file("trees.json").trees()?;
+        if trees.ground.is_empty() {
+            trees.ground = layers.grass.values().copied().collect();
+        }
         Ok(Self::builder()
             .land_cover(cover)
-            .landforms(forms)
             .strata(file("rockstrata.json").strata()?)
-            .layers(file("blocklayers.json").layers()?)
-            .trees(file("trees.json").trees()?)
+            // Resolve gate codes against the same order used by density blending.
+            .layers(layers)
+            .landforms(forms)
+            .trees(trees)
             .vegetation(file("vegetation.json").vegetation()?)
             .build())
     }
@@ -154,6 +165,19 @@ impl ConfigFile<'_> {
             })
     }
 
+    /// Resolve tree, forage and loose-item substrates once with indexed diagnostics.
+    fn ground_blocks(
+        &self,
+        codes: &[String],
+        path: &str,
+    ) -> Result<Box<[BlockId]>, WorldGenError> {
+        codes
+            .iter()
+            .enumerate()
+            .map(|(i, code)| self.block(code, &format!("{path}[{i}]")))
+            .collect()
+    }
+
     /// Attach this file to an invariant violation detected after deserialization.
     fn invalid(&self, reason: impl Into<String>) -> WorldGenError {
         WorldGenError::Invalid {
@@ -168,6 +192,17 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
     use voxelith_core::Content;
+
+    impl Community {
+        /// Walk every palette when checking resolved references in fixtures.
+        pub(crate) fn entries(&self) -> impl Iterator<Item = &Plant> {
+            let understory = self.understory.iter().flat_map(|f| &f.blocks);
+            self.plants
+                .iter()
+                .chain(understory.map(|(plant, _)| plant))
+                .chain(self.flowers.iter().map(|flower| &flower.plant))
+        }
+    }
 
     // Keep schema assertions private so production callers cannot bypass validation.
     struct Fixture {
@@ -191,9 +226,9 @@ mod tests {
     #[test]
     fn loads_valid_worldgen() {
         let fixture = Fixture::open("valid");
-        // The fixture has one eligible soil but no decorative species.
+        // The fixture still uses lakeland for its two wetland layer gates.
         assert_eq!(
-            fixture.check_references(),
+            fixture.check_references(7, 9, 3),
             (fixture.registry.len() - 1, [0, 0, 0])
         );
     }
@@ -203,25 +238,30 @@ mod tests {
     fn loads_base_worldgen() {
         let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
         let registry = Content::load(&root).unwrap().blocks;
-        // The 12 roots and 3 uppers add 15 IDs. Both fallbacks reuse roots.
+        // Count cactus, pads and all new crosses, including three paired uppers.
         assert_eq!(
-            Fixture { root, registry }.check_references(),
-            (52, [12, 3, 2])
+            Fixture { root, registry }.check_references(8, 9, 10),
+            (83, [24, 6, 3])
         );
     }
 
     impl Fixture {
         /// Share the exhaustive ID walk between the fixture and the real pack.
-        fn check_references(&self) -> (usize, [usize; 3]) {
+        fn check_references(
+            &self,
+            landform_count: usize,
+            layer_count: usize,
+            species_count: usize,
+        ) -> (usize, [usize; 3]) {
             let reg = &self.registry;
             let config = WorldGenConfig::load(&self.root, reg)
                 .expect("valid worldgen pack");
-            assert_eq!(config.landforms.len(), 7);
+            assert_eq!(config.landforms.len(), landform_count);
             assert_eq!(config.strata.beds.len(), 5);
-            assert_eq!(config.trees.species.len(), 3);
+            assert_eq!(config.trees.species.len(), species_count);
             assert!((config.land_cover - 0.6).abs() < f32::EPSILON);
             let layers = config.layers;
-            assert_eq!(layers.layers.len(), 4);
+            assert_eq!(layers.layers.len(), layer_count);
             let mut ids = HashSet::from([
                 config.strata.base_rock,
                 layers.beach,
@@ -232,6 +272,8 @@ mod tests {
                 layers.fresh_water,
                 layers.salt_water,
             ]);
+            // A pack may use a distinct material only on shallow ocean floors.
+            ids.extend(layers.shallows.map(|rule| rule.block));
             if let Some(scatter) = layers.scatter {
                 ids.extend([scatter.stones, scatter.sticks]);
                 ids.extend(scatter.ground);
@@ -239,6 +281,7 @@ mod tests {
             // Include the optional plant palette in the reference walk.
             if let Some(forage) = layers.forage {
                 ids.extend([forage.blueberry, forage.bolete]);
+                ids.extend(forage.ground);
             }
             // Count seasonal blocks alongside the permanent surface palette.
             ids.extend(layers.snow_layers);
@@ -261,35 +304,42 @@ mod tests {
             for (soil, grass) in layers.grass {
                 ids.extend([soil, grass]);
             }
+            // Hanging plants and restricted beds may be exclusive to trees.
+            ids.extend(config.trees.ground);
             for tree in config.trees.species {
                 ids.extend([tree.log, tree.leaves]);
+                ids.extend(tree.ground);
+                if let TreeShape::Giant { vines: Some(vines) } = tree.shape {
+                    ids.insert(vines.block);
+                }
             }
             // Walk the resolved palettes, including implicit upper halves that
             // are absent from vegetation.json and per-entry short forms.
-            let rules = config.vegetation;
-            ids.extend(rules.ground);
+            // The same plant may now occur in several communities.
             let mut roots = HashSet::new();
-            let (mut uppers, mut fallbacks) = (0, 0);
-            for plant in rules
-                .grass
-                .into_iter()
-                .map(|(plant, _)| plant)
-                .chain(rules.ferns.blocks.into_iter().map(|(plant, _)| plant))
-                .chain(rules.flowers.into_iter().map(|flower| flower.plant))
-            {
-                assert!(roots.insert(plant.block), "duplicate root {plant:?}");
-                assert_eq!(reg.def(plant.block).unwrap().upper, plant.upper);
-                ids.insert(plant.block);
-                ids.extend(plant.upper);
-                ids.extend(plant.fallback);
-                uppers += usize::from(plant.upper.is_some());
-                fallbacks += usize::from(plant.fallback.is_some());
+            let mut uppers = HashSet::new();
+            let mut fallbacks = HashSet::new();
+            // Check every placement, including any configured single-cell fallback.
+            for community in &config.vegetation.communities {
+                ids.extend(community.ground.iter().copied());
+                for plant in community.entries() {
+                    roots.insert(plant.block);
+                    assert_eq!(
+                        reg.def(plant.block).unwrap().upper,
+                        plant.upper
+                    );
+                    ids.insert(plant.block);
+                    ids.extend(plant.upper);
+                    ids.extend(plant.fallback);
+                    uppers.extend(plant.upper);
+                    fallbacks.extend(plant.fallback);
+                }
             }
             assert!(
                 ids.iter()
                     .all(|&id| id != BlockId::AIR && reg.def(id).is_some())
             );
-            (ids.len(), [roots.len(), uppers, fallbacks])
+            (ids.len(), [roots.len(), uppers.len(), fallbacks.len()])
         }
     }
 
@@ -312,6 +362,13 @@ mod tests {
         assert!(climate.min_rain.abs() < f32::EPSILON);
         assert!((climate.max_rain - 1.0).abs() < f32::EPSILON);
         let layer = &config.layers.layers[0];
+        // Old packs do not restrict forest or landforms, or override the seabed.
+        assert!(
+            layer.gate.min_forest.is_infinite()
+                && layer.gate.min_forest.is_sign_negative()
+        );
+        assert!(layer.gate.landforms.is_empty());
+        assert!(config.layers.shallows.is_none());
         assert_eq!((layer.gate.min_y, layer.gate.max_y), (i32::MIN, i32::MAX));
         let LayerBlock::ByFertility(choices) = &layer.block else {
             panic!("expected fertility tiers");

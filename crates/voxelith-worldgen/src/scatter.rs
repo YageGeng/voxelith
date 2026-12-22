@@ -16,8 +16,8 @@ impl ColumnPass<'_> {
     const BLUEBERRY_SPACING: i32 = 8;
     /// Probability of a bush at an eligible site.
     const BLUEBERRY_CHANCE: f64 = 0.15;
-    /// Inclusive annual mean temperature range in degrees Celsius.
-    const BLUEBERRY_TEMPERATURE: RangeInclusive<f32> = 5.0..=20.0;
+    /// Include cold taiga edges while keeping the temperate upper limit.
+    const BLUEBERRY_TEMPERATURE: RangeInclusive<f32> = -12.0..=20.0;
     /// Forest edges suitable for blueberries.
     const BLUEBERRY_FOREST: RangeInclusive<f32> = 0.2..=0.6;
     /// Distance between bolete candidates in world blocks.
@@ -97,11 +97,10 @@ impl ColumnPass<'_> {
     ) {
         let rules = self.world.rules();
         self.scatter_loose(surfaces, cells);
-        let Some(forage) = rules.layers.forage else {
+        let Some(forage) = &rules.layers.forage else {
             return;
         };
-        // Only configured grass variants support bushes; leave ripening to the server.
-        let grass = &rules.layers.grass;
+        // Both grids use the configured substrates, including taiga podzol.
         for (_, site, roll) in self.scatter_sites(
             surfaces,
             Self::BLUEBERRY_SPACING,
@@ -114,7 +113,7 @@ impl ColumnPass<'_> {
             let ground = cells.get(site.ground).expect("in-world terrain");
             if Self::BLUEBERRY_TEMPERATURE.contains(&site.surface.temperature)
                 && Self::BLUEBERRY_FOREST.contains(&site.surface.forest)
-                && grass.values().any(|id| id == ground)
+                && forage.ground.contains(ground)
             {
                 // Scatter always occupies the first cell above its original support.
                 site.place_above(cells, 1, forage.blueberry);
@@ -133,8 +132,13 @@ impl ColumnPass<'_> {
                 continue;
             }
             let ground = cells.get(site.ground).expect("in-world terrain");
-            if !grass.contains_key(ground)
-                && !grass.values().any(|id| id == ground)
+            // A bolete can also grow on the bare variant of an eligible grassy soil.
+            if !forage.ground.contains(ground)
+                && !rules
+                    .layers
+                    .grass
+                    .get(ground)
+                    .is_some_and(|id| forage.ground.contains(id))
             {
                 continue;
             }

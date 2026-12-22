@@ -51,6 +51,18 @@ impl Ray {
         &self,
         boxes: impl Fn(BlockPos, &mut Vec<Aabb>),
     ) -> Option<RayHit> {
+        // Most shapes belong to the exact cell that the ray visits.
+        self.cast_with_owner(|pos, out| {
+            boxes(pos, out);
+            pos
+        })
+    }
+
+    /// Allow a displaced shape to report the block owning its visible geometry.
+    pub fn cast_with_owner(
+        &self,
+        boxes: impl Fn(BlockPos, &mut Vec<Aabb>) -> BlockPos,
+    ) -> Option<RayHit> {
         let Self {
             origin,
             dir,
@@ -86,14 +98,15 @@ impl Ray {
                 // A partial box can be ahead even in the origin cell. As before,
                 // the origin cell itself has no entry face at distance zero.
                 scratch.clear();
-                boxes(pos, &mut scratch);
+                // A floating plant occupies part of the fluid cell below its owner.
+                let owner = boxes(pos, &mut scratch);
                 if let Some((_, face)) = scratch
                     .iter()
                     .filter_map(|bounds| ray.entry(bounds))
                     .filter(|(distance, _)| cell != start || *distance > 0.)
                     .min_by(|a, b| a.0.total_cmp(&b.0))
                 {
-                    return Some(RayHit { pos, face });
+                    return Some(RayHit { pos: owner, face });
                 }
             }
             if next.min_element() > max_dist {

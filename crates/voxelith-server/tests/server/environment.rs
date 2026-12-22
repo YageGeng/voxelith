@@ -14,8 +14,8 @@ use voxelith_server::{ChunkMap, PlayerSave, WorldSave};
 use super::harness::{Harness, TestWorld};
 
 impl TestWorld {
-    // This shore accumulates snow in all three sampled winters and thaws in summer.
-    const WINTER: f64 = 2700.;
+    // The same winter freezes the lake and buries the plants on its shore.
+    pub(super) const WINTER: f64 = 2700.;
     // Vegetation tests use this same exposed site and its summer baseline.
     pub(super) const SUMMER: f64 = 3996.;
     pub(super) const SHORE: ChunkPos = ChunkPos(IVec3::new(16, 5, -320));
@@ -29,12 +29,12 @@ impl TestWorld {
 
     /// Put the viewer near a known cold site, optionally with an edited shoreline.
     pub(super) fn winter(shore: bool) -> Self {
-        Self::lake(Self::WINTER, shore.then_some(&[]), None)
+        Self::new().lake(Self::WINTER, shore.then_some(&[]), None)
     }
 
     /// Save both grass plots in summer before the first server admission.
     pub(super) fn planted_shore() -> Self {
-        Self::lake(
+        Self::new().lake(
             Self::SUMMER,
             Some(&[
                 (LocalIndex::new(2, 0, 0), "base:soil-medium-grass"),
@@ -48,15 +48,15 @@ impl TestWorld {
         )
     }
 
-    /// Leave natural terrain untouched unless a controlled shoreline is requested.
-    fn lake(
+    /// Seed the shore using this world's pack so custom attachments keep their IDs.
+    pub(super) fn lake(
+        mut self,
         hour: f64,
         shore: Option<&[(LocalIndex, &str)]>,
         mode: Option<GameMode>,
     ) -> Self {
-        let mut world = Self::new();
         // Pin the winter site through the new-world parameters.
-        world.0.creation = Some(
+        self.0.creation = Some(
             voxelith_server::WorldCreation::builder()
                 .name("winter".into())
                 .seed(42)
@@ -64,16 +64,16 @@ impl TestWorld {
         );
         // Match the block IDs assigned at server startup.
         let content =
-            Content::load(&world.0.content_root).expect("load bundled blocks");
+            Content::load(&self.0.content_root).expect("load shore blocks");
         let registry = &content.blocks;
-        let (save, _) = WorldSave::open_or_create(&world.0, registry)
+        let (save, _) = WorldSave::open_or_create(&self.0, registry)
             .expect("create cold world");
-        let mut meta = world.metadata();
+        let mut meta = self.metadata();
         *meta.get_mut("total_hours").expect("world time") = hour.into();
-        world.write_metadata(&meta);
+        self.write_metadata(&meta);
         // Seed the player file directly so production writes always go through SaveQueue.
         fs::write(
-            world.0.world_dir.join("players/Player0.json"),
+            self.0.world_dir.join("players/Player0.json"),
             // Use fresh v6 meters for the shoreline observer.
             serde_json::to_vec(
                 &PlayerSave::builder()
@@ -131,7 +131,7 @@ impl TestWorld {
                     .expect("clear upper layer");
             }
         }
-        world
+        self
     }
 }
 

@@ -18,10 +18,11 @@ mod vegetation;
 use std::sync::{Arc, OnceLock};
 
 use cache::LruCache;
-use column::{ColumnPass, ColumnTerrain};
+use column::{ColumnPass, ColumnSites, ColumnTerrain, PoolFields};
+// Share the resolved whole-tree shape with the column rasterizer.
 use config::{
-    BlockLayers, CrownShape, GenDirection, Landform, LayerBlock, LayerGate,
-    RockGroup, RockStrata, Stratum, TreeSpecies, Trees, Vegetation,
+    BlockLayers, GenDirection, Landform, LayerBlock, LayerGate, RockGroup,
+    RockStrata, Stratum, TreeShape, TreeSpecies, Trees, Vegetation,
 };
 pub use config::{WorldGenConfig, WorldGenError};
 // Both surface extraction and server edits use the negotiated environment IDs.
@@ -59,6 +60,9 @@ struct ColumnRules {
     border: WorldBorder,
     seed: WorldSeed,
     landforms: Vec<Landform>,
+    // Custom packs without a wetland never need pool fields or calibration.
+    #[builder(default)]
+    pools: Option<PoolFields>,
     layers: BlockLayers,
     trees: Trees,
     // Each flower retains its field and calibrated threshold for every column.
@@ -86,6 +90,7 @@ impl Generator {
             }))
             .strata(config.strata.seeded(seed))
             .border(WorldBorder(border))
+            .pools(PoolFields::new(seed, &config.landforms))
             .landforms(config.landforms)
             .layers(config.layers)
             .trees(config.trees)
@@ -146,9 +151,12 @@ impl Generator {
         self.columns.get_or_build(column, build)
     }
 
-    /// Share terrain between full generation and neighbouring surface queries.
-    fn terrain(&self, column: IVec2) -> Arc<ColumnTerrain> {
-        self.cached_column(column, || ColumnPass::new(self, column).build())
+    /// Query beds and roots without allocating a dense block column.
+    fn terrain(&self, column: IVec2) -> Arc<ColumnSites> {
+        let raw = self
+            .cached_column(column, || ColumnPass::new(self, column).build());
+        // Height and root queries never need a dense block buffer.
+        Arc::clone(raw.sites(self, column))
     }
 
     /// Return chunks from bottom to top, clipping the horizontal walls per block.
@@ -164,6 +172,29 @@ impl Generator {
             });
         }
         ColumnPass::new(self, column).chunks()
+    }
+
+    /// Yield one trunk origin and its log ID per tree rooted in this column.
+    pub fn tree_roots(
+        &self,
+        column: IVec2,
+    ) -> impl Iterator<Item = (BlockPos, BlockId)> + '_ {
+        // Keep the cached sites alive for the iterator without exposing species or seeds.
+        let range = self.rules.border.chunk_range();
+        let sites = (range.contains(&column.x) && range.contains(&column.y))
+            .then(|| self.terrain(column));
+        let mut index = 0;
+        std::iter::from_fn(move || {
+            let root = sites.as_ref()?.roots.get(index)?;
+            index += 1;
+            let tree = self
+                .rules
+                .trees
+                .species
+                .get(root.species)
+                .expect("cached species");
+            Some((BlockPos(root.pos), tree.log))
+        })
     }
 
     /// Return the highest solid block, including frozen lakes, before vegetation.
@@ -285,7 +316,7 @@ mod tests {
         // Isolate the density gap from trunks growing on the upper ledge.
         config.trees.species.clear();
         // The air above the ledge measures density before ground cover is added.
-        config.vegetation.ground.clear();
+        config.vegetation.communities = Box::default();
         config.landforms.truncate(1);
         let form = &mut config.landforms[0];
         // With every dead zone at one, n is exactly 0.5. The narrow peak lies

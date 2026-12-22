@@ -93,6 +93,7 @@ impl Simulation {
         time: GameTime,
     ) -> ColumnUpdate {
         let blocks = &self.model.blocks;
+        // The shared scan recognizes floating plants directly in the borrowed layers.
         let surface = ColumnSurface::from_column(
             &layers.map(|c| c.storage.as_ref()),
             blocks,
@@ -403,9 +404,10 @@ impl Environment {
                         changes,
                     }),
                 );
-                // Earlier settlements may already have changed the accepted cells.
+                // Thaw can remove a ceiling as well as a floor. Read both
+                // neighbors live because earlier settlements may have changed them.
                 for index in settle.drain(..) {
-                    terrain.settle_above(pos.block(index));
+                    terrain.settle_neighbors(pos.block(index));
                 }
             }
             cache.insert(column, update.potentials);

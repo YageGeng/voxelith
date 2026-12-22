@@ -239,6 +239,95 @@ fn craft_output_consumes_ingredients_and_tool_durability() {
     assert_eq!(inv.craft_output(&pack.context()), None);
 }
 
+/// Each kind of log yields four matching planks while oak keeps its saved code.
+#[test]
+fn each_log_crafts_its_own_planks() {
+    let pack = Pack::load();
+    let mut inv = Inventory::default();
+    inv.craft[8] = Some(pack.stack("stone-axe", 1));
+    for (log, planks) in [
+        ("log-oak", "base:planks"),
+        ("log-birch", "base:planks-birch"),
+        ("log-pine", "base:planks-pine"),
+        // Verify the new recipes through the inventory matcher as well as the loader.
+        ("log-spruce", "base:planks-spruce"),
+        ("log-acacia", "base:planks-acacia"),
+        ("log-jungle", "base:planks-jungle"),
+        ("log-willow", "base:planks-willow"),
+        ("log-mangrove", "base:planks-mangrove"),
+    ] {
+        inv.craft[1] = Some(pack.stack(log, 1));
+        let output = inv.craft_output(&pack.context()).expect("sawn planks");
+        let def = pack.0.items.def(output.item).expect("plank item");
+        assert_eq!((def.code.as_str(), output.count), (planks, 4), "{log}");
+    }
+}
+
+/// Shift-crafting a mixed ring must charge every cell until the smallest stack runs out.
+#[test]
+fn chest_accepts_mixed_planks() {
+    let pack = Pack::load();
+    let oak = Some(pack.stack("planks", 5));
+    let birch = Some(pack.stack("planks-birch", 4));
+    let pine = Some(pack.stack("planks-pine", 3));
+    let mut inv = Inventory::builder()
+        .craft([oak, birch, oak, birch, None, pine, oak, birch, oak])
+        .build();
+    assert_eq!(
+        inv.craft_output(&pack.context()),
+        Some(pack.stack("chest", 1))
+    );
+    assert_eq!(
+        pack.click(&mut inv, CraftOutput, Left, true),
+        Outcome::Changed
+    );
+    assert_eq!(inv.hotbar[0], Some(pack.stack("chest", 3)));
+    assert_eq!(inv.cursor, None);
+    let oak = Some(pack.stack("planks", 2));
+    let birch = Some(pack.stack("planks-birch", 1));
+    assert_eq!(
+        inv.craft,
+        [oak, birch, oak, birch, None, None, oak, birch, oak]
+    );
+    assert_eq!(inv.craft_output(&pack.context()), None);
+
+    // A ring made entirely of new plank species uses the same chest recipe.
+    let s = Some(pack.stack("planks-spruce", 1));
+    let j = Some(pack.stack("planks-jungle", 1));
+    inv.craft = [s, j, s, j, None, j, s, j, s];
+    assert_eq!(
+        pack.click(&mut inv, CraftOutput, Left, false),
+        Outcome::Changed
+    );
+    assert_eq!(inv.cursor, Some(pack.stack("chest", 1)));
+    assert_eq!(inv.craft, [None; 9]);
+}
+
+/// All species can share the same stick and slab patterns, but logs cannot substitute.
+#[test]
+fn stick_and_slab_accept_any_planks() {
+    let pack = Pack::load();
+    let mut inv = Inventory::default();
+    let mut planks = ["planks", "planks-birch", "planks-pine"]
+        .map(|code| Some(pack.stack(code, 1)));
+    for _ in 0..3 {
+        let [a, b, c] = planks;
+        inv.craft = [None, None, None, None, a, None, None, b, None];
+        assert_eq!(
+            inv.craft_output(&pack.context()),
+            Some(pack.stack("stick", 4))
+        );
+        inv.craft = [None, None, None, None, None, None, a, b, c];
+        assert_eq!(
+            inv.craft_output(&pack.context()),
+            Some(pack.stack("slab-planks", 6))
+        );
+        inv.craft[7] = Some(pack.stack("log-oak", 1));
+        assert_eq!(inv.craft_output(&pack.context()), None);
+        planks.rotate_left(1);
+    }
+}
+
 /// Slide the knife into each valid origin and check the axe's handedness.
 #[test]
 fn shaped_recipe_translates_but_does_not_mirror() {
@@ -301,7 +390,8 @@ fn shift_craft_stops_when_tool_breaks() {
     axe.durability = Some(2);
     inv.craft[1] = Some(axe);
     inv.craft[6] = Some(pack.stack("log-birch", 5));
-    let planks = |count| Some(pack.stack("planks", count));
+    // Only birch planks can merge with the output of these logs.
+    let planks = |count| Some(pack.stack("planks-birch", count));
     inv.backpack.fill(planks(64));
     inv.hotbar.fill(planks(64));
     inv.backpack[0] = planks(61);

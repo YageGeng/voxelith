@@ -7,8 +7,9 @@ use glam::IVec2;
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
 use voxelith_core::{
-    BlockId, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, CellState,
-    ChunkStorage, ContentError, LocalIndex, RenderLayer, WORLD_HEIGHT,
+    BlockId, BlockRegistry, BlockSupport, CHUNK_LAYERS, CHUNK_SIZE,
+    COLUMN_CELLS, CellState, ChunkStorage, ContentError, LocalIndex,
+    RenderLayer, WORLD_HEIGHT,
 };
 
 use crate::{Generator, LruCache, RegionPos, WorldSeed};
@@ -22,6 +23,8 @@ pub struct EnvironmentBlocks {
     pub water: BlockId,
     pub ice: BlockId,
     support: Box<[bool]>,
+    // Water attachments leave the lake exposed without modifying chunk storage.
+    floating: Box<[bool]>,
     // The hourly scan resolves plant eligibility by ID without visiting definitions.
     buriable: Box<[bool]>,
 }
@@ -64,11 +67,23 @@ impl EnvironmentBlocks {
                             && def.shape.is_full()))
             })
             .collect();
+        // Resolve fresh water once from the active pack. A paired upper half
+        // depends on its partner even if its declared list includes water.
+        let floating = registry
+            .iter()
+            .map(|(_, def)| {
+                !def.solid
+                    && def.lower.is_none()
+                    && matches!(&def.support, Some(BlockSupport::BelowAny(ids))
+                        if ids.contains(&layers.fresh_water))
+            })
+            .collect();
         Ok(Self::builder()
             .snow(snow)
             .water(layers.fresh_water)
             .ice(layers.lake_ice)
             .support(support)
+            .floating(floating)
             .buriable(registry.iter().map(|(_, def)| def.buriable()).collect())
             .build())
     }
@@ -235,11 +250,20 @@ impl ColumnSurface {
         // A roof can span a lake. Keep looking below it only as far as
         // a chunk palette could still contain fresh water or seasonal ice.
         let is_lake = |&id: &BlockId| id == blocks.water || id == blocks.ice;
+        // Floating plants count as open space for lake exposure and snow support.
+        // Keep the common air case independent of the palette lookup.
+        let is_open = |id: BlockId| {
+            id == BlockId::AIR
+                || *blocks
+                    .floating
+                    .get(usize::from(id.0))
+                    .expect("registered block")
+        };
         // Skip the common empty sky once per column instead of once per cell.
         let top = storages
             .iter()
             .rposition(|storage| {
-                !matches!(storage, ChunkStorage::Uniform(BlockId::AIR))
+                !matches!(storage, ChunkStorage::Uniform(id) if is_open(*id))
             })
             .map_or(0, |layer| layer + 1);
         let lowest_lake = storages
@@ -260,7 +284,8 @@ impl ColumnSurface {
                 if ground.is_some() && layer < lowest_lake {
                     break;
                 }
-                if matches!(storage, ChunkStorage::Uniform(BlockId::AIR)) {
+                if matches!(storage, ChunkStorage::Uniform(id) if is_open(*id))
+                {
                     air_above = true;
                     continue;
                 }
@@ -268,7 +293,7 @@ impl ColumnSurface {
                     let index =
                         LocalIndex::from_column(cell, dy.cast_unsigned() as u8);
                     let id = storage.get(index);
-                    if id == BlockId::AIR {
+                    if is_open(id) {
                         air_above = true;
                         continue;
                     }
@@ -355,6 +380,59 @@ mod tests {
     use std::path::Path;
     use voxelith_core::Content;
     use voxelith_core::WorldBorder;
+
+    /// A small scan fixture with a water surface at the top of a chunk.
+    struct Pond {
+        blocks: EnvironmentBlocks,
+        layers: [ChunkStorage; CHUNK_LAYERS as usize],
+    }
+
+    impl Pond {
+        /// Compare floating and solid covers with the same water and lakebed.
+        fn across_seam() -> Self {
+            let pad = BlockId(3);
+            let stone = BlockId(4);
+            // Give the pad a support flag too, so the floating rule must take
+            // precedence for both snow support and the exposure of the lake.
+            let blocks = EnvironmentBlocks::builder()
+                .snow(
+                    [BlockId::AIR;
+                        EnvironmentModel::MAX_SNOW_LAYERS as usize + 1],
+                )
+                .water(BlockId(1))
+                .ice(BlockId(2))
+                .support(Box::new([false, false, false, true, true]))
+                .floating(Box::new([false, false, false, true, false]))
+                .buriable(Box::new([false; 5]))
+                .build();
+            let mut layers: [_; CHUNK_LAYERS as usize] =
+                std::array::from_fn(|_| ChunkStorage::Uniform(BlockId::AIR));
+            let [lower, upper, ..] = &mut layers;
+            let top = (CHUNK_SIZE - 1) as u8;
+            for (x, cover) in [(0, pad), (1, stone), (2, pad)] {
+                lower.set(LocalIndex::new(x, top - 1, 0), stone);
+                lower.set(LocalIndex::new(x, top, 0), blocks.water);
+                upper.set(LocalIndex::new(x, 0, 0), cover);
+            }
+            // A roof one cell above a pad must leave the water exposed, like air.
+            upper.set(LocalIndex::new(2, 1, 0), stone);
+            Self { blocks, layers }
+        }
+    }
+
+    /// Floating pads expose fresh water across a seam and never support snow.
+    #[test]
+    fn floating_pad_exposes_lake_across_layer_seam() {
+        let pond = Pond::across_seam();
+        let surface =
+            ColumnSurface::from_column(&pond.layers.each_ref(), &pond.blocks);
+        assert_eq!(surface.lake[0], Some(CHUNK_SIZE - 1));
+        assert_eq!(surface.support[0], Some(CHUNK_SIZE - 2));
+        assert_eq!(surface.lake[1], None);
+        assert_eq!(surface.support[1], Some(CHUNK_SIZE));
+        assert_eq!(surface.lake[2], Some(CHUNK_SIZE - 1));
+        assert_eq!(surface.support[2], Some(CHUNK_SIZE + 1));
+    }
 
     /// Depth changes must retain a buried plant and leave other occupants alone.
     #[test]

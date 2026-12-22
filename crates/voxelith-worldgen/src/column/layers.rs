@@ -13,18 +13,23 @@ impl Surface {
 
     /// Only exposed fresh water can freeze, using temperature at sea level.
     pub(super) fn frozen(&self) -> bool {
-        self.y < voxelith_core::SEA_LEVEL - 1
+        // A raised pool can have a bed below sea level but freezes only seasonally.
+        self.pool_depth == 0
+            && self.y < voxelith_core::SEA_LEVEL - 1
             && !self.is_salt()
             && self.temperature <= Self::PERMANENT_ICE_TEMP
     }
 }
 
 impl LayerGate {
-    /// Apply inclusive climate and altitude limits at the original rock surface.
+    /// Apply all inclusive limits and any landform restriction at the rock surface.
     fn accepts(&self, s: &Surface, fertility: f32) -> bool {
         (self.min_y..=self.max_y).contains(&s.y)
             && (self.min_temp..=self.max_temp).contains(&s.temperature)
             && (self.min_rain..=self.max_rain).contains(&s.rainfall)
+            && s.forest >= self.min_forest
+            && (self.landforms.is_empty()
+                || self.landforms.contains(&s.landform))
             && (self.min_fertility..=self.max_fertility).contains(&fertility)
     }
 }
@@ -44,12 +49,20 @@ impl BlockLayers {
             .rev();
         let Some(top) = solids.next() else { return };
         let altitude = s.y - voxelith_core::SEA_LEVEL;
-        // A bed needs at least one water cell above it. A beach at y=158
-        // takes precedence over gravel in the fresh part of a coastal inlet.
         let beach = Self::BEACH_ALTITUDE.contains(&altitude)
             && s.oceanicity > Self::BEACH_OCEANICITY;
-        if altitude < -1 {
-            *top = if beach {
+        // Flooding stops at SEA_LEVEL - 1. A single saltwater cell can cover
+        // a tropical bed, while a fresh coastal inlet still keeps its beach.
+        let water_depth = -1 - altitude;
+        if water_depth > 0 {
+            *top = if let Some(rule) = self.shallows
+                && s.is_salt()
+                && water_depth <= rule.max_depth
+                && s.temperature >= rule.min_temp
+                && s.rainfall >= rule.min_rain
+            {
+                rule.block
+            } else if beach {
                 self.beach
             } else if s.is_salt() {
                 self.oceanbed
@@ -68,6 +81,13 @@ impl BlockLayers {
             .take_while(|id| **id != BlockId::AIR);
         for layer in &self.layers {
             if !layer.gate.accepts(s, fertility) {
+                continue;
+            }
+            // Carving removes the glacier crust over a pool. Replaying the
+            // profile for its bed (including tree roots) exposes the bog soil.
+            if s.pool_depth > 0
+                && matches!(layer.block, LayerBlock::Single(id) if id == self.ice)
+            {
                 continue;
             }
             let block = match &layer.block {
@@ -127,11 +147,10 @@ mod tests {
         surface: Surface,
     }
 
-    impl Fixture {
-        /// Start with a temperate, dry-land profile and vary one gate at a time.
-        fn load() -> Self {
-            let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-            // Load pack references before selecting the terrain layers.
+    impl From<&Path> for Fixture {
+        /// Use identical surface conditions for both the bundled and fixture packs.
+        fn from(root: &Path) -> Self {
+            // Resolve each pack's own IDs so tests also exercise load-time rules.
             let registry = Content::load(root).unwrap().blocks;
             let layers = WorldGenConfig::load(root, &registry).unwrap().layers;
             let surface = Surface::builder()
@@ -146,6 +165,21 @@ mod tests {
                 layers,
                 surface,
             }
+        }
+    }
+
+    impl Fixture {
+        /// Keep the original surface tests on the bundled content.
+        fn load() -> Self {
+            Self::from(Path::new(BlockRegistry::BUNDLED_CONTENT))
+        }
+
+        /// The fixture maps wetland layers to a different landform index.
+        fn biomes() -> Self {
+            Self::from(Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/config/fixtures/valid"
+            )))
         }
 
         /// Read the five uppermost cells from top down after applying the real rules.
@@ -164,7 +198,99 @@ mod tests {
         }
     }
 
-    /// Glacier and snowfield rules run before ordinary topsoil.
+    /// Forest and temperature are inclusive, with snow and tundra taking priority.
+    #[test]
+    fn podzol_needs_forest() {
+        // Exercise the actual pack's forest gate and tundra priority.
+        let mut f = Fixture::load();
+        for (temperature, forest, top) in [
+            (4.0, 0.5, "podzol"),
+            (4.0, 0.499, "soil-low-grass"),
+            (4.01, 1.0, "soil-low-grass"),
+            (-3.0, 1.0, "soil-tundra"),
+            (-2.99, 1.0, "podzol"),
+            (-10.0, 1.0, "snow"),
+        ] {
+            f.surface.temperature = temperature;
+            f.surface.forest = forest;
+            assert_eq!(f.profile()[0], f.id(top), "{temperature}, {forest}");
+        }
+    }
+
+    /// Test both the fixture's lakeland gate and the shipped wetland gate.
+    #[test]
+    fn layer_restricted_to_landform() {
+        // Both packs begin with flatlands. Only the base pack has an eighth
+        // form, and its marsh gate must start at the first f32 above 5 °C.
+        for (mut f, wet) in [(Fixture::biomes(), 6), (Fixture::load(), 7)] {
+            for (landform, temperature, top) in [
+                (0, 5.0, "soil-low-grass"),
+                (0, 5.0_f32.next_up(), "soil-low-grass"),
+                (wet, -18.0, "ice"),
+                (wet, -10.0, "snow"),
+                (wet, -3.0, "peat"),
+                (wet, 5.0, "peat"),
+                (wet, 5.0_f32.next_up(), "mud"),
+            ] {
+                f.surface.landform = landform;
+                f.surface.temperature = temperature;
+                assert_eq!(
+                    f.profile()[0],
+                    f.id(top),
+                    "{landform}, {temperature}"
+                );
+            }
+        }
+    }
+
+    /// The narrower hot desert wins at both thresholds and falls back to sand.
+    #[test]
+    fn red_sand_precedes_desert() {
+        // A reversed order in the shipped pack would hide all red sand.
+        let mut f = Fixture::load();
+        for (temperature, rain, material) in [
+            (26.0, 0.12, "sand-red"),
+            (25.99, 0.12, "sand"),
+            (26.0, 0.121, "sand"),
+        ] {
+            f.surface.temperature = temperature;
+            f.surface.rainfall = rain;
+            assert_eq!(f.profile()[..4], [f.id(material); 4]);
+        }
+    }
+
+    /// Count actual water cells, retaining beaches above water and freshwater beds.
+    #[test]
+    fn tropical_shallows_use_mud() {
+        // Check the depth and climate limits that the game actually loads.
+        let mut f = Fixture::load();
+        for (depth, ocean, temp, rain, bed) in [
+            (0, 1.0, 20.0, 0.5, "sand"),
+            (1, 1.0, 20.0, 0.5, "mud"),
+            (3, 0.501, 20.0, 0.5, "mud"),
+            (4, 1.0, 20.0, 0.5, "sand"),
+            (2, 0.5, 20.0, 0.5, "gravel"),
+            (1, 0.5, 20.0, 0.5, "sand"),
+            (2, 1.0, 19.99, 0.5, "sand"),
+            (2, 1.0, 20.0, 0.499, "sand"),
+        ] {
+            f.surface.y = voxelith_core::SEA_LEVEL - 1 - depth;
+            f.surface.oceanicity = ocean;
+            f.surface.temperature = temp;
+            f.surface.rainfall = rain;
+            let profile = f.profile();
+            assert_eq!(
+                profile[0],
+                f.id(bed),
+                "{depth}, {ocean}, {temp}, {rain}"
+            );
+            if depth > 0 {
+                assert_eq!(profile[1], f.id("granite"));
+            }
+        }
+    }
+
+    /// Glacier and snowfield rules take priority over the underlying soil.
     #[test]
     fn glacier_below_minus_18() {
         let mut f = Fixture::load();
@@ -172,8 +298,15 @@ mod tests {
             f.surface.temperature = t;
             assert_eq!(f.profile()[..3], [f.layers.ice; 3]);
         }
-        f.surface.temperature = -10.0;
-        assert_eq!(f.profile()[..2], [f.id("snow"), f.id("soil-low")]);
+        // Below the snowfield, tundra begins exactly at its cold threshold.
+        for (temp, soil) in [
+            (-14.01, "soil-low"),
+            (-14.0, "soil-tundra"),
+            (-10.0, "soil-tundra"),
+        ] {
+            f.surface.temperature = temp;
+            assert_eq!(f.profile()[..2], [f.id("snow"), f.id(soil)], "{temp}");
+        }
     }
 
     /// Both heat and dryness must pass, including their exact thresholds.

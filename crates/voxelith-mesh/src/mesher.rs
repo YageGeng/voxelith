@@ -67,6 +67,8 @@ impl ChunkMesher<'_> {
             .block(block)
             .rotation(block.rotation(BlockPos(self.origin.0 + pos.0)))
             .lowered(fluid && !is_fluid(self.volume.ids[index + Volume::PLANE]))
+            // The halo includes the actual support even at the first row of a chunk.
+            .offset_y(block.shape.fluid_offset(|| is_fluid(self.volume.ids[index - Volume::PLANE])))
             .build();
         for ((face, outside), unseen) in
             Face::ALL.into_iter().zip(neighbors).zip(self.unseen)
@@ -243,6 +245,12 @@ impl ChunkMesher<'_> {
                 (!matches!(block.shape, BlockShape::Cube)).then_some(part);
             let mut quad =
                 Quad::new(cell.pos, face, part, light, cell.rotation);
+            // Translate the entire pad so the texture and box thickness stay intact.
+            if cell.offset_y != 0. {
+                for vertex in &mut quad.positions {
+                    vertex[1] += cell.offset_y;
+                }
+            }
             // Water keeps its frame UVs and original boundary light samples.
             if cell.lowered || strip {
                 let surface = cell.pos.0.y as f32 + BlockShape::FLUID_SURFACE;
@@ -324,6 +332,9 @@ pub(super) struct MeshCell<'a> {
     pub(super) block: &'a MeshBlock,
     rotation: usize,
     pub(super) lowered: bool,
+    // Independent of the height clipping applied to the fluid itself.
+    #[builder(default)]
+    offset_y: f32,
 }
 
 /// The two material layers share these four ordered vertices.

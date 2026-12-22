@@ -4,16 +4,20 @@ use std::path::{Path, PathBuf};
 
 use serde::{
     Deserialize, Deserializer,
-    de::{MapAccess, Visitor, value::MapAccessDeserializer},
+    de::{Error, MapAccess, Visitor},
 };
 use typed_builder::TypedBuilder;
 
-use super::{ContentError, ItemId, ItemRegistry, PackLoader, ToolKind};
+use super::{
+    ContentError, ItemDef, ItemId, ItemRegistry, PackLoader, TagId, ToolKind,
+};
 use crate::ItemStack;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ingredient {
     Item(ItemId),
+    /// Consume one item from any stack in the declared group.
+    Tag(TagId),
     Tool(ToolKind),
 }
 
@@ -41,13 +45,16 @@ pub struct RecipeBook(Vec<Recipe>);
 
 enum IngredientFile {
     Item(String),
+    Tag(String),
     Tool(ToolKind),
 }
 
+// Read one key explicitly to preserve nested serde errors and reject mixed predicates.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ToolInput {
-    tool: ToolKind,
+#[serde(field_identifier, rename_all = "lowercase")]
+enum IngredientKey {
+    Tag,
+    Tool,
 }
 
 // An untagged enum discards nested errors, including the offending tool key.
@@ -56,12 +63,12 @@ struct IngredientVisitor;
 impl<'de> Visitor<'de> for IngredientVisitor {
     type Value = IngredientFile;
 
-    /// Describe both supported representations for invalid JSON values.
+    /// List the supported ingredient forms for invalid JSON values.
     fn expecting(
         &self,
         formatter: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
-        formatter.write_str("an item code or a tool object")
+        formatter.write_str("an item code, a tag object or a tool object")
     }
 
     /// Defer code resolution until the originating pack is available.
@@ -72,10 +79,19 @@ impl<'de> Visitor<'de> for IngredientVisitor {
     /// Decode directly from the tracked map to preserve nested error paths.
     fn visit_map<A: MapAccess<'de>>(
         self,
-        map: A,
+        mut map: A,
     ) -> Result<Self::Value, A::Error> {
-        let input = ToolInput::deserialize(MapAccessDeserializer::new(map))?;
-        Ok(IngredientFile::Tool(input.tool))
+        let input = match map.next_key()? {
+            Some(IngredientKey::Tag) => IngredientFile::Tag(map.next_value()?),
+            Some(IngredientKey::Tool) => {
+                IngredientFile::Tool(map.next_value()?)
+            },
+            None => return Err(A::Error::custom("expected a tag or tool")),
+        };
+        if map.next_key::<IngredientKey>()?.is_some() {
+            return Err(A::Error::custom("expected exactly one tag or tool"));
+        }
+        Ok(input)
     }
 }
 
@@ -127,6 +143,7 @@ impl RecipeBook {
             };
             recipe.output.0 = output;
             let remap = |ingredient: &mut Ingredient| {
+                // Tag IDs and tool kinds are local predicates, independent of wire order.
                 if let Ingredient::Item(id) = ingredient {
                     let Some(mapped) = resolve(*id) else {
                         return false;
@@ -246,7 +263,7 @@ impl RecipeLoader<'_> {
         })
     }
 
-    /// Resolve concrete item names while retaining tier-independent tool predicates.
+    /// Resolve item and tag names while retaining tier-independent tool predicates.
     fn ingredient(
         &self,
         input: IngredientFile,
@@ -257,6 +274,15 @@ impl RecipeLoader<'_> {
                 .items
                 .resolve(self.file, path, self.namespace, &name)
                 .map(Ingredient::Item),
+            IngredientFile::Tag(name) => {
+                self.items.tag(&name).map(Ingredient::Tag).ok_or_else(|| {
+                    ContentError::invalid(
+                        self.file,
+                        format!("{path}.tag"),
+                        format!("unknown tag {name}"),
+                    )
+                })
+            },
             IngredientFile::Tool(tool) => Ok(Ingredient::Tool(tool)),
         }
     }
@@ -337,33 +363,63 @@ impl RecipeLoader<'_> {
 }
 
 impl Ingredient {
-    /// Match a concrete item or a usable tool of any tier.
-    fn accepts(self, stack: ItemStack, items: &ItemRegistry) -> bool {
-        if stack.count == 0 {
-            return false;
-        }
+    /// Share the same membership rules between recipe validation and live crafting.
+    fn matches(self, id: ItemId, def: &ItemDef) -> bool {
         match self {
-            Ingredient::Item(id) => stack.item == id,
-            Ingredient::Tool(kind) => {
-                stack.durability.is_some_and(|uses| uses > 0)
-                    && items
-                        .def(stack.item)
-                        .and_then(|def| def.tool)
-                        .is_some_and(|tool| tool.kind == kind)
-            },
+            Self::Item(item) => id == item,
+            Self::Tag(tag) => def.tags.contains(&tag),
+            Self::Tool(kind) => def.tool.is_some_and(|tool| tool.kind == kind),
         }
     }
 
-    /// A specific tool and its kind can occupy the same recipe cell.
+    /// Only tool predicates charge wear and therefore require a usable tool.
+    fn accepts(self, stack: ItemStack, items: &ItemRegistry) -> bool {
+        stack.count > 0
+            && (!matches!(self, Self::Tool(_))
+                || stack.durability.is_some_and(|uses| uses > 0))
+            && items
+                .def(stack.item)
+                .is_some_and(|def| self.matches(stack.item, def))
+    }
+
+    /// Distinct tags can intersect each other or a tool kind through a common item.
     fn overlaps(self, other: Self, items: &ItemRegistry) -> bool {
         match (self, other) {
-            (Self::Tool(kind), Self::Item(id))
-            | (Self::Item(id), Self::Tool(kind)) => items
-                .def(id)
-                .and_then(|def| def.tool)
-                .is_some_and(|tool| tool.kind == kind),
-            _ => self == other,
+            (Self::Item(id), input) | (input, Self::Item(id)) => {
+                items.def(id).is_some_and(|def| input.matches(id, def))
+            },
+            (Self::Tool(a), Self::Tool(b)) => a == b,
+            _ => items.iter().any(|(id, def)| {
+                self.matches(id, def) && other.matches(id, def)
+            }),
         }
+    }
+
+    /// Find a distinct target for this input, moving earlier matches if necessary.
+    fn assign<T>(
+        self,
+        targets: &[T],
+        owners: &mut [Option<Self>; 9],
+        visited: &mut u16,
+        accepts: &impl Fn(Self, &T) -> bool,
+    ) -> bool {
+        // Both recipes and grids have at most nine cells. Visit each target once
+        // per search and only write assignments on a successful path.
+        for (i, (target, owner)) in targets.iter().zip(*owners).enumerate() {
+            let bit = 1 << i;
+            if *visited & bit != 0 || !accepts(self, target) {
+                continue;
+            }
+            *visited |= bit;
+            if let Some(previous) = owner
+                && !previous.assign(targets, owners, visited, accepts)
+            {
+                continue;
+            }
+            *owners.get_mut(i).expect("paired grid cell") = Some(self);
+            return true;
+        }
+        false
     }
 }
 
@@ -439,17 +495,19 @@ impl RecipeShape {
                 if inputs.len() != grid.count {
                     return None;
                 }
-                // Reserve exact IDs first so a wildcard cannot steal a required tool.
-                let exact =
-                    inputs.iter().filter(|i| matches!(i, Ingredient::Item(_)));
+                // Later matches can displace earlier ones. Assign tools first
+                // so materials retain first choice when both can use a slot.
                 let tools =
                     inputs.iter().filter(|i| matches!(i, Ingredient::Tool(_)));
-                for &input in exact.chain(tools) {
-                    let (i, _) = occupied.clone().find(|&(i, stack)| {
-                        costs.get(i) == Some(&None)
-                            && input.accepts(stack, items)
-                    })?;
-                    *costs.get_mut(i)? = Some(input);
+                let materials =
+                    inputs.iter().filter(|i| !matches!(i, Ingredient::Tool(_)));
+                let accepts = |input: Ingredient, slot: &Option<ItemStack>| {
+                    slot.is_some_and(|stack| input.accepts(stack, items))
+                };
+                for input in tools.chain(materials) {
+                    if !input.assign(grid.slots, &mut costs, &mut 0, &accepts) {
+                        return None;
+                    }
                 }
             },
         }
@@ -486,24 +544,17 @@ impl RecipeShape {
             },
             Self::Shapeless(inputs) => inputs.clone(),
         };
-        let mut left = inputs(self);
-        let mut right = inputs(other);
+        let left = inputs(self);
+        let right = inputs(other);
         if left.len() != right.len() {
             return false;
         }
-        // Pair identical concrete items before spending wildcards. Remaining
-        // concrete tools require a wildcard, and each kind is disjoint.
-        left.sort_by_key(|input| matches!(input, Ingredient::Tool(_)));
-        for input in left {
-            let Some(index) =
-                right.iter().position(|item| *item == input).or_else(|| {
-                    right.iter().position(|item| input.overlaps(*item, items))
-                })
-            else {
-                return false;
-            };
-            right.swap_remove(index);
-        }
-        true
+        // As in live crafting, overlapping groups rule out a greedy pairing.
+        let mut matched = [None; 9];
+        left.into_iter().all(|input| {
+            input.assign(&right, &mut matched, &mut 0, &|a, b| {
+                a.overlaps(*b, items)
+            })
+        })
     }
 }

@@ -223,41 +223,93 @@ pub(crate) enum LoadedLayer {
     Failed(ServerError),
 }
 
-impl LoadedLayer {
-    /// Reconcile the two touching rows of a saved layer and a generated one.
-    fn repair_plant_seam(&mut self, above: &mut Self, blocks: &BlockRegistry) {
-        // A missing layer tells us nothing about support. Retained snapshots
-        // belong to live terrain and cannot be overwritten by a loader job.
-        let (Self::Ready(below), Self::Ready(above)) = (self, above) else {
-            return;
-        };
+/// Reconcile only attachments affected by mixing saved and generated terrain.
+struct SeamRepair<'a> {
+    layers: &'a mut [LoadedLayer],
+    blocks: &'a BlockRegistry,
+}
+
+impl SeamRepair<'_> {
+    /// Check both sides of the seam, following removals through any further ready layers.
+    fn repair(&mut self, upper_layer: usize) {
+        let top = upper_layer * CHUNK_SIZE as usize;
+        let mut pending = Vec::new();
         for column in 0..COLUMN_CELLS {
-            let top = LocalIndex::from_column(column, (CHUNK_SIZE - 1) as u8);
-            let bottom = LocalIndex::from_column(column, 0);
-            let base = below.cell(top);
-            let tip = above.get(bottom);
-            // Check both original cells so mismatched species lose both halves.
-            if let Some(lower) = blocks.def(tip).and_then(|def| def.lower)
-                && base.block != lower
-                && base.buried != Some(lower)
-            {
-                above.set_edited(bottom, BlockId::AIR);
-            }
-            let plant = base.buried.unwrap_or(base.block);
-            if let Some(upper) = blocks.def(plant).and_then(|def| def.upper)
-                && tip != upper
-            {
-                // Rewriting snow clears its buried entry without removing snow.
-                let block = if base.buried.is_some() {
-                    base.block
-                } else {
-                    BlockId::AIR
-                };
-                below.set_edited(top, block);
+            // Each pair is (dependent, anchor). An unchanged cell ends that branch.
+            pending.extend([(top, top - 1), (top - 1, top)]);
+            while let Some((y, anchor)) = pending.pop() {
+                if self.detach_unsupported(column, y, anchor) {
+                    // Deleting a lower half can release an upper, and vice versa.
+                    if y > 0 {
+                        pending.push((y - 1, y));
+                    }
+                    pending.push((y + 1, y));
+                }
             }
         }
     }
 
+    /// Remove only the plant or block that depends on this particular neighbour.
+    fn detach_unsupported(
+        &mut self,
+        column: usize,
+        y: usize,
+        anchor: usize,
+    ) -> bool {
+        let size = CHUNK_SIZE as usize;
+        let index =
+            |h: usize| LocalIndex::from_column(column, (h % size) as u8);
+        // A missing layer is unknown and a retained snapshot belongs to live terrain.
+        let Some(LoadedLayer::Ready(source)) = self.layers.get(anchor / size)
+        else {
+            return false;
+        };
+        let support = source.cell(index(anchor));
+        let Some(LoadedLayer::Ready(chunk)) = self.layers.get_mut(y / size)
+        else {
+            return false;
+        };
+        let local = index(y);
+        let cell = chunk.cell(local);
+        let block = cell.buried.unwrap_or(cell.block);
+        let Some(def) = self.blocks.def(block) else {
+            return false;
+        };
+        let detached = if anchor < y {
+            def.support.is_some()
+                && !def.hangs()
+                && !self.blocks.is_attached(block, support, None)
+        } else {
+            // A lower half also requires its matching upper, independent of its floor.
+            def.upper.is_some_and(|upper| upper != support.block)
+                || (def.hangs()
+                    && !self.blocks.is_attached(
+                        block,
+                        BlockId::AIR.into(),
+                        Some(support.block),
+                    ))
+        };
+        if detached {
+            // Defer stateful blocks to live edits, which can spill racks and containers.
+            if chunk.fires.contains_key(&local)
+                || chunk.chests.contains_key(&local)
+            {
+                return false;
+            }
+            // Rewriting the snow clears only its buried entry and preserves its storage.
+            let replacement = if cell.buried.is_some() {
+                cell.block
+            } else {
+                BlockId::AIR
+            };
+            chunk.harvested.remove(&local);
+            chunk.set_edited(local, replacement);
+        }
+        detached
+    }
+}
+
+impl LoadedLayer {
     /// Borrow the terrain that a scan of the whole column can use.
     pub(crate) fn chunk(&self) -> Option<&Chunk> {
         match self {
@@ -402,13 +454,14 @@ impl ColumnJob {
                 LoadedLayer::Ready(generated.expect("generated layer").into())
             })
         });
-        // Never scan uniform-source seams or the interiors of mixed layers.
+        // Only mixed seams can start a repair. Finish every cascade before overlay scans.
+        let mut repair = SeamRepair {
+            layers: &mut layers,
+            blocks: &registry.blocks,
+        };
         for (i, [lower, upper]) in generated.array_windows().enumerate() {
             if lower != upper {
-                let [below, above] = layers
-                    .get_disjoint_mut([i, i + 1])
-                    .expect("adjacent layers in the column");
-                below.repair_plant_seam(above, &registry.blocks);
+                repair.repair(i + 1);
             }
         }
         let mut changed = Vec::new();
@@ -580,10 +633,17 @@ mod tests {
             below.set_cell_environment(LocalIndex::new(x, 31, 0), base);
             above.set_environment(LocalIndex::new(x, 0, 0), upper);
         }
-        let mut low = LoadedLayer::Ready(below.clone());
-        let mut high = LoadedLayer::Ready(above.clone());
-        low.repair_plant_seam(&mut high, &blocks);
-        for (layer, original) in [(&low, &below), (&high, &above)] {
+        // Keep both layers in a single view, as on the loader worker.
+        let mut layers = [
+            LoadedLayer::Ready(below.clone()),
+            LoadedLayer::Ready(above.clone()),
+        ];
+        SeamRepair {
+            layers: &mut layers,
+            blocks: &blocks,
+        }
+        .repair(1);
+        for (layer, original) in layers.iter().zip([&below, &above]) {
             let chunk = layer.chunk().unwrap();
             assert!(!chunk.dirty);
             assert!(Arc::ptr_eq(&chunk.storage, &original.storage));
@@ -591,18 +651,108 @@ mod tests {
         }
         // A different upper is not a substitute. Remove both halves but keep snow.
         above.set_environment(LocalIndex(1), other);
-        let mut high = LoadedLayer::Ready(above);
-        low.repair_plant_seam(&mut high, &blocks);
-        let (low, high) = (low.chunk().unwrap(), high.chunk().unwrap());
+        layers[1] = LoadedLayer::Ready(above);
+        SeamRepair {
+            layers: &mut layers,
+            blocks: &blocks,
+        }
+        .repair(1);
+        let [low, high] = layers.each_ref().map(|l| l.chunk().unwrap());
         assert!(low.dirty && high.dirty);
         assert_eq!(low.cell(LocalIndex::new(1, 31, 0)), snow.into());
         assert_eq!(high.get(LocalIndex(1)), BlockId::AIR);
         assert_eq!(high.get(LocalIndex(0)), upper);
     }
 
+    /// A missing floor releases both a stack and a buried plant, but not its snow.
+    #[test]
+    fn mixed_seam_settles_stacks_and_buried_plants() {
+        let registry =
+            Content::load(std::path::Path::new(BlockRegistry::BUNDLED_CONTENT))
+                .unwrap()
+                .blocks;
+        let cactus = registry.id("base:cactus").unwrap();
+        let snow = registry.id("base:snow-layer-2").unwrap();
+        let grass = registry.id("base:grass-double-lower").unwrap();
+        let tip = registry.def(grass).unwrap().upper.unwrap();
+        let mut top = Chunk::uniform(BlockId::AIR);
+        for y in 0..3 {
+            top.set_environment(LocalIndex::new(0, y, 0), cactus);
+        }
+        top.set_cell_environment(
+            LocalIndex::new(1, 0, 0),
+            CellState {
+                block: snow,
+                buried: Some(grass),
+            },
+        );
+        top.set_environment(LocalIndex::new(1, 1, 0), tip);
+        let mut layers = [
+            LoadedLayer::Ready(Chunk::uniform(BlockId::AIR)),
+            LoadedLayer::Ready(top),
+        ];
+        SeamRepair {
+            layers: &mut layers,
+            blocks: &registry,
+        }
+        .repair(1);
+        let [below, layer] = layers.each_ref().map(|l| l.chunk().unwrap());
+        for y in 0..3 {
+            assert_eq!(layer.get(LocalIndex::new(0, y, 0)), BlockId::AIR);
+        }
+        assert_eq!(layer.cell(LocalIndex::new(1, 0, 0)), snow.into());
+        assert_eq!(layer.get(LocalIndex::new(1, 1, 0)), BlockId::AIR);
+        assert!(layer.dirty);
+        assert!(!below.dirty);
+    }
+
+    /// Follow a chain past its initial layer without touching a retained sibling.
+    #[test]
+    fn mixed_seam_cascade_stops_at_a_retained_layer() {
+        let blocks =
+            Content::load(std::path::Path::new(BlockRegistry::BUNDLED_CONTENT))
+                .unwrap()
+                .blocks;
+        let cactus = blocks.id("base:cactus").unwrap();
+        let fern = blocks.id("base:fern").unwrap();
+        let mut stack = Chunk::uniform(BlockId::AIR);
+        for y in 0..CHUNK_SIZE as u8 {
+            stack.set_environment(LocalIndex::new(0, y, 0), cactus);
+        }
+        let mut first = stack.clone();
+        first.set_environment(LocalIndex::new(1, 0, 0), fern);
+        let mut layers = [
+            LoadedLayer::Ready(Chunk::uniform(BlockId::AIR)),
+            LoadedLayer::Ready(first),
+            LoadedLayer::Ready(stack.clone()),
+            LoadedLayer::Retained(stack.clone()),
+        ];
+        // Only the bottom seam starts a check. The second stack must fall with it.
+        SeamRepair {
+            layers: &mut layers,
+            blocks: &blocks,
+        }
+        .repair(1);
+        for layer in &layers[1..3] {
+            let chunk = layer.chunk().unwrap();
+            assert!(chunk.dirty);
+            assert!(
+                chunk
+                    .storage
+                    .to_cells()
+                    .iter()
+                    .all(|&id| id == BlockId::AIR)
+            );
+        }
+        let live = layers[3].chunk().unwrap();
+        assert!(!live.dirty);
+        assert!(Arc::ptr_eq(&live.storage, &stack.storage));
+        assert_eq!(live.get(LocalIndex(0)), cactus);
+    }
+
     /// Pin one old layer between two newly generated layers of empty sky.
     #[test]
-    fn mixed_column_repairs_only_orphaned_halves_at_generated_seams() {
+    fn mixed_column_repairs_only_cross_seam_dependencies() {
         let dir = std::env::temp_dir()
             .join(format!("voxelith-plant-seams-{}", std::process::id()));
         fs::create_dir(&dir).expect("private world");

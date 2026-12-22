@@ -5,7 +5,7 @@
   "no_item": true,
   "solid": false,
   "replaceable": true,
-  "needs_support": true,
+  "support": "below",
   "render": "cutout",
   "light_opacity": 0,
   "shape": {"cross": [3, 0, 3, 13, 6, 13]},

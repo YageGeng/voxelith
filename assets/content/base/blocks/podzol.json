@@ -1,0 +1,14 @@
+{
+  "code": "podzol",
+  "hardness": 1.0,
+  "tool": "shovel",
+  "tier": 0,
+  "drops": [{"item": "podzol", "count": [1, 1], "chance": 1.0}],
+  "solid": true,
+  "random_rotation": true,
+  "textures": {
+    "all": "block/soil_high",
+    "up": "block/podzol_top",
+    "sides": "block/podzol_side"
+  }
+}

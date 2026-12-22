@@ -1,6 +1,7 @@
 # M3b 生命设计
 
 状态：部分现行（2026-12-19）。存档格式 6、协议 v6、`Harvest` 和 `UseItem` 已被 [M3c1 光与火设计](2026-12-19-m3c1-fire-light-design.md) 取代。
+第 6.1、6.2 节的采集物地面和蓝莓温度范围已由[群系设计第 5.4 节](2026-12-21-biomes-design.md#54-采集物)取代。
 前置：[M3a 物品与背包](2026-12-19-m3a-items-design.md)、[M2b 雪与冰](2026-12-19-m2b-snow-ice-design.md)、[M2a 时间与天气](2026-12-19-m2a-time-weather-design.md)
 后续：M3c 火（体温、衣物、潮湿、火塘、火把与方块光、烹饪）
 

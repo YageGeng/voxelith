@@ -1,0 +1,14 @@
+{
+  "code": "bunchgrass",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "solid": false,
+  "replaceable": true,
+  "support": "below",
+  "render": "cutout",
+  "light_opacity": 0,
+  "shape": {"cross": [2, 0, 2, 14, 11, 14]},
+  "textures": {"all": "block/bunchgrass"},
+  "tint": {"colormap": "grass"}
+}

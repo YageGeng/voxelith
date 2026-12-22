@@ -402,14 +402,15 @@ impl Pointer<'_, '_> {
     fn target(
         pose: &PlayerPose,
         dir: DVec3,
-        boxes: impl Fn(BlockPos, &mut Vec<Aabb>),
+        boxes: impl Fn(BlockPos, &mut Vec<Aabb>) -> BlockPos,
     ) -> Option<RayHit> {
         Ray {
             origin: pose.eye(),
             dir,
             max_dist: PlayerPose::REACH,
         }
-        .cast(boxes)
+        // Charge reach and edits against the pad's owner, not its supporting water.
+        .cast_with_owner(boxes)
         .filter(|hit| pose.can_reach(hit.pos))
     }
 
@@ -1509,6 +1510,8 @@ mod tests {
                 if cell == pos {
                     out.push(ShapeBox::FULL.to_aabb(pos));
                 }
+                // This ordinary cube stays in its storage cell.
+                cell
             });
             assert_eq!(hit.map(|h| h.pos), allowed.then_some(pos));
         }

@@ -1,7 +1,7 @@
 {
   "code": "fire-pit-lit",
   "hardness": 0.5,
-  "needs_support": true,
+  "support": "below",
   "no_item": true,
   "light_emission": 15,
   "drops": [{"item": "fire-pit", "count": [1, 1], "chance": 1.0}],

@@ -1,7 +1,7 @@
 {
   "code": "fire-pit",
   "hardness": 0.5,
-  "needs_support": true,
+  "support": "below",
   "solid": true,
   "render": "cutout",
   "shape": {"boxes": [

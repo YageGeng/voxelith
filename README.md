@@ -130,9 +130,9 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 ### 采集与进食
 
-在温带森林边缘的草地上可以找到蓝莓丛。北半球的 7–8 月、南半球的 1–2 月是成熟季。对准挂着蓝色果实的蓝莓丛单击右键，会掉落 2–4 颗蓝莓。采过的蓝莓丛会变回绿色，要等到下一年的成熟季才能再采。用左键挖掉整丛有一半的概率掉落 1 根树枝，拿不到蓝莓。
+在温带林缘的草地和泰加林边缘的灰化土上可以找到蓝莓丛。北半球的 7–8 月、南半球的 1–2 月是成熟季。对准挂着蓝色果实的蓝莓丛单击右键，会掉落 2–4 颗蓝莓。采过的蓝莓丛会变回绿色，要等到下一年的成熟季才能再采。用左键挖掉整丛有一半的概率掉落 1 根树枝，拿不到蓝莓。
 
-在森林里，留意树冠下的泥土和草地。对准棕色菌盖的牛肝菌单击左键，能采到 1 个，采完不会再长出来。
+在森林里，留意树冠下的泥土、草地和灰化土。对准棕色菌盖的牛肝菌单击左键，能采到 1 个，采完不会再长出来。
 
 在快捷栏选中食物，**按住右键 1.5 秒**吃掉一个，选中格上的圆环显示进度。松开右键或切换槽位会中断进食。生存模式下饱食度已满时不能再吃。对准成熟的蓝莓丛会优先采摘，拿着牛肝菌对准有空位的火塘会优先上架。想吃手里的食物，可以把准星移向空中。
 
@@ -177,7 +177,9 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 空 枝 空   空 枝 空   枝 空 空   空 空 空
 ```
 
-### 箱子
+### 木板和箱子
+
+把一根原木和斧头放进合成格，可以得到 4 块同种木板。橡树、桦树、松树、云杉、金合欢、丛林树、柳树和红树各有自己的木板。合成箱子、木板半砖和树枝时，8 种木板可以混用。
 
 用 8 块木板围成一圈、中间留空，合成一个箱子。对准放好的箱子单击右键打开，界面上方是 27 格箱子，下方是背包和快捷栏。拆掉箱子时，里面的物品全部掉在原地。走远、死亡或箱子被拆时，界面会自动关闭。箱子里的食物按所在位置的气温腐烂。
 
@@ -197,7 +199,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | 燃料 | 每份可燃烧的时间 |
 | --- | --- |
 | 木板 | 1 游戏小时 |
-| 橡树、桦树或松树原木 | 3 游戏小时 |
+| 任意原木 | 3 游戏小时 |
 
 1. **点火时**，选中弓钻，对准有燃料的火塘**按住右键 3 秒**，快捷栏上的圆环显示进度。松手、移开准星或换槽会中断点火。弓钻有 10 点耐久，点火成功消耗 1 点。
 2. **烤制时**，手持生牛肝菌右键点击火塘，架上最多放 4 个。燃烧累计 0.25 游戏小时（默认现实 30 秒）后，整组变成烤牛肝菌。准星对准火塘可查看剩余燃料和烤制进度。空手右键取回食物，背包装不下的留在架上。熄火会暂停烤制，重新点燃后继续。食物不会烤焦，烤熟时新鲜度重置，留在架上仍会腐烂。
@@ -297,17 +299,21 @@ total_hours = ((年 − 1) × 108 + (月 − 1) × 9 + (日 − 1)) × 24 + 小�
 
 ## 地形与地图预览
 
-服务端按区块列生成平原、丘陵、台地、山地和海岸。沿 Z 轴旅行可以跨越不同纬度，气温还会随海拔升高而下降。温度和降雨影响土壤肥力、冰雪分布以及橡树、桦树和松树的生长。地表下有沉积岩、变质岩、火成岩和花岗岩基底。海洋和湖泊分别有静态海水和淡水。
+服务端按区块列生成平原、丘陵、台地、山地、湿地和海岸。沿 Z 轴旅行可以跨越不同纬度，气温还会随海拔升高而下降。地表下有沉积岩、变质岩、火成岩和花岗岩基底。海洋和湖泊分别有静态海水和淡水。
+
+温度、降雨、森林覆盖度、土壤肥力和地貌共同决定地表和植被，相邻生态逐渐过渡。寒冷地区有长着矮灌木和地衣的苔原，也有云杉与松树混生的泰加林。干草原上散布着丛生草和蒿草，沙漠里能见到仙人掌和枯灌木。在炎热地区，稀树草原上的金合欢撑开伞状树冠，湿润的雨林大树上垂着藤蔓。
+
+湿地接近海平面，浅水洼间可以看到泥炭或淤泥。寒冷的泥炭藓沼里长着羊胡子草和矮云杉，温带柳树沼泽的水边有芦苇和香蒲，水面上漂着睡莲。热带的红树林既能长在湿地里，也能沿着浅海扎根。
 
 湿润的温带草地上长着高低错落的草和成片的野花，林下以蕨类为主。草尖能从薄雪中露出，雪融化或被铲掉后，整株植物重新显露。
 
 在仓库根目录运行以下命令，可以预览种子 1 在原点周围的地形，无需启动客户端。
 
 ```sh
-cargo run --release -p voxelith-worldgen --example map -- --seed 1 --x -2048 --z -2048 --size 4096 --out map.png
+cargo run --release -p voxelith-worldgen --example map -- --seed 1 --x -2048 --z -2048 --size 4096 --out map.png --legend map.legend.svg
 ```
 
-`--x` 和 `--z` 指定左上角的方块坐标，`--size` 指定图片边长（像素）。默认每个像素对应一格。图上蓝色为水域，绿色表示不同肥力的土壤，深绿色小点标出树干位置。
+`--x` 和 `--z` 指定左上角的方块坐标，`--size` 指定图片边长（像素），可用 `--width` 单独设置宽度。默认每格采样一次，`--step 8` 表示沿两个方向每隔 8 格采样一次。地图按植被下方的地表或水面着色，树根用对应原木的颜色标记。可选的 `--legend` 会按方块代码列出图中采到的地表和树种。
 
 ## 当前范围
 
@@ -315,4 +321,4 @@ cargo run --release -p voxelith-worldgen --example map -- --seed 1 --x -2048 --z
 
 客户端使用双精度世界坐标和浮动渲染原点。方块纹理放大时使用最近邻采样，树叶镂空，水面半透明。天空颜色和地形亮度随时间和降水变化。尚未加入实时阴影、反射、闪电或风。
 
-设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)、[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)、[容器与鼠标操作设计](docs/superpowers/specs/2026-12-21-container-interaction-design.md)、[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)和[地表植被设计](docs/superpowers/specs/2026-12-21-ground-vegetation-design.md)。
+设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)、[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)、[容器与鼠标操作设计](docs/superpowers/specs/2026-12-21-container-interaction-design.md)、[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)、[地表植被设计](docs/superpowers/specs/2026-12-21-ground-vegetation-design.md)和[群系设计](docs/superpowers/specs/2026-12-21-biomes-design.md)。

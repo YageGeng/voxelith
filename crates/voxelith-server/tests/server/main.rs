@@ -1,4 +1,6 @@
 //! End-to-end checks over the same local transport as single-player.
+// Exercise upward and downward attachment chains and seasonal changes.
+mod attachment;
 // Exercise timed use and climate aging through the real transport.
 mod eating;
 // Exercise directory confinement and live controls against real saves.

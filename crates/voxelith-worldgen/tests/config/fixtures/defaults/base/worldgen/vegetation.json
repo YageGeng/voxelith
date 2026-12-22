@@ -1,7 +1,1 @@
-{
-  "ground": [],
-  "cover": {"rain": [[0, 0]], "forest_penalty": 0},
-  "grass": [],
-  "ferns": {"min_forest": 0, "share": [[0, 0]], "blocks": []},
-  "flowers": []
-}
+{"communities": []}

@@ -3,7 +3,7 @@
 import random
 import struct
 import zlib
-from math import isqrt, pi, sin, tau
+from math import atan2, cos, hypot, isqrt, pi, sin, tau
 from pathlib import Path
 
 OUTPUT = Path(__file__).resolve().parents[1] / "assets/content/base/textures/block"
@@ -38,6 +38,20 @@ TINTED_TARGETS = {
     "grass_double": 205,
     "fern": 205,
     "fern_large": 205,
+    # New biome canopies (each multiplied by its own species colormap).
+    "leaves_spruce": 194,
+    "leaves_acacia": 212,
+    "leaves_jungle": 202,
+    "leaves_willow": 208,
+    "leaves_mangrove": 194,
+    # New tinted biome plants and water pad (multiplied by the grass colormap).
+    "shrub_dwarf": 195,
+    "lichen": 228,
+    "bunchgrass": 205,
+    "grass_savanna": 210,
+    "vine": 200,
+    "reed": 208,
+    "lily_pad": 202,
 }
 # Contrast kept around the target mean so lifting the tile does not wash its
 # grain and blades out into a flat block of colour.
@@ -1472,10 +1486,1334 @@ def _flower_lupine_canvas(rng):
     return rows
 
 
+# Plank base colours and groove darkening for every wood species beyond oak.
+PLANK_STYLES = {
+    "planks_birch": ((226, 215, 184), 52),
+    "planks_pine": ((204, 156, 108), 58),
+    "planks_spruce": ((108, 74, 48), 44),
+    "planks_acacia": ((188, 94, 48), 56),
+    "planks_jungle": ((166, 110, 88), 54),
+    "planks_willow": ((156, 148, 128), 52),
+    "planks_mangrove": ((122, 48, 46), 44),
+}
+
+# Heartwood, growth-ring and bark base tones for the five new biome woods.
+BIOME_WOODS = {
+    "spruce": ((122, 84, 56), (84, 54, 34), (64, 46, 36)),
+    "acacia": ((196, 104, 58), (146, 66, 36), (106, 98, 88)),
+    "jungle": ((178, 122, 94), (130, 82, 58), (98, 82, 58)),
+    "willow": ((166, 156, 134), (122, 112, 94), (84, 80, 72)),
+    "mangrove": ((134, 58, 52), (88, 36, 34), (82, 52, 46)),
+}
+
+
+def blend_rgb(a, b, t):
+    """Linearly interpolate between two RGB triples by fraction t in [0, 1]."""
+    inv = 1.0 - t
+    return tuple(round(a[i] * inv + b[i] * t) for i in range(3))
+
+
+def paint_wrap(rows, x, y, color):
+    """Write an opaque pixel with toroidal wrapping so full-block tiles repeat seamlessly."""
+    rows[y % SIZE][x % SIZE] = (*color, OPAQUE)
+
+
+def paint_wrap_y(rows, x, y, color):
+    """Write an opaque pixel wrapping vertically so hanging chains tile top-to-bottom."""
+    if 0 <= x < SIZE:
+        rows[y % SIZE][x] = (*color, OPAQUE)
+
+
+def periodic_field(rng, octaves=((8, 1.0), (4, 0.55), (2, 0.25))):
+    """Build a smoothly wrapping 32x32 noise field normalized approximately to [-1, 1]."""
+    field = [[0.0] * SIZE for _ in range(SIZE)]
+    total_weight = sum(weight for _, weight in octaves) or 1.0
+    for step, weight in octaves:
+        n = SIZE // step
+        grid = [[rng.uniform(-1.0, 1.0) for _ in range(n)] for _ in range(n)]
+        for y in range(SIZE):
+            j, dy = divmod(y, step)
+            top, bottom = grid[j], grid[(j + 1) % n]
+            for x in range(SIZE):
+                i, dx = divmod(x, step)
+                k = (i + 1) % n
+                a = top[i] * (step - dx) + top[k] * dx
+                b = bottom[i] * (step - dx) + bottom[k] * dx
+                field[y][x] += weight * (a * (step - dy) + b * dy) / (step * step)
+    for y in range(SIZE):
+        for x in range(SIZE):
+            field[y][x] /= total_weight
+    return field
+
+
+def draw_segment(rows, x0, y0, x1, y1, color, rng, *, jitter=5):
+    """Rasterize one clipped botanical stroke between two endpoints."""
+    steps = max(abs(round(x1 - x0)), abs(round(y1 - y0)), 1) * 2
+    for step in range(steps + 1):
+        t = step / steps
+        ix = round(x0 + (x1 - x0) * t)
+        iy = round(y0 + (y1 - y0) * t)
+        # Every stroke is one pixel wide. Preserve one shade draw per sample.
+        shaded = shift(color, rng.randint(-jitter, jitter) if jitter else 0)
+        paint_pixel(rows, ix, iy, shaded)
+
+
+def wood_planks(name, rng):
+    """Draw four staggered horizontal boards matching the oak planks layout."""
+    base, seam_drop = PLANK_STYLES[name]
+    patches = [[rng.randint(-12, 12) for _ in range(16)] for _ in range(16)]
+    # Subtle tonal bias per board segment keeps adjacent planks distinct.
+    board_bias = [[rng.randint(-6, 6) for _ in range(2)] for _ in range(4)]
+    rows = []
+    for y in range(SIZE):
+        board = y // 8
+        row = []
+        for x in range(SIZE):
+            seg = ((x + 16 * board) // 16) % 2
+            shade = (
+                rng.randint(-8, 8)
+                + patches[y // 2][x // 2]
+                + board_bias[board][seg]
+            )
+            if y % 8 == 0 or (x + 16 * board) % SIZE == 0:
+                shade -= seam_drop
+            elif y % 8 == 1:
+                shade += 22
+            else:
+                # Stretched horizontal wood fibers run along each plank.
+                shade += patches[y // 2][x // 8]
+            row.append((*shift(base, shade), OPAQUE))
+        rows.append(row)
+    return rows
+
+
+def biome_log_side(name, rng):
+    """Generate species-distinct tileable bark for the five new biome woods."""
+    species = name.removeprefix("log_").removesuffix("_side")
+    _, _, bark = BIOME_WOODS[species]
+    rows = grained(bark, rng, patch=7, grain=7)
+
+    if species == "spruce":
+        # Dark boreal spruce bark has vertical plated ridges and warm inner flecks.
+        ridge_pattern = (0, 12, 6, -22, -10, 10, 14, -18)
+        for x in range(SIZE):
+            delta = ridge_pattern[x % len(ridge_pattern)]
+            for y in range(SIZE):
+                rows[y][x] = (*shift(rows[y][x][:3], delta), OPAQUE)
+        # Break ridges into overlapping bark scales with short horizontal cracks.
+        for col in range(0, SIZE, 4):
+            y = rng.randrange(SIZE)
+            for _ in range(4):
+                y = (y + rng.randint(6, 10)) % SIZE
+                for dx in range(3):
+                    px = (col + dx) % SIZE
+                    rows[y][px] = (*shift(rows[y][px][:3], -20), OPAQUE)
+        flecks(rows, rng, (96, 62, 42), 36, spread=8)
+        return rows
+
+    if species == "acacia":
+        # Weathered ash-grey bark broken into rough plates with irregular fissures.
+        ridge_pattern = (8, 14, -4, -22, 6, 12, -10, -18, 10, 4, -24, -6, 14, 8, -16, 2)
+        for x in range(SIZE):
+            delta = ridge_pattern[x % len(ridge_pattern)]
+            for y in range(SIZE):
+                rows[y][x] = (*shift(rows[y][x][:3], delta), OPAQUE)
+        # Staggered vertical bark cracks reveal warm dry terracotta inner bark.
+        for base_x, phase, span_y in ((3, 0.2, 22), (11, 2.1, 18), (19, 4.0, 24), (27, 5.2, 20)):
+            y_start = rng.randrange(SIZE)
+            for step in range(span_y):
+                y = (y_start + step) % SIZE
+                wobble = round(0.9 * sin(tau * y / SIZE + phase))
+                fx = (base_x + wobble) % SIZE
+                rows[y][fx] = (*shift((54, 46, 42), rng.randint(-6, 6)), OPAQUE)
+                if step % 4 == 1:
+                    rows[y][(fx + 1) % SIZE] = (
+                        *shift((128, 76, 48), rng.randint(-8, 8)),
+                        OPAQUE,
+                    )
+                rows[y][(fx - 1) % SIZE] = (*shift(rows[y][(fx - 1) % SIZE][:3], 14), OPAQUE)
+        # Short horizontal bark breaks split the grey plates naturally.
+        for _ in range(16):
+            bx, by = rng.randrange(SIZE), rng.randrange(SIZE)
+            for dx in range(rng.randint(2, 4)):
+                px = (bx + dx) % SIZE
+                rows[by][px] = (*shift(rows[by][px][:3], -16), OPAQUE)
+        return rows
+
+    if species == "jungle":
+        # Fibrous olive-brown tropical bark with horizontal lenticel bands and moss flecks.
+        pattern = (6, -12, 10, 4, -16, 8, -8, 12)
+        for x in range(SIZE):
+            delta = pattern[x % len(pattern)]
+            for y in range(SIZE):
+                rows[y][x] = (*shift(rows[y][x][:3], delta), OPAQUE)
+        for y in range(SIZE):
+            if rng.random() < 0.24:
+                start = rng.randrange(SIZE)
+                for step in range(rng.randint(3, 7)):
+                    px = (start + step) % SIZE
+                    rows[y][px] = (*shift(rows[y][px][:3], -18), OPAQUE)
+        # Sparse muted mossy patches cling to damp rainforest trunks.
+        for _ in range(7):
+            mx, my = rng.randrange(SIZE), rng.randrange(SIZE)
+            for dy in (0, 1):
+                for dx in range(rng.randint(2, 4)):
+                    paint_wrap(
+                        rows, mx + dx, my + dy,
+                        shift((78, 96, 52), rng.randint(-10, 10)),
+                    )
+        return rows
+
+    if species == "willow":
+        # Gnarled wetland willow bark with smoothly braided vertical ridges.
+        for y in range(SIZE):
+            t = tau * y / SIZE
+            for x in range(SIZE):
+                wave_a = sin(tau * x / 8.0 + 1.1 * sin(t))
+                wave_b = sin(tau * x / 10.6667 - 0.9 * sin(t + 1.2))
+                ridge = round(18 * wave_a + 10 * wave_b)
+                rows[y][x] = (*shift(rows[y][x][:3], ridge), OPAQUE)
+        return rows
+
+    # Mangrove: dark stringy reddish-brown coastal bark with tight vertical striations.
+    pattern = (-22, 8, 16, -10, -24, 12, 6, -14)
+    for x in range(SIZE):
+        delta = pattern[x % len(pattern)]
+        for y in range(SIZE):
+            rows[y][x] = (*shift(rows[y][x][:3], delta), OPAQUE)
+    # Fine warm-crimson bark streaks along sunlit ridges.
+    for _ in range(14):
+        sx = rng.randrange(SIZE)
+        sy = rng.randrange(SIZE)
+        for step in range(rng.randint(4, 10)):
+            paint_wrap(rows, sx, sy + step, shift((112, 60, 52), rng.randint(-8, 8)))
+    return rows
+
+
+def stratified_points(rng, grid_n):
+    """Return jittered wrap-around centres across a grid_n x grid_n lattice in random order."""
+    cell = SIZE / grid_n
+    pts = [
+        ((gx + rng.uniform(0.15, 0.85)) * cell, (gy + rng.uniform(0.15, 0.85)) * cell)
+        for gy in range(grid_n)
+        for gx in range(grid_n)
+    ]
+    rng.shuffle(pts)
+    return pts
+
+
+def leaves_spruce(name, rng):
+    """Layer dense chevron needle sprays with crisp cutout gaps for boreal spruce crowns."""
+    rows = blank_canvas()
+    base = (104, 134, 118)
+    # Stratified boughs across three depth layers avoid bare holes when tiled.
+    layers = [(-38, 4), (-10, 4), (22, 4)]
+    for layer_shade, grid_n in layers:
+        for cx, cy in stratified_points(rng, grid_n):
+            # Bias needles gently outward and downward like drooping boreal spruce boughs.
+            angle = rng.uniform(0, tau)
+            dx, dy = cos(angle), sin(angle)
+            nx, ny = -dy, dx
+            length = rng.uniform(5.2, 6.8)
+            steps = round(length * 2)
+            for s in range(steps + 1):
+                t = s / max(1, steps)
+                px, py = cx + dx * length * t, cy + dy * length * t
+                paint_wrap(
+                    rows, round(px), round(py),
+                    shift(base, layer_shade - 24 + rng.randint(-5, 5)),
+                )
+            # Crisp serrated needles fan forward along both sides of each woody shoot.
+            for step in range(1, 6):
+                frac = step / 5.5
+                bx, by = cx + dx * length * frac, cy + dy * length * frac
+                nlen = 2.9 * (1.12 - 0.42 * frac)
+                for side in (-1, 1):
+                    vx = side * nx * 0.76 + dx * 0.65
+                    vy = side * ny * 0.76 + dy * 0.65
+                    for ns in (1, 2, 3):
+                        nf = ns / 3.0
+                        lx = round(bx + vx * nlen * nf)
+                        ly = round(by + vy * nlen * nf)
+                        tip_lit = 26 if ns == 3 else (6 if ns == 2 else -6)
+                        paint_wrap(
+                            rows, lx, ly,
+                            shift(base, layer_shade + tip_lit + rng.randint(-5, 5)),
+                        )
+    return rows
+
+
+def leaves_acacia(name, rng):
+    """Scatter airy rounded compound-leaf clusters across a savanna acacia canopy."""
+    rows = blank_canvas()
+    base = (128, 152, 92)
+    # Three stratified passes of dainty rounded clusters yield a lacy ~35% cutout canopy.
+    cluster_masks = (
+        (
+            " lll ",
+            "llmml",
+            "lmmdm",
+            " ddd ",
+        ),
+        (
+            "  ll ",
+            " lmml",
+            "lmmdd",
+            " ddd ",
+        ),
+    )
+    layers = [(-36, 4), (-6, 5), (24, 4)]
+    for layer_shade, grid_n in layers:
+        for cx, cy in stratified_points(rng, grid_n):
+            ox, oy = round(cx) - 2, round(cy) - 2
+            flip_x = rng.choice((-1, 1))
+            mask = rng.choice(cluster_masks)
+            # Slender dark twig peeking beneath each rounded compound cluster.
+            paint_wrap(rows, ox + 2 * flip_x, oy + 4, shift(base, layer_shade - 36))
+            paint_wrap(rows, ox + 3 * flip_x, oy + 4, shift(base, layer_shade - 32))
+            for dy, line in enumerate(mask):
+                for dx, key in enumerate(line):
+                    if key == " ":
+                        continue
+                    if (dy in (0, 3) or dx in (0, 4)) and rng.random() < 0.16:
+                        continue
+                    tone = 24 if key == "l" else (-24 if key == "d" else 2)
+                    paint_wrap(
+                        rows, ox + dx * flip_x, oy + dy,
+                        shift(base, layer_shade + tone + rng.randint(-6, 6)),
+                    )
+    return rows
+
+
+def leaves_jungle(name, rng):
+    """Layer large broad tropical leaves with highlighted midribs and canopy holes."""
+    rows = blank_canvas()
+    base = (96, 146, 86)
+    # Stratified broad pointed leaves eliminate repeating diagonal gaps across tiles.
+    layers = [(-38, 3), (-10, 3), (20, 3)]
+    for layer_shade, grid_n in layers:
+        for cx, cy in stratified_points(rng, grid_n):
+            angle = rng.uniform(0, tau)
+            ca, sa = cos(angle), sin(angle)
+            half_len = rng.uniform(4.2, 5.2)
+            half_wid = rng.uniform(2.2, 2.9)
+            steps_u = round(half_len * 4)
+            steps_v = round(half_wid * 4)
+            for iu in range(-steps_u, steps_u + 1):
+                u = iu / max(1, steps_u)
+                env = max(0.0, 1.0 - u * u) ** 0.72
+                for iv in range(-steps_v, steps_v + 1):
+                    v = iv / max(1, steps_v)
+                    if abs(v) > env:
+                        continue
+                    lu = u * half_len
+                    lv = v * half_wid
+                    px = round(cx + lu * ca - lv * sa)
+                    py = round(cy + lu * sa + lv * ca)
+                    # Crisp bright midrib vein and darkened leaf border separate overlapping blades.
+                    if abs(v) < 0.17 and abs(u) < 0.85:
+                        tone = 30
+                    elif abs(v) > env - 0.25:
+                        tone = -28
+                    else:
+                        tone = round(14 * u - 10 * v)
+                    paint_wrap(
+                        rows, px, py,
+                        shift(base, layer_shade + tone + rng.randint(-5, 5)),
+                    )
+    return rows
+
+
+def leaves_willow(name, rng):
+    """Draw cascading vertical strands of long narrow drooping willow leaves."""
+    rows = blank_canvas()
+    base = (122, 150, 96)
+    # Ten periodic strands (including one straddling x=31->0) tile smoothly horizontally and vertically.
+    strands = [
+        (3.5, 0.3, -36),
+        (11.0, 2.1, -34),
+        (19.5, 4.0, -36),
+        (27.5, 5.4, -32),
+        (7.2, 1.2, -2),
+        (15.2, 3.1, 2),
+        (23.6, 4.8, -2),
+        (31.2, 1.6, -4),
+        (12.8, 2.6, 26),
+        (21.4, 5.1, 24),
+    ]
+    for base_x, phase, layer_shade in strands:
+        for y in range(SIZE):
+            sx = base_x + 1.1 * sin(tau * y / SIZE + phase)
+            paint_wrap(
+                rows, round(sx), y,
+                shift(base, layer_shade - 24 + rng.randint(-5, 5)),
+            )
+        side = 1 if rng.random() < 0.5 else -1
+        for y0 in range(0, SIZE, 4):
+            side = -side
+            ay = y0 + rng.randint(0, 1)
+            ax = base_x + 1.1 * sin(tau * ay / SIZE + phase)
+            dx = side * rng.uniform(1.8, 2.7)
+            dy = rng.uniform(4.4, 5.8)
+            for s in range(9):
+                t = s / 8.0
+                lx = ax + dx * (t ** 0.72)
+                ly = ay + dy * t
+                tone = round(26 * (1.0 - t) - 12 * t)
+                paint_wrap(
+                    rows, round(lx), round(ly),
+                    shift(base, layer_shade + tone + rng.randint(-5, 5)),
+                )
+                if 0.2 <= t <= 0.62:
+                    paint_wrap(
+                        rows, round(lx + side * 0.7), round(ly),
+                        shift(base, layer_shade + tone - 14 + rng.randint(-4, 4)),
+                    )
+    return rows
+
+
+def leaves_mangrove(name, rng):
+    """Scatter tidy clusters of small glossy oval leaves for coastal mangrove crowns."""
+    rows = blank_canvas()
+    base = (92, 138, 86)
+    # Three stratified passes of glossy oval leaves produce balanced ~32% cutout holes.
+    layers = [(-36, 4), (-8, 4), (22, 4)]
+    for layer_shade, grid_n in layers:
+        for cx, cy in stratified_points(rng, grid_n):
+            angle = rng.uniform(0, tau)
+            ca, sa = cos(angle), sin(angle)
+            rx, ry = rng.uniform(2.7, 3.4), rng.uniform(1.8, 2.3)
+            steps_u, steps_v = 10, 8
+            for iu in range(-steps_u, steps_u + 1):
+                u = iu / steps_u
+                for iv in range(-steps_v, steps_v + 1):
+                    v = iv / steps_v
+                    d2 = u * u + v * v
+                    if d2 > 1.0:
+                        continue
+                    px = round(cx + u * rx * ca - v * ry * sa)
+                    py = round(cy + u * rx * sa + v * ry * ca)
+                    # Glossy upper-left specular highlight gives mangrove foliage a waxy sheen.
+                    if (u + 0.28) ** 2 + (v + 0.25) ** 2 < 0.22:
+                        tone = 36
+                    elif d2 > 0.68:
+                        tone = -26
+                    else:
+                        tone = round(-8 * u - 8 * v)
+                    paint_wrap(
+                        rows, px, py,
+                        shift(base, layer_shade + tone + rng.randint(-5, 5)),
+                    )
+    return rows
+
+
+def soil_tundra_top(name, rng):
+    """Paint dark cold tundra soil patched with arctic olive moss and pale crusty lichen."""
+    soil_base = (68, 56, 46)
+    moss_mid = (86, 104, 56)
+    moss_bright = (112, 128, 68)
+    lichen_mid = (164, 174, 152)
+    lichen_bright = (194, 200, 180)
+    # Finer multi-scale octaves break up mossy mats and crusty lichen so tiling reads organic.
+    moss_field = periodic_field(rng, ((8, 0.55), (4, 0.85), (2, 0.45)))
+    lichen_field = periodic_field(rng, ((8, 0.45), (4, 0.90), (2, 0.55)))
+    rows = grained(soil_base, rng, patch=9, grain=8)
+    for y in range(SIZE):
+        for x in range(SIZE):
+            mv = moss_field[y][x]
+            lv = lichen_field[y][x]
+            if lv > 0.22:
+                col = lichen_bright if lv > 0.38 else lichen_mid
+                rows[y][x] = (*shift(col, rng.randint(-9, 9)), OPAQUE)
+            elif mv > 0.06:
+                col = moss_bright if mv > 0.28 else moss_mid
+                rows[y][x] = (*shift(col, rng.randint(-9, 9)), OPAQUE)
+    flecks(rows, rng, (118, 120, 124), 18, spread=8)
+    flecks(rows, rng, (48, 38, 32), 28, spread=6)
+    return rows
+
+
+def soil_tundra_side(name, rng):
+    """Draw dark cold tundra soil beneath a ragged fringe of olive moss and pale lichen."""
+    rows = grained((68, 56, 46), rng, patch=10, grain=9)
+    flecks(rows, rng, (48, 38, 32), 34, spread=6)
+    flecks(rows, rng, (114, 116, 118), 16, spread=7)
+    # Organic olive moss turf dotted with irregular pale crustose lichen flecks near the rim.
+    lichen_field = periodic_field(rng, ((8, 0.4), (4, 0.9), (2, 0.6)))
+    fringe = [rng.randint(5, 9) for _ in range(SIZE)]
+    for x in range(SIZE):
+        for y in range(fringe[x]):
+            # Lichen crusts tend to cap the top of the moss mat rather than forming boxy bars.
+            is_lichen = lichen_field[y][x] > (0.14 + 0.06 * y)
+            top_col = (172, 180, 158) if is_lichen else (88, 106, 56)
+            edge_drop = -14 if y == fringe[x] - 1 else (8 if y == 0 else 0)
+            rows[y][x] = (*shift(top_col, edge_drop + rng.randint(-9, 9)), OPAQUE)
+        y = fringe[x]
+        if y < SIZE:
+            rows[y][x] = (*shift(rows[y][x][:3], -24), OPAQUE)
+    return rows
+
+
+def podzol_top(name, rng):
+    """Layer crisscrossed fallen conifer needles over dark boreal forest humus."""
+    rows = grained((72, 48, 32), rng, patch=9, grain=8)
+    needles = (
+        (134, 80, 44),
+        (114, 66, 36),
+        (88, 50, 30),
+        (156, 112, 68),
+        (60, 36, 22),
+    )
+    # Short diagonal and horizontal strokes simulate a dense mat of pine/spruce duff.
+    for _ in range(130):
+        x0, y0 = rng.randrange(SIZE), rng.randrange(SIZE)
+        dx, dy = rng.choice(((1, 0), (0, 1), (1, 1), (1, -1), (2, 1), (1, 2)))
+        col = rng.choice(needles)
+        steps = rng.randint(2, 4)
+        for s in range(steps):
+            px = x0 + round(dx * s / max(1, abs(dx) or 1))
+            py = y0 + round(dy * s / max(1, abs(dy) or 1))
+            paint_wrap(rows, px, py, shift(col, rng.randint(-8, 8)))
+    flecks(rows, rng, (46, 28, 18), 22, spread=5)
+    return rows
+
+
+def podzol_side(name, rng):
+    """Draw reddish-brown forest soil with a subtle leached horizon under needle litter."""
+    rows = grained((94, 60, 40), rng, patch=10, grain=9)
+    # Real podzol has a faint ashy leached band just beneath the dark humus cap.
+    for x in range(SIZE):
+        band_center = 12.0 + 1.4 * sin(tau * x / SIZE)
+        for y in range(7, 19):
+            dist = abs(y - band_center)
+            if dist < 3.6:
+                weight = 0.28 * (1.0 - dist / 3.6)
+                rows[y][x] = (*blend_rgb(rows[y][x][:3], (138, 126, 112), weight), OPAQUE)
+    flecks(rows, rng, (66, 40, 26), 28, spread=6)
+    fringe = [rng.randint(6, 10) for _ in range(SIZE)]
+    litter = ((132, 78, 42), (108, 62, 34), (82, 48, 28), (150, 104, 62))
+    for x in range(SIZE):
+        for y in range(fringe[x]):
+            col = litter[(x * 3 + y * 5) % len(litter)] if rng.random() < 0.65 else rng.choice(litter)
+            rows[y][x] = (*shift(col, rng.randint(-10, 10)), OPAQUE)
+        y = fringe[x]
+        if y < SIZE:
+            rows[y][x] = (*shift(rows[y][x][:3], -26), OPAQUE)
+    return rows
+
+
+def sand_red(name, rng):
+    """Paint warm terracotta desert sand with soft tileable wind ripples."""
+    rows = grained((198, 106, 62), rng, patch=7, grain=5)
+    for y in range(SIZE):
+        for x in range(SIZE):
+            # Subtle diagonal wind ripples wrap seamlessly across all four tile borders.
+            ripple = round(7.5 * sin(tau * (2 * y + x) / SIZE))
+            rows[y][x] = (*shift(rows[y][x][:3], ripple), OPAQUE)
+    flecks(rows, rng, (224, 140, 88), 38, spread=8)
+    flecks(rows, rng, (154, 70, 40), 34, spread=7)
+    return rows
+
+
+def mud(name, rng):
+    """Paint dark wet swamp mud with glossy damp depressions and subtle sheen."""
+    rows = grained((68, 56, 48), rng, patch=8, grain=6)
+    puddle = periodic_field(rng, ((8, 1.0), (4, 0.5), (2, 0.2)))
+    for y in range(SIZE):
+        for x in range(SIZE):
+            val = puddle[y][x]
+            if val < -0.18:
+                # Deeper saturated depressions stay dark and glossy.
+                rows[y][x] = (*shift(rows[y][x][:3], -16), OPAQUE)
+            elif val > 0.24:
+                # Raised moist silt ridges catch cool sky highlights.
+                rows[y][x] = (*shift(rows[y][x][:3], 14), OPAQUE)
+    # Sparse cool damp specular glints convey wetness without looking noisy.
+    flecks(rows, rng, (108, 100, 92), 16, spread=6)
+    flecks(rows, rng, (40, 32, 28), 32, spread=5)
+    return rows
+
+
+def peat(name, rng):
+    """Paint very dark fibrous bog peat woven with compressed organic strands."""
+    rows = grained((46, 32, 22), rng, patch=8, grain=6)
+    fiber_tones = ((66, 46, 30), (80, 52, 32), (30, 20, 14), (58, 40, 26))
+    # Overlapping compressed horizontal/low-angle moss fibers give peat its spongy grain.
+    for _ in range(110):
+        x0, y0 = rng.randrange(SIZE), rng.randrange(SIZE)
+        length = rng.randint(3, 7)
+        slope = rng.choice((-1, 0, 0, 0, 1))
+        col = rng.choice(fiber_tones)
+        for s in range(length):
+            py = y0 + (slope if s > length // 2 else 0)
+            paint_wrap(rows, x0 + s, py, shift(col, rng.randint(-6, 6)))
+    flecks(rows, rng, (26, 17, 12), 26, spread=4)
+    return rows
+
+
+def shrub_dwarf(name, rng):
+    """Draw a low gnarled twiggy tundra/bog shrub (tinted by the grass colormap)."""
+    rows = blank_canvas()
+    twig_dark = shift(PLANT_TINT_BASE, -56)
+    twig_mid = shift(PLANT_TINT_BASE, -36)
+    # Sturdy woody root crown anchoring five crooked spreading tundra branches.
+    for x in range(14, 18):
+        paint_pixel(rows, x, 31, shift(twig_dark, rng.randint(-6, 6)))
+    for x in range(15, 17):
+        paint_pixel(rows, x, 30, shift(twig_mid, rng.randint(-6, 6)))
+
+    branches = [
+        # Main spreading limbs and gnarled secondary forks.
+        ((15, 30), (11, 26), (6, 22)),
+        ((11, 26), (9, 22), (7, 18)),
+        ((16, 30), (20, 26), (25, 21)),
+        ((20, 26), (22, 22), (24, 18)),
+        ((15, 29), (14, 24), (12, 17)),
+        ((16, 29), (18, 24), (19, 16)),
+        ((15, 27), (16, 22), (16, 16)),
+    ]
+    for p0, ctrl, p1 in branches:
+        for step in range(28):
+            px, py = bezier(p0, ctrl, p1, step / 27.0)
+            col = twig_dark if step < 12 else twig_mid
+            paint_pixel(rows, round(px), round(py), shift(col, rng.randint(-5, 5)))
+
+    # Small clustered dwarf leaves cling along the upper twigs with bright highlights.
+    leaf_clusters = [
+        (6, 21, -8), (8, 18, 12), (10, 21, 6), (12, 16, 22), (14, 20, 14),
+        (16, 15, 28), (19, 16, 24), (21, 20, 10), (24, 17, 16), (25, 21, -4),
+        (11, 24, -14), (20, 24, -12), (15, 23, 18), (18, 19, 26), (13, 18, 20),
+    ]
+    for cx, cy, shade in leaf_clusters:
+        for dy, dx, key in (
+            (-1, 0, 22), (0, -1, 14), (0, 0, 10), (0, 1, 2), (1, 0, -16),
+        ):
+            if rng.random() < 0.85:
+                paint_pixel(
+                    rows, cx + dx, cy + dy,
+                    shift(PLANT_TINT_BASE, shade + key + rng.randint(-6, 6)),
+                )
+    return rows
+
+
+def cottongrass(name, rng):
+    """Draw thin arctic sedge stems topped with fluffy white cotton tufts."""
+    rows = blank_canvas()
+    stem_green = (78, 114, 54)
+    sedge_dark = (58, 92, 44)
+    bract_brown = (102, 74, 48)
+    # Compact basal rosette of narrow olive-green and bronze-tipped sedge blades.
+    basal_blades = [
+        (12.0, 22, -4.6, 1.5, -14, -1.2),
+        (14.5, 20, -2.8, 1.6, 4, -0.8),
+        (17.5, 20, 2.8, 1.6, 6, 0.8),
+        (20.0, 23, 4.4, 1.5, -12, 1.2),
+        (16.0, 23, -1.2, 1.5, 12, -0.4),
+        (13.2, 25, -3.4, 1.4, 10, -0.8),
+        (18.8, 25, 3.2, 1.4, 8, 0.8),
+    ]
+    for x0, y_tip, bend, width, layer, curl in basal_blades:
+        draw_blade(
+            rows, x0, SIZE - 1, y_tip, bend, width, sedge_dark, rng,
+            layer_shade=layer, base_shade=-14, tip_shade=18, curve_exp=1.8, tip_curl=curl,
+        )
+
+    # Four slender gracefully curving rush stalks rising to staggered white cotton heads.
+    stalks = [
+        (14.2, 31, 9.2, 16.5, -2.6, 2),
+        (15.2, 31, 13.8, 10.5, -1.5, 3),
+        (16.6, 31, 19.0, 12.2, 1.8, 3),
+        (17.8, 31, 22.8, 17.5, 2.4, 2),
+    ]
+    for x0, y0, x1, y1, bend, _ in stalks:
+        draw_curve_stem(rows, x0, y0, x1, y1, bend, stem_green, rng, width=1, shade=4)
+
+    cotton_palette = {
+        "W": (252, 252, 248),
+        "w": (232, 234, 228),
+        "s": (194, 198, 194),
+        "b": bract_brown,
+        "d": (72, 50, 32),
+    }
+    large_tuft = [
+        "  W W  ",
+        " WWwWW ",
+        "WwWWWwW",
+        " wsWsw ",
+        "  bdb  ",
+    ]
+    small_tuft = [
+        " W W ",
+        "WWwWW",
+        "wswsw",
+        " bdb ",
+    ]
+    for _, _, x1, y1, _, size in stalks:
+        pattern = large_tuft if size == 3 else small_tuft
+        ox = round(x1) - len(pattern[0]) // 2
+        oy = round(y1) - len(pattern) + 1
+        stamp(rows, ox, oy, pattern, cotton_palette, rng, 4)
+    return rows
+
+
+def lichen(name, rng):
+    """Draw a very low pale crusty tundra lichen tuft (tinted by the grass colormap)."""
+    rows = blank_canvas()
+    # Irregular branching reindeer-lichen cushion hugging rows 22..31 with dark crevices.
+    tufts = [
+        # Low base crusty mat lobes spanning asymmetrically across cols 5..26.
+        (7.5, 29, 2.8, 1.8, -28),
+        (12.2, 28, 3.6, 2.4, -18),
+        (17.4, 28, 3.8, 2.6, -16),
+        (23.2, 29, 3.0, 2.0, -24),
+        (10.0, 27, 2.6, 2.0, 6),
+        (15.2, 26, 3.0, 2.3, 18),
+        (20.6, 27, 2.7, 2.1, 10),
+    ]
+    for cx, cy, rx, ry, layer in tufts:
+        for y in range(22, SIZE):
+            for x in range(4, 28):
+                dist = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2
+                if dist > 1.0 + rng.uniform(-0.22, 0.16):
+                    continue
+                vert = round(34 * max(0.0, (31 - y) / 9.0) - 24)
+                paint_pixel(
+                    rows, x, y,
+                    shift(PLANT_TINT_BASE, layer + vert + rng.randint(-7, 7)),
+                )
+    # Branched coral-like lichen prongs rise irregularly out of the crusty cushion.
+    prongs = [
+        (7, 29, 6, 26), (9, 28, 9, 24), (11, 27, 10, 23), (12, 26, 13, 22),
+        (15, 26, 15, 21), (16, 26, 17, 22), (18, 27, 19, 23), (21, 27, 22, 24),
+        (24, 29, 25, 26),
+    ]
+    for x0, y0, x1, y1 in prongs:
+        draw_segment(rows, x0, y0, x1, y1, shift(PLANT_TINT_BASE, 16), rng, jitter=6)
+        paint_pixel(rows, x1, y1, shift(PLANT_TINT_BASE, 52 + rng.randint(-5, 5)))
+        # Tiny forked side tip gives the reindeer-lichen silhouette its crusty antler look.
+        if (x1 + y1) % 2 == 0:
+            paint_pixel(rows, x1 + 1, y1 + 1, shift(PLANT_TINT_BASE, 36 + rng.randint(-5, 5)))
+        paint_pixel(rows, x0, min(SIZE - 1, y0 + 1), shift(PLANT_TINT_BASE, -36))
+    return rows
+
+
+def bunchgrass(name, rng):
+    """Draw a tight dense steppe tussock radiating stiff fine spiky blades."""
+    rows = blank_canvas()
+    # Compact root crown (cols 11..20) fanning sharply outward into a stiff dome.
+    blades = [
+        # Deep shadowed back spray
+        (13.0, 12, -7.0, 1.5, -36, -1.0),
+        (15.0, 10, -4.0, 1.6, -34, -0.8),
+        (17.2, 10, 4.2, 1.6, -34, 0.8),
+        (19.2, 12, 7.2, 1.5, -36, 1.0),
+        # Dense mid fountain
+        (11.8, 17, -7.8, 1.4, -14, -1.2),
+        (13.6, 13, -5.8, 1.5, -10, -1.0),
+        (15.6, 11, -1.8, 1.6, -6, -0.6),
+        (16.8, 11, 2.0, 1.6, -6, 0.6),
+        (18.6, 13, 6.0, 1.5, -10, 1.0),
+        (20.4, 17, 7.6, 1.4, -14, 1.2),
+        # Bright sunlit foreground spikes
+        (12.4, 21, -6.8, 1.4, 14, -1.0),
+        (14.2, 15, -4.4, 1.5, 20, -0.8),
+        (15.8, 14, -0.6, 1.5, 26, -0.2),
+        (17.4, 15, 4.2, 1.5, 22, 0.8),
+        (19.6, 20, 6.6, 1.4, 16, 1.0),
+        (16.2, 19, 1.6, 1.4, 24, 0.4),
+    ]
+    draw_tuft(
+        rows, blades, rng, SIZE - 1, (10, 24), (0.2, 0.3),
+        base_shade=-34, tip_shade=28, curve_exp=1.65,
+    )
+    return rows
+
+
+def sagebrush(name, rng):
+    """Draw a sprawling silvery grey-green steppe sagebrush on multi-stemmed gnarled wood."""
+    rows = blank_canvas()
+    wood_mid = (122, 108, 92)
+    wood_dark = (82, 70, 58)
+    sage_dark = (84, 106, 88)
+    sage_mid = (126, 150, 130)
+    sage_light = (168, 188, 168)
+    sage_frost = (196, 210, 192)
+
+    # Low sprawling multi-stemmed steppe base with twisted pale grey-brown woody limbs.
+    stems = [
+        ((15, 31), (11, 28), (6, 23)),
+        ((16, 31), (20, 28), (25, 22)),
+        ((14, 31), (11, 25), (9, 17)),
+        ((17, 31), (20, 25), (22, 16)),
+        ((15, 31), (15, 24), (15, 14)),
+        ((12, 25), (8, 21), (5, 17)),
+        ((19, 25), (23, 21), (26, 17)),
+    ]
+    for p0, ctrl, p1 in stems:
+        for step in range(28):
+            t = step / 27.0
+            px, py = bezier(p0, ctrl, p1, t)
+            col = wood_dark if t < 0.4 else wood_mid
+            paint_pixel(rows, round(px), round(py), shift(col, rng.randint(-6, 6)))
+            if t < 0.25:
+                paint_pixel(rows, round(px) + 1, round(py), shift(wood_dark, rng.randint(-5, 5)))
+
+    # Feathery silvery-sage shrub tufts clustered irregularly across the spreading branches.
+    tufts = [
+        # Deep shadowed interior foliage
+        (6, 22, 2.6, -1), (10, 23, 2.8, -1), (15, 22, 3.0, -1),
+        (21, 23, 2.8, -1), (25, 21, 2.6, -1), (12, 18, 2.8, -1), (19, 18, 2.8, -1),
+        # Mid feathery sage clusters creating a wide ragged shrub silhouette
+        (5, 19, 2.4, 0), (9, 17, 2.7, 0), (14, 16, 2.9, 0), (18, 15, 2.7, 0),
+        (22, 16, 2.7, 0), (26, 18, 2.3, 0), (8, 22, 2.4, 0), (23, 22, 2.4, 0),
+        (16, 19, 2.6, 0),
+        # Sunlit frosted-silver sage tips with feathery notches
+        (6, 17, 1.9, 1), (10, 14, 2.2, 1), (15, 13, 2.4, 1), (20, 14, 2.2, 1),
+        (25, 16, 1.9, 1), (12, 19, 2.0, 1), (19, 19, 2.0, 1),
+    ]
+    for cx, cy, rad, tier in tufts:
+        for dy in range(-round(rad) - 1, round(rad) + 2):
+            for dx in range(-round(rad) - 1, round(rad) + 2):
+                dist = (dx / rad) ** 2 + (dy / (rad * 0.85)) ** 2
+                if dist > 1.0 + rng.uniform(-0.32, 0.14):
+                    continue
+                if tier < 0:
+                    col = sage_dark if dy >= 0 else sage_mid
+                elif tier == 0:
+                    col = sage_light if dy < 0 else (sage_dark if dy > 1 else sage_mid)
+                else:
+                    col = sage_frost if dy <= 0 else sage_light
+                paint_pixel(rows, cx + dx, cy + dy, shift(col, rng.randint(-7, 7)))
+    return rows
+
+
+def dead_bush(name, rng):
+    """Draw a brittle, leafless desert dead bush of angular forked dry twigs."""
+    rows = blank_canvas()
+    wood_hi = (168, 132, 92)
+    wood_mid = (120, 86, 54)
+    wood_dark = (76, 52, 34)
+
+    def twig(x0, y0, x1, y1, *, thick=False):
+        """Draw a jagged dry desert branch with a sunlit upper edge and dark underside."""
+        steps = max(abs(x1 - x0), abs(y1 - y0), 1) * 2
+        for s in range(steps + 1):
+            t = s / steps
+            ix = round(x0 + (x1 - x0) * t)
+            iy = round(y0 + (y1 - y0) * t)
+            col = wood_hi if t > 0.65 else wood_mid
+            paint_pixel(rows, ix, iy, shift(col, rng.randint(-7, 7)))
+            if thick:
+                paint_pixel(rows, ix + 1, iy, shift(wood_dark, rng.randint(-6, 6)))
+            elif s % 3 == 0:
+                paint_pixel(rows, ix, iy + 1, shift(wood_dark, rng.randint(-5, 5)))
+
+    # Crooked root stem splitting into asymmetric angular branches and sharp snapped tips.
+    twig(15, 31, 15, 25, thick=True)
+    # Left main limb + secondary forks
+    twig(15, 26, 10, 21)
+    twig(10, 21, 5, 17)
+    twig(5, 17, 4, 12)
+    twig(5, 17, 2, 15)
+    twig(10, 21, 10, 14)
+    twig(10, 14, 7, 9)
+    twig(10, 14, 12, 10)
+    # Central crooked spine + dry upper forks
+    twig(15, 25, 16, 18)
+    twig(16, 18, 14, 12)
+    twig(14, 12, 12, 7)
+    twig(14, 12, 17, 8)
+    twig(16, 18, 19, 13)
+    twig(19, 13, 19, 8)
+    twig(19, 13, 22, 11)
+    # Right main limb + low thorny spurs
+    twig(16, 26, 21, 22)
+    twig(21, 22, 26, 18)
+    twig(26, 18, 28, 13)
+    twig(26, 18, 29, 17)
+    twig(21, 22, 23, 15)
+    twig(23, 15, 25, 10)
+    twig(14, 28, 9, 25)
+    twig(17, 28, 22, 26)
+    return rows
+
+
+def _grass_savanna_canvas(rng):
+    """Render a seamless 32x64 tall savanna grass clump with slender swaying seed plumes."""
+    rows = blank_canvas(SIZE * 2)
+    bottom = SIZE * 2 - 1
+    # Graceful tall blades cross the y=32->31 seam and arch broadly outward.
+    tall_blades = [
+        (9.5, 20, -6.2, 2.0, -34, -2.2),
+        (13.5, 14, -4.4, 2.1, -30, -2.0),
+        (18.0, 15, 4.6, 2.1, -30, 2.0),
+        (22.2, 22, 6.0, 2.0, -34, 2.2),
+        (11.6, 18, -5.4, 2.0, -4, -2.2),
+        (16.0, 13, 2.4, 2.1, 4, 2.0),
+        (20.0, 19, 5.2, 2.0, -2, 2.2),
+        (14.6, 22, -3.2, 1.9, 22, -1.8),
+        (17.6, 23, 3.6, 1.9, 20, 1.8),
+    ]
+    lower_blades = [
+        (7.2, 38, -4.4, 1.9, -24, -1.6),
+        (24.5, 40, 4.2, 1.9, -24, 1.6),
+        (9.6, 44, -4.8, 1.8, 16, -1.6),
+        (22.2, 42, 4.6, 1.8, 18, 1.6),
+        (15.6, 42, -1.6, 1.8, 22, -0.8),
+    ]
+    draw_tuft(
+        rows, tall_blades, rng, bottom, (12, None), (0.25, 0.35),
+        base_shade=-14, tip_shade=16, curve_exp=2.0,
+    )
+    draw_tuft(
+        rows, lower_blades, rng, bottom, (36, None), (0.25, 0.35),
+        base_shade=-16, tip_shade=18, curve_exp=1.85,
+    )
+
+    # Slender elevated savanna culms crowned by delicate drooping feathered seed spikes.
+    culms = [
+        (12.2, 63, 7.2, 12, -2.8, -1, 6, -8),
+        (15.0, 63, 13.0, 4, -1.8, -1, 8, 18),
+        (17.2, 63, 20.2, 6, 2.2, 1, 8, 22),
+        (19.8, 63, 25.0, 14, 2.6, 1, 6, 4),
+    ]
+    for x0, y0, x1, y1, bend, droop_dir, plume_len, layer in culms:
+        draw_curve_stem(rows, x0, y0, x1, y1, bend, PLANT_TINT_BASE, rng, width=1, shade=layer - 14)
+        # Fine wispy spikelets fan along the top of each swaying culm.
+        for s in range(plume_len):
+            frac = s / max(1, plume_len - 1)
+            px = x1 + droop_dir * (frac * 2.2)
+            py = y1 + s * 1.15
+            paint_pixel(
+                rows, round(px), round(py),
+                shift(PLANT_TINT_BASE, layer + 30 + rng.randint(-6, 6)),
+            )
+            if s % 2 == 0:
+                paint_pixel(
+                    rows, round(px + droop_dir), round(py - 1),
+                    shift(PLANT_TINT_BASE, layer + 38 + rng.randint(-5, 5)),
+                )
+            if s > 0 and s < plume_len - 1:
+                paint_pixel(
+                    rows, round(px - droop_dir), round(py + 1),
+                    shift(PLANT_TINT_BASE, layer + 14 + rng.randint(-5, 5)),
+                )
+    return rows
+
+
+def vine(name, rng):
+    """Draw hanging rainforest vine strands that wrap vertically for seamless chains."""
+    rows = blank_canvas()
+    # Three sinuous stems with periodic horizontal sway connect cleanly across y=31->0.
+    strands = [
+        (8.4, 0.4, 1.6, -24, (0, 5, 11, 16, 21, 27)),
+        (23.0, 2.6, 1.5, -22, (2, 8, 14, 19, 25, 30)),
+        (15.6, 4.4, 1.9, 10, (1, 6, 12, 17, 23, 28)),
+    ]
+    leaf_shapes = (
+        (
+            (1, 0, 28), (2, 0, 22),
+            (1, 1, 14), (2, 1, 8), (3, 1, 20),
+            (2, 2, -6), (3, 2, -2), (4, 2, 6),
+            (3, 3, -18),
+        ),
+        (
+            (1, 0, 24), (2, 0, 18),
+            (1, 1, 10), (2, 1, 14), (3, 1, 6),
+            (2, 2, -12), (3, 2, -6),
+        ),
+    )
+    for base_x, phase, amp, layer, stops in strands:
+        for y in range(SIZE):
+            sx = base_x + amp * sin(tau * y / SIZE + phase)
+            paint_wrap_y(
+                rows, round(sx), y,
+                shift(PLANT_TINT_BASE, layer - 26 + rng.randint(-5, 5)),
+            )
+        side = 1
+        for idx, ay in enumerate(stops):
+            side = -side
+            ax = base_x + amp * sin(tau * ay / SIZE + phase)
+            shape = leaf_shapes[idx % len(leaf_shapes)]
+            for dx, dy, tone in shape:
+                paint_wrap_y(
+                    rows, round(ax + side * dx), ay + dy,
+                    shift(PLANT_TINT_BASE, layer + tone + rng.randint(-5, 5)),
+                )
+            if idx % 3 == 0:
+                for tdx, tdy in ((1, 1), (2, 2), (1, 3)):
+                    paint_wrap_y(
+                        rows, round(ax - side * tdx), ay + tdy,
+                        shift(PLANT_TINT_BASE, layer - 8 + rng.randint(-4, 4)),
+                    )
+    return rows
+
+
+def flower_orchid(name, rng):
+    """Draw a rainforest orchid with glossy broad leaves and pink-purple blossoms."""
+    rows = blank_canvas()
+    leaf_green = (44, 108, 48)
+    stem_green = (62, 118, 52)
+    # Glossy strap-shaped tropical leaves arch gracefully out from the base.
+    leaves_spec = [
+        (14.8, 31, -9.0, -5.0, 2.8, -16),
+        (16.6, 31, 8.8, -4.8, 2.8, -14),
+        (14.4, 30, -6.8, -9.8, 2.6, 12),
+        (17.0, 30, 6.8, -9.0, 2.5, 14),
+    ]
+    for x0, y0, dx, dy, width, shade in leaves_spec:
+        draw_leaf_blade(rows, x0, y0, dx, dy, width, leaf_green, rng, shade=shade, arch_scale=0.22)
+
+    # Graceful arching flower spike rises and curves gently across the upper tile.
+    draw_curve_stem(rows, 15.4, 30, 10.6, 8.5, 4.4, stem_green, rng, width=1, shade=4)
+    # Short floral pedicels link each cascading orchid blossom onto the arching raceme.
+    draw_segment(rows, 15.8, 20, 19.6, 18.5, stem_green, rng, jitter=4)
+    draw_segment(rows, 14.8, 13, 17.8, 11.5, stem_green, rng, jitter=4)
+    draw_segment(rows, 12.6, 9, 9.6, 8.5, stem_green, rng, jitter=4)
+
+    orchid_palette = {
+        "H": (252, 192, 236),
+        "P": (226, 116, 198),
+        "M": (176, 58, 156),
+        "D": (118, 24, 110),
+        "Y": (254, 218, 72),
+    }
+    hero_bloom = [
+        "   HP   ",
+        "H HPMH H",
+        "PHPMDMPH",
+        "  MDYDM ",
+        "  HDDDH ",
+        "   MDM  ",
+    ]
+    mid_bloom = [
+        "  HP  ",
+        "HPMMPH",
+        " PDYP ",
+        " HDDH ",
+        "  DM  ",
+    ]
+    upper_bloom = [
+        "  HP ",
+        "HPMMH",
+        " MDY ",
+        "  DD ",
+    ]
+    top_bud = [
+        " HP ",
+        "PMDM",
+        " MD ",
+    ]
+    stamp(rows, 16, 15, hero_bloom, orchid_palette, rng, 5)
+    stamp(rows, 10, 10, mid_bloom, orchid_palette, rng, 5)
+    stamp(rows, 16, 6, upper_bloom, orchid_palette, rng, 5)
+    stamp(rows, 7, 5, top_bud, orchid_palette, rng, 5)
+    return rows
+
+
+def _reed_canvas(rng):
+    """Render a seamless 32x64 marsh reed clump topped with feathery nodding plumes."""
+    rows = blank_canvas(SIZE * 2)
+    # Five slender upright jointed reed stalks cross y=32->31 cleanly.
+    stalks = [
+        (10.0, 63, 7.6, 20, -1.6, -24, -1),
+        (13.2, 63, 12.0, 14, -1.0, -8, -1),
+        (16.2, 63, 16.8, 11, 0.8, 18, 1),
+        (19.2, 63, 21.2, 16, 1.4, 8, 1),
+        (22.2, 63, 24.8, 22, 1.8, -18, 1),
+    ]
+    # Long narrow clasping ribbon leaves sweep outward along the lower and mid stalks.
+    ribbon_leaves = [
+        (11.0, 56, -7.5, -12.0, 1.7, -22),
+        (21.0, 55, 7.5, -11.5, 1.7, -20),
+        (13.0, 48, -8.5, -14.0, 1.7, -4),
+        (19.0, 47, 8.2, -13.5, 1.7, -2),
+        (14.8, 39, -7.5, -11.0, 1.6, 16),
+        (17.6, 38, 7.5, -10.5, 1.6, 18),
+        (12.2, 62, -6.0, -9.5, 1.8, 10),
+        (20.2, 62, 6.2, -9.0, 1.8, 12),
+    ]
+    for x0, y0, dx, dy, width, shade in ribbon_leaves:
+        draw_leaf_blade(rows, x0, y0, dx, dy, width, PLANT_TINT_BASE, rng, shade=shade, arch_scale=0.18)
+
+    for x0, y0, x1, y1, bend, layer, lean in stalks:
+        draw_curve_stem(rows, x0, y0, x1, y1, bend, PLANT_TINT_BASE, rng, width=1, shade=layer - 12)
+        p0, p1 = (x0, y0), (x1, y1)
+        ctrl = (0.5 * (x0 + x1) + bend, 0.5 * (y0 + y1))
+        for frac in (0.24, 0.48, 0.72):
+            nx, ny = bezier(p0, ctrl, p1, frac)
+            paint_pixel(rows, round(nx), round(ny), shift(PLANT_TINT_BASE, layer - 34))
+
+        # Elongated nodding feathery panicle rising smoothly above each stalk tip.
+        plume_h = 10 if y1 <= 16 else 8
+        p_base = (x1, y1)
+        p_ctrl = (x1 + lean * 1.4, y1 - plume_h * 0.55)
+        p_tip = (x1 + lean * 3.8, y1 - plume_h + 1.2)
+        for s in range(plume_h * 2 + 1):
+            frac = s / (plume_h * 2.0)
+            cx, cy = bezier(p_base, p_ctrl, p_tip, frac)
+            paint_pixel(rows, round(cx), round(cy), shift(PLANT_TINT_BASE, layer - 8 + round(18 * frac)))
+            # Wispy upward-swept panicle bristles widest in the lower half, tapering to a single plume tip.
+            if s % 2 == 0 and frac < 0.92:
+                bristle_len = max(1, round(3.4 * ((1.0 - frac) ** 0.75) * (0.5 + 0.5 * sin(frac * pi))))
+                for side in (-1, 1):
+                    # Sweep bristles gracefully upward and with the wind lean.
+                    vx = side * 0.72 + lean * 0.45
+                    vy = -0.68
+                    for step in range(1, bristle_len + 1):
+                        fx = round(cx + vx * step)
+                        fy = round(cy + vy * step)
+                        tone = layer + 14 + step * 9 + round(10 * frac) + rng.randint(-5, 5)
+                        paint_pixel(rows, fx, fy, shift(PLANT_TINT_BASE, tone))
+    return rows
+
+
+def _cattail_canvas(rng):
+    """Render a seamless 32x64 marsh cattail clump with velvety brown sausage heads."""
+    rows = blank_canvas(SIZE * 2)
+    bottom = SIZE * 2 - 1
+    leaf_green = (58, 112, 48)
+    stem_green = (68, 122, 52)
+    # Tall stiff sword-like marsh blades sweep cleanly across y=32->31 into the upper block.
+    swords = [
+        # Back shaded blades
+        (10.0, 26, -5.8, 2.2, -26, -1.2),
+        (14.0, 18, -3.6, 2.3, -24, -1.0),
+        (18.0, 20, 3.8, 2.3, -24, 1.0),
+        (22.0, 28, 5.6, 2.2, -26, 1.2),
+        # Mid blades
+        (8.0, 36, -4.6, 2.0, -6, -1.0),
+        (12.6, 24, -4.2, 2.2, 2, -1.2),
+        (19.6, 25, 4.4, 2.2, 4, 1.2),
+        (24.0, 38, 4.4, 2.0, -6, 1.0),
+        # Sunlit foreground sword blades
+        (11.4, 34, -4.6, 2.0, 18, -1.0),
+        (16.0, 28, -1.4, 2.1, 22, -0.5),
+        (20.6, 35, 4.4, 2.0, 16, 1.0),
+    ]
+    for x0, y_tip, bend, width, layer, curl in swords:
+        draw_blade(
+            rows, x0, bottom, y_tip, bend, width, leaf_green, rng,
+            layer_shade=layer, base_shade=-18, tip_shade=20, curve_exp=1.85, tip_curl=curl,
+        )
+
+    # Three straight sturdy stalks carry iconic dark-brown cylindrical cattail heads.
+    heads = [
+        (11.2, 12, 20),
+        (16.0, 6, 15),
+        (21.0, 15, 23),
+    ]
+    head_hi = (138, 80, 46)
+    head_mid = (90, 48, 28)
+    head_dark = (52, 26, 16)
+    spike_tan = (176, 152, 98)
+
+    for cx, y_top, y_bot in heads:
+        ix = round(cx)
+        # Straight marsh reed stem running all the way down to the root crown.
+        draw_curve_stem(rows, cx, bottom, cx, y_bot, 0.3, stem_green, rng, width=1, shade=6)
+        # Dry slender pollen spike protruding above the velvety brown sausage head.
+        for sy in range(y_top - 4, y_top):
+            paint_pixel(rows, ix, sy, shift(spike_tan, rng.randint(-8, 8)))
+        # Velvety cylindrical sausage head with rounded top and bottom caps.
+        for y in range(y_top, y_bot + 1):
+            is_cap = y in (y_top, y_bot)
+            offsets = (-1, 0, 1) if is_cap else (-1, 0, 1, 2)
+            for off in offsets:
+                if off == -1:
+                    col = head_hi
+                elif off == 2 or (is_cap and off == 1):
+                    col = head_dark
+                else:
+                    col = head_mid
+                # Slight vertical velvet grain and dark cap shading.
+                cap_drop = -14 if is_cap else 0
+                paint_pixel(rows, ix + off, y, shift(col, cap_drop + rng.randint(-6, 6)))
+    return rows
+
+
+def cactus_side(name, rng):
+    """Draw four fluted cactus ribs and pale spines aligned to the 1/16 inset side face."""
+    # The visible face on box [1,0,1,15,16,15] spans x=2..29 (28px = 4 ribs x 7px).
+    rib_profile = (
+        (34, 78, 34),
+        (52, 110, 48),
+        (74, 140, 60),
+        (96, 162, 74),
+        (70, 134, 56),
+        (48, 102, 44),
+        (34, 78, 34),
+    )
+    rows = []
+    for y in range(SIZE):
+        row = []
+        for x in range(SIZE):
+            if 2 <= x < 30:
+                u = (x - 2) % 7
+                base = rib_profile[u]
+            else:
+                # Outer 2px border outside the inset box stays clean dark cactus rind.
+                base = (42, 92, 40)
+            # Gentle vertical waxy striation blends seamlessly when cacti stack.
+            streak = round(4 * sin(tau * y / 16.0 + x))
+            row.append((*shift(base, streak + rng.randint(-6, 6)), OPAQUE))
+        rows.append(row)
+
+    # Place staggered pale spine tufts along each rib crest (u == 3 -> x = 5, 12, 19, 26).
+    areole = (44, 68, 36)
+    spine_tip = (224, 218, 168)
+    spine_base = (176, 174, 124)
+    for rib_idx, rx in enumerate((5, 12, 19, 26)):
+        y_offset = (rib_idx % 2) * 4
+        for idx, base_y in enumerate(range(y_offset, SIZE, 8)):
+            sy = (base_y + 2 + ((rib_idx + idx) % 2)) % SIZE
+            paint_wrap_y(rows, rx, sy, shift(areole, rng.randint(-4, 4)))
+            # Delicate asymmetric spine bristles read as sharp desert needles without looking boxy.
+            paint_wrap_y(rows, rx - 1, sy - 1, shift(spine_tip, rng.randint(-8, 8)))
+            paint_wrap_y(rows, rx + 1, sy, shift(spine_tip, rng.randint(-8, 8)))
+            if (rib_idx + idx) % 2 == 0:
+                paint_wrap_y(rows, rx + 1, sy - 1, shift(spine_base, rng.randint(-6, 6)))
+            else:
+                paint_wrap_y(rows, rx - 1, sy + 1, shift(spine_base, rng.randint(-6, 6)))
+    return rows
+
+
+def cactus_top(name, rng):
+    """Draw a star-ribbed cactus crown aligned to the 1/16 inset top face."""
+    # Match the side's 7px rib cadence along all four edges of [2..30) x [2..30).
+    rib_profile = (
+        (34, 78, 34),
+        (52, 110, 48),
+        (74, 140, 60),
+        (96, 162, 74),
+        (70, 134, 56),
+        (48, 102, 44),
+        (34, 78, 34),
+    )
+    rows = []
+    for y in range(SIZE):
+        row = []
+        for x in range(SIZE):
+            if not (2 <= x < 30 and 2 <= y < 30):
+                row.append((*shift((42, 92, 40), rng.randint(-6, 6)), OPAQUE))
+                continue
+            dx, dy = x - 15.5, y - 15.5
+            dist = hypot(dx, dy)
+            edge_dist = min(x - 2, 29 - x, y - 2, 29 - y)
+            if edge_dist < 3:
+                # Outer rim aligns directly with the four vertical ribs on each side face.
+                coord = (x - 2) if min(y - 2, 29 - y) <= min(x - 2, 29 - x) else (y - 2)
+                base = rib_profile[coord % 7]
+                tone = -10 if edge_dist == 0 else 4
+            elif dist < 4.2:
+                # Recessed woolly pale cream-green growing apex at the crown centre.
+                base = (154, 178, 112) if dist > 2.2 else (196, 200, 148)
+                tone = 0
+            else:
+                # Eight fluted ridges radiate cleanly from the apex to the rim ribs.
+                angle = atan2(dy, dx)
+                flute = cos(8.0 * angle)
+                base = blend_rgb((46, 98, 42), (98, 164, 76), 0.5 + 0.5 * flute)
+                tone = round(10 * (1.0 - dist / 14.0))
+            row.append((*shift(base, tone + rng.randint(-6, 6)), OPAQUE))
+        rows.append(row)
+
+    # Small spine areoles dot the radiating crown ridges and apex rim.
+    for ring_r in (5.0, 9.5):
+        for k in range(8):
+            angle = k * (tau / 8.0)
+            px = round(15.5 + ring_r * cos(angle))
+            py = round(15.5 + ring_r * sin(angle))
+            paint_pixel(rows, px, py, shift((224, 220, 170), rng.randint(-6, 6)))
+    return rows
+
+
+def cactus_bottom(name, rng):
+    """Draw the pale fibrous underside of a cactus inside a dark fluted rind."""
+    rows = []
+    for y in range(SIZE):
+        row = []
+        for x in range(SIZE):
+            if not (2 <= x < 30 and 2 <= y < 30):
+                row.append((*shift((42, 92, 40), rng.randint(-6, 6)), OPAQUE))
+                continue
+            edge_dist = min(x - 2, 29 - x, y - 2, 29 - y)
+            dx, dy = x - 15.5, y - 15.5
+            dist = hypot(dx, dy)
+            if edge_dist < 3:
+                # Outer dark green cactus skin matching the vertical side grooves.
+                coord = (x - 2) if min(y - 2, 29 - y) <= min(x - 2, 29 - x) else (y - 2)
+                groove = -14 if coord % 7 in (0, 6) else 8
+                base = shift((56, 116, 50), groove)
+            elif 5.2 <= dist <= 7.0:
+                # Darker olive vascular ring inside the succulent cut flesh.
+                base = (118, 144, 82)
+            else:
+                # Pale fibrous green-tan inner flesh with subtle radial grain.
+                radial = round(8 * sin(12.0 * atan2(dy, dx)))
+                base = shift((156, 178, 116), radial)
+            row.append((*shift(base, rng.randint(-6, 6)), OPAQUE))
+        rows.append(row)
+    return rows
+
+
+def lily_pad(name, rng):
+    """Draw a top-view notched floating water-lily pad (tinted by the grass colormap)."""
+    rows = blank_canvas()
+    # Keep the pad strictly inside x,y in 2..29 so rows 30..31 stay transparent,
+    # preventing disconnected rim strips on the 1/16-thick box's outer side quads.
+    cx, cy = 15.5, 15.5
+    notch_angle = 0.36
+    vein_angles = [notch_angle + 0.52 + k * 0.76 for k in range(7)]
+
+    for y in range(2, 30):
+        for x in range(2, 30):
+            dx, dy = x - cx, y - cy
+            dist = hypot(dx, dy)
+            angle = atan2(dy, dx)
+            # Subtle organic rim undulation keeps the circular pad natural.
+            max_r = 12.6 + 0.55 * sin(5.0 * angle + 0.7) + 0.35 * cos(3.0 * angle)
+            if dist > max_r:
+                continue
+            # Signed angular distance to the V-shaped cleft with softly rounded mouth lobes.
+            diff = (angle - notch_angle + pi) % tau - pi
+            r_frac = dist / max_r
+            notch_half = 0.07 + 0.25 * (r_frac ** 1.15)
+            if dist > 1.4 and abs(diff) < notch_half:
+                continue
+            # Gently round the two outer corners where the cleft opens onto the rim.
+            if r_frac > 0.86 and abs(diff) < notch_half + 0.12 * ((r_frac - 0.86) / 0.14):
+                continue
+
+            # Gentle directional sunlight plus darkened curled rim and cleft walls.
+            sun = round(-9 * (dx / max_r) - 11 * (dy / max_r))
+            rim = -26 if dist > max_r - 1.5 else (-10 if dist > max_r - 2.6 else 0)
+            cleft_edge = -20 if (dist > 1.8 and abs(diff) < notch_half + 0.14) else 0
+
+            # Bright radiating palmate veins fan outward from the central petiole hub.
+            vein_lit = 0
+            if 1.6 <= dist <= max_r - 2.0:
+                for va in vein_angles:
+                    vdiff = abs((angle - va + pi) % tau - pi)
+                    if vdiff * dist < 0.62:
+                        vein_lit = max(vein_lit, 24)
+                    elif vdiff * dist < 1.35:
+                        vein_lit = min(vein_lit, -6)
+
+            # Central petiole dimple surrounded by a pale radiating hub.
+            hub = -20 if dist < 1.3 else (22 if dist < 2.6 else 0)
+            tone = sun + rim + cleft_edge + vein_lit + hub + rng.randint(-5, 5)
+            paint_pixel(rows, x, y, shift(PLANT_TINT_BASE, tone))
+    return rows
+
+
 TWO_BLOCK_BUILDERS = {
     "grass_double": _grass_double_canvas,
     "fern_large": _fern_large_canvas,
     "flower_lupine": _flower_lupine_canvas,
+    "grass_savanna": _grass_savanna_canvas,
+    "reed": _reed_canvas,
+    "cattail": _cattail_canvas,
 }
 
 
@@ -1547,6 +2885,52 @@ GENERATORS = {
     "flower_cornflower": flower_cornflower,
     "flower_daisy": flower_daisy,
     "flower_heather": flower_heather,
+    # Additional planks for existing and new biome woods.
+    "planks_birch": wood_planks,
+    "planks_pine": wood_planks,
+    "planks_spruce": wood_planks,
+    "planks_acacia": wood_planks,
+    "planks_jungle": wood_planks,
+    "planks_willow": wood_planks,
+    "planks_mangrove": wood_planks,
+    # Five new biome logs and species-shaped tinted leaves.
+    "log_spruce_top": lambda name, rng: log_top(*BIOME_WOODS["spruce"], rng),
+    "log_spruce_side": biome_log_side,
+    "leaves_spruce": leaves_spruce,
+    "log_acacia_top": lambda name, rng: log_top(*BIOME_WOODS["acacia"], rng),
+    "log_acacia_side": biome_log_side,
+    "leaves_acacia": leaves_acacia,
+    "log_jungle_top": lambda name, rng: log_top(*BIOME_WOODS["jungle"], rng),
+    "log_jungle_side": biome_log_side,
+    "leaves_jungle": leaves_jungle,
+    "log_willow_top": lambda name, rng: log_top(*BIOME_WOODS["willow"], rng),
+    "log_willow_side": biome_log_side,
+    "leaves_willow": leaves_willow,
+    "log_mangrove_top": lambda name, rng: log_top(*BIOME_WOODS["mangrove"], rng),
+    "log_mangrove_side": biome_log_side,
+    "leaves_mangrove": leaves_mangrove,
+    # New biome ground layers (untinted).
+    "soil_tundra_top": soil_tundra_top,
+    "soil_tundra_side": soil_tundra_side,
+    "podzol_top": podzol_top,
+    "podzol_side": podzol_side,
+    "sand_red": sand_red,
+    "mud": mud,
+    "peat": peat,
+    # New single-block cross plants and hanging vine.
+    "shrub_dwarf": shrub_dwarf,
+    "cottongrass": cottongrass,
+    "lichen": lichen,
+    "bunchgrass": bunchgrass,
+    "sagebrush": sagebrush,
+    "dead_bush": dead_bush,
+    "vine": vine,
+    "flower_orchid": flower_orchid,
+    # Cactus faces and floating lily pad.
+    "cactus_side": cactus_side,
+    "cactus_top": cactus_top,
+    "cactus_bottom": cactus_bottom,
+    "lily_pad": lily_pad,
 }
 
 

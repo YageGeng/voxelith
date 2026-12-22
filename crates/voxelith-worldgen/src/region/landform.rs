@@ -1,6 +1,7 @@
 use std::{borrow::Cow, collections::HashMap};
 
 use glam::{DVec2, IVec2};
+use typed_builder::TypedBuilder;
 
 use super::{Grid, RegionFields};
 use crate::{Landform, WorldSeed};
@@ -136,8 +137,10 @@ impl RegionFields {
 }
 
 /// A density profile whose breakpoints preserve each contributing curve.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, TypedBuilder)]
 pub(crate) struct BlendedLandform<'a> {
+    // Preserve the strongest contributor without quantizing the density blend.
+    pub dominant: u8,
     pub octaves: [f32; Landform::OCTAVES],
     pub thresholds: [f32; Landform::OCTAVES],
     pub keys: Cow<'a, [(f32, f32)]>,
@@ -149,20 +152,31 @@ impl<'a> BlendedLandform<'a> {
         forms: &'a [Landform],
         weights: impl Iterator<Item = f32> + Clone,
     ) -> Self {
-        let active = forms.iter().zip(weights).filter(|(_, w)| *w > 0.0);
-        let mut result = Self {
-            octaves: [0.0; Landform::OCTAVES],
-            thresholds: [0.0; Landform::OCTAVES],
-            keys: Cow::Owned(Vec::new()),
-        };
-        for (form, weight) in active.clone() {
+        // Enumerate before filtering to keep the same indices as landforms.json.
+        let active = forms
+            .iter()
+            .enumerate()
+            .zip(weights)
+            .filter(|(_, w)| *w > 0.0);
+        let mut result = Self::builder()
+            .dominant(0)
+            .octaves([0.0; Landform::OCTAVES])
+            .thresholds([0.0; Landform::OCTAVES])
+            .keys(Cow::Owned(Vec::new()))
+            .build();
+        let mut largest = 0.0;
+        for ((index, form), weight) in active.clone() {
+            // Strict comparison breaks ties in pack order, including pure cells.
+            if weight > largest {
+                largest = weight;
+                result.dominant = index as u8;
+            }
             // Interior columns already have a complete, sorted curve.
             if weight >= 1.0 {
-                return Self {
-                    octaves: form.octaves,
-                    thresholds: form.thresholds,
-                    keys: Cow::Borrowed(&form.y_keys),
-                };
+                result.octaves = form.octaves;
+                result.thresholds = form.thresholds;
+                result.keys = Cow::Borrowed(&form.y_keys);
+                return result;
             }
             for (sum, value) in result.octaves.iter_mut().zip(form.octaves) {
                 *sum += weight * value;
@@ -183,7 +197,7 @@ impl<'a> BlendedLandform<'a> {
             .to_mut()
             .sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         result.keys.to_mut().dedup_by_key(|k| k.0);
-        for (form, weight) in active {
+        for ((_, form), weight) in active {
             let mut cursor = 0;
             for (y, value) in result.keys.to_mut() {
                 *value +=
@@ -252,9 +266,15 @@ mod tests {
         b.octaves = [0.5; Landform::OCTAVES];
         b.thresholds = [0.25; Landform::OCTAVES];
         let forms = [a, b];
+        // The fast path must retain the pack index after filtering zero weights.
+        let second = BlendedLandform::blend(&forms, [0., 1.].into_iter());
+        assert_eq!(second.dominant, 1);
+        let tied = BlendedLandform::blend(&forms, [0.5, 0.5].into_iter());
+        assert_eq!(tied.dominant, 0);
         let pure = BlendedLandform::blend(&forms, [1., 0.].into_iter());
         assert!(matches!(pure.keys, Cow::Borrowed(_)));
         let mixed = BlendedLandform::blend(&forms, [0.25, 0.75].into_iter());
+        assert_eq!(mixed.dominant, 1);
         assert_eq!(mixed.keys.len(), 4);
         assert!((mixed.key(-0.1, &mut 0) - 1.0).abs() < 1e-6);
         assert!((mixed.key(0.25, &mut 0) - 0.75).abs() < 1e-6);

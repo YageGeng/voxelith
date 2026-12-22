@@ -235,12 +235,16 @@ mod tests {
             .build();
         let profile = Profile::new(
             climate,
-            BlendedLandform {
-                octaves: [1.0; Landform::OCTAVES],
-                thresholds: [0.0; Landform::OCTAVES],
-                keys: vec![(0.0, 1.0), (0.5, 0.8), (0.75, 0.0), (1.0, 0.0)]
-                    .into(),
-            },
+            // This analytic density has a single contributing landform.
+            BlendedLandform::builder()
+                .dominant(0)
+                .octaves([1.0; Landform::OCTAVES])
+                .thresholds([0.0; Landform::OCTAVES])
+                .keys(
+                    vec![(0.0, 1.0), (0.5, 0.8), (0.75, 0.0), (1.0, 0.0)]
+                        .into(),
+                )
+                .build(),
         );
         for z in 0..32 {
             for x in 0..32 {

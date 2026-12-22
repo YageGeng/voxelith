@@ -120,6 +120,9 @@ pub struct ValidatedBoxes {
     covered: u8,
     no_collision: u8,
     full: bool,
+    // Only a non-solid box with a declared fluid support follows the waterline.
+    #[builder(default)]
+    pub(crate) floating: bool,
 }
 
 impl TryFrom<ShapeData> for ShapeFile {
@@ -227,6 +230,18 @@ impl BlockShape {
     pub const MAX_BOXES: usize = 8;
     /// Exposed fluid geometry and eye immersion share this height.
     pub const FLUID_SURFACE: f32 = 14.0 / 16.0;
+
+    /// Lower floating geometry only over liquid, keeping its normal height on ice.
+    pub fn fluid_offset(&self, liquid_below: impl FnOnce() -> bool) -> f32 {
+        // Avoid a neighbour lookup for the overwhelmingly common fixed shapes.
+        if matches!(self, Self::Boxes(parts) if parts.floating)
+            && liquid_below()
+        {
+            Self::FLUID_SURFACE - 1.
+        } else {
+            0.
+        }
+    }
 
     /// Identify crossed planes independently of the size of their selection box.
     pub const fn is_cross(&self) -> bool {

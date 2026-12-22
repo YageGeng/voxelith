@@ -133,15 +133,21 @@ mod tests {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
         let registry = Content::load(root).unwrap().blocks;
         let mut config = crate::WorldGenConfig::load(root, &registry).unwrap();
-        // Force double grass on the first dry site regardless of local fertility.
-        let plants = &mut config.vegetation;
-        plants.flowers.clear();
-        plants.cover.rain = vec![(0., 1.)].try_into().unwrap();
-        plants.cover.forest_penalty = 0.;
-        plants.ferns.share = vec![(0., 0.)].try_into().unwrap();
-        plants.grass.retain(|(plant, _)| plant.upper.is_some());
-        plants.grass[0].1 = vec![(0., 1.)].try_into().unwrap();
-        let grass = plants.grass[0].0;
+        // Isolate the fallback grassland so no specific community can win first.
+        let mut meadow = config.vegetation.communities.last().unwrap().clone();
+        meadow.flowers = Box::default();
+        meadow.cover.rain = vec![(0., 1.)].try_into().unwrap();
+        meadow.cover.forest_penalty = 0.;
+        meadow.understory = None;
+        let mut grass = meadow
+            .plants
+            .into_iter()
+            .find(|p| p.upper.is_some())
+            .unwrap();
+        grass.weight = crate::config::Weight::Constant(1.);
+        let pair = [grass.block, grass.upper.unwrap()];
+        meadow.plants = Box::new([grass]);
+        config.vegetation.communities = Box::new([meadow]);
         let world = Generator::new(7, WorldBorder::DEFAULT_RADIUS, config);
         let ground = IVec3::Y * world.surface_height(0, 0);
         let origin = world.generate_column(IVec2::ZERO);
@@ -149,7 +155,7 @@ mod tests {
             let pos = BlockPos(ground + IVec3::Y * dy);
             origin[pos.chunk().0.y.cast_unsigned() as usize].get(pos.local())
         });
-        assert_eq!(body, [grass.block, grass.upper.unwrap()]);
+        assert_eq!(body, pair);
         assert_eq!(
             world.spawn_at(ground),
             Some(ground.as_dvec3() + DVec3::new(0.5, 1., 0.5))
@@ -175,7 +181,8 @@ mod tests {
         let radius = WorldBorder::DEFAULT_RADIUS;
         let (decorated, spawn) =
             search(Generator::new(7, radius, config.clone()));
-        config.vegetation.ground.clear();
+        // Empty the entire list so the reference has no community cover.
+        config.vegetation.communities = Box::default();
         let (bare, reference) = search(Generator::new(7, radius, config));
         assert_eq!(bare, 1);
         assert!(

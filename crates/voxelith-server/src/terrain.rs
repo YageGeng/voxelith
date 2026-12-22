@@ -29,6 +29,27 @@ impl TerrainWriter<'_, '_> {
         self.chunks.cell(pos)
     }
 
+    /// Leave support unknown across missing layers, so only placement must wait.
+    pub(crate) fn is_attached(
+        &self,
+        pos: BlockPos,
+        block: BlockId,
+    ) -> Option<bool> {
+        let blocks = &self.registry.0.blocks;
+        let def = blocks.def(block)?;
+        // A paired upper half always depends on its lower half. Otherwise a
+        // hanging block needs only its ceiling, even at the bottom of the world.
+        let (below, above) = match def.support {
+            None => return Some(true),
+            Some(_) if def.hangs() => (
+                BlockId::AIR.into(),
+                Some(self.block(BlockPos(pos.0 + IVec3::Y))?),
+            ),
+            Some(_) => (self.cell(BlockPos(pos.0 - IVec3::Y))?, None),
+        };
+        Some(blocks.is_attached(block, below, above))
+    }
+
     /// Serve callers outside the schedule through the same path as player edits.
     pub(crate) fn set(
         In((pos, block)): In<(BlockPos, BlockId)>,
@@ -102,11 +123,18 @@ impl TerrainWriter<'_, '_> {
                 self.write(below, cell.block);
             }
         }
-        self.settle_above(pos);
+        // Player edits and seasonal batches must visit the same neighbors.
+        self.settle_neighbors(pos);
     }
 
-    /// Check attachments against the live cell after an edit or seasonal change.
-    pub(crate) fn settle_above(&mut self, pos: BlockPos) {
+    /// Recheck both sides after publication, including recursive detachment writes.
+    pub(crate) fn settle_neighbors(&mut self, pos: BlockPos) {
+        self.settle_above(pos);
+        self.settle_below(pos);
+    }
+
+    /// Check the visible and buried attachments above a changed cell.
+    fn settle_above(&mut self, pos: BlockPos) {
         let above = BlockPos(pos.0 + IVec3::Y);
         let Some(cell) = self.cell(above) else {
             return;
@@ -116,26 +144,35 @@ impl TerrainWriter<'_, '_> {
         if cell.block == BlockId::AIR && cell.buried.is_none() {
             return;
         }
-        let registry = Res::clone(&self.registry);
-        let blocks = &registry.0.blocks;
-        // Keep both kinds of attachment until the layer below is known.
-        let below = self.cell(pos);
-        let supported =
-            |id| below.is_none_or(|cell| blocks.supports_above(cell, id));
         // Snow itself needs no attachment. Rewriting it drops only the hidden
         // plant and continues settlement through any exposed upper half.
         if let Some(plant) = cell.buried
-            && !supported(plant)
+            && self.is_attached(above, plant) == Some(false)
         {
             self.write(above, cell.block);
             return;
         }
-        // A plant's upper half needs its own lower half, even under snow.
-        if let Some(def) = blocks.def(cell.block)
-            && def.needs_support
-            && !supported(cell.block)
+        // Cutting a vine below this cell must not sever its link to the canopy.
+        let registry = Res::clone(&self.registry);
+        if let Some(def) = registry.0.blocks.def(cell.block)
+            && def.support.is_some()
+            && !def.hangs()
+            && self.is_attached(above, cell.block) == Some(false)
         {
             self.detach(above, def);
+        }
+    }
+
+    /// Release a hanging neighbor and let its removal settle the rest of the chain.
+    fn settle_below(&mut self, pos: BlockPos) {
+        let below = BlockPos(pos.0 - IVec3::Y);
+        let registry = Res::clone(&self.registry);
+        if let Some(block) = self.block(below)
+            && let Some(def) = registry.0.blocks.def(block)
+            && def.hangs()
+            && self.is_attached(below, block) == Some(false)
+        {
+            self.detach(below, def);
         }
     }
 

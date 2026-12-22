@@ -9,7 +9,8 @@ pub(crate) struct PositionSeed(u64);
 
 impl PositionSeed {
     /// Mix the channel last so the optimized draw preserves every old hash bit.
-    fn hash(&self, channel: u32) -> u64 {
+    // Inclusive stack heights also reuse this prefix without a second mix.
+    pub(crate) fn hash(&self, channel: u32) -> u64 {
         voxelith_core::SplitMix64(self.0 ^ u64::from(channel)).draw()
     }
 
@@ -49,6 +50,10 @@ impl WorldSeed {
     pub(crate) const FLOWER_PATCH: u32 = 1 << 20;
     /// Reserve 65,536 patch channels before density draws in the same list order.
     pub(crate) const FLOWER_DRAW: u32 = Self::FLOWER_PATCH + (1 << 16);
+    /// Test every climate gate at this cell against the same uniform draw.
+    pub(crate) const COMMUNITY_DRAW: u32 = u32::MAX - 13;
+    /// Keep plant height independent of the cover and species draws.
+    pub(crate) const VEGETATION_STACK: u32 = u32::MAX - 12;
     /// Decide whether forest cover selects ferns instead of grass.
     pub(crate) const FERN_DRAW: u32 = u32::MAX - 11;
     /// Pick a species by weight within the selected fern or grass palette.
@@ -68,6 +73,19 @@ impl WorldSeed {
     pub(crate) const SCATTER_JITTER: [u32; 2] = [u32::MAX - 2, u32::MAX - 1];
     /// Share one draw between mutually exclusive loose items.
     pub(crate) const SCATTER_DRAW: u32 = u32::MAX;
+
+    /// Keep the wetland footprint independent of the tree and flower palettes.
+    pub(crate) const POOL_PATCH: u32 = 1 << 22;
+    /// Use a second continuous field for the one- and two-block pool beds.
+    pub(crate) const POOL_DEPTH: u32 = Self::POOL_PATCH + 1;
+
+    // Tree details use a separate range so new shapes never move existing sites.
+    pub(crate) const TREE_DIRECTION: u32 = 1 << 21;
+    pub(crate) const TREE_BEND: u32 = Self::TREE_DIRECTION + 1;
+    pub(crate) const TREE_STRAND: u32 = Self::TREE_DIRECTION + 2;
+    pub(crate) const TREE_VINE: u32 = Self::TREE_DIRECTION + 3;
+    pub(crate) const TREE_VINE_LENGTH: u32 = Self::TREE_DIRECTION + 4;
+    pub(crate) const TREE_ROOTS: u32 = Self::TREE_DIRECTION + 5;
 
     /// Draw a block ID or index in pack order, retaining the last for rounding ties.
     pub(crate) fn weighted_pick<T>(
@@ -203,6 +221,8 @@ mod tests {
             Seed::TEMPERATURE,
             Seed::RAINFALL,
             Seed::FOREST,
+            Seed::COMMUNITY_DRAW,
+            Seed::VEGETATION_STACK,
             Seed::FERN_DRAW,
             Seed::VEGETATION_PICK,
             Seed::VEGETATION_COVER,

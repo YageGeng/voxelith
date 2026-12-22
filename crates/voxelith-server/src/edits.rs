@@ -1,7 +1,7 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockDef, BlockId, BlockPos, Content, GameMode, ItemId, WorldBorder,
+    BlockId, BlockPos, Content, GameMode, ItemId, WorldBorder,
 };
 use voxelith_protocol::{PlaceBlock, PlayerPose};
 
@@ -147,20 +147,13 @@ impl Edits<'_, '_> {
             .and_then(|stack| self.content().items.def(stack.item))
             .and_then(|def| def.block)
             .ok_or("no block in placement slot")?;
-        // Check attachments before charging the slot. Ordinary blocks still displace water.
-        if blocks.def(block).is_some_and(|def| def.needs_support) {
-            let below = BlockPos(pos.0 - IVec3::Y);
-            if blocks.def(current).is_some_and(|def| def.fluid)
-                || !self
-                    .terrain
-                    .block(below)
-                    .and_then(|id| blocks.def(id))
-                    .is_some_and(BlockDef::supports)
-            {
-                return Err(
-                    "attachment requires dry space and a full solid top",
-                );
-            }
+        // Verify the required neighbor before charging the slot. Only ordinary
+        // blocks may displace water; a pad occupies dry space on top of it.
+        if blocks.def(block).is_some_and(|def| def.support.is_some())
+            && (blocks.def(current).is_some_and(|def| def.fluid)
+                || self.terrain.is_attached(pos, block) != Some(true))
+        {
+            return Err("attachment requires dry space and valid support");
         }
         // Test only the proposed geometry so feet may touch a slab top.
         if self.players.iter().any(|(pose, _)| {

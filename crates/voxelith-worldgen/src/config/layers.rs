@@ -4,7 +4,7 @@ use serde::Deserialize;
 use typed_builder::TypedBuilder;
 use voxelith_core::BlockId;
 
-use super::{ConfigFile, WorldGenError};
+use super::{ConfigFile, Landform, WorldGenError};
 
 /// Keep the allowed surfaces explicit so a custom beach or lakebed need not accept items.
 #[derive(Debug, Clone, Deserialize)]
@@ -12,15 +12,29 @@ use super::{ConfigFile, WorldGenError};
 pub(crate) struct Scatter<T> {
     pub stones: T,
     pub sticks: T,
-    pub ground: Vec<T>,
+    // All ground lists are immutable after code resolution.
+    pub ground: Box<[T]>,
 }
 
 /// Only the unripe bush belongs to terrain generation. Ripening is seasonal.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Forage<T> {
     pub blueberry: T,
     pub bolete: T,
+    // Packs without a whitelist inherit their grass surfaces.
+    #[serde(default)]
+    pub ground: Box<[T]>,
+}
+
+/// Replace the saltwater bed only within the pack's climate and depth limits.
+#[derive(Debug, Clone, Copy, Deserialize, TypedBuilder)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Shallows<T> {
+    pub block: T,
+    pub min_temp: f32,
+    pub min_rain: f32,
+    pub max_depth: i32,
 }
 
 #[derive(Debug, Clone, TypedBuilder)]
@@ -36,6 +50,9 @@ pub(crate) struct BlockLayers {
     pub beach: BlockId,
     pub lakebed: BlockId,
     pub oceanbed: BlockId,
+    // Existing packs keep their beach and oceanbed at every depth.
+    #[builder(default)]
+    pub shallows: Option<Shallows<BlockId>>,
     pub ice: BlockId,
     // Seasonal ice and snow are overlays, independent of permanent glacier ice.
     pub lake_ice: BlockId,
@@ -60,7 +77,7 @@ pub(crate) enum LayerBlock {
     ByFertility(Vec<(f32, BlockId)>),
 }
 
-#[derive(Debug, Copy, Clone, TypedBuilder)]
+#[derive(Debug, Clone, TypedBuilder)]
 pub(crate) struct LayerGate {
     #[builder(default = f32::NEG_INFINITY)]
     pub min_temp: f32,
@@ -70,6 +87,11 @@ pub(crate) struct LayerGate {
     pub min_rain: f32,
     #[builder(default = f32::INFINITY)]
     pub max_rain: f32,
+    #[builder(default = f32::NEG_INFINITY)]
+    pub min_forest: f32,
+    // An empty whitelist admits every dominant landform.
+    #[builder(default)]
+    pub landforms: Box<[u8]>,
     #[builder(default = f32::NEG_INFINITY)]
     pub min_fertility: f32,
     #[builder(default = f32::INFINITY)]
@@ -93,6 +115,8 @@ struct LayersFile {
     beach: String,
     lakebed: String,
     oceanbed: String,
+    #[builder(default)]
+    shallows: Option<Shallows<String>>,
     ice: String,
     lake_ice: String,
     snow_layers: [String; crate::EnvironmentModel::MAX_SNOW_LAYERS as usize],
@@ -113,6 +137,11 @@ struct LayerRule {
     min_rain: Option<f32>,
     #[builder(default)]
     max_rain: Option<f32>,
+    #[builder(default)]
+    min_forest: Option<f32>,
+    #[serde(default)]
+    #[builder(default)]
+    landforms: Vec<String>,
     #[builder(default)]
     min_fertility: Option<f32>,
     #[builder(default)]
@@ -135,24 +164,48 @@ struct FertilityRule {
     block: String,
 }
 
-impl TryFrom<&LayerRule> for LayerGate {
-    type Error = &'static str;
+impl TryFrom<(&LayerRule, &[Landform])> for LayerGate {
+    type Error = String;
 
-    /// Reject reversed bounds and out-of-domain thresholds before applying defaults.
-    fn try_from(rule: &LayerRule) -> Result<Self, Self::Error> {
+    /// Validate thresholds and resolve each code once, preserving its JSON index.
+    fn try_from(
+        (rule, forms): (&LayerRule, &[Landform]),
+    ) -> Result<Self, Self::Error> {
+        let landforms = rule
+            .landforms
+            .iter()
+            .enumerate()
+            .map(|(i, code)| {
+                // The landform loader guarantees all pack indices fit in a byte.
+                forms
+                    .iter()
+                    .position(|form| form.code == *code)
+                    .map(|index| index as u8)
+                    .ok_or_else(|| {
+                        format!("landforms[{i}]: unknown landform {code}")
+                    })
+            })
+            .collect::<Result<_, _>>()?;
+        if rule.min_forest.is_some_and(|v| !(0.0..=1.0).contains(&v)) {
+            return Err("min_forest must be in 0..=1".into());
+        }
         let defaults = LayerGate::builder().build();
         let gate = LayerGate::builder()
             .min_temp(rule.min_temp.unwrap_or(defaults.min_temp))
             .max_temp(rule.max_temp.unwrap_or(defaults.max_temp))
             .min_rain(rule.min_rain.unwrap_or(defaults.min_rain))
             .max_rain(rule.max_rain.unwrap_or(defaults.max_rain))
+            .min_forest(rule.min_forest.unwrap_or(defaults.min_forest))
+            .landforms(landforms)
             .min_fertility(rule.min_fertility.unwrap_or(defaults.min_fertility))
             .max_fertility(rule.max_fertility.unwrap_or(defaults.max_fertility))
             .min_y(rule.min_y.unwrap_or(defaults.min_y))
             .max_y(rule.max_y.unwrap_or(defaults.max_y))
             .build();
         if gate.min_temp > gate.max_temp || gate.min_y > gate.max_y {
-            return Err("min_temp/max_temp and min_y/max_y must be ordered");
+            return Err(
+                "min_temp/max_temp and min_y/max_y must be ordered".into()
+            );
         }
         if gate.min_rain > gate.max_rain
             || gate.min_fertility > gate.max_fertility
@@ -167,7 +220,7 @@ impl TryFrom<&LayerRule> for LayerGate {
             .any(|v| !(0.0..=1.0).contains(&v))
         {
             return Err(
-                "rain and fertility limits must be ordered within 0..=1",
+                "rain and fertility limits must be ordered within 0..=1".into(),
             );
         }
         Ok(gate)
@@ -176,13 +229,16 @@ impl TryFrom<&LayerRule> for LayerGate {
 
 impl ConfigFile<'_> {
     /// Keep layer priority in file order and resolve both sides of each grass mapping.
-    pub(super) fn layers(&self) -> Result<BlockLayers, WorldGenError> {
+    pub(super) fn layers(
+        &self,
+        forms: &[Landform],
+    ) -> Result<BlockLayers, WorldGenError> {
         let data: LayersFile = self.read()?;
         let layers = data
             .layers
             .into_iter()
             .enumerate()
-            .map(|(i, rule)| self.layer(i, rule))
+            .map(|(i, rule)| self.layer(i, rule, forms))
             .collect::<Result<Vec<_>, _>>()?;
         let mut grass = HashMap::with_capacity(data.grass.len());
         for (soil, surface) in data.grass {
@@ -206,14 +262,7 @@ impl ConfigFile<'_> {
             Some(rule) => Some(Scatter {
                 stones: self.block(&rule.stones, "scatter.stones")?,
                 sticks: self.block(&rule.sticks, "scatter.sticks")?,
-                ground: rule
-                    .ground
-                    .iter()
-                    .enumerate()
-                    .map(|(i, code)| {
-                        self.block(code, &format!("scatter.ground[{i}]"))
-                    })
-                    .collect::<Result<_, _>>()?,
+                ground: self.ground_blocks(&rule.ground, "scatter.ground")?,
             }),
             None => None,
         };
@@ -222,6 +271,12 @@ impl ConfigFile<'_> {
             Some(rule) => Some(Forage {
                 blueberry: self.block(&rule.blueberry, "forage.blueberry")?,
                 bolete: self.block(&rule.bolete, "forage.bolete")?,
+                // Preserve the old grass-only fallback for packs without explicit soils.
+                ground: if rule.ground.is_empty() {
+                    grass.values().copied().collect()
+                } else {
+                    self.ground_blocks(&rule.ground, "forage.ground")?
+                },
             }),
             None => None,
         };
@@ -246,9 +301,34 @@ impl ConfigFile<'_> {
             .beach(self.block(&data.beach, "beach")?)
             .lakebed(self.block(&data.lakebed, "lakebed")?)
             .oceanbed(self.block(&data.oceanbed, "oceanbed")?)
+            .shallows(
+                data.shallows.map(|rule| self.shallows(rule)).transpose()?,
+            )
             .ice(self.block(&data.ice, "ice")?)
             .fresh_water(self.block(&data.fresh_water, "fresh_water")?)
             .salt_water(self.block(&data.salt_water, "salt_water")?)
+            .build())
+    }
+
+    /// Reject unusable shallow-water limits and resolve the alternative bed material.
+    fn shallows(
+        &self,
+        rule: Shallows<String>,
+    ) -> Result<Shallows<BlockId>, WorldGenError> {
+        if !rule.min_temp.is_finite() {
+            return Err(self.invalid("shallows.min_temp must be finite"));
+        }
+        if !(0.0..=1.0).contains(&rule.min_rain) {
+            return Err(self.invalid("shallows.min_rain must be in 0..=1"));
+        }
+        if rule.max_depth <= 0 {
+            return Err(self.invalid("shallows.max_depth must be positive"));
+        }
+        Ok(Shallows::builder()
+            .block(self.block(&rule.block, "shallows.block")?)
+            .min_temp(rule.min_temp)
+            .min_rain(rule.min_rain)
+            .max_depth(rule.max_depth)
             .build())
     }
 
@@ -257,6 +337,7 @@ impl ConfigFile<'_> {
         &self,
         i: usize,
         rule: LayerRule,
+        forms: &[Landform],
     ) -> Result<BlockLayer, WorldGenError> {
         let invalid = |reason: &str| {
             self.invalid(format!("layers[{i}] ({}): {reason}", rule.name))
@@ -264,7 +345,10 @@ impl ConfigFile<'_> {
         if rule.thickness == 0 {
             return Err(invalid("thickness must be positive"));
         }
-        let gate = LayerGate::try_from(&rule).map_err(invalid)?;
+        // Keep nested field paths contiguous even when a layer has a display name.
+        let gate = LayerGate::try_from((&rule, forms)).map_err(|reason| {
+            self.invalid(format!("layers[{i}].{reason} ({})", rule.name))
+        })?;
         let block = match (rule.block, rule.by_fertility) {
             // Report the original JSON position before fertility tiers are sorted.
             (Some(code), None) => LayerBlock::Single(
