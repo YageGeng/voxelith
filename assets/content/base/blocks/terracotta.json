@@ -1,0 +1,9 @@
+{
+  "code": "terracotta",
+  "hardness": 1.5,
+  "tool": "pickaxe",
+  "tier": 0,
+  "drops": [{"item": "terracotta", "count": [1, 1], "chance": 1.0}],
+  "solid": true,
+  "textures": {"all": "block/terracotta"}
+}

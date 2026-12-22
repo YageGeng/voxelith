@@ -13,7 +13,7 @@ use image::{Rgba, RgbaImage};
 use voxelith_core::{BlockRegistry, Content, RenderLayer, TextureRef};
 use voxelith_mesh::{MeshBlock, MeshOverlay, UvRect};
 
-/// Blended geometry shares a sheet, independent of opaque and masked geometry.
+/// Water and glass share one atlas, while opaque and cutout tiles use the other.
 #[derive(Default)]
 pub struct Atlas {
     terrain: Sources,
@@ -83,7 +83,7 @@ impl From<&BlockRegistry> for Atlas {
     fn from(registry: &BlockRegistry) -> Self {
         let mut atlas = Self::default();
         for (_, def) in registry.iter().skip(1) {
-            let sources = if def.render.blended() {
+            let sources = if def.render.uses_translucent_atlas() {
                 &mut atlas.translucent
             } else {
                 &mut atlas.terrain
@@ -98,7 +98,7 @@ impl From<&BlockRegistry> for Atlas {
                 source.cutout |= def.render == RenderLayer::Cutout;
                 source.frames = source.frames.max(texture.frames());
             }
-            // Overlays always render in the masked pass, even on blended bases.
+            // Overlays always use the cutout atlas, including frames on glass.
             if let Some(o) = &def.overlay {
                 atlas.terrain.0.entry(o.texture.clone()).or_default().cutout =
                     true;
@@ -198,13 +198,13 @@ impl Atlas {
     /// Pack both sheets with the same animation and filtering rules.
     pub fn pack(self) -> Result<PackedAtlas, String> {
         let (terrain, base) = self.terrain.pack()?;
-        let (translucent, blended) = self.translucent.pack()?;
+        let (translucent, translucent_sheet) = self.translucent.pack()?;
         Ok(PackedAtlas {
             terrain,
             translucent,
             layout: AtlasLayout {
                 terrain: base,
-                translucent: blended,
+                translucent: translucent_sheet,
             },
         })
     }
@@ -372,9 +372,9 @@ impl AtlasLayout {
         1. / self.sheet(layer).grid.rows as f32
     }
 
-    /// Keep water and ordinary blended blocks on the same sheet.
+    /// Keep glass filters and water on one sheet despite their distinct materials.
     fn sheet(&self, layer: RenderLayer) -> &Sheet {
-        if layer.blended() {
+        if layer.uses_translucent_atlas() {
             &self.translucent
         } else {
             &self.terrain
@@ -387,7 +387,7 @@ impl AtlasLayout {
         let mut blocks = Vec::with_capacity(registry.len());
         blocks.push(None);
         for (_, def) in registry.iter().skip(1) {
-            // Resolve both layers against the same slots after ID negotiation.
+            // Frames always use cutout slots, even when their panes use the other sheet.
             let overlay = def.overlay.as_ref().map(|o| MeshOverlay {
                 faces: o.faces,
                 uv: self.uv(&o.texture),

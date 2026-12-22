@@ -30,7 +30,7 @@ pub struct TerrainLight {
     // A stable shared binding avoids re-specializing every mesh on flicker ticks.
     #[storage(100, read_only)]
     lightmap: Handle<ShaderBuffer>,
-    // Store stride and animation rate together to align the binding.
+    // Keep frame stride and rate aligned. The blend mode selects the shader path.
     #[uniform(101)]
     animation: Vec4,
     // Match the dome binding so both shaders can import the same storage declaration.
@@ -51,33 +51,31 @@ impl MaterialExtension for TerrainLight {
             .into()
     }
 
-    /// Bind the two light channels, shade and frame count at the old UV_1 location.
+    /// Apply the terrain layout after Bevy has specialized the base material.
     fn specialize(
         _: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         layout: &MeshVertexBufferLayoutRef,
         _: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        descriptor.vertex.buffers = vec![layout.0.get_layout(&[
-            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
-            Mesh::ATTRIBUTE_UV_0.at_shader_location(2),
-            Terrain::LIGHT.at_shader_location(3),
-            Mesh::ATTRIBUTE_COLOR.at_shader_location(5),
-        ])?];
-        Ok(())
+        Terrain::configure_pipeline(descriptor, layout)
     }
 }
 
-/// Blended blocks and fluids use the same double-sided material.
+/// Each layer owns its blend state even when two layers share an atlas.
 #[derive(Resource)]
 pub struct Terrain {
-    materials: [Handle<TerrainMaterial>; 3],
+    materials: [Handle<TerrainMaterial>; RenderLayer::ALL.len()],
     lightmap: Handle<ShaderBuffer>,
     // Retain dimensions alongside the GPU handles for UI crops after image upload.
     atlases: [(Handle<Image>, Vec2); 2],
 }
 
 impl Terrain {
+    // Sort glass after water even at opposite ends of the view. This must
+    // exceed the farthest visible terrain distance (~820 blocks at 16 chunks).
+    const GLASS_SORT_BIAS: f32 = 1000.;
+
     pub(crate) const LIGHT: MeshVertexAttribute = MeshVertexAttribute::new(
         "TerrainLight",
         0x564f584c,
@@ -110,16 +108,16 @@ impl Terrain {
         });
         let mut materials =
             app.world_mut().resource_mut::<Assets<TerrainMaterial>>();
-        let materials = [
-            (RenderLayer::Opaque, AlphaMode::Opaque),
-            (RenderLayer::Cutout, AlphaMode::Mask(0.5)),
-            (RenderLayer::Translucent, AlphaMode::Blend),
-        ]
-        .map(|(layer, mode)| {
-            let [base, blended] = &atlases;
-            let texture = if layer.blended() { blended } else { base };
+        // Match the mesh slots so binding a layer never remaps its material.
+        let materials = RenderLayer::ALL.map(|layer| {
+            let [base, translucent] = &atlases;
+            let texture = if layer.uses_translucent_atlas() {
+                translucent
+            } else {
+                base
+            };
             materials.add(TerrainMaterial {
-                base: Self::material(&texture.0, mode),
+                base: Self::material(&texture.0, layer),
                 extension: TerrainLight {
                     lightmap: lightmap.clone(),
                     atmosphere: atmosphere.clone(),
@@ -146,8 +144,12 @@ impl Terrain {
         layer: RenderLayer,
         uv: UvRect,
     ) -> (Handle<Image>, Rect) {
-        let [base, blended] = &self.atlases;
-        let (image, size) = if layer.blended() { blended } else { base };
+        let [base, translucent] = &self.atlases;
+        let (image, size) = if layer.uses_translucent_atlas() {
+            translucent
+        } else {
+            base
+        };
         let rect = Rect {
             min: (Vec2::from(uv.min) * *size).round(),
             max: (Vec2::from(uv.max) * *size).round(),
@@ -172,15 +174,24 @@ impl Terrain {
         }
     }
 
-    /// Build one shared material, disabling culling when both sides are visible.
+    /// Filter once per glass block and keep the underside of water visible.
     fn material(
         texture: &Handle<Image>,
-        alpha_mode: AlphaMode,
+        layer: RenderLayer,
     ) -> StandardMaterial {
-        let double_sided = alpha_mode == AlphaMode::Blend;
+        // Keep blend, sidedness and transparent sort order together for each layer.
+        let (alpha_mode, double_sided, depth_bias) = match layer {
+            RenderLayer::Opaque => (AlphaMode::Opaque, false, 0.),
+            RenderLayer::Cutout => (AlphaMode::Mask(0.5), false, 0.),
+            RenderLayer::Translucent => {
+                (AlphaMode::Multiply, false, Self::GLASS_SORT_BIAS)
+            },
+            RenderLayer::Fluid => (AlphaMode::Blend, true, 0.),
+        };
         StandardMaterial {
             base_color_texture: Some(texture.clone()),
             alpha_mode,
+            depth_bias,
             unlit: true,
             // The terrain shader already blends toward the directional sky color.
             fog_enabled: false,
@@ -221,14 +232,28 @@ impl Terrain {
         entity: &mut EntityCommands<'_>,
         layer: RenderLayer,
     ) {
-        // Fluids retain separate geometry for water-surface culling.
-        let layer = if layer.blended() {
-            RenderLayer::Translucent
-        } else {
-            layer
-        };
-        let handle = self.materials.get(layer as usize).expect("atlas layer");
+        // Glass and water share an atlas but require different blend and cull modes.
+        let handle = self.materials.get(layer as usize).expect("terrain layer");
         entity.insert(MeshMaterial3d(handle.clone()));
+    }
+
+    /// Finalize depth testing and bind the packed vertex attributes uploaded by `mesh`.
+    fn configure_pipeline(
+        descriptor: &mut RenderPipelineDescriptor,
+        layout: &MeshVertexBufferLayoutRef,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        // Keep glass's sort bias out of the depth test. Its cutout frame is
+        // only 1/1024 block closer and would otherwise be tinted at a distance.
+        if let Some(depth) = &mut descriptor.depth_stencil {
+            depth.bias.constant = 0;
+        }
+        descriptor.vertex.buffers = vec![layout.0.get_layout(&[
+            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
+            Mesh::ATTRIBUTE_UV_0.at_shader_location(2),
+            Self::LIGHT.at_shader_location(3),
+            Mesh::ATTRIBUTE_COLOR.at_shader_location(5),
+        ])?];
+        Ok(())
     }
 
     /// Transfer the mesher's buffers without retaining a second CPU copy.
@@ -297,23 +322,84 @@ mod tests {
         }
     }
 
-    /// Both blended layers must show the water surface from underneath.
+    /// Only glass filters the scene after water, which must remain visible from below.
     #[test]
-    fn translucent_material_is_double_sided() {
+    fn glass_material_filters_after_water() {
         // Inspect the same installed handles used by a connected session.
         let Harness(app, _peer) = Harness::bundled(None);
         let world = app.world();
         let terrain = world.resource::<Terrain>();
         let materials = world.resource::<Assets<TerrainMaterial>>();
-        let translucent = materials
-            .get(&terrain.materials[RenderLayer::Translucent as usize])
-            .unwrap();
-        assert!(translucent.base.double_sided);
-        assert_eq!(translucent.base.cull_mode, None);
-        let opaque = materials
-            .get(&terrain.materials[RenderLayer::Opaque as usize])
-            .unwrap();
-        assert!(!opaque.base.double_sided);
-        assert_eq!(opaque.base.cull_mode, Some(Face::Back));
+        let handle = |layer: RenderLayer| &terrain.materials[layer as usize];
+        // The blend mode selects the shader path without a separate filter uniform.
+        for (layer, mode, double_sided, bias) in [
+            (RenderLayer::Opaque, AlphaMode::Opaque, false, 0.),
+            (RenderLayer::Cutout, AlphaMode::Mask(0.5), false, 0.),
+            (
+                RenderLayer::Translucent,
+                AlphaMode::Multiply,
+                false,
+                Terrain::GLASS_SORT_BIAS,
+            ),
+            (RenderLayer::Fluid, AlphaMode::Blend, true, 0.),
+        ] {
+            let material = materials.get(handle(layer)).unwrap();
+            assert_eq!(material.base.alpha_mode, mode, "{layer:?}");
+            assert_eq!(material.base.double_sided, double_sided, "{layer:?}");
+            assert_eq!(
+                material.base.cull_mode,
+                (!double_sided).then_some(Face::Back)
+            );
+            assert_eq!(material.base.depth_bias, bias, "{layer:?}");
+        }
+        // Distinct blend states must still address the same uploaded atlas.
+        let glass = handle(RenderLayer::Translucent);
+        let water = handle(RenderLayer::Fluid);
+        assert_ne!(glass, water);
+        let [_, (atlas, _)] = &terrain.atlases;
+        for handle in [glass, water] {
+            let base = &materials.get(handle).unwrap().base;
+            assert_eq!(base.base_color_texture.as_ref(), Some(atlas));
+        }
+        // The two layers share the same strip stride and frame rate.
+        assert_eq!(
+            materials.get(glass).unwrap().extension.animation,
+            materials.get(water).unwrap().extension.animation
+        );
+    }
+
+    /// Glass must sort last without pulling its fragments in front of the frame.
+    #[test]
+    fn glass_sort_bias_stays_out_of_depth_testing() {
+        use bevy::render::render_resource::{
+            CompareFunction, DepthBiasState, DepthStencilState, TextureFormat,
+        };
+
+        let glass =
+            Terrain::material(&Handle::default(), RenderLayer::Translucent);
+        // StandardMaterial copies the sort bias into the depth state before the extension runs.
+        let mut descriptor = RenderPipelineDescriptor {
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::GreaterEqual),
+                stencil: default(),
+                bias: DepthBiasState {
+                    constant: glass.depth_bias as i32,
+                    ..default()
+                },
+            }),
+            ..default()
+        };
+        let layout = Terrain::mesh(default())
+            .get_mesh_vertex_buffer_layout(&mut default());
+        Terrain::configure_pipeline(&mut descriptor, &layout).unwrap();
+        assert_eq!(descriptor.depth_stencil.unwrap().bias.constant, 0);
+        // A larger view radius must not silently invalidate the sort margin.
+        let edge = crate::Settings::MAX_VIEW_DISTANCE as f32
+            * voxelith_core::CHUNK_SIZE as f32;
+        let farthest =
+            Vec3::new(edge, voxelith_core::WORLD_HEIGHT as f32, edge);
+        assert!(glass.depth_bias > farthest.length());
     }
 }

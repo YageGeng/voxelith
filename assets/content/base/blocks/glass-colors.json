@@ -1,0 +1,15 @@
+{
+  "variants": [
+    "white", "silver", "gray", "black", "brown", "red", "orange", "yellow",
+    "lime", "green", "cyan", "sky", "blue", "purple", "magenta", "pink"
+  ],
+  "code": "glass-{variant}",
+  "hardness": 0.3,
+  "tier": 0,
+  "drops": [],
+  "solid": true,
+  "render": "translucent",
+  "overlay": {"faces": ["sides", "up", "down"], "texture": "block/glass_frame_{variant}", "tint": false},
+  "item_texture": "item/glass_{variant}",
+  "textures": {"all": "block/glass_{variant}"}
+}

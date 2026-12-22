@@ -1,0 +1,13 @@
+{
+  "variants": [
+    "white", "silver", "gray", "black", "brown", "red", "orange", "yellow",
+    "lime", "green", "cyan", "sky", "blue", "purple", "magenta", "pink"
+  ],
+  "code": "terracotta-{variant}",
+  "hardness": 1.5,
+  "tool": "pickaxe",
+  "tier": 0,
+  "drops": [{"item": "terracotta-{variant}", "count": [1, 1], "chance": 1.0}],
+  "solid": true,
+  "textures": {"all": "block/terracotta_{variant}"}
+}

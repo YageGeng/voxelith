@@ -61,7 +61,7 @@ impl Plugin for TerrainPlugin {
         let shader = load_embedded_asset!(app, "lightmap.wesl");
         app.insert_resource(LightmapShader { _handle: shader });
         embedded_asset!(app, "terrain.wesl");
-        // Fluid and translucent chunks share a single shader and material.
+        // The terrain shader handles both glass filters and alpha-blended water.
         app.add_plugins(MaterialPlugin::<TerrainMaterial>::default())
             .add_systems(Startup, Self::disable_light_clustering);
     }

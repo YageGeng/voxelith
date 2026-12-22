@@ -40,7 +40,7 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) position: vec3<f3
     return out;
 }
 
-/// Animate the atlas before alpha testing and fog toward the corresponding sky ray.
+/// Animate both atlases and select the fog target when specializing the blend mode.
 ///
 /// The material is unlit without tonemapping, so sample its texture directly instead of
 /// assembling Bevy's full PBR input for every pixel.
@@ -52,16 +52,26 @@ fn fragment(in: TerrainVaryings) -> FragmentOutput {
         uv.y += f32(frame) * animation.x;
     }
     let texel = in.color * textureSampleBias(base_color_texture, base_color_sampler, uv, view.mip_bias);
-    let color = alpha_discard(material.flags, material.alpha_cutoff, texel);
-    var shaded = shade(color, in.light);
-    // Skip the gradient for nearby surfaces and preserve water and sprite alpha.
-    let offset = in.world_position.xyz - view.world_position.xyz;
-    let radius = length(offset);
-    // The first pair holds the sun direction used by sky_color.
-    let range = dome.direction_range.zw;
-    if (radius > range.x) {
+    @if(BLEND_MULTIPLY) {
+        // The scene behind glass is already lit and fogged. Fade the multiplier
+        // toward white and use unit alpha to leave only the colour product.
+        let radius = distance(in.world_position.xyz, view.world_position.xyz);
+        let range = dome.direction_range.zw;
         let fog = saturate((radius - range.x) / (range.y - range.x));
-        shaded = vec4(mix(shaded.rgb, sky_color(offset / radius), fog), shaded.a);
+        return FragmentOutput(vec4(mix(texel.rgb, vec3(1.0), fog), 1.0));
     }
-    return FragmentOutput(shaded);
+    @else {
+        let color = alpha_discard(material.flags, material.alpha_cutoff, texel);
+        var shaded = shade(color, in.light);
+        // Discard masked texels before computing distance and skip the gradient up close.
+        let offset = in.world_position.xyz - view.world_position.xyz;
+        let radius = length(offset);
+        // The first pair holds the sun direction used by sky_color.
+        let range = dome.direction_range.zw;
+        if (radius > range.x) {
+            let fog = saturate((radius - range.x) / (range.y - range.x));
+            shaded = vec4(mix(shaded.rgb, sky_color(offset / radius), fog), shaded.a);
+        }
+        return FragmentOutput(shaded);
+    }
 }

@@ -1,0 +1,13 @@
+{
+  "variants": [
+    "white", "silver", "gray", "black", "brown", "red", "orange", "yellow",
+    "lime", "green", "cyan", "sky", "blue", "purple", "magenta", "pink"
+  ],
+  "code": "plaster-{variant}",
+  "hardness": 1.5,
+  "tool": "pickaxe",
+  "tier": 0,
+  "drops": [{"item": "plaster-{variant}", "count": [1, 1], "chance": 1.0}],
+  "solid": true,
+  "textures": {"all": "block/plaster_{variant}"}
+}

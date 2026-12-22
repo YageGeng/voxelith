@@ -4,6 +4,7 @@ mod items;
 mod lang;
 mod recipes;
 mod registry;
+mod variants;
 
 use std::collections::HashMap;
 use std::fs;
@@ -105,8 +106,8 @@ pub enum RenderLayer {
 }
 
 impl RenderLayer {
-    /// Share one blended atlas and material while retaining separate fluid geometry.
-    pub const fn blended(self) -> bool {
+    /// Select the translucent atlas independently of each layer's blend mode.
+    pub const fn uses_translucent_atlas(self) -> bool {
         matches!(self, Self::Fluid | Self::Translucent)
     }
 
@@ -140,6 +141,10 @@ struct Block {
     #[builder(default)]
     drops: Option<Vec<DropFile>>,
     code: String,
+    // Only a missing list denotes a plain block. Explicit null is malformed.
+    #[serde(default, deserialize_with = "Block::deserialize_variants")]
+    #[builder(default)]
+    variants: Option<Vec<String>>,
     solid: bool,
     #[serde(default)]
     shape: ShapeFile,
@@ -528,13 +533,13 @@ impl ContentLoader {
             .iter()
             .any(|name| pack.root.join(name).is_dir());
         for file in pack.json_files("blocks", optional)? {
-            let block = BlockFile {
+            // A single source can now contribute several ordinary blocks.
+            BlockFile {
                 loader: self,
                 pack,
                 file: &file,
             }
-            .resolve()?;
-            self.blocks.push(block);
+            .load()?;
         }
         Ok(())
     }
@@ -595,7 +600,15 @@ impl PackLoader {
             file: file.to_owned(),
             source,
         })?;
-        let mut json = serde_json::Deserializer::from_slice(&bytes);
+        Self::parse_json(file, &bytes)
+    }
+
+    /// Parse original and expanded sources with identical field and position checks.
+    fn parse_json<T: DeserializeOwned>(
+        file: &Path,
+        bytes: &[u8],
+    ) -> Result<T, ContentError> {
+        let mut json = serde_json::Deserializer::from_slice(bytes);
         let data =
             serde_path_to_error::deserialize(&mut json).map_err(|error| {
                 ContentError::Json {
@@ -888,9 +901,16 @@ impl BlockFile<'_> {
         Ok(textures)
     }
 
-    /// Resolve file-local fields and retain deferred references with their source.
-    fn resolve(mut self) -> Result<PendingBlock, ContentError> {
-        let mut block: Block = PackLoader::read_json(self.file)?;
+    /// Queue each parsed block with its source for deferred reference errors.
+    fn resolve(mut self, mut block: Block) -> Result<(), ContentError> {
+        // Reject both undeclared variants and escaped markers left by text substitution.
+        if block.code.contains(Self::VARIANT) {
+            return Err(ContentError::invalid(
+                self.file,
+                "code",
+                "unexpanded {variant}: declare variants and write the placeholder literally",
+            ));
+        }
         let code = format!("{}:{}", self.pack.id, block.code);
         // A cross's offset box is only for picking, never for solid collision.
         if block.solid && block.shape.shape.is_cross() {
@@ -1005,7 +1025,7 @@ impl BlockFile<'_> {
             .tint(tint)
             .build();
         // Keep fuel and tags on the pending item until inventory registration.
-        Ok(PendingBlock::builder()
+        let pending = PendingBlock::builder()
             .def(def)
             .file(self.file.to_owned())
             // Resolve the partner strictly within the declaring pack.
@@ -1013,7 +1033,9 @@ impl BlockFile<'_> {
             .drops(block.drops)
             .tags(block.tags)
             .fuel_hours(block.fuel_hours)
-            .build())
+            .build();
+        self.loader.blocks.push(pending);
+        Ok(())
     }
 }
 

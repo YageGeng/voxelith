@@ -56,3 +56,45 @@ pub trait BlockSource {
 pub struct LightChanges {
     pub chunks: HashSet<ChunkPos>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::{IVec2, IVec3};
+    use std::{collections::HashMap, path::Path};
+    use voxelith_core::{BlockId, Content, LocalIndex};
+
+    impl BlockSource for HashMap<ChunkPos, ChunkStorage> {
+        /// Let the propagation engine read a complete column of real pack IDs.
+        fn chunk(&self, pos: ChunkPos) -> Option<&ChunkStorage> {
+            self.get(&pos)
+        }
+    }
+
+    /// Clear and coloured glass transmit the same direct skylight as open air.
+    #[test]
+    fn glass_roof_transmits_full_skylight() {
+        let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+            .unwrap()
+            .blocks;
+        let mut blocks: HashMap<_, _> = ChunkPos::column_layers(IVec2::ZERO)
+            .map(|pos| (pos, ChunkStorage::Uniform(BlockId::AIR)))
+            .collect();
+        let pos = ChunkPos(IVec3::Y);
+        let layer = blocks.get_mut(&pos).unwrap();
+        for (x, code) in [
+            (1, "base:glass"),
+            (2, "base:glass-black"),
+            (3, "base:granite"),
+        ] {
+            layer.set(LocalIndex::new(x, 8, 0), registry.id(code).expect(code));
+        }
+        let mut light = WorldLight::new(LightTables::from(&registry));
+        light.light_column(IVec2::ZERO, &blocks);
+        let sky = |x| light.chunk(pos).unwrap().sky(LocalIndex::new(x, 7, 0));
+        assert_eq!(sky(0), ChunkLight::MAX);
+        assert_eq!(sky(1), sky(0));
+        assert_eq!(sky(2), sky(0));
+        assert!(sky(3) < sky(0));
+    }
+}

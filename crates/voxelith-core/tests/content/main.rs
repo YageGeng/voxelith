@@ -57,6 +57,44 @@ impl Fixtures {
         ("base:lily-pad", true),
     ];
 
+    /// Expected display names in palette order, independent of the pack templates.
+    const COLOURS: [(&'static str, &'static str, &'static str); 16] = [
+        ("white", "White", "白色"),
+        ("silver", "Light Gray", "浅灰色"),
+        ("gray", "Gray", "灰色"),
+        ("black", "Black", "黑色"),
+        ("brown", "Brown", "棕色"),
+        ("red", "Red", "红色"),
+        ("orange", "Orange", "橙色"),
+        ("yellow", "Yellow", "黄色"),
+        ("lime", "Lime", "黄绿色"),
+        ("green", "Green", "绿色"),
+        ("cyan", "Cyan", "青色"),
+        ("sky", "Light Blue", "浅蓝色"),
+        ("blue", "Blue", "蓝色"),
+        ("purple", "Purple", "紫色"),
+        ("magenta", "Magenta", "品红色"),
+        ("pink", "Pink", "粉色"),
+    ];
+
+    /// Merge the four palettes into the expected ID order, keeping air at zero.
+    fn with_colours(plain: &[&str]) -> Vec<String> {
+        let mut codes: Vec<_> =
+            plain.iter().map(|&code| code.to_owned()).collect();
+        for series in ["terracotta", "plaster", "cloth", "glass"] {
+            codes.extend(
+                Self::COLOURS
+                    .iter()
+                    .map(|(colour, _, _)| format!("base:{series}-{colour}")),
+            );
+        }
+        // Only pack definitions join the sort after template expansion.
+        let (_, definitions) =
+            codes.split_first_mut().expect("reserved air ID");
+        definitions.sort_unstable();
+        codes
+    }
+
     /// Check selection geometry, attachment and color for both plant collections.
     fn check_plant(reg: &BlockRegistry, code: &str, tinted: bool) {
         let id = |name: &str| reg.id(name).expect(name);
@@ -290,11 +328,11 @@ impl Fixtures {
 #[test]
 fn loads_base_pack() {
     let reg = Fixtures::base();
-    // Include all 38 biome blocks and the reserved air slot in ID order.
-    assert_eq!(reg.len(), 102);
+    // Variants join the existing sorted IDs, with air still reserved at zero.
+    assert_eq!(reg.len(), 168);
     assert_eq!(
         reg.codes(),
-        [
+        Fixtures::with_colours(&[
             "core:air",
             "base:andesite",
             "base:basalt",
@@ -322,6 +360,7 @@ fn loads_base_pack() {
             "base:flower-lupine-upper",
             "base:flower-orchid",
             "base:flower-poppy",
+            "base:glass",
             "base:granite",
             "base:grass-double-lower",
             "base:grass-double-upper",
@@ -392,12 +431,13 @@ fn loads_base_pack() {
             "base:soil-medium",
             "base:soil-medium-grass",
             "base:soil-tundra",
+            "base:terracotta",
             "base:torch",
             "base:torch-out",
             "base:vine",
             "base:water-fresh",
             "base:water-salt",
-        ]
+        ])
     );
     assert!(
         reg.id("base:bricks").unwrap().0
@@ -546,6 +586,121 @@ fn base_pack_biome_blocks() {
     }
 }
 
+/// Verify the creative building palette through the shipped block and item registries.
+#[test]
+fn coloured_blocks_are_complete() {
+    use std::collections::HashSet;
+    use voxelith_core::Translations;
+
+    let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+    let content = Content::load(root).unwrap();
+    let lang = Translations::load(root).unwrap();
+    let pick = Some(ToolKind::Pickaxe);
+    let mut textures = HashSet::new();
+    let mut names = [HashSet::new(), HashSet::new()];
+    for (series, en, zh, hardness, tool) in [
+        ("terracotta", "Terracotta", "陶瓦", 1.5, pick),
+        ("plaster", "Plaster", "灰泥", 1.5, pick),
+        ("cloth", "Cloth", "织物", 0.6, None),
+        ("glass", "Glass", "玻璃", 0.3, None),
+    ] {
+        // Only terracotta and glass also ship without a colour suffix.
+        let plain =
+            matches!(series, "terracotta" | "glass").then_some(("", "", ""));
+        for (colour, english, chinese) in
+            Fixtures::COLOURS.into_iter().chain(plain)
+        {
+            let (code, suffix, name) = if colour.is_empty() {
+                (format!("base:{series}"), String::new(), en.to_owned())
+            } else {
+                (
+                    format!("base:{series}-{colour}"),
+                    format!("_{colour}"),
+                    format!("{english} {en}"),
+                )
+            };
+            let id = content.blocks.id(&code).expect(&code);
+            let block = content.blocks.def(id).unwrap();
+            let item_id = content.items.id(&code).expect(&code);
+            let item = content.items.def(item_id).unwrap();
+            assert_eq!(item.block, Some(id), "{code}");
+            assert!(
+                block.solid && block.shape.is_full() && !block.fluid,
+                "{code}"
+            );
+            assert_eq!(
+                (block.hardness, block.tool, block.tier),
+                (hardness, tool, 0),
+                "{code}"
+            );
+            assert_eq!(item.fuel_hours, None, "{code}");
+            assert!(
+                !content.recipes.all().iter().any(|r| r.output.0 == item_id),
+                "{code}"
+            );
+
+            let path = block.textures[0].path();
+            assert!(
+                path.ends_with(format!("block/{series}{suffix}.png")),
+                "{code}"
+            );
+            assert!(
+                block.textures.iter().all(|face| face.path() == path),
+                "{code}"
+            );
+            assert!(textures.insert(path), "{code}");
+            if series == "glass" {
+                assert!(block.drops.is_empty(), "{code}");
+                assert_eq!(block.render, RenderLayer::Translucent, "{code}");
+                assert_eq!(block.light_opacity, 0, "{code}");
+                let frame = block.overlay.as_ref().expect(&code);
+                assert!(
+                    frame
+                        .texture
+                        .ends_with(format!("block/glass_frame{suffix}.png")),
+                    "{code}"
+                );
+                assert!(
+                    item.texture.ends_with(format!("item/glass{suffix}.png")),
+                    "{code}"
+                );
+                assert!(item.cube_block(&content.blocks).is_none(), "{code}");
+                assert!(textures.insert(frame.texture.as_path()), "{code}");
+                assert!(textures.insert(item.texture.as_path()), "{code}");
+            } else {
+                assert_eq!(block.render, RenderLayer::Opaque, "{code}");
+                assert_eq!(
+                    item.cube_block(&content.blocks),
+                    Some(id),
+                    "{code}"
+                );
+                assert_eq!(
+                    block.drops,
+                    [DropEntry::builder()
+                        .item(item_id)
+                        .count(1..=1)
+                        .chance(1.)
+                        .build()],
+                    "{code}"
+                );
+            }
+            for (seen, (locale, expected)) in names
+                .iter_mut()
+                .zip([("en_us", name), ("zh_cn", format!("{chinese}{zh}"))])
+            {
+                let actual = lang.item_name(locale, item);
+                assert_eq!(actual, expected, "{locale} {code}");
+                assert!(
+                    seen.insert(actual),
+                    "duplicate {locale} name {actual}"
+                );
+            }
+        }
+    }
+    assert_eq!(names.map(|seen| seen.len()), [66, 66]);
+    assert_eq!(textures.len(), 100);
+}
+
 /// Omitted layer and fluid fields default to ordinary stone.
 #[test]
 fn render_and_fluid_default() {
@@ -583,6 +738,201 @@ fn unknown_render_rejected() {
 fn duplicate_code_rejected() {
     assert!(matches!(Fixtures::error("duplicate_code"),
         ContentError::Invalid { path, reason, .. } if path == "code" && reason.contains("test:rock")));
+}
+
+/// Expand nested strings before resolving block items, tags and explicit drops.
+#[test]
+fn variants_expand_every_string() {
+    let dir = Fixtures::pack();
+    let pack = dir.path().join("test");
+    std::fs::create_dir(pack.join("blocks")).unwrap();
+    std::fs::create_dir(pack.join("textures")).unwrap();
+    for name in ["wool_red", "wool_sky"] {
+        std::fs::write(pack.join(format!("textures/{name}.png")), []).unwrap();
+    }
+    // Two drops distinguish the explicit table from the default self drop.
+    std::fs::write(
+        pack.join("blocks/wool.json"),
+        r#"{"variants":["red","sky"],"code":"wool-{variant}","solid":true,
+            "textures":{"all":"wool_{variant}"},"tags":["{variant}-{variant}"],
+            "drops":[{"item":"wool-{variant}","count":[2,2],"chance":1}]}"#,
+    )
+    .unwrap();
+
+    let content = Content::load(dir.path()).unwrap();
+    assert_eq!(
+        content.blocks.codes(),
+        ["core:air", "test:wool-red", "test:wool-sky"]
+    );
+    assert_eq!(content.items.codes(), ["test:wool-red", "test:wool-sky"]);
+    for (code, texture, tag) in [
+        ("test:wool-red", "wool_red.png", "red-red"),
+        ("test:wool-sky", "wool_sky.png", "sky-sky"),
+    ] {
+        let id = content.blocks.id(code).unwrap();
+        let block = content.blocks.def(id).unwrap();
+        let item = content.items.id(code).unwrap();
+        let def = content.items.def(item).unwrap();
+        assert_eq!(def.block, Some(id));
+        assert_eq!(&*def.tags, &[content.items.tag(tag).unwrap()]);
+        assert_eq!(block.drops.len(), 1);
+        assert_eq!(block.drops[0].item, item);
+        assert_eq!(block.drops[0].count, 2..=2);
+        assert!(
+            block
+                .textures
+                .iter()
+                .all(|face| face.path().ends_with(texture))
+        );
+    }
+}
+
+/// Reject invalid templates at the original file and the exact offending field.
+#[test]
+fn variant_errors_name_their_field() {
+    use serde_json::json;
+
+    let dir = Fixtures::crafting();
+    let file = dir.path().join("test/blocks/wool.json");
+    let template = "wool-{variant}";
+    // Wrong types are rejected by Serde, names and placeholders by the loader.
+    for (variants, code, expected) in [
+        (json!([]), template, "variants"),
+        (json!(null), template, "variants"),
+        (json!(["red", "red"]), template, "variants[1]"),
+        (json!(["Red"]), template, "variants[0]"),
+        (json!([""]), template, "variants[0]"),
+        (json!(["red", 1]), template, "variants[1]"),
+        (json!(["red"]), "wool", "code"),
+    ] {
+        let block = json!({
+            "variants": variants, "code": code, "solid": true,
+            "textures": {"all": "rock"}
+        });
+        std::fs::write(&file, block.to_string()).unwrap();
+        let error = Fixtures::error(dir.path());
+        assert!(
+            matches!(&error, ContentError::Invalid { file, path, .. }
+                | ContentError::Json { file, path, .. }
+                if file.ends_with("blocks/wool.json") && path == expected),
+            "{block}: {error}"
+        );
+    }
+}
+
+/// Never register a literal placeholder as an ordinary block ID.
+#[test]
+fn variant_placeholder_requires_names() {
+    let dir = Fixtures::crafting();
+    let file = dir.path().join("test/blocks/wool.json");
+    std::fs::write(
+        &file,
+        r#"{"code":"wool-{variant}","solid":true,"textures":{"all":"rock"}}"#,
+    )
+    .unwrap();
+    let error = Fixtures::error(dir.path());
+    assert!(
+        matches!(&error, ContentError::Invalid { file, path, .. }
+        if file.ends_with("blocks/wool.json") && path == "code"),
+        "{error}"
+    );
+}
+
+/// Duplicate keys must fail before a map can silently discard the first value.
+#[test]
+fn variant_templates_reject_duplicate_fields() {
+    let dir = Fixtures::crafting();
+    let file = dir.path().join("test/blocks/wool.json");
+    for (key, fields) in [
+        ("solid", r#""solid":false,"textures":{"all":"rock"}"#),
+        (
+            "variants",
+            r#""variants":["blue"],"textures":{"all":"rock"}"#,
+        ),
+        ("all", r#""textures":{"all":"missing","all":"rock"}"#),
+    ] {
+        // Raw text keeps duplicate keys intact until the public loader reads them.
+        let block = format!(
+            r#"{{"variants":["red"],"code":"wool-{{variant}}","solid":true,
+            {fields}}}"#
+        );
+        std::fs::write(&file, block).unwrap();
+        let error = Fixtures::error(dir.path());
+        assert!(
+            matches!(&error, ContentError::Json { file, source, .. }
+            if file.ends_with("blocks/wool.json") && source.line() == 2
+                && source.to_string().contains(&format!("duplicate field `{key}`"))),
+            "{key}: {error}"
+        );
+    }
+}
+
+/// A broken template must point to the malformed value or trailing input.
+#[test]
+fn variant_json_errors_keep_source_positions() {
+    let dir = Fixtures::crafting();
+    let file = dir.path().join("test/blocks/wool.json");
+    for (tail, expected) in [
+        (r#""textures":{"all":"rock"}} !"#, "."),
+        (r#""textures":{"all":}}"#, "textures.all"),
+    ] {
+        let block = format!(
+            r#"{{"variants":["red"],"code":"wool-{{variant}}","solid":true,
+{tail}"#
+        );
+        std::fs::write(&file, block).unwrap();
+        let error = Fixtures::error(dir.path());
+        assert!(
+            matches!(&error, ContentError::Json { file, path, source }
+            if file.ends_with("blocks/wool.json") && path == expected
+                && source.is_syntax() && source.line() == 2 && source.column() > 0),
+            "{tail}: {error}"
+        );
+    }
+}
+
+/// Identify the second expansion when only its texture is missing.
+#[test]
+fn variant_error_names_the_variant() {
+    let dir = Fixtures::crafting();
+    let pack = dir.path().join("test");
+    std::fs::write(pack.join("textures/wool_red.png"), []).unwrap();
+    std::fs::write(
+        pack.join("blocks/wool.json"),
+        r#"{"variants":["red","sky"],"code":"wool-{variant}","solid":true,
+            "textures":{"all":"wool_{variant}"}}"#,
+    )
+    .unwrap();
+    let error = Fixtures::error(dir.path());
+    assert!(
+        matches!(&error, ContentError::MissingTexture { .. })
+            && error.to_string().contains("wool.json#sky"),
+        "{error}"
+    );
+}
+
+/// Let the shared item registry reject a collision with a plain block.
+#[test]
+fn variant_code_collision_is_rejected() {
+    let dir = Fixtures::crafting();
+    let blocks = dir.path().join("test/blocks");
+    std::fs::write(
+        blocks.join("plain.json"),
+        r#"{"code":"wool-red","solid":true,"textures":{"all":"rock"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        blocks.join("wool.json"),
+        r#"{"variants":["red"],"code":"wool-{variant}","solid":true,
+            "textures":{"all":"rock"}}"#,
+    )
+    .unwrap();
+    let error = Fixtures::error(dir.path());
+    assert!(
+        matches!(&error, ContentError::Invalid { path, reason, .. }
+            if path == "code" && reason.contains("test:wool-red")),
+        "{error}"
+    );
 }
 
 /// Reject a reference to a PNG that does not exist.
@@ -1336,12 +1686,24 @@ fn random_rotation_and_overlay_parse() {
                     | "base:peat"
             );
         assert_eq!(def.random_rotation, rotates, "{}", def.code);
-        assert_eq!(def.overlay.is_some(), grass, "{}", def.code);
+        // Unlike grass fringes, glass frames wrap every face and keep their own colour.
+        let glass =
+            def.code == "base:glass" || def.code.starts_with("base:glass-");
+        assert_eq!(def.overlay.is_some(), grass || glass, "{}", def.code);
         if let Some(overlay) = &def.overlay {
-            assert_eq!(overlay.faces, [false, false, true, true, true, true]);
-            assert!(overlay.texture.ends_with("block/grass_side_overlay.png"));
             assert!(overlay.texture.is_file());
-            assert!(overlay.tint);
+            assert_eq!(overlay.tint, grass, "{}", def.code);
+            if glass {
+                assert_eq!(overlay.faces, [true; 6], "{}", def.code);
+            } else {
+                assert_eq!(
+                    overlay.faces,
+                    [false, false, true, true, true, true]
+                );
+                assert!(
+                    overlay.texture.ends_with("block/grass_side_overlay.png")
+                );
+            }
         }
     }
 }

@@ -2,6 +2,7 @@
 
 状态：部分现行（2026-12-21），已全部实现。按键与动作的对应、生效条件和拖动时的 Shift 以[键位表设计](2026-12-21-keymap-design.md)为准。
 存档格式 9、协议 v10 已被[地表植被设计](2026-12-21-ground-vegetation-design.md)的格式 10、协议 v11 取代。
+第 2.3 节所说的创造模式方块栏已改为[多色建材设计第 5 节](2026-12-21-colored-blocks-design.md#5-创造模式物品列表)的 8 列网格。滚轮每次滚动一行，仍只在指针位于方块栏上时滚动列表。
 前置：[M3a 物品与背包](2026-12-19-m3a-items-design.md)、[存档批次与地形事件](2026-12-21-save-journal-terrain-events-design.md)
 调研：[鼠标操作与容器交互调研](../../research/2026-12-21-container-interaction.md)
 

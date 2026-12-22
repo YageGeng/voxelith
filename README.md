@@ -66,6 +66,14 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 添加新语言不用改代码：新建一个内容包（一个目录，内含 `{"id": "包名"}` 的 `pack.json`），把上面两处 `en_us.json` 的内容合并翻译到它的 `lang/<语言代码>.json`，`language.name` 填这种语言自己的名字，重启后就能在设置中选择。缺少的文字会显示英文。
 
+### 方块变体
+
+内容包的 `blocks/*.json` 可以用顶层字段 `variants` 在一个文件里定义多个方块。例如在[彩色陶瓦](assets/content/base/blocks/terracotta-colors.json)中，`code` 是 `terracotta-{variant}`，贴图是 `block/terracotta_{variant}`。展开到 `red` 时，方块代码和掉落物都变成 `terracotta-red`，贴图变成 `block/terracotta_red`。
+
+`variants` 必须是非空数组，名称不能重复，每个名称由一个或多个小写英文字母、数字或连字符组成。`variants` 和 `code` 中的 `{variant}` 必须同时出现。加载器先按方块定义校验整个文件，再逐个替换原文中直接写出的 `{variant}` 并重新校验。字段名不能包含占位符。展开后的代码与已有方块重名会报错。物品、配方和语言文件不支持变体，每个方块的译名要单独填写。
+
+非流体方块的 `"render": "translucent"` 使用单面相乘着色，写法见[彩色玻璃](assets/content/base/blocks/glass-colors.json)。`"fluid": true` 的方块自动进入流体层，水仍使用双面半透明混合。
+
 ## 操作
 
 | 输入 | 动作 |
@@ -114,7 +122,17 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 靠近到 1.5 格内，有空位或能堆叠时会自动拾取掉落物。挖出的物品要等 0.5 秒才能拾取，主动丢出的物品要等 1.5 秒。普通掉落物在已加载的区块中累计停留 10 分钟后消失。
 
-**创造模式**下，按 E 打开背包，把指针移到右侧的方块栏上用滚轮浏览，单击方块取一整组，再放进快捷栏。放置不消耗物品，可以瞬间挖掉可破坏的方块，不产生掉落物，也不消耗工具耐久。玩家不会受伤，不消耗饱食度和氧气，快捷栏上方不显示状态条。切换模式的方法见[存档](#存档)。
+**创造模式**下，按 E 打开背包，右侧的方块栏按代码排列成 8 列网格。把指针移到方块栏上，滚轮每次滚动一行。单击方块取一整组，再放进快捷栏。打开箱子时也能使用方块栏。
+
+创造模式下放置方块不消耗物品，可以瞬间挖掉可破坏的方块，不产生掉落物，也不消耗工具耐久。玩家不会受伤，不消耗饱食度和氧气，快捷栏上方不显示状态条。切换模式的方法见[存档](#存档)。
+
+### 多色建材
+
+陶瓦、灰泥、织物和玻璃各有 16 种颜色，另有原色陶瓦和无色玻璃，共 66 种整格方块。目前只能从创造模式的方块栏取用，没有合成配方。陶瓦带细小颗粒，灰泥表面平整，织物有交错的经纬纹。织物不能当燃料。
+
+隔着彩色玻璃看出去，景物会染上玻璃的颜色。多层玻璃的滤色相乘，从两侧看同一背景，叠色一致。无色玻璃只显示细边框和高光。玻璃让天空光通过，周围的光线不会染色，墙脚也不会因玻璃产生环境光遮蔽。
+
+玻璃顶上能放火把，底面也能作为藤蔓的附着面。玻璃屋顶能挡雨，雪会积在屋顶上，屋内地面不会新增积雪。切回生存模式后，用镐挖陶瓦和灰泥更快，织物可徒手拆下，打碎玻璃没有掉落物。
 
 ### 生命、饱食度与氧气
 
@@ -321,4 +339,4 @@ cargo run --release -p voxelith-worldgen --example map -- --seed 1 --x -2048 --z
 
 客户端使用双精度世界坐标和浮动渲染原点。方块纹理放大时使用最近邻采样，树叶镂空，水面半透明。天空颜色和地形亮度随时间和降水变化。尚未加入实时阴影、反射、闪电或风。
 
-设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)、[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)、[容器与鼠标操作设计](docs/superpowers/specs/2026-12-21-container-interaction-design.md)、[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)、[地表植被设计](docs/superpowers/specs/2026-12-21-ground-vegetation-design.md)和[群系设计](docs/superpowers/specs/2026-12-21-biomes-design.md)。
+设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)、[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)、[容器与鼠标操作设计](docs/superpowers/specs/2026-12-21-container-interaction-design.md)、[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)、[地表植被设计](docs/superpowers/specs/2026-12-21-ground-vegetation-design.md)、[群系设计](docs/superpowers/specs/2026-12-21-biomes-design.md)和[多色建材设计](docs/superpowers/specs/2026-12-21-colored-blocks-design.md)。

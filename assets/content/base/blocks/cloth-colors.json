@@ -1,0 +1,12 @@
+{
+  "variants": [
+    "white", "silver", "gray", "black", "brown", "red", "orange", "yellow",
+    "lime", "green", "cyan", "sky", "blue", "purple", "magenta", "pink"
+  ],
+  "code": "cloth-{variant}",
+  "hardness": 0.6,
+  "tier": 0,
+  "drops": [{"item": "cloth-{variant}", "count": [1, 1], "chance": 1.0}],
+  "solid": true,
+  "textures": {"all": "block/cloth_{variant}"}
+}

@@ -101,7 +101,7 @@ pub struct MeshBlock {
     pub layer: RenderLayer,
     // The canonical shape is the sole source of full-cube coverage.
     pub shape: BlockShape,
-    // AO uses collision coverage, independently of light attenuation.
+    // AO and smooth lighting share this flag, independently of attenuation.
     pub occluder: bool,
     pub light_opacity: u8,
     pub random_rotation: bool,
@@ -134,7 +134,12 @@ impl MeshBlock {
         Self::builder()
             .layer(def.render)
             .shape(def.shape.clone())
-            .occluder(def.solid && def.shape.is_full())
+            // Solid glass must neither darken adjacent faces nor mask light samples.
+            .occluder(
+                def.solid
+                    && def.shape.is_full()
+                    && def.render != RenderLayer::Translucent,
+            )
             .light_opacity(def.light_opacity)
             .random_rotation(def.random_rotation)
             .overlay(overlay)

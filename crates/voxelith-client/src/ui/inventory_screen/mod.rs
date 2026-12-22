@@ -97,6 +97,12 @@ enum Section {
 struct Panel;
 #[derive(Component)]
 struct Catalog;
+
+impl Catalog {
+    // Leave room for the crafting controls beside the catalog at 1280×720.
+    const COLUMNS: u8 = 8;
+}
+
 #[derive(Component)]
 struct FloatingStack;
 /// Cache only the inputs that affect the label, including displayed tenths of an hour.
@@ -263,7 +269,18 @@ impl InventoryScreen {
         }
     }
 
-    /// Size wrapped rows from the cell width so UI scaling cannot shift the slot indices.
+    /// Give the inventory and creative catalog the same pitch, with no trailing gap.
+    fn grid_style(columns: u8) -> Node {
+        Node {
+            width: px(f32::from(columns) * (Slot::SIZE + Slot::GAP) - Slot::GAP),
+            flex_wrap: FlexWrap::Wrap,
+            column_gap: px(Slot::GAP),
+            row_gap: px(Slot::GAP),
+            ..default()
+        }
+    }
+
+    /// Keep fixed inventory regions in slot order across wrapped rows.
     fn grid(
         parent: &mut ChildSpawnerCommands<'_>,
         columns: u8,
@@ -271,15 +288,7 @@ impl InventoryScreen {
         region: fn(u8) -> SlotRef,
     ) {
         parent
-            .spawn(Node {
-                width: px(
-                    f32::from(columns) * (Slot::SIZE + Slot::GAP) - Slot::GAP
-                ),
-                flex_wrap: FlexWrap::Wrap,
-                column_gap: px(Slot::GAP),
-                row_gap: px(Slot::GAP),
-                ..default()
-            })
+            .spawn(Self::grid_style(columns))
             .with_children(|grid| {
                 // Only inventory cells opt into pointer hit testing.
                 for index in 0..count {
@@ -434,11 +443,11 @@ impl InventoryScreen {
                             ScrollPosition::default(),
                             Node {
                                 display: Display::None,
-                                flex_direction: FlexDirection::Column,
-                                row_gap: px(Slot::GAP),
+                                // Keep rows at the wheel's fixed pitch even in a short catalog.
+                                align_content: AlignContent::FlexStart,
                                 height: px(392),
                                 overflow: Overflow::scroll_y(),
-                                ..default()
+                                ..Self::grid_style(Catalog::COLUMNS)
                             },
                         ))
                         .with_children(|list| {
@@ -525,7 +534,10 @@ mod tests {
             mouse::{AccumulatedMouseMotion, MouseButtonInput},
         },
         math::Affine2,
-        ui::UiGlobalTransform,
+        ui::{
+            UiGlobalTransform, ui_layout_system, ui_surface::UiSurface,
+            update::update_clipping_system,
+        },
         window::{
             CursorGrabMode, CursorLeft, CursorMoved, CursorOptions, WindowEvent,
         },
@@ -599,6 +611,42 @@ mod tests {
             node.size = Vec2::splat(4000.);
             *transform = Affine2::from_translation(Vec2::splat(2000.)).into();
             session
+        }
+
+        /// Lay out the real catalog headlessly and collect the expected registry order.
+        fn with_catalog() -> (Self, Entity, Vec<ItemId>) {
+            let mut session = Self::with_inventory();
+            session.player().mode = GameMode::Creative;
+            let world = session.0.world_mut();
+            // Supply the viewport normally provided by the camera to the percentage root.
+            let mut overlay = world
+                .query_filtered::<&mut Node, With<Overlay>>()
+                .single_mut(world)
+                .unwrap();
+            overlay.width = px(1280);
+            overlay.height = px(720);
+            let catalog = world
+                .query_filtered::<Entity, With<Catalog>>()
+                .single(world)
+                .unwrap();
+            let items = world
+                .resource::<ClientContent>()
+                .0
+                .items
+                .iter()
+                .filter_map(|(id, def)| def.block.is_some().then_some(id))
+                .collect();
+            session
+                .0
+                .init_resource::<UiSurface>()
+                .init_resource::<bevy::text::FontCx>()
+                .init_resource::<RemSize>()
+                .add_systems(
+                    PostUpdate,
+                    (ui_layout_system, update_clipping_system).chain(),
+                );
+            session.0.update();
+            (session, catalog, items)
         }
 
         /// Give the headless session a focused window, as the desktop would.
@@ -1330,6 +1378,64 @@ mod tests {
         assert_eq!(tick(&session), before);
         session.drag(at(2));
         assert_ne!(tick(&session), before);
+    }
+
+    /// All rows, including the incomplete final row, keep the same pitch.
+    #[test]
+    fn catalog_wraps_into_eight_columns() {
+        let (session, catalog, items) = Harness::with_catalog();
+        let world = session.0.world();
+        let slots = world.get::<Children>(catalog).unwrap();
+        let center = |entity| {
+            world.get::<UiGlobalTransform>(entity).unwrap().translation
+        };
+        assert!(slots.len() > 8);
+        assert_eq!(slots.len(), items.len());
+        let first = center(slots[0]);
+        for (i, slot) in slots.iter().enumerate() {
+            let offset = Vec2::new((i % 8) as f32, (i / 8) as f32) * 44.;
+            assert_eq!(center(slot) - first, offset, "slot {i}");
+        }
+        assert_eq!(
+            world.get::<ComputedNode>(catalog).unwrap().size(),
+            Vec2::new(348., 392.)
+        );
+    }
+
+    /// Wheel through the catalog and pick each block in registry order through the last slot.
+    #[test]
+    fn catalog_scrolls_to_its_last_item() {
+        let (mut session, catalog, items) = Harness::with_catalog();
+        // Two rows force real overflow even when the bundled pack fits in the full viewport.
+        session
+            .0
+            .world_mut()
+            .get_mut::<Node>(catalog)
+            .unwrap()
+            .height = px(84);
+        session.0.update();
+        let world = session.0.world();
+        let first = world.get::<Children>(catalog).unwrap()[0];
+        let origin = world.get::<UiGlobalTransform>(first).unwrap().translation;
+        for (row, entries) in items.chunks(8).enumerate() {
+            if row >= 2 {
+                // Overshoot the last row to exercise clamping with a partial row.
+                session.scroll(if row + 1 == items.len().div_ceil(8) {
+                    -100.
+                } else {
+                    -1.
+                });
+            }
+            for (column, &id) in entries.iter().enumerate() {
+                let offset = Vec2::new(column as f32, row.min(1) as f32) * 44.;
+                session.press(MouseButton::Left, origin + offset);
+                session.release(MouseButton::Left);
+                assert_eq!(
+                    session.actions(),
+                    [InventoryAction::CreativePick(id)]
+                );
+            }
+        }
     }
 
     /// Each wheel event serves the place it happened over, and partial notches stay there.

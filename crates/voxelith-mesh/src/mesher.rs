@@ -582,6 +582,15 @@ mod tests {
 
         /// Mesh the fixture using the same block table as the reference scan.
         fn build(&self, neighbors: [Option<&ChunkStorage>; 6]) -> ChunkMeshes {
+            self.build_with_blocks(neighbors, &Self::blocks())
+        }
+
+        /// Allow framed glass on both sides of a seam without changing the reference scan.
+        fn build_with_blocks(
+            &self,
+            neighbors: [Option<&ChunkStorage>; 6],
+            blocks: &[Option<MeshBlock>],
+        ) -> ChunkMeshes {
             // The geometry oracle uses the unlit fallback on all six seams. Loaded air exposes
             // a boundary face, unlike a missing chunk.
             let air = ChunkStorage::Uniform(BlockId::AIR);
@@ -595,7 +604,7 @@ mod tests {
             MeshInput::builder()
                 .chunks(chunks)
                 .light([None; MeshInput::SLOTS])
-                .blocks(&Self::blocks())
+                .blocks(blocks)
                 .tints(&Self::tints())
                 .build()
                 .mesh_at(ChunkPos(Default::default()))
@@ -1267,6 +1276,56 @@ mod tests {
         assert_eq!(meshes[RenderLayer::Opaque].face_count(), 6);
     }
 
+    /// A hidden pane must lose its cutout frame too, including across chunk boundaries.
+    #[test]
+    fn glass_frame_follows_hidden_faces() {
+        let mut blocks = Fixtures::blocks().to_vec();
+        let red = Fixtures::GLASS;
+        let blue = BlockId(blocks.len().try_into().unwrap());
+        let glass = blocks[usize::from(red.0)].as_mut().unwrap();
+        glass.overlay = Some(MeshOverlay {
+            faces: [true; 6],
+            uv: glass.uvs[0],
+            tint: false,
+        });
+        // Identical geometry with a different ID must retain both interface faces.
+        let other = glass.clone();
+        blocks.push(Some(other));
+        let counts = |meshes: &ChunkMeshes| {
+            [RenderLayer::Translucent, RenderLayer::Cutout]
+                .map(|layer| meshes[layer].face_count())
+        };
+        for (neighbor, visible, opaque) in [
+            (BlockId::AIR, 6, 0),
+            (red, 10, 0),
+            (blue, 12, 0),
+            (Fixtures::STONE, 5, 6),
+        ] {
+            let row = Fixtures::row(&[(1, red), (2, neighbor)]);
+            let meshes = row.build_with_blocks([None; 6], &blocks);
+            assert_eq!(counts(&meshes), [visible; 2], "{neighbor:?}");
+            assert_eq!(meshes[RenderLayer::Opaque].face_count(), opaque);
+        }
+
+        // An outer face might be dropped instead, so also inspect the seam on each side.
+        let west = Fixtures::row(&[(31, red)]);
+        let east = Fixtures::row(&[(0, red)]);
+        for (center, face, adjacent) in
+            [(&west, Face::East, &east), (&east, Face::West, &west)]
+        {
+            let mut neighbors = [None; 6];
+            neighbors[face as usize] = Some(&adjacent.0);
+            let meshes = center.build_with_blocks(neighbors, &blocks);
+            assert_eq!(counts(&meshes), [5; 2], "{face:?}");
+            for layer in [RenderLayer::Translucent, RenderLayer::Cutout] {
+                // A hidden frame would sit just beyond the chunk, outside the pane.
+                for quad in meshes[layer].positions.as_chunks::<4>().0 {
+                    assert!(quad.iter().any(|p| p[0] > 0. && p[0] < 32.));
+                }
+            }
+        }
+    }
+
     /// Different glass IDs keep both faces even though they share one material.
     #[test]
     fn translucent_next_to_different_translucent_keeps_face() {
@@ -1496,6 +1555,50 @@ mod tests {
                 .light[1],
             [60, 0, 100, 0]
         );
+    }
+
+    /// Glass must preserve both smooth light and ambient shading on the floor.
+    #[test]
+    fn glass_casts_no_ambient_occlusion() {
+        use voxelith_core::{BlockRegistry, Content};
+
+        let registry =
+            Content::load(std::path::Path::new(BlockRegistry::BUNDLED_CONTENT))
+                .unwrap()
+                .blocks;
+        let stone = registry.id("base:granite").unwrap();
+        let glass = registry.id("base:glass").expect("clear glass");
+        let leaves = registry.id("base:leaves-oak").unwrap();
+        // Use the atlas constructor so the test covers the actual occlusion flags.
+        let tile = UvRect {
+            min: [0.; 2],
+            max: [1.; 2],
+        };
+        let mut blocks = vec![None; registry.len()];
+        for id in [stone, glass, leaves] {
+            blocks[usize::from(id.0)] =
+                Some(MeshBlock::new(registry.def(id).unwrap(), None, |_| {
+                    (tile, 0)
+                }));
+        }
+        // A different light sample in the wall also exposes unwanted substitution.
+        let light =
+            Fixtures::contrast(ChunkLight::MAX, LocalIndex::new(9, 8, 9), 0x7b);
+        let floor = |wall| {
+            let mut fixture = Fixtures::row(&[(8, stone)]);
+            for z in 8..=10 {
+                fixture.0.set(LocalIndex::new(9, 8, z), wall);
+            }
+            let [opaque, ..] = fixture.lit(&blocks, &light).0;
+            // The floor is the lowest cell, and its top is the first quad.
+            assert_eq!(opaque.positions[1], [9., 8., 10.]);
+            *opaque.light.first_chunk::<4>().unwrap()
+        };
+        let open = floor(BlockId::AIR);
+        // Full cutout cubes still occlude even though they transmit some light.
+        assert!(floor(leaves)[1][2] < open[1][2]);
+        assert!(floor(stone)[1][2] < open[1][2]);
+        assert_eq!(floor(glass), open);
     }
 
     /// An opaque side lowers AO without pulling skylight toward zero.

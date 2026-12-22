@@ -635,7 +635,7 @@ mod tests {
         );
     }
 
-    /// Each visible layer owns one entity, with a separate texture for fluids.
+    /// Each visible layer owns one entity, with glass and water sharing only their atlas.
     #[test]
     fn layer_entities_follow_edits_and_unload() {
         let mut mirror = Harness::new();
@@ -655,11 +655,11 @@ mod tests {
         let layers = entities[&pos].clone();
         let materials = world.resource::<Assets<TerrainMaterial>>();
         let mut atlas = None;
-        let mut blended = None;
+        let mut glass_material = None;
         for (layer, mode) in [
             (RenderLayer::Opaque, AlphaMode::Opaque),
             (RenderLayer::Cutout, AlphaMode::Mask(0.5)),
-            (RenderLayer::Translucent, AlphaMode::Blend),
+            (RenderLayer::Translucent, AlphaMode::Multiply),
         ] {
             let (entity, _) = layers[layer as usize].as_ref().unwrap();
             let entity = *entity;
@@ -672,7 +672,7 @@ mod tests {
             assert_eq!(material.alpha_mode, mode);
             let texture = material.base_color_texture.as_ref().unwrap().id();
             if layer == RenderLayer::Translucent {
-                blended = Some(handle.0.id());
+                glass_material = Some((handle.0.id(), texture));
             } else {
                 assert_eq!(*atlas.get_or_insert(texture), texture);
             }
@@ -682,16 +682,18 @@ mod tests {
             layers.each_ref().map(|slot| slot.as_ref().unwrap().0);
         let handle =
             world.get::<MeshMaterial3d<TerrainMaterial>>(water).unwrap();
-        // Water must use the exact same atlas and pass as glass.
-        assert_eq!(Some(handle.0.id()), blended);
+        // Binding the same material would make water multiply the scene too.
+        let (glass_id, glass_texture) = glass_material.unwrap();
+        assert_ne!(handle.0.id(), glass_id);
         let fluid = &materials.get(&handle.0).unwrap().base;
         assert!(fluid.unlit && fluid.double_sided);
         assert_eq!(fluid.alpha_mode, AlphaMode::Blend);
         assert_eq!(fluid.cull_mode, None);
-        assert_ne!(
+        assert_eq!(
             fluid.base_color_texture.as_ref().unwrap().id(),
-            atlas.unwrap()
+            glass_texture
         );
+        assert_ne!(glass_texture, atlas.unwrap());
         mirror
             .0
             .world_mut()

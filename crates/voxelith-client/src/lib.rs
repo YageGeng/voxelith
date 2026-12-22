@@ -104,7 +104,7 @@ pub use session::{
     AppState, ClientState, Failure, HostedWorld, MenuScreen, Paused,
     SessionPlugin, SessionRequest,
 };
-// Both blended layers use the terrain material.
+// Glass and water share this material type but bind distinct blend states.
 pub use render::TerrainMaterial;
 pub use settings::{DataDir, Settings, SettingsPlugin};
 pub use sky::{SkyCyclePlugin, SkyState, SkyViewPlugin};

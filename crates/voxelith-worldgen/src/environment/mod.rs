@@ -60,11 +60,15 @@ impl EnvironmentBlocks {
         let support = registry
             .iter()
             .map(|(block, def)| {
+                // Glass must be solid to support snow. Opaque cubes keep their existing rule.
+                let full_snow_surface = def.shape.is_full()
+                    && (def.render == RenderLayer::Opaque
+                        || (def.render == RenderLayer::Translucent
+                            && def.solid));
                 !def.fluid
                     && !snow.contains(&block)
-                    && (leaves.clone().any(|id| id == block)
-                        || (def.render == RenderLayer::Opaque
-                            && def.shape.is_full()))
+                    && (full_snow_surface
+                        || leaves.clone().any(|id| id == block))
             })
             .collect();
         // Resolve fresh water once from the active pack. A paired upper half
@@ -432,6 +436,53 @@ mod tests {
         assert_eq!(surface.support[1], Some(CHUNK_SIZE));
         assert_eq!(surface.lake[2], Some(CHUNK_SIZE - 1));
         assert_eq!(surface.support[2], Some(CHUNK_SIZE + 1));
+    }
+
+    /// Clear and coloured glass collect snow above grass, even across chunk seams.
+    #[test]
+    fn glass_roof_collects_snow() {
+        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+        let registry = Content::load(root).unwrap().blocks;
+        let config = WorldGenConfig::load(root, &registry).unwrap();
+        let generator =
+            Arc::new(Generator::new(42, WorldBorder::DEFAULT_RADIUS, config));
+        let model = EnvironmentModel::new(
+            generator,
+            &registry,
+            CalendarConfig::default(),
+        )
+        .unwrap();
+        let mut layers: [_; CHUNK_LAYERS as usize] =
+            std::array::from_fn(|_| ChunkStorage::Uniform(BlockId::AIR));
+        let grass = registry.id("base:soil-medium-grass").unwrap();
+        let glass = registry.id("base:glass").unwrap();
+        let tinted = registry.id("base:glass-sky").unwrap();
+        for x in 0..3 {
+            layers[0].set(LocalIndex::new(x, 8, 0), grass);
+        }
+        // Leave air over the grass and an entire empty layer under the higher roof.
+        layers[0].set(LocalIndex::new(0, 11, 0), glass);
+        layers[2].set(LocalIndex::new(1, 0, 0), tinted);
+        // Snow on a roof must not prevent freezing a lake under the same roof.
+        layers[0].set(LocalIndex::new(3, 8, 0), model.blocks.water);
+        layers[2].set(LocalIndex::new(3, 0, 0), glass);
+        let surface =
+            ColumnSurface::from_column(&layers.each_ref(), &model.blocks);
+        let winter = model.column(
+            IVec2::new(-8, -920),
+            &surface,
+            GameTime { total_hours: 2700. },
+        );
+        let high = 2 * CHUNK_SIZE;
+        assert_eq!(
+            surface.support[..4],
+            [Some(11), Some(high), Some(8), Some(high)]
+        );
+        for cell in 0..4 {
+            assert!(winter.snow_layers(cell, 0.) > 0, "cell {cell}");
+        }
+        assert_eq!(surface.lake[3], Some(8));
+        assert!(winter.frozen(3, 0.));
     }
 
     /// Depth changes must retain a buried plant and leave other occupants alone.

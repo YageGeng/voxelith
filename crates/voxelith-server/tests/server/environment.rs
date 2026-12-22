@@ -473,6 +473,39 @@ fn snow_lands_on_roof_not_under_it() {
     assert_eq!(h.shore().get(LocalIndex::new(5, 1, 0)), BlockId::AIR);
 }
 
+/// Winter publication and hourly updates put new snow on glass, never inside.
+#[test]
+fn glass_roof_collects_snow_only_on_top() {
+    let world = TestWorld::new().lake(
+        TestWorld::WINTER,
+        Some(&[
+            (LocalIndex::new(2, 0, 0), "base:soil-medium-grass"),
+            (LocalIndex::new(2, 5, 0), "base:glass-blue"),
+        ]),
+        None,
+    );
+    let mut h = Harness::at_lake(world);
+    let top = LocalIndex::new(2, 6, 0);
+    for hourly in [false, true] {
+        if hourly {
+            // Force a second snowfall on the roof as well as the exposed control.
+            h.stamp(TestWorld::SHORE.block(top), BlockId::AIR);
+            h.snowfall();
+        }
+        let snow = h.shore().get(top);
+        assert!(
+            h.content
+                .blocks
+                .def(snow)
+                .unwrap()
+                .code
+                .starts_with("base:snow-layer-")
+        );
+        assert_eq!(h.shore().get(LocalIndex::new(2, 1, 0)), BlockId::AIR);
+        assert_ne!(h.shore().get(LocalIndex::new(3, 1, 0)), BlockId::AIR);
+    }
+}
+
 /// Verify the published and refreshed overlays preserve both kinds of scatter.
 #[test]
 fn snow_skips_loose_item_cells() {

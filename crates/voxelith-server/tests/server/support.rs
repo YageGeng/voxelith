@@ -74,6 +74,53 @@ fn support_drops_attached_blocks() {
     }
 }
 
+/// Removing a glass support releases both attachments and exactly one torch.
+#[test]
+fn glass_supports_torch_and_vine() {
+    let mut h = Harness::playing(1);
+    h.player(0).mode = GameMode::Creative;
+    let support = BlockPos(Harness::target(h.spawn).0 + IVec3::X * 2);
+    let above = BlockPos(support.0 + IVec3::Y);
+    let below = BlockPos(support.0 - IVec3::Y);
+    let glass = h.content.blocks.id("base:glass-red").expect("red glass");
+    let torch = h.content.blocks.id("base:torch").unwrap();
+    let vine = h.content.blocks.id("base:vine").unwrap();
+    h.stamp(above, BlockId::AIR);
+    // Vines have no item. Writing their ceiling rechecks the seeded plant.
+    h.stamp(below, vine);
+    assert!(voxelith_server::ChunkMap::set_block(
+        h.server.world_mut(),
+        support,
+        glass,
+    ));
+    h.equip(0, torch);
+    h.send(
+        0,
+        PlaceBlock {
+            pos: above,
+            slot: 0,
+        },
+    );
+    h.pump(2);
+    for (pos, id) in [(above, torch), (support, glass), (below, vine)] {
+        assert_eq!(h.layer(pos).get(pos.local()), id, "{pos:?}");
+    }
+    let before = h.drops().len();
+    h.send(0, MiningTarget(Some(support)));
+    h.pump(2);
+    for pos in [above, support, below] {
+        assert_eq!(h.layer(pos).get(pos.local()), BlockId::AIR, "{pos:?}");
+    }
+    assert!(!h.layer(above).fires.contains_key(&above.local()));
+    let drops = &h.drops()[before..];
+    assert_eq!(drops.len(), 1);
+    assert_eq!(
+        drops[0].stack.item,
+        h.content.items.id("base:torch").unwrap()
+    );
+    assert_eq!(drops[0].stack.count, 1);
+}
+
 /// Loading continues behind a pause, and must not lose what it detaches.
 #[test]
 fn torch_dropped_by_a_paused_load_survives() {

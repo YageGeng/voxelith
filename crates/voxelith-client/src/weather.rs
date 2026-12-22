@@ -577,6 +577,42 @@ mod tests {
         assert_eq!(map.height(0, 0), Some(-1));
     }
 
+    /// Glass stops rain on a full column scan and after a live roof edit.
+    #[test]
+    fn glass_roof_stops_rain() {
+        let registry = voxelith_core::Content::load(std::path::Path::new(
+            BlockRegistry::BUNDLED_CONTENT,
+        ))
+        .unwrap()
+        .blocks;
+        let mut chunks = ClientChunks::default();
+        for pos in ChunkPos::column_layers(IVec2::ZERO) {
+            chunks
+                .0
+                .insert(pos, Arc::new(ChunkStorage::Uniform(BlockId::AIR)));
+        }
+        let roof = BlockPos(IVec3::new(0, 40, 0));
+        let glass = registry.id("base:glass").expect("clear glass");
+        Arc::make_mut(chunks.0.get_mut(&roof.chunk()).unwrap())
+            .set(roof.local(), glass);
+        let mut map = RainHeightmap::default();
+        map.refresh(IVec2::ZERO, &chunks, &registry);
+        assert_eq!(map.height(0, 0), Some(40));
+        assert_eq!(map.height(1, 0), Some(-1));
+
+        let next = BlockPos(roof.0 + IVec3::X);
+        let tinted = registry.id("base:glass-blue").expect("blue glass");
+        Arc::make_mut(chunks.0.get_mut(&next.chunk()).unwrap())
+            .set(next.local(), tinted);
+        map.edit_layer(
+            next.chunk(),
+            [(next.local(), tinted)],
+            &chunks,
+            &registry,
+        );
+        assert_eq!(map.height(1, 0), Some(40));
+    }
+
     /// A roof edit changes one cell, while replacement and unload affect only its grid.
     #[test]
     fn heightmap_invalidated_only_for_edited_column() {
