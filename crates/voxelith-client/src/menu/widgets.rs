@@ -162,6 +162,8 @@ impl MenuScreen {
             Node {
                 width: percent(100),
                 height: percent(100),
+                // Let long settings pages scroll inside the viewport even at the capped scale.
+                min_height: px(0),
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
                 ..default()

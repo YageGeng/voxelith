@@ -137,10 +137,10 @@ fn ui_scale_applies() {
     let path = data.settings();
     let Harness(mut app, _) = Harness::base();
     app.insert_resource(data);
-    let window = app
-        .world_mut()
-        .spawn((Window::default(), PrimaryWindow))
-        .id();
+    // Leave room for the requested 1.75x while testing unrelated display modes.
+    let mut window = Window::default();
+    window.resolution.set(1920., 1080.);
+    let window = app.world_mut().spawn((window, PrimaryWindow)).id();
     app.update();
     app.insert_resource(
         Settings::builder().ui_scale(1.75).vsync(false).build(),
@@ -163,4 +163,50 @@ fn ui_scale_applies() {
     assert_eq!(current.mode, WindowMode::Windowed);
     assert_eq!(current.present_mode, PresentMode::AutoVsync);
     assert_eq!(Settings::load(&path), *app.world().resource::<Settings>());
+}
+
+/// Fit both axes in logical pixels without changing the preference or dirtying an equal scale.
+#[test]
+fn ui_scale_fits_the_window() {
+    let Harness(mut app, _) = Harness::base();
+    app.insert_resource(Settings::builder().ui_scale(2.).build());
+    let window = app
+        .world_mut()
+        .spawn((Window::default(), PrimaryWindow))
+        .id();
+    for (width, height, dpi, expected) in [
+        (1280, 720, 1., 1280. / 880.),
+        (1920, 1080, 1., 2.),
+        (1920, 1080, 2., 960. / 880.),
+        (1920, 720, 1., 720. / 480.),
+        (0, 720, 1., 1.5),
+        (1280, 0, 1., 1.5),
+        (1920, 1080, 1., 2.),
+    ] {
+        let mut w = app.world_mut().get_mut::<Window>(window).unwrap();
+        w.resolution.set_physical_resolution(width, height);
+        w.resolution.set_scale_factor(dpi);
+        app.update();
+        let scale = app.world().resource::<UiScale>().0;
+        assert!(
+            (scale - expected).abs() < 1e-5,
+            "{width}x{height} at {dpi}: {scale}"
+        );
+        assert_eq!(
+            app.world().resource::<Settings>().ui_scale.to_bits(),
+            2_f32.to_bits()
+        );
+    }
+    let tick = app.world().resource_ref::<UiScale>().last_changed();
+    // A resize with the same effective scale must not reapply display preferences.
+    let mut w = app.world_mut().get_mut::<Window>(window).unwrap();
+    w.present_mode = PresentMode::AutoVsync;
+    w.resolution.set(2000., 1200.);
+    app.update();
+    app.update();
+    assert_eq!(app.world().resource_ref::<UiScale>().last_changed(), tick);
+    assert_eq!(
+        app.world().get::<Window>(window).unwrap().present_mode,
+        PresentMode::AutoVsync
+    );
 }

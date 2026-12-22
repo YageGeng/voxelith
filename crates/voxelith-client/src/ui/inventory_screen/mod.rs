@@ -2,7 +2,15 @@
 mod gesture;
 mod input;
 
-use bevy::{ecs::system::SystemParam, prelude::*, ui::RelativeCursorPosition};
+use bevy::{
+    camera::visibility::VisibilitySystems,
+    ecs::system::SystemParam,
+    prelude::*,
+    ui::{RelativeCursorPosition, ui_layout_system},
+    ui_widgets::{
+        ControlOrientation, Scrollbar, ScrollbarDragState, ScrollbarThumb,
+    },
+};
 use voxelith_core::{
     ChestSlots, GameMode, Inventory, InventoryAction, ItemId, SlotRef,
 };
@@ -101,6 +109,30 @@ struct Catalog;
 impl Catalog {
     // Leave room for the crafting controls beside the catalog at 1280×720.
     const COLUMNS: u8 = 8;
+    const HEIGHT: f32 = 392.;
+
+    /// Let the measured overflow control the bar, including when a hidden catalog collapses.
+    fn sync_scrollbar(
+        catalog: Single<
+            '_,
+            '_,
+            &ComputedNode,
+            (With<Self>, Changed<ComputedNode>),
+        >,
+        mut bar: Single<'_, '_, &mut Visibility, With<Scrollbar>>,
+        mut thumb: Single<'_, '_, &mut ScrollbarDragState>,
+    ) {
+        let height = catalog.size().y;
+        if height > 0. && catalog.content_size().y > height {
+            bar.set_if_neq(Visibility::Inherited);
+        } else {
+            bar.set_if_neq(Visibility::Hidden);
+            // Closing the overlay can capture the pointer before Bevy sees the release.
+            if thumb.dragging {
+                thumb.dragging = false;
+            }
+        }
+    }
 }
 
 #[derive(Component)]
@@ -178,7 +210,8 @@ impl InventoryScreen {
         mut catalog: Single<'_, '_, &mut Node, With<Catalog>>,
     ) {
         let display = if player.mode == GameMode::Creative {
-            Display::Flex
+            // Restore the fixed columns when switching out of survival mode.
+            Display::Grid
         } else {
             Display::None
         };
@@ -272,15 +305,20 @@ impl InventoryScreen {
     /// Give the inventory and creative catalog the same pitch, with no trailing gap.
     fn grid_style(columns: u8) -> Node {
         Node {
+            // Fractional UI scales can round a flex row just short of its last slot.
+            display: Display::Grid,
+            grid_template_columns: RepeatedGridTrack::px(
+                i32::from(columns),
+                Slot::SIZE,
+            ),
             width: px(f32::from(columns) * (Slot::SIZE + Slot::GAP) - Slot::GAP),
-            flex_wrap: FlexWrap::Wrap,
             column_gap: px(Slot::GAP),
             row_gap: px(Slot::GAP),
             ..default()
         }
     }
 
-    /// Keep fixed inventory regions in slot order across wrapped rows.
+    /// Keep fixed inventory regions in slot order across grid rows.
     fn grid(
         parent: &mut ChildSpawnerCommands<'_>,
         columns: u8,
@@ -427,7 +465,7 @@ impl InventoryScreen {
                         .with_children(|parent| {
                             Self::sections(parent, &player.inventory, &font)
                         });
-                    panel
+                    let catalog = panel
                         .spawn((
                             Catalog,
                             RelativeCursorPosition::default(),
@@ -435,8 +473,8 @@ impl InventoryScreen {
                             Node {
                                 display: Display::None,
                                 // Keep rows at the wheel's fixed pitch even in a short catalog.
-                                align_content: AlignContent::FlexStart,
-                                height: px(392),
+                                align_content: AlignContent::Start,
+                                height: px(Catalog::HEIGHT),
                                 overflow: Overflow::scroll_y(),
                                 ..Self::grid_style(Catalog::COLUMNS)
                             },
@@ -449,19 +487,45 @@ impl InventoryScreen {
                                     );
                                 }
                             }
-                        });
+                        })
+                        .id();
+                    // Center the track in the existing right padding to keep every slot in place.
+                    panel.spawn((
+                        Scrollbar::new(
+                            catalog,
+                            ControlOrientation::Vertical,
+                            20.,
+                        ),
+                        Visibility::Hidden,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            top: px(22),
+                            right: px(7),
+                            width: px(8),
+                            height: px(Catalog::HEIGHT),
+                            ..default()
+                        },
+                        BackgroundColor(Slot::DARK),
+                        children![(
+                            ScrollbarThumb::default(),
+                            BackgroundColor(Slot::MUTED)
+                        )],
+                    ));
                 });
                 root.spawn((
                     FloatingStack,
+                    // The cursor layer must let the pointer reach the native scrollbar.
+                    Pickable::IGNORE,
                     Node {
                         position_type: PositionType::Absolute,
                         ..default()
                     },
                 ))
                 .with_children(|pointer| {
-                    Slot::Cursor.spawn(pointer);
+                    Slot::Cursor.spawn(pointer).insert(Pickable::IGNORE);
                     pointer.spawn((
                         Tooltip::default(),
+                        Pickable::IGNORE,
                         Visibility::Hidden,
                         Text::default(),
                         // Food status lines use the same system fallback as the HUD.
@@ -492,6 +556,12 @@ impl Plugin for InventoryPlugin {
             .session_resource::<SpreadPreview>()
             .add_systems(OnEnter(ClientState::Playing), InventoryScreen::spawn)
             .add_systems(
+                PostUpdate,
+                Catalog::sync_scrollbar
+                    .after(ui_layout_system)
+                    .before(VisibilitySystems::VisibilityPropagate),
+            )
+            .add_systems(
                 Update,
                 (
                     (
@@ -518,17 +588,15 @@ impl Plugin for InventoryPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Motion, tests::Harness};
+    use crate::{Motion, Settings, tests::Harness};
     use bevy::{
         input::{
             ButtonState,
             mouse::{AccumulatedMouseMotion, MouseButtonInput},
         },
         math::Affine2,
-        ui::{
-            UiGlobalTransform, ui_layout_system, ui_surface::UiSurface,
-            update::update_clipping_system,
-        },
+        mesh::skinning::SkinnedMeshInverseBindposes,
+        ui::UiGlobalTransform,
         window::{
             CursorGrabMode, CursorLeft, CursorMoved, CursorOptions, WindowEvent,
         },
@@ -606,16 +674,25 @@ mod tests {
 
         /// Lay out the real catalog headlessly and collect the expected registry order.
         fn with_catalog() -> (Self, Entity, Vec<ItemId>) {
-            let mut session = Self::with_inventory();
+            // Include the real UI stack so the test catches overlays that intercept drags.
+            let mut app = Self::stores();
+            app.init_resource::<Assets<TextureAtlasLayout>>()
+                .init_resource::<Assets<SkinnedMeshInverseBindposes>>()
+                .add_plugins((
+                    bevy::input::InputPlugin,
+                    bevy::text::TextPlugin,
+                    bevy::camera::visibility::VisibilityPlugin,
+                    bevy::ui::UiPlugin,
+                    bevy::ui_widgets::ScrollbarPlugin,
+                    bevy::picking::DefaultPickingPlugins,
+                ));
+            let mut session = Self::bundled_in(app, None);
+            session.0.update();
             session.player().mode = GameMode::Creative;
+            let window = session.window();
             let world = session.0.world_mut();
-            // Supply the viewport normally provided by the camera to the percentage root.
-            let mut overlay = world
-                .query_filtered::<&mut Node, With<Overlay>>()
-                .single_mut(world)
-                .unwrap();
-            overlay.width = px(1280);
-            overlay.height = px(720);
+            world.insert_resource(crate::i18n::Lang::bundled());
+            world.entity_mut(window).insert(bevy::window::PrimaryWindow);
             let catalog = world
                 .query_filtered::<Entity, With<Catalog>>()
                 .single(world)
@@ -627,17 +704,26 @@ mod tests {
                 .iter()
                 .filter_map(|(id, def)| def.block.is_some().then_some(id))
                 .collect();
-            session
-                .0
-                .init_resource::<UiSurface>()
-                .init_resource::<bevy::text::FontCx>()
-                .init_resource::<RemSize>()
-                .add_systems(
-                    PostUpdate,
-                    (ui_layout_system, update_clipping_system).chain(),
-                );
-            session.0.update();
+            session.tap(KeyCode::KeyE);
+            session.resize(1280, 720);
             (session, catalog, items)
+        }
+
+        /// Keep the headless camera's render target in sync with the logical test window.
+        fn resize(&mut self, width: u32, height: u32) {
+            let id = self.window();
+            let world = self.0.world_mut();
+            let mut window = world.get_mut::<Window>(id).unwrap();
+            window.resolution.set_physical_resolution(width, height);
+            let physical_size = window.physical_size();
+            let mut camera =
+                world.query::<&mut Camera>().single_mut(world).unwrap();
+            camera.computed.target_info =
+                Some(bevy::camera::RenderTargetInfo {
+                    physical_size,
+                    ..default()
+                });
+            self.0.update();
         }
 
         /// Give the headless session a focused window, as the desktop would.
@@ -672,6 +758,12 @@ mod tests {
         /// Move the pointer with or without a held button.
         fn drag(&mut self, position: Vec2) {
             let window = self.window();
+            // The platform updates the window too, so the carried icon follows the event.
+            self.0
+                .world_mut()
+                .get_mut::<Window>(window)
+                .unwrap()
+                .set_cursor_position(Some(position));
             self.event(WindowEvent::CursorMoved(CursorMoved {
                 window,
                 position,
@@ -1391,6 +1483,131 @@ mod tests {
             world.get::<ComputedNode>(catalog).unwrap().size(),
             Vec2::new(348., 392.)
         );
+    }
+
+    /// Include measured headings and the entire panel border in the scale budget.
+    #[test]
+    fn creative_panel_fits_the_minimum_area() {
+        let (mut session, _, _) = Harness::with_catalog();
+        let world = session.0.world_mut();
+        let mut panels = world.query_filtered::<&ComputedNode, With<Panel>>();
+        world.resource_mut::<Settings>().ui_scale = 2.;
+        // Fractional limits must not wrap the last hotbar slot onto another row.
+        for (width, height) in [(1280, 720), (1024, 576), (1920, 1080)] {
+            session.resize(width, height);
+            let world = session.0.world();
+            let size = panels.single(world).unwrap().size();
+            let scale = world.resource::<UiScale>().0;
+            let viewport = UVec2::new(width, height).as_vec2();
+            let budget = (Settings::MIN_UI_SIZE * scale).min(viewport);
+            assert!(
+                size.min_element() > 0. && size.cmple(budget).all(),
+                "{size} exceeds {budget} at {scale}"
+            );
+        }
+    }
+
+    /// Send real window events through picking so a transparent overlay cannot silently eat drags.
+    #[test]
+    fn scrollbar_follows_the_catalog() {
+        let (mut session, catalog, _) = Harness::with_catalog();
+        let world = session.0.world_mut();
+        let (bar, track) =
+            world.query::<(Entity, &Scrollbar)>().single(world).unwrap();
+        assert_eq!(track.target, catalog);
+        let thumb = world
+            .query_filtered::<Entity, With<ScrollbarThumb>>()
+            .single(world)
+            .unwrap();
+        let center = |session: &Harness, id| {
+            let world = session.0.world();
+            world.get::<UiGlobalTransform>(id).unwrap().translation
+        };
+        let offset = |session: &Harness| {
+            session.0.world().get::<ScrollPosition>(catalog).unwrap().y
+        };
+        let visible = |session: &Harness| {
+            let world = session.0.world();
+            world.get::<InheritedVisibility>(thumb).unwrap().get()
+                && world.get::<ComputedNode>(thumb).unwrap().size().y > 0.
+        };
+        assert!(visible(&session));
+        let start = center(&session, thumb);
+        session.drag(center(&session, catalog));
+        session.scroll(-1.);
+        assert!((offset(&session) - 44.).abs() < 1e-3);
+        assert!(center(&session, thumb).y > start.y);
+        session.press(MouseButton::Left, center(&session, thumb));
+        session.drag(start + Vec2::Y * 60.);
+        assert!(offset(&session) > 44., "drag did not reach the thumb");
+        // Closing while the button is down must also end Bevy's drag.
+        session.tap(KeyCode::KeyE);
+        let world = session.0.world();
+        assert!(!world.get::<ScrollbarDragState>(thumb).unwrap().dragging);
+        session.release(MouseButton::Left);
+        session.tap(KeyCode::KeyE);
+        let before = offset(&session);
+        session
+            .press(MouseButton::Left, center(&session, bar) - Vec2::Y * 190.);
+        session.release(MouseButton::Left);
+        assert!(offset(&session) < before);
+        session.player().mode = GameMode::Survival;
+        session.0.update();
+        assert!(!visible(&session));
+        session.player().mode = GameMode::Creative;
+        session.0.update();
+        assert!(visible(&session));
+        // Keep exactly nine rows. Despawning each cell updates the parent's child list.
+        let world = session.0.world_mut();
+        let overflow = world.get::<Children>(catalog).unwrap()[72..].to_vec();
+        for cell in overflow {
+            world.despawn(cell);
+        }
+        session.0.update();
+        assert!(!visible(&session));
+    }
+
+    /// A press on the bar must never turn into a split, drip or outside throw.
+    #[test]
+    fn scrollbar_never_touches_the_inventory() {
+        let (mut session, catalog, _) = Harness::with_catalog();
+        let stack = session.stack("base:stone", 8);
+        session.player().inventory.cursor = stack;
+        let world = session.0.world_mut();
+        let thumb = world
+            .query_filtered::<&UiGlobalTransform, With<ScrollbarThumb>>()
+            .single(world)
+            .unwrap()
+            .translation;
+        let mut cells = world.query_filtered::<
+            (&Slot, &UiGlobalTransform),
+            With<RelativeCursorPosition>,
+        >();
+        let (_, cell) = cells
+            .iter(world)
+            .find(|(slot, _)| **slot == Slot::Cell(SlotRef::Hotbar(0)))
+            .unwrap();
+        let slot = cell.translation;
+        for button in [MouseButton::Left, MouseButton::Right] {
+            // After the first drag, the same starting point is over the exposed track.
+            for end in [slot, Harness::OUTSIDE] {
+                session.press(button, thumb);
+                assert!(session.actions().is_empty());
+                session.drag(end);
+                session.release(button);
+                assert!(session.actions().is_empty());
+                assert_eq!(session.player().inventory.cursor, stack);
+            }
+        }
+        // The carried icon must not obstruct the widget either.
+        session.drag(thumb);
+        session.scroll(100.);
+        session.press(MouseButton::Left, thumb);
+        session.drag(thumb + Vec2::Y * 40.);
+        session.release(MouseButton::Left);
+        let world = session.0.world();
+        assert!(world.get::<ScrollPosition>(catalog).unwrap().y > 0.);
+        assert!(session.actions().is_empty());
     }
 
     /// Wheel through the catalog and pick each block in registry order through the last slot.

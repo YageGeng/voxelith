@@ -132,7 +132,11 @@ impl Harness {
 
     /// Attach a controlled protocol peer in place of the integrated server.
     pub(crate) fn connect(local: Content) -> Self {
-        let mut app = Self::stores();
+        Self::connect_in(Self::stores(), local)
+    }
+
+    /// Allow fixtures to install UI and picking plugins before the app is finalized.
+    fn connect_in(mut app: App, local: Content) -> Self {
         app.add_plugins(SessionPlugin);
         let (server, client) = LocalTransport::pair();
         ClientSession::new(
@@ -161,6 +165,11 @@ impl Harness {
 
     /// Apply the real handshake and leave the first gameplay frame to the caller.
     pub(crate) fn bundled(codes: Option<Vec<String>>) -> Self {
+        Self::bundled_in(Self::stores(), codes)
+    }
+
+    /// Use the same content negotiation for layout tests and renderer-free sessions.
+    pub(crate) fn bundled_in(app: App, codes: Option<Vec<String>>) -> Self {
         let local = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
             .expect("load bundled content");
         // State-only blocks are absent from the negotiated item prefix.
@@ -203,7 +212,7 @@ impl Harness {
             .view_radius(1)
             .border(100)
             .build();
-        Self::connect(local).admit(welcome)
+        Self::connect_in(app, local).admit(welcome)
     }
 
     /// Describe the layer fixture at noon with the camera at the origin.

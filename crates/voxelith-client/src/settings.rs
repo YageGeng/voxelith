@@ -25,6 +25,9 @@ pub struct SettingsPlugin;
 impl Plugin for SettingsPlugin {
     /// Publish live edits before mirror consumers inspect view distance and lighting.
     fn build(&self, app: &mut App) {
+        // Window changes cover resizing, DPI changes and entering or leaving fullscreen.
+        let window_changed =
+            any_match_filter::<(With<PrimaryWindow>, Changed<Window>)>;
         // Keep preferences active outside gameplay and in headless sessions.
         app.add_plugins((I18nPlugin, InputPlugin))
             .init_resource::<Settings>()
@@ -34,7 +37,9 @@ impl Plugin for SettingsPlugin {
                 (
                     Settings::toggle_fullscreen
                         .run_if(resource_exists::<DataDir>),
-                    Settings::apply.run_if(resource_changed::<Settings>),
+                    Settings::apply.run_if(
+                        resource_changed::<Settings>.or_eager(window_changed),
+                    ),
                 )
                     .chain()
                     .before(ClientSet::Mirror),
@@ -123,6 +128,8 @@ impl Settings {
     pub(crate) const MIN_UI_SCALE: f32 = 0.75;
     pub(crate) const MAX_UI_SCALE: f32 = 2.;
     pub(crate) const UI_SCALE_STEP: f32 = 0.25;
+    // Fit the 852×449 creative panel, including its scrollbar, with a small outer margin.
+    pub(crate) const MIN_UI_SIZE: Vec2 = Vec2::new(880., 480.);
     pub(crate) const MIN_SENSITIVITY: f32 = 0.1;
     pub(crate) const MAX_SENSITIVITY: f32 = 2.;
 
@@ -226,6 +233,11 @@ impl Settings {
         (mode, present)
     }
 
+    /// Limit the live scale to the logical viewport while preserving the slider preference.
+    pub(crate) fn effective_ui_scale(&self, size: Vec2) -> f32 {
+        self.ui_scale.min((size / Self::MIN_UI_SIZE).min_element())
+    }
+
     /// Configure the primary window before the platform creates it.
     pub fn window(&self) -> Window {
         let (mode, present_mode) = self.display_modes();
@@ -259,10 +271,19 @@ impl Settings {
         mut windows: Query<'_, '_, &mut Window, With<PrimaryWindow>>,
         mut cameras: Query<'_, '_, &mut Projection, With<Camera3d>>,
     ) {
-        scale
-            .map_unchanged(|scale| &mut scale.0)
-            .set_if_neq(settings.ui_scale);
-        if let Ok(mut window) = windows.single_mut() {
+        let window = windows.single_mut().ok();
+        // Headless sessions have no size limit. Keep the last scale while minimized.
+        let size = window.as_ref().map_or(Vec2::INFINITY, |w| w.size());
+        if size.min_element() > 0. {
+            scale
+                .map_unchanged(|scale| &mut scale.0)
+                .set_if_neq(settings.effective_ui_scale(size));
+        }
+        // Resizing alone must not rewrite display modes or camera projections.
+        if !settings.is_changed() {
+            return;
+        }
+        if let Some(mut window) = window {
             let (mode, present) = settings.display_modes();
             if window.mode != mode || window.present_mode != present {
                 window.mode = mode;

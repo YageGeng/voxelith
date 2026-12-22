@@ -4,6 +4,7 @@ use bevy::{
     input::mouse::MouseScrollUnit,
     prelude::*,
     ui::{CalculatedClip, RelativeCursorPosition, UiGlobalTransform},
+    ui_widgets::Scrollbar,
 };
 use voxelith_core::{
     BlockPos, ClickButton, GameMode, InventoryAction, SlotRef,
@@ -33,6 +34,16 @@ pub(super) struct ScreenInput<'w, 's> {
         's,
         (&'static ComputedNode, &'static UiGlobalTransform),
         With<Panel>,
+    >,
+    scrollbar: Single<
+        'w,
+        's,
+        (
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+            &'static Visibility,
+        ),
+        With<Scrollbar>,
     >,
     catalog: Single<
         'w,
@@ -112,6 +123,16 @@ impl ScreenInput<'_, '_> {
         }
     }
 
+    /// Check the track at the event position, even if the pointer has since reached a slot.
+    fn over_scrollbar(&self, position: Vec2) -> bool {
+        let (node, transform, visibility) = *self.scrollbar;
+        *visibility != Visibility::Hidden
+            && node.contains_point(
+                *transform,
+                position * self.window.scale_factor(),
+            )
+    }
+
     /// Replay the frame in arrival order until something closes the screen, which is reported.
     pub(super) fn replay(&mut self, actions: &mut Actions<'_>) -> bool {
         let chest = actions.player.viewed();
@@ -169,9 +190,11 @@ impl ScreenInput<'_, '_> {
             return false;
         };
         let point = position * self.window.scale_factor();
+        // Keep one wheel handler for both the grid and its track.
+        let over_bar = self.over_scrollbar(position);
         let (scroll, node, transform) = &mut *self.catalog;
         if actions.player.mode == GameMode::Creative
-            && node.contains_point(**transform, point)
+            && (over_bar || node.contains_point(**transform, point))
         {
             let step = match unit {
                 MouseScrollUnit::Line => Slot::SIZE + Slot::GAP,
@@ -239,6 +262,12 @@ impl ScreenInput<'_, '_> {
         };
         if let Some((button, quick)) = click {
             *self.held = Some(key);
+            // A press on this part of the frame belongs to Bevy until release.
+            // Starting even an empty spread here would place items on the way out.
+            if self.position.is_some_and(|pos| self.over_scrollbar(pos)) {
+                self.mouse.cancel();
+                return false;
+            }
             let now = self.time.elapsed();
             let cells = Cells::from(&*actions);
             for action in self.mouse.press(&cells, button, pointed, quick, now)

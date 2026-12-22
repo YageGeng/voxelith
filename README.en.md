@@ -16,7 +16,9 @@ Choose **Singleplayer** to create or open a world. To skip the menu, append `-- 
 
 ## Building in creative mode
 
-Press **E** to open your inventory. The block catalog on the right lists blocks by code in an 8-column grid. Hover over it to scroll one row per wheel notch. Click a block to pick up a full stack, then place it in your hotbar. The catalog is also available when you open a chest.
+Press **E** to open your inventory. The block catalog on the right lists blocks by code in an 8-column grid. Hover over it to scroll one row per wheel notch. If the list is too long to fit, a scrollbar appears on the right. Drag the thumb to scroll or click the track above or below it to move one page. Click a block to pick up a full stack, then place it in your hotbar. The catalog is also available when you open a chest.
+
+If the creative inventory would extend beyond the window, the game temporarily scales down the entire UI, including menus and the hotbar. The slider and saved setting keep your chosen scale, which returns automatically when the window is large enough.
 
 The hotbar, inventory, chests, crafting grid, cursor, and creative catalog show 3D icons shaped like the blocks you place. Dropped blocks use quarter-scale models, so slabs stay half as tall as full blocks and glass keeps its frame and tint. Tools, food, torches, spent torches, and fire pits still use flat sprites.
 

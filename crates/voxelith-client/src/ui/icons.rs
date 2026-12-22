@@ -52,8 +52,10 @@ impl ItemIcons {
         content: &ClientContent,
         font: &UiFont,
     ) {
+        // Picking checks each decoration separately, including those under the carried stack.
         if let Some(icon) = self.0.get(&stack.item) {
             parent.spawn((
+                Pickable::IGNORE,
                 icon.clone(),
                 Node {
                     width: px(32),
@@ -77,6 +79,7 @@ impl ItemIcons {
         };
         if let Some((fraction, color)) = meter {
             parent.spawn((
+                Pickable::IGNORE,
                 Node {
                     position_type: PositionType::Absolute,
                     bottom: px(0),
@@ -86,6 +89,7 @@ impl ItemIcons {
                 },
                 BackgroundColor(Color::BLACK),
                 children![(
+                    Pickable::IGNORE,
                     Node {
                         width: percent(100. * fraction),
                         height: percent(100),
@@ -98,6 +102,7 @@ impl ItemIcons {
         // Draw digits last so the freshness track cannot cover their baseline.
         if stack.count > 1 {
             parent.spawn((
+                Pickable::IGNORE,
                 Text::new(stack.count.to_string()),
                 font.at(14.),
                 TextShadow::default(),

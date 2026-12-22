@@ -169,6 +169,8 @@ impl HurtFlash {
             // Keep this root scoped to its world, including the saving screen.
             DespawnOnExit(crate::AppState::Session),
             GlobalZIndex(10),
+            // This full-screen effect must pass pointer events through to the inventory scrollbar.
+            Pickable::IGNORE,
             Node {
                 width: percent(100),
                 height: percent(100),
