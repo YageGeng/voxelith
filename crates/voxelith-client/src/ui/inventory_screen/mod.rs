@@ -210,19 +210,40 @@ impl InventoryScreen {
         }
     }
 
-    /// Offer the block list in creative mode only.
+    /// Keep block slots in the UI tree only while the creative catalog is visible.
     fn show_catalog(
+        mut commands: Commands<'_, '_>,
+        screen: Res<'_, Self>,
         player: Res<'_, ClientInventory>,
-        mut catalog: Single<'_, '_, &mut Node, With<Catalog>>,
+        content: Res<'_, ClientContent>,
+        catalog: Single<
+            '_,
+            '_,
+            (Entity, &mut Node, Has<Children>),
+            With<Catalog>,
+        >,
     ) {
-        let display = if player.mode == GameMode::Creative {
-            // Restore the fixed columns when switching out of survival mode.
-            Display::Grid
+        let (entity, mut node, filled) = catalog.into_inner();
+        let visible = screen.is_open() && player.mode == GameMode::Creative;
+        // Only slots belong to the catalog, and Bevy removes Children with the last slot.
+        if visible == filled {
+            return;
+        }
+        if visible {
+            node.display = Display::Grid;
+            commands.entity(entity).with_children(|list| {
+                for (id, def) in content.0.items.iter() {
+                    if def.block.is_some() {
+                        Slot::Creative(id)
+                            .spawn(list)
+                            .insert(RelativeCursorPosition::default());
+                    }
+                }
+            });
         } else {
-            Display::None
-        };
-        if catalog.display != display {
-            catalog.display = display;
+            // Keep ScrollPosition on the container. Layout clamps only the computed offset.
+            node.display = Display::None;
+            commands.entity(entity).despawn_children();
         }
     }
 
@@ -456,7 +477,6 @@ impl InventoryScreen {
     /// Put the catalog beside the fixed panel and the pointer layer above both.
     fn spawn(
         mut commands: Commands<'_, '_>,
-        content: Res<'_, ClientContent>,
         player: Res<'_, ClientInventory>,
         mut screen: ResMut<'_, Self>,
         font: Res<'_, UiFont>,
@@ -500,6 +520,7 @@ impl InventoryScreen {
                         .with_children(|parent| {
                             Self::sections(parent, &player.inventory, &font)
                         });
+                    // The scrollbar keeps the same target across catalog rebuilds.
                     let catalog = panel
                         .spawn((
                             Catalog,
@@ -514,15 +535,6 @@ impl InventoryScreen {
                                 ..Self::grid_style(Catalog::COLUMNS)
                             },
                         ))
-                        .with_children(|list| {
-                            for (id, def) in content.0.items.iter() {
-                                if def.block.is_some() {
-                                    Slot::Creative(id).spawn(list).insert(
-                                        RelativeCursorPosition::default(),
-                                    );
-                                }
-                            }
-                        })
                         .id();
                     // Center the track in the existing right padding to keep every slot in place.
                     panel.spawn((
@@ -607,9 +619,10 @@ impl Plugin for InventoryPlugin {
                     )
                         .chain()
                         .before(ClientInventory::hotkeys),
+                    // Apply slot spawns before painting icons on the opening frame.
                     InventoryScreen::show_catalog
                         .in_set(ClientSet::Present)
-                        .run_if(InventoryScreen::opened),
+                        .before(Slot::refresh),
                     InventoryScreen::follow
                         .after(Slot::refresh)
                         .in_set(ClientSet::Present)
@@ -692,7 +705,13 @@ mod tests {
         /// Open the inventory over the synthetic layout.
         fn with_layout() -> Self {
             let mut session = Self::with_inventory();
-            let world = session.0.world_mut();
+            session.layout_inventory();
+            session
+        }
+
+        /// Give the panel and all currently spawned slots synthetic hit boxes.
+        fn layout_inventory(&mut self) {
+            let world = self.0.world_mut();
             let mut slots = world.query::<(
                 &Slot,
                 &mut ComputedNode,
@@ -706,7 +725,6 @@ mod tests {
             let (mut node, mut transform) = panel.single_mut(world).unwrap();
             node.size = Vec2::splat(4000.);
             *transform = Affine2::from_translation(Vec2::splat(2000.)).into();
-            session
         }
 
         /// Run a session on the real UI stack, so layout and picking see every overlay.
@@ -750,6 +768,48 @@ mod tests {
             session.tap(KeyCode::KeyE);
             session.resize(1280, 720);
             (session, catalog, items)
+        }
+
+        /// Check every creative slot, including any left outside the catalog.
+        fn assert_catalog(&mut self, visible: bool) {
+            let world = self.0.world_mut();
+            let count = world
+                .query::<&Slot>()
+                .iter(world)
+                .filter(|slot| matches!(slot, Slot::Creative(_)))
+                .count();
+            let (node, children) = world
+                .query_filtered::<(&Node, Option<&Children>), With<Catalog>>()
+                .single(world)
+                .unwrap();
+            if !visible {
+                assert_eq!(count, 0);
+                assert_eq!(node.display, Display::None);
+                return;
+            }
+            assert_eq!(node.display, Display::Grid);
+            let slots = children.unwrap();
+            assert_eq!(count, slots.len());
+            let mut blocks = world
+                .resource::<ClientContent>()
+                .0
+                .items
+                .iter()
+                .filter_map(|(id, def)| def.block.is_some().then_some(id));
+            for &slot in slots {
+                let id = blocks.next().unwrap();
+                assert!(world.get::<Slot>(slot) == Some(&Slot::Creative(id)));
+                let shown = world.get::<Displayed>(slot).unwrap();
+                assert_eq!(shown.0.unwrap().item, id);
+                assert!(
+                    world
+                        .get::<Children>(slot)
+                        .unwrap()
+                        .iter()
+                        .any(|child| world.get::<ImageNode>(child).is_some())
+                );
+            }
+            assert_eq!(blocks.next(), None);
         }
 
         /// Keep the headless camera's render target in sync with the logical test window.
@@ -1201,6 +1261,9 @@ mod tests {
         session.hold(KeyCode::ShiftRight, false);
         let block = session.stack("base:bricks", 1).unwrap().item;
         session.player().mode = GameMode::Creative;
+        // The mode switch creates slots outside the initial synthetic layout.
+        session.0.update();
+        session.layout_inventory();
         session.press(MouseButton::Left, Harness::at(Slot::Creative(block)));
         session.release(MouseButton::Left);
         assert_eq!(session.actions(), [InventoryAction::CreativePick(block)]);
@@ -1527,6 +1590,84 @@ mod tests {
         assert_eq!(tick(&session), before);
         session.drag(at(2));
         assert_ne!(tick(&session), before);
+    }
+
+    /// Opening and closing each take one frame, including the icons on first display.
+    #[test]
+    fn creative_slots_follow_inventory_visibility() {
+        let mut session = Harness::with_ui(Harness::stores());
+        session.player().mode = GameMode::Creative;
+        session.0.update();
+        session.assert_catalog(false);
+        session.tap(KeyCode::KeyE);
+        session.assert_catalog(true);
+        session.tap(KeyCode::KeyE);
+        session.assert_catalog(false);
+    }
+
+    /// Switching modes while a chest is open changes only the creative catalog.
+    #[test]
+    fn creative_slots_follow_mode_in_an_open_chest() {
+        let mut session = Harness::with_ui(Harness::stores());
+        session.player().chest = Some(voxelith_protocol::ChestView {
+            pos: voxelith_core::BlockPos(IVec3::ONE),
+            slots: ChestSlots::default(),
+        });
+        for mode in [GameMode::Survival, GameMode::Creative, GameMode::Survival]
+        {
+            session.player().mode = mode;
+            session.0.update();
+            assert_eq!(
+                *session.0.world().resource::<InventoryScreen>(),
+                InventoryScreen::Chest
+            );
+            session.assert_catalog(mode == GameMode::Creative);
+        }
+    }
+
+    /// Rebuilding the slots must restore the requested and laid-out scroll offsets.
+    #[test]
+    fn catalog_keeps_scroll_across_reopening() {
+        let (mut session, catalog, _) = Harness::with_catalog();
+        let offset = |session: &Harness| {
+            let world = session.0.world();
+            let scroll = world.get::<ScrollPosition>(catalog).unwrap();
+            let node = world.get::<ComputedNode>(catalog).unwrap();
+            (scroll.y, node.scroll_position.y)
+        };
+        let center = session
+            .0
+            .world()
+            .get::<UiGlobalTransform>(catalog)
+            .unwrap()
+            .translation;
+        session.drag(center);
+        session.scroll(-2.);
+        let before = offset(&session);
+        assert_eq!(before, (88., 88.));
+        session.tap(KeyCode::KeyE);
+        session.assert_catalog(false);
+        session.tap(KeyCode::KeyE);
+        session.assert_catalog(true);
+        assert_eq!(offset(&session), before);
+    }
+
+    /// A replicated death dismisses the open catalog without a close key.
+    #[test]
+    fn death_removes_creative_slots() {
+        use voxelith_core::{DamageCause, Vitals};
+        use voxelith_protocol::{PlayerName, ReplicatedVitals};
+        let (mut session, _, _) = Harness::with_catalog();
+        session.assert_catalog(true);
+        let mut meters = Vitals::fresh();
+        meters.dead = Some(DamageCause::Starvation);
+        meters.health = 0.;
+        session
+            .0
+            .world_mut()
+            .spawn((PlayerName("Player".into()), ReplicatedVitals(meters)));
+        session.0.update();
+        session.assert_catalog(false);
     }
 
     /// All rows, including the incomplete final row, keep the same pitch.
