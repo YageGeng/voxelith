@@ -156,6 +156,63 @@ fn drops_merge_within_one_block() {
     );
 }
 
+/// The youngest stones set the lifetime regardless of the merge sweep direction.
+#[test]
+fn merged_stones_keep_the_youngest_age() {
+    for offset in [-0.4, 0.4] {
+        let mut h = Harness::item_floor();
+        let pos = h.spawn + DVec3::new(3., 0.125, 0.);
+        h.drop_stones(pos, 1);
+        h.pump(1);
+        let world = h.server.world_mut();
+        world
+            .query::<&mut ItemBody>()
+            .single_mut(world)
+            .unwrap()
+            .age = std::time::Duration::from_secs(595);
+        h.drop_stones(pos + DVec3::X * offset, 40);
+        h.pump(9);
+        let merged = h.ground_items();
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].1.count, 41);
+        h.pump(110);
+        let remaining = h.ground_items();
+        assert_eq!(remaining.len(), 1, "offset {offset}");
+        assert_eq!(remaining[0].1, merged[0].1);
+    }
+}
+
+/// A throw that joins a pickup-ready pile must wait its full 1.5 seconds.
+#[test]
+fn merged_stones_keep_the_throw_delay() {
+    let mut h = Harness::item_floor();
+    let pos = h.spawn + DVec3::new(3., 0.125, 0.);
+    let stone = h.drop_stones(pos, 1);
+    h.pump(19);
+    // Land the throw just before a merge tick, with the older stone on the left.
+    h.server.world_mut().write_message(
+        DropSpawn::builder()
+            .pos(pos + DVec3::X * 0.4)
+            .stack(stone)
+            .velocity(Vec3::ZERO)
+            .pickup_delay(std::time::Duration::from_millis(1500))
+            .build(),
+    );
+    h.move_player(pos);
+    h.pump(10);
+    assert_eq!(h.ground_items()[0].1.count, 2);
+    // A younger mined stone must neither shorten nor restart the remaining second.
+    h.drop_stones(pos + DVec3::X * 0.4, 1);
+    h.pump(19);
+    let items = h.ground_items();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].1.count, 3);
+    assert!(h.player(0).inventory.hotbar[0].is_none());
+    h.pump(1);
+    assert!(h.ground_items().is_empty());
+    assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 3);
+}
+
 /// A partial pickup changes one slot and returns a single private receipt.
 #[test]
 fn pickup_respects_capacity_and_delay() {

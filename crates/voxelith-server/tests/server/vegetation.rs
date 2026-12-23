@@ -2,7 +2,7 @@ use std::{fs, time::Duration};
 
 use bevy::prelude::*;
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_SIZE, CellState, GameMode, LocalIndex, SEA_LEVEL,
+    BlockId, BlockPos, CellState, GameMode, LocalIndex, SEA_LEVEL,
 };
 use voxelith_protocol::{
     BlockBatch, BlockChanged, ChunkData, DroppedItem, MiningTarget,
@@ -408,10 +408,8 @@ fn replacing_snow_during_save_does_not_resurrect_grass() {
     let pos = TestWorld::SHORE.block(TestWorld::TALL);
     let snow = h.shore().get(TestWorld::TALL);
     let planks = h.content.blocks.id("base:planks").unwrap();
-    h.shore_edit(LocalIndex::new(4, 1, 0), Some(planks));
-    // A second dirty layer tells us when the same snapshot has been acknowledged.
-    let marker = BlockPos(TestWorld::SHORE.origin().0 + CHUNK_SIZE * IVec3::Y);
-    assert!(ChunkMap::set_block(h.server.world_mut(), marker, planks));
+    let marker = LocalIndex::new(4, 1, 0);
+    h.shore_edit(marker, Some(planks));
     h.server.world_mut().resource_mut::<ServerConfig>().pausable = true;
     let slot = h.equip(0, snow);
     h.send(0, Pause(true));
@@ -421,9 +419,24 @@ fn replacing_snow_during_save_does_not_resurrect_grass() {
     h.place(0, pos, slot);
     h.pump(1);
     assert!(h.received::<TimeSync>(0).last().unwrap().paused);
-    assert!(h.layer(marker).dirty);
     assert!(h.shore().cell(TestWorld::TALL).buried.is_some());
-    h.pump_until(|h| !h.layer(marker).dirty, 300);
+    // The shore file already exists, so identify the pause snapshot by its contents.
+    let journal = h.save.0.world_dir.join("journal.bin");
+    h.pump_until(
+        |h| {
+            h.server
+                .world()
+                .resource::<WorldSave>()
+                .load_chunk(TestWorld::SHORE, &h.content)
+                .unwrap()
+                .is_some_and(|chunk| {
+                    chunk.get(marker) == planks
+                        && chunk.cell(TestWorld::TALL).buried.is_some()
+                })
+                && !journal.exists()
+        },
+        300,
+    );
     assert_eq!(h.shore().cell(TestWorld::TALL), snow.into());
     assert!(h.shore().dirty);
     h.unload_shore();

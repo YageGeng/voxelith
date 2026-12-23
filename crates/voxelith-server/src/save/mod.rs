@@ -88,7 +88,7 @@ struct Metadata {
     border: i32,
     calendar: CalendarConfig,
     total_hours: f64,
-    // Format eight must preserve both rules explicitly, even when they match the defaults.
+    // Persist both rules explicitly, even when they match the defaults.
     game_mode: GameMode,
     death_penalty: DeathPenalty,
 }
@@ -109,25 +109,17 @@ impl ServerError {
 impl Metadata {
     /// Share version and world validation between actual admission and the menu.
     fn decode(path: &Path, bytes: &[u8]) -> Result<Self, ServerError> {
-        // Parse valid saves once. Older layouts may only share the version field.
-        let decoded = serde_json::from_slice::<Self>(bytes);
-        let format_version = match &decoded {
-            Ok(meta) => i64::from(meta.format_version),
-            Err(err) => {
-                serde_json::from_slice::<Header>(bytes)
-                    .map_err(|_header_error| ServerError::at(path, err))?
-                    .format_version
-            },
-        };
-        if !(i64::from(Chunk::OLDEST_FORMAT)..=i64::from(Chunk::SAVE_FORMAT))
-            .contains(&format_version)
-        {
+        // Report an unsupported version before validating layout-specific fields.
+        let Header { format_version } = serde_json::from_slice(bytes)
+            .map_err(|e| ServerError::at(path, e))?;
+        if format_version != i64::from(Chunk::SAVE_FORMAT) {
             return Err(ServerError::at(
                 path,
                 format!("unsupported format_version {format_version}"),
             ));
         }
-        let meta = decoded.map_err(|e| ServerError::at(path, e))?;
+        let meta: Self = serde_json::from_slice(bytes)
+            .map_err(|e| ServerError::at(path, e))?;
         if meta.border < 0 {
             return Err(ServerError::at(path, "negative world border"));
         }

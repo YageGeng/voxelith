@@ -101,6 +101,6 @@ Standalone items use `texture` for their icon. In `items/*.json`, add `model` an
 
 On Linux, worlds live under `~/.local/share/voxelith/saves/` by default. Use `--data-dir` to change the data directory.
 
-**Save format 11** adds `inventory.offhand` to player files. Worlds in formats 8, 9 and 10 load with an empty off-hand and upgrade on the next save. Chunk encoding is unchanged from format 10. Chunks from formats 8 and 9 have no records of plants buried under snow. Older game versions cannot open the upgraded world. Formats 7 and earlier are unsupported.
+**Only saves in format 12 can be opened.** The game does not migrate other versions. Player files store the off-hand item in `inventory.offhand`.
 
 The client and built-in server must both use **protocol v12**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot or the off-hand. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server synchronizes buried plants through `ChunkData.buried` in chunk snapshots and `CellState` in `BlockBatch` updates.

@@ -138,12 +138,18 @@ impl SaveQueue {
     /// Hold edited storage until the next capture includes the players too.
     ///
     /// Writing it alone could save an item in both a chunk and a backpack.
-    pub fn enqueue(&mut self, pos: ChunkPos, chunk: &Chunk, time: GameTime) {
+    pub fn enqueue(
+        &mut self,
+        pos: ChunkPos,
+        chunk: &mut Chunk,
+        time: GameTime,
+    ) {
         // Linear burning replays from the last snapshot until a durable edit occurs.
         if !chunk.dirty {
             return;
         }
-        // Stamp the frozen copy now, before another save can advance the batch time.
+        // The queue owns retries for this version. Only a later edit needs a new snapshot.
+        chunk.dirty = false;
         let mut snapshot = chunk.clone();
         // Preserve partial hours for a later fire catch-up.
         snapshot.saved_time = time.total_hours;
@@ -153,11 +159,6 @@ impl SaveQueue {
     /// Keep the latest edit alive across writer acknowledgements without copying cells.
     pub fn pinned(&self, pos: ChunkPos) -> Option<Arc<Chunk>> {
         self.latest.chunks.get(&pos).map(Arc::clone)
-    }
-
-    /// Only unacknowledged snapshots need another save after reloading.
-    pub fn is_pending(&self, pos: ChunkPos) -> bool {
-        self.latest.chunks.contains_key(&pos)
     }
 
     /// Reconnect from memory while a departure or autosave is outstanding.
@@ -251,8 +252,8 @@ impl SaveQueue {
         }
     }
 
-    /// An older completion cannot clear a replacement or a subsequently edited chunk.
-    fn confirm(&mut self, saved: Snapshots, chunks: &mut ChunkMap) {
+    /// Retire only versions still owned by the queue, leaving later edits untouched.
+    fn confirm(&mut self, saved: Snapshots) {
         if let Some(time) = saved.time {
             self.saved_time = time;
             if self.latest.time == Some(time) {
@@ -267,22 +268,6 @@ impl SaveQueue {
                 .is_some_and(|latest| Arc::ptr_eq(latest, &snapshot))
             {
                 self.latest.chunks.remove(&pos);
-                if let Some(chunk) = chunks.0.get_mut(&pos)
-                    // A removal can change only offsets between matching snapshots.
-                    && chunk.storage == snapshot.storage
-                    && chunk.env_offsets == snapshot.env_offsets
-                    // Replacing snow at the same depth can clear only its plant.
-                    && chunk.buried == snapshot.buried
-                    // A bush can return to the same form in a later harvest year.
-                    && chunk.harvested == snapshot.harvested
-                    // A drop can change without touching terrain or offsets.
-                    && chunk.items == snapshot.items
-                    && chunk.chests == snapshot.chests
-                    // Ordinary burning advances during I/O. A refuel or changed rack must survive it.
-                    && chunk.matches_fire_snapshot(&snapshot)
-                {
-                    chunk.dirty = false;
-                }
             }
         }
         for (path, player) in saved.players {
@@ -293,17 +278,14 @@ impl SaveQueue {
     }
 
     /// Poll once per tick and dispatch any replacements after the prior batch.
-    pub fn update(
-        mut queue: ResMut<'_, Self>,
-        mut chunks: ResMut<'_, ChunkMap>,
-    ) {
+    pub fn update(mut queue: ResMut<'_, Self>) {
         if let Some(writer) = &mut queue.writer {
             let Some(saved) = check_ready(writer) else {
                 return;
             };
             queue.writer = None;
             if let Some(saved) = saved {
-                queue.confirm(saved, &mut chunks);
+                queue.confirm(saved);
             }
         }
         let Some(batch) = queue.batch.take() else {
@@ -357,7 +339,7 @@ impl SaveQueue {
         if let Some(writer) = queue.writer.take()
             && let Some(saved) = block_on(writer)
         {
-            queue.confirm(saved, &mut chunks);
+            queue.confirm(saved);
         }
         let mut snapshots = ItemSnapshots::from(&items).last_copy();
         let mut captured =
@@ -380,7 +362,7 @@ impl SaveQueue {
                         commands.entity(entity).despawn();
                     }
                     chunk.dirty = true;
-                    queue.enqueue(pos, &chunk, clock.time());
+                    queue.enqueue(pos, &mut chunk, clock.time());
                 },
                 Err(err) => {
                     tracing::error!(
@@ -405,7 +387,7 @@ impl SaveQueue {
             result = batch.write(&queue.save, &queue.registry);
         }
         if result.is_ok() {
-            queue.confirm(batch, &mut chunks);
+            queue.confirm(batch);
         }
         captured.and(result)
     }
@@ -490,6 +472,33 @@ mod tests {
                 .init_resource::<ChunkMap>();
             Self { app, dir }
         }
+
+        /// Start a real write and leave its acknowledgement under the test's control.
+        fn capture_edit(&mut self) -> ChunkPos {
+            let world = self.app.world_mut();
+            let pos = ChunkPos(IVec3::ZERO);
+            let mut chunk = Chunk::uniform(BlockId::AIR);
+            chunk.set_edited(pos.origin().local(), BlockId(1));
+            world.resource_mut::<ChunkMap>().0.insert(pos, chunk);
+            world.run_system_once(SaveQueue::autosave).unwrap();
+            assert!(!world.resource::<ChunkMap>().0[&pos].dirty);
+            assert!(!world.resource::<SaveQueue>().pinned(pos).unwrap().dirty);
+            world.run_system_once(SaveQueue::update).unwrap();
+            pos
+        }
+
+        /// Acknowledge exactly one write and read its chunk back from disk.
+        fn finish_write(&mut self, pos: ChunkPos) -> Chunk {
+            let mut queue = self.app.world_mut().resource_mut::<SaveQueue>();
+            let saved = block_on(queue.writer.take().expect("chunk write"))
+                .expect("successful write");
+            queue.confirm(saved);
+            queue
+                .save
+                .load_chunk(pos, &queue.registry)
+                .unwrap()
+                .unwrap()
+        }
     }
 
     impl Drop for Harness {
@@ -497,6 +506,42 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.dir).expect("clean test world");
         }
+    }
+
+    /// Acknowledging one write must leave a later edit for the next autosave.
+    #[test]
+    fn chunk_capture_preserves_a_second_edit() {
+        let mut h = Harness::new("second-edit");
+        let pos = h.capture_edit();
+        let cell = pos.origin().local();
+        h.app
+            .world_mut()
+            .resource_mut::<ChunkMap>()
+            .0
+            .get_mut(&pos)
+            .unwrap()
+            .set_edited(cell, BlockId(2));
+        assert_eq!(h.finish_write(pos).get(cell), BlockId(1));
+        let world = h.app.world_mut();
+        assert!(world.resource::<ChunkMap>().0[&pos].dirty);
+        world.run_system_once(SaveQueue::autosave).unwrap();
+        assert!(!world.resource::<ChunkMap>().0[&pos].dirty);
+        world.run_system_once(SaveQueue::update).unwrap();
+        assert_eq!(h.finish_write(pos).get(cell), BlockId(2));
+    }
+
+    /// A clean chunk needs no further write after the captured version reaches disk.
+    #[test]
+    fn chunk_capture_skips_an_unchanged_chunk() {
+        let mut h = Harness::new("unchanged-chunk");
+        let pos = h.capture_edit();
+        assert_eq!(h.finish_write(pos).get(pos.origin().local()), BlockId(1));
+        let world = h.app.world_mut();
+        assert!(!world.resource::<ChunkMap>().0[&pos].dirty);
+        world.run_system_once(SaveQueue::autosave).unwrap();
+        let queue = world.resource::<SaveQueue>();
+        assert!(queue.pinned(pos).is_none());
+        assert!(queue.batch.is_none());
     }
 
     /// A previously saved drop must update its in-memory age without scheduling I/O.
@@ -666,7 +711,7 @@ mod tests {
         let saved = block_on(queue.writer.take().expect("clock-only write"))
             .expect("successful write");
         assert_eq!(queue.save.persisted_time(), time);
-        queue.confirm(saved, &mut ChunkMap::default());
+        queue.confirm(saved);
         assert_eq!(queue.saved_time, time);
         world.insert_resource(clock);
         world.run_system_once(SaveQueue::autosave).unwrap();
@@ -707,7 +752,9 @@ mod tests {
         let cell = pos.origin().local();
         let mut chunk = Chunk::uniform(BlockId::AIR);
         chunk.set_edited(cell, BlockId(1));
-        world.resource_mut::<SaveQueue>().enqueue(pos, &chunk, time);
+        world
+            .resource_mut::<SaveQueue>()
+            .enqueue(pos, &mut chunk, time);
         world.run_system_once(SaveQueue::autosave).unwrap();
         world.run_system_once(SaveQueue::update).unwrap();
         assert!(world.resource::<SaveQueue>().writer.is_some());

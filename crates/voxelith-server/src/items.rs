@@ -528,10 +528,13 @@ impl ItemSimulation<'_, '_> {
                 }
                 target.stack = merged;
                 donor.stack.count -= moved;
-                // A newly thrown item cannot bypass its delay by merging.
-                body.pickup_delay = body.pickup_delay.max(
-                    body.age + source.pickup_delay.saturating_sub(source.age),
-                );
+                // Preserve both pickup waits before adopting the youngest age.
+                let wait = body
+                    .pickup_delay
+                    .saturating_sub(body.age)
+                    .max(source.pickup_delay.saturating_sub(source.age));
+                body.age = body.age.min(source.age);
+                body.pickup_delay = body.age + wait;
                 if donor.stack.count == 0 {
                     self.commands.entity(b).despawn();
                 }

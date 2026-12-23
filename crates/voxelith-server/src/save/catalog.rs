@@ -227,7 +227,7 @@ impl Catalog {
         Journal::recover(dir)?;
         let path = dir.join("world.json");
         let bytes = Self::read(&path)?;
-        // The complete format-eight record can round-trip without synthesizing missing rules.
+        // Validate the full record before rewriting it with a different name.
         let mut meta = Metadata::decode(&path, &bytes)?;
         name.clone_into(&mut meta.name);
         WorldSave::write_json(&path, &meta)?;

@@ -430,10 +430,8 @@ impl ColumnJob {
             LayerSource::Skip => Some(LoadedLayer::Skipped),
             LayerSource::Live(chunk) => Some(LoadedLayer::Retained(chunk)),
             LayerSource::Pinned(chunk) => {
-                // Poll reconciles the original write separately from any new decay.
-                let mut chunk = Arc::unwrap_or_clone(chunk);
-                chunk.dirty = false;
-                Some(LoadedLayer::Ready(chunk))
+                // The queue retains the clean snapshot for retries during loading.
+                Some(LoadedLayer::Ready(Arc::unwrap_or_clone(chunk)))
             },
             LayerSource::Disk => match save.load_chunk(pos, &registry) {
                 Ok(chunk) => chunk.map(LoadedLayer::Ready),
@@ -530,7 +528,6 @@ impl ColumnLoader {
     pub(crate) fn poll(
         mut jobs: ResMut<'_, Self>,
         mut terrain: TerrainWriter<'_, '_>,
-        queue: Res<'_, SaveQueue>,
         mut environment: ResMut<'_, Environment>,
         clock: Res<'_, WorldClock>,
     ) {
@@ -571,8 +568,6 @@ impl ColumnLoader {
                 match layer {
                     LoadedLayer::Skipped | LoadedLayer::Retained(_) => {},
                     LoadedLayer::Ready(mut chunk) => {
-                        // The writer may have acknowledged a pin while loading.
-                        chunk.dirty |= queue.is_pending(pos);
                         // Pinned and disk snapshots share a single publication path.
                         // Remember even torches that expire before the first snapshot.
                         changed.extend(
@@ -790,7 +785,9 @@ mod tests {
         // An interior half is outside the mixed seam, even if it too lacks a partner.
         old.set_edited(interior, lower);
         let time = world.resource::<WorldClock>().time();
-        world.resource_mut::<SaveQueue>().enqueue(pin, &old, time);
+        world
+            .resource_mut::<SaveQueue>()
+            .enqueue(pin, &mut old, time);
         world
             .run_system_once(move |mut requests: ColumnRequests<'_>| {
                 assert!(requests.request(pin));
@@ -808,7 +805,7 @@ mod tests {
         assert_eq!(repaired.cell(buried), snow.into());
         assert_eq!(repaired.cell(fern), single.into());
         assert_eq!(repaired.cell(interior), lower.into());
-        // Check before publication can mark the layer pending for the old save.
+        // Repair must mark its own edit even when the source is a clean pin.
         assert!(repaired.dirty);
         assert!(!column.layers[8].chunk().unwrap().dirty);
         assert!(!column.layers[10].chunk().unwrap().dirty);
@@ -978,7 +975,7 @@ mod tests {
         let time = world.resource::<WorldClock>().time();
         world
             .resource_mut::<SaveQueue>()
-            .enqueue(pinned, &edit, time);
+            .enqueue(pinned, &mut edit, time);
         world
             .run_system_once(move |mut requests: ColumnRequests<'_>| {
                 assert!(requests.request(disk))

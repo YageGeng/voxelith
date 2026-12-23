@@ -86,6 +86,17 @@ impl TerrainInboxes<'_> {
 pub struct TestWorld(pub ServerConfig);
 
 impl TestWorld {
+    /// After the app drops, wait for any writer still holding this world's lock.
+    pub(super) fn wait_for_writer(&self) {
+        let path = self.0.world_dir.join("session.lock");
+        // Some fixtures create only a directory and never open a world.
+        if path.exists() {
+            fs::File::open(path)
+                .and_then(|lock| lock.lock())
+                .expect("released world");
+        }
+    }
+
     /// Read the actual on-disk metadata after a save boundary.
     pub fn metadata(&self) -> serde_json::Value {
         let bytes =
@@ -152,6 +163,8 @@ impl TestWorld {
 impl Drop for TestWorld {
     /// Remove only the private world created for this test.
     fn drop(&mut self) {
+        // A background rename during removal can leave a partially deleted world.
+        self.wait_for_writer();
         std::fs::remove_dir_all(&self.0.world_dir).expect("clean test world");
     }
 }

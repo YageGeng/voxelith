@@ -5,7 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::WorldSave;
+use super::{Metadata, WorldSave};
 use crate::ServerError;
 
 /// Files that describe one instant and must reach the disk together.
@@ -53,6 +53,13 @@ impl Journal {
         {
             tracing::error!("journal names {}", outside.display());
             return Err(ServerError::at(&path, "invalid path in save journal"));
+        }
+        // Recovery precedes the disk header check. Validate the committed header
+        // before replacing any chunks or retiring an incompatible world's journal.
+        for (relative, data) in &journal.0 {
+            if relative == Path::new("world.json") {
+                Metadata::decode(&dir.join(relative), data)?;
+            }
         }
         journal.apply(dir)?;
         tracing::info!(

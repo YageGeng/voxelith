@@ -210,8 +210,6 @@ pub type SavedInventory = InventoryData<SavedStack>;
 
 /// Output is derived from the grid and never stored in a snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TypedBuilder)]
-// Only the missing Option defaults to None. Neither stack type has a default item.
-#[serde(bound(deserialize = "S: Deserialize<'de>"))]
 pub struct InventoryData<S> {
     #[builder(default)]
     pub hotbar: [Option<S>; 10],
@@ -223,8 +221,6 @@ pub struct InventoryData<S> {
     pub cursor: Option<S>,
     #[builder(default)]
     pub selected: u8,
-    /// Player files from formats 8 through 10 have no off-hand field.
-    #[serde(default)]
     #[builder(default)]
     pub offhand: Option<S>,
 }

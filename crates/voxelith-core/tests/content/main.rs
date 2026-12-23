@@ -1076,11 +1076,13 @@ fn corrupt_saved_chunk_rejected() {
             bits,
             words,
             0u8,
-            // Include empty items, harvests, fires and time to reach palette validation.
+            // Include every table and the timestamp to reach palette validation.
             0u8,
             0u8,
             0u8,
             0f64,
+            0u8,
+            0u8,
         ))
         .unwrap();
         assert!(matches!(
@@ -1092,11 +1094,13 @@ fn corrupt_saved_chunk_rejected() {
         0u8,
         "core:air",
         vec![(u16::MAX, voxelith_core::EnvOffset::default())],
-        // Keep the offset as the only malformed field in the timestamped v7 fixture.
+        // Keep the offset as the only malformed field in a complete chunk.
         0u8,
         0u8,
         0u8,
         0f64,
+        0u8,
+        0u8,
     ))
     .unwrap();
     assert!(matches!(

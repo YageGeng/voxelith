@@ -260,7 +260,7 @@ mod tests {
     use std::path::Path;
     use voxelith_core::{BlockRegistry, ItemStack, Rack};
 
-    /// Relighting and extinguishing keep the same rack, while an older save cannot clear a refuel.
+    /// Relighting and extinguishing keep the same rack and fuel.
     #[test]
     fn pit_swaps_preserve_rack_and_refuel() {
         let content =
@@ -270,7 +270,6 @@ mod tests {
         let mut chunk = Chunk::uniform(BlockId::AIR);
         let index = LocalIndex(0);
         blocks.replace(&mut chunk, index, blocks.pit);
-        let snapshot = chunk.clone();
         let batch = FireState::Pit {
             fuel_hours: 2.,
             rack: Some(Rack {
@@ -288,9 +287,5 @@ mod tests {
             assert_eq!(blocks.replace(&mut chunk, index, block), None);
             assert_eq!(chunk.fires[&index], batch);
         }
-        assert!(!chunk.matches_fire_snapshot(&snapshot));
-        let snapshot = chunk.clone();
-        chunk.fires.get_mut(&index).unwrap().burn(0.01, &content);
-        assert!(chunk.matches_fire_snapshot(&snapshot));
     }
 }

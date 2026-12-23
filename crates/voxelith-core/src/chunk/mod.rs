@@ -238,6 +238,8 @@ pub struct SavedItem<S = ItemStack> {
 pub struct Chunk {
     // Hourly jobs, sibling scans and pending saves share immutable snapshots.
     pub storage: Arc<ChunkStorage>,
+    /// A persistent edit since the save queue last captured this chunk.
+    /// The queue retains unacknowledged snapshots even while this flag is clear.
     #[builder(default)]
     pub dirty: bool,
     /// Player removal offsets are server-side state, separate from wire storage.
@@ -317,37 +319,6 @@ impl Chunk {
         self.fires.remove(&index);
         self.chests.remove(&index);
         Arc::make_mut(&mut self.storage).set(index, cell.block);
-    }
-
-    /// Ignore passive countdowns when acknowledging saves, but retain new fuel and rack edits.
-    pub fn matches_fire_snapshot(&self, saved: &Self) -> bool {
-        self.fires.len() == saved.fires.len()
-            && self.fires.iter().all(|(index, state)| {
-                match (state, saved.fires.get(index)) {
-                    (
-                        FireState::Torch { hours_left },
-                        Some(FireState::Torch { hours_left: old }),
-                    ) => hours_left <= old,
-                    (
-                        FireState::Pit { fuel_hours, rack },
-                        Some(FireState::Pit {
-                            fuel_hours: old,
-                            rack: previous,
-                        }),
-                    ) => {
-                        fuel_hours <= old
-                            && match (rack, previous) {
-                                (None, None) => true,
-                                (Some(a), Some(b)) => {
-                                    a.stack == b.stack
-                                        && a.cooked_hours >= b.cooked_hours
-                                },
-                                _ => false,
-                            }
-                    },
-                    _ => false,
-                }
-            })
     }
 
     /// Apply a player edit and mark the chunk for persistence.

@@ -280,12 +280,12 @@ mod tests {
             Self(app, root)
         }
 
-        /// Publish a format-eight header without starting the integrated host.
+        /// Publish a current world header without starting the integrated host.
         fn save(&self, name: &str) {
             let dir = self.1.path().join("saves/world");
             fs::create_dir_all(&dir).unwrap();
             let meta = serde_json::json!({
-                "format_version": 8, "name": name, "last_played": 1,
+                "format_version": voxelith_core::Chunk::SAVE_FORMAT, "name": name, "last_played": 1,
                 "game_mode": "survival", "death_penalty": "drop",
                 "seed": 0, "border": 100, "total_hours": 870.0,
                 "calendar": {"minutes_per_day": 48.0, "days_per_month": 9}

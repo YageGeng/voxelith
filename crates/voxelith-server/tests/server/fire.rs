@@ -480,9 +480,8 @@ fn fires_survive_save() {
         .load_chunk(pos.chunk(), &h.content)
         .unwrap()
         .unwrap();
-    // The new header must preserve the existing fractional fire timers.
-    // Saving an existing pit upgrades the world header, not the fire encoding.
-    assert_eq!(h.save.metadata()["format_version"], 11);
+    // Fractional fire timers must survive a save in the current world format.
+    assert_eq!(h.save.metadata()["format_version"], Chunk::SAVE_FORMAT);
     Harness::assert_hours(disk.saved_time, at_save);
     assert_eq!(
         disk.fires[&pos.local()],

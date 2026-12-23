@@ -30,7 +30,7 @@ fn pause_keeps_same_tick_placement() {
     let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
     assert_eq!(chunk.get(pos.local()), block);
     // Confirm the pause snapshot itself includes the edit, before any shutdown flush.
-    // Players are written last. Wait for the full batch before dropping the temporary world.
+    // The player file follows all chunk replacements in the pause batch.
     h.pump_until(
         |h| h.save.0.world_dir.join("players/Player0.json").is_file(),
         300,
@@ -63,12 +63,14 @@ fn pause_freezes_world_and_resumes() {
     assert!(sync.paused);
     assert_eq!(sync.time, stopped);
     let player = h.save.0.world_dir.join("players/Player0.json");
-    // The pause saves once. A duplicate request and a full idle minute must not save again.
-    h.pump_until(|_| player.is_file(), 300);
+    // The journal covers the metadata replacement that follows the player file.
+    let journal = h.save.0.world_dir.join("journal.bin");
+    h.pump_until(|_| player.is_file() && !journal.exists(), 300);
     Harness::assert_hours(
         h.save.metadata()["total_hours"].as_f64().unwrap(),
         stopped.total_hours,
     );
+    // A duplicate pause request and a full idle minute must not save again.
     std::fs::remove_file(&player).unwrap();
     h.send(0, Pause(true));
     h.pump(Harness::ticks(ServerPlugin::AUTOSAVE) + 5);

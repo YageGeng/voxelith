@@ -151,6 +151,8 @@ impl Harness {
     // Spoilage tests reuse this restart to skip offline hours.
     pub(super) fn reopen_at(self, hour: f64) -> Self {
         drop(self.server);
+        // The writer can still replace world.json after the player file appears.
+        self.save.wait_for_writer();
         let mut meta = self.save.metadata();
         *meta.get_mut("total_hours").expect("world time") = hour.into();
         self.save.write_metadata(&meta);

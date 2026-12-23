@@ -9,22 +9,35 @@ use voxelith_core::{
 use super::Fixtures;
 
 impl Fixtures {
-    // Captured once with Chunk::to_saved_bytes before streaming the format-10
-    // plant table. The old layouts are fixed prefixes, independent of future
-    // encoder changes. A uniform base:chest at 3.5 hours omitted both empty
-    // trailing lists (two zero bytes) for format 8.
-    const FORMAT_8: &[u8] = b"\0\x0abase:chest\0\0\0\0\0\0\0\0\0\0\x0c\x40";
-
-    // At time zero, index 9 holds three sticks in slot 0. Only the final
-    // empty plant list (one zero byte) was removed for format 9.
-    const FORMAT_9: &[u8] = b"\0\x0abase:chest\0\0\0\0\0\0\0\0\0\0\0\0\
-        \x01\x09\x01\x0abase:stick\x03\0\0\
-        \0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
-
-    // The original Vec encoder wrote these two plants in index order under
-    // uniform snow. Keep the full payload, including the multi-byte index.
-    const FORMAT_10: &[u8] = b"\0\x09test:snow\0\0\0\0\0\0\0\0\0\0\0\0\0\
-        \x02\x0d\x0atest:plant\xff\xff\x01\x10test:plant-lower";
+    /// Build a chunk with occupied entries in both required trailing tables.
+    fn chest_and_plants(root: &Path) -> (Content, Chunk) {
+        std::fs::write(
+            root.join("test/blocks/chest.json"),
+            r#"{"code":"chest","solid":true,"container":true,"textures":{"all":"rock"}}"#,
+        )
+        .expect("write chest fixture");
+        let content = Content::load(root).expect("chest and plant pack");
+        let mut chunk = Chunk::uniform(BlockId::AIR);
+        let snow = content.blocks.id("test:snow").expect("snow");
+        for (index, code) in [(13, "test:plant"), (32767, "test:plant-lower")] {
+            chunk.set_cell_environment(
+                LocalIndex(index),
+                CellState {
+                    block: snow,
+                    buried: Some(content.blocks.id(code).expect(code)),
+                },
+            );
+        }
+        let chest = LocalIndex(9);
+        let chest_id = content.blocks.id("test:chest").expect("chest");
+        chunk.set_environment(chest, chest_id);
+        let mut slots = ChestSlots::default();
+        let axe = content.items.id("test:axe").expect("axe");
+        slots.0[0] =
+            Some(ItemStack::fresh(axe, 1, &content).expect("axe stack"));
+        chunk.chests.insert(chest, slots);
+        (content, chunk)
+    }
 }
 
 /// Even a plain write of the same snow block must forget the buried plant.
@@ -94,36 +107,11 @@ fn snow_depth_change_shares_buried_plants() {
     assert!(Arc::ptr_eq(&chunk.buried, &snapshot.buried));
 }
 
-/// Keep both buried plants and a populated chest across the format-10 boundary.
+/// Both plant IDs and chest contents must survive a save and reload.
 #[test]
-fn buried_round_trips_format_10() {
+fn buried_plants_and_chest_round_trip() {
     let dir = Fixtures::plants();
-    std::fs::write(
-        dir.path().join("test/blocks/chest.json"),
-        r#"{"code":"chest","solid":true,"container":true,"textures":{"all":"rock"}}"#,
-    )
-    .expect("write chest fixture");
-    let content = Content::load(dir.path()).unwrap();
-    let mut chunk = Chunk::uniform(BlockId::AIR);
-    let snow = content.blocks.id("test:snow").unwrap();
-    let plant = content.blocks.id("test:plant").unwrap();
-    let lower = content.blocks.id("test:plant-lower").unwrap();
-    for (index, id) in [(LocalIndex(13), plant), (LocalIndex(32767), lower)] {
-        chunk.set_cell_environment(
-            index,
-            CellState {
-                block: snow,
-                buried: Some(id),
-            },
-        );
-    }
-    let chest = LocalIndex(9);
-    chunk.set_environment(chest, content.blocks.id("test:chest").unwrap());
-    let mut slots = ChestSlots::default();
-    let axe = content.items.id("test:axe").unwrap();
-    slots.0[0] = Some(ItemStack::fresh(axe, 1, &content).unwrap());
-    chunk.chests.insert(chest, slots);
-
+    let (content, chunk) = Fixtures::chest_and_plants(dir.path());
     let bytes = chunk.to_saved_bytes(&content);
     let restored = Chunk::from_saved_bytes(&bytes, &content).unwrap();
     assert_eq!(restored.buried.len(), 2);
@@ -132,52 +120,14 @@ fn buried_round_trips_format_10() {
     assert_eq!(restored.chests, chunk.chests);
 
     // Swapping only the buried IDs exposes accidental persistence of runtime IDs.
+    let plant = content.blocks.id("test:plant").unwrap();
+    let lower = content.blocks.id("test:plant-lower").unwrap();
     let mut codes = content.blocks.codes();
     codes.swap(usize::from(plant.0), usize::from(lower.0));
     let other = content.reordered(&codes, &content.items.codes()).unwrap();
     let remapped = Chunk::from_saved_bytes(&bytes, &other).unwrap();
     assert_eq!(remapped.cell(LocalIndex(13)).buried, Some(lower));
     assert_eq!(remapped.cell(LocalIndex(32767)).buried, Some(plant));
-}
-
-/// A format-8 chunk ends after the timestamp and has neither trailing table.
-#[test]
-fn format_8_bytes_load_without_chests_or_buried() {
-    let content =
-        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
-    let restored =
-        Chunk::from_saved_bytes(Fixtures::FORMAT_8, &content).unwrap();
-    assert_eq!(
-        restored.get(LocalIndex(9)),
-        content.blocks.id("base:chest").unwrap()
-    );
-    assert_eq!(restored.saved_time.to_bits(), 3.5f64.to_bits());
-    assert!(restored.chests.is_empty());
-    assert!(restored.buried.is_empty());
-}
-
-/// Read a populated format-9 chest without requiring a trailing plant table.
-#[test]
-fn format_9_bytes_load_without_buried() {
-    let content =
-        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
-    let restored =
-        Chunk::from_saved_bytes(Fixtures::FORMAT_9, &content).unwrap();
-    let mut slots = ChestSlots::default();
-    let stick = content.items.id("base:stick").unwrap();
-    slots.0[0] = Some(ItemStack::fresh(stick, 3, &content).unwrap());
-    let index = LocalIndex(9);
-    assert_eq!(
-        restored.get(index),
-        content.blocks.id("base:chest").unwrap()
-    );
-    assert!(restored.buried.is_empty());
-    assert_eq!(restored.chests.len(), 1);
-    assert_eq!(restored.chests[&index], slots);
-    // A truncated chest must not be mistaken for an older, complete chunk.
-    let (_, truncated) = Fixtures::FORMAT_9.split_last().unwrap();
-    Chunk::from_saved_bytes(truncated, &content)
-        .expect_err("truncated chest list");
 }
 
 /// Preserve both end slots of a chest until the block itself is replaced.
@@ -203,55 +153,38 @@ fn chest_roundtrip_and_replacement() {
     assert!(restored.chests.is_empty());
 }
 
-/// Format 11 adds a player field without changing any format-10 chunk bytes.
+/// Reject truncation even at table boundaries, and reject bytes after the last table.
 #[test]
-fn format_10_plant_bytes_are_stable() {
+fn saved_chunk_rejects_strict_prefixes_and_trailing_bytes() {
     let dir = Fixtures::plants();
-    let content = Content::load(dir.path()).unwrap();
-    let snow = content.blocks.id("test:snow").unwrap();
-    let mut chunk = Chunk::uniform(snow);
-    for (index, code) in [(32767, "test:plant-lower"), (13, "test:plant")] {
-        chunk.set_cell_environment(
-            LocalIndex(index),
-            CellState {
-                block: snow,
-                buried: Some(content.blocks.id(code).unwrap()),
-            },
+    let (content, chunk) = Fixtures::chest_and_plants(dir.path());
+    let mut bytes = chunk.to_saved_bytes(&content);
+    for end in 0..bytes.len() {
+        assert!(
+            Chunk::from_saved_bytes(&bytes[..end], &content).is_err(),
+            "accepted a {end}-byte prefix of a {}-byte chunk",
+            bytes.len()
         );
     }
-    assert_eq!(Chunk::SAVE_FORMAT, 11);
-    assert_eq!(chunk.to_saved_bytes(&content), Fixtures::FORMAT_10);
-}
-
-/// An understated plant count and unrelated trailing bytes both invalidate the save.
-#[test]
-fn format_10_rejects_unconsumed_buried_bytes() {
-    let dir = Fixtures::plants();
-    let content = Content::load(dir.path()).unwrap();
-    let mut wrong_count = Fixtures::FORMAT_10.to_vec();
-    // The two-entry list starts after uniform storage, the timestamp and empty tables.
-    assert_eq!(wrong_count[24], 2);
-    wrong_count[24] = 1;
-    let mut trailing = Fixtures::FORMAT_10.to_vec();
-    trailing.push(0);
-    for bytes in [wrong_count, trailing] {
-        assert!(matches!(
-            Chunk::from_saved_bytes(&bytes, &content),
-            Err(CodecError::Corrupt(_))
-        ));
-    }
+    bytes.push(0);
+    assert!(matches!(
+        Chunk::from_saved_bytes(&bytes, &content),
+        Err(CodecError::Corrupt(_))
+    ));
 }
 
 /// Unknown block codes must fail even when only a buried plant uses them.
 #[test]
 fn unknown_buried_code_rejected() {
     let dir = Fixtures::plants();
-    // The frozen chunk names this lower half only in its buried plant table.
+    let (content, chunk) = Fixtures::chest_and_plants(dir.path());
+    let bytes = chunk.to_saved_bytes(&content);
+    // Only the buried plant table refers to this lower half.
     std::fs::remove_file(dir.path().join("test/blocks/plant-lower.json"))
         .unwrap();
     let content = Content::load(dir.path()).unwrap();
     assert!(matches!(
-        Chunk::from_saved_bytes(Fixtures::FORMAT_10, &content),
+        Chunk::from_saved_bytes(&bytes, &content),
         Err(CodecError::UnknownCode(code)) if code == "test:plant-lower"
     ));
 }

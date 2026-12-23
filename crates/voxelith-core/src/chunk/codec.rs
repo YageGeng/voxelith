@@ -24,7 +24,7 @@ enum SavedStorage<C, W> {
     Paletted { palette: Vec<C>, bits: u8, words: W },
 }
 
-/// Borrow the ordered plant entries while preserving the format-10 sequence length.
+/// Stream the ordered plant entries with their exact sequence length.
 struct SavedPlants<I>(I);
 
 impl<'a, I> Serialize for SavedPlants<I>
@@ -41,10 +41,9 @@ where
 }
 
 impl Chunk {
-    /// Format 11 adds the player's off-hand and leaves format-10 chunk bytes intact.
-    pub const SAVE_FORMAT: u32 = 11;
-    /// Format 8 lacks both tables and format 9 lacks only the buried plants.
-    pub const OLDEST_FORMAT: u32 = 8;
+    /// Every file in a world uses this layout, so the header lets the server
+    /// accept or reject the entire world before loading individual chunks.
+    pub const SAVE_FORMAT: u32 = 12;
 
     /// Borrow both registry strings and packed words for the duration of encoding.
     pub fn to_saved_bytes(&self, content: &Content) -> Vec<u8> {
@@ -124,23 +123,32 @@ impl Chunk {
         bytes: &[u8],
         content: &Content,
     ) -> Result<Self, CodecError> {
-        let ((saved, env_offsets, items, harvested, fires, saved_time), rest) =
-            postcard::take_from_bytes::<(
-                SavedStorage<&str, Vec<u64>>,
-                Vec<(LocalIndex, EnvOffset)>,
-                Vec<SavedItem<SavedStack>>,
-                Vec<(LocalIndex, u16)>,
-                Vec<(LocalIndex, FireState<SavedStack>)>,
-                f64,
-            )>(bytes)?;
-        // Format 8 ends at the timestamp. Retain the tail after format-9 chests.
-        let (chests, rest) = if rest.is_empty() {
-            (Vec::new(), rest)
-        } else {
-            postcard::take_from_bytes::<
-                Vec<(LocalIndex, [Option<SavedStack>; ChestSlots::LEN])>,
-            >(rest)?
-        };
+        // Require every table, even when empty, so truncation cannot hide an edit.
+        let (record, rest) = postcard::take_from_bytes::<(
+            SavedStorage<&str, Vec<u64>>,
+            Vec<(LocalIndex, EnvOffset)>,
+            Vec<SavedItem<SavedStack>>,
+            Vec<(LocalIndex, u16)>,
+            Vec<(LocalIndex, FireState<SavedStack>)>,
+            f64,
+            Vec<(LocalIndex, [Option<SavedStack>; ChestSlots::LEN])>,
+            Vec<(LocalIndex, &str)>,
+        )>(bytes)?;
+        if !rest.is_empty() {
+            return Err(CodecError::Corrupt(
+                "trailing bytes after buried plants".into(),
+            ));
+        }
+        let (
+            saved,
+            env_offsets,
+            items,
+            harvested,
+            fires,
+            saved_time,
+            chests,
+            plants,
+        ) = record;
         let resolve = |code: &str| {
             content
                 .blocks
@@ -192,36 +200,25 @@ impl Chunk {
                 return Err(CodecError::Corrupt("duplicate chest cell".into()));
             }
         }
-        // Resolve all format-10 codes and reject duplicates before filtering, so
-        // pack changes cannot hide unknown codes or repeated cell indices.
-        if !rest.is_empty() {
-            // This is the last table, so an understated count must not hide data.
-            let (plants, tail) =
-                postcard::take_from_bytes::<Vec<(LocalIndex, &str)>>(rest)?;
-            if !tail.is_empty() {
+        // Validate every entry before filtering so pack changes cannot hide duplicates.
+        let buried = Arc::make_mut(&mut chunk.buried);
+        for (index, code) in plants {
+            if buried.insert(index, resolve(code)?).is_some() {
                 return Err(CodecError::Corrupt(
-                    "trailing bytes after buried plants".into(),
+                    "duplicate buried cell".into(),
                 ));
             }
-            let buried = Arc::make_mut(&mut chunk.buried);
-            for (index, code) in plants {
-                if buried.insert(index, resolve(code)?).is_some() {
-                    return Err(CodecError::Corrupt(
-                        "duplicate buried cell".into(),
-                    ));
-                }
-            }
-            // A new pack can keep a code but change which blocks snow may bury.
-            let saved_count = buried.len();
-            buried.retain(|_, id| {
-                content.blocks.def(*id).is_some_and(BlockDef::buriable)
-            });
-            let dropped = saved_count - buried.len();
-            if dropped > 0 {
-                tracing::warn!(
-                    "dropped {dropped} non-buriable blocks from the saved chunk's buried plant table"
-                );
-            }
+        }
+        // A new pack can keep a code but change which blocks snow may bury.
+        let saved_count = buried.len();
+        buried.retain(|_, id| {
+            content.blocks.def(*id).is_some_and(BlockDef::buriable)
+        });
+        let dropped = saved_count - buried.len();
+        if dropped > 0 {
+            tracing::warn!(
+                "dropped {dropped} non-buriable blocks from the saved chunk's buried plant table"
+            );
         }
         // Reject invalid indices and non-finite potentials before worker access.
         let offsets = Arc::make_mut(&mut chunk.env_offsets);
