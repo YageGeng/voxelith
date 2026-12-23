@@ -548,12 +548,7 @@ mod tests {
             assert!(world.resource::<MeshQueue>().job(pos).unwrap().1);
         }
         mirror.settle();
-        let world = mirror.0.world();
-        let (_, handle) = world.resource::<MeshQueue>().layers(bottom)
-            [RenderLayer::Opaque as usize]
-            .as_ref()
-            .unwrap();
-        let mesh = world.resource::<Assets<Mesh>>().get(handle).unwrap();
+        let mesh = mirror.chunk_mesh(bottom, RenderLayer::Opaque);
         // Inspect sky independently of the new block, shade and frame components.
         let light = crate::render::Terrain::unpack(mesh).light;
         let open = 4 * voxelith_light::ChunkLight::MAX;

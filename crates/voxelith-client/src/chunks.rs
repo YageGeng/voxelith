@@ -760,17 +760,14 @@ mod tests {
                 },
             ));
             mirror.settle();
-            let world = mirror.0.world_mut();
-            let layers = world.resource::<MeshQueue>().layers(pad.chunk());
-            let (_, handle) =
-                layers[RenderLayer::Foliage as usize].as_ref().unwrap();
-            let mesh = world.resource::<Assets<Mesh>>().get(handle).unwrap();
+            let mesh = mirror.chunk_mesh(pad.chunk(), RenderLayer::Foliage);
             // The pad lies closely above its support, inside its outline.
             let vertices = crate::render::Terrain::unpack(mesh).positions;
             let lowest = vertices.iter().map(|v| f64::from(v[1]));
             let lowest = lowest.reduce(f64::min).unwrap();
             assert!((bottom..bottom + 1. / 16.).contains(&lowest), "{lowest}");
 
+            let world = mirror.0.world_mut();
             let mut state =
                 bevy::ecs::system::SystemState::<TerrainQuery<'_>>::new(world);
             let terrain = state.get(world).unwrap();

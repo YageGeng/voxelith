@@ -175,7 +175,7 @@ impl MeshBlock {
             .models(
                 def.models
                     .iter()
-                    .map(|model| MeshModel::new(model, card))
+                    .map(|model| MeshModel::new(model, &def.shape, card))
                     .collect(),
             )
             .hangs(def.hangs())

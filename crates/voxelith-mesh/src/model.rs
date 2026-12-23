@@ -4,7 +4,7 @@ use std::{f32::consts::TAU, path::Path};
 use glam::{IVec3, Vec2, Vec3};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockModel, BlockPos, Face, ModelCard, RenderLayer, SplitMix64,
+    BlockModel, BlockPos, BlockShape, Face, ModelCard, RenderLayer, SplitMix64,
 };
 
 use crate::mesher::{ChunkMesher, Quad};
@@ -15,6 +15,9 @@ use crate::{MeshBlock, PackedTint, UvRect};
 #[derive(Clone, Debug)]
 pub struct MeshModel {
     cards: Box<[MeshCard]>,
+    /// Every other card, enlarged to cover as much as all of them.
+    /// Decoration has none, because its growth would show.
+    distant: Option<Box<[MeshCard]>>,
     /// The highest corner in blocks, before any scaling.
     height: f32,
 }
@@ -30,18 +33,46 @@ struct MeshCard {
 
 impl MeshModel {
     /// Move every card from its own texture into the atlas.
+    ///
+    /// The shape of the block tells plants, leaves and decoration apart.
     pub(super) fn new(
         model: &BlockModel,
+        shape: &BlockShape,
         tile: impl Fn(&Path) -> UvRect,
     ) -> Self {
-        let corners = model.0.iter().flat_map(|card| card.corners);
+        let cards: Box<[_]> = model
+            .0
+            .iter()
+            .map(|card| MeshCard::new(card, tile(&card.texture)))
+            .collect();
+        let area = |step| -> f32 {
+            cards.iter().step_by(step).map(MeshCard::area).sum()
+        };
+        // Half of the cards must cover as much as all of them.
+        let ratio = area(1) / area(2);
+        // Plants only grow in width, so that their feet and their tips stay in place.
+        // Leaves, the only full blocks with cards, grow in both directions.
+        let growth = if shape.is_plant() {
+            Some(Vec2::new(ratio, 1.))
+        } else {
+            shape.is_full().then(|| Vec2::splat(ratio.sqrt()))
+        };
+        let corners = cards.iter().flat_map(|card| card.corners);
         Self {
             height: corners.map(|corner| corner.y).fold(0., f32::max),
-            cards: model
-                .0
-                .iter()
-                .map(|card| MeshCard::new(card, tile(&card.texture)))
-                .collect(),
+            distant: growth.map(|growth| {
+                let kept = cards.iter().step_by(2);
+                kept.map(|card| card.enlarged(growth)).collect()
+            }),
+            cards,
+        }
+    }
+
+    /// Choose the cards that suit the distance of a chunk.
+    fn cards(&self, distant: bool) -> &[MeshCard] {
+        match &self.distant {
+            Some(cards) if distant => cards,
+            _ => &self.cards,
         }
     }
 }
@@ -55,6 +86,29 @@ impl MeshCard {
             .tint(card.tint)
             .shade(card.shade)
             .build()
+    }
+
+    /// Measure how much the card can cover.
+    fn area(&self) -> f32 {
+        let [a, b, _, d] = self.corners;
+        (b - a).cross(d - a).length()
+    }
+
+    /// Stretch the card about its middle by factors for its width and its height.
+    fn enlarged(&self, growth: Vec2) -> Self {
+        let [a, b, c, d] = self.corners;
+        let middle = (a + c) * 0.5;
+        let right = (b - a) * 0.5 * growth.x;
+        let up = (d - a) * 0.5 * growth.y;
+        Self {
+            corners: [
+                middle - right - up,
+                middle + right - up,
+                middle + right + up,
+                middle - right + up,
+            ],
+            ..self.clone()
+        }
     }
 }
 
@@ -127,7 +181,7 @@ impl ChunkMesher<'_> {
         let [below, above] = [index, index + Volume::PLANE]
             .map(|cell| self.volume.cell_light(cell));
         let tint = plant.tint.map(|tint| self.input.tint(tint, pos));
-        for card in &model.cards {
+        for card in model.cards(self.input.distant) {
             self.card(card, tint, |corner| {
                 let local = (corner - Vec3::new(0.5, 0., 0.5)) * scale;
                 let turned = heading.rotate(Vec2::new(local.x, local.z));
@@ -245,7 +299,7 @@ impl ChunkMesher<'_> {
             return;
         };
         let tint = block.tint.map(|tint| self.input.tint(tint, pos));
-        for card in &model.cards {
+        for card in model.cards(self.input.distant) {
             let [low, _, high, _] = card.corners;
             let middle = variation.quarter_turned((low + high) * 0.5) - 0.5;
             if middle.dot(outward) < -DEPTH {
@@ -581,6 +635,32 @@ mod tests {
             light.iter().map(|light| u32::from(light[2])).sum::<u32>()
         });
         assert!(frost > green * 4 / 3, "{frost} {green}");
+    }
+
+    /// Half of the cards cover as much as all of them, and decoration keeps all.
+    #[test]
+    fn distant_models_keep_their_cover() {
+        for (_, def) in Plot::new(&[]).registry.iter() {
+            let block = MeshBlock::new(def, |_, _| UvRect::default());
+            let share = if def.render == RenderLayer::Foliage {
+                2
+            } else {
+                1
+            };
+            for model in &block.models {
+                let [near, far] = [false, true].map(|far| model.cards(far));
+                assert_eq!(
+                    far.len(),
+                    near.len().div_ceil(share),
+                    "{}",
+                    def.code
+                );
+                let [near, far] = [near, far].map(|cards| -> f32 {
+                    cards.iter().map(MeshCard::area).sum()
+                });
+                assert!((far / near - 1.).abs() < 1e-3, "{}", def.code);
+            }
+        }
     }
 
     /// Leaves without an open side close the gaps of a crown with dark faces.

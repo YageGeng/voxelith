@@ -380,6 +380,6 @@ cargo run --release -p voxelith-worldgen --example map -- --seed 1 --x -2048 --z
 
 目前只支持本地单人。尚未加入矿石、天然洞穴、河流或多人联机。
 
-客户端使用双精度世界坐标和浮动渲染原点。方块纹理放大时使用最近邻采样，植物和树叶是双面卡片拼成的立体模型，水面半透明。天空颜色和地形亮度随时间和降水变化。尚未加入实时阴影、反射、闪电或风。
+客户端使用双精度世界坐标和浮动渲染原点。方块纹理放大时使用最近邻采样，植物和树叶是双面卡片拼成的立体模型，远处只画一半卡片，水面半透明。天空颜色和地形亮度随时间和降水变化。尚未加入实时阴影、反射、闪电或风。
 
 设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)、[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)、[容器与鼠标操作设计](docs/superpowers/specs/2026-12-21-container-interaction-design.md)、[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)、[地表植被设计](docs/superpowers/specs/2026-12-21-ground-vegetation-design.md)、[群系设计](docs/superpowers/specs/2026-12-21-biomes-design.md)、[多色建材设计](docs/superpowers/specs/2026-12-21-colored-blocks-design.md)和[植被与树木设计](docs/superpowers/specs/2026-12-23-flora-design.md)。

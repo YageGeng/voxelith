@@ -27,6 +27,9 @@ pub struct MeshInput<'a> {
     pub blocks: &'a [Option<MeshBlock>],
     /// All vertical layers share one season snapshot.
     pub tints: &'a ColumnTints,
+    /// Show plants and leaves with half of their cards, enlarged to cover as much.
+    #[builder(default)]
+    pub distant: bool,
 }
 
 impl MeshInput<'_> {

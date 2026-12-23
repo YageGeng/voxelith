@@ -26,6 +26,9 @@ pub struct ModelCard {
 }
 
 /// One of the interchangeable forms of a block.
+///
+/// Distant chunks show only every other card, so neighbours in the list should
+/// look alike.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockModel(pub Box<[ModelCard]>);
 

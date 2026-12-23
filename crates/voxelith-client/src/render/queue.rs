@@ -9,14 +9,14 @@ use crate::{
 };
 use bevy::{
     ecs::system::SystemParam,
-    platform::collections::{HashMap, HashSet},
+    platform::collections::HashMap,
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use std::sync::Arc;
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
-use voxelith_core::{BlockPos, ChunkPos, RenderLayer};
+use voxelith_core::{ChunkPos, RenderLayer};
 use voxelith_mesh::{ChunkMeshes, ColumnTints, MeshInput};
 
 /// Read everything that a mesh depends on when submitting and validating jobs.
@@ -58,13 +58,15 @@ struct MeshFrame {
 struct PreparedMeshes {
     layers: [Option<Mesh>; RenderLayer::ALL.len()],
     tinted: bool,
+    distant: bool,
 }
 
-impl From<ChunkMeshes> for PreparedMeshes {
+impl PreparedMeshes {
     /// Pack UVs and indices on the worker while it owns the mesher's buffers.
-    fn from(meshes: ChunkMeshes) -> Self {
+    fn new(meshes: ChunkMeshes, distant: bool) -> Self {
         Self {
             tinted: meshes.tinted(),
+            distant,
             layers: meshes.0.map(|data| {
                 (!data.indices.is_empty()).then(|| Terrain::mesh(data))
             }),
@@ -78,17 +80,18 @@ type MeshTask = Task<(u64, Arc<ColumnTints>, PreparedMeshes)>;
 #[derive(Default)]
 struct PendingMesh {
     revision: u64,
-    // A revision covers all four layers so stale results are dropped together.
+    // A revision covers all layers so stale results are dropped together.
     task: Option<MeshTask>,
-    tint_only: bool,
+    /// Only the season or the distance changed, so the work can wait for others.
+    cosmetic: bool,
 }
 
 impl PendingMesh {
-    // Geometry invalidations always take priority over a queued recolor.
-    const RETINT: Self = Self {
+    // Geometry invalidations always take priority over a queued refresh.
+    const REFRESH: Self = Self {
         revision: 0,
         task: None,
-        tint_only: true,
+        cosmetic: true,
     };
 
     /// Move immutable snapshots into a worker without retaining ECS borrows.
@@ -98,6 +101,7 @@ impl PendingMesh {
         pos: ChunkPos,
         tables: Arc<BlockTables>,
         tints: Arc<ColumnTints>,
+        distant: bool,
     ) {
         let revision = self.revision;
         // Corner samples cross edges and corners as well as face boundaries.
@@ -121,46 +125,43 @@ impl PendingMesh {
                 .light(levels.each_ref().map(Option::as_deref))
                 .blocks(&tables.blocks)
                 .tints(&tints)
+                .distant(distant)
                 .build()
                 .mesh_at(pos);
             // Only asset insertion and entity updates need the main thread.
-            (revision, tints, PreparedMeshes::from(data))
+            (revision, tints, PreparedMeshes::new(data, distant))
         }));
     }
 
-    /// Reject obsolete geometry but publish a current revision even if its tint expired.
-    fn poll(
-        &mut self,
-        scene: &mut MeshScene<'_>,
-        pos: ChunkPos,
-        midpoint: GameTime,
-    ) -> Option<PreparedMeshes> {
+    /// Take a finished mesh with its tints, unless the chunk has changed since.
+    fn poll(&mut self) -> Option<(Arc<ColumnTints>, PreparedMeshes)> {
         let (revision, tints, data) = check_ready(self.task.as_mut()?)?;
         self.task = None;
-        if revision != self.revision {
-            return None;
-        }
-        // An expired tint needs a follow-up recolor without delaying the geometry.
-        self.tint_only =
-            data.tinted && !Arc::ptr_eq(&tints, &scene.tints(pos, midpoint));
-        Some(data)
+        (revision == self.revision).then_some((tints, data))
     }
 }
 
-/// Keep each mesh asset alive until its layer disappears or the chunk retires.
-#[derive(Default, Clone, Deref)]
-struct LayerEntities([Option<(Entity, Handle<Mesh>)>; RenderLayer::ALL.len()]);
+/// What a chunk shows until it empties or leaves the subscription.
+#[derive(Default)]
+struct PublishedChunk {
+    /// Each mesh asset stays alive until its layer disappears.
+    layers: [Option<(Entity, Handle<Mesh>)>; RenderLayer::ALL.len()],
+    /// Some of the colors follow the season.
+    tinted: bool,
+    /// Plants and leaves show only half of their cards.
+    distant: bool,
+}
 
-impl LayerEntities {
-    /// Release every live layer when its chunk empties or leaves the subscription.
+impl PublishedChunk {
+    /// Release every live layer.
     fn despawn(self, commands: &mut Commands<'_, '_>) {
-        for (entity, _) in self.0.into_iter().flatten() {
+        for (entity, _) in self.layers.into_iter().flatten() {
             commands.entity(entity).despawn();
         }
     }
 }
 
-/// Keep asset updates separate from scheduling and validating seasonal jobs.
+/// Keep asset updates separate from scheduling and validating jobs.
 #[derive(SystemParam)]
 pub(super) struct MeshPublisher<'w, 's> {
     commands: Commands<'w, 's>,
@@ -173,22 +174,24 @@ impl MeshPublisher<'_, '_> {
     /// Replace all layers of an accepted snapshot while retaining live handles.
     fn publish(
         &mut self,
-        entities: &mut HashMap<ChunkPos, LayerEntities>,
+        published: &mut HashMap<ChunkPos, PublishedChunk>,
         pos: ChunkPos,
         data: PreparedMeshes,
     ) {
         // Empty chunks must not retain a map entry or allocate layer slots.
         if data.layers.iter().all(Option::is_none) {
-            if let Some(layers) = entities.remove(&pos) {
-                layers.despawn(&mut self.commands);
+            if let Some(chunk) = published.remove(&pos) {
+                chunk.despawn(&mut self.commands);
             }
             return;
         }
-        let layers = entities.entry(pos).or_default();
+        let chunk = published.entry(pos).or_default();
+        chunk.tinted = data.tinted;
+        chunk.distant = data.distant;
         for ((layer, mesh), slot) in RenderLayer::ALL
             .into_iter()
             .zip(data.layers)
-            .zip(&mut layers.0)
+            .zip(&mut chunk.layers)
         {
             // A missing mesh retires only this layer of a nonempty chunk.
             let Some(mesh) = mesh else {
@@ -224,15 +227,15 @@ pub(crate) struct MeshQueue {
     #[builder(default, setter(skip))]
     pending: HashMap<ChunkPos, PendingMesh>,
     #[builder(default, setter(skip))]
-    entities: HashMap<ChunkPos, LayerEntities>,
+    published: HashMap<ChunkPos, PublishedChunk>,
     // Hitches cannot be noticed until the initial terrain is complete.
     #[builder(default = true, setter(skip))]
     loading: bool,
-    // Only published meshes with visible tint masks need seasonal updates.
-    #[builder(default, setter(skip))]
-    tinted: HashSet<ChunkPos>,
     #[builder(default, setter(skip))]
     bucket: Option<u8>,
+    // The player's chunk orders the work and decides how much detail plants show.
+    #[builder(default = ChunkPos(IVec3::ZERO), setter(skip))]
+    center: ChunkPos,
     // Reuse the allocation while sharing one lighting check across twelve layers.
     #[builder(default, setter(skip))]
     readiness: HashMap<IVec2, bool>,
@@ -243,39 +246,76 @@ impl MeshQueue {
     // costs more than submitting its job because Bevy also extracts it.
     const SUBMIT_BUDGET: usize = 64;
     const PUBLISH_BUDGET: usize = 32;
+    // Plants and leaves lose half of their cards beyond this many chunks.
+    const DETAIL_RADIUS: i32 = 5;
 
     /// Refresh published layers only. Outstanding jobs check their own snapshots.
     fn refresh_column(&mut self, column: IVec2) {
         for pos in ChunkPos::column_layers(column) {
-            if self.tinted.contains(&pos) {
-                self.pending.entry(pos).or_insert(PendingMesh::RETINT);
+            if self.published.get(&pos).is_some_and(|chunk| chunk.tinted) {
+                self.pending.entry(pos).or_insert(PendingMesh::REFRESH);
             }
         }
     }
 
     /// Coalesce repeated invalidations until the current worker finishes.
     fn invalidate(&mut self, pos: ChunkPos) {
-        // A geometry change must not wait behind seasonal recolors.
+        // A geometry change must not wait behind cosmetic refreshes.
         let job = self.pending.entry(pos).or_default();
         job.revision += 1;
-        job.tint_only = false;
+        job.cosmetic = false;
     }
 
     /// Drop any stale job and release all visible layers on unload.
     fn retire(&mut self, pos: ChunkPos, commands: &mut Commands<'_, '_>) {
         self.pending.remove(&pos);
-        self.tinted.remove(&pos);
-        if let Some(layers) = self.entities.remove(&pos) {
-            layers.despawn(commands);
+        if let Some(chunk) = self.published.remove(&pos) {
+            chunk.despawn(commands);
+        }
+    }
+
+    /// Decide whether a chunk lies too far away for all of its cards.
+    ///
+    /// A chunk that has lost cards gets them back one step closer, so that walking
+    /// to and fro between two chunks does not mesh others again and again.
+    fn is_distant(&self, pos: ChunkPos) -> bool {
+        let thinned =
+            self.published.get(&pos).is_some_and(|chunk| chunk.distant);
+        let radius = Self::DETAIL_RADIUS - i32::from(thinned);
+        pos.0.distance_squared(self.center.0) > radius * radius
+    }
+
+    /// Check whether published plants or leaves no longer suit their distance.
+    fn is_outdated(&self, pos: ChunkPos) -> bool {
+        self.published.get(&pos).is_some_and(|chunk| {
+            let foliage = chunk.layers.get(RenderLayer::Foliage as usize);
+            foliage.is_some_and(Option::is_some)
+                && chunk.distant != self.is_distant(pos)
+        })
+    }
+
+    /// Refresh the plants and leaves that the player approaches or leaves behind.
+    fn follow(&mut self, center: ChunkPos) {
+        if self.center == center {
+            return;
+        }
+        self.center = center;
+        for &pos in self.published.keys() {
+            if self.is_outdated(pos) {
+                self.pending.entry(pos).or_insert(PendingMesh::REFRESH);
+            }
         }
     }
 
     /// Retint published geometry only when the seasonal sample advances.
     fn retint_bucket(&mut self, next: u8) {
-        if self.bucket != Some(next) {
-            self.bucket = Some(next);
-            for &pos in &self.tinted {
-                self.pending.entry(pos).or_insert(PendingMesh::RETINT);
+        if self.bucket == Some(next) {
+            return;
+        }
+        self.bucket = Some(next);
+        for (&pos, chunk) in &self.published {
+            if chunk.tinted {
+                self.pending.entry(pos).or_insert(PendingMesh::REFRESH);
             }
         }
     }
@@ -313,11 +353,11 @@ impl MeshQueue {
         );
         queue.readiness.clear();
         let mut frame = queue.frame(midpoint);
-        let eye = BlockPos(motion.pose.eye().floor().as_ivec3()).chunk();
-        for pos in queue.nearest(eye) {
+        queue.follow(motion.chunk());
+        for pos in queue.nearest() {
             queue.advance(pos, &mut scene, &mut frame, &mut publisher);
         }
-        queue.finish_loading(&scene, &bounds, eye);
+        queue.finish_loading(&scene, &bounds);
     }
 
     /// Fill the first view at once, then keep every frame short.
@@ -334,16 +374,16 @@ impl MeshQueue {
         }
     }
 
-    /// Order geometry from the eye outwards, so streaming cannot delay an edit.
-    fn nearest(&self, eye: ChunkPos) -> Vec<ChunkPos> {
+    /// Order geometry from the player outwards, so streaming cannot delay an edit.
+    fn nearest(&self) -> Vec<ChunkPos> {
         let mut order: Vec<_> = self
             .pending
             .iter()
             .map(|(&pos, job)| {
-                (job.tint_only, pos.0.distance_squared(eye.0), pos)
+                (job.cosmetic, pos.0.distance_squared(self.center.0), pos)
             })
             .collect();
-        order.sort_unstable_by_key(|&(tint, distance, _)| (tint, distance));
+        order.sort_unstable_by_key(|&(late, distance, _)| (late, distance));
         order.into_iter().map(|(_, _, pos)| pos).collect()
     }
 
@@ -355,6 +395,7 @@ impl MeshQueue {
         frame: &mut MeshFrame,
         publisher: &mut MeshPublisher<'_, '_>,
     ) {
+        let distant = self.is_distant(pos);
         let Some(job) = self.pending.get_mut(&pos) else {
             return;
         };
@@ -379,48 +420,42 @@ impl MeshQueue {
         if frame.publishes == 0 && job.task.is_some() {
             return;
         }
-        let Some(data) = job.poll(scene, pos, frame.midpoint) else {
+        let Some((tints, data)) = job.poll() else {
             // Charge actual submissions, including rescheduled stale workers.
             if job.task.is_none() && frame.submits > 0 {
                 frame.submits -= 1;
                 let tints = scene.tints(pos, frame.midpoint);
-                job.submit(scene, pos, Arc::clone(&self.tables), tints);
+                let tables = Arc::clone(&self.tables);
+                job.submit(scene, pos, tables, tints, distant);
             }
             return;
         };
-        // A subsequent edit promotes this queued recolor to immediate geometry.
-        if !job.tint_only {
-            self.pending.remove(&pos);
-        }
-        // Replace membership even when an edit removed the last tinted face.
-        if data.tinted {
-            self.tinted.insert(pos);
-        } else {
-            self.tinted.remove(&pos);
-        }
+        self.pending.remove(&pos);
         frame.publishes -= 1;
-        publisher.publish(&mut self.entities, pos, data);
+        let recolor = data.tinted
+            && !Arc::ptr_eq(&tints, &scene.tints(pos, frame.midpoint));
+        publisher.publish(&mut self.published, pos, data);
+        // The season or the player may have moved on while the worker was busy.
+        // Another refresh follows without holding this geometry back.
+        if recolor || self.is_outdated(pos) {
+            self.pending.insert(pos, PendingMesh::REFRESH);
+        }
     }
 
     /// Start limiting frames once the current view is complete.
-    fn finish_loading(
-        &mut self,
-        scene: &MeshScene<'_>,
-        bounds: &WorldBounds,
-        eye: ChunkPos,
-    ) {
+    fn finish_loading(&mut self, scene: &MeshScene<'_>, bounds: &WorldBounds) {
         // Read the current view, because a smaller one may never send the rest.
         if self.loading
             && self.pending.is_empty()
             && scene.light.idle()
             && bounds
-                .columns(eye.0.xz())
+                .columns(self.center.0.xz())
                 .all(|column| scene.chunks.started(column))
         {
             tracing::info!(
                 "loaded {} chunks ({} nonempty chunks)",
                 scene.chunks.0.len(),
-                self.entities.len()
+                self.published.len()
             );
             self.loading = false;
         }
@@ -442,7 +477,7 @@ mod tests {
         /// Check the published tint of cutout leaves or, without any, of plants.
         pub(crate) fn leaf_color(&self, pos: ChunkPos) -> [f32; 4] {
             let world = self.0.world();
-            let layers = &world.resource::<MeshQueue>().entities[&pos];
+            let layers = world.resource::<MeshQueue>().layers(pos);
             let (_, handle) = [RenderLayer::Cutout, RenderLayer::Foliage]
                 .into_iter()
                 .find_map(|layer| layers[layer as usize].as_ref())
@@ -452,6 +487,18 @@ mod tests {
             let color = Terrain::unpack(mesh).colors[0];
             let [r, g, b] = color.into();
             [r, g, b, 1.]
+        }
+
+        /// Read the mesh that one layer of a published chunk shows.
+        pub(crate) fn chunk_mesh(
+            &self,
+            pos: ChunkPos,
+            layer: RenderLayer,
+        ) -> &Mesh {
+            let layers = self.0.world().resource::<MeshQueue>().layers(pos);
+            let (entity, _) =
+                layers[layer as usize].as_ref().expect("published layer");
+            self.layer_mesh(*entity)
         }
 
         /// Cross a bucket boundary using the normal authoritative sync path.
@@ -498,19 +545,20 @@ mod tests {
             &self,
             pos: ChunkPos,
         ) -> &[Option<(Entity, Handle<Mesh>)>] {
-            &self.entities[&pos].0
+            &self.published[&pos].layers
         }
 
         /// Count nonempty chunks after seam or unload notifications.
         pub(crate) fn published(&self) -> usize {
-            self.entities.len()
+            self.published.len()
         }
 
         /// Confirm the seasonal fixture actually has a visible tint mask.
         pub(crate) fn tinted(&self, pos: ChunkPos) -> bool {
-            self.tinted.contains(&pos)
+            self.published.get(&pos).is_some_and(|chunk| chunk.tinted)
         }
     }
+
     /// A bucket transition skips untinted fixture water, retired chunks and removed leaves.
     #[test]
     fn bucket_change_remeshes_only_tinted_chunks() {
@@ -628,8 +676,8 @@ mod tests {
         loop {
             mirror.0.update();
             let queue = mirror.0.world().resource::<MeshQueue>();
-            if queue.entities.contains_key(&pos) {
-                assert!(queue.pending[&pos].tint_only);
+            if queue.published.contains_key(&pos) {
+                assert!(queue.pending[&pos].cosmetic);
                 assert!(queue.pending[&pos].task.is_none());
                 assert_eq!(mirror.leaf_color(pos), [1.; 4]);
                 break;
@@ -642,17 +690,10 @@ mod tests {
         mirror.0.update();
         mirror.light(pos.0.xz());
         let queue = mirror.0.world().resource::<MeshQueue>();
-        assert!(!queue.pending[&pos].tint_only);
+        assert!(!queue.pending[&pos].cosmetic);
         assert!(queue.pending[&pos].task.is_some());
         mirror.settle();
-        assert!(
-            !mirror
-                .0
-                .world()
-                .resource::<MeshQueue>()
-                .tinted
-                .contains(&pos)
-        );
+        assert!(!mirror.0.world().resource::<MeshQueue>().tinted(pos));
     }
 
     /// Each visible layer owns one entity, with glass and water sharing only their atlas.
@@ -670,9 +711,9 @@ mod tests {
         mirror.send_layer(pos, storage);
         mirror.settle();
         let world = mirror.0.world();
-        let entities = &world.resource::<MeshQueue>().entities;
-        assert_eq!(entities.len(), 1);
-        let layers = entities[&pos].clone();
+        let queue = world.resource::<MeshQueue>();
+        assert_eq!(queue.published(), 1);
+        let layers = queue.layers(pos).to_vec();
         let materials = world.resource::<Assets<TerrainMaterial>>();
         let mut atlas = None;
         let mut glass_material = None;
@@ -730,9 +771,8 @@ mod tests {
         mirror.settle();
         let world = mirror.0.world();
         assert!(world.get_entity(leaves).is_err());
-        let entities = &world.resource::<MeshQueue>().entities;
         // Surviving layers retain both their entities and their original asset IDs.
-        let updated = &entities[&pos];
+        let updated = world.resource::<MeshQueue>().layers(pos);
         assert!(updated[RenderLayer::Cutout as usize].is_none());
         for layer in [
             RenderLayer::Opaque,
@@ -765,7 +805,7 @@ mod tests {
         assert!(world.get_entity(rock).is_err());
         assert!(world.get_entity(water).is_err());
         assert!(world.get_entity(glass).is_err());
-        assert!(world.resource::<MeshQueue>().entities.is_empty());
+        assert_eq!(world.resource::<MeshQueue>().published(), 0);
     }
 
     /// A wall toward a missing column appears once air arrives, and unloading costs no remesh.
@@ -780,13 +820,7 @@ mod tests {
         mirror.send_layer(pos, storage);
         let faces = |mirror: &mut Harness| {
             mirror.settle();
-            let world = mirror.0.world();
-            let layers = &world.resource::<MeshQueue>().entities[&pos];
-            let (_, handle) = layers[RenderLayer::Opaque as usize]
-                .as_ref()
-                .expect("published rock");
-            let meshes = world.resource::<Assets<Mesh>>();
-            meshes.get(handle).unwrap().count_vertices() / 4
+            mirror.chunk_mesh(pos, RenderLayer::Opaque).count_vertices() / 4
         };
         assert_eq!(faces(&mut mirror), 5);
         mirror.send_layer(east, ChunkStorage::Uniform(BlockId::AIR));
@@ -849,6 +883,30 @@ mod tests {
         mirror.settle();
     }
 
+    /// Plants thin out behind the player and fill up again on the way back, with one
+    /// chunk of slack in between.
+    #[test]
+    fn plants_follow_the_distance_of_their_chunk() {
+        let mut mirror = Harness::vegetation();
+        let chunk = ChunkPos(IVec3::ZERO);
+        mirror.block(chunk, BlockId(2));
+        let radius = MeshQueue::DETAIL_RADIUS;
+        let mut cards = |x: i32| {
+            let feet = ChunkPos(IVec3::X * x).origin().0.as_dvec3() + 16.;
+            mirror.0.world_mut().resource_mut::<Motion>().pose.position = feet;
+            mirror.settle();
+            mirror
+                .chunk_mesh(chunk, RenderLayer::Foliage)
+                .count_vertices()
+                / 4
+        };
+        let all = cards(0);
+        assert_eq!(cards(radius), all);
+        assert_eq!(cards(radius + 1), all / 2);
+        assert_eq!(cards(radius), all / 2);
+        assert_eq!(cards(radius - 1), all);
+    }
+
     /// Replacing a snapshot before polling must discard its mesh, even if already ready.
     #[test]
     fn stale_mesh_is_discarded_and_unload_retires_the_entity() {
@@ -859,7 +917,7 @@ mod tests {
         mirror.0.update();
         mirror.send_layer(pos, ChunkStorage::Uniform(BlockId::AIR));
         mirror.settle();
-        assert!(mirror.0.world().resource::<MeshQueue>().entities.is_empty());
+        assert_eq!(mirror.0.world().resource::<MeshQueue>().published(), 0);
 
         mirror
             .0
@@ -870,9 +928,9 @@ mod tests {
             }));
         mirror.settle();
         // A single opaque block must not allocate any transparent layer.
-        let entities = &mirror.0.world().resource::<MeshQueue>().entities;
-        assert_eq!(entities.len(), 1);
-        let entity = entities[&pos][RenderLayer::Opaque as usize]
+        let queue = mirror.0.world().resource::<MeshQueue>();
+        assert_eq!(queue.published(), 1);
+        let entity = queue.layers(pos)[RenderLayer::Opaque as usize]
             .as_ref()
             .unwrap()
             .0;
@@ -900,6 +958,6 @@ mod tests {
                 .levels
                 .is_lit(pos.0.xz())
         );
-        assert!(mirror.0.world().resource::<MeshQueue>().entities.is_empty());
+        assert_eq!(mirror.0.world().resource::<MeshQueue>().published(), 0);
     }
 }
