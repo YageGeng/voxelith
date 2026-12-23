@@ -46,20 +46,9 @@ impl Ray {
             .then_some((near, face?))
     }
 
-    /// Visit cells in ray order, then find the first actual surface in each.
+    /// Hit the first surface along the ray. The callback returns the block
+    /// owning its geometry, which can differ from the cell being visited.
     pub fn cast(
-        &self,
-        boxes: impl Fn(BlockPos, &mut Vec<Aabb>),
-    ) -> Option<RayHit> {
-        // Most shapes belong to the exact cell that the ray visits.
-        self.cast_with_owner(|pos, out| {
-            boxes(pos, out);
-            pos
-        })
-    }
-
-    /// Allow a displaced shape to report the block owning its visible geometry.
-    pub fn cast_with_owner(
         &self,
         boxes: impl Fn(BlockPos, &mut Vec<Aabb>) -> BlockPos,
     ) -> Option<RayHit> {
@@ -132,15 +121,16 @@ mod tests {
     use glam::ivec3;
 
     impl ShapeBox {
-        /// Limit ray fixtures to a single occupied cell.
+        /// Limit ray fixtures to a single occupied cell that owns its shape.
         fn at(
             self,
             target: BlockPos,
-        ) -> impl Fn(BlockPos, &mut Vec<Aabb>) + Copy {
+        ) -> impl Fn(BlockPos, &mut Vec<Aabb>) -> BlockPos + Copy {
             move |pos, out| {
                 if pos == target {
                     out.push(self.to_aabb(pos));
                 }
+                pos
             }
         }
     }
@@ -196,6 +186,7 @@ mod tests {
         let hit = ray.cast(|cell, out| {
             slab.at(pos)(cell, out);
             ShapeBox::FULL.at(wall)(cell, out);
+            cell
         });
         assert_eq!(
             hit,
@@ -226,6 +217,7 @@ mod tests {
         let hit = ray.cast(|cell, out| {
             wall.at(target)(cell, out);
             floor.at(target)(cell, out);
+            cell
         });
         assert_eq!(
             hit,

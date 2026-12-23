@@ -1270,6 +1270,7 @@ fn cross_selection_hits_at_the_cell_boundary() {
         if cell == pos {
             out.extend(cross.selection_aabbs(cell));
         }
+        cell
     });
     assert_eq!(
         hit,
@@ -2133,8 +2134,8 @@ fn tag_ingredient_matches_any_tagged_item() {
 #[test]
 fn shapeless_material_and_tool_costs_are_stable() {
     use voxelith_core::{
-        ClickButton, GameMode, Inventory, InventoryAction, ItemContext,
-        ItemStack, SlotRef,
+        ClickButton, ContainerMenu, GameMode, Inventory, InventoryAction,
+        ItemContext, ItemStack, SlotRef,
     };
 
     let dir = Fixtures::crafting();
@@ -2163,14 +2164,17 @@ fn shapeless_material_and_tool_costs_are_stable() {
         let mut inv = Inventory::default();
         inv.craft[0] = ItemStack::fresh(axe, 1, &content);
         inv.craft[8] = ItemStack::fresh(axe, 1, &content);
-        inv.apply(
-            &InventoryAction::Click {
-                slot: SlotRef::CraftOutput,
-                button: ClickButton::Left,
-                shift: false,
-            },
-            &ctx,
-        )
+        // The crafting grid is available only on the player's own screen.
+        ContainerMenu {
+            inventory: &mut inv,
+            chest: None,
+            ctx: &ctx,
+        }
+        .apply(&InventoryAction::Click {
+            slot: SlotRef::CraftOutput,
+            button: ClickButton::Left,
+            shift: false,
+        })
         .unwrap();
         assert_eq!(inv.craft[0], None, "{inputs}");
         assert_eq!(inv.craft[8].unwrap().durability, Some(4), "{inputs}");

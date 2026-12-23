@@ -371,9 +371,9 @@ impl MenuScreen {
 }
 
 impl Paused {
-    /// Keep standalone simulation fixtures independent of the menu plugin.
-    pub(crate) fn active(paused: Option<Res<'_, Self>>) -> bool {
-        !paused.is_some_and(|p| p.0)
+    /// Return true while paused and false when the pause resource is absent.
+    pub(crate) fn is_paused(paused: Option<Res<'_, Self>>) -> bool {
+        paused.is_some_and(|p| p.0)
     }
 
     /// Keep the host paused across a round trip through settings.

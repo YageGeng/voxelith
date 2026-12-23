@@ -135,7 +135,7 @@ impl Mining {
         if def.wears(held) {
             // Charge only the hotbar tool that started this mining attempt.
             player.inventory.damage_held(self.slot);
-            player.changed();
+            player.queue_snapshot();
         }
     }
 }

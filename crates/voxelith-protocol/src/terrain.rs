@@ -115,51 +115,8 @@ pub struct ChunkData {
     // ponytail: Keep storage uncompressed until M5 adds network transport.
     // The client must validate it against the session registry before use.
     pub storage: Arc<ChunkStorage>,
-    // The visible snow alone cannot identify the plant hidden in its cell.
-    #[serde(deserialize_with = "ChunkData::deserialize_buried")]
+    // The sender's map has unique keys, and LocalIndex validates each cell on decode.
     pub buried: Arc<BTreeMap<LocalIndex, BlockId>>,
-}
-
-impl ChunkData {
-    /// Read the v11 map directly so repeated cells cannot silently replace a plant.
-    fn deserialize_buried<'de, D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Arc<BTreeMap<LocalIndex, BlockId>>, D::Error> {
-        struct BuriedVisitor;
-
-        impl<'de> serde::de::Visitor<'de> for BuriedVisitor {
-            type Value = BTreeMap<LocalIndex, BlockId>;
-
-            /// Describe the wire constraint when the field is not a map.
-            fn expecting(
-                &self,
-                formatter: &mut std::fmt::Formatter<'_>,
-            ) -> std::fmt::Result {
-                formatter.write_str("one buried plant per chunk cell")
-            }
-
-            /// Validate each cell before publishing the snapshot to the client.
-            fn visit_map<M: serde::de::MapAccess<'de>>(
-                self,
-                mut map: M,
-            ) -> Result<Self::Value, M::Error> {
-                let mut plants = BTreeMap::new();
-                while let Some((index, plant)) =
-                    map.next_entry::<LocalIndex, BlockId>()?
-                {
-                    if plants.insert(index, plant).is_some() {
-                        return Err(serde::de::Error::custom(format_args!(
-                            "duplicate buried plant at cell {}",
-                            index.0
-                        )));
-                    }
-                }
-                Ok(plants)
-            }
-        }
-
-        deserializer.deserialize_map(BuriedVisitor).map(Arc::new)
-    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

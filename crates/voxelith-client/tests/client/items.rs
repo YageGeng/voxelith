@@ -10,7 +10,7 @@ use voxelith_protocol::{
     DroppedItem, InventoryRequest, InventorySnapshot, ItemPosition,
 };
 
-/// A rejected edit keeps the same revision and must restore exactly the original stack.
+/// A rejected edit must restore exactly the original stack.
 #[test]
 fn prediction_reconciles_to_snapshot() {
     let Harness(mut app, _peer) = Harness::new();
@@ -20,7 +20,6 @@ fn prediction_reconciles_to_snapshot() {
         Some(ItemStack::builder().item(ItemId(1)).count(5).build());
     let snapshot = InventorySnapshot::builder()
         .ack(0)
-        .revision(7)
         .inventory(inventory)
         .mode(GameMode::Survival)
         .build();
@@ -36,17 +35,9 @@ fn prediction_reconciles_to_snapshot() {
             },
         )
         .unwrap();
-    // A duplicate rejection and an older snapshot must never add another copy.
+    // A repeated correction must never add another copy.
     app.world_mut().write_message(snapshot.clone());
     app.world_mut().write_message(snapshot.clone());
-    app.world_mut().write_message(
-        InventorySnapshot::builder()
-            .ack(0)
-            .revision(6)
-            .inventory(Inventory::default())
-            .mode(GameMode::Creative)
-            .build(),
-    );
     app.update();
     let player = app.world().resource::<ClientInventory>();
     assert_eq!(player.inventory, snapshot.inventory);
@@ -66,7 +57,7 @@ fn prediction_reconciles_to_snapshot() {
             .held(Hotbar(0));
         assert_eq!(stack.map(|s| s.count), (!all).then_some(4));
     }
-    // A rejection may acknowledge both requests without incrementing the revision.
+    // One correction can acknowledge both rejected requests.
     let mut rejected = snapshot;
     rejected.ack = 2;
     app.world_mut().write_message(rejected.clone());
@@ -79,7 +70,7 @@ fn prediction_reconciles_to_snapshot() {
 
 /// Replay only the unconfirmed suffix against a pickup and then a partial acknowledgement.
 #[test]
-fn stale_snapshot_replays_unacked_actions() {
+fn partial_ack_replays_unacked_actions() {
     let Harness(mut app, _peer) = Harness::new();
     // Keys count from the first whole frame of play.
     app.update();
@@ -88,7 +79,6 @@ fn stale_snapshot_replays_unacked_actions() {
         Some(ItemStack::builder().item(ItemId(1)).count(4).build());
     let mut snapshot = InventorySnapshot::builder()
         .ack(0)
-        .revision(1)
         .inventory(inventory)
         .mode(GameMode::Survival)
         .build();
@@ -120,7 +110,6 @@ fn stale_snapshot_replays_unacked_actions() {
     snapshot.inventory.hotbar[1].as_mut().unwrap().count = 7;
     for ack in [0, 1, 1, 2] {
         snapshot.ack = ack;
-        snapshot.revision += 1;
         snapshot.inventory.selected = u8::from(ack != 0);
         if ack == 2 {
             snapshot.inventory.hotbar[1].as_mut().unwrap().count = 6;

@@ -20,8 +20,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 12 carries the off-hand in snapshots and names the hand in use requests.
-pub const PROTOCOL_VERSION: u32 = 12;
+/// Version 13 uses ordered inventory snapshots with a single request acknowledgement.
+pub const PROTOCOL_VERSION: u32 = 13;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -49,6 +49,7 @@ impl Plugin for ProtocolPlugin {
             .add_server_message::<Welcome>(Channel::Ordered)
             // Confirm the effective radius before publishing the new subscription.
             .add_server_message::<ViewDistanceConfirmed>(Channel::Ordered)
+            // Reconciliation applies each snapshot in delivery order, even for the same ack.
             .add_server_message::<InventorySnapshot>(Channel::Ordered)
             .add_server_message::<Rejected>(Channel::Ordered)
             // A rejection must leave before disconnect, even between replication ticks.

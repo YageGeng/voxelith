@@ -3,7 +3,7 @@ use std::ops::RangeInclusive;
 use glam::{DVec3, IVec2, IVec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{Aabb, Face};
+use crate::Aabb;
 
 /// One axis occupies this many bits in the packed X/Z/Y index.
 pub const CHUNK_BITS: u32 = 5;
@@ -121,33 +121,6 @@ impl BlockPos {
     pub fn in_world(self) -> bool {
         (0..WORLD_HEIGHT).contains(&self.0.y)
     }
-
-    /// List the chunks whose visible faces can change after this edit.
-    ///
-    /// Only face neighbours count. Smooth light and occlusion also reach
-    /// diagonals, see [`ChunkPos::sampling`].
-    pub fn touching_chunks(self) -> Vec<ChunkPos> {
-        if !self.in_world() {
-            return Vec::new();
-        }
-        let own = self.chunk();
-        let local = self.0 - own.origin().0;
-        let mut chunks = vec![own];
-        // Test the step locally to avoid overflowing at extreme world X/Z.
-        for face in Face::ALL {
-            let step = face.normal();
-            let adjacent = local + step;
-            if adjacent.min_element() < 0
-                || adjacent.max_element() >= CHUNK_SIZE
-            {
-                let neighbor = ChunkPos(own.0 + step);
-                if neighbor.in_world() {
-                    chunks.push(neighbor);
-                }
-            }
-        }
-        chunks
-    }
 }
 
 impl ChunkPos {
@@ -166,7 +139,8 @@ impl ChunkPos {
 
     /// Visit every chunk whose one-cell padding contains this cell of ours.
     ///
-    /// Includes this chunk and diagonals, but also layers outside the world.
+    /// Smooth lighting and occlusion also sample diagonals. The result includes
+    /// this chunk and may include layers outside the world.
     pub fn sampling(self, index: LocalIndex) -> impl Iterator<Item = Self> {
         // Whole-chunk offsets cannot overflow at the world coordinate limits.
         let (x, y, z) = index.xyz();
@@ -309,23 +283,6 @@ mod tests {
         assert_eq!(LocalIndex::from_column(index.column(), 2), index);
         assert_eq!(index.xyz(), (1, 2, 3));
         assert_eq!(LocalIndex::new(31, 31, 31).0, 32767);
-    }
-
-    /// Edits affect face neighbours but never diagonals or missing layers.
-    #[test]
-    fn touching_chunks_on_corner() {
-        let own = ChunkPos(ivec3(0, 0, 0));
-        let chunks = BlockPos(ivec3(0, 0, 31)).touching_chunks();
-        assert_eq!(chunks.len(), 3);
-        assert!(chunks.contains(&own));
-        assert!(chunks.contains(&ChunkPos(ivec3(-1, 0, 0))));
-        assert!(chunks.contains(&ChunkPos(ivec3(0, 0, 1))));
-        assert_eq!(BlockPos(ivec3(1, 2, 3)).touching_chunks(), [own]);
-        assert!(
-            BlockPos(ivec3(1, 31, 3))
-                .touching_chunks()
-                .contains(&ChunkPos(ivec3(0, 1, 0)))
-        );
     }
 
     /// A corner cell is padding for eight chunks and an inner cell for its own only.

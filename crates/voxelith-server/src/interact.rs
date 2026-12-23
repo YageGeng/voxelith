@@ -61,7 +61,7 @@ impl Interactions<'_, '_> {
         // An earlier swap in this tick must not turn fuel into a rack transfer or vice versa.
         if player.inventory.held(slot).map(|stack| stack.item) != expected_item
         {
-            player.acknowledge();
+            player.queue_snapshot();
             return;
         }
         let Ok(block) = self.edits.target(id, pos) else {
@@ -154,7 +154,7 @@ impl Interactions<'_, '_> {
         }
         // The replica is published from this same chunk after all requests settle.
         *dirty = true;
-        player.changed();
+        player.queue_snapshot();
     }
 }
 
@@ -181,7 +181,7 @@ impl PlayerInventory {
                     .build(),
             );
         }
-        self.changed();
+        self.queue_snapshot();
     }
 
     /// Transfer raw units without losing the batch's cooking progress or weighted age.

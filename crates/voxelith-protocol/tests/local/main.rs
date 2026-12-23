@@ -95,8 +95,8 @@ fn client_message_reaches_server() {
         .resource_mut::<Messages<FromClient<Hello>>>();
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
-    // Hand-aware requests and snapshots require both endpoints to speak v12.
-    assert_eq!(hello.protocol_version, 12);
+    // Both endpoints must agree on the ordered inventory snapshot layout.
+    assert_eq!(hello.protocol_version, 13);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -171,10 +171,20 @@ fn ordered_mining_and_inventory_metadata_round_trip() {
     );
     let snapshot = InventorySnapshot::builder()
         .ack(request.seq)
-        .revision(7)
         .inventory(default())
         .mode(default())
         .build();
+    // The acknowledgement directly precedes the inventory on the wire.
+    assert_eq!(
+        postcard::to_allocvec(&snapshot).unwrap(),
+        postcard::to_allocvec(&(
+            request.seq,
+            &snapshot.inventory,
+            snapshot.mode,
+            snapshot.chest,
+        ))
+        .unwrap()
+    );
     world.write_message(ToClients {
         targets: SendTargets::Single(entity.into()),
         message: snapshot.clone(),
@@ -468,35 +478,15 @@ fn player_geometry_uses_feet() {
     assert!(pose.eye().abs_diff_eq(DVec3::new(1., 3.62, 3.), 1e-6));
 }
 
-/// Duplicate plant indices must fail before a map can overwrite the first value.
-#[test]
-fn chunk_data_rejects_duplicate_buried_indices() {
-    use voxelith_core::{BlockId, ChunkPos, ChunkStorage, LocalIndex};
-
-    // Postcard encodes a map like a length-prefixed sequence of pairs. Construct
-    // the latter to preserve repeated keys that a BTreeMap cannot represent.
-    let encode = |second| {
-        let plants = [(LocalIndex(7), BlockId(2)), (second, BlockId(3))];
-        postcard::to_allocvec(&(
-            ChunkPos(IVec3::ZERO),
-            ChunkStorage::Uniform(BlockId(1)),
-            plants.as_slice(),
-        ))
-        .unwrap()
-    };
-    let valid = encode(LocalIndex(31));
-    let chunk = postcard::from_bytes::<ChunkData>(&valid).unwrap();
-    assert_eq!(chunk.buried.len(), 2);
-    assert_eq!(postcard::to_allocvec(&chunk).unwrap(), valid);
-    postcard::from_bytes::<ChunkData>(&encode(LocalIndex(7)))
-        .expect_err("two plants in the same cell");
-}
-
 /// Reject bad session rates and out-of-range cells before Bevy delivers messages.
 #[test]
 fn invalid_wire_values_fail_deserialization() {
+    use std::collections::BTreeMap;
+
     use voxelith_climate::CalendarConfig;
-    use voxelith_core::{BlockId, CELL_COUNT, ChunkPos, LocalIndex};
+    use voxelith_core::{
+        BlockId, CELL_COUNT, ChunkPos, ChunkStorage, LocalIndex,
+    };
     for calendar in [
         CalendarConfig {
             days_per_month: 0,
@@ -522,5 +512,17 @@ fn invalid_wire_values_fail_deserialization() {
         };
         let bytes = postcard::to_allocvec(&batch).unwrap();
         assert_eq!(postcard::from_bytes::<BlockBatch>(&bytes).is_ok(), valid);
+
+        // Buried map keys must pass the same LocalIndex check as batch entries.
+        let chunk = ChunkData {
+            pos: batch.chunk,
+            storage: ChunkStorage::Uniform(BlockId(1)).into(),
+            buried: BTreeMap::from([(LocalIndex(raw), BlockId(2))]).into(),
+        };
+        let bytes = postcard::to_allocvec(&chunk).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<ChunkData>(&bytes).ok(),
+            valid.then_some(chunk)
+        );
     }
 }

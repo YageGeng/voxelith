@@ -160,7 +160,7 @@ impl HeldUse {
                 // As with mining, creative tools never pay for a successful use.
                 if player.mode == GameMode::Survival {
                     player.inventory.damage_held(action.slot);
-                    player.changed();
+                    player.queue_snapshot();
                 }
             }
             commands.entity(id).remove::<Self>();
@@ -201,7 +201,7 @@ impl HeldUse {
                                     .freshness(stack.spoil.unwrap_or_default()),
                         );
                     }
-                    player.changed();
+                    player.queue_snapshot();
                     // Taking one item can only leave the original food or an empty slot.
                     if state.can_eat(player.mode)
                         && player.inventory.held(action.slot).is_some()

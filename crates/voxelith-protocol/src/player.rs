@@ -150,9 +150,8 @@ pub struct InventoryRequest {
     Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TypedBuilder,
 )]
 pub struct InventorySnapshot {
-    /// Last inventory request applied or rejected by the server.
+    /// Last request applied or rejected by the server. Ordered updates may share an ack.
     pub ack: u32,
-    pub revision: u32,
     pub inventory: Inventory,
     pub mode: GameMode,
     /// Travel with the inventory so one acknowledgement covers both sides of a move.

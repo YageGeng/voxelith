@@ -798,7 +798,7 @@ mod tests {
                     dir,
                     max_dist: 0.75,
                 }
-                .cast_with_owner(|pos, out| terrain.selection_boxes(pos, out));
+                .cast(|pos, out| terrain.selection_boxes(pos, out));
                 assert_eq!(hit, Some(RayHit { pos: pad, face }));
             }
         }
@@ -835,7 +835,7 @@ mod tests {
         };
         let pick = |cell, out: &mut Vec<_>| terrain.selection_boxes(cell, out);
         assert_eq!(
-            from_overhang.cast_with_owner(pick),
+            from_overhang.cast(pick),
             Some(voxelith_core::RayHit {
                 pos,
                 face: voxelith_core::Face::East
@@ -848,7 +848,7 @@ mod tests {
                 dir: DVec3::NEG_Y,
                 max_dist: 1.,
             }
-            .cast_with_owner(pick)
+            .cast(pick)
             .is_none()
         );
         let mut boxes = Vec::new();
@@ -868,7 +868,7 @@ mod tests {
                 dir: DVec3::Z,
                 max_dist: 3.,
             }
-            .cast_with_owner(|cell, out| terrain.selection_boxes(cell, out));
+            .cast(|cell, out| terrain.selection_boxes(cell, out));
             assert_eq!(hit.map(|h| h.pos), Some(expected));
         }
     }
@@ -1093,7 +1093,7 @@ mod tests {
                     dir: DVec3::NEG_Y,
                     max_dist: 3.,
                 }
-                .cast_with_owner(|cell, out| terrain.selection_boxes(cell, out))
+                .cast(|cell, out| terrain.selection_boxes(cell, out))
                 .map(|hit| hit.pos)
             };
             // This ray crosses a twig, a stone and the stepped cap in their own cells.
@@ -1150,7 +1150,7 @@ mod tests {
                 dir: DVec3::Z,
                 max_dist: 3.,
             }
-            .cast_with_owner(|cell, out| terrain.selection_boxes(cell, out));
+            .cast(|cell, out| terrain.selection_boxes(cell, out));
             assert_eq!(hit.map(|h| h.pos), expected);
         }
     }
@@ -1174,7 +1174,7 @@ mod tests {
                 max_dist: 4.,
             };
             let hit = ray
-                .cast_with_owner(|pos, out| terrain.selection_boxes(pos, out))
+                .cast(|pos, out| terrain.selection_boxes(pos, out))
                 .unwrap();
             assert_eq!(hit.pos.0, dir.as_ivec3() * cell);
         }

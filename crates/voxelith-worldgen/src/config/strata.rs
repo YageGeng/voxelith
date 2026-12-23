@@ -46,8 +46,8 @@ struct StrataFile {
     strata: Vec<StratumRule>,
 }
 
-// Pack data must name blocks explicitly, never supply numeric registry IDs.
-#[derive(Deserialize, TypedBuilder)]
+/// Serde reads block names from packs before the loader builds each resolved stratum.
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StratumRule {
     block: String,

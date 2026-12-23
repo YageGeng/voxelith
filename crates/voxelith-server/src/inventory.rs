@@ -23,19 +23,10 @@ pub struct PlayerInventory {
     #[builder(default, setter(skip))]
     pub(crate) chest: Option<BlockPos>,
     #[builder(default, setter(skip))]
-    revision: u32,
-    #[builder(default, setter(skip))]
     ack: u32,
     // Admission needs the same private flush as subsequent corrections.
-    #[builder(default = Pending::Ack, setter(skip))]
-    pending: Pending,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Pending {
-    Clean,
-    Ack,
-    Changed,
+    #[builder(default = true, setter(skip))]
+    pending: bool,
 }
 
 /// Hand off drops to the item simulation without inserting them into player storage.
@@ -52,16 +43,9 @@ pub struct DropSpawn {
 }
 
 impl PlayerInventory {
-    /// Preserve any unflushed changes when a later request needs only an acknowledgement.
-    pub(crate) fn acknowledge(&mut self) {
-        if self.pending == Pending::Clean {
-            self.pending = Pending::Ack;
-        }
-    }
-
-    /// Coalesce all inventory mutations into one revision at the end of the tick.
-    pub(crate) fn changed(&mut self) {
-        self.pending = Pending::Changed;
+    /// Coalesce mutations and rejected predictions into one reply at the end of the tick.
+    pub(crate) fn queue_snapshot(&mut self) {
+        self.pending = true;
     }
 
     /// Publish one final state per owner, including unchanged rejection corrections.
@@ -75,19 +59,14 @@ impl PlayerInventory {
             let Ok(mut player) = players.get_mut(session.player) else {
                 continue;
             };
-            match player.pending {
-                Pending::Clean => continue,
-                Pending::Ack => {},
-                Pending::Changed => {
-                    player.revision = player.revision.wrapping_add(1)
-                },
+            if !player.pending {
+                continue;
             }
-            player.pending = Pending::Clean;
+            player.pending = false;
             replies.write(ToClients {
                 targets: SendTargets::Single(client.into()),
                 message: InventorySnapshot::builder()
                     .ack(player.ack)
-                    .revision(player.revision)
                     .inventory(player.inventory.clone())
                     .mode(player.mode)
                     .chest(player.chest.map(|pos| ChestView {
@@ -120,7 +99,7 @@ impl PlayerInventory {
             };
             // A rejected or redundant prediction still retires its sequence.
             player.ack = request.seq;
-            player.acknowledge();
+            player.queue_snapshot();
             // Retire predicted input even when death forbids the transition.
             if edits.is_dead(session.player) {
                 continue;
@@ -163,7 +142,7 @@ impl PlayerInventory {
             if let Some(chest) = edited {
                 for (_, mut viewer, _) in &mut players {
                     if viewer.chest == Some(chest) {
-                        viewer.changed();
+                        viewer.queue_snapshot();
                     }
                 }
             }
@@ -184,6 +163,8 @@ impl PlayerInventory {
             player
                 .act(id, pose, &InventoryAction::Close, &mut edits)
                 .expect("closing is always valid");
+            // Forced closes have no incoming request to schedule the correction.
+            player.queue_snapshot();
         }
     }
 
@@ -199,8 +180,6 @@ impl PlayerInventory {
             edits.container(id, pos)?;
             tracing::debug!("opened the chest at {pos:?} for {id}");
             self.chest = Some(pos);
-            // The answer carries the contents even when nothing else changed.
-            self.changed();
             return Ok(None);
         }
         // Never store into a cell that stopped being a chest earlier in this tick.
@@ -226,11 +205,8 @@ impl PlayerInventory {
         if let Some((pos, slots)) = edited.zip(slots) {
             edits.terrain.chunks.set_chest(pos, slots);
         }
-        if *action == InventoryAction::Close && self.chest.take().is_some() {
-            self.changed();
-        }
-        if outcome != Outcome::Unchanged {
-            self.changed();
+        if *action == InventoryAction::Close {
+            self.chest = None;
         }
         if let Outcome::Thrown(stacks) = outcome {
             for stack in stacks {

@@ -112,7 +112,7 @@ impl Pointer<'_, '_> {
             max_dist: PlayerPose::REACH,
         }
         // Charge reach and edits against the pad's owner, not its supporting water.
-        .cast_with_owner(boxes)
+        .cast(boxes)
         .filter(|hit| pose.can_reach(hit.pos))
     }
 }

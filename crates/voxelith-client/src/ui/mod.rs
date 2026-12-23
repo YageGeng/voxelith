@@ -86,7 +86,7 @@ impl Plugin for UiPlugin {
                     // The pause overlay owns the mouse even over a death prompt.
                     DeathScreen::respond
                         .after(DeathScreen::sync)
-                        .run_if(crate::Paused::active),
+                        .run_if(not(crate::Paused::is_paused)),
                 )
                     .run_if(in_state(ClientState::Playing)),
             )

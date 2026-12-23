@@ -629,7 +629,7 @@ mod tests {
             CursorGrabMode, CursorLeft, CursorMoved, CursorOptions, WindowEvent,
         },
     };
-    use voxelith_core::{ClickButton, HeldSlot, ItemStack};
+    use voxelith_core::{ClickButton, ContainerMenu, HeldSlot, ItemStack};
     use voxelith_protocol::InventoryRequest;
 
     impl Harness {
@@ -1103,7 +1103,14 @@ mod tests {
         let player = world.resource::<ClientInventory>();
         assert_eq!(player.inventory, authoritative);
         let ctx = player.context(&world.resource::<ClientContent>().0);
-        authoritative.apply(&actions[0], &ctx).unwrap();
+        // The server receives this click with an empty cursor and no open chest.
+        ContainerMenu {
+            inventory: &mut authoritative,
+            chest: None,
+            ctx: &ctx,
+        }
+        .apply(&actions[0])
+        .unwrap();
         assert_eq!(authoritative.hotbar[0], stack);
     }
 
@@ -1842,7 +1849,6 @@ mod tests {
         // An answer that shows a third chest must not predict that click into it.
         let snapshot = voxelith_protocol::InventorySnapshot::builder()
             .ack(0)
-            .revision(1)
             .inventory(
                 Inventory::builder()
                     .cursor(session.stack("base:stone", 8))

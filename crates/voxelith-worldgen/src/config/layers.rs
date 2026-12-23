@@ -102,20 +102,18 @@ pub(crate) struct LayerGate {
     pub max_y: i32,
 }
 
-#[derive(Deserialize, TypedBuilder)]
+/// Serde reads block codes before the loader resolves them to registry IDs.
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LayersFile {
     layers: Vec<LayerRule>,
     grass: HashMap<String, String>,
-    #[builder(default)]
     scatter: Option<Scatter<String>>,
     // Older terrain packs can omit both plants.
-    #[builder(default)]
     forage: Option<Forage<String>>,
     beach: String,
     lakebed: String,
     oceanbed: String,
-    #[builder(default)]
     shallows: Option<Shallows<String>>,
     ice: String,
     lake_ice: String,
@@ -125,34 +123,22 @@ struct LayersFile {
 }
 
 // Keep the gate fields inline because serde flatten cannot deny unknown keys.
-#[derive(Deserialize, TypedBuilder)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LayerRule {
     name: String,
-    #[builder(default)]
     min_temp: Option<f32>,
-    #[builder(default)]
     max_temp: Option<f32>,
-    #[builder(default)]
     min_rain: Option<f32>,
-    #[builder(default)]
     max_rain: Option<f32>,
-    #[builder(default)]
     min_forest: Option<f32>,
     #[serde(default)]
-    #[builder(default)]
     landforms: Vec<String>,
-    #[builder(default)]
     min_fertility: Option<f32>,
-    #[builder(default)]
     max_fertility: Option<f32>,
-    #[builder(default)]
     min_y: Option<i32>,
-    #[builder(default)]
     max_y: Option<i32>,
-    #[builder(default)]
     block: Option<String>,
-    #[builder(default)]
     by_fertility: Option<Vec<FertilityRule>>,
     thickness: u8,
 }

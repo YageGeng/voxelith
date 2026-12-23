@@ -31,7 +31,7 @@ impl Plugin for HudPlugin {
                 // Read the same clock and column snapshot as the sky.
                 (
                     // Menu keystrokes cannot change the gameplay overlay.
-                    DebugPanel::toggle.run_if(crate::Paused::active),
+                    DebugPanel::toggle.run_if(not(crate::Paused::is_paused)),
                     // Format only after F3 has made the panel visible this frame.
                     DebugText::update
                         .after(DebugPanel::toggle)

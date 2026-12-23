@@ -31,10 +31,6 @@ pub struct ClientInventory {
     pending: Vec<InventoryRequest>,
     #[builder(default)]
     seq: u32,
-    #[builder(default)]
-    ack: u32,
-    #[builder(default)]
-    revision: u32,
 }
 
 pub(crate) struct ClientInventoryPlugin;
@@ -206,7 +202,7 @@ impl ClientInventory {
             || self.inventory.take_held(slot).is_some()
     }
 
-    /// Accept equal revisions for rejections without rolling back acknowledged requests.
+    /// Apply every ordered snapshot, including corrections that share an acknowledgement.
     fn reconcile(
         mut player: ResMut<'_, Self>,
         content: Res<'_, ClientContent>,
@@ -214,18 +210,11 @@ impl ClientInventory {
         mut active: Option<ActiveUse<'_>>,
     ) {
         for snapshot in snapshots.read() {
-            // Both serial numbers wrap. An older reply must not revive a rejected prediction.
-            if snapshot.revision.wrapping_sub(player.revision) > i32::MAX as u32
-                || snapshot.ack.wrapping_sub(player.ack) > i32::MAX as u32
-            {
-                continue;
-            }
             let player = &mut *player;
-            player.ack = snapshot.ack;
-            player.revision = snapshot.revision;
             player.inventory.clone_from(&snapshot.inventory);
             player.mode = snapshot.mode;
             player.chest = snapshot.chest;
+            // Request numbers wrap, so keep only the suffix ahead of this acknowledgement.
             player.pending.retain(|request| {
                 (1..=i32::MAX as u32)
                     .contains(&request.seq.wrapping_sub(snapshot.ack))

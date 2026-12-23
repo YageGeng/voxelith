@@ -77,7 +77,7 @@ impl DamageEffects<'_> {
                     .build(),
             );
         }
-        inventory.changed();
+        inventory.queue_snapshot();
     }
 }
 

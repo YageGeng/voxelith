@@ -520,7 +520,6 @@ mod tests {
                     .inventory(if reject { before } else { after })
                     .mode(GameMode::Survival)
                     .ack(swap.seq)
-                    .revision(1)
                     .build(),
             );
             session.0.update();
@@ -666,13 +665,13 @@ mod tests {
         let (hold, food, _) = world.resource::<UseProgress>().held.unwrap();
         assert_eq!(hold.slot, HeldSlot::Offhand);
         world.resource_mut::<Messages<HoldUse>>().clear();
-        for (revision, stack) in [(1, None), (2, Some(food))] {
+        // Equal acknowledgements can still carry distinct hand states in order.
+        for stack in [None, Some(food)] {
             world.write_message(
                 InventorySnapshot::builder()
                     .inventory(Inventory::builder().offhand(stack).build())
                     .mode(GameMode::Survival)
                     .ack(0)
-                    .revision(revision)
                     .build(),
             );
         }

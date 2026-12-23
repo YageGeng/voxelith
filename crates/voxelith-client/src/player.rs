@@ -48,11 +48,11 @@ impl Plugin for PlayerPlugin {
             )
             .add_systems(
                 FixedUpdate,
-                // Keep reading respawn corrections while dead, but freeze prediction.
+                // Freeze prediction during pauses and death while still reading corrections.
                 Motion::simulate
                     .run_if(in_state(ClientState::Playing))
                     .run_if(LocalVitals::alive)
-                    .run_if(crate::Paused::active),
+                    .run_if(not(crate::Paused::is_paused)),
             )
             .add_systems(
                 Update,

@@ -237,7 +237,6 @@ fn pickup_respects_capacity_and_delay() {
     h.pump(3);
     let snapshots = h.received::<InventorySnapshot>(0);
     assert_eq!(snapshots.len(), 2);
-    assert_eq!(snapshots[1].revision, 1);
     assert_eq!(snapshots[1].inventory.backpack[29], full);
     assert_eq!(snapshots[1].inventory.offhand, Some(stack));
 }

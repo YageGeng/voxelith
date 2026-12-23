@@ -33,7 +33,6 @@ use std::path::PathBuf;
 
 use bevy::{ecs::schedule::SingleThreadedExecutor, log::LogPlugin, prelude::*};
 use clap::Parser;
-use typed_builder::TypedBuilder;
 use voxelith_core::BlockRegistry;
 
 /// All presentation reads the final chunk mirror, clock, sky and render origin.
@@ -56,10 +55,10 @@ impl Plugin for ClientSchedule {
             (
                 ClientSet::Mirror,
                 ClientSet::Climate,
-                // Gate all gameplay input together while waiting for a respawn.
+                // Suspend gameplay input during a pause or while waiting for a respawn.
                 ClientSet::Input
                     .run_if(vitals::LocalVitals::alive)
-                    .run_if(Paused::active),
+                    .run_if(not(Paused::is_paused)),
                 ClientSet::Present,
             )
                 .chain(),
@@ -67,19 +66,15 @@ impl Plugin for ClientSchedule {
     }
 }
 
-/// Startup options shared by argument parsing and the local boot plugin.
-// Retain launch preferences while swapping worlds in the same app.
-#[derive(Parser, TypedBuilder, Clone, Resource)]
-#[builder(builder_method(vis = ""), builder_type(vis = ""))]
+/// Clap parses launch preferences once for all worlds opened in this app.
+#[derive(Parser, Clone, Resource)]
 #[command(version, about = "Explore a local Voxelith world")]
 pub struct Cli {
     /// Save directory to create or reopen.
     #[arg(long)]
-    #[builder(default)]
     world: Option<PathBuf>,
     /// Root directory for saves and settings.
     #[arg(long)]
-    #[builder(default)]
     data_dir: Option<PathBuf>,
     /// Seed used only for a new world.
     #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
@@ -89,7 +84,6 @@ pub struct Cli {
     name: String,
     /// Requested horizontal view distance in chunk columns.
     #[arg(long)]
-    #[builder(default)]
     view_radius: Option<u32>,
     /// Directory containing the installed content packs.
     #[arg(long, default_value = BlockRegistry::BUNDLED_CONTENT)]

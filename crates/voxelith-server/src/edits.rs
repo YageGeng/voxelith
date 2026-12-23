@@ -175,7 +175,7 @@ impl Edits<'_, '_> {
                 .inventory
                 .take_held(slot)
                 .ok_or("empty placement hand")?;
-            inventory.changed();
+            inventory.queue_snapshot();
         }
         self.apply(pos, Some(block));
         Ok(())
@@ -202,7 +202,7 @@ impl Edits<'_, '_> {
                 edits.place(session.player, request.message, &mut inventory)
             {
                 // Rejected placement predictions need a correction even without a sequence.
-                inventory.acknowledge();
+                inventory.queue_snapshot();
                 tracing::debug!(
                     "rejected placement at {:?} from client {client}: {reason}",
                     request.pos

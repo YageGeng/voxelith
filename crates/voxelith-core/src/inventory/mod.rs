@@ -280,7 +280,7 @@ pub enum Outcome {
 }
 
 impl From<bool> for Outcome {
-    /// Distinguish a legal no-op from a mutation requiring a new revision.
+    /// Distinguish a legal no-op from a change to the menu state.
     fn from(changed: bool) -> Self {
         if changed {
             Self::Changed
@@ -416,20 +416,6 @@ impl Inventory {
             .chain(&mut self.backpack)
             .chain(&mut self.craft)
             .chain([&mut self.cursor, &mut self.offhand])
-    }
-
-    /// Apply a request while no chest is open.
-    pub fn apply(
-        &mut self,
-        action: &InventoryAction,
-        ctx: &ItemContext<'_>,
-    ) -> Result<Outcome, Reject> {
-        ContainerMenu {
-            inventory: self,
-            chest: None,
-            ctx,
-        }
-        .apply(action)
     }
 
     /// Pickups may fill or merge into storage, never the explicitly equipped off-hand.

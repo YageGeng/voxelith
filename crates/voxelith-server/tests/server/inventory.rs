@@ -184,7 +184,6 @@ fn break_spawns_drops_and_uses_durability() {
     assert!(drop.velocity.is_finite() && drop.velocity.length() < 4.);
     assert_eq!(drop.pickup_delay.as_millis(), 500);
     let snapshot = &h.received::<InventorySnapshot>(0)[1];
-    assert_eq!(snapshot.revision, 1);
     assert_eq!(snapshot.inventory.hotbar[0].unwrap().durability, Some(7));
 }
 
@@ -231,9 +230,9 @@ fn place_consumes_selected_item() {
     assert_eq!(h.cell(pos), block);
     assert!(h.player(0).inventory.hotbar[7].is_none());
     let snaps = h.received::<InventorySnapshot>(0);
-    // Selection and placement share one final revision and acknowledgement.
+    // One snapshot acknowledges selection and shows the result of placement.
     assert_eq!(snaps.len(), 2);
-    assert_eq!((snaps[1].revision, snaps[1].ack), (1, 1));
+    assert_eq!(snaps[1].ack, 1);
     assert!(snaps[1].inventory.hotbar[7].is_none());
     assert_eq!(h.received::<InventorySnapshot>(1).len(), 1);
 }
@@ -301,7 +300,7 @@ fn placement_charges_the_named_hand() {
     );
 }
 
-/// The correction for a rejected prediction must keep both count and revision.
+/// A rejected prediction must return the full inventory with the original count.
 #[test]
 fn rejected_place_does_not_consume() {
     let mut h = Harness::bounded(8);
@@ -316,7 +315,6 @@ fn rejected_place_does_not_consume() {
     assert!(h.received::<BlockChanged>(0).is_empty());
     let correction = &h.received::<InventorySnapshot>(0)[1];
     assert_eq!(correction.inventory, before);
-    assert_eq!(correction.revision, 0);
     // An empty or stale identity must also reject an otherwise valid, unoccupied target.
     h.stamp(pos, BlockId::AIR);
     for expected_item in [None, h.content.items.id("base:planks")] {
@@ -356,7 +354,6 @@ fn invalid_inventory_action_rejected_with_snapshot() {
     assert_eq!(snaps.len(), 2);
     assert_eq!(snaps[1].ack, 1);
     assert_eq!(snaps[0].inventory, snaps[1].inventory);
-    assert_eq!(snaps[0].revision, snaps[1].revision);
     assert_eq!(h.received::<InventorySnapshot>(1).len(), 1);
 }
 
@@ -545,13 +542,10 @@ fn snapshot_acks_last_seq() {
     let snaps = h.received::<InventorySnapshot>(0);
     assert_eq!(snaps.len(), 2);
     assert_eq!(snaps[0].ack, 0);
-    assert_eq!(
-        (snaps[1].ack, snaps[1].revision, snaps[1].inventory.selected),
-        (42, 1, 3)
-    );
+    assert_eq!((snaps[1].ack, snaps[1].inventory.selected), (42, 3));
     let other = h.received::<InventorySnapshot>(1);
     assert_eq!(other.len(), 2);
-    assert_eq!((other[1].ack, other[1].revision), (9, 0));
+    assert_eq!(other[1].ack, 9);
     h.place(0, Harness::target(h.spawn), Hotbar(3));
     h.pump(2);
     let snaps = h.received::<InventorySnapshot>(0);

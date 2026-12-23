@@ -84,7 +84,7 @@ impl<'a> Spoilage<'a> {
             changed |= *stack != before;
         }
         if changed {
-            player.changed();
+            player.queue_snapshot();
         }
     }
 
@@ -180,7 +180,7 @@ impl<'a> Spoilage<'a> {
         }
         for (pose, mut player) in &mut players {
             if player.chest.is_some_and(|pos| spoiled.contains(&pos)) {
-                player.changed();
+                player.queue_snapshot();
             }
             decay.inventory(&mut player, pose.position, hours);
         }
@@ -418,7 +418,7 @@ impl ItemBody {
                 if left.is_some_and(|stack| stack.count == item.stack.count) {
                     continue;
                 }
-                player.changed();
+                player.queue_snapshot();
                 let Some(stack) = left else {
                     commands.entity(entity).despawn();
                     break;

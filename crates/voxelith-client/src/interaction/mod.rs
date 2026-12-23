@@ -36,7 +36,7 @@ impl Plugin for InteractionPlugin {
         // Motion is sampled before Update. Predict placement before refreshing the HUD.
         // Run even when death gates the input set so active holds send their stops.
         let interact = Pointer::interact
-            .run_if(crate::Paused::active)
+            .run_if(not(crate::Paused::is_paused))
             .after(ClientSet::Input)
             .before(ClientSet::Present);
         // Interaction owns the ray result even in clients without a HUD.

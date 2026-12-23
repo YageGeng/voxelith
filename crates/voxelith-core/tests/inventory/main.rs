@@ -5,14 +5,41 @@ use std::path::Path;
 use voxelith_core::{
     BlockDef, BlockRegistry,
     ClickButton::{self, Left, Right},
-    Content, FoodCategory, FoodDef,
+    ContainerMenu, Content, FoodCategory, FoodDef,
     GameMode::{Creative, Survival},
     HeldSlot, Inventory,
     InventoryAction::{self, *},
-    ItemContext, ItemDef, ItemId, ItemStack, Outcome, RenderLayer, SavedStack,
+    ItemContext, ItemDef, ItemId, ItemStack, Outcome, Reject, RenderLayer,
+    SavedStack,
     SlotRef::{self, *},
     ToolKind,
 };
+
+/// Keep plain inventory fixtures independent of chest setup.
+trait InventoryExt {
+    /// Apply an action with only the player's inventory open.
+    fn apply(
+        &mut self,
+        action: &InventoryAction,
+        ctx: &ItemContext<'_>,
+    ) -> Result<Outcome, Reject>;
+}
+
+impl InventoryExt for Inventory {
+    /// Exercise the same menu transitions as prediction and server validation.
+    fn apply(
+        &mut self,
+        action: &InventoryAction,
+        ctx: &ItemContext<'_>,
+    ) -> Result<Outcome, Reject> {
+        ContainerMenu {
+            inventory: self,
+            chest: None,
+            ctx,
+        }
+        .apply(action)
+    }
+}
 
 /// Resolve all fixtures from the same definitions used by gameplay.
 struct Pack(Content);
