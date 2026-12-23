@@ -1,6 +1,6 @@
 use super::{MenuAction, MenuScreen, UiFont};
 use crate::{
-    Failure,
+    Failure, WorldCamera,
     i18n::{Locale, LocalizedText},
 };
 use bevy::prelude::*;
@@ -29,8 +29,8 @@ impl MenuScreen {
     pub(super) fn saving(
         mut commands: Commands<'_, '_>,
         font: Res<'_, UiFont>,
-        // Rejected admissions have no gameplay camera to render the saving page.
-        camera: Query<'_, '_, (), With<Camera3d>>,
+        // Only an admitted world can render the saving page behind the menu.
+        camera: Query<'_, '_, (), With<WorldCamera>>,
     ) {
         Self::Saving.page(
             &mut commands,

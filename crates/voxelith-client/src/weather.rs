@@ -16,9 +16,9 @@ use crate::{
     ClientSet, ClientState,
     chunks::ClientChunks,
     climate::{Form, LocalWeather},
-    player::Motion,
     render::RenderOrigin,
     sky::Lightmap,
+    view::{CameraView, WorldCamera},
 };
 
 pub struct WeatherPlugin;
@@ -32,6 +32,7 @@ impl Plugin for WeatherPlugin {
                 Update,
                 Precipitation::update
                     .in_set(ClientSet::Present)
+                    .after(WorldCamera::follow)
                     .run_if(in_state(ClientState::Playing)),
             );
     }
@@ -183,8 +184,9 @@ type WeatherMesh<'w, 's> = Single<
 
 /// Frame inputs used to simulate particles and place them relative to the camera.
 #[derive(SystemParam)]
-struct WeatherView<'w> {
-    motion: Res<'w, Motion>,
+struct WeatherView<'w, 's> {
+    // Anchor the field to the interpolated camera after collision.
+    camera: Single<'w, 's, &'static CameraView>,
     origin: Res<'w, RenderOrigin>,
     heights: Res<'w, RainHeightmap>,
     lightmap: Res<'w, Lightmap>,
@@ -321,7 +323,7 @@ impl Precipitation {
     fn update(
         field: WeatherMesh<'_, '_>,
         weather: Res<'_, LocalWeather>,
-        view: WeatherView<'_>,
+        view: WeatherView<'_, '_>,
         time: Res<'_, Time>,
         mut meshes: ResMut<'_, Assets<Mesh>>,
         mut materials: ResMut<'_, Assets<StandardMaterial>>,
@@ -340,7 +342,7 @@ impl Precipitation {
         if material.base_color != color {
             material.base_color = color;
         }
-        let eye = view.motion.pose.eye();
+        let eye = view.camera.eye();
         field.advance(&view.heights, eye, intensity, time.delta_secs_f64());
         if field.particles.is_empty() {
             visibility.set_if_neq(Visibility::Hidden);

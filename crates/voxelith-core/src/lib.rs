@@ -19,13 +19,13 @@ pub use block::{BlockId, Face};
 pub use chunk::{
     CellState, Chunk, ChunkStorage, CodecError, EnvOffset, SavedItem,
 };
-// Expose attachment rules and item tag IDs alongside their owning definitions.
+// Share model geometry and grip metadata without exposing the pack parser.
 pub use content::{
     BlockAttachments, BlockDef, BlockRegistry, BlockSupport, BlockTint,
     Colormap, ColormapId, Content, ContentError, DropEntry, FoodCategory,
-    FoodDef, Ingredient, ItemDef, ItemId, ItemRegistry, Recipe, RecipeBook,
-    RecipeShape, RenderLayer, SeasonTint, TagId, TextureRef, TintSample,
-    ToolDef, ToolKind, Translations,
+    FoodDef, Ingredient, ItemDef, ItemGrip, ItemId, ItemModel, ItemRegistry,
+    Recipe, RecipeBook, RecipeShape, RenderLayer, SeasonTint, TagId,
+    TextureRef, TintSample, ToolDef, ToolKind, Translations,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
@@ -33,11 +33,11 @@ pub use coords::{
 };
 // Share the same negotiated fire IDs and click priorities on both peers.
 pub use fire::{FireContent, FireEvents, FireState, PitAction, Rack};
-// Make gameplay values available alongside their content definitions.
+// Use the same hand identity in gameplay, requests and prediction.
 pub use inventory::{
-    ChestSlots, ClickButton, ContainerMenu, GameMode, Inventory,
+    ChestSlots, ClickButton, ContainerMenu, GameMode, HeldSlot, Inventory,
     InventoryAction, ItemContext, ItemStack, Outcome, Reject, SavedInventory,
-    SavedStack, SlotRef,
+    SavedStack, SlotRef, UseAction,
 };
 // Export the bounded ray alongside its hit so callers can reuse a query.
 pub use raycast::{Ray, RayHit};

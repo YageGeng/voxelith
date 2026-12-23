@@ -3,7 +3,7 @@ use voxelith_climate::GameTime;
 use voxelith_core::{BlockId, BlockPos, FireState, GameMode, SEA_LEVEL};
 use voxelith_protocol::{
     BlockBatch, BlockChanged, DroppedItem, MiningTarget, PROTOCOL_VERSION,
-    Pause, PlaceBlock, TimeSync,
+    Pause, TimeSync,
 };
 
 use super::harness::Harness;
@@ -28,8 +28,9 @@ fn support_drops_attached_blocks() {
         h.stamp(floor, h.content.blocks.id("base:planks").unwrap());
         h.stamp(pos, BlockId::AIR);
         let id = h.content.blocks.id(code).unwrap();
-        h.equip(0, id);
-        h.send(0, PlaceBlock { pos, slot: 0 });
+        // Place from the equipped slot before mining its support.
+        let slot = h.equip(0, id);
+        h.place(0, pos, slot);
         h.pump(2);
         assert_eq!(h.layer(pos).get(pos.local()), id, "{code}");
         if code == "base:torch" {
@@ -93,14 +94,8 @@ fn glass_supports_torch_and_vine() {
         support,
         glass,
     ));
-    h.equip(0, torch);
-    h.send(
-        0,
-        PlaceBlock {
-            pos: above,
-            slot: 0,
-        },
-    );
+    let slot = h.equip(0, torch);
+    h.place(0, above, slot);
     h.pump(2);
     for (pos, id) in [(above, torch), (support, glass), (below, vine)] {
         assert_eq!(h.layer(pos).get(pos.local()), id, "{pos:?}");

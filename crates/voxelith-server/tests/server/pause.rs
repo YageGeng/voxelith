@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 use voxelith_core::BlockId;
-use voxelith_protocol::{Correction, Pause, PlaceBlock, TimeSync};
+use voxelith_protocol::{Correction, Pause, TimeSync};
 use voxelith_server::{
     ChunkMap, ServerConfig, ServerPlugin, WorldClock, WorldSave,
 };
@@ -21,8 +21,9 @@ fn pause_keeps_same_tick_placement() {
     let pos = Harness::target(h.spawn);
     h.stamp(pos, BlockId::AIR);
     let block = h.content.blocks.id("base:granite").unwrap();
-    h.equip(0, block);
-    h.send(0, PlaceBlock { pos, slot: 0 });
+    // Capture the hand before the pause and placement cross channels.
+    let slot = h.equip(0, block);
+    h.place(0, pos, slot);
     h.send(0, Pause(true));
     h.pump(2);
     assert!(h.received::<TimeSync>(0).last().unwrap().paused);

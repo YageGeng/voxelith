@@ -1,6 +1,6 @@
 //! Vertex buffers for one chunk, split by render layer.
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos, RenderLayer};
+use voxelith_core::{BlockId, BlockPos, ItemModel, RenderLayer, TextureRef};
 
 use crate::mesher::Quad;
 use crate::volume::Volume;
@@ -29,6 +29,14 @@ impl Default for ChunkMeshData {
 }
 
 impl ChunkMeshData {
+    /// Expand a single packed sky and block sample to the terrain vertex's four-corner sums.
+    pub fn light_channels(level: u8) -> [u8; 2] {
+        [
+            (level & voxelith_light::ChunkLight::MAX) * 4,
+            (level >> 4) * 4,
+        ]
+    }
+
     /// Count quads, each represented by two indexed triangles.
     pub fn face_count(&self) -> usize {
         self.indices.len() / 6
@@ -83,6 +91,40 @@ impl ChunkMeshData {
 pub struct ChunkMeshes(pub [ChunkMeshData; RenderLayer::ALL.len()]);
 
 impl ChunkMeshes {
+    /// Give standalone geometry an air-padded cell without allocating a world block ID.
+    pub fn of_item(
+        model: &ItemModel,
+        uv: impl Fn(&TextureRef) -> UvRect,
+    ) -> Self {
+        // Thin tools need the box projection. Only crossed planes wrap a cutout sprite.
+        let layer = if model.shape.is_cross() {
+            RenderLayer::Cutout
+        } else {
+            RenderLayer::Opaque
+        };
+        let parts = model
+            .part_textures
+            .iter()
+            .map(|part| part.as_ref().map(|t| (uv(t), t.frames())))
+            .collect();
+        let block = MeshBlock::builder()
+            .layer(layer)
+            .shape(model.shape.clone())
+            .occluder(false)
+            .light_opacity(0)
+            .random_rotation(false)
+            .uvs(model.textures.each_ref().map(uv))
+            .frames(model.textures.each_ref().map(TextureRef::frames))
+            .parts(parts)
+            .build();
+        // The local two-entry table and neutral tints exist only for this one mesh.
+        Self::of_block(
+            BlockId(1),
+            &[None, Some(block)],
+            &ColumnTints::default(),
+        )
+    }
+
     /// Build one block at the origin under open sky, with no occluding neighbours.
     pub fn of_block(
         id: BlockId,
@@ -147,6 +189,40 @@ mod tests {
     use voxelith_core::{
         BlockRegistry, ChunkPos, ChunkStorage, Content, LocalIndex,
     };
+
+    /// An identical set of thin boxes must keep each end grain tile and its projected UVs.
+    #[test]
+    fn item_model_matches_block_faces_and_part_overrides() {
+        let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+            .unwrap()
+            .blocks;
+        let def = registry
+            .def(registry.id("base:loose-sticks").unwrap())
+            .unwrap();
+        let uv = |texture: &TextureRef| {
+            let u = if texture.path().ends_with("loose_sticks_end.png") {
+                0.5
+            } else {
+                0.
+            };
+            UvRect {
+                min: [u, 0.],
+                max: [u + 0.5, 0.5],
+            }
+        };
+        let block = MeshBlock::new(def, None, |t| (uv(t), t.frames()));
+        let reference = ChunkMeshes::of_block(
+            BlockId(1),
+            &[None, Some(block)],
+            &ColumnTints::default(),
+        );
+        let model = ItemModel {
+            shape: def.shape.clone(),
+            textures: def.textures.clone(),
+            part_textures: def.part_textures.clone(),
+        };
+        assert_eq!(ChunkMeshes::of_item(&model, uv), reference);
+    }
 
     /// Compare every vertex, UV and light sample with a loaded, air-padded origin.
     #[test]

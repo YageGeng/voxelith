@@ -41,8 +41,8 @@ where
 }
 
 impl Chunk {
-    /// Format 10 appends buried plant codes after the format-9 chest list.
-    pub const SAVE_FORMAT: u32 = 10;
+    /// Format 11 adds the player's off-hand and leaves format-10 chunk bytes intact.
+    pub const SAVE_FORMAT: u32 = 11;
     /// Format 8 lacks both tables and format 9 lacks only the buried plants.
     pub const OLDEST_FORMAT: u32 = 8;
 

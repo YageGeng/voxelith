@@ -1,7 +1,7 @@
 # 容器与鼠标操作设计
 
 状态：部分现行（2026-12-21），已全部实现。按键与动作的对应、生效条件和拖动时的 Shift 以[键位表设计](2026-12-21-keymap-design.md)为准。
-存档格式 9、协议 v10 已被[地表植被设计](2026-12-21-ground-vegetation-design.md)的格式 10、协议 v11 取代。
+第 1–3、4.2 节的格子列表、手势、交换和开箱优先级以[人物模型与副手设计第 5 节](2026-12-22-avatar-offhand-design.md#5-副手)为准。新增 `SlotRef::Offhand`，`Swap` 的 `hotbar` 改为 `with: HeldSlot`。第 3、4.4 节的协议 v10、格式 9 已由[人物模型与副手设计第 7 节](2026-12-22-avatar-offhand-design.md#7-兼容)的协议 v12、格式 11 取代。
 第 2.3 节所说的创造模式方块栏已改为[多色建材设计第 5 节](2026-12-21-colored-blocks-design.md#5-创造模式物品列表)的 8 列网格。滚轮每次滚动一行，仍只在指针位于方块栏上时滚动列表。
 前置：[M3a 物品与背包](2026-12-19-m3a-items-design.md)、[存档批次与地形事件](2026-12-21-save-journal-terrain-events-design.md)
 调研：[鼠标操作与容器交互调研](../../research/2026-12-21-container-interaction.md)

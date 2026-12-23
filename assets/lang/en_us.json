@@ -67,6 +67,7 @@
   "death.starvation": "Starved",
   "death.fire": "Burned",
   "inventory.crafting": "CRAFTING",
+  "inventory.offhand": "Off-hand",
   "inventory.backpack": "BACKPACK",
   "inventory.hotbar": "HOTBAR",
   "inventory.chest": "CHEST",

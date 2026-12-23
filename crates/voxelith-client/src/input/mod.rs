@@ -26,6 +26,8 @@ pub(crate) enum Action {
     Descend,
     Sprint,
     ToggleFly,
+    /// Cycle the local view without changing movement or aim.
+    TogglePerspective,
     Attack,
     Use,
     /// Use the held item without opening the chest it points at.
@@ -35,6 +37,8 @@ pub(crate) enum Action {
     Hotbar(u8),
     HotbarPrevious,
     HotbarNext,
+    /// Exchange the selected or hovered cell with the off-hand when the cursor is empty.
+    SwapOffhand,
     /// Throw one item from the hand or the hovered cell.
     Drop,
     DropStack,
@@ -117,16 +121,28 @@ pub(crate) struct Input {
     /// Every key that is down. It keeps the action of its press, or the lack of one, until the
     /// facts change, so holding Use survives Shift.
     held: Vec<(Key, Option<Action>)>,
-    /// Actions in the order of their events, with the number of wheel notches.
-    started: Vec<(Action, u8)>,
-    released: Vec<Action>,
+    /// Keep the triggering key so two bindings for one action have independent releases.
+    started: Vec<(Action, Key, u8)>,
+    released: Vec<Key>,
     wheel: Wheel,
 }
 
 impl Input {
     /// Report an action that started in this frame.
     pub(crate) fn just_pressed(&self, action: Action) -> bool {
-        self.started.iter().any(|(started, _)| *started == action)
+        self.just_pressed_key(action).is_some()
+    }
+
+    /// Identify the first physical press of this action, even for a same-frame tap.
+    pub(crate) fn just_pressed_key(&self, action: Action) -> Option<Key> {
+        self.started
+            .iter()
+            .find_map(|&(started, key, _)| (started == action).then_some(key))
+    }
+
+    /// Test the original key without allowing another binding to keep a hold alive.
+    pub(crate) fn key_down(&self, key: Key) -> bool {
+        self.held.iter().any(|(held, _)| *held == key)
     }
 
     /// Report an action whose key is down.
@@ -134,14 +150,16 @@ impl Input {
         self.held.iter().any(|(_, held)| *held == Some(action))
     }
 
-    /// Report an action whose key went up in this frame, even if it is down again.
-    pub(crate) fn just_released(&self, action: Action) -> bool {
-        self.released.contains(&action)
+    /// Detect an interrupted press even when this key went down again in the same frame.
+    pub(crate) fn just_released(&self, key: Key) -> bool {
+        self.released.contains(&key)
     }
 
     /// Visit the actions that started in this frame, with their wheel notches.
     pub(crate) fn started(&self) -> impl Iterator<Item = (Action, u8)> {
-        self.started.iter().copied()
+        self.started
+            .iter()
+            .map(|&(action, _, notches)| (action, notches))
     }
 
     /// Resolve every event once and in order, before menus and gameplay read them.
@@ -183,7 +201,7 @@ impl Input {
                     if let Some((key, notches)) = input.wheel.turn(e.unit, e.y)
                         && let Some(action) = input.resolve(&keymap, key)
                     {
-                        input.started.push((action, notches));
+                        input.started.push((action, key, notches));
                     }
                 },
                 WindowEvent::CursorMoved(e) => {
@@ -195,10 +213,10 @@ impl Input {
                 // Another window receives the releases.
                 WindowEvent::WindowFocused(e) if !e.focused => {
                     input.signals.push(Signal::Cancel);
-                    let held = input.held.drain(..);
+                    // Every physical key loses ownership, even across immediate refocus.
                     input
                         .released
-                        .extend(held.filter_map(|(_, action)| action));
+                        .extend(input.held.drain(..).map(|(key, _)| key));
                 },
                 _ => {},
             }
@@ -208,10 +226,14 @@ impl Input {
     /// Track one key and record what it triggers.
     fn key(&mut self, keymap: &Keymap, key: Key, pressed: bool) {
         // A press can repeat after its release got lost.
-        let before = self.held.iter().position(|(held, _)| *held == key);
-        let before = before.and_then(|index| self.held.swap_remove(index).1);
+        if let Some(index) = self.held.iter().position(|(held, _)| *held == key)
+        {
+            self.held.swap_remove(index);
+            if !pressed {
+                self.released.push(key);
+            }
+        }
         if !pressed {
-            self.released.extend(before);
             self.signals.push(Signal::Release(key));
             return;
         }
@@ -222,7 +244,7 @@ impl Input {
         if let Some((_, held)) = self.held.last_mut() {
             *held = action;
         }
-        self.started.extend(action.map(|action| (action, 1)));
+        self.started.extend(action.map(|action| (action, key, 1)));
     }
 
     /// Collect the modifiers held at this point of the frame.
@@ -287,8 +309,8 @@ mod tests {
             app.insert_resource(Keymap::load(&path));
         }
 
-        /// Queue a change of the right button.
-        fn right(app: &mut App, state: ButtonState) {
+        /// Queue a real button edge for binding and pointer tests.
+        pub(crate) fn right(app: &mut App, state: ButtonState) {
             app.world_mut().write_message(WindowEvent::from(
                 MouseButtonInput {
                     button: MouseButton::Right,
@@ -335,7 +357,7 @@ mod tests {
         Input::right(&mut app, ButtonState::Released);
         app.update();
         let input = app.world().resource::<Input>();
-        assert!(input.just_released(Action::SlotSecondary));
+        assert!(input.just_released(MouseButton::Right.into()));
         assert!(!input.pressed(Action::SlotSecondary));
     }
 
@@ -395,7 +417,7 @@ mod tests {
         app.update();
         let input = app.world().resource::<Input>();
         assert!(!input.pressed(Action::MoveForward));
-        assert!(input.just_released(Action::MoveForward));
+        assert!(input.just_released(KeyCode::KeyW.into()));
     }
 
     /// Fractions add up to notches, and reversing starts from zero.

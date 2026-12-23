@@ -14,13 +14,52 @@ cargo run --release -p voxelith-client
 
 Choose **Singleplayer** to create or open a world. To skip the menu, append `-- --world saves/demo --seed 1`. The seed only applies when creating a world. Press F3 in game to see your coordinates, the date, and local weather.
 
+## Controls and camera
+
+| Default key | Action |
+| --- | --- |
+| Mouse | Look around. The first click captures the pointer |
+| W, A, S, D | Move forward, left, back, or right. Hold Ctrl to sprint |
+| Space | Jump, swim up, or ascend in flight |
+| F / Shift | Toggle flight / descend in flight |
+| F3 / F11 | Toggle debug information / borderless fullscreen |
+| F5 | Cycle through first person, third person from behind, and third person from the front |
+| 1–9, 0 / mouse wheel | Select a hotbar slot (0 selects the tenth) or cycle through the hotbar |
+| X | Swap the selected stack with the off-hand |
+| Left mouse button | Hold to mine |
+| Right mouse button | Interact or place a block. Hold to eat or ignite a fire pit |
+| Shift + right-click | Skip opening the chest and try the usual hand actions |
+| E | Toggle the inventory or close a chest |
+| Esc | Close the current screen, pause, or resume |
+| Q / Ctrl+Q | Drop one item or the whole selected stack while in the world |
+
+To rebind **F5** or **X**, use `toggle_perspective` or `swap_offhand` in `keymap.json` in the data directory, then restart the game. See the [default bindings](assets/keymap.json).
+
+Each world session starts in first person. Each arm ends in a simple block-shaped hand without individual fingers. Your main hand appears at the lower right. The left hand appears only when it holds something. The hands keep a 70° vertical field of view even if you change the world camera's field of view. In third person the camera moves up to four blocks from your eyes. Walls and low ceilings pull it closer. If your head would fill the view, the character temporarily disappears.
+
+In first person and from behind, selection, mining, and placement follow your character's line of sight from eye level. In front view you can still move and look around. The crosshair and selection outline disappear, and attack and use actions are disabled in the world. Switching to front view cancels mining, eating, and ignition.
+
+## Using the off-hand
+
+Any item can go in the off-hand. The slot sits to the right of the crafting output and stays in place when you open a chest. It appears to the left of the hotbar only while equipped. With an empty cursor, hover over a slot and press **X** to swap it with the off-hand or a number key to swap it with that hotbar slot. Crafting output requires an empty destination.
+
+The off-hand slot supports clicking, dragging, double-click collection, and scrolling. Shift-click it to top up matching stacks before using empty slots. Both steps check your backpack before the hotbar. With a chest open, Shift-click sends the items only to the chest. Shift-clicking other slots and picking up drops never fill or top up the off-hand.
+
+With an empty cursor, Q or Ctrl+Q drops one item or the whole stack from the slot under the pointer. Over the crafting output, either key combination crafts and drops one batch. Food spoils in the off-hand as usual. The off-hand follows the world's death penalty, so its contents drop on death by default.
+
+Right-clicking a ripe blueberry bush or a chest takes priority. Shift + right-click skips opening the chest. The main hand then tries fire pit actions, placement, and eating in that order. If none applies, the equipped off-hand gets the same choices. With an axe in your main hand you can place a torch from your off-hand. With planks selected, a failed placement still uses up that click. Only an empty main hand can take food from the rack.
+
+Hold right-click for 1.5 seconds to eat or 3 seconds to light a fueled fire pit with a bow drill. After a hotbar change, a main-hand action waits for the server to confirm the selection. The off-hand can start immediately. Releasing the initiating button while waiting cancels the request. The progress ring appears on the slot in use. Releasing that button or replacing the item interrupts the action. Other bindings for the same action cannot take over or cancel the hold. Switching hotbar slots interrupts a main-hand action but leaves an off-hand action running. Mining and dropping items with Q in the world use only the main hand. Mining wears down the main-hand tool. Ignition wears down the bow drill in the hand that used it.
+
+**A lit torch in either hand lights your surroundings without using up its burn time.** The brighter hand determines the light level. Two torches do not stack. A spent torch or a torch in your backpack gives no light. Held light is a client-side effect that can pass through walls and leaves chunk lighting unchanged.
+
 ## Building in creative mode
 
 Press **E** to open your inventory. The block catalog on the right lists blocks by code in an 8-column grid. Hover over it to scroll one row per wheel notch. If the list is too long to fit, a scrollbar appears on the right. Drag the thumb to scroll or click the track above or below it to move one page. Click a block to pick up a full stack, then place it in your hotbar. The catalog is also available when you open a chest.
 
 If the creative inventory would extend beyond the window, the game temporarily scales down the entire UI, including menus and the hotbar. The slider and saved setting keep your chosen scale, which returns automatically when the window is large enough.
 
-The hotbar, inventory, chests, crafting grid, cursor, and creative catalog show 3D icons shaped like the blocks you place. Dropped blocks use quarter-scale models, so slabs stay half as tall as full blocks and glass keeps its frame and tint. Tools, food, torches, spent torches, and fire pits still use flat sprites.
+The hotbar, inventory, chests, crafting grid, cursor, and creative catalog show 3D block icons by default. Tools, food, torches, spent torches, and fire pits keep their flat icons. Held items, drops, and food on a fire pit use 3D models. Drops use quarter-scale models, so slabs stay half as tall as full blocks and glass keeps its frame and tint.
 
 Terracotta, plaster, cloth, and glass each come in 16 colors. Plain terracotta and clear glass bring the total to **66 full blocks**. These blocks are currently available only from the creative catalog and have no crafting recipes. Terracotta has a fine grain, plaster has a smooth finish, and cloth has a woven texture. Cloth cannot fuel a fire.
 
@@ -54,12 +93,14 @@ The array must be nonempty and contain unique names matching `[a-z0-9-]+`. Use `
 
 For non-fluid blocks, `"render": "translucent"` applies a single-sided multiplicative color filter, as in [colored glass](assets/content/base/blocks/glass-colors.json). Blocks with `"fluid": true` use the fluid layer, which keeps double-sided alpha blending for water.
 
-Omit `item_texture` to let the client generate a 3D icon from the block model at startup. Dropped items use the same model. For a flat sprite in both the inventory and the world, set `"item_texture": "item/torch"` as in the [torch definition](assets/content/base/blocks/torch.json).
+Omit `item_texture` to let the client generate a 3D icon from the block model at startup. Set `item_texture` for a flat icon as in the [torch definition](assets/content/base/blocks/torch.json). Held and dropped blocks always use their block shape.
+
+Standalone items use `texture` for their icon. In `items/*.json`, add `model` and `textures` together using the same syntax as a block's `shape` and `textures`. An item's `model.boxes` must contain at least one box. Hands, drops, and fire pits share this model and fall back to a double-sided sprite when it is absent. Items and blocks default to a `palm` grip. Set `grip` to `handle` for a tool like the [stone axe](assets/content/base/items/stone-axe.json). Its shaft passes through the hand at 3/16 of the model cell height, with the working end pointing along +Y.
 
 ## Saves and protocol
 
 On Linux, worlds live under `~/.local/share/voxelith/saves/` by default. Use `--data-dir` to change the data directory.
 
-**Save format 10** records plants buried under snow. The game can still open worlds in formats 8 and 9. These worlds have no records of plants under snow and upgrade the next time you save. Older game versions cannot open the upgraded world. Formats 7 and earlier are unsupported.
+**Save format 11** adds `inventory.offhand` to player files. Worlds in formats 8, 9 and 10 load with an empty off-hand and upgrade on the next save. Chunk encoding is unchanged from format 10. Chunks from formats 8 and 9 have no records of plants buried under snow. Older game versions cannot open the upgraded world. Formats 7 and earlier are unsupported.
 
-The built-in server uses **protocol v11** to synchronize buried plants through `ChunkData.buried` in chunk snapshots and `CellState` in `BlockBatch` updates.
+The client and built-in server must both use **protocol v12**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot or the off-hand. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server synchronizes buried plants through `ChunkData.buried` in chunk snapshots and `CellState` in `BlockBatch` updates.

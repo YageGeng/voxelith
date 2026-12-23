@@ -14,6 +14,7 @@ use crate::{
     AppState, Cli, ClientContent, ClientInventory, ClientState, Failure,
     SessionPlugin, SessionRequest, Settings,
     atlas::{Atlas, AtlasLayout, PackedAtlas},
+    avatar::AvatarPart,
     chunks::WorldBounds,
     climate::{ClientClimate, ClientClock},
     i18n::Lang,
@@ -168,14 +169,15 @@ impl Cli {
         }
     }
 
-    /// Load both the terrain and sky before opening any save.
+    /// Validate terrain, sky and traveller textures before opening any save.
     fn load_assets(&self, app: &mut App) -> Result<(), String> {
         // Load texts first so a broken block definition still fails in the pack's language.
         let lang =
             Translations::load(&self.content).map_err(|e| e.to_string())?;
         app.insert_resource(Lang(lang));
         let local = Content::load(&self.content).map_err(|e| e.to_string())?;
-        // Validate the same terrain and icons as an externally supplied session.
+        // Fail on a malformed traveller before packing terrain or baking any icons.
+        let skin = AvatarPart::load_skin(&self.content)?;
         let assets = PreparedAssets::try_from(local)?;
         Cracks::install(app, &self.content)?;
         let environment = Environment::load(
@@ -183,6 +185,9 @@ impl Cli {
             &mut app.world_mut().resource_mut::<Assets<Image>>(),
         )?;
         assets.install(app);
+        // Install both static skin projections once alongside the terrain layers.
+        let skin = Terrain::cutout(app, skin);
+        app.insert_resource(skin);
         app.insert_resource(environment);
         Ok(())
     }
@@ -326,6 +331,53 @@ impl Handshake {
 mod tests {
     use super::*;
     use crate::{DataDir, tests::Harness};
+
+    /// Reject missing, wrongly sized and invalid-alpha skins before opening a save.
+    #[test]
+    fn missing_or_misshapen_skin_fails_boot() {
+        use clap::Parser;
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        // A malformed terrain PNG makes the validation order observable without copying a pack.
+        let pack = root.path().join("base");
+        let file = pack.join("textures/entity/traveler.png");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::create_dir(pack.join("blocks")).unwrap();
+        fs::write(pack.join("pack.json"), r#"{"id":"base"}"#).unwrap();
+        fs::write(
+            pack.join("blocks/rock.json"),
+            r#"{"code":"rock","solid":true,"textures":{"all":"rock"}}"#,
+        )
+        .unwrap();
+        fs::write(pack.join("textures/rock.png"), b"invalid image").unwrap();
+        let mut cli = Cli::parse_from(["voxelith"]);
+        cli.content = root.path().to_owned();
+        let mut app = Harness::stores();
+        app.add_plugins(BootPlugin(cli));
+        let error = &app.world().resource::<AssetError>().0;
+        assert!(error.contains("traveler.png"), "{error}");
+        assert!(!app.world().contains_resource::<ClientAssets>());
+
+        let mut partial = image::RgbaImage::from_pixel(
+            128,
+            128,
+            image::Rgba([30, 60, 90, 255]),
+        );
+        // The hair overlay may be transparent, but may not be translucent.
+        partial.put_pixel(80, 16, image::Rgba([30, 60, 90, 100]));
+        for (image, reason) in [
+            (image::RgbaImage::new(64, 64), "128x128"),
+            (image::RgbaImage::new(128, 128), "invalid skin alpha"),
+            (partial, "(80, 16)"),
+        ] {
+            image.save(&file).unwrap();
+            let error = AvatarPart::load_skin(root.path()).unwrap_err();
+            assert!(
+                error.contains("traveler.png") && error.contains(reason),
+                "{error}"
+            );
+        }
+    }
 
     /// A later save must retain the disk radius even after an overridden greeting.
     #[test]

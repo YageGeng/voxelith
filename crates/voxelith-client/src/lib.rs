@@ -1,6 +1,8 @@
 //! Windowed client and session plugins for a local Voxelith world.
 
 mod atlas;
+// Keep the body separate from local motion and input.
+mod avatar;
 mod boot;
 mod chunks;
 mod climate;
@@ -22,6 +24,8 @@ mod settings;
 mod sky;
 // Share slot rendering between the persistent HUD and the inventory screen.
 mod ui;
+// Keep perspective and camera collision out of movement prediction.
+mod view;
 mod vitals;
 mod weather;
 
@@ -111,6 +115,8 @@ pub use sky::{SkyCyclePlugin, SkyState, SkyViewPlugin};
 use ui::InventoryScreen;
 // Expose the ordered family list for clients validating their font installation.
 pub use ui::UiFont;
+// Consumers can distinguish the world view from other 3D cameras.
+pub use view::WorldCamera;
 
 /// Install the world mirror and its consumers after session admission is configured.
 pub struct GameplayPlugin;
@@ -131,6 +137,8 @@ impl Plugin for GameplayPlugin {
             weather::WeatherPlugin,
             vitals::VitalsPlugin,
             player::PlayerPlugin,
+            // Publish local motion as independent avatar inputs.
+            avatar::AvatarPlugin,
             hud::HudPlugin,
             // Install inventory input in the same schedule as the HUD.
             ui::InventoryPlugin,

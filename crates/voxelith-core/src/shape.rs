@@ -56,12 +56,29 @@ impl TryFrom<[u8; 6]> for ShapeBox {
     }
 }
 
+/// Geometry syntax is shared, but each source has its own paths and texture errors.
+#[derive(Clone, Copy)]
+pub(crate) enum ModelKind {
+    Block,
+    Item,
+}
+
+impl ModelKind {
+    /// Report the declaring field consistently for bounds, cross and texture failures.
+    pub(crate) fn field(self) -> &'static str {
+        match self {
+            Self::Block => "shape",
+            Self::Item => "model",
+        }
+    }
+}
+
 /// Keep the pack syntax separate so only a string can name a built-in shape.
 #[derive(Deserialize)]
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "cube, shape.cross with six integers, or shape.boxes with six integers per box"
+    expecting = "cube, cross with six integers, or boxes with six integers per box"
 )]
 enum ShapeData {
     Name(String),
@@ -128,8 +145,26 @@ pub struct ValidatedBoxes {
 impl TryFrom<ShapeData> for ShapeFile {
     type Error = String;
 
-    /// Validate every box before checking coverage, even after a full box.
+    /// Keep the original block field in diagnostics for implicit and explicit shapes.
     fn try_from(data: ShapeData) -> Result<Self, Self::Error> {
+        Self::decode(data, ModelKind::Block)
+    }
+}
+
+impl ShapeFile {
+    /// Decode the same geometry under the item file's actual field name.
+    pub(crate) fn deserialize_model<'de, D: serde::Deserializer<'de>>(
+        de: D,
+    ) -> Result<Option<Self>, D::Error> {
+        Option::<ShapeData>::deserialize(de)?
+            .map(|data| Self::decode(data, ModelKind::Item))
+            .transpose()
+            .map_err(serde::de::Error::custom)
+    }
+
+    /// Validate every box before checking coverage, even after a full box.
+    fn decode(data: ShapeData, kind: ModelKind) -> Result<Self, String> {
+        let field = kind.field();
         let boxes = match data {
             ShapeData::Name(name) if name == "cube" => {
                 return Ok(Self::default());
@@ -140,7 +175,7 @@ impl TryFrom<ShapeData> for ShapeFile {
             ShapeData::Cross { cross } => {
                 // Crosses inherit one texture slot and never enter the occupancy grid.
                 let bounds = ShapeBox::try_from(cross)
-                    .map_err(|reason| format!("shape.cross {reason}"))?;
+                    .map_err(|reason| format!("{field}.cross {reason}"))?;
                 return Ok(Self {
                     shape: BlockShape::Cross(bounds),
                     ..Self::default()
@@ -150,7 +185,7 @@ impl TryFrom<ShapeData> for ShapeFile {
         };
         if boxes.len() > BlockShape::MAX_BOXES {
             return Err(format!(
-                "shape.boxes allows at most {} boxes",
+                "{field}.boxes allows at most {} boxes",
                 BlockShape::MAX_BOXES
             ));
         }
@@ -176,7 +211,7 @@ impl TryFrom<ShapeData> for ShapeFile {
             textures.push(texture);
             // Keep the original part index when shared bounds validation fails.
             let part = ShapeBox::try_from(bounds)
-                .map_err(|reason| format!("shape.boxes[{i}] {reason}"))?;
+                .map_err(|reason| format!("{field}.boxes[{i}] {reason}"))?;
             parts.push(part);
         }
         // One occupancy grid resolves both complete unions and all six boundary masks.

@@ -1,6 +1,17 @@
 {
   "code": "stone-knife",
   "texture": "item/stone_knife",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 8, 6, 9], "texture": "item3d/tool_handle"},
+    {"box": [7, 6, 7, 8, 7, 9], "texture": "item3d/tool_binding"},
+    [7, 7, 7, 8, 11, 9],
+    {"box": [7, 7, 6, 8, 11, 7], "texture": "item3d/tool_stone_edge"},
+    [7, 11, 8, 8, 13, 9],
+    {"box": [7, 11, 7, 8, 13, 8], "texture": "item3d/tool_stone_edge"},
+    {"box": [7, 13, 8, 8, 14, 9], "texture": "item3d/tool_stone_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_stone"},
   "max_stack": 1,
   "tool": {"kind": "knife", "tier": 1, "speed": 2.0, "durability": 50},
   "temporary": true

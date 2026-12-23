@@ -125,7 +125,11 @@ impl Edits<'_, '_> {
         request: PlaceBlock,
         inventory: &mut PlayerInventory,
     ) -> Result<(), &'static str> {
-        let PlaceBlock { pos, slot } = request;
+        let PlaceBlock {
+            pos,
+            slot,
+            expected_item,
+        } = request;
         let current = self.target(player, pos)?;
         let blocks = &self.content().blocks;
         if current != BlockId::AIR
@@ -135,15 +139,14 @@ impl Edits<'_, '_> {
         {
             return Err("occupied cell");
         }
-        // Selection can arrive on a separate channel. Never redirect the cost.
-        let slot = inventory
+        // Unlike a hold, a placement may arrive after another selection.
+        // A swap can also arrive first. Match only the clicked item, not its count or age.
+        let block = inventory
             .inventory
-            .hotbar
-            .get_mut(usize::from(slot))
-            .ok_or("invalid placement slot")?;
-        let block = slot
-            .as_ref()
-            .filter(|stack| stack.count > 0)
+            .held(slot)
+            .filter(|stack| {
+                stack.count > 0 && Some(stack.item) == expected_item
+            })
             .and_then(|stack| self.content().items.def(stack.item))
             .and_then(|def| def.block)
             .ok_or("no block in placement slot")?;
@@ -166,11 +169,11 @@ impl Edits<'_, '_> {
             return Err("player overlap");
         }
         if inventory.mode == GameMode::Survival {
-            // The validated slot is still exclusively borrowed and nonempty.
-            slot.take_if(|stack| {
-                stack.count -= 1;
-                stack.count == 0
-            });
+            // No inventory mutation occurs between validation and this withdrawal.
+            inventory
+                .inventory
+                .take_held(slot)
+                .ok_or("empty placement hand")?;
             inventory.changed();
         }
         self.apply(pos, Some(block));

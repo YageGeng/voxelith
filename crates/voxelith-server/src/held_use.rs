@@ -4,8 +4,8 @@ use std::time::Duration;
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockPos, Content, FireState, FoodDef, GameMode, ItemId, ItemStack,
-    PitAction, ToolKind, Vitals,
+    Content, FireState, FoodDef, GameMode, HeldSlot, Inventory, PitAction,
+    ToolKind, UseAction, Vitals,
 };
 use voxelith_protocol::{Hold, HoldUse};
 
@@ -13,20 +13,12 @@ use crate::{
     Edits, PlayerInventory, PlayerVitals, session::Session, world::Registry,
 };
 
-/// Food count and freshness may change during a bite. Drill wear identifies the original tool.
+/// Both actions bind the same hand and timer, even while the other hand changes.
 #[derive(Component)]
-pub(crate) enum HeldUse {
-    Eat {
-        slot: u8,
-        item: ItemId,
-        elapsed: Duration,
-    },
-    Ignite {
-        slot: u8,
-        pos: BlockPos,
-        drill: ItemStack,
-        elapsed: Duration,
-    },
+pub(crate) struct HeldUse {
+    slot: HeldSlot,
+    action: UseAction,
+    elapsed: Duration,
 }
 
 impl PlayerVitals {
@@ -39,27 +31,25 @@ impl PlayerVitals {
 }
 
 impl PlayerInventory {
-    /// Bind a press to the requested stack before inventory input can replace it.
-    fn start_hold(
+    /// Capture the original stack and pre-drain hunger before inventory input.
+    fn prepare_hold(
         &self,
         hold: Hold,
         state: &PlayerVitals,
         content: &Content,
     ) -> Option<HeldUse> {
         let Hold { slot, target } = hold;
-        let stack = self.inventory.hotbar.get(usize::from(slot))?.as_ref()?;
-        if state.vitals.dead.is_some() || stack.count == 0 {
+        // Selection travels separately and applies later this tick. Both actions
+        // must pass still_held against that selection before gaining any time.
+        if state.vitals.dead.is_some() {
             return None;
         }
+        let stack =
+            self.inventory.held(slot).filter(|stack| stack.count > 0)?;
         let def = content.items.def(stack.item)?;
-        let elapsed = Duration::ZERO;
-        match target {
+        let action = match target {
             None if def.food.is_some() && state.can_eat(self.mode) => {
-                Some(HeldUse::Eat {
-                    slot,
-                    item: stack.item,
-                    elapsed,
-                })
+                UseAction::Eat(stack.item)
             },
             // A missing tool definition or durability cannot start ignition.
             Some(pos)
@@ -70,15 +60,15 @@ impl PlayerInventory {
                         .durability
                         .is_some_and(|remaining| remaining > 0) =>
             {
-                Some(HeldUse::Ignite {
-                    slot,
-                    pos,
-                    drill: *stack,
-                    elapsed,
-                })
+                UseAction::Ignite { pos, drill: *stack }
             },
-            _ => None,
-        }
+            _ => return None,
+        };
+        Some(HeldUse {
+            slot,
+            action,
+            elapsed: Duration::ZERO,
+        })
     }
 }
 
@@ -115,13 +105,14 @@ impl HeldUse {
             let Ok((player, state, current)) = players.get(id) else {
                 continue;
             };
-            // Selection is applied later this tick. Check the requested stack now,
-            // then revalidate the selected hand and terrain before counting any time.
+            // Retransmissions preserve time only for the same hand, stack and target.
             let start = input
-                .and_then(|hold| player.start_hold(hold, state, &registry.0));
+                .and_then(|hold| player.prepare_hold(hold, state, &registry.0));
             if let Some(start) = start {
                 if interrupted
-                    || current.is_none_or(|old| !old.continues(&start))
+                    || current.is_none_or(|old| {
+                        old.slot != start.slot || old.action != start.action
+                    })
                 {
                     commands.entity(id).insert(start);
                 }
@@ -131,30 +122,10 @@ impl HeldUse {
         }
     }
 
-    /// Compare only the identity of an action so a duplicate press costs no progress.
-    fn continues(&self, next: &Self) -> bool {
-        match (self, next) {
-            (
-                Self::Eat { slot, item, .. },
-                Self::Eat {
-                    slot: other,
-                    item: food,
-                    ..
-                },
-            ) => (slot, item) == (other, food),
-            (
-                Self::Ignite {
-                    slot, pos, drill, ..
-                },
-                Self::Ignite {
-                    slot: other,
-                    pos: target,
-                    drill: tool,
-                    ..
-                },
-            ) => (slot, pos, drill) == (other, target, tool),
-            _ => false,
-        }
+    /// Authorize the original hand after inventory input and on every subsequent tick.
+    pub(crate) fn still_held(&self, inventory: &Inventory) -> bool {
+        // Share the comparison with prediction, including intermediate inventory transitions.
+        inventory.still_holds(self.slot, self.action)
     }
 
     /// Validate the live pit every tick and spend wear only on the winning transition.
@@ -165,37 +136,30 @@ impl HeldUse {
         mut players: Query<'_, '_, (Entity, &mut Self, &mut PlayerInventory)>,
     ) {
         for (id, mut action, mut player) in &mut players {
-            let Self::Ignite {
-                slot,
-                pos,
-                drill,
-                elapsed,
-            } = &mut *action
-            else {
+            let UseAction::Ignite { pos, drill } = action.action else {
                 continue;
             };
             let blocks = edits.terrain.fires.blocks;
-            if player.inventory.selected == *slot
-                && player.inventory.selected_stack() == Some(&*drill)
-                && edits.target(id, *pos) == Ok(blocks.pit)
-                && let Some(FireState::Pit { fuel_hours, .. }) = edits.terrain.chunks.fire(*pos)
+            if action.still_held(&player.inventory)
+                && edits.target(id, pos) == Ok(blocks.pit)
+                && let Some(FireState::Pit { fuel_hours, .. }) = edits.terrain.chunks.fire(pos)
                 // The hold channel must still win the shared priority rule at completion.
                 && let Some(PitAction::Ignite(_)) = blocks.choose(
                     false,
                     *fuel_hours,
                     None,
-                    Some(drill),
+                    Some(&drill),
                     &edits.content().items,
                 )
             {
-                *elapsed += time.delta();
-                if *elapsed < FireState::IGNITE_DURATION {
+                action.elapsed += time.delta();
+                if action.elapsed < FireState::IGNITE_DURATION {
                     continue;
                 }
-                edits.apply(*pos, Some(blocks.lit));
+                edits.apply(pos, Some(blocks.lit));
                 // As with mining, creative tools never pay for a successful use.
                 if player.mode == GameMode::Survival {
-                    player.inventory.damage_selected();
+                    player.inventory.damage_held(action.slot);
                     player.changed();
                 }
             }
@@ -216,29 +180,20 @@ impl HeldUse {
     ) {
         for (id, mut action, mut player, mut state) in &mut players {
             // Ignition reads vitals through Edits, so only this system borrows them mutably.
-            let Self::Eat {
-                slot,
-                item,
-                elapsed,
-            } = &mut *action
-            else {
+            let UseAction::Eat(item) = action.action else {
                 continue;
             };
             if state.can_eat(player.mode)
-                && player.inventory.selected == *slot
-                && player
-                    .inventory
-                    .selected_stack()
-                    .is_some_and(|held| held.item == *item)
+                && action.still_held(&player.inventory)
                 && let Some(food) =
-                    registry.0.items.def(*item).and_then(|def| def.food)
+                    registry.0.items.def(item).and_then(|def| def.food)
             {
                 // Exact fixed steps complete a bite without a floating-point tolerance.
-                *elapsed += time.delta();
-                if *elapsed < FoodDef::BITE_DURATION {
+                action.elapsed += time.delta();
+                if action.elapsed < FoodDef::BITE_DURATION {
                     continue;
                 }
-                if let Some(stack) = player.inventory.take_selected() {
+                if let Some(stack) = player.inventory.take_held(action.slot) {
                     if player.mode == GameMode::Survival {
                         state.vitals.eat(
                             food.satiety
@@ -249,9 +204,9 @@ impl HeldUse {
                     player.changed();
                     // Taking one item can only leave the original food or an empty slot.
                     if state.can_eat(player.mode)
-                        && player.inventory.selected_stack().is_some()
+                        && player.inventory.held(action.slot).is_some()
                     {
-                        *elapsed = Duration::ZERO;
+                        action.elapsed = Duration::ZERO;
                         continue;
                     }
                 }
@@ -302,7 +257,8 @@ mod tests {
         app.world_mut().write_message(FromClient {
             client_id: ClientId::Client(client),
             message: HoldUse(Some(Hold {
-                slot: 0,
+                // Keep this request on the selected hand to isolate the food check.
+                slot: HeldSlot::Hotbar(0),
                 target: None,
             })),
         });

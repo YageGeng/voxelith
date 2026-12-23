@@ -3,14 +3,15 @@ use crate::session::SessionResources;
 use bevy::{ecs::system::SystemParam, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockPos, ContainerMenu, Content, GameMode, Inventory, InventoryAction,
-    ItemContext, ItemStack, SlotRef,
+    BlockPos, ContainerMenu, Content, GameMode, HeldSlot, Inventory,
+    InventoryAction, ItemContext, ItemStack, SlotRef,
 };
 use voxelith_protocol::{ChestView, InventoryRequest, InventorySnapshot};
 
 use crate::{
     ClientSet, ClientState,
     input::{Action, Fact, Input},
+    interaction::ActiveUse,
 };
 
 /// Keep the full negotiated item and recipe tables available to gameplay and the UI.
@@ -60,6 +61,8 @@ pub(crate) struct Actions<'w> {
     pub(crate) content: Res<'w, ClientContent>,
     pub(crate) player: ResMut<'w, ClientInventory>,
     requests: MessageWriter<'w, InventoryRequest>,
+    // Headless inventory clients need no world pointer or ongoing hold.
+    active: Option<ActiveUse<'w>>,
 }
 
 impl Actions<'_> {
@@ -67,6 +70,10 @@ impl Actions<'_> {
     pub(crate) fn send(&mut self, action: InventoryAction) {
         self.requests
             .write(self.player.act(action, &self.content.0));
+        // Do not let a later prediction in the same frame undo a cancellation.
+        if let Some(active) = &mut self.active {
+            active.check_hand(&self.player.inventory);
+        }
     }
 
     /// Select a hotbar slot unless it already is.
@@ -100,6 +107,8 @@ impl ClientInventory {
         } = &self.inventory;
         match slot {
             SlotRef::Hotbar(i) => *hotbar.get(usize::from(i))?,
+            // The snapshot includes the equipped slot even on chest screens.
+            SlotRef::Offhand => self.inventory.offhand,
             SlotRef::Backpack(i) => *backpack.get(usize::from(i))?,
             SlotRef::Craft(i) => *craft.get(usize::from(i))?,
             SlotRef::Chest(i) => {
@@ -114,6 +123,23 @@ impl ClientInventory {
     /// Name the chest on the screen, which every request carries.
     pub(crate) fn viewed(&self) -> Option<BlockPos> {
         self.chest.map(|chest| chest.pos)
+    }
+
+    /// A hold samples its stack before the server applies this tick's inventory edits.
+    pub(crate) fn awaiting_stack(&self, hand: HeldSlot) -> bool {
+        self.pending.iter().any(|request| match request.action {
+            InventoryAction::Swap { slot, with } => {
+                with == hand || slot == SlotRef::from(hand)
+            },
+            // The server checks an active hold after every selection, including intermediate ones.
+            InventoryAction::Select(_) => matches!(hand, HeldSlot::Hotbar(_)),
+            // Opening a chest or dropping cannot equip a replacement.
+            InventoryAction::OpenChest(_) | InventoryAction::Drop { .. } => {
+                false
+            },
+            // Menu transfers and returning the cursor on close can populate a hand.
+            _ => true,
+        })
     }
 
     /// Run one action on the inventory and the open chest together.
@@ -164,14 +190,20 @@ impl ClientInventory {
         request
     }
 
-    /// Return the exact slot charged for this placement on its separate protocol channel.
-    pub fn predict_place(&mut self, content: &Content) -> Option<u8> {
-        let slot = self.inventory.selected;
-        let stack = self.inventory.selected_stack()?;
-        content.items.def(stack.item)?.block?;
-        self.inventory
-            .consume_selected(&self.context(content))
-            .then_some(slot)
+    /// Charge the same hand as the placement request, leaving creative stacks intact.
+    pub fn predict_place(&mut self, slot: HeldSlot, content: &Content) -> bool {
+        // Selection can change independently of the placement channel.
+        if !self.inventory.held(slot).is_some_and(|stack| {
+            stack.count > 0
+                && content
+                    .items
+                    .def(stack.item)
+                    .is_some_and(|def| def.block.is_some())
+        }) {
+            return false;
+        }
+        self.mode == GameMode::Creative
+            || self.inventory.take_held(slot).is_some()
     }
 
     /// Accept equal revisions for rejections without rolling back acknowledged requests.
@@ -179,6 +211,7 @@ impl ClientInventory {
         mut player: ResMut<'_, Self>,
         content: Res<'_, ClientContent>,
         mut snapshots: MessageReader<'_, '_, InventorySnapshot>,
+        mut active: Option<ActiveUse<'_>>,
     ) {
         for snapshot in snapshots.read() {
             // Both serial numbers wrap. An older reply must not revive a rejected prediction.
@@ -208,6 +241,11 @@ impl ClientInventory {
                 }
             }
             player.pending = pending;
+            // Check each corrected prediction, not the pre-replay snapshot or just
+            // the last reply in a frame. A later refill cannot restart a stopped bite.
+            if let Some(active) = &mut active {
+                active.check_hand(&player.inventory);
+            }
         }
     }
 
@@ -227,6 +265,16 @@ impl ClientInventory {
                     selected = (selected + count - notches) % count;
                 },
                 Action::HotbarNext => selected = (selected + notches) % count,
+                Action::SwapOffhand
+                    if actions.player.inventory.cursor.is_none() =>
+                {
+                    // Resolve earlier digit and wheel events before swapping the named cell.
+                    actions.select(selected);
+                    actions.send(InventoryAction::Swap {
+                        slot: SlotRef::Hotbar(selected as u8),
+                        with: HeldSlot::Offhand,
+                    });
+                },
                 Action::Drop | Action::DropStack => {
                     // Both peers must throw from the slot chosen before.
                     actions.select(selected);
@@ -234,6 +282,10 @@ impl ClientInventory {
                     actions.send(InventoryAction::Drop { all });
                 },
                 _ => {},
+            }
+            // Changing away and back before the final selection still ends a main-hand hold.
+            if let Some(active) = &mut actions.active {
+                active.check_selection(selected as u8);
             }
         }
         actions.select(selected);

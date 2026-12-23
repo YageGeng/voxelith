@@ -1,0 +1,560 @@
+//! Route captured world input after prediction and before presentation.
+mod actions;
+mod click;
+mod held_use;
+mod mining;
+mod targeting;
+
+use bevy::{
+    ecs::system::SystemParam,
+    math::DVec3,
+    prelude::*,
+    window::{CursorGrabMode, CursorOptions},
+};
+use voxelith_protocol::{Interact, InventoryRequest, MiningTarget, PlaceBlock};
+
+use crate::{
+    ClientInventory, ClientSet, ClientState,
+    chunks::TerrainQuery,
+    input::{Action, Input},
+    player::Motion,
+    session::SessionResources,
+    view::Perspective,
+};
+pub(crate) use actions::{HandActions, Swing};
+pub(crate) use held_use::{ActiveUse, UseProgress};
+pub(crate) use mining::Cracks;
+use mining::MiningProgress;
+pub(crate) use targeting::{Aim, ClientFire, RipeBush};
+use targeting::{Outline, Targeting};
+
+pub(crate) struct InteractionPlugin;
+
+impl Plugin for InteractionPlugin {
+    /// Resolve the eye ray after hotbar and off-hand input so clicks use the updated hands.
+    fn build(&self, app: &mut App) {
+        // Motion is sampled before Update. Predict placement before refreshing the HUD.
+        // Run even when death gates the input set so active holds send their stops.
+        let interact = Pointer::interact
+            .run_if(crate::Paused::active)
+            .after(ClientSet::Input)
+            .before(ClientSet::Present);
+        // Interaction owns the ray result even in clients without a HUD.
+        // A new world must never inherit a previous mining or use target.
+        app.session_resource::<Aim>()
+            .session_resource::<MiningProgress>()
+            .session_resource::<UseProgress>()
+            .add_systems(OnEnter(ClientState::Playing), Cracks::spawn)
+            // Gameplay input is gated on pause, so release both channels at the transition.
+            .add_systems(
+                OnEnter(crate::MenuScreen::Pause),
+                Pointer::cancel.run_if(in_state(ClientState::Playing)),
+            )
+            .add_systems(
+                Update,
+                (interact, (Cracks::show, UseProgress::show).in_set(ClientSet::Present))
+                    .run_if(in_state(ClientState::Playing)),
+            )
+            // A failed session no longer has gameplay systems to release the cursor.
+            .add_systems(OnExit(ClientState::Playing), Pointer::release);
+    }
+}
+
+/// Turn pointer input into predictions and requests to the server.
+#[derive(SystemParam)]
+struct Interaction<'w, 's> {
+    target: Targeting<'w, 's>,
+    // Resolve the held stack after keyboard input and owner corrections.
+    player: ResMut<'w, ClientInventory>,
+    progress: ResMut<'w, MiningProgress>,
+    time: Res<'w, Time>,
+    edits: MessageWriter<'w, PlaceBlock>,
+    // Food holds are independent of the mining target and can start on a miss.
+    local: Res<'w, crate::vitals::LocalVitals>,
+    active: ActiveUse<'w>,
+    interactions: MessageWriter<'w, Interact>,
+    requests: MessageWriter<'w, InventoryRequest>,
+    // Starts and cancellations must share the same ordered channel.
+    targets: MessageWriter<'w, MiningTarget>,
+}
+
+/// The primary window owns capture and consumes the initial click.
+#[derive(SystemParam)]
+pub(crate) struct Pointer<'w, 's> {
+    window: Single<'w, 's, (&'static Window, &'static mut CursorOptions)>,
+    buttons: Res<'w, ButtonInput<MouseButton>>,
+}
+
+impl Pointer<'_, '_> {
+    /// Notify the window backend only when a capture setting actually changes.
+    pub(crate) fn set_capture(&mut self, locked: bool) {
+        // Closing a panel in an unfocused window cannot recapture the mouse.
+        let locked = locked && self.window.0.focused;
+        let cursor = &mut self.window.1;
+        let mode = if locked {
+            CursorGrabMode::Locked
+        } else {
+            CursorGrabMode::None
+        };
+        if cursor.grab_mode != mode {
+            cursor.grab_mode = mode;
+        }
+        if cursor.visible == locked {
+            cursor.visible = !locked;
+        }
+    }
+
+    /// Return the pointer to the window manager when play ends unexpectedly.
+    fn release(mut pointer: Pointer<'_, '_>) {
+        pointer.set_capture(false);
+    }
+
+    /// Release on focus loss and never edit with the click used to grab.
+    fn captured(&mut self) -> bool {
+        // Escape is routed by the menu before gameplay systems run.
+        if !self.window.0.focused {
+            self.set_capture(false);
+        } else if self.window.1.grab_mode == CursorGrabMode::Locked {
+            return true;
+        } else if self
+            .buttons
+            .any_just_pressed([MouseButton::Left, MouseButton::Right])
+        {
+            self.set_capture(true);
+        }
+        false
+    }
+
+    /// End active holds even when a remote server ignores pause requests.
+    fn cancel(
+        mut mining: ResMut<'_, MiningProgress>,
+        mut active: ActiveUse<'_>,
+        mut targets: MessageWriter<'_, MiningTarget>,
+    ) {
+        if mining.previous.target.is_some() {
+            *mining = default();
+            targets.write(MiningTarget(None));
+        }
+        // Pause uses the same cancellation path as replacing a held item.
+        active.stop();
+    }
+
+    /// Cast in world space and cancel the previous attempt even on a complete miss.
+    fn interact(
+        mut pointer: Pointer<'_, '_>,
+        motion: Res<'_, Motion>,
+        terrain: TerrainQuery<'_>,
+        mut outline: Outline<'_, '_>,
+        mut interaction: Interaction<'_, '_>,
+        (screen, input, view): (
+            Res<'_, crate::InventoryScreen>,
+            Res<'_, Input>,
+            Res<'_, Perspective>,
+        ),
+    ) {
+        // Only overlays release capture. A front view still needs mouse look, but must
+        // stop both channels before drawing a selection or accepting a new press.
+        let blocked = screen.open
+            || screen.just_closed
+            || interaction.local.dead().is_some();
+        let captured = !blocked && pointer.captured();
+        if blocked || *view == Perspective::Front {
+            interaction.target.aim.set_if_neq(Aim::Other);
+            interaction.hold(true);
+            interaction.mine(None, &terrain);
+            return;
+        }
+        let hit = Self::target(
+            &motion.pose,
+            motion.view_rotation() * DVec3::NEG_Z,
+            // Non-solid stones and sticks can be mined through their visible boxes.
+            |pos, out| terrain.selection_boxes(pos, out),
+        );
+        if let Some(hit) = hit {
+            interaction.progress.bounds = outline.draw(hit, &terrain);
+        }
+        interaction.target.update(hit, &terrain);
+        // A second binding cannot interrupt a bite or inherit it on release.
+        let owner = interaction.active.progress.held.map(|(.., key)| key);
+        let released = owner.is_some_and(|key| {
+            !input.key_down(key) || input.just_released(key)
+        });
+        interaction.hold(!captured || released);
+        if captured
+            && interaction.active.progress.held.is_none()
+            && let Some((action, key)) = [Action::Use, Action::UseItem]
+                .into_iter()
+                .find_map(|action| {
+                    input.just_pressed_key(action).map(|key| (action, key))
+                })
+            && owner.is_none_or(|original| key == original)
+        {
+            interaction.right_click(
+                hit,
+                &motion.pose,
+                &terrain,
+                action,
+                input.key_down(key).then_some(key),
+            );
+        }
+        let target = hit
+            .filter(|_| captured && input.pressed(Action::Attack))
+            .filter(|hit| terrain.bounds.border.contains_block(hit.pos))
+            .map(|hit| hit.pos);
+        interaction.mine(target, &terrain);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ClientContent;
+    use voxelith_core::{
+        BlockId, BlockPos, Content, FireState, HeldSlot::Hotbar, ItemId,
+        ItemStack,
+    };
+    use voxelith_protocol::{FirePit, Hold, HoldUse, PlayerPose};
+
+    impl crate::tests::Harness {
+        /// Stream adjacent targets and independently replicate each rack state.
+        pub(super) fn click_scene() -> Self {
+            use voxelith_core::{ChunkPos, LocalIndex};
+            let mut session = Self::bundled(None);
+            let chunk = ChunkPos(IVec3::ZERO);
+            session.block(chunk, BlockId::AIR);
+            let world = session.0.world_mut();
+            let content = &world.resource::<ClientContent>().0;
+            let changes = [
+                "berry-bush-blueberry-ripe",
+                "fire-pit",
+                "fire-pit-lit",
+                "fire-pit",
+                "fire-pit",
+                "fire-pit",
+                "granite",
+                "chest",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, code)| {
+                (
+                    LocalIndex::new(3 + i as u8, 4, 5),
+                    content.blocks.id(&format!("base:{code}")).unwrap().into(),
+                )
+            })
+            .collect();
+            let raw = content.items.id("base:bolete").unwrap();
+            let cooked = content.items.id("base:roasted-bolete").unwrap();
+            let racks = [
+                (120, None),
+                (720, ItemStack::fresh(raw, 3, content)),
+                (0, None),
+                (60, ItemStack::fresh(raw, 4, content)),
+                (60, ItemStack::fresh(cooked, 1, content)),
+            ];
+            world.write_message(voxelith_protocol::TerrainEvent::Batch(
+                voxelith_protocol::BlockBatch { chunk, changes },
+            ));
+            for (i, (fuel_minutes, stack)) in racks.into_iter().enumerate() {
+                world.spawn(FirePit {
+                    pos: BlockPos(IVec3::new(4 + i as i32, 4, 5)),
+                    fuel_minutes,
+                    rack: stack.map(|s| (s, 30)),
+                });
+            }
+            session.0.update();
+            session
+                .0
+                .init_resource::<Aim>()
+                .init_resource::<MiningProgress>()
+                .init_resource::<UseProgress>();
+            session
+        }
+    }
+
+    impl crate::tests::Harness {
+        /// Give headless pointer tests a focused window and CPU-only selection gizmos.
+        fn capture(app: &mut App) {
+            use bevy::gizmos::gizmos::GizmoStorage;
+            let world = app.world_mut();
+            // Supply the selection gizmo's CPU storage without starting a renderer.
+            world.init_resource::<GizmoStorage<DefaultGizmoConfigGroup, ()>>();
+            world
+                .get_resource_or_init::<GizmoConfigStore>()
+                .insert(GizmoConfig::default(), DefaultGizmoConfigGroup);
+            let (mut window, mut cursor) = world
+                .query::<(&mut Window, &mut CursorOptions)>()
+                .single_mut(world)
+                .unwrap();
+            window.focused = true;
+            cursor.grab_mode = CursorGrabMode::Locked;
+        }
+
+        /// Aim both real mouse buttons at granite six blocks from the eye, ten from the back view.
+        pub(super) fn aiming_with(item: &str) -> Self {
+            use bevy::{
+                input::{ButtonState, mouse::MouseButtonInput},
+                window::WindowEvent,
+            };
+            let mut session = Self::click_scene();
+            Self::capture(&mut session.0);
+            let world = session.0.world_mut();
+            world.resource_mut::<Motion>().pose = PlayerPose {
+                position: DVec3::new(9.5, 3., 11.5),
+                yaw: 0.,
+                pitch: 0.,
+            };
+            let content = &world.resource::<ClientContent>().0;
+            let stack =
+                ItemStack::fresh(content.items.id(item).unwrap(), 4, content);
+            world.resource_mut::<ClientInventory>().inventory.hotbar[0] = stack;
+            for button in [MouseButton::Left, MouseButton::Right] {
+                world.write_message(WindowEvent::from(MouseButtonInput {
+                    button,
+                    state: ButtonState::Pressed,
+                    window: Entity::PLACEHOLDER,
+                }));
+            }
+            session
+        }
+    }
+
+    /// Front view blocks both new clicks and sends exactly one stop per active channel.
+    #[test]
+    fn front_view_sends_no_actions() {
+        use crate::{tests::Harness, view::Perspective};
+        use bevy::ecs::system::RunSystemOnce;
+        let Harness(mut app, _peer) = Harness::aiming_with("base:blueberry");
+        app.insert_resource(Perspective::Back);
+        app.update();
+        let world = app.world_mut();
+        world.run_system_once(Pointer::interact).unwrap();
+        assert!(world.resource::<UseProgress>().held.is_some());
+        assert!(world.resource::<MiningProgress>().previous.target.is_some());
+        world.resource_mut::<Messages<MiningTarget>>().clear();
+        world.resource_mut::<Messages<HoldUse>>().clear();
+        Harness::press_key(&mut app, KeyCode::F5);
+        app.update();
+        let world = app.world_mut();
+        for _ in 0..2 {
+            world.run_system_once(Pointer::interact).unwrap();
+        }
+        assert_eq!(
+            world
+                .resource_mut::<Messages<MiningTarget>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            [MiningTarget(None)]
+        );
+        assert_eq!(
+            world
+                .resource_mut::<Messages<HoldUse>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            [HoldUse(None)]
+        );
+        assert!(world.resource::<UseProgress>().held.is_none());
+        assert!(world.resource::<MiningProgress>().previous.target.is_none());
+
+        let Harness(mut app, _peer) = Harness::aiming_with("base:planks");
+        app.insert_resource(Perspective::Front);
+        app.update();
+        let world = app.world_mut();
+        world.run_system_once(Pointer::interact).unwrap();
+        assert!(world.resource::<Messages<MiningTarget>>().is_empty());
+        assert!(world.resource::<Messages<PlaceBlock>>().is_empty());
+        assert!(world.resource::<Messages<HoldUse>>().is_empty());
+        assert!(world.resource::<Messages<Interact>>().is_empty());
+        assert_eq!(
+            world.resource::<ClientInventory>().inventory.hotbar[0]
+                .unwrap()
+                .count,
+            4
+        );
+    }
+
+    /// Entering the pause page cancels both holds without waiting for another input frame.
+    #[test]
+    fn pause_cancels_active_holds() {
+        let mut app = App::new();
+        app.add_plugins((bevy::state::app::StatesPlugin, InteractionPlugin))
+            .insert_state(ClientState::Playing)
+            .add_message::<MiningTarget>()
+            .add_message::<HoldUse>()
+            .init_resource::<MiningProgress>()
+            .init_resource::<UseProgress>();
+        let world = app.world_mut();
+        world.resource_mut::<MiningProgress>().previous.target =
+            Some((BlockPos(IVec3::ZERO), BlockId(1)));
+        world.resource_mut::<UseProgress>().held = Some((
+            Hold {
+                slot: Hotbar(0),
+                target: None,
+            },
+            ItemStack::builder().item(ItemId(1)).count(1).build(),
+            // Pause must release a remapped keyboard binding too.
+            KeyCode::KeyG.into(),
+        ));
+        // Returning from settings crosses the same boundary without starting new holds.
+        for _ in 0..2 {
+            world.run_schedule(OnEnter(crate::MenuScreen::Pause));
+        }
+        assert!(world.resource::<MiningProgress>().previous.target.is_none());
+        assert!(world.resource::<UseProgress>().held.is_none());
+        assert_eq!(
+            world
+                .resource_mut::<Messages<MiningTarget>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            [MiningTarget(None)]
+        );
+        assert_eq!(
+            world
+                .resource_mut::<Messages<HoldUse>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            [HoldUse(None)]
+        );
+    }
+
+    impl crate::tests::Harness {
+        /// Drive a real peer with a fixed clock until both sides have the placement target.
+        pub(super) fn placement_scene(
+            dir: &std::path::Path,
+        ) -> (App, App, BlockPos) {
+            use crate::ClientChunks;
+            use bevy::time::TimeUpdateStrategy;
+            use std::{
+                path::Path,
+                time::{Duration, Instant},
+            };
+            use voxelith_core::BlockRegistry;
+            use voxelith_server::{
+                ServerConfig, ServerPlugin, WorldCreation, WorldSave,
+            };
+            let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+            let Self(mut app, peer) =
+                Self::connect(Content::load(root).unwrap());
+            let mut server = ServerConfig::builder()
+                .world_dir(dir.to_owned())
+                .creation(Some(WorldCreation::for_directory(dir, 0)))
+                .content_root(root.to_owned())
+                .view_radius(1)
+                .build()
+                .build_app(peer.unwrap())
+                .unwrap();
+            server.insert_resource(TimeUpdateStrategy::ManualDuration(
+                ServerPlugin::TICK,
+            ));
+            server.finish();
+            server.cleanup();
+            let position = server.world().resource::<WorldSave>().spawn();
+            let pos =
+                BlockPos(position.floor().as_ivec3() + IVec3::new(2, 2, 0));
+            let support = BlockPos(pos.0 - IVec3::Y);
+            let start = Instant::now();
+            while !app.world().get_resource::<ClientChunks>().is_some_and(
+                |chunks| {
+                    chunks.snapshot(pos.chunk()).is_some()
+                        && chunks.snapshot(support.chunk()).is_some()
+                },
+            ) {
+                assert!(
+                    start.elapsed() < Duration::from_secs(15),
+                    "spawn terrain"
+                );
+                server.update();
+                app.update();
+            }
+            app.init_resource::<Aim>()
+                .init_resource::<MiningProgress>()
+                .init_resource::<UseProgress>();
+            (app, server, pos)
+        }
+    }
+
+    impl crate::tests::Harness {
+        /// Use the real pointer and transport while advancing the client and server separately.
+        pub(super) fn action_scene(
+            dir: &std::path::Path,
+            fuel: Option<f32>,
+        ) -> (App, App, BlockPos) {
+            use voxelith_server::ChunkMap;
+            let (mut app, mut server, pos) = Self::placement_scene(dir);
+            let blocks = &app.world().resource::<ClientContent>().0.blocks;
+            let support = BlockPos(pos.0 - IVec3::Y);
+            assert!(ChunkMap::set_block(
+                server.world_mut(),
+                support,
+                blocks.id("base:granite").unwrap()
+            ));
+            let target = if fuel.is_some() {
+                blocks.id("base:fire-pit").unwrap()
+            } else {
+                BlockId::AIR
+            };
+            assert!(ChunkMap::set_block(server.world_mut(), pos, target));
+            if let Some(fuel_hours) = fuel {
+                server
+                    .world_mut()
+                    .resource_mut::<ChunkMap>()
+                    .0
+                    .get_mut(&pos.chunk())
+                    .unwrap()
+                    .fires
+                    .insert(
+                        pos.local(),
+                        FireState::Pit {
+                            fuel_hours,
+                            rack: None,
+                        },
+                    );
+            }
+            // Aim down through one of the pit's logs or at the same support with no pit.
+            server.update();
+            app.update();
+            Self::capture(&mut app);
+            app.world_mut().resource_mut::<Motion>().pose = PlayerPose {
+                position: pos.0.as_dvec3() + DVec3::new(0.25, 0.5, 0.25),
+                yaw: 0.,
+                pitch: -std::f32::consts::FRAC_PI_2,
+            };
+            app.add_systems(
+                Update,
+                Pointer::interact
+                    .after(ClientSet::Input)
+                    .before(ClientSet::Present),
+            );
+            (app, server, pos)
+        }
+    }
+
+    /// Repeated focus loss must leave Bevy change detection quiet.
+    #[test]
+    fn cursor_release_only_writes_once() {
+        use bevy::ecs::system::SystemState;
+        let mut world = World::new();
+        world.init_resource::<ButtonInput<MouseButton>>();
+        let id = world
+            .spawn((Window::default(), CursorOptions::default()))
+            .id();
+        let mut state = SystemState::<Pointer<'_, '_>>::new(&mut world);
+        for focused in [false, true] {
+            world.get_mut::<Window>(id).unwrap().focused = focused;
+            state.get_mut(&mut world).unwrap().set_capture(true);
+            assert_eq!(state.get_mut(&mut world).unwrap().captured(), focused);
+            let cursor = world.get::<CursorOptions>(id).unwrap();
+            assert_ne!(cursor.visible, focused);
+            assert_eq!(cursor.grab_mode == CursorGrabMode::Locked, focused);
+            world.clear_trackers();
+            assert_eq!(state.get_mut(&mut world).unwrap().captured(), focused);
+            assert!(
+                !world
+                    .entity(id)
+                    .get_ref::<CursorOptions>()
+                    .unwrap()
+                    .is_changed()
+            );
+        }
+    }
+}

@@ -1,8 +1,8 @@
 //! Open chests: authority, sharing, spilling and persistence.
 use bevy::prelude::*;
 use voxelith_core::{
-    BlockId, BlockPos, ChestSlots, ClickButton, DamageCause, InventoryAction,
-    ItemStack, SlotRef,
+    BlockId, BlockPos, ChestSlots, ClickButton, DamageCause, HeldSlot,
+    InventoryAction, ItemStack, SlotRef,
 };
 use voxelith_protocol::{
     ChestView, DroppedItem, InventoryRequest, InventorySnapshot, PlayerPose,
@@ -224,6 +224,21 @@ fn stale_screen_cannot_reach_another_chest() {
     h.request(0, 5, Some(second), Harness::STORE);
     h.pump(2);
     assert_eq!(h.stored(second).expect("second chest").0[0], stone);
+    // An off-hand swap must honor the same screen identity as a shift-click.
+    let swap = InventoryAction::Swap {
+        slot: SlotRef::Chest(0),
+        with: HeldSlot::Offhand,
+    };
+    h.request(0, 6, Some(first), swap.clone());
+    h.pump(2);
+    assert_eq!(h.player(0).inventory.offhand, None);
+    assert_eq!(h.view(0).unwrap().slots.0[0], stone);
+    h.request(0, 7, Some(second), swap);
+    h.pump(2);
+    let snapshot = h.received::<InventorySnapshot>(0).last().unwrap();
+    assert_eq!((snapshot.ack, snapshot.inventory.offhand), (7, stone));
+    assert_eq!(snapshot.chest.unwrap().slots.0[0], None);
+    assert_eq!(h.stored(second), None);
 }
 
 /// A stack without room becomes a saved drop in the very tick that closes the chest.

@@ -170,6 +170,8 @@ fn pickup_respects_capacity_and_delay() {
     player.inventory.backpack.fill(full);
     filled.count = 62;
     player.inventory.backpack[29] = Some(filled);
+    // A matching off-hand stack must not absorb the three units left on the floor.
+    player.inventory.offhand = Some(stack);
     h.pump(9);
     assert_eq!(h.ground_items()[0].1, stack);
     assert_eq!(h.received::<InventorySnapshot>(0).len(), 1);
@@ -180,6 +182,7 @@ fn pickup_respects_capacity_and_delay() {
     assert_eq!(snapshots.len(), 2);
     assert_eq!(snapshots[1].revision, 1);
     assert_eq!(snapshots[1].inventory.backpack[29], full);
+    assert_eq!(snapshots[1].inventory.offhand, Some(stack));
 }
 
 /// A mined drop must survive repeated pickup attempts with no available slot.
@@ -211,7 +214,8 @@ fn full_inventory_leaves_drops_on_ground() {
 #[test]
 fn thrown_item_not_picked_up_for_1_5_s() {
     let mut h = Harness::item_floor();
-    h.equip(0, BlockId(1));
+    // Track the original hand across the throw and its delayed pickup.
+    let slot = h.equip(0, BlockId(1));
     let world = h.server.world_mut();
     world
         .query::<&mut PlayerPose>()
@@ -228,11 +232,11 @@ fn thrown_item_not_picked_up_for_1_5_s() {
     );
     h.pump_until(|h| !h.drops().is_empty(), 4);
     h.pump(28);
-    assert!(h.player(0).inventory.selected_stack().is_none());
+    assert!(h.player(0).inventory.held(slot).is_none());
     assert!(h.ground_items()[0].0.distance(h.spawn) < 1.5);
     h.pump(1);
     assert!(h.ground_items().is_empty());
-    assert!(h.player(0).inventory.selected_stack().is_some());
+    assert!(h.player(0).inventory.held(slot).is_some());
 }
 
 /// Exercise the final two ticks without simulating ten minutes of terrain work.

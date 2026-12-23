@@ -1,6 +1,8 @@
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockId, BlockPos, DamageCause, GameMode, InventoryAction, ItemStack,
+    BlockId, BlockPos, DamageCause, GameMode,
+    HeldSlot::{Hotbar, Offhand},
+    InventoryAction, ItemStack,
 };
 use voxelith_protocol::*;
 use voxelith_server::ChunkMap;
@@ -53,6 +55,45 @@ fn mining_completes_after_required_ticks() {
     h.pump(150);
     assert_eq!(h.cell(pos), granite);
     assert!(h.drops().is_empty());
+}
+
+/// A spare pick neither unlocks granite nor pays for a main-hand break or Q drop.
+#[test]
+fn mining_ignores_the_offhand() {
+    let (mut h, pos) = Harness::mining(None, GameMode::Survival);
+    let granite = h.cell(pos);
+    let pick = ItemStack::fresh(
+        h.content.items.id("base:stone-pickaxe").unwrap(),
+        1,
+        &h.content,
+    )
+    .unwrap();
+    h.player(0).inventory.offhand = Some(pick);
+    h.send(0, MiningTarget(Some(pos)));
+    h.pump(45);
+    assert_eq!(h.cell(pos), granite);
+    assert!(h.drops().is_empty());
+
+    let mut worn = pick;
+    worn.durability = Some(2);
+    h.player(0).inventory.hotbar[0] = Some(worn);
+    h.send(0, MiningTarget(Some(pos)));
+    h.pump(42);
+    assert_eq!(h.cell(pos), BlockId::AIR);
+    worn.durability = Some(1);
+    assert_eq!(h.player(0).inventory.hotbar[0], Some(worn));
+    assert_eq!(h.player(0).inventory.offhand, Some(pick));
+    h.send(
+        0,
+        InventoryRequest {
+            seq: 1,
+            action: InventoryAction::Drop { all: true },
+            chest: None,
+        },
+    );
+    h.pump(2);
+    assert_eq!(h.drops().last().unwrap().stack, worn);
+    assert_eq!(h.player(0).inventory.offhand, Some(pick));
 }
 
 /// Death cancels the timer even when the player keeps the same tool and respawns in reach.
@@ -154,7 +195,7 @@ fn tool_breaking_on_last_use_is_removed() {
     h.pump(41);
     assert_eq!(h.cell(pos), BlockId::AIR);
     assert_eq!(h.drops().len(), 1);
-    assert!(h.player(0).inventory.selected_stack().is_none());
+    assert!(h.player(0).inventory.held(Hotbar(0)).is_none());
 }
 
 /// Creative breaks cost no durability and bypass the survival timer.
@@ -185,7 +226,7 @@ fn place_consumes_selected_item() {
             chest: None,
         },
     );
-    h.send(0, PlaceBlock { pos, slot: 7 });
+    h.place(0, pos, Hotbar(7));
     h.pump(2);
     assert_eq!(h.cell(pos), block);
     assert!(h.player(0).inventory.hotbar[7].is_none());
@@ -197,6 +238,69 @@ fn place_consumes_selected_item() {
     assert_eq!(h.received::<InventorySnapshot>(1).len(), 1);
 }
 
+/// A late request places exactly the predicted block and charges only its named hand.
+#[test]
+fn placement_charges_the_named_hand() {
+    let mut h = Harness::playing(1);
+    let torch = h.content.blocks.id("base:torch").unwrap();
+    let granite = h.content.blocks.id("base:granite").unwrap();
+    let planks = h.content.blocks.id("base:planks").unwrap();
+    let pos = BlockPos(Harness::target(h.spawn).0 + 2 * IVec3::X);
+    let other = BlockPos(pos.0 + IVec3::X);
+    h.stamp(pos, BlockId::AIR);
+    h.stamp(other, BlockId::AIR);
+    h.stamp(BlockPos(pos.0 - IVec3::Y), planks);
+    h.equip(0, granite);
+    let stone = h.player(0).inventory.hotbar[0];
+    h.player(0).inventory.offhand = stone;
+    h.equip(0, planks);
+    h.player(0).inventory.hotbar.swap(0, 1);
+    let slot = h.equip(0, torch);
+    let mut expected = h.player(0).inventory.clone();
+    h.send(
+        0,
+        InventoryRequest {
+            seq: 1,
+            action: InventoryAction::Select(1),
+            chest: None,
+        },
+    );
+    h.pump(2);
+    expected.selected = 1;
+    assert_eq!(h.player(0).inventory, expected);
+
+    h.place(0, pos, slot);
+    h.pump(2);
+    expected.hotbar[0] = None;
+    assert_eq!(h.player(0).inventory, expected);
+    assert_eq!(
+        h.received::<BlockChanged>(0),
+        [BlockChanged { pos, block: torch }]
+    );
+    // An occupied target must not charge even the correct off-hand.
+    h.place(0, pos, Offhand);
+    h.pump(2);
+    assert_eq!(h.player(0).inventory, expected);
+    h.place(0, other, Offhand);
+    h.pump(2);
+    expected.offhand = None;
+    assert_eq!(h.player(0).inventory, expected);
+    assert_eq!(
+        h.received::<InventorySnapshot>(0).last().unwrap().inventory,
+        expected
+    );
+    assert_eq!(
+        h.received::<BlockChanged>(0),
+        [
+            BlockChanged { pos, block: torch },
+            BlockChanged {
+                pos: other,
+                block: granite
+            },
+        ]
+    );
+}
+
 /// The correction for a rejected prediction must keep both count and revision.
 #[test]
 fn rejected_place_does_not_consume() {
@@ -206,13 +310,33 @@ fn rejected_place_does_not_consume() {
     h.stamp(pos, block);
     h.equip(0, block);
     let before = h.player(0).inventory.clone();
-    h.send(0, PlaceBlock { pos, slot: 0 });
+    h.place(0, pos, Hotbar(0));
     h.pump(2);
     assert_eq!(h.player(0).inventory, before);
     assert!(h.received::<BlockChanged>(0).is_empty());
     let correction = &h.received::<InventorySnapshot>(0)[1];
     assert_eq!(correction.inventory, before);
     assert_eq!(correction.revision, 0);
+    // An empty or stale identity must also reject an otherwise valid, unoccupied target.
+    h.stamp(pos, BlockId::AIR);
+    for expected_item in [None, h.content.items.id("base:planks")] {
+        let replies = h.received::<InventorySnapshot>(0).len();
+        h.send(
+            0,
+            PlaceBlock {
+                pos,
+                slot: Hotbar(0),
+                expected_item,
+            },
+        );
+        h.pump(2);
+        assert_eq!(h.cell(pos), BlockId::AIR);
+        assert_eq!(h.player(0).inventory, before);
+        assert_eq!(
+            h.received::<InventorySnapshot>(0)[replies].inventory,
+            before
+        );
+    }
 }
 
 /// Invalid slot indices must elicit an authoritative response only to the sender.
@@ -295,7 +419,7 @@ fn drop_uses_eye_and_view_direction() {
             .abs_diff_eq(Vec3::new(-3. * 3_f32.sqrt(), 5., 0.), 1e-5)
     );
     assert_eq!(drop.pickup_delay.as_millis(), 1500);
-    assert!(h.player(0).inventory.selected_stack().is_none());
+    assert!(h.player(0).inventory.held(Hotbar(0)).is_none());
 }
 
 /// Two miners finishing together can earn only one drop without changing inventory.
@@ -329,18 +453,29 @@ fn creative_placement_requires_block_and_keeps_stack() {
     let mut h = Harness::bounded(8);
     let pos = Harness::target(h.spawn);
     h.stamp(pos, BlockId::AIR);
-    let request = PlaceBlock { pos, slot: 0 };
     h.player(0).mode = GameMode::Creative;
     let stone = h.content.items.id("base:stone").unwrap();
     h.player(0).inventory.hotbar[0] =
         Some(ItemStack::builder().item(stone).count(1).build());
-    h.send(0, request);
+    h.place(0, pos, Hotbar(0));
     h.pump(2);
     assert_eq!(h.cell(pos), BlockId::AIR);
     let block = h.content.blocks.id("base:planks").unwrap();
     h.equip(0, block);
     let before = h.player(0).inventory.clone();
-    h.send(0, request);
+    h.place(0, pos, Hotbar(0));
+    h.pump(2);
+    assert_eq!(h.cell(pos), block);
+    assert_eq!(h.player(0).inventory, before);
+    // Creative placement is free in either hand, but an empty off-hand cannot
+    // substitute the block in the hotbar.
+    h.stamp(pos, BlockId::AIR);
+    h.place(0, pos, Offhand);
+    h.pump(2);
+    assert_eq!(h.cell(pos), BlockId::AIR);
+    h.player(0).inventory.offhand = before.hotbar[0];
+    let before = h.player(0).inventory.clone();
+    h.place(0, pos, Offhand);
     h.pump(2);
     assert_eq!(h.cell(pos), block);
     assert_eq!(h.player(0).inventory, before);
@@ -377,13 +512,13 @@ fn placement_uses_predicted_slot() {
     h.player(0).inventory.hotbar.swap(0, 7);
     h.equip(0, h.content.blocks.id("base:granite").unwrap());
     let selected = h.player(0).inventory.hotbar[0];
-    for slot in [u8::MAX, 6] {
-        h.send(0, PlaceBlock { pos, slot });
+    for slot in [Hotbar(u8::MAX), Hotbar(6)] {
+        h.place(0, pos, slot);
         h.pump(2);
         assert_eq!(h.cell(pos), BlockId::AIR);
         assert_eq!(h.player(0).inventory.hotbar[0], selected);
     }
-    h.send(0, PlaceBlock { pos, slot: 7 });
+    h.place(0, pos, Hotbar(7));
     h.pump(2);
     assert_eq!(h.cell(pos), predicted);
     let player = h.player(0);
@@ -417,13 +552,7 @@ fn snapshot_acks_last_seq() {
     let other = h.received::<InventorySnapshot>(1);
     assert_eq!(other.len(), 2);
     assert_eq!((other[1].ack, other[1].revision), (9, 0));
-    h.send(
-        0,
-        PlaceBlock {
-            pos: Harness::target(h.spawn),
-            slot: 3,
-        },
-    );
+    h.place(0, Harness::target(h.spawn), Hotbar(3));
     h.pump(2);
     let snaps = h.received::<InventorySnapshot>(0);
     assert_eq!(snaps.len(), 3);

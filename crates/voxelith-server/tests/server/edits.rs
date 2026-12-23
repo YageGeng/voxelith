@@ -13,8 +13,9 @@ fn place_and_break_broadcast() {
     // Decorations can extend above the guaranteed body clearance.
     h.stamp(pos, BlockId::AIR);
     let block = h.content.blocks.id("base:granite").expect("granite");
-    h.equip(0, block);
-    h.send(0, PlaceBlock { pos, slot: 0 });
+    // Bind each request to the hand holding the block under test.
+    let slot = h.equip(0, block);
+    h.place(0, pos, slot);
     h.pump(2);
     let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
     assert!(chunk.dirty);
@@ -68,12 +69,8 @@ fn invalid_edits_rejected() {
         (clear, BlockId::AIR),
         (feet - IVec3::Y, BlockId(1)),
     ] {
-        h.equip(0, block);
-        let edit = PlaceBlock {
-            pos: BlockPos(cell),
-            slot: 0,
-        };
-        h.send(0, edit);
+        let slot = h.equip(0, block);
+        let edit = h.place(0, BlockPos(cell), slot);
         h.pump(2);
         for i in 0..2 {
             assert!(h.received::<BlockChanged>(i).is_empty(), "{edit:?}");
@@ -88,9 +85,9 @@ fn invalid_edits_rejected() {
         );
     }
     // A silent or disconnected server would also ignore every invalid request.
-    h.equip(0, BlockId(1));
+    let slot = h.equip(0, BlockId(1));
     let pos = BlockPos(clear);
-    h.send(0, PlaceBlock { pos, slot: 0 });
+    h.place(0, pos, slot);
     h.pump(2);
     assert_eq!(
         h.received::<BlockChanged>(0),
@@ -107,7 +104,7 @@ fn border_edit_rejected() {
     let mut h = Harness::bounded(2);
     let mut pos = Harness::target(h.spawn);
     pos.0.x = h.received::<Welcome>(0)[0].border;
-    h.equip(0, BlockId(1));
+    let slot = h.equip(0, BlockId(1));
     assert!(
         h.server
             .world()
@@ -115,13 +112,13 @@ fn border_edit_rejected() {
             .0
             .contains_key(&pos.chunk())
     );
-    h.send(0, PlaceBlock { pos, slot: 0 });
+    h.place(0, pos, slot);
     h.pump(2);
     assert!(h.received::<BlockChanged>(0).is_empty());
     // The adjacent cell inside the positive wall remains editable.
     pos.0.x -= 1;
     h.stamp(pos, BlockId::AIR);
-    h.send(0, PlaceBlock { pos, slot: 0 });
+    h.place(0, pos, slot);
     h.pump(2);
     assert_eq!(
         h.received::<BlockChanged>(0),
@@ -148,8 +145,8 @@ fn place_into_water_replaces_it() {
     let mut h = Harness::submerged();
     let pos = Harness::target(h.spawn);
     let block = h.content.blocks.id("base:granite").unwrap();
-    h.equip(0, block);
-    h.send(0, PlaceBlock { pos, slot: 0 });
+    let slot = h.equip(0, block);
+    h.place(0, pos, slot);
     h.pump(2);
     assert_eq!(h.received::<BlockChanged>(0), [BlockChanged { pos, block }]);
     assert_eq!(

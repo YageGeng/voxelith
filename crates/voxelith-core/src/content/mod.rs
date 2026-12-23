@@ -13,8 +13,8 @@ use std::path::{Component, Path, PathBuf};
 pub use colormap::{BlockTint, Colormap, ColormapId, SeasonTint, TintSample};
 // Expose item tags alongside the definitions and recipes that refer to them.
 pub use items::{
-    DropEntry, FoodCategory, FoodDef, ItemDef, ItemId, ItemRegistry, TagId,
-    ToolDef, ToolKind,
+    DropEntry, FoodCategory, FoodDef, ItemDef, ItemGrip, ItemId, ItemModel,
+    ItemRegistry, TagId, ToolDef, ToolKind,
 };
 use items::{DropFile, PendingBlock};
 pub use lang::Translations;
@@ -29,7 +29,10 @@ use serde::{
 use thiserror::Error;
 use typed_builder::TypedBuilder;
 
-use crate::{Face, shape::ShapeFile};
+use crate::{
+    Face,
+    shape::{ModelKind, ShapeFile},
+};
 
 #[derive(Debug, Error)]
 pub enum ContentError {
@@ -157,6 +160,9 @@ struct Block {
     // A flat inventory sprite can differ from every placed face.
     #[builder(default)]
     item_texture: Option<String>,
+    // Forward the inventory grip separately from the block's icon choice.
+    #[serde(default)]
+    grip: ItemGrip,
     // Only an explicit attachment constrains a block's neighbors.
     #[builder(default)]
     support: Option<SupportFile>,
@@ -794,6 +800,48 @@ impl BlockFile<'_> {
             tint: layer.tint,
         })
     }
+}
+
+/// Resolve both block shapes and item models against their declaring pack.
+struct ModelFile<'a> {
+    pack: &'a PackLoader,
+    file: &'a Path,
+    kind: ModelKind,
+}
+
+impl ModelFile<'_> {
+    /// Keep per-box artwork in the canonical order chosen by the shared shape decoder.
+    fn resolve(
+        &self,
+        geometry: ShapeFile,
+        names: &Textures,
+    ) -> Result<ItemModel, ContentError> {
+        let textures = self.textures(names)?;
+        let part_textures = geometry
+            .textures
+            .iter()
+            .enumerate()
+            .map(|(index, part)| {
+                part.as_ref()
+                    .map(|texture| {
+                        self.texture(
+                            texture,
+                            &format!(
+                                "{}.boxes[{index}].texture",
+                                self.kind.field()
+                            ),
+                            None,
+                        )
+                    })
+                    .transpose()
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(ItemModel {
+            shape: geometry.shape,
+            textures,
+            part_textures,
+        })
+    }
 
     /// Resolve each strip independently, including overrides on individual boxes.
     fn texture(
@@ -807,18 +855,24 @@ impl BlockFile<'_> {
                 name
             },
         };
-        let path = self.pack.texture(name).ok_or_else(|| match face {
-            Some(face) => ContentError::MissingTexture {
-                file: self.file.to_owned(),
-                face,
-                texture: Some(name.to_string()),
-            },
-            None => ContentError::invalid(
-                self.file,
-                key,
-                format!("missing texture {name}"),
-            ),
-        })?;
+        let path =
+            self.pack
+                .texture(name)
+                .ok_or_else(|| match (self.kind, face) {
+                    // Only missing block faces use the legacy error. Overrides need an indexed path.
+                    (ModelKind::Block, Some(face)) => {
+                        ContentError::MissingTexture {
+                            file: self.file.to_owned(),
+                            face,
+                            texture: Some(name.to_string()),
+                        }
+                    },
+                    _ => ContentError::invalid(
+                        self.file,
+                        key,
+                        format!("missing texture {name}"),
+                    ),
+                })?;
         if matches!(texture, TextureName::Static(_)) {
             return Ok(TextureRef::Static(path));
         }
@@ -881,13 +935,19 @@ impl BlockFile<'_> {
                     Face::North | Face::South | Face::East | Face::West,
                 ) => ("textures.sides", name, &mut sides),
                 _ => {
-                    let name = names.all.as_ref().ok_or_else(|| {
-                        ContentError::MissingTexture {
-                            file: self.file.to_owned(),
-                            face,
-                            texture: None,
-                        }
-                    })?;
+                    let name =
+                        names.all.as_ref().ok_or_else(|| match self.kind {
+                            ModelKind::Item => ContentError::invalid(
+                                self.file,
+                                key,
+                                format!("missing texture for {face:?}"),
+                            ),
+                            ModelKind::Block => ContentError::MissingTexture {
+                                file: self.file.to_owned(),
+                                face,
+                                texture: None,
+                            },
+                        })?;
                     ("textures.all", name, &mut all)
                 },
             };
@@ -900,7 +960,9 @@ impl BlockFile<'_> {
         }
         Ok(textures)
     }
+}
 
+impl BlockFile<'_> {
     /// Queue each parsed block with its source for deferred reference errors.
     fn resolve(mut self, mut block: Block) -> Result<(), ContentError> {
         // Reject both undeclared variants and escaped markers left by text substitution.
@@ -945,7 +1007,17 @@ impl BlockFile<'_> {
         let tint = block.tint.take().map(|t| self.tint(t)).transpose()?;
         let overlay =
             block.overlay.take().map(|o| self.overlay(o)).transpose()?;
-        let textures = self.textures(&block.textures)?;
+        // Share face fallback, strip validation and box overrides with item models.
+        let ItemModel {
+            shape,
+            textures,
+            part_textures,
+        } = ModelFile {
+            pack: self.pack,
+            file: self.file,
+            kind: ModelKind::Block,
+        }
+        .resolve(block.shape, &block.textures)?;
         // Resolve the sprite in its source pack before block items are linked.
         let item_texture = block
             .item_texture
@@ -959,26 +1031,6 @@ impl BlockFile<'_> {
                 })
             })
             .transpose()?;
-        // Keep names out of the runtime part table, preserving the shape's order.
-        let ShapeFile {
-            shape,
-            textures: parts,
-        } = block.shape;
-        let part_textures = parts
-            .iter()
-            .enumerate()
-            .map(|(index, part)| {
-                part.as_ref()
-                    .map(|texture| {
-                        self.texture(
-                            texture,
-                            &format!("shape.boxes[{index}].texture"),
-                            None,
-                        )
-                    })
-                    .transpose()
-            })
-            .collect::<Result<_, _>>()?;
         // A required tier must identify the tool that unlocks this block.
         if block.tier > 0 && block.tool.is_none() {
             return Err(ContentError::invalid(
@@ -1007,6 +1059,7 @@ impl BlockFile<'_> {
             .part_textures(part_textures)
             .no_item(block.no_item)
             .item_texture(item_texture)
+            .grip(block.grip)
             .light_emission(block.light_emission.0)
             .support(support)
             .container(block.container)

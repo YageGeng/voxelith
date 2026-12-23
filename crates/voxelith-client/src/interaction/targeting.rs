@@ -1,0 +1,277 @@
+//! Ray selection, wireframe geometry and the current interaction target.
+use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
+use voxelith_core::{
+    Aabb, BlockId, BlockPos, Content, FireContent, ItemStack, PitAction, Ray,
+    RayHit,
+};
+use voxelith_protocol::{FirePit, PlayerPose};
+
+use super::Pointer;
+use crate::{
+    ClientContent, chunks::TerrainQuery, items::PitIndex, render::RenderOrigin,
+};
+
+/// Keep world-to-render conversion local to the selection wireframe.
+#[derive(SystemParam)]
+pub(super) struct Outline<'w, 's> {
+    origin: Res<'w, RenderOrigin>,
+    gizmos: Gizmos<'w, 's>,
+    // Reuse the target's box storage across frames.
+    boxes: Local<'s, Vec<Aabb>>,
+}
+
+impl Outline<'_, '_> {
+    /// Enclose all parts once so the wireframe and crack share world-space bounds.
+    pub(super) fn bounds(boxes: &[Aabb]) -> Option<Aabb> {
+        boxes.iter().copied().reduce(|a, b| Aabb {
+            min: a.min.min(b.min),
+            max: a.max.max(b.max),
+        })
+    }
+
+    /// Preserve the clearance on thin layers and subtract the origin before narrowing.
+    pub(super) fn transform(
+        origin: &RenderOrigin,
+        bounds: Aabb,
+        clearance: f32,
+    ) -> Transform {
+        let center = origin.relative((bounds.min + bounds.max) * 0.5);
+        let size = (bounds.max - bounds.min).as_vec3() + clearance;
+        Transform::from_translation(center).with_scale(size)
+    }
+
+    /// Outline the same geometry as the ray, including synthetic border walls.
+    pub(super) fn draw(
+        &mut self,
+        hit: RayHit,
+        terrain: &TerrainQuery<'_>,
+    ) -> Option<Aabb> {
+        self.boxes.clear();
+        terrain.selection_boxes(hit.pos, &mut self.boxes);
+        let bounds = Self::bounds(&self.boxes)?;
+        self.gizmos
+            .cube(Self::transform(&self.origin, bounds, 0.005), Color::BLACK);
+        Some(bounds)
+    }
+}
+
+/// Share the current ray with the HUD even while no button is down.
+#[derive(Resource, Default, Clone, Copy, PartialEq)]
+pub(crate) enum Aim {
+    #[default]
+    Other,
+    Ripe(BlockPos),
+    Pit {
+        pos: BlockPos,
+        lit: bool,
+        replica: Option<FirePit>,
+    },
+    Chest(BlockPos),
+}
+
+/// Cache fire IDs only after the Welcome tables have been applied.
+#[derive(Resource)]
+pub(crate) struct ClientFire(pub(crate) FireContent);
+
+/// Cache the negotiated harvest target, absent in packs without blueberries.
+#[derive(Resource)]
+pub(crate) struct RipeBush(Option<BlockId>);
+
+impl RipeBush {
+    const CODE: &str = "base:berry-bush-blueberry-ripe";
+}
+
+impl From<&Content> for RipeBush {
+    /// Resolve the block once per handshake, after applying the server's block order.
+    fn from(content: &Content) -> Self {
+        Self(content.blocks.id(Self::CODE))
+    }
+}
+
+/// Resolve what the crosshair points at from terrain and replicated pits.
+#[derive(SystemParam)]
+pub(super) struct Targeting<'w, 's> {
+    pub(super) content: Res<'w, ClientContent>,
+    ripe: Res<'w, RipeBush>,
+    fire: Res<'w, ClientFire>,
+    pub(super) aim: ResMut<'w, Aim>,
+    index: Res<'w, PitIndex>,
+    pits: Query<'w, 's, &'static FirePit>,
+}
+
+impl Pointer<'_, '_> {
+    /// Stop at the first surface even when its centre is outside edit reach.
+    pub(super) fn target(
+        pose: &PlayerPose,
+        dir: DVec3,
+        boxes: impl Fn(BlockPos, &mut Vec<Aabb>) -> BlockPos,
+    ) -> Option<RayHit> {
+        Ray {
+            origin: pose.eye(),
+            dir,
+            max_dist: PlayerPose::REACH,
+        }
+        // Charge reach and edits against the pad's owner, not its supporting water.
+        .cast_with_owner(boxes)
+        .filter(|hit| pose.can_reach(hit.pos))
+    }
+}
+
+impl Targeting<'_, '_> {
+    /// Resolve the ray once for both held-use validation and the selection label.
+    pub(super) fn update(
+        &mut self,
+        hit: Option<RayHit>,
+        terrain: &TerrainQuery<'_>,
+    ) {
+        let target = hit.and_then(|hit| {
+            let pos = hit.pos;
+            let id = terrain.block(pos)?;
+            if Some(id) == self.ripe.0 {
+                return Some(Aim::Ripe(pos));
+            }
+            if self.content.0.blocks.def(id).is_some_and(|b| b.container) {
+                return Some(Aim::Chest(pos));
+            }
+            let lit = self.fire.0.pit_lit(id)?;
+            // Terrain and entity replication can arrive in different frames.
+            let replica = self
+                .index
+                .0
+                .get(&pos)
+                .and_then(|&entity| self.pits.get(entity).ok())
+                .copied();
+            Some(Aim::Pit { pos, lit, replica })
+        });
+        self.aim.set_if_neq(target.unwrap_or_default());
+    }
+
+    /// Translate the latest replica into the same inputs used by the server.
+    pub(super) fn pit_action(
+        &self,
+        stack: Option<&ItemStack>,
+    ) -> Option<(BlockPos, PitAction)> {
+        let Aim::Pit { pos, lit, replica } = *self.aim else {
+            return None;
+        };
+        let action = self.fire.0.choose(
+            lit,
+            replica.map_or(0., |pit| f32::from(pit.fuel_minutes) / 60.),
+            replica
+                .as_ref()
+                .and_then(|pit| pit.rack.as_ref())
+                .map(|(stack, _)| stack),
+            stack,
+            &self.content.0.items,
+        )?;
+        // A missing replica cannot confirm space for food. Fuel and sticks need no rack.
+        if replica.is_none() && matches!(action, PitAction::PutRack(_)) {
+            return None;
+        }
+        Some((pos, action))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voxelith_core::{HeldSlot::Hotbar, ShapeBox};
+    use voxelith_protocol::{MiningTarget, PlaceBlock};
+
+    /// A target beyond camera reach remains editable from the player's unshifted eye.
+    #[test]
+    fn picking_ignores_the_camera() {
+        use crate::{
+            tests::Harness,
+            view::{Perspective, WorldCamera},
+        };
+        use bevy::ecs::system::RunSystemOnce;
+        for (view, z) in [(Perspective::First, 11.5), (Perspective::Back, 15.5)]
+        {
+            let Harness(mut app, _peer) = Harness::aiming_with("base:planks");
+            app.insert_resource(view);
+            app.update();
+            let world = app.world_mut();
+            world.run_system_once(Pointer::interact).unwrap();
+            let pos = BlockPos(IVec3::new(9, 4, 5));
+            assert_eq!(
+                world
+                    .resource_mut::<Messages<MiningTarget>>()
+                    .drain()
+                    .collect::<Vec<_>>(),
+                [MiningTarget(Some(pos))]
+            );
+            assert_eq!(
+                world
+                    .resource_mut::<Messages<PlaceBlock>>()
+                    .drain()
+                    .collect::<Vec<_>>(),
+                [PlaceBlock {
+                    pos: BlockPos(pos.0 + IVec3::Z),
+                    slot: Hotbar(0),
+                    expected_item: world
+                        .resource::<ClientContent>()
+                        .0
+                        .items
+                        .id("base:planks"),
+                }]
+            );
+            let camera = world
+                .query_filtered::<&Transform, With<WorldCamera>>()
+                .single(world)
+                .unwrap();
+            assert!((camera.translation.z - z).abs() < 1e-5);
+        }
+    }
+
+    /// A face can be inside the ray limit while its centre is already too far.
+    #[test]
+    fn client_reach_matches_server_rule() {
+        let pos = BlockPos(IVec3::new(29_000_000, 10, 0));
+        for (distance, allowed) in [(8., true), (8.25, false)] {
+            let pose = PlayerPose {
+                position: pos.0.as_dvec3() + DVec3::splat(0.5)
+                    - DVec3::X * distance
+                    - DVec3::Y * PlayerPose::EYE_HEIGHT,
+                yaw: 0.,
+                pitch: 0.,
+            };
+            let hit = Pointer::target(&pose, DVec3::X, |cell, out| {
+                if cell == pos {
+                    out.push(ShapeBox::FULL.to_aabb(pos));
+                }
+                // This ordinary cube stays in its storage cell.
+                cell
+            });
+            assert_eq!(hit.map(|h| h.pos), allowed.then_some(pos));
+        }
+    }
+
+    /// Offset parts must share one tight wireframe even far from world zero.
+    #[test]
+    fn selection_outline_matches_shape_bounds() {
+        let origin = RenderOrigin(IVec3::new(29_000_000, 64, -29_000_000));
+        let pos = BlockPos(origin.0 + IVec3::new(-2, 1, 3));
+        let boxes = [
+            ShapeBox {
+                min: [2, 0, 4],
+                max: [8, 2, 12],
+            },
+            ShapeBox {
+                min: [8, 2, 2],
+                max: [14, 8, 10],
+            },
+        ]
+        .map(|part| part.to_aabb(pos));
+        let outline = Outline::transform(
+            &origin,
+            Outline::bounds(&boxes).unwrap(),
+            0.005,
+        );
+        assert_eq!(outline.translation, Vec3::new(-1.5, 1.25, 3.4375));
+        assert_eq!(outline.scale, Vec3::new(0.75, 0.5, 0.625) + 0.005);
+        let cube =
+            Outline::transform(&origin, ShapeBox::FULL.to_aabb(pos), 0.005);
+        assert_eq!(cube.scale, Vec3::splat(1.005));
+    }
+}

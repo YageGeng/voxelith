@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use voxelith_core::{BlockPos, CHUNK_SIZE};
 
 use super::{Body, Lightmap, SkyColors, SkyLayer, SkyState, SkyView};
-use crate::{chunks::TerrainQuery, player::Motion};
+use crate::{WorldCamera, chunks::TerrainQuery, view::CameraView};
 
 /// One linear interval feeds both standard materials and the atmosphere buffer.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,7 +79,7 @@ impl SkyEye {
     pub(crate) fn update(
         mut eye: ResMut<'_, Self>,
         time: Res<'_, Time<Real>>,
-        motion: Res<'_, Motion>,
+        camera: Single<'_, '_, &CameraView>,
         terrain: TerrainQuery<'_>,
         sky: Res<'_, SkyState>,
         mut layers: Query<
@@ -89,9 +89,10 @@ impl SkyEye {
             With<SkyLayer>,
         >,
     ) {
-        eye.cell = motion.pose.eye().floor().as_ivec3();
+        // Third person can cross the water surface while the player stays put.
+        eye.cell = camera.eye().floor().as_ivec3();
         // Sample the shared breathing boundary against client terrain.
-        eye.underwater = motion.pose.eye_underwater(|pos| terrain.fluid(pos));
+        eye.underwater = camera.eye_underwater(|pos| terrain.fluid(pos));
         // Clouds and bodies share the same visibility decision at the water surface.
         for (body, mut visibility) in &mut layers {
             let hidden =
@@ -112,7 +113,7 @@ impl SkyEye {
         bounds: Res<'_, crate::chunks::WorldBounds>,
         view: SkyView<'_>,
         lightmap: Res<'_, Lightmap>,
-        mut camera: Single<'_, '_, &mut DistanceFog, With<Camera3d>>,
+        mut camera: Single<'_, '_, &mut DistanceFog, With<WorldCamera>>,
         clear: ResMut<'_, ClearColor>,
     ) -> (Vec3, FogRange) {
         let SkyView { climate, sky, eye } = view;
@@ -143,12 +144,14 @@ impl SkyEye {
 mod tests {
     use super::*;
     use crate::{
-        ClientContent, ClientState,
+        ClientContent, ClientState, Motion,
         boot::Environment,
         chunks::{ClientChunks, WorldBounds},
         climate::{ClientClimate, ClientClock},
+        render::RenderOrigin,
         sky::{CelestialMaterial, SkyMaterial, SkyViewPlugin},
         tests::Harness,
+        view::Perspective,
     };
     use bevy::math::DVec3;
     use std::{path::Path, time::Duration};
@@ -199,7 +202,11 @@ mod tests {
                 .init_resource::<Assets<bevy::render::storage::ShaderBuffer>>()
                 .init_resource::<Assets<SkyMaterial>>()
                 .insert_state(ClientState::Playing)
-                .add_systems(OnEnter(ClientState::Playing), Motion::spawn)
+                // Sample the same interpolated camera as a windowed session.
+                .init_resource::<RenderOrigin>()
+                .init_resource::<Perspective>()
+                .add_systems(OnEnter(ClientState::Playing), WorldCamera::spawn)
+                .add_systems(Update, WorldCamera::follow)
                 // These fixtures supply a fixed sample and run the real presentation chain.
                 .add_plugins(SkyViewPlugin);
             // Exercise the same base sprites and density map as client boot.
@@ -313,6 +320,26 @@ mod tests {
                 wet
             );
         }
+    }
+
+    /// Moving the camera through a surface changes fog without moving the player's eyes.
+    #[test]
+    fn immersion_follows_the_camera() {
+        let mut view = Harness::view();
+        for (perspective, wet) in [
+            (Perspective::First, true),
+            (Perspective::Back, false),
+            (Perspective::Front, false),
+        ] {
+            view.0.insert_resource(perspective);
+            view.frame(1.8, 0);
+            assert_eq!(view.0.world().resource::<SkyEye>().underwater, wet);
+        }
+        // Now the player is dry and the back camera is inside the same water column.
+        view.0.world_mut().resource_mut::<Motion>().pose.position.z = -3.5;
+        view.0.insert_resource(Perspective::Back);
+        view.frame(1.8, 0);
+        assert!(view.0.world().resource::<SkyEye>().underwater);
     }
 
     /// Restore air fog immediately and decay adaptation ten times faster between dives.

@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    Cli, ClientSet,
+    Cli, ClientSet, WorldCamera,
     i18n::I18nPlugin,
     input::{Action, Input, InputPlugin},
 };
@@ -269,7 +269,8 @@ impl Settings {
         settings: Res<'_, Self>,
         scale: ResMut<'_, UiScale>,
         mut windows: Query<'_, '_, &mut Window, With<PrimaryWindow>>,
-        mut cameras: Query<'_, '_, &mut Projection, With<Camera3d>>,
+        // A menu or overlay projection must keep its own field of view.
+        mut cameras: Query<'_, '_, &mut Projection, With<WorldCamera>>,
     ) {
         let window = windows.single_mut().ok();
         // Headless sessions have no size limit. Keep the last scale while minimized.

@@ -20,9 +20,9 @@ use crate::{
     ClientSet, ClientState,
     boot::Environment,
     climate::{ClientClimate, ClientClock},
-    player::Motion,
     render::RenderOrigin,
     sky::{SkyLayer, SkyState},
+    view::{CameraView, WorldCamera},
 };
 
 pub(super) struct CloudPlugin;
@@ -35,7 +35,7 @@ impl Plugin for CloudPlugin {
                 Update,
                 CloudLayer::update
                     .in_set(ClientSet::Present)
-                    .after(Motion::follow)
+                    .after(WorldCamera::follow)
                     .run_if(in_state(ClientState::Playing)),
             );
     }
@@ -154,8 +154,9 @@ impl Patch {
 }
 
 #[derive(SystemParam)]
-struct CloudView<'w> {
-    motion: Res<'w, Motion>,
+struct CloudView<'w, 's> {
+    // Anchor the field to the interpolated camera after collision.
+    camera: Single<'w, 's, &'static CameraView>,
     origin: Res<'w, RenderOrigin>,
     sky: Res<'w, SkyState>,
     climate: Res<'w, ClientClimate>,
@@ -200,7 +201,7 @@ impl CloudLayer {
 
     /// Publish finished work atomically and keep drift and tint live between rebuilds.
     fn update(
-        view: CloudView<'_>,
+        view: CloudView<'_, '_>,
         layer: Single<
             '_,
             '_,
@@ -231,7 +232,7 @@ impl CloudLayer {
         }
         let time = view.clock.now();
         let next = Patch {
-            center: view.motion.pose.eye().xz(),
+            center: view.camera.eye().xz(),
             drift: CloudMesher::offset(time.total_hours * 3600.),
             time,
         };
@@ -260,7 +261,7 @@ mod tests {
     /// Rebuild after crossing the patch margin without replacing the entity's mesh handle.
     #[test]
     fn rebuild_keeps_cloud_mesh_handle() {
-        use crate::tests::Harness;
+        use crate::{Motion, tests::Harness};
         use std::time::{Duration, Instant};
 
         let mut view = Harness::view();

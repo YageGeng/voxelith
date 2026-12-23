@@ -31,7 +31,7 @@ impl IconAtlas {
             .items
             .iter()
             .filter_map(|(_, item)| {
-                Some((&item.code, item.model_block(&content.blocks)?))
+                Some((&item.code, item.icon_block(&content.blocks)?))
             })
             .collect();
         // Even an all-sprite pack needs a valid texture size for upload.

@@ -3,8 +3,8 @@ use bevy::{math::DVec3, prelude::*};
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Aabb, BlockPos, BlockShape, ChestSlots, GameMode, Inventory,
-    InventoryAction,
+    Aabb, BlockPos, BlockShape, ChestSlots, GameMode, HeldSlot, Inventory,
+    InventoryAction, ItemId,
 };
 
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,7 +100,10 @@ pub struct Respawn;
 )]
 pub struct Interact {
     pub pos: BlockPos,
-    pub slot: u8,
+    /// The server checks that the hand is still wielded before acting.
+    pub slot: HeldSlot,
+    /// Match the click even for an empty hand, which can harvest or take food.
+    pub expected_item: Option<ItemId>,
 }
 
 #[derive(
@@ -108,8 +111,10 @@ pub struct Interact {
 )]
 pub struct PlaceBlock {
     pub pos: BlockPos,
-    /// Capture the predicted hotbar slot because selection travels separately.
-    pub slot: u8,
+    /// Charge the predicted hand because hotbar selection travels separately.
+    pub slot: HeldSlot,
+    /// A swap must never redirect a placement to a different block item.
+    pub expected_item: Option<ItemId>,
 }
 
 /// The last target in a tick wins. None cancels the current attempt.
@@ -127,7 +132,8 @@ pub struct HoldUse(pub Option<Hold>);
 /// A targeted hold attempts ignition. Food use has no target.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hold {
-    pub slot: u8,
+    /// A bite or ignition remains bound to this hand for the entire hold.
+    pub slot: HeldSlot,
     pub target: Option<BlockPos>,
 }
 

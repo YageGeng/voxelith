@@ -1,8 +1,8 @@
 use bevy::{math::DVec3, prelude::*};
 use voxelith_climate::{ClimateClock, GameTime};
 use voxelith_core::{
-    BlockPos, DamageCause, FoodDef, GameMode, InventoryAction, ItemStack,
-    LocalIndex, Vitals,
+    BlockPos, DamageCause, FoodDef, GameMode, HeldSlot, InventoryAction,
+    ItemStack, LocalIndex, SlotRef, Vitals,
 };
 use voxelith_protocol::*;
 use voxelith_server::{DropSpawn, WorldClock, WorldSave};
@@ -10,9 +10,12 @@ use voxelith_server::{DropSpawn, WorldClock, WorldSave};
 use super::harness::Harness;
 
 impl Harness {
-    /// Untargeted holds select the food branch of protocol v7.
+    /// Untargeted main-hand holds still use the selected hotbar stack.
     fn eat(slot: u8) -> HoldUse {
-        HoldUse(Some(Hold { slot, target: None }))
+        HoldUse(Some(Hold {
+            slot: HeldSlot::Hotbar(slot),
+            target: None,
+        }))
     }
 
     /// Put two berries in the selected slot with a known hunger deficit.
@@ -91,6 +94,146 @@ fn eating_still_works_via_holduse() {
         h.survival().vitals.satiety.to_bits(),
         Vitals::MAX_SATIETY.to_bits()
     );
+}
+
+/// Eating uses off-hand freshness, repeats until empty and never switches hands.
+#[test]
+fn eating_from_the_offhand() {
+    let mut h = Harness::berries(0);
+    let main = h.player(0).inventory.hotbar[0].unwrap();
+    let mut stale = main;
+    stale.spoil = Some((72 + 24) * 60);
+    h.player(0).inventory.offhand = Some(stale);
+    h.send(
+        0,
+        HoldUse(Some(Hold {
+            slot: HeldSlot::Offhand,
+            target: None,
+        })),
+    );
+    let bite = Harness::ticks(FoodDef::BITE_DURATION);
+    h.pump(1 + bite);
+    assert_eq!(h.player(0).inventory.offhand.unwrap().count, 1);
+    assert!((h.survival().vitals.satiety - (550. - 31. * 0.025)).abs() < 0.001);
+    h.pump(2 * bite);
+    assert_eq!(h.player(0).inventory.offhand, None);
+    assert_eq!(h.player(0).inventory.hotbar[0], Some(main));
+    assert_eq!(
+        h.received::<InventorySnapshot>(0)
+            .last()
+            .unwrap()
+            .inventory
+            .offhand,
+        None
+    );
+}
+
+/// Selection and use travel separately, but a bite may only advance in the selected cell.
+#[test]
+fn hold_checks_the_selection_applied_this_tick() {
+    let mut h = Harness::berries(0);
+    h.player(0).inventory.hotbar.swap(0, 1);
+    let bite = Harness::ticks(FoodDef::BITE_DURATION);
+    // An unselected stack is not usable and cannot leave a dormant hold behind.
+    h.send(0, Harness::eat(1));
+    h.pump(2);
+    h.player(0).inventory.selected = 1;
+    h.pump(bite);
+    assert_eq!(h.player(0).inventory.hotbar[1].unwrap().count, 2);
+    // A real selection and press arriving together should work on the first try.
+    h.player(0).inventory.selected = 0;
+    h.send(
+        0,
+        InventoryRequest {
+            seq: 1,
+            action: InventoryAction::Select(1),
+            chest: None,
+        },
+    );
+    h.send(0, Harness::eat(1));
+    h.pump(1 + bite);
+    assert_eq!(h.player(0).inventory.selected, 1);
+    assert_eq!(h.player(0).inventory.hotbar[1].unwrap().count, 1);
+}
+
+/// Only changing the held item or its selected slot interrupts a bite.
+#[test]
+fn hold_follows_its_own_hand() {
+    let mut h = Harness::berries(0);
+    let berries = h.player(0).inventory.hotbar[0];
+    h.player(0).inventory.offhand = berries;
+    let eat = HoldUse(Some(Hold {
+        slot: HeldSlot::Offhand,
+        target: None,
+    }));
+    let swap = InventoryAction::Swap {
+        slot: SlotRef::Backpack(0),
+        with: HeldSlot::Offhand,
+    };
+    h.send(0, eat);
+    h.pump(16);
+    // Two inventory requests within one tick still interrupt the original hold.
+    for seq in [1, 2] {
+        h.send(
+            0,
+            InventoryRequest {
+                seq,
+                action: swap.clone(),
+                chest: None,
+            },
+        );
+    }
+    h.pump(32);
+    assert_eq!(h.player(0).inventory.offhand, berries);
+    assert_eq!(h.player(0).inventory.backpack[0], None);
+    assert_eq!(h.received::<InventorySnapshot>(0).last().unwrap().ack, 2);
+
+    h.send(0, eat);
+    h.pump(16);
+    h.send(
+        0,
+        InventoryRequest {
+            seq: 3,
+            action: InventoryAction::Select(1),
+            chest: None,
+        },
+    );
+    h.pump(15);
+    assert_eq!(h.player(0).inventory.offhand.unwrap().count, 1);
+    assert_eq!(h.player(0).inventory.hotbar[0], berries);
+    // Replacing the other hand during a main-hand bite also leaves progress intact.
+    h.player(0).inventory.selected = 0;
+    h.send(0, Harness::eat(0));
+    h.pump(16);
+    h.send(
+        0,
+        InventoryRequest {
+            seq: 4,
+            action: swap,
+            chest: None,
+        },
+    );
+    h.pump(15);
+    assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 1);
+    assert_eq!(h.player(0).inventory.offhand, None);
+    assert_eq!(h.player(0).inventory.backpack[0].unwrap().count, 1);
+}
+
+/// The off-hand is aged across a real save and rejoin just like the hotbar.
+#[test]
+fn offhand_food_spoils() {
+    let mut h = Harness::berries(120 * 60 - 1);
+    let inv = &mut h.player(0).inventory;
+    inv.offhand = inv.hotbar[0].take();
+    let h = h.offline(2.);
+    let inv = &h.received::<InventorySnapshot>(0)[0].inventory;
+    let rot = ItemStack::fresh(
+        h.content.items.id("base:rot").unwrap(),
+        2,
+        &h.content,
+    );
+    assert_eq!(inv.offhand, rot);
+    assert_eq!(inv.hotbar[0], None);
 }
 
 /// A single press lasts until the selected food runs out.
@@ -203,6 +346,8 @@ fn offline_inventory_spoils_on_rejoin() {
     inv.backpack[29] = inv.hotbar[0];
     inv.craft[8] = inv.hotbar[0];
     inv.cursor = inv.hotbar[0];
+    // Offline aging must use the same sampled temperature in either hand.
+    inv.offhand = inv.hotbar[0];
     let h = h.offline(2.);
     let [snapshot] = h.received::<InventorySnapshot>(0) else {
         panic!("expected one snapshot")
@@ -230,8 +375,8 @@ fn offline_inventory_spoils_on_rejoin() {
         (120. * FoodDef::rate(temperature)).round() as i32
     );
     assert_eq!(
-        [inv.backpack[29], inv.craft[8], inv.cursor],
-        [Some(berry); 3]
+        [inv.backpack[29], inv.craft[8], inv.cursor, inv.offhand],
+        [Some(berry); 4]
     );
 }
 
@@ -304,10 +449,11 @@ fn cold_column_spoils_slower() {
         .spoil(Some(0))
         .build();
     h.player(0).inventory.hotbar[0] = Some(stack);
-    // A second stack in the same hour must not cause another snapshot.
+    // Extra stacks, including the off-hand, must not cause another snapshot.
     let mut stale = stack;
     stale.spoil = Some(120 * 60 - 1);
     h.player(0).inventory.cursor = Some(stale);
+    h.player(0).inventory.offhand = Some(stale);
     // Outside the subscription the entity waits for terrain and stays at this site.
     h.server.world_mut().write_message(
         DropSpawn::builder()
@@ -330,6 +476,14 @@ fn cold_column_spoils_slower() {
     assert!(warm > cold);
     let rot = h.content.items.id("base:rot").unwrap();
     assert_eq!(h.player(0).inventory.cursor.unwrap().item, rot);
+    assert_eq!(
+        h.received::<InventorySnapshot>(0)[1]
+            .inventory
+            .offhand
+            .unwrap()
+            .item,
+        rot
+    );
     assert_eq!(h.received::<InventorySnapshot>(0).len(), 2);
     // Only the nonperishable rot remains at the second hour.
     h.player(0).inventory.hotbar[0] = None;

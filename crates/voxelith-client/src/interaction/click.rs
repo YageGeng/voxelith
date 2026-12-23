@@ -1,0 +1,776 @@
+//! Choose one hand and dispatch one action for each right click.
+use voxelith_core::{
+    BlockPos, HeldSlot, InventoryAction, ItemId, ItemStack, PitAction, RayHit,
+};
+use voxelith_protocol::{Hold, Interact, PlaceBlock, PlayerPose};
+
+use super::{Aim, Interaction, UseProgress};
+use crate::{
+    chunks::TerrainQuery,
+    input::{Action, Key},
+};
+
+/// The one effect of a new right click, decided before anything is sent.
+enum RightClick {
+    Interact(Interact),
+    // Ignition and eating continue until the button or the stack changes.
+    Hold(Hold, ItemStack),
+    // Resolve the adjacent cell only after committing to a hand.
+    // Remember the item before prediction can spend the last unit.
+    Place {
+        hit: RayHit,
+        slot: HeldSlot,
+        item: ItemId,
+    },
+    OpenChest(BlockPos),
+}
+
+impl Interaction<'_, '_> {
+    /// Resolve target-only actions first and give each hand at most one chance.
+    fn decide(&self, hit: Option<RayHit>, using: Action) -> Option<RightClick> {
+        let main = self.player.inventory.main_hand();
+        match *self.target.aim {
+            Aim::Ripe(pos) => {
+                return Some(RightClick::Interact(Interact {
+                    pos,
+                    slot: main,
+                    // Harvest also permits an empty main hand.
+                    expected_item: self
+                        .player
+                        .inventory
+                        .held(main)
+                        .map(|s| s.item),
+                }));
+            },
+            // Shift-use bypasses only the chest, not a harvest or a fire pit.
+            Aim::Chest(pos) if using != Action::UseItem => {
+                return Some(RightClick::OpenChest(pos));
+            },
+            _ => {},
+        }
+        for slot in [main, HeldSlot::Offhand] {
+            if let Some(action) = self.use_hand(slot, hit) {
+                return Some(action);
+            }
+        }
+        None
+    }
+
+    /// Apply pit, placement and eating priority identically to either equipped stack.
+    fn use_hand(
+        &self,
+        slot: HeldSlot,
+        hit: Option<RayHit>,
+    ) -> Option<RightClick> {
+        let stack = self.player.inventory.held(slot);
+        // Only an empty main hand may take food from a rack.
+        if slot == HeldSlot::Offhand && stack.is_none() {
+            return None;
+        }
+        if let Some((pos, action)) = self.target.pit_action(stack) {
+            let PitAction::Ignite(drill) = action else {
+                // A rack withdrawal explicitly names the empty hand used for this click.
+                return Some(RightClick::Interact(Interact {
+                    pos,
+                    slot,
+                    expected_item: stack.map(|s| s.item),
+                }));
+            };
+            let hold = Hold {
+                slot,
+                target: Some(pos),
+            };
+            return Some(RightClick::Hold(hold, drill));
+        }
+        let stack = *stack?;
+        let def = self.target.content.0.items.def(stack.item)?;
+        if let Some(hit) = hit
+            && def.block.is_some()
+        {
+            return Some(RightClick::Place {
+                hit,
+                slot,
+                item: stack.item,
+            });
+        }
+        (def.food.is_some() && self.can_eat())
+            .then_some(RightClick::Hold(Hold { slot, target: None }, stack))
+    }
+
+    /// Send the decision and predict only a reachable placement.
+    pub(super) fn right_click(
+        &mut self,
+        hit: Option<RayHit>,
+        pose: &PlayerPose,
+        terrain: &TerrainQuery<'_>,
+        using: Action,
+        held: Option<Key>,
+    ) {
+        let Some(action) = self.decide(hit, using) else {
+            return;
+        };
+        match action {
+            RightClick::Interact(request) => {
+                self.interactions.write(request);
+            },
+            RightClick::OpenChest(pos) => {
+                // The screen waits for the snapshot that carries the contents.
+                let request = self.player.act(
+                    InventoryAction::OpenChest(pos),
+                    &self.target.content.0,
+                );
+                self.requests.write(request);
+            },
+            RightClick::Hold(hold, stack) => {
+                // A tap released within this frame cannot become a click with the other hand.
+                if let Some(key) = held {
+                    *self.active.progress = UseProgress {
+                        held: Some((hold, stack, key)),
+                        waiting: true,
+                        elapsed: 0.,
+                    };
+                    self.active.start_when_ready(&self.player);
+                }
+            },
+            RightClick::Place { hit, slot, item } => {
+                // A failed reach, support or occupancy check never retries with the other hand.
+                let pos = if terrain.replaceable(hit.pos) {
+                    hit.pos
+                } else if let Some(adjacent) =
+                    hit.pos.0.checked_add(hit.face.normal())
+                {
+                    BlockPos(adjacent)
+                } else {
+                    return;
+                };
+                if pose.can_reach(pos)
+                    && self.player.predict_place(slot, &self.target.content.0)
+                {
+                    // Send the pre-debit identity even when prediction emptied the slot.
+                    self.edits.write(PlaceBlock {
+                        pos,
+                        slot,
+                        expected_item: Some(item),
+                    });
+                }
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Interaction, MiningProgress};
+    use super::*;
+    use crate::{ClientContent, ClientInventory, input::Input};
+    use bevy::{math::DVec3, prelude::*};
+    use voxelith_core::{
+        BlockId, FireState, GameMode, HeldSlot::Hotbar, Inventory, Vitals,
+    };
+    use voxelith_protocol::{FirePit, HoldUse, InventoryRequest};
+
+    /// Include the hand in the observed effect so the priority tables also reject double sends.
+    #[derive(Debug, PartialEq)]
+    enum ClickEffect {
+        Instant(HeldSlot),
+        Place(HeldSlot),
+        Eat(HeldSlot),
+        Ignite(HeldSlot),
+        Open,
+    }
+
+    impl crate::tests::Harness {
+        /// Aim at one fixture cell and inspect every output channel for this press.
+        fn click_effects(
+            &mut self,
+            x: i32,
+            [right, left]: [&str; 2],
+            action: Action,
+            full: bool,
+        ) -> Vec<ClickEffect> {
+            use crate::vitals::LocalVitals;
+            use ClickEffect::*;
+            use bevy::ecs::system::SystemState;
+            use voxelith_core::Face;
+            let world = self.0.world_mut();
+            let mut state = SystemState::<(
+                Interaction<'_, '_>,
+                TerrainQuery<'_>,
+            )>::new(world);
+            world.resource_mut::<LocalVitals>().meters = Some(if full {
+                Vitals::fresh()
+            } else {
+                Vitals::respawned()
+            });
+            let pos = BlockPos(IVec3::new(x, 4, 5));
+            let hit = (x != 0).then_some(RayHit {
+                pos,
+                face: Face::Up,
+            });
+            let pose = PlayerPose {
+                position: pos.0.as_dvec3() + DVec3::Z * 3.,
+                ..Self::POSE
+            };
+            let (mut input, terrain) = state.get_mut(world).unwrap();
+            input.player.mode = GameMode::Survival;
+            let content = &input.target.content.0;
+            let stack = |name: &str| {
+                if name.is_empty() {
+                    return None;
+                }
+                let item = content.items.id(&format!("base:{name}")).unwrap();
+                ItemStack::fresh(item, 1, content)
+            };
+            input.player.inventory.selected = 2;
+            input.player.inventory.hotbar[2] = stack(right);
+            input.player.inventory.offhand = stack(left);
+            input.active.progress.held = None;
+            input.target.update(hit, &terrain);
+            input.right_click(
+                hit,
+                &pose,
+                &terrain,
+                action,
+                Some(MouseButton::Right.into()),
+            );
+
+            let mut effects = Vec::new();
+            for request in world.resource_mut::<Messages<Interact>>().drain() {
+                assert_eq!(request.pos, pos);
+                effects.push(Instant(request.slot));
+            }
+            for request in world.resource_mut::<Messages<PlaceBlock>>().drain()
+            {
+                assert_eq!(request.pos, BlockPos(pos.0 + IVec3::Y));
+                effects.push(Place(request.slot));
+            }
+            for request in world.resource_mut::<Messages<HoldUse>>().drain() {
+                let hold = request.0.unwrap();
+                effects.push(if let Some(target) = hold.target {
+                    assert_eq!(target, pos);
+                    Ignite(hold.slot)
+                } else {
+                    Eat(hold.slot)
+                });
+            }
+            for request in
+                world.resource_mut::<Messages<InventoryRequest>>().drain()
+            {
+                assert_eq!(request.action, InventoryAction::OpenChest(pos));
+                effects.push(Open);
+            }
+            effects
+        }
+    }
+
+    /// Preserve the full single-hand priority table through the shared dispatch path.
+    #[test]
+    fn right_click_routes_by_priority() {
+        use ClickEffect::*;
+        let main = Hotbar(2);
+        let mut session = crate::tests::Harness::click_scene();
+        // X coordinates index the adjacent targets in click_scene.
+        for (x, code, expected) in [
+            (3, "", Some(Instant(main))),
+            (3, "planks", Some(Instant(main))),
+            (3, "blueberry", Some(Instant(main))),
+            (4, "bow-drill", Some(Ignite(main))),
+            (5, "bow-drill", None),
+            (6, "bow-drill", None),
+            (4, "planks", Some(Instant(main))),
+            (5, "log-oak", Some(Instant(main))),
+            (5, "stick", Some(Instant(main))),
+            (5, "torch-out", Some(Instant(main))),
+            (4, "stick", None),
+            (4, "bolete", Some(Instant(main))),
+            (5, "bolete", Some(Instant(main))),
+            (7, "bolete", Some(Eat(main))),
+            (8, "bolete", Some(Eat(main))),
+            (5, "", Some(Instant(main))),
+            (4, "", None),
+            (4, "torch-out", Some(Place(main))),
+            (9, "planks", Some(Place(main))),
+            (4, "blueberry", Some(Eat(main))),
+            (9, "blueberry", Some(Eat(main))),
+            (9, "", None),
+            (10, "", Some(Open)),
+            (10, "planks", Some(Open)),
+            (10, "blueberry", Some(Open)),
+        ] {
+            let effects =
+                session.click_effects(x, [code, ""], Action::Use, false);
+            assert_eq!(effects, expected.as_slice(), "x={x}, hand={code}");
+        }
+    }
+
+    /// Check the single outgoing action, including a miss, full hunger and shift-use.
+    #[test]
+    fn right_click_falls_back_to_the_offhand() {
+        use Action::{Use, UseItem};
+        use ClickEffect::*;
+        use voxelith_core::HeldSlot::Offhand;
+        let main = Hotbar(2);
+        let mut session = crate::tests::Harness::click_scene();
+        // Zero misses. Other x coordinates name the real targets and racks in click_scene.
+        for (x, right, left, action, full, expected) in [
+            (3, "", "torch", Use, false, Some(Instant(main))),
+            (3, "planks", "bolete", UseItem, false, Some(Instant(main))),
+            (10, "torch", "bolete", Use, false, Some(Open)),
+            (
+                10,
+                "stone-axe",
+                "torch",
+                UseItem,
+                false,
+                Some(Place(Offhand)),
+            ),
+            // Keep the original shift-click case with an empty off-hand alongside dual wielding.
+            (10, "planks", "", UseItem, false, Some(Place(main))),
+            (10, "planks", "torch", UseItem, false, Some(Place(main))),
+            (5, "", "stick", Use, false, Some(Instant(main))),
+            (5, "stone-axe", "", Use, false, None),
+            (5, "stick", "planks", Use, false, Some(Instant(main))),
+            (4, "bow-drill", "torch", Use, false, Some(Ignite(main))),
+            (4, "", "bow-drill", Use, false, Some(Ignite(Offhand))),
+            (4, "stone-axe", "planks", Use, false, Some(Instant(Offhand))),
+            (5, "stone-axe", "stick", Use, false, Some(Instant(Offhand))),
+            (4, "", "bolete", Use, true, Some(Instant(Offhand))),
+            (7, "stone-axe", "bolete", Use, false, Some(Eat(Offhand))),
+            (6, "bow-drill", "torch", Use, false, Some(Place(Offhand))),
+            (9, "", "granite", Use, false, Some(Place(Offhand))),
+            (9, "torch", "granite", Use, false, Some(Place(main))),
+            (9, "blueberry", "torch", Use, false, Some(Eat(main))),
+            (9, "blueberry", "torch", Use, true, Some(Place(Offhand))),
+            (9, "stone-axe", "bolete", Use, true, None),
+            (0, "torch", "bolete", Use, false, Some(Eat(Offhand))),
+            (0, "torch", "granite", Use, false, None),
+            (0, "", "", Use, false, None),
+        ] {
+            let effects = session.click_effects(x, [right, left], action, full);
+            assert_eq!(
+                effects,
+                expected.as_slice(),
+                "{x} {right}/{left} {action:?} full={full}"
+            );
+        }
+    }
+
+    impl crate::tests::Harness {
+        /// Check both tick boundaries with a real click in one frame and X in the next.
+        fn swap_after_click(pit: bool) {
+            use crate::ClientChunks;
+            use bevy::input::ButtonState;
+            use voxelith_server::{ChunkMap, PlayerInventory};
+            for separate in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let (mut app, mut server, pos) =
+                    Self::action_scene(dir.path(), pit.then_some(0.));
+                let content = &app.world().resource::<ClientContent>().0;
+                let [main, other] = if pit {
+                    ["base:log-oak", "base:bolete"]
+                } else {
+                    ["base:planks", "base:granite"]
+                }
+                .map(|code| {
+                    ItemStack::fresh(
+                        content.items.id(code).unwrap(),
+                        2,
+                        content,
+                    )
+                    .unwrap()
+                });
+                let block = if pit {
+                    content.blocks.id("base:fire-pit").unwrap()
+                } else if separate {
+                    content.blocks.id("base:planks").unwrap()
+                } else {
+                    BlockId::AIR
+                };
+                let mut inventory =
+                    Inventory::builder().offhand(Some(other)).build();
+                inventory.hotbar[0] = Some(main);
+                let mut players =
+                    server.world_mut().query::<&mut PlayerInventory>();
+                let mut owner = players.single_mut(server.world_mut()).unwrap();
+                owner.inventory = inventory.clone();
+                owner.mode = GameMode::Survival;
+                let mut local =
+                    app.world_mut().resource_mut::<ClientInventory>();
+                local.inventory = inventory;
+                local.mode = GameMode::Survival;
+
+                Input::right(&mut app, ButtonState::Pressed);
+                app.update();
+                // Only placement predicts spending a unit before the server replies.
+                assert_eq!(
+                    app.world().resource::<ClientInventory>().inventory.hotbar
+                        [0]
+                    .unwrap()
+                    .count,
+                    if pit { 2 } else { 1 }
+                );
+                if separate {
+                    server.update();
+                }
+                Input::right(&mut app, ButtonState::Released);
+                Self::press_key(&mut app, KeyCode::KeyX);
+                app.update();
+                server.update();
+                app.update();
+
+                let chunks = server.world().resource::<ChunkMap>();
+                assert_eq!(chunks.block(pos), Some(block));
+                assert_eq!(
+                    app.world()
+                        .resource::<ClientChunks>()
+                        .snapshot(pos.chunk())
+                        .unwrap()
+                        .get(pos.local()),
+                    block
+                );
+                if pit {
+                    assert_eq!(
+                        chunks.0[&pos.chunk()].fires[&pos.local()],
+                        FireState::Pit {
+                            fuel_hours: if separate { 3. } else { 0. },
+                            rack: None,
+                        }
+                    );
+                    let world = app.world_mut();
+                    let replica = world
+                        .query::<&FirePit>()
+                        .iter(world)
+                        .find(|p| p.pos == pos)
+                        .unwrap();
+                    assert_eq!(
+                        (replica.fuel_minutes, replica.rack),
+                        (if separate { 180 } else { 0 }, None)
+                    );
+                }
+                let mut expected = main;
+                expected.count = if separate { 1 } else { 2 };
+                for actual in [
+                    &players.single(server.world()).unwrap().inventory,
+                    &app.world().resource::<ClientInventory>().inventory,
+                ] {
+                    assert_eq!(actual.hotbar[0], Some(other));
+                    assert_eq!(actual.offhand, Some(expected));
+                }
+            }
+        }
+    }
+
+    /// Swapping granite into the clicked slot cannot replace a pending plank placement.
+    #[test]
+    fn placement_before_swap_respects_the_clicked_item() {
+        crate::tests::Harness::swap_after_click(false);
+    }
+
+    /// Swapping food into the clicked slot cannot turn a fuel click into a rack transfer.
+    #[test]
+    fn fuel_before_swap_respects_the_clicked_item() {
+        crate::tests::Harness::swap_after_click(true);
+    }
+
+    /// Send real clicks to a local server and compare both hands before and after its reply.
+    #[test]
+    fn offhand_prediction_matches_the_server() {
+        use crate::{ClientChunks, tests::Harness};
+        use bevy::ecs::system::SystemState;
+        use voxelith_core::{Face, HeldSlot::Offhand};
+        use voxelith_server::{ChunkMap, PlayerInventory, WorldSave};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut server, pos) = Harness::placement_scene(dir.path());
+        let position = server.world().resource::<WorldSave>().spawn();
+        let support = BlockPos(pos.0 - IVec3::Y);
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(
+                app.world_mut(),
+            );
+        let mut players = server.world_mut().query::<&mut PlayerInventory>();
+        let content = &app.world().resource::<ClientContent>().0;
+        let stack = |code| {
+            ItemStack::fresh(content.items.id(code).unwrap(), 2, content)
+        };
+        let torch = stack("base:torch");
+        let granite = stack("base:granite");
+        let solid = content.blocks.id("base:granite").unwrap();
+        let lit = content.blocks.id("base:torch").unwrap();
+        let pose = PlayerPose {
+            position,
+            ..Harness::POSE
+        };
+        let hit = Some(RayHit {
+            pos: support,
+            face: Face::Up,
+        });
+        // Test rejection against solid granite before lighting the final torch. Replacing
+        // a live torch through the fixture would bypass the server's active fire index.
+        for (mode, hand, occupied) in [
+            (GameMode::Survival, Offhand, false),
+            (GameMode::Survival, Offhand, true),
+            (GameMode::Creative, Offhand, false),
+            (GameMode::Survival, Hotbar(2), true),
+            (GameMode::Survival, Hotbar(2), false),
+        ] {
+            let mut inventory =
+                Inventory::builder().selected(2).offhand(granite).build();
+            inventory.hotbar[2] = if hand == Offhand { None } else { torch };
+            let mut owner = players.single_mut(server.world_mut()).unwrap();
+            owner.inventory = inventory.clone();
+            owner.mode = mode;
+            let mut chunks = server.world_mut().resource_mut::<ChunkMap>();
+            let old = if occupied { solid } else { BlockId::AIR };
+            for (cell, block) in [(support, solid), (pos, old)] {
+                chunks
+                    .0
+                    .get_mut(&cell.chunk())
+                    .unwrap()
+                    .set_cell_environment(cell.local(), block.into());
+            }
+            // Use the same solid hit on both peers, even if the spawn contains snow.
+            let world = app.world_mut();
+            let mut chunks = world.resource_mut::<ClientChunks>();
+            std::sync::Arc::make_mut(
+                chunks.0.get_mut(&support.chunk()).unwrap(),
+            )
+            .set(support.local(), solid);
+            // Replicon retains earlier sends. Observe this press without draining the transport.
+            let mut sent = world
+                .resource::<Messages<PlaceBlock>>()
+                .get_cursor_current();
+            let (mut input, terrain) = state.get_mut(world).unwrap();
+            input.player.mode = mode;
+            input.player.inventory = inventory.clone();
+            input.target.update(hit, &terrain);
+            input.right_click(
+                hit,
+                &pose,
+                &terrain,
+                Action::Use,
+                Some(MouseButton::Right.into()),
+            );
+            let mut predicted = inventory.clone();
+            if mode == GameMode::Survival {
+                predicted.take_held(hand).unwrap();
+            }
+            assert_eq!(input.player.inventory, predicted);
+            assert_eq!(
+                sent.read(world.resource::<Messages<PlaceBlock>>())
+                    .copied()
+                    .collect::<Vec<_>>(),
+                [PlaceBlock {
+                    pos,
+                    slot: hand,
+                    expected_item: inventory.held(hand).map(|s| s.item)
+                }]
+            );
+            // Select another slot after prediction, but before the server processes the edit.
+            Harness::press_key(&mut app, KeyCode::Digit1);
+            Harness::release_key(&mut app, KeyCode::Digit1);
+            app.update();
+            server.update();
+            app.update();
+            let mut expected = if occupied { inventory } else { predicted };
+            expected.selected = 0;
+            assert_eq!(
+                players.single(server.world()).unwrap().inventory,
+                expected
+            );
+            assert_eq!(
+                app.world().resource::<ClientInventory>().inventory,
+                expected
+            );
+            let actual = server.world().resource::<ChunkMap>().0[&pos.chunk()]
+                .get(pos.local());
+            assert_eq!(
+                actual,
+                if hand == Offhand || occupied {
+                    solid
+                } else {
+                    lit
+                }
+            );
+        }
+    }
+
+    /// Route a single press once, then cancel food on slot changes and releases.
+    #[test]
+    fn right_click_priority() {
+        use crate::tests::Harness;
+        use bevy::ecs::system::SystemState;
+        use voxelith_core::Face;
+        let mut session = Harness::click_scene();
+        let world = session.0.world_mut();
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
+        let (mut input, terrain) = state.get_mut(world).unwrap();
+        let pos = BlockPos(IVec3::new(3, 4, 5));
+        let pose = PlayerPose {
+            position: pos.0.as_dvec3() + DVec3::Z * 3.,
+            yaw: 0.,
+            pitch: 0.,
+        };
+        let bush = RayHit {
+            pos,
+            face: Face::Up,
+        };
+        let other = RayHit {
+            pos: BlockPos(pos.0 + 6 * IVec3::X),
+            face: Face::Up,
+        };
+        for (index, code) in ["base:planks", "base:blueberry", "base:blueberry"]
+            .into_iter()
+            .enumerate()
+        {
+            let item = input.target.content.0.items.id(code).unwrap();
+            input.player.inventory.hotbar[index] =
+                Some(ItemStack::builder().item(item).count(2).build());
+        }
+        let planks = input.target.content.0.items.id("base:planks");
+        let berries = input.target.content.0.items.id("base:blueberry");
+        input.target.update(Some(bush), &terrain);
+        input.right_click(Some(bush), &pose, &terrain, Action::Use, None);
+        input.target.update(Some(other), &terrain);
+        input.right_click(Some(other), &pose, &terrain, Action::Use, None);
+        input.player.inventory.selected = 1;
+        input.target.update(Some(bush), &terrain);
+        input.right_click(
+            Some(bush),
+            &pose,
+            &terrain,
+            Action::Use,
+            Some(MouseButton::Right.into()),
+        );
+        input.target.update(Some(other), &terrain);
+        input.right_click(Some(other), &pose, &terrain, Action::Use, None);
+        assert!(input.active.progress.held.is_none());
+        input.target.update(Some(other), &terrain);
+        input.right_click(
+            Some(other),
+            &pose,
+            &terrain,
+            Action::Use,
+            Some(MouseButton::Right.into()),
+        );
+        input.player.inventory.selected = 2;
+        input.hold(false);
+        input.target.update(None, &terrain);
+        input.right_click(
+            None,
+            &pose,
+            &terrain,
+            Action::Use,
+            Some(MouseButton::Right.into()),
+        );
+        input.hold(true);
+        assert_eq!(
+            world
+                .resource_mut::<Messages<Interact>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            [
+                Interact {
+                    pos,
+                    slot: Hotbar(0),
+                    expected_item: planks,
+                },
+                Interact {
+                    pos,
+                    slot: Hotbar(1),
+                    expected_item: berries,
+                }
+            ]
+        );
+        assert_eq!(
+            world
+                .resource_mut::<Messages<PlaceBlock>>()
+                .drain()
+                .collect::<Vec<_>>(),
+            [PlaceBlock {
+                pos: BlockPos(other.pos.0 + IVec3::Y),
+                slot: Hotbar(0),
+                expected_item: planks,
+            }]
+        );
+        assert_eq!(
+            world
+                .resource_mut::<Messages<HoldUse>>()
+                .drain()
+                .map(|m| m.0)
+                .collect::<Vec<_>>(),
+            [
+                Some(Hold {
+                    slot: Hotbar(1),
+                    target: None
+                }),
+                None,
+                Some(Hold {
+                    slot: Hotbar(2),
+                    target: None
+                }),
+                None
+            ]
+        );
+    }
+
+    /// Tie the request to the slot charged even if the player immediately switches away.
+    #[test]
+    fn placement_uses_predicted_slot() {
+        use crate::tests::Harness;
+        use bevy::ecs::system::RunSystemOnce;
+        use voxelith_core::{ChunkPos, Face};
+        let mut session = Harness::new();
+        session.block(ChunkPos(IVec3::ZERO), BlockId(1));
+        session.0.update();
+        let world = session.0.world_mut();
+        world.init_resource::<Aim>();
+        world.init_resource::<MiningProgress>();
+        world.init_resource::<UseProgress>();
+        let pos = BlockPos(IVec3::new(3, 4, 5));
+        world
+            .run_system_once(
+                move |mut input: Interaction<'_, '_>,
+                      terrain: TerrainQuery<'_>| {
+                    let stack = Some(
+                        ItemStack::builder().item(ItemId(1)).count(1).build(),
+                    );
+                    input.player.inventory.hotbar[0] = stack;
+                    input.player.inventory.hotbar[4] = stack;
+                    input.player.inventory.selected = 4;
+                    let pose = PlayerPose {
+                        position: pos.0.as_dvec3() + DVec3::Z * 3.,
+                        yaw: 0.,
+                        pitch: 0.,
+                    };
+                    let hit = RayHit {
+                        pos,
+                        face: Face::Up,
+                    };
+                    input.right_click(
+                        Some(hit),
+                        &pose,
+                        &terrain,
+                        Action::Use,
+                        Some(MouseButton::Right.into()),
+                    );
+                    input.player.inventory.selected = 0;
+                    assert_eq!(input.player.inventory.hotbar[0], stack);
+                    assert_eq!(input.player.inventory.hotbar[4], None);
+                },
+            )
+            .unwrap();
+        let requests: Vec<_> = world
+            .resource_mut::<Messages<PlaceBlock>>()
+            .drain()
+            .collect();
+        assert_eq!(
+            requests,
+            [PlaceBlock {
+                pos: BlockPos(pos.0 + IVec3::Y),
+                slot: Hotbar(4),
+                expected_item: Some(ItemId(1)),
+            }]
+        );
+    }
+}

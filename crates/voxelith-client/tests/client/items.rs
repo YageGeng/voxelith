@@ -3,7 +3,9 @@ use super::harness::Harness;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::{math::DVec3, prelude::*};
 use voxelith_client::{ClientContent, ClientInventory, TerrainMaterial};
-use voxelith_core::{GameMode, Inventory, InventoryAction, ItemId, ItemStack};
+use voxelith_core::{
+    GameMode, HeldSlot::Hotbar, Inventory, InventoryAction, ItemId, ItemStack,
+};
 use voxelith_protocol::{
     DroppedItem, InventoryRequest, InventorySnapshot, ItemPosition,
 };
@@ -28,8 +30,9 @@ fn prediction_reconciles_to_snapshot() {
         .run_system_once(
             |mut player: ResMut<'_, ClientInventory>,
              content: Res<'_, ClientContent>| {
-                assert_eq!(player.predict_place(&content.0), Some(0));
-                assert_eq!(player.inventory.selected_stack().unwrap().count, 4);
+                // Keep this rejection on the main hand so Q uses the restored stack.
+                assert!(player.predict_place(Hotbar(0), &content.0));
+                assert_eq!(player.inventory.held(Hotbar(0)).unwrap().count, 4);
             },
         )
         .unwrap();
@@ -60,7 +63,7 @@ fn prediction_reconciles_to_snapshot() {
             .world()
             .resource::<ClientInventory>()
             .inventory
-            .selected_stack();
+            .held(Hotbar(0));
         assert_eq!(stack.map(|s| s.count), (!all).then_some(4));
     }
     // A rejection may acknowledge both requests without incrementing the revision.
@@ -126,7 +129,7 @@ fn stale_snapshot_replays_unacked_actions() {
         app.update();
         let player = app.world().resource::<ClientInventory>();
         assert_eq!(player.inventory.selected, 1);
-        assert_eq!(player.inventory.selected_stack().unwrap().count, 6);
+        assert_eq!(player.inventory.held(Hotbar(1)).unwrap().count, 6);
         assert!(
             app.world()
                 .resource::<Messages<InventoryRequest>>()

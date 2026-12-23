@@ -5,7 +5,7 @@ use serde_json::json;
 use voxelith_climate::CalendarConfig;
 use voxelith_core::{BlockId, BlockPos, Chunk, GameMode, LocalIndex};
 use voxelith_protocol::{
-    BlockBatch, BlockChanged, ChunkData, PROTOCOL_VERSION, PlaceBlock,
+    BlockBatch, BlockChanged, ChunkData, PROTOCOL_VERSION,
 };
 use voxelith_server::{ChunkMap, WorldCreation, WorldSave};
 
@@ -395,27 +395,16 @@ fn placement_requires_attachment() {
         ("base:test-vine", LocalIndex::new(5, 4, 0)),
     ] {
         let block = h.content.blocks.id(code).unwrap();
-        h.equip(0, block);
+        // Reuse the same equipped hand after an unsupported placement is rejected.
+        let slot = h.equip(0, block);
         let before = h.received::<BlockChanged>(0).len();
-        h.send(
-            0,
-            PlaceBlock {
-                pos: TestWorld::SHORE.block(invalid),
-                slot: 0,
-            },
-        );
+        h.place(0, TestWorld::SHORE.block(invalid), slot);
         h.pump(2);
         assert_eq!(h.received::<BlockChanged>(0).len(), before);
         assert_eq!(h.shore().get(invalid), BlockId::AIR);
         assert!(h.player(0).inventory.hotbar[0].is_some());
 
-        h.send(
-            0,
-            PlaceBlock {
-                pos: TestWorld::SHORE.block(valid),
-                slot: 0,
-            },
-        );
+        h.place(0, TestWorld::SHORE.block(valid), slot);
         h.pump(2);
         assert_eq!(h.shore().get(valid), block, "{code}");
         assert!(h.player(0).inventory.hotbar[0].is_none());

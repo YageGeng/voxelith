@@ -9,7 +9,7 @@ use bevy::{
 };
 use std::fs;
 use tempfile::tempdir;
-use voxelith_client::{DataDir, Motion, Settings};
+use voxelith_client::{DataDir, Motion, Settings, WorldCamera};
 
 /// Persist every setting, creating the data directory on first use.
 #[test]
@@ -109,8 +109,9 @@ fn fov_and_sensitivity_apply_live() {
     let after = world.resource::<Motion>().pose;
     assert!((after.yaw - before.yaw + 0.04).abs() < 1e-6);
     assert!((after.pitch - before.pitch - 0.04).abs() < 1e-6);
+    // A live FOV change targets only the terrain view.
     let Projection::Perspective(camera) = world
-        .query_filtered::<&Projection, With<Camera3d>>()
+        .query_filtered::<&Projection, With<WorldCamera>>()
         .single(world)
         .unwrap()
     else {
@@ -119,7 +120,7 @@ fn fov_and_sensitivity_apply_live() {
     assert!((camera.fov - 95_f32.to_radians()).abs() < 1e-6);
     // A live edit unrelated to FOV must leave the camera change tick untouched.
     let mut projections =
-        world.query_filtered::<Ref<'_, Projection>, With<Camera3d>>();
+        world.query_filtered::<Ref<'_, Projection>, With<WorldCamera>>();
     let tick = projections.single(world).unwrap().last_changed();
     world.resource_mut::<Settings>().invert_y = false;
     app.update();

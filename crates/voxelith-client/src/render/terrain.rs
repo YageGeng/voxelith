@@ -1,10 +1,12 @@
 use super::origin::{ChunkEntity, RenderOrigin};
 use crate::{
     atlas::{AtlasLayout, PackedAtlas},
+    avatar::{AvatarSkin, HeldLight},
     sky::{Atmosphere, Lightmap},
 };
 use bevy::{
     asset::{AssetPath, RenderAssetUsages, embedded_path},
+    camera::visibility::NoFrustumCulling,
     ecs::system::EntityCommands,
     mesh::{Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef},
     pbr::{
@@ -12,21 +14,27 @@ use bevy::{
         MaterialExtensionPipeline,
     },
     prelude::*,
+    render::batching::NoAutomaticBatching,
     render::render_resource::{
-        AsBindGroup, Face, PrimitiveTopology, RenderPipelineDescriptor,
-        SpecializedMeshPipelineError, VertexFormat,
+        AsBindGroup, CompareFunction, Face, PrimitiveTopology,
+        RenderPipelineDescriptor, SpecializedMeshPipelineError, VertexFormat,
     },
     render::storage::ShaderBuffer,
     shader::ShaderRef,
 };
+use typed_builder::TypedBuilder;
 use voxelith_core::{ChunkPos, RenderLayer, TextureRef};
 use voxelith_mesh::{ChunkMeshData, UvRect};
 
 pub type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainLight>;
 
 /// Display-space sky and block colors indexed by the mesher's unscaled light levels.
-#[derive(Asset, AsBindGroup, Clone, TypePath)]
+#[derive(Asset, AsBindGroup, Clone, TypePath, TypedBuilder)]
+#[bind_group_data(TerrainProjection)]
 pub struct TerrainLight {
+    // Projection and grip depth priority never depend on the current light.
+    #[builder(default)]
+    projection: TerrainProjection,
     // A stable shared binding avoids re-specializing every mesh on flicker ticks.
     #[storage(100, read_only)]
     lightmap: Handle<ShaderBuffer>,
@@ -36,6 +44,33 @@ pub struct TerrainLight {
     // Match the dome binding so both shaders can import the same storage declaration.
     #[storage(102, read_only)]
     atmosphere: Handle<ShaderBuffer>,
+    // Every layer and skin copy follows the same source without changing its pipeline key.
+    #[storage(103, read_only)]
+    held_light: Handle<ShaderBuffer>,
+}
+
+/// A pipeline key selects a projection without adding any GPU bindings.
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+pub enum TerrainProjection {
+    #[default]
+    World,
+    Hand,
+    // Project like a held item, but let the item win equal-depth pixels.
+    Sleeve,
+}
+
+impl TerrainProjection {
+    /// Both sides of a grip need the same camera projection despite different depth ties.
+    pub(crate) fn first_person(self) -> bool {
+        matches!(self, Self::Hand | Self::Sleeve)
+    }
+}
+
+impl From<&TerrainLight> for TerrainProjection {
+    /// Keep the immutable projection independent of the shared lighting buffers.
+    fn from(light: &TerrainLight) -> Self {
+        light.projection
+    }
 }
 
 impl MaterialExtension for TerrainLight {
@@ -56,16 +91,18 @@ impl MaterialExtension for TerrainLight {
         _: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         layout: &MeshVertexBufferLayoutRef,
-        _: MaterialExtensionKey<Self>,
+        key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        Terrain::configure_pipeline(descriptor, layout)
+        Terrain::configure_pipeline(descriptor, layout, key.bind_group_data)
     }
 }
 
 /// Each layer owns its blend state even when two layers share an atlas.
-#[derive(Resource)]
+#[derive(Resource, TypedBuilder)]
 pub struct Terrain {
     materials: [Handle<TerrainMaterial>; RenderLayer::ALL.len()],
+    // Match the layer order so switching an item never allocates a material.
+    hands: [Handle<TerrainMaterial>; RenderLayer::ALL.len()],
     lightmap: Handle<ShaderBuffer>,
     // Retain dimensions alongside the GPU handles for UI crops after image upload.
     atlases: [(Handle<Image>, Vec2); 2],
@@ -91,10 +128,12 @@ impl Terrain {
         } = atlas;
         // Keep the allocation size constant so Bevy rewrites the existing GPU buffer.
         let table = app.world().resource::<Lightmap>().0.to_vec();
-        let lightmap = app
-            .world_mut()
-            .resource_mut::<Assets<ShaderBuffer>>()
-            .add(ShaderBuffer::from(table));
+        let mut buffers =
+            app.world_mut().resource_mut::<Assets<ShaderBuffer>>();
+        let lightmap = buffers.add(ShaderBuffer::from(table));
+        // Install one dark row before cloning any hand or traveller materials.
+        let held_light = buffers.add(ShaderBuffer::from(vec![Vec4::ZERO]));
+        app.insert_resource(HeldLight(held_light.clone()));
         // CPU-only sessions can install terrain without the sky presentation plugin.
         let atmosphere = app
             .world_mut()
@@ -109,7 +148,7 @@ impl Terrain {
         let mut materials =
             app.world_mut().resource_mut::<Assets<TerrainMaterial>>();
         // Match the mesh slots so binding a layer never remaps its material.
-        let materials = RenderLayer::ALL.map(|layer| {
+        let world = RenderLayer::ALL.map(|layer| {
             let [base, translucent] = &atlases;
             let texture = if layer.uses_translucent_atlas() {
                 translucent
@@ -118,24 +157,65 @@ impl Terrain {
             };
             materials.add(TerrainMaterial {
                 base: Self::material(&texture.0, layer),
-                extension: TerrainLight {
-                    lightmap: lightmap.clone(),
-                    atmosphere: atmosphere.clone(),
-                    animation: Vec4::new(
+                extension: TerrainLight::builder()
+                    .lightmap(lightmap.clone())
+                    .atmosphere(atmosphere.clone())
+                    .held_light(held_light.clone())
+                    .animation(Vec4::new(
                         layout.stride(layer),
                         TextureRef::FRAME_SECONDS.recip(),
                         0.,
                         0.,
-                    ),
-                },
+                    ))
+                    .build(),
             })
         });
-        app.insert_resource(Self {
-            materials,
-            atlases,
-            lightmap,
+        let hands = world.each_ref().map(|source| {
+            Self::hand_copy(&mut materials, source, TerrainProjection::Hand)
         });
+        app.insert_resource(
+            Self::builder()
+                .materials(world)
+                .hands(hands)
+                .atlases(atlases)
+                .lightmap(lightmap)
+                .build(),
+        );
         layout
+    }
+
+    /// Share every texture and light buffer while selecting the first-person depth rule.
+    fn hand_copy(
+        materials: &mut Assets<TerrainMaterial>,
+        source: &Handle<TerrainMaterial>,
+        projection: TerrainProjection,
+    ) -> Handle<TerrainMaterial> {
+        let mut hand =
+            materials.get(source).expect("installed material").clone();
+        hand.extension.projection = projection;
+        materials.add(hand)
+    }
+
+    /// Reuse the terrain lightmap and fog with a separate static cutout texture.
+    pub(crate) fn cutout(app: &mut App, image: Image) -> AvatarSkin {
+        let texture =
+            app.world_mut().resource_mut::<Assets<Image>>().add(image);
+        let source = app
+            .world()
+            .resource::<Self>()
+            .materials
+            .get(RenderLayer::Cutout as usize)
+            .expect("cutout layer")
+            .clone();
+        let mut materials =
+            app.world_mut().resource_mut::<Assets<TerrainMaterial>>();
+        let mut material =
+            materials.get(&source).expect("installed terrain").clone();
+        material.base.base_color_texture = Some(texture);
+        let body = materials.add(material);
+        let hand =
+            Self::hand_copy(&mut materials, &body, TerrainProjection::Sleeve);
+        AvatarSkin { body, hand }
     }
 
     /// Convert the padded terrain or first fluid frame UVs into a UI pixel crop.
@@ -222,18 +302,26 @@ impl Terrain {
                 origin.relative(pos.origin().0.as_dvec3()),
             ),
         ));
-        self.bind(&mut entity, layer);
+        self.bind(&mut entity, layer, false);
         entity.id()
     }
 
-    /// Bind the same sky-updated material to chunk geometry and replicated pickups.
+    /// Bind a terrain layer for chunks, drops, racks or held items, using the hand projection only in first person.
     pub(crate) fn bind(
         &self,
         entity: &mut EntityCommands<'_>,
         layer: RenderLayer,
+        first_person: bool,
     ) {
-        // Glass and water share an atlas but require different blend and cull modes.
-        let handle = self.materials.get(layer as usize).expect("terrain layer");
+        // Neither exemption propagates from the sleeve. See `Arm` for the reasons, and
+        // keep all terrain and world items in their normal batches.
+        let materials = if first_person {
+            entity.insert((NoFrustumCulling, NoAutomaticBatching));
+            &self.hands
+        } else {
+            &self.materials
+        };
+        let handle = materials.get(layer as usize).expect("terrain layer");
         entity.insert(MeshMaterial3d(handle.clone()));
     }
 
@@ -241,11 +329,24 @@ impl Terrain {
     fn configure_pipeline(
         descriptor: &mut RenderPipelineDescriptor,
         layout: &MeshVertexBufferLayoutRef,
+        projection: TerrainProjection,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        if projection.first_person() {
+            // Hands and items share one vertex projection and the world's fragment shader.
+            descriptor
+                .vertex
+                .shader_defs
+                .push("FIRST_PERSON_HAND".into());
+        }
         // Keep glass's sort bias out of the depth test. Its cutout frame is
         // only 1/1024 block closer and would otherwise be tinted at a distance.
         if let Some(depth) = &mut descriptor.depth_stencil {
             depth.bias.constant = 0;
+            // The compressed reverse-Z range can tie the hand with a shaft. Keep
+            // the shaft visible even if a new binding reverses Bevy's draw order.
+            if projection == TerrainProjection::Sleeve {
+                depth.depth_compare = Some(CompareFunction::Greater);
+            }
         }
         descriptor.vertex.buffers = vec![layout.0.get_layout(&[
             Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
@@ -306,6 +407,44 @@ mod tests {
         }
     }
 
+    /// Hands have separate shader variants without duplicating any texture or light storage.
+    #[test]
+    fn hand_materials_reuse_terrain_bindings() {
+        let Harness(mut app, _peer) = Harness::bundled(None);
+        let skin = Terrain::cutout(&mut app, Image::default());
+        let body = skin.body.clone();
+        app.insert_resource(skin).update();
+        let world = app.world_mut();
+        let mut sleeves = world.query_filtered::<
+            &MeshMaterial3d<TerrainMaterial>,
+            With<NoFrustumCulling>,
+        >();
+        let hand = sleeves.iter(world).next().unwrap().0.clone();
+        assert_ne!(body, hand);
+        let terrain = world.resource::<Terrain>();
+        let materials = world.resource::<Assets<TerrainMaterial>>();
+        let compare = |base: &Handle<TerrainMaterial>,
+                       hand: &Handle<TerrainMaterial>,
+                       projection| {
+            let a = materials.get(base).unwrap();
+            let b = materials.get(hand).unwrap();
+            assert_eq!(a.base.base_color_texture, b.base.base_color_texture);
+            assert_eq!(a.base.alpha_mode, b.base.alpha_mode);
+            assert_eq!(a.extension.lightmap, b.extension.lightmap);
+            // World, hand and skin variants must all see the same moving light.
+            assert_eq!(a.extension.held_light, world.resource::<HeldLight>().0);
+            assert_eq!(a.extension.held_light, b.extension.held_light);
+            assert_eq!(a.extension.atmosphere, b.extension.atmosphere);
+            assert_eq!(a.extension.animation, b.extension.animation);
+            assert_eq!(a.extension.bind_group_data(), TerrainProjection::World);
+            assert_eq!(b.extension.bind_group_data(), projection);
+        };
+        compare(&body, &hand, TerrainProjection::Sleeve);
+        for (base, hand) in terrain.materials.iter().zip(&terrain.hands) {
+            compare(base, hand, TerrainProjection::Hand);
+        }
+    }
+
     /// All terrain, fluid and item passes use the dome buffer instead of double fogging.
     #[test]
     fn terrain_materials_share_directional_fog() {
@@ -318,6 +457,47 @@ mod tests {
             assert_eq!(
                 material.extension.atmosphere,
                 world.resource::<Atmosphere>().0
+            );
+        }
+    }
+
+    /// Coplanar shaft and hand pixels must show the item in either bind-group order.
+    #[test]
+    fn held_items_win_depth_ties_with_the_sleeve() {
+        use bevy::render::render_resource::{DepthStencilState, TextureFormat};
+        let Harness(mut app, _peer) = Harness::bundled(None);
+        let skin = Terrain::cutout(&mut app, Image::default());
+        let world = app.world();
+        let terrain = world.resource::<Terrain>();
+        let materials = world.resource::<Assets<TerrainMaterial>>();
+        let key = |handle: &Handle<TerrainMaterial>| {
+            materials.get(handle).unwrap().extension.bind_group_data()
+        };
+        let item = key(&terrain.hands[RenderLayer::Cutout as usize]);
+        let sleeve = key(&skin.hand);
+        let layout = Terrain::mesh(default())
+            .get_mesh_vertex_buffer_layout(&mut default());
+        // Test the installed keys against the base material's normal reverse-Z state.
+        for (projection, expected) in [
+            (key(&skin.body), CompareFunction::GreaterEqual),
+            (item, CompareFunction::GreaterEqual),
+            (sleeve, CompareFunction::Greater),
+        ] {
+            let mut descriptor = RenderPipelineDescriptor {
+                depth_stencil: Some(DepthStencilState {
+                    format: TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::GreaterEqual),
+                    stencil: default(),
+                    bias: default(),
+                }),
+                ..default()
+            };
+            Terrain::configure_pipeline(&mut descriptor, &layout, projection)
+                .unwrap();
+            assert_eq!(
+                descriptor.depth_stencil.unwrap().depth_compare,
+                Some(expected)
             );
         }
     }
@@ -393,7 +573,12 @@ mod tests {
         };
         let layout = Terrain::mesh(default())
             .get_mesh_vertex_buffer_layout(&mut default());
-        Terrain::configure_pipeline(&mut descriptor, &layout).unwrap();
+        Terrain::configure_pipeline(
+            &mut descriptor,
+            &layout,
+            TerrainProjection::World,
+        )
+        .unwrap();
         assert_eq!(descriptor.depth_stencil.unwrap().bias.constant, 0);
         // A larger view radius must not silently invalidate the sort margin.
         let edge = crate::Settings::MAX_VIEW_DISTANCE as f32

@@ -7,8 +7,14 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
-use super::{BlockDef, BlockRegistry, ContentError, ContentLoader, PackLoader};
-use crate::{BlockId, Face};
+use super::{
+    BlockDef, BlockRegistry, ContentError, ContentLoader, ModelFile,
+    PackLoader, TextureRef, Textures,
+};
+use crate::{
+    BlockId, BlockShape, Face,
+    shape::{ModelKind, ShapeFile},
+};
 
 /// One-based runtime ID. Zero is reserved for air and never resolves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -112,10 +118,32 @@ impl FoodFile {
     }
 }
 
+/// A handle passes through the block-shaped hand. Other items rest on its surface.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemGrip {
+    #[default]
+    Palm,
+    Handle,
+}
+
+/// Resolved standalone geometry, using the same face and box order as a block.
+#[derive(Debug, Clone)]
+pub struct ItemModel {
+    pub shape: BlockShape,
+    pub textures: [TextureRef; 6],
+    pub part_textures: Box<[Option<TextureRef>]>,
+}
+
 #[derive(Debug, Clone, TypedBuilder)]
 pub struct ItemDef {
     pub code: String,
     pub texture: PathBuf,
+    // Keep the six model textures out of the common block-item allocation.
+    #[builder(default)]
+    pub model: Option<Box<ItemModel>>,
+    #[builder(default)]
+    pub grip: ItemGrip,
     /// Resolve names once so recipe previews need only compare small IDs.
     #[builder(default)]
     pub tags: Box<[TagId]>,
@@ -136,8 +164,8 @@ pub struct ItemDef {
 }
 
 impl ItemDef {
-    /// Select the placed model for icons and drops when no item sprite is specified.
-    pub fn model_block(&self, blocks: &BlockRegistry) -> Option<BlockId> {
+    /// Return the block used to bake an icon unless a sprite overrides it. World geometry is unchanged.
+    pub fn icon_block(&self, blocks: &BlockRegistry) -> Option<BlockId> {
         let id = self.block?;
         blocks.def(id)?.item_texture.is_none().then_some(id)
     }
@@ -148,6 +176,14 @@ impl ItemDef {
 struct ItemFile {
     code: String,
     texture: String,
+    // Model textures are independent of the required flat inventory icon.
+    #[builder(default)]
+    #[serde(default, deserialize_with = "ShapeFile::deserialize_model")]
+    model: Option<ShapeFile>,
+    #[builder(default)]
+    textures: Option<Textures>,
+    #[serde(default)]
+    grip: ItemGrip,
     // Existing item files need no declaration when they belong to no group.
     #[serde(default)]
     tags: Vec<String>,
@@ -486,7 +522,7 @@ impl ContentLoader {
                 )
             })?;
             // The north face supplies only a fallback path for model items.
-            // Their icons and drops use the complete block geometry.
+            // Even an explicit sprite only replaces the inventory icon.
             let texture =
                 block.def.item_texture.as_deref().unwrap_or_else(|| {
                     block
@@ -503,6 +539,7 @@ impl ContentLoader {
                 ItemDef::builder()
                     .code(block.def.code.clone())
                     .texture(texture.to_owned())
+                    .grip(block.def.grip)
                     .tags(tags)
                     .fuel_hours(block.fuel_hours.map(|hours| hours.0))
                     .block(BlockId(block_id))
@@ -636,9 +673,45 @@ impl ItemFile {
                 format!("missing texture {}", self.texture),
             )
         })?;
+        // Keep malformed model pairs from silently degrading to a sprite.
+        let model = match (self.model, self.textures) {
+            // Empty block shapes are valid, but a declared item model must render geometry.
+            (Some(shape), _) if shape.shape.boxes().is_empty() => {
+                return Err(ContentError::invalid(
+                    file,
+                    "model.boxes",
+                    "expected at least one box",
+                ));
+            },
+            (Some(shape), Some(textures)) => Some(Box::new(
+                ModelFile {
+                    pack,
+                    file,
+                    kind: ModelKind::Item,
+                }
+                .resolve(shape, &textures)?,
+            )),
+            (Some(_), None) => {
+                return Err(ContentError::invalid(
+                    file,
+                    "textures",
+                    "expected face textures for model",
+                ));
+            },
+            (None, Some(_)) => {
+                return Err(ContentError::invalid(
+                    file,
+                    "model",
+                    "expected a model for textures",
+                ));
+            },
+            (None, None) => None,
+        };
         Ok(ItemDef::builder()
             .code(format!("{}:{}", pack.id, self.code))
             .texture(texture)
+            .model(model)
+            .grip(self.grip)
             .tags(items.intern_tags(file, &self.tags)?)
             .max_stack(max_stack)
             .tool(self.tool)

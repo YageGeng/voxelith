@@ -62,18 +62,23 @@ impl From<&Content> for Atlas {
     /// Include cutout sprites without duplicating any of the block face tiles.
     fn from(content: &Content) -> Self {
         let mut atlas = Self::from(&content.blocks);
-        for (_, item) in content
-            .items
-            .iter()
-            // Only sprites need a cutout slot beyond the model's own face tiles.
-            .filter(|(_, item)| item.model_block(&content.blocks).is_none())
-        {
-            atlas
-                .terrain
-                .0
-                .entry(item.texture.clone())
-                .or_default()
-                .cutout = true;
+        for (_, item) in content.items.iter() {
+            // A standalone item needs both its original UI crop and its model surfaces.
+            if item.icon_block(&content.blocks).is_none() {
+                atlas
+                    .terrain
+                    .0
+                    .entry(item.texture.clone())
+                    .or_default()
+                    .cutout = true;
+            }
+            if let Some(model) = &item.model {
+                atlas.terrain.include(
+                    &model.textures,
+                    &model.part_textures,
+                    model.shape.is_cross(),
+                );
+            }
         }
         atlas
     }
@@ -89,16 +94,12 @@ impl From<&BlockRegistry> for Atlas {
             } else {
                 &mut atlas.terrain
             };
-            for texture in def
-                .textures
-                .iter()
-                .chain(def.part_textures.iter().flatten())
-            {
-                let source =
-                    sources.0.entry(texture.path().to_owned()).or_default();
-                source.cutout |= def.render == RenderLayer::Cutout;
-                source.frames = source.frames.max(texture.frames());
-            }
+            // Collect both kinds of geometry before resolving UVs for a session.
+            sources.include(
+                &def.textures,
+                &def.part_textures,
+                def.render == RenderLayer::Cutout,
+            );
             // Overlays always use the cutout atlas, including frames on glass.
             if let Some(o) = &def.overlay {
                 atlas.terrain.0.entry(o.texture.clone()).or_default().cutout =
@@ -250,6 +251,20 @@ impl Atlas {
 }
 
 impl Sources {
+    /// Deduplicate face and box assignments while preserving strip and mask requirements.
+    fn include(
+        &mut self,
+        faces: &[TextureRef; 6],
+        parts: &[Option<TextureRef>],
+        cutout: bool,
+    ) {
+        for texture in faces.iter().chain(parts.iter().flatten()) {
+            let source = self.0.entry(texture.path().to_owned()).or_default();
+            source.cutout |= cutout;
+            source.frames = source.frames.max(texture.frames());
+        }
+    }
+
     /// Place tall strips first, then fill the remaining column space with tiles.
     fn pack(self) -> Result<(Image, Sheet), String> {
         let mut decoded = Vec::with_capacity(self.0.len());

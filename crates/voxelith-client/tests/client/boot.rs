@@ -1,7 +1,7 @@
 use super::harness::Harness;
 use bevy::prelude::*;
 use bevy_replicon::prelude::ClientState as ConnectionState;
-use voxelith_client::{ClientState, Failure, Motion};
+use voxelith_client::{ClientState, Failure, Motion, WorldCamera};
 
 /// Dropping the endpoint must fail both a pending greeting and active play.
 #[test]
@@ -47,8 +47,9 @@ fn orientation_restored_from_welcome() {
     app.update();
     let world = app.world_mut();
     assert_eq!(world.resource::<Motion>().pose, Harness::POSE);
+    // Check the saved orientation on the terrain view, even with other cameras present.
     let camera = world
-        .query_filtered::<&Transform, With<Camera3d>>()
+        .query_filtered::<&Transform, With<WorldCamera>>()
         .single(world)
         .unwrap();
     let expected = Quat::from_rotation_y(Harness::POSE.yaw)

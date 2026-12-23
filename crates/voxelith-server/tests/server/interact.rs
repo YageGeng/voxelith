@@ -1,7 +1,11 @@
 use bevy::prelude::*;
-use voxelith_core::{BlockId, BlockPos, FireState, GameMode, ItemStack};
+use voxelith_core::{
+    BlockId, BlockPos, FireState, GameMode,
+    HeldSlot::{Hotbar, Offhand},
+    ItemStack,
+};
 use voxelith_protocol::{
-    Hold, HoldUse, Interact, MiningTarget, PlaceBlock, PlayerPose,
+    Hold, HoldUse, Interact, InventorySnapshot, MiningTarget, PlayerPose,
 };
 use voxelith_server::ChunkMap;
 
@@ -30,7 +34,7 @@ impl Harness {
         );
         h.stamp(pos, BlockId::AIR);
         h.in_hand(0, "base:fire-pit", 1);
-        h.send(0, PlaceBlock { pos, slot: 0 });
+        h.place(0, pos, Hotbar(0));
         h.pump(2);
         assert_eq!(h.pit(pos), (0., None));
         h.set_pit(pos, h.raw_pit(hours));
@@ -54,18 +58,112 @@ impl Harness {
         self.send(
             0,
             HoldUse(Some(Hold {
-                slot: 0,
+                slot: Hotbar(0),
                 target: Some(pos),
             })),
         );
     }
 }
 
+/// Fuel, drill wear, torch inputs and whole rack batches all come from the named hand.
+#[test]
+fn offhand_feeds_lights_and_ignites_the_pit() {
+    let (mut h, pos) = Harness::pit_scene(false, 0., false);
+    let main = h.in_hand(0, "base:stone-axe", 1);
+    let [log, drill, stick, torch, mushrooms] = [
+        ("base:log-oak", 1),
+        ("base:bow-drill", 1),
+        ("base:stick", 2),
+        ("base:torch", 1),
+        ("base:bolete", 6),
+    ]
+    .map(|(code, count)| {
+        ItemStack::fresh(h.content.items.id(code).unwrap(), count, &h.content)
+            .unwrap()
+    });
+    let slot = Offhand;
+    h.player(0).inventory.offhand = Some(log);
+    h.interact(0, pos, slot);
+    h.pump(2);
+    assert_eq!(h.pit(pos), (3., None));
+    assert_eq!(h.player(0).inventory.offhand, None);
+
+    let ignite = HoldUse(Some(Hold {
+        slot,
+        target: Some(pos),
+    }));
+    h.player(0).inventory.offhand = Some(drill);
+    h.send(0, ignite);
+    h.pump(30);
+    // Removing and restoring the drill must end this attempt permanently.
+    h.player(0).inventory.offhand = Some(stick);
+    h.pump(1);
+    h.player(0).inventory.offhand = Some(drill);
+    h.pump(61);
+    assert_eq!(
+        h.layer(pos).get(pos.local()),
+        h.content.blocks.id("base:fire-pit").unwrap()
+    );
+    assert_eq!(h.player(0).inventory.offhand, Some(drill));
+    h.send(0, ignite);
+    h.pump(30);
+    h.player(0).inventory.selected = 1;
+    h.pump(31);
+    assert_eq!(
+        h.layer(pos).get(pos.local()),
+        h.content.blocks.id("base:fire-pit-lit").unwrap()
+    );
+    assert_eq!(h.player(0).inventory.offhand.unwrap().durability, Some(9));
+
+    h.player(0).inventory.selected = 0;
+    h.player(0).inventory.offhand = Some(stick);
+    h.interact(0, pos, slot);
+    h.pump(2);
+    assert_eq!(h.player(0).inventory.offhand.unwrap().count, 1);
+    assert_eq!(h.player(0).inventory.hotbar[1], Some(torch));
+    h.player(0).inventory.offhand = Some(mushrooms);
+    h.interact(0, pos, slot);
+    h.pump(2);
+    assert_eq!(h.pit(pos).1.unwrap().stack.count, 4);
+    assert_eq!(h.player(0).inventory.offhand.unwrap().count, 2);
+    assert_eq!(h.player(0).inventory.hotbar[0], Some(main));
+}
+
+/// Neither stale indices nor an empty off-hand can act on another hand's behalf.
+#[test]
+fn forged_hand_is_rejected() {
+    let (mut h, pos) = Harness::pit_scene(false, 1., true);
+    let before = h.pit(pos);
+    let log = h.in_hand(0, "base:log-oak", 1);
+    h.player(0).inventory.hotbar[1] = Some(log);
+    let drill = h.in_hand(0, "base:bow-drill", 1);
+    h.player(0).inventory.hotbar[2] = Some(drill);
+    let inventory = h.player(0).inventory.clone();
+    for slot in [Hotbar(1), Hotbar(u8::MAX), Offhand] {
+        h.interact(0, pos, slot);
+    }
+    for slot in [Hotbar(2), Hotbar(u8::MAX)] {
+        h.send(
+            0,
+            HoldUse(Some(Hold {
+                slot,
+                target: Some(pos),
+            })),
+        );
+        h.pump(1 + Harness::ticks(FireState::IGNITE_DURATION));
+    }
+    assert_eq!(h.pit(pos), before);
+    assert_eq!(
+        h.layer(pos).get(pos.local()),
+        h.content.blocks.id("base:fire-pit").unwrap()
+    );
+    assert_eq!(h.player(0).inventory, inventory);
+}
+
 /// A whole log must fit, even if the pit has room for another plank.
 #[test]
 fn add_fuel_until_cap() {
     let (mut h, pos) = Harness::pit_scene(false, 10., false);
-    let click = Interact { pos, slot: 0 };
     for (code, hours, count) in [
         ("base:stick", 10., 2),
         ("base:log-oak", 10., 2),
@@ -75,7 +173,7 @@ fn add_fuel_until_cap() {
         ("base:planks", 12., 2),
     ] {
         h.in_hand(0, code, 2);
-        h.send(0, click);
+        h.interact(0, pos, Hotbar(0));
         h.pump(2);
         assert_eq!(h.pit(pos), (hours, None));
         assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, count);
@@ -83,7 +181,7 @@ fn add_fuel_until_cap() {
     assert!(h.layer(pos).dirty);
     let (mut h, pos) = Harness::pit_scene(false, 9., false);
     h.in_hand(0, "base:log-pine", 1);
-    h.send(0, Interact { pos, slot: 0 });
+    h.interact(0, pos, Hotbar(0));
     h.pump(2);
     assert_eq!(h.pit(pos), (12., None));
     assert!(h.player(0).inventory.hotbar[0].is_none());
@@ -96,7 +194,7 @@ fn fuel_cap_applies_per_action() {
         let (mut h, pos) = Harness::shared_pit(hours);
         for player in 0..2 {
             h.in_hand(player, "base:planks", 1);
-            h.send(player, Interact { pos, slot: 0 });
+            h.interact(player, pos, Hotbar(0));
         }
         h.pump(2);
         assert_eq!(h.pit(pos).0.to_bits(), f32::to_bits(final_hours));
@@ -115,13 +213,12 @@ fn light_torch_from_lit_pit() {
     for code in ["base:stick", "base:torch-out"] {
         let (mut h, pos) = Harness::pit_scene(false, 1., false);
         let stack = h.in_hand(0, code, 2);
-        h.send(0, Interact { pos, slot: 0 });
+        h.interact(0, pos, Hotbar(0));
         h.pump(2);
         assert_eq!(h.player(0).inventory.hotbar[0], Some(stack));
         assert!(h.drops().is_empty());
 
         let (mut h, pos) = Harness::pit_scene(true, 1., false);
-        let click = Interact { pos, slot: 0 };
         let torch = ItemStack::fresh(
             h.content.items.id("base:torch").unwrap(),
             1,
@@ -129,7 +226,7 @@ fn light_torch_from_lit_pit() {
         )
         .unwrap();
         h.in_hand(0, code, 2);
-        h.send(0, click);
+        h.interact(0, pos, Hotbar(0));
         h.pump(2);
         assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 1);
         assert_eq!(h.player(0).inventory.hotbar[1], Some(torch));
@@ -139,7 +236,7 @@ fn light_torch_from_lit_pit() {
         h.player(0).inventory.hotbar.fill(Some(filler));
         h.player(0).inventory.backpack.fill(Some(filler));
         h.in_hand(0, code, 2);
-        h.send(0, click);
+        h.interact(0, pos, Hotbar(0));
         h.pump(2);
         assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 1);
         assert_eq!(h.drops().len(), 1);
@@ -152,33 +249,62 @@ fn light_torch_from_lit_pit() {
 #[test]
 fn rack_put_and_take() {
     let (mut h, pos) = Harness::pit_scene(false, 1., false);
-    let click = Interact { pos, slot: 0 };
     h.in_hand(0, "base:bolete", 6);
-    h.send(0, click);
-    h.send(0, click);
+    h.interact(0, pos, Hotbar(0));
+    h.interact(0, pos, Hotbar(0));
     h.pump(2);
     let batch = h.pit(pos).1.unwrap();
     assert_eq!(batch.stack.count, 4);
     assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 2);
     h.player(0).inventory.hotbar[0] = None;
-    h.send(0, click);
+    h.interact(0, pos, Hotbar(0));
     h.pump(2);
     assert_eq!(h.pit(pos).1, None);
     assert_eq!(h.player(0).inventory.hotbar[0], Some(batch.stack));
 
     let (mut h, pos) = Harness::pit_scene(false, 1., true);
-    let click = Interact { pos, slot: 0 };
     let roasted = h.in_hand(0, "base:roasted-bolete", 1);
-    h.send(0, click);
+    h.interact(0, pos, Hotbar(0));
     h.pump(2);
     assert_eq!(h.player(0).inventory.hotbar[0], Some(roasted));
     assert_eq!(h.pit(pos).1.unwrap().stack.count, 3);
     h.in_hand(0, "base:bolete", 1);
-    h.send(0, click);
+    h.interact(0, pos, Hotbar(0));
     h.pump(2);
     let batch = h.pit(pos).1.unwrap();
     assert_eq!((batch.stack.count, batch.stack.spoil), (4, Some(12)));
     assert!(h.player(0).inventory.hotbar[0].is_none());
+}
+
+/// A stale empty-hand click needs its own correction even without a simultaneous swap.
+#[test]
+fn stale_rack_click_corrects_the_hand_and_accepts_aged_food() {
+    let (mut h, pos) = Harness::pit_scene(false, 1., false);
+    let slot = Hotbar(0);
+    let mut food = h.in_hand(0, "base:bolete", 2);
+    let replies = h.received::<InventorySnapshot>(0).len();
+    h.send(
+        0,
+        Interact {
+            pos,
+            slot,
+            expected_item: None,
+        },
+    );
+    h.pump(2);
+    assert_eq!(h.pit(pos), (1., None));
+    let snapshots = h.received::<InventorySnapshot>(0);
+    assert_eq!(snapshots.len(), replies + 1);
+    assert_eq!(snapshots[replies].inventory.hotbar[0], Some(food));
+
+    // A pickup and a spoilage tick after this click must not invalidate the same item.
+    h.interact(0, pos, slot);
+    food.count = 3;
+    food.spoil = Some(17);
+    h.player(0).inventory.hotbar[0] = Some(food);
+    h.pump(2);
+    assert_eq!(h.pit(pos).1.unwrap().stack, food);
+    assert_eq!(h.player(0).inventory.hotbar[0], None);
 }
 
 /// Immediate mutation must prevent duplicate payouts across sessions.
@@ -187,7 +313,7 @@ fn two_players_take_rack_once() {
     let (mut h, pos) = Harness::shared_pit(1.);
     let stack = h.pit(pos).1.unwrap().stack;
     for player in 0..2 {
-        h.send(player, Interact { pos, slot: 0 });
+        h.interact(player, pos, Hotbar(0));
     }
     h.pump(2);
     assert!(h.pit(pos).1.is_none());
@@ -344,7 +470,7 @@ fn support_blocks_reject_fluid_and_partial_tops() {
                 BlockPos(pos.0 - IVec3::Y),
                 h.content.blocks.id(floor).unwrap(),
             );
-            h.send(0, PlaceBlock { pos, slot: 0 });
+            h.place(0, pos, Hotbar(0));
             h.pump(2);
             assert_eq!(
                 h.layer(pos).get(pos.local()),
@@ -362,14 +488,14 @@ fn interact_rejects_unselected_and_invalid_slots() {
     let (mut h, pos) = Harness::pit_scene(false, 1., true);
     let pit = h.pit(pos);
     let plank = h.in_hand(0, "base:planks", 1);
-    for slot in [1, u8::MAX] {
-        h.send(0, Interact { pos, slot });
+    for slot in [Hotbar(1), Hotbar(u8::MAX)] {
+        h.interact(0, pos, slot);
     }
     h.pump(2);
     assert_eq!(h.pit(pos), pit);
     assert_eq!(h.player(0).inventory.hotbar[0], Some(plank));
     h.player(0).inventory.selected = 1;
-    h.send(0, Interact { pos, slot: 0 });
+    h.interact(0, pos, Hotbar(0));
     h.pump(2);
     assert_eq!(h.pit(pos), pit);
     assert_eq!(h.player(0).inventory.hotbar[0], Some(plank));
@@ -384,7 +510,7 @@ fn simultaneous_ignitions_spend_one_use() {
         h.send(
             i,
             HoldUse(Some(Hold {
-                slot: 0,
+                slot: Hotbar(0),
                 target: Some(pos),
             })),
         );

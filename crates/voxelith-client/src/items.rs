@@ -2,16 +2,19 @@
 use std::{collections::HashMap, f32::consts::TAU};
 
 use crate::session::SessionResources;
-use bevy::{math::DVec3, prelude::*};
-use voxelith_core::{BlockPos, Content, ItemId, RenderLayer};
+use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
+use voxelith_core::{
+    BlockPos, BlockShape, Content, ItemGrip, ItemId, RenderLayer,
+};
 use voxelith_mesh::{
     ChunkMeshData, ChunkMeshes, ColumnTints, PackedTint, UvRect,
 };
 use voxelith_protocol::{DroppedItem, FirePit, ItemPosition};
 
 use crate::{
-    ClientLight, ClientSet, ClientState,
+    ClientLight, ClientSet, ClientState, WorldCamera,
     atlas::{AtlasLayout, BlockTables},
+    avatar::{Hand, Side},
     render::{RenderOrigin, Terrain},
 };
 
@@ -28,7 +31,7 @@ impl Plugin for ItemPlugin {
             .add_observer(PitIndex::remove)
             .add_systems(
                 Update,
-                (RackItem::sync, ItemVisuals::attach, ItemVisuals::animate)
+                (RackItem::sync, ItemRenderer::attach, ItemVisuals::animate)
                     .chain()
                     .after(ClientSet::Present)
                     .run_if(in_state(ClientState::Playing)),
@@ -41,12 +44,20 @@ impl Plugin for ItemPlugin {
 pub(crate) struct ItemVisuals {
     shapes: HashMap<ItemId, ItemShape>,
     rack_offset: DVec3,
-    meshes: HashMap<(ItemId, u8), ItemLayers<Handle<Mesh>>>,
+    // Left-handed geometry needs its own winding, but both views share each upload.
+    meshes: HashMap<(ItemId, u8, Side), ItemLayers<Handle<Mesh>>>,
+}
+
+/// Keep attachment coordinates in the same units as the cached quarter-scale mesh.
+struct ItemShape {
+    geometry: ItemGeometry,
+    grip: ItemGrip,
+    anchor: Vec3,
 }
 
 // Most negotiated items are models, so keep them inline in the per-session table.
 #[expect(clippy::large_enum_variant, reason = "avoid boxing every block model")]
-enum ItemShape {
+enum ItemGeometry {
     Model(ChunkMeshes),
     Sprite(UvRect),
 }
@@ -164,16 +175,35 @@ impl ItemVisuals {
             .items
             .iter()
             .map(|(id, def)| {
-                // The same model or sprite choice drives icons, pickups and racks.
-                let shape = match def.model_block(&content.blocks) {
-                    Some(block) => ItemShape::Model(ChunkMeshes::of_block(
-                        block,
-                        &tables.blocks,
-                        &tints,
-                    )),
-                    None => ItemShape::Sprite(atlas.uv(&def.texture)),
+                // A flat UI override must never replace a world model, including the torch.
+                let (geometry, shape) = if let Some(model) = &def.model {
+                    let mesh =
+                        ChunkMeshes::of_item(model, |t| atlas.uv(t.path()));
+                    (ItemGeometry::Model(mesh), Some(&model.shape))
+                } else if let Some(block) = def.block {
+                    let mesh =
+                        ChunkMeshes::of_block(block, &tables.blocks, &tints);
+                    let def = content
+                        .blocks
+                        .def(block)
+                        .expect("registered block item");
+                    (ItemGeometry::Model(mesh), Some(&def.shape))
+                } else {
+                    (ItemGeometry::Sprite(atlas.uv(&def.texture)), None)
                 };
-                (id, shape)
+                // Scaling a palm item must leave its bottom in contact with the hand.
+                let anchor = match def.grip {
+                    ItemGrip::Palm => Vec3::NEG_Y * ItemShape::HALF,
+                    ItemGrip::Handle => ItemShape::shaft(shape),
+                };
+                (
+                    id,
+                    ItemShape {
+                        geometry,
+                        grip: def.grip,
+                        anchor,
+                    },
+                )
             })
             .collect();
         // Compute the fixed rack anchor once from the negotiated pit geometry.
@@ -195,75 +225,18 @@ impl ItemVisuals {
         }
     }
 
-    /// Resample stationary items when a roof changes or a column finishes lighting.
-    fn attach(
-        mut commands: Commands<'_, '_>,
-        mut visuals: ResMut<'_, Self>,
-        mut meshes: ResMut<'_, Assets<Mesh>>,
-        terrain: Res<'_, Terrain>,
-        light: Res<'_, ClientLight>,
-        items: Query<
-            '_,
-            '_,
-            (Entity, ItemSource, &ItemPosition, Option<&ItemMesh>),
-        >,
-    ) {
-        let Self {
-            shapes,
-            meshes: cache,
-            ..
-        } = &mut *visuals;
-        for (entity, (drop, rack), position, previous) in &items {
-            // Both sources use identical geometry, material and light cache keys.
-            let id = match (drop, rack) {
-                (Some(drop), _) => drop.stack.item,
-                (_, Some(rack)) => rack.0,
-                _ => continue,
-            };
-            let cell = BlockPos(position.0.floor().as_ivec3());
-            // A torch edit can change only the high nibble of a stationary drop.
-            let level = light.sample(cell);
-            if previous.is_some_and(|old| (old.item, old.level) == (id, level))
-            {
-                continue;
-            }
-            let Some(shape) = shapes.get(&id) else {
-                continue;
-            };
-            let handles = cache
-                .entry((id, level))
-                .or_insert_with(|| shape.meshes(level, &mut meshes));
-            // Relighting changes only the handles. An item change can also add or
-            // retire layers, without disturbing any other children of the replica.
-            let mut layers = previous.map(|old| old.layers).unwrap_or_default();
-            for ((layer, handle), slot) in
-                RenderLayer::ALL.into_iter().zip(handles).zip(&mut layers)
-            {
-                if let Some(handle) = handle {
-                    let child = slot.get_or_insert_with(|| {
-                        let mut child = commands.spawn(ChildOf(entity));
-                        terrain.bind(&mut child, layer);
-                        child.id()
-                    });
-                    commands.entity(*child).insert(Mesh3d(handle.clone()));
-                } else if let Some(child) = slot.take() {
-                    commands.entity(child).despawn();
-                }
-            }
-            commands.entity(entity).insert(ItemMesh {
-                item: id,
-                level,
-                layers,
-            });
-        }
-    }
-
     /// Anchor sprites to camera orientation before spinning both shapes about their local Y.
     fn animate(
         time: Res<'_, Time>,
         origin: Res<'_, RenderOrigin>,
         visuals: Res<'_, Self>,
-        camera: Single<'_, '_, &Transform, (With<Camera3d>, Without<ItemMesh>)>,
+        // Only the world camera determines which way a pickup faces.
+        camera: Single<
+            '_,
+            '_,
+            &Transform,
+            (With<WorldCamera>, Without<ItemMesh>),
+        >,
         mut items: Query<
             '_,
             '_,
@@ -280,8 +253,8 @@ impl ItemVisuals {
             let mut next =
                 Transform::from_translation(origin.relative(position.0));
             if matches!(
-                visuals.shapes.get(&key.item),
-                Some(ItemShape::Sprite(_))
+                visuals.shapes.get(&key.item).map(|shape| &shape.geometry),
+                Some(ItemGeometry::Sprite(_))
             ) {
                 next.rotation = camera.rotation;
             }
@@ -294,22 +267,142 @@ impl ItemVisuals {
     }
 }
 
+/// Bind pickups, racks and hand joints through the same per-layer mesh cache.
+#[derive(SystemParam)]
+pub(crate) struct ItemRenderer<'w, 's> {
+    commands: Commands<'w, 's>,
+    visuals: ResMut<'w, ItemVisuals>,
+    pub(crate) meshes: ResMut<'w, Assets<Mesh>>,
+    terrain: Res<'w, Terrain>,
+    attached: Query<'w, 's, &'static ItemMesh>,
+}
+
+impl ItemRenderer<'_, '_> {
+    /// Resample stationary items when a roof changes or a column finishes lighting.
+    fn attach(
+        mut renderer: ItemRenderer<'_, '_>,
+        light: Res<'_, ClientLight>,
+        items: Query<'_, '_, (Entity, ItemSource, &ItemPosition)>,
+    ) {
+        for (entity, (drop, rack), position) in &items {
+            let id = match (drop, rack) {
+                (Some(drop), _) => drop.stack.item,
+                (_, Some(rack)) => rack.0,
+                _ => continue,
+            };
+            let cell = BlockPos(position.0.floor().as_ivec3());
+            // Drop and rack transforms already live on the parent.
+            renderer.display(entity, Some(id), light.sample(cell), None);
+        }
+    }
+
+    /// Replace only the layer children this renderer owns, preserving the joint or replica.
+    pub(crate) fn display(
+        &mut self,
+        entity: Entity,
+        item: Option<ItemId>,
+        level: u8,
+        hand: Option<Hand>,
+    ) {
+        let previous = self.attached.get(entity).ok();
+        let Some(id) = item else {
+            // An empty hand keeps its sleeve but no stale item or light cache key.
+            if let Some(old) = previous {
+                for child in old.layers.into_iter().flatten() {
+                    self.commands.entity(child).despawn();
+                }
+                self.commands.entity(entity).remove::<ItemMesh>();
+            }
+            return;
+        };
+        if previous.is_some_and(|old| (old.item, old.level) == (id, level)) {
+            return;
+        }
+        let ItemVisuals {
+            shapes,
+            meshes: cache,
+            ..
+        } = &mut *self.visuals;
+        let Some(shape) = shapes.get(&id) else { return };
+        // A joint's side and projection stay fixed for the life of its entity.
+        // World items share the unmirrored right-hand geometry.
+        let side = hand.map_or(Side::Right, |hand| hand.side);
+        let first_person = hand.is_some_and(|hand| hand.first_person);
+        let handles = cache
+            .entry((id, level, side))
+            .or_insert_with(|| shape.meshes(level, side, &mut self.meshes));
+        // A relight never changes the grip. Compute it lazily only when a layer needs placement.
+        let relight = previous.is_some_and(|old| old.item == id);
+        let transform = || {
+            hand.map_or(Transform::IDENTITY, |hand| {
+                hand.grip(shape.grip, shape.anchor)
+            })
+        };
+        let mut layers = previous.map(|old| old.layers).unwrap_or_default();
+        for ((layer, handle), slot) in
+            RenderLayer::ALL.into_iter().zip(handles).zip(&mut layers)
+        {
+            if let Some(handle) = handle {
+                let mesh = Mesh3d(handle.clone());
+                if relight && let Some(child) = *slot {
+                    // Re-inserting an equal transform would still dirty Bevy's transform tree.
+                    self.commands.entity(child).insert(mesh);
+                    continue;
+                }
+                let child = slot.get_or_insert_with(|| {
+                    let mut child = self.commands.spawn(ChildOf(entity));
+                    // The hand projection and its culling override belong to every mesh.
+                    self.terrain.bind(&mut child, layer, first_person);
+                    child.id()
+                });
+                // Even a reused cutout can change between a sprite and a model.
+                self.commands.entity(*child).insert((mesh, transform()));
+            } else if let Some(child) = slot.take() {
+                self.commands.entity(child).despawn();
+            }
+        }
+        self.commands.entity(entity).insert(ItemMesh {
+            item: id,
+            level,
+            layers,
+        });
+    }
+}
+
 impl ItemShape {
     // Use the same half extent for mesh generation and rack placement.
     const HALF: f32 = 0.125;
+
+    /// Find the shaft at y=3/16 without letting the head pull an asymmetric tool off centre.
+    fn shaft(shape: Option<&BlockShape>) -> Vec3 {
+        const HEIGHT: u8 = 3;
+        // Prefer the longest vertical piece at the grip. A bare sprite uses its centre line.
+        let shaft = shape
+            .into_iter()
+            .flat_map(BlockShape::boxes)
+            .filter(|part| part.min[1] <= HEIGHT && HEIGHT < part.max[1])
+            .max_by_key(|part| part.max[1] - part.min[1]);
+        let (x, z) = shaft.map_or((8., 8.), |part| {
+            let [x, _, z] = part.min;
+            let [u, _, v] = part.max;
+            (f32::from(x + u) * 0.5, f32::from(z + v) * 0.5)
+        });
+        let point = Vec3::new(x, f32::from(HEIGHT), z);
+        (point / 16. - 0.5) * (2. * Self::HALF)
+    }
 
     /// Upload one mesh per occupied layer for this shared item and light level.
     fn meshes(
         &self,
         level: u8,
+        side: Side,
         meshes: &mut Assets<Mesh>,
     ) -> ItemLayers<Handle<Mesh>> {
-        // Each channel replaces the sum of four terrain corner samples.
-        let sky = (level & voxelith_light::ChunkLight::MAX) * 4;
-        let block = (level >> 4) * 4;
+        // Match the sleeve and body lighting without resampling terrain per vertex.
+        let [sky, block] = ChunkMeshData::light_channels(level);
         RenderLayer::ALL.map(|layer| {
-            let data = match self {
-                Self::Model(model) => {
+            let mut data = match &self.geometry {
+                ItemGeometry::Model(model) => {
                     let source = &model[layer];
                     if source.indices.is_empty() {
                         return None;
@@ -337,7 +430,7 @@ impl ItemShape {
                         .indices(source.indices.clone())
                         .build()
                 },
-                Self::Sprite(uv) if layer == RenderLayer::Cutout => {
+                ItemGeometry::Sprite(uv) if layer == RenderLayer::Cutout => {
                     // Keep the original unshaded quad visible from both sides as it spins.
                     let h = Self::HALF;
                     let ([u, v], [s, t]) = (uv.min, uv.max);
@@ -354,8 +447,18 @@ impl ItemShape {
                         .indices(vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0])
                         .build()
                 },
-                Self::Sprite(_) => return None,
+                ItemGeometry::Sprite(_) => return None,
             };
+            if side == Side::Left {
+                // A reflection reverses every triangle. Restore front faces before uploading
+                // so ordinary back-face culling also works for asymmetric left-hand tools.
+                for [x, _, _] in &mut data.positions {
+                    *x = -*x;
+                }
+                for triangle in data.indices.as_chunks_mut::<3>().0 {
+                    triangle.swap(1, 2);
+                }
+            }
             Some(meshes.add(Terrain::mesh(data)))
         })
     }
@@ -398,11 +501,28 @@ mod tests {
             )
         }
 
-        /// Inspect the vertex buffers actually attached to a rendered layer.
-        fn layer_mesh(&self, entity: Entity) -> &Mesh {
+        /// Inspect the same uploaded vertex buffers on dropped and held layers.
+        pub(crate) fn layer_mesh(&self, entity: Entity) -> &Mesh {
             let world = self.0.world();
             let handle = world.get::<Mesh3d>(entity).unwrap();
             world.resource::<Assets<Mesh>>().get(handle).unwrap()
+        }
+
+        /// Opposite windings of one flat sprite cannot supply three independent face axes.
+        pub(crate) fn assert_model_faces(&self, layer: Entity) {
+            let mesh = self.layer_mesh(layer);
+            let points = mesh
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3()
+                .unwrap();
+            let mut axes = Vec3::ZERO;
+            let indices = mesh.indices().unwrap().iter().collect::<Vec<_>>();
+            for &[a, b, c] in indices.as_chunks::<3>().0 {
+                let [a, b, c] = [a, b, c].map(|i| Vec3::from(points[i]));
+                axes = axes.max((b - a).cross(c - a).normalize().abs());
+            }
+            assert!(axes.abs_diff_eq(Vec3::ONE, 1e-5), "{axes:?}");
         }
     }
 
@@ -488,6 +608,20 @@ mod tests {
         let (drop, layers) = session.spawn_drop::<2>("base:glass");
         let world = session.0.world();
         let original = layers.map(|e| world.get::<Mesh3d>(e).unwrap().clone());
+        // An equal Transform reinserted alongside a new mesh still triggers propagation.
+        let ticks = |world: &World| {
+            layers.map(|id| {
+                let entity = world.entity(id);
+                (
+                    entity.get_ref::<Transform>().unwrap().last_changed(),
+                    entity
+                        .get_ref::<MeshMaterial3d<TerrainMaterial>>()
+                        .unwrap()
+                        .last_changed(),
+                )
+            })
+        };
+        let stable = ticks(world);
         let torch = world
             .resource::<ClientContent>()
             .0
@@ -514,9 +648,15 @@ mod tests {
                 &light
             );
         }
+        assert_eq!(ticks(world), stable, "relighting rewrote a layer");
         // Removing the torch must restore both original cached meshes.
         session.0.world_mut().write_message(beside(BlockId::AIR));
         session.0.update();
+        assert_eq!(
+            ticks(session.0.world()),
+            stable,
+            "restoring light rewrote a layer"
+        );
         for (layer, old) in layers.into_iter().zip(original) {
             assert_eq!(session.0.world().get::<Mesh3d>(layer).unwrap(), &old);
         }
@@ -536,53 +676,52 @@ mod tests {
         );
     }
 
-    /// A standalone stick and an overridden torch keep the original double-sided quad.
+    /// A fixture with no item model must still use the original double-sided quad.
     #[test]
-    fn sprite_drops_are_unchanged() {
-        let mut session = Harness::bundled(None);
-        for code in ["base:torch", "base:stick"] {
-            let (drop, [layer]) = session.spawn_drop(code);
-            let world = session.0.world_mut();
-            // The fixture clock is at zero, before any pickup spin is applied.
-            let mut camera =
-                world.query_filtered::<&Transform, With<Camera3d>>();
-            assert_eq!(
-                world.get::<Transform>(drop).unwrap().rotation,
-                camera.single(world).unwrap().rotation
-            );
-            let items = &world.resource::<ClientContent>().0.items;
-            let path = &items.def(items.id(code).unwrap()).unwrap().texture;
-            let uv = world.resource::<crate::ClientAssets>().atlas.uv(path);
-            let ([u, v], [s, t]) = (uv.min, uv.max);
-            let mesh = session.layer_mesh(layer);
-            let h = 0.125;
-            let white = u32::from(PackedTint::WHITE);
-            assert_eq!(
-                mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap(),
-                &Float32x3(vec![
-                    [-h, -h, 0.],
-                    [h, -h, 0.],
-                    [h, h, 0.],
-                    [-h, h, 0.]
-                ])
-            );
-            assert_eq!(
-                mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap(),
-                &Float32x2(vec![[u, t], [s, t], [s, v], [u, v]])
-            );
-            assert_eq!(
-                mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap(),
-                &Uint32(vec![white; 4])
-            );
-            assert_eq!(
-                mesh.attribute(Terrain::LIGHT).unwrap(),
-                &Uint8x4(vec![[60, 0, 100, 0]; 4])
-            );
-            assert_eq!(
-                mesh.indices().unwrap(),
-                &Indices::U32(vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0])
-            );
-        }
+    fn model_free_drop_keeps_both_sprite_faces() {
+        let mut session = Harness::new();
+        let code = "base:stick";
+        let (drop, [layer]) = session.spawn_drop(code);
+        let world = session.0.world_mut();
+        // The fixture clock is at zero, before any pickup spin is applied.
+        let mut camera =
+            world.query_filtered::<&Transform, With<WorldCamera>>();
+        assert_eq!(
+            world.get::<Transform>(drop).unwrap().rotation,
+            camera.single(world).unwrap().rotation
+        );
+        let items = &world.resource::<ClientContent>().0.items;
+        let path = &items.def(items.id(code).unwrap()).unwrap().texture;
+        let uv = world.resource::<crate::ClientAssets>().atlas.uv(path);
+        let ([u, v], [s, t]) = (uv.min, uv.max);
+        let mesh = session.layer_mesh(layer);
+        let h = 0.125;
+        let white = u32::from(PackedTint::WHITE);
+        assert_eq!(
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap(),
+            &Float32x3(vec![
+                [-h, -h, 0.],
+                [h, -h, 0.],
+                [h, h, 0.],
+                [-h, h, 0.]
+            ])
+        );
+        assert_eq!(
+            mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap(),
+            &Float32x2(vec![[u, t], [s, t], [s, v], [u, v]])
+        );
+        assert_eq!(
+            mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap(),
+            &Uint32(vec![white; 4])
+        );
+        assert_eq!(
+            mesh.attribute(Terrain::LIGHT).unwrap(),
+            &Uint8x4(vec![[60, 0, 100, 0]; 4])
+        );
+        assert_eq!(
+            mesh.indices().unwrap(),
+            &Indices::U32(vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0])
+        );
     }
 
     /// A water drop must retain the full animation strip, unlike a baked icon.
@@ -599,27 +738,37 @@ mod tests {
         assert!(light.iter().all(|v| v[3] == 32));
     }
 
-    /// Sprite overrides also apply to pickups, while planks keep their six model faces.
+    /// Sprite overrides apply only in the UI, and tools and food have their own geometry.
     #[test]
-    fn fire_drops_use_sprites_and_planks_keep_model_faces() {
+    fn drops_use_three_dimensional_models() {
+        let mut session = Harness::bundled(None);
+        for code in [
+            "base:torch",
+            "base:torch-out",
+            "base:fire-pit",
+            "base:stone-axe",
+            "base:stick",
+            "base:bolete",
+        ] {
+            let (_, [layer]) = session.spawn_drop(code);
+            session.assert_model_faces(layer);
+        }
+    }
+
+    /// Planks keep the original six full tiles when standalone artwork is packed.
+    #[test]
+    fn planks_keep_model_faces() {
         let session = Harness::bundled(None);
         let world = session.0.world();
         let content = &world.resource::<ClientContent>().0;
         let visuals = world.resource::<ItemVisuals>();
         let layout = &world.resource::<crate::ClientAssets>().atlas;
-        for code in ["base:torch", "base:torch-out", "base:fire-pit"] {
-            let id = content.items.id(code).unwrap();
-            let uv = layout.uv(&content.items.def(id).unwrap().texture);
-            assert!(
-                matches!(visuals.shapes[&id], ItemShape::Sprite(rect) if rect == uv),
-                "{code}"
-            );
-        }
         let planks = content.items.id("base:planks").unwrap();
         let def = content.items.def(planks).unwrap();
         let face = layout.uv(&def.texture);
         // Every model face must still use the complete, untinted planks tile.
-        let ItemShape::Model(model) = &visuals.shapes[&planks] else {
+        let ItemGeometry::Model(model) = &visuals.shapes[&planks].geometry
+        else {
             panic!("expected a planks model");
         };
         let planks_mesh = &model[RenderLayer::Opaque];
@@ -689,6 +838,8 @@ mod tests {
         assert_eq!(key.level, world.resource::<ClientLight>().sample(pos));
         assert_eq!(key.level >> 4, 15);
         assert_eq!(transform.translation, Vec3::new(3.25, 4.5625, 5.75));
+        // The same three-dimensional mushroom rests on the logs before and after cooking.
+        session.assert_model_faces(world.get::<Children>(entity).unwrap()[0]);
         let original = *transform;
         session.0.insert_resource(
             bevy::time::TimeUpdateStrategy::ManualDuration(
@@ -701,6 +852,9 @@ mod tests {
         let (same, key, transform) = items.single(session.0.world()).unwrap();
         assert_eq!(same, entity);
         assert_eq!(key.item, cooked.item);
+        session.assert_model_faces(
+            session.0.world().get::<Children>(same).unwrap()[0],
+        );
         assert_eq!(*transform, original);
         session.0.world_mut().get_mut::<FirePit>(pit).unwrap().rack = None;
         session.0.update();

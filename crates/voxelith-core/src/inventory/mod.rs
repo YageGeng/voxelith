@@ -24,6 +24,20 @@ pub struct ItemStack {
     pub spoil: Option<u32>,
 }
 
+/// Capture the exact hand at the time of an action, even if selection changes in transit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HeldSlot {
+    Hotbar(u8),
+    Offhand,
+}
+
+/// A bite follows an item type, while an ignition binds a specific drill and target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UseAction {
+    Eat(ItemId),
+    Ignite { pos: BlockPos, drill: ItemStack },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SlotRef {
     Hotbar(u8),
@@ -32,6 +46,18 @@ pub enum SlotRef {
     CraftOutput,
     /// A cell of the chest this player has open.
     Chest(u8),
+    /// Always accessible, including when a chest covers the crafting grid.
+    Offhand,
+}
+
+impl From<HeldSlot> for SlotRef {
+    /// Route hand swaps through the same checked cells as other menu actions.
+    fn from(hand: HeldSlot) -> Self {
+        match hand {
+            HeldSlot::Hotbar(index) => Self::Hotbar(index),
+            HeldSlot::Offhand => Self::Offhand,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,10 +103,10 @@ pub enum InventoryAction {
         slot: SlotRef,
         steps: i8,
     },
-    /// Exchange a cell with a hotbar slot.
+    /// Number keys and off-hand swaps use the same exchange rules.
     Swap {
         slot: SlotRef,
-        hotbar: u8,
+        with: HeldSlot,
     },
     /// Throw one item or the whole stack straight from a cell.
     Throw {
@@ -184,6 +210,8 @@ pub type SavedInventory = InventoryData<SavedStack>;
 
 /// Output is derived from the grid and never stored in a snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TypedBuilder)]
+// Only the missing Option defaults to None. Neither stack type has a default item.
+#[serde(bound(deserialize = "S: Deserialize<'de>"))]
 pub struct InventoryData<S> {
     #[builder(default)]
     pub hotbar: [Option<S>; 10],
@@ -195,6 +223,10 @@ pub struct InventoryData<S> {
     pub cursor: Option<S>,
     #[builder(default)]
     pub selected: u8,
+    /// Player files from formats 8 through 10 have no off-hand field.
+    #[serde(default)]
+    #[builder(default)]
+    pub offhand: Option<S>,
 }
 
 impl<S> Default for InventoryData<S> {
@@ -216,13 +248,15 @@ impl<S> InventoryData<S> {
             .backpack(self.backpack.map(map))
             .craft(self.craft.map(map))
             .cursor(map(self.cursor))
+            // Save and resolve the off-hand by code just like the selected stack.
+            .offhand(map(self.offhand))
             .selected(self.selected)
             .build()
     }
 }
 
 impl From<(&Inventory, &Content)> for SavedInventory {
-    /// Translate all four storage areas before the player snapshot leaves the session.
+    /// Translate all storage areas before the player snapshot leaves the session.
     fn from((inventory, content): (&Inventory, &Content)) -> Self {
         inventory
             .clone()
@@ -379,13 +413,13 @@ impl ItemContext<'_> {
 }
 
 impl Inventory {
-    /// Visit every stored slot, including transient crafting and cursor stacks.
+    /// Age and drop every stack, including the off-hand and transient slots.
     pub fn slots_mut(&mut self) -> impl Iterator<Item = &mut Slot> {
         self.hotbar
             .iter_mut()
             .chain(&mut self.backpack)
             .chain(&mut self.craft)
-            .chain([&mut self.cursor])
+            .chain([&mut self.cursor, &mut self.offhand])
     }
 
     /// Apply a request while no chest is open.
@@ -402,32 +436,65 @@ impl Inventory {
         .apply(action)
     }
 
-    /// Insert a pickup into player storage, returning only the unplaced portion.
+    /// Pickups may fill or merge into storage, never the explicitly equipped off-hand.
     pub fn insert(&mut self, stack: ItemStack, ctx: &ItemContext<'_>) -> Slot {
         ctx.store(stack, [&mut self.hotbar, &mut self.backpack])
     }
 
-    /// Read the held stack even when a loaded selection is out of range.
-    pub fn selected_stack(&self) -> Option<&ItemStack> {
-        self.hotbar.get(usize::from(self.selected))?.as_ref()
+    /// Capture the selected cell without changing the identity of earlier requests.
+    pub fn main_hand(&self) -> HeldSlot {
+        HeldSlot::Hotbar(self.selected)
     }
 
-    /// Pay for one placement after the server validates the block item.
-    pub fn consume_selected(&mut self, ctx: &ItemContext<'_>) -> bool {
-        // Placement alone is free in creative mode.
-        ctx.mode == GameMode::Creative || self.take_selected().is_some()
+    /// Only the current hotbar selection and the off-hand may interact or start a hold.
+    pub fn wields(&self, slot: HeldSlot) -> bool {
+        match slot {
+            HeldSlot::Hotbar(i) => {
+                i == self.selected && usize::from(i) < self.hotbar.len()
+            },
+            HeldSlot::Offhand => true,
+        }
     }
 
-    /// Remove one held item even in creative mode and preserve its current freshness.
-    pub fn take_selected(&mut self) -> Slot {
-        self.hotbar
-            .get_mut(usize::from(self.selected))
-            .and_then(|slot| ItemStack::take(slot, 1))
+    /// Keep prediction and server timing bound to the same wielded item after each edit.
+    pub fn still_holds(&self, slot: HeldSlot, action: UseAction) -> bool {
+        self.wields(slot)
+            && self.held(slot).is_some_and(|stack| match action {
+                // Pickups and spoilage can change the count and age between bites.
+                UseAction::Eat(item) => stack.item == item && stack.count > 0,
+                UseAction::Ignite { drill, .. } => *stack == drill,
+            })
     }
 
-    /// Spend one use on the selected stack; the caller checks BlockDef::wears first.
-    pub fn damage_selected(&mut self) {
-        if let Some(slot) = self.hotbar.get_mut(usize::from(self.selected)) {
+    /// Read a named hand without redirecting delayed placements to the new selection.
+    pub fn held(&self, slot: HeldSlot) -> Option<&ItemStack> {
+        match slot {
+            HeldSlot::Hotbar(i) => self.hotbar.get(usize::from(i))?.as_ref(),
+            HeldSlot::Offhand => self.offhand.as_ref(),
+        }
+    }
+
+    /// Distinguish invalid hotbar indices from valid empty cells for all hand mutations.
+    fn held_cell_mut(&mut self, slot: HeldSlot) -> Option<&mut Slot> {
+        match slot {
+            HeldSlot::Hotbar(i) => self.hotbar.get_mut(usize::from(i)),
+            HeldSlot::Offhand => Some(&mut self.offhand),
+        }
+    }
+
+    /// Remove one item from the requested hand while preserving its freshness.
+    pub fn take_held(&mut self, slot: HeldSlot) -> Slot {
+        self.take_held_count(slot, 1)
+    }
+
+    /// Charge a whole rack transfer to one hand using the usual stack split rules.
+    pub fn take_held_count(&mut self, slot: HeldSlot, count: u16) -> Slot {
+        ItemStack::take(self.held_cell_mut(slot)?, count)
+    }
+
+    /// Apply wear to the tool that performed the action and remove it when broken.
+    pub fn damage_held(&mut self, slot: HeldSlot) {
+        if let Some(slot) = self.held_cell_mut(slot) {
             slot.take_if(ItemStack::damage);
         }
     }

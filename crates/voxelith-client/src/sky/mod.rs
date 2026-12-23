@@ -14,7 +14,7 @@ use bevy::{
 };
 
 use crate::{
-    ClientSet, ClientState, Settings,
+    ClientSet, ClientState, Settings, WorldCamera,
     climate::{ClientClimate, ClimateView, LocalWeather},
     player::Motion,
 };
@@ -114,7 +114,8 @@ impl Plugin for SkyViewPlugin {
                     SkyEye::apply.pipe(SkyMaterial::update),
                 )
                     .chain()
-                    .after(Motion::follow)
+                    // Resolve immersion after the camera has cleared nearby terrain.
+                    .after(WorldCamera::follow)
                     .in_set(ClientSet::Present)
                     .run_if(in_state(ClientState::Playing)),
             );

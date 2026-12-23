@@ -203,7 +203,7 @@ fn chest_roundtrip_and_replacement() {
     assert!(restored.chests.is_empty());
 }
 
-/// Streaming codes must preserve the version and byte layout of the Vec encoder.
+/// Format 11 adds a player field without changing any format-10 chunk bytes.
 #[test]
 fn format_10_plant_bytes_are_stable() {
     let dir = Fixtures::plants();
@@ -219,7 +219,7 @@ fn format_10_plant_bytes_are_stable() {
             },
         );
     }
-    assert_eq!(Chunk::SAVE_FORMAT, 10);
+    assert_eq!(Chunk::SAVE_FORMAT, 11);
     assert_eq!(chunk.to_saved_bytes(&content), Fixtures::FORMAT_10);
 }
 

@@ -9,6 +9,7 @@ use bytemuck::{Pod, Zeroable};
 use typed_builder::TypedBuilder;
 
 use super::{SkyView, celestial::Celestial, fog::FogRange};
+use crate::WorldCamera;
 
 struct SunriseGlow {
     color: Vec3,
@@ -116,12 +117,13 @@ impl SkyMaterial {
     /// Use the fog decision directly so the shader needs no camera falloff conversion.
     pub(super) fn update(
         In((horizon, range)): In<(Vec3, FogRange)>,
-        camera: Single<'_, '_, &Transform, With<Camera3d>>,
+        // A separate overlay view must not shift the atmospheric dome.
+        camera: Single<'_, '_, &Transform, With<WorldCamera>>,
         mut dome: Single<
             '_,
             '_,
             &mut Transform,
-            (With<MeshMaterial3d<Self>>, Without<Camera3d>),
+            (With<MeshMaterial3d<Self>>, Without<WorldCamera>),
         >,
         (atmosphere, mut buffers): (
             Res<'_, Atmosphere>,

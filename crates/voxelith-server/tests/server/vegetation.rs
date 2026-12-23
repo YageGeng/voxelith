@@ -6,7 +6,7 @@ use voxelith_core::{
 };
 use voxelith_protocol::{
     BlockBatch, BlockChanged, ChunkData, DroppedItem, MiningTarget,
-    PROTOCOL_VERSION, Pause, PlaceBlock, TerrainEvent, TimeSync,
+    PROTOCOL_VERSION, Pause, TerrainEvent, TimeSync,
 };
 use voxelith_server::{ChunkMap, ServerConfig, WorldClock, WorldSave};
 
@@ -220,8 +220,9 @@ fn placing_block_replaces_plant() {
     let pos = h.plot();
     let planks = h.content.blocks.id("base:planks").unwrap();
     h.plant(pos, "base:grass-tall");
-    h.equip(0, planks);
-    h.send(0, PlaceBlock { pos, slot: 0 });
+    // Name the equipped hand explicitly when replacing the plant.
+    let slot = h.equip(0, planks);
+    h.place(0, pos, slot);
     h.pump(2);
     assert_eq!(h.layer(pos).get(pos.local()), planks);
 }
@@ -233,14 +234,8 @@ fn replacing_lower_with_planks_removes_only_upper() {
     let lower = h.plot();
     let upper = h.double_grass(lower);
     let planks = h.content.blocks.id("base:planks").unwrap();
-    h.equip(0, planks);
-    h.send(
-        0,
-        PlaceBlock {
-            pos: lower,
-            slot: 0,
-        },
-    );
+    let slot = h.equip(0, planks);
+    h.place(0, lower, slot);
     h.pump(2);
     assert_eq!(h.layer(lower).get(lower.local()), planks);
     assert_eq!(h.layer(upper).get(upper.local()), BlockId::AIR);
@@ -418,12 +413,12 @@ fn replacing_snow_during_save_does_not_resurrect_grass() {
     let marker = BlockPos(TestWorld::SHORE.origin().0 + CHUNK_SIZE * IVec3::Y);
     assert!(ChunkMap::set_block(h.server.world_mut(), marker, planks));
     h.server.world_mut().resource_mut::<ServerConfig>().pausable = true;
-    h.equip(0, snow);
+    let slot = h.equip(0, snow);
     h.send(0, Pause(true));
     h.pump(1);
     // Send the replacement on the resume tick, before the first writer poll.
     h.send(0, Pause(false));
-    h.send(0, PlaceBlock { pos, slot: 0 });
+    h.place(0, pos, slot);
     h.pump(1);
     assert!(h.received::<TimeSync>(0).last().unwrap().paused);
     assert!(h.layer(marker).dirty);

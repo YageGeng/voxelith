@@ -95,8 +95,8 @@ fn client_message_reaches_server() {
         .resource_mut::<Messages<FromClient<Hello>>>();
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
-    // The greeting now selects the terrain format that carries buried plants.
-    assert_eq!(hello.protocol_version, 11);
+    // Hand-aware requests and snapshots require both endpoints to speak v12.
+    assert_eq!(hello.protocol_version, 12);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -104,15 +104,28 @@ fn client_message_reaches_server() {
 /// Keep start and cancellation ordered and carry prediction metadata across channels.
 #[test]
 fn ordered_mining_and_inventory_metadata_round_trip() {
-    use voxelith_core::{BlockPos, InventoryAction};
+    use voxelith_core::{BlockPos, HeldSlot, InventoryAction};
     let (mut server, mut client, entity) = Harness::pair();
     let pos = BlockPos(IVec3::Y);
     let targets = [MiningTarget(Some(pos)), MiningTarget(None)];
     for target in targets {
         client.world_mut().write_message(target);
     }
-    let place = PlaceBlock { pos, slot: 7 };
+    // Preserve item identity across independent placement and interaction channels.
+    let place = PlaceBlock {
+        pos,
+        slot: HeldSlot::Hotbar(7),
+        expected_item: Some(voxelith_core::ItemId(42)),
+    };
     client.world_mut().write_message(place);
+    let clicks = [None, place.expected_item].map(|expected_item| Interact {
+        pos,
+        slot: HeldSlot::Offhand,
+        expected_item,
+    });
+    for click in clicks {
+        client.world_mut().write_message(click);
+    }
     let request = InventoryRequest {
         seq: 42,
         action: InventoryAction::Select(3),
@@ -129,6 +142,14 @@ fn ordered_mining_and_inventory_metadata_round_trip() {
         .map(|event| event.message)
         .collect();
     assert_eq!(received, targets);
+    assert_eq!(
+        world
+            .resource_mut::<Messages<FromClient<Interact>>>()
+            .drain()
+            .map(|event| event.message)
+            .collect::<Vec<_>>(),
+        clicks
+    );
     // Placement must keep its original slot even with a later selection in the same tick.
     assert_eq!(
         world

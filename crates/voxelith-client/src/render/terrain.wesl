@@ -6,7 +6,7 @@ import bevy_pbr::render::{
     pbr_bindings::{base_color_sampler, base_color_texture, material},
     pbr_functions::alpha_discard,
 };
-import super::lightmap::shade;
+import super::lightmap::{shade, with_held_light};
 import super::super::sky::atmosphere::{dome, sky_color};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(101)
@@ -31,6 +31,14 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) position: vec3<f3
     let transform = mesh_functions::get_world_from_local(instance);
     out.world_position = mesh_functions::mesh_position_local_to_world(transform, vec4(position, 1.0));
     out.position = position_world_to_clip(out.world_position.xyz);
+    @if(FIRST_PERSON_HAND) {
+        // Preserve a 70 degree vertical field of view and the window aspect ratio.
+        let scale = (1.0 / tan(radians(35.0))) / view.clip_from_view[1][1];
+        out.position.x *= scale;
+        out.position.y *= scale;
+        // Reserve the nearest tenth of reverse-Z for hands, retaining their own depth order.
+        out.position.z = 0.9 * out.position.w + 0.1 * out.position.z;
+    }
     out.uv = uv;
     // Restore quarter-level sums and shade percentages before interpolation.
     out.light = vec3<f32>(light.xyz) / vec3(4.0, 4.0, 100.0);
@@ -62,7 +70,9 @@ fn fragment(in: TerrainVaryings) -> FragmentOutput {
     }
     @else {
         let color = alpha_discard(material.flags, material.alpha_cutoff, texel);
-        var shaded = shade(color, in.light);
+        // Use the same render space for chunks, travellers and projected hands.
+        let lighting = with_held_light(in.light, in.world_position.xyz);
+        var shaded = shade(color, lighting);
         // Discard masked texels before computing distance and skip the gradient up close.
         let offset = in.world_position.xyz - view.world_position.xyz;
         let radius = length(offset);

@@ -7,7 +7,7 @@ use voxelith_core::{
 };
 use voxelith_protocol::{
     BlockBatch, BlockChanged, ChunkData, MiningTarget, PROTOCOL_VERSION,
-    PlaceBlock, PlayerPose,
+    PlayerPose,
 };
 use voxelith_server::{ChunkMap, PlayerSave, WorldSave};
 
@@ -176,8 +176,9 @@ impl Harness {
         let pos = TestWorld::SHORE.block(index);
         // Both v5 operations must reach the original overlay edit path.
         if let Some(block) = place {
-            self.equip(0, block);
-            self.send(0, PlaceBlock { pos, slot: 0 });
+            // Keep the placement bound to its fixture across seasonal changes.
+            let slot = self.equip(0, block);
+            self.place(0, pos, slot);
         } else {
             self.send(0, MiningTarget(Some(pos)));
         }

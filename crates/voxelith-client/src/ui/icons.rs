@@ -179,7 +179,7 @@ mod tests {
                 item.code
             );
             // Classify by the negotiated definition, independently of the crop lookup.
-            let (image, rect) = if item.model_block(&content.blocks).is_some() {
+            let (image, rect) = if item.icon_block(&content.blocks).is_some() {
                 assets.icons.tile(&item.code).unwrap()
             } else {
                 // Include every standalone item and sprite override in the crop check.

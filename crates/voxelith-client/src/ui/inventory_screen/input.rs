@@ -7,7 +7,7 @@ use bevy::{
     ui_widgets::Scrollbar,
 };
 use voxelith_core::{
-    BlockPos, ClickButton, GameMode, InventoryAction, SlotRef,
+    BlockPos, ClickButton, GameMode, HeldSlot, InventoryAction, SlotRef,
 };
 
 use super::{
@@ -283,7 +283,18 @@ impl ScreenInput<'_, '_> {
         let Some(slot) = slot else { return false };
         let steps = i8::try_from(notches).unwrap_or(i8::MAX);
         let request = match action {
-            Action::Hotbar(hotbar) => InventoryAction::Swap { slot, hotbar },
+            // Number keys keep targeting their specific hotbar slot.
+            Action::Hotbar(hotbar) => InventoryAction::Swap {
+                slot,
+                with: HeldSlot::Hotbar(hotbar),
+            },
+            // Enforce the empty cursor even when a remap omits the carrying condition.
+            Action::SwapOffhand if !facts.has(Fact::Carrying) => {
+                InventoryAction::Swap {
+                    slot,
+                    with: HeldSlot::Offhand,
+                }
+            },
             Action::Drop => InventoryAction::Throw { slot, all: false },
             Action::DropStack => InventoryAction::Throw { slot, all: true },
             // The crafting output has nothing to push or pull one by one.

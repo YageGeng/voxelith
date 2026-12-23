@@ -2,10 +2,8 @@ use crate::session::SessionResources;
 use bevy::{
     ecs::system::SystemParam,
     input::mouse::AccumulatedMouseMotion,
-    light::cluster::ClusterConfig,
     math::{DQuat, DVec3},
     prelude::*,
-    render::view::{DebandDither, Tonemapping},
     window::{CursorGrabMode, CursorOptions},
 };
 use typed_builder::TypedBuilder;
@@ -16,22 +14,30 @@ use crate::{
     ClientState, Settings,
     chunks::TerrainQuery,
     input::{Action, Input},
-    render::RenderOrigin,
+    view::{Perspective, WorldCamera},
     vitals::LocalVitals,
 };
 
 pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
-    /// Sample once per frame and follow the last fixed step before targeting.
+    /// Sample once per frame and present the interpolated pose after targeting.
     fn build(&self, app: &mut App) {
         // The server uses this cadence to account for batched movement.
         app.session_resource::<MoveInput>()
-            .session_cleanup::<LastSent>()
+            // Perspective belongs to a single world.
+            .session_resource::<Perspective>()
+            // Each session must send its first pose even when the spawn is unchanged.
+            .session_resource::<LastSent>()
             .session_cleanup::<Motion>()
             .insert_resource(Time::<Fixed>::from_hz(PlayerPose::MOVEMENT_HZ))
-            // Session entry resets sampled controls before fixed prediction.
-            .add_systems(OnEnter(ClientState::Playing), Motion::spawn)
+            .add_systems(OnEnter(ClientState::Playing), WorldCamera::spawn)
+            .add_systems(
+                Update,
+                Perspective::toggle
+                    .in_set(crate::ClientSet::Input)
+                    .run_if(in_state(ClientState::Playing)),
+            )
             .add_systems(
                 RunFixedMainLoop,
                 // Read this frame's replicas before sampling or running any fixed ticks.
@@ -50,7 +56,7 @@ impl Plugin for PlayerPlugin {
             )
             .add_systems(
                 Update,
-                Motion::follow
+                WorldCamera::follow
                     // Follow the origin established during mirroring.
                     .in_set(crate::ClientSet::Present)
                     .run_if(in_state(ClientState::Playing)),
@@ -91,7 +97,7 @@ struct Controls<'w, 's> {
 }
 
 /// Local simulation is independent of the server's replicated pose.
-/// Expose the absolute pose while keeping camera systems owned by PlayerPlugin.
+/// The camera and avatar share interpolation without changing the authoritative eye.
 #[derive(Resource, TypedBuilder)]
 #[builder(builder_method(vis = ""), builder_type(vis = ""))]
 pub struct Motion {
@@ -103,6 +109,9 @@ pub struct Motion {
     vertical_speed: f64,
     #[builder(default)]
     flying: bool,
+    // Retain the actual downward contact, including successful automatic steps.
+    #[builder(default)]
+    pub(crate) grounded: bool,
 }
 
 impl From<PlayerPose> for Motion {
@@ -237,6 +246,8 @@ impl Motion {
         };
         let (feet, vertical_hit) =
             step.unwrap_or((self.pose.position + slide, blocked.y));
+        // A ceiling contact also resets vertical speed but cannot start a walking pose.
+        self.grounded = !self.flying && vertical_hit && delta.y < 0.;
         self.pose.position = feet;
         if vertical_hit {
             self.vertical_speed = 0.;
@@ -320,11 +331,18 @@ impl Motion {
             motion.previous = None;
             motion.pose.position = correction.position;
             motion.vertical_speed = 0.;
+            motion.grounded = false;
+        }
+        // Pausing skips simulation, but the fixed clock's overstep still wraps.
+        // Retire the last step once so the camera, avatar and held light stay still.
+        let paused = paused.is_some_and(|p| p.0);
+        if paused && motion.previous.is_some() {
+            motion.previous = None;
         }
         // Input sampling precedes Update, where the inventory releases capture.
         // The death screen releases capture later in Update, after this sample.
         // Still drain corrections during pause without accepting mouse or keyboard input.
-        if paused.is_some_and(|p| p.0)
+        if paused
             || vitals.dead().is_some()
             || actions.just_pressed(Action::ToggleInventory)
             || cursor.grab_mode != CursorGrabMode::Locked
@@ -398,48 +416,14 @@ impl Motion {
             * DQuat::from_rotation_x(f64::from(self.pose.pitch))
     }
 
-    /// Spawn the gameplay camera without post-processing the unlit terrain.
-    pub(crate) fn spawn(
-        mut commands: Commands<'_, '_>,
-        settings: Res<'_, Settings>,
-    ) {
-        // Re-entering play starts a new stream even at the same spawn.
-        commands.insert_resource(LastSent::default());
-        commands.spawn((
-            // Keep this root scoped to its world, including the saving screen.
-            DespawnOnExit(crate::AppState::Session),
-            Camera3d::default(),
-            // The sky plugin updates this camera's air or water range each frame.
-            DistanceFog::default(),
-            // Use the saved vertical field of view even if settings predate this camera.
-            Projection::Perspective(PerspectiveProjection {
-                fov: settings.fov.to_radians(),
-                ..default()
-            }),
-            // MSAA can shade outside subpixel faces far beyond the atlas gutter.
-            Msaa::Off,
-            // Every material is unlit, so one light cluster covers the view.
-            ClusterConfig::Single,
-            Tonemapping::None,
-            DebandDither::Disabled,
-        ));
-    }
-
-    /// Interpolate translation only, leaving mouse look and picking at the current pose.
-    pub(crate) fn follow(
-        fixed: Res<'_, Time<Fixed>>,
-        motion: Res<'_, Self>,
-        origin: Res<'_, RenderOrigin>,
-        mut camera: Single<'_, '_, &mut Transform, With<Camera3d>>,
-    ) {
-        // Blend in world precision before applying this frame's floating origin.
-        let mut view = motion.pose;
-        if let Some(previous) = motion.previous {
-            view.position =
-                previous.lerp(view.position, fixed.overstep_fraction_f64());
+    /// Blend translation in world precision, leaving mouse look at the current angle.
+    pub(crate) fn interpolated(&self, fixed: &Time<Fixed>) -> PlayerPose {
+        let mut pose = self.pose;
+        if let Some(previous) = self.previous {
+            pose.position =
+                previous.lerp(pose.position, fixed.overstep_fraction_f64());
         }
-        **camera = Transform::from_translation(origin.relative(view.eye()))
-            .with_rotation(motion.view_rotation().as_quat());
+        pose
     }
 }
 
@@ -449,6 +433,8 @@ mod tests {
     use crate::{
         ClientContent,
         chunks::{ClientChunks, WorldBounds},
+        render::RenderOrigin,
+        tests::Harness,
     };
     use std::path::Path;
     use voxelith_core::{BlockId, BlockRegistry, ChunkStorage, Content};
@@ -458,11 +444,13 @@ mod tests {
     fn camera_fov_is_70_degrees() {
         let mut app = App::new();
         app.init_resource::<Settings>()
-            .add_systems(Startup, Motion::spawn);
+            // World-camera setup now retains a full-precision initial eye.
+            .insert_resource(Motion::from(Harness::POSE))
+            .add_systems(Startup, WorldCamera::spawn);
         app.update();
         let world = app.world_mut();
         let projection = world
-            .query_filtered::<&Projection, With<Camera3d>>()
+            .query_filtered::<&Projection, With<WorldCamera>>()
             .single(world)
             .unwrap();
         let Projection::Perspective(perspective) = projection else {
@@ -705,15 +693,18 @@ mod tests {
         assert!(end.x > start.x);
         let world = pool.0.world_mut();
         world.init_resource::<RenderOrigin>();
-        world.spawn(Camera3d::default());
+        // Exercise the real camera bundle, including its projection and absolute eye.
+        world.init_resource::<Settings>();
+        world.init_resource::<Perspective>();
+        world.run_system_once(WorldCamera::spawn).unwrap();
         world.resource_mut::<Motion>().pose.yaw = 1.;
         let mut fixed = world.resource_mut::<Time<Fixed>>();
         let half = fixed.timestep() / 2;
         fixed.accumulate_overstep(half);
         use bevy::ecs::system::RunSystemOnce;
-        world.run_system_once(Motion::follow).unwrap();
+        world.run_system_once(WorldCamera::follow).unwrap();
         let camera = world
-            .query_filtered::<&Transform, With<Camera3d>>()
+            .query_filtered::<&Transform, With<WorldCamera>>()
             .single(world)
             .unwrap();
         let eye = start.lerp(end, 0.5) + DVec3::Y * PlayerPose::EYE_HEIGHT;

@@ -11,7 +11,7 @@ use bevy::{
 use voxelith_climate::{Latitude, SunPosition};
 
 use super::{SkyLayer, SkyState, SkyView};
-use crate::{boot::Environment, climate::ClientClock};
+use crate::{WorldCamera, boot::Environment, climate::ClientClock};
 
 #[derive(Debug, PartialEq)]
 struct MoonPhase(u8);
@@ -226,7 +226,8 @@ impl Celestial {
             (&Body, &mut Transform, &MeshMaterial3d<CelestialMaterial>),
         >,
         mut materials: ResMut<'_, Assets<CelestialMaterial>>,
-        camera: Single<'_, '_, &Transform, (With<Camera3d>, Without<Body>)>,
+        // Keep the sun and stars centered on the terrain view.
+        camera: Single<'_, '_, &Transform, (With<WorldCamera>, Without<Body>)>,
     ) {
         let rotation = sky.orient(&clock, &view);
         let center = camera.translation;

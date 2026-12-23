@@ -47,8 +47,8 @@ fn hello_gets_welcome() {
 #[test]
 fn wrong_protocol_rejected() {
     let mut h = Harness::connected(2);
-    // Version 4 still supplies a block ID for placement.
-    h.hello(0, 4);
+    // The previous protocol still encodes a bare hotbar index for placement.
+    h.hello(0, 11);
     h.hello(1, PROTOCOL_VERSION);
     h.pump(3);
     assert!(

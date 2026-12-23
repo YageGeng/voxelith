@@ -378,7 +378,16 @@ mod tests {
         use Action::*;
         use Fact::*;
         let keymap = Keymap::default();
+        // Swapping must remain a named action without displacing either view control.
+        let swap = Action::try_from("swap_offhand").unwrap();
         for (keys, facts, expected) in [
+            ("x", &[World][..], Some(swap)),
+            ("x", &[Inventory, Slot], Some(swap)),
+            ("x", &[Inventory, Slot, Carrying], None),
+            ("x", &[Inventory], None),
+            ("x", &[Menu], None),
+            ("f", &[World], Some(ToggleFly)),
+            ("f5", &[World], Some(TogglePerspective)),
             ("5", &[World][..], Some(Hotbar(4))),
             ("5", &[Inventory], None),
             ("5", &[Inventory, Slot], Some(Hotbar(4))),

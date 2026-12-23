@@ -10,8 +10,8 @@ use glam::{DVec3, ivec3};
 use voxelith_core::{
     Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, BlockSupport,
     BlockTint, CellState, Chunk, ChunkStorage, CodecError, Content,
-    ContentError, DropEntry, Face, Ingredient, ItemId, LocalIndex, RecipeShape,
-    RenderLayer, ShapeBox, TextureRef, TintSample, ToolKind,
+    ContentError, DropEntry, Face, Ingredient, ItemGrip, ItemId, LocalIndex,
+    RecipeShape, RenderLayer, ShapeBox, TextureRef, TintSample, ToolKind,
 };
 
 /// Resolve both shipped and intentionally invalid packs from this crate.
@@ -625,7 +625,7 @@ fn coloured_blocks_are_complete() {
             let item = content.items.def(item_id).unwrap();
             assert_eq!(item.block, Some(id), "{code}");
             // Glass now uses its block model just like the other building materials.
-            assert_eq!(item.model_block(&content.blocks), Some(id), "{code}");
+            assert_eq!(item.icon_block(&content.blocks), Some(id), "{code}");
             assert!(
                 block.solid && block.shape.is_full() && !block.fluid,
                 "{code}"
@@ -2467,7 +2467,153 @@ fn rejects_invalid_rot_products() {
     }
 }
 
-/// Sprite overrides must preserve placement while other items use their block model.
+/// Accept the same box, per-part strip and face syntax in both kinds of file.
+#[test]
+fn item_model_uses_block_shape_and_texture_rules() {
+    let dir = Fixtures::crafting();
+    let pack = dir.path().join("test");
+    image::RgbaImage::new(16, 32)
+        .save(pack.join("textures/strip.png"))
+        .unwrap();
+    std::fs::write(
+        pack.join("items/axe.json"),
+        r#"{"code":"axe","texture":"rock","grip":"handle",
+            "model":{"boxes":[[7,0,7,8,9,9],
+                {"box":[6,9,7,9,12,9],"texture":{"strip":"strip"}}]},
+            "textures":{"all":"rock","up":{"strip":"strip"}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pack.join("blocks/rock.json"),
+        r#"{"code":"rock","solid":true,"grip":"palm",
+            "shape":{"boxes":[[7,0,7,8,9,9],
+                {"box":[6,9,7,9,12,9],"texture":{"strip":"strip"}}]},
+            "textures":{"all":"rock","up":{"strip":"strip"}}}"#,
+    )
+    .unwrap();
+    let content = Content::load(dir.path()).expect("shared model schema");
+    let block = content
+        .blocks
+        .def(content.blocks.id("test:rock").unwrap())
+        .unwrap();
+    let axe = content
+        .items
+        .def(content.items.id("test:axe").unwrap())
+        .unwrap();
+    let model = axe.model.as_ref().unwrap();
+    assert_eq!(model.shape, block.shape);
+    assert_eq!(model.textures, block.textures);
+    assert_eq!(model.part_textures, block.part_textures);
+    assert_eq!(model.textures[Face::Up as usize].frames(), 2);
+    assert_eq!(model.part_textures[1].as_ref().unwrap().frames(), 2);
+    assert_eq!(axe.grip, ItemGrip::Handle);
+    assert_eq!(block.grip, ItemGrip::Palm);
+}
+
+/// The shipped art covers every standalone item, including food and the bow drill.
+#[test]
+fn bundled_item_models_and_grips() {
+    let content =
+        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let mut standalone = 0;
+    for (_, item) in content.items.iter() {
+        if item.block.is_none() {
+            standalone += 1;
+            let model = item.model.as_ref().expect(&item.code);
+            assert!(!model.shape.boxes().is_empty(), "{}", item.code);
+            assert_eq!(model.shape.boxes().len(), model.part_textures.len());
+        }
+        let expected = match item.code.as_str() {
+            "base:stone-axe" | "base:stone-knife" | "base:stone-shovel"
+            | "base:stone-pickaxe" | "base:stick" | "base:torch"
+            | "base:torch-out" => ItemGrip::Handle,
+            _ => ItemGrip::Palm,
+        };
+        assert_eq!(item.grip, expected, "{}", item.code);
+    }
+    assert_eq!(standalone, 11);
+}
+
+/// Empty shapes remain valid for blocks but cannot hide a declared item model.
+#[test]
+fn empty_boxes_are_only_valid_for_block_shapes() {
+    let dir = Fixtures::crafting();
+    let pack = dir.path().join("test");
+    std::fs::write(
+        pack.join("blocks/rock.json"),
+        r#"{"code":"rock","solid":false,"shape":{"boxes":[]},"textures":{"all":"rock"}}"#,
+    ).unwrap();
+    let content = Content::load(dir.path()).expect("empty block shape");
+    let rock = content.blocks.id("test:rock").unwrap();
+    assert!(content.blocks.def(rock).unwrap().shape.boxes().is_empty());
+    std::fs::write(
+        pack.join("items/axe.json"),
+        r#"{"code":"axe","texture":"rock","model":{"boxes":[]},"textures":{"all":"rock"}}"#,
+    ).unwrap();
+    let error = Fixtures::error(dir.path()).to_string();
+    assert!(
+        error.contains("items/axe.json") && error.contains("model.boxes"),
+        "{error}"
+    );
+}
+
+/// Report the definition and actual field for malformed geometry, artwork and grips.
+#[test]
+fn item_model_errors_name_the_file_and_field() {
+    use serde_json::json;
+    let dir = Fixtures::crafting();
+    let pack = dir.path().join("test");
+    for (fields, key) in [
+        (json!({"model":"cube"}), "textures"),
+        (json!({"textures":{"all":"rock"}}), "model"),
+        (
+            json!({"model":{"boxes":[[7,0,7,8,17,9]]},"textures":{"all":"rock"}}),
+            "model.boxes[0]",
+        ),
+        (
+            json!({"model":{"cross":[0,0,0,0,8,1]},"textures":{"all":"rock"}}),
+            "model.cross",
+        ),
+        (
+            json!({"model":{"boxes":vec![[0,0,0,1,1,1]; 9]},"textures":{"all":"rock"}}),
+            "model.boxes",
+        ),
+        (
+            json!({"model":"cube","textures":{"all":"missing"}}),
+            "textures.all",
+        ),
+        (json!({"model":"cube","textures":{"up":"rock"}}), "textures"),
+        (
+            json!({"model":{"boxes":[{"box":[7,0,7,8,9,9],"texture":"bad"}]},
+            "textures":{"all":"rock"}}),
+            "model.boxes[0].texture",
+        ),
+        (json!({"grip":"sideways"}), "grip"),
+    ] {
+        let mut item = json!({"code":"axe","texture":"rock"});
+        item.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        std::fs::write(pack.join("items/axe.json"), item.to_string()).unwrap();
+        let error = Fixtures::error(dir.path()).to_string();
+        assert!(
+            error.contains("items/axe.json") && error.contains(key),
+            "{error}"
+        );
+    }
+    std::fs::write(
+        pack.join("blocks/rock.json"),
+        r#"{"code":"rock","solid":true,"grip":"tool","textures":{"all":"rock"}}"#,
+    )
+    .unwrap();
+    let error = Fixtures::error(dir.path()).to_string();
+    assert!(
+        error.contains("blocks/rock.json") && error.contains("grip"),
+        "{error}"
+    );
+}
+
+/// An icon override must preserve the placed block ID and its inventory sprite.
 #[test]
 fn fire_item_textures_override_block_faces() {
     let content =
@@ -2481,7 +2627,7 @@ fn fire_item_textures_override_block_faces() {
         let item = content.items.def(content.items.id(code).unwrap()).unwrap();
         assert_eq!(item.block, content.blocks.id(code));
         assert_eq!(
-            item.model_block(&content.blocks).is_some(),
+            item.icon_block(&content.blocks).is_some(),
             uses_model,
             "{code}"
         );

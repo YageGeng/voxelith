@@ -12,7 +12,7 @@ use voxelith_protocol::{
     ChestView, InventoryRequest, InventorySnapshot, PlayerPose,
 };
 
-use crate::{ChunkMap, Edits, session::Session};
+use crate::{ChunkMap, Edits, HeldUse, session::Session};
 
 /// Only the owning session receives this component's contents.
 #[derive(Component, TypedBuilder)]
@@ -101,9 +101,10 @@ impl PlayerInventory {
 
     /// Apply the same transition as prediction and route any overflow into the world.
     pub(crate) fn receive(
+        mut commands: Commands<'_, '_>,
         mut edits: Edits<'_, '_>,
         sessions: Query<'_, '_, &Session>,
-        mut players: Query<'_, '_, (&PlayerPose, &mut Self)>,
+        mut players: Query<'_, '_, (&PlayerPose, &mut Self, Option<&HeldUse>)>,
         mut requests: MessageReader<'_, '_, FromClient<InventoryRequest>>,
     ) {
         for request in requests.read() {
@@ -113,7 +114,8 @@ impl PlayerInventory {
             let Ok(session) = sessions.get(client) else {
                 continue;
             };
-            let Ok((pose, mut player)) = players.get_mut(session.player) else {
+            let Ok((pose, mut player, hold)) = players.get_mut(session.player)
+            else {
                 continue;
             };
             // A rejected or redundant prediction still retires its sequence.
@@ -152,9 +154,14 @@ impl PlayerInventory {
                     continue;
                 },
             };
+            // Check every transition so swapping away and back within one tick
+            // cannot restore a bite or ignition that has already been interrupted.
+            if hold.is_some_and(|hold| !hold.still_held(&player.inventory)) {
+                commands.entity(session.player).remove::<HeldUse>();
+            }
             // Everyone looking into the same chest needs its new contents.
             if let Some(chest) = edited {
-                for (_, mut viewer) in &mut players {
+                for (_, mut viewer, _) in &mut players {
                     if viewer.chest == Some(chest) {
                         viewer.changed();
                     }

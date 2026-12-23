@@ -2,7 +2,8 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockPos, FireState, ItemContext, ItemId, ItemStack, PitAction, Rack,
+    BlockPos, FireState, HeldSlot, ItemContext, ItemId, ItemStack, PitAction,
+    Rack,
 };
 use voxelith_protocol::{Interact, PlayerPose};
 
@@ -47,17 +48,29 @@ impl Interactions<'_, '_> {
         id: Entity,
         pose: &PlayerPose,
         player: &mut PlayerInventory,
-        Interact { pos, slot }: Interact,
+        Interact {
+            pos,
+            slot,
+            expected_item,
+        }: Interact,
     ) {
-        if slot != player.inventory.selected
-            || usize::from(slot) >= player.inventory.hotbar.len()
+        // Validate each click against the live selection, even for target-only actions.
+        if !player.inventory.wields(slot) {
+            return;
+        }
+        // An earlier swap in this tick must not turn fuel into a rack transfer or vice versa.
+        if player.inventory.held(slot).map(|stack| stack.item) != expected_item
         {
+            player.acknowledge();
             return;
         }
         let Ok(block) = self.edits.target(id, pos) else {
             return;
         };
-        if let Some(fruit) = self.edits.harvest(pos, block) {
+        // Harvest is always a main-hand action, independent of its contents.
+        if matches!(slot, HeldSlot::Hotbar(_))
+            && let Some(fruit) = self.edits.harvest(pos, block)
+        {
             let stack = ItemStack::fresh(
                 fruit,
                 self.rng.u16(BlueberryBush::YIELD),
@@ -75,7 +88,7 @@ impl Interactions<'_, '_> {
 
         let blocks = self.edits.terrain.fires.blocks;
         if let Some(lit) = blocks.pit_lit(block) {
-            self.pit(pos, lit, player, pose);
+            self.pit(pos, lit, player, pose, slot);
         }
     }
 
@@ -86,6 +99,7 @@ impl Interactions<'_, '_> {
         lit: bool,
         player: &mut PlayerInventory,
         pose: &PlayerPose,
+        slot: HeldSlot,
     ) {
         let terrain = &mut self.edits.terrain;
         let blocks = terrain.fires.blocks;
@@ -103,7 +117,7 @@ impl Interactions<'_, '_> {
             lit,
             *fuel_hours,
             rack.as_ref().map(|r| &r.stack),
-            player.inventory.selected_stack(),
+            player.inventory.held(slot),
             &ctx.content.items,
         ) {
             Some(PitAction::AddFuel(hours)) => {
@@ -112,10 +126,11 @@ impl Interactions<'_, '_> {
                     return;
                 }
                 *fuel_hours += hours;
-                player.inventory.take_selected();
+                player.inventory.take_held(slot);
             },
             Some(PitAction::LightTorch) => {
                 player.light_torch(
+                    slot,
                     blocks.torch_item,
                     &ctx,
                     pose,
@@ -124,12 +139,13 @@ impl Interactions<'_, '_> {
                 return;
             },
             Some(PitAction::PutRack(stack)) => {
-                if !player.fill_rack(rack, stack) {
+                if !player.fill_rack(slot, rack, stack) {
                     return;
                 }
             },
             Some(PitAction::TakeRack) => {
-                if !player.take_rack(rack, &ctx) {
+                // Only an empty main hand can retrieve food from a rack.
+                if slot == HeldSlot::Offhand || !player.take_rack(rack, &ctx) {
                     return;
                 }
             },
@@ -143,9 +159,10 @@ impl Interactions<'_, '_> {
 }
 
 impl PlayerInventory {
-    /// Spend the input first so the last stick can free a slot for the new torch.
+    /// Spend the named input first, then store the torch outside the off-hand.
     fn light_torch(
         &mut self,
+        slot: HeldSlot,
         item: ItemId,
         ctx: &ItemContext<'_>,
         pose: &PlayerPose,
@@ -154,7 +171,7 @@ impl PlayerInventory {
         // Startup validation guarantees the torch output is registered.
         let torch = ItemStack::fresh(item, 1, ctx.content)
             .expect("resolved torch item");
-        self.inventory.take_selected();
+        self.inventory.take_held(slot);
         if let Some(overflow) = self.inventory.insert(torch, ctx) {
             drops.write(
                 DropSpawn::builder()
@@ -170,6 +187,7 @@ impl PlayerInventory {
     /// Transfer raw units without losing the batch's cooking progress or weighted age.
     fn fill_rack(
         &mut self,
+        slot: HeldSlot,
         rack: &mut Option<Rack>,
         mut stack: ItemStack,
     ) -> bool {
@@ -186,15 +204,8 @@ impl PlayerInventory {
         if moved == 0 {
             return false;
         }
-        let slot = self
-            .inventory
-            .hotbar
-            .get_mut(usize::from(self.inventory.selected))
-            .expect("validated hand");
-        slot.take_if(|held| {
-            held.count -= moved;
-            held.count == 0
-        });
+        // Withdraw only the units that fit, preserving the rest in the same hand.
+        self.inventory.take_held_count(slot, moved);
         true
     }
 

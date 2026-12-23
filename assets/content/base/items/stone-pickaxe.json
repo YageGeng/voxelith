@@ -1,6 +1,18 @@
 {
   "code": "stone-pickaxe",
   "texture": "item/stone_pickaxe",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 8, 11, 9], "texture": "item3d/tool_handle"},
+    {"box": [6, 11, 7, 9, 13, 9], "texture": "item3d/tool_binding"},
+    [6, 13, 6, 9, 15, 10],
+    [7, 12, 4, 8, 14, 6],
+    {"box": [7, 11, 2, 8, 13, 4], "texture": "item3d/tool_stone_edge"},
+    {"box": [7, 10, 1, 8, 12, 2], "texture": "item3d/tool_stone_edge"},
+    [7, 12, 10, 8, 14, 12],
+    {"box": [7, 11, 12, 8, 13, 14], "texture": "item3d/tool_stone_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_stone"},
   "max_stack": 1,
   "tool": {"kind": "pickaxe", "tier": 1, "speed": 3.0, "durability": 100},
   "temporary": true

@@ -13,7 +13,8 @@ use crate::{
     input::{Action, Input},
     interaction::Aim,
     player::Motion,
-    ui::{Slot, VitalBar},
+    ui::{Displayed, Slot, VitalBar},
+    view::Perspective,
 };
 
 pub struct HudPlugin;
@@ -23,6 +24,8 @@ impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(FrameTimeDiagnosticsPlugin::default())
             .add_systems(OnEnter(ClientState::Playing), Hud::spawn)
+            // Read the final drag preview after slot refresh and before this frame's layout.
+            .add_systems(PostUpdate, HudOffhand::update.before(bevy::ui::UiSystems::Prepare))
             .add_systems(
                 Update,
                 // Read the same clock and column snapshot as the sky.
@@ -34,6 +37,7 @@ impl Plugin for HudPlugin {
                         .after(DebugPanel::toggle)
                         .run_if(DebugPanel::visible),
                     SelectionPanel::update,
+                    Crosshair::update,
                 )
                     .in_set(ClientSet::Present)
                     .run_if(in_state(ClientState::Playing)),
@@ -43,6 +47,34 @@ impl Plugin for HudPlugin {
 
 #[derive(Component)]
 pub(crate) struct Hud;
+
+/// Only the HUD copy collapses. The inventory always keeps its empty drop target.
+#[derive(Component)]
+struct HudOffhand;
+
+type OffhandChanged = (With<HudOffhand>, Changed<Displayed>);
+
+impl HudOffhand {
+    /// Keep layout clean when only stack count, wear or freshness changes.
+    fn update(
+        mut cells: Query<'_, '_, (&Displayed, &mut Node), OffhandChanged>,
+    ) {
+        for (stack, mut node) in &mut cells {
+            let display = if stack.0.is_some() {
+                Display::Flex
+            } else {
+                Display::None
+            };
+            if node.display != display {
+                node.display = display;
+            }
+        }
+    }
+}
+
+/// The four bars must hide together in the front view.
+#[derive(Component)]
+struct Crosshair;
 
 /// Marker for the debug text panel toggled by F3.
 #[derive(Component)]
@@ -116,6 +148,26 @@ impl PitLabel {
 #[derive(Component)]
 struct SelectionText;
 
+impl Crosshair {
+    /// Hide only the reticle when the player faces the camera.
+    fn update(
+        perspective: Res<'_, Perspective>,
+        mut bars: Query<'_, '_, &mut Visibility, With<Self>>,
+    ) {
+        if !perspective.is_changed() {
+            return;
+        }
+        let visibility = if *perspective == Perspective::Front {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        for mut bar in &mut bars {
+            bar.set_if_neq(visibility);
+        }
+    }
+}
+
 impl DebugPanel {
     /// Skip diagnostic and climate formatting while the debug panel is hidden.
     fn visible(panel: Single<'_, '_, &Visibility, With<Self>>) -> bool {
@@ -154,8 +206,10 @@ impl SelectionPanel {
     ) {
         let ItemNames { content, locale } = names;
         let bar = &player.inventory;
-        let selected =
-            bar.selected_stack().map(|stack| (bar.selected, stack.item));
+        // The transient selection label still follows the active hotbar slot.
+        let selected = bar
+            .held(bar.main_hand())
+            .map(|stack| (bar.selected, stack.item));
         let changed = panel.0.last != selected;
         if changed {
             panel.0.last = selected;
@@ -197,6 +251,8 @@ impl SelectionPanel {
 impl Hud {
     // Share the hotbar anchor with the survival tracks above it.
     pub(crate) const HOTBAR_BOTTOM: f32 = 16.;
+    // Leave one full cell between the off-hand and the centered hotbar, including the use ring.
+    pub(crate) const OFFHAND_LEFT: f32 = -2. * (Slot::SIZE + Slot::GAP);
 
     /// Center the reticle independently of the sizes of both text panels.
     fn spawn(
@@ -284,6 +340,16 @@ impl Hud {
                         Slot::Cell(voxelith_core::SlotRef::Hotbar(index))
                             .spawn(bar);
                     }
+                    // Absolute placement leaves the ten hotbar cells and survival tracks centered.
+                    Slot::Cell(voxelith_core::SlotRef::Offhand)
+                        .spawn(bar)
+                        .insert(HudOffhand)
+                        .entry::<Node>()
+                        .and_modify(|mut node| {
+                            node.position_type = PositionType::Absolute;
+                            node.left = px(Self::OFFHAND_LEFT);
+                            node.display = Display::None;
+                        });
                     // Keep the progress ring independent of slot icon rebuilds.
                     crate::interaction::UseProgress::spawn(bar);
                 });
@@ -295,6 +361,9 @@ impl Hud {
                     (2, 18, Color::WHITE),
                 ] {
                     root.spawn((
+                        // Hide the complete reticle without affecting any other HUD elements.
+                        Crosshair,
+                        Visibility::Inherited,
                         Node {
                             position_type: PositionType::Absolute,
                             width: px(width),
@@ -594,6 +663,25 @@ mod tests {
             app.world().resource::<ClientInventory>().inventory.selected,
             9
         );
+    }
+
+    /// The four bars disappear only when the camera faces the player.
+    #[test]
+    fn front_view_hides_the_crosshair() {
+        let Harness(mut app, _peer) = Harness::new();
+        for view in [Perspective::Back, Perspective::Front, Perspective::First]
+        {
+            app.insert_resource(view);
+            app.update();
+            let world = app.world_mut();
+            let mut bars =
+                world.query_filtered::<&Visibility, With<Crosshair>>();
+            assert_eq!(bars.iter(world).count(), 4);
+            assert!(
+                bars.iter(world).all(|v| (*v == Visibility::Hidden)
+                    == (view == Perspective::Front))
+            );
+        }
     }
 
     /// The debug panel starts hidden and F3 toggles its visibility.

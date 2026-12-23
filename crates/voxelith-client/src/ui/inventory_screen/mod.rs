@@ -348,6 +348,8 @@ impl InventoryScreen {
                        label: &'static str| {
             parent.spawn((
                 LocalizedText::from(label),
+                // Let the off-hand title extend into the heading margin on both sides.
+                TextLayout::no_wrap(),
                 font.at(14.),
                 TextColor(Slot::GOLD),
                 Node {
@@ -398,11 +400,37 @@ impl InventoryScreen {
                             font.at(26.),
                             TextColor(Slot::GOLD),
                         ));
-                        // End the row at the result slot, leaving the space beside it clear.
+                        // The off-hand is a sibling of both sections so it survives a chest swap.
                         Slot::Cell(SlotRef::CraftOutput)
                             .spawn(row)
                             .insert(RelativeCursorPosition::default());
                     });
+            });
+        // A nine-column chest leaves exactly the last hotbar column free. Center the
+        // title over that column without letting wider translations stretch the panel.
+        parent
+            .spawn(Node {
+                position_type: PositionType::Absolute,
+                top: px(0),
+                right: px(0),
+                width: px(Slot::SIZE),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                ..default()
+            })
+            .with_children(|hand| {
+                heading(hand, "inventory.offhand");
+                // Match the middle row of both three-row grids without measuring the font.
+                hand.spawn(Node {
+                    height: px(3. * Slot::SIZE + 2. * Slot::GAP),
+                    align_items: AlignItems::Center,
+                    ..default()
+                })
+                .with_children(|row| {
+                    Slot::Cell(SlotRef::Offhand)
+                        .spawn(row)
+                        .insert(RelativeCursorPosition::default());
+                });
             });
         heading(parent, "inventory.backpack");
         Self::grid(
@@ -601,7 +629,7 @@ mod tests {
             CursorGrabMode, CursorLeft, CursorMoved, CursorOptions, WindowEvent,
         },
     };
-    use voxelith_core::{ClickButton, ItemStack};
+    use voxelith_core::{ClickButton, HeldSlot, ItemStack};
     use voxelith_protocol::InventoryRequest;
 
     impl Harness {
@@ -646,6 +674,8 @@ mod tests {
                 Slot::Cell(SlotRef::Craft(i)) => (2, u16::from(i)),
                 Slot::Cell(SlotRef::Chest(i)) => (3, u16::from(i)),
                 Slot::Cell(SlotRef::CraftOutput) => (4, 0),
+                // Keep synthetic coordinates distinct for every protocol slot.
+                Slot::Cell(SlotRef::Offhand) => (4, 1),
                 Slot::Creative(item) => (5, item.0),
                 Slot::Cursor => (6, 0),
             };
@@ -1110,6 +1140,8 @@ mod tests {
             SlotRef::Backpack(29),
             SlotRef::Craft(8),
             SlotRef::CraftOutput,
+            // The off-hand is a normal hit target, including modified clicks.
+            SlotRef::Offhand,
         ] {
             for (mouse, button) in [
                 (MouseButton::Left, ClickButton::Left),
@@ -1485,6 +1517,85 @@ mod tests {
         );
     }
 
+    /// Keep one labeled cell aligned with the output, outside the chest grid, at every scale.
+    #[test]
+    fn offhand_stays_in_place_when_the_chest_opens() {
+        let (mut session, _, _) = Harness::with_catalog();
+        let world = session.0.world_mut();
+        let mut cells = world.query_filtered::<(&Slot, &ComputedNode, &UiGlobalTransform), With<RelativeCursorPosition>>();
+        let mut headings = world.query_filtered::<(&Text, &ComputedNode, &UiGlobalTransform), With<LocalizedText>>();
+        let mut panels = world.query_filtered::<&ComputedNode, With<Panel>>();
+        for (language, title) in [("zh_cn", "副手"), ("en_us", "Off-hand")] {
+            session.0.world_mut().resource_mut::<Settings>().language =
+                language.into();
+            for scale in [0.75, 1., 1.25, 1.5, 1.75, 2.] {
+                session.0.world_mut().resource_mut::<Settings>().ui_scale =
+                    scale;
+                session.resize(1920, 1080);
+                let mut center = None;
+                for chest in [false, true] {
+                    if chest {
+                        session.player().chest =
+                            Some(voxelith_protocol::ChestView {
+                                pos: voxelith_core::BlockPos(IVec3::ONE),
+                                slots: ChestSlots::default(),
+                            });
+                        session.0.update();
+                    }
+                    let world = session.0.world();
+                    let mut rect = |slot| {
+                        let (_, node, transform) = cells
+                            .iter(world)
+                            .find(|(source, ..)| **source == Slot::Cell(slot))
+                            .unwrap();
+                        Rect::from_center_size(
+                            transform.translation,
+                            node.size(),
+                        )
+                    };
+                    let hand = rect(SlotRef::Offhand);
+                    let neighbor = rect(if chest {
+                        SlotRef::Chest(17)
+                    } else {
+                        SlotRef::CraftOutput
+                    });
+                    assert!(hand.width() > 0. && hand.min.x > neighbor.max.x);
+                    assert!(
+                        (hand.center().y - neighbor.center().y).abs() <= 1.
+                    );
+                    assert_eq!(
+                        *center.get_or_insert(hand.center()),
+                        hand.center()
+                    );
+                    let (_, label, at) = headings
+                        .iter(world)
+                        .find(|(text, ..)| text.0 == title)
+                        .unwrap();
+                    let title =
+                        Rect::from_center_size(at.translation, label.size());
+                    assert!(title.width() > 0. && title.max.y < hand.min.y);
+                    // Both titles should center on the cell, clear of the catalog.
+                    assert!((title.center().x - hand.center().x).abs() <= 1.);
+                    assert!(
+                        title.max.x
+                            < rect(SlotRef::Hotbar(9)).max.x + 20. * scale
+                    );
+                    assert!(
+                        panels
+                            .single(world)
+                            .unwrap()
+                            .size()
+                            .cmple(Settings::MIN_UI_SIZE * scale)
+                            .all()
+                    );
+                }
+                session.player().chest = None;
+                session.0.update();
+                session.tap(KeyCode::KeyE);
+            }
+        }
+    }
+
     /// Include measured headings and the entire panel border in the scale budget.
     #[test]
     fn creative_panel_fits_the_minimum_area() {
@@ -1493,7 +1604,14 @@ mod tests {
         let mut panels = world.query_filtered::<&ComputedNode, With<Panel>>();
         world.resource_mut::<Settings>().ui_scale = 2.;
         // Fractional limits must not wrap the last hotbar slot onto another row.
-        for (width, height) in [(1280, 720), (1024, 576), (1920, 1080)] {
+        // Include both the logical layout budget and the window backend's smallest size.
+        for (width, height) in [
+            (1280, 720),
+            (1024, 576),
+            (1920, 1080),
+            (880, 480),
+            (180, 120),
+        ] {
             session.resize(width, height);
             let world = session.0.world();
             let size = panels.single(world).unwrap().size();
@@ -1740,6 +1858,208 @@ mod tests {
         assert_eq!(player.inventory.cursor.unwrap().count, 8);
     }
 
+    /// Send X through the real event stream, including an earlier selection in the same frame.
+    #[test]
+    fn x_swaps_in_world_and_over_slots() {
+        use SlotRef::{Backpack, Chest, Craft, CraftOutput, Hotbar};
+        let mut session = Harness::with_layout();
+        let stone = session.stack("base:stone", 3);
+        let sticks = session.stack("base:stick", 5);
+        let swap = |slot| InventoryAction::Swap {
+            slot,
+            with: HeldSlot::Offhand,
+        };
+        session.player().inventory.offhand = sticks;
+        session.player().inventory.hotbar[2] = stone;
+        session.tap(KeyCode::KeyE);
+        assert_eq!(session.actions(), [InventoryAction::Close]);
+        Harness::press_key(&mut session.0, KeyCode::Digit3);
+        Harness::release_key(&mut session.0, KeyCode::Digit3);
+        session.tap(KeyCode::KeyX);
+        assert_eq!(
+            session.actions(),
+            [InventoryAction::Select(2), swap(Hotbar(2))]
+        );
+        let player = session.player();
+        assert_eq!(
+            (player.inventory.hotbar[2], player.inventory.offhand),
+            (sticks, stone)
+        );
+        session.tap(KeyCode::KeyE);
+        session.drag(Harness::FRAME);
+        session.tap(KeyCode::KeyX);
+        assert!(session.actions().is_empty());
+        for slot in [Backpack(3), Craft(8), Hotbar(5)] {
+            session.drag(Harness::at(Slot::Cell(slot)));
+            session.tap(KeyCode::KeyX);
+            assert_eq!(session.actions(), [swap(slot)]);
+            assert_eq!(session.player().inventory.offhand, None);
+            session.tap(KeyCode::KeyX);
+            assert_eq!(session.actions(), [swap(slot)]);
+            assert_eq!(session.player().inventory.offhand, stone);
+        }
+        // A matching second batch cannot merge into the equipped stack.
+        session.player().inventory.offhand = None;
+        session.player().inventory.craft[0] = session.stack("base:log-oak", 2);
+        session.player().inventory.craft[1] =
+            session.stack("base:stone-axe", 1);
+        session.drag(Harness::at(Slot::Cell(CraftOutput)));
+        session.tap(KeyCode::KeyX);
+        assert_eq!(session.actions(), [swap(CraftOutput)]);
+        let crafted = session.player().inventory.clone();
+        assert_eq!(crafted.offhand, session.stack("base:planks", 4));
+        assert_eq!(crafted.craft[0], session.stack("base:log-oak", 1));
+        session.tap(KeyCode::KeyX);
+        assert_eq!(session.player().inventory, crafted);
+        session.actions();
+        let mut chest = voxelith_protocol::ChestView {
+            pos: voxelith_core::BlockPos(IVec3::ONE),
+            slots: ChestSlots::default(),
+        };
+        chest.slots.0[26] = stone;
+        session.player().chest = Some(chest);
+        session.0.update();
+        session.drag(Harness::at(Slot::Cell(Chest(26))));
+        session.tap(KeyCode::KeyX);
+        assert_eq!(session.actions(), [swap(Chest(26))]);
+        let player = session.player();
+        assert_eq!(player.inventory.selected, 2);
+        assert_eq!(player.inventory.offhand, stone);
+        assert_eq!(player.chest.unwrap().slots.0[26], crafted.offhand);
+    }
+
+    /// Even an unconditional player binding cannot swap a cell under a carried stack.
+    #[test]
+    fn x_does_nothing_while_carrying() {
+        let mut session = Harness::with_layout();
+        let slot = SlotRef::Backpack(2);
+        let stone = session.stack("base:stone", 1);
+        session.player().inventory.backpack[2] = stone;
+        session.player().inventory.cursor = session.stack("base:stick", 3);
+        session.drag(Harness::at(Slot::Cell(slot)));
+        let before = session.player().inventory.clone();
+        session.tap(KeyCode::KeyX);
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("keymap.json");
+        std::fs::write(
+            &path,
+            r#"[{"bindings":{"x":null,"g":"swap_offhand"}}]"#,
+        )
+        .unwrap();
+        session.0.insert_resource(crate::input::Keymap::load(&path));
+        session.tap(KeyCode::KeyG);
+        assert!(session.actions().is_empty());
+        assert_eq!(session.player().inventory, before);
+        session.player().inventory.cursor = None;
+        session.tap(KeyCode::KeyX);
+        assert!(session.actions().is_empty());
+        session.tap(KeyCode::KeyG);
+        assert_eq!(
+            session.actions(),
+            [InventoryAction::Swap {
+                slot,
+                with: HeldSlot::Offhand
+            }]
+        );
+        assert_eq!(session.player().inventory.offhand, stone);
+        session.tap(KeyCode::KeyE);
+        session.actions();
+        session.tap(KeyCode::KeyG);
+        assert_eq!(session.player().inventory.hotbar[0], stone);
+    }
+
+    /// Exercise the same painted cells, clicks and wheel with both upper sections.
+    #[test]
+    fn offhand_slot_takes_all_gestures() {
+        use MouseButton::{Left, Right};
+        use SlotRef::{Backpack, Offhand};
+        for chest in [false, true] {
+            let mut session = Harness::with_layout();
+            if chest {
+                session.player().chest = Some(voxelith_protocol::ChestView {
+                    pos: voxelith_core::BlockPos(IVec3::ONE),
+                    slots: ChestSlots::default(),
+                });
+                session.0.update();
+            }
+            let stone = session.stack("base:stone", 8);
+            let offhand = Harness::at(Slot::Cell(Offhand));
+            let other = Harness::at(Slot::Cell(Backpack(7)));
+            session.player().inventory.cursor = stone;
+            session.press(Left, other);
+            session.drag(offhand);
+            assert_eq!(
+                session
+                    .0
+                    .world()
+                    .resource::<SpreadPreview>()
+                    .0
+                    .as_ref()
+                    .and_then(|preview| preview.inventory.offhand)
+                    .map(|stack| stack.count),
+                Some(4)
+            );
+            session.release(Left);
+            assert_eq!(
+                session.actions(),
+                [InventoryAction::Spread(vec![Backpack(7), Offhand])]
+            );
+            assert_eq!(session.player().inventory.offhand.unwrap().count, 4);
+            session.press(Right, offhand);
+            session.release(Right);
+            assert_eq!(session.player().inventory.cursor.unwrap().count, 2);
+            session.press(Right, offhand);
+            session.drag(other);
+            session.release(Right);
+            assert_eq!(session.player().inventory.offhand.unwrap().count, 3);
+            assert_eq!(session.player().inventory.cursor, None);
+            // Sweep into the off-hand, then place and double click to collect.
+            session.press(Left, other);
+            session.drag(offhand);
+            session.release(Left);
+            assert_eq!(session.player().inventory.cursor, stone);
+            session.press(Left, offhand);
+            session.release(Left);
+            session.player().inventory.backpack[7] = stone;
+            session.press(Left, offhand);
+            session.release(Left);
+            assert_eq!(session.player().inventory.cursor.unwrap().count, 16);
+            session.wait(300);
+            session.press(Left, offhand);
+            session.release(Left);
+            session.scroll(-2.);
+            assert_eq!(session.player().inventory.offhand.unwrap().count, 14);
+            session.scroll(1.);
+            assert_eq!(session.player().inventory.offhand.unwrap().count, 15);
+            session.tap(KeyCode::Digit4);
+            assert_eq!(session.player().inventory.hotbar[3].unwrap().count, 15);
+            session.tap(KeyCode::Digit4);
+            session.tap(KeyCode::KeyQ);
+            assert_eq!(session.player().inventory.offhand.unwrap().count, 14);
+            session.wait(300);
+            session.hold(KeyCode::ShiftLeft, true);
+            session.press(Left, offhand);
+            session.release(Left);
+            let player = session.player();
+            assert_eq!(player.inventory.offhand, None);
+            let destination = if chest {
+                player.chest.unwrap().slots.0[0]
+            } else {
+                player.inventory.backpack[0]
+            };
+            assert_eq!(destination.unwrap().count, 15);
+            let source = if chest {
+                SlotRef::Chest(0)
+            } else {
+                Backpack(0)
+            };
+            session.press(Left, Harness::at(Slot::Cell(source)));
+            session.release(Left);
+            assert_eq!(session.player().inventory.offhand, None);
+            assert_eq!(session.player().inventory.hotbar[0].unwrap().count, 15);
+        }
+    }
+
     /// Hover keys and the wheel address the cell under the pointer, never the selection.
     #[test]
     fn hover_shortcuts_replace_hotbar_keys() {
@@ -1758,7 +2078,10 @@ mod tests {
                 InventoryAction::Throw { slot, all: false },
                 InventoryAction::Scroll { slot, steps: 2 },
                 InventoryAction::Scroll { slot, steps: -1 },
-                InventoryAction::Swap { slot, hotbar: 4 },
+                InventoryAction::Swap {
+                    slot,
+                    with: HeldSlot::Hotbar(4)
+                },
             ]
         );
         assert_eq!(session.player().inventory.selected, 0);
@@ -1832,6 +2155,78 @@ mod tests {
         session.tap(KeyCode::KeyE);
         assert_eq!(display(&mut session, Section::Craft), Display::Flex);
         assert_eq!(display(&mut session, Section::Chest), Display::None);
+    }
+
+    /// Check layout and decorations on the real HUD, separately from the interactive slot.
+    #[test]
+    fn hud_shows_the_offhand_only_when_filled() {
+        let (mut session, _, _) = Harness::with_catalog();
+        session.tap(KeyCode::KeyE);
+        let world = session.0.world_mut();
+        let mut slots = world.query_filtered::<(
+            &Slot,
+            Ref<'_, Node>,
+            &ComputedNode,
+            &UiGlobalTransform,
+            Option<&Children>,
+        ), Without<RelativeCursorPosition>>();
+        let food = session.stack("base:bolete", 6);
+        let mut tool = session.stack("base:stone-pickaxe", 1).unwrap();
+        tool.durability = Some(25);
+        let mut first = None;
+        let mut previous = None;
+        for stack in [None, food, Some(tool), Some(tool), None, None] {
+            session.player().inventory.offhand = stack;
+            session.0.update();
+            let world = session.0.world();
+            let mut slot = |cell| {
+                slots
+                    .iter(world)
+                    .find(|(source, ..)| **source == Slot::Cell(cell))
+                    .unwrap()
+            };
+            let (_, _, main, hotbar, _) = slot(SlotRef::Hotbar(0));
+            assert_eq!(
+                *first.get_or_insert(hotbar.translation),
+                hotbar.translation
+            );
+            let (_, node, hand, at, children) = slot(SlotRef::Offhand);
+            // Even a different stack must not invalidate layout while the cell stays filled.
+            if let Some((filled, tick)) = previous
+                && filled == stack.is_some()
+            {
+                assert_eq!(node.last_changed(), tick);
+            }
+            previous = Some((stack.is_some(), node.last_changed()));
+            if stack.is_none() {
+                assert_eq!(hand.size(), Vec2::ZERO);
+                assert!(children.is_none());
+                continue;
+            }
+            assert_eq!(hand.size(), main.size());
+            let delta = hotbar.translation - at.translation;
+            assert!(delta.x > hand.size().x + Slot::GAP && delta.y.abs() < 1.);
+            let children = children.unwrap();
+            assert!(
+                children
+                    .iter()
+                    .any(|child| world.get::<ImageNode>(child).is_some())
+            );
+            let label =
+                children.iter().find_map(|child| world.get::<Text>(child));
+            let fill = children
+                .iter()
+                .find_map(|child| world.get::<Children>(child))
+                .unwrap()[0];
+            let width = world.get::<Node>(fill).unwrap().width;
+            if stack == food {
+                assert_eq!(label.unwrap().0, "6");
+                assert_eq!(width, percent(100));
+            } else {
+                assert!(label.is_none());
+                assert_eq!(width, percent(25));
+            }
+        }
     }
 
     /// Inspect the real HUD children so counts, images, selection and wear all reach Bevy UI.

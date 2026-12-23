@@ -34,12 +34,19 @@
       "shift": "descend",
       "ctrl": "sprint",
       "f": "toggle_fly",
+      "f5": "toggle_perspective",
       "mouse_left": "attack",
       "mouse_right": "use",
       "shift-mouse_right": "use_item",
       "wheel_up": "hotbar_previous",
       "wheel_down": "hotbar_next",
       "e": "toggle_inventory"
+    }
+  },
+  {
+    "context": "(world || inventory && slot) && !carrying",
+    "bindings": {
+      "x": "swap_offhand"
     }
   },
   {

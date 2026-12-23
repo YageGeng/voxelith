@@ -14,7 +14,7 @@ use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, CellState,
-    ChunkPos, Content, ItemId, ItemStack, WorldBorder,
+    ChunkPos, Content, HeldSlot, ItemId, ItemStack, WorldBorder,
 };
 use voxelith_protocol::*;
 use voxelith_server::{
@@ -238,8 +238,8 @@ impl Harness {
             .1
     }
 
-    /// Supply an authoritative stack because v5 placement carries no item ID.
-    pub fn equip(&mut self, client: usize, block: BlockId) {
+    /// Return the hand populated by this fixture so placement names the same cell.
+    pub fn equip(&mut self, client: usize, block: BlockId) -> HeldSlot {
         // A state-only block shifts the IDs of all later block items.
         // Preserve deliberately invalid IDs for the rejection tests.
         let item = match self.content.blocks.def(block) {
@@ -253,6 +253,39 @@ impl Harness {
         };
         self.player(client).inventory.hotbar[0] =
             Some(ItemStack::builder().item(item).count(1).build());
+        HeldSlot::Hotbar(0)
+    }
+
+    /// Capture the item at send time so a later inventory edit cannot change this placement.
+    pub fn place(
+        &mut self,
+        client: usize,
+        pos: BlockPos,
+        slot: HeldSlot,
+    ) -> PlaceBlock {
+        let expected_item =
+            self.player(client).inventory.held(slot).map(|s| s.item);
+        let request = PlaceBlock {
+            pos,
+            slot,
+            expected_item,
+        };
+        self.send(client, request);
+        request
+    }
+
+    /// Record the current item, including empty-hand clicks on a rack or a bush.
+    pub fn interact(&mut self, client: usize, pos: BlockPos, slot: HeldSlot) {
+        let expected_item =
+            self.player(client).inventory.held(slot).map(|s| s.item);
+        self.send(
+            client,
+            Interact {
+                pos,
+                slot,
+                expected_item,
+            },
+        );
     }
 
     /// Read all server-side spawn requests across the simulated ticks.

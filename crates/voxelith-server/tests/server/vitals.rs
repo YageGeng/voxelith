@@ -37,7 +37,7 @@ impl Harness {
         assert!(self.received::<Correction>(0).is_empty());
     }
 
-    /// Seed distinct counts in all four storage areas so omissions are visible.
+    /// Give every storage area a distinct count, including the equipped off-hand.
     fn fill_slots(&mut self) -> Inventory {
         let item = self.content.items.id("base:stick").expect("stick");
         let stack =
@@ -47,6 +47,7 @@ impl Harness {
         inv.backpack[29] = stack(2);
         inv.craft[8] = stack(3);
         inv.cursor = stack(4);
+        inv.offhand = stack(5);
         self.player(0).inventory = inv.clone();
         inv
     }
@@ -110,7 +111,7 @@ fn landing_and_starvation_resolve_together() {
             },
         ]
     );
-    assert_eq!(h.drops().len(), 4);
+    assert_eq!(h.drops().len(), 5);
 }
 
 /// Fluid cancels both a wet landing and a peak above a later dry landing.
@@ -175,13 +176,36 @@ fn death_drops_inventory_when_configured() {
         }]
     );
     assert_eq!(h.player(0).inventory, Inventory::default());
-    assert_eq!(h.drops().len(), 4);
+    assert_eq!(h.drops().len(), 5);
     assert!(h.drops().iter().all(|d| d.pos == h.spawn));
     let world = h.server.world_mut();
     assert_eq!(
         world.query::<&PlayerPose>().single(world).unwrap().position,
         h.spawn
     );
+}
+
+/// The death penalty drains the off-hand exactly once and preserves tool wear.
+#[test]
+fn death_drops_the_offhand() {
+    let mut h = Harness::shaft();
+    let mut tool = ItemStack::fresh(
+        h.content.items.id("base:stone-axe").unwrap(),
+        1,
+        &h.content,
+    )
+    .unwrap();
+    tool.durability = Some(3);
+    h.player(0).inventory.offhand = Some(tool);
+    h.fall(20);
+    h.pump(12);
+    assert_eq!(h.survival().vitals.dead, Some(DamageCause::Fall));
+    assert_eq!(h.player(0).inventory.offhand, None);
+    let [drop] = h.drops() else {
+        panic!("expected one off-hand drop")
+    };
+    assert_eq!(drop.stack, tool);
+    assert!(drop.keep_separate);
 }
 
 /// Reopen the actual world configuration and reject even cursor throws while dead.
@@ -231,7 +255,8 @@ fn death_drops_do_not_merge_and_last_1800_s() {
     h.pump(20);
     let world = h.server.world_mut();
     let mut query = world.query_filtered::<&mut ItemBody, With<DroppedItem>>();
-    assert_eq!(query.iter(world).count(), 4);
+    // The off-hand drop has the same extended lifetime as every other stack.
+    assert_eq!(query.iter(world).count(), 5);
     for mut body in query.iter_mut(world) {
         // The server restores the merge policy from the chunk snapshot.
         assert!(body.keep_separate);
@@ -240,7 +265,7 @@ fn death_drops_do_not_merge_and_last_1800_s() {
         body.age = body.lifetime().checked_sub(ServerPlugin::TICK * 2).unwrap();
     }
     h.pump(1);
-    assert_eq!(query.iter(h.server.world()).count(), 4);
+    assert_eq!(query.iter(h.server.world()).count(), 5);
     h.pump(1);
     assert_eq!(query.iter(h.server.world()).count(), 0);
 }
@@ -253,7 +278,7 @@ fn death_drops_cursor_and_craft_grid() {
     h.fall(20);
     let mut counts: Vec<_> = h.drops().iter().map(|d| d.stack.count).collect();
     counts.sort_unstable();
-    assert_eq!(counts, [1, 2, 3, 4]);
+    assert_eq!(counts, [1, 2, 3, 4, 5]);
     let inv = &h.player(0).inventory;
     assert!(inv.cursor.is_none() && inv.craft.iter().all(Option::is_none));
 }

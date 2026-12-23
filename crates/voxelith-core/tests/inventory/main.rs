@@ -7,7 +7,7 @@ use voxelith_core::{
     ClickButton::{self, Left, Right},
     Content, FoodCategory, FoodDef,
     GameMode::{Creative, Survival},
-    Inventory,
+    HeldSlot, Inventory,
     InventoryAction::{self, *},
     ItemContext, ItemDef, ItemId, ItemStack, Outcome, RenderLayer, SavedStack,
     SlotRef::{self, *},
@@ -140,7 +140,9 @@ fn click_semantics_match_spec() {
     assert_eq!(inv.cursor, stick);
 
     assert_eq!(inv.apply(&Select(9), &ctx), Ok(Outcome::Changed));
-    assert_eq!(inv.selected_stack(), stone(2).as_ref());
+    // Resolve the hand captured by the selection before and after Q.
+    let hand = HeldSlot::Hotbar(inv.selected);
+    assert_eq!(inv.held(hand), stone(2).as_ref());
     let one = Drop { all: false };
     let all = Drop { all: true };
     assert_eq!(
@@ -157,7 +159,7 @@ fn click_semantics_match_spec() {
         inv.apply(&DropCursor { all: true }, &ctx),
         Ok(Outcome::Unchanged)
     );
-    assert_eq!(inv.selected_stack(), stone(1).as_ref());
+    assert_eq!(inv.held(hand), stone(1).as_ref());
     pack.click(&mut inv, Backpack(0), Left, true);
     assert_eq!(
         inv.apply(&all, &ctx),
@@ -484,9 +486,9 @@ fn drops_table_counts_and_chance() {
     assert_eq!(counts, [2, 3, 4].into_iter().collect());
 }
 
-/// Restrict creative picks, round-trip a snapshot and compare placement costs.
+/// Restrict creative picks, round-trip a snapshot and spend a named hand's items.
 #[test]
-fn creative_mode_places_without_consuming() {
+fn creative_pick_and_held_stack_costs() {
     let pack = Pack::load();
     let ctx = pack.context();
     let creative = ItemContext {
@@ -502,9 +504,11 @@ fn creative_mode_places_without_consuming() {
     inv.apply(&pick, &creative).expect("creative pick");
     assert_eq!(inv.cursor, Some(blocks));
     pack.click(&mut inv, Hotbar(0), Left, false);
-    assert!(inv.consume_selected(&creative));
-    assert_eq!(inv.selected_stack(), Some(&blocks));
-    assert!(inv.consume_selected(&ctx));
+    // Placement decides whether to charge in the client and server. A hand
+    // withdrawal itself always costs one, including for creative food use.
+    let hand = HeldSlot::Hotbar(inv.selected);
+    assert_eq!(inv.held(hand), Some(&blocks));
+    assert_eq!(inv.take_held(hand), Some(pack.stack("planks", 1)));
     assert_eq!(inv.hotbar[0], Some(pack.stack("planks", 63)));
     let mut axe = pack.stack("stone-axe", 1);
     inv.apply(&CreativePick(axe.item), &creative).expect("tool");
@@ -520,8 +524,8 @@ fn creative_mode_places_without_consuming() {
     );
     axe.durability = Some(1);
     inv.hotbar[0] = Some(axe);
-    inv.damage_selected();
-    assert_eq!(inv.selected_stack(), None);
+    inv.damage_held(hand);
+    assert_eq!(inv.held(hand), None);
 }
 
 /// Return cursor and grid overflow exactly once, including partial merges.

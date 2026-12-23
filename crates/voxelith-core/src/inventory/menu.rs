@@ -1,6 +1,6 @@
 //! Slot rules of the inventory and chest screens, shared by prediction and validation.
 use super::{
-    ChestSlots, ClickButton, Inventory, InventoryAction, ItemContext,
+    ChestSlots, ClickButton, HeldSlot, Inventory, InventoryAction, ItemContext,
     ItemStack, Outcome, Reject, Slot, SlotRef,
 };
 use crate::{GameMode, ItemId};
@@ -13,13 +13,14 @@ pub struct ContainerMenu<'a> {
 }
 
 impl SlotRef {
-    /// List every cell in the same area. The crafting output stands alone.
+    /// The off-hand and crafting output each form their own quick-move area.
     fn area(self) -> impl Iterator<Item = Self> {
         let (at, count): (fn(u8) -> Self, u8) = match self {
             Self::Hotbar(_) => (Self::Hotbar, 10),
             Self::Backpack(_) => (Self::Backpack, 30),
             Self::Craft(_) => (Self::Craft, 9),
             Self::Chest(_) => (Self::Chest, ChestSlots::LEN as u8),
+            Self::Offhand => (|_| Self::Offhand, 1),
             Self::CraftOutput => (|_| Self::CraftOutput, 1),
         };
         (0..count).map(at)
@@ -78,9 +79,7 @@ impl ContainerMenu<'_> {
                     self.pull(slot, count)?
                 }
             },
-            InventoryAction::Swap { slot, hotbar } => {
-                self.swap(slot, hotbar)?
-            },
+            InventoryAction::Swap { slot, with } => self.swap(slot, with)?,
             InventoryAction::Throw { slot, all } => {
                 let stack = if slot == SlotRef::CraftOutput {
                     self.craft_one()?
@@ -123,6 +122,8 @@ impl ContainerMenu<'_> {
         let inventory = &mut *self.inventory;
         match slot {
             SlotRef::Hotbar(i) => inventory.hotbar.get_mut(usize::from(i)),
+            // Opening a chest hides only the crafting cells.
+            SlotRef::Offhand => Some(&mut inventory.offhand),
             SlotRef::Backpack(i) => inventory.backpack.get_mut(usize::from(i)),
             SlotRef::Craft(i) if self.chest.is_none() => {
                 inventory.craft.get_mut(usize::from(i))
@@ -140,12 +141,14 @@ impl ContainerMenu<'_> {
     fn destinations(&mut self, slot: SlotRef) -> [&mut [Slot]; 2] {
         let inventory = &mut *self.inventory;
         match (slot, self.chest.as_deref_mut()) {
-            (SlotRef::Hotbar(_) | SlotRef::Backpack(_), Some(chest)) => {
-                [&mut chest.0, &mut []]
-            },
+            // The off-hand can send items away but never receives automatic transfers.
+            (
+                SlotRef::Hotbar(_) | SlotRef::Backpack(_) | SlotRef::Offhand,
+                Some(chest),
+            ) => [&mut chest.0, &mut []],
             (SlotRef::Hotbar(_), None) => [&mut inventory.backpack, &mut []],
             (SlotRef::Backpack(_), None) => [&mut inventory.hotbar, &mut []],
-            (SlotRef::Craft(_), _) => {
+            (SlotRef::Craft(_), _) | (SlotRef::Offhand, None) => {
                 [&mut inventory.backpack, &mut inventory.hotbar]
             },
             (SlotRef::Chest(_) | SlotRef::CraftOutput, _) => {
@@ -217,8 +220,9 @@ impl ContainerMenu<'_> {
             .chest
             .as_ref()
             .map_or(inventory.craft.len(), |chest| chest.0.len());
+        // Both screens expose one additional writable off-hand cell.
         if slots.len()
-            > upper + inventory.backpack.len() + inventory.hotbar.len()
+            > upper + inventory.backpack.len() + inventory.hotbar.len() + 1
         {
             return Err(Reject("oversized spread"));
         }
@@ -267,6 +271,8 @@ impl ContainerMenu<'_> {
                 .iter_mut()
                 .chain(&mut inventory.backpack)
                 .chain(&mut inventory.hotbar)
+                // Explicit collection may draw from the off-hand on either screen.
+                .chain([&mut inventory.offhand])
             {
                 if let Some(stack) = *slot
                     && (stack.count >= limit) == full
@@ -350,17 +356,21 @@ impl ContainerMenu<'_> {
         Ok(wanted < count)
     }
 
-    /// Exchange a cell with a hotbar slot. A crafted batch needs that slot empty.
-    fn swap(&mut self, slot: SlotRef, hotbar: u8) -> Result<bool, Reject> {
-        let target = SlotRef::Hotbar(hotbar);
+    /// Exchange either hand with a cell. A crafted batch needs the hand empty.
+    fn swap(&mut self, slot: SlotRef, with: HeldSlot) -> Result<bool, Reject> {
+        let target = SlotRef::from(with);
         let current = *self.cell(target)?;
-        let replacement = if slot != SlotRef::CraftOutput {
-            std::mem::replace(self.cell(slot)?, current)
-        } else if current.is_none() {
-            self.craft_one()?
-        } else {
-            return Ok(false);
-        };
+        // Only a visible output gets the empty-hand exception. Hidden crafting
+        // cells must fail the usual cell check even when the hand is occupied.
+        let replacement =
+            if slot == SlotRef::CraftOutput && self.chest.is_none() {
+                if current.is_some() {
+                    return Ok(false);
+                }
+                self.craft_one()?
+            } else {
+                std::mem::replace(self.cell(slot)?, current)
+            };
         *self.cell(target)? = replacement;
         Ok(replacement != current)
     }

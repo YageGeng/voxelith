@@ -1,7 +1,9 @@
 //! Drags, wheel steps, hover keys and the chest behind the container screens.
 use super::*;
 // Save compatibility and chest persistence live with the chunk fixtures.
-use voxelith_core::{ChestSlots, ContainerMenu, Reject, SplitMix64};
+use voxelith_core::{
+    BlockPos, ChestSlots, ContainerMenu, HeldSlot, Reject, SplitMix64,
+};
 
 impl Pack {
     /// Apply one action with a chest open, as the server and the prediction do.
@@ -17,6 +19,292 @@ impl Pack {
             ctx: &self.context(),
         }
         .apply(&action)
+    }
+}
+
+/// Off-hand clicks, drags, collection and throws work on either container screen.
+#[test]
+fn offhand_accepts_container_actions() {
+    let pack = Pack::load();
+    let stone = |count| Some(pack.stack("stone", count));
+    let ctx = pack.context();
+    for open in [false, true] {
+        let mut inv = Inventory::builder().offhand(stone(7)).build();
+        let mut chest = ChestSlots::default();
+        let mut menu = ContainerMenu {
+            inventory: &mut inv,
+            chest: open.then_some(&mut chest),
+            ctx: &ctx,
+        };
+        let click = |button| Click {
+            slot: Offhand,
+            button,
+            shift: false,
+        };
+        for (action, hand, cursor) in [
+            (click(Right), stone(3), stone(4)),
+            (Drip(Offhand), stone(4), stone(3)),
+            (Gather(Offhand), None, stone(7)),
+            (Spread(vec![Offhand, Backpack(0)]), stone(3), stone(1)),
+            (Collect, None, stone(7)),
+            (click(Left), stone(7), None),
+        ] {
+            assert_eq!(menu.apply(&action), Ok(Outcome::Changed), "{action:?}");
+            assert_eq!(
+                (menu.inventory.offhand, menu.inventory.cursor),
+                (hand, cursor)
+            );
+        }
+        // Selecting a hotbar cell and swapping twice must not change the count.
+        menu.apply(&Select(9)).unwrap();
+        let swap = Swap {
+            slot: Offhand,
+            with: HeldSlot::Hotbar(9),
+        };
+        menu.apply(&swap).unwrap();
+        assert_eq!(
+            (menu.inventory.offhand, menu.inventory.hotbar[9]),
+            (None, stone(7))
+        );
+        menu.apply(&swap).unwrap();
+        // Cursor actions and changing screens must never route into the off-hand.
+        let creative = ItemContext {
+            mode: Creative,
+            ..ctx
+        };
+        menu.ctx = &creative;
+        menu.apply(&CreativePick(pack.stack("stone", 1).item))
+            .unwrap();
+        assert_eq!(
+            menu.apply(&DropCursor { all: false }),
+            Ok(Outcome::Thrown(vec![pack.stack("stone", 1)]))
+        );
+        menu.apply(&OpenChest(BlockPos(glam::IVec3::ZERO))).unwrap();
+        menu.apply(&Close).unwrap();
+        assert_eq!(
+            (menu.inventory.offhand, menu.inventory.backpack[0]),
+            (stone(7), stone(63))
+        );
+        // World Q has no fallback to the off-hand. A targeted throw does.
+        assert_eq!(menu.apply(&Drop { all: true }), Ok(Outcome::Unchanged));
+        for (all, count) in [(false, 1), (true, 6)] {
+            assert_eq!(
+                menu.apply(&Throw { slot: Offhand, all }),
+                Ok(Outcome::Thrown(vec![pack.stack("stone", count)]))
+            );
+        }
+        assert_eq!(menu.inventory.offhand, None);
+    }
+}
+
+/// The off-hand has its own transfer area and is never an automatic destination.
+#[test]
+fn offhand_transfers_follow_the_open_screen() {
+    let pack = Pack::load();
+    let stone = |count| Some(pack.stack("stone", count));
+    let ctx = pack.context();
+    let shift = |slot| Click {
+        slot,
+        button: Left,
+        shift: true,
+    };
+    for open in [false, true] {
+        let mut inv = Inventory::builder().offhand(stone(7)).build();
+        let mut chest = ChestSlots::default();
+        let mut menu = ContainerMenu {
+            inventory: &mut inv,
+            chest: open.then_some(&mut chest),
+            ctx: &ctx,
+        };
+        for (steps, count) in [(3, 4), (-1, 5)] {
+            menu.apply(&Scroll {
+                slot: Offhand,
+                steps,
+            })
+            .unwrap();
+            assert_eq!(menu.inventory.offhand, stone(count));
+        }
+        menu.apply(&shift(Offhand)).unwrap();
+        assert_eq!(menu.inventory.offhand, None);
+        let destination = if open { Chest(0) } else { Backpack(0) };
+        if let Some(chest) = &menu.chest {
+            assert_eq!(chest.0[0], stone(7));
+            assert_eq!(menu.inventory.backpack[0], None);
+        } else {
+            assert_eq!(menu.inventory.backpack[0], stone(7));
+        }
+        menu.inventory.offhand = stone(3);
+        menu.apply(&shift(destination)).unwrap();
+        assert_eq!(
+            (menu.inventory.offhand, menu.inventory.hotbar[0]),
+            (stone(3), stone(7))
+        );
+        // Give both areas a partial stack so merge-first transfer still tests
+        // backpack priority. The matching hotbar is not in the off-hand's area.
+        if !open {
+            menu.inventory.backpack[0] = stone(1);
+        }
+        menu.apply(&QuickMoveAll {
+            slot: Offhand,
+            item: pack.stack("stone", 1).item,
+        })
+        .unwrap();
+        assert_eq!(
+            (menu.inventory.offhand, menu.inventory.hotbar[0]),
+            (None, stone(7))
+        );
+        if let Some(chest) = &menu.chest {
+            assert_eq!(chest.0[0], stone(3));
+        } else {
+            assert_eq!(menu.inventory.backpack[0], stone(4));
+        }
+    }
+    // Full backpack cells spill into the hotbar only after filling the last gap.
+    let mut inv = Inventory::builder()
+        .offhand(stone(4))
+        .backpack([stone(64); 30])
+        .build();
+    inv.backpack[29] = stone(63);
+    inv.apply(&shift(Offhand), &ctx).unwrap();
+    assert_eq!(
+        (inv.offhand, inv.backpack[29], inv.hotbar[0]),
+        (None, stone(64), stone(3))
+    );
+}
+
+/// Hand selection gates use, while delayed placement may still address a valid old slot.
+#[test]
+fn held_slots_distinguish_selection_from_addressability() {
+    let pack = Pack::load();
+    let mut drill = pack.stack("bow-drill", 1);
+    drill.durability = Some(1);
+    let mut inv = Inventory::builder()
+        .offhand(Some(drill))
+        .selected(2)
+        .build();
+    inv.hotbar[0] = Some(pack.stack("planks", 2));
+    assert!(inv.wields(HeldSlot::Hotbar(2)));
+    assert!(inv.wields(HeldSlot::Offhand));
+    assert!(!inv.wields(HeldSlot::Hotbar(0)));
+    assert_eq!(
+        inv.take_held(HeldSlot::Hotbar(0)),
+        Some(pack.stack("planks", 1))
+    );
+    assert_eq!(inv.hotbar[0], Some(pack.stack("planks", 1)));
+    // Even a corrupt saved selection cannot turn an out-of-range index into a hand.
+    inv.selected = u8::MAX;
+    let invalid = HeldSlot::Hotbar(u8::MAX);
+    assert!(!inv.wields(invalid));
+    assert_eq!(inv.held(invalid), None);
+    assert_eq!(inv.take_held(invalid), None);
+    inv.damage_held(invalid);
+    assert_eq!(inv.held(HeldSlot::Offhand), Some(&drill));
+    inv.damage_held(HeldSlot::Offhand);
+    assert_eq!(inv.offhand, None);
+}
+
+/// Both directions of a hand swap share the same checked cell and crafting costs.
+#[test]
+fn swap_with_offhand() {
+    let pack = Pack::load();
+    let ctx = pack.context();
+    let stick = Some(pack.stack("stick", 3));
+    let stone = Some(pack.stack("stone", 7));
+    let swap = |slot| Swap {
+        slot,
+        with: HeldSlot::Offhand,
+    };
+    let mut inv = Inventory::builder().offhand(stick).build();
+    inv.hotbar[2] = stone;
+    inv.apply(&swap(Hotbar(2)), &ctx).unwrap();
+    assert_eq!((inv.offhand, inv.hotbar[2]), (stone, stick));
+    inv.apply(
+        &Swap {
+            slot: Offhand,
+            with: HeldSlot::Hotbar(2),
+        },
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!((inv.offhand, inv.hotbar[2]), (stick, stone));
+    inv.backpack[4] = stone;
+    inv.apply(&swap(Backpack(4)), &ctx).unwrap();
+    assert_eq!((inv.offhand, inv.backpack[4]), (stone, stick));
+    let mut chest = ChestSlots::default();
+    chest.0[26] = stick;
+    pack.act(&mut inv, &mut chest, swap(Chest(26))).unwrap();
+    assert_eq!((inv.offhand, chest.0[26]), (stick, stone));
+    assert_eq!(inv.apply(&swap(Offhand), &ctx), Ok(Outcome::Unchanged));
+
+    inv.craft[0] = Some(pack.stack("log-oak", 2));
+    inv.craft[1] = Some(pack.stack("stone-axe", 1));
+    inv.offhand = None;
+    pack.act(&mut inv, &mut chest, swap(CraftOutput))
+        .expect_err("hidden grid");
+    assert_eq!(inv.apply(&swap(CraftOutput), &ctx), Ok(Outcome::Changed));
+    assert_eq!(inv.offhand, Some(pack.stack("planks", 4)));
+    assert_eq!(inv.craft[0], Some(pack.stack("log-oak", 1)));
+    // Even a matching batch must not merge into a nonempty destination.
+    let before = inv.clone();
+    assert_eq!(inv.apply(&swap(CraftOutput), &ctx), Ok(Outcome::Unchanged));
+    // A chest hides the output regardless of whether the destination is empty.
+    pack.act(&mut inv, &mut chest, swap(CraftOutput))
+        .expect_err("hidden grid with occupied hand");
+    assert_eq!(inv, before);
+}
+
+/// Pickups cannot claim a spare hand or merge with a matching held stack.
+#[test]
+fn pickup_never_enters_the_offhand() {
+    let pack = Pack::load();
+    let stone = |count| Some(pack.stack("stone", count));
+    for hand in [None, stone(3)] {
+        let mut inv = Inventory::builder()
+            .hotbar([stone(64); 10])
+            .backpack([stone(64); 30])
+            .offhand(hand)
+            .build();
+        assert_eq!(
+            inv.insert(pack.stack("stone", 4), &pack.context()),
+            stone(4)
+        );
+        inv.backpack[29] = None;
+        assert_eq!(inv.insert(pack.stack("stone", 4), &pack.context()), None);
+        assert_eq!((inv.offhand, inv.backpack[29]), (hand, stone(4)));
+    }
+}
+
+/// Exactly one off-hand cell is available in addition to the visible grid.
+#[test]
+fn spread_limit_counts_the_offhand() {
+    let pack = Pack::load();
+    let ctx = pack.context();
+    for open in [false, true] {
+        let mut inv = Inventory::builder()
+            .cursor(Some(pack.stack("stone", 50)))
+            .build();
+        let mut chest = ChestSlots::default();
+        // Keep 50 compatible targets on both screens, within a normal stack.
+        chest.0[9..].fill(Some(pack.stack("stick", 1)));
+        let mut menu = ContainerMenu {
+            inventory: &mut inv,
+            chest: open.then_some(&mut chest),
+            ctx: &ctx,
+        };
+        let mut cells = vec![Offhand];
+        cells.extend((0..10).map(Hotbar));
+        cells.extend((0..30).map(Backpack));
+        if open {
+            cells.extend((0..27).map(Chest));
+        } else {
+            cells.extend((0..9).map(Craft));
+        }
+        let mut oversized = cells.clone();
+        oversized.push(Offhand);
+        menu.apply(&Spread(oversized)).expect_err("extra cell");
+        assert_eq!(menu.apply(&Spread(cells)), Ok(Outcome::Changed));
+        assert_eq!(menu.inventory.offhand, Some(pack.stack("stone", 1)));
+        assert_eq!(menu.inventory.cursor, None);
     }
 }
 
@@ -43,7 +331,8 @@ fn spread_divides_evenly() {
         vec![CraftOutput],
         vec![Hotbar(10)],
         vec![Chest(0)],
-        vec![Hotbar(0); 10 + 30 + 9 + 1],
+        // Reject the first cell beyond the off-hand-inclusive screen.
+        vec![Hotbar(0); 10 + 30 + 9 + 1 + 1],
     ] {
         inv.apply(&Spread(invalid), &ctx)
             .expect_err("invalid spread");
@@ -160,7 +449,11 @@ fn hover_keys_and_gather() {
     let mut inv = Inventory::default();
     inv.backpack[5] = stone(9);
     inv.hotbar[9] = stick;
-    let swap = |slot, hotbar| Swap { slot, hotbar };
+    // Number keys still name a hotbar cell through the shared hand type.
+    let swap = |slot, hotbar| Swap {
+        slot,
+        with: HeldSlot::Hotbar(hotbar),
+    };
     inv.apply(&swap(Backpack(5), 9), &ctx).unwrap();
     assert_eq!((inv.backpack[5], inv.hotbar[9]), (stick, stone(9)));
     assert_eq!(inv.apply(&swap(Hotbar(9), 9), &ctx), Ok(Outcome::Unchanged));
@@ -222,11 +515,12 @@ fn chest_screen_bounds_every_request() {
             slot: Craft(0),
             item,
         },
-        Spread(vec![Chest(1); 10 + 30 + ChestSlots::LEN + 1]),
+        // Chest screens also expose the off-hand.
+        Spread(vec![Chest(1); 10 + 30 + ChestSlots::LEN + 1 + 1]),
         Gather(CraftOutput),
         Swap {
             slot: CraftOutput,
-            hotbar: 0,
+            with: HeldSlot::Hotbar(0),
         },
     ] {
         pack.act(&mut inv, &mut chest, action).expect_err("outside");
@@ -312,11 +606,13 @@ fn random_moves_conserve_items() {
     let mut rng = SplitMix64(7);
     let mut roll = |n: u64| (rng.draw() % n) as u8;
     for _ in 0..20_000 {
-        let slot = |roll: &mut dyn FnMut(u64) -> u8| match roll(4) {
+        // Include the off-hand as both a source and a swap target.
+        let slot = |roll: &mut dyn FnMut(u64) -> u8| match roll(5) {
             0 => Hotbar(roll(11)),
             1 => Backpack(roll(30)),
             2 => Craft(roll(9)),
-            _ => Chest(roll(28)),
+            3 => Chest(roll(28)),
+            _ => Offhand,
         };
         let cell = slot(&mut roll);
         let action = match roll(9) {
@@ -335,7 +631,11 @@ fn random_moves_conserve_items() {
             },
             6 => Swap {
                 slot: cell,
-                hotbar: roll(10),
+                with: if roll(2) == 0 {
+                    HeldSlot::Offhand
+                } else {
+                    HeldSlot::Hotbar(roll(10))
+                },
             },
             _ => QuickMoveAll {
                 slot: cell,

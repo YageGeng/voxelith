@@ -1,6 +1,18 @@
 {
   "code": "stone-shovel",
   "texture": "item/stone_shovel",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 9, 9, 9], "texture": "item3d/tool_handle"},
+    {"box": [7, 9, 7, 9, 10, 9], "texture": "item3d/tool_binding"},
+    {"box": [7, 10, 8, 9, 12, 9], "texture": "item3d/tool_binding"},
+    {"box": [7, 10, 6, 9, 11, 7], "texture": "item3d/tool_binding"},
+    [6, 10, 7, 10, 11, 8],
+    [5, 11, 7, 11, 13, 8],
+    {"box": [6, 13, 7, 10, 15, 8], "texture": "item3d/tool_stone_edge"},
+    {"box": [7, 15, 7, 9, 16, 8], "texture": "item3d/tool_stone_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_stone"},
   "max_stack": 1,
   "tool": {"kind": "shovel", "tier": 1, "speed": 3.0, "durability": 80},
   "temporary": true

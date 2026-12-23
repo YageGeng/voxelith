@@ -6,6 +6,7 @@
   "solid": false,
   "render": "cutout",
   "shape": {"boxes": [[7, 0, 7, 9, 10, 9]]},
+  "grip": "handle",
   "item_texture": "item/torch",
   "textures": {"all": "block/torch"}
 }

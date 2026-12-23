@@ -151,8 +151,9 @@ fn moving_away_unloads() {
     let pos = Harness::target(h.spawn);
     h.stamp(pos, BlockId::AIR);
     let block = BlockId(1);
-    h.equip(1, block);
-    h.send(1, PlaceBlock { pos, slot: 0 });
+    // Use the editing client’s own hand, independent of the other viewer.
+    let slot = h.equip(1, block);
+    h.place(1, pos, slot);
     h.pump(2);
     assert_eq!(h.received::<BlockChanged>(1), [BlockChanged { pos, block }]);
     assert!(h.received::<BlockChanged>(0).is_empty());
@@ -168,8 +169,8 @@ fn shared_chunk_survives_one_client_leaving() {
     let pos = Harness::target(h.spawn);
     h.stamp(pos, BlockId::AIR);
     let block = BlockId(1);
-    h.equip(1, block);
-    h.send(1, PlaceBlock { pos, slot: 0 });
+    let slot = h.equip(1, block);
+    h.place(1, pos, slot);
     h.pump(2);
     drop(h.clients.pop());
     h.pump(2);

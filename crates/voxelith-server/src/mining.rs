@@ -4,7 +4,7 @@ use std::time::Duration;
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos, GameMode, ItemId};
+use voxelith_core::{BlockId, BlockPos, GameMode, HeldSlot, ItemId};
 use voxelith_protocol::MiningTarget;
 
 use crate::{Edits, PlayerInventory, session::Session, terrain::TerrainWriter};
@@ -17,16 +17,17 @@ pub(crate) struct Mining {
     #[builder(default)]
     elapsed: Duration,
     required: f32,
-    selected: u8,
+    // Wear belongs to the slot captured when this attempt began.
+    slot: HeldSlot,
     #[builder(default)]
     held: Option<(ItemId, Option<u16>)>,
 }
 
 impl PlayerInventory {
-    /// A pickup changes the count without changing the tool used for mining.
-    fn held(&self) -> Option<(ItemId, Option<u16>)> {
+    /// Mining only tracks main-hand identity and wear, never pickups or the off-hand.
+    fn mining_tool(&self) -> Option<(ItemId, Option<u16>)> {
         self.inventory
-            .selected_stack()
+            .held(self.inventory.main_hand())
             .map(|stack| (stack.item, stack.durability))
     }
 }
@@ -67,7 +68,7 @@ impl Mining {
             if block == BlockId::AIR || def.fluid {
                 continue;
             }
-            let held = player.held();
+            let held = player.mining_tool();
             let tool =
                 held.and_then(|(item, _)| edits.content().items.def(item));
             if let Some(required) = def.mining_seconds(tool, player.mode) {
@@ -76,7 +77,7 @@ impl Mining {
                         .pos(pos)
                         .block(block)
                         .required(required)
-                        .selected(player.inventory.selected)
+                        .slot(player.inventory.main_hand())
                         .held(held)
                         .build(),
                 );
@@ -93,8 +94,8 @@ impl Mining {
     ) {
         for (id, mut mining, mut player) in &mut players {
             if edits.target(id, mining.pos) != Ok(mining.block)
-                || mining.selected != player.inventory.selected
-                || mining.held != player.held()
+                || mining.slot != player.inventory.main_hand()
+                || mining.held != player.mining_tool()
             {
                 commands.entity(id).remove::<Self>();
                 continue;
@@ -132,7 +133,8 @@ impl Mining {
         // A world drop alone does not change private inventory state.
         let held = self.held.and_then(|(item, _)| content.items.def(item));
         if def.wears(held) {
-            player.inventory.damage_selected();
+            // Charge only the hotbar tool that started this mining attempt.
+            player.inventory.damage_held(self.slot);
             player.changed();
         }
     }

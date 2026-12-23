@@ -1,0 +1,291 @@
+//! Sample one-shot strokes and sustained hand actions for the avatar.
+use bevy::{ecs::system::SystemParam, prelude::*};
+use voxelith_core::InventoryAction;
+use voxelith_protocol::{HoldUse, Interact, InventoryRequest, PlaceBlock};
+
+use super::{MiningProgress, UseProgress};
+use crate::{
+    ClientInventory,
+    avatar::{HandInput, Side},
+};
+
+/// Read the actions actually sent this frame, including key remaps and predicted placements.
+#[derive(SystemParam)]
+pub(crate) struct HandActions<'w, 's> {
+    player: Res<'w, ClientInventory>,
+    mining: Option<Res<'w, MiningProgress>>,
+    using: Option<Res<'w, UseProgress>>,
+    placed: MessageReader<'w, 's, PlaceBlock>,
+    interacted: MessageReader<'w, 's, Interact>,
+    holds: MessageReader<'w, 's, HoldUse>,
+    inventory: MessageReader<'w, 's, InventoryRequest>,
+}
+
+/// Each hand keeps its own one-shot clock on the session's avatar.
+#[derive(Default)]
+pub(crate) struct Swing([f32; 2]);
+
+impl Swing {
+    const STROKE: f32 = 0.3;
+
+    /// Restart just the hand that performed the action.
+    fn start(&mut self, side: Side) {
+        *side.select(self.0.each_mut()) = Self::STROKE;
+    }
+}
+
+impl HandActions<'_, '_> {
+    /// Keep mining on the break clock while one-shot actions and bites remain independent.
+    pub(crate) fn sample(
+        &mut self,
+        swing: &mut Swing,
+        dt: f32,
+    ) -> [HandInput; 2] {
+        // Tick before dispatch so a newly started stroke begins at its neutral endpoint.
+        for remaining in &mut swing.0 {
+            *remaining = (*remaining - dt).max(0.);
+        }
+        // A placement may already have consumed the last item, so use its wire identity.
+        let ignitions = self.holds.read().filter_map(|request| {
+            let hold = request.0?;
+            hold.target.map(|_| hold.slot)
+        });
+        for slot in self
+            .placed
+            .read()
+            .map(|p| p.slot)
+            .chain(self.interacted.read().map(|i| i.slot))
+            .chain(ignitions)
+        {
+            swing.start(slot.into());
+        }
+        // Only a throw from the hovered off-hand cell overrides the normal Q hand.
+        for request in self.inventory.read() {
+            match request.action {
+                InventoryAction::Throw {
+                    slot: voxelith_core::SlotRef::Offhand,
+                    ..
+                } => swing.start(Side::Left),
+                InventoryAction::Drop { .. }
+                | InventoryAction::DropCursor { .. }
+                | InventoryAction::Throw { .. }
+                | InventoryAction::OpenChest(_) => swing.start(Side::Right),
+                _ => {},
+            }
+        }
+        // Keep each wrist's item and action clocks together for both camera projections.
+        let mut hands = Side::ALL.map(|side| {
+            let remaining = side.select(swing.0);
+            HandInput {
+                swing: if remaining > 0. {
+                    1. - remaining / Swing::STROKE
+                } else {
+                    0.
+                },
+                eating: None,
+                item: side.item(&self.player.inventory),
+            }
+        });
+        // Mining repeats only on the main hand and stops as soon as the target is lost.
+        if let Some(mine) = &self.mining
+            && mine.previous.target.is_some()
+        {
+            Side::Right.select(hands.each_mut()).swing =
+                (mine.elapsed / Swing::STROKE).fract();
+        }
+        // Only the wrist performing the bite should override its swing pose.
+        if let Some(using) = &self.using
+            && let Some(hold) = using.running()
+            && hold.target.is_none()
+        {
+            Side::from(hold.slot).select(hands.each_mut()).eating =
+                Some(using.elapsed / UseProgress::duration(hold));
+        }
+        hands
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::held_use::UseRing;
+    use super::*;
+    use crate::ClientContent;
+    use voxelith_core::{
+        BlockId, BlockPos, HeldSlot::Hotbar, ItemId, ItemStack,
+    };
+    use voxelith_protocol::Hold;
+
+    /// Match the body pose when a previous stroke is still playing at the start of a bite.
+    #[test]
+    fn eating_takes_priority_over_a_stroke() {
+        use crate::{avatar::AvatarSkin, tests::Harness};
+        let mut session = Harness::bundled(None);
+        session.equip("base:bolete");
+        session.0.insert_resource(AvatarSkin::default()).update();
+        let arm = session.view_arm();
+        let pose = |app: &App| *app.world().get::<Transform>(arm).unwrap();
+        let rest = pose(&session.0);
+        let stack = session
+            .0
+            .world()
+            .resource::<ClientInventory>()
+            .inventory
+            .hotbar[0]
+            .unwrap();
+        let hold = Hold {
+            slot: Hotbar(0),
+            target: None,
+        };
+        session
+            .0
+            .insert_resource(UseProgress {
+                // The projected bite belongs to a normal use press.
+                held: Some((hold, stack, MouseButton::Right.into())),
+                waiting: false,
+                elapsed: 0.65,
+            })
+            .update();
+        let eating = pose(&session.0);
+        assert!(eating.translation.y > rest.translation.y);
+        let mut mine = MiningProgress::builder().elapsed(0.15).build();
+        mine.previous.target = Some((BlockPos(IVec3::ZERO), BlockId(1)));
+        session.0.insert_resource(mine).update();
+        assert_eq!(pose(&session.0), eating);
+    }
+
+    /// Observe two consecutive mining strokes and a single placement on the rendered arm.
+    #[test]
+    fn mining_loops_the_swing_and_placing_swings_once() {
+        use crate::{avatar::AvatarSkin, tests::Harness};
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+        let mut session = Harness::new();
+        session
+            .0
+            .insert_resource(AvatarSkin::default())
+            .init_resource::<MiningProgress>()
+            .update();
+        let arm = session.view_arm();
+        let sample = |app: &App| *app.world().get::<Transform>(arm).unwrap();
+        let rest = sample(&session.0);
+        for (elapsed, at_rest) in [(0.15, false), (0.30, true), (0.45, false)] {
+            let mut mine =
+                session.0.world_mut().resource_mut::<MiningProgress>();
+            mine.previous.target = Some((BlockPos(IVec3::ZERO), BlockId(1)));
+            mine.elapsed = elapsed;
+            session.0.update();
+            assert_eq!(
+                sample(&session.0)
+                    .translation
+                    .abs_diff_eq(rest.translation, 0.001),
+                at_rest
+            );
+        }
+        session
+            .0
+            .world_mut()
+            .resource_mut::<MiningProgress>()
+            .previous
+            .target = None;
+        session.0.world_mut().write_message(PlaceBlock {
+            pos: BlockPos(IVec3::ZERO),
+            slot: Hotbar(0),
+            expected_item: Some(ItemId(1)),
+        });
+        session.0.update();
+        session
+            .0
+            .insert_resource(TimeUpdateStrategy::ManualDuration(
+                Duration::from_millis(150),
+            ));
+        for at_rest in [false, true, true] {
+            session.0.update();
+            assert_eq!(
+                sample(&session.0)
+                    .translation
+                    .abs_diff_eq(rest.translation, 0.001),
+                at_rest
+            );
+        }
+    }
+
+    /// Route one-shot actions and a sustained bite to the left wrist and its own HUD ring.
+    #[test]
+    fn offhand_actions_move_only_the_left_hand() {
+        use crate::tests::Harness;
+        use bevy::ecs::system::{RunSystemOnce, SystemState};
+        use voxelith_core::HeldSlot::Offhand;
+        let mut session = Harness::click_scene();
+        let world = session.0.world_mut();
+        let mut state = SystemState::<HandActions<'_, '_>>::new(world);
+        let mut swing = Swing::default();
+        let pos = BlockPos(IVec3::new(4, 4, 5));
+        let slot = Offhand;
+        for kind in 0..4 {
+            match kind {
+                0 => {
+                    world.write_message(PlaceBlock {
+                        pos,
+                        slot,
+                        expected_item: Some(ItemId(1)),
+                    });
+                },
+                1 => {
+                    world.write_message(Interact {
+                        pos,
+                        slot,
+                        expected_item: None,
+                    });
+                },
+                2 => {
+                    world.write_message(HoldUse(Some(Hold {
+                        slot,
+                        target: Some(pos),
+                    })));
+                },
+                _ => {
+                    // A hovered throw names its cell, unlike Q in the world.
+                    world.write_message(InventoryRequest {
+                        seq: 1,
+                        action: InventoryAction::Throw {
+                            slot: voxelith_core::SlotRef::Offhand,
+                            all: false,
+                        },
+                        chest: None,
+                    });
+                },
+            }
+            let mut actions = state.get_mut(world).unwrap();
+            actions.sample(&mut swing, 0.);
+            let hands = actions.sample(&mut swing, 0.15);
+            assert_eq!(hands.map(|h| h.swing), [0., 0.5]);
+            assert_eq!(hands.map(|h| h.eating), [None, None]);
+            assert_eq!(
+                actions.sample(&mut swing, 0.15).map(|h| h.swing),
+                [0., 0.]
+            );
+        }
+        let content = &world.resource::<ClientContent>().0;
+        let food = ItemStack::fresh(
+            content.items.id("base:bolete").unwrap(),
+            1,
+            content,
+        )
+        .unwrap();
+        world.resource_mut::<UseProgress>().held = Some((
+            Hold { slot, target: None },
+            food,
+            MouseButton::Right.into(),
+        ));
+        world.resource_mut::<UseProgress>().elapsed = 0.75;
+        let hands = state.get_mut(world).unwrap().sample(&mut swing, 0.);
+        assert_eq!(hands.map(|h| h.eating), [None, Some(0.5)]);
+        world.run_system_once(UseProgress::show).unwrap();
+        let ring = world
+            .query_filtered::<&Node, With<UseRing>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(ring.display, Display::Flex);
+        assert!(matches!(ring.left, Val::Px(x) if x < -crate::ui::Slot::SIZE));
+    }
+}

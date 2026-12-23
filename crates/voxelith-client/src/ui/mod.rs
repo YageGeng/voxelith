@@ -108,7 +108,8 @@ pub(crate) enum Slot {
 }
 
 #[derive(Component, Default)]
-struct Displayed(Option<ItemStack>);
+// The HUD observes this same preview-aware stack after slot refresh.
+pub(crate) struct Displayed(pub(crate) Option<ItemStack>);
 
 impl Slot {
     pub const SIZE: f32 = 40.;
@@ -220,8 +221,8 @@ impl Slot {
             if shown.0 == stack {
                 continue;
             }
-            shown.0 = stack;
             let mut cell = commands.entity(entity);
+            shown.0 = stack;
             cell.despawn_children();
             if let Some(stack) = stack {
                 cell.with_children(|parent| {

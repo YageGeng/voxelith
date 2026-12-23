@@ -1,6 +1,6 @@
 use super::harness::Harness;
 use bevy::{math::DVec3, prelude::*};
-use voxelith_client::{Motion, TerrainMaterial};
+use voxelith_client::{Motion, TerrainMaterial, WorldCamera};
 use voxelith_core::{BlockId, ChunkPos, ChunkStorage};
 
 /// A grid arriving between submission and the first poll must also win.
@@ -64,8 +64,9 @@ fn chunk_spawned_after_recentre_is_relative() {
         DVec3::new(29_000_001.5, f64::from(voxelith_core::SEA_LEVEL), -0.5);
     mirror.0.update();
     let world = mirror.0.world_mut();
+    // Only the world camera shares the chunk origin.
     let camera = world
-        .query_filtered::<&Transform, With<Camera3d>>()
+        .query_filtered::<&Transform, With<WorldCamera>>()
         .single(world)
         .unwrap();
     assert!(

@@ -7,8 +7,8 @@ use std::{
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockOverlay, BlockTint, Colormap, ContentError, DropEntry, RenderLayer,
-    TextureRef, ToolKind,
+    BlockOverlay, BlockTint, Colormap, ContentError, DropEntry, ItemGrip,
+    RenderLayer, TextureRef, ToolKind,
 };
 use crate::{Aabb, BlockId, BlockPos, BlockShape, CellState, Face};
 
@@ -68,9 +68,12 @@ pub struct BlockDef {
     pub container: bool,
     #[builder(default)]
     pub no_item: bool,
-    /// A sprite override affects the item only, leaving the placed shape intact.
+    /// The inventory icon may differ from the held, dropped and placed geometry.
     #[builder(default)]
     pub item_texture: Option<PathBuf>,
+    /// The block item inherits its grip when the block prefix is registered.
+    #[builder(default)]
+    pub grip: ItemGrip,
     /// Rotate horizontal UVs by a position-dependent quarter turn count.
     #[builder(default)]
     pub random_rotation: bool,

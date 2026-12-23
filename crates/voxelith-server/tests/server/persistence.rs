@@ -6,8 +6,8 @@ use std::{
 use bevy::{math::DVec3, prelude::*};
 use voxelith_climate::CalendarConfig;
 use voxelith_core::{
-    BlockId, BlockPos, ChunkPos, Content, GameMode, Inventory, ItemId,
-    ItemStack, Vitals,
+    BlockId, BlockPos, ChunkPos, Content, GameMode, HeldSlot::Hotbar,
+    Inventory, ItemId, ItemStack, Vitals,
 };
 use voxelith_protocol::*;
 use voxelith_server::{
@@ -23,8 +23,8 @@ impl Harness {
         let pos = Self::target(self.spawn);
         // The target can contain leaves even when the body is clear.
         self.stamp(pos, BlockId::AIR);
-        self.equip(0, BlockId(1));
-        self.send(0, PlaceBlock { pos, slot: 0 });
+        let slot = self.equip(0, BlockId(1));
+        self.place(0, pos, slot);
         self.pump(2);
         assert_eq!(
             self.received::<BlockChanged>(0),
@@ -137,9 +137,12 @@ impl Harness {
                             .expect("registered block")
                             .fluid
                     {
-                        client
-                            .world_mut()
-                            .write_message(PlaceBlock { pos, slot: 0 });
+                        client.world_mut().write_message(PlaceBlock {
+                            pos,
+                            slot: Hotbar(0),
+                            // The threaded server reads this same stack from the seeded save.
+                            expected_item: inventory.hotbar[0].map(|s| s.item),
+                        });
                     } else {
                         client
                             .world_mut()
@@ -217,14 +220,14 @@ fn welcome_carries_saved_orientation() {
     );
 }
 
-/// Format ten worlds persist the display name, last save and calendar and start at 06:00 on May 1.
+/// New worlds advertise the off-hand player format and retain their calendar and rules.
 #[test]
-fn world_json_format_10() {
+fn world_json_format_11() {
     let h = Harness::connected(1);
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 10,
+            "format_version": 11,
             "name": h.save.0.world_dir.file_name().unwrap().to_string_lossy(),
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "game_mode": "survival",
@@ -235,6 +238,103 @@ fn world_json_format_10() {
             "total_hours": 870.0
         })
     );
+}
+
+/// Legacy player JSON lacks the off-hand but preserves its selected stack on admission.
+#[test]
+fn formats_8_to_10_load_with_empty_offhand() {
+    for version in [8, 9, 10] {
+        let h = Harness::connected(1);
+        let mut meta = h.save.metadata();
+        meta["format_version"] = version.into();
+        let mut inventory = Inventory::builder().selected(7).build();
+        inventory.hotbar[7] = ItemStack::fresh(
+            h.content.items.id("base:stick").unwrap(),
+            5,
+            &h.content,
+        );
+        let player = PlayerSave::builder()
+            .pose(PlayerPose {
+                position: h.spawn,
+                yaw: 0.,
+                pitch: 0.,
+            })
+            .inventory((&inventory, &h.content).into())
+            .last_spoil_hour(870)
+            .build();
+        let mut json = serde_json::to_value(player).unwrap();
+        json["inventory"].as_object_mut().unwrap().remove("offhand");
+        drop(h.server);
+        h.save.write_metadata(&meta);
+        let path = h.save.0.world_dir.join("players/Player0.json");
+        fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        let mut h = Harness::open(h.save, 1);
+        h.hello(0, PROTOCOL_VERSION);
+        h.pump(3);
+        let restored = &h.received::<InventorySnapshot>(0)[0].inventory;
+        assert_eq!(restored.offhand, None, "format {version}");
+        assert_eq!(restored, &inventory);
+        // The first completed save upgrades both the header and the player JSON.
+        h.clients.clear();
+        h.pump_until(
+            |h| {
+                h.save.metadata()["format_version"] == 11
+                    && !h.save.0.world_dir.join("journal.bin").exists()
+            },
+            300,
+        );
+        let upgraded: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            upgraded["inventory"].get("offhand"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(
+            upgraded["inventory"]["hotbar"][7],
+            json["inventory"]["hotbar"][7]
+        );
+    }
+}
+
+/// An off-hand stack must survive the departure journal, JSON and first snapshot.
+#[test]
+fn format_11_round_trips_offhand() {
+    let mut h = Harness::playing(1);
+    let mut drill = ItemStack::fresh(
+        h.content.items.id("base:bow-drill").unwrap(),
+        1,
+        &h.content,
+    )
+    .unwrap();
+    drill.durability = Some(4);
+    h.player(0).inventory.offhand = Some(drill);
+    let h = h.restart();
+    assert_eq!(h.save.metadata()["format_version"], 11);
+    let json: serde_json::Value = serde_json::from_slice(
+        &fs::read(h.save.0.world_dir.join("players/Player0.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json["inventory"]["offhand"]["item"], "base:bow-drill");
+    assert_eq!(json["inventory"]["offhand"]["durability"], 4);
+    assert_eq!(
+        h.received::<InventorySnapshot>(0)[0].inventory.offhand,
+        Some(drill)
+    );
+}
+
+/// A well-formed future header must not be silently downgraded on open.
+#[test]
+fn format_12_is_refused() {
+    let h = Harness::connected(1);
+    let mut meta = h.save.metadata();
+    meta["format_version"] = 12.into();
+    drop(h.server);
+    h.save.write_metadata(&meta);
+    assert!(
+        matches!(WorldSave::open_or_create(&h.save.0, &h.content.blocks),
+        Err(ServerError::World(msg)) if msg.contains("unsupported format_version 12"))
+    );
+    assert_eq!(h.save.metadata(), meta);
 }
 
 /// Reopening must restore the exact departure snapshot before the next tick.
@@ -824,6 +924,8 @@ fn player_inventory_survives_content_reorder() {
         .durability(Some(23))
         .build();
     inventory.hotbar[3] = Some(pick);
+    // Reordering must also resolve the equipped off-hand by code.
+    inventory.offhand = Some(pick);
     inventory.cursor = Some(pick);
     let player = PlayerSave::builder()
         .pose(PlayerPose {
@@ -855,6 +957,7 @@ fn player_inventory_survives_content_reorder() {
     let mut restored = pick;
     restored.item = current_id;
     inventory.hotbar[3] = Some(restored);
+    inventory.offhand = Some(restored);
     inventory.cursor = None;
     assert_eq!(h.received::<InventorySnapshot>(0)[0].inventory, inventory);
 }
@@ -875,6 +978,8 @@ fn inventory_persists_in_player_save() {
     inventory.backpack[29] = stack;
     inventory.craft[8] = stack;
     inventory.cursor = stack;
+    // Include the additional equipped cell in both mode-override saves.
+    inventory.offhand = stack;
     h.player(0).inventory = inventory.clone();
     let h = h.restart();
     let saved = h
@@ -996,8 +1101,8 @@ fn interact_harvests_ripe_bush() {
             .id("base:berry-bush-blueberry-ripe")
             .unwrap(),
     );
-    h.send(0, Interact { pos: far, slot: 0 });
-    h.send(0, Interact { pos, slot: 0 });
+    h.interact(0, far, Hotbar(0));
+    h.interact(0, pos, Hotbar(0));
     h.pump(2);
     let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
     let block = h.content.blocks.id("base:berry-bush-blueberry").unwrap();
@@ -1016,7 +1121,7 @@ fn interact_harvests_ripe_bush() {
 #[test]
 fn mining_a_picked_bush_clears_its_year() {
     let (mut h, pos) = Harness::berry_patch(1);
-    h.send(0, Interact { pos, slot: 0 });
+    h.interact(0, pos, Hotbar(0));
     h.pump(2);
     let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
     assert!(chunk.harvested.contains_key(&pos.local()));
@@ -1033,8 +1138,8 @@ fn mining_a_picked_bush_clears_its_year() {
 #[test]
 fn two_players_harvest_same_bush_once() {
     let (mut h, pos) = Harness::berry_patch(2);
-    h.send(0, Interact { pos, slot: 0 });
-    h.send(1, Interact { pos, slot: 0 });
+    h.interact(0, pos, Hotbar(0));
+    h.interact(1, pos, Hotbar(0));
     h.pump(2);
     assert_eq!(h.drops().len(), 1);
     for client in 0..2 {
@@ -1046,7 +1151,7 @@ fn two_players_harvest_same_bush_once() {
 #[test]
 fn harvested_map_persists() {
     let (mut h, pos) = Harness::berry_patch(1);
-    h.send(0, Interact { pos, slot: 0 });
+    h.interact(0, pos, Hotbar(0));
     h.pump(2);
     let h = h.restart();
     let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
@@ -1062,7 +1167,7 @@ fn harvested_map_persists() {
 #[test]
 fn hourly_bush_refresh_respects_harvest() {
     let (mut h, pos) = Harness::berry_patch(1);
-    h.send(0, Interact { pos, slot: 0 });
+    h.interact(0, pos, Hotbar(0));
     h.pump(2);
     let other = BlockPos(pos.0 + IVec3::X);
     let green = h.content.blocks.id("base:berry-bush-blueberry").unwrap();
@@ -1141,7 +1246,8 @@ fn create_world_writes_name_and_options() {
     let start = now();
     let mut h = Harness::open(save, 1);
     let meta = h.save.metadata();
-    assert_eq!(meta["format_version"], 10);
+    // Creation and automatic saves must agree on the player format.
+    assert_eq!(meta["format_version"], 11);
     assert_eq!(meta["name"], "测试世界");
     assert_eq!(meta["game_mode"], "creative");
     assert_eq!(meta["death_penalty"], "keep");

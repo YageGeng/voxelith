@@ -1,6 +1,7 @@
 # 键位表设计
 
 状态：部分现行（2026-12-22）。原第 4、6 节中的背包常驻操作说明和键位占位符替换功能均已移除。当前操作见[背包与合成](../../../README.md#背包与合成)，改键方式见[自定义键位](../../../README.md#自定义键位)。
+第 3.2 节的动作表新增 `toggle_perspective`（默认 F5）和 `swap_offhand`（默认 X），详见[人物模型与副手设计](2026-12-22-avatar-offhand-design.md)第 3、5 节。
 前置：[容器与鼠标操作](2026-12-21-container-interaction-design.md)
 参考：Zed 的 GPUI 键位实现（`gpui-pre 0.3.14` 的 `keymap.rs`、`keymap/binding.rs`、`keymap/context.rs`）
 

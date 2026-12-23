@@ -20,8 +20,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 11 carries plants buried by snow in snapshots and seasonal batches.
-pub const PROTOCOL_VERSION: u32 = 11;
+/// Version 12 carries the off-hand in snapshots and names the hand in use requests.
+pub const PROTOCOL_VERSION: u32 = 12;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
