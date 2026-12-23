@@ -1,5 +1,8 @@
 //! Player state, the actions a player requests and the server's answers.
-use bevy::{math::DVec3, prelude::*};
+use bevy::{
+    math::{DQuat, DVec3},
+    prelude::*,
+};
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
@@ -28,6 +31,17 @@ impl PlayerPose {
     pub const FLY_SPEED: f64 = 10.;
     pub const MAX_SPEED: f64 = 2. * Self::FLY_SPEED;
     pub const MOVEMENT_SLACK: f64 = 1.;
+
+    /// Turn around world Y, then pitch around the player's local X axis.
+    pub fn rotation(&self) -> DQuat {
+        DQuat::from_rotation_y(f64::from(self.yaw))
+            * DQuat::from_rotation_x(f64::from(self.pitch))
+    }
+
+    /// Aim eye rays and thrown items along the camera's negative Z axis.
+    pub fn look(&self) -> DVec3 {
+        self.rotation() * DVec3::NEG_Z
+    }
 
     /// Measure to the cell centre in world precision, independent of hit shape.
     pub fn can_reach(&self, pos: BlockPos) -> bool {
@@ -164,4 +178,26 @@ pub struct InventorySnapshot {
 pub struct ChestView {
     pub pos: BlockPos,
     pub slots: ChestSlots,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f32::consts::FRAC_PI_2;
+
+    use super::*;
+
+    /// Positive yaw turns left, and looking straight up is independent of yaw.
+    #[test]
+    fn look_follows_yaw_and_pitch_from_negative_z() {
+        let mut pose = PlayerPose {
+            position: DVec3::ZERO,
+            yaw: 0.,
+            pitch: 0.,
+        };
+        assert!(pose.look().abs_diff_eq(DVec3::NEG_Z, 1e-7));
+        pose.yaw = FRAC_PI_2;
+        assert!(pose.look().abs_diff_eq(DVec3::NEG_X, 1e-7));
+        pose.pitch = FRAC_PI_2;
+        assert!(pose.look().abs_diff_eq(DVec3::Y, 1e-7));
+    }
 }

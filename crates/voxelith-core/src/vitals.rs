@@ -2,6 +2,8 @@
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
+use crate::GameMode;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DamageCause {
     Fall,
@@ -197,6 +199,12 @@ impl Vitals {
         true
     }
 
+    /// Only living players can eat, and only creative players can eat when full.
+    pub fn can_eat(&self, mode: GameMode) -> bool {
+        self.dead.is_none()
+            && (mode == GameMode::Creative || self.satiety < Self::MAX_SATIETY)
+    }
+
     /// Apply the freshness-adjusted food value and interrupt starvation.
     pub fn eat(&mut self, satiety: f32) {
         if self.dead.is_none() && satiety > 0. {
@@ -232,5 +240,24 @@ impl FallTracker {
             self.peak = Some(self.peak.unwrap_or(feet_y).max(feet_y));
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Creative mode bypasses fullness, but death prevents eating in either mode.
+    #[test]
+    fn eating_requires_life_and_room_in_survival() {
+        for (mut vitals, survival) in
+            [(Vitals::fresh(), false), (Vitals::respawned(), true)]
+        {
+            assert_eq!(vitals.can_eat(GameMode::Survival), survival);
+            assert!(vitals.can_eat(GameMode::Creative));
+            vitals.damage(Vitals::MAX_HEALTH, DamageCause::Fall, 0.);
+            assert!(!vitals.can_eat(GameMode::Survival));
+            assert!(!vitals.can_eat(GameMode::Creative));
+        }
     }
 }

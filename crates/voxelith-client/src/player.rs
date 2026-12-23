@@ -408,12 +408,6 @@ impl Motion {
         }
     }
 
-    /// Share the world-space view rotation between picking and rendering.
-    pub(crate) fn view_rotation(&self) -> DQuat {
-        DQuat::from_rotation_y(f64::from(self.pose.yaw))
-            * DQuat::from_rotation_x(f64::from(self.pose.pitch))
-    }
-
     /// Blend translation in world precision, leaving mouse look at the current angle.
     pub(crate) fn interpolated(&self, fixed: &Time<Fixed>) -> PlayerPose {
         let mut pose = self.pose;

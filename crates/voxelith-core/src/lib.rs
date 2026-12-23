@@ -36,8 +36,8 @@ pub use fire::{FireContent, FireEvents, FireState, PitAction, Rack};
 // Use the same hand identity in gameplay, requests and prediction.
 pub use inventory::{
     ChestSlots, ClickButton, ContainerMenu, GameMode, HeldSlot, Inventory,
-    InventoryAction, ItemContext, ItemStack, Outcome, Reject, SavedInventory,
-    SavedStack, SlotRef, UseAction,
+    InventoryAction, ItemContext, ItemStack, MiningTool, Outcome, Reject,
+    SavedInventory, SavedStack, SlotRef, UseAction,
 };
 // Export the bounded ray alongside its hit so callers can reuse a query.
 pub use raycast::{Ray, RayHit};

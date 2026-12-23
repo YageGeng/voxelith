@@ -138,7 +138,8 @@ impl WorldCamera {
     ) {
         let (mut transform, projection, mut view) = camera.into_inner();
         let mut pose = motion.interpolated(&fixed);
-        let mut rotation = motion.view_rotation();
+        // Use the same unfiltered mouse angles as the eye ray.
+        let mut rotation = motion.pose.rotation();
         if *perspective != Perspective::First
             && let Projection::Perspective(lens) = projection
         {
@@ -210,7 +211,7 @@ mod tests {
             app.update();
             let world = app.world_mut();
             let player = world.resource::<Motion>();
-            let look = player.view_rotation() * DVec3::NEG_Z;
+            let look = player.pose.look();
             let expected = (player.pose.eye() + look * offset).as_vec3();
             let camera = world
                 .query_filtered::<&Transform, With<WorldCamera>>()

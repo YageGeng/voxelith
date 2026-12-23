@@ -1,6 +1,31 @@
 //! Shared block timing and independent drop-table rolls.
-use super::{GameMode, ItemStack};
-use crate::{BlockDef, DropEntry, ItemDef, ToolDef};
+use super::{GameMode, HeldSlot, Inventory, ItemStack};
+use crate::{BlockDef, DropEntry, ItemDef, ItemId, ItemRegistry, ToolDef};
+
+/// Bind a mining attempt to one hotbar cell even when it is empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MiningTool {
+    pub slot: HeldSlot,
+    item: Option<(ItemId, Option<u16>)>,
+}
+
+impl Inventory {
+    /// Ignore pickups and food aging while tracking changes to the main hand and wear.
+    pub fn mining_tool(&self) -> MiningTool {
+        let slot = self.main_hand();
+        MiningTool {
+            slot,
+            item: self.held(slot).map(|stack| (stack.item, stack.durability)),
+        }
+    }
+}
+
+impl MiningTool {
+    /// Resolve the captured item for both break timing and durability costs.
+    pub fn def<'a>(&self, items: &'a ItemRegistry) -> Option<&'a ItemDef> {
+        items.def(self.item?.0)
+    }
+}
 
 impl BlockDef {
     /// Use the same tool match for timing, tier checks and wear.
@@ -48,5 +73,41 @@ impl DropEntry {
                 .spoil(self.perishable.then_some(0))
                 .build()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Inventory, ItemId, ItemStack};
+
+    /// Pickups and off-hand edits preserve mining, while selection, item and wear bind it.
+    #[test]
+    fn mining_tracks_only_the_selected_slot_item_and_wear() {
+        let mut inventory = Inventory::default();
+        let mut stack = ItemStack::builder().item(ItemId(1)).count(1).build();
+        let empty = inventory.mining_tool();
+        inventory.offhand = Some(stack);
+        assert_eq!(inventory.mining_tool(), empty);
+        inventory.hotbar[0] = Some(stack);
+        let tool = inventory.mining_tool();
+        stack.count += 1;
+        inventory.hotbar[0] = Some(stack);
+        assert_eq!(inventory.mining_tool(), tool);
+        inventory.offhand = None;
+        assert_eq!(inventory.mining_tool(), tool);
+
+        inventory.hotbar[1] = Some(stack);
+        inventory.selected = 1;
+        assert_ne!(inventory.mining_tool(), tool);
+        inventory.selected = 0;
+        stack.item = ItemId(2);
+        inventory.hotbar[0] = Some(stack);
+        assert_ne!(inventory.mining_tool(), tool);
+        stack.durability = Some(10);
+        inventory.hotbar[0] = Some(stack);
+        let unworn = inventory.mining_tool();
+        stack.durability = Some(9);
+        inventory.hotbar[0] = Some(stack);
+        assert_ne!(inventory.mining_tool(), unworn);
     }
 }

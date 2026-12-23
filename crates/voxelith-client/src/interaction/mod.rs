@@ -7,7 +7,6 @@ mod targeting;
 
 use bevy::{
     ecs::system::SystemParam,
-    math::DVec3,
     prelude::*,
     window::{CursorGrabMode, CursorOptions},
 };
@@ -136,7 +135,7 @@ impl Pointer<'_, '_> {
         mut active: ActiveUse<'_>,
         mut targets: MessageWriter<'_, MiningTarget>,
     ) {
-        if mining.previous.target.is_some() {
+        if mining.previous.is_some() {
             *mining = default();
             targets.write(MiningTarget(None));
         }
@@ -171,7 +170,7 @@ impl Pointer<'_, '_> {
         }
         let hit = Self::target(
             &motion.pose,
-            motion.view_rotation() * DVec3::NEG_Z,
+            motion.pose.look(),
             // Non-solid stones and sticks can be mined through their visible boxes.
             |pos, out| terrain.selection_boxes(pos, out),
         );
@@ -180,13 +179,13 @@ impl Pointer<'_, '_> {
         }
         interaction.target.update(hit, &terrain);
         // A second binding cannot interrupt a bite or inherit it on release.
-        let owner = interaction.active.progress.held.map(|(.., key)| key);
+        let owner = interaction.active.progress.press().map(|press| press.key);
         let released = owner.is_some_and(|key| {
             !input.key_down(key) || input.just_released(key)
         });
         interaction.hold(!captured || released);
         if captured
-            && interaction.active.progress.held.is_none()
+            && interaction.active.progress.press().is_none()
             && let Some((action, key)) = [Action::Use, Action::UseItem]
                 .into_iter()
                 .find_map(|action| {
@@ -214,11 +213,12 @@ impl Pointer<'_, '_> {
 mod tests {
     use super::*;
     use crate::ClientContent;
+    use bevy::math::DVec3;
     use voxelith_core::{
-        BlockId, BlockPos, Content, FireState, HeldSlot::Hotbar, ItemId,
-        ItemStack,
+        BlockId, BlockPos, Content, FireState, HeldSlot::Hotbar, Inventory,
+        ItemId, ItemStack, UseAction,
     };
-    use voxelith_protocol::{FirePit, Hold, HoldUse, PlayerPose};
+    use voxelith_protocol::{FirePit, HoldUse, PlayerPose};
 
     impl crate::tests::Harness {
         /// Stream adjacent targets and independently replicate each rack state.
@@ -399,8 +399,8 @@ mod tests {
         app.update();
         let world = app.world_mut();
         world.run_system_once(Pointer::interact).unwrap();
-        assert!(world.resource::<UseProgress>().held.is_some());
-        assert!(world.resource::<MiningProgress>().previous.target.is_some());
+        assert!(world.resource::<UseProgress>().press().is_some());
+        assert!(world.resource::<MiningProgress>().previous.is_some());
         world.resource_mut::<Messages<MiningTarget>>().clear();
         world.resource_mut::<Messages<HoldUse>>().clear();
         Harness::press_key(&mut app, KeyCode::F5);
@@ -423,8 +423,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             [HoldUse(None)]
         );
-        assert!(world.resource::<UseProgress>().held.is_none());
-        assert!(world.resource::<MiningProgress>().previous.target.is_none());
+        assert_eq!(*world.resource::<UseProgress>(), UseProgress::Idle);
+        assert!(world.resource::<MiningProgress>().previous.is_none());
 
         let Harness(mut app, _peer) = Harness::aiming_with("base:planks");
         app.insert_resource(Perspective::Front);
@@ -454,23 +454,27 @@ mod tests {
             .init_resource::<MiningProgress>()
             .init_resource::<UseProgress>();
         let world = app.world_mut();
-        world.resource_mut::<MiningProgress>().previous.target =
-            Some((BlockPos(IVec3::ZERO), BlockId(1)));
-        world.resource_mut::<UseProgress>().held = Some((
-            Hold {
+        world.resource_mut::<MiningProgress>().previous =
+            Some(mining::MiningInput {
+                pos: BlockPos(IVec3::ZERO),
+                block: BlockId(1),
+                tool: Inventory::default().mining_tool(),
+            });
+        *world.resource_mut::<UseProgress>() = UseProgress::Running(
+            held_use::UsePress {
                 slot: Hotbar(0),
-                target: None,
+                action: UseAction::Eat(ItemId(1)),
+                // Pause must release a remapped keyboard binding too.
+                key: KeyCode::KeyG.into(),
             },
-            ItemStack::builder().item(ItemId(1)).count(1).build(),
-            // Pause must release a remapped keyboard binding too.
-            KeyCode::KeyG.into(),
-        ));
+            0.,
+        );
         // Returning from settings crosses the same boundary without starting new holds.
         for _ in 0..2 {
             world.run_schedule(OnEnter(crate::MenuScreen::Pause));
         }
-        assert!(world.resource::<MiningProgress>().previous.target.is_none());
-        assert!(world.resource::<UseProgress>().held.is_none());
+        assert!(world.resource::<MiningProgress>().previous.is_none());
+        assert_eq!(*world.resource::<UseProgress>(), UseProgress::Idle);
         assert_eq!(
             world
                 .resource_mut::<Messages<MiningTarget>>()

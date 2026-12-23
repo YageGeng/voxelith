@@ -173,3 +173,8 @@ pub struct DroppedItem {
 /// World-space centre of the quarter-block pickup box.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ItemPosition(pub DVec3);
+
+impl ItemPosition {
+    /// Half the edge of the pickup box, shared by collision and rendering.
+    pub const HALF: f64 = 0.125;
+}

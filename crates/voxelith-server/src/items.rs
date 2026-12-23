@@ -227,7 +227,8 @@ impl ItemBody {
     const LIFETIME: Duration = Duration::from_secs(600);
     const RECOVERY_WINDOW: Duration = Duration::from_secs(1800);
     const STOP_SPEED: f32 = 0.001;
-    const HALF: DVec3 = DVec3::splat(0.125);
+    // Expand the replicated centre equally along each collision axis.
+    const HALF: DVec3 = DVec3::splat(ItemPosition::HALF);
 
     /// Derive the same lifetime on first spawn and after a chunk reload.
     pub fn lifetime(&self) -> Duration {

@@ -1,6 +1,6 @@
 //! Sample one-shot strokes and sustained hand actions for the avatar.
 use bevy::{ecs::system::SystemParam, prelude::*};
-use voxelith_core::InventoryAction;
+use voxelith_core::{InventoryAction, UseAction};
 use voxelith_protocol::{HoldUse, Interact, InventoryRequest, PlaceBlock};
 
 use super::{MiningProgress, UseProgress};
@@ -88,18 +88,18 @@ impl HandActions<'_, '_> {
         });
         // Mining repeats only on the main hand and stops as soon as the target is lost.
         if let Some(mine) = &self.mining
-            && mine.previous.target.is_some()
+            && mine.previous.is_some()
         {
             Side::Right.select(hands.each_mut()).swing =
                 (mine.elapsed / Swing::STROKE).fract();
         }
         // Only the wrist performing the bite should override its swing pose.
-        if let Some(using) = &self.using
-            && let Some(hold) = using.running()
-            && hold.target.is_none()
+        if let Some(UseProgress::Running(press, elapsed)) =
+            self.using.as_deref()
+            && matches!(press.action, UseAction::Eat(_))
         {
-            Side::from(hold.slot).select(hands.each_mut()).eating =
-                Some(using.elapsed / UseProgress::duration(hold));
+            Side::from(press.slot).select(hands.each_mut()).eating =
+                Some(elapsed / press.action.duration().as_secs_f32());
         }
         hands
     }
@@ -107,11 +107,14 @@ impl HandActions<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::held_use::UseRing;
+    use super::super::{
+        held_use::{UsePress, UseRing},
+        mining::MiningInput,
+    };
     use super::*;
     use crate::ClientContent;
     use voxelith_core::{
-        BlockId, BlockPos, HeldSlot::Hotbar, ItemId, ItemStack,
+        BlockId, BlockPos, HeldSlot::Hotbar, Inventory, ItemId, ItemStack,
     };
     use voxelith_protocol::Hold;
 
@@ -132,23 +135,23 @@ mod tests {
             .inventory
             .hotbar[0]
             .unwrap();
-        let hold = Hold {
+        let press = UsePress {
             slot: Hotbar(0),
-            target: None,
+            action: UseAction::Eat(stack.item),
+            key: MouseButton::Right.into(),
         };
         session
             .0
-            .insert_resource(UseProgress {
-                // The projected bite belongs to a normal use press.
-                held: Some((hold, stack, MouseButton::Right.into())),
-                waiting: false,
-                elapsed: 0.65,
-            })
+            .insert_resource(UseProgress::Running(press, 0.65))
             .update();
         let eating = pose(&session.0);
         assert!(eating.translation.y > rest.translation.y);
         let mut mine = MiningProgress::builder().elapsed(0.15).build();
-        mine.previous.target = Some((BlockPos(IVec3::ZERO), BlockId(1)));
+        mine.previous = Some(MiningInput {
+            pos: BlockPos(IVec3::ZERO),
+            block: BlockId(1),
+            tool: Inventory::default().mining_tool(),
+        });
         session.0.insert_resource(mine).update();
         assert_eq!(pose(&session.0), eating);
     }
@@ -171,7 +174,11 @@ mod tests {
         for (elapsed, at_rest) in [(0.15, false), (0.30, true), (0.45, false)] {
             let mut mine =
                 session.0.world_mut().resource_mut::<MiningProgress>();
-            mine.previous.target = Some((BlockPos(IVec3::ZERO), BlockId(1)));
+            mine.previous = Some(MiningInput {
+                pos: BlockPos(IVec3::ZERO),
+                block: BlockId(1),
+                tool: Inventory::default().mining_tool(),
+            });
             mine.elapsed = elapsed;
             session.0.update();
             assert_eq!(
@@ -185,8 +192,7 @@ mod tests {
             .0
             .world_mut()
             .resource_mut::<MiningProgress>()
-            .previous
-            .target = None;
+            .previous = None;
         session.0.world_mut().write_message(PlaceBlock {
             pos: BlockPos(IVec3::ZERO),
             slot: Hotbar(0),
@@ -272,12 +278,14 @@ mod tests {
             content,
         )
         .unwrap();
-        world.resource_mut::<UseProgress>().held = Some((
-            Hold { slot, target: None },
-            food,
-            MouseButton::Right.into(),
-        ));
-        world.resource_mut::<UseProgress>().elapsed = 0.75;
+        *world.resource_mut::<UseProgress>() = UseProgress::Running(
+            UsePress {
+                slot,
+                action: UseAction::Eat(food.item),
+                key: MouseButton::Right.into(),
+            },
+            0.75,
+        );
         let hands = state.get_mut(world).unwrap().sample(&mut swing, 0.);
         assert_eq!(hands.map(|h| h.eating), [None, Some(0.5)]);
         world.run_system_once(UseProgress::show).unwrap();

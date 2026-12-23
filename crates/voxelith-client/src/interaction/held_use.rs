@@ -1,22 +1,42 @@
 //! Bind a sustained bite or ignition to its original press, item and hand.
 use bevy::{ecs::system::SystemParam, prelude::*};
-use voxelith_core::{
-    FireState, FoodDef, GameMode, HeldSlot, Inventory, ItemStack, PitAction,
-    UseAction, Vitals,
-};
+use voxelith_core::{HeldSlot, Inventory, PitAction, UseAction};
 use voxelith_protocol::{Hold, HoldUse};
 
 use super::Interaction;
 use crate::{ClientInventory, input::Key};
 
+/// One press of a use key, bound to the hand and the stack it started with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct UsePress {
+    pub(super) slot: HeldSlot,
+    pub(super) action: UseAction,
+    // Two keys may share one action, but only the key that started the hold can end it.
+    pub(super) key: Key,
+}
+
+impl From<UsePress> for Hold {
+    /// Send only the hand and optional target so the server validates its own stack.
+    fn from(press: UsePress) -> Self {
+        Self {
+            slot: press.slot,
+            target: match press.action {
+                UseAction::Eat(_) => None,
+                UseAction::Ignite { pos, .. } => Some(pos),
+            },
+        }
+    }
+}
+
 /// Track only the locally predicted hold, never consume a stack before the server does.
-#[derive(Resource, Default)]
-pub(crate) struct UseProgress {
-    // Two physical keys may share one action, but only the initiating key owns the hold.
-    pub(super) held: Option<(Hold, ItemStack, Key)>,
-    // Keep the original press until the server acknowledges selection and stack changes.
-    pub(super) waiting: bool,
-    pub(super) elapsed: f32,
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum UseProgress {
+    #[default]
+    Idle,
+    /// The server has yet to acknowledge the edits that filled this hand.
+    Waiting(UsePress),
+    /// The start is sent. The number counts seconds since then, within one bite.
+    Running(UsePress, f32),
 }
 
 /// A predicted hold and its ordered release channel must always change together.
@@ -29,48 +49,36 @@ pub(crate) struct ActiveUse<'w> {
 impl ActiveUse<'_> {
     /// Start exactly once after any inventory operation that equipped this item is acknowledged.
     pub(super) fn start_when_ready(&mut self, player: &ClientInventory) {
-        if let Some((hold, ..)) = self.progress.held
-            && self.progress.waiting
-            && !player.awaiting_stack(hold.slot)
+        if let UseProgress::Waiting(press) = *self.progress
+            && !player.awaiting_stack(press.slot)
         {
-            self.progress.waiting = false;
-            self.requests.write(HoldUse(Some(hold)));
+            *self.progress = UseProgress::Running(press, 0.);
+            self.requests.write(HoldUse(Some(press.into())));
         }
     }
 
     /// Stop once, even when a swap, loss of focus and button release coincide.
     pub(super) fn stop(&mut self) {
-        if self.progress.held.is_some() {
-            // A release while inventory edits are pending needs no network message.
-            if !self.progress.waiting {
-                self.requests.write(HoldUse(None));
-            }
-            *self.progress = default();
+        // A release while inventory edits are pending needs no network message.
+        if matches!(*self.progress, UseProgress::Running(..)) {
+            self.requests.write(HoldUse(None));
         }
+        self.progress.set_if_neq(UseProgress::Idle);
     }
 
     /// Match the server's original hand after every edit, including two swaps in one frame.
     pub(crate) fn check_hand(&mut self, inventory: &Inventory) {
-        let Some((hold, original, _)) = self.progress.held else {
-            return;
-        };
-        // Decode the same two action identities that the server captures on receipt.
-        let action = match hold.target {
-            Some(pos) => UseAction::Ignite {
-                pos,
-                drill: original,
-            },
-            None => UseAction::Eat(original.item),
-        };
-        if !inventory.still_holds(hold.slot, action) {
+        if let Some(press) = self.progress.press()
+            && !inventory.still_holds(press.slot, press.action)
+        {
             self.stop();
         }
     }
 
     /// Preserve an intermediate change even when the hotbar coalesces multiple wheel events.
     pub(crate) fn check_selection(&mut self, selected: u8) {
-        if let Some((hold, ..)) = self.progress.held
-            && let HeldSlot::Hotbar(original) = hold.slot
+        if let Some(press) = self.progress.press()
+            && let HeldSlot::Hotbar(original) = press.slot
             && selected != original
         {
             self.stop();
@@ -82,17 +90,11 @@ impl ActiveUse<'_> {
 pub(super) struct UseRing;
 
 impl UseProgress {
-    /// Share the same start boundary between the wrist animation and the progress ring.
-    pub(super) fn running(&self) -> Option<Hold> {
-        self.held.filter(|_| !self.waiting).map(|(hold, ..)| hold)
-    }
-
-    /// Use the server's timing for the active kind of hold.
-    pub(super) fn duration(hold: Hold) -> f32 {
-        if hold.target.is_some() {
-            FireState::IGNITE_DURATION.as_secs_f32()
-        } else {
-            FoodDef::BITE_DURATION.as_secs_f32()
+    /// Keep the same key and hand bound while waiting for inventory edits and during use.
+    pub(super) fn press(&self) -> Option<UsePress> {
+        match *self {
+            Self::Idle => None,
+            Self::Waiting(press) | Self::Running(press, _) => Some(press),
         }
     }
 
@@ -136,14 +138,14 @@ impl UseProgress {
     ) {
         use crate::ui::Slot;
         let (mut ring, mut border) = ring.into_inner();
-        let Some(hold) = progress.running() else {
+        let Self::Running(press, elapsed) = *progress else {
             if ring.display != Display::None {
                 ring.display = Display::None;
             }
             return;
         };
         // Anchor the ring to the hand that began the hold, independent of selection.
-        let left = px(match hold.slot {
+        let left = px(match press.slot {
             HeldSlot::Hotbar(index) => {
                 f32::from(index) * (Slot::SIZE + Slot::GAP)
             },
@@ -153,8 +155,8 @@ impl UseProgress {
             ring.display = Display::Flex;
             ring.left = left;
         }
-        let angle =
-            std::f32::consts::TAU * progress.elapsed / Self::duration(hold);
+        let angle = std::f32::consts::TAU * elapsed
+            / press.action.duration().as_secs_f32();
         // Reuse the stop buffer without touching layout or repainting a paused ring.
         if let [Gradient::Conic(gradient)] =
             border.bypass_change_detection().0.as_mut_slice()
@@ -169,42 +171,42 @@ impl UseProgress {
 }
 
 impl Interaction<'_, '_> {
-    /// Suppress prediction for full survival players while still allowing creative eating.
+    /// Permit eating before the first vitals packet reaches the client.
     pub(super) fn can_eat(&self) -> bool {
-        self.player.mode == GameMode::Creative
-            || self
-                .local
-                .meters
-                .is_none_or(|v| v.satiety < Vitals::MAX_SATIETY)
+        self.local
+            .meters
+            .as_ref()
+            .is_none_or(|vitals| vitals.can_eat(self.player.mode))
     }
 
     /// Stop on invalid input and cycle the ring only for repeated bites.
     pub(super) fn hold(&mut self, released: bool) {
         // Revalidate the original slot on corrections as well as local predictions.
         self.active.check_hand(&self.player.inventory);
-        let Some((hold, original, _)) = self.active.progress.held else {
+        let Some(press) = self.active.progress.press() else {
             return;
         };
-        let valid = match hold.target {
-            None => self.can_eat(),
-            Some(target) => {
-                matches!(self.target.pit_action(Some(&original)), Some((pos, PitAction::Ignite(_))) if pos == target)
-            },
+        let valid = match press.action {
+            UseAction::Eat(_) => self.can_eat(),
+            UseAction::Ignite { pos, drill } => matches!(
+                self.target.pit_action(Some(&drill)),
+                Some((target, PitAction::Ignite(_))) if target == pos
+            ),
         };
         if released || !valid {
             self.active.stop();
-        } else if self.active.progress.waiting {
+        } else if let UseProgress::Running(_, elapsed) = *self.active.progress {
+            let next = elapsed + self.time.delta_secs();
+            let duration = press.action.duration().as_secs_f32();
+            // Ignition is a single action even if the server response is delayed.
+            let elapsed = match press.action {
+                UseAction::Eat(_) => next % duration,
+                UseAction::Ignite { .. } => next.min(duration),
+            };
+            *self.active.progress = UseProgress::Running(press, elapsed);
+        } else {
             // Validate the original target and button before a late acknowledgement starts use.
             self.active.start_when_ready(&self.player);
-        } else {
-            let elapsed = self.active.progress.elapsed + self.time.delta_secs();
-            let duration = UseProgress::duration(hold);
-            // Ignition is a single action even if the server response is delayed.
-            self.active.progress.elapsed = if hold.target.is_some() {
-                elapsed.min(duration)
-            } else {
-                elapsed % duration
-            };
         }
     }
 }
@@ -218,7 +220,10 @@ mod tests {
         chunks::TerrainQuery,
         input::{Action, Input},
     };
-    use voxelith_core::{BlockPos, HeldSlot::Hotbar, ItemId, RayHit};
+    use voxelith_core::{
+        BlockPos, FireState, FoodDef, GameMode, HeldSlot::Hotbar, ItemId,
+        ItemStack, RayHit, Vitals,
+    };
     use voxelith_protocol::InventoryRequest;
 
     impl crate::tests::Harness {
@@ -403,10 +408,15 @@ mod tests {
                     Some(MouseButton::Right.into()),
                 );
                 let hold = Hold { slot, target };
-                assert_eq!(
-                    input.active.progress.held,
-                    Some((hold, stack, MouseButton::Right.into()))
-                );
+                let press = UsePress {
+                    slot,
+                    action: match target {
+                        Some(pos) => UseAction::Ignite { pos, drill: stack },
+                        None => UseAction::Eat(stack.item),
+                    },
+                    key: MouseButton::Right.into(),
+                };
+                assert_eq!(input.active.progress.press(), Some(press));
                 // Give the other hand an equally useful item. Do not restart or migrate.
                 if slot == Offhand {
                     input.player.inventory.selected = 1;
@@ -414,20 +424,14 @@ mod tests {
                     input.player.inventory.offhand = Some(stack);
                 }
                 input.hold(false);
-                assert_eq!(
-                    input.active.progress.held,
-                    Some((hold, stack, MouseButton::Right.into()))
-                );
+                assert_eq!(input.active.progress.press(), Some(press));
                 if slot == Offhand {
                     let held = input.player.inventory.offhand.as_mut().unwrap();
                     if target.is_none() {
                         held.count += 1;
                         held.spoil = Some(2);
                         input.hold(false);
-                        assert_eq!(
-                            input.active.progress.held,
-                            Some((hold, stack, MouseButton::Right.into()))
-                        );
+                        assert_eq!(input.active.progress.press(), Some(press));
                         input.player.inventory.offhand = None;
                     } else {
                         held.durability = Some(2);
@@ -437,7 +441,7 @@ mod tests {
                 }
                 input.hold(false);
                 input.hold(false);
-                assert!(input.active.progress.held.is_none());
+                assert_eq!(*input.active.progress, UseProgress::Idle);
                 assert_eq!(
                     world
                         .resource_mut::<Messages<HoldUse>>()
@@ -624,8 +628,8 @@ mod tests {
         session.0.update();
         let world = session.0.world_mut();
         world.run_system_once(Pointer::interact).unwrap();
-        let initial = world.resource::<UseProgress>().held.unwrap();
-        assert_eq!(initial.0.slot, HeldSlot::Offhand);
+        let initial = world.resource::<UseProgress>().press().unwrap();
+        assert_eq!(initial.slot, HeldSlot::Offhand);
         world.resource_mut::<Messages<HoldUse>>().clear();
         Harness::press_key(&mut session.0, KeyCode::Digit2);
         for pressed in [true, false] {
@@ -641,7 +645,7 @@ mod tests {
                 world.resource::<ClientInventory>().inventory.selected,
                 1
             );
-            assert_eq!(world.resource::<UseProgress>().held, Some(initial));
+            assert_eq!(world.resource::<UseProgress>().press(), Some(initial));
             assert!(world.resource::<Messages<HoldUse>>().is_empty());
         }
     }
@@ -659,11 +663,14 @@ mod tests {
             .resource_mut::<ClientInventory>()
             .inventory;
         inventory.offhand = inventory.hotbar[0].take();
+        // Eating binds the item ID, so keep the full stack for the restoring snapshot.
+        let food = inventory.offhand.unwrap();
         session.0.update();
         let world = session.0.world_mut();
         world.run_system_once(Pointer::interact).unwrap();
-        let (hold, food, _) = world.resource::<UseProgress>().held.unwrap();
-        assert_eq!(hold.slot, HeldSlot::Offhand);
+        let press = world.resource::<UseProgress>().press().unwrap();
+        assert_eq!(press.slot, HeldSlot::Offhand);
+        assert_eq!(press.action, UseAction::Eat(food.item));
         world.resource_mut::<Messages<HoldUse>>().clear();
         // Equal acknowledgements can still carry distinct hand states in order.
         for stack in [None, Some(food)] {
@@ -682,7 +689,7 @@ mod tests {
             world.resource::<ClientInventory>().inventory.offhand,
             Some(food)
         );
-        assert!(world.resource::<UseProgress>().held.is_none());
+        assert_eq!(*world.resource::<UseProgress>(), UseProgress::Idle);
         assert_eq!(
             world
                 .resource_mut::<Messages<HoldUse>>()
@@ -702,7 +709,7 @@ mod tests {
             session.0.update();
             let world = session.0.world_mut();
             world.run_system_once(Pointer::interact).unwrap();
-            assert!(world.resource::<UseProgress>().held.is_some());
+            assert!(world.resource::<UseProgress>().press().is_some());
             world.resource_mut::<Messages<HoldUse>>().clear();
             for key in keys {
                 Harness::press_key(&mut session.0, key);
@@ -715,7 +722,7 @@ mod tests {
                 world.resource::<ClientInventory>().inventory.hotbar[0]
                     .is_some()
             );
-            assert!(world.resource::<UseProgress>().held.is_none());
+            assert_eq!(*world.resource::<UseProgress>(), UseProgress::Idle);
             assert_eq!(
                 world
                     .resource_mut::<Messages<HoldUse>>()
@@ -758,15 +765,15 @@ mod tests {
         );
         for second in 1..=4u8 {
             input.hold(false);
-            assert!(
-                (input.active.progress.elapsed - f32::from(second.min(3)))
-                    .abs()
-                    < f32::EPSILON
-            );
+            assert!(matches!(
+                *input.active.progress,
+                UseProgress::Running(_, elapsed)
+                    if (elapsed - f32::from(second.min(3))).abs() < f32::EPSILON
+            ));
         }
         input.hold(true);
         input.hold(true);
-        assert!(input.active.progress.held.is_none());
+        assert_eq!(*input.active.progress, UseProgress::Idle);
         assert_eq!(
             world
                 .resource_mut::<Messages<HoldUse>>()
@@ -817,7 +824,7 @@ mod tests {
             Action::Use,
             Some(MouseButton::Right.into()),
         );
-        assert!(input.active.progress.held.is_none());
+        assert_eq!(*input.active.progress, UseProgress::Idle);
         assert!(world.resource::<Messages<HoldUse>>().is_empty());
         for (target, durability, lit, fuel) in [
             (None, drill.durability, false, 120),
@@ -851,7 +858,7 @@ mod tests {
                 .durability = durability;
             input.hold(false);
             input.hold(false);
-            assert!(input.active.progress.held.is_none());
+            assert_eq!(*input.active.progress, UseProgress::Idle);
             assert_eq!(
                 world
                     .resource_mut::<Messages<HoldUse>>()
@@ -900,9 +907,11 @@ mod tests {
             let expected = FoodDef::BITE_DURATION.as_secs_f32()
                 * f32::from(frame % 4)
                 / 4.;
-            assert!(
-                (input.active.progress.elapsed - expected).abs() < f32::EPSILON
-            );
+            assert!(matches!(
+                *input.active.progress,
+                UseProgress::Running(_, elapsed)
+                    if (elapsed - expected).abs() < f32::EPSILON
+            ));
         }
         input.hold(true);
         input.hold(true);
@@ -930,24 +939,17 @@ mod tests {
         let ring = world
             .spawn((UseRing, Node::default(), UseProgress::gradient()))
             .id();
-        world.insert_resource(UseProgress {
-            held: Some((
-                Hold {
-                    slot: Hotbar(2),
-                    target: None,
-                },
-                ItemStack::builder().item(ItemId(1)).count(1).build(),
-                // The same ring follows either binding.
-                MouseButton::Right.into(),
-            )),
-            // This fixture exercises an already acknowledged bite.
-            waiting: false,
-            elapsed: 0.,
-        });
+        let press = UsePress {
+            slot: Hotbar(2),
+            action: UseAction::Eat(ItemId(1)),
+            // The same ring follows either binding.
+            key: MouseButton::Right.into(),
+        };
+        world.insert_resource(UseProgress::Running(press, 0.));
         world.run_system_once(UseProgress::show).unwrap();
         assert_eq!(world.get::<Node>(ring).unwrap().display, Display::Flex);
         world.clear_trackers();
-        world.resource_mut::<UseProgress>().elapsed = 0.5;
+        *world.resource_mut::<UseProgress>() = UseProgress::Running(press, 0.5);
         world.run_system_once(UseProgress::show).unwrap();
         let ring = world.entity(ring);
         assert!(!ring.get_ref::<Node>().unwrap().is_changed());

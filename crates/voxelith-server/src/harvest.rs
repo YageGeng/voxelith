@@ -3,8 +3,8 @@ use std::ops::RangeInclusive;
 
 use voxelith_climate::{CalendarDate, Latitude};
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_SIZE, COLUMN_CELLS, Chunk, Content, ContentError,
-    ItemId, LocalIndex,
+    BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, Chunk, Content,
+    ContentError, ItemId, LocalIndex,
 };
 
 use crate::environment::CellChange;
@@ -30,7 +30,7 @@ impl TryFrom<&Content> for BlueberryBush {
         };
         Ok(Self {
             green: block(Self::GREEN_CODE)?,
-            ripe: block(Self::RIPE_CODE)?,
+            ripe: block(BlockRegistry::RIPE_BUSH)?,
             fruit: content.items.id(Self::FRUIT_CODE).ok_or_else(|| {
                 ContentError::MissingItems(vec![Self::FRUIT_CODE.into()])
             })?,
@@ -40,7 +40,6 @@ impl TryFrom<&Content> for BlueberryBush {
 
 impl BlueberryBush {
     const GREEN_CODE: &str = "base:berry-bush-blueberry";
-    const RIPE_CODE: &str = "base:berry-bush-blueberry-ripe";
     const FRUIT_CODE: &str = "base:blueberry";
     const RIPE_MONTHS: RangeInclusive<u32> = 7..=8;
     // The interaction router rolls the reward only after the edit succeeds.

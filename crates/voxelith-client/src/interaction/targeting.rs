@@ -1,8 +1,8 @@
 //! Ray selection, wireframe geometry and the current interaction target.
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, Content, FireContent, ItemStack, PitAction, Ray,
-    RayHit,
+    Aabb, BlockId, BlockPos, BlockRegistry, Content, FireContent, ItemStack,
+    PitAction, Ray, RayHit,
 };
 use voxelith_protocol::{FirePit, PlayerPose};
 
@@ -77,14 +77,10 @@ pub(crate) struct ClientFire(pub(crate) FireContent);
 #[derive(Resource)]
 pub(crate) struct RipeBush(Option<BlockId>);
 
-impl RipeBush {
-    const CODE: &str = "base:berry-bush-blueberry-ripe";
-}
-
 impl From<&Content> for RipeBush {
     /// Resolve the block once per handshake, after applying the server's block order.
     fn from(content: &Content) -> Self {
-        Self(content.blocks.id(Self::CODE))
+        Self(content.blocks.id(BlockRegistry::RIPE_BUSH))
     }
 }
 

@@ -4,8 +4,8 @@ use std::time::Duration;
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    Content, FireState, FoodDef, GameMode, HeldSlot, Inventory, PitAction,
-    ToolKind, UseAction, Vitals,
+    Content, FireState, GameMode, HeldSlot, Inventory, PitAction, ToolKind,
+    UseAction,
 };
 use voxelith_protocol::{Hold, HoldUse};
 
@@ -19,15 +19,6 @@ pub(crate) struct HeldUse {
     slot: HeldSlot,
     action: UseAction,
     elapsed: Duration,
-}
-
-impl PlayerVitals {
-    /// Check fullness both before passive hunger and immediately after a bite.
-    fn can_eat(&self, mode: GameMode) -> bool {
-        self.vitals.dead.is_none()
-            && (mode == GameMode::Creative
-                || self.vitals.satiety < Vitals::MAX_SATIETY)
-    }
 }
 
 impl PlayerInventory {
@@ -48,7 +39,7 @@ impl PlayerInventory {
             self.inventory.held(slot).filter(|stack| stack.count > 0)?;
         let def = content.items.def(stack.item)?;
         let action = match target {
-            None if def.food.is_some() && state.can_eat(self.mode) => {
+            None if def.food.is_some() && state.vitals.can_eat(self.mode) => {
                 UseAction::Eat(stack.item)
             },
             // A missing tool definition or durability cannot start ignition.
@@ -153,7 +144,7 @@ impl HeldUse {
                 )
             {
                 action.elapsed += time.delta();
-                if action.elapsed < FireState::IGNITE_DURATION {
+                if action.elapsed < action.action.duration() {
                     continue;
                 }
                 edits.apply(pos, Some(blocks.lit));
@@ -183,14 +174,14 @@ impl HeldUse {
             let UseAction::Eat(item) = action.action else {
                 continue;
             };
-            if state.can_eat(player.mode)
+            if state.vitals.can_eat(player.mode)
                 && action.still_held(&player.inventory)
                 && let Some(food) =
                     registry.0.items.def(item).and_then(|def| def.food)
             {
                 // Exact fixed steps complete a bite without a floating-point tolerance.
                 action.elapsed += time.delta();
-                if action.elapsed < FoodDef::BITE_DURATION {
+                if action.elapsed < action.action.duration() {
                     continue;
                 }
                 if let Some(stack) = player.inventory.take_held(action.slot) {
@@ -203,7 +194,7 @@ impl HeldUse {
                     }
                     player.queue_snapshot();
                     // Taking one item can only leave the original food or an empty slot.
-                    if state.can_eat(player.mode)
+                    if state.vitals.can_eat(player.mode)
                         && player.inventory.held(action.slot).is_some()
                     {
                         action.elapsed = Duration::ZERO;
@@ -220,7 +211,7 @@ impl HeldUse {
 mod tests {
     use std::{path::Path, sync::Arc};
 
-    use voxelith_core::{BlockRegistry, Content, Inventory, ItemStack};
+    use voxelith_core::{BlockRegistry, Content, Inventory, ItemStack, Vitals};
 
     use super::*;
 

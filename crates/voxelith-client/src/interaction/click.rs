@@ -1,10 +1,10 @@
 //! Choose one hand and dispatch one action for each right click.
 use voxelith_core::{
-    BlockPos, HeldSlot, InventoryAction, ItemId, ItemStack, PitAction, RayHit,
+    BlockPos, HeldSlot, InventoryAction, ItemId, PitAction, RayHit, UseAction,
 };
-use voxelith_protocol::{Hold, Interact, PlaceBlock, PlayerPose};
+use voxelith_protocol::{Interact, PlaceBlock, PlayerPose};
 
-use super::{Aim, Interaction, UseProgress};
+use super::{Aim, Interaction, UseProgress, held_use::UsePress};
 use crate::{
     chunks::TerrainQuery,
     input::{Action, Key},
@@ -14,7 +14,7 @@ use crate::{
 enum RightClick {
     Interact(Interact),
     // Ignition and eating continue until the button or the stack changes.
-    Hold(Hold, ItemStack),
+    Hold(HeldSlot, UseAction),
     // Resolve the adjacent cell only after committing to a hand.
     // Remember the item before prediction can spend the last unit.
     Place {
@@ -76,13 +76,12 @@ impl Interaction<'_, '_> {
                     expected_item: stack.map(|s| s.item),
                 }));
             };
-            let hold = Hold {
+            return Some(RightClick::Hold(
                 slot,
-                target: Some(pos),
-            };
-            return Some(RightClick::Hold(hold, drill));
+                UseAction::Ignite { pos, drill },
+            ));
         }
-        let stack = *stack?;
+        let stack = stack?;
         let def = self.target.content.0.items.def(stack.item)?;
         if let Some(hit) = hit
             && def.block.is_some()
@@ -94,7 +93,7 @@ impl Interaction<'_, '_> {
             });
         }
         (def.food.is_some() && self.can_eat())
-            .then_some(RightClick::Hold(Hold { slot, target: None }, stack))
+            .then_some(RightClick::Hold(slot, UseAction::Eat(stack.item)))
     }
 
     /// Send the decision and predict only a reachable placement.
@@ -121,14 +120,11 @@ impl Interaction<'_, '_> {
                 );
                 self.requests.write(request);
             },
-            RightClick::Hold(hold, stack) => {
+            RightClick::Hold(slot, action) => {
                 // A tap released within this frame cannot become a click with the other hand.
                 if let Some(key) = held {
-                    *self.active.progress = UseProgress {
-                        held: Some((hold, stack, key)),
-                        waiting: true,
-                        elapsed: 0.,
-                    };
+                    *self.active.progress =
+                        UseProgress::Waiting(UsePress { slot, action, key });
                     self.active.start_when_ready(&self.player);
                 }
             },
@@ -165,9 +161,10 @@ mod tests {
     use crate::{ClientContent, ClientInventory, input::Input};
     use bevy::{math::DVec3, prelude::*};
     use voxelith_core::{
-        BlockId, FireState, GameMode, HeldSlot::Hotbar, Inventory, Vitals,
+        BlockId, FireState, GameMode, HeldSlot::Hotbar, Inventory, ItemStack,
+        Vitals,
     };
-    use voxelith_protocol::{FirePit, HoldUse, InventoryRequest};
+    use voxelith_protocol::{FirePit, Hold, HoldUse, InventoryRequest};
 
     /// Include the hand in the observed effect so the priority tables also reject double sends.
     #[derive(Debug, PartialEq)]
@@ -224,7 +221,7 @@ mod tests {
             input.player.inventory.selected = 2;
             input.player.inventory.hotbar[2] = stack(right);
             input.player.inventory.offhand = stack(left);
-            input.active.progress.held = None;
+            *input.active.progress = UseProgress::Idle;
             input.target.update(hit, &terrain);
             input.right_click(
                 hit,
@@ -644,7 +641,7 @@ mod tests {
         );
         input.target.update(Some(other), &terrain);
         input.right_click(Some(other), &pose, &terrain, Action::Use, None);
-        assert!(input.active.progress.held.is_none());
+        assert_eq!(*input.active.progress, UseProgress::Idle);
         input.target.update(Some(other), &terrain);
         input.right_click(
             Some(other),

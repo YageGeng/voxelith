@@ -370,8 +370,8 @@ impl ItemRenderer<'_, '_> {
 }
 
 impl ItemShape {
-    // Use the same half extent for mesh generation and rack placement.
-    const HALF: f32 = 0.125;
+    // Fit the mesh and rack placement to the pickup box in render precision.
+    const HALF: f32 = ItemPosition::HALF as f32;
 
     /// Find the shaft at y=3/16 without letting the head pull an asymmetric tool off centre.
     fn shaft(shape: Option<&BlockShape>) -> Vec3 {

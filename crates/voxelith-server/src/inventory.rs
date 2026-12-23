@@ -251,10 +251,8 @@ impl DropSpawn {
                 | InventoryAction::DropCursor { .. }
                 | InventoryAction::Throw { .. }
         ) {
-            // Match the client camera's yaw, pitch and negative-Z forward axis.
-            let look = Quat::from_rotation_y(pose.yaw)
-                * Quat::from_rotation_x(pose.pitch)
-                * Vec3::NEG_Z;
+            // Narrow the shared eye direction to the item simulation's velocity precision.
+            let look = pose.look().as_vec3();
             spawn
                 .pos(pose.eye())
                 .velocity(look * Self::THROW_SPEED + Vec3::Y * Self::THROW_LIFT)

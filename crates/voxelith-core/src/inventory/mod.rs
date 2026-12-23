@@ -4,12 +4,15 @@ mod menu;
 mod mining;
 mod spoil;
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
-use crate::{BlockPos, Content, ItemId};
+use crate::{BlockPos, Content, FireState, FoodDef, ItemId};
 
 pub use menu::ContainerMenu;
+pub use mining::MiningTool;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TypedBuilder,
@@ -36,6 +39,16 @@ pub enum HeldSlot {
 pub enum UseAction {
     Eat(ItemId),
     Ignite { pos: BlockPos, drill: ItemStack },
+}
+
+impl UseAction {
+    /// Time one bite or ignition identically for prediction and completion.
+    pub fn duration(self) -> Duration {
+        match self {
+            Self::Eat(_) => FoodDef::BITE_DURATION,
+            Self::Ignite { .. } => FireState::IGNITE_DURATION,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

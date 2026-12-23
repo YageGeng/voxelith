@@ -1,6 +1,6 @@
 //! Track the current mining attempt and draw its crack overlay.
 use bevy::prelude::*;
-use voxelith_core::{Aabb, BlockId, BlockPos, ItemId};
+use voxelith_core::{Aabb, BlockId, BlockPos, MiningTool};
 use voxelith_protocol::MiningTarget;
 
 use super::{Interaction, Outline};
@@ -11,7 +11,7 @@ use crate::{chunks::TerrainQuery, render::RenderOrigin};
 pub(super) struct MiningProgress {
     // The previous target must expire together with this world's animation.
     #[builder(default)]
-    pub(super) previous: MiningInput,
+    pub(super) previous: Option<MiningInput>,
     #[builder(default)]
     pub(super) bounds: Option<Aabb>,
     pub(super) elapsed: f32,
@@ -35,12 +35,12 @@ impl MiningProgress {
     }
 }
 
-/// Remember even identical stacks in different slots to restart server timing.
-#[derive(Default, PartialEq)]
+/// A block replacement or a change of mining tool starts a fresh attempt.
+#[derive(PartialEq)]
 pub(super) struct MiningInput {
-    pub(super) target: Option<(BlockPos, BlockId)>,
-    selected: u8,
-    held: Option<(ItemId, Option<u16>)>,
+    pub(super) pos: BlockPos,
+    pub(super) block: BlockId,
+    pub(super) tool: MiningTool,
 }
 
 /// Keep a single overlay and swap only its material as mining advances.
@@ -144,31 +144,28 @@ impl Interaction<'_, '_> {
         target: Option<BlockPos>,
         terrain: &TerrainQuery<'_>,
     ) {
-        let bar = &self.player.inventory;
-        let input = MiningInput {
-            target: target.and_then(|pos| Some((pos, terrain.block(pos)?))),
-            selected: bar.selected,
-            // Mining never falls back to the off-hand.
-            held: bar
-                .held(bar.main_hand())
-                .map(|stack| (stack.item, stack.durability)),
-        };
+        // Without a target, changing the selected hand must not send a mining message.
+        let input = target.and_then(|pos| {
+            Some(MiningInput {
+                pos,
+                block: terrain.block(pos)?,
+                tool: self.player.inventory.mining_tool(),
+            })
+        });
         if self.progress.previous == input {
-            if target.is_some() {
+            if input.is_some() {
                 self.progress.elapsed += self.time.delta_secs();
             }
             return;
         }
-        if target.is_some() || self.progress.previous.target.is_some() {
-            self.targets.write(MiningTarget(target));
-        }
+        self.targets.write(MiningTarget(target));
         self.progress.elapsed = 0.;
         let content = &self.target.content.0;
-        let held = input.held.and_then(|(item, _)| content.items.def(item));
-        self.progress.required = input
-            .target
-            .and_then(|(_, id)| content.blocks.def(id))
-            .and_then(|block| block.mining_seconds(held, self.player.mode));
+        self.progress.required = input.as_ref().and_then(|input| {
+            let block = content.blocks.def(input.block)?;
+            let held = input.tool.def(&content.items);
+            block.mining_seconds(held, self.player.mode)
+        });
         self.progress.previous = input;
     }
 }

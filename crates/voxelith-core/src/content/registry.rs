@@ -244,6 +244,9 @@ impl BlockRegistry {
     pub const BUNDLED_CONTENT: &str =
         concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/content");
 
+    /// Resolve the same harvest target in the crosshair and the server's seasonal simulation.
+    pub const RIPE_BUSH: &str = "base:berry-bush-blueberry-ripe";
+
     /// Yield definitions in negotiated ID order, including built-in air.
     pub fn iter(&self) -> impl Iterator<Item = (BlockId, &BlockDef)> {
         // Construction already checked that every index fits in a BlockId.
