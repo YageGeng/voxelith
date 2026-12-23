@@ -15,9 +15,10 @@ use voxelith_climate::GameTime;
 use voxelith_core::{Chunk, ChunkPos, Content};
 use voxelith_protocol::{PlayerName, PlayerPose};
 
-use super::{Journal, PlayerSave, WorldSave};
+use super::{Journal, Metadata, PlayerSave, WorldSave};
 use crate::{
     ChunkMap, PlayerInventory, PlayerVitals, ServerError, WorldClock,
+    WorldRules,
     environment::Environment,
     fire::Fires,
     items::{ItemSnapshots, LiveItem},
@@ -56,6 +57,7 @@ impl Snapshots {
     fn write(
         &self,
         save: &WorldSave,
+        rules: WorldRules,
         registry: &Content,
     ) -> Result<(), ServerError> {
         let mut journal = Journal::default();
@@ -75,7 +77,7 @@ impl Snapshots {
         }
         if let Some(time) = self.time {
             let path = save.dir.join("world.json");
-            let bytes = serde_json::to_vec(&save.metadata(time))
+            let bytes = serde_json::to_vec(&Metadata::new(rules, time))
                 .map_err(|e| ServerError::at(&path, e))?;
             push(&path, bytes);
         }
@@ -96,6 +98,8 @@ impl Snapshots {
 #[derive(Resource, TypedBuilder)]
 pub(crate) struct SaveQueue {
     save: WorldSave,
+    // Rules are fixed at admission, even if the host supplied other creation defaults.
+    rules: WorldRules,
     saved_time: GameTime,
     registry: Arc<Content>,
     // Everything not yet on disk, including chunks that left memory since.
@@ -118,6 +122,7 @@ impl FromWorld for SaveQueue {
             // The clock starts at the instant already persisted by open_or_create.
             .saved_time(world.resource::<WorldClock>().time())
             .save(world.resource::<WorldSave>().clone())
+            .rules(world.resource::<WorldRules>().clone())
             .registry(Arc::clone(&world.resource::<Registry>().0))
             .build()
     }
@@ -292,11 +297,16 @@ impl SaveQueue {
             return;
         };
         let save = queue.save.clone();
+        // The worker owns its header inputs until the journal is durable.
+        let rules = queue.rules.clone();
         let registry = Arc::clone(&queue.registry);
         queue.writer = Some(IoTaskPool::get().spawn(async move {
             // The writer logs failures. Everything stays queued until the next
             // capture instead of retrying a broken disk every tick.
-            batch.write(&save, &registry).is_ok().then_some(batch)
+            batch
+                .write(&save, rules, &registry)
+                .is_ok()
+                .then_some(batch)
         }));
     }
 
@@ -377,14 +387,16 @@ impl SaveQueue {
         queue.batch = None;
         let batch = queue.latest.clone();
         // Nothing can retry after this, so outlast a short disk problem.
-        let mut result = batch.write(&queue.save, &queue.registry);
+        let write =
+            || batch.write(&queue.save, queue.rules.clone(), &queue.registry);
+        let mut result = write();
         for attempt in 1..Self::FLUSH_ATTEMPTS {
             if result.is_ok() {
                 break;
             }
             tracing::warn!("retrying the final save (attempt {})", attempt + 1);
             thread::sleep(Self::RETRY_DELAY);
-            result = batch.write(&queue.save, &queue.registry);
+            result = write();
         }
         if result.is_ok() {
             queue.confirm(batch);
@@ -398,7 +410,7 @@ mod tests {
     use std::{fs, path::Path};
     use voxelith_core::BlockRegistry;
 
-    use crate::{DropSpawn, ItemBody};
+    use crate::{DropSpawn, ItemBody, save::OpenWorld};
     use bevy::ecs::system::RunSystemOnce;
     use voxelith_core::{BlockId, ItemStack, SavedItem};
 
@@ -439,19 +451,20 @@ mod tests {
                 .world_dir(dir.clone())
                 .content_root(BlockRegistry::BUNDLED_CONTENT.into())
                 .creation(Some(
-                    crate::WorldCreation::builder()
-                        .name(name.into())
-                        .border(32)
-                        .build(),
+                    WorldRules::builder().name(name.into()).border(32).build(),
                 ))
                 .build();
-            let (save, time) =
-                WorldSave::open_or_create(&config, &registry.blocks).unwrap();
+            // Build the clock and writer from the same rules as the real server.
+            let (save, rules, time) =
+                OpenWorld::load(&config, &registry.blocks)
+                    .unwrap()
+                    .commit()
+                    .unwrap();
             let mut app = App::new();
             app.add_plugins(MinimalPlugins)
                 .insert_resource(
                     WorldClock::builder()
-                        .calendar(save.calendar())
+                        .calendar(rules.calendar)
                         .time(time)
                         .build(),
                 )
@@ -460,10 +473,11 @@ mod tests {
                     Environment::new(
                         Arc::clone(&save.generator),
                         &registry,
-                        save.calendar(),
+                        rules.calendar,
                         time,
                     ).unwrap(),
                 )
+                .insert_resource(rules)
                 .insert_resource(save)
                 // Flush reconciles suspended fires as well as ground items.
                 .insert_resource(Fires::try_from(registry.as_ref()).unwrap())

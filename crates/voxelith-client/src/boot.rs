@@ -147,7 +147,7 @@ impl Plugin for BootPlugin {
         if let Some(dir) = self.0.world.clone() {
             // Existing directories are open-only, even if their header disappears before startup.
             let creation = matches!(dir.try_exists(), Ok(false)).then(|| {
-                voxelith_server::WorldCreation::for_directory(&dir, self.0.seed)
+                voxelith_server::WorldRules::for_directory(&dir, self.0.seed)
             });
             app.insert_resource(SessionRequest { dir, creation });
         }

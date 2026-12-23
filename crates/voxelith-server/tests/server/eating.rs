@@ -437,7 +437,7 @@ fn cold_column_spoils_slower() {
     // Use fifty fixed ticks per hour so two boundaries fit before any autosave.
     let initial = Harness::connected(1);
     let mut metadata = initial.save.metadata();
-    metadata["calendar"]["minutes_per_day"] = 1.0.into();
+    metadata["rules"]["calendar"]["minutes_per_day"] = 1.0.into();
     initial.save.write_metadata(&metadata);
     drop(initial.server);
     let mut h = Harness::open(initial.save, 1);

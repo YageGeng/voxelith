@@ -288,7 +288,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 更改。所有世界共用一份 `settings.json`。世界列表读取数据目录下的 `saves/<文件夹名>/`，新建时根据世界名生成文件夹名，重名时加编号。通过 `--world` 指定的目录如果在列表之外，再次打开时仍需指定路径。
 
-服务端每 60 秒自动保存，暂停或有玩家离开时也会保存。每次保存先写入 `journal.bin`，再逐个替换文件，中途崩溃时下次打开会自动补完，不会只存下一半。关闭窗口或在终端按一次 Ctrl+C 会触发最终保存。客户端最多等待服务端退出 10 秒。
+服务端每 60 秒自动保存，暂停或有玩家离开时也会保存。每次保存先写入 `journal.bin`，再逐个替换文件，中途崩溃时下次打开会自动补完，不会只存下一半。关闭窗口或在终端按一次 Ctrl+C 时，客户端会等服务端完成最终保存后再退出。
 
 ```text
 ~/.local/share/voxelith/
@@ -301,15 +301,27 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
     └── players/<name>.json      玩家位置、朝向、生命体征、背包、快捷栏、副手和个人模式设置
 ```
 
-`world.json` 中的 `name` 是显示名称，`last_played` 是每次保存时更新的 Unix 时间戳（秒）。下面是种子为 1 的新世界示例。
+`world.json` 的 `rules` 对象保存世界规则，其中 `name` 是显示名称。顶层的 `last_played` 是每次保存时更新的 Unix 时间戳（秒），`total_hours` 是已过去的游戏小时数。下面是种子为 1 的新世界示例。
 
 ```json
-{"format_version": 12, "name": "松岭湖畔", "last_played": 1797756926, "seed": 1, "border": 29999984, "calendar": {"minutes_per_day": 48.0, "days_per_month": 9}, "total_hours": 870.0, "game_mode": "survival", "death_penalty": "drop"}
+{
+  "format_version": 13,
+  "last_played": 1797756926,
+  "total_hours": 870.0,
+  "rules": {
+    "name": "松岭湖畔",
+    "seed": 1,
+    "border": 29999984,
+    "game_mode": "survival",
+    "death_penalty": "drop",
+    "calendar": {"minutes_per_day": 48.0, "days_per_month": 9}
+  }
+}
 ```
 
-**仅支持存档格式 12，其他版本无法打开，也不提供迁移。** 玩家文件中的 `inventory.offhand` 保存副手物品。
+**仅支持存档格式 13，其他版本无法打开，也不提供迁移。** 玩家文件中的 `inventory.offhand` 保存副手物品。
 
-`border` 指定 X 和 Z 轴上正负两个方向的边界，默认距原点 29,999,984 格。区块大小为 32×32×32，方块高度为 Y = 0–383，海平面为 Y = 160。没有存档的区块按需重新生成。自然积雪和湖面冻融不会单独产生区块存档，玩家铲雪和破冰的记录会随区块保存。
+`rules.border` 指定 X 和 Z 轴上正负两个方向的边界，默认距原点 29,999,984 格。区块大小为 32×32×32，方块高度为 Y = 0–383，海平面为 Y = 160。没有存档的区块按需重新生成。自然积雪和湖面冻融不会单独产生区块存档，玩家铲雪和破冰的记录会随区块保存。
 
 重新加载区块时，服务端按经过的游戏时间补算燃料消耗、烤制进度和火把剩余时间，不补算这段时间的雨水影响。
 
@@ -319,11 +331,11 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 
 ### 切换游戏模式
 
-完全退出游戏后，将 `world.json` 中的 `game_mode` 改为 `"creative"`（创造）或 `"survival"`（生存），再打开同一个世界。只想切换某个玩家时，修改 `players/<name>.json` 中的同名字段。玩家设置优先，改回 `null` 就会跟随世界默认模式。
+完全退出游戏后，打开 `world.json`，将 `rules` 对象里的 `game_mode` 改为 `"creative"`（创造）或 `"survival"`（生存），再打开同一个世界。只想切换某个玩家时，修改 `players/<name>.json` 顶层的 `game_mode`。玩家设置优先，改回 `null` 就会跟随世界默认模式。
 
 ### 死亡惩罚
 
-完全退出游戏后，修改 `world.json` 中的 `death_penalty`，再打开世界。这个设置对整个世界生效。
+完全退出游戏后，打开 `world.json`，修改 `rules` 对象里的 `death_penalty`，再打开世界。这个设置对整个世界生效。
 
 - `"drop"`（默认）会把快捷栏、副手、背包、合成格和鼠标上拿着的物品全部掉在死亡地点。各组物品不会合并，在已加载的区块中累计停留 30 分钟后消失。
 - `"keep"` 会保留全部随身物品，重生后可以继续使用。

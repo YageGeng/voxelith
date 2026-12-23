@@ -16,7 +16,7 @@ use voxelith_protocol::{
     ProtocolPlugin,
 };
 use voxelith_server::{
-    ChunkMap, ServerConfig, ServerPlugin, WorldCreation, WorldSave,
+    ChunkMap, ServerConfig, ServerPlugin, WorldRules, WorldSave,
 };
 
 /// Own one private world directory across all sessions of a benchmark.
@@ -35,7 +35,7 @@ impl Bench {
             .join(format!("voxelith-bench-{name}-{}", std::process::id()));
         fs::create_dir(&dir).expect("private world directory");
         let config = ServerConfig::builder()
-            .creation(Some(WorldCreation::for_directory(&dir, 0)))
+            .creation(Some(WorldRules::for_directory(&dir, 0)))
             .world_dir(dir)
             .content_root(PathBuf::from(BlockRegistry::BUNDLED_CONTENT))
             .view_radius(Self::VIEW)
@@ -106,7 +106,7 @@ impl Bench {
             serde_json::from_slice(&fs::read(&path).expect("metadata"))
                 .expect("world JSON");
         *metadata
-            .pointer_mut("/calendar/minutes_per_day")
+            .pointer_mut("/rules/calendar/minutes_per_day")
             .expect("saved calendar") =
             (ServerPlugin::TICK.as_secs_f64() * 24. / 60.).into();
         fs::write(path, metadata.to_string()).expect("fast calendar");

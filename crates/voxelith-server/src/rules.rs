@@ -1,0 +1,66 @@
+use std::{ops::RangeInclusive, path::Path};
+
+use bevy::prelude::Resource;
+use serde::{Deserialize, Serialize};
+use typed_builder::TypedBuilder;
+use voxelith_climate::CalendarConfig;
+use voxelith_core::{GameMode, WorldBorder};
+
+/// Choose whether a death releases the entire inventory into the world.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum DeathPenalty {
+    #[default]
+    Drop,
+    Keep,
+}
+
+/// Persist the rules selected at creation and share them throughout the session.
+#[derive(Resource, TypedBuilder, Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldRules {
+    pub name: String,
+    /// Reuse the same terrain and climate on every visit.
+    #[builder(default)]
+    pub seed: i64,
+    /// Movement, edits and streaming share this horizontal limit.
+    #[builder(default = WorldBorder::DEFAULT_RADIUS)]
+    pub border: i32,
+    #[builder(default)]
+    pub game_mode: GameMode,
+    #[builder(default)]
+    pub death_penalty: DeathPenalty,
+    #[builder(default)]
+    pub calendar: CalendarConfig,
+}
+
+impl WorldRules {
+    pub const DEFAULT_NAME: &str = "New World";
+    // Only creation uses the menu limits. Existing saves use the climate codec's wider bounds.
+    pub const MINUTES_PER_DAY: RangeInclusive<f64> = 10.0..=120.0;
+    pub const DAYS_PER_MONTH: RangeInclusive<u32> = 3..=30;
+
+    /// Check builder inputs before creating a directory or writing the initial header.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.border < 0 {
+            return Err("negative world border");
+        }
+        if !Self::MINUTES_PER_DAY.contains(&self.calendar.minutes_per_day)
+            || !Self::DAYS_PER_MONTH.contains(&self.calendar.days_per_month)
+        {
+            return Err("invalid creation calendar");
+        }
+        Ok(())
+    }
+
+    /// Share the folder-derived display name between direct launches and bare hosts.
+    pub fn for_directory(dir: &Path, seed: i64) -> Self {
+        let name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| Self::DEFAULT_NAME.into());
+        Self::builder().name(name).seed(seed).build()
+    }
+}

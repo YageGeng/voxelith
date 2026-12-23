@@ -1,7 +1,7 @@
 use super::harness::TestWorld;
 use std::{collections::HashSet, fs};
 use voxelith_core::{Content, GameMode};
-use voxelith_server::{Catalog, WorldCreation, WorldSave};
+use voxelith_server::{Catalog, WorldRules, WorldSave};
 
 /// Unsafe names and collisions must produce distinct, portable direct children.
 #[test]
@@ -46,15 +46,15 @@ fn catalog_lists_sorts_and_marks_unreadable() {
     let mut meta = fixture.metadata();
     for time in [3, 1, 2] {
         let name =
-            Catalog::unique_name(&catalog.list(), WorldCreation::DEFAULT_NAME);
+            Catalog::unique_name(&catalog.list(), WorldRules::DEFAULT_NAME);
         let dir = catalog.new_folder(&name);
         fs::create_dir(&dir).unwrap();
         meta["last_played"] = time.into();
-        meta["name"] = name.into();
+        meta["rules"]["name"] = name.into();
         fs::write(dir.join("world.json"), meta.to_string()).unwrap();
     }
     assert_eq!(
-        Catalog::unique_name(&catalog.list(), WorldCreation::DEFAULT_NAME),
+        Catalog::unique_name(&catalog.list(), WorldRules::DEFAULT_NAME),
         "New World (4)"
     );
     let bad = catalog.new_folder("bad");
@@ -63,7 +63,7 @@ fn catalog_lists_sorts_and_marks_unreadable() {
     let entries = catalog.list();
     assert_eq!(entries.len(), 4);
     for (entry, (time, name)) in entries.iter().zip([
-        (3, WorldCreation::DEFAULT_NAME),
+        (3, WorldRules::DEFAULT_NAME),
         (2, "New World (3)"),
         (1, "New World (2)"),
     ]) {
@@ -102,20 +102,24 @@ fn catalog_rename_and_delete() {
         .unwrap()
     };
     let mut expected = read();
-    // Renaming must reject incomplete rules without repairing or rewriting them.
-    for field in ["game_mode", "death_penalty"] {
-        let mut incomplete = expected.clone();
-        incomplete.as_object_mut().unwrap().remove(field);
-        fs::write(dir.join("world.json"), incomplete.to_string()).unwrap();
+    // A rename must not discard unknown rules or supply missing ones.
+    for field in ["game_mode", "death_penalty", "unknown"] {
+        let mut invalid = expected.clone();
+        if field == "unknown" {
+            invalid["rules"][field] = true.into();
+        } else {
+            invalid["rules"].as_object_mut().unwrap().remove(field);
+        }
+        fs::write(dir.join("world.json"), invalid.to_string()).unwrap();
         assert!(catalog.rename(dir, "invalid").is_err());
-        assert_eq!(read(), incomplete);
+        assert_eq!(read(), invalid);
     }
     fs::write(dir.join("world.json"), expected.to_string()).unwrap();
     // Never write through a stale temporary link.
     let outside = root.0.world_dir.join("outside");
     fs::write(&outside, "unchanged").unwrap();
     fs::hard_link(&outside, dir.join("world.json.tmp")).unwrap();
-    expected["name"] = "renamed".into();
+    expected["rules"]["name"] = "renamed".into();
     catalog.rename(dir, "renamed").unwrap();
     assert_eq!(read(), expected);
     assert_eq!(fs::read_to_string(outside).unwrap(), "unchanged");

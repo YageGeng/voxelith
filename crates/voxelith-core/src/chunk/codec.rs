@@ -43,7 +43,7 @@ where
 impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
-    pub const SAVE_FORMAT: u32 = 12;
+    pub const SAVE_FORMAT: u32 = 13;
 
     /// Borrow both registry strings and packed words for the duration of encoding.
     pub fn to_saved_bytes(&self, content: &Content) -> Vec<u8> {

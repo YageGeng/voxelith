@@ -57,7 +57,7 @@ impl TestWorld {
     ) -> Self {
         // Pin the winter site through the new-world parameters.
         self.0.creation = Some(
-            voxelith_server::WorldCreation::builder()
+            voxelith_server::WorldRules::builder()
                 .name("winter".into())
                 .seed(42)
                 .build(),

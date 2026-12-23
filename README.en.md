@@ -101,6 +101,6 @@ Standalone items use `texture` for their icon. In `items/*.json`, add `model` an
 
 On Linux, worlds live under `~/.local/share/voxelith/saves/` by default. Use `--data-dir` to change the data directory.
 
-**Only saves in format 12 can be opened.** The game does not migrate other versions. Player files store the off-hand item in `inventory.offhand`.
+**Only saves in format 13 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, and `death_penalty`. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`.
 
 The client and built-in server must both use **protocol v12**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot or the off-hand. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server synchronizes buried plants through `ChunkData.buried` in chunk snapshots and `CellState` in `BlockBatch` updates.

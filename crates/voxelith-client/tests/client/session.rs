@@ -25,7 +25,7 @@ use voxelith_core::{
 use voxelith_protocol::{
     InventoryRequest, InventorySnapshot, PlayerMove, TimeSync,
 };
-use voxelith_server::{ServerConfig, ServerHandle, WorldCreation};
+use voxelith_server::{ServerConfig, ServerHandle, WorldRules};
 
 struct Game {
     client: Harness,
@@ -75,8 +75,8 @@ impl Game {
     }
 
     /// Use a creative world so the real server can grant a nonempty inventory.
-    fn creative() -> WorldCreation {
-        WorldCreation::builder()
+    fn creative() -> WorldRules {
+        WorldRules::builder()
             .name("Test".into())
             .game_mode(GameMode::Creative)
             .calendar(default())
@@ -109,7 +109,7 @@ impl Game {
     }
 
     /// Submit a request without assuming admission will succeed.
-    fn request(&mut self, creation: Option<WorldCreation>) {
+    fn request(&mut self, creation: Option<WorldRules>) {
         let dir = self.dir();
         let world = self.client.0.world_mut();
         world.insert_resource(SessionRequest { dir, creation });
@@ -119,7 +119,7 @@ impl Game {
     }
 
     /// Enter from the world list and wait for the first playing frame.
-    fn enter(&mut self, creation: Option<WorldCreation>) {
+    fn enter(&mut self, creation: Option<WorldRules>) {
         self.request(creation);
         self.until(|w| {
             w.get_resource::<State<ClientState>>()
@@ -262,7 +262,7 @@ fn enter_exit_twice_leaves_no_residue() {
 #[test]
 fn late_worker_results_dropped_after_exit() {
     let mut game = Game::new(false);
-    game.enter(Some(WorldCreation::for_directory(&game.dir(), 0)));
+    game.enter(Some(WorldRules::for_directory(&game.dir(), 0)));
     let positions: Vec<_> = (0..16)
         .map(|i| ChunkPos(IVec3::new(1000 + 3 * i, 0, 0)))
         .collect();
@@ -309,8 +309,8 @@ fn save_and_quit_persists_and_updates_last_played() {
     creation.seed = -42;
     game.enter(Some(creation));
     let meta = game.metadata();
-    assert_eq!(meta["name"], "Test");
-    assert_eq!(meta["seed"], -42);
+    assert_eq!(meta["rules"]["name"], "Test");
+    assert_eq!(meta["rules"]["seed"], -42);
     let first = meta["last_played"].as_u64().unwrap();
     game.tap(KeyCode::Escape);
     game.until(|w| {
@@ -330,7 +330,7 @@ fn failure_returns_to_menu() {
     // Keep the handle outside the app to terminate a real server mid-session.
     let root = tempfile::tempdir().unwrap();
     let config = ServerConfig::builder()
-        .creation(Some(WorldCreation::for_directory(
+        .creation(Some(WorldRules::for_directory(
             &root.path().join("saves/test"),
             0,
         )))
@@ -345,7 +345,9 @@ fn failure_returns_to_menu() {
         w.get_resource::<State<ClientState>>()
             .is_some_and(|s| **s == ClientState::Playing)
     });
-    server.shutdown(Duration::from_secs(10)).unwrap();
+    // Wait for teardown so the client observes a closed transport.
+    server.request_stop();
+    server.join().unwrap();
     game.until(|w| **w.resource::<State<MenuScreen>>() == MenuScreen::Failed);
     let app = &mut game.client.0;
     assert_eq!(
@@ -376,7 +378,7 @@ fn failure_returns_to_menu() {
 #[test]
 fn pause_sends_and_gates_input() {
     let mut game = Game::new(false);
-    game.enter(Some(WorldCreation::for_directory(&game.dir(), 0)));
+    game.enter(Some(WorldRules::for_directory(&game.dir(), 0)));
     game.tap(KeyCode::Escape);
     assert_eq!(game.screen(), MenuScreen::Pause);
     assert!(game.client.0.world().resource::<Paused>().0);
@@ -423,7 +425,7 @@ fn pause_sends_and_gates_input() {
 #[test]
 fn esc_closes_inventory_before_pausing() {
     let mut game = Game::new(false);
-    game.enter(Some(WorldCreation::for_directory(&game.dir(), 0)));
+    game.enter(Some(WorldRules::for_directory(&game.dir(), 0)));
     game.tap(KeyCode::KeyE);
     game.tap(KeyCode::Escape);
     assert_eq!(game.screen(), MenuScreen::None);
@@ -453,7 +455,7 @@ fn esc_closes_inventory_before_pausing() {
 #[test]
 fn focus_loss_pauses() {
     let mut game = Game::new(false);
-    game.enter(Some(WorldCreation::for_directory(&game.dir(), 0)));
+    game.enter(Some(WorldRules::for_directory(&game.dir(), 0)));
     let world = game.client.0.world_mut();
     world
         .query::<&mut Window>()
@@ -475,8 +477,9 @@ fn cli_world_enters_directly_and_quits_to_menu() {
             .is_some_and(|s| **s == ClientState::Playing)
     });
     // The CLI folder and seed are persisted together on first launch.
-    assert_eq!(game.metadata()["seed"], -81);
-    assert_eq!(game.metadata()["name"], "test");
+    let meta = game.metadata();
+    assert_eq!(meta["rules"]["seed"], -81);
+    assert_eq!(meta["rules"]["name"], "test");
     assert!(!game.client.0.world().contains_resource::<SessionRequest>());
     game.quit();
     game.client.0.update();

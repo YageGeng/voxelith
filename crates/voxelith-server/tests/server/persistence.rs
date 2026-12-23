@@ -12,7 +12,7 @@ use voxelith_core::{
 use voxelith_protocol::*;
 use voxelith_server::{
     Catalog, ChunkMap, DeathPenalty, PlayerSave, ServerError, ServerHandle,
-    ServerPlugin, WorldClock, WorldCreation, WorldSave,
+    ServerPlugin, WorldClock, WorldRules, WorldSave,
 };
 
 use super::harness::{Harness, Inbox, TestWorld};
@@ -222,18 +222,21 @@ fn welcome_carries_saved_orientation() {
 #[test]
 fn new_world_metadata_records_current_format() {
     let h = Harness::connected(1);
+    // Only the clock and catalog timestamp live alongside the version and rules.
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": Chunk::SAVE_FORMAT,
-            "name": h.save.0.world_dir.file_name().unwrap().to_string_lossy(),
+            "format_version": 13,
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
-            "game_mode": "survival",
-            "death_penalty": "drop",
-            "seed": 0,
-            "border": voxelith_core::WorldBorder::DEFAULT_RADIUS,
-            "calendar": {"minutes_per_day": 48.0, "days_per_month": 9},
-            "total_hours": 870.0
+            "total_hours": 870.0,
+            "rules": {
+                "name": h.save.0.world_dir.file_name().unwrap().to_string_lossy(),
+                "game_mode": "survival",
+                "death_penalty": "drop",
+                "seed": 0,
+                "border": voxelith_core::WorldBorder::DEFAULT_RADIUS,
+                "calendar": {"minutes_per_day": 48.0, "days_per_month": 9}
+            }
         })
     );
 }
@@ -273,7 +276,7 @@ fn incompatible_world_files_remain_untouched() {
     // A complete header alone cannot guarantee that all chunk tables are present.
     let chunk = h.save.chunk_path(ChunkPos(IVec3::ZERO));
     fs::write(&chunk, b"untouched chunk").unwrap();
-    for version in [11, Chunk::SAVE_FORMAT + 1] {
+    for version in [11, 12, Chunk::SAVE_FORMAT + 1] {
         meta["format_version"] = version.into();
         h.save.write_metadata(&meta);
         let expected = format!("unsupported format_version {version}");
@@ -315,9 +318,12 @@ fn saved_calendar_controls_clock_and_welcome() {
     let time = GameTime { total_hours: 42.5 };
     // Load a custom calendar through the current world header.
     let metadata = serde_json::json!({
-        "format_version": Chunk::SAVE_FORMAT, "name": "custom", "last_played": 0, "seed": 0, "border": voxelith_core::WorldBorder::DEFAULT_RADIUS,
-        "game_mode": "survival", "death_penalty": "drop",
-        "calendar": calendar, "total_hours": time.total_hours
+        "format_version": Chunk::SAVE_FORMAT, "last_played": 0,
+        "total_hours": time.total_hours,
+        "rules": {
+            "name": "custom", "seed": 0, "border": voxelith_core::WorldBorder::DEFAULT_RADIUS,
+            "game_mode": "survival", "death_penalty": "drop", "calendar": calendar
+        }
     });
     save.write_metadata(&metadata);
     let mut h = Harness::open(save, 1);
@@ -339,7 +345,7 @@ fn existing_world_keeps_border_and_seed() {
     // Open without creation defaults to exercise the saved identity.
     let mut initial = dir.0.clone();
     initial.creation = Some(
-        WorldCreation::builder()
+        WorldRules::builder()
             .name("original".into())
             .border(90)
             .seed(-42)
@@ -349,12 +355,16 @@ fn existing_world_keeps_border_and_seed() {
     let registry = Content::load(&initial.content_root).unwrap().blocks;
     WorldSave::open_or_create(&initial, &registry).expect("create");
     let h = Harness::open(dir, 1);
-    let world = h.server.world().resource::<WorldSave>();
-    let config = h.server.world().resource::<voxelith_server::ServerConfig>();
-    assert_eq!((world.seed(), world.border()), (-42, 90));
+    let world = h.server.world();
+    let rules = world.resource::<WorldRules>();
+    let config = world.resource::<voxelith_server::ServerConfig>();
+    assert_eq!((rules.seed, rules.border), (-42, 90));
     // Reopening needs no creation parameters.
     assert!(config.creation.is_none());
-    assert_eq!(world.spawn(), h.generator().spawn_point());
+    assert_eq!(
+        world.resource::<WorldSave>().spawn(),
+        h.generator().spawn_point()
+    );
 }
 
 /// A world selected from the catalog must never be regenerated after losing its header.
@@ -410,6 +420,8 @@ fn format_version_mismatch_errors() {
         serde_json::json!({"format_version":9,"border":32,"seed":0}),
         serde_json::json!({"format_version":10,"border":32,"seed":0}),
         serde_json::json!({"format_version":11,"border":32,"seed":0}),
+        // Flat world headers must fail the version check before decoding rules.
+        serde_json::json!({"format_version":12,"border":32,"seed":0}),
     ] {
         dir.write_metadata(&metadata);
         let version = &metadata["format_version"];
@@ -475,7 +487,7 @@ fn running_world_is_exclusive() {
     // Dropping the server releases the world without any cleanup.
     drop(h.server);
     catalog.rename(dir, "free").unwrap();
-    assert_eq!(h.save.metadata()["name"], "free");
+    assert_eq!(h.save.metadata()["rules"]["name"], "free");
     let (server, _client) = LocalTransport::pair();
     drop(config.build_app(server).unwrap());
 }
@@ -506,9 +518,8 @@ fn shutdown_saves_and_returns() {
     dir.0.view_radius = 8;
     let (server, _client, path) = Harness::threaded_edit(&dir);
     assert!(!path.exists());
-    server
-        .shutdown(Duration::from_secs(10))
-        .expect("final save");
+    server.request_stop();
+    server.join().expect("final save");
     assert!(path.is_file());
     assert!(dir.0.world_dir.join("players/Ada.json").is_file());
     // No autosave has run yet, so only the final flush can advance the file.
@@ -525,8 +536,10 @@ fn shutdown_reports_save_failure() {
     let dir = TestWorld::new();
     let (server, _client, path) = Harness::threaded_edit(&dir);
     fs::create_dir(path.with_added_extension("tmp")).expect("block write");
+    // Only joining can report the worker's final write failure.
+    server.request_stop();
     assert!(
-        matches!(server.shutdown(Duration::from_secs(10)), Err(ServerError::World(msg)) if msg.contains(&path.display().to_string()))
+        matches!(server.join(), Err(ServerError::World(msg)) if msg.contains(&path.display().to_string()))
     );
     // The player file comes later, so the disk still holds two instants.
     let player = dir.0.world_dir.join("players/Ada.json");
@@ -540,31 +553,38 @@ fn shutdown_reports_save_failure() {
     assert!(path.is_file() && player.is_file() && !journal.exists());
     let registry = Content::load(&dir.0.content_root).unwrap().blocks;
     WorldSave::open_or_create(&dir.0, &registry).unwrap();
-    assert_eq!(dir.metadata()["name"], "renamed");
+    assert_eq!(dir.metadata()["rules"]["name"], "renamed");
 }
 
-/// Recovery must leave an incompatible world's files and committed journal intact.
+/// Reject a bad journal header before replacing any part of a valid world.
 #[test]
 fn incompatible_journal_is_not_replayed() {
     let dir = TestWorld::new();
     let registry = Content::load(&dir.0.content_root).unwrap().blocks;
     drop(WorldSave::open_or_create(&dir.0, &registry).unwrap());
-    let mut meta = dir.metadata();
-    meta["format_version"] = 11.into();
-    dir.write_metadata(&meta);
+    let original = dir.metadata();
     let journal = dir.0.world_dir.join("journal.bin");
-    let files = [
-        ("chunks/0_0_0.bin", b"pending chunk".to_vec()),
-        ("world.json", serde_json::to_vec(&meta).unwrap()),
-    ];
-    let bytes = postcard::to_stdvec(files.as_slice()).unwrap();
-    fs::write(&journal, &bytes).unwrap();
-    let result = WorldSave::open_or_create(&dir.0, &registry);
-    assert!(matches!(result, Err(ServerError::World(msg))
-        if msg.ends_with("unsupported format_version 11")));
-    assert!(!dir.0.world_dir.join(files[0].0).exists());
-    assert_eq!(dir.metadata(), meta);
-    assert_eq!(fs::read(journal).unwrap(), bytes);
+    for (field, value, error) in [
+        ("/format_version", 12, "unsupported format_version 12"),
+        ("/rules/border", -1, "negative world border"),
+        ("/total_hours", -1, "negative world time"),
+    ] {
+        // Only the journal is damaged. Its first entry must stay unapplied.
+        let mut meta = original.clone();
+        *meta.pointer_mut(field).unwrap() = value.into();
+        let files = [
+            ("chunks/0_0_0.bin", b"pending chunk".to_vec()),
+            ("world.json", serde_json::to_vec(&meta).unwrap()),
+        ];
+        let bytes = postcard::to_stdvec(files.as_slice()).unwrap();
+        fs::write(&journal, &bytes).unwrap();
+        let result = WorldSave::open_or_create(&dir.0, &registry);
+        assert!(matches!(result, Err(ServerError::World(msg))
+            if msg.ends_with(error)));
+        assert!(!dir.0.world_dir.join(files[0].0).exists());
+        assert_eq!(dir.metadata(), original);
+        assert_eq!(fs::read(&journal).unwrap(), bytes);
+    }
 }
 
 /// A crash after the commit but before any replacement must not lose the save.
@@ -575,6 +595,8 @@ fn open_replays_a_committed_journal() {
     drop(WorldSave::open_or_create(&dir.0, &registry).unwrap());
     let mut metadata = dir.metadata();
     metadata["total_hours"] = 1234.5.into();
+    // The running session must adopt the journal's identity before it starts.
+    metadata["rules"]["name"] = "recovered".into();
     let journal = dir.0.world_dir.join("journal.bin");
     let files = [
         ("chunks/0_0_0.bin", b"chunk".to_vec()),
@@ -582,10 +604,16 @@ fn open_replays_a_committed_journal() {
     ];
     fs::write(&journal, postcard::to_stdvec(files.as_slice()).unwrap())
         .unwrap();
-    drop(WorldSave::open_or_create(&dir.0, &registry).unwrap());
-    assert_eq!(dir.metadata(), metadata);
+    let h = Harness::open(dir, 1);
+    let world = h.server.world();
+    assert_eq!(world.resource::<WorldRules>().name, "recovered");
+    Harness::assert_hours(
+        world.resource::<WorldClock>().time().total_hours,
+        1234.5,
+    );
+    assert_eq!(h.save.metadata(), metadata);
     assert_eq!(
-        fs::read(dir.0.world_dir.join(files[0].0)).unwrap(),
+        fs::read(h.save.0.world_dir.join(files[0].0)).unwrap(),
         files[0].1
     );
     assert!(!journal.exists());
@@ -848,22 +876,6 @@ fn request_stop_retains_worker_until_final_save() {
     assert!(dir.0.world_dir.join("players/Ada.json").is_file());
 }
 
-/// A caller with no wait budget still requests the final save before detaching.
-#[test]
-fn shutdown_timeout_still_requests_save() {
-    let dir = TestWorld::new();
-    let (server, _client, path) = Harness::threaded_edit(&dir);
-    assert!(matches!(server.shutdown(Duration::ZERO),
-        Err(ServerError::World(msg)) if msg.contains("timed out")));
-    // Wait for both renames before allowing the test world to be removed.
-    let start = Instant::now();
-    while !dir.0.world_dir.join("players/Ada.json").is_file() {
-        assert!(start.elapsed() < Duration::from_secs(10), "no final save");
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert!(path.is_file());
-}
-
 /// An edited layer overrides generation while its clean siblings regenerate.
 #[test]
 fn edits_survive_regeneration() {
@@ -988,7 +1000,7 @@ fn inventory_persists_in_player_save() {
     // An explicit survival override must survive a creative world default.
     drop(h.server);
     let mut meta = h.save.metadata();
-    meta["game_mode"] = "creative".into();
+    meta["rules"]["game_mode"] = "creative".into();
     h.save.write_metadata(&meta);
     let path = h.save.0.world_dir.join("players/Player0.json");
     // Reuse the complete v6 snapshot when changing only the override.
@@ -1021,7 +1033,7 @@ fn inventory_persists_in_player_save() {
         disk.load_player("Player1").unwrap().unwrap().game_mode,
         None
     );
-    assert_eq!(h.save.metadata()["game_mode"], "creative");
+    assert_eq!(h.save.metadata()["rules"]["game_mode"], "creative");
 }
 
 impl Harness {
@@ -1033,7 +1045,7 @@ impl Harness {
             .expect("summer world");
         let mut meta = world.metadata();
         // A non-default calendar catches hard-coded nine-day months.
-        *meta.get_mut("calendar").expect("world calendar") =
+        *meta.pointer_mut("/rules/calendar").expect("world calendar") =
             serde_json::json!({"minutes_per_day": 1., "days_per_month": 4});
         *meta.get_mut("total_hours").expect("world time") =
             (18 * 4 * 24).into();
@@ -1222,7 +1234,7 @@ fn create_world_writes_name_and_options() {
         days_per_month: 5,
     };
     save.0.creation = Some(
-        WorldCreation::builder()
+        WorldRules::builder()
             .name("测试世界".into())
             .game_mode(GameMode::Creative)
             .death_penalty(DeathPenalty::Keep)
@@ -1240,10 +1252,11 @@ fn create_world_writes_name_and_options() {
     let meta = h.save.metadata();
     // Creation and automatic saves must agree on the player format.
     assert_eq!(meta["format_version"], Chunk::SAVE_FORMAT);
-    assert_eq!(meta["name"], "测试世界");
-    assert_eq!(meta["game_mode"], "creative");
-    assert_eq!(meta["death_penalty"], "keep");
-    assert_eq!(meta["calendar"], serde_json::json!(calendar));
+    let rules = &meta["rules"];
+    assert_eq!(rules["name"], "测试世界");
+    assert_eq!(rules["game_mode"], "creative");
+    assert_eq!(rules["death_penalty"], "keep");
+    assert_eq!(rules["calendar"], serde_json::json!(calendar));
     assert!((start..=now()).contains(&meta["last_played"].as_u64().unwrap()));
     h.hello(0, PROTOCOL_VERSION);
     h.pump(2);
@@ -1259,9 +1272,11 @@ fn existing_world_ignores_creation() {
     WorldSave::open_or_create(&save.0, &registry).unwrap();
     let original = save.metadata();
     save.0.creation = Some(
-        WorldCreation::builder()
+        WorldRules::builder()
             .name("ignored".into())
             .seed(77)
+            // Even invalid creation inputs must be ignored on reopen.
+            .border(-1)
             .game_mode(GameMode::Creative)
             .death_penalty(DeathPenalty::Keep)
             .calendar(CalendarConfig {
@@ -1289,17 +1304,21 @@ fn last_played_updates_on_save() {
     WorldSave::open_or_create(&save.0, &registry).unwrap();
     let mut meta = save.metadata();
     meta["last_played"] = 1.into();
+    // The final write must retain the loaded rules, even with different creation defaults.
+    meta["rules"]["name"] = "renamed".into();
+    meta["rules"]["game_mode"] = "creative".into();
+    meta["rules"]["calendar"]["minutes_per_day"] = 1.0.into();
     save.write_metadata(&meta);
     let (end, _client) = LocalTransport::pair();
     let start = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    ServerHandle::spawn(save.0.clone(), end)
-        .unwrap()
-        .shutdown(Duration::from_secs(10))
-        .unwrap();
+    let server = ServerHandle::spawn(save.0.clone(), end).unwrap();
+    server.request_stop();
+    server.join().unwrap();
     let updated = save.metadata();
     assert!(updated["last_played"].as_u64().unwrap() >= start);
     assert_eq!(updated["total_hours"], meta["total_hours"]);
+    assert_eq!(updated["rules"], meta["rules"]);
 }

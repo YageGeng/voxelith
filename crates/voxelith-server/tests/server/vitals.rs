@@ -213,7 +213,7 @@ fn death_drops_the_offhand() {
 fn death_keeps_inventory_when_keep() {
     let h = Harness::connected(1);
     let mut meta = h.save.metadata();
-    meta["death_penalty"] = "keep".into();
+    meta["rules"]["death_penalty"] = "keep".into();
     h.save.write_metadata(&meta);
     drop(h.server);
     let mut h = Harness::open(h.save, 1);

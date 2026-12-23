@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use bevy::{app::OnAppExitSystems, prelude::*};
 use bevy_replicon::prelude::Remote;
 use voxelith_protocol::{LocalClient, LocalTransport, Pause, Rejected};
-use voxelith_server::{ServerConfig, ServerHandle, WorldCreation};
+use voxelith_server::{ServerConfig, ServerHandle, WorldRules};
 
 use crate::{
     Cli, InventoryScreen, Settings,
@@ -89,7 +89,7 @@ pub enum MenuScreen {
 #[derive(Resource)]
 pub struct SessionRequest {
     pub dir: PathBuf,
-    pub creation: Option<WorldCreation>,
+    pub creation: Option<WorldRules>,
 }
 
 #[derive(Resource, Default)]

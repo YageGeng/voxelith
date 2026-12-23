@@ -6,13 +6,13 @@ use voxelith_core::{Aabb, BlockId, BlockPos, Content, GameMode, WorldBorder};
 use voxelith_protocol::{Correction, PlayerMove, PlayerPose};
 
 use crate::{
-    ChunkMap, PlayerInventory, PlayerVitals, WorldClock, WorldSave,
+    ChunkMap, PlayerInventory, PlayerVitals, WorldClock, WorldRules,
     session::Session, world::Registry,
 };
 
 #[derive(SystemParam)]
 pub(crate) struct Movement<'w> {
-    save: Res<'w, WorldSave>,
+    rules: Res<'w, WorldRules>,
     chunks: Res<'w, ChunkMap>,
     registry: Res<'w, Registry>,
 }
@@ -74,9 +74,9 @@ impl Movement<'_> {
         {
             return false;
         }
-        // The wall constrains the full body even where terrain has yet to load.
+        // Apply the session border to the full body even outside loaded terrain.
         let bounds = PlayerPose::bounds_at(movement.position);
-        if !WorldBorder(self.save.border()).contains_body(&bounds) {
+        if !WorldBorder(self.rules.border).contains_body(&bounds) {
             return false;
         }
         // Players and drops must agree on partial-cell collision geometry.

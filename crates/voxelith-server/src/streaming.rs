@@ -12,7 +12,7 @@ use voxelith_protocol::{
 };
 
 use crate::{
-    ChunkMap, ServerConfig,
+    ChunkMap, ServerConfig, WorldRules,
     session::{Refusals, Session},
     world::{ColumnLoader, ColumnRequests},
 };
@@ -146,10 +146,13 @@ impl Interest {
     pub(crate) fn plan(
         mut clients: Query<'_, '_, (Entity, &Session, &mut Self)>,
         players: Query<'_, '_, &PlayerPose>,
+        rules: Res<'_, WorldRules>,
         mut requests: ColumnRequests<'_>,
         mut next: Local<'_, usize>,
-        mut events: MessageWriter<'_, ToClients<TerrainEvent>>,
-        mut refusals: Refusals<'_>,
+        (mut events, mut refusals): (
+            MessageWriter<'_, ToClients<TerrainEvent>>,
+            Refusals<'_>,
+        ),
     ) -> bool {
         // Sending a snapshot changes Interest but never removes a subscription.
         let mut resubscribed = false;
@@ -172,7 +175,8 @@ impl Interest {
             }
             if interest.center.map(|old| old.0.xz()) != Some(center.0.xz()) {
                 resubscribed = true;
-                interest.recenter(center, requests.save.border());
+                // Clip demand to the same border advertised at admission.
+                interest.recenter(center, rules.border);
                 // Keep a travel buffer only for movement. An explicit shrink should
                 // release the outer ring even for a one-column change.
                 let buffer = if interest.center.is_some() {

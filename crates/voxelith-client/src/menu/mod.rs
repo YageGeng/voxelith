@@ -266,7 +266,7 @@ mod tests {
     use tempfile::TempDir;
     use voxelith_core::GameMode;
     use voxelith_protocol::{Hello, LocalTransport, PROTOCOL_VERSION, Pause};
-    use voxelith_server::DeathPenalty;
+    use voxelith_server::{DeathPenalty, WorldRules};
 
     struct Menus(App, TempDir);
 
@@ -284,11 +284,11 @@ mod tests {
         fn save(&self, name: &str) {
             let dir = self.1.path().join("saves/world");
             fs::create_dir_all(&dir).unwrap();
+            // Keep the menu fixture consistent with the server's rule defaults.
             let meta = serde_json::json!({
-                "format_version": voxelith_core::Chunk::SAVE_FORMAT, "name": name, "last_played": 1,
-                "game_mode": "survival", "death_penalty": "drop",
-                "seed": 0, "border": 100, "total_hours": 870.0,
-                "calendar": {"minutes_per_day": 48.0, "days_per_month": 9}
+                "format_version": voxelith_core::Chunk::SAVE_FORMAT,
+                "last_played": 1, "total_hours": 870.0,
+                "rules": WorldRules::builder().name(name.into()).border(100).build()
             });
             fs::write(dir.join("world.json"), meta.to_string()).unwrap();
         }

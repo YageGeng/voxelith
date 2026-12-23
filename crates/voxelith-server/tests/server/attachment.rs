@@ -7,7 +7,7 @@ use voxelith_core::{BlockId, BlockPos, Chunk, GameMode, LocalIndex};
 use voxelith_protocol::{
     BlockBatch, BlockChanged, ChunkData, PROTOCOL_VERSION,
 };
-use voxelith_server::{ChunkMap, WorldCreation, WorldSave};
+use voxelith_server::{ChunkMap, WorldRules, WorldSave};
 
 use super::harness::{Harness, TestWorld};
 
@@ -74,7 +74,7 @@ impl Harness {
     ) -> Self {
         let mut save = TestWorld::new();
         save.0.creation =
-            Some(WorldCreation::for_directory(&save.0.world_dir, seed));
+            Some(WorldRules::for_directory(&save.0.world_dir, seed));
         let mut h = Self::open(save, 1);
         assert_ne!(plant.chunk(), anchor.chunk());
         let column = h.generator().generate_column(plant.chunk().0.xz());

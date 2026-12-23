@@ -9,8 +9,8 @@ use voxelith_protocol::{
 };
 
 use crate::{
-    DeathPenalty, DropSpawn, PlayerInventory, WorldClock, WorldSave,
-    fire::Fires, movement::Movement, session::Session,
+    DeathPenalty, DropSpawn, PlayerInventory, WorldClock, WorldRules,
+    WorldSave, fire::Fires, movement::Movement, session::Session,
 };
 
 /// Keep validated fall history private while exposing the core meters to gameplay.
@@ -36,7 +36,8 @@ impl From<Vitals> for PlayerVitals {
 /// Apply feedback and death effects identically for movement and timed hits.
 #[derive(SystemParam)]
 pub(crate) struct DamageEffects<'w> {
-    save: Res<'w, WorldSave>,
+    // The world penalty applies independently of a player's mode override.
+    rules: Res<'w, WorldRules>,
     hurts: MessageWriter<'w, ToClients<Hurt>>,
     drops: MessageWriter<'w, DropSpawn>,
 }
@@ -62,7 +63,7 @@ impl DamageEffects<'_> {
         };
         // Mining revalidates the dead player through Edits::target before advancing.
         tracing::info!("player {player} died from {cause:?}");
-        if self.save.death_penalty == DeathPenalty::Keep {
+        if self.rules.death_penalty == DeathPenalty::Keep {
             return;
         }
         // Drain transient slots directly: closing the grid would merge stacks.

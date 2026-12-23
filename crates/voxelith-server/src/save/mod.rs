@@ -22,25 +22,14 @@ use std::{
 use bevy::{math::DVec3, prelude::Resource};
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
-use voxelith_climate::{CalendarConfig, GameTime};
+use voxelith_climate::GameTime;
 use voxelith_core::{
     BlockRegistry, Chunk, ChunkPos, Content, GameMode, SavedInventory, Vitals,
 };
 use voxelith_protocol::PlayerPose;
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
-use crate::{ServerConfig, ServerError};
-
-/// Choose whether a death releases the entire inventory into the world.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum DeathPenalty {
-    #[default]
-    Drop,
-    Keep,
-}
+use crate::{ServerConfig, ServerError, WorldRules};
 
 /// Preserve the optional override separately from the effective session mode.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TypedBuilder)]
@@ -58,23 +47,13 @@ pub struct PlayerSave {
     pub last_spoil_hour: i64,
 }
 
-/// Immutable paths and identity shared with background chunk readers.
-#[derive(Resource, Clone, TypedBuilder)]
-#[builder(builder_method(vis = "pub(self)"), builder_type(vis = "pub(self)"))]
+/// Files and terrain shared with background readers and writers.
+#[derive(Resource, Clone)]
 pub struct WorldSave {
     dir: PathBuf,
-    // Renaming is an offline operation, so the name is stable for the session.
-    name: String,
     // The generator caches the spawn and derives weather from the saved seed.
     pub(crate) generator: Arc<Generator>,
-    // Only immutable fields belong in copies held by background readers.
-    seed: i64,
-    border: i32,
-    calendar: CalendarConfig,
-    pub(crate) game_mode: GameMode,
-    pub(crate) death_penalty: DeathPenalty,
     // Background writers share the lock, so the last one releases it.
-    #[builder(default, setter(skip))]
     lock: Option<Arc<WorldLock>>,
 }
 
@@ -82,15 +61,10 @@ pub struct WorldSave {
 #[serde(deny_unknown_fields)]
 struct Metadata {
     format_version: u32,
-    name: String,
     last_played: u64,
-    seed: i64,
-    border: i32,
-    calendar: CalendarConfig,
     total_hours: f64,
-    // Persist both rules explicitly, even when they match the defaults.
-    game_mode: GameMode,
-    death_penalty: DeathPenalty,
+    // Keep the session rules together across creation, saves and offline renames.
+    rules: WorldRules,
 }
 
 // Read the version independently because other formats have different fields.
@@ -107,6 +81,21 @@ impl ServerError {
 }
 
 impl Metadata {
+    /// Record the same header for initial creation and every journaled snapshot.
+    fn new(rules: WorldRules, time: GameTime) -> Self {
+        // Wall time orders saves even when the simulated clock is paused.
+        let last_played = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        Self::builder()
+            .format_version(Chunk::SAVE_FORMAT)
+            .last_played(last_played)
+            .total_hours(time.total_hours)
+            .rules(rules)
+            .build()
+    }
+
     /// Share version and world validation between actual admission and the menu.
     fn decode(path: &Path, bytes: &[u8]) -> Result<Self, ServerError> {
         // Report an unsupported version before validating layout-specific fields.
@@ -120,7 +109,7 @@ impl Metadata {
         }
         let meta: Self = serde_json::from_slice(bytes)
             .map_err(|e| ServerError::at(path, e))?;
-        if meta.border < 0 {
+        if meta.rules.border < 0 {
             return Err(ServerError::at(path, "negative world border"));
         }
         if meta.total_hours < 0. {
@@ -134,10 +123,13 @@ impl Metadata {
 ///
 /// Startup can still fail on the content pack, which must not leave a new
 /// world behind.
+#[derive(TypedBuilder)]
 pub(crate) struct OpenWorld {
     pub(crate) save: WorldSave,
+    pub(crate) rules: WorldRules,
     pub(crate) time: GameTime,
     // Existing worlds are locked before their first byte is read.
+    #[builder(default)]
     lock: Option<WorldLock>,
 }
 
@@ -169,56 +161,45 @@ impl OpenWorld {
         if lock.is_some() {
             Journal::recover(dir)?;
         }
-        let bytes = WorldSave::read(&path)?;
-        // Read the saved identity as a unit. Creation choices never override it.
-        let (name, seed, border, calendar, game_mode, death_penalty, time) =
-            if let Some(bytes) = &bytes {
-                let meta = Metadata::decode(&path, bytes)?;
-                (
-                    meta.name,
-                    meta.seed,
-                    meta.border,
-                    meta.calendar,
-                    meta.game_mode,
-                    meta.death_penalty,
-                    GameTime {
-                        total_hours: meta.total_hours,
-                    },
-                )
-            } else {
-                // A catalog entry can disappear between selection and admission.
-                // Fail before creating any files or mixing a new seed into old chunks.
-                let creation = config.creation.as_ref().ok_or_else(|| {
-                    ServerError::at(&path, "missing world metadata")
-                })?;
-                creation.validate().map_err(|e| ServerError::at(&path, e))?;
-                (
-                    creation.name.clone(),
-                    creation.seed,
-                    creation.border,
-                    creation.calendar,
-                    creation.game_mode,
-                    creation.death_penalty,
-                    creation.calendar.new_world(),
-                )
-            };
-        let save = WorldSave::builder()
-            .dir(dir.to_owned())
-            .name(name)
-            .generator(Arc::new(Generator::new(seed, border, terrain)))
-            .seed(seed)
-            .border(border)
-            .calendar(calendar)
-            .game_mode(game_mode)
-            .death_penalty(death_penalty)
-            .build();
-        Ok(Self { save, time, lock })
+        // Existing worlds use the saved calendar bounds, independent of menu limits.
+        let (rules, time) = if let Some(bytes) = WorldSave::read(&path)? {
+            let meta = Metadata::decode(&path, &bytes)?;
+            (
+                meta.rules,
+                GameTime {
+                    total_hours: meta.total_hours,
+                },
+            )
+        } else {
+            // A catalog entry can disappear between selection and admission.
+            // Fail before creating any files or mixing a new seed into old chunks.
+            let creation = config.creation.as_ref().ok_or_else(|| {
+                ServerError::at(&path, "missing world metadata")
+            })?;
+            creation.validate().map_err(|e| ServerError::at(&path, e))?;
+            (creation.clone(), creation.calendar.new_world())
+        };
+        let generator = Generator::new(rules.seed, rules.border, terrain);
+        let save = WorldSave {
+            dir: dir.to_owned(),
+            generator: Arc::new(generator),
+            lock: None,
+        };
+        Ok(Self::builder()
+            .save(save)
+            .rules(rules)
+            .time(time)
+            .lock(lock)
+            .build())
     }
 
     /// Write a new world, or adopt the existing one, and keep it locked.
-    pub(crate) fn commit(self) -> Result<(WorldSave, GameTime), ServerError> {
+    pub(crate) fn commit(
+        self,
+    ) -> Result<(WorldSave, WorldRules, GameTime), ServerError> {
         let Self {
             mut save,
+            rules,
             time,
             lock,
         } = self;
@@ -234,7 +215,8 @@ impl OpenWorld {
                 if path.exists() {
                     return Err(ServerError::at(&path, "world already exists"));
                 }
-                WorldSave::write_json(&path, &save.metadata(time))?;
+                let header = Metadata::new(rules.clone(), time);
+                WorldSave::write_json(&path, &header)?;
                 lock
             },
         };
@@ -246,13 +228,13 @@ impl OpenWorld {
         tracing::info!(
             "{action} world {} (seed={}, border={}, calendar={:?}, total_hours={})",
             dir.display(),
-            save.seed,
-            save.border,
-            save.calendar,
+            rules.seed,
+            rules.border,
+            rules.calendar,
             time.total_hours
         );
         save.lock = Some(Arc::new(lock));
-        Ok((save, time))
+        Ok((save, rules, time))
     }
 }
 
@@ -262,7 +244,9 @@ impl WorldSave {
         config: &ServerConfig,
         registry: &BlockRegistry,
     ) -> Result<(Self, GameTime), ServerError> {
-        OpenWorld::load(config, registry)?.commit()
+        // Direct file users only need the locked save and its persisted instant.
+        let (save, _, time) = OpenWorld::load(config, registry)?.commit()?;
+        Ok((save, time))
     }
 
     /// Copy the paths and generator for a job that only reads.
@@ -273,16 +257,6 @@ impl WorldSave {
             lock: None,
             ..self.clone()
         }
-    }
-
-    /// Return the seed recorded when this world was created.
-    pub fn seed(&self) -> i64 {
-        self.seed
-    }
-
-    /// Return the inclusive horizontal block limit recorded at creation.
-    pub fn border(&self) -> i32 {
-        self.border
     }
 
     /// Return the cached spawn selected from this world's terrain.
@@ -298,27 +272,6 @@ impl WorldSave {
     /// Keep client weather on the terrain generator's latitude scale.
     pub(crate) fn polar_equator_distance(&self) -> f64 {
         voxelith_climate::Latitude::POLAR_EQUATOR_DISTANCE
-    }
-
-    /// Expose the validated calendar for clock initialization.
-    pub(crate) fn calendar(&self) -> CalendarConfig {
-        self.calendar
-    }
-
-    /// Combine the immutable world identity with the captured instant for disk.
-    fn metadata(&self, time: GameTime) -> Metadata {
-        Metadata::builder()
-            .format_version(Chunk::SAVE_FORMAT)
-            .name(self.name.clone())
-            // Wall time orders saves even when the simulated clock is paused.
-            .last_played(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs())
-            .seed(self.seed)
-            .border(self.border)
-            .calendar(self.calendar)
-            .game_mode(self.game_mode)
-            .death_penalty(self.death_penalty)
-            .total_hours(time.total_hours)
-            .build()
     }
 
     /// Only a missing file permits fresh generation or a default spawn.

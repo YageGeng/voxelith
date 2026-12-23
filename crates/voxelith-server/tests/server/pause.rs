@@ -113,7 +113,9 @@ fn shutdown_saves_while_paused() {
         assert!(start.elapsed() < Duration::from_secs(10));
         thread::sleep(Duration::from_millis(10));
     };
-    handle.shutdown(Duration::from_secs(10)).unwrap();
+    // Join the worker before checking the final pause snapshot.
+    handle.request_stop();
+    handle.join().unwrap();
     assert!(chunk.is_file());
     assert!(save.0.world_dir.join("players/Ada.json").is_file());
     Harness::assert_hours(

@@ -4,6 +4,7 @@ use bevy::{
     ecs::system::SystemParam, platform::collections::HashSet, prelude::*,
 };
 use bevy_replicon::prelude::*;
+use voxelith_climate::Latitude;
 use voxelith_protocol::{
     Hello, PROTOCOL_VERSION, PlayerName, PlayerPose, Rejected,
     ReplicatedVitals, Welcome,
@@ -11,7 +12,7 @@ use voxelith_protocol::{
 
 use crate::{
     PlayerInventory, PlayerSave, PlayerVitals, ServerConfig, WorldClock,
-    WorldSave,
+    WorldRules, WorldSave,
     environment::Environment,
     items::Spoilage,
     save::{ModeOverride, SaveQueue, SavedPlayer},
@@ -56,7 +57,9 @@ pub(crate) struct Admission<'w> {
     registry: Res<'w, Registry>,
     // Admission can precede the first published climate grid.
     environment: Res<'w, Environment>,
-    // Read the same identity as movement and interest clipping.
+    // The player inherits the saved world defaults unless a player file overrides them.
+    rules: Res<'w, WorldRules>,
+    // Spawn and weather seed are derived by the terrain generator.
     save: Res<'w, WorldSave>,
 }
 
@@ -128,7 +131,7 @@ impl Session {
                 },
             };
             // Send the initial inventory privately, keeping the replicated pose public.
-            let mode = saved.game_mode.unwrap_or(admission.save.game_mode);
+            let mode = saved.game_mode.unwrap_or(admission.rules.game_mode);
             let pose = saved.pose;
             // Defer the initial private state until all same-tick inputs have run.
             let mut inventory = PlayerInventory::builder()
@@ -177,13 +180,13 @@ impl Session {
                     .game_mode(mode)
                     // Returning players resume their saved view and the current world time.
                     .pose(pose)
-                    .calendar(admission.clock.calendar())
+                    .calendar(admission.rules.calendar)
                     .time(admission.clock.time())
                     .climate_seed(admission.save.climate_seed())
                     // Terrain and weather share a fixed latitude scale.
-                    .polar_equator_distance(admission.save.polar_equator_distance())
+                    .polar_equator_distance(Latitude::POLAR_EQUATOR_DISTANCE)
                     .view_radius(view_radius)
-                    .border(admission.save.border())
+                    .border(admission.rules.border)
                     .build(),
             });
             tracing::info!("client {client} connected as player {player}");

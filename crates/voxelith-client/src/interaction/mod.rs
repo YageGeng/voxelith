@@ -500,14 +500,14 @@ mod tests {
             };
             use voxelith_core::BlockRegistry;
             use voxelith_server::{
-                ServerConfig, ServerPlugin, WorldCreation, WorldSave,
+                ServerConfig, ServerPlugin, WorldRules, WorldSave,
             };
             let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
             let Self(mut app, peer) =
                 Self::connect(Content::load(root).unwrap());
             let mut server = ServerConfig::builder()
                 .world_dir(dir.to_owned())
-                .creation(Some(WorldCreation::for_directory(dir, 0)))
+                .creation(Some(WorldRules::for_directory(dir, 0)))
                 .content_root(root.to_owned())
                 .view_radius(1)
                 .build()

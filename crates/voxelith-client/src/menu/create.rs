@@ -6,7 +6,7 @@ use crate::i18n::Locale;
 use bevy::prelude::*;
 use voxelith_climate::CalendarConfig;
 use voxelith_core::GameMode;
-use voxelith_server::{Catalog, DeathPenalty, WorldCreation};
+use voxelith_server::{Catalog, DeathPenalty, WorldRules};
 
 impl MenuScreen {
     /// Suggest the name in the player's language, which the save then keeps.
@@ -72,7 +72,7 @@ impl Form<'_, '_> {
     /// Freeze the widget values into one new-world request before leaving the page.
     #[expect(
         clippy::cast_sign_loss,
-        reason = "The month slider uses the positive WorldCreation range"
+        reason = "The month slider uses the positive WorldRules range"
     )]
     pub(super) fn request(
         &self,
@@ -98,7 +98,7 @@ impl Form<'_, '_> {
         }
         let checked =
             |kind| self.toggles.iter().any(|(t, on)| *t == kind && on);
-        let creation = WorldCreation::builder()
+        let creation = WorldRules::builder()
             .name(name)
             .seed(Self::seed(&self.text(Field::Seed)))
             .game_mode(if checked(Toggle::Creative) {

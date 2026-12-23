@@ -342,7 +342,8 @@ pub(crate) struct ColumnRequests<'w> {
     queue: Res<'w, SaveQueue>,
     environment: Res<'w, Environment>,
     clock: Res<'w, WorldClock>,
-    pub(crate) save: Res<'w, WorldSave>,
+    // Only column jobs need access to the backing files and generator.
+    save: Res<'w, WorldSave>,
     registry: Res<'w, Registry>,
 }
 
@@ -605,7 +606,7 @@ mod tests {
     use voxelith_protocol::LocalTransport;
 
     use super::*;
-    use crate::{ServerConfig, WorldCreation};
+    use crate::{ServerConfig, WorldRules};
 
     /// A valid lower half may be visible or under snow, but never another species.
     #[test]
@@ -753,7 +754,7 @@ mod tests {
         fs::create_dir(&dir).expect("private world");
         let (server, _client) = LocalTransport::pair();
         let mut app = ServerConfig::builder()
-            .creation(Some(WorldCreation::for_directory(&dir, 0)))
+            .creation(Some(WorldRules::for_directory(&dir, 0)))
             .world_dir(dir.clone())
             .content_root(BlockRegistry::BUNDLED_CONTENT.into())
             .build()
@@ -824,7 +825,7 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let (server, _client) = LocalTransport::pair();
         let mut app = ServerConfig::builder()
-            .creation(Some(WorldCreation::for_directory(&dir, 0)))
+            .creation(Some(WorldRules::for_directory(&dir, 0)))
             .world_dir(dir.clone())
             .content_root(BlockRegistry::BUNDLED_CONTENT.into())
             .build()
@@ -893,7 +894,7 @@ mod tests {
         fs::create_dir(&dir).expect("private test world");
         let (server, _client) = LocalTransport::pair();
         let mut app = ServerConfig::builder()
-            .creation(Some(WorldCreation::for_directory(&dir, 0)))
+            .creation(Some(WorldRules::for_directory(&dir, 0)))
             .world_dir(dir.clone())
             .content_root(BlockRegistry::BUNDLED_CONTENT.into())
             .build()
@@ -943,7 +944,7 @@ mod tests {
         fs::create_dir(&dir).expect("private test world");
         let (server, _client) = LocalTransport::pair();
         let mut app = ServerConfig::builder()
-            .creation(Some(WorldCreation::for_directory(&dir, 0)))
+            .creation(Some(WorldRules::for_directory(&dir, 0)))
             .world_dir(dir.clone())
             .content_root(BlockRegistry::BUNDLED_CONTENT.into())
             .build()

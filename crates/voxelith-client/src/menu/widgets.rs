@@ -23,7 +23,7 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_climate::CalendarConfig;
 use voxelith_core::{GameMode, Translations};
-use voxelith_server::{DeathPenalty, WorldCreation};
+use voxelith_server::{DeathPenalty, WorldRules};
 
 /// Read initial values and typography once per page, independently of widget layout.
 #[derive(SystemParam)]
@@ -684,16 +684,16 @@ impl SliderKind {
             Self::Day => SliderSpec::builder()
                 .label("create.day_length")
                 .range(SliderRange::new(
-                    *WorldCreation::MINUTES_PER_DAY.start() as f32,
-                    *WorldCreation::MINUTES_PER_DAY.end() as f32,
+                    *WorldRules::MINUTES_PER_DAY.start() as f32,
+                    *WorldRules::MINUTES_PER_DAY.end() as f32,
                 ))
                 .unit("unit.minutes")
                 .build(),
             Self::Month => SliderSpec::builder()
                 .label("create.month_length")
                 .range(SliderRange::new(
-                    *WorldCreation::DAYS_PER_MONTH.start() as f32,
-                    *WorldCreation::DAYS_PER_MONTH.end() as f32,
+                    *WorldRules::DAYS_PER_MONTH.start() as f32,
+                    *WorldRules::DAYS_PER_MONTH.end() as f32,
                 ))
                 .unit("unit.days")
                 .build(),

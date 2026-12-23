@@ -39,10 +39,10 @@ impl From<Metadata> for WorldSummary {
     /// Keep generation details and private world rules out of the menu.
     fn from(meta: Metadata) -> Self {
         Self::builder()
-            .name(meta.name)
-            .game_mode(meta.game_mode)
+            .name(meta.rules.name)
+            .game_mode(meta.rules.game_mode)
             .total_hours(meta.total_hours)
-            .calendar(meta.calendar)
+            .calendar(meta.rules.calendar)
             .last_played(meta.last_played)
             .build()
     }
@@ -229,7 +229,7 @@ impl Catalog {
         let bytes = Self::read(&path)?;
         // Validate the full record before rewriting it with a different name.
         let mut meta = Metadata::decode(&path, &bytes)?;
-        name.clone_into(&mut meta.name);
+        name.clone_into(&mut meta.rules.name);
         WorldSave::write_json(&path, &meta)?;
         tracing::info!("renamed world {}", dir.display());
         Ok(())

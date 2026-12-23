@@ -19,7 +19,7 @@ use voxelith_core::{
 use voxelith_protocol::*;
 use voxelith_server::{
     ChunkMap, DropSpawn, PlayerInventory, ServerConfig, ServerPlugin,
-    WorldCreation, WorldSave,
+    WorldRules, WorldSave,
 };
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
@@ -151,7 +151,7 @@ impl TestWorld {
         std::fs::create_dir(&dir).expect("private world directory");
         Self(
             ServerConfig::builder()
-                .creation(Some(WorldCreation::for_directory(&dir, 0)))
+                .creation(Some(WorldRules::for_directory(&dir, 0)))
                 .world_dir(dir)
                 .content_root(root)
                 .view_radius(1)
@@ -206,10 +206,10 @@ impl Harness {
         self.generator.get_or_init(|| {
             let config = self.server.world().resource::<ServerConfig>();
             // Reopened worlds may differ from the supplied creation defaults.
-            let save = self.server.world().resource::<WorldSave>();
+            let rules = self.server.world().resource::<WorldRules>();
             Generator::new(
-                save.seed(),
-                save.border(),
+                rules.seed,
+                rules.border,
                 WorldGenConfig::load(
                     &config.content_root,
                     &self.content.blocks,

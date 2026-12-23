@@ -6,7 +6,7 @@ use voxelith_core::{
 use voxelith_protocol::{PlaceBlock, PlayerPose};
 
 use crate::{
-    PlayerInventory, PlayerVitals, WorldClock, WorldSave,
+    PlayerInventory, PlayerVitals, WorldClock, WorldRules,
     environment::Environment, session::Session, streaming::Interest,
     terrain::TerrainWriter,
 };
@@ -17,7 +17,8 @@ pub(crate) struct Edits<'w, 's> {
     environment: ResMut<'w, Environment>,
     // A removal belongs to the edit year even when overlay work is queued.
     clock: Res<'w, WorldClock>,
-    save: Res<'w, WorldSave>,
+    // Edit targets use the same border as movement and streaming.
+    rules: Res<'w, WorldRules>,
     // Share every committed write with fire and attachment handling.
     pub(crate) terrain: TerrainWriter<'w, 's>,
     players: Query<'w, 's, (&'static PlayerPose, &'static PlayerVitals)>,
@@ -36,7 +37,7 @@ impl Edits<'_, '_> {
         pos: BlockPos,
     ) -> Result<BlockId, &'static str> {
         if !pos.in_world()
-            || !WorldBorder(self.save.border()).contains_block(pos)
+            || !WorldBorder(self.rules.border).contains_block(pos)
         {
             return Err("outside world");
         }

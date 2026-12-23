@@ -17,6 +17,7 @@ mod inventory;
 mod items;
 mod mining;
 mod movement;
+mod rules;
 // Expose the catalog and save types only through the crate root.
 mod save;
 mod session;
@@ -33,7 +34,7 @@ use std::time::Duration;
 use bevy::{prelude::*, time::common_conditions::on_timer};
 
 pub use clock::WorldClock;
-pub use config::{ServerConfig, ServerError, WorldCreation};
+pub use config::{ServerConfig, ServerError};
 // Hold state and death policy belong to the server simulation.
 use edits::Edits;
 use held_use::HeldUse;
@@ -43,9 +44,8 @@ pub use inventory::{DropSpawn, PlayerInventory};
 pub use items::ItemBody;
 use mining::Mining;
 use movement::Movement;
-pub use save::{
-    Catalog, DeathPenalty, PlayerSave, WorldEntry, WorldSave, WorldSummary,
-};
+pub use rules::{DeathPenalty, WorldRules};
+pub use save::{Catalog, PlayerSave, WorldEntry, WorldSave, WorldSummary};
 use session::Session;
 pub(crate) use streaming::Interest;
 pub use thread::ServerHandle;
