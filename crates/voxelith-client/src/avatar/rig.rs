@@ -159,7 +159,7 @@ impl AvatarPart {
                 let [u, v] = (rect.min.as_vec2() / 128.).to_array();
                 let [s, t] = (rect.max.as_vec2() / 128.).to_array();
                 data.uvs.extend([[u, t], [s, t], [s, v], [u, v]]);
-                data.colors.extend([u32::from(PackedTint::WHITE); 4]);
+                data.colors.extend([PackedTint::WHITE; 4]);
                 data.light
                     .extend([[sky, block, face.shade_percent(), 0]; 4]);
                 data.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));

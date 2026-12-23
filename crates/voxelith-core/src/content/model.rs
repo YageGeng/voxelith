@@ -47,7 +47,7 @@ impl TextureRef {
         }
     }
 
-    /// Static tiles use zero to skip animation in the vertex stream.
+    /// Count the frames of a strip. Zero marks a tile without animation.
     pub fn frames(&self) -> u8 {
         match self {
             Self::Static(_) => 0,
@@ -172,13 +172,19 @@ impl ModelFile<'_> {
                 ),
             ));
         }
-        let frames = u8::try_from(height / width).map_err(|_overflow| {
-            ContentError::invalid(
-                self.file,
-                key,
-                format!("more than 255 frames in {name}"),
-            )
-        })?;
+        // Vertices store the binary logarithm of the frame count in three bits.
+        let frames = u8::try_from(height / width)
+            .ok()
+            .filter(|frames| frames.is_power_of_two())
+            .ok_or_else(|| {
+                ContentError::invalid(
+                    self.file,
+                    key,
+                    format!(
+                        "expected a power of two up to 128 frames in {name}"
+                    ),
+                )
+            })?;
         Ok(TextureRef::Strip { path, frames })
     }
 

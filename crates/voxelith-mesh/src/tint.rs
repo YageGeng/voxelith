@@ -1,46 +1,55 @@
 //! Climate colors packed for the vertex buffers.
 use voxelith_core::{COLUMN_CELLS, Colormap, ColormapId, TintSample};
 
-/// Linear RGB10 rounds each channel to the nearest 1/1023. The absolute
-/// error stays below 0.000489 including f32 rounding.
+/// The square roots of linear RGB in 8 bits each, below the share of frost.
+///
+/// Roots keep more steps for the dark tones, where the eye tells them apart. The
+/// error of a channel stays below 1/255.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PackedTint(u32);
 
 impl PackedTint {
     // Missing maps and untinted faces multiply the atlas by white.
-    pub const WHITE: Self = Self((1 << 30) - 1);
-}
+    pub const WHITE: Self = Self(0x00ff_ffff);
 
-impl From<PackedTint> for u32 {
-    /// Upload the same RGB10 word for terrain and dropped item vertices.
-    fn from(tint: PackedTint) -> Self {
-        tint.0
+    /// Sample a map together with the share of frost in its color.
+    #[expect(clippy::cast_sign_loss, reason = "frost is a share of one")]
+    pub fn sampled(map: &Colormap, sample: TintSample) -> Self {
+        let Self(color) = map.sample_with(sample).into();
+        Self(color | ((map.frost(sample) * 255.).round() as u32) << 24)
     }
-}
 
-impl From<u32> for PackedTint {
-    /// Read a mesh vertex's RGB10 channels for CPU shading, ignoring reserved bits.
-    fn from(word: u32) -> Self {
-        Self(word & Self::WHITE.0)
+    /// Return the share of frost, which stays apart from the color.
+    pub fn frost(self) -> f32 {
+        (self.0 >> 24) as f32 / 255.
+    }
+
+    /// Finish a vertex word with a brightness in percent in place of the frost.
+    pub fn shaded(self, percent: u8) -> u32 {
+        self.0 & Self::WHITE.0 | u32::from(percent) << 24
     }
 }
 
 impl From<[f32; 3]> for PackedTint {
-    /// Pack normalized linear channels directly to avoid a transfer function per cell.
+    /// Pack normalized linear channels without any frost.
     #[expect(
         clippy::cast_sign_loss,
         reason = "clamped channels are nonnegative"
     )]
     fn from(rgb: [f32; 3]) -> Self {
-        let [r, g, b] = rgb.map(|c| (c.clamp(0., 1.) * 1023.).round() as u32);
-        Self(r | g << 10 | b << 20)
+        let [r, g, b] =
+            rgb.map(|c| (c.clamp(0., 1.).sqrt() * 255.).round() as u32);
+        Self(r | g << 8 | b << 16)
     }
 }
 
 impl From<PackedTint> for [f32; 3] {
-    /// Restore the linear channels independently of face shading.
+    /// Restore the linear channels in the way of the vertex shader.
     fn from(tint: PackedTint) -> Self {
-        [0, 10, 20].map(|shift| ((tint.0 >> shift) & 1023) as f32 / 1023.)
+        [0, 8, 16].map(|shift| {
+            let root = ((tint.0 >> shift) & 255) as f32 / 255.;
+            root * root
+        })
     }
 }
 
@@ -63,7 +72,7 @@ impl ColumnTints {
         let colors = (0..=u16::MAX)
             .zip(colormaps)
             .map(|(id, map)| {
-                let tint = PackedTint::from(map.sample_with(sample));
+                let tint = PackedTint::sampled(map, sample);
                 (ColormapId(id), Box::new([tint; COLUMN_CELLS]))
             })
             .collect();
@@ -75,7 +84,7 @@ impl ColumnTints {
         self.packed(id, cell).into()
     }
 
-    /// Keep the mesher's RGB10 lookup internal; clients receive packed vertex colors.
+    /// Keep the mesher's lookup internal; clients receive packed vertex colors.
     pub(super) fn packed(&self, id: ColormapId, cell: usize) -> PackedTint {
         self.colors
             .iter()
@@ -124,7 +133,7 @@ mod tests {
             let rgb = [c, 1. - c, c * 0.25];
             let decoded: [f32; 3] = PackedTint::from(rgb).into();
             for (actual, expected) in decoded.into_iter().zip(rgb) {
-                assert!((actual - expected).abs() < 0.000489);
+                assert!((actual - expected).abs() < 1. / 255.);
             }
         }
     }

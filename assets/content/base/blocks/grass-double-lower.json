@@ -1,15 +1,14 @@
 {
   "code": "grass-double-lower",
-  "upper": "grass-double-upper",
   "hardness": 0.0,
   "drops": [],
   "no_item": true,
   "solid": false,
   "replaceable": true,
   "support": "below",
-  "render": "cutout",
+  "upper": "grass-double-upper",
   "light_opacity": 0,
-  "shape": {"cross": [2, 0, 2, 14, 16, 14]},
-  "textures": {"all": "block/grass_double_lower"},
+  "shape": {"plant": [2, 0, 2, 14, 16, 14]},
+  "models": ["grass-double-1", "grass-double-2"],
   "tint": {"colormap": "grass"}
 }

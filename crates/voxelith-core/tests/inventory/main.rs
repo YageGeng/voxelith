@@ -677,7 +677,7 @@ fn food_items_and_bush_blocks_load() {
     for code in ["berry-bush-blueberry", "berry-bush-blueberry-ripe"] {
         let bush = pack.block(code);
         assert!(!bush.solid && !bush.replaceable);
-        assert_eq!(bush.render, RenderLayer::Cutout);
+        assert_eq!(bush.render, RenderLayer::Foliage);
         assert_eq!(bush.tool, Some(ToolKind::Knife));
         let [drop] = bush.drops.as_slice() else {
             unreachable!()

@@ -660,7 +660,7 @@ mod tests {
         }
     }
 
-    /// Never create a floating pair, fallback, hanging cross or unsupported second block.
+    /// Never create a floating pair, fallback, hanging plant or unsupported second block.
     #[test]
     fn unsupported_plants_are_skipped() {
         let plot = Plot::new(
@@ -876,7 +876,7 @@ mod tests {
                     if soils.contains(&at(y)) {
                         total += 1;
                         let def = registry.def(at(y + 1)).unwrap();
-                        if def.shape.is_cross() {
+                        if def.shape.is_plant() {
                             covered += 1;
                         }
                     }
@@ -972,14 +972,11 @@ mod tests {
                                 BlockId::AIR,
                                 "overwrote {a:?} in {p}"
                             );
-                            // Pads and cacti use selection boxes, not crosses.
+                            // Only the cactus is a solid box.
                             let def = registry.def(b).unwrap();
                             assert!(
-                                def.shape.is_cross()
-                                    || matches!(
-                                        def.code.as_str(),
-                                        "base:lily-pad" | "base:cactus"
-                                    ),
+                                def.shape.is_plant()
+                                    || def.code == "base:cactus",
                                 "unexpected placement {} in {p}",
                                 def.code
                             );

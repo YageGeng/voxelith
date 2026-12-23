@@ -1,14 +1,14 @@
 {
   "code": "cattail-lower",
-  "upper": "cattail-upper",
   "hardness": 0.0,
   "drops": [],
   "no_item": true,
   "solid": false,
   "replaceable": true,
   "support": "below",
-  "render": "cutout",
+  "upper": "cattail-upper",
   "light_opacity": 0,
-  "shape": {"cross": [2, 0, 2, 14, 16, 14]},
-  "textures": {"all": "block/cattail_lower"}
+  "shape": {"plant": [2, 0, 2, 14, 16, 14]},
+  "models": ["cattail-1", "cattail-2"],
+  "tint": {"colormap": "grass"}
 }

@@ -439,22 +439,18 @@ mod tests {
 
     // Keep assertions about worker state and layer slots inside the library.
     impl Harness {
-        /// Check the published cutout tint for both leaves and buried grass.
+        /// Check the published tint of cutout leaves or, without any, of plants.
         pub(crate) fn leaf_color(&self, pos: ChunkPos) -> [f32; 4] {
             let world = self.0.world();
-            let (_, handle) = world.resource::<MeshQueue>().entities[&pos]
-                [RenderLayer::Cutout as usize]
-                .as_ref()
+            let layers = &world.resource::<MeshQueue>().entities[&pos];
+            let (_, handle) = [RenderLayer::Cutout, RenderLayer::Foliage]
+                .into_iter()
+                .find_map(|layer| layers[layer as usize].as_ref())
                 .unwrap();
             let mesh = world.resource::<Assets<Mesh>>().get(handle).unwrap();
-            let bevy::mesh::VertexAttributeValues::Uint32(colors) =
-                mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap()
-            else {
-                unreachable!()
-            };
             // Mirror the vertex stage so the test observes the uploaded channel order.
-            let [r, g, b] = [0, 10, 20]
-                .map(|shift| ((colors[0] >> shift) & 1023u32) as f32 / 1023.);
+            let color = Terrain::unpack(mesh).colors[0];
+            let [r, g, b] = color.into();
             [r, g, b, 1.]
         }
 
@@ -702,8 +698,13 @@ mod tests {
             }
         }
 
-        let [rock, leaves, glass, water] =
-            layers.each_ref().map(|slot| slot.as_ref().unwrap().0);
+        let [rock, leaves, glass, water] = [
+            RenderLayer::Opaque,
+            RenderLayer::Cutout,
+            RenderLayer::Translucent,
+            RenderLayer::Fluid,
+        ]
+        .map(|layer| layers[layer as usize].as_ref().unwrap().0);
         let handle =
             world.get::<MeshMaterial3d<TerrainMaterial>>(water).unwrap();
         // Binding the same material would make water multiply the scene too.
@@ -744,8 +745,8 @@ mod tests {
             assert_eq!(&world.get::<Mesh3d>(*entity).unwrap().0, handle);
             let mesh = world.resource::<Assets<Mesh>>().get(handle).unwrap();
             // Every terrain shader invocation requires both light channels, even without normals.
-            assert!(mesh.contains_attribute(Terrain::LIGHT));
-            assert!(!mesh.contains_attribute(Mesh::ATTRIBUTE_NORMAL));
+            assert_eq!(mesh.attributes().count(), 1);
+            assert!(mesh.contains_attribute(Terrain::VERTEX));
             // Two adjacent rocks expose ten faces and hide one side of the water.
             let faces = match layer {
                 RenderLayer::Opaque => 10,

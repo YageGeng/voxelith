@@ -6,9 +6,8 @@
   "solid": false,
   "replaceable": true,
   "support": "below",
-  "render": "cutout",
   "light_opacity": 0,
-  "shape": {"cross": [3, 0, 3, 13, 6, 13]},
-  "textures": {"all": "block/grass_short"},
+  "shape": {"plant": [3, 0, 3, 13, 10, 13]},
+  "models": ["grass-short-1", "grass-short-2", "grass-short-3", "grass-short-4"],
   "tint": {"colormap": "grass"}
 }

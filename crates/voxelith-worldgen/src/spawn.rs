@@ -82,12 +82,7 @@ impl Generator {
             layers.ice,
         ]
         .contains(&ground)
-            || self
-                .rules()
-                .trees
-                .species
-                .iter()
-                .any(|s| ground == s.leaves)
+            || self.rules().trees.is_leaf(ground)
             || !clear(1)
             || !clear(2)
         {

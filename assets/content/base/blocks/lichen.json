@@ -6,9 +6,7 @@
   "solid": false,
   "replaceable": true,
   "support": "below",
-  "render": "cutout",
   "light_opacity": 0,
-  "shape": {"cross": [3, 0, 3, 13, 6, 13]},
-  "textures": {"all": "block/lichen"},
-  "tint": {"colormap": "grass"}
+  "shape": {"plant": [3, 0, 3, 13, 1, 13]},
+  "models": ["lichen-1", "lichen-2"]
 }

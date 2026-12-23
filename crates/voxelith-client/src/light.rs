@@ -555,12 +555,9 @@ mod tests {
             .unwrap();
         let mesh = world.resource::<Assets<Mesh>>().get(handle).unwrap();
         // Inspect sky independently of the new block, shade and frame components.
-        let bevy::mesh::VertexAttributeValues::Uint8x4(uv) =
-            mesh.attribute(crate::render::Terrain::LIGHT).unwrap()
-        else {
-            unreachable!()
-        };
-        assert!(uv.iter().any(|&[level, ..]| level < 4 * voxelith_light::ChunkLight::MAX));
+        let light = crate::render::Terrain::unpack(mesh).light;
+        let open = 4 * voxelith_light::ChunkLight::MAX;
+        assert!(light.iter().any(|&[level, ..]| level < open));
     }
 
     /// Fixture leaves change AO without changing opacity, so light alone cannot flag this corner.

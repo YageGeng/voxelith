@@ -1,0 +1,8 @@
+{
+  "textures": {"strip": "plant/vine"},
+  "cards": [
+    {"texture": "strip", "from": [6.25, 0, 7], "to": [11.2, 16, 7], "uv": [22, 0, 31, 32], "pivot": [9, 8, 7], "rotate": [0, 0, 0], "tint": true, "shade": [0.84, 1]},
+    {"texture": "strip", "from": [3.8, 0, 9], "to": [8.75, 16, 9], "uv": [1, 0, 10, 32], "pivot": [6, 8, 9], "rotate": [0, 58, 0], "tint": true, "shade": [0.84, 1]},
+    {"texture": "strip", "from": [7.8, 0, 10], "to": [12.2, 16, 10], "uv": [12, 0, 20, 32], "pivot": [10, 8, 10], "rotate": [0, 120, 0], "tint": true, "shade": [0.84, 1]}
+  ]
+}

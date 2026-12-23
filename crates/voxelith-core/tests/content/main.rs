@@ -37,24 +37,27 @@ impl Fixtures {
         "base:flower-lupine-upper",
     ];
 
-    /// All biome plants lack items, but only the marked ones use the grass map.
-    const BIOME_PLANTS: [(&'static str, bool); 16] = [
-        ("base:shrub-dwarf", true),
-        ("base:cottongrass", false),
-        ("base:lichen", true),
-        ("base:bunchgrass", true),
-        ("base:sagebrush", false),
-        ("base:dead-bush", false),
-        ("base:grass-savanna-lower", true),
-        ("base:grass-savanna-upper", true),
-        ("base:vine", true),
-        ("base:flower-orchid", false),
-        ("base:reed-lower", true),
-        ("base:reed-upper", true),
-        ("base:cattail-lower", false),
-        ("base:cattail-upper", false),
-        ("base:cactus", false),
-        ("base:lily-pad", true),
+    const GRASS: Option<&'static str> = Some("base:soil-medium-grass");
+
+    /// All biome plants lack items. Green ones share the climate colours of a block.
+    const BIOME_PLANTS: [(&'static str, Option<&'static str>); 17] = [
+        ("base:shrub-dwarf", Self::GRASS),
+        ("base:cottongrass", Self::GRASS),
+        ("base:lichen", None),
+        ("base:bunchgrass", Self::GRASS),
+        ("base:sagebrush", None),
+        ("base:dead-bush", None),
+        ("base:grass-savanna-lower", None),
+        ("base:grass-savanna-upper", None),
+        ("base:vine", Self::GRASS),
+        ("base:willow-strand", Some("base:leaves-willow")),
+        ("base:flower-orchid", None),
+        ("base:reed-lower", Self::GRASS),
+        ("base:reed-upper", None),
+        ("base:cattail-lower", Self::GRASS),
+        ("base:cattail-upper", None),
+        ("base:cactus", None),
+        ("base:lily-pad", Self::GRASS),
     ];
 
     /// Expected display names in palette order, independent of the pack templates.
@@ -96,17 +99,16 @@ impl Fixtures {
     }
 
     /// Check selection geometry, attachment and color for both plant collections.
-    fn check_plant(reg: &BlockRegistry, code: &str, tinted: bool) {
+    fn check_plant(reg: &BlockRegistry, code: &str, tinted: Option<&str>) {
         let id = |name: &str| reg.id(name).expect(name);
         let plant = reg.def(id(code)).expect("registered plant");
         assert!(plant.no_item && plant.drops.is_empty(), "{code}");
-        // Use the grass surface as the reference even for the original short grass.
-        let tint = tinted.then(|| BlockTint {
+        let tint = tinted.map(|other| BlockTint {
             colormap: reg
-                .def(id("base:soil-medium-grass"))
-                .expect("registered grass surface")
+                .def(id(other))
+                .expect("registered reference")
                 .tint
-                .expect("grass tint")
+                .expect("reference tint")
                 .colormap,
             faces: [true; 6],
         });
@@ -121,6 +123,7 @@ impl Fixtures {
                 id("base:water-fresh"),
                 id("base:lake-ice"),
             ])),
+            "base:willow-strand" => BlockSupport::Above,
             "base:vine" => BlockSupport::Above,
             _ => BlockSupport::Below,
         };
@@ -134,28 +137,26 @@ impl Fixtures {
                 .expect("cactus bounds");
             assert_eq!(plant.shape.boxes(), [shape]);
             assert!(plant.shape.collision_boxes().copied().eq([shape]));
+            assert!(!plant.models.is_empty());
             return;
         }
         assert!(!plant.solid && plant.replaceable, "{code}");
         assert_eq!(plant.hardness, 0., "{code}");
         assert_eq!(plant.light_opacity, 0, "{code}");
-        assert_eq!(plant.render, RenderLayer::Cutout, "{code}");
-        // Every decoration has a single tile, including each half of a tall plant.
-        let name = code
-            .strip_prefix("base:")
-            .expect("base plant")
-            .replace('-', "_");
-        let tile = format!("block/{name}.png");
-        assert!(
-            plant.textures.iter().all(|t| t.path().ends_with(&tile)),
-            "{code}"
-        );
+        assert_eq!(plant.render, RenderLayer::Foliage, "{code}");
+        assert!(plant.shape.is_plant(), "{code}");
+        // The lower half shows a tall plant as a whole.
+        assert_eq!(plant.models.is_empty(), code.ends_with("-upper"), "{code}");
+        let faces = plant.textures.iter().map(TextureRef::path);
+        assert!(faces.eq([Path::new(""); 6]), "{code}");
         if code == "base:lily-pad" {
             let pad = ShapeBox::try_from([0, 0, 0, 16, 1, 16])
                 .expect("lily pad bounds");
-            assert_eq!(plant.shape.boxes(), [pad]);
-        } else {
-            assert!(plant.shape.is_cross(), "{code}");
+            let floating = BlockShape::Plant {
+                bounds: pad,
+                floating: true,
+            };
+            assert_eq!(plant.shape, floating);
         }
         // Check both directions so the two halves cannot cross species.
         let upper = code
@@ -165,6 +166,14 @@ impl Fixtures {
             .strip_suffix("-upper")
             .map(|s| id(&format!("{s}-lower")));
         assert_eq!((plant.upper, plant.lower), (upper, lower), "{code}");
+    }
+
+    /// Build the shape of an ordinary plant on the ground.
+    fn plant_shape(bounds: ShapeBox) -> BlockShape {
+        BlockShape::Plant {
+            bounds,
+            floating: false,
+        }
     }
 
     /// Exercise union tests through the same validated decoder as content packs.
@@ -226,7 +235,14 @@ impl Fixtures {
     /// Add a single plant, a forward-referenced pair and thin snow to the stone pack.
     fn plants() -> tempfile::TempDir {
         let dir = Self::crafting();
-        let blocks = dir.path().join("test/blocks");
+        let pack = dir.path().join("test");
+        image::RgbaImage::new(4, 8)
+            .save(pack.join("textures/leaf.png"))
+            .expect("write plant texture");
+        std::fs::create_dir(pack.join("models")).expect("create models");
+        std::fs::write(pack.join("models/leaf.json"), Self::card().to_string())
+            .expect("write plant model");
+        let blocks = pack.join("blocks");
         for (code, bounds, upper) in [
             ("plant", [2, 0, 2, 14, 10, 14], None),
             ("plant-lower", [0, 0, 0, 16, 16, 16], Some("plant-upper")),
@@ -238,10 +254,15 @@ impl Fixtures {
             } else {
                 serde_json::json!("below")
             };
+            let models: &[&str] = if code == "plant-upper" {
+                &[]
+            } else {
+                &["leaf"]
+            };
             let block = serde_json::json!({
-                "code": code, "shape": {"cross": bounds}, "solid": false,
-                "support": support, "no_item": true, "upper": upper,
-                "textures": {"all": "rock"}
+                "code": code, "shape": {"plant": bounds}, "solid": false,
+                "replaceable": true, "support": support, "no_item": true,
+                "upper": upper, "models": models
             });
             std::fs::write(
                 blocks.join(format!("{code}.json")),
@@ -256,6 +277,18 @@ impl Fixtures {
         )
         .expect("write snow fixture");
         dir
+    }
+
+    /// Describe a model of one upright card for tests that change single fields.
+    fn card() -> serde_json::Value {
+        serde_json::json!({
+            "textures": {"green": "leaf"},
+            "cards": [{
+                "texture": "green", "from": [4, 0, 8], "to": [12, 16, 8],
+                "uv": [0, 0, 4, 8], "pivot": [8, 0, 8], "rotate": [0, 0, 0],
+                "shade": [0.5, 1]
+            }]
+        })
     }
 
     /// Exercise hanging and selective plants against different supporting faces.
@@ -278,7 +311,8 @@ impl Fixtures {
             (
                 "vine",
                 serde_json::json!({
-                    "solid": false, "shape": {"cross": [2, 0, 2, 14, 16, 14]},
+                    "solid": false, "shape": {"plant": [2, 0, 2, 14, 16, 14]},
+                    "replaceable": true, "models": ["leaf"],
                     "support": "above"
                 }),
             ),
@@ -286,16 +320,21 @@ impl Fixtures {
             (
                 "bush",
                 serde_json::json!({
-                    "solid": false, "shape": {"cross": [2, 0, 2, 14, 10, 14]},
+                    "solid": false, "shape": {"plant": [2, 0, 2, 14, 10, 14]},
+                    "replaceable": true, "models": ["leaf"],
                     "support": {"below": ["test:sand", "test:vine"]}
                 }),
             ),
         ] {
-            // All variants use the same texture to isolate the attachment rule.
+            // All blocks look alike to isolate the attachment rule.
             let fields = block.as_object_mut().expect("block object");
             fields.insert("code".into(), code.into());
-            fields
-                .insert("textures".into(), serde_json::json!({"all": "rock"}));
+            if !fields.contains_key("models") {
+                fields.insert(
+                    "textures".into(),
+                    serde_json::json!({"all": "rock"}),
+                );
+            }
             std::fs::write(
                 blocks.join(format!("{code}.json")),
                 block.to_string(),
@@ -346,7 +385,7 @@ fn worldgen_only_pack_loads_but_metadata_alone_fails() {
 fn loads_base_pack() {
     let reg = Fixtures::base();
     // Variants join the existing sorted IDs, with air still reserved at zero.
-    assert_eq!(reg.len(), 168);
+    assert_eq!(reg.len(), 177);
     assert_eq!(
         reg.codes(),
         Fixtures::with_colours(&[
@@ -355,6 +394,14 @@ fn loads_base_pack() {
             "base:basalt",
             "base:berry-bush-blueberry",
             "base:berry-bush-blueberry-ripe",
+            "base:branch-acacia",
+            "base:branch-birch",
+            "base:branch-jungle",
+            "base:branch-mangrove",
+            "base:branch-oak",
+            "base:branch-pine",
+            "base:branch-spruce",
+            "base:branch-willow",
             "base:bricks",
             "base:bunchgrass",
             "base:cactus",
@@ -454,6 +501,7 @@ fn loads_base_pack() {
             "base:vine",
             "base:water-fresh",
             "base:water-salt",
+            "base:willow-strand",
         ])
     );
     assert!(
@@ -526,9 +574,12 @@ fn loads_base_pack() {
 #[test]
 fn base_pack_vegetation_is_decorative() {
     let reg = Fixtures::base();
-    // Only flowers among the original crosses preserve their painted colors.
+    // Flowers keep their painted colors, and upper halves show nothing.
     for code in Fixtures::VEGETATION {
-        Fixtures::check_plant(&reg, code, !code.starts_with("base:flower-"));
+        let painted =
+            code.starts_with("base:flower-") || code.ends_with("-upper");
+        let tint = Fixtures::GRASS.filter(|_| !painted);
+        Fixtures::check_plant(&reg, code, tint);
     }
 }
 
@@ -571,8 +622,18 @@ fn base_pack_biome_blocks() {
                 def.code
             );
         }
-        assert_eq!(leaves.render, RenderLayer::Cutout);
+        // Leaves show cards instead of faces, and some light passes through them.
+        assert_eq!(leaves.render, RenderLayer::Foliage);
         assert_eq!(leaves.light_opacity, 1);
+        assert_eq!(leaves.models.len(), 4);
+        let branch = block(&format!("base:branch-{wood}"));
+        assert!(branch.no_item && branch.solid && branch.shape.is_full());
+        assert_eq!(
+            (branch.tool, branch.hardness, &branch.drops),
+            (log.tool, log.hardness, &log.drops)
+        );
+        let bark = log.textures[Face::North as usize].path();
+        assert!(branch.textures.iter().all(|face| face.path() == bark));
         assert_eq!(leaves.drops, block("base:leaves-oak").drops);
         let tint = leaves.tint.unwrap();
         assert_eq!(tint.faces, [true; 6]);
@@ -1193,9 +1254,9 @@ fn shape_default_cube() {
     assert!(shape.is_full());
 }
 
-/// Keep a cross selectable without occluding neighbours or making a solid floor.
+/// Keep a plant selectable without occluding neighbours or making a solid floor.
 #[test]
-fn cross_shape_parses_and_is_not_full() {
+fn plant_shape_parses_and_is_not_full() {
     let dir = Fixtures::plants();
     let reg = Fixtures::load(dir.path()).unwrap();
     let id = reg.id("test:plant").unwrap();
@@ -1204,7 +1265,13 @@ fn cross_shape_parses_and_is_not_full() {
         min: [2, 0, 2],
         max: [14, 10, 14],
     };
-    assert_eq!(def.shape, BlockShape::Cross(bounds));
+    let shape = BlockShape::Plant {
+        bounds,
+        floating: false,
+    };
+    assert_eq!(def.shape, shape);
+    // Its cards need the foliage layer, whatever the block file says.
+    assert_eq!(def.render, RenderLayer::Foliage);
     assert!(!def.shape.is_full());
     assert_eq!(def.shape.covered_faces(), 0);
     assert_eq!(def.shape.boxes(), &[bounds]);
@@ -1212,10 +1279,13 @@ fn cross_shape_parses_and_is_not_full() {
     assert_eq!(def.part_textures.as_ref(), &[None]);
     assert!(!def.supports());
     assert!(def.buriable());
-    // An unattached cross is decoration that snow cannot bury.
+    // Snow buries neither unattached decoration nor plants that a player gathers.
     let mut decoration = def.clone();
     decoration.support = None;
     assert!(!decoration.buriable());
+    let mut bush = def.clone();
+    bush.replaceable = false;
+    assert!(!bush.buriable());
     let mut hits = Vec::new();
     reg.collision_boxes(id, BlockPos(ivec3(0, 64, 0)), &mut hits);
     assert!(hits.is_empty());
@@ -1223,9 +1293,9 @@ fn cross_shape_parses_and_is_not_full() {
 
 /// Both plant halves need the same bounded horizontal shift, even at negative coordinates.
 #[test]
-fn cross_offset_is_bounded_and_positional() {
-    let cross = BlockShape::Cross(ShapeBox::FULL);
-    let offset = |x, y, z| cross.offset(BlockPos(ivec3(x, y, z)));
+fn plant_offset_is_bounded_and_positional() {
+    let plant = Fixtures::plant_shape(ShapeBox::FULL);
+    let offset = |x, y, z| plant.offset(BlockPos(ivec3(x, y, z)));
     for x in -32..32 {
         for z in -32..32 {
             let delta = offset(x, 64, z);
@@ -1249,10 +1319,10 @@ fn cross_offset_is_bounded_and_positional() {
     assert_eq!(slab.offset(pos), DVec3::ZERO);
 }
 
-/// Clip both extremes of the plant offset without moving the rendered planes.
+/// Clip both extremes of the plant offset without moving the visible model.
 #[test]
-fn cross_selection_stays_inside_the_owning_cell() {
-    let cross = BlockShape::Cross(ShapeBox {
+fn plant_selection_stays_inside_the_owning_cell() {
+    let plant = Fixtures::plant_shape(ShapeBox {
         min: [2, 0, 2],
         max: [14, 10, 14],
     });
@@ -1262,9 +1332,9 @@ fn cross_selection_stays_inside_the_owning_cell() {
         (ivec3(6, 64, -6), 0.25, 0.375, 1.),
     ] {
         let pos = BlockPos(cell);
-        assert_eq!(cross.offset(pos), DVec3::new(shift, 0., shift));
+        assert_eq!(plant.offset(pos), DVec3::new(shift, 0., shift));
         let origin = cell.as_dvec3();
-        assert!(cross.selection_aabbs(pos).eq([Aabb {
+        assert!(plant.selection_aabbs(pos).eq([Aabb {
             min: origin + DVec3::new(start, 0., start),
             max: origin + DVec3::new(end, 0.625, end),
         }]));
@@ -1273,11 +1343,11 @@ fn cross_selection_stays_inside_the_owning_cell() {
 
 /// A ray starting inside the overhang must still hit the owner's entry face.
 #[test]
-fn cross_selection_hits_at_the_cell_boundary() {
+fn plant_selection_hits_at_the_cell_boundary() {
     use voxelith_core::{Ray, RayHit};
 
     let pos = BlockPos(ivec3(6, 64, -6));
-    let cross = BlockShape::Cross(ShapeBox::FULL);
+    let plant = Fixtures::plant_shape(ShapeBox::FULL);
     let ray = Ray {
         origin: pos.0.as_dvec3() + DVec3::new(1.125, 0.5, 0.5),
         dir: DVec3::NEG_X,
@@ -1285,7 +1355,7 @@ fn cross_selection_hits_at_the_cell_boundary() {
     };
     let hit = ray.cast(|cell, out| {
         if cell == pos {
-            out.extend(cross.selection_aabbs(cell));
+            out.extend(plant.selection_aabbs(cell));
         }
         cell
     });
@@ -1298,20 +1368,20 @@ fn cross_selection_hits_at_the_cell_boundary() {
     );
 }
 
-/// A narrow cross may only touch the cell boundary or fall entirely outside it.
+/// A narrow plant may only touch the cell boundary or fall entirely outside it.
 #[test]
-fn cross_selection_drops_empty_intersections() {
+fn plant_selection_drops_empty_intersections() {
     let pos = BlockPos(ivec3(7, 64, -8));
     for width in [3, 4] {
-        let cross = BlockShape::Cross(ShapeBox {
+        let plant = Fixtures::plant_shape(ShapeBox {
             min: [0; 3],
             max: [width, 16, 16],
         });
-        assert_eq!(cross.selection_aabbs(pos).next(), None);
+        assert_eq!(plant.selection_aabbs(pos).next(), None);
     }
 }
 
-/// Follow both IDs through negotiation, including a full-size cross selection box.
+/// Follow both IDs through negotiation, including a full-size selection box.
 #[test]
 fn upper_pairs_resolve_both_ways() {
     let dir = Fixtures::plants();
@@ -1468,7 +1538,7 @@ fn is_attached_by_kind() {
     assert!(!reg.is_attached(plant, buried, None));
 }
 
-/// Snow may only cover ground-attached crosses that are not upper halves.
+/// Snow may only cover ground-attached plants that are not upper halves.
 #[test]
 fn buriable_follows_support() {
     let reg = Fixtures::attachments();
@@ -1482,7 +1552,7 @@ fn buriable_follows_support() {
         let def = reg.def(reg.id(code).unwrap()).unwrap();
         assert_eq!(def.buriable(), expected, "{code}");
     }
-    // A non-cross can require ground without being a plant.
+    // A cube can require ground without being a plant.
     let mut cube = reg.def(reg.id("test:andesite").unwrap()).unwrap().clone();
     cube.support = Some(BlockSupport::Below);
     assert!(!cube.buriable());
@@ -1498,7 +1568,7 @@ fn upper_errors_rejected() {
     for upper in ["missing", "andesite", "plant-upper", "another-lower"] {
         let block = serde_json::json!({
             "code": "another-lower", "upper": upper, "solid": false,
-            "shape": {"cross": [2, 0, 2, 14, 16, 14]}, "textures": {"all": "rock"}
+            "shape": {"plant": [2, 0, 2, 14, 16, 14]}, "models": ["leaf"]
         });
         std::fs::write(&file, block.to_string()).unwrap();
         let error = Fixtures::error(dir.path());
@@ -1530,9 +1600,9 @@ fn upper_without_support_rejected() {
     );
 }
 
-/// A cross has a selection box only and cannot declare a solid collision shape.
+/// A plant has a selection box only and cannot declare a solid collision shape.
 #[test]
-fn solid_cross_rejected() {
+fn solid_plant_rejected() {
     let dir = Fixtures::plants();
     let file = dir.path().join("test/blocks/plant.json");
     let mut block: serde_json::Value =
@@ -1546,6 +1616,218 @@ fn solid_cross_rejected() {
                 && reason.contains("test:plant")),
         "{error}"
     );
+}
+
+/// Roll about Z first, then pitch about X, then turn about Y, all around the pivot.
+#[test]
+fn card_corners_follow_roll_pitch_yaw() {
+    let dir = Fixtures::plants();
+    let corners = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut model = Fixtures::card();
+        change(&mut model["cards"][0]);
+        let file = dir.path().join("test/models/leaf.json");
+        std::fs::write(file, model.to_string()).unwrap();
+        let blocks = Fixtures::load(dir.path()).unwrap();
+        let plant = blocks.def(blocks.id("test:plant").unwrap()).unwrap();
+        let [model] = &plant.models[..] else {
+            panic!("one model expected");
+        };
+        let [card] = &model.0[..] else {
+            panic!("one card expected");
+        };
+        assert!(card.texture.ends_with("textures/leaf.png"));
+        (card.corners.map(|corner| corner.to_array()), card.uv)
+    };
+    let near = |actual: [[f32; 3]; 4], expected: [[f32; 3]; 4]| {
+        for (a, b) in actual.as_flattened().iter().zip(expected.as_flattened())
+        {
+            assert!((a - b).abs() < 1e-5, "{actual:?} != {expected:?}");
+        }
+    };
+    // The upright card shows its front to the south.
+    let (upright, uv) = corners(&|card| card["uv"] = [1, 2, 3, 8].into());
+    let (left, right) = (0.25, 0.75);
+    near(
+        upright,
+        [
+            [left, 0., 0.5],
+            [right, 0., 0.5],
+            [right, 1., 0.5],
+            [left, 1., 0.5],
+        ],
+    );
+    assert_eq!(uv, [0.25, 0.25, 0.75, 1.]);
+    // A pitch leans the upper edge towards the viewer. The yaw then turns that
+    // lean to the east.
+    near(
+        corners(&|card| card["rotate"] = [90, 90, 0].into()).0,
+        [
+            [0.5, 0., right],
+            [0.5, 0., left],
+            [1.5, 0., left],
+            [1.5, 0., right],
+        ],
+    );
+    // A roll keeps the card in its plane and lays its upper edge to the west.
+    near(
+        corners(&|card| card["rotate"] = [0, 0, 90].into()).0,
+        [
+            [0.5, -0.25, 0.5],
+            [0.5, 0.25, 0.5],
+            [-0.5, 0.25, 0.5],
+            [-0.5, -0.25, 0.5],
+        ],
+    );
+    // Level cards face up, and cards along Z face east.
+    near(
+        corners(&|card| {
+            card["from"] = [0, 4, 0].into();
+            card["to"] = [16, 4, 16].into();
+        })
+        .0,
+        [
+            [0., 0.25, 1.],
+            [1., 0.25, 1.],
+            [1., 0.25, 0.],
+            [0., 0.25, 0.],
+        ],
+    );
+    near(
+        corners(&|card| {
+            card["from"] = [8, 0, 0].into();
+            card["to"] = [8, 16, 16].into();
+        })
+        .0,
+        [[0.5, 0., 1.], [0.5, 0., 0.], [0.5, 1., 0.], [0.5, 1., 1.]],
+    );
+}
+
+/// A broken model must name its file and field instead of showing nothing.
+#[test]
+fn model_errors_name_their_field() {
+    use serde_json::json;
+    let dir = Fixtures::plants();
+    let file = dir.path().join("test/models/leaf.json");
+    for (field, value, expected) in [
+        ("texture", json!("blue"), "cards[0].texture"),
+        ("from", json!([-17, 0, 8]), "cards[0].from"),
+        ("to", json!([12, 49, 8]), "cards[0].to"),
+        // A box, a line and a reversed card are no cards.
+        ("to", json!([12, 16, 9]), "cards[0].to"),
+        ("to", json!([4, 16, 8]), "cards[0].to"),
+        ("to", json!([2, 16, 8]), "cards[0].to"),
+        ("uv", json!([0, 0, 5, 8]), "cards[0].uv"),
+        ("uv", json!([2, 0, 2, 8]), "cards[0].uv"),
+        ("shade", json!([0.5, 1.5]), "cards[0].shade"),
+        ("spin", json!(1), "cards[0]"),
+    ] {
+        let mut model = Fixtures::card();
+        model["cards"][0][field] = value;
+        std::fs::write(&file, model.to_string()).unwrap();
+        let error = Fixtures::error(dir.path()).to_string();
+        assert!(
+            error.contains("models/leaf.json") && error.contains(expected),
+            "{error}"
+        );
+    }
+    let card = Fixtures::card()["cards"][0].clone();
+    // A distant pivot throws the turned card out of sight.
+    let mut thrown = card.clone();
+    thrown["pivot"] = json!([400, 0, 8]);
+    thrown["rotate"] = json!([0, 90, 0]);
+    for (field, value, expected) in [
+        ("cards", json!([thrown]), "cards[0].rotate"),
+        ("textures", json!({"green": "missing"}), "textures.green"),
+        ("textures", json!({"green": "rock"}), "textures.green"),
+        ("cards", json!([]), "cards"),
+        ("cards", json!(vec![card; 33]), "cards"),
+    ] {
+        let mut model = Fixtures::card();
+        model[field] = value;
+        std::fs::write(&file, model.to_string()).unwrap();
+        let error = Fixtures::error(dir.path()).to_string();
+        assert!(
+            error.contains("models/leaf.json") && error.contains(expected),
+            "{error}"
+        );
+    }
+}
+
+/// Only the upper half of a tall plant shows nothing, because its lower half shows both.
+#[test]
+fn plant_needs_models_unless_upper() {
+    let dir = Fixtures::plants();
+    let blocks = dir.path().join("test/blocks");
+    for (name, models, key) in [
+        ("plant", serde_json::json!([]), "models"),
+        ("plant", serde_json::json!(["leaf", "missing"]), "models[1]"),
+        ("plant", serde_json::json!(["../leaf"]), "models[0]"),
+        // The lower half reports the pair.
+        ("plant-upper", serde_json::json!(["leaf"]), "upper"),
+    ] {
+        let file = blocks.join(format!("{name}.json"));
+        let original = std::fs::read_to_string(&file).unwrap();
+        let mut block: serde_json::Value =
+            serde_json::from_str(&original).unwrap();
+        block["models"] = models;
+        std::fs::write(&file, block.to_string()).unwrap();
+        let error = Fixtures::error(dir.path());
+        std::fs::write(&file, original).unwrap();
+        assert!(
+            matches!(&error, ContentError::Invalid { path, .. } if path == key),
+            "{error}"
+        );
+    }
+    // Faces of its own would stay invisible.
+    let file = blocks.join("plant.json");
+    let mut block: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    block["textures"] = serde_json::json!({"all": "rock"});
+    std::fs::write(&file, block.to_string()).unwrap();
+    let error = Fixtures::error(dir.path());
+    assert!(
+        matches!(&error, ContentError::Invalid { path, .. } if path == "textures"),
+        "{error}"
+    );
+}
+
+/// Every shipped model and flora texture must appear in the game.
+#[test]
+fn bundled_models_and_flora_textures_are_all_used() {
+    let root = Path::new(BlockRegistry::BUNDLED_CONTENT)
+        .canonicalize()
+        .unwrap()
+        .join("base");
+    let files = |directory: &str| -> std::collections::BTreeSet<_> {
+        std::fs::read_dir(root.join(directory))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect()
+    };
+    let blocks = Fixtures::base();
+    let models: Vec<_> = blocks
+        .iter()
+        .flat_map(|(_, def)| def.models.iter())
+        .collect();
+    let mut textures: std::collections::BTreeSet<_> = models
+        .iter()
+        .flat_map(|model| &model.0)
+        .map(|card| card.texture.clone())
+        .collect();
+    // Each file belongs to exactly one block.
+    assert_eq!(models.len(), files("models").len());
+    textures.extend(
+        blocks
+            .iter()
+            .filter(|(_, def)| def.code.starts_with("base:leaves-"))
+            .map(|(_, def)| def.textures[0].path().to_owned()),
+    );
+    let shipped: std::collections::BTreeSet<_> =
+        ["textures/leaves", "textures/plant"]
+            .into_iter()
+            .flat_map(files)
+            .collect();
+    assert_eq!(textures, shipped);
 }
 
 /// Reject the declaration that creates a chain or cycle in either load order.
@@ -1565,7 +1847,13 @@ fn upper_pairs_reject_chains_and_cycles() {
         for target in ["plant", "plant-lower"] {
             block["upper"] = serde_json::json!(target);
             std::fs::write(&source, block.to_string()).unwrap();
+            // An upper half has no models, so only the pairing can fail.
+            let half = blocks.join(format!("{target}.json"));
+            let original = std::fs::read_to_string(&half).unwrap();
+            let bare = original.replace(r#"["leaf"]"#, "[]");
+            std::fs::write(&half, bare).unwrap();
             let error = Fixtures::error(dir.path());
+            std::fs::write(&half, original).unwrap();
             assert!(
                 matches!(&error, ContentError::Invalid { file, path, reason }
                     if file.ends_with(offending) && path == "upper"
@@ -1853,7 +2141,7 @@ fn fluids_accept_independent_strips() {
     }
     let dir = Fixtures::crafting();
     let pack = dir.path().join("test");
-    for (name, height) in [("a", 32), ("b", 48)] {
+    for (name, height) in [("a", 32), ("b", 64)] {
         image::RgbaImage::new(16, height)
             .save(pack.join(format!("textures/{name}.png")))
             .unwrap();
@@ -1921,7 +2209,8 @@ fn item_and_block_codes_share_namespace() {
     assert!(items.def(ItemId(0)).is_none());
     assert!(items.id("core:air").is_none());
     // Cactus also lacks an item despite being solid, unlike ordinary ground.
-    let no_item = 2 + Fixtures::VEGETATION.len() + Fixtures::BIOME_PLANTS.len();
+    let no_item =
+        2 + 8 + Fixtures::VEGETATION.len() + Fixtures::BIOME_PLANTS.len();
     assert_eq!(items.len(), content.blocks.len() - no_item + 11);
     for (id, block) in content.blocks.iter().skip(1) {
         if block.no_item {
@@ -2625,8 +2914,8 @@ fn item_model_errors_name_the_file_and_field() {
             "model.boxes[0]",
         ),
         (
-            json!({"model":{"cross":[0,0,0,0,8,1]},"textures":{"all":"rock"}}),
-            "model.cross",
+            json!({"model":{"plant":[0,0,0,1,8,1]},"textures":{"all":"rock"}}),
+            "model.plant",
         ),
         (
             json!({"model":{"boxes":vec![[0,0,0,1,1,1]; 9]},"textures":{"all":"rock"}}),
@@ -2873,12 +3162,12 @@ fn strip_layout_limits_are_checked_by_core() {
         r#"{"code":"rock","solid":true,"textures":{"all":{"strip":"rock"}}}"#,
     )
     .unwrap();
-    for (width, height) in [(3, 6), (1, 256), (1, 255)] {
+    for (width, height) in [(3, 6), (1, 256), (1, 96), (1, 128)] {
         image::RgbaImage::new(width, height)
             .save(pack.join("textures/rock.png"))
             .unwrap();
         let result = Content::load(dir.path());
-        if height == 255 {
+        if height == 128 {
             let blocks = result.unwrap().blocks;
             assert_eq!(
                 blocks
@@ -2886,7 +3175,7 @@ fn strip_layout_limits_are_checked_by_core() {
                     .unwrap()
                     .textures[0]
                     .frames(),
-                255
+                128
             );
         } else {
             assert!(result.unwrap_err().to_string().contains("textures.all"));

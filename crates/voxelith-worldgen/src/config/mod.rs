@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 pub(crate) use strata::{GenDirection, RockGroup, RockStrata, Stratum};
 use thiserror::Error;
 // A species now controls its entire form, including roots and hanging blocks.
-pub(crate) use trees::{TreeShape, TreeSpecies, Trees};
+pub(crate) use trees::{Growth, TreeSpecies, Trees};
 use typed_builder::TypedBuilder;
 // The final pass seeds each community with its own flower fields.
 pub(crate) use vegetation::{
@@ -63,12 +63,12 @@ pub struct WorldGenConfig {
 }
 
 impl WorldGenConfig {
-    /// Expose only resolved trunk and canopy IDs for data-driven map previews.
-    pub fn tree_blocks(&self) -> impl Iterator<Item = (BlockId, BlockId)> + '_ {
+    /// Expose the log, the branch and the leaves of every species for map previews.
+    pub fn tree_blocks(&self) -> impl Iterator<Item = [BlockId; 3]> + '_ {
         self.trees
             .species
             .iter()
-            .map(|tree| (tree.log, tree.leaves))
+            .map(|tree| [tree.log, tree.branch, tree.leaves])
     }
 
     /// Require exactly one direct child pack to supply all world generation files.
@@ -238,10 +238,10 @@ mod tests {
     fn loads_base_worldgen() {
         let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
         let registry = Content::load(&root).unwrap().blocks;
-        // Count cactus, pads and all new crosses, including three paired uppers.
+        // Count the cactus and all plants, including three paired uppers.
         assert_eq!(
             Fixture { root, registry }.check_references(8, 9, 10),
-            (83, [24, 6, 3])
+            (92, [24, 6, 3])
         );
     }
 
@@ -307,11 +307,9 @@ mod tests {
             // Hanging plants and restricted beds may be exclusive to trees.
             ids.extend(config.trees.ground);
             for tree in config.trees.species {
-                ids.extend([tree.log, tree.leaves]);
+                ids.extend([tree.log, tree.branch, tree.leaves]);
                 ids.extend(tree.ground);
-                if let TreeShape::Giant { vines: Some(vines) } = tree.shape {
-                    ids.insert(vines.block);
-                }
+                ids.extend(tree.strands.map(|strands| strands.block));
             }
             // Walk the resolved palettes, including implicit upper halves that
             // are absent from vegetation.json and per-entry short forms.

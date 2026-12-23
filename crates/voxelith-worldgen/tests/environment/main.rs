@@ -327,9 +327,10 @@ fn offset_decays_with_potential() {
     assert!(env.snow_layers(0, offset.snow) >= 6);
 }
 
-/// Full snow is an existing overlay, while a roof or canopy replaces ground support.
+/// Full snow is an existing overlay. A roof takes the snow of the ground below,
+/// while leaves keep it off without carrying any.
 #[test]
-fn support_includes_leaves_excludes_slabs() {
+fn support_moves_to_roofs_and_ends_at_leaves() {
     let world = World::new();
     let surface = world.surface(&[
         (0, 120, "base:granite"),
@@ -339,9 +340,7 @@ fn support_includes_leaves_excludes_slabs() {
         (1, 171, "base:snow-layer-8"),
         (2, 175, "base:slab-planks"),
     ]);
-    assert_eq!(surface.support[0], Some(159));
-    assert_eq!(surface.support[1], Some(170));
-    assert_eq!(surface.support[2], None);
+    assert_eq!(surface.support[..3], [None, Some(170), None]);
 }
 
 /// Loose items and boletes neither support snow nor disappear under it.

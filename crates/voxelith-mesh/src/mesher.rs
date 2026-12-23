@@ -2,8 +2,7 @@
 use glam::{IVec3, Vec3};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockPos, BlockShape, BlockTint, Face, LocalIndex, RenderLayer,
-    ShapeBox,
+    BlockId, BlockPos, BlockShape, Face, RenderLayer, ShapeBox,
 };
 
 use crate::volume::{FaceLight, Volume};
@@ -12,16 +11,16 @@ use crate::{ChunkMeshes, MeshBlock, MeshInput, UvRect};
 /// A single worker owns the padded samples and all layer outputs for one chunk.
 #[derive(TypedBuilder)]
 pub(super) struct ChunkMesher<'a> {
-    input: &'a MeshInput<'a>,
+    pub(super) input: &'a MeshInput<'a>,
     pub(super) volume: Volume<'a>,
     /// Sides, in Face::ALL order, whose boundary faces no camera can see.
     unseen: [bool; 6],
     #[builder(default)]
-    meshes: ChunkMeshes,
-    origin: BlockPos,
+    pub(super) meshes: ChunkMeshes,
+    pub(super) origin: BlockPos,
 }
 
-impl ChunkMesher<'_> {
+impl<'a> ChunkMesher<'a> {
     // Offset along the face normal just enough to avoid coplanar depth fights.
     const OVERLAY_OFFSET: f32 = 1. / 1024.;
 
@@ -39,10 +38,13 @@ impl ChunkMesher<'_> {
         let Some(block) = self.input.block(id) else {
             return;
         };
-        // Crosses have no boundary faces, fluid surface or texture rotation.
-        if block.shape.is_cross() {
-            // Exposed plants retain the entire sprite, including its roots.
-            self.cross(index, pos, block, 0.);
+        // Plants have no boundary faces, fluid surface or texture rotation.
+        if block.shape.is_plant() {
+            self.plant(index, pos, block, 0.);
+            return;
+        }
+        if block.is_leaves() {
+            self.leaves(index, pos, block);
             return;
         }
         // Interior rock usually has the same ID on every side. Reject it
@@ -55,27 +57,19 @@ impl ChunkMesher<'_> {
             return;
         }
         let fluid = block.layer == RenderLayer::Fluid;
-        // A fluid above either side of a shared face keeps that surface at full height.
-        let is_fluid = |id| {
-            self.input
-                .block(id)
-                .is_some_and(|above| above.layer == RenderLayer::Fluid)
-        };
         let cell = MeshCell::builder()
             .index(index)
             .pos(pos)
             .block(block)
             .rotation(block.rotation(BlockPos(self.origin.0 + pos.0)))
-            .lowered(fluid && !is_fluid(self.volume.ids[index + Volume::PLANE]))
-            // The halo includes the actual support even at the first row of a chunk.
-            .offset_y(block.shape.fluid_offset(|| is_fluid(self.volume.ids[index - Volume::PLANE])))
+            // A fluid above either side of a shared face keeps that surface at full height.
+            .lowered(fluid && !self.is_fluid(index + Volume::PLANE))
             .build();
         for ((face, outside), unseen) in
             Face::ALL.into_iter().zip(neighbors).zip(self.unseen)
         {
-            if unseen
-                && BlockPos(pos.0 + face.normal()).chunk().0 != IVec3::ZERO
-            {
+            let next = BlockPos(pos.0 + face.normal());
+            if unseen && next.chunk().0 != IVec3::ZERO {
                 continue;
             }
             let other = self.volume.ids[outside];
@@ -88,9 +82,10 @@ impl ChunkMesher<'_> {
             }
             let neighbor = self.input.block(other);
             let hidden = neighbor.is_some_and(|b| {
-                b.hides(&cell, face, other == id, || {
-                    is_fluid(self.volume.ids[outside + Volume::PLANE])
-                })
+                !self.is_airy(outside, next)
+                    && b.hides(&cell, face, other == id, || {
+                        self.is_fluid(outside + Volume::PLANE)
+                    })
             });
             if hidden && block.shape.is_full() {
                 continue;
@@ -114,6 +109,22 @@ impl ChunkMesher<'_> {
             }
             self.face(&cell, face, outside, hidden, strip);
         }
+        if !block.models.is_empty() {
+            let light = self.volume.cell_light(index);
+            self.cards(pos, block, Vec3::ZERO, |_| light);
+        }
+    }
+
+    /// Look up the block in a cell of the padded volume.
+    pub(super) fn block_at(&self, index: usize) -> Option<&'a MeshBlock> {
+        let id = self.volume.ids.get(index)?;
+        self.input.block(*id)
+    }
+
+    /// Test a cell of the padded volume for any liquid.
+    pub(super) fn is_fluid(&self, index: usize) -> bool {
+        self.block_at(index)
+            .is_some_and(|block| block.layer == RenderLayer::Fluid)
     }
 
     /// Mesh the sparse buried table once without a tree lookup for each visible cell.
@@ -130,14 +141,8 @@ impl ChunkMesher<'_> {
                     + (usize::from(z) + 1) * Volume::SIDE
                     + usize::from(x)
                     + 1;
-                // An offset plane can overhang a snowless neighbour. Clip it
-                // at the actual surface instead of relying on depth testing.
-                let Some(snow) = self
-                    .volume
-                    .ids
-                    .get(index)
-                    .and_then(|&id| self.input.block(id))
-                else {
+                // The snow hides the foot of the plant, so only its height matters.
+                let Some(snow) = self.block_at(index) else {
                     continue;
                 };
                 let top = snow
@@ -147,75 +152,10 @@ impl ChunkMesher<'_> {
                     .map(|part| part.max[1])
                     .max()
                     .unwrap_or_default();
-                if top < 16 {
-                    self.cross(index, pos, plant, f32::from(top) / 16.);
-                }
+                self.plant(index, pos, plant, f32::from(top) / 16.);
             }
         }
         self.meshes
-    }
-
-    /// Draw both sides of both diagonals above the snow with one shared material.
-    fn cross(
-        &mut self,
-        index: usize,
-        pos: BlockPos,
-        plant: &MeshBlock,
-        bottom: f32,
-    ) {
-        // Crosses use one upright sprite. V increases downwards, so trim
-        // only its lower edge, keeping the visible texels at their old height.
-        let crop = |mut tile: UvRect| {
-            tile.max[1] -= bottom * (tile.max[1] - tile.min[1]);
-            tile
-        };
-        const UP: usize = Face::Up as usize;
-        let tile = crop(plant.uvs[UP]);
-        let frames = plant.frames[UP];
-        let overlay = plant.overlay.filter(|o| o.faces[UP]);
-        // The base and optional overlay can use the same map with different masks.
-        let tint = plant
-            .tint
-            .filter(|t| t.faces[UP] || overlay.is_some_and(|o| o.tint))
-            .map(|t| {
-                let p = pos.0.as_u8vec3();
-                self.input
-                    .tints
-                    .packed(t.colormap, LocalIndex::column_index(p.x, p.z))
-            });
-        let base = tint.filter(|_| plant.tint.is_some_and(|t| t.faces[UP]));
-        let overlay = overlay.map(|o| (crop(o.uv), tint.filter(|_| o.tint)));
-        // Picking hashes the world column, but the vertex buffer stays local.
-        let world = BlockPos(self.origin.0 + pos.0);
-        let offset = plant.shape.offset(world).as_vec3();
-        let pos = pos.0.as_vec3();
-        // Like an inset top, neither plane samples neighbours or receives AO.
-        let light = self.volume.lighting(index, index, Face::Up, false);
-        let lift = Vec3::Y * bottom;
-        // The shader derives each plane's front normal from its diagonal.
-        for (plane, a, b) in
-            [(1, Vec3::ZERO, Vec3::X + Vec3::Z), (2, Vec3::X, Vec3::Z)]
-        {
-            let mut quad = Quad {
-                positions: [a + lift, b + lift, b + Vec3::Y, a + Vec3::Y]
-                    .map(|corner| (pos + corner + offset).to_array()),
-                light,
-                rotation: 0,
-            };
-            // Both sides share the same lighting, tint and cropped sprite.
-            let mesh = &mut self.meshes[plant.layer];
-            mesh.push_face(&quad, tile, frames, base);
-            mesh.push_back_face(plane);
-            // Preserve the upward offset used by the generic face path.
-            if let Some((uv, color)) = overlay {
-                for vertex in &mut quad.positions {
-                    vertex[1] += Self::OVERLAY_OFFSET;
-                }
-                let mesh = &mut self.meshes[RenderLayer::Cutout];
-                mesh.push_face(&quad, uv, 0, color);
-                mesh.push_back_face(plane);
-            }
-        }
     }
 
     /// Share at most two lighting samples across every box on this face.
@@ -248,12 +188,6 @@ impl ChunkMesher<'_> {
                 (!matches!(block.shape, BlockShape::Cube)).then_some(part);
             let mut quad =
                 Quad::new(cell.pos, face, part, light, cell.rotation);
-            // Translate the entire pad so the texture and box thickness stay intact.
-            if cell.offset_y != 0. {
-                for vertex in &mut quad.positions {
-                    vertex[1] += cell.offset_y;
-                }
-            }
             // Water keeps its frame UVs and original boundary light samples.
             if cell.lowered || strip {
                 let surface = cell.pos.0.y as f32 + BlockShape::FLUID_SURFACE;
@@ -285,13 +219,6 @@ impl ChunkMesher<'_> {
     ) {
         let block = cell.block;
         let index = face as usize;
-        // Only tinted faces need a column lookup; positions are already chunk-local.
-        let sample = |t: BlockTint| {
-            let pos = cell.pos.0.as_u8vec3();
-            self.input
-                .tints
-                .packed(t.colormap, LocalIndex::column_index(pos.x, pos.z))
-        };
         let project =
             |tile: UvRect| part.map_or(tile, |p| tile.projected(face, p));
         // A part overrides the source tile before the usual box projection.
@@ -306,7 +233,11 @@ impl ChunkMesher<'_> {
             &quad,
             tile,
             frames,
-            block.tint.filter(|t| t.faces[index]).map(sample),
+            // Only tinted faces need a column lookup.
+            block
+                .tint
+                .filter(|tint| tint.faces[index])
+                .map(|tint| self.input.tint(tint, cell.pos)),
         );
         if let Some(overlay) = block.overlay.filter(|o| o.faces[index]) {
             let offset =
@@ -321,7 +252,10 @@ impl ChunkMesher<'_> {
                 &quad,
                 project(overlay.uv),
                 0,
-                block.tint.filter(|_| overlay.tint).map(sample),
+                block
+                    .tint
+                    .filter(|_| overlay.tint)
+                    .map(|tint| self.input.tint(tint, cell.pos)),
             );
         }
     }
@@ -335,9 +269,6 @@ pub(super) struct MeshCell<'a> {
     pub(super) block: &'a MeshBlock,
     rotation: usize,
     pub(super) lowered: bool,
-    // Independent of the height clipping applied to the fluid itself.
-    #[builder(default)]
-    offset_y: f32,
 }
 
 /// The two material layers share these four ordered vertices.
@@ -350,7 +281,7 @@ pub(super) struct Quad {
 impl Quad {
     /// Preserve the original cube basis and scale it only for partial shapes.
     #[inline]
-    fn new(
+    pub(super) fn new(
         pos: BlockPos,
         face: Face,
         part: Option<ShapeBox>,
@@ -397,13 +328,12 @@ impl Quad {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
 
     use super::*;
     use crate::{ChunkMeshData, ColumnTints, MeshOverlay, PackedTint};
     use voxelith_core::{
-        CELL_COUNT, COLUMN_CELLS, ChunkPos, ChunkStorage, ColormapId,
-        LocalIndex,
+        BlockTint, CELL_COUNT, COLUMN_CELLS, ChunkPos, ChunkStorage,
+        ColormapId, LocalIndex,
     };
     use voxelith_light::ChunkLight;
 
@@ -412,14 +342,13 @@ mod tests {
 
     impl Fixtures {
         const STONE: BlockId = BlockId(1);
-        const LEAVES: BlockId = BlockId(2);
+        const CUTOUT: BlockId = BlockId(2);
         const WATER: BlockId = BlockId(3);
         const SALT: BlockId = BlockId(4);
         const GLASS: BlockId = BlockId(5);
         const GRASS: BlockId = BlockId(6);
-        // Keep the extra box fixture after the registered plant tile.
-        const PLANT: BlockId = BlockId(7);
-        const PARTIAL: BlockId = BlockId(8);
+        // Tests append this partial shape to the common table.
+        const PARTIAL: BlockId = BlockId(7);
         const SLAB: ShapeBox = ShapeBox {
             min: [0; 3],
             max: [16, 8, 16],
@@ -447,8 +376,8 @@ mod tests {
             opaque
         }
 
-        /// Keep distinct face tiles on cubes and one sprite on the plant.
-        fn blocks() -> [Option<MeshBlock>; 8] {
+        /// Keep distinct face tiles on every cube.
+        fn blocks() -> [Option<MeshBlock>; 7] {
             let tiles = Face::ALL.map(|face| {
                 let u = f32::from(face as u8) / 8.0;
                 UvRect {
@@ -473,24 +402,14 @@ mod tests {
                         .build(),
                 )
             };
-            // Tall grass shares the foliage map but has a single full sprite
-            // and narrower picking bounds that must never crop the planes.
-            let foliage = Some(BlockTint {
+            let tint = Some(BlockTint {
                 colormap: ColormapId(1),
                 faces: [true; 6],
             });
-            let mut plant = block(RenderLayer::Cutout, foliage).unwrap();
-            plant.shape = BlockShape::Cross(ShapeBox {
-                min: [2, 0, 2],
-                max: [14, 16, 14],
-            });
-            plant.occluder = false;
-            plant.light_opacity = 0;
-            plant.uvs = [tiles[0]; 6];
             [
                 None,
                 block(RenderLayer::Opaque, None),
-                block(RenderLayer::Cutout, foliage),
+                block(RenderLayer::Cutout, tint),
                 block(RenderLayer::Fluid, None),
                 block(RenderLayer::Fluid, None),
                 block(RenderLayer::Translucent, None),
@@ -501,7 +420,6 @@ mod tests {
                         faces: Face::ALL.map(|face| face == Face::Up),
                     }),
                 ),
-                Some(plant),
             ]
         }
 
@@ -619,18 +537,6 @@ mod tests {
             blocks: &[Option<MeshBlock>],
             sky: &ChunkLight,
         ) -> ChunkMeshes {
-            // Existing lighting tests use the origin and no buried plants.
-            self.lit_at(blocks, sky, ChunkPos(IVec3::ZERO), None)
-        }
-
-        /// Vary the world origin and buried plants independently of light.
-        fn lit_at(
-            &self,
-            blocks: &[Option<MeshBlock>],
-            sky: &ChunkLight,
-            chunk: ChunkPos,
-            buried: Option<&BTreeMap<LocalIndex, BlockId>>,
-        ) -> ChunkMeshes {
             let air = ChunkStorage::Uniform(BlockId::AIR);
             let mut chunks = [Some(&air); MeshInput::SLOTS];
             let mut light = [None; MeshInput::SLOTS];
@@ -638,12 +544,11 @@ mod tests {
             light[MeshInput::CENTER] = Some(sky);
             MeshInput::builder()
                 .chunks(chunks)
-                .buried(buried)
                 .light(light)
                 .blocks(blocks)
                 .tints(&Self::tints())
                 .build()
-                .mesh_at(chunk)
+                .mesh_at(ChunkPos(IVec3::ZERO))
         }
 
         /// Give one corner a different value without exposing mutable production snapshots.
@@ -747,7 +652,7 @@ mod tests {
                     // Derive the expected mask and color independently of the table.
                     let (x, _, z) = index.xyz();
                     let tint = match id {
-                        Self::LEAVES => {
+                        Self::CUTOUT => {
                             Some([f32::from(x) / 32., f32::from(z) / 32., 0.5])
                         },
                         Self::GRASS if face == Face::Up => {
@@ -785,222 +690,12 @@ mod tests {
         }
     }
 
-    impl ChunkMeshData {
-        /// Check both windings and the shader's normal for every tagged plane.
-        fn assert_double_sided_planes(&self, marks: &[u32]) {
-            assert_eq!(self.indices.len(), self.positions.len() * 3);
-            assert_eq!(self.positions.len(), marks.len() * 4);
-            assert_eq!(self.colors.len(), self.positions.len());
-            for (i, plane) in
-                self.indices.as_chunks::<12>().0.iter().enumerate()
-            {
-                // All four corners must agree on which side the camera sees.
-                let colors = self.colors.as_chunks::<4>().0[i];
-                assert_eq!(colors.map(|word| word >> 30), [marks[i]; 4]);
-                let base = (4 * i) as u32;
-                assert_eq!(
-                    *plane,
-                    [0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0].map(|j| base + j)
-                );
-                let normals = std::array::from_fn(|i| {
-                    let triangle = plane.as_chunks::<3>().0[i];
-                    let [a, b, c] = triangle.map(|index| {
-                        Vec3::from_array(self.positions[index as usize])
-                    });
-                    (b - a).cross(c - a)
-                });
-                let [front, second, back, last] = normals;
-                let z = if marks[i] == 1 { 1. } else { -1. };
-                assert_eq!(front.round(), Vec3::new(-1., 0., z));
-                assert!(front.length_squared() > 0.);
-                assert_eq!(front, second);
-                assert_eq!(front, -back);
-                assert_eq!(back, last);
-            }
-        }
-    }
-
-    /// Each diagonal shares four tagged vertices to keep its sprite upright on both sides.
-    #[test]
-    fn cross_shares_vertices_between_sides() {
-        let meshes = Fixtures::row(&[(8, Fixtures::PLANT)]).build([None; 6]);
-        assert_eq!(meshes[RenderLayer::Opaque].face_count(), 0);
-        let mesh = &meshes[RenderLayer::Cutout];
-        assert_eq!(mesh.face_count(), 4);
-        assert_eq!(mesh.positions.len(), 8);
-        mesh.assert_double_sided_planes(&[1, 2]);
-        assert!(mesh.tinted);
-        let tint = PackedTint::from([0.25, 9. / 32., 0.5]);
-        assert!(
-            mesh.colors
-                .iter()
-                .all(|&word| PackedTint::from(word) == tint)
-        );
-        let tile = [[0., 0.5], [0.125, 0.5], [0.125, 0.25], [0., 0.25]];
-        assert_eq!(mesh.uvs, tile.repeat(2));
-    }
-
-    /// Hash the signed world column while retaining chunk-local plane corners.
-    #[test]
-    fn cross_vertices_follow_offset() {
-        let fixture = Fixtures::row(&[(8, Fixtures::PLANT)]);
-        let mut blocks = Fixtures::blocks();
-        let plant = blocks[usize::from(Fixtures::PLANT.0)].as_mut().unwrap();
-        // Untinted flowers must preserve their own colors on both planes.
-        plant.tint = None;
-        let chunk = ChunkPos(IVec3::new(-3, 2, 5));
-        let world = chunk.block(LocalIndex::new(8, 7, 9));
-        let offset = plant.shape.offset(world).as_vec3();
-        let meshes = fixture.lit_at(
-            &blocks,
-            &ChunkLight::Uniform(ChunkLight::MAX),
-            chunk,
-            None,
-        );
-        let mesh = &meshes[RenderLayer::Cutout];
-        let planes = [
-            [[8., 7., 9.], [9., 7., 10.], [9., 8., 10.], [8., 8., 9.]],
-            [[9., 7., 9.], [8., 7., 10.], [8., 8., 10.], [9., 8., 9.]],
-        ];
-        assert_eq!(mesh.positions.len(), 8);
-        for (side, corners) in
-            mesh.positions.as_chunks::<4>().0.iter().zip(planes)
-        {
-            // Corner order fixes the normal used to orient the sprite.
-            assert_eq!(
-                *side,
-                corners.map(|p| (Vec3::from_array(p) + offset).to_array())
-            );
-        }
-        assert!(!mesh.tinted);
-        mesh.assert_double_sided_planes(&[1, 2]);
-        assert!(
-            mesh.colors
-                .iter()
-                .all(|&word| PackedTint::from(word) == PackedTint::WHITE)
-        );
-    }
-
-    /// All four sides share the up tile, frame count and independent overlay mask.
-    #[test]
-    fn cross_preserves_animated_base_and_tinted_overlay() {
-        let fixture = Fixtures::row(&[(8, Fixtures::PLANT)]);
-        let mut blocks = Fixtures::blocks();
-        let plant = blocks[usize::from(Fixtures::PLANT.0)].as_mut().unwrap();
-        plant.frames[Face::Up as usize] = 3;
-        plant.tint.as_mut().unwrap().faces[Face::Up as usize] = false;
-        plant.overlay = Some(MeshOverlay {
-            faces: Face::ALL.map(|face| face == Face::Up),
-            uv: UvRect {
-                min: [0.5, 0.],
-                max: [1., 1.],
-            },
-            tint: true,
-        });
-        let meshes =
-            fixture.lit(&blocks, &ChunkLight::Uniform(ChunkLight::MAX));
-        let mesh = &meshes[RenderLayer::Cutout];
-        let color = PackedTint::from([0.25, 9. / 32., 0.5]);
-        assert_eq!(mesh.face_count(), 8);
-        assert_eq!(mesh.positions.len(), 16);
-        mesh.assert_double_sided_planes(&[1, 1, 2, 2]);
-        // Each base plane and its raised overlay supply both sides.
-        for first in [0, 8] {
-            for i in first..first + 4 {
-                assert_eq!(mesh.light[i][3], 3);
-                assert_eq!(PackedTint::from(mesh.colors[i]), PackedTint::WHITE);
-                assert_eq!(mesh.light[i + 4][3], 0);
-                assert_eq!(PackedTint::from(mesh.colors[i + 4]), color);
-                let [x, y, z] = mesh.positions[i];
-                assert_eq!(mesh.positions[i + 4], [x, y + 1. / 1024., z]);
-            }
-            assert_eq!(
-                mesh.uvs[first + 4..first + 8],
-                [[0.5, 1.], [1., 1.], [1., 0.], [0.5, 0.]]
-            );
-        }
-    }
-
-    /// A stone face behind a transparent plant must survive on the shared side.
-    #[test]
-    fn cross_never_culls_neighbours() {
-        let meshes =
-            Fixtures::row(&[(8, Fixtures::STONE), (9, Fixtures::PLANT)])
-                .build([None; 6]);
-        assert_eq!(meshes[RenderLayer::Opaque].face_count(), 6);
-        assert_eq!(meshes[RenderLayer::Cutout].face_count(), 4);
-    }
-
-    /// The snow surface cuts off both shifted planes without stretching the sprite.
-    #[test]
-    fn buried_plant_meshes_with_snow() {
-        let mut blocks = Vec::from(Fixtures::blocks());
-        let mut snow = blocks[usize::from(Fixtures::STONE.0)].clone().unwrap();
-        snow.shape = Fixtures::shape(serde_json::json!([[0, 0, 0, 16, 4, 16]]));
-        snow.occluder = false;
-        snow.light_opacity = 0;
-        blocks.push(Some(snow));
-        let chunk = ChunkPos(IVec3::new(3, 1, -2));
-        let index = LocalIndex::new(8, 7, 9);
-        let light = Fixtures::contrast(ChunkLight::MAX, index, 0x36);
-        // A second plant at a seam catches mistakes converting to padded coordinates.
-        let edge = LocalIndex::new(31, 31, 0);
-        let mut fixture = Fixtures::row(&[(8, Fixtures::PARTIAL)]);
-        fixture.0.set(edge, Fixtures::PARTIAL);
-        let bare = fixture.lit_at(&blocks, &light, chunk, None);
-        assert_eq!(bare[RenderLayer::Opaque].face_count(), 12);
-        assert_eq!(bare[RenderLayer::Cutout].face_count(), 0);
-        let buried_plants =
-            BTreeMap::from([(index, Fixtures::PLANT), (edge, Fixtures::PLANT)]);
-        let buried =
-            fixture.lit_at(&blocks, &light, chunk, Some(&buried_plants));
-        let mut exposed = Fixtures::row(&[(8, Fixtures::PLANT)]);
-        exposed.0.set(edge, Fixtures::PLANT);
-        let mut exposed = exposed.lit_at(&blocks, &light, chunk, None);
-        assert_eq!(buried[RenderLayer::Opaque], bare[RenderLayer::Opaque]);
-        assert_eq!(buried[RenderLayer::Cutout].face_count(), 8);
-        // The two bottom vertices of every quad rise by 4/16. Crop the same
-        // fraction off the bottom of the atlas interval [0.25, 0.5].
-        let expected = &mut exposed[RenderLayer::Cutout];
-        for (corners, uv) in expected
-            .positions
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(expected.uvs.as_chunks_mut::<4>().0)
-        {
-            for i in 0..2 {
-                corners[i][1] += 0.25;
-                uv[i][1] = 0.4375;
-            }
-        }
-        assert_eq!(&buried[RenderLayer::Cutout], expected);
-
-        // Full-depth snow should not leave degenerate quads at its top.
-        let full = Fixtures::row(&[(8, Fixtures::STONE)]);
-        let buried = BTreeMap::from([(index, Fixtures::PLANT)]);
-        let covered = full.lit_at(&blocks, &light, chunk, Some(&buried));
-        assert_eq!(covered[RenderLayer::Cutout].face_count(), 0);
-    }
-
-    /// Neighbouring stone and brighter sky cannot shade or relight a plant.
-    #[test]
-    fn cross_uses_own_cell_light() {
-        let mut fixture = Fixtures::row(&[(8, Fixtures::PLANT)]);
-        fixture.0.set(LocalIndex::new(9, 8, 9), Fixtures::STONE);
-        let light =
-            Fixtures::contrast(ChunkLight::MAX, LocalIndex::new(8, 7, 9), 0x36);
-        let meshes = fixture.lit(&Fixtures::blocks(), &light);
-        // Six sky levels, three block levels and the unoccluded upward shade.
-        assert_eq!(meshes[RenderLayer::Cutout].light, [[24, 12, 100, 0]; 8]);
-    }
-
-    /// Each leaf vertex stores tint separately from directional shade.
+    /// Each vertex stores its tint separately from the directional shade.
     #[test]
     fn tinted_face_separates_shade() {
-        let meshes = Fixtures::row(&[(8, Fixtures::LEAVES)]).build([None; 6]);
+        let meshes = Fixtures::row(&[(8, Fixtures::CUTOUT)]).build([None; 6]);
         assert!(meshes.tinted());
-        let color = u32::from(PackedTint::from([0.25, 9. / 32., 0.5]));
+        let color = PackedTint::from([0.25, 9. / 32., 0.5]);
         assert_eq!(meshes[RenderLayer::Cutout].colors, [color; 24]);
     }
 
@@ -1009,10 +704,7 @@ mod tests {
     fn untinted_faces_unchanged() {
         let meshes = Fixtures::row(&[(8, Fixtures::STONE)]).build([None; 6]);
         assert!(!meshes.tinted());
-        assert_eq!(
-            meshes[RenderLayer::Opaque].colors,
-            [u32::from(PackedTint::WHITE); 24]
-        );
+        assert_eq!(meshes[RenderLayer::Opaque].colors, [PackedTint::WHITE; 24]);
     }
 
     /// Grass sides retain soil colors and a buried top cannot trigger remeshing.
@@ -1029,9 +721,9 @@ mod tests {
             .zip(Face::ALL)
         {
             let color = if face == Face::Up {
-                u32::from(PackedTint::from([0.25, 0.5, 0.125]))
+                PackedTint::from([0.25, 0.5, 0.125])
             } else {
-                u32::from(PackedTint::WHITE)
+                PackedTint::WHITE
             };
             assert_eq!(*quad, [color; 4]);
         }
@@ -1057,7 +749,7 @@ mod tests {
             None,
             Some(Fixtures::STONE),
             Some(Fixtures::WATER),
-            Some(Fixtures::LEAVES),
+            Some(Fixtures::CUTOUT),
         ] {
             let fixture = Fixtures(
                 center
@@ -1092,7 +784,7 @@ mod tests {
             [[8., 8., 10.], [9., 8., 10.], [9., 8., 9.], [8., 8., 9.],]
         );
         assert_eq!(mesh.light[..4], [[60, 0, 100, 0]; 4]);
-        assert_eq!(mesh.colors, [u32::from(PackedTint::WHITE); 24]);
+        assert_eq!(mesh.colors, [PackedTint::WHITE; 24]);
     }
 
     /// Only vertical faces crop the tile, keeping the lower half upright.
@@ -1223,7 +915,7 @@ mod tests {
     fn layers_partitioned() {
         let meshes = Fixtures::row(&[
             (0, Fixtures::STONE),
-            (2, Fixtures::LEAVES),
+            (2, Fixtures::CUTOUT),
             (4, Fixtures::WATER),
             (6, Fixtures::GLASS),
         ])
@@ -1301,9 +993,9 @@ mod tests {
 
     /// Identical cutouts still need both faces behind the transparent pixels.
     #[test]
-    fn leaves_keep_faces_between_each_other() {
+    fn cutouts_keep_faces_between_each_other() {
         let meshes =
-            Fixtures::row(&[(0, Fixtures::LEAVES), (1, Fixtures::LEAVES)])
+            Fixtures::row(&[(0, Fixtures::CUTOUT), (1, Fixtures::CUTOUT)])
                 .build([None; 6]);
         assert_eq!(meshes[RenderLayer::Cutout].face_count(), 12);
     }
@@ -1312,7 +1004,7 @@ mod tests {
     #[test]
     fn opaque_hides_cutout_face() {
         let meshes =
-            Fixtures::row(&[(0, Fixtures::LEAVES), (1, Fixtures::STONE)])
+            Fixtures::row(&[(0, Fixtures::CUTOUT), (1, Fixtures::STONE)])
                 .build([None; 6]);
         assert_eq!(meshes[RenderLayer::Cutout].face_count(), 5);
         assert_eq!(meshes[RenderLayer::Opaque].face_count(), 6);
@@ -1619,9 +1311,7 @@ mod tests {
         let mut blocks = vec![None; registry.len()];
         for id in [stone, glass, leaves] {
             blocks[usize::from(id.0)] =
-                Some(MeshBlock::new(registry.def(id).unwrap(), None, |_| {
-                    (tile, 0)
-                }));
+                Some(MeshBlock::new(registry.def(id).unwrap(), |_, _| tile));
         }
         // A different light sample in the wall also exposes unwanted substitution.
         let light =
@@ -1791,7 +1481,7 @@ mod tests {
         let meshes = Fixtures::row(&[(8, Fixtures::STONE)])
             .lit(&Fixtures::blocks(), &ChunkLight::Uniform(ChunkLight::MAX));
         let mesh = &meshes[RenderLayer::Opaque];
-        assert_eq!(mesh.colors, [u32::from(PackedTint::WHITE); 24]);
+        assert_eq!(mesh.colors, [PackedTint::WHITE; 24]);
         for (i, shade) in [100, 50, 80, 80, 60, 60].into_iter().enumerate() {
             assert_eq!(mesh.light[i * 4..i * 4 + 4], [[60, 0, shade, 0]; 4]);
         }
@@ -1861,7 +1551,7 @@ mod tests {
         let overlay = &meshes[RenderLayer::Cutout];
         assert!(overlay.tinted && !base.tinted);
         assert_eq!(overlay.face_count(), 3);
-        let color = u32::from(Fixtures::tints().packed(ColormapId(0), 0));
+        let color = Fixtures::tints().packed(ColormapId(0), 0);
         assert_eq!(overlay.colors, [color; 12]);
         assert_eq!(overlay.uvs[0], [0.75, 1.]);
         for (i, face) in [Face::North, Face::South, Face::West]

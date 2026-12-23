@@ -148,9 +148,7 @@ impl ColumnPass<'_> {
                 .skip(site.ground + 2 * COLUMN_CELLS)
                 .step_by(COLUMN_CELLS)
                 .take(Self::BOLETE_CANOPY_HEIGHT)
-                .any(|id| {
-                    rules.trees.species.iter().any(|tree| tree.leaves == *id)
-                });
+                .any(|id| rules.trees.is_leaf(*id));
             if canopy {
                 site.place_above(cells, 1, forage.bolete);
             }

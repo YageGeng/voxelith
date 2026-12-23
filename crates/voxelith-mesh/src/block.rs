@@ -1,14 +1,18 @@
 //! Atlas tiles and block properties resolved for the mesher.
+use std::path::Path;
+
+use glam::FloatExt;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockDef, BlockPos, BlockShape, BlockTint, Face, RenderLayer, ShapeBox,
     TextureRef,
 };
 
+use crate::MeshModel;
 use crate::mesher::MeshCell;
 
 /// Atlas bounds with the origin at the top left of the image.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UvRect {
     pub min: [f32; 2],
     pub max: [f32; 2],
@@ -72,15 +76,16 @@ impl UvRect {
             Face::East => [16 - z1, 16 - z0, 16 - y1, 16 - y0],
             Face::West => [z0, z1, 16 - y1, 16 - y0],
         };
+        self.crop([left, top, right, bottom].map(|n| f32::from(n) / 16.))
+    }
+
+    /// Cut out a part by the fractions of its left, top, right and bottom edge.
+    pub(super) fn crop(self, [left, top, right, bottom]: [f32; 4]) -> Self {
         let [u0, v0] = self.min;
         let [u1, v1] = self.max;
-        let lerp = |a: f32, b: f32, n: u8| {
-            let t = f32::from(n) / 16.;
-            a * (1. - t) + b * t
-        };
         Self {
-            min: [lerp(u0, u1, left), lerp(v0, v1, top)],
-            max: [lerp(u0, u1, right), lerp(v0, v1, bottom)],
+            min: [u0.lerp(u1, left), v0.lerp(v1, top)],
+            max: [u0.lerp(u1, right), v0.lerp(v1, bottom)],
         }
     }
 }
@@ -115,22 +120,42 @@ pub struct MeshBlock {
     // Keep the local colormap index independent of negotiated block IDs.
     #[builder(default)]
     pub tint: Option<BlockTint>,
+    /// Cards that form a plant or leaves, or decorate the faces of another block.
+    #[builder(default)]
+    pub models: Box<[MeshModel]>,
+    /// Links of a hanging chain, which must keep their exact length.
+    #[builder(default)]
+    pub hangs: bool,
 }
 
 impl MeshBlock {
     /// Derive the shape-dependent fields together, so the mesher can index them.
     ///
-    /// `resolve` places a texture and returns its animation frame count.
+    /// `tile` finds a texture in the atlas that belongs to a layer.
     pub fn new(
         def: &BlockDef,
-        overlay: Option<MeshOverlay>,
-        resolve: impl Fn(&TextureRef) -> (UvRect, u8),
+        tile: impl Fn(RenderLayer, &Path) -> UvRect,
     ) -> Self {
-        let faces = def.textures.each_ref().map(&resolve);
+        let face = |texture: &TextureRef| {
+            (tile(def.render, texture.path()), texture.frames())
+        };
+        // Plants have no faces and therefore no textures besides their models'.
+        let faces = if def.shape.is_plant() {
+            [(UvRect::default(), 0); 6]
+        } else {
+            def.textures.each_ref().map(face)
+        };
         // Definitions without overrides still need one slot per box.
         let parts = (0..def.shape.boxes().len())
-            .map(|i| def.part_textures.get(i)?.as_ref().map(&resolve))
+            .map(|i| def.part_textures.get(i)?.as_ref().map(face))
             .collect();
+        // Overlays and cards have holes, whatever layer shows the faces.
+        let overlay = def.overlay.as_ref().map(|overlay| MeshOverlay {
+            faces: overlay.faces,
+            uv: tile(RenderLayer::Cutout, &overlay.texture),
+            tint: overlay.tint,
+        });
+        let card = |texture: &Path| tile(RenderLayer::Foliage, texture);
         Self::builder()
             .layer(def.render)
             .shape(def.shape.clone())
@@ -147,7 +172,19 @@ impl MeshBlock {
             .frames(faces.map(|face| face.1))
             .parts(parts)
             .tint(def.tint)
+            .models(
+                def.models
+                    .iter()
+                    .map(|model| MeshModel::new(model, card))
+                    .collect(),
+            )
+            .hangs(def.hangs())
             .build()
+    }
+
+    /// Leaves fill their cell like a cube, but show cards instead of faces.
+    pub(super) fn is_leaves(&self) -> bool {
+        self.layer == RenderLayer::Foliage && self.shape.is_full()
     }
 
     /// Read a box override, so a table built by hand cannot crash a worker.
@@ -167,7 +204,7 @@ impl MeshBlock {
             return false;
         }
         match self.layer {
-            RenderLayer::Opaque => true,
+            RenderLayer::Opaque | RenderLayer::Foliage => true,
             RenderLayer::Translucent => same_id,
             // Only horizontal fluid faces have a padded diagonal above the neighbour.
             RenderLayer::Fluid => {

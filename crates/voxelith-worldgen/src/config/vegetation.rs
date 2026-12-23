@@ -326,9 +326,9 @@ impl ConfigFile<'_> {
         // All three kinds of vegetation references use the pack's typed lookup.
         let block = self.block(code, &format!("{path}.block"))?;
         let def = self.registry.def(block).expect("registered plant");
-        // Cacti and pads use boxes with an explicit substrate whitelist.
+        // A cactus is a box with an explicit substrate whitelist.
         if def.lower.is_some()
-            || (!def.shape.is_cross()
+            || (!def.shape.is_plant()
                 && !matches!(def.support, Some(BlockSupport::BelowAny(_))))
         {
             return Err(self.invalid(format!(
@@ -354,12 +354,12 @@ impl ConfigFile<'_> {
             }
             let id = self.block(short, &path)?;
             let alt = self.registry.def(id).expect("registered fallback");
-            if !alt.shape.is_cross()
+            if !alt.shape.is_plant()
                 || alt.upper.is_some()
                 || alt.lower.is_some()
             {
                 return Err(self.invalid(format!(
-                    "{path}: {short} must be a single cross block"
+                    "{path}: {short} must be a single plant block"
                 )));
             }
             Some(id)

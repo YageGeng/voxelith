@@ -11,9 +11,7 @@ use voxelith_core::{
     Content, LocalIndex, TintSample, WorldBorder,
 };
 use voxelith_light::{BlockSource, LightTables, WorldLight};
-use voxelith_mesh::{
-    ColumnTints, MeshBlock, MeshInput, MeshOverlay, PackedTint, UvRect,
-};
+use voxelith_mesh::{ColumnTints, MeshBlock, MeshInput, PackedTint, UvRect};
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
 #[derive(Default)]
@@ -49,16 +47,13 @@ impl Terrain {
                 .zip(climate.temperature.iter())
                 .zip(climate.rainfall.iter())
             {
-                *color = map
-                    .sample_with(
-                        TintSample::builder()
-                            .mean_temperature(mean)
-                            .rainfall(rain)
-                            .season(season)
-                            .seasonal_temperature(mean)
-                            .build(),
-                    )
-                    .into();
+                let sample = TintSample::builder()
+                    .mean_temperature(mean)
+                    .rainfall(rain)
+                    .season(season)
+                    .seasonal_temperature(mean)
+                    .build();
+                *color = PackedTint::sampled(map, sample);
             }
             tints.colors.push((id, colors));
         }
@@ -93,14 +88,7 @@ fn main() {
     let blocks: Vec<_> = registry
         .iter()
         .map(|(id, def)| {
-            (id != BlockId::AIR).then(|| {
-                let overlay = def.overlay.as_ref().map(|o| MeshOverlay {
-                    faces: o.faces,
-                    uv: tile,
-                    tint: o.tint,
-                });
-                MeshBlock::new(def, overlay, |_| (tile, 0))
-            })
+            (id != BlockId::AIR).then(|| MeshBlock::new(def, |_, _| tile))
         })
         .collect();
     let mut criterion = Criterion::default().configure_from_args();

@@ -6,8 +6,7 @@
   "solid": false,
   "replaceable": true,
   "support": "below",
-  "render": "cutout",
   "light_opacity": 0,
-  "shape": {"cross": [4, 0, 4, 12, 12, 12]},
-  "textures": {"all": "block/flower_cornflower"}
+  "shape": {"plant": [4, 0, 4, 12, 14, 12]},
+  "models": ["cornflower-1", "cornflower-2", "cornflower-3"]
 }

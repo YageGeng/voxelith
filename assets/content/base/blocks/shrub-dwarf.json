@@ -6,9 +6,8 @@
   "solid": false,
   "replaceable": true,
   "support": "below",
-  "render": "cutout",
   "light_opacity": 0,
-  "shape": {"cross": [3, 0, 3, 13, 9, 13]},
-  "textures": {"all": "block/shrub_dwarf"},
+  "shape": {"plant": [3, 0, 3, 13, 11, 13]},
+  "models": ["shrub-dwarf-1", "shrub-dwarf-2"],
   "tint": {"colormap": "grass"}
 }

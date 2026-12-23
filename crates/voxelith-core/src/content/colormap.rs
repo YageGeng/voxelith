@@ -211,13 +211,23 @@ impl Colormap {
         }))
     }
 
+    /// Return the share of frost in a sampled color. Annual maps never freeze.
+    pub fn frost(&self, sample: TintSample) -> f32 {
+        match self.0 {
+            MapKind::TemperatureStops(_) => 0.,
+            MapKind::Climate { .. } => {
+                smoothstep(sample.seasonal_temperature / Self::FULL_FROST)
+            },
+        }
+    }
+
     /// Use one precomputed seasonal target for every cell on a latitude row.
     pub fn sample_with(&self, sample: TintSample) -> [f32; 3] {
         let TintSample {
             season,
             mean_temperature,
             rainfall,
-            seasonal_temperature,
+            ..
         } = sample;
         // Temperature-only maps bypass season and frost.
         let (climate, frost_color) = match &self.0 {
@@ -251,8 +261,7 @@ impl Colormap {
             / Self::SEASON_FADE_END)
             .clamp(0.0, 1.0);
         let tint = base.lerp(season.color.into(), season.weight * strength);
-        let frost = smoothstep(seasonal_temperature / Self::FULL_FROST);
-        tint.lerp(frost_color.into(), frost).into()
+        tint.lerp(frost_color.into(), self.frost(sample)).into()
     }
 
     /// Factor the interpolation of finished endpoint tints into one reusable lerp.

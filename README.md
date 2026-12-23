@@ -80,6 +80,12 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 独立物品的 `texture` 指定平面图标。在 `items/*.json` 里一起写入 `model` 和 `textures` 即可定义手持、掉落和火塘烤架共用的模型，格式与方块的 `shape` 和 `textures` 相同。物品的 `model.boxes` 至少要有一个盒子。没有模型时显示双面贴图。物品和方块的 `grip` 默认是 `palm`，物品放在掌上。[石斧](assets/content/base/items/stone-axe.json)等带柄物品使用 `handle`，握点位于柄的中轴线上，高度为 3/16 格，工作端朝模型的 +Y 方向。
 
+### 植物与树
+
+植物用 `"shape": {"plant": [...]}` 声明选中框，六个数字的单位是 1/16 格，再用 `models` 列出可以互换的模型，写法见[高草](assets/content/base/blocks/grass-tall.json)。模型放在内容包的 `models/` 目录，由带贴图的双面卡片组成，字段说明见[植被与树木设计](docs/superpowers/specs/2026-12-23-flora-design.md#21-文件)。整格方块写上 `models` 后会像[树叶](assets/content/base/blocks/leaves.json)一样显示成一簇簇小枝。
+
+树种和树形都写在 [`worldgen/trees.json`](assets/content/base/worldgen/trees.json) 里。修改高度、大枝或叶团的数值并重启，新生成的区块就会长出新的树。
+
 ## 操作
 
 | 输入 | 动作 |
@@ -280,7 +286,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 ### 积雪与湖冰
 
-降雪会在露天的地面、屋顶和树冠上积成厚薄不一的雪层，回暖后逐渐融化。每格可积 1–8 层雪，每层高 1/8 格。你可以踩在雪上，也可以用左键清掉这一格的积雪。**铲掉的雪只有等新的降雪才会重新积起来**，退出再进入世界也不会立即恢复。
+降雪会在露天的地面和屋顶上积成厚薄不一的雪层，回暖后逐渐融化。树冠自己不积雪层，但会替下方的地面挡雪，持续寒冷时整个变白。每格可积 1–8 层雪，每层高 1/8 格。你可以踩在雪上，也可以用左键清掉这一格的积雪。**铲掉的雪只有等新的降雪才会重新积起来**，退出再进入世界也不会立即恢复。
 
 持续低温会让淡水湖面逐渐结冰。冰面可以行走，挖开季节性湖冰会露出淡水，天气转暖后湖冰也会融化。海水不会结冰，地形生成的永久冰不随季节融化。
 
@@ -356,6 +362,8 @@ total_hours = ((年 − 1) × 108 + (月 − 1) × 9 + (日 − 1)) × 24 + 小�
 
 温度、降雨、森林覆盖度、土壤肥力和地貌共同决定地表和植被，相邻生态逐渐过渡。寒冷地区有长着矮灌木和地衣的苔原，也有云杉与松树混生的泰加林。干草原上散布着丛生草和蒿草，沙漠里能见到仙人掌和枯灌木。在炎热地区，稀树草原上的金合欢撑开伞状树冠，湿润的雨林大树上垂着藤蔓。
 
+每棵树都单独长成，同一树种的树干、大枝和叶团也各不相同。橡树高 12–20 格，云杉高 18–27 格，雨林里最高的树能到 31 格。
+
 湿地接近海平面，浅水洼间可以看到泥炭或淤泥。寒冷的泥炭藓沼里长着羊胡子草和矮云杉，温带柳树沼泽的水边有芦苇和香蒲，水面上漂着睡莲。热带的红树林既能长在湿地里，也能沿着浅海扎根。
 
 湿润的温带草地上长着高低错落的草和成片的野花，林下以蕨类为主。草尖能从薄雪中露出，雪融化或被铲掉后，整株植物重新显露。
@@ -372,6 +380,6 @@ cargo run --release -p voxelith-worldgen --example map -- --seed 1 --x -2048 --z
 
 目前只支持本地单人。尚未加入矿石、天然洞穴、河流或多人联机。
 
-客户端使用双精度世界坐标和浮动渲染原点。方块纹理放大时使用最近邻采样，树叶镂空，水面半透明。天空颜色和地形亮度随时间和降水变化。尚未加入实时阴影、反射、闪电或风。
+客户端使用双精度世界坐标和浮动渲染原点。方块纹理放大时使用最近邻采样，植物和树叶是双面卡片拼成的立体模型，水面半透明。天空颜色和地形亮度随时间和降水变化。尚未加入实时阴影、反射、闪电或风。
 
-设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)、[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)、[容器与鼠标操作设计](docs/superpowers/specs/2026-12-21-container-interaction-design.md)、[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)、[地表植被设计](docs/superpowers/specs/2026-12-21-ground-vegetation-design.md)、[群系设计](docs/superpowers/specs/2026-12-21-biomes-design.md)和[多色建材设计](docs/superpowers/specs/2026-12-21-colored-blocks-design.md)。
+设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)、[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)、[容器与鼠标操作设计](docs/superpowers/specs/2026-12-21-container-interaction-design.md)、[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)、[地表植被设计](docs/superpowers/specs/2026-12-21-ground-vegetation-design.md)、[群系设计](docs/superpowers/specs/2026-12-21-biomes-design.md)、[多色建材设计](docs/superpowers/specs/2026-12-21-colored-blocks-design.md)和[植被与树木设计](docs/superpowers/specs/2026-12-23-flora-design.md)。

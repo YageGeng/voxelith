@@ -6,9 +6,8 @@
   "solid": false,
   "replaceable": true,
   "support": "below",
-  "render": "cutout",
   "light_opacity": 0,
-  "shape": {"cross": [2, 0, 2, 14, 11, 14]},
-  "textures": {"all": "block/bunchgrass"},
+  "shape": {"plant": [2, 0, 2, 14, 11, 14]},
+  "models": ["bunchgrass-1", "bunchgrass-2"],
   "tint": {"colormap": "grass"}
 }

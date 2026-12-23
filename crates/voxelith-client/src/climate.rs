@@ -117,16 +117,13 @@ impl ClimateColumn {
             for (x, cell) in line.iter_mut().enumerate() {
                 let mean = self.grid.temperature_at(x as u8, z as u8);
                 let rain = self.grid.rainfall_at(x as u8, z as u8);
-                *cell = map
-                    .sample_with(
-                        TintSample::builder()
-                            .season(season)
-                            .mean_temperature(mean)
-                            .rainfall(rain)
-                            .seasonal_temperature(mean + offset)
-                            .build(),
-                    )
-                    .into();
+                let sample = TintSample::builder()
+                    .season(season)
+                    .mean_temperature(mean)
+                    .rainfall(rain)
+                    .seasonal_temperature(mean + offset)
+                    .build();
+                *cell = PackedTint::sampled(map, sample);
             }
         }
         colors
@@ -467,15 +464,10 @@ mod tests {
                             instant.seasonal_temperature(mean, &lat),
                         )
                         .build();
-                    let expected = map.sample_with(sample);
-                    let actual = colors.sample(id, cell);
+                    let expected = PackedTint::sampled(map, sample);
                     assert_eq!(
-                        actual,
-                        <[f32; 3]>::from(PackedTint::from(expected))
-                    );
-                    assert!(
-                        Vec3::from(actual)
-                            .abs_diff_eq(expected.into(), 0.000489)
+                        colors.sample(id, cell),
+                        <[f32; 3]>::from(expected)
                     );
                 }
             }

@@ -69,9 +69,11 @@ Glass supports torches on top and provides a surface for vines to attach to unde
 
 ## Terrain and vegetation
 
-Plains, hills, plateaus, mountains, wetlands, and coasts vary with the seed. Latitude and elevation affect the temperature. Freshwater lakes can freeze in winter.
+Plains, hills, plateaus, mountains, wetlands, and coasts vary with the seed. Latitude and elevation affect the temperature. Freshwater lakes can freeze in winter. Snow settles on open ground and roofs. Tree crowns keep it off the ground below them and turn white in lasting frost.
 
 Ecosystems blend as temperature, rainfall, forest cover, soil fertility, and terrain change. Dwarf shrubs and lichens grow on tundra, while spruce and pine share the taiga. Look for bunchgrass and sagebrush on the steppe, cacti and dead bushes in deserts, umbrella-shaped acacias on the savanna, and vines hanging from giant rainforest trees.
+
+Every tree grows on its own, so no two of a kind share their trunk, limbs, or crown. Oaks stand 12 to 20 blocks tall, spruces 18 to 27, and the tallest rainforest trees reach 31.
 
 Shallow pools dot low-lying wetlands. Cottongrass and dwarf spruce grow in cold peat bogs. Reeds, cattails, and lily pads surround temperate willow swamps. Mangroves take root in tropical wetlands and shallow coastal waters.
 
@@ -96,6 +98,12 @@ For non-fluid blocks, `"render": "translucent"` applies a single-sided multiplic
 Omit `item_texture` to let the client generate a 3D icon from the block model at startup. Set `item_texture` for a flat icon as in the [torch definition](assets/content/base/blocks/torch.json). Held and dropped blocks always use their block shape.
 
 Standalone items use `texture` for their icon. In `items/*.json`, add `model` and `textures` together using the same syntax as a block's `shape` and `textures`. An item's `model.boxes` must contain at least one box. Hands, drops, and fire pits share this model and fall back to a double-sided sprite when it is absent. Items and blocks default to a `palm` grip. Set `grip` to `handle` for a tool like the [stone axe](assets/content/base/items/stone-axe.json). Its shaft passes through the hand at 3/16 of the model cell height, with the working end pointing along +Y.
+
+## Plants and trees in content packs
+
+A plant declares its selection box with `"shape": {"plant": [...]}`, six integers in sixteenths of a block, and lists interchangeable models under `models`, as in [tall grass](assets/content/base/blocks/grass-tall.json). Models live in the pack's `models/` directory and consist of textured, two-sided cards. The [flora design](docs/superpowers/specs/2026-12-23-flora-design.md#21-文件) (in Chinese) describes their fields. A full block with `models` appears as a cluster of twigs, as in [leaves](assets/content/base/blocks/leaves.json).
+
+[`worldgen/trees.json`](assets/content/base/worldgen/trees.json) defines every tree species and its form. Change the height, limbs, or leaf pads and restart the game to see the new trees in newly generated chunks.
 
 ## Saves and protocol
 

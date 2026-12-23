@@ -41,7 +41,20 @@ impl PackLoader {
 
     /// Apply the same relative path restrictions to item, overlay and base artwork.
     pub(super) fn texture(&self, name: &str) -> Option<PathBuf> {
-        let path = self.root.join("textures").join(format!("{name}.png"));
+        self.asset("textures", name, "png")
+    }
+
+    /// Find a file by its pack-relative name without leaving its directory.
+    pub(super) fn asset(
+        &self,
+        directory: &str,
+        name: &str,
+        extension: &str,
+    ) -> Option<PathBuf> {
+        let path = self
+            .root
+            .join(directory)
+            .join(format!("{name}.{extension}"));
         (Path::new(name)
             .components()
             .all(|c| matches!(c, Component::Normal(_)))

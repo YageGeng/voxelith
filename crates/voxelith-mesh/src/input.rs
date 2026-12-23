@@ -4,14 +4,14 @@ use std::collections::BTreeMap;
 use glam::ivec3;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_SIZE, ChunkPos, ChunkStorage, Face, LocalIndex,
-    RenderLayer,
+    BlockId, BlockPos, BlockTint, CHUNK_SIZE, ChunkPos, ChunkStorage, Face,
+    LocalIndex, RenderLayer,
 };
 use voxelith_light::ChunkLight;
 
 use crate::mesher::ChunkMesher;
 use crate::volume::Volume;
-use crate::{ChunkMeshes, ColumnTints, MeshBlock};
+use crate::{ChunkMeshes, ColumnTints, MeshBlock, PackedTint};
 
 /// Read-only chunk snapshots and a shared table indexed by runtime block ID.
 #[derive(TypedBuilder)]
@@ -71,6 +71,13 @@ impl MeshInput<'_> {
             .as_ref()
     }
 
+    /// Sample the climate color of the column that holds a chunk-local cell.
+    pub(super) fn tint(&self, tint: BlockTint, pos: BlockPos) -> PackedTint {
+        let p = pos.0.as_u8vec3();
+        self.tints
+            .packed(tint.colormap, LocalIndex::column_index(p.x, p.z))
+    }
+
     /// Share the padded volume and lighting path between terrain and isolated models.
     pub(super) fn mesher(
         &self,
@@ -97,8 +104,12 @@ impl MeshInput<'_> {
             let Some(block) = self.block(*id) else {
                 return ChunkMeshes::default();
             };
-            // Cutouts can reveal interior faces through transparent texels.
-            block.shape.is_full() && block.layer != RenderLayer::Cutout
+            // Cutouts and leaves can reveal interior faces through their gaps.
+            block.shape.is_full()
+                && !matches!(
+                    block.layer,
+                    RenderLayer::Cutout | RenderLayer::Foliage
+                )
         } else {
             false
         };

@@ -6,6 +6,7 @@ mod column;
 mod config;
 // Keep seasonal overlays separate from immutable terrain.
 mod environment;
+mod growth;
 mod region;
 // Loose items and forage keep priority over decorative ground cover.
 mod scatter;
@@ -19,10 +20,9 @@ use std::sync::{Arc, OnceLock};
 
 use cache::LruCache;
 use column::{ColumnPass, ColumnSites, ColumnTerrain, PoolFields};
-// Share the resolved whole-tree shape with the column rasterizer.
 use config::{
-    BlockLayers, GenDirection, Landform, LayerBlock, LayerGate, RockGroup,
-    RockStrata, Stratum, TreeShape, TreeSpecies, Trees, Vegetation,
+    BlockLayers, GenDirection, Growth, Landform, LayerBlock, LayerGate,
+    RockGroup, RockStrata, Stratum, TreeSpecies, Trees, Vegetation,
 };
 pub use config::{WorldGenConfig, WorldGenError};
 // Both surface extraction and server edits use the negotiated environment IDs.
@@ -30,8 +30,10 @@ pub use environment::{
     ColumnEnvironment, ColumnSurface, EnvironmentBlocks, EnvironmentModel,
 };
 use glam::{DVec3, IVec2, IVec3};
+use growth::Tree;
 use region::{RegionFields, RegionMaps, RegionPos};
 use seed::{Field2, Field3, WorldSeed};
+use trees::TreeRoot;
 use typed_builder::TypedBuilder;
 use vegetation::FlowerPatch;
 // Shared climate types are exposed by their owning crate.
@@ -52,6 +54,8 @@ pub struct Generator {
     fields: RegionFields,
     regions: LruCache<RegionPos, RegionMaps>,
     columns: LruCache<IVec2, ColumnTerrain>,
+    // A crown reaches several columns, which would each grow the tree again.
+    trees: LruCache<IVec3, Tree>,
 }
 
 /// Immutable terrain inputs shared by sampling and decoration, separate from the caches.
@@ -74,6 +78,8 @@ struct ColumnRules {
 impl Generator {
     const COLUMN_CAPACITY: usize = 2048;
     const REGION_CAPACITY: usize = 64;
+    // The edge of a wide view crosses about two thousand trees.
+    const TREE_CAPACITY: usize = 2048;
 
     /// Borrow the same seeded pack for all stages of a column pass.
     fn rules(&self) -> &ColumnRules {
@@ -102,6 +108,7 @@ impl Generator {
             .columns(LruCache::new(Self::COLUMN_CAPACITY))
             .fields(RegionFields::from(seed))
             .regions(LruCache::new(Self::REGION_CAPACITY))
+            .trees(LruCache::new(Self::TREE_CAPACITY))
             .build()
     }
 
@@ -159,6 +166,18 @@ impl Generator {
         Arc::clone(raw.sites(self, column))
     }
 
+    /// Grow a tree for the first column that it reaches.
+    fn tree(&self, root: &TreeRoot) -> Arc<Tree> {
+        self.trees
+            .get_or_build(root.pos, || Tree::new(self.species(root), root))
+    }
+
+    /// Return the species that was chosen for a root.
+    fn species(&self, root: &TreeRoot) -> &TreeSpecies {
+        let species = &self.rules.trees.species;
+        species.get(root.species).expect("cached species")
+    }
+
     /// Return chunks from bottom to top, clipping the horizontal walls per block.
     pub fn generate_column(
         &self,
@@ -187,13 +206,7 @@ impl Generator {
         std::iter::from_fn(move || {
             let root = sites.as_ref()?.roots.get(index)?;
             index += 1;
-            let tree = self
-                .rules
-                .trees
-                .species
-                .get(root.species)
-                .expect("cached species");
-            Some((BlockPos(root.pos), tree.log))
+            Some((BlockPos(root.pos), self.species(root).log))
         })
     }
 

@@ -127,7 +127,6 @@ mod tests {
         color::{ColorToComponents, ColorToPacked},
         ecs::system::RunSystemOnce,
         math::DVec3,
-        mesh::VertexAttributeValues,
     };
     use voxelith_core::TintSample;
     use voxelith_mesh::PackedTint;
@@ -228,9 +227,10 @@ mod tests {
     fn tinted_block_icons_use_colormap_default() {
         let mut session = Harness::bundled(None);
         session.0.update();
+        // The cards of leaves would cover parts of the top face.
         for code in [
-            "base:leaves-oak",
-            "base:leaves-birch",
+            "base:soil-low-grass",
+            "base:soil-medium-grass",
             "base:soil-high-grass",
         ] {
             let world = session.0.world_mut();
@@ -266,7 +266,7 @@ mod tests {
                 world.resource::<Assets<Image>>().get(&icon.image).unwrap();
             let rect = icon.rect.unwrap();
             assert_eq!(rect.size(), Vec2::splat(128.));
-            // Project each original texel center into the diamond, including cutout holes.
+            // Project each original texel center into the diamond.
             let top = Vec2::new(64., 64. - 40. * 30_f32.to_radians().cos());
             let half_width = 80. * std::f32::consts::FRAC_1_SQRT_2;
             for (x, y, pixel) in tile.enumerate_pixels() {
@@ -274,13 +274,9 @@ mod tests {
                 let v = (y as f32 + 0.5) / tile.height() as f32;
                 let delta = Vec2::new(u - v, (u + v - 1.) * 0.5) * half_width;
                 let pos = (rect.min + top + delta).as_uvec2();
-                let rgba = if pixel[3] < 128 {
-                    [0; 4]
-                } else {
-                    let src = LinearRgba::from(Srgba::from_u8_array(pixel.0));
-                    let rgb = LinearRgba::from_vec3(src.to_vec3() * color);
-                    Srgba::from(rgb).to_u8_array()
-                };
+                let src = LinearRgba::from(Srgba::from_u8_array(pixel.0));
+                let rgb = LinearRgba::from_vec3(src.to_vec3() * color);
+                let rgba = Srgba::from(rgb).to_u8_array();
                 assert_eq!(
                     atlas.pixel_bytes(pos.extend(0)).unwrap(),
                     rgba,
@@ -302,17 +298,13 @@ mod tests {
             let base = world.get::<Children>(entity).unwrap()[0];
             let handle = &world.get::<Mesh3d>(base).unwrap().0;
             let mesh = world.resource::<Assets<Mesh>>().get(handle).unwrap();
-            let VertexAttributeValues::Uint32(colors) =
-                mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap()
-            else {
-                unreachable!()
-            };
+            let colors = crate::render::Terrain::unpack(mesh).colors;
             // Soil keeps its untinted base on all faces except the grass top.
             let faces = tint.faces.map(|tinted| {
-                [u32::from(if tinted { expected } else { PackedTint::WHITE });
-                    4]
+                [if tinted { expected } else { PackedTint::WHITE }; 4]
             });
-            assert_eq!(colors.as_slice(), faces.as_flattened());
+            assert_eq!(colors.len(), 24);
+            assert_eq!(colors, faces.as_flattened(), "{code}");
         }
     }
 }

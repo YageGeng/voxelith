@@ -1,15 +1,14 @@
 {
   "code": "reed-lower",
-  "upper": "reed-upper",
   "hardness": 0.0,
   "drops": [],
   "no_item": true,
   "solid": false,
   "replaceable": true,
   "support": "below",
-  "render": "cutout",
+  "upper": "reed-upper",
   "light_opacity": 0,
-  "shape": {"cross": [2, 0, 2, 14, 16, 14]},
-  "textures": {"all": "block/reed_lower"},
+  "shape": {"plant": [2, 0, 2, 14, 16, 14]},
+  "models": ["reed-1", "reed-2"],
   "tint": {"colormap": "grass"}
 }

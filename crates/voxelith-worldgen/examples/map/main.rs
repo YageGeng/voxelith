@@ -66,14 +66,14 @@ impl<'a> Palette<'a> {
         let blocks = registry
             .iter()
             .map(|(id, def)| {
-                let kind = if trees.iter().any(|&(log, _)| log == id) {
+                let kind = if trees.iter().any(|&[log, ..]| log == id) {
                     Kind::Root
                 } else if def.fluid {
                     // Water and solid ground both stop the surface scan.
                     Kind::Surface
                 } else if !def.solid
                     || def.support.is_some()
-                    || trees.iter().any(|&(_, leaves)| leaves == id)
+                    || trees.iter().any(|[_, crown @ ..]| crown.contains(&id))
                 {
                     // Even solid cacti and loose items must reveal the bed below.
                     Kind::Cover

@@ -9,8 +9,9 @@ import bevy_pbr::render::{
 import super::lightmap::{shade, with_held_light};
 import super::super::sky::atmosphere::{dome, sky_color};
 
+// The normalized distance between two frames and the frame rate.
 @group(constants::MATERIAL_BIND_GROUP) @binding(101)
-var<uniform> animation: vec4<f32>;
+var<uniform> animation: vec2<f32>;
 
 // Keep frame counts flat so interpolation cannot round a strip down by one.
 struct TerrainVaryings {
@@ -22,12 +23,17 @@ struct TerrainVaryings {
     @location(5) color: vec4<f32>,
 }
 
-/// Restore linear RGB10 and split animation metadata from interpolated lighting.
+/// Unpack the four words written by `Terrain::mesh`.
 @vertex
-fn vertex(@builtin(instance_index) instance: u32, @location(0) position: vec3<f32>,
-          @location(2) uv: vec2<u32>, @location(3) light: vec4<u32>,
-          @location(5) tint: u32) -> TerrainVaryings {
+fn vertex(@builtin(instance_index) instance: u32, @location(0) words: vec4<u32>) -> TerrainVaryings {
     var out: TerrainVaryings;
+    let low = words & vec4(0xffffu);
+    let high = words >> vec4(16u);
+    // Chunks count steps of 1/1024 block from -8, and small models finer ones from -2.
+    let flags = high.y;
+    let small = (flags >> 15u) == 1u;
+    let steps = select(1024.0, 16384.0, small);
+    let position = vec3<f32>(vec3(low.x, high.x, low.y)) / steps - select(8.0, 2.0, small);
     let transform = mesh_functions::get_world_from_local(instance);
     out.world_position = mesh_functions::mesh_position_local_to_world(transform, vec4(position, 1.0));
     out.position = position_world_to_clip(out.world_position.xyz);
@@ -39,26 +45,16 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) position: vec3<f3
         // Reserve the nearest tenth of reverse-Z for hands, retaining their own depth order.
         out.position.z = 0.9 * out.position.w + 0.1 * out.position.z;
     }
-    // Transform the tagged diagonal's normal as a direction, so a rotating
-    // model keeps the same sprite orientation as a stationary plant.
-    var u = uv.x;
-    let plane = tint >> 30u;
-    if (plane != 0u) {
-        let normal = transform * vec4(-1.0, 0.0, select(1.0, -1.0, plane == 2u), 0.0);
-        if (dot(view.world_position.xyz - out.world_position.xyz, normal.xyz) < 0.0) {
-            // The tile occupies the middle half of its slot. Add before
-            // subtracting to exchange the edges without unsigned underflow.
-            let slot = u32(animation.z);
-            u = u + slot - 2u * (u % slot);
-        }
-    }
     // Decode exact binary atlas coordinates before interpolation.
-    out.uv = vec2<f32>(vec2(u, uv.y)) / 65536.0;
+    out.uv = vec2<f32>(vec2(low.z, high.z)) / 65536.0;
     // Restore quarter-level sums and shade percentages before interpolation.
-    out.light = vec3<f32>(light.xyz) / vec3(4.0, 4.0, 100.0);
-    out.frames = light.w;
-    let rgb = vec3(tint, tint >> 10u, tint >> 20u) & vec3(1023u);
-    out.color = vec4(vec3<f32>(rgb) / 1023.0, 1.0);
+    let light = vec3(flags & 63u, (flags >> 6u) & 63u, words.w >> 24u);
+    out.light = vec3<f32>(light) / vec3(4.0, 4.0, 100.0);
+    // A static tile is a strip of one frame.
+    out.frames = 1u << ((flags >> 12u) & 7u);
+    // The tint is stored as the square root of its linear channels.
+    let root = vec3<f32>((vec3(words.w) >> vec3(0u, 8u, 16u)) & vec3(255u)) / 255.0;
+    out.color = vec4(root * root, 1.0);
     return out;
 }
 
@@ -69,7 +65,7 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) position: vec3<f3
 @fragment
 fn fragment(in: TerrainVaryings) -> FragmentOutput {
     var uv = in.uv;
-    if (in.frames > 0u) {
+    if (in.frames > 1u) {
         let frame = u32(globals.time * animation.y) % in.frames;
         uv.y += f32(frame) * animation.x;
     }

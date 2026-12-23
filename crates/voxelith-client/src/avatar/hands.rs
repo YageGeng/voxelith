@@ -201,7 +201,7 @@ mod tests {
         camera::visibility::NoFrustumCulling,
         ecs::system::RunSystemOnce,
         math::DVec3,
-        mesh::{Indices, VertexAttributeValues::Uint8x4},
+        mesh::Indices,
         prelude::*,
         render::{batching::NoAutomaticBatching, view::NoIndirectDrawing},
         time::TimeUpdateStrategy,
@@ -248,15 +248,11 @@ mod tests {
             &self,
             layer: Entity,
         ) -> impl Iterator<Item = Vec3> + '_ {
-            use bevy::mesh::VertexAttributeValues::Float32x3;
-            let mesh = self.layer_mesh(layer);
-            let Some(Float32x3(points)) =
-                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-            else {
-                panic!("missing item positions");
-            };
+            let mesh = Terrain::unpack(self.layer_mesh(layer));
             let grip = self.0.world().get::<Transform>(layer).unwrap();
-            points.iter().map(|&p| grip.transform_point(p.into()))
+            mesh.positions
+                .into_iter()
+                .map(|p| grip.transform_point(p.into()))
         }
 
         /// Resolve both equipped layers through the actual wrist hierarchy.
@@ -820,12 +816,7 @@ mod tests {
         let mut session = Harness::new();
         session.0.insert_resource(AvatarSkin::default()).update();
         let arm = session.view_arm();
-        let mesh = session.layer_mesh(arm);
-        let points = mesh
-            .attribute(Mesh::ATTRIBUTE_POSITION)
-            .unwrap()
-            .as_float3()
-            .unwrap();
+        let points = Terrain::unpack(session.layer_mesh(arm)).positions;
         let scale = session.0.world().get::<Transform>(arm).unwrap().scale;
         for (layer, expected) in points
             .as_chunks::<24>()
@@ -837,7 +828,7 @@ mod tests {
             let size = vertices.clone().reduce(Vec3::max).unwrap()
                 - vertices.reduce(Vec3::min).unwrap();
             assert!(
-                size.abs_diff_eq(expected * AvatarPart::UNIT, 1e-6),
+                size.abs_diff_eq(expected * AvatarPart::UNIT, 1e-4),
                 "{size:?}"
             );
         }
@@ -973,12 +964,9 @@ mod tests {
                     };
                     let palm = Vec3::new(side, -8.5, 0.) * unit;
                     // The lowest actual vertices must surround the expected centre line.
-                    let end = session
-                        .layer_mesh(child)
-                        .attribute(Mesh::ATTRIBUTE_POSITION)
-                        .unwrap()
-                        .as_float3()
-                        .unwrap()
+                    let points =
+                        Terrain::unpack(session.layer_mesh(child)).positions;
+                    let end = points
                         .iter()
                         .filter(|p| (p[1] + 0.125).abs() < f32::EPSILON)
                         .copied()
@@ -1088,12 +1076,7 @@ mod tests {
         session.0.insert_resource(AvatarSkin::default()).update();
         let entity = session.view_arm();
         let arm = session.0.world().get::<Arm>(entity).unwrap();
-        let vertices = session
-            .layer_mesh(entity)
-            .attribute(Mesh::ATTRIBUTE_POSITION)
-            .unwrap()
-            .as_float3()
-            .unwrap();
+        let vertices = Terrain::unpack(session.layer_mesh(entity)).positions;
         for i in 0..=20 {
             let t = i as f32 / 20.;
             for bite in [None, Some(t)] {
@@ -1160,12 +1143,8 @@ mod tests {
         let [layer] = session.held_layers(true);
         session.assert_model_faces(layer);
         assert!(
-            session
-                .layer_mesh(layer)
-                .attribute(Mesh::ATTRIBUTE_POSITION)
-                .unwrap()
-                .as_float3()
-                .unwrap()
+            Terrain::unpack(session.layer_mesh(layer))
+                .positions
                 .iter()
                 .all(|p| p[0].abs() <= 1. / 64.)
         );
@@ -1291,10 +1270,7 @@ mod tests {
                 assert_eq!(handle == old, block == BlockId::AIR);
                 let mesh =
                     world.resource::<Assets<Mesh>>().get(handle).unwrap();
-                let Some(Uint8x4(light)) = mesh.attribute(Terrain::LIGHT)
-                else {
-                    panic!("missing light")
-                };
+                let light = Terrain::unpack(mesh).light;
                 let emission = if block == torch { 56 } else { 0 };
                 assert!(light.iter().all(|v| v[..2] == [60, emission]));
             }

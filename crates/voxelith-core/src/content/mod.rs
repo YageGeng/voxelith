@@ -1,5 +1,6 @@
 //! Strict content pack schemas, local textures and cross-pack colormaps.
 mod blocks;
+mod card;
 mod colormap;
 mod items;
 mod lang;
@@ -9,10 +10,11 @@ mod recipes;
 mod registry;
 mod variants;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use blocks::{PendingBlock, PendingPair, PendingSupport};
+pub use card::{BlockModel, ModelCard};
 pub use colormap::{BlockTint, Colormap, ColormapId, SeasonTint, TintSample};
 pub use items::{
     DropEntry, FoodCategory, FoodDef, ItemDef, ItemGrip, ItemId, ItemRegistry,
@@ -131,6 +133,21 @@ impl Content {
                     lower: block.def.code.clone(),
                     upper,
                 });
+            }
+        }
+        // Only the upper half of a tall plant may stay invisible.
+        let uppers: HashSet<&str> =
+            pairs.iter().map(|pair| pair.upper.as_str()).collect();
+        for block in &content.blocks {
+            if block.def.shape.is_plant()
+                && block.def.models.is_empty()
+                && !uppers.contains(block.def.code.as_str())
+            {
+                return Err(ContentError::invalid(
+                    &block.file,
+                    "models",
+                    "a plant needs a model unless it is an upper half",
+                ));
             }
         }
         // Register every item before resolving cross-pack drops or recipe keys.

@@ -21,11 +21,11 @@ pub use chunk::{
 };
 // Share model geometry and grip metadata without exposing the pack parser.
 pub use content::{
-    BlockAttachments, BlockDef, BlockRegistry, BlockSupport, BlockTint,
-    Colormap, ColormapId, Content, ContentError, DropEntry, FoodCategory,
-    FoodDef, Ingredient, ItemDef, ItemGrip, ItemId, ItemModel, ItemRegistry,
-    Recipe, RecipeBook, RecipeShape, RenderLayer, SeasonTint, TagId,
-    TextureRef, TintSample, ToolDef, ToolKind, Translations,
+    BlockAttachments, BlockDef, BlockModel, BlockRegistry, BlockSupport,
+    BlockTint, Colormap, ColormapId, Content, ContentError, DropEntry,
+    FoodCategory, FoodDef, Ingredient, ItemDef, ItemGrip, ItemId, ItemModel,
+    ItemRegistry, ModelCard, Recipe, RecipeBook, RecipeShape, RenderLayer,
+    SeasonTint, TagId, TextureRef, TintSample, ToolDef, ToolKind, Translations,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,

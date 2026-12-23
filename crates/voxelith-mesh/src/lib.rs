@@ -5,11 +5,13 @@ mod block;
 pub mod clouds;
 mod input;
 mod mesher;
+mod model;
 mod output;
 mod tint;
 mod volume;
 
 pub use block::{MeshBlock, MeshOverlay, UvRect};
 pub use input::MeshInput;
+pub use model::MeshModel;
 pub use output::{ChunkMeshData, ChunkMeshes};
 pub use tint::{ColumnTints, PackedTint};

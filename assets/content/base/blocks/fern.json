@@ -6,9 +6,8 @@
   "solid": false,
   "replaceable": true,
   "support": "below",
-  "render": "cutout",
   "light_opacity": 0,
-  "shape": {"cross": [2, 0, 2, 14, 16, 14]},
-  "textures": {"all": "block/fern"},
+  "shape": {"plant": [2, 0, 2, 14, 11, 14]},
+  "models": ["fern-1", "fern-2", "fern-3"],
   "tint": {"colormap": "grass"}
 }

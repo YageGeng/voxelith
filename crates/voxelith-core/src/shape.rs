@@ -42,7 +42,7 @@ impl ShapeBox {
 impl TryFrom<[u8; 6]> for ShapeBox {
     type Error = &'static str;
 
-    /// Validate cross selection bounds and ordinary box parts in the same units.
+    /// Validate plant selection bounds and ordinary box parts in the same units.
     fn try_from(
         [x0, y0, z0, x1, y1, z1]: [u8; 6],
     ) -> Result<Self, Self::Error> {
@@ -64,7 +64,7 @@ pub(crate) enum ModelKind {
 }
 
 impl ModelKind {
-    /// Report the declaring field consistently for bounds, cross and texture failures.
+    /// Report the declaring field consistently for bounds, plant and texture failures.
     pub(crate) fn field(self) -> &'static str {
         match self {
             Self::Block => "shape",
@@ -78,11 +78,11 @@ impl ModelKind {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "cube, cross with six integers, or boxes with six integers per box"
+    expecting = "cube, plant with six integers, or boxes with six integers per box"
 )]
 enum ShapeData {
     Name(String),
-    Cross { cross: [u8; 6] },
+    Plant { plant: [u8; 6] },
     Boxes { boxes: Vec<PartFile> },
 }
 
@@ -123,9 +123,13 @@ impl Default for ShapeFile {
 pub enum BlockShape {
     #[default]
     Cube,
-    /// The box controls picking independently of the two rendered planes.
-    /// Even full-cell bounds never turn a cross into a cube.
-    Cross(ShapeBox),
+    /// A plant shows only its models, while the bounds control picking.
+    /// Even full-cell bounds never turn a plant into a cube.
+    Plant {
+        bounds: ShapeBox,
+        /// Whether the plant follows the waterline of the liquid below it.
+        floating: bool,
+    },
     Boxes(ValidatedBoxes),
 }
 
@@ -137,9 +141,6 @@ pub struct ValidatedBoxes {
     covered: u8,
     no_collision: u8,
     full: bool,
-    // Only a non-solid box with a declared fluid support follows the waterline.
-    #[builder(default)]
-    pub(crate) floating: bool,
 }
 
 impl TryFrom<ShapeData> for ShapeFile {
@@ -172,12 +173,20 @@ impl ShapeFile {
             ShapeData::Name(name) => {
                 return Err(format!("unknown shape {name}"));
             },
-            ShapeData::Cross { cross } => {
-                // Crosses inherit one texture slot and never enter the occupancy grid.
-                let bounds = ShapeBox::try_from(cross)
-                    .map_err(|reason| format!("{field}.cross {reason}"))?;
+            // Items have no models of their own to show in place of the bounds.
+            ShapeData::Plant { .. } if matches!(kind, ModelKind::Item) => {
+                return Err(format!("{field}.plant is only valid for blocks"));
+            },
+            ShapeData::Plant { plant } => {
+                // Plants never enter the occupancy grid. Their support decides
+                // later whether they float.
+                let bounds = ShapeBox::try_from(plant)
+                    .map_err(|reason| format!("{field}.plant {reason}"))?;
                 return Ok(Self {
-                    shape: BlockShape::Cross(bounds),
+                    shape: BlockShape::Plant {
+                        bounds,
+                        floating: false,
+                    },
                     ..Self::default()
                 });
             },
@@ -273,8 +282,7 @@ impl BlockShape {
     /// Lower floating geometry only over liquid, keeping its normal height on ice.
     pub fn fluid_offset(&self, liquid_below: impl FnOnce() -> bool) -> f32 {
         // Avoid a neighbour lookup for the overwhelmingly common fixed shapes.
-        if matches!(self, Self::Boxes(parts) if parts.floating)
-            && liquid_below()
+        if matches!(self, Self::Plant { floating: true, .. }) && liquid_below()
         {
             Self::FLUID_SURFACE - 1.
         } else {
@@ -282,14 +290,14 @@ impl BlockShape {
         }
     }
 
-    /// Identify crossed planes independently of the size of their selection box.
-    pub const fn is_cross(&self) -> bool {
-        matches!(self, Self::Cross(_))
+    /// Identify blocks that show only their models.
+    pub const fn is_plant(&self) -> bool {
+        matches!(self, Self::Plant { .. })
     }
 
-    /// Shift crosses by up to a quarter block per axis, keeping both halves aligned.
+    /// Shift plants by up to a quarter block per axis, keeping both halves aligned.
     pub fn offset(&self, pos: BlockPos) -> DVec3 {
-        if !self.is_cross() {
+        if !self.is_plant() {
             return DVec3::ZERO;
         }
         // Preserve both signed bit patterns and omit height and world seed.
@@ -304,7 +312,7 @@ impl BlockShape {
     pub fn is_full(&self) -> bool {
         match self {
             Self::Cube => true,
-            Self::Cross(_) => false,
+            Self::Plant { .. } => false,
             Self::Boxes(parts) => parts.full,
         }
     }
@@ -312,8 +320,8 @@ impl BlockShape {
     /// Exclude decorative parts from both physics and picking, regardless of block solidity.
     pub fn collision_boxes(&self) -> impl Iterator<Item = &ShapeBox> {
         let skip = match self {
-            // Picking needs the cross box even though non-solid plants skip physics.
-            Self::Cube | Self::Cross(_) => 0,
+            // Picking needs the plant's box even though non-solid blocks skip physics.
+            Self::Cube | Self::Plant { .. } => 0,
             Self::Boxes(parts) => parts.no_collision,
         };
         self.boxes()
@@ -341,7 +349,7 @@ impl BlockShape {
         match self {
             Self::Cube => 0b11_1111,
             // Selection bounds cannot occlude a neighbouring face.
-            Self::Cross(_) => 0,
+            Self::Plant { .. } => 0,
             Self::Boxes(parts) => parts.covered,
         }
     }
@@ -350,7 +358,7 @@ impl BlockShape {
     pub fn boxes(&self) -> &[ShapeBox] {
         match self {
             Self::Cube => &[ShapeBox::FULL],
-            Self::Cross(bounds) => std::slice::from_ref(bounds),
+            Self::Plant { bounds, .. } => std::slice::from_ref(bounds),
             Self::Boxes(parts) => &parts.parts,
         }
     }
@@ -377,12 +385,12 @@ mod tests {
             r#"{"boxes":[[0,0,0,16,8.5,16]]}"#,
             r#"{"boxes":[[0,0,0,16,8]]}"#,
             r#"{"boxes":[[0,0,0,16,16,16],[8,0,0,7,16,16]]}"#,
-            // A cross has exactly one valid box and no competing shape keys.
-            r#"{"cross":[0,0,0,16,0,16]}"#,
-            r#"{"cross":[0,0,8,16,16,7]}"#,
-            r#"{"cross":[0,0,0,17,16,16]}"#,
-            r#"{"cross":[0,0,0,16,16]}"#,
-            r#"{"cross":[0,0,0,16,16,16],"boxes":[]}"#,
+            // A plant has exactly one valid box and no competing shape keys.
+            r#"{"plant":[0,0,0,16,0,16]}"#,
+            r#"{"plant":[0,0,8,16,16,7]}"#,
+            r#"{"plant":[0,0,0,17,16,16]}"#,
+            r#"{"plant":[0,0,0,16,16]}"#,
+            r#"{"plant":[0,0,0,16,16,16],"boxes":[]}"#,
             r#"[[[0,0,0,16,8,16]]]"#,
         ] {
             assert!(serde_json::from_str::<ShapeFile>(json).is_err(), "{json}");

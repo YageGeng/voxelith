@@ -1,0 +1,8 @@
+{
+  "textures": {"strip": "plant/willow_strand"},
+  "cards": [
+    {"texture": "strip", "from": [5.5, 0, 9], "to": [9, 16, 9], "uv": [13, 0, 20, 32], "pivot": [7, 8, 9], "rotate": [0, 8, 0], "tint": true, "shade": [0.88, 1]},
+    {"texture": "strip", "from": [8, 0, 9], "to": [11.5, 16, 9], "uv": [23, 0, 30, 32], "pivot": [10, 8, 9], "rotate": [0, 74, 0], "tint": true, "shade": [0.88, 1]},
+    {"texture": "strip", "from": [4.5, 0, 6], "to": [8, 16, 6], "uv": [2, 0, 9, 32], "pivot": [6, 8, 6], "rotate": [0, 138, 0], "tint": true, "shade": [0.88, 1]}
+  ]
+}

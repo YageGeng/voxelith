@@ -6,8 +6,7 @@
   "solid": false,
   "replaceable": true,
   "support": "below",
-  "render": "cutout",
   "light_opacity": 0,
-  "shape": {"cross": [2, 0, 2, 14, 13, 14]},
-  "textures": {"all": "block/dead_bush"}
+  "shape": {"plant": [2, 0, 2, 14, 13, 14]},
+  "models": ["dead-bush-1", "dead-bush-2"]
 }

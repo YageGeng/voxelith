@@ -9,7 +9,7 @@ use bevy::{
 };
 use image::{GenericImageView, Rgba, RgbaImage, imageops};
 use voxelith_core::{Content, RenderLayer};
-use voxelith_mesh::{ChunkMeshData, ChunkMeshes, ColumnTints, PackedTint};
+use voxelith_mesh::{ChunkMeshes, ColumnTints};
 
 use crate::atlas::{PackedAtlas, TileFilter};
 
@@ -136,22 +136,29 @@ struct IconCell<'a> {
 }
 
 impl IconCell<'_> {
-    /// Project the centered model from the southeast, looking down 30 degrees.
-    fn project([x, y, z]: [f32; 3]) -> Vec3 {
+    /// Turn the centered model to the southeast and look down 30 degrees.
+    ///
+    /// X points right, Y down and Z towards the viewer, all in blocks.
+    fn view([x, y, z]: [f32; 3]) -> Vec3 {
         let right = (x - z) * FRAC_1_SQRT_2;
         let near = (x + z - 1.) * FRAC_1_SQRT_2;
         let up = y - 0.5;
         let cos = 3_f32.sqrt() * 0.5;
-        let scale = IconAtlas::SIZE as f32 * 0.625;
-        let center = IconAtlas::SIZE as f32 * 0.5;
-        Vec3::new(
-            center + right * scale,
-            center + (near * 0.5 - up * cos) * scale,
-            near * cos + up * 0.5,
-        )
+        Vec3::new(right, near * 0.5 - up * cos, near * cos + up * 0.5)
     }
 
-    /// Mesh quads are parallelograms with constant tint and shade in open air.
+    /// Return the pixels per block, which shrink for models that reach out of theirs.
+    fn fit(model: &ChunkMeshes) -> f32 {
+        let reach = model
+            .0
+            .iter()
+            .flat_map(|layer| &layer.positions)
+            .map(|&corner| Self::view(corner).xy().abs().max_element())
+            .fold(0., f32::max);
+        IconAtlas::SIZE as f32 * (0.5 / reach).min(0.625)
+    }
+
+    /// Mesh quads are parallelograms with constant tint in open air.
     #[expect(
         clippy::indexing_slicing,
         reason = "the mesher emits four attributes together per face"
@@ -159,28 +166,31 @@ impl IconCell<'_> {
     fn draw(&mut self, model: &ChunkMeshes) {
         self.pixels.fill(0);
         self.depth.fill(f32::NEG_INFINITY);
+        let scale = Self::fit(model);
+        let project = |corner| {
+            let view = Self::view(corner);
+            (view.xy() * scale + IconAtlas::SIZE as f32 * 0.5).extend(view.z)
+        };
         // RenderLayer order puts depth-writing solids and frames before blends.
         for layer in RenderLayer::ALL {
             let mesh = &model[layer];
-            for (i, positions) in
+            for (i, corners) in
                 mesh.positions.as_chunks::<4>().0.iter().enumerate()
             {
-                let [a, b, c, d] = positions.map(Self::project);
+                let [a, b, c, d] = corners.map(project);
                 let basis = Mat2::from_cols((b - a).xy(), (d - a).xy());
-                let color = mesh.colors[4 * i];
-                let mut uvs = mesh.uvs.as_chunks::<4>().0[i];
-                // Projection flips screen Y. Keep the back of a crossed plane
-                // and exchange its sprite edges, but skip edge-on projections.
+                // Projection flips screen Y. Only cards show their back, and
+                // nothing shows edge-on.
                 let area = basis.determinant();
-                if area >= 0. {
-                    if area == 0. || color & ChunkMeshData::CROSS_MASK == 0 {
-                        continue;
-                    }
-                    uvs.swap(0, 1);
-                    uvs.swap(2, 3);
+                if area == 0. || (area > 0. && layer != RenderLayer::Foliage) {
+                    continue;
                 }
-                let tint: [f32; 3] = PackedTint::from(color).into();
-                let shade = f32::from(mesh.light[4 * i][2]) / 100.;
+                let uvs = mesh.uvs.as_chunks::<4>().0[i];
+                let tint: [f32; 3] = mesh.colors[4 * i].into();
+                // Cards darken towards one edge. Their middle stands for both.
+                let [foot, _, tip, _] =
+                    [0, 1, 2, 3].map(|k| f32::from(mesh.light[4 * i + k][2]));
+                let shade = (foot + tip) / 200.;
                 let light = Vec3::from(tint) * Srgba::gamma_function(shade);
                 self.quad(layer, [a, b, c, d], basis.inverse(), uvs, light);
             }
@@ -247,8 +257,14 @@ impl IconCell<'_> {
                 let [r, g, b, alpha] = rgba;
                 let dest = self.pixels.get_pixel_mut(x, y);
                 let mut opacity = match layer {
-                    RenderLayer::Cutout if alpha < 128 => continue,
-                    RenderLayer::Opaque | RenderLayer::Cutout => {
+                    RenderLayer::Cutout | RenderLayer::Foliage
+                        if alpha < 128 =>
+                    {
+                        continue;
+                    },
+                    RenderLayer::Opaque
+                    | RenderLayer::Cutout
+                    | RenderLayer::Foliage => {
                         *depth = z;
                         *dest = Rgba([
                             shades[usize::from(r)][0],
@@ -336,19 +352,19 @@ mod tests {
         assert_eq!(cells.len(), icons.rects.len());
     }
 
-    /// A block item without a sprite must show the upright back of its crossed model.
+    /// A card shows its picture from the front and the mirrored picture from behind.
     #[test]
-    fn crossed_block_icon_preserves_left_and_right() {
+    fn two_sided_cards_show_in_icons() {
         let root = tempfile::tempdir().unwrap();
         let pack = root.path().join("test");
-        fs::create_dir_all(pack.join("blocks")).unwrap();
-        fs::create_dir(pack.join("textures")).unwrap();
+        for folder in ["blocks", "models", "textures"] {
+            fs::create_dir_all(pack.join(folder)).unwrap();
+        }
         fs::write(pack.join("pack.json"), r#"{"id":"test"}"#).unwrap();
         fs::write(
             pack.join("blocks/flower.json"),
-            r#"{"code":"flower","solid":false,"render":"cutout",
-                "shape":{"cross":[2,0,2,14,16,14]},
-                "textures":{"all":"flower"}}"#,
+            r#"{"code":"flower","solid":false,
+                "shape":{"plant":[2,0,2,14,16,14]},"models":["flower"]}"#,
         )
         .unwrap();
         let left = Rgba([255, 0, 0, 255]);
@@ -356,14 +372,26 @@ mod tests {
         RgbaImage::from_fn(2, 2, |x, _| if x == 0 { left } else { right })
             .save(pack.join("textures/flower.png"))
             .unwrap();
-        let content = Content::load(root.path()).unwrap();
-        let atlas = Atlas::from(&content).pack().unwrap();
-        let icons = IconAtlas::bake(&content, &atlas).unwrap();
-        let cell = icons.cell("test:flower");
-        // The random column offset can move either edge within the crop.
-        let mut row = cell.rows().nth(64).unwrap().filter(|p| p[3] != 0);
-        assert_eq!(row.next(), Some(&left));
-        assert_eq!(row.next_back(), Some(&right));
+        // The block at the origin turns by an angle of its own. Two opposite
+        // yaws must show different sides whatever that angle is.
+        let rows = [0, 180].map(|yaw| {
+            let model = format!(
+                r#"{{"textures":{{"petal":"flower"}},"cards":[{{
+                    "texture":"petal","from":[0,0,8],"to":[16,16,8],
+                    "uv":[0,0,2,2],"pivot":[8,0,8],"rotate":[0,{yaw},0],
+                    "shade":[1,1]}}]}}"#
+            );
+            fs::write(pack.join("models/flower.json"), model).unwrap();
+            let content = Content::load(root.path()).unwrap();
+            let atlas = Atlas::from(&content).pack().unwrap();
+            let icons = IconAtlas::bake(&content, &atlas).unwrap();
+            let cell = icons.cell("test:flower");
+            let mut row = cell.rows().nth(64).unwrap().filter(|p| p[3] != 0);
+            [row.next().copied(), row.next_back().copied()]
+        });
+        let [front, back] =
+            [[left, right], [right, left]].map(|sides| sides.map(Some));
+        assert!(rows == [front, back] || rows == [back, front], "{rows:?}");
     }
 
     /// The white cube isolates view orientation, extent and sRGB face brightness.
@@ -469,12 +497,31 @@ mod tests {
         }
     }
 
-    /// Exercise the mask inside a face, away from the transparent outer margin.
+    /// Leaves reach out of their block. The icon shrinks until every card fits.
     #[test]
-    fn leaves_icon_has_holes() {
+    fn leaves_icon_shows_its_cards_inside_the_cell() {
         let leaves = BUNDLED.1.cell("base:leaves-oak");
-        assert_eq!(leaves[(35, 78)][3], 0);
-        assert_eq!(leaves[(35, 86)][3], 255);
+        let filled = |x: std::ops::Range<u32>, y: std::ops::Range<u32>| {
+            x.flat_map(|x| y.clone().map(move |y| (x, y)))
+                .filter(|&at| leaves[at][3] != 0)
+                .count()
+        };
+        // The twigs close the middle of the ball, while its silhouette is ragged.
+        assert!(filled(44..84, 44..84) > 40 * 40 * 9 / 10);
+        let cube = BUNDLED.1.cell("base:planks");
+        let solid = |cell: &RgbaImage| {
+            cell.pixels().filter(|p| p[3] != 0).count() as f32
+        };
+        assert!(solid(&leaves) < solid(&cube));
+        // Nothing is cut off at the border of the cell.
+        for edge in [
+            filled(0..1, 0..128),
+            filled(127..128, 0..128),
+            filled(0..128, 0..1),
+            filled(0..128, 127..128),
+        ] {
+            assert_eq!(edge, 0);
+        }
     }
 
     /// Read the first frame at the lowered water surface and keep its texture alpha.

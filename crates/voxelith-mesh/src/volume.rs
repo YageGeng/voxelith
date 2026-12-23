@@ -221,6 +221,12 @@ impl Volume<'_> {
         }
     }
 
+    /// Read both levels inside a cell, where no face or corner dims the full shade.
+    pub fn cell_light(&self, cell: usize) -> [u8; 3] {
+        let level = self.sample(cell).level;
+        [level.sky() * 4, level.block() * 4, 100]
+    }
+
     /// Sample the face plane in the same right/up basis as the quad vertices.
     pub fn lighting(
         &self,

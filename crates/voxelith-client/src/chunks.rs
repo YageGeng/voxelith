@@ -201,7 +201,7 @@ impl TerrainQuery<'_> {
                 .fluid_offset(|| self.fluid(BlockPos(pos.0 - IVec3::Y)));
             (pos, &def.shape, offset)
         };
-        // Clip horizontal cross offsets before applying the vertical waterline shift.
+        // Clip horizontal plant offsets before applying the vertical waterline shift.
         let shift = bevy::math::DVec3::Y * f64::from(offset);
         out.extend(shape.selection_aabbs(owner).map(|b| b.translated(shift)));
         owner
@@ -517,7 +517,7 @@ mod tests {
         );
     }
 
-    /// Adding or removing only a plant must update the cutout without changing light.
+    /// Adding or removing only a plant must update its layer without changing light.
     #[test]
     fn batch_updates_client_buried() {
         let mut mirror = Harness::vegetation();
@@ -555,7 +555,7 @@ mod tests {
             assert_eq!(table.get(&index).copied(), buried);
             let layers = world.resource::<MeshQueue>().layers(chunk);
             assert_eq!(
-                layers[RenderLayer::Cutout as usize].is_some(),
+                layers[RenderLayer::Foliage as usize].is_some(),
                 buried.is_some()
             );
             assert!(layers[RenderLayer::Opaque as usize].is_some());
@@ -574,7 +574,7 @@ mod tests {
         }
     }
 
-    /// Even rewriting the same snow must remove the buried cross from the next mesh.
+    /// Even rewriting the same snow must remove the buried plant from the next mesh.
     #[test]
     fn edit_clears_client_buried() {
         let mut mirror = Harness::vegetation();
@@ -639,7 +639,7 @@ mod tests {
         assert!(world.resource::<ClientBuried>().0[&chunk].is_empty());
         assert!(
             world.resource::<MeshQueue>().layers(chunk)
-                [RenderLayer::Cutout as usize]
+                [RenderLayer::Foliage as usize]
                 .is_none()
         );
         assert_eq!(buried.get(&pos.local()), Some(&grass));
@@ -763,30 +763,28 @@ mod tests {
             let world = mirror.0.world_mut();
             let layers = world.resource::<MeshQueue>().layers(pad.chunk());
             let (_, handle) =
-                layers[RenderLayer::Cutout as usize].as_ref().unwrap();
+                layers[RenderLayer::Foliage as usize].as_ref().unwrap();
             let mesh = world.resource::<Assets<Mesh>>().get(handle).unwrap();
-            let Some(bevy::mesh::VertexAttributeValues::Float32x3(vertices)) =
-                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-            else {
-                unreachable!()
-            };
-            let heights = || vertices.iter().map(|v| f64::from(v[1]));
-            assert_eq!(heights().reduce(f64::min), Some(bottom));
-            assert_eq!(heights().reduce(f64::max), Some(bottom + 1. / 16.));
+            // The pad lies closely above its support, inside its outline.
+            let vertices = crate::render::Terrain::unpack(mesh).positions;
+            let lowest = vertices.iter().map(|v| f64::from(v[1]));
+            let lowest = lowest.reduce(f64::min).unwrap();
+            assert!((bottom..bottom + 1. / 16.).contains(&lowest), "{lowest}");
 
             let mut state =
                 bevy::ecs::system::SystemState::<TerrainQuery<'_>>::new(world);
             let terrain = state.get(world).unwrap();
             let mut boxes = Vec::new();
             terrain.selection_boxes(pad, &mut boxes);
+            // The outline follows the shifted pad inside its own column.
             let base = pad.0.as_dvec3() + DVec3::Y * bottom;
-            assert_eq!(
-                boxes,
-                [Aabb {
-                    min: base,
-                    max: base + DVec3::new(1., 1. / 16., 1.)
-                }]
-            );
+            let shape =
+                &terrain.content.0.blocks.def(BlockId(3)).unwrap().shape;
+            let outline = shape
+                .selection_aabbs(pad)
+                .map(|bounds| bounds.translated(DVec3::Y * bottom));
+            assert!(outline.eq(boxes.iter().copied()));
+            assert_eq!(boxes[0].max.y, base.y + 1. / 16.);
             // A grazing ray visits the water cell without crossing the pad's storage cell.
             for (offset, dir, face) in [
                 (DVec3::new(-0.5, 1. / 32., 0.5), DVec3::X, Face::West),
@@ -806,7 +804,7 @@ mod tests {
 
     /// Pick the shifted grass and see the solid block through both gaps around it.
     #[test]
-    fn selection_box_follows_cross_offset() {
+    fn selection_box_follows_plant_offset() {
         let mut mirror = Harness::vegetation();
         // At this negative world column the grass moves right, exposing x = 0.2.
         let pos = BlockPos(IVec3::new(-29, 4, 5));
@@ -857,11 +855,11 @@ mod tests {
             boxes,
             [Aabb {
                 min: origin + DVec3::new(0.275, 0., 0.375),
-                max: origin + DVec3::new(1., 0.625, 1.),
+                max: origin + DVec3::new(1., 0.8125, 1.),
             }]
         );
         for (x, y, expected) in
-            [(0.5, 0.75, behind), (0.2, 0.5, behind), (0.5, 0.5, pos)]
+            [(0.5, 0.9, behind), (0.2, 0.5, behind), (0.5, 0.5, pos)]
         {
             let hit = voxelith_core::Ray {
                 origin: pos.0.as_dvec3() + DVec3::new(x, y, -1.),

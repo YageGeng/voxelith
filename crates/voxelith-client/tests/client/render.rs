@@ -11,16 +11,16 @@ fn climate_arriving_during_first_mesh_replaces_neutral_result() {
     mirror.block(pos, BlockId(2));
     mirror.0.update();
     mirror.send_climate(pos.0.xz());
-    // Wait for the published cutout to carry the corrected RGB10 value.
+    // Wait for the published cutout to carry the corrected green value.
     mirror.wait_for_terrain(|mesh| {
-        let Some(bevy::mesh::VertexAttributeValues::Uint32(colors)) =
-            mesh.attribute(Mesh::ATTRIBUTE_COLOR)
-        else {
-            return false;
-        };
-        colors
-            .first()
-            .is_some_and(|color| color & 0x3fff_ffff == 1023 << 10)
+        // The last word of a vertex holds its tint below the shade.
+        mesh.attributes().any(|(_, values)| {
+            matches!(
+                values,
+                bevy::mesh::VertexAttributeValues::Uint32x4(vertices)
+                    if vertices[0][3] & 0x00ff_ffff == 255 << 8
+            )
+        })
     });
 }
 

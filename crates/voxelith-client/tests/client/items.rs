@@ -170,14 +170,16 @@ fn dropped_item_entity_gets_mesh() {
     assert_ne!(lit.0, mesh.0);
     let assets = world.resource::<Assets<Mesh>>();
     let data = assets.get(lit).unwrap();
-    let levels = data
+    let vertices = data
         .attributes()
         .find_map(|(_, values)| match values {
-            bevy::mesh::VertexAttributeValues::Uint8x4(values) => Some(values),
+            bevy::mesh::VertexAttributeValues::Uint32x4(values) => Some(values),
             _ => None,
         })
         .unwrap();
-    assert_eq!(levels[0], [60, 52, 100, 0]);
+    // Above Z lie the sums of four sky and four block levels.
+    let light = vertices[0][1] >> 16;
+    assert_eq!([light & 63, (light >> 6) & 63], [60, 52]);
     // Removing the torch should reuse the original sky-only mesh.
     session.block(pos, voxelith_core::BlockId::AIR);
     session.0.update();

@@ -33,8 +33,6 @@ impl WorldSeed {
     pub(crate) const TREE_DENSITY: u32 = 10;
     pub(crate) const SPECIES: u32 = 11;
     pub(crate) const TREE_SEED: u32 = 12;
-    pub(crate) const TRUNK: u32 = 13;
-    pub(crate) const CROWN: u32 = 14;
     pub(crate) const TEMPERATURE: u32 = 15;
     pub(crate) const RAINFALL: u32 = 16;
     pub(crate) const FOREST: u32 = 17;
@@ -78,14 +76,6 @@ impl WorldSeed {
     pub(crate) const POOL_PATCH: u32 = 1 << 22;
     /// Use a second continuous field for the one- and two-block pool beds.
     pub(crate) const POOL_DEPTH: u32 = Self::POOL_PATCH + 1;
-
-    // Tree details use a separate range so new shapes never move existing sites.
-    pub(crate) const TREE_DIRECTION: u32 = 1 << 21;
-    pub(crate) const TREE_BEND: u32 = Self::TREE_DIRECTION + 1;
-    pub(crate) const TREE_STRAND: u32 = Self::TREE_DIRECTION + 2;
-    pub(crate) const TREE_VINE: u32 = Self::TREE_DIRECTION + 3;
-    pub(crate) const TREE_VINE_LENGTH: u32 = Self::TREE_DIRECTION + 4;
-    pub(crate) const TREE_ROOTS: u32 = Self::TREE_DIRECTION + 5;
 
     /// Draw a block ID or index in pack order, retaining the last for rounding ties.
     pub(crate) fn weighted_pick<T>(
@@ -216,8 +206,6 @@ mod tests {
             Seed::TREE_DENSITY,
             Seed::SPECIES,
             Seed::TREE_SEED,
-            Seed::TRUNK,
-            Seed::CROWN,
             Seed::TEMPERATURE,
             Seed::RAINFALL,
             Seed::FOREST,

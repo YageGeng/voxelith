@@ -442,7 +442,7 @@ impl ItemShape {
                             [-h, h, 0.],
                         ])
                         .uvs(vec![[u, t], [s, t], [s, v], [u, v]])
-                        .colors(vec![u32::from(PackedTint::WHITE); 4])
+                        .colors(vec![PackedTint::WHITE; 4])
                         .light(vec![[sky, block, 100, 0]; 4])
                         .indices(vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0])
                         .build()
@@ -454,12 +454,6 @@ impl ItemShape {
                 // so ordinary back-face culling also works for asymmetric left-hand tools.
                 for [x, _, _] in &mut data.positions {
                     *x = -*x;
-                }
-                // Reflecting X exchanges the two plant diagonals, leaving RGB10 intact.
-                for color in &mut data.colors {
-                    if *color & ChunkMeshData::CROSS_MASK != 0 {
-                        *color ^= ChunkMeshData::CROSS_MASK;
-                    }
                 }
                 for triangle in data.indices.as_chunks_mut::<3>().0 {
                     triangle.swap(1, 2);
@@ -474,10 +468,7 @@ impl ItemShape {
 mod tests {
     use super::*;
     use crate::{ClientContent, TerrainMaterial, tests::Harness};
-    use bevy::mesh::{
-        Indices,
-        VertexAttributeValues::{Float32x3, Uint8x4, Uint16x2, Uint32},
-    };
+    use bevy::mesh::Indices;
     use voxelith_core::{BlockId, ChunkPos, ItemStack};
     use voxelith_protocol::{BlockChanged, TerrainEvent};
 
@@ -516,16 +507,11 @@ mod tests {
 
         /// Opposite windings of one flat sprite cannot supply three independent face axes.
         pub(crate) fn assert_model_faces(&self, layer: Entity) {
-            let mesh = self.layer_mesh(layer);
-            let points = mesh
-                .attribute(Mesh::ATTRIBUTE_POSITION)
-                .unwrap()
-                .as_float3()
-                .unwrap();
+            let mesh = Terrain::unpack(self.layer_mesh(layer));
             let mut axes = Vec3::ZERO;
-            let indices = mesh.indices().unwrap().iter().collect::<Vec<_>>();
-            for &[a, b, c] in indices.as_chunks::<3>().0 {
-                let [a, b, c] = [a, b, c].map(|i| Vec3::from(points[i]));
+            for corners in mesh.indices.as_chunks::<3>().0 {
+                let [a, b, c] =
+                    corners.map(|i| Vec3::from(mesh.positions[i as usize]));
                 axes = axes.max((b - a).cross(c - a).normalize().abs());
             }
             assert!(axes.abs_diff_eq(Vec3::ONE, 1e-5), "{axes:?}");
@@ -546,15 +532,8 @@ mod tests {
             ("base:mushroom-bolete", [-5., -8., -5.], [5., 1., 5.]),
         ] {
             let (_, [layer]) = session.spawn_drop(code);
-            let points = session
-                .layer_mesh(layer)
-                .attribute(Mesh::ATTRIBUTE_POSITION)
-                .unwrap()
-                .as_float3()
-                .unwrap()
-                .iter()
-                .copied()
-                .map(Vec3::from_array);
+            let mesh = Terrain::unpack(session.layer_mesh(layer));
+            let points = mesh.positions.iter().copied().map(Vec3::from_array);
             assert_eq!(
                 points.clone().reduce(Vec3::min),
                 Some(Vec3::from(min) / 64.),
@@ -579,12 +558,7 @@ mod tests {
             let handle =
                 world.get::<MeshMaterial3d<TerrainMaterial>>(layer).unwrap();
             let mode = materials.get(handle).unwrap().base.alpha_mode;
-            let vertices = session
-                .layer_mesh(layer)
-                .attribute(Mesh::ATTRIBUTE_POSITION)
-                .unwrap()
-                .as_float3()
-                .unwrap();
+            let vertices = Terrain::unpack(session.layer_mesh(layer)).positions;
             assert_eq!(vertices.len(), 24);
             // The mesher offsets the frame slightly beyond the pane on every face.
             let frame = vertices
@@ -645,13 +619,12 @@ mod tests {
         let world = session.0.world();
         assert_eq!(world.get::<Children>(drop).unwrap()[..], layers);
         let expected =
-            [100, 50, 80, 80, 60, 60].map(|shade| [[60, 52, shade, 0]; 4]);
-        let light = Uint8x4(expected.as_flattened().to_vec());
+            [100, 50, 80, 80, 60, 60].map(|shade| [[60, 52, shade, 1]; 4]);
         for (&layer, old) in layers.iter().zip(&original) {
             assert_ne!(world.get::<Mesh3d>(layer).unwrap(), old);
             assert_eq!(
-                session.layer_mesh(layer).attribute(Terrain::LIGHT).unwrap(),
-                &light
+                Terrain::unpack(session.layer_mesh(layer)).light,
+                expected.as_flattened()
             );
         }
         assert_eq!(ticks(world), stable, "relighting rewrote a layer");
@@ -682,17 +655,16 @@ mod tests {
         );
     }
 
-    /// Reflecting a crossed model swaps its diagonals while preserving RGB10.
+    /// A mirrored cactus keeps the front of its faces and the place of its spines.
     #[test]
-    fn left_hand_swaps_crossed_plane_tags() {
+    fn left_hand_mirrors_cards_and_faces() {
         let Harness(app, _peer) = Harness::bundled(None);
         let world = app.world();
         let blocks = &world.resource::<ClientContent>().0.blocks;
         let tables =
             world.resource::<crate::ClientAssets>().atlas.tables(blocks);
-        // Standalone packs can use the same crossed shape for a held model.
         let model = ChunkMeshes::of_block(
-            blocks.id("base:flower-poppy").unwrap(),
+            blocks.id("base:cactus").unwrap(),
             &tables.blocks,
             &ColumnTints::default(),
         );
@@ -702,18 +674,25 @@ mod tests {
             anchor: Vec3::ZERO,
         };
         let mut meshes = Assets::default();
-        for (side, marks) in [(Side::Right, [1, 2]), (Side::Left, [2, 1])] {
-            let layers = shape.meshes(0, side, &mut meshes);
-            let handle = layers[RenderLayer::Cutout as usize].as_ref().unwrap();
-            let mesh = meshes.get(handle).unwrap();
-            let Uint32(colors) = mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap()
-            else {
-                panic!("expected packed plant colors");
-            };
-            assert_eq!(colors.len(), 8);
-            for (plane, mark) in colors.as_chunks::<4>().0.iter().zip(marks) {
-                assert_eq!(plane.map(|word| word >> 30), [mark; 4]);
-                assert_eq!(plane.map(PackedTint::from), [PackedTint::WHITE; 4]);
+        for layer in [RenderLayer::Opaque, RenderLayer::Foliage] {
+            // Collect the triangles of both hands with their facing directions.
+            let [right, left] = [Side::Right, Side::Left].map(|side| {
+                let layers = shape.meshes(0, side, &mut meshes);
+                let handle = layers[layer as usize].as_ref().unwrap();
+                let mesh = Terrain::unpack(meshes.get(handle).unwrap());
+                let triangles = mesh.indices.as_chunks::<3>().0.iter();
+                let faces = triangles.map(|corners| {
+                    let [a, b, c] =
+                        corners.map(|i| Vec3::from(mesh.positions[i as usize]));
+                    ((a + b + c) / 3., (b - a).cross(c - a))
+                });
+                faces.collect::<Vec<_>>()
+            });
+            assert_eq!(right.len(), left.len());
+            let mirror = Vec3::new(-1., 1., 1.);
+            for ((at, normal), (other, turned)) in right.iter().zip(&left) {
+                assert!((at * mirror).abs_diff_eq(*other, 1e-3));
+                assert!((normal * mirror).abs_diff_eq(*turned, 1e-4));
             }
         }
     }
@@ -738,35 +717,15 @@ mod tests {
         let ([u, v], [s, t]) = (uv.min, uv.max);
         let mesh = session.layer_mesh(layer);
         let h = 0.125;
-        let white = u32::from(PackedTint::WHITE);
+        // Compare what the shader decodes with the CPU atlas.
+        let sprite = Terrain::unpack(mesh);
         assert_eq!(
-            mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap(),
-            &Float32x3(vec![
-                [-h, -h, 0.],
-                [h, -h, 0.],
-                [h, h, 0.],
-                [-h, h, 0.]
-            ])
+            sprite.positions,
+            [[-h, -h, 0.], [h, -h, 0.], [h, h, 0.], [-h, h, 0.]]
         );
-        // Compare the shader's decoded sprite corners with the CPU atlas.
-        let Uint16x2(uvs) = mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap()
-        else {
-            panic!("expected packed sprite UVs");
-        };
-        assert_eq!(
-            uvs.iter()
-                .map(|uv| uv.map(|v| f32::from(v) / 65_536.))
-                .collect::<Vec<_>>(),
-            [[u, t], [s, t], [s, v], [u, v]]
-        );
-        assert_eq!(
-            mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap(),
-            &Uint32(vec![white; 4])
-        );
-        assert_eq!(
-            mesh.attribute(Terrain::LIGHT).unwrap(),
-            &Uint8x4(vec![[60, 0, 100, 0]; 4])
-        );
+        assert_eq!(sprite.uvs, [[u, t], [s, t], [s, v], [u, v]]);
+        assert_eq!(sprite.colors, [PackedTint::WHITE; 4]);
+        assert_eq!(sprite.light, [[60, 0, 100, 1]; 4]);
         assert_eq!(
             mesh.indices().unwrap(),
             &Indices::U16(vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0])
@@ -778,11 +737,7 @@ mod tests {
     fn water_drop_keeps_animation_frames() {
         let mut session = Harness::bundled(None);
         let (_, [layer]) = session.spawn_drop("base:water-fresh");
-        let Uint8x4(light) =
-            session.layer_mesh(layer).attribute(Terrain::LIGHT).unwrap()
-        else {
-            unreachable!()
-        };
+        let light = Terrain::unpack(session.layer_mesh(layer)).light;
         assert_eq!(light.len(), 24);
         assert!(light.iter().all(|v| v[3] == 32));
     }
@@ -824,7 +779,7 @@ mod tests {
         let ([u, v], [s, t]) = (face.min, face.max);
         assert_eq!(planks_mesh.face_count(), 6);
         assert_eq!(planks_mesh.uvs, [[u, t], [s, t], [s, v], [u, v]].repeat(6));
-        assert_eq!(planks_mesh.colors, [u32::from(PackedTint::WHITE); 24]);
+        assert_eq!(planks_mesh.colors, [PackedTint::WHITE; 24]);
     }
 
     /// A late removal must not hide the replacement replica at the same block.

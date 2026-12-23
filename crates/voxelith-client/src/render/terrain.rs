@@ -8,6 +8,7 @@ use bevy::{
     asset::{AssetPath, RenderAssetUsages, embedded_path},
     camera::visibility::NoFrustumCulling,
     ecs::system::EntityCommands,
+    math::Vec3A,
     mesh::{
         Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef,
         VertexAttributeValues,
@@ -24,6 +25,7 @@ use bevy::{
     },
     render::storage::ShaderBuffer,
     shader::ShaderRef,
+    shape::Aabb3d,
 };
 use typed_builder::TypedBuilder;
 use voxelith_core::{ChunkPos, RenderLayer, TextureRef};
@@ -41,10 +43,9 @@ pub struct TerrainLight {
     // A stable shared binding avoids re-specializing every mesh on flicker ticks.
     #[storage(100, read_only)]
     lightmap: Handle<ShaderBuffer>,
-    // X is the normalized frame stride, Y the frame rate and Z the padded
-    // slot width in UV steps for orienting two-sided sprites.
+    // The normalized distance between two frames and the frame rate.
     #[uniform(101)]
-    animation: Vec4,
+    animation: Vec2,
     // Match the dome binding so both shaders can import the same storage declaration.
     #[storage(102, read_only)]
     atmosphere: Handle<ShaderBuffer>,
@@ -117,13 +118,19 @@ impl Terrain {
     // exceed the farthest visible terrain distance (~820 blocks at 16 chunks).
     const GLASS_SORT_BIAS: f32 = 1000.;
 
-    pub(crate) const LIGHT: MeshVertexAttribute = MeshVertexAttribute::new(
-        "TerrainLight",
+    /// Everything about a vertex, which the shader unpacks and `mesh` describes.
+    pub(crate) const VERTEX: MeshVertexAttribute = MeshVertexAttribute::new(
+        "TerrainVertex",
         0x564f584c,
-        VertexFormat::Uint8x4,
+        VertexFormat::Uint32x4,
     );
+    // Steps per block and the origin below zero, repeated in the shader. Chunks
+    // span -8 to 56 blocks, because cards reach out of them. Items, hands and
+    // travellers lie within two blocks and need finer steps for close layers.
+    const CHUNK_STEPS: (f32, f32) = (1024., 8.);
+    const MODEL_STEPS: (f32, f32) = (16_384., 2.);
 
-    /// Upload both sheets and resolve each layer's frame stride and sprite width.
+    /// Upload both sheets and resolve each layer's frame stride.
     pub fn install(app: &mut App, atlas: PackedAtlas) -> AtlasLayout {
         let PackedAtlas {
             terrain,
@@ -165,11 +172,9 @@ impl Terrain {
                     .lightmap(lightmap.clone())
                     .atmosphere(atmosphere.clone())
                     .held_light(held_light.clone())
-                    .animation(Vec4::new(
+                    .animation(Vec2::new(
                         layout.stride(layer),
                         TextureRef::FRAME_SECONDS.recip(),
-                        layout.slot_width(layer),
-                        0.,
                     ))
                     .build(),
             })
@@ -267,6 +272,8 @@ impl Terrain {
         let (alpha_mode, double_sided, depth_bias) = match layer {
             RenderLayer::Opaque => (AlphaMode::Opaque, false, 0.),
             RenderLayer::Cutout => (AlphaMode::Mask(0.5), false, 0.),
+            // Cards have no back of their own, so culling would hide them.
+            RenderLayer::Foliage => (AlphaMode::Mask(0.5), true, 0.),
             RenderLayer::Translucent => {
                 (AlphaMode::Multiply, false, Self::GLASS_SORT_BIAS)
             },
@@ -352,57 +359,76 @@ impl Terrain {
                 depth.depth_compare = Some(CompareFunction::Greater);
             }
         }
-        descriptor.vertex.buffers = vec![layout.0.get_layout(&[
-            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
-            Mesh::ATTRIBUTE_UV_0.at_shader_location(2),
-            Self::LIGHT.at_shader_location(3),
-            Mesh::ATTRIBUTE_COLOR.at_shader_location(5),
-        ])?];
+        descriptor.vertex.buffers =
+            vec![layout.0.get_layout(&[Self::VERTEX.at_shader_location(0)])?];
         Ok(())
     }
 
-    /// Pack terrain, item and skin buffers for the shared vertex shader.
+    /// Pack terrain, item and skin buffers into four words per vertex.
+    ///
+    /// They hold two halves each: X and Y, Z and the light with the animation, U
+    /// and V. The last word is the tint below the shade.
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "positions stay above the origin and all other values are nonnegative"
+    )]
     pub(crate) fn mesh(data: ChunkMeshData) -> Mesh {
-        // Atlas corners lie on exact 1/65536 steps. The saturating cast maps
-        // the skin's outer edge at 1.0 to the last step inside the texture.
-        #[expect(
-            clippy::cast_sign_loss,
-            reason = "atlas and skin coordinates are nonnegative"
-        )]
-        let uvs = data
-            .uvs
-            .into_iter()
-            .map(|uv| uv.map(|value| (value * AtlasLayout::UV_STEPS) as u16))
+        // The engine cannot read bounds from packed positions.
+        let corners =
+            || data.positions.iter().map(|&corner| Vec3A::from(corner));
+        let bounds = corners()
+            .reduce(Vec3A::min)
+            .zip(corners().reduce(Vec3A::max))
+            .map(|(min, max)| Aabb3d { min, max });
+        let small = bounds
+            .is_none_or(|b| b.min.abs().max(b.max.abs()).max_element() < 2.);
+        let (steps, origin) = if small {
+            Self::MODEL_STEPS
+        } else {
+            Self::CHUNK_STEPS
+        };
+        let halves =
+            |low: u16, high: u16| u32::from(low) | u32::from(high) << 16;
+        let vertices: Vec<_> = data
+            .positions
+            .iter()
+            .zip(&data.uvs)
+            .zip(&data.colors)
+            .zip(&data.light)
+            .map(|(((position, uv), tint), &[sky, block, shade, frames])| {
+                // Adding half a step rounds to the nearest one. The casts saturate.
+                let [x, y, z] =
+                    position.map(|axis| ((axis + origin) * steps + 0.5) as u16);
+                // Atlas corners lie on whole steps, and the outer edge of the
+                // skin at 1.0 becomes the last step inside the texture.
+                let [u, v] =
+                    uv.map(|value| (value * AtlasLayout::UV_STEPS) as u16);
+                // Six bits hold a sum of four light levels. Strips have a power
+                // of two of frames, and a static tile counts as one frame.
+                let flags = u16::from(sky)
+                    | u16::from(block) << 6
+                    | (frames.max(1).ilog2() as u16) << 12
+                    | u16::from(small) << 15;
+                [
+                    halves(x, y),
+                    halves(z, flags),
+                    halves(u, v),
+                    tint.shaded(shade),
+                ]
+            })
             .collect();
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::RENDER_WORLD,
         )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, data.positions)
-        // Keep UV0's semantic while bypassing normalized conversion by the GPU.
         .with_inserted_attribute(
-            MeshVertexAttribute {
-                format: VertexFormat::Uint16x2,
-                ..Mesh::ATTRIBUTE_UV_0
-            },
-            VertexAttributeValues::Uint16x2(uvs),
-        )
-        // Preserve all four bytes without normalized conversion or float expansion.
-        .with_inserted_attribute(
-            Self::LIGHT,
-            VertexAttributeValues::Uint8x4(data.light),
-        )
-        // Keep Bevy's color semantic and location while supplying linear RGB10 words.
-        .with_inserted_attribute(
-            MeshVertexAttribute {
-                format: VertexFormat::Uint32,
-                ..Mesh::ATTRIBUTE_COLOR
-            },
-            data.colors,
+            Self::VERTEX,
+            VertexAttributeValues::Uint32x4(vertices),
         )
         .with_inserted_indices(Indices::U32(data.indices));
         // Bevy keeps 32-bit indices for layers with more than 65,535 vertices.
         mesh.compress_indices();
+        mesh.final_aabb = bounds;
         mesh
     }
 }
@@ -411,12 +437,43 @@ impl Terrain {
 mod tests {
     use super::*;
     use crate::{atlas::Atlas, tests::Harness};
-    use bevy::mesh::VertexAttributeValues::Uint16x2;
+    use bevy::mesh::VertexAttributeValues::Uint32x4;
     use std::path::Path;
     use voxelith_core::{BlockRegistry, Content};
-    use voxelith_mesh::{ChunkMeshes, ColumnTints};
+    use voxelith_mesh::{ChunkMeshes, ColumnTints, PackedTint};
 
     impl Terrain {
+        /// Read packed vertices back in the way of the vertex shader.
+        pub(crate) fn unpack(mesh: &Mesh) -> ChunkMeshData {
+            let Some(Uint32x4(vertices)) = mesh.attribute(Self::VERTEX) else {
+                panic!("terrain vertices have a format of their own");
+            };
+            let mut data = ChunkMeshData::default();
+            for words in vertices {
+                let [[x, y], [z, flags], [u, v], _] =
+                    words.map(|word| [word & 0xffff, word >> 16]);
+                let (steps, origin) = if flags >> 15 == 1 {
+                    (16_384., 2.)
+                } else {
+                    (1024., 8.)
+                };
+                data.positions
+                    .push([x, y, z].map(|axis| axis as f32 / steps - origin));
+                data.uvs.push([u, v].map(|axis| axis as f32 / 65_536.));
+                let [.., tint] = words;
+                let root = |shift: u32| ((tint >> shift) & 255) as f32 / 255.;
+                data.colors
+                    .push([0, 8, 16].map(|shift| root(shift).powi(2)).into());
+                let [sky, block] =
+                    [flags & 63, (flags >> 6) & 63].map(|sum| sum as u8);
+                let frames = 1 << ((flags >> 12) & 7);
+                data.light.push([sky, block, (tint >> 24) as u8, frames]);
+            }
+            let indices = mesh.indices().expect("indexed terrain").iter();
+            data.indices.extend(indices.map(|index| index as u32));
+            data
+        }
+
         /// Verify every material uses the same buffer and inspect its uploaded contents.
         pub(crate) fn table(world: &World) -> [Vec4; 256] {
             let materials = world.resource::<Assets<TerrainMaterial>>();
@@ -438,31 +495,59 @@ mod tests {
         }
     }
 
-    /// Every bundled face and part must reach the shader without rounding a UV.
+    /// Every bundled block and item must survive packing, including all frames of water.
     #[test]
-    fn bundled_block_and_item_uvs_round_trip_exactly() {
+    fn packed_vertices_round_trip() {
         let content =
             Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
         let layout = Atlas::from(&content).pack().unwrap().layout;
         let tables = layout.tables(&content.blocks);
         let tints = ColumnTints::neutral(content.blocks.colormaps());
-        let check = |code: &str, meshes: ChunkMeshes| {
-            for (layer, data) in RenderLayer::ALL.into_iter().zip(meshes.0) {
+        let near = |a: &[f32], b: &[f32], error: f32| {
+            a.iter().zip(b).all(|(a, b)| (a - b).abs() <= error)
+        };
+        let mut animated = 0;
+        let mut check = |code: &str, meshes: ChunkMeshes| {
+            for data in meshes.0 {
                 if data.indices.is_empty() {
                     continue;
                 }
-                let expected = data.uvs.clone();
-                let mesh = Terrain::mesh(data);
-                let Some(Uint16x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
-                else {
-                    panic!("{code} {layer:?} must supply Uint16x2 UVs");
-                };
-                assert_eq!(uvs.len(), expected.len(), "{code} {layer:?}");
-                for (uv, original) in uvs.iter().zip(expected) {
-                    assert_eq!(
-                        uv.map(|value| f32::from(value) / 65_536.),
-                        original,
-                        "{code} {layer:?}"
+                let copy = ChunkMeshData::builder()
+                    .positions(data.positions.clone())
+                    .uvs(data.uvs.clone())
+                    .colors(data.colors.clone())
+                    .light(data.light.clone())
+                    .indices(data.indices.clone())
+                    .build();
+                let mesh = Terrain::mesh(copy);
+                let packed = Terrain::unpack(&mesh);
+                // Half a step of 1/1024 block is far below a screen pixel.
+                assert!(
+                    near(
+                        packed.positions.as_flattened(),
+                        data.positions.as_flattened(),
+                        1. / 2048. + 1e-6
+                    ),
+                    "{code}"
+                );
+                // Atlas corners lie on whole steps.
+                assert_eq!(packed.uvs, data.uvs, "{code}");
+                assert_eq!(packed.indices, data.indices, "{code}");
+                for (a, b) in packed.light.iter().zip(&data.light) {
+                    assert_eq!(a[..3], b[..3], "{code}");
+                    assert_eq!(a[3], b[3].max(1), "{code}");
+                    animated += usize::from(a[3] == 32);
+                }
+                // Neutral tints hold no frost, which the vertices replace.
+                assert_eq!(packed.colors, data.colors, "{code}");
+                // Culling must see every corner of the unpacked geometry.
+                let bounds = mesh.final_aabb.unwrap();
+                for corner in &data.positions {
+                    let corner = Vec3A::from(*corner);
+                    assert!(
+                        corner.cmpge(bounds.min).all()
+                            && corner.cmple(bounds.max).all(),
+                        "{code}"
                     );
                 }
             }
@@ -479,41 +564,7 @@ mod tests {
                 check(&item.code, mesh);
             }
         }
-    }
-
-    /// Each material's horizontal slot step must exchange both edges exactly.
-    #[test]
-    fn material_slot_width_swaps_sprite_edges() {
-        let Harness(app, _peer) = Harness::bundled(None);
-        let world = app.world();
-        let terrain = world.resource::<Terrain>();
-        let materials = world.resource::<Assets<TerrainMaterial>>();
-        let atlas = &world.resource::<crate::ClientAssets>().atlas;
-        let tables =
-            atlas.tables(&world.resource::<crate::ClientContent>().0.blocks);
-        for (layer, handle) in
-            RenderLayer::ALL.into_iter().zip(&terrain.materials)
-        {
-            let animation = materials.get(handle).unwrap().extension.animation;
-            let slot = animation.as_uvec4().z;
-            assert_ne!(slot, 0, "{layer:?}");
-            // Use whole tiles before the mesher crops any partial boxes.
-            let mut tiles = tables
-                .blocks
-                .iter()
-                .flatten()
-                .filter(|block| block.layer == layer)
-                .flat_map(|block| block.uvs)
-                .peekable();
-            assert!(tiles.peek().is_some(), "{layer:?}");
-            for tile in tiles {
-                let edges = Vec2::new(tile.min[0], tile.max[0]) * 65_536.;
-                let [left, right] = edges.as_uvec2().to_array();
-                let mirror = |u: u32| u + slot - 2 * (u % slot);
-                assert_eq!(mirror(left), right, "{layer:?} {tile:?}");
-                assert_eq!(mirror(right), left, "{layer:?} {tile:?}");
-            }
-        }
+        assert!(animated > 0, "water keeps its 32 frames");
     }
 
     /// The packed layout preserves whole skin texels and saturates the outer edge.
@@ -522,7 +573,7 @@ mod tests {
         let data = ChunkMeshData::builder()
             .positions(vec![[0.; 3]; 3])
             .uvs(vec![[0., 1.], [1., 0.], [1. / 128., 127. / 128.]])
-            .colors(vec![0; 3])
+            .colors(vec![PackedTint::WHITE; 3])
             .light(vec![[0; 4]; 3])
             .indices(vec![0, 1, 2])
             .build();
@@ -537,12 +588,11 @@ mod tests {
         )
         .unwrap();
         let buffer = &descriptor.vertex.buffers[0];
-        assert_eq!(buffer.array_stride, 24);
-        let uv = buffer.attributes.iter().find(|a| a.shader_location == 2);
-        assert_eq!(uv.unwrap().format, VertexFormat::Uint16x2);
+        assert_eq!(buffer.array_stride, 16);
+        let last = 65_535. / 65_536.;
         assert_eq!(
-            mesh.attribute(Mesh::ATTRIBUTE_UV_0),
-            Some(&Uint16x2(vec![[0, 65535], [65535, 0], [512, 65024]]))
+            Terrain::unpack(&mesh).uvs,
+            [[0., last], [last, 0.], [1. / 128., 127. / 128.]]
         );
     }
 
@@ -554,7 +604,7 @@ mod tests {
             let data = ChunkMeshData::builder()
                 .positions(vec![[0.; 3]; count])
                 .uvs(vec![[0.; 2]; count])
-                .colors(vec![0; count])
+                .colors(vec![PackedTint::WHITE; count])
                 .light(vec![[0; 4]; count])
                 .indices(vec![0, 1, last])
                 .build();
@@ -676,6 +726,7 @@ mod tests {
         for (layer, mode, double_sided, bias) in [
             (RenderLayer::Opaque, AlphaMode::Opaque, false, 0.),
             (RenderLayer::Cutout, AlphaMode::Mask(0.5), false, 0.),
+            (RenderLayer::Foliage, AlphaMode::Mask(0.5), true, 0.),
             (
                 RenderLayer::Translucent,
                 AlphaMode::Multiply,

@@ -12,7 +12,7 @@ use bevy::{
 };
 use image::{Rgba, RgbaImage};
 use voxelith_core::{BlockRegistry, Content, RenderLayer, TextureRef};
-use voxelith_mesh::{MeshBlock, MeshOverlay, UvRect};
+use voxelith_mesh::{MeshBlock, UvRect};
 
 /// Water and glass share one atlas, while opaque and cutout tiles use the other.
 #[derive(Default)]
@@ -76,7 +76,7 @@ impl From<&Content> for Atlas {
                 atlas.terrain.include(
                     &model.textures,
                     &model.part_textures,
-                    model.shape.is_cross(),
+                    false,
                 );
             }
         }
@@ -95,14 +95,22 @@ impl From<&BlockRegistry> for Atlas {
                 &mut atlas.terrain
             };
             // Collect both kinds of geometry before resolving UVs for a session.
-            sources.include(
-                &def.textures,
-                &def.part_textures,
-                def.render == RenderLayer::Cutout,
-            );
-            // Overlays always use the cutout atlas, including frames on glass.
-            if let Some(o) = &def.overlay {
-                atlas.terrain.0.entry(o.texture.clone()).or_default().cutout =
+            // Plants have no textures besides those of their models.
+            if !def.shape.is_plant() {
+                sources.include(
+                    &def.textures,
+                    &def.part_textures,
+                    def.render == RenderLayer::Cutout,
+                );
+            }
+            // Overlays and cards always use the cutout atlas, including frames
+            // on glass.
+            let cards = def.models.iter().flat_map(|model| &model.0);
+            let cutouts = cards
+                .map(|card| &card.texture)
+                .chain(def.overlay.as_ref().map(|overlay| &overlay.texture));
+            for texture in cutouts {
+                atlas.terrain.0.entry(texture.clone()).or_default().cutout =
                     true;
             }
         }
@@ -418,23 +426,23 @@ impl TileGrid {
 }
 
 impl AtlasLayout {
-    /// Both vertex coordinates and slot widths use the same binary UV grid.
+    /// Texture coordinates are stored in whole steps of this binary grid.
     pub(crate) const UV_STEPS: f32 = 65_536.;
 
-    /// Resolve both standalone sprites and block faces against the same padded slots.
+    /// Find a sprite or an item texture, which share the sheet of the opaque blocks.
     pub(crate) fn uv(&self, path: &Path) -> UvRect {
-        self.terrain
-            .rect(self.terrain.tiles.get(path).expect("local texture").index)
+        self.tile(RenderLayer::Opaque, path)
+    }
+
+    /// Find a texture on the sheet that a layer samples.
+    fn tile(&self, layer: RenderLayer, path: &Path) -> UvRect {
+        let sheet = self.sheet(layer);
+        sheet.rect(sheet.tiles.get(path).expect("registered texture").index)
     }
 
     /// Convert a padded slot into a normalized V offset for this material.
     pub(crate) fn stride(&self, layer: RenderLayer) -> f32 {
         1. / self.sheet(layer).grid.rows as f32
-    }
-
-    /// Give the vertex shader the full padded slot width in integer UV steps.
-    pub(crate) fn slot_width(&self, layer: RenderLayer) -> f32 {
-        Self::UV_STEPS / self.sheet(layer).grid.columns as f32
     }
 
     /// Keep glass filters and water on one sheet despite their distinct materials.
@@ -452,22 +460,9 @@ impl AtlasLayout {
         let mut blocks = Vec::with_capacity(registry.len());
         blocks.push(None);
         for (_, def) in registry.iter().skip(1) {
-            // Frames always use cutout slots, even when their panes use the other sheet.
-            let overlay = def.overlay.as_ref().map(|o| MeshOverlay {
-                faces: o.faces,
-                uv: self.uv(&o.texture),
-                tint: o.tint,
-            });
-            // Resolve animation per reference, so a single-frame strip can also be static.
-            let sheet = self.sheet(def.render);
-            let resolve = |texture: &TextureRef| {
-                let slot = sheet
-                    .tiles
-                    .get(texture.path())
-                    .expect("registered texture");
-                (sheet.rect(slot.index), texture.frames())
-            };
-            blocks.push(Some(MeshBlock::new(def, overlay, resolve)));
+            blocks.push(Some(MeshBlock::new(def, |layer, path| {
+                self.tile(layer, path)
+            })));
         }
         BlockTables { blocks }
     }

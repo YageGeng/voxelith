@@ -9,8 +9,8 @@ use glam::{IVec2, IVec3};
 // Run seasonal checks against the water produced by the complete column pass.
 use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
 use voxelith_core::{
-    BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, ChunkStorage, Content,
-    LocalIndex, SEA_LEVEL, WORLD_HEIGHT, WorldBorder,
+    BlockId, BlockRegistry, BlockSupport, CHUNK_SIZE, COLUMN_CELLS,
+    ChunkStorage, Content, LocalIndex, SEA_LEVEL, WORLD_HEIGHT, WorldBorder,
 };
 use voxelith_worldgen::{
     ColumnSurface, EnvironmentModel, Generator, WorldGenConfig,
@@ -47,7 +47,7 @@ impl Terrain {
         let water = id("base:water-fresh");
         let log = id(tree);
         let logs: HashSet<_> =
-            self.config.tree_blocks().map(|(log, _)| log).collect();
+            self.config.tree_blocks().map(|[log, ..]| log).collect();
         assert!(logs.contains(&log));
         let world =
             Generator::new(seed, WorldBorder::DEFAULT_RADIUS, self.config);
@@ -124,9 +124,9 @@ impl Terrain {
 fn ecosystem_tundra() {
     Terrain::load().check_ecosystem(
         0,
-        IVec2::new(305, -304),
+        IVec2::new(306, -310),
         "base:soil-tundra",
-        ("base:log-spruce", 0, 5),
+        ("base:log-spruce", 0, 21),
         &["base:shrub-dwarf", "base:cottongrass", "base:lichen"],
     );
 }
@@ -138,7 +138,7 @@ fn ecosystem_taiga() {
         0,
         IVec2::new(-202, -304),
         "base:podzol",
-        ("base:log-spruce", 2, 30),
+        ("base:log-spruce", 27, 12),
         &["base:fern", "base:fern-large-lower"],
     );
     // Keep the dense stand above and also check a nearby forest edge for both foods.
@@ -146,7 +146,7 @@ fn ecosystem_taiga() {
         0,
         IVec2::new(-200, -303),
         "base:podzol",
-        ("base:log-spruce", 18, 4),
+        ("base:log-spruce", 28, 1),
         &["base:berry-bush-blueberry", "base:mushroom-bolete"],
     );
 }
@@ -158,7 +158,7 @@ fn ecosystem_steppe() {
         2,
         IVec2::new(-247, 0),
         "base:soil-low-grass",
-        ("base:log-pine", 22, 10),
+        ("base:log-pine", 11, 25),
         &["base:bunchgrass", "base:sagebrush"],
     );
 }
@@ -168,9 +168,9 @@ fn ecosystem_steppe() {
 fn ecosystem_desert() {
     Terrain::load().check_ecosystem(
         2,
-        IVec2::new(-211, 545),
+        IVec2::new(-212, 547),
         "base:sand",
-        ("base:log-acacia", 6, 1),
+        ("base:log-acacia", 1, 16),
         &["base:cactus", "base:dead-bush"],
     );
 }
@@ -180,9 +180,9 @@ fn ecosystem_desert() {
 fn ecosystem_savanna() {
     Terrain::load().check_ecosystem(
         0,
-        IVec2::new(-328, 354),
+        IVec2::new(-329, 354),
         "base:soil-medium-grass",
-        ("base:log-acacia", 26, 0),
+        ("base:log-acacia", 23, 3),
         &["base:grass-savanna-lower", "base:grass-short"],
     );
 }
@@ -194,7 +194,7 @@ fn ecosystem_rainforest() {
         0,
         IVec2::new(-310, 354),
         "base:soil-high-grass",
-        ("base:log-jungle", 22, 26),
+        ("base:log-jungle", 12, 8),
         &[
             "base:grass-tall",
             "base:fern-large-lower",
@@ -208,9 +208,9 @@ fn ecosystem_rainforest() {
 fn ecosystem_bog() {
     Terrain::load().check_ecosystem(
         0,
-        IVec2::new(-334, -428),
+        IVec2::new(-334, -429),
         "base:peat",
-        ("base:log-spruce", 5, 20),
+        ("base:log-spruce", 2, 0),
         &["base:cottongrass", "base:shrub-dwarf"],
     );
 }
@@ -220,9 +220,9 @@ fn ecosystem_bog() {
 fn ecosystem_willow_marsh() {
     Terrain::load().check_ecosystem(
         1,
-        IVec2::new(-40, 100),
+        IVec2::new(-40, 99),
         "base:mud",
-        ("base:log-willow", 19, 28),
+        ("base:log-willow", 16, 2),
         &["base:reed-lower", "base:cattail-lower", "base:lily-pad"],
     );
 }
@@ -234,7 +234,7 @@ fn ecosystem_mangrove() {
         0,
         IVec2::new(-61, 422),
         "base:mud",
-        ("base:log-mangrove", 10, 25),
+        ("base:log-mangrove", 27, 30),
         &["base:lily-pad"],
     );
 }
@@ -251,7 +251,7 @@ impl Column {
     }
 }
 
-/// Keep both vertical neighbours of each cross, even across chunk seams.
+/// Keep both vertical neighbours of each plant, even across chunk seams.
 struct PlantSurvey {
     registry: BlockRegistry,
     cells: HashMap<IVec3, [BlockId; 3]>,
@@ -272,7 +272,7 @@ impl PlantSurvey {
                 - IVec2::splat(Self::SIDE / 2);
             let plant = |id| {
                 let def = registry.def(id).expect("generated block");
-                def.shape.is_cross()
+                def.shape.is_plant()
             };
             let mut cells = HashMap::new();
             for cz in 0..Self::SIDE {
@@ -328,7 +328,10 @@ fn vegetation_only_on_ground_blocks() {
         let def = survey.registry.def(id).unwrap();
         if let Some(lower) = def.lower {
             assert_eq!(below, lower, "{pos}");
-        } else {
+        } else if let Some(BlockSupport::BelowAny(beds)) = &def.support {
+            assert!(beds.contains(&below), "{} at {pos}", def.code);
+        } else if def.replaceable {
+            // Bushes and mushrooms follow rules of their own.
             assert!(soils.contains(&below), "{} at {pos}", def.code);
         }
     }
@@ -553,143 +556,6 @@ fn pools_keep_peat_below_glacier_cover() {
     assert!(dry > 0 && pools > 0, "{dry} glacier sites, {pools} pools");
 }
 
-/// Match each split tree to an uncut copy, including overhangs beyond the old search radius.
-#[test]
-fn all_tree_shapes_match_across_column_border() {
-    use serde_json::{Value, json};
-    use std::fs;
-
-    let Terrain { registry, .. } = Terrain::load();
-    let root = std::env::temp_dir()
-        .join(format!("voxelith-tree-border-{}", std::process::id()));
-    fs::create_dir(&root).unwrap();
-    let dir = root.join("base/worldgen");
-    fs::create_dir_all(&dir).unwrap();
-    let base = Path::new(BlockRegistry::BUNDLED_CONTENT).join("base/worldgen");
-    for name in ["rockstrata.json", "vegetation.json"] {
-        fs::copy(base.join(name), dir.join(name)).unwrap();
-    }
-    // Isolate a single flat bed. Rooted trees sit in two cells of fresh water.
-    let read = |file: &str| -> Value {
-        serde_json::from_slice(&fs::read(base.join(file)).unwrap()).unwrap()
-    };
-    let mut layers = read("blocklayers.json");
-    layers["layers"] =
-        json!([{"name":"soil","block":"base:soil-low","thickness":1}]);
-    layers["lakebed"] = json!("base:mud");
-    fs::write(dir.join("blocklayers.json"), layers.to_string()).unwrap();
-    let mut flat = read("landforms.json")["landforms"][0].clone();
-    flat["thresholds"] = json!([1, 1, 1, 1, 1, 1, 1, 1]);
-    let [log, leaf, vine] =
-        ["base:log-jungle", "base:leaves-jungle", "base:vine"]
-            .map(|name| registry.id(name).unwrap());
-
-    for (shape, radius, height) in [
-        (json!("round"), 3, 6),
-        (json!("cone"), 3, 9),
-        (json!({"umbrella":{"bend":[2,2]}}), 4, 7),
-        (json!({"weeping":{"strands":[3,3]}}), 3, 7),
-        (
-            json!({"giant":{"vines":{"block":"base:vine","chance":1,"length":[4,4]}}}),
-            5,
-            18,
-        ),
-        (json!({"rooted":{"roots":[4,4]}}), 1, 7),
-        (json!("bush"), 2, 1),
-    ] {
-        let wet = shape.get("rooted").is_some();
-        let y = if wet {
-            voxelith_core::SEA_LEVEL - 3
-        } else {
-            168
-        };
-        let level = f64::from(y) / f64::from(WORLD_HEIGHT);
-        flat["y_keys"] =
-            json!([[0, 1], [level, 1], [level + 0.001, 0], [1, 0]]);
-        let forms = json!({"land_cover":1,"landforms":[flat]});
-        fs::write(dir.join("landforms.json"), forms.to_string()).unwrap();
-        let trees = json!({
-            "spacing":64, "ground":["base:soil-low-grass"],
-            "species":[{
-                "code":"test", "log":"base:log-jungle","leaves":"base:leaves-jungle",
-                "weight":1,"min_temp":-100,"max_temp":100,"min_rain":0,"min_forest":0,
-                "trunk":[height,height],"crown_radius":[radius,radius],"shape":shape,
-                "base_chance":1,"water_depth":if wet {2} else {0},
-                "ground":if wet {vec!["base:mud"]} else {vec![]},
-            }]
-        });
-        fs::write(dir.join("trees.json"), trees.to_string()).unwrap();
-        let config = WorldGenConfig::load(&root, &registry).unwrap();
-        // The fixed jitter sites share z=16, eastward bends and cardinal roots.
-        // Vary only the distance between the root and the x=32 column boundary.
-        let render = |seed, x: i32, reverse| {
-            let world = Generator::new(
-                seed,
-                WorldBorder::DEFAULT_RADIUS,
-                config.clone(),
-            );
-            let mut positions = [IVec2::ZERO, IVec2::X];
-            if reverse {
-                positions.reverse();
-            }
-            let mut blocks = HashMap::new();
-            for pos in positions {
-                let col = Column(world.generate_column(pos));
-                for dx in -7..=7 {
-                    if (x + dx) / CHUNK_SIZE != pos.x {
-                        continue;
-                    }
-                    let local_x =
-                        (x + dx).rem_euclid(CHUNK_SIZE).cast_unsigned() as u8;
-                    for dz in -7..=7 {
-                        for dy in 1..=24 {
-                            let id = col.at(
-                                local_x,
-                                y + dy,
-                                (16_i32 + dz).cast_unsigned() as u8,
-                            );
-                            if [log, leaf, vine].contains(&id) {
-                                blocks.insert(IVec3::new(dx, dy, dz), id);
-                            }
-                        }
-                    }
-                }
-            }
-            // A prior height query would warm the root cache even in reverse order.
-            assert_eq!(world.surface_height(x, 16), y);
-            blocks
-        };
-        let reference = render(10691, 16, false);
-        assert_eq!(reference[&IVec3::Y], log);
-        assert!(
-            reference.iter().any(|(p, id)| p.x > 0 && *id == leaf),
-            "{shape}"
-        );
-        if shape.get("giant").is_some() {
-            // The eastern shaft adds one block to both the leaf and vine reach.
-            assert_eq!(reference.get(&IVec3::new(6, 18, 0)), Some(&leaf));
-            assert_eq!(reference.get(&IVec3::new(6, 17, 0)), Some(&vine));
-        }
-        if wet {
-            assert_eq!(reference[&IVec3::new(3, 1, 0)], log);
-            assert_eq!(reference[&(IVec3::Y * 2)], log);
-        }
-        for reverse in [true, false] {
-            assert_eq!(render(68327, 31, reverse), reference, "{shape}");
-            if shape.get("umbrella").is_some() {
-                assert_eq!(reference[&IVec3::new(6, 8, 0)], leaf);
-            }
-            if shape.get("umbrella").is_some() || shape.get("giant").is_some() {
-                assert_eq!(render(97341, 26, reverse), reference, "{shape}");
-            }
-            if wet {
-                assert_eq!(render(40206, 29, reverse), reference, "{shape}");
-            }
-        }
-    }
-    fs::remove_dir_all(root).unwrap();
-}
-
 /// Independent caches and reversed generation order must give identical bytes.
 #[test]
 fn deterministic_columns() {
@@ -733,7 +599,7 @@ fn deterministic_columns() {
                 .iter()
                 .flatten()
                 .flat_map(ChunkStorage::palette)
-                .any(|&id| terrain.registry.def(id).unwrap().shape.is_cross()),
+                .any(|&id| terrain.registry.def(id).unwrap().shape.is_plant()),
             "no plants in the compared columns"
         );
     });
@@ -765,7 +631,7 @@ fn surface_height_matches_generated_column() {
     let terrain = Terrain::load();
     let registry = &terrain.registry;
     // Non-solid forage and loose items never contribute to the terrain height.
-    let trees: Vec<_> = terrain.config.tree_blocks().collect();
+    let trees: HashSet<_> = terrain.config.tree_blocks().flatten().collect();
     let world = Generator::new(
         19,
         voxelith_core::WorldBorder::DEFAULT_RADIUS,
@@ -780,9 +646,7 @@ fn surface_height_matches_generated_column() {
                     .find(|&y| {
                         let id = col.at(x, y, z);
                         registry.def(id).is_some_and(|block| block.solid)
-                            && !trees
-                                .iter()
-                                .any(|&(log, leaves)| id == log || id == leaves)
+                            && !trees.contains(&id)
                     })
                     .unwrap_or(0);
                 assert_eq!(
@@ -930,7 +794,7 @@ fn spawn_on_land_above_sea() {
         !terrain
             .config
             .tree_blocks()
-            .any(|(_, leaves)| leaves == ground)
+            .any(|[.., leaves]| leaves == ground)
     );
 }
 

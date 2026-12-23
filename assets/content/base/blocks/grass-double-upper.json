@@ -6,9 +6,6 @@
   "solid": false,
   "replaceable": true,
   "support": "below",
-  "render": "cutout",
   "light_opacity": 0,
-  "shape": {"cross": [2, 0, 2, 14, 14, 14]},
-  "textures": {"all": "block/grass_double_upper"},
-  "tint": {"colormap": "grass"}
+  "shape": {"plant": [2, 0, 2, 14, 14, 14]}
 }

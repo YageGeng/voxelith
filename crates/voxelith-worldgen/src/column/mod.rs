@@ -360,7 +360,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        WorldGenConfig,
+        TreeSpecies, WorldGenConfig,
+        growth::Tree,
         trees::{IRect, TreeRoot},
     };
 
@@ -389,6 +390,52 @@ mod tests {
                     .oceanicity(0.0)
                     .build(),
             }
+        }
+
+        /// Leave only a trunk of three logs, for tests that add their own leaves.
+        fn shrink(tree: &mut TreeSpecies) {
+            let growth = &mut tree.growth;
+            growth.height = (3, 3);
+            growth.lean = 0.;
+            growth.flare = 0;
+            growth.tip = 0.;
+            growth.spire = 0;
+            growth.stilts = None;
+            growth.limbs.from = 1.;
+            growth.limbs.length = [0.; 3];
+            growth.pads.radius = (0.5, 0.5);
+        }
+
+        /// Paint trees of the only species in root order, without column borders.
+        fn painting(&self, roots: &[TreeRoot]) -> HashMap<IVec3, BlockId> {
+            let mut cells = HashMap::new();
+            let species = &self.config.trees.species[0];
+            let mut strands = Vec::new();
+            for root in roots {
+                let tree = Tree::new(species, root);
+                for (p, id) in tree.blocks {
+                    // Wood replaces leaves, otherwise the first tree owns the cell.
+                    let cell = cells.entry(p).or_insert(id);
+                    if *cell == species.leaves {
+                        *cell = id;
+                    }
+                }
+                strands.extend(tree.strands);
+            }
+            for strand in strands {
+                if cells.get(&(strand.top + IVec3::Y)) != Some(&species.leaves)
+                {
+                    continue;
+                }
+                for i in 0..strand.length as i32 {
+                    let p = strand.top - IVec3::Y * i;
+                    if cells.contains_key(&p) {
+                        break;
+                    }
+                    cells.insert(p, species.strands.as_ref().unwrap().block);
+                }
+            }
+            cells
         }
 
         /// Preload four flat columns sharing the origin, with a clipped outer rim.
@@ -464,8 +511,9 @@ mod tests {
         grove.config.trees.spacing = 1;
         // Only small trees can grow here, but the giant still affects discovery.
         for tree in &mut grove.config.trees.species {
-            if !matches!(tree.shape, crate::TreeShape::Giant { .. }) {
-                tree.crown_radius = (1, 1);
+            if !tree.growth.thick {
+                Grove::shrink(tree);
+                assert_eq!(tree.growth.reach(), 3);
             }
         }
         let world = grove.world(7);
@@ -473,8 +521,8 @@ mod tests {
             min: IVec2::ZERO,
             max: IVec2::ZERO,
         });
-        assert_eq!(roots.len(), 9);
-        assert!(roots.iter().all(|r| r.pos.xz().abs().max_element() <= 1));
+        assert_eq!(roots.len(), 7 * 7);
+        assert!(roots.iter().all(|r| r.pos.xz().abs().max_element() <= 3));
     }
 
     /// Compare each placement with the same terrain and trees before scattering.
@@ -714,52 +762,61 @@ mod tests {
         grove.config.layers.forage = None;
         // The tree-only reference has no ground cover beneath the crowns.
         grove.config.vegetation.communities = Box::default();
-        for seed in 0..32 {
-            let world = grove.world(seed);
-            let mut roots = grove.roots(&world);
-            roots.sort_by_key(|r| r.pos.to_array());
-            let mut expected = HashMap::new();
-            let mut crossed = false;
-            for root in roots {
-                let species = &grove.config.trees.species[root.species];
-                for (p, id) in root.blocks(species) {
-                    if !world.rules().border.contains_block(BlockPos(p)) {
-                        continue;
-                    }
-                    crossed |= BlockPos(p).chunk().0.xz()
-                        != BlockPos(root.pos).chunk().0.xz();
-                    // Trunks always win, otherwise the first crown owns the leaf.
-                    if id == species.log {
-                        expected.insert(p, id);
-                    } else {
-                        expected.entry(p).or_insert(id);
-                    }
-                }
-            }
-            assert!(crossed, "no crossing for seed {seed}");
-            // Compare air too, including the clipped rim, to catch extra or wrapped branches.
-            let top = expected.keys().map(|p| p.y).max().unwrap();
-            for column in
-                [IVec2::ZERO, IVec2::NEG_X, IVec2::NEG_Y, IVec2::NEG_ONE]
-            {
-                let chunks = world.generate_column(column);
-                let origin = column * CHUNK_SIZE;
-                for y in grove.surface.y + 1..=top {
-                    let layer =
-                        &chunks[(y / CHUNK_SIZE).cast_unsigned() as usize];
-                    for i in 0..CHUNK_SIZE.pow(2) {
-                        let p = IVec3::new(
-                            origin.x + i % CHUNK_SIZE,
-                            y,
-                            origin.y + i / CHUNK_SIZE,
-                        );
-                        let id =
-                            expected.get(&p).copied().unwrap_or(BlockId::AIR);
-                        assert_eq!(
-                            layer.get(BlockPos(p).local()),
-                            id,
-                            "{seed}: {p}"
-                        );
+        // Let every species grow on this dry ground, one at a time.
+        let species = std::mem::take(&mut grove.config.trees.species);
+        for (kind, mut tree) in species.into_iter().enumerate() {
+            tree.climate.min_temp = f32::NEG_INFINITY;
+            tree.climate.max_temp = f32::INFINITY;
+            tree.climate.min_rain = 0.;
+            tree.climate.max_rain = 1.;
+            tree.min_forest = 0.;
+            tree.ground = Box::default();
+            // Trees on stilts never grow on dry ground.
+            tree.growth.stilts = None;
+            grove.config.trees.species = vec![tree];
+            for seed in 0..4 {
+                let world = grove.world(seed);
+                let mut roots = grove.roots(&world);
+                assert!(!roots.is_empty());
+                roots.sort_by_key(|root| root.pos.to_array());
+                let mut expected = grove.painting(&roots);
+                expected.retain(|&p, _| {
+                    world.rules().border.contains_block(BlockPos(p))
+                });
+                let crossed = roots.iter().any(|root| {
+                    let tree = Tree::new(&grove.config.trees.species[0], root);
+                    tree.blocks.iter().any(|&(p, _)| {
+                        BlockPos(p).chunk().0.xz()
+                            != BlockPos(root.pos).chunk().0.xz()
+                    })
+                });
+                assert!(crossed, "no crossing for {kind}, seed {seed}");
+                // Compare air too, including the clipped rim, to catch extra or wrapped branches.
+                let top = expected.keys().map(|p| p.y).max().unwrap();
+                for column in
+                    [IVec2::ZERO, IVec2::NEG_X, IVec2::NEG_Y, IVec2::NEG_ONE]
+                {
+                    let chunks = world.generate_column(column);
+                    let origin = column * CHUNK_SIZE;
+                    for y in grove.surface.y + 1..=top {
+                        let layer =
+                            &chunks[(y / CHUNK_SIZE).cast_unsigned() as usize];
+                        for i in 0..CHUNK_SIZE.pow(2) {
+                            let p = IVec3::new(
+                                origin.x + i % CHUNK_SIZE,
+                                y,
+                                origin.y + i / CHUNK_SIZE,
+                            );
+                            let id = expected
+                                .get(&p)
+                                .copied()
+                                .unwrap_or(BlockId::AIR);
+                            assert_eq!(
+                                layer.get(BlockPos(p).local()),
+                                id,
+                                "species {kind}, seed {seed}: {p}"
+                            );
+                        }
                     }
                 }
             }
@@ -771,27 +828,23 @@ mod tests {
     fn overlapping_trees_resolve_deterministically() {
         let mut grove = Grove::load();
         grove.config.trees.spacing = 3;
-        for tree in &mut grove.config.trees.species {
-            // Isolate crown overlap from bends, aerial roots and hanging vines.
-            tree.shape = crate::TreeShape::Round;
-            tree.crown_radius = (3, 3);
-            tree.trunk = (6, 6);
-        }
         let a = grove.world(1);
         let b = grove.world(1);
         let roots = grove.roots(&a);
         assert!(roots.is_sorted_by_key(|r| r.pos.to_array()));
+        // A leaf of the first tree must win against a later one of another kind.
         let mut owners = HashMap::new();
+        let mut wood = std::collections::HashSet::new();
         let mut overlaps = Vec::new();
         for root in &roots {
-            let tree = &grove.config.trees.species[root.species];
-            for (p, id) in root.blocks(tree) {
-                // A layer above the logs isolates the first-leaf-wins rule.
-                // The outermost positive cell is now beyond the test world's wall.
-                if p.y != root.pos.y + 6
-                    || p.z < 0
-                    || !a.rules().border.contains_block(BlockPos(p))
-                {
+            let kind = &grove.config.trees.species[root.species];
+            for (p, id) in Tree::new(kind, root).blocks {
+                // The outermost positive cell is beyond the test world's wall.
+                if p.z < 0 || !a.rules().border.contains_block(BlockPos(p)) {
+                    continue;
+                }
+                if id != kind.leaves {
+                    wood.insert(p);
                     continue;
                 }
                 let (first, leaf) =
@@ -801,6 +854,7 @@ mod tests {
                 }
             }
         }
+        overlaps.retain(|(p, _)| !wood.contains(p));
         let left = IVec2::NEG_X;
         let right = IVec2::ZERO;
         let forward = [a.generate_column(left), a.generate_column(right)];
@@ -908,8 +962,10 @@ mod tests {
         grove.surface.forest = 0.0;
         let trees = &mut grove.config.trees.species;
         trees.truncate(1);
-        trees[0].trunk = (3, 3);
-        trees[0].crown_radius = (2, 2);
+        // The leaves around the tip start one block above the ground.
+        Grove::shrink(&mut trees[0]);
+        trees[0].growth.tip = 2.7;
+        trees[0].growth.pads.flat = 1.;
         let (log, leaf) = (trees[0].log, trees[0].leaves);
         for (root, expected) in
             [(IVec2::ZERO, [log, log]), (IVec2::X, [BlockId::AIR, leaf])]

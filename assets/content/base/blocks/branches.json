@@ -1,0 +1,11 @@
+{
+  "variants": ["acacia", "birch", "jungle", "mangrove", "oak", "pine", "spruce", "willow"],
+  "code": "branch-{variant}",
+  "hardness": 3.0,
+  "tool": "axe",
+  "tier": 0,
+  "drops": [{"item": "log-{variant}", "count": [1, 1], "chance": 1.0}],
+  "no_item": true,
+  "solid": true,
+  "textures": {"all": "block/log_{variant}_side"}
+}

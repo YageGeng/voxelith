@@ -1,0 +1,16 @@
+{
+  "variants": ["acacia", "birch", "jungle", "mangrove", "oak", "pine", "spruce", "willow"],
+  "code": "leaves-{variant}",
+  "hardness": 0.3,
+  "tool": "knife",
+  "tier": 0,
+  "drops": [{"item": "stick", "count": [1, 1], "chance": 0.1}],
+  "solid": true,
+  "light_opacity": 1,
+  "textures": {"all": "leaves/{variant}_cube"},
+  "models": [
+    "leaves-{variant}-1", "leaves-{variant}-2", "leaves-{variant}-3",
+    "leaves-{variant}-4"
+  ],
+  "tint": {"colormap": "{variant}"}
+}

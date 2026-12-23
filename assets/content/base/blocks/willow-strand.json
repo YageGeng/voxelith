@@ -1,0 +1,13 @@
+{
+  "code": "willow-strand",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "solid": false,
+  "replaceable": true,
+  "support": "above",
+  "light_opacity": 0,
+  "shape": {"plant": [2, 0, 2, 14, 16, 14]},
+  "models": ["willow-strand-1", "willow-strand-2", "willow-strand-3"],
+  "tint": {"colormap": "willow"}
+}

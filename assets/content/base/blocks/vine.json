@@ -6,9 +6,8 @@
   "solid": false,
   "replaceable": true,
   "support": "above",
-  "render": "cutout",
   "light_opacity": 0,
-  "shape": {"cross": [2, 0, 2, 14, 16, 14]},
-  "textures": {"all": "block/vine"},
+  "shape": {"plant": [2, 0, 2, 14, 16, 14]},
+  "models": ["vine-1", "vine-2", "vine-3"],
   "tint": {"colormap": "grass"}
 }

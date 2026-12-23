@@ -6,8 +6,6 @@
   "solid": false,
   "replaceable": true,
   "support": "below",
-  "render": "cutout",
   "light_opacity": 0,
-  "shape": {"cross": [2, 0, 2, 14, 15, 14]},
-  "textures": {"all": "block/cattail_upper"}
+  "shape": {"plant": [2, 0, 2, 14, 15, 14]}
 }

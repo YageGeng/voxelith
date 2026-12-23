@@ -1,0 +1,6 @@
+{
+  "textures": {"pad": "plant/lily_pad"},
+  "cards": [
+    {"texture": "pad", "from": [2.312, 1, 2.312], "to": [13.25, 1, 13.688], "uv": [3, 3, 28, 29], "pivot": [8, 1, 8], "rotate": [0, 0, 0], "tint": true, "shade": [0.946, 0.994]}
+  ]
+}

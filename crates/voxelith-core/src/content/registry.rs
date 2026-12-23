@@ -8,8 +8,8 @@ use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockTint, Colormap, ContentError, DropEntry, ItemGrip, TextureRef,
-    ToolKind,
+    BlockModel, BlockTint, Colormap, ContentError, DropEntry, ItemGrip,
+    TextureRef, ToolKind,
 };
 use crate::{Aabb, BlockId, BlockPos, BlockShape, CellState, Face};
 
@@ -20,6 +20,9 @@ pub enum RenderLayer {
     #[default]
     Opaque,
     Cutout,
+    // Cards that show both sides. Plants and full blocks with models get this layer.
+    #[serde(skip)]
+    Foliage,
     Translucent,
     // Only the fluid flag selects this layer.
     #[serde(skip)]
@@ -33,8 +36,13 @@ impl RenderLayer {
     }
 
     /// Visit every possible mesh slot when retiring a chunk.
-    pub const ALL: [Self; 4] =
-        [Self::Opaque, Self::Cutout, Self::Translucent, Self::Fluid];
+    pub const ALL: [Self; 5] = [
+        Self::Opaque,
+        Self::Cutout,
+        Self::Foliage,
+        Self::Translucent,
+        Self::Fluid,
+    ];
 }
 
 /// Resolve artwork before publishing the face mask to mesh workers.
@@ -117,16 +125,27 @@ pub struct BlockDef {
     /// One override per retained box, including the implicit cube.
     #[builder(default = Box::new([None]))]
     pub part_textures: Box<[Option<TextureRef>]>,
+    /// Interchangeable forms of a plant or leaves, or decoration on another block.
+    /// One of them appears at each position.
+    #[builder(default)]
+    pub models: Arc<[BlockModel]>,
     /// Preserve the original texture colors for air and blocks without tint.
     #[builder(default)]
     pub tint: Option<BlockTint>,
 }
 
 impl BlockDef {
-    /// Snow can bury ground-attached single plants and lower halves.
+    /// Snow can bury ground-attached ground cover and lower halves.
     pub fn buriable(&self) -> bool {
-        // Hanging crosses stay exposed, and negotiation can omit a lower partner.
-        self.shape.is_cross()
+        // Bushes, mushrooms, lily pads and hanging plants stay exposed, and
+        // negotiation can omit a lower partner.
+        matches!(
+            self.shape,
+            BlockShape::Plant {
+                floating: false,
+                ..
+            }
+        ) && self.replaceable
             && matches!(
                 self.support,
                 Some(BlockSupport::Below | BlockSupport::BelowAny(_))

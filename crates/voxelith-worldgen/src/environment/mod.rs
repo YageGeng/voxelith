@@ -7,13 +7,26 @@ use glam::IVec2;
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
 use voxelith_core::{
-    BlockId, BlockRegistry, BlockSupport, CHUNK_LAYERS, CHUNK_SIZE,
-    COLUMN_CELLS, CellState, ChunkStorage, ContentError, LocalIndex,
-    RenderLayer, WORLD_HEIGHT,
+    BlockId, BlockRegistry, BlockShape, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
+    CellState, ChunkStorage, ContentError, LocalIndex, RenderLayer,
+    WORLD_HEIGHT,
 };
 
 use crate::{Generator, LruCache, RegionPos, WorldSeed};
 use series::CornerSeries;
+
+/// What a block means for falling snow and for a lake below it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SnowRole {
+    /// Air and floating plants cover neither the ground nor a lake.
+    Open,
+    /// The full top of the block carries snow.
+    Support,
+    /// Leaves keep snow off the ground, but their twigs carry none themselves.
+    Shelter,
+    /// Snow falls past everything else, which still covers a lake.
+    Other,
+}
 
 /// Resolve the negotiated palette once for both surface scans and server edits.
 #[derive(TypedBuilder)]
@@ -22,9 +35,8 @@ pub struct EnvironmentBlocks {
     pub snow: [BlockId; EnvironmentModel::MAX_SNOW_LAYERS as usize + 1],
     pub water: BlockId,
     pub ice: BlockId,
-    support: Box<[bool]>,
-    // Water attachments leave the lake exposed without modifying chunk storage.
-    floating: Box<[bool]>,
+    // One role per block ID, so the surface scan never visits definitions.
+    roles: Box<[SnowRole]>,
     // The hourly scan resolves plant eligibility by ID without visiting definitions.
     buriable: Box<[bool]>,
 }
@@ -35,20 +47,16 @@ impl EnvironmentBlocks {
         generator: &Generator,
         registry: &BlockRegistry,
     ) -> Result<Self, ContentError> {
-        let rules = generator.rules();
-        let layers = &rules.layers;
+        let layers = &generator.rules().layers;
         let mut snow =
             [BlockId::AIR; EnvironmentModel::MAX_SNOW_LAYERS as usize + 1];
         // Zero depth is air. The configured array starts at one eighth of a block.
         for (slot, id) in snow.iter_mut().skip(1).zip(layers.snow_layers) {
             *slot = id;
         }
-        // Leaves support snow explicitly. Loose items are excluded as non-full cutouts.
-        let leaves = rules.trees.species.iter().map(|s| s.leaves);
         for id in snow
             .into_iter()
             .chain([layers.fresh_water, layers.lake_ice])
-            .chain(leaves.clone())
         {
             if registry.def(id).is_none() {
                 return Err(ContentError::InvalidRegistry(format!(
@@ -57,39 +65,42 @@ impl EnvironmentBlocks {
                 )));
             }
         }
-        let support = registry
+        let roles = registry
             .iter()
-            .map(|(block, def)| {
-                // Glass must be solid to support snow. Opaque cubes keep their existing rule.
-                let full_snow_surface = def.shape.is_full()
-                    && (def.render == RenderLayer::Opaque
-                        || (def.render == RenderLayer::Translucent
-                            && def.solid));
-                !def.fluid
-                    && !snow.contains(&block)
-                    && (full_snow_surface
-                        || leaves.clone().any(|id| id == block))
-            })
-            .collect();
-        // Resolve fresh water once from the active pack. A paired upper half
-        // depends on its partner even if its declared list includes water.
-        let floating = registry
-            .iter()
-            .map(|(_, def)| {
-                !def.solid
-                    && def.lower.is_none()
-                    && matches!(&def.support, Some(BlockSupport::BelowAny(ids))
-                        if ids.contains(&layers.fresh_water))
+            .map(|(id, def)| {
+                let floating = matches!(
+                    def.shape,
+                    BlockShape::Plant { floating: true, .. }
+                );
+                if id == BlockId::AIR || floating {
+                    SnowRole::Open
+                } else if snow.contains(&id) || !def.shape.is_full() {
+                    SnowRole::Other
+                } else {
+                    match def.render {
+                        RenderLayer::Foliage => SnowRole::Shelter,
+                        RenderLayer::Opaque => SnowRole::Support,
+                        // Glass must be solid to support snow.
+                        RenderLayer::Translucent if def.solid => {
+                            SnowRole::Support
+                        },
+                        _ => SnowRole::Other,
+                    }
+                }
             })
             .collect();
         Ok(Self::builder()
             .snow(snow)
             .water(layers.fresh_water)
             .ice(layers.lake_ice)
-            .support(support)
-            .floating(floating)
+            .roles(roles)
             .buriable(registry.iter().map(|(_, def)| def.buriable()).collect())
             .build())
+    }
+
+    /// Look up the part that a block plays in the surface scan.
+    fn role(&self, id: BlockId) -> SnowRole {
+        *self.roles.get(usize::from(id.0)).expect("registered block")
     }
 
     /// Keep the eligibility lookup internal so callers use the full snow transition.
@@ -254,14 +265,9 @@ impl ColumnSurface {
         // A roof can span a lake. Keep looking below it only as far as
         // a chunk palette could still contain fresh water or seasonal ice.
         let is_lake = |&id: &BlockId| id == blocks.water || id == blocks.ice;
-        // Floating plants count as open space for lake exposure and snow support.
         // Keep the common air case independent of the palette lookup.
         let is_open = |id: BlockId| {
-            id == BlockId::AIR
-                || *blocks
-                    .floating
-                    .get(usize::from(id.0))
-                    .expect("registered block")
+            id == BlockId::AIR || blocks.role(id) == SnowRole::Open
         };
         // Skip the common empty sky once per column instead of once per cell.
         let top = storages
@@ -282,10 +288,12 @@ impl ColumnSurface {
         {
             let mut air_above = true;
             let mut seen_lake = false;
+            // The highest surface settles where snow lies, even if it carries none.
+            let mut settled = false;
             'layers: for (layer, storage) in
                 storages.iter().take(top).enumerate().rev()
             {
-                if ground.is_some() && layer < lowest_lake {
+                if settled && layer < lowest_lake {
                     break;
                 }
                 if matches!(storage, ChunkStorage::Uniform(id) if is_open(*id))
@@ -309,15 +317,15 @@ impl ColumnSurface {
                             *water = Some(y);
                         }
                         seen_lake = true;
-                    } else if ground.is_none()
-                        && *blocks
-                            .support
-                            .get(usize::from(id.0))
-                            .expect("registered block")
-                    {
-                        *ground = Some(y);
+                    } else if !settled {
+                        let role = blocks.role(id);
+                        *ground = (role == SnowRole::Support).then_some(y);
+                        settled = matches!(
+                            role,
+                            SnowRole::Support | SnowRole::Shelter
+                        );
                     }
-                    if ground.is_some() && (seen_lake || layer < lowest_lake) {
+                    if settled && (seen_lake || layer < lowest_lake) {
                         break 'layers;
                     }
                     air_above = false;
@@ -396,8 +404,6 @@ mod tests {
         fn across_seam() -> Self {
             let pad = BlockId(3);
             let stone = BlockId(4);
-            // Give the pad a support flag too, so the floating rule must take
-            // precedence for both snow support and the exposure of the lake.
             let blocks = EnvironmentBlocks::builder()
                 .snow(
                     [BlockId::AIR;
@@ -405,8 +411,13 @@ mod tests {
                 )
                 .water(BlockId(1))
                 .ice(BlockId(2))
-                .support(Box::new([false, false, false, true, true]))
-                .floating(Box::new([false, false, false, true, false]))
+                .roles(Box::new([
+                    SnowRole::Open,
+                    SnowRole::Other,
+                    SnowRole::Other,
+                    SnowRole::Open,
+                    SnowRole::Support,
+                ]))
                 .buriable(Box::new([false; 5]))
                 .build();
             let mut layers: [_; CHUNK_LAYERS as usize] =
@@ -518,15 +529,13 @@ mod tests {
         assert_eq!(blocks.snow_cell(blocks.water.into(), 1), None);
     }
 
-    /// The pack determines which cutouts support snow and which IDs represent overlays.
+    /// The pack determines which leaves shelter the ground and which IDs represent overlays.
     #[test]
     fn environment_follows_resolved_palette() {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        // Start from a valid pack before removing a species.
         let registry = Content::load(root).unwrap().blocks;
         let mut config = WorldGenConfig::load(root, &registry).unwrap();
-        let removed = config.trees.species.pop().unwrap().leaves;
-        let retained = config.trees.species[0].leaves;
+        let leaves = config.trees.species[0].leaves;
         let water = config.layers.salt_water;
         let ice = config.layers.ice;
         config.layers.fresh_water = water;
@@ -537,8 +546,7 @@ mod tests {
         let blocks = EnvironmentBlocks::new(&generator, &registry).unwrap();
         assert_eq!((blocks.water, blocks.ice), (water, ice));
         assert_eq!(blocks.snow[1..], snow);
-        assert!(blocks.support[usize::from(retained.0)]);
-        assert!(!blocks.support[usize::from(removed.0)]);
+        assert!(blocks.role(leaves) == SnowRole::Shelter);
         // Only a supported plant or its lower half can share a snow cell.
         for (code, eligible) in [
             ("base:grass-tall", true),

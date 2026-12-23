@@ -1,17 +1,20 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use serde::{Deserialize, Deserializer, de::IntoDeserializer};
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockDef, BlockOverlay, BlockRegistry, BlockSupport, BlockTint,
+    BlockDef, BlockModel, BlockOverlay, BlockRegistry, BlockSupport, BlockTint,
     ContentError, ContentLoader, DropEntry, ItemGrip, ItemModel, ItemRegistry,
     PackLoader, RenderLayer, ToolKind,
     items::DropFile,
     model::{ModelFile, Textures},
 };
 use crate::{
-    Face,
+    BlockShape, Face,
     shape::{ModelKind, ShapeFile},
 };
 
@@ -62,7 +65,11 @@ pub(super) struct Block {
     #[serde(default)]
     random_rotation: bool,
     overlay: Option<OverlayFile>,
-    textures: Textures,
+    // Plants show only their models and therefore have no faces to cover.
+    textures: Option<Textures>,
+    // Pack-relative names of interchangeable models.
+    #[serde(default)]
+    models: Vec<String>,
     tint: Option<Tint>,
 }
 
@@ -296,8 +303,8 @@ impl PendingSupport {
             .defs
             .get_mut(usize::from(id.0))
             .expect("registered block");
-        if let crate::BlockShape::Boxes(parts) = &mut def.shape {
-            parts.floating = floats && !def.solid;
+        if let BlockShape::Plant { floating, .. } = &mut def.shape {
+            *floating = floats;
         }
         def.support = Some(BlockSupport::BelowAny(ids));
         Ok(())
@@ -339,8 +346,11 @@ impl PendingPair {
             .map_err(|_overlap| {
                 invalid("a block cannot be its own upper half")
             })?;
-        if !upper.shape.is_cross() {
-            return Err(invalid("upper block must have a cross shape"));
+        if !upper.shape.is_plant() {
+            return Err(invalid("upper block must have a plant shape"));
+        }
+        if !upper.models.is_empty() {
+            return Err(invalid("the lower half already shows both blocks"));
         }
         // An upper must opt into attachment checks before the pair takes priority.
         if upper.support.is_none() {
@@ -421,6 +431,29 @@ impl BlockFile<'_> {
         })
     }
 
+    /// Compile the interchangeable models of a block in their listed order.
+    fn models(
+        &self,
+        names: &[String],
+    ) -> Result<Arc<[BlockModel]>, ContentError> {
+        names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let file = self.pack.asset("models", name, "json").ok_or_else(
+                    || {
+                        ContentError::invalid(
+                            self.file,
+                            format!("models[{index}]"),
+                            format!("missing model {name}"),
+                        )
+                    },
+                )?;
+                BlockModel::load(self.pack, &file)
+            })
+            .collect()
+    }
+
     /// Overlay artwork belongs to the mask as a whole, not an individual face.
     fn overlay(
         &self,
@@ -454,27 +487,31 @@ impl BlockFile<'_> {
             ));
         }
         let code = format!("{}:{}", self.pack.id, block.code);
-        // A cross's offset box is only for picking, never for solid collision.
-        if block.solid && block.shape.shape.is_cross() {
+        // A plant's offset box is only for picking, never for solid collision.
+        let plant = block.shape.shape.is_plant();
+        if block.solid && plant {
             return Err(ContentError::invalid(
                 self.file,
                 "solid",
-                format!("{code} must set solid to false for a cross shape"),
+                format!("{code} must set solid to false for a plant shape"),
             ));
         }
+        let full = block.shape.shape.is_full();
+        // Keep fluid rendering independent of collision and light opacity.
+        let render = if block.fluid {
+            RenderLayer::Fluid
+        } else if plant || (full && !block.models.is_empty()) {
+            // A full block with models consists of leaves instead of faces.
+            RenderLayer::Foliage
+        } else {
+            block.render
+        };
         // Only omitted attenuation follows the shape and layer defaults.
-        let light_opacity = block.light_opacity.map_or_else(
-            || {
-                if block.render == RenderLayer::Opaque
-                    && block.shape.shape.is_full()
-                {
-                    15
-                } else {
-                    0
-                }
-            },
-            |level| level.0,
-        );
+        let light_opacity = match block.light_opacity {
+            Some(level) => level.0,
+            None if full && render == RenderLayer::Opaque => 15,
+            None => 0,
+        };
         // Ignition tools must never become valid mining tools.
         if block.tool == Some(ToolKind::Firestarter) {
             return Err(ContentError::invalid(
@@ -492,12 +529,31 @@ impl BlockFile<'_> {
             shape,
             textures,
             part_textures,
-        } = ModelFile {
-            pack: self.pack,
-            file: self.file,
-            kind: ModelKind::Block,
-        }
-        .resolve(block.shape, &block.textures)?;
+        } = match block.textures {
+            Some(textures) if !plant => ModelFile {
+                pack: self.pack,
+                file: self.file,
+                kind: ModelKind::Block,
+            }
+            .resolve(block.shape, &textures)?,
+            None if plant => ItemModel {
+                shape: block.shape.shape,
+                textures: Default::default(),
+                part_textures: Box::new([None]),
+            },
+            textures => {
+                return Err(ContentError::invalid(
+                    self.file,
+                    "textures",
+                    if textures.is_some() {
+                        "a plant shows only its models"
+                    } else {
+                        "missing textures"
+                    },
+                ));
+            },
+        };
+        let models = self.models(&block.models)?;
         // Resolve the sprite in its source pack before block items are linked.
         let item_texture = block
             .item_texture
@@ -544,17 +600,13 @@ impl BlockFile<'_> {
             .support(support)
             .container(block.container)
             .replaceable(block.replaceable)
-            // Keep fluid rendering independent of collision and light opacity.
-            .render(if block.fluid {
-                RenderLayer::Fluid
-            } else {
-                block.render
-            })
+            .render(render)
             .fluid(block.fluid)
             .light_opacity(light_opacity)
             .random_rotation(block.random_rotation)
             .overlay(overlay)
             .textures(textures)
+            .models(models)
             .tint(tint)
             .build();
         // Keep fuel and tags on the pending item until inventory registration.
@@ -579,9 +631,16 @@ impl ContentLoader {
         pack: &PackLoader,
     ) -> Result<(), ContentError> {
         // Require blocks unless another recognized content directory is present.
-        let optional = ["colormaps", "items", "lang", "recipes", "worldgen"]
-            .iter()
-            .any(|name| pack.root.join(name).is_dir());
+        let optional = [
+            "colormaps",
+            "items",
+            "lang",
+            "models",
+            "recipes",
+            "worldgen",
+        ]
+        .iter()
+        .any(|name| pack.root.join(name).is_dir());
         for file in pack.json_files("blocks", optional)? {
             // A single source can now contribute several ordinary blocks.
             BlockFile {

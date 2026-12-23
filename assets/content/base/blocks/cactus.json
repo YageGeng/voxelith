@@ -6,9 +6,6 @@
   "solid": true,
   "support": {"below": ["base:sand", "base:sand-red", "base:cactus"]},
   "shape": {"boxes": [[1, 0, 1, 15, 16, 15]]},
-  "textures": {
-    "all": "block/cactus_side",
-    "up": "block/cactus_top",
-    "down": "block/cactus_bottom"
-  }
+  "textures": {"all": "block/cactus_side", "up": "block/cactus_top", "down": "block/cactus_bottom"},
+  "models": ["cactus-1"]
 }

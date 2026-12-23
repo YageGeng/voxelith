@@ -4,22 +4,132 @@ use voxelith_core::{BlockId, BlockSupport};
 
 use super::{ClimateRange, ConfigFile, WorldGenError};
 
-/// Keep identical shape parameters while resolving the pack's vine code to an ID.
-#[derive(Debug, Copy, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum TreeShape<B = BlockId> {
-    Round,
-    Cone,
-    Umbrella { bend: (u8, u8) },
-    Weeping { strands: (u8, u8) },
-    Giant { vines: Option<HangingVines<B>> },
-    Rooted { roots: (u8, u8) },
-    Bush,
+/// How a species grows, in blocks, degrees and fractions of the trunk.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Growth {
+    /// Shortest and tallest trunk.
+    pub height: (u8, u8),
+    /// Four logs per level instead of one.
+    #[serde(default)]
+    pub thick: bool,
+    /// Largest sideways drift of the trunk per block of height.
+    #[serde(default)]
+    pub lean: f32,
+    /// Tallest buttress against the foot of the trunk.
+    #[serde(default)]
+    pub flare: u8,
+    /// Radius of the leaves around the top of the trunk.
+    #[serde(default)]
+    pub tip: f32,
+    /// Single leaves stacked above the trunk, as on a conifer.
+    #[serde(default)]
+    pub spire: u8,
+    pub limbs: Limbs,
+    pub pads: Pads,
+    pub stilts: Option<Stilts>,
 }
 
+/// The branches of a tree, from the lowest whorl to the highest.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Limbs {
+    /// Height of the lowest whorl as a fraction of the trunk.
+    pub from: f32,
+    /// Blocks between two whorls.
+    pub every: f32,
+    /// Fewest and most limbs per whorl.
+    pub count: (u8, u8),
+    /// Angle above the horizon at the lowest and the highest whorl.
+    pub pitch: (f32, f32),
+    /// Change of that angle per block along a limb.
+    #[serde(default)]
+    pub bend: f32,
+    /// Length at the bottom, in the middle and at the top of the crown.
+    pub length: [f32; 3],
+    /// Fraction of a limb that is made of wood.
+    pub wood: f32,
+}
+
+/// Flattened clumps of leaves along the outer part of each limb.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Pads {
+    pub radius: (f32, f32),
+    /// Height of a pad relative to its width.
+    pub flat: f32,
+    /// Fraction of a limb that stays without leaves.
+    pub bare: f32,
+    /// Blocks between two pads.
+    pub every: f32,
+}
+
+/// Arched roots that carry the trunk above shallow water.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Stilts {
+    pub count: (u8, u8),
+    /// Where they leave the trunk, in blocks above its foot.
+    pub height: u8,
+}
+
+impl Growth {
+    /// Name the first field that would produce an empty or endless tree.
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        let ordered = |(low, high): (u8, u8)| 0 < low && low <= high;
+        let positive = |value: f32| value.is_finite() && value > 0.;
+        let share = |value: f32| (0.0..=1.0).contains(&value);
+        // Bound every length so one pack cannot make each column scan the world.
+        let length = |value: f32| (0.0..=24.0).contains(&value);
+        let Self { limbs, pads, .. } = self;
+        let checks = [
+            (ordered(self.height), "height must be positive and ordered"),
+            ((0.0..=1.0).contains(&self.lean), "lean must be in 0..=1"),
+            (length(self.tip), "tip must be in 0..=24"),
+            (share(limbs.from), "limbs.from must be in 0..=1"),
+            (positive(limbs.every), "limbs.every must be positive"),
+            (
+                ordered(limbs.count),
+                "limbs.count must be positive and ordered",
+            ),
+            (
+                [limbs.pitch.0, limbs.pitch.1, limbs.bend]
+                    .into_iter()
+                    .all(f32::is_finite),
+                "limbs.pitch and limbs.bend must be finite",
+            ),
+            (
+                limbs.length.into_iter().all(length),
+                "limbs.length must be in 0..=24",
+            ),
+            (share(limbs.wood), "limbs.wood must be in 0..=1"),
+            (
+                positive(pads.radius.0)
+                    && pads.radius.0 <= pads.radius.1
+                    && length(pads.radius.1),
+                "pads.radius must be positive, ordered and at most 24",
+            ),
+            (positive(pads.flat), "pads.flat must be positive"),
+            (share(pads.bare), "pads.bare must be in 0..=1"),
+            (positive(pads.every), "pads.every must be positive"),
+            (
+                self.stilts.as_ref().is_none_or(|stilts| {
+                    ordered(stilts.count) && stilts.height > 0
+                }),
+                "stilts must have a positive height and an ordered count",
+            ),
+        ];
+        checks
+            .into_iter()
+            .find(|(valid, _)| !valid)
+            .map_or(Ok(()), |(_, reason)| Err(reason))
+    }
+}
+
+/// Hanging plants below the lowest leaves, with their pack code or resolved ID.
 #[derive(Debug, Copy, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct HangingVines<B = BlockId> {
+pub(crate) struct Strands<B = BlockId> {
     pub block: B,
     pub chance: f32,
     pub length: (u8, u8),
@@ -36,6 +146,8 @@ pub(crate) struct Trees {
 #[derive(Debug, Clone, TypedBuilder)]
 pub(crate) struct TreeSpecies {
     pub log: BlockId,
+    /// Bark on every side for limbs, buttresses and stilts.
+    pub branch: BlockId,
     pub leaves: BlockId,
     pub weight: f32,
     pub climate: ClimateRange,
@@ -46,9 +158,9 @@ pub(crate) struct TreeSpecies {
     pub ground: Box<[BlockId]>,
     #[builder(default)]
     pub water_depth: u8,
-    pub trunk: (u8, u8),
-    pub crown_radius: (u8, u8),
-    pub shape: TreeShape,
+    pub growth: Growth,
+    #[builder(default)]
+    pub strands: Option<Strands>,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +178,7 @@ struct TreesFile {
 struct SpeciesRule {
     code: String,
     log: String,
+    branch: String,
     leaves: String,
     weight: f32,
     min_temp: f32,
@@ -81,9 +194,8 @@ struct SpeciesRule {
     ground: Vec<String>,
     #[serde(default)]
     water_depth: u8,
-    trunk: (u8, u8),
-    crown_radius: (u8, u8),
-    shape: TreeShape<String>,
+    growth: Growth,
+    strands: Option<Strands<String>>,
 }
 
 impl ConfigFile<'_> {
@@ -143,43 +255,20 @@ impl SpeciesRule {
         if !(0.0..=1.0).contains(&self.base_chance) {
             return Err(invalid("base_chance must be in 0..=1"));
         }
-        let range = |name: &str, (low, high): (u8, u8)| {
-            if low == 0 || low > high {
-                Err(invalid(&format!("{name} must be positive and ordered")))
-            } else {
-                Ok((low, high))
-            }
+        self.growth
+            .validate()
+            .map_err(|reason| invalid(&format!("growth.{reason}")))?;
+        let block = |code: &str, field: &str| {
+            file.block(code, &format!("{path}.{field}"))
         };
-        let leaves = file.block(&self.leaves, &format!("{path}.leaves"))?;
-        let shape = match self.shape {
-            TreeShape::Round => TreeShape::Round,
-            TreeShape::Cone => TreeShape::Cone,
-            TreeShape::Bush => TreeShape::Bush,
-            TreeShape::Umbrella { bend } => TreeShape::Umbrella {
-                bend: range("shape.umbrella.bend", bend)?,
-            },
-            TreeShape::Weeping { strands } => TreeShape::Weeping {
-                strands: range("shape.weeping.strands", strands)?,
-            },
-            TreeShape::Rooted { roots } => {
-                // Each root occupies a distinct compass direction.
-                if roots.1 > 8 {
-                    return Err(invalid(
-                        "shape.rooted.roots exceeds eight directions",
-                    ));
-                }
-                TreeShape::Rooted {
-                    roots: range("shape.rooted.roots", roots)?,
-                }
-            },
-            TreeShape::Giant { vines } => TreeShape::Giant {
-                vines: vines
-                    .map(|v| v.resolve(file, &path, leaves))
-                    .transpose()?,
-            },
-        };
+        let leaves = block(&self.leaves, "leaves")?;
+        let strands = self
+            .strands
+            .map(|strands| strands.resolve(file, &path, leaves))
+            .transpose()?;
         Ok(TreeSpecies::builder()
-            .log(file.block(&self.log, &format!("{path}.log"))?)
+            .log(block(&self.log, "log")?)
+            .branch(block(&self.branch, "branch")?)
             .leaves(leaves)
             .weight(self.weight)
             .climate(climate)
@@ -189,22 +278,21 @@ impl SpeciesRule {
                 file.ground_blocks(&self.ground, &format!("{path}.ground"))?,
             )
             .water_depth(self.water_depth)
-            .trunk(range("trunk", self.trunk)?)
-            .crown_radius(range("crown_radius", self.crown_radius)?)
-            .shape(shape)
+            .growth(self.growth)
+            .strands(strands)
             .build())
     }
 }
 
-impl HangingVines<String> {
+impl Strands<String> {
     /// Resolve anchors now so the server's support check accepts every generated chain.
     fn resolve(
         self,
         file: &ConfigFile<'_>,
         species: &str,
         leaves: BlockId,
-    ) -> Result<HangingVines, WorldGenError> {
-        let path = format!("{species}.shape.giant.vines");
+    ) -> Result<Strands, WorldGenError> {
+        let path = format!("{species}.strands");
         if !(0.0..=1.0).contains(&self.chance) {
             return Err(file.invalid(format!("{path}.chance must be in 0..=1")));
         }
@@ -214,7 +302,7 @@ impl HangingVines<String> {
             )));
         }
         let block = file.block(&self.block, &format!("{path}.block"))?;
-        let def = file.registry.def(block).expect("registered vine");
+        let def = file.registry.def(block).expect("registered strand");
         if !matches!(def.support, Some(BlockSupport::Above))
             || !file.registry.is_attached(
                 block,
@@ -226,7 +314,7 @@ impl HangingVines<String> {
                 "{path}.block must hang from the configured leaves"
             )));
         }
-        Ok(HangingVines {
+        Ok(Strands {
             block,
             chance: self.chance,
             length: self.length,
@@ -257,11 +345,15 @@ mod tests {
         let good = json!({
             "spacing":7, "ground":["base:podzol"],
             "species":[{
-                "code":"test", "log":"base:log-jungle", "leaves":"base:leaves-jungle",
-                "weight":1, "min_temp":20, "min_rain":0.6, "trunk":[14,22],
-                "crown_radius":[5,6], "shape":{"giant":{"vines":{
-                    "block":"base:vine","chance":0.3,"length":[2,6]
-                }}}
+                "code":"test", "log":"base:log-jungle", "branch":"base:branch-jungle",
+                "leaves":"base:leaves-jungle", "weight":1, "min_temp":20, "min_rain":0.6,
+                "growth":{
+                    "height":[14,22], "tip":2,
+                    "limbs":{"from":0.5,"every":2,"count":[1,2],"pitch":[10,40],
+                             "length":[4,5,3],"wood":0.8},
+                    "pads":{"radius":[2,3],"flat":0.6,"bare":0.5,"every":2}
+                },
+                "strands":{"block":"base:vine","chance":0.3,"length":[2,6]}
             }]
         });
         fs::write(&file.file, good.to_string()).unwrap();
@@ -272,32 +364,37 @@ mod tests {
             ("base_chance", json!(-0.1), "base_chance"),
             ("base_chance", json!(1.1), "base_chance"),
             ("ground", json!(["base:mud", "base:missing"]), "ground[1]"),
-            ("shape", json!({"umbrella":{"bend":[3,2]}}), "bend"),
-            ("shape", json!({"weeping":{"strands":[0,2]}}), "strands"),
-            ("shape", json!({"rooted":{"roots":[3,0]}}), "roots"),
+            ("branch", json!("base:missing"), "branch"),
+            ("leaves", json!("base:missing"), "leaves"),
+            ("growth.height", json!([3, 2]), "growth.height"),
+            ("growth.height", json!([0, 2]), "growth.height"),
+            ("growth.lean", json!(2), "growth.lean"),
+            ("growth.tip", json!(-1), "growth.tip"),
+            ("growth.stilts", json!({"count":[2,1],"height":3}), "stilts"),
+            ("growth.limbs.from", json!(1.5), "growth.limbs.from"),
+            // A whorl without a distance to the next one would never end.
+            ("growth.limbs.every", json!(0), "growth.limbs.every"),
+            ("growth.limbs.count", json!([0, 1]), "growth.limbs.count"),
             (
-                "shape",
-                json!({"giant":{"vines":{"block":"base:missing","chance":1,"length":[1,1]}}}),
-                "vines.block",
+                "growth.limbs.length",
+                json!([4, 99, 3]),
+                "growth.limbs.length",
             ),
-            (
-                "shape",
-                json!({"giant":{"vines":{"block":"base:mud","chance":1,"length":[1,1]}}}),
-                "vines.block",
-            ),
-            (
-                "shape",
-                json!({"giant":{"vines":{"block":"base:vine","chance":1.1,"length":[1,1]}}}),
-                "vines.chance",
-            ),
-            (
-                "shape",
-                json!({"giant":{"vines":{"block":"base:vine","chance":1,"length":[2,1]}}}),
-                "vines.length",
-            ),
+            ("growth.limbs.wood", json!(-0.5), "growth.limbs.wood"),
+            ("growth.pads.radius", json!([3, 2]), "growth.pads.radius"),
+            ("growth.pads.flat", json!(0), "growth.pads.flat"),
+            ("growth.pads.bare", json!(1.1), "growth.pads.bare"),
+            ("growth.pads.every", json!(0), "growth.pads.every"),
+            ("strands.block", json!("base:missing"), "strands.block"),
+            // Only plants that hang from above can form a strand.
+            ("strands.block", json!("base:mud"), "strands.block"),
+            ("strands.chance", json!(1.1), "strands.chance"),
+            ("strands.length", json!([2, 1]), "strands.length"),
         ] {
             let mut invalid = good.clone();
-            invalid["species"][0][field] = value;
+            // Indexing also inserts optional fields, which the valid species lacks.
+            let slot = &mut invalid["species"][0];
+            *field.split('.').fold(slot, |slot, key| &mut slot[key]) = value;
             fs::write(&file.file, invalid.to_string()).unwrap();
             let message = file.trees().unwrap_err().to_string();
             assert!(

@@ -29,25 +29,25 @@ impl TestWorld {
             (
                 "test-leaves",
                 json!({
-                    "solid": true, "no_item": true, "render": "cutout",
-                    "textures": {"all": "block/leaves_oak"}
+                    "solid": true, "no_item": true,
+                    "textures": {"all": "leaves/oak_cube"}
                 }),
             ),
             (
                 "test-vine",
                 json!({
-                    "solid": false, "replaceable": true, "render": "cutout",
-                    "shape": {"cross": [2, 0, 2, 14, 16, 14]},
-                    "support": "above", "textures": {"all": "block/grass_tall"}
+                    "solid": false, "replaceable": true,
+                    "shape": {"plant": [2, 0, 2, 14, 16, 14]},
+                    "support": "above", "models": ["vine-1"]
                 }),
             ),
             (
                 "test-pad",
                 json!({
-                    "solid": false, "replaceable": true, "render": "cutout",
-                    "shape": {"boxes": [[0, 0, 0, 16, 1, 16]]},
+                    "solid": false, "replaceable": true,
+                    "shape": {"plant": [0, 0, 0, 16, 1, 16]},
                     "support": {"below": ["base:water-fresh", "base:lake-ice"]},
-                    "textures": {"all": "block/grass_tall"}
+                    "models": ["lily-pad-1"]
                 }),
             ),
         ] {
@@ -165,7 +165,7 @@ fn mixed_seam_removes_lily_pad_over_saved_granite() {
 /// Removing only a saved canopy must clear the generated chain below the seam.
 #[test]
 fn mixed_seam_removes_vine_tail_below_saved_air() {
-    let vine = BlockPos(IVec3::new(-9872, 191, 11309));
+    let vine = BlockPos(IVec3::new(-9888, 191, 11313));
     let leaf = BlockPos(vine.0 + IVec3::Y);
     let h = Harness::with_saved_anchor(0, vine, leaf, "core:air");
     let raw = h.generator().generate_column(vine.chunk().0.xz());

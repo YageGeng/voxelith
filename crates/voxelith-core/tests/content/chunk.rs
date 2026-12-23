@@ -179,9 +179,12 @@ fn unknown_buried_code_rejected() {
     let dir = Fixtures::plants();
     let (content, chunk) = Fixtures::chest_and_plants(dir.path());
     let bytes = chunk.to_saved_bytes(&content);
-    // Only the buried plant table refers to this lower half.
-    std::fs::remove_file(dir.path().join("test/blocks/plant-lower.json"))
-        .unwrap();
+    // Only the buried plant table refers to this lower half. An upper half cannot
+    // stay without it, because it has no model of its own.
+    for half in ["plant-lower", "plant-upper"] {
+        let file = dir.path().join(format!("test/blocks/{half}.json"));
+        std::fs::remove_file(file).unwrap();
+    }
     let content = Content::load(dir.path()).unwrap();
     assert!(matches!(
         Chunk::from_saved_bytes(&bytes, &content),
@@ -196,7 +199,7 @@ fn loading_drops_only_non_buriable_blocks() {
     let content = Content::load(dir.path()).unwrap();
     let snow = content.blocks.id("test:snow").unwrap();
     let mut chunk = Chunk::uniform(snow);
-    // Neither a solid block nor the upper half of a cross can be buried.
+    // Neither a solid block nor the upper half of a plant can be buried.
     for (index, code) in [(1, "andesite"), (2, "plant-upper"), (3, "plant")] {
         let id = content.blocks.id(&format!("test:{code}")).unwrap();
         chunk.set_cell_environment(

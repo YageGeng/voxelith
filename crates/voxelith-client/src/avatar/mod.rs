@@ -382,7 +382,6 @@ mod tests {
     /// A torch in the chest cell must relight every joint and reuse all six meshes on removal.
     #[test]
     fn avatar_uses_chest_light_and_reuses_meshes() {
-        use bevy::mesh::VertexAttributeValues::Uint8x4;
         use voxelith_core::{BlockId, ChunkPos};
         use voxelith_protocol::{BlockChanged, TerrainEvent};
         let mut session = Harness::bundled(None);
@@ -423,10 +422,7 @@ mod tests {
                 assert_eq!(handle == old, block == BlockId::AIR);
                 let mesh =
                     world.resource::<Assets<Mesh>>().get(handle).unwrap();
-                let Some(Uint8x4(light)) = mesh.attribute(Terrain::LIGHT)
-                else {
-                    unreachable!("packed avatar light")
-                };
+                let light = Terrain::unpack(mesh).light;
                 let emission = if block == torch { 56 } else { 0 };
                 assert!(light.iter().all(|v| v[..2] == [60, emission]));
             }

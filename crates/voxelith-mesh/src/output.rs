@@ -6,14 +6,13 @@ use crate::mesher::Quad;
 use crate::volume::Volume;
 use crate::{ColumnTints, MeshBlock, MeshInput, PackedTint, UvRect};
 
-/// Indexed triangles with four vertices per quad, shared by both sides of a plant.
+/// Indexed triangles with four vertices per quad.
 #[derive(Debug, PartialEq, TypedBuilder)]
 #[builder(field_defaults(default))]
 pub struct ChunkMeshData {
     pub positions: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
-    /// One RGB10 word per vertex, with implicit opaque alpha.
-    pub colors: Vec<u32>,
+    pub colors: Vec<PackedTint>,
     /// Quarter-level sky and block sums, shade times AO in percent, and flat frame count.
     pub light: Vec<[u8; 4]>,
     pub indices: Vec<u32>,
@@ -29,11 +28,6 @@ impl Default for ChunkMeshData {
 }
 
 impl ChunkMeshData {
-    /// Above RGB10, 0 marks ordinary faces, 1 the (0,0)–(1,1) XZ diagonal
-    /// and 2 the (1,0)–(0,1) diagonal, so both sides can share a sprite.
-    pub const CROSS_MASK: u32 = 3 << Self::CROSS_SHIFT;
-    const CROSS_SHIFT: u32 = 30;
-
     /// Expand a single packed sky and block sample to the terrain vertex's four-corner sums.
     pub fn light_channels(level: u8) -> [u8; 2] {
         [
@@ -78,9 +72,7 @@ impl ChunkMeshData {
                 .map(|[sky, block, shade]| [sky, block, shade, frames]),
         );
         self.tinted |= tint.is_some();
-        // All four vertices share a packed tint and an implicit alpha of one.
-        let color = u32::from(tint.unwrap_or(PackedTint::WHITE));
-        self.colors.extend([color; 4]);
+        self.colors.extend([tint.unwrap_or(PackedTint::WHITE); 4]);
         // Change only the shared edge, preserving winding and vertex order.
         let indices = if quad.light.flip {
             [0, 1, 3, 1, 2, 3]
@@ -88,21 +80,6 @@ impl ChunkMeshData {
             [0, 1, 2, 0, 2, 3]
         };
         self.indices.extend(indices.map(|i| base + i));
-    }
-
-    /// Tag the last plant quad for view-dependent U coordinates and draw both sides.
-    pub(super) fn push_back_face(&mut self, plane: u32) {
-        // All four vertices use the same normal when choosing the sprite direction.
-        let colors = self.colors.last_chunk_mut::<4>().expect("plant quad");
-        for color in colors {
-            *color |= plane << Self::CROSS_SHIFT;
-        }
-        // Opposite triangle windings preserve visibility with back-face culling.
-        let &[a, b, c, d, e, f] = self
-            .indices
-            .last_chunk()
-            .expect("a front face precedes its back");
-        self.indices.extend([c, b, a, f, e, d]);
     }
 }
 
@@ -116,19 +93,13 @@ impl ChunkMeshes {
         model: &ItemModel,
         uv: impl Fn(&TextureRef) -> UvRect,
     ) -> Self {
-        // Thin tools need the box projection. Only crossed planes wrap a cutout sprite.
-        let layer = if model.shape.is_cross() {
-            RenderLayer::Cutout
-        } else {
-            RenderLayer::Opaque
-        };
         let parts = model
             .part_textures
             .iter()
             .map(|part| part.as_ref().map(|t| (uv(t), t.frames())))
             .collect();
         let block = MeshBlock::builder()
-            .layer(layer)
+            .layer(RenderLayer::Opaque)
             .shape(model.shape.clone())
             .occluder(false)
             .light_opacity(0)
@@ -204,7 +175,6 @@ impl std::ops::IndexMut<RenderLayer> for ChunkMeshes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::MeshOverlay;
     use std::path::Path;
     use voxelith_core::{
         BlockRegistry, ChunkPos, ChunkStorage, Content, LocalIndex,
@@ -219,8 +189,8 @@ mod tests {
         let def = registry
             .def(registry.id("base:loose-sticks").unwrap())
             .unwrap();
-        let uv = |texture: &TextureRef| {
-            let u = if texture.path().ends_with("loose_sticks_end.png") {
+        let uv = |texture: &Path| {
+            let u = if texture.ends_with("loose_sticks_end.png") {
                 0.5
             } else {
                 0.
@@ -230,7 +200,7 @@ mod tests {
                 max: [u + 0.5, 0.5],
             }
         };
-        let block = MeshBlock::new(def, None, |t| (uv(t), t.frames()));
+        let block = MeshBlock::new(def, |_, texture| uv(texture));
         let reference = ChunkMeshes::of_block(
             BlockId(1),
             &[None, Some(block)],
@@ -241,7 +211,10 @@ mod tests {
             textures: def.textures.clone(),
             part_textures: def.part_textures.clone(),
         };
-        assert_eq!(ChunkMeshes::of_item(&model, uv), reference);
+        assert_eq!(
+            ChunkMeshes::of_item(&model, |texture| uv(texture.path())),
+            reference
+        );
     }
 
     /// Compare every vertex, UV and light sample with a loaded, air-padded origin.
@@ -262,13 +235,7 @@ mod tests {
         {
             let id = registry.id(code).unwrap();
             let def = registry.def(id).unwrap();
-            let overlay = def.overlay.as_ref().map(|frame| MeshOverlay {
-                faces: frame.faces,
-                uv: tile,
-                tint: frame.tint,
-            });
-            blocks[usize::from(id.0)] =
-                Some(MeshBlock::new(def, overlay, |_| (tile, 0)));
+            blocks[usize::from(id.0)] = Some(MeshBlock::new(def, |_, _| tile));
             let model = ChunkMeshes::of_block(id, &blocks, &tints);
             let mut center = air.clone();
             center.set(LocalIndex::new(0, 0, 0), id);
@@ -289,11 +256,6 @@ mod tests {
                 assert_eq!(layer.positions.capacity(), vertices, "{code}");
                 assert_eq!(layer.uvs.capacity(), vertices, "{code}");
                 assert_eq!(layer.colors.capacity(), vertices, "{code}");
-                // Cubes, slabs and cutout glass frames never need a plant normal.
-                assert!(
-                    layer.colors.iter().all(|word| word >> 30 == 0),
-                    "{code}"
-                );
                 assert_eq!(layer.light.capacity(), vertices, "{code}");
                 assert_eq!(layer.indices.capacity(), indices, "{code}");
             }

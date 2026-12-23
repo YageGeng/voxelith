@@ -1,15 +1,14 @@
 {
   "code": "fern-large-lower",
-  "upper": "fern-large-upper",
   "hardness": 0.0,
   "drops": [],
   "no_item": true,
   "solid": false,
   "replaceable": true,
   "support": "below",
-  "render": "cutout",
+  "upper": "fern-large-upper",
   "light_opacity": 0,
-  "shape": {"cross": [2, 0, 2, 14, 16, 14]},
-  "textures": {"all": "block/fern_large_lower"},
+  "shape": {"plant": [2, 0, 2, 14, 16, 14]},
+  "models": ["fern-large-1", "fern-large-2"],
   "tint": {"colormap": "grass"}
 }
