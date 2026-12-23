@@ -333,17 +333,15 @@ impl Motion {
             motion.vertical_speed = 0.;
             motion.grounded = false;
         }
-        // Pausing skips simulation, but the fixed clock's overstep still wraps.
+        // Pause and death stop simulation while the fixed clock's overstep still wraps.
         // Retire the last step once so the camera, avatar and held light stay still.
-        let paused = paused.is_some_and(|p| p.0);
-        if paused && motion.previous.is_some() {
+        let frozen = paused.is_some_and(|p| p.0) || vitals.dead().is_some();
+        if frozen && motion.previous.is_some() {
             motion.previous = None;
         }
-        // Input sampling precedes Update, where the inventory releases capture.
-        // The death screen releases capture later in Update, after this sample.
-        // Still drain corrections during pause without accepting mouse or keyboard input.
-        if paused
-            || vitals.dead().is_some()
+        // Apply corrections even while frozen. Inventory and death release
+        // capture later in Update, so block their input during this sample.
+        if frozen
             || actions.just_pressed(Action::ToggleInventory)
             || cursor.grab_mode != CursorGrabMode::Locked
             || actions.pressed(Action::Back)
@@ -711,6 +709,49 @@ mod tests {
         assert!(camera.translation.abs_diff_eq(eye.as_vec3(), 1e-6));
         assert!(camera.rotation.abs_diff_eq(Quat::from_rotation_y(1.), 1e-6));
         assert_eq!(world.resource::<Motion>().pose.position, end);
+    }
+
+    /// Death freezes a falling player's view while still accepting server corrections.
+    #[test]
+    fn death_freezes_interpolation() {
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+        use voxelith_core::{DamageCause, Vitals};
+        use voxelith_protocol::{PlayerName, ReplicatedVitals};
+
+        let mut session = Harness::bundled(None);
+        let feet = session.0.world().resource::<Motion>().pose.position;
+        let chunk = BlockPos(feet.floor().as_ivec3()).chunk();
+        session.block(chunk, BlockId::AIR);
+        let app = &mut session.0;
+        app.update();
+        // Sample at a different rate from physics so the overstep keeps changing.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            Duration::from_micros(6_900),
+        ));
+        for _ in 0..12 {
+            app.update();
+        }
+        let motion = app.world().resource::<Motion>();
+        let position = motion.pose.position;
+        assert!(position.y < feet.y && motion.vertical_speed < 0.);
+
+        let mut dead = Vitals::fresh();
+        dead.health = 0.;
+        dead.dead = Some(DamageCause::Fall);
+        app.world_mut()
+            .spawn((PlayerName("Player".into()), ReplicatedVitals(dead)));
+        app.update();
+        for _ in 0..8 {
+            app.update();
+            let world = app.world();
+            let motion = world.resource::<Motion>();
+            let pose = motion.interpolated(world.resource());
+            assert_eq!(pose.position, position);
+        }
+        app.world_mut().write_message(Correction { position: feet });
+        app.update();
+        assert_eq!(app.world().resource::<Motion>().pose.position, feet);
     }
 
     /// Jump remains effective when only the edge of the body touches water.

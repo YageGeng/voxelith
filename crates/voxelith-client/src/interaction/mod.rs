@@ -83,6 +83,8 @@ struct Interaction<'w, 's> {
 pub(crate) struct Pointer<'w, 's> {
     window: Single<'w, 's, (&'static Window, &'static mut CursorOptions)>,
     buttons: Res<'w, ButtonInput<MouseButton>>,
+    // Only a click that grabs the pointer consumes input across frames.
+    grabbing: Local<'s, bool>,
 }
 
 impl Pointer<'_, '_> {
@@ -111,16 +113,19 @@ impl Pointer<'_, '_> {
 
     /// Release on focus loss and never edit with the click used to grab.
     fn captured(&mut self) -> bool {
+        let buttons = [MouseButton::Left, MouseButton::Right];
         // Escape is routed by the menu before gameplay systems run.
         if !self.window.0.focused {
             self.set_capture(false);
         } else if self.window.1.grab_mode == CursorGrabMode::Locked {
-            return true;
-        } else if self
-            .buttons
-            .any_just_pressed([MouseButton::Left, MouseButton::Right])
-        {
+            if *self.grabbing && !self.buttons.any_pressed(buttons) {
+                *self.grabbing = false;
+            }
+            return !*self.grabbing;
+        } else if self.buttons.any_just_pressed(buttons) {
             self.set_capture(true);
+            // A short tap can already be released on the capture frame.
+            *self.grabbing = self.buttons.any_pressed(buttons);
         }
         false
     }
@@ -317,6 +322,71 @@ mod tests {
             }
             session
         }
+    }
+
+    /// A capture press cannot edit blocks until both buttons have been released.
+    #[test]
+    fn capturing_click_stays_inert_until_release() {
+        use crate::tests::Harness;
+        use MouseButton::{Left, Right};
+        use bevy::{
+            input::{
+                ButtonState::{self, Pressed, Released},
+                mouse::MouseButtonInput,
+            },
+            window::WindowEvent,
+        };
+        let Harness(mut app, _peer) = Harness::aiming_with("base:planks");
+        let world = app.world_mut();
+        let mut cursor = world.query::<&mut CursorOptions>();
+        cursor.single_mut(world).unwrap().grab_mode = CursorGrabMode::None;
+        // The headless harness queues both presses without Bevy's input plugin.
+        let mut buttons = world.resource_mut::<ButtonInput<MouseButton>>();
+        buttons.press(Left);
+        buttons.press(Right);
+        let mut frame = |changes: &[(MouseButton, ButtonState)]| {
+            for &(button, state) in changes {
+                let world = app.world_mut();
+                let mut buttons =
+                    world.resource_mut::<ButtonInput<MouseButton>>();
+                if state.is_pressed() {
+                    buttons.press(button);
+                } else {
+                    buttons.release(button);
+                }
+                world.write_message(WindowEvent::from(MouseButtonInput {
+                    button,
+                    state,
+                    window: Entity::PLACEHOLDER,
+                }));
+            }
+            app.update();
+            let world = app.world_mut();
+            // Keep the same interaction system across the entire gesture.
+            world.run_system_cached(Pointer::interact).unwrap();
+            world.resource_mut::<ButtonInput<MouseButton>>().clear();
+            assert_eq!(
+                cursor.single(world).unwrap().grab_mode,
+                CursorGrabMode::Locked
+            );
+            assert!(world.resource::<Messages<PlaceBlock>>().is_empty());
+            world
+                .resource_mut::<Messages<MiningTarget>>()
+                .drain()
+                .collect::<Vec<_>>()
+        };
+        assert!(frame(&[]).is_empty(), "capture");
+        assert!(frame(&[]).is_empty(), "held capture");
+        // Re-pressing either button while the other stays down cannot start an edit.
+        assert!(frame(&[(Left, Released)]).is_empty());
+        assert!(frame(&[(Left, Pressed)]).is_empty());
+        assert!(frame(&[(Right, Released)]).is_empty());
+        assert!(frame(&[(Right, Pressed)]).is_empty());
+        assert!(frame(&[(Left, Released), (Right, Released)]).is_empty());
+        assert_eq!(
+            frame(&[(Left, Pressed)]),
+            [MiningTarget(Some(BlockPos(IVec3::new(9, 4, 5))))]
+        );
     }
 
     /// Front view blocks both new clicks and sends exactly one stop per active channel.
