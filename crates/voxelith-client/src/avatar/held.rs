@@ -96,8 +96,8 @@ impl Side {
 
 impl Hand {
     const FIRST_PALM: Placement = Placement {
-        // The bottom of a quarter-block model meets the slim arm's -Z face.
-        offset: Vec3::new(-0.01, -0.025, -1.5 * super::AvatarPart::UNIT),
+        // The bottom of a quarter-block model meets the arm's -Z face.
+        offset: Vec3::new(-0.01, -0.025, -2. * super::AvatarPart::UNIT),
         angles: Vec3::new(-90., -10., 0.),
         scale: 1.22,
     };
@@ -119,10 +119,15 @@ impl Hand {
     };
 
     /// Rotate about the actual shaft centre or place a bottom-aligned model on the palm.
-    pub(crate) fn grip(self, grip: ItemGrip, anchor: Vec3) -> Transform {
+    pub(crate) fn grip(self, grip: ItemGrip, mut anchor: Vec3) -> Transform {
         let placement = match (self.first_person, grip) {
             (true, ItemGrip::Palm) => Self::FIRST_PALM,
-            (true, ItemGrip::Handle) => Self::FIRST_HANDLE,
+            (true, ItemGrip::Handle) => {
+                // Hold the shaft higher to show its butt below the hand. A whole
+                // pixel would let the short handle of the knife end inside it.
+                anchor.y += 0.95 / 64.;
+                Self::FIRST_HANDLE
+            },
             (false, ItemGrip::Palm) => Self::THIRD_PALM,
             (false, ItemGrip::Handle) => Self::THIRD_HANDLE,
         };

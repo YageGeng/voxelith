@@ -28,7 +28,7 @@ pub(super) struct Arm {
 impl Arm {
     const EQUIP: f32 = 0.15;
     // Leave room below the lowered hand for the exposed butt of a handle.
-    const REST: Vec3 = Vec3::new(0.58, -0.52, -1.115);
+    const REST: Vec3 = Vec3::new(0.58, -0.467, -1.115);
     // At 1080 logical pixels both shafts clear the HUD horizontally. At the
     // smallest layout the exposed ends need to clear the survival tracks vertically.
     const FULL_HEIGHT: f32 = 1080.;
@@ -96,12 +96,12 @@ impl Arm {
         palm.x = side * (palm.x - 0.10 * swing - 0.099 * eating) + 0.028 * step;
         // Even the tallest tool head must clear the bottom edge during a moving swap.
         palm.y +=
-            0.018 * step.abs() - 1.44 * lower + 0.045 * swing + 0.065 * eating;
+            0.018 * step.abs() - 1.5 * lower + 0.045 * swing + 0.065 * eating;
         // Draw the wrist inward as it rolls so the shoulder stays beyond the right
         // or left edge, even at full extension on a 16:9 display.
         palm.z += 0.065 * swing + 0.16 * eating;
         if self.item.is_none() {
-            palm.y += 0.11;
+            palm.y += 0.057;
         }
         let rotation =
             Quat::from_rotation_z(side * (0.245 * swing + 0.71 * eating))
@@ -172,7 +172,7 @@ impl AvatarMeshes<'_, '_> {
             }
             visibility.set_if_neq(Visibility::Inherited);
             // Palm items and tools share the same unarticulated sleeve and hand.
-            self.bind(AvatarPart::Arm(side), level, true, mesh);
+            self.bind(AvatarPart::Arm(side), level, mesh);
             let mut wrist = arm.pose(step, lower, sample);
             // The empty sleeve already sits higher. Keep the bottom of the equip stroke
             // fixed so even a large HUD cannot reveal the exchange below the frame.
@@ -810,30 +810,6 @@ mod tests {
         }
     }
 
-    /// Slim the two transverse axes only, preserving the full shoulder-to-hand length.
-    #[test]
-    fn slimmer_sleeve_preserves_the_arm_length() {
-        let mut session = Harness::new();
-        session.0.insert_resource(AvatarSkin::default()).update();
-        let arm = session.view_arm();
-        let points = Terrain::unpack(session.layer_mesh(arm)).positions;
-        let scale = session.0.world().get::<Transform>(arm).unwrap().scale;
-        for (layer, expected) in points
-            .as_chunks::<24>()
-            .0
-            .iter()
-            .zip([Vec3::new(3., 12., 3.), Vec3::new(3.375, 12.5, 3.375)])
-        {
-            let vertices = layer.iter().map(|&v| Vec3::from(v) * scale);
-            let size = vertices.clone().reduce(Vec3::max).unwrap()
-                - vertices.reduce(Vec3::min).unwrap();
-            assert!(
-                size.abs_diff_eq(expected * AvatarPart::UNIT, 1e-4),
-                "{size:?}"
-            );
-        }
-    }
-
     /// Tools and palm items must use the same simple arm mesh across real equip transitions.
     #[test]
     fn swapping_grips_keeps_the_same_block_hand() {
@@ -881,14 +857,14 @@ mod tests {
             session.equip(code);
             session.0.insert_resource(Perspective::First).update();
             let [layer] = session.held_layers(true);
-            // All model bottoms meet the slim arm's -Z surface in first person.
+            // All model bottoms meet the arm's -Z surface in first person.
             let bottom = session
                 .grip_vertices(layer)
                 .map(|p| p.z)
                 .reduce(f32::max)
                 .unwrap();
-            assert!((bottom + 1.5 * unit).abs() < 1e-6, "{code} {bottom}");
-            // In the orbit view at least one corner must touch the full-size hand.
+            assert!((bottom + 2. * unit).abs() < 1e-6, "{code} {bottom}");
+            // In the orbit view at least one corner must touch the hand.
             session.0.insert_resource(Perspective::Front).update();
             let [layer] = session.held_layers(false);
             assert!(
@@ -954,7 +930,7 @@ mod tests {
                 let [right, left] = session.paired_layers(first);
                 let world = session.0.world();
                 let unit = AvatarPart::UNIT;
-                let half = if first { 1.5 } else { 2. } * unit;
+                let half = 2. * unit;
                 for (side, child) in [(1., right), (-1., left)] {
                     let grip = world.get::<Transform>(child).unwrap();
                     let shaft = |y: f32| {
@@ -976,8 +952,10 @@ mod tests {
                     let max = end.reduce(Vec3::max).unwrap();
                     let cap = grip.transform_point((min + max) * 0.5);
                     assert!(cap.abs_diff_eq(shaft(0.), 1e-5), "{code} {side}");
+                    // The eye sees the hand almost a pixel further up the shaft.
+                    let height = if first { 3.95 } else { 3. };
                     assert!(
-                        shaft(3.).abs_diff_eq(palm, 1e-5),
+                        shaft(height).abs_diff_eq(palm, 1e-5),
                         "{code} {side} {view:?}"
                     );
                     assert!(

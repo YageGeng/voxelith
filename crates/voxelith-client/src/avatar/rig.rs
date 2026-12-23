@@ -125,7 +125,7 @@ impl AvatarPart {
     }
 
     /// Build both layers around the same joint, preserving terrain face shade and light packing.
-    pub(super) fn mesh(self, level: u8, first_person: bool) -> ChunkMeshData {
+    pub(super) fn mesh(self, level: u8) -> ChunkMeshData {
         let center = match self {
             Self::Head => Vec3::Y * 4.,
             Self::Arm(side) => Vec3::new(side.sign(), -4., 0.),
@@ -136,11 +136,7 @@ impl AvatarPart {
         let [sky, block] = ChunkMeshData::light_channels(level);
         // Keep one rigid box and its clothing shell, independent of what the hand carries.
         for outer in [false, true] {
-            // Narrow only the first-person mesh so item transforms keep their original scale.
-            let mut half = self.half_size(outer);
-            if first_person {
-                half *= Vec3::new(0.75, 1., 0.75);
-            }
+            let half = self.half_size(outer);
             for (face, rect) in self.faces(outer) {
                 // The top unfolds toward the back of the head. Side faces all read upright.
                 let normal = face.normal().as_vec3();
@@ -186,7 +182,7 @@ mod tests {
             (Leg(Side::Right), [(0, 16), (0, 32)], 4, 12, 4),
             (Leg(Side::Left), [(16, 48), (0, 48)], 4, 12, 4),
         ] {
-            let mesh = part.mesh(0x7b, false);
+            let mesh = part.mesh(0x7b);
             assert_eq!(mesh.face_count(), 12);
             for ((x, y), layer) in
                 origins.into_iter().zip(mesh.indices.as_chunks::<36>().0)
@@ -225,7 +221,7 @@ mod tests {
         assert_eq!(count, 72);
     }
 
-    /// The hand must end in one flat, unmarked face in either projection.
+    /// The hand must end in one flat, unmarked face.
     #[test]
     fn block_hands_have_no_finger_details() {
         let root = Path::new(voxelith_core::BlockRegistry::BUNDLED_CONTENT);
@@ -233,12 +229,6 @@ mod tests {
             .unwrap()
             .into_rgba8();
         for part in Side::ALL.map(AvatarPart::Arm) {
-            // Only the arm and the clothing shell contribute geometry, even with a tool.
-            for first_person in [false, true] {
-                let mesh = part.mesh(0, first_person);
-                assert_eq!(mesh.face_count(), 12);
-                assert_eq!(mesh.positions.len(), 48);
-            }
             let [_, (_, end), ..] = part.faces(false);
             let color = skin.get_pixel(end.min.x, end.min.y);
             for y in end.min.y..end.max.y {
@@ -263,7 +253,7 @@ mod tests {
         ] {
             let unit = 1.8 / 32.;
             assert_eq!(part.pivot(), IVec3::from(pivot).as_vec3() * unit);
-            let mesh = part.mesh(0, false);
+            let mesh = part.mesh(0);
             assert_eq!(mesh.positions.len(), 48);
             let extra = if part == Head { 0.5 } else { 0.25 };
             for (points, pad) in

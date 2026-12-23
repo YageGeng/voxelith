@@ -117,17 +117,13 @@ struct LocalAvatar {
     swing: Swing,
 }
 
-/// Each traveller owns its motion history and last applied chest light.
+/// Each traveller owns its motion history.
 #[derive(Component)]
 struct Avatar {
     gait: Gait,
-    level: Option<u8>,
 }
 
-/// A grip changes only the displayed item. Cache full and slim arm proportions separately.
-type SkinMeshes = HashMap<(AvatarPart, u8, bool), Handle<Mesh>>;
-
-/// Share one mesh for each part, light level and projection.
+/// Share one mesh for each part and light level between the body and the hands.
 #[derive(SystemParam)]
 struct AvatarMeshes<'w, 's> {
     light: Res<'w, ClientLight>,
@@ -136,27 +132,15 @@ struct AvatarMeshes<'w, 's> {
     ui_scale: Res<'w, UiScale>,
     // Item and skin uploads borrow the same asset store in this system.
     items: ItemRenderer<'w, 's>,
-    // First-person sleeves have their own cross section, independent of lighting.
-    cache: Local<'s, SkinMeshes>,
+    cache: Local<'s, HashMap<(AvatarPart, u8), Handle<Mesh>>>,
 }
 
 impl AvatarMeshes<'_, '_> {
-    /// Cache the slim sleeve separately so it cannot replace the full-size body arm.
-    fn bind(
-        &mut self,
-        part: AvatarPart,
-        level: u8,
-        first_person: bool,
-        mut mesh: Mut<'_, Mesh3d>,
-    ) {
-        let handle = self
-            .cache
-            .entry((part, level, first_person))
-            .or_insert_with(|| {
-                self.items
-                    .meshes
-                    .add(Terrain::mesh(part.mesh(level, first_person)))
-            });
+    /// Show a part at the light level of the chest, building each mesh only once.
+    fn bind(&mut self, part: AvatarPart, level: u8, mut mesh: Mut<'_, Mesh3d>) {
+        let handle = self.cache.entry((part, level)).or_insert_with(|| {
+            self.items.meshes.add(Terrain::mesh(part.mesh(level)))
+        });
         // Idle hands need neither a new handle reference nor a change tick.
         if mesh.0 != *handle {
             mesh.0 = handle.clone();
@@ -237,7 +221,6 @@ impl Avatar {
                 LocalAvatar::default(),
                 Self {
                     gait: Gait::from(&input),
-                    level: None,
                 },
                 input,
                 Transform::default(),
@@ -321,11 +304,8 @@ impl Avatar {
                 joint
                     .map_unchanged(|t| &mut t.rotation)
                     .set_if_neq(rotation);
-                if avatar.level != Some(level) {
-                    visuals.bind(*part, level, false, mesh);
-                }
+                visuals.bind(*part, level, mesh);
             }
-            avatar.level = Some(level);
         }
     }
 }
