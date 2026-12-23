@@ -1,7 +1,7 @@
 use super::{
     DataDir, MenuAction, MenuScreen, Navigation, SessionRequest, Style, UiFont,
 };
-use crate::{HostedWorld, i18n::Locale, ui::Slot};
+use crate::{HostedWorld, i18n::Locale, ui::palette};
 use bevy::{prelude::*, ui::InteractionDisabled, ui_widgets::ScrollArea};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use voxelith_climate::GameTime;
@@ -107,7 +107,7 @@ impl Worlds {
                                     row.spawn((
                                         Text::new(detail),
                                         font.at(UiFont::DETAIL),
-                                        TextColor(Slot::MUTED),
+                                        TextColor(palette::MUTED),
                                         Pickable::IGNORE,
                                     ));
                                 },

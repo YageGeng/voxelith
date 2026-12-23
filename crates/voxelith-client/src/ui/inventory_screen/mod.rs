@@ -16,7 +16,7 @@ use voxelith_core::{
 };
 
 use self::input::ScreenInput;
-use super::{Displayed, Slot, UiFont};
+use super::{Displayed, Slot, UiFont, palette};
 use crate::{
     ClientContent, ClientInventory,
     hud::Hud,
@@ -28,12 +28,16 @@ use crate::{
 };
 
 /// The inventory owns the pointer until a key returns it to the world.
-#[derive(Resource, Default)]
-pub(crate) struct InventoryScreen {
-    pub(crate) open: bool,
-    pub(crate) just_closed: bool,
-    /// Show the opened chest in place of the crafting grid.
-    pub(crate) chest: bool,
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum InventoryScreen {
+    #[default]
+    Closed,
+    /// Closed in this frame, so the key that closed it cannot also act in the world.
+    JustClosed,
+    /// The crafting grid above the backpack.
+    Backpack,
+    /// The opened chest above the backpack.
+    Chest,
 }
 
 /// The split a held drag would make, drawn in place of the live inventory.
@@ -61,31 +65,29 @@ type SectionNodes<'w, 's> = Query<
 >;
 
 impl InventoryView<'_, '_> {
-    /// Switch between the world and a container, which shows the crafting grid at first.
-    fn show(&mut self, open: bool, pointer: &mut Pointer<'_, '_>) {
-        self.screen.open = open;
-        // Only a real close consumes a gameplay frame, never initial overlay creation.
-        self.screen.just_closed = !open;
-        self.screen.chest = false;
-        pointer.set_capture(!open);
+    /// Apply the container and pointer state together before displaying either section.
+    fn show(&mut self, screen: InventoryScreen, pointer: &mut Pointer<'_, '_>) {
+        *self.screen = screen;
+        pointer.set_capture(!screen.is_open());
         self.present(true);
     }
 
     /// Hide both displays while dead and restore only the active one during play.
     pub(super) fn present(&mut self, alive: bool) {
-        self.hud.display = if alive && !self.screen.open {
+        let open = self.screen.is_open();
+        self.hud.display = if alive && !open {
             Display::Flex
         } else {
             Display::None
         };
-        self.overlay.display = if alive && self.screen.open {
+        self.overlay.display = if alive && open {
             Display::Flex
         } else {
             Display::None
         };
+        let chest = *self.screen == InventoryScreen::Chest;
         for (mut node, section) in &mut self.sections {
-            node.display = if (*section == Section::Chest) == self.screen.chest
-            {
+            node.display = if (*section == Section::Chest) == chest {
                 Display::Flex
             } else {
                 Display::None
@@ -142,10 +144,15 @@ struct FloatingStack;
 struct Tooltip(Option<(ItemId, Option<(u32, f64)>)>);
 
 impl InventoryScreen {
+    /// Both containers own the pointer while their overlay is visible.
+    pub(crate) fn is_open(&self) -> bool {
+        matches!(self, Self::Backpack | Self::Chest)
+    }
+
     /// Skip pointer queries while gameplay owns the cursor.
-    pub(crate) fn is_open(screen: Option<Res<'_, Self>>) -> bool {
+    fn opened(screen: Option<Res<'_, Self>>) -> bool {
         // Run conditions can be evaluated even while the session is absent.
-        screen.is_some_and(|screen| screen.open)
+        screen.as_deref().is_some_and(Self::is_open)
     }
 
     /// Open the inventory with a key that was pressed in the world.
@@ -157,9 +164,9 @@ impl InventoryScreen {
         if input.facts.has(Fact::World)
             && input.just_pressed(Action::ToggleInventory)
             // A chest that opened in this frame stays.
-            && !view.screen.open
+            && !view.screen.is_open()
         {
-            view.show(true, &mut pointer);
+            view.show(Self::Backpack, &mut pointer);
         }
     }
 
@@ -169,14 +176,13 @@ impl InventoryScreen {
         player: Res<'_, ClientInventory>,
         mut pointer: Pointer<'_, '_>,
     ) {
-        let chest = player.chest.is_some();
-        if view.screen.chest == chest {
-            return;
-        }
         // A chest can also replace an inventory opened while the request was under way.
-        view.show(chest, &mut pointer);
-        view.screen.chest = chest;
-        view.present(true);
+        let next = match player.chest {
+            Some(_) if *view.screen != Self::Chest => Self::Chest,
+            None if *view.screen == Self::Chest => Self::JustClosed,
+            _ => return,
+        };
+        view.show(next, &mut pointer);
     }
 
     /// Feed this frame's input to the open container, and drop its gesture at any other time.
@@ -188,19 +194,19 @@ impl InventoryScreen {
         mut pointer: Pointer<'_, '_>,
         mut actions: Actions<'_>,
     ) {
-        if !view.screen.open || !input.is_owner() {
+        if !view.screen.is_open() || !input.is_owner() {
             input.idle(&actions);
         } else if input.replay(&mut actions) {
             actions.send(InventoryAction::Close);
             input.idle(&actions);
-            view.show(false, &mut pointer);
+            view.show(Self::JustClosed, &mut pointer);
         }
     }
 
     /// Let world input through again one frame after a close.
     fn settle(mut screen: ResMut<'_, Self>) {
-        if screen.just_closed {
-            screen.just_closed = false;
+        if *screen == Self::JustClosed {
+            *screen = Self::Closed;
         }
     }
 
@@ -351,7 +357,7 @@ impl InventoryScreen {
                 // Let the off-hand title extend into the heading margin on both sides.
                 TextLayout::no_wrap(),
                 font.at(14.),
-                TextColor(Slot::GOLD),
+                TextColor(palette::GOLD),
                 Node {
                     margin: UiRect::bottom(px(6)),
                     ..default()
@@ -398,7 +404,7 @@ impl InventoryScreen {
                         row.spawn((
                             Text::new(">"),
                             font.at(26.),
-                            TextColor(Slot::GOLD),
+                            TextColor(palette::GOLD),
                         ));
                         // The off-hand is a sibling of both sections so it survives a chest swap.
                         Slot::Cell(SlotRef::CraftOutput)
@@ -455,7 +461,8 @@ impl InventoryScreen {
         mut screen: ResMut<'_, Self>,
         font: Res<'_, UiFont>,
     ) {
-        *screen = Self::default();
+        // Creating the hidden overlay must leave the first frame of world input intact.
+        *screen = Self::Closed;
         commands
             .spawn((
                 Overlay,
@@ -469,7 +476,7 @@ impl InventoryScreen {
                     justify_content: JustifyContent::Center,
                     ..default()
                 },
-                BackgroundColor(Slot::OVERLAY.with_alpha(0.48)),
+                BackgroundColor(palette::OVERLAY.with_alpha(0.48)),
             ))
             .with_children(|root| {
                 root.spawn((
@@ -481,8 +488,8 @@ impl InventoryScreen {
                         border: UiRect::all(px(2)),
                         ..default()
                     },
-                    BorderColor::all(Slot::EDGE),
-                    BackgroundColor(Slot::PANEL.with_alpha(0.98)),
+                    BorderColor::all(palette::EDGE),
+                    BackgroundColor(palette::PANEL.with_alpha(0.98)),
                 ))
                 .with_children(|panel| {
                     panel
@@ -533,10 +540,10 @@ impl InventoryScreen {
                             height: px(Catalog::HEIGHT),
                             ..default()
                         },
-                        BackgroundColor(Slot::DARK),
+                        BackgroundColor(palette::DARK),
                         children![(
                             ScrollbarThumb::default(),
-                            BackgroundColor(Slot::MUTED)
+                            BackgroundColor(palette::MUTED)
                         )],
                     ));
                 });
@@ -602,11 +609,11 @@ impl Plugin for InventoryPlugin {
                         .before(ClientInventory::hotkeys),
                     InventoryScreen::show_catalog
                         .in_set(ClientSet::Present)
-                        .run_if(InventoryScreen::is_open),
+                        .run_if(InventoryScreen::opened),
                     InventoryScreen::follow
                         .after(Slot::refresh)
                         .in_set(ClientSet::Present)
-                        .run_if(InventoryScreen::is_open),
+                        .run_if(InventoryScreen::opened),
                 )
                     .run_if(in_state(ClientState::Playing)),
             );
@@ -702,10 +709,8 @@ mod tests {
             session
         }
 
-        /// Lay out the real catalog headlessly and collect the expected registry order.
-        fn with_catalog() -> (Self, Entity, Vec<ItemId>) {
-            // Include the real UI stack so the test catches overlays that intercept drags.
-            let mut app = Self::stores();
+        /// Run a session on the real UI stack, so layout and picking see every overlay.
+        pub(in crate::ui) fn with_ui(mut app: App) -> Self {
             app.init_resource::<Assets<TextureAtlasLayout>>()
                 .init_resource::<Assets<SkinnedMeshInverseBindposes>>()
                 .add_plugins((
@@ -713,16 +718,24 @@ mod tests {
                     bevy::text::TextPlugin,
                     bevy::camera::visibility::VisibilityPlugin,
                     bevy::ui::UiPlugin,
+                    bevy::ui_widgets::ButtonPlugin,
                     bevy::ui_widgets::ScrollbarPlugin,
                     bevy::picking::DefaultPickingPlugins,
                 ));
             let mut session = Self::bundled_in(app, None);
             session.0.update();
-            session.player().mode = GameMode::Creative;
             let window = session.window();
             let world = session.0.world_mut();
             world.insert_resource(crate::i18n::Lang::bundled());
             world.entity_mut(window).insert(bevy::window::PrimaryWindow);
+            session
+        }
+
+        /// Lay out the real catalog headlessly and collect the expected registry order.
+        fn with_catalog() -> (Self, Entity, Vec<ItemId>) {
+            let mut session = Self::with_ui(Self::stores());
+            session.player().mode = GameMode::Creative;
+            let world = session.0.world_mut();
             let catalog = world
                 .query_filtered::<Entity, With<Catalog>>()
                 .single(world)
@@ -740,7 +753,7 @@ mod tests {
         }
 
         /// Keep the headless camera's render target in sync with the logical test window.
-        fn resize(&mut self, width: u32, height: u32) {
+        pub(in crate::ui) fn resize(&mut self, width: u32, height: u32) {
             let id = self.window();
             let world = self.0.world_mut();
             let mut window = world.get_mut::<Window>(id).unwrap();
@@ -812,13 +825,17 @@ mod tests {
         }
 
         /// Point and press, leaving the button held.
-        fn press(&mut self, button: MouseButton, position: Vec2) {
+        pub(in crate::ui) fn press(
+            &mut self,
+            button: MouseButton,
+            position: Vec2,
+        ) {
             self.drag(position);
             self.button(button, ButtonState::Pressed);
         }
 
         /// Let go of a button wherever the pointer is.
-        fn release(&mut self, button: MouseButton) {
+        pub(in crate::ui) fn release(&mut self, button: MouseButton) {
             self.button(button, ButtonState::Released);
         }
 
@@ -880,7 +897,10 @@ mod tests {
             let mut session = Harness::with_inventory();
             let world = session.0.world_mut();
             let mut cursor = world.query::<&CursorOptions>();
-            assert!(world.resource::<InventoryScreen>().open);
+            assert_eq!(
+                *world.resource::<InventoryScreen>(),
+                InventoryScreen::Backpack
+            );
             assert!(cursor.single(world).unwrap().visible);
             assert_eq!(
                 cursor.single(world).unwrap().grab_mode,
@@ -899,8 +919,11 @@ mod tests {
             session.tap(key);
             assert_eq!(session.actions(), [InventoryAction::Close]);
             let world = session.0.world();
-            assert!(!world.resource::<InventoryScreen>().open);
-            assert!(world.resource::<InventoryScreen>().just_closed);
+            assert!(!world.resource::<InventoryScreen>().is_open());
+            assert_eq!(
+                *world.resource::<InventoryScreen>(),
+                InventoryScreen::JustClosed
+            );
             assert!(!cursor.single(world).unwrap().visible);
             assert_eq!(
                 cursor.single(world).unwrap().grab_mode,
@@ -914,8 +937,9 @@ mod tests {
                     .is_none()
             );
             session.0.update();
-            assert!(
-                !session.0.world().resource::<InventoryScreen>().just_closed
+            assert_eq!(
+                *session.0.world().resource::<InventoryScreen>(),
+                InventoryScreen::Closed
             );
         }
     }
@@ -934,7 +958,10 @@ mod tests {
         session.tap(KeyCode::KeyE);
         assert!(session.actions().is_empty());
         let world = session.0.world_mut();
-        assert!(!world.resource::<InventoryScreen>().open);
+        assert_eq!(
+            *world.resource::<InventoryScreen>(),
+            InventoryScreen::Closed
+        );
         assert_eq!(
             world
                 .query_filtered::<&Node, With<Overlay>>()
@@ -1452,7 +1479,7 @@ mod tests {
         }
         session.0.update();
         session.0.update();
-        assert!(session.0.world().resource::<InventoryScreen>().open);
+        assert!(session.0.world().resource::<InventoryScreen>().is_open());
         assert!(session.actions().is_empty());
     }
 
@@ -2142,7 +2169,10 @@ mod tests {
             session.player().chest =
                 Some(voxelith_protocol::ChestView { pos, slots });
             session.0.update();
-            assert!(session.0.world().resource::<InventoryScreen>().open);
+            assert_eq!(
+                *session.0.world().resource::<InventoryScreen>(),
+                InventoryScreen::Chest
+            );
             assert_eq!(display(&mut session, Section::Chest), Display::Flex);
             assert_eq!(display(&mut session, Section::Craft), Display::None);
             if close {
@@ -2154,9 +2184,15 @@ mod tests {
                 session.0.update();
                 assert!(session.actions().is_empty());
             }
-            assert!(!session.0.world().resource::<InventoryScreen>().open);
+            assert_eq!(
+                *session.0.world().resource::<InventoryScreen>(),
+                InventoryScreen::JustClosed
+            );
             session.0.update();
-            assert!(!session.0.world().resource::<InventoryScreen>().open);
+            assert_eq!(
+                *session.0.world().resource::<InventoryScreen>(),
+                InventoryScreen::Closed
+            );
         }
         session.tap(KeyCode::KeyE);
         assert_eq!(display(&mut session, Section::Craft), Display::Flex);
@@ -2264,7 +2300,7 @@ mod tests {
             };
             count += 1;
             assert_eq!((node.width, node.height), (px(40), px(40)));
-            assert_eq!(*border == BorderColor::all(Slot::GOLD), i == 0);
+            assert_eq!(*border == BorderColor::all(palette::GOLD), i == 0);
             if i >= 2 {
                 assert!(children.is_none());
                 continue;

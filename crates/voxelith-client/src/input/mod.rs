@@ -348,7 +348,8 @@ mod tests {
         assert!(input.just_pressed(Action::Descend));
         assert!(!input.just_pressed(Action::Use));
         // An open container takes the button over without a new press.
-        app.world_mut().resource_mut::<InventoryScreen>().open = true;
+        *app.world_mut().resource_mut::<InventoryScreen>() =
+            InventoryScreen::Backpack;
         app.update();
         let input = app.world().resource::<Input>();
         assert!(!input.pressed(Action::Use));

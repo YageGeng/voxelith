@@ -400,7 +400,7 @@ impl Paused {
         if paused.0 {
             paused.0 = false;
             requests.write(Pause(false));
-            pointer.set_capture(!inventory.open && local.dead().is_none());
+            pointer.set_capture(!inventory.is_open() && local.dead().is_none());
         }
     }
 }

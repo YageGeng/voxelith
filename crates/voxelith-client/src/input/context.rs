@@ -171,13 +171,14 @@ impl From<Situation<'_, '_>> for Facts {
         };
         let dead = now.vitals.is_some_and(|v| v.dead().is_some());
         let live = playing && !menu && !dead;
-        let open = now.screen.as_ref().is_some_and(|screen| screen.open);
+        // By this input sample, a JustClosed screen belongs to the preceding frame.
+        let screen = now.screen.map_or(InventoryScreen::Closed, |s| *s);
         let mut facts = Self::default();
         for (fact, holds) in [
-            (Fact::World, live && !open),
-            (Fact::Inventory, live && open),
+            (Fact::World, live && !screen.is_open()),
+            (Fact::Inventory, live && screen.is_open()),
             (Fact::Menu, menu),
-            (Fact::Chest, now.screen.is_some_and(|screen| screen.chest)),
+            (Fact::Chest, screen == InventoryScreen::Chest),
             (Fact::Dead, dead),
             (Fact::Flying, now.motion.is_some_and(|m| m.is_flying())),
             (

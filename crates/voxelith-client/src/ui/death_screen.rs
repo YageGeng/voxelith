@@ -1,16 +1,16 @@
 //! Modal death prompt driven exclusively by replicated life transitions.
-use bevy::{prelude::*, ui::RelativeCursorPosition};
+use bevy::{
+    prelude::*,
+    ui_widgets::{Activate, ActivateOnPress},
+};
 use voxelith_core::DamageCause;
 use voxelith_protocol::Respawn;
 
-use super::{InventoryScreen, Slot, UiFont, inventory_screen::InventoryView};
+use super::{InventoryScreen, Style, UiFont, inventory_screen::InventoryView};
 use crate::{i18n::LocalizedText, interaction::Pointer, vitals::LocalVitals};
 
 #[derive(Component)]
 pub(super) struct DeathScreen;
-
-#[derive(Component)]
-pub(super) struct RespawnButton;
 
 impl DeathScreen {
     /// Cancel inventory presentation without predicting a close or disturbing kept stacks.
@@ -37,7 +37,8 @@ impl DeathScreen {
         if !screen.is_empty() {
             return;
         }
-        *view.screen = InventoryScreen::default();
+        // Death dismisses the overlay without a close key to consume.
+        *view.screen = InventoryScreen::Closed;
         // The server closes the chest of a dead player on its own.
         player.chest = None;
         view.present(false);
@@ -48,7 +49,7 @@ impl DeathScreen {
             // Display the same cause for every lethal burn.
             DamageCause::Fire => "death.fire",
         };
-        commands.spawn((
+        let mut prompt = commands.spawn((
             Self,
             // Keep this root scoped to its world, including the saving screen.
             DespawnOnExit(crate::AppState::Session),
@@ -63,64 +64,50 @@ impl DeathScreen {
                 ..default()
             },
             BackgroundColor(Color::srgba(0., 0., 0., 0.66)),
-            children![
-                (
-                    LocalizedText::from("death.title"),
-                    font.at(48.),
-                    TextShadow::default()
-                ),
-                (
-                    LocalizedText::from(cause),
-                    font.at(24.),
-                    TextColor(Color::srgb(1., 0.78, 0.66)),
-                    TextShadow::default()
-                ),
-                (
-                    RelativeCursorPosition::default(),
-                    RespawnButton,
-                    Node {
-                        width: px(184),
-                        height: px(50),
-                        margin: UiRect::top(px(22)),
-                        border: UiRect::all(px(2)),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        ..default()
-                    },
-                    BorderColor::all(Slot::GOLD),
-                    BackgroundColor::default(),
-                    children![(
-                        LocalizedText::from("death.respawn"),
-                        font.at(21.)
-                    )]
-                )
-            ],
         ));
+        prompt.with_children(|root| {
+            root.spawn((
+                LocalizedText::from("death.title"),
+                font.at(48.),
+                TextShadow::default(),
+            ));
+            root.spawn((
+                LocalizedText::from(cause),
+                font.at(24.),
+                TextColor(Color::srgb(1., 0.78, 0.66)),
+                TextShadow::default(),
+            ));
+            Style::button(
+                root,
+                ActivateOnPress,
+                true,
+                Node {
+                    width: px(184),
+                    height: px(50),
+                    margin: UiRect::top(px(22)),
+                    border: UiRect::all(px(2)),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                |button| {
+                    button.spawn((
+                        LocalizedText::from("death.respawn"),
+                        font.at(21.),
+                        Pickable::IGNORE,
+                    ));
+                },
+            )
+            .observe(Self::respawn);
+        });
     }
 
     /// Send one request per press and leave the modal up until the owner is alive.
-    pub(super) fn respond(
-        button: Single<
-            '_,
-            '_,
-            (&RelativeCursorPosition, &mut BackgroundColor),
-            With<RespawnButton>,
-        >,
-        buttons: Res<'_, ButtonInput<MouseButton>>,
+    fn respawn(
+        _: On<'_, '_, Activate>,
         mut requests: MessageWriter<'_, Respawn>,
     ) {
-        let (hover, mut background) = button.into_inner();
-        // Share menu surfaces while retaining the immediate press response.
-        let color = if !hover.cursor_over() {
-            Slot::PANEL
-        } else if buttons.just_pressed(MouseButton::Left) {
-            // A short click may have been released before the next rendered frame.
-            requests.write(Respawn);
-            Slot::DARK
-        } else {
-            Slot::HOVER
-        };
-        background.set_if_neq(BackgroundColor(color));
+        requests.write(Respawn);
     }
 }
 
@@ -151,6 +138,48 @@ mod tests {
                 .iter(world)
                 .any(|text| text.0 == "烧伤")
         );
+    }
+
+    /// The real pointer reaches the button on the press, and an open pause page covers it.
+    #[test]
+    fn respawn_button_takes_the_pointer_unless_paused() {
+        use crate::{DataDir, MenuPlugin, MenuScreen};
+        use bevy::ui::UiGlobalTransform;
+        let root = tempfile::tempdir().unwrap();
+        let mut app = Harness::stores();
+        app.insert_resource(DataDir(root.path().into()))
+            .add_plugins(MenuPlugin);
+        let mut session = Harness::with_ui(app);
+        let mut dead = Vitals::fresh();
+        dead.health = 0.;
+        dead.dead = Some(DamageCause::Fall);
+        session
+            .0
+            .world_mut()
+            .spawn((PlayerName("Player".into()), ReplicatedVitals(dead)));
+        session.resize(1280, 720);
+        let world = session.0.world_mut();
+        let button = world
+            .query_filtered::<Entity, With<ActivateOnPress>>()
+            .single(world)
+            .unwrap();
+        let at = world.get::<UiGlobalTransform>(button).unwrap().translation;
+        let sent = |session: &mut Harness| {
+            let world = session.0.world_mut();
+            world.resource_mut::<Messages<Respawn>>().drain().count()
+        };
+        session.press(MouseButton::Left, at);
+        assert_eq!(sent(&mut session), 1);
+        session.release(MouseButton::Left);
+        assert_eq!(sent(&mut session), 0);
+        session
+            .0
+            .world_mut()
+            .resource_mut::<NextState<MenuScreen>>()
+            .set(MenuScreen::Pause);
+        session.0.update();
+        session.press(MouseButton::Left, at);
+        assert_eq!(sent(&mut session), 0);
     }
 
     /// Only an owner death may interrupt gameplay, even with another player present.
@@ -185,15 +214,14 @@ mod tests {
         );
         assert_eq!(world.resource::<ClientInventory>().inventory.selected, 0);
         assert!(world.query::<&Text>().iter(world).any(|t| t.0 == "溺水"));
-        world
-            .query_filtered::<&mut RelativeCursorPosition, With<RespawnButton>>(
-            )
-            .single_mut(world)
-            .unwrap()
-            .cursor_over = true;
+        let entity = world
+            .query_filtered::<Entity, With<ActivateOnPress>>()
+            .single(world)
+            .unwrap();
         world
             .resource_mut::<ButtonInput<MouseButton>>()
             .press(MouseButton::Left);
+        world.trigger(Activate { entity });
         session.0.update();
         let world = session.0.world_mut();
         assert_eq!(world.resource::<Messages<Respawn>>().len(), 1);

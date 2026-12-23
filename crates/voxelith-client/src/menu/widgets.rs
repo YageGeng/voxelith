@@ -1,8 +1,8 @@
 //! Shared presentation for Bevy's headless menu widgets.
-use super::{MenuAction, MenuScreen, Settings, UiFont};
+use super::{MenuAction, MenuScreen, Settings, Style, UiFont};
 use crate::{
     i18n::{Lang, LocalizedText},
-    ui::Slot,
+    ui::palette,
 };
 use bevy::ecs::system::SystemParam;
 use bevy::{
@@ -10,10 +10,9 @@ use bevy::{
         AutoFocus, InputFocus,
         tab_navigation::{TabGroup, TabIndex},
     },
-    picking::hover::Hovered,
     prelude::*,
     text::{EditableText, TextCursorStyle},
-    ui::{Checked, InteractionDisabled, Pressed},
+    ui::{Checked, Pressed},
     ui_widgets::{
         Activate, Button, Checkbox, ScrollArea, Slider, SliderPrecision,
         SliderRange, SliderThumb, SliderValue, TextInput, TrackClick,
@@ -30,15 +29,6 @@ use voxelith_server::{DeathPenalty, WorldRules};
 pub(super) struct Controls<'w> {
     pub(super) font: Res<'w, UiFont>,
     settings: Res<'w, Settings>,
-}
-
-#[derive(Component, Default, Clone, Copy, PartialEq)]
-#[require(Hovered, BackgroundColor, BorderColor)]
-pub(super) enum Style {
-    #[default]
-    Normal,
-    Selected,
-    Disabled,
 }
 
 #[derive(Component, Clone, Copy, PartialEq)]
@@ -74,55 +64,6 @@ pub(super) enum SliderKind {
 pub(super) struct Readout {
     thumb: Entity,
     label: Entity,
-}
-
-type Repaint = Or<(Changed<Style>, Changed<Hovered>)>;
-
-impl Style {
-    /// Give text buttons and multi-line world rows the same hit target and disabled state.
-    pub(super) fn button(
-        parent: &mut ChildSpawnerCommands<'_>,
-        action: MenuAction,
-        enabled: bool,
-        node: Node,
-        content: impl FnOnce(&mut ChildSpawnerCommands<'_>),
-    ) {
-        let mut button = parent.spawn((
-            Button,
-            action,
-            node,
-            if enabled {
-                Self::Normal
-            } else {
-                Self::Disabled
-            },
-        ));
-        if !enabled {
-            button.insert(InteractionDisabled);
-        }
-        button.with_children(content);
-    }
-
-    /// Repaint only controls whose interaction state changed.
-    pub(super) fn paint(
-        mut controls: Query<
-            '_,
-            '_,
-            (&Self, &Hovered, &mut BackgroundColor, &mut BorderColor),
-            Repaint,
-        >,
-    ) {
-        for (style, hover, mut fill, mut edge) in &mut controls {
-            let (background, border) = match style {
-                Self::Disabled => (Slot::PANEL, Slot::EDGE),
-                Self::Selected => (Slot::SELECTED, Slot::GOLD),
-                Self::Normal if hover.0 => (Slot::HOVER, Slot::GOLD),
-                Self::Normal => (Slot::DARK, Slot::GOLD),
-            };
-            fill.set_if_neq(BackgroundColor(background));
-            edge.set_if_neq(BorderColor::all(border));
-        }
-    }
 }
 
 impl MenuScreen {
@@ -168,15 +109,19 @@ impl MenuScreen {
                 justify_content: JustifyContent::Center,
                 ..default()
             },
-            BackgroundColor(if overlay { Slot::OVERLAY } else { Slot::DARK }),
+            BackgroundColor(if overlay {
+                palette::OVERLAY
+            } else {
+                palette::DARK
+            }),
         ));
         if !overlay {
             root.insert(BackgroundGradient(vec![
                 LinearGradient::new(
                     0.35,
                     vec![
-                        Slot::GRADIENT_START.into(),
-                        Slot::GRADIENT_END.into(),
+                        palette::GRADIENT_START.into(),
+                        palette::GRADIENT_END.into(),
                     ],
                 )
                 .into(),
@@ -197,8 +142,8 @@ impl MenuScreen {
                     row_gap: px(10),
                     ..default()
                 },
-                BorderColor::all(Slot::GOLD),
-                BackgroundColor(Slot::PANEL),
+                BorderColor::all(palette::GOLD),
+                BackgroundColor(palette::PANEL),
             ))
             .with_children(content);
         });
@@ -215,7 +160,7 @@ impl UiFont {
         parent.spawn((
             LocalizedText::from(label),
             self.at(Self::HEADING),
-            TextColor(Slot::GOLD),
+            TextColor(palette::GOLD),
             Node {
                 align_self: AlignSelf::Center,
                 flex_shrink: 0.,
@@ -233,7 +178,7 @@ impl UiFont {
         parent.spawn((
             LocalizedText::from(label),
             self.at(18.),
-            TextColor(Slot::GOLD),
+            TextColor(palette::GOLD),
         ));
     }
 
@@ -334,7 +279,7 @@ impl UiFont {
                 TextInput,
                 EditableText::new(value),
                 TextCursorStyle {
-                    color: Slot::GOLD,
+                    color: palette::GOLD,
                     ..default()
                 },
                 self.at(18.),
@@ -349,8 +294,8 @@ impl UiFont {
                     border: UiRect::all(px(1)),
                     ..default()
                 },
-                BorderColor::all(Slot::EDGE),
-                BackgroundColor(Slot::DARK),
+                BorderColor::all(palette::EDGE),
+                BackgroundColor(palette::DARK),
             ));
             if field == Field::Name {
                 editor.insert(AutoFocus);
@@ -469,7 +414,7 @@ impl Controls<'_> {
                                     ),
                                     ..default()
                                 },
-                                BackgroundColor(Slot::GOLD),
+                                BackgroundColor(palette::GOLD),
                             ))
                             .id();
                     });

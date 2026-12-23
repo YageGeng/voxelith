@@ -395,7 +395,10 @@ mod tests {
         Harness::press_key(app, KeyCode::KeyE);
         app.update();
         Harness::release_key(app, KeyCode::KeyE);
-        assert!(app.world().resource::<InventoryScreen>().open);
+        assert_eq!(
+            *app.world().resource::<InventoryScreen>(),
+            InventoryScreen::Backpack
+        );
         assert_eq!(session.held_light(), expected);
         let chest = ChestView {
             pos: BlockPos(IVec3::ONE),
@@ -410,7 +413,7 @@ mod tests {
         {
             session.0.insert_resource(view).update();
             let screen = session.0.world().resource::<InventoryScreen>();
-            assert!(screen.open && screen.chest);
+            assert_eq!(*screen, InventoryScreen::Chest);
             assert_eq!(session.held_light(), expected);
         }
         session

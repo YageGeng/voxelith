@@ -13,7 +13,7 @@ use crate::{
     input::{Action, Input},
     interaction::Aim,
     player::Motion,
-    ui::{Displayed, Slot, VitalBar},
+    ui::{Displayed, Slot, VitalBar, palette},
     view::Perspective,
 };
 
@@ -283,7 +283,7 @@ impl Hud {
                             padding: UiRect::axes(px(12), px(8)),
                             ..default()
                         },
-                        BackgroundColor(Color::srgba(0.02, 0.04, 0.06, 0.68)),
+                        BackgroundColor(palette::HUD.with_alpha(0.68)),
                         Visibility::Hidden,
                         children![(
                             DebugText,
@@ -310,7 +310,7 @@ impl Hud {
                             padding: UiRect::axes(px(16), px(9)),
                             ..default()
                         },
-                        BackgroundColor(Color::srgba(0.02, 0.04, 0.06, 0.8)),
+                        BackgroundColor(palette::HUD.with_alpha(0.8)),
                         Visibility::Visible,
                         children![(
                             SelectionText,
@@ -332,7 +332,7 @@ impl Hud {
                         column_gap: px(Slot::GAP),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.02, 0.04, 0.06, 0.65)),
+                    BackgroundColor(palette::HUD.with_alpha(0.65)),
                 ))
                 .with_children(|bar| {
                     // HUD slots share the inventory layout but never opt into hit testing.

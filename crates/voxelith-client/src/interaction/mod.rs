@@ -158,8 +158,8 @@ impl Pointer<'_, '_> {
     ) {
         // Only overlays release capture. A front view still needs mouse look, but must
         // stop both channels before drawing a selection or accepting a new press.
-        let blocked = screen.open
-            || screen.just_closed
+        // The key that closed a container still belongs to it for this frame.
+        let blocked = *screen != crate::InventoryScreen::Closed
             || interaction.local.dead().is_some();
         let captured = !blocked && pointer.captured();
         if blocked || *view == Perspective::Front {

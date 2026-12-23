@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use voxelith_core::{GameMode, Vitals};
 use voxelith_protocol::Hurt;
 
-use super::{Slot, UiPlugin};
+use super::{Slot, UiPlugin, palette};
 use crate::{
     ClientInventory, ClientSet, ClientState, sky::SkyEye, vitals::LocalVitals,
 };
@@ -61,7 +61,7 @@ impl VitalBar {
             ] {
                 let right = matches!(bar, Self::Satiety);
                 let air = matches!(bar, Self::Air);
-                let frame = Color::srgba(0.02, 0.04, 0.06, 0.88);
+                let frame = palette::HUD.with_alpha(0.88);
                 tracks
                     .spawn((
                         bar,

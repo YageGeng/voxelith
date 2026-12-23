@@ -1,9 +1,11 @@
-//! Shared item visuals for the HUD and the inventory overlay.
+//! Shared controls and item visuals for menus, the HUD and the inventory overlay.
 mod death_screen;
 // Slot presentation only needs the negotiated image nodes.
 mod icons;
 mod inventory_screen;
+pub(crate) mod palette;
 mod vitals;
+mod widgets;
 
 use inventory_screen::SpreadPreview;
 pub(crate) use inventory_screen::{InventoryPlugin, InventoryScreen};
@@ -19,6 +21,7 @@ use bevy::{
 use death_screen::DeathScreen;
 pub(crate) use vitals::VitalBar;
 use voxelith_core::{FoodDef, ItemId, ItemStack, SlotRef};
+pub(crate) use widgets::Style;
 
 use crate::{ClientContent, ClientInventory, ClientSet, ClientState};
 
@@ -81,15 +84,12 @@ impl Plugin for UiPlugin {
             .add_systems(OnEnter(ClientState::Playing), ItemIcons::load)
             .add_systems(
                 Update,
-                (
-                    DeathScreen::sync.before(ClientSet::Input),
-                    // The pause overlay owns the mouse even over a death prompt.
-                    DeathScreen::respond
-                        .after(DeathScreen::sync)
-                        .run_if(not(crate::Paused::is_paused)),
-                )
+                DeathScreen::sync
+                    .before(ClientSet::Input)
                     .run_if(in_state(ClientState::Playing)),
             )
+            // Paint the prompt on its first frame and menus even outside a session.
+            .add_systems(Update, Style::paint.after(DeathScreen::sync))
             .add_systems(
                 Update,
                 Slot::refresh
@@ -114,19 +114,6 @@ pub(crate) struct Displayed(pub(crate) Option<ItemStack>);
 impl Slot {
     pub const SIZE: f32 = 40.;
     pub(crate) const GAP: f32 = 4.;
-    // Share the inventory accent with the front end.
-    pub(crate) const GOLD: Color = Color::srgb(1., 0.78, 0.39);
-
-    // Shared surface colors keep overlays and menus consistent at different opacities.
-    pub(crate) const PANEL: Color = Color::srgb(0.105, 0.15, 0.18);
-    pub(crate) const DARK: Color = Color::srgb(0.04, 0.07, 0.09);
-    pub(crate) const EDGE: Color = Color::srgb(0.33, 0.42, 0.47);
-    pub(crate) const SELECTED: Color = Color::srgb(0.34, 0.28, 0.17);
-    pub(crate) const HOVER: Color = Color::srgb(0.24, 0.32, 0.37);
-    pub(crate) const MUTED: Color = Color::srgb(0.72, 0.81, 0.85);
-    pub(crate) const OVERLAY: Color = Color::srgba(0.01, 0.025, 0.04, 0.60);
-    pub(crate) const GRADIENT_START: Color = Color::srgb(0.045, 0.075, 0.1);
-    pub(crate) const GRADIENT_END: Color = Color::srgb(0.13, 0.22, 0.26);
 
     /// Give every slot a fixed footprint even when it has no children.
     pub fn spawn<'a>(
@@ -149,7 +136,7 @@ impl Slot {
             BorderColor::default(),
         ));
         if !cursor {
-            entity.insert(BackgroundColor(Self::DARK.with_alpha(0.88)));
+            entity.insert(BackgroundColor(palette::DARK.with_alpha(0.88)));
         }
         entity
     }
@@ -201,7 +188,7 @@ impl Slot {
             } else if slot
                 == Self::Cell(SlotRef::Hotbar(player.inventory.selected))
             {
-                Self::GOLD
+                palette::GOLD
             } else if hover.is_some_and(RelativeCursorPosition::cursor_over) {
                 Color::WHITE
             } else if slot == Self::Cell(SlotRef::CraftOutput) {

@@ -21,9 +21,9 @@ use crate::{
     SessionRequest, Settings,
     i18n::Locale,
     input::{Action, Input},
-    ui::UiFont,
+    ui::{Style, UiFont},
 };
-use widgets::{Field, LanguagePick, SliderKind, Style, Toggle};
+use widgets::{Field, LanguagePick, SliderKind, Toggle};
 use worlds::Worlds;
 
 pub struct MenuPlugin;
@@ -59,7 +59,6 @@ impl Plugin for MenuPlugin {
             .add_systems(
                 Update,
                 (
-                    Style::paint,
                     SliderKind::release,
                     MenuAction::confirm,
                     Toggle::sync_fullscreen
