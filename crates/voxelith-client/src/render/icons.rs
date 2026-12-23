@@ -9,7 +9,7 @@ use bevy::{
 };
 use image::{GenericImageView, Rgba, RgbaImage, imageops};
 use voxelith_core::{Content, RenderLayer};
-use voxelith_mesh::{ChunkMeshes, ColumnTints, PackedTint};
+use voxelith_mesh::{ChunkMeshData, ChunkMeshes, ColumnTints, PackedTint};
 
 use crate::atlas::{PackedAtlas, TileFilter};
 
@@ -167,21 +167,22 @@ impl IconCell<'_> {
             {
                 let [a, b, c, d] = positions.map(Self::project);
                 let basis = Mat2::from_cols((b - a).xy(), (d - a).xy());
-                // Projection flips screen Y, so front faces have negative area.
-                if basis.determinant() >= 0. {
-                    continue;
+                let color = mesh.colors[4 * i];
+                let mut uvs = mesh.uvs.as_chunks::<4>().0[i];
+                // Projection flips screen Y. Keep the back of a crossed plane
+                // and exchange its sprite edges, but skip edge-on projections.
+                let area = basis.determinant();
+                if area >= 0. {
+                    if area == 0. || color & ChunkMeshData::CROSS_MASK == 0 {
+                        continue;
+                    }
+                    uvs.swap(0, 1);
+                    uvs.swap(2, 3);
                 }
-                let tint: [f32; 3] =
-                    PackedTint::from(mesh.colors[4 * i]).into();
+                let tint: [f32; 3] = PackedTint::from(color).into();
                 let shade = f32::from(mesh.light[4 * i][2]) / 100.;
                 let light = Vec3::from(tint) * Srgba::gamma_function(shade);
-                self.quad(
-                    layer,
-                    [a, b, c, d],
-                    basis.inverse(),
-                    mesh.uvs.as_chunks::<4>().0[i],
-                    light,
-                );
+                self.quad(layer, [a, b, c, d], basis.inverse(), uvs, light);
             }
         }
     }
@@ -333,6 +334,36 @@ mod tests {
             }
         }
         assert_eq!(cells.len(), icons.rects.len());
+    }
+
+    /// A block item without a sprite must show the upright back of its crossed model.
+    #[test]
+    fn crossed_block_icon_preserves_left_and_right() {
+        let root = tempfile::tempdir().unwrap();
+        let pack = root.path().join("test");
+        fs::create_dir_all(pack.join("blocks")).unwrap();
+        fs::create_dir(pack.join("textures")).unwrap();
+        fs::write(pack.join("pack.json"), r#"{"id":"test"}"#).unwrap();
+        fs::write(
+            pack.join("blocks/flower.json"),
+            r#"{"code":"flower","solid":false,"render":"cutout",
+                "shape":{"cross":[2,0,2,14,16,14]},
+                "textures":{"all":"flower"}}"#,
+        )
+        .unwrap();
+        let left = Rgba([255, 0, 0, 255]);
+        let right = Rgba([0, 0, 255, 255]);
+        RgbaImage::from_fn(2, 2, |x, _| if x == 0 { left } else { right })
+            .save(pack.join("textures/flower.png"))
+            .unwrap();
+        let content = Content::load(root.path()).unwrap();
+        let atlas = Atlas::from(&content).pack().unwrap();
+        let icons = IconAtlas::bake(&content, &atlas).unwrap();
+        let cell = icons.cell("test:flower");
+        // The random column offset can move either edge within the crop.
+        let mut row = cell.rows().nth(64).unwrap().filter(|p| p[3] != 0);
+        assert_eq!(row.next(), Some(&left));
+        assert_eq!(row.next_back(), Some(&right));
     }
 
     /// The white cube isolates view orientation, extent and sRGB face brightness.

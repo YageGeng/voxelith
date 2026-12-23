@@ -54,8 +54,26 @@ struct MeshFrame {
     midpoint: GameTime,
 }
 
+/// Only populated layers need a render asset when the snapshot is accepted.
+struct PreparedMeshes {
+    layers: [Option<Mesh>; RenderLayer::ALL.len()],
+    tinted: bool,
+}
+
+impl From<ChunkMeshes> for PreparedMeshes {
+    /// Pack UVs and indices on the worker while it owns the mesher's buffers.
+    fn from(meshes: ChunkMeshes) -> Self {
+        Self {
+            tinted: meshes.tinted(),
+            layers: meshes.0.map(|data| {
+                (!data.indices.is_empty()).then(|| Terrain::mesh(data))
+            }),
+        }
+    }
+}
+
 /// Return the exact snapshot alongside the geometry to detect climate races.
-type MeshTask = Task<(u64, Arc<ColumnTints>, ChunkMeshes)>;
+type MeshTask = Task<(u64, Arc<ColumnTints>, PreparedMeshes)>;
 
 #[derive(Default)]
 struct PendingMesh {
@@ -105,7 +123,8 @@ impl PendingMesh {
                 .tints(&tints)
                 .build()
                 .mesh_at(pos);
-            (revision, tints, data)
+            // Only asset insertion and entity updates need the main thread.
+            (revision, tints, PreparedMeshes::from(data))
         }));
     }
 
@@ -115,15 +134,15 @@ impl PendingMesh {
         scene: &mut MeshScene<'_>,
         pos: ChunkPos,
         midpoint: GameTime,
-    ) -> Option<ChunkMeshes> {
+    ) -> Option<PreparedMeshes> {
         let (revision, tints, data) = check_ready(self.task.as_mut()?)?;
         self.task = None;
         if revision != self.revision {
             return None;
         }
-        // Retain only the follow-up recolor. The completed geometry is ready now.
+        // An expired tint needs a follow-up recolor without delaying the geometry.
         self.tint_only =
-            data.tinted() && !Arc::ptr_eq(&tints, &scene.tints(pos, midpoint));
+            data.tinted && !Arc::ptr_eq(&tints, &scene.tints(pos, midpoint));
         Some(data)
     }
 }
@@ -156,31 +175,36 @@ impl MeshPublisher<'_, '_> {
         &mut self,
         entities: &mut HashMap<ChunkPos, LayerEntities>,
         pos: ChunkPos,
-        data: ChunkMeshes,
+        data: PreparedMeshes,
     ) {
         // Empty chunks must not retain a map entry or allocate layer slots.
-        if data.0.iter().all(|mesh| mesh.indices.is_empty()) {
+        if data.layers.iter().all(Option::is_none) {
             if let Some(layers) = entities.remove(&pos) {
                 layers.despawn(&mut self.commands);
             }
             return;
         }
         let layers = entities.entry(pos).or_default();
-        for ((layer, data), slot) in
-            RenderLayer::ALL.into_iter().zip(data.0).zip(&mut layers.0)
+        for ((layer, mesh), slot) in RenderLayer::ALL
+            .into_iter()
+            .zip(data.layers)
+            .zip(&mut layers.0)
         {
-            if data.indices.is_empty() {
+            // A missing mesh retires only this layer of a nonempty chunk.
+            let Some(mesh) = mesh else {
                 if let Some((entity, _)) = slot.take() {
                     self.commands.entity(entity).despawn();
                 }
-            } else if let Some((_, handle)) = slot {
+                continue;
+            };
+            if let Some((_, handle)) = slot {
                 // RENDER_WORLD may already have consumed the CPU copy. Reinsert
                 // by ID so Bevy updates the asset without replacing Mesh3d.
                 self.meshes
-                    .insert(handle.id(), Terrain::mesh(data))
+                    .insert(handle.id(), mesh)
                     .expect("live mesh handle");
             } else {
-                let handle = self.meshes.add(Terrain::mesh(data));
+                let handle = self.meshes.add(mesh);
                 let entity = self.terrain.spawn(
                     &mut self.commands,
                     &self.origin,
@@ -369,7 +393,7 @@ impl MeshQueue {
             self.pending.remove(&pos);
         }
         // Replace membership even when an edit removed the last tinted face.
-        if data.tinted() {
+        if data.tinted {
             self.tinted.insert(pos);
         } else {
             self.tinted.remove(&pos);

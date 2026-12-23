@@ -6,7 +6,7 @@ use crate::mesher::Quad;
 use crate::volume::Volume;
 use crate::{ColumnTints, MeshBlock, MeshInput, PackedTint, UvRect};
 
-/// Indexed triangles with independent vertices for each visible block face.
+/// Indexed triangles with four vertices per quad, shared by both sides of a plant.
 #[derive(Debug, PartialEq, TypedBuilder)]
 #[builder(field_defaults(default))]
 pub struct ChunkMeshData {
@@ -29,6 +29,11 @@ impl Default for ChunkMeshData {
 }
 
 impl ChunkMeshData {
+    /// Above RGB10, 0 marks ordinary faces, 1 the (0,0)–(1,1) XZ diagonal
+    /// and 2 the (1,0)–(0,1) diagonal, so both sides can share a sprite.
+    pub const CROSS_MASK: u32 = 3 << Self::CROSS_SHIFT;
+    const CROSS_SHIFT: u32 = 30;
+
     /// Expand a single packed sky and block sample to the terrain vertex's four-corner sums.
     pub fn light_channels(level: u8) -> [u8; 2] {
         [
@@ -83,6 +88,21 @@ impl ChunkMeshData {
             [0, 1, 2, 0, 2, 3]
         };
         self.indices.extend(indices.map(|i| base + i));
+    }
+
+    /// Tag the last plant quad for view-dependent U coordinates and draw both sides.
+    pub(super) fn push_back_face(&mut self, plane: u32) {
+        // All four vertices use the same normal when choosing the sprite direction.
+        let colors = self.colors.last_chunk_mut::<4>().expect("plant quad");
+        for color in colors {
+            *color |= plane << Self::CROSS_SHIFT;
+        }
+        // Opposite triangle windings preserve visibility with back-face culling.
+        let &[a, b, c, d, e, f] = self
+            .indices
+            .last_chunk()
+            .expect("a front face precedes its back");
+        self.indices.extend([c, b, a, f, e, d]);
     }
 }
 
@@ -269,6 +289,11 @@ mod tests {
                 assert_eq!(layer.positions.capacity(), vertices, "{code}");
                 assert_eq!(layer.uvs.capacity(), vertices, "{code}");
                 assert_eq!(layer.colors.capacity(), vertices, "{code}");
+                // Cubes, slabs and cutout glass frames never need a plant normal.
+                assert!(
+                    layer.colors.iter().all(|word| word >> 30 == 0),
+                    "{code}"
+                );
                 assert_eq!(layer.light.capacity(), vertices, "{code}");
                 assert_eq!(layer.indices.capacity(), indices, "{code}");
             }

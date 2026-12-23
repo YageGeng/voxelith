@@ -12,6 +12,7 @@ use bevy::{
     asset::{embedded_asset, load_embedded_asset},
     light::cluster::GlobalClusterSettings,
     prelude::*,
+    render::{RenderApp, mesh::allocator::MeshAllocatorSettings},
     shader::Shader,
 };
 pub(crate) use icons::IconAtlas;
@@ -67,10 +68,21 @@ impl Plugin for TerrainPlugin {
         // The terrain shader handles both glass filters and alpha-blended water.
         app.add_plugins(MaterialPlugin::<TerrainMaterial>::default())
             .add_systems(Startup, Self::disable_light_clustering);
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            let mut pools =
+                render.world_mut().resource_mut::<MeshAllocatorSettings>();
+            pools.max_slab_size = Self::MESH_POOL_BYTES;
+            // Anything larger gets a buffer of its own, so the rest must fit a pool.
+            pools.large_threshold = Self::MESH_POOL_BYTES;
+        }
     }
 }
 
 impl TerrainPlugin {
+    // Bevy grows a full vertex or index pool by half, up to 512 MiB by default, which
+    // left over a third of the memory of a wide view unused. Small pools waste little.
+    const MESH_POOL_BYTES: u64 = 64 << 20;
+
     /// Save the per-frame compute passes that would sort lights this unlit world never has.
     fn disable_light_clustering(
         mut settings: ResMut<'_, GlobalClusterSettings>,

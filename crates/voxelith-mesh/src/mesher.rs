@@ -192,25 +192,28 @@ impl ChunkMesher<'_> {
         // Like an inset top, neither plane samples neighbours or receives AO.
         let light = self.volume.lighting(index, index, Face::Up, false);
         let lift = Vec3::Y * bottom;
-        for (a, b) in [(Vec3::ZERO, Vec3::X + Vec3::Z), (Vec3::X, Vec3::Z)] {
-            let [a, b, c, d] = [a + lift, b + lift, b + Vec3::Y, a + Vec3::Y]
-                .map(|corner| (pos + corner + offset).to_array());
-            // Swap left and right to reverse winding while keeping the tile upright.
-            for positions in [[a, b, c, d], [b, a, d, c]] {
-                let mut quad = Quad {
-                    positions,
-                    light,
-                    rotation: 0,
-                };
-                self.meshes[plant.layer].push_face(&quad, tile, frames, base);
-                // Preserve the upward offset used by the generic face path.
-                if let Some((uv, color)) = overlay {
-                    for vertex in &mut quad.positions {
-                        vertex[1] += Self::OVERLAY_OFFSET;
-                    }
-                    self.meshes[RenderLayer::Cutout]
-                        .push_face(&quad, uv, 0, color);
+        // The shader derives each plane's front normal from its diagonal.
+        for (plane, a, b) in
+            [(1, Vec3::ZERO, Vec3::X + Vec3::Z), (2, Vec3::X, Vec3::Z)]
+        {
+            let mut quad = Quad {
+                positions: [a + lift, b + lift, b + Vec3::Y, a + Vec3::Y]
+                    .map(|corner| (pos + corner + offset).to_array()),
+                light,
+                rotation: 0,
+            };
+            // Both sides share the same lighting, tint and cropped sprite.
+            let mesh = &mut self.meshes[plant.layer];
+            mesh.push_face(&quad, tile, frames, base);
+            mesh.push_back_face(plane);
+            // Preserve the upward offset used by the generic face path.
+            if let Some((uv, color)) = overlay {
+                for vertex in &mut quad.positions {
+                    vertex[1] += Self::OVERLAY_OFFSET;
                 }
+                let mesh = &mut self.meshes[RenderLayer::Cutout];
+                mesh.push_face(&quad, uv, 0, color);
+                mesh.push_back_face(plane);
             }
         }
     }
@@ -782,34 +785,59 @@ mod tests {
         }
     }
 
-    /// Each diagonal must remain visible from either side with an upright sprite.
+    impl ChunkMeshData {
+        /// Check both windings and the shader's normal for every tagged plane.
+        fn assert_double_sided_planes(&self, marks: &[u32]) {
+            assert_eq!(self.indices.len(), self.positions.len() * 3);
+            assert_eq!(self.positions.len(), marks.len() * 4);
+            assert_eq!(self.colors.len(), self.positions.len());
+            for (i, plane) in
+                self.indices.as_chunks::<12>().0.iter().enumerate()
+            {
+                // All four corners must agree on which side the camera sees.
+                let colors = self.colors.as_chunks::<4>().0[i];
+                assert_eq!(colors.map(|word| word >> 30), [marks[i]; 4]);
+                let base = (4 * i) as u32;
+                assert_eq!(
+                    *plane,
+                    [0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0].map(|j| base + j)
+                );
+                let normals = std::array::from_fn(|i| {
+                    let triangle = plane.as_chunks::<3>().0[i];
+                    let [a, b, c] = triangle.map(|index| {
+                        Vec3::from_array(self.positions[index as usize])
+                    });
+                    (b - a).cross(c - a)
+                });
+                let [front, second, back, last] = normals;
+                let z = if marks[i] == 1 { 1. } else { -1. };
+                assert_eq!(front.round(), Vec3::new(-1., 0., z));
+                assert!(front.length_squared() > 0.);
+                assert_eq!(front, second);
+                assert_eq!(front, -back);
+                assert_eq!(back, last);
+            }
+        }
+    }
+
+    /// Each diagonal shares four tagged vertices to keep its sprite upright on both sides.
     #[test]
-    fn cross_emits_four_double_sided_quads() {
+    fn cross_shares_vertices_between_sides() {
         let meshes = Fixtures::row(&[(8, Fixtures::PLANT)]).build([None; 6]);
         assert_eq!(meshes[RenderLayer::Opaque].face_count(), 0);
         let mesh = &meshes[RenderLayer::Cutout];
         assert_eq!(mesh.face_count(), 4);
-        assert_eq!(mesh.positions.len(), 16);
+        assert_eq!(mesh.positions.len(), 8);
+        mesh.assert_double_sided_planes(&[1, 2]);
         assert!(mesh.tinted);
         let tint = PackedTint::from([0.25, 9. / 32., 0.5]);
-        assert_eq!(mesh.colors, [u32::from(tint); 16]);
+        assert!(
+            mesh.colors
+                .iter()
+                .all(|&word| PackedTint::from(word) == tint)
+        );
         let tile = [[0., 0.5], [0.125, 0.5], [0.125, 0.25], [0., 0.25]];
-        assert_eq!(mesh.uvs, tile.repeat(4));
-        // Inspect both indexed triangles, including the back-facing winding.
-        for plane in mesh.indices.as_chunks::<12>().0 {
-            let normals = std::array::from_fn(|i| {
-                let triangle = plane.as_chunks::<3>().0[i];
-                let [a, b, c] = triangle.map(|index| {
-                    Vec3::from_array(mesh.positions[index as usize])
-                });
-                (b - a).cross(c - a)
-            });
-            let [front, second, back, last] = normals;
-            assert!(front.length_squared() > 0.);
-            assert_eq!(front, second);
-            assert_eq!(front, -back);
-            assert_eq!(back, last);
-        }
+        assert_eq!(mesh.uvs, tile.repeat(2));
     }
 
     /// Hash the signed world column while retaining chunk-local plane corners.
@@ -834,19 +862,23 @@ mod tests {
             [[8., 7., 9.], [9., 7., 10.], [9., 8., 10.], [8., 8., 9.]],
             [[9., 7., 9.], [8., 7., 10.], [8., 8., 10.], [9., 8., 9.]],
         ];
-        assert_eq!(mesh.positions.len(), 16);
-        for (sides, corners) in
-            mesh.positions.as_chunks::<8>().0.iter().zip(planes)
+        assert_eq!(mesh.positions.len(), 8);
+        for (side, corners) in
+            mesh.positions.as_chunks::<4>().0.iter().zip(planes)
         {
-            for side in sides.as_chunks::<4>().0 {
-                for corner in corners {
-                    let expected = Vec3::from_array(corner) + offset;
-                    assert!(side.contains(&expected.to_array()));
-                }
-            }
+            // Corner order fixes the normal used to orient the sprite.
+            assert_eq!(
+                *side,
+                corners.map(|p| (Vec3::from_array(p) + offset).to_array())
+            );
         }
         assert!(!mesh.tinted);
-        assert_eq!(mesh.colors, [u32::from(PackedTint::WHITE); 16]);
+        mesh.assert_double_sided_planes(&[1, 2]);
+        assert!(
+            mesh.colors
+                .iter()
+                .all(|&word| PackedTint::from(word) == PackedTint::WHITE)
+        );
     }
 
     /// All four sides share the up tile, frame count and independent overlay mask.
@@ -868,14 +900,24 @@ mod tests {
         let meshes =
             fixture.lit(&blocks, &ChunkLight::Uniform(ChunkLight::MAX));
         let mesh = &meshes[RenderLayer::Cutout];
-        let color = u32::from(PackedTint::from([0.25, 9. / 32., 0.5]));
+        let color = PackedTint::from([0.25, 9. / 32., 0.5]);
         assert_eq!(mesh.face_count(), 8);
-        for first in [0, 8, 16, 24] {
-            assert_eq!(mesh.light[first][3], 3);
-            assert_eq!(mesh.colors[first], u32::from(PackedTint::WHITE));
-            assert_eq!(mesh.light[first + 4][3], 0);
-            assert_eq!(mesh.colors[first + 4], color);
-            assert_eq!(mesh.uvs[first + 4], [0.5, 1.]);
+        assert_eq!(mesh.positions.len(), 16);
+        mesh.assert_double_sided_planes(&[1, 1, 2, 2]);
+        // Each base plane and its raised overlay supply both sides.
+        for first in [0, 8] {
+            for i in first..first + 4 {
+                assert_eq!(mesh.light[i][3], 3);
+                assert_eq!(PackedTint::from(mesh.colors[i]), PackedTint::WHITE);
+                assert_eq!(mesh.light[i + 4][3], 0);
+                assert_eq!(PackedTint::from(mesh.colors[i + 4]), color);
+                let [x, y, z] = mesh.positions[i];
+                assert_eq!(mesh.positions[i + 4], [x, y + 1. / 1024., z]);
+            }
+            assert_eq!(
+                mesh.uvs[first + 4..first + 8],
+                [[0.5, 1.], [1., 1.], [1., 0.], [0.5, 0.]]
+            );
         }
     }
 
@@ -950,7 +992,7 @@ mod tests {
             Fixtures::contrast(ChunkLight::MAX, LocalIndex::new(8, 7, 9), 0x36);
         let meshes = fixture.lit(&Fixtures::blocks(), &light);
         // Six sky levels, three block levels and the unoccluded upward shade.
-        assert_eq!(meshes[RenderLayer::Cutout].light, [[24, 12, 100, 0]; 16]);
+        assert_eq!(meshes[RenderLayer::Cutout].light, [[24, 12, 100, 0]; 8]);
     }
 
     /// Each leaf vertex stores tint separately from directional shade.

@@ -8,7 +8,10 @@ use bevy::{
     asset::{AssetPath, RenderAssetUsages, embedded_path},
     camera::visibility::NoFrustumCulling,
     ecs::system::EntityCommands,
-    mesh::{Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef},
+    mesh::{
+        Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef,
+        VertexAttributeValues,
+    },
     pbr::{
         ExtendedMaterial, MaterialExtension, MaterialExtensionKey,
         MaterialExtensionPipeline,
@@ -38,7 +41,8 @@ pub struct TerrainLight {
     // A stable shared binding avoids re-specializing every mesh on flicker ticks.
     #[storage(100, read_only)]
     lightmap: Handle<ShaderBuffer>,
-    // Keep frame stride and rate aligned. The blend mode selects the shader path.
+    // X is the normalized frame stride, Y the frame rate and Z the padded
+    // slot width in UV steps for orienting two-sided sprites.
     #[uniform(101)]
     animation: Vec4,
     // Match the dome binding so both shaders can import the same storage declaration.
@@ -119,7 +123,7 @@ impl Terrain {
         VertexFormat::Uint8x4,
     );
 
-    /// Upload the two sheets once and resolve each pass's normalized frame stride.
+    /// Upload both sheets and resolve each layer's frame stride and sprite width.
     pub fn install(app: &mut App, atlas: PackedAtlas) -> AtlasLayout {
         let PackedAtlas {
             terrain,
@@ -164,7 +168,7 @@ impl Terrain {
                     .animation(Vec4::new(
                         layout.stride(layer),
                         TextureRef::FRAME_SECONDS.recip(),
-                        0.,
+                        layout.slot_width(layer),
                         0.,
                     ))
                     .build(),
@@ -357,33 +361,60 @@ impl Terrain {
         Ok(())
     }
 
-    /// Transfer the mesher's buffers without retaining a second CPU copy.
-    // Replicated pickups share the same dual-channel vertex layout.
+    /// Pack terrain, item and skin buffers for the shared vertex shader.
     pub(crate) fn mesh(data: ChunkMeshData) -> Mesh {
-        Mesh::new(
+        // Atlas corners lie on exact 1/65536 steps. The saturating cast maps
+        // the skin's outer edge at 1.0 to the last step inside the texture.
+        #[expect(
+            clippy::cast_sign_loss,
+            reason = "atlas and skin coordinates are nonnegative"
+        )]
+        let uvs = data
+            .uvs
+            .into_iter()
+            .map(|uv| uv.map(|value| (value * AtlasLayout::UV_STEPS) as u16))
+            .collect();
+        let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::RENDER_WORLD,
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, data.positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, data.uvs)
+        // Keep UV0's semantic while bypassing normalized conversion by the GPU.
+        .with_inserted_attribute(
+            MeshVertexAttribute {
+                format: VertexFormat::Uint16x2,
+                ..Mesh::ATTRIBUTE_UV_0
+            },
+            VertexAttributeValues::Uint16x2(uvs),
+        )
         // Preserve all four bytes without normalized conversion or float expansion.
-        .with_inserted_attribute(Self::LIGHT, bevy::mesh::VertexAttributeValues::Uint8x4(data.light))
+        .with_inserted_attribute(
+            Self::LIGHT,
+            VertexAttributeValues::Uint8x4(data.light),
+        )
         // Keep Bevy's color semantic and location while supplying linear RGB10 words.
         .with_inserted_attribute(
-            bevy::mesh::MeshVertexAttribute {
-                format: bevy::render::render_resource::VertexFormat::Uint32,
+            MeshVertexAttribute {
+                format: VertexFormat::Uint32,
                 ..Mesh::ATTRIBUTE_COLOR
             },
             data.colors,
         )
-        .with_inserted_indices(Indices::U32(data.indices))
+        .with_inserted_indices(Indices::U32(data.indices));
+        // Bevy keeps 32-bit indices for layers with more than 65,535 vertices.
+        mesh.compress_indices();
+        mesh
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::Harness;
+    use crate::{atlas::Atlas, tests::Harness};
+    use bevy::mesh::VertexAttributeValues::Uint16x2;
+    use std::path::Path;
+    use voxelith_core::{BlockRegistry, Content};
+    use voxelith_mesh::{ChunkMeshes, ColumnTints};
 
     impl Terrain {
         /// Verify every material uses the same buffer and inspect its uploaded contents.
@@ -404,6 +435,136 @@ mod tests {
                 .unwrap()
                 .try_into()
                 .unwrap()
+        }
+    }
+
+    /// Every bundled face and part must reach the shader without rounding a UV.
+    #[test]
+    fn bundled_block_and_item_uvs_round_trip_exactly() {
+        let content =
+            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+        let layout = Atlas::from(&content).pack().unwrap().layout;
+        let tables = layout.tables(&content.blocks);
+        let tints = ColumnTints::neutral(content.blocks.colormaps());
+        let check = |code: &str, meshes: ChunkMeshes| {
+            for (layer, data) in RenderLayer::ALL.into_iter().zip(meshes.0) {
+                if data.indices.is_empty() {
+                    continue;
+                }
+                let expected = data.uvs.clone();
+                let mesh = Terrain::mesh(data);
+                let Some(Uint16x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+                else {
+                    panic!("{code} {layer:?} must supply Uint16x2 UVs");
+                };
+                assert_eq!(uvs.len(), expected.len(), "{code} {layer:?}");
+                for (uv, original) in uvs.iter().zip(expected) {
+                    assert_eq!(
+                        uv.map(|value| f32::from(value) / 65_536.),
+                        original,
+                        "{code} {layer:?}"
+                    );
+                }
+            }
+        };
+        for (id, block) in content.blocks.iter() {
+            check(
+                &block.code,
+                ChunkMeshes::of_block(id, &tables.blocks, &tints),
+            );
+        }
+        for (_, item) in content.items.iter() {
+            if let Some(model) = &item.model {
+                let mesh = ChunkMeshes::of_item(model, |t| layout.uv(t.path()));
+                check(&item.code, mesh);
+            }
+        }
+    }
+
+    /// Each material's horizontal slot step must exchange both edges exactly.
+    #[test]
+    fn material_slot_width_swaps_sprite_edges() {
+        let Harness(app, _peer) = Harness::bundled(None);
+        let world = app.world();
+        let terrain = world.resource::<Terrain>();
+        let materials = world.resource::<Assets<TerrainMaterial>>();
+        let atlas = &world.resource::<crate::ClientAssets>().atlas;
+        let tables =
+            atlas.tables(&world.resource::<crate::ClientContent>().0.blocks);
+        for (layer, handle) in
+            RenderLayer::ALL.into_iter().zip(&terrain.materials)
+        {
+            let animation = materials.get(handle).unwrap().extension.animation;
+            let slot = animation.as_uvec4().z;
+            assert_ne!(slot, 0, "{layer:?}");
+            // Use whole tiles before the mesher crops any partial boxes.
+            let mut tiles = tables
+                .blocks
+                .iter()
+                .flatten()
+                .filter(|block| block.layer == layer)
+                .flat_map(|block| block.uvs)
+                .peekable();
+            assert!(tiles.peek().is_some(), "{layer:?}");
+            for tile in tiles {
+                let edges = Vec2::new(tile.min[0], tile.max[0]) * 65_536.;
+                let [left, right] = edges.as_uvec2().to_array();
+                let mirror = |u: u32| u + slot - 2 * (u % slot);
+                assert_eq!(mirror(left), right, "{layer:?} {tile:?}");
+                assert_eq!(mirror(right), left, "{layer:?} {tile:?}");
+            }
+        }
+    }
+
+    /// The packed layout preserves whole skin texels and saturates the outer edge.
+    #[test]
+    fn terrain_vertex_stride_and_skin_uvs() {
+        let data = ChunkMeshData::builder()
+            .positions(vec![[0.; 3]; 3])
+            .uvs(vec![[0., 1.], [1., 0.], [1. / 128., 127. / 128.]])
+            .colors(vec![0; 3])
+            .light(vec![[0; 4]; 3])
+            .indices(vec![0, 1, 2])
+            .build();
+        let mesh = Terrain::mesh(data);
+        let layout = mesh.get_mesh_vertex_buffer_layout(&mut default());
+        // Inspect the layout bound to the shader after material specialization.
+        let mut descriptor = RenderPipelineDescriptor::default();
+        Terrain::configure_pipeline(
+            &mut descriptor,
+            &layout,
+            TerrainProjection::World,
+        )
+        .unwrap();
+        let buffer = &descriptor.vertex.buffers[0];
+        assert_eq!(buffer.array_stride, 24);
+        let uv = buffer.attributes.iter().find(|a| a.shader_location == 2);
+        assert_eq!(uv.unwrap().format, VertexFormat::Uint16x2);
+        assert_eq!(
+            mesh.attribute(Mesh::ATTRIBUTE_UV_0),
+            Some(&Uint16x2(vec![[0, 65535], [65535, 0], [512, 65024]]))
+        );
+    }
+
+    /// The primitive restart value must never become a 16-bit vertex index.
+    #[test]
+    fn terrain_indices_follow_vertex_count() {
+        for count in [4, 65_535, 65_536] {
+            let last = count as u32 - 1;
+            let data = ChunkMeshData::builder()
+                .positions(vec![[0.; 3]; count])
+                .uvs(vec![[0.; 2]; count])
+                .colors(vec![0; count])
+                .light(vec![[0; 4]; count])
+                .indices(vec![0, 1, last])
+                .build();
+            let mesh = Terrain::mesh(data);
+            let expected = if count == 65_536 {
+                Indices::U32(vec![0, 1, last])
+            } else {
+                Indices::U16(vec![0, 1, last as u16])
+            };
+            assert_eq!(mesh.indices(), Some(&expected), "{count} vertices");
         }
     }
 

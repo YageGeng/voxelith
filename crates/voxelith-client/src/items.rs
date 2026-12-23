@@ -455,6 +455,12 @@ impl ItemShape {
                 for [x, _, _] in &mut data.positions {
                     *x = -*x;
                 }
+                // Reflecting X exchanges the two plant diagonals, leaving RGB10 intact.
+                for color in &mut data.colors {
+                    if *color & ChunkMeshData::CROSS_MASK != 0 {
+                        *color ^= ChunkMeshData::CROSS_MASK;
+                    }
+                }
                 for triangle in data.indices.as_chunks_mut::<3>().0 {
                     triangle.swap(1, 2);
                 }
@@ -470,7 +476,7 @@ mod tests {
     use crate::{ClientContent, TerrainMaterial, tests::Harness};
     use bevy::mesh::{
         Indices,
-        VertexAttributeValues::{Float32x2, Float32x3, Uint8x4, Uint32},
+        VertexAttributeValues::{Float32x3, Uint8x4, Uint16x2, Uint32},
     };
     use voxelith_core::{BlockId, ChunkPos, ItemStack};
     use voxelith_protocol::{BlockChanged, TerrainEvent};
@@ -676,6 +682,42 @@ mod tests {
         );
     }
 
+    /// Reflecting a crossed model swaps its diagonals while preserving RGB10.
+    #[test]
+    fn left_hand_swaps_crossed_plane_tags() {
+        let Harness(app, _peer) = Harness::bundled(None);
+        let world = app.world();
+        let blocks = &world.resource::<ClientContent>().0.blocks;
+        let tables =
+            world.resource::<crate::ClientAssets>().atlas.tables(blocks);
+        // Standalone packs can use the same crossed shape for a held model.
+        let model = ChunkMeshes::of_block(
+            blocks.id("base:flower-poppy").unwrap(),
+            &tables.blocks,
+            &ColumnTints::default(),
+        );
+        let shape = ItemShape {
+            geometry: ItemGeometry::Model(model),
+            grip: ItemGrip::Palm,
+            anchor: Vec3::ZERO,
+        };
+        let mut meshes = Assets::default();
+        for (side, marks) in [(Side::Right, [1, 2]), (Side::Left, [2, 1])] {
+            let layers = shape.meshes(0, side, &mut meshes);
+            let handle = layers[RenderLayer::Cutout as usize].as_ref().unwrap();
+            let mesh = meshes.get(handle).unwrap();
+            let Uint32(colors) = mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap()
+            else {
+                panic!("expected packed plant colors");
+            };
+            assert_eq!(colors.len(), 8);
+            for (plane, mark) in colors.as_chunks::<4>().0.iter().zip(marks) {
+                assert_eq!(plane.map(|word| word >> 30), [mark; 4]);
+                assert_eq!(plane.map(PackedTint::from), [PackedTint::WHITE; 4]);
+            }
+        }
+    }
+
     /// A fixture with no item model must still use the original double-sided quad.
     #[test]
     fn model_free_drop_keeps_both_sprite_faces() {
@@ -706,9 +748,16 @@ mod tests {
                 [-h, h, 0.]
             ])
         );
+        // Compare the shader's decoded sprite corners with the CPU atlas.
+        let Uint16x2(uvs) = mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap()
+        else {
+            panic!("expected packed sprite UVs");
+        };
         assert_eq!(
-            mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap(),
-            &Float32x2(vec![[u, t], [s, t], [s, v], [u, v]])
+            uvs.iter()
+                .map(|uv| uv.map(|v| f32::from(v) / 65_536.))
+                .collect::<Vec<_>>(),
+            [[u, t], [s, t], [s, v], [u, v]]
         );
         assert_eq!(
             mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap(),
@@ -720,7 +769,7 @@ mod tests {
         );
         assert_eq!(
             mesh.indices().unwrap(),
-            &Indices::U32(vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0])
+            &Indices::U16(vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0])
         );
     }
 

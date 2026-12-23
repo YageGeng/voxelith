@@ -295,7 +295,9 @@ impl Sources {
         let rows = (total.max(1) - 1).isqrt() + 1;
         let rows =
             rows.max(decoded.first().map_or(1, |entry| u32::from(entry.3)));
-        let columns = total.div_ceil(rows).max(1);
+        // A power-of-two row stride keeps tile corners exact in fixed-point UVs.
+        // Frame indices depend on this stride, so pad before placing any strip.
+        let columns = total.div_ceil(rows).max(1).next_power_of_two();
         let mut heights = vec![0u32; columns as usize];
         let mut tiles = BTreeMap::new();
         let mut frames = Vec::with_capacity(total as usize);
@@ -345,7 +347,8 @@ impl Sources {
         }
         let grid = TileGrid {
             columns,
-            rows: used_rows,
+            // Pad the occupied height so the frame step is exact on the V axis.
+            rows: used_rows.next_power_of_two(),
             tile_size,
         };
         Ok((grid.pack(frames), Sheet { tiles, grid }))
@@ -415,6 +418,9 @@ impl TileGrid {
 }
 
 impl AtlasLayout {
+    /// Both vertex coordinates and slot widths use the same binary UV grid.
+    pub(crate) const UV_STEPS: f32 = 65_536.;
+
     /// Resolve both standalone sprites and block faces against the same padded slots.
     pub(crate) fn uv(&self, path: &Path) -> UvRect {
         self.terrain
@@ -424,6 +430,11 @@ impl AtlasLayout {
     /// Convert a padded slot into a normalized V offset for this material.
     pub(crate) fn stride(&self, layer: RenderLayer) -> f32 {
         1. / self.sheet(layer).grid.rows as f32
+    }
+
+    /// Give the vertex shader the full padded slot width in integer UV steps.
+    pub(crate) fn slot_width(&self, layer: RenderLayer) -> f32 {
+        Self::UV_STEPS / self.sheet(layer).grid.columns as f32
     }
 
     /// Keep glass filters and water on one sheet despite their distinct materials.
@@ -536,6 +547,36 @@ mod tests {
         }
     }
 
+    /// Both bundled sheets need binary fractions for exact terrain coordinates.
+    #[test]
+    fn bundled_atlas_sides_are_powers_of_two() {
+        let content =
+            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+        let packed = Atlas::from(&content).pack().unwrap();
+        for image in [packed.terrain, packed.translucent] {
+            assert!(image.width().is_power_of_two(), "{:?}", image.size());
+            assert!(image.height().is_power_of_two(), "{:?}", image.size());
+        }
+    }
+
+    /// A three-by-three grid of frames needs padding on both axes of each sheet.
+    #[test]
+    fn three_textures_pad_both_atlas_axes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut atlas = Atlas::default();
+        for i in 0..3 {
+            let path = dir.path().join(format!("{i}.png"));
+            RgbaImage::new(4, 12).save(&path).unwrap();
+            for sheet in [&mut atlas.terrain, &mut atlas.translucent] {
+                sheet.0.entry(path.clone()).or_default().frames = 3;
+            }
+        }
+        let packed = atlas.pack().unwrap();
+        for image in [packed.terrain, packed.translucent] {
+            assert_eq!(image.size().to_array(), [32, 32]);
+        }
+    }
+
     /// Every mip must isolate even the gutters of adjacent animation frames.
     #[test]
     fn fluid_frame_mips_are_isolated() {
@@ -555,11 +596,12 @@ mod tests {
         )]))
         .pack()
         .unwrap();
-        assert_eq!(strip.size().to_array(), [16, 48]);
+        // The fourth slot pads the sheet without adding a frame to the strip.
+        assert_eq!(strip.size().to_array(), [16, 64]);
         assert_eq!(strip.texture_descriptor.mip_level_count, 3);
         let mut bytes = strip.data.as_deref().unwrap();
         for stride in [16, 8, 4] {
-            for color in colors {
+            for color in colors.into_iter().chain([[0; 4]]) {
                 let (frame, rest) = bytes.split_at(stride * stride * 4);
                 assert!(frame.as_chunks::<4>().0.iter().all(|p| *p == color));
                 bytes = rest;

@@ -1129,9 +1129,10 @@ mod tests {
             let [layer] = session.held_layers(view == Perspective::First);
             let mesh = session.layer_mesh(layer);
             assert_eq!(mesh.count_vertices(), 4);
+            // The compact index buffer must preserve both windings.
             assert_eq!(
                 mesh.indices(),
-                Some(&Indices::U32(vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0]))
+                Some(&Indices::U16(vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0]))
             );
         }
     }

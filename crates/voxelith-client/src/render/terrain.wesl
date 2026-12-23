@@ -25,7 +25,7 @@ struct TerrainVaryings {
 /// Restore linear RGB10 and split animation metadata from interpolated lighting.
 @vertex
 fn vertex(@builtin(instance_index) instance: u32, @location(0) position: vec3<f32>,
-          @location(2) uv: vec2<f32>, @location(3) light: vec4<u32>,
+          @location(2) uv: vec2<u32>, @location(3) light: vec4<u32>,
           @location(5) tint: u32) -> TerrainVaryings {
     var out: TerrainVaryings;
     let transform = mesh_functions::get_world_from_local(instance);
@@ -39,7 +39,21 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) position: vec3<f3
         // Reserve the nearest tenth of reverse-Z for hands, retaining their own depth order.
         out.position.z = 0.9 * out.position.w + 0.1 * out.position.z;
     }
-    out.uv = uv;
+    // Transform the tagged diagonal's normal as a direction, so a rotating
+    // model keeps the same sprite orientation as a stationary plant.
+    var u = uv.x;
+    let plane = tint >> 30u;
+    if (plane != 0u) {
+        let normal = transform * vec4(-1.0, 0.0, select(1.0, -1.0, plane == 2u), 0.0);
+        if (dot(view.world_position.xyz - out.world_position.xyz, normal.xyz) < 0.0) {
+            // The tile occupies the middle half of its slot. Add before
+            // subtracting to exchange the edges without unsigned underflow.
+            let slot = u32(animation.z);
+            u = u + slot - 2u * (u % slot);
+        }
+    }
+    // Decode exact binary atlas coordinates before interpolation.
+    out.uv = vec2<f32>(vec2(u, uv.y)) / 65536.0;
     // Restore quarter-level sums and shade percentages before interpolation.
     out.light = vec3<f32>(light.xyz) / vec3(4.0, 4.0, 100.0);
     out.frames = light.w;
