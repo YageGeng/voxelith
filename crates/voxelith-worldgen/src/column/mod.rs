@@ -261,61 +261,77 @@ impl<'a> ColumnPass<'a> {
         }
     }
 
-    /// Decorate one vertical line at a time, then pack dense chunks in storage order.
+    /// Stage one Z row of vertical profiles so each layer receives contiguous writes.
     #[expect(
         clippy::indexing_slicing,
-        reason = "gap bounds and heights come from the fixed density array"
+        reason = "each row spans one chunk width and heights come from the fixed density array"
     )]
+    fn terrain_cells(&self, terrain: &ColumnTerrain) -> Vec<BlockId> {
+        const WIDTH: usize = CHUNK_SIZE as usize;
+        let rules = self.world.rules();
+        let strata = rules.strata.sample(self.origin);
+        // Reserve the column once but initialize only chunks reached by terrain.
+        let mut cells =
+            Vec::with_capacity(COLUMN_CELLS * ColumnTerrain::HEIGHT);
+        let mut lines = [[BlockId::AIR; ColumnTerrain::HEIGHT]; WIDTH];
+        let mut gaps = terrain.gaps.iter().peekable();
+        let (rows, _) = terrain.surfaces.as_chunks::<WIDTH>();
+        for (z, row) in rows.iter().enumerate() {
+            let start = z * WIDTH;
+            let mut ends = [0; WIDTH];
+            for (x, surface) in row.iter().enumerate() {
+                let index = start + x;
+                let top = (surface.y + 1).cast_unsigned() as usize;
+                let end = top.max(voxelith_core::SEA_LEVEL as usize);
+                let line = &mut lines[x][..end];
+                line[..top].fill(rules.strata.base_rock);
+                line[top..].fill(BlockId::AIR);
+                // Consume gaps in index order even for clipped lines.
+                while let Some(gap) =
+                    gaps.next_if(|g| usize::from(g.index) == index)
+                {
+                    line[usize::from(gap.start)..usize::from(gap.end)]
+                        .fill(BlockId::AIR);
+                }
+                let local = IVec2::new(x as i32, z as i32);
+                let p = self.origin + local;
+                if !rules
+                    .border
+                    .contains_block(BlockPos(IVec3::new(p.x, 0, p.y)))
+                {
+                    continue;
+                }
+                strata.apply(local, surface.y, line);
+                rules.layers.cover(surface, line);
+                rules.layers.flood(surface, line);
+                ends[x] = end;
+            }
+            // Pad short and clipped lines only to the tallest in-bounds write.
+            let height = ends.iter().copied().max().unwrap_or(0);
+            for (line, end) in lines.iter_mut().zip(ends) {
+                line[end..height].fill(BlockId::AIR);
+            }
+            if height * COLUMN_CELLS > cells.len() {
+                cells.resize(height.div_ceil(WIDTH) * CELL_COUNT, BlockId::AIR);
+            }
+            let (layers, _) = cells.as_chunks_mut::<COLUMN_CELLS>();
+            for (y, layer) in layers.iter_mut().take(height).enumerate() {
+                let row = &mut layer[start..start + WIDTH];
+                for (cell, line) in row.iter_mut().zip(&lines) {
+                    *cell = line[y];
+                }
+            }
+        }
+        cells
+    }
+
+    /// Decorate the dense terrain before packing chunks in storage order.
     pub(super) fn chunks(&self) -> [ChunkStorage; CHUNK_LAYERS as usize] {
         let rules = self.world.rules();
         let terrain = self
             .world
             .cached_column(self.origin / CHUNK_SIZE, || self.build());
-        let strata = rules.strata.sample(self.origin);
-        // Grow by whole chunks only on actual writes, including canopy overhangs.
-        let mut cells =
-            Vec::with_capacity(COLUMN_CELLS * ColumnTerrain::HEIGHT);
-        let mut line = [BlockId::AIR; ColumnTerrain::HEIGHT];
-        let mut gaps = terrain.gaps.iter().peekable();
-        for (index, surface) in terrain.surfaces.iter().enumerate() {
-            let (x, _, z) = LocalIndex::from_column(index, 0).xyz();
-            let p = self.origin + IVec2::new(x.into(), z.into());
-            let y = surface.y;
-            let top = (y + 1).cast_unsigned() as usize;
-            let end = top.max(voxelith_core::SEA_LEVEL as usize);
-            let line = &mut line[..end];
-            line[..top].fill(rules.strata.base_rock);
-            line[top..].fill(BlockId::AIR);
-            while let Some(gap) =
-                gaps.next_if(|g| usize::from(g.index) == index)
-            {
-                line[usize::from(gap.start)..usize::from(gap.end)]
-                    .fill(BlockId::AIR);
-            }
-            if !rules
-                .border
-                .contains_block(BlockPos(IVec3::new(p.x, 0, p.y)))
-            {
-                continue;
-            }
-            strata.apply(p - self.origin, y, line);
-            rules.layers.cover(surface, line);
-            rules.layers.flood(surface, line);
-            if end * COLUMN_CELLS > cells.len() {
-                cells.resize(
-                    end.div_ceil(CHUNK_SIZE as usize) * CELL_COUNT,
-                    BlockId::AIR,
-                );
-            }
-            for (row, id) in cells
-                .as_chunks_mut::<COLUMN_CELLS>()
-                .0
-                .iter_mut()
-                .zip(line.iter())
-            {
-                row[index] = *id;
-            }
-        }
+        let mut cells = self.terrain_cells(&terrain);
         // A cache hit and a fresh height query both write the same pool beds.
         let sites = terrain.sites(self.world, self.origin / CHUNK_SIZE);
         rules.layers.fill_pools(sites, &mut cells);
@@ -410,6 +426,35 @@ mod tests {
                 max: IVec2::splat(Self::BORDER - 1),
             })
         }
+    }
+
+    /// A clipped peak cannot extend storage or hide a gap in the next row.
+    #[test]
+    fn terrain_rows_clip_peaks_and_preserve_gaps() {
+        let grove = Grove::load();
+        let world = grove.world(1);
+        let pass = ColumnPass::new(&world, IVec2::ZERO);
+        let width = CHUNK_SIZE as usize;
+        let sea = voxelith_core::SEA_LEVEL as usize;
+        let mut surfaces = vec![grove.surface; COLUMN_CELLS];
+        // The first row ends outside the border. The next starts below a
+        // solid cell in the scratch buffer and has a hole in its second line.
+        surfaces[width - 1].y = WORLD_HEIGHT - 1;
+        surfaces[width].y = voxelith_core::SEA_LEVEL - 1;
+        let gaps = [width - 1, width + 1].map(|index| Gap {
+            index: index as u16,
+            start: sea as u16,
+            end: sea as u16 + 1,
+        });
+        let terrain = pass.terrain_from(surfaces, gaps.into());
+        let cells = pass.terrain_cells(&terrain);
+        let end = (grove.surface.y + 1).cast_unsigned() as usize;
+        assert_eq!(cells.len(), end.div_ceil(width) * CELL_COUNT);
+        assert_eq!(cells[width - 1], BlockId::AIR);
+        let layer = &cells[sea * COLUMN_CELLS..];
+        assert_ne!(layer[0], BlockId::AIR);
+        assert_eq!(layer[width - 1..=width + 1], [BlockId::AIR; 3]);
+        assert_ne!(layer[width + 2], BlockId::AIR);
     }
 
     /// A distant giant in the palette must not widen the search for tiny crowns.

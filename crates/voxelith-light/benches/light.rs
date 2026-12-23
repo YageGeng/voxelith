@@ -53,19 +53,27 @@ fn main() {
     });
     // Prepare the same lit column for both edit benchmarks.
     sky.light_column(center, &blocks);
-    assert_eq!(
-        sky.chunk(spawn.chunk())
-            .expect("lit spawn layer")
-            .block(spawn.local()),
-        0
-    );
-    let layer = blocks.0.get_mut(&spawn.chunk()).expect("spawn layer");
-    assert_eq!(layer.get(spawn.local()), BlockId::AIR);
-    layer.set(spawn.local(), registry.id("base:andesite").expect("stone"));
+    // Passable vegetation can occupy the spawn cell and reach across a layer seam.
+    let edit = (spawn.0.y..WORLD_HEIGHT)
+        .map(|y| BlockPos(spawn.0.with_y(y)))
+        .find(|p| {
+            blocks
+                .chunk(p.chunk())
+                .expect("loaded layer")
+                .get(p.local())
+                == BlockId::AIR
+        })
+        .expect("air at or above spawn");
+    let chunk = edit.chunk();
+    let local = edit.local();
+    assert_eq!(sky.chunk(chunk).expect("lit edit layer").block(local), 0);
+    let layer = blocks.0.get_mut(&chunk).expect("edit layer");
+    assert_eq!(layer.get(local), BlockId::AIR);
+    layer.set(local, registry.id("base:andesite").expect("stone"));
     criterion.bench_function("single_edit", |b| {
         b.iter_batched_ref(
             || sky.clone(),
-            |s| s.edit(black_box(&[(spawn, BlockId::AIR)]), &blocks),
+            |s| s.edit(black_box(&[(edit, BlockId::AIR)]), &blocks),
             BatchSize::SmallInput,
         )
     });
@@ -73,9 +81,9 @@ fn main() {
     // exposed air cell per shaft, like a column-wide hourly snowfall.
     blocks
         .0
-        .get_mut(&spawn.chunk())
-        .expect("spawn layer")
-        .set(spawn.local(), BlockId::AIR);
+        .get_mut(&chunk)
+        .expect("edit layer")
+        .set(local, BlockId::AIR);
     let snow = registry.id("base:snow-layer-1").expect("snow");
     let mut edits = Vec::new();
     let origin = center * CHUNK_SIZE;

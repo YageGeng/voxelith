@@ -147,6 +147,10 @@ pub(crate) struct BlendedLandform<'a> {
 }
 
 impl<'a> BlendedLandform<'a> {
+    // Separately normalized map weights can sum to just under one in f32,
+    // even when every contributing curve is solid across the same span.
+    const SOLID_THRESHOLD: f32 = 1.0 - 1e-6;
+
     /// Sum amplitudes, dead zones and curve values at the union of active keys.
     pub(super) fn blend(
         forms: &'a [Landform],
@@ -207,11 +211,11 @@ impl<'a> BlendedLandform<'a> {
         result
     }
 
-    /// Stop at the last guaranteed unit key before the first descending segment.
+    /// Stop at the last solid key before the first descending segment.
     pub(crate) fn floor(&self) -> f32 {
         self.keys
             .iter()
-            .take_while(|&&(_, k)| k >= 1.0)
+            .take_while(|&&(_, k)| k >= Self::SOLID_THRESHOLD)
             .last()
             .map_or(0., |&(h, _)| h)
     }
@@ -250,6 +254,23 @@ impl<'a> BlendedLandform<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shared solid span survives rounding when each count is normalized separately.
+    #[test]
+    fn floor_survives_blend_rounding() {
+        let forms = ["a", "b", "c"].map(|code| {
+            Landform::builder()
+                .code(code.into())
+                .weight(1.0)
+                .octaves([1.0; Landform::OCTAVES])
+                .thresholds([0.0; Landform::OCTAVES])
+                .y_keys(vec![(0.0, 1.0), (0.25, 1.0), (1.0, 0.0)])
+                .build()
+        });
+        let weights = [2., 39., 8.].map(|c| c / 49.);
+        let mixed = BlendedLandform::blend(&forms, weights.into_iter());
+        assert_eq!(mixed.floor(), 0.25);
+    }
 
     /// Preserve distinct breakpoints, linear segments and constant endpoints.
     #[test]

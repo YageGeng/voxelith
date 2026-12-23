@@ -14,6 +14,7 @@ voxelith-core = { workspace = true }
 glam = { workspace = true }
 
 # Infrastructure
+foldhash = { workspace = true }
 typed-builder = { workspace = true }
 
 [dev-dependencies]

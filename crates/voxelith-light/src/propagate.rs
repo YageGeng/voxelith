@@ -1,8 +1,5 @@
 //! Spread and withdraw light across the layers touched by one update.
-use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    sync::Arc,
-};
+use std::{collections::VecDeque, sync::Arc};
 
 use glam::{IVec2, IVec3, Vec3Swizzles, ivec3};
 use typed_builder::TypedBuilder;
@@ -12,7 +9,10 @@ use voxelith_core::{
 };
 
 use crate::chunk::Channel;
-use crate::{BlockSource, ChunkLight, LightChanges, LightTables, WorldLight};
+use crate::{
+    BlockSource, ChunkLight, HashMap, HashSet, LightChanges, LightTables,
+    WorldLight,
+};
 
 impl LightTables {
     /// Fully opaque cells cannot contribute even their own emission.

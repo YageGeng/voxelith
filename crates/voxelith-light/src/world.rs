@@ -1,15 +1,14 @@
 //! Lit columns and the operations that keep them current.
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 use glam::{IVec2, Vec3Swizzles, ivec3};
 use voxelith_core::{BlockId, BlockPos, ChunkPos};
 
 use crate::chunk::Channel;
 use crate::propagate::Update;
-use crate::{BlockSource, ChunkLight, LightChanges, LightTables};
+use crate::{
+    BlockSource, ChunkLight, HashMap, HashSet, LightChanges, LightTables,
+};
 
 /// Only complete columns have entries. Layer zero doubles as the ready flag.
 #[derive(Clone)]
@@ -25,8 +24,8 @@ impl WorldLight {
     pub fn new(tables: LightTables) -> Self {
         Self {
             tables: Arc::new(tables),
-            chunks: HashMap::new(),
-            emitters: HashMap::new(),
+            chunks: HashMap::default(),
+            emitters: HashMap::default(),
         }
     }
 
@@ -39,8 +38,8 @@ impl WorldLight {
     fn empty(&self) -> Self {
         Self {
             tables: Arc::clone(&self.tables),
-            chunks: HashMap::new(),
-            emitters: HashMap::new(),
+            chunks: HashMap::default(),
+            emitters: HashMap::default(),
         }
     }
 
@@ -130,8 +129,8 @@ impl WorldLight {
         let mut update = Update::builder().world(self).blocks(blocks).build();
         let had_emitters = !update.world.emitters.is_empty();
         let mut sources = Vec::new();
-        let mut shafts = HashMap::<IVec2, i32>::new();
-        let mut edited = HashSet::new();
+        let mut shafts = HashMap::<IVec2, i32>::default();
+        let mut edited = HashSet::default();
         for &(pos, old) in cells {
             if !edited.insert(pos)
                 || !update.world.chunks.contains_key(&pos.chunk())

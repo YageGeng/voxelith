@@ -6,6 +6,12 @@ repos:
         language: fail
         entry: Store shader sources in .wesl files and load them through Bevy.
         files: '(?i)\.(wgsl|glsl|vert|frag|comp|geom|tesc|tese|hlsl|hlsli|metal|slang|spv)$'
+      - id: bench-smoke
+        name: "Rust (benchmark smoke test)"
+        language: system
+        entry: cargo test --quiet --workspace --bench '*'
+        pass_filenames: false
+        files: '\.(rs|toml|json)$'
   - repo: https://github.com/Narsil/pre-commit-rust
     rev: 2eed6366172ef2a5186e8785ec0e67243d7d73d0
     hooks:
@@ -13,4 +19,4 @@ repos:
         name: "Rust (fmt)"
       - id: clippy
         name: "Rust (clippy)"
-        args: ["--tests", "--examples", "--", "-Dwarnings"]
+        args: ["--tests", "--examples", "--benches", "--", "-Dwarnings"]

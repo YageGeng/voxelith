@@ -3,12 +3,15 @@ mod chunk;
 mod propagate;
 mod world;
 
-use std::collections::HashSet;
-
+use foldhash::fast::FixedState;
 use voxelith_core::{BlockRegistry, ChunkPos, ChunkStorage};
 
 pub use chunk::ChunkLight;
 pub use world::WorldLight;
+
+// Use the same fast hash for coordinate lookups in snapshots and edit queues.
+type HashMap<K, V> = std::collections::HashMap<K, V, FixedState>;
+type HashSet<K> = std::collections::HashSet<K, FixedState>;
 
 /// Registry-indexed attenuation, occlusion and emission, including a zero entry for air.
 #[derive(Clone)]
@@ -61,7 +64,7 @@ pub struct LightChanges {
 mod tests {
     use super::*;
     use glam::{IVec2, IVec3};
-    use std::{collections::HashMap, path::Path};
+    use std::path::Path;
     use voxelith_core::{BlockId, Content, LocalIndex};
 
     impl BlockSource for HashMap<ChunkPos, ChunkStorage> {

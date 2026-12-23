@@ -90,6 +90,8 @@ clap = { version = "4", features = ["derive"] }
 dirs = "=6"
 # Sample visual particle positions independently of world generation.
 fastrand = "2"
+# Hash light propagation coordinates without a rendering dependency.
+foldhash = "0.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 thiserror = "2"
 tracing = "0.1"
