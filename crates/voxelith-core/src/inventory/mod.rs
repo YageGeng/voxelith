@@ -188,7 +188,7 @@ impl SavedStack {
             tracing::warn!("dropping unknown saved item {}", self.item);
             return None;
         };
-        // Reconcile age with the current pack if the item changed food status.
+        // Pack edits can change food or tool status and lower maximum durability.
         let def = content
             .items
             .def(item)
@@ -197,7 +197,10 @@ impl SavedStack {
             ItemStack::builder()
                 .item(item)
                 .count(self.count)
-                .durability(self.durability)
+                .durability(def.tool.map(|tool| {
+                    let max = tool.durability;
+                    self.durability.unwrap_or(max).min(max)
+                }))
                 .spoil(def.food.map(|_| self.spoil.unwrap_or_default()))
                 .build(),
         )

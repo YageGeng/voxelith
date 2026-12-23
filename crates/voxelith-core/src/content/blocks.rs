@@ -578,8 +578,8 @@ impl ContentLoader {
         &mut self,
         pack: &PackLoader,
     ) -> Result<(), ContentError> {
-        // Item, recipe and translation packs may extend an existing block namespace.
-        let optional = ["colormaps", "items", "lang", "recipes"]
+        // Require blocks unless another recognized content directory is present.
+        let optional = ["colormaps", "items", "lang", "recipes", "worldgen"]
             .iter()
             .any(|name| pack.root.join(name).is_dir());
         for file in pack.json_files("blocks", optional)? {

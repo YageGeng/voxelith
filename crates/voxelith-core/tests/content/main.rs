@@ -324,6 +324,23 @@ impl Fixtures {
     }
 }
 
+/// Only a recognized content directory lets a pack omit its blocks directory.
+#[test]
+fn worldgen_only_pack_loads_but_metadata_alone_fails() {
+    let dir = Fixtures::crafting();
+    let pack = dir.path().join("terrain");
+    std::fs::create_dir(&pack).unwrap();
+    std::fs::write(pack.join("pack.json"), r#"{"id":"terrain"}"#).unwrap();
+
+    let error = Fixtures::error(dir.path());
+    assert!(matches!(error, ContentError::Io { file, .. }
+        if file.ends_with("terrain/blocks")));
+
+    std::fs::create_dir(pack.join("worldgen")).unwrap();
+    let blocks = Fixtures::load(dir.path()).expect("worldgen-only pack");
+    assert!(blocks.id("test:andesite").is_some());
+}
+
 /// Check reserved air, stable IDs and face-specific texture fallback.
 #[test]
 fn loads_base_pack() {
@@ -1736,6 +1753,35 @@ fn covered_faces_of_slab_and_snow_layer() {
             }
         }
         assert_eq!(Fixtures::shape(&[slice]).covered_faces(), 1 << face as u8);
+    }
+}
+
+/// Decorative boxes remain visible without filling gaps or supporting plants.
+#[test]
+fn decorative_boxes_do_not_contribute_to_coverage() {
+    let dir = Fixtures::crafting();
+    let file = dir.path().join("test/blocks/rock.json");
+    let down = 1 << Face::Down as u8;
+    for (height, decoration_y, covered, full) in [
+        (8, 15, down, false),
+        (8, 8, down, false),
+        (16, 15, 0b11_1111, true),
+    ] {
+        let block = serde_json::json!({
+            "code": "rock", "solid": true, "textures": {"all": "rock"},
+            "shape": {"boxes": [
+                [0, 0, 0, 16, height, 16],
+                {"box": [0, decoration_y, 0, 16, 16, 16], "no_collision": true}
+            ]}
+        });
+        std::fs::write(&file, block.to_string()).unwrap();
+        let blocks = Fixtures::load(dir.path()).unwrap();
+        let rock = blocks.def(blocks.id("test:rock").unwrap()).unwrap();
+        assert!(matches!(rock.shape, BlockShape::Boxes(_)));
+        assert_eq!(rock.shape.boxes().len(), 2);
+        assert_eq!(rock.shape.covered_faces(), covered);
+        assert_eq!(rock.shape.is_full(), full);
+        assert_eq!(rock.supports(), full);
     }
 }
 

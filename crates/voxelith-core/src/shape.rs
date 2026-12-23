@@ -216,7 +216,11 @@ impl ShapeFile {
         }
         // One occupancy grid resolves both complete unions and all six boundary masks.
         let mut rows = [[0_u16; 16]; 16];
-        for part in &parts {
+        for (i, part) in parts.iter().enumerate() {
+            // Render-only parts cannot seal a face or fill a gap in the solid union.
+            if no_collision & (1 << i) != 0 {
+                continue;
+            }
             let [x, y, z] = part.min.map(usize::from);
             let [end_x, end_y, end_z] = part.max.map(usize::from);
             let mask = (u16::MAX << x) & (u16::MAX >> (16 - end_x));

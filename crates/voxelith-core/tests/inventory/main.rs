@@ -715,3 +715,20 @@ fn food_items_and_bush_blocks_load() {
         .expect("creative pick");
     assert_eq!(inv.cursor.expect("picked food").spoil, Some(0));
 }
+
+/// Pack edits can add or remove tool status or reduce a tool's maximum uses.
+#[test]
+fn saved_durability_follows_the_current_tool_definition() {
+    let pack = Pack::load();
+    for (code, durability, expected) in [
+        ("stone-axe", None, Some(80)),
+        ("stone", Some(17), None),
+        ("stone-axe", Some(100), Some(80)),
+        ("stone-axe", Some(17), Some(17)),
+    ] {
+        let mut saved = SavedStack::from((pack.stack(code, 1), &pack.0));
+        saved.durability = durability;
+        let stack = saved.resolve(&pack.0).expect("registered item");
+        assert_eq!(stack.durability, expected, "{code} with {durability:?}");
+    }
+}
