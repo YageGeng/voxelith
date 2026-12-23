@@ -4,13 +4,46 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockOverlay, BlockTint, Colormap, ContentError, DropEntry, ItemGrip,
-    RenderLayer, TextureRef, ToolKind,
+    BlockTint, Colormap, ContentError, DropEntry, ItemGrip, TextureRef,
+    ToolKind,
 };
 use crate::{Aabb, BlockId, BlockPos, BlockShape, CellState, Face};
+
+/// Separate face visibility from collision and fluid behavior.
+#[derive(Deserialize, Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RenderLayer {
+    #[default]
+    Opaque,
+    Cutout,
+    Translucent,
+    // Only the fluid flag selects this layer.
+    #[serde(skip)]
+    Fluid,
+}
+
+impl RenderLayer {
+    /// Select the translucent atlas independently of each layer's blend mode.
+    pub const fn uses_translucent_atlas(self) -> bool {
+        matches!(self, Self::Fluid | Self::Translucent)
+    }
+
+    /// Visit every possible mesh slot when retiring a chunk.
+    pub const ALL: [Self; 4] =
+        [Self::Opaque, Self::Cutout, Self::Translucent, Self::Fluid];
+}
+
+/// Resolve artwork before publishing the face mask to mesh workers.
+#[derive(Clone, Debug)]
+pub struct BlockOverlay {
+    pub faces: [bool; 6],
+    pub texture: PathBuf,
+    pub tint: bool,
+}
 
 /// A block's required neighbor, expressed in the current registry's ID space.
 #[derive(Debug, Clone, PartialEq, Eq)]

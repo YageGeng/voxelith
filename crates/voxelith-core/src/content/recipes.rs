@@ -6,7 +6,6 @@ use serde::{
     Deserialize, Deserializer,
     de::{Error, MapAccess, Visitor},
 };
-use typed_builder::TypedBuilder;
 
 use super::{
     ContentError, ItemDef, ItemId, ItemRegistry, PackLoader, TagId, ToolKind,
@@ -109,14 +108,11 @@ struct OutputFile {
     count: u16,
 }
 
-#[derive(Deserialize, TypedBuilder)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecipeFile {
-    #[builder(default)]
     shape: Option<Vec<String>>,
-    #[builder(default)]
     keys: Option<BTreeMap<char, IngredientFile>>,
-    #[builder(default)]
     ingredients: Option<Vec<IngredientFile>>,
     output: OutputFile,
     #[serde(default)]

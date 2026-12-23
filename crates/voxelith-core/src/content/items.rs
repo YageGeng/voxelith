@@ -8,11 +8,12 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockDef, BlockRegistry, ContentError, ContentLoader, ModelFile,
-    PackLoader, TextureRef, Textures,
+    BlockRegistry, ContentError, ContentLoader, ItemModel, PackLoader,
+    blocks::FuelHours,
+    model::{ModelFile, Textures},
 };
 use crate::{
-    BlockId, BlockShape, Face,
+    BlockId, Face,
     shape::{ModelKind, ShapeFile},
 };
 
@@ -35,7 +36,7 @@ pub enum ToolKind {
     Firestarter,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, TypedBuilder)]
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolDef {
     pub kind: ToolKind,
@@ -72,14 +73,13 @@ impl FoodDef {
     pub const BITE_DURATION: Duration = Duration::from_millis(1500);
 }
 
-#[derive(Deserialize, TypedBuilder)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FoodFile {
     satiety: f32,
     category: FoodCategory,
     fresh_hours: f32,
     rot_hours: f32,
-    #[builder(default)]
     rots_into: Option<String>,
 }
 
@@ -127,14 +127,6 @@ pub enum ItemGrip {
     Handle,
 }
 
-/// Resolved standalone geometry, using the same face and box order as a block.
-#[derive(Debug, Clone)]
-pub struct ItemModel {
-    pub shape: BlockShape,
-    pub textures: [TextureRef; 6],
-    pub part_textures: Box<[Option<TextureRef>]>,
-}
-
 #[derive(Debug, Clone, TypedBuilder)]
 pub struct ItemDef {
     pub code: String,
@@ -171,31 +163,24 @@ impl ItemDef {
     }
 }
 
-#[derive(Deserialize, TypedBuilder)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ItemFile {
     code: String,
     texture: String,
     // Model textures are independent of the required flat inventory icon.
-    #[builder(default)]
     #[serde(default, deserialize_with = "ShapeFile::deserialize_model")]
     model: Option<ShapeFile>,
-    #[builder(default)]
     textures: Option<Textures>,
     #[serde(default)]
     grip: ItemGrip,
     // Existing item files need no declaration when they belong to no group.
     #[serde(default)]
     tags: Vec<String>,
-    #[builder(default)]
     max_stack: Option<u16>,
-    #[builder(default)]
     tool: Option<ToolDef>,
-    #[builder(default)]
     food: Option<FoodFile>,
-    #[builder(default)]
-    fuel_hours: Option<super::FuelHours>,
-    #[builder(default)]
+    fuel_hours: Option<FuelHours>,
     cooks_into: Option<String>,
     #[serde(default)]
     temporary: bool,
@@ -217,9 +202,9 @@ pub struct DropEntry {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct DropFile {
-    item: String,
-    count: [u16; 2],
-    chance: f32,
+    pub(super) item: String,
+    pub(super) count: [u16; 2],
+    pub(super) chance: f32,
 }
 
 /// A standalone item whose references wait until every item has an ID.
@@ -232,86 +217,6 @@ struct PendingItem<'a> {
     food: Option<FoodFile>,
     #[builder(default)]
     cooks_into: Option<String>,
-}
-
-/// Keep the source until standalone items in later packs have IDs.
-#[derive(TypedBuilder)]
-pub(super) struct PendingBlock {
-    pub def: BlockDef,
-    pub file: PathBuf,
-    // The pack-qualified partner cannot be linked until all block IDs exist.
-    #[builder(default)]
-    pub upper: Option<String>,
-    #[builder(default)]
-    pub drops: Option<Vec<DropFile>>,
-    // Retain tags and fuel only until the corresponding item is registered.
-    pub tags: Vec<String>,
-    #[builder(default)]
-    pub fuel_hours: Option<super::FuelHours>,
-}
-
-impl PendingBlock {
-    /// Resolve explicit drops or synthesize one guaranteed self drop.
-    pub fn resolve(
-        mut self,
-        items: &ItemRegistry,
-    ) -> Result<BlockDef, ContentError> {
-        let Some(drops) = self.drops else {
-            // A state without an inventory form cannot default to a self drop.
-            if self.def.no_item {
-                return Ok(self.def);
-            }
-            self.def.drops.push(
-                DropEntry::builder()
-                    .item(
-                        items
-                            .id(&self.def.code)
-                            .expect("registered block item"),
-                    )
-                    .count(1..=1)
-                    .chance(1.)
-                    .build(),
-            );
-            return Ok(self.def);
-        };
-        let namespace =
-            self.def.code.split_once(':').expect("qualified block").0;
-        for (index, drop) in drops.into_iter().enumerate() {
-            let key = |field| format!("drops[{index}].{field}");
-            let [min, max] = drop.count;
-            if min == 0 || min > max {
-                return Err(ContentError::invalid(
-                    &self.file,
-                    key("count"),
-                    "expected 1 <= min <= max",
-                ));
-            }
-            if !(0.0..=1.0).contains(&drop.chance) {
-                return Err(ContentError::invalid(
-                    &self.file,
-                    key("chance"),
-                    "expected probability in 0..=1",
-                ));
-            }
-            let item = items.resolve(
-                &self.file,
-                key("item"),
-                namespace,
-                &drop.item,
-            )?;
-            let def = items.def(item).expect("resolved drop item");
-            self.def.drops.push(
-                DropEntry::builder()
-                    .item(item)
-                    .count(min..=max)
-                    .chance(drop.chance)
-                    .durability(def.tool.map(|tool| tool.durability))
-                    .perishable(def.food.is_some())
-                    .build(),
-            );
-        }
-        Ok(self.def)
-    }
 }
 
 #[derive(Debug, Clone, Default)]

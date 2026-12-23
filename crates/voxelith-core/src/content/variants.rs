@@ -3,7 +3,10 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Deserializer};
 
-use super::{Block, BlockFile, ContentError, PackLoader};
+use super::{
+    ContentError, PackLoader,
+    blocks::{Block, BlockFile},
+};
 
 impl Block {
     /// Require an array when present, leaving omission to Serde's field default.

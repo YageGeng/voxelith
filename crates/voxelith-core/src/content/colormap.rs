@@ -5,7 +5,7 @@ use glam::Vec3;
 use serde::{Deserialize, Deserializer, de::Error};
 use typed_builder::TypedBuilder;
 
-use super::{ContentError, PackLoader};
+use super::{ContentError, ContentLoader, PackLoader};
 use crate::smoothstep;
 
 /// Index into the local registry's colormaps, independent of server block IDs.
@@ -134,7 +134,7 @@ impl Colormap {
     }
 
     /// Validate key intervals once so sampling never divides by a zero span.
-    pub(super) fn load(file: &Path) -> Result<Self, ContentError> {
+    fn load(file: &Path) -> Result<Self, ContentError> {
         let data: ColormapFile = PackLoader::read_json(file)?;
         let invalid = |path: &str, reason: &str| ContentError::Invalid {
             file: file.to_owned(),
@@ -297,6 +297,42 @@ impl Colormap {
     }
 }
 
+impl ContentLoader {
+    /// Assign dense IDs before any block can refer to another pack.
+    pub(super) fn load_colormaps(
+        &mut self,
+        pack: &PackLoader,
+    ) -> Result<(), ContentError> {
+        for file in pack.json_files("colormaps", true)? {
+            // Map identity comes from the file itself, outside its JSON fields.
+            let invalid = |reason| ContentError::Invalid {
+                file: file.clone(),
+                path: ".".into(),
+                reason,
+            };
+            let stem = file
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| invalid("invalid colormap filename".into()))?;
+            let code = format!("{}:{stem}", pack.id);
+            let id = u16::try_from(self.colormaps.len()).map_err(|source| {
+                invalid(format!(
+                    "colormap ID for {code} exceeds u16 capacity: {source}"
+                ))
+            })?;
+            if self
+                .colormap_ids
+                .insert(code.clone(), ColormapId(id))
+                .is_some()
+            {
+                return Err(invalid(format!("duplicate colormap {code}")));
+            }
+            self.colormaps.push(Colormap::load(&file)?);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,5 +372,25 @@ mod tests {
                     .abs_diff_eq(Vec3::X * 0.5, 1e-6)
             );
         }
+    }
+
+    /// A repeated map code must identify the second file at the JSON root.
+    #[test]
+    fn duplicate_colormap_reports_its_source() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/content/fixtures/layers");
+        let mut content = ContentLoader::builder().build();
+        // Give two existing packs the same namespace to force a name collision.
+        let pack = |name: &str| PackLoader {
+            root: root.join(name),
+            id: "test".into(),
+        };
+        content.load_colormaps(&pack("test")).expect("first map");
+        let error = content
+            .load_colormaps(&pack("zextra"))
+            .expect_err("duplicate map");
+        assert!(matches!(error, ContentError::Invalid { file, path, reason }
+            if file == root.join("zextra/colormaps/grass.json")
+                && path == "." && reason.contains("test:grass")));
     }
 }
