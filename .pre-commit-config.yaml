@@ -12,6 +12,8 @@ repos:
         entry: cargo test --quiet --workspace --bench '*'
         pass_filenames: false
         files: '\.(rs|toml|json)$'
+        # The Python project file cannot affect the Rust benchmarks.
+        exclude: '^pyproject\.toml$'
       - id: ty
         name: "Python (ty)"
         language: system
