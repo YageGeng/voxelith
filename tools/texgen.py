@@ -62,7 +62,12 @@ LEGACY_COLORS = {
 
 def chunk(tag, data):
     """Frame a PNG chunk with a big-endian length and checksum."""
-    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+    return (
+        struct.pack(">I", len(data))
+        + tag
+        + data
+        + struct.pack(">I", zlib.crc32(tag + data))
+    )
 
 
 def shift(color, amount):
@@ -90,8 +95,7 @@ def grained(color, rng, patch=12, grain=10, alpha=OPAQUE):
     """Layer fine noise over larger material patches in a single tile."""
     # A coarser grid gives neighbouring pixels shared patches of light and dark.
     patches = [
-        [rng.randint(-patch, patch) for _ in range(SIZE // 2)]
-        for _ in range(SIZE // 2)
+        [rng.randint(-patch, patch) for _ in range(SIZE // 2)] for _ in range(SIZE // 2)
     ]
     rows = []
     for y in range(SIZE):
@@ -129,6 +133,7 @@ def stamp(rows, ox, oy, pattern, palette, rng=None, jitter=0):
                 continue
             color = palette[key]
             if jitter:
+                assert rng is not None, "jitter needs a random generator"
                 # Accept either a symmetric int range or per-key (lo, hi) bounds.
                 lo, hi = jitter[key] if isinstance(jitter, dict) else (-jitter, jitter)
                 color = shift(color, rng.randint(lo, hi))
@@ -138,9 +143,7 @@ def stamp(rows, ox, oy, pattern, palette, rng=None, jitter=0):
 def legacy(name, rng):
     """Reproduce the pack's original tile patterns for the unchanged blocks."""
     rows = []
-    patches = [
-        [rng.randint(-14, 14) for _ in range(16)] for _ in range(16)
-    ]
+    patches = [[rng.randint(-14, 14) for _ in range(16)] for _ in range(16)]
     # The original generator drew a fringe for every material; keep drawing it
     # so the unchanged tiles stay byte-identical.
     for _ in range(SIZE):
@@ -293,16 +296,22 @@ def celestial(name):
             radius = max(abs(u + 0.5), abs(v + 0.5))
             if name == "sun":
                 glow = max(0, 1 - (radius - 4) / 12) ** 3
-                rgb = (255, 254, 226) if radius < 4 else tuple(
-                    round(c * glow) for c in (172, 126, 55)
+                rgb = (
+                    (255, 254, 226)
+                    if radius < 4
+                    else tuple(round(c * glow) for c in (172, 126, 55))
                 )
             elif radius < 5:
-                lit = name == "moon_full" or (
-                    name == "moon_first_quarter" and u >= 0
-                ) or (name == "moon_third_quarter" and u < 0)
-                crater = (-4 <= u <= -2 and -3 <= v <= -1) or (
-                    0 <= u <= 2 and 1 <= v <= 2
-                ) or (2 <= u <= 3 and -4 <= v <= -3)
+                lit = (
+                    name == "moon_full"
+                    or (name == "moon_first_quarter" and u >= 0)
+                    or (name == "moon_third_quarter" and u < 0)
+                )
+                crater = (
+                    (-4 <= u <= -2 and -3 <= v <= -1)
+                    or (0 <= u <= 2 and 1 <= v <= 2)
+                    or (2 <= u <= 3 and -4 <= v <= -3)
+                )
                 rgb = shift((218, 229, 255), -45 if crater else 0)
                 if not lit:
                     rgb = tuple(c // 6 for c in rgb)
@@ -329,7 +338,7 @@ def clouds():
                 k = (i + 1) % n
                 a = top[i] * (step - dx) + top[k] * dx
                 b = bottom[i] * (step - dx) + bottom[k] * dx
-                row[x] += weight * (a * (step - dy) + b * dy) / step ** 2
+                row[x] += weight * (a * (step - dy) + b * dy) / step**2
     # Put the clear-weather threshold at the 70th percentile, retaining
     # continuous values below it so rain can gradually fill the gaps.
     ordered = sorted(value for row in field for value in row)
@@ -406,14 +415,19 @@ def loose_sticks_end(name, rng):
     bright = (138, 92, 52), (248, 218, 154)
     warm = (112, 72, 40), (240, 202, 134)
     for x, y, pattern, (rim, heart) in (
-        (10, 28, cut, bright), (18, 28, cut, bright),
-        (26, 28, ("hh",) * 4, bright), (4, 28, ("hh",) * 4, bright),
+        (10, 28, cut, bright),
+        (18, 28, cut, bright),
+        (26, 28, ("hh",) * 4, bright),
+        (4, 28, ("hh",) * 4, bright),
         (20, 26, ("hh",) * 2, bright),
-        (6, 24, cut, warm), (22, 26, ("hhhh",) * 2, bright),
+        (6, 24, cut, warm),
+        (22, 26, ("hhhh",) * 2, bright),
     ):
         palette = {
-            "r": rim, "e": blend_rgb(rim, heart, 0.6),
-            "h": heart, "p": (214, 168, 100),
+            "r": rim,
+            "e": blend_rgb(rim, heart, 0.6),
+            "h": heart,
+            "p": (214, 168, 100),
         }
         stamp(rows, x, y, pattern, palette, rng, jitter=8)
 
@@ -464,7 +478,9 @@ def loose_stones_top(name, rng):
 
 def mushroom_bolete(name, rng):
     """Mottle the entire stepped cap in chestnut tones without horizontal bands."""
-    coarse = [[rng.randint(-12, 12) for _ in range(SIZE // 4)] for _ in range(SIZE // 4)]
+    coarse = [
+        [rng.randint(-12, 12) for _ in range(SIZE // 4)] for _ in range(SIZE // 4)
+    ]
     patches = [[rng.randint(-7, 7) for _ in range(SIZE // 2)] for _ in range(SIZE // 2)]
     rows = blank_canvas()
     # Both axes interpolate between coarse patch centres, clamped at the tile edges.
@@ -556,8 +572,13 @@ def chest(name, rng):
 def fire(name, rng):
     """Loop three swaying tongues of flame through eight 16-pixel frames."""
     rows = []
-    palette = [(0, 0, 0, 0), (218, 57, 17, 255), (255, 128, 16, 255),
-               (255, 209, 46, 255), (255, 248, 165, 255)]
+    palette = [
+        (0, 0, 0, 0),
+        (218, 57, 17, 255),
+        (255, 128, 16, 255),
+        (255, 209, 46, 255),
+        (255, 248, 165, 255),
+    ]
     for frame in range(8):
         phase = tau * frame / 8
         for y in range(16):
@@ -591,200 +612,270 @@ def torch(name, rng):
 # a midtone and a dark facet, with separate colours for bark and bindings.
 ITEM_PALETTE = {
     # Torch flame, hot core and the cool ash on a spent wick.
-    "r": (225, 69, 18), "f": (255, 141, 22), "y": (255, 219, 58),
-    "h": (255, 253, 201), "k": (55, 49, 51), "d": (87, 76, 73),
+    "r": (225, 69, 18),
+    "f": (255, 141, 22),
+    "y": (255, 219, 58),
+    "h": (255, 253, 201),
+    "k": (55, 49, 51),
+    "d": (87, 76, 73),
     # Berry bloom, foliage, chestnut caps and pale mushroom flesh.
-    "*": (167, 200, 255), "u": (75, 104, 194), "v": (41, 47, 110),
-    "g": (72, 116, 48), "l": (142, 180, 67), "m": (102, 94, 43),
-    "c": (157, 70, 31), "t": (245, 222, 172), "a": (193, 150, 99),
-    "+": (213, 222, 223), "o": (152, 163, 170), "s": (91, 102, 115),
-    "w": (181, 120, 64), "b": (113, 67, 39), "=": (232, 184, 110),
+    "*": (167, 200, 255),
+    "u": (75, 104, 194),
+    "v": (41, 47, 110),
+    "g": (72, 116, 48),
+    "l": (142, 180, 67),
+    "m": (102, 94, 43),
+    "c": (157, 70, 31),
+    "t": (245, 222, 172),
+    "a": (193, 150, 99),
+    "+": (213, 222, 223),
+    "o": (152, 163, 170),
+    "s": (91, 102, 115),
+    "w": (181, 120, 64),
+    "b": (113, 67, 39),
+    "=": (232, 184, 110),
 }
 ITEM_SPRITES = {
     # Both torches share the same wrapped grip and diagonal shaft.
-    "torch": (1, 1, [
-        "          f",
-        "         ff  r",
-        "       r fyf f",
-        "       ffyyyff",
-        "       fyhhyf",
-        "       ryhhyf",
-        "       bfffrr",
-        "      =wbbb",
-        "      b==b",
-        "     wwb",
-        "    =wb",
-        "   wwb",
-        "  wwb",
-        "  bb",
-    ]),
-    "torch_out": (1, 1, [
-        "",
-        "          os",
-        "        osddo",
-        "        dkdkk",
-        "       sdkkk",
-        "       dkkdk",
-        "       bdkbk",
-        "      awbbb",
-        "      baab",
-        "     wwb",
-        "    =wb",
-        "   wwb",
-        "  wwb",
-        "  bb",
-    ]),
+    "torch": (
+        1,
+        1,
+        [
+            "          f",
+            "         ff  r",
+            "       r fyf f",
+            "       ffyyyff",
+            "       fyhhyf",
+            "       ryhhyf",
+            "       bfffrr",
+            "      =wbbb",
+            "      b==b",
+            "     wwb",
+            "    =wb",
+            "   wwb",
+            "  wwb",
+            "  bb",
+        ],
+    ),
+    "torch_out": (
+        1,
+        1,
+        [
+            "",
+            "          os",
+            "        osddo",
+            "        dkdkk",
+            "       sdkkk",
+            "       dkkdk",
+            "       bdkbk",
+            "      awbbb",
+            "      baab",
+            "     wwb",
+            "    =wb",
+            "   wwb",
+            "  wwb",
+            "  bb",
+        ],
+    ),
     # Cross the logs over a stone ring and expose the cut ends in front.
-    "fire_pit": (1, 3, [
-        "   ==w    =wb",
-        "   wwww  =wwb",
-        " ++ bwww=wwb",
-        "+oos b=wwbb+o",
-        "oss =wwbwwboos",
-        "  ==wwbbwwwbs",
-        " =t=bbb bb=t=b",
-        "+=a=b +oo =a=b",
-        "oobbo+ooossbb",
-        " sssoossssoo",
-        "     ss  ss",
-    ]),
-    "blueberry": (2, 2, [
-        "  lll    lg",
-        "   llgg glg",
-        "    ggwwgg",
-        "   uuu  uuu",
-        "  u*uvvu*uuv",
-        "  uuuvvuuuvv",
-        "  uuvvvuuvvv",
-        "   vvuuuvvv",
-        "    u*uvu",
-        "    uuuvv",
-        "    uuvvv",
-        "     vvv",
-    ]),
-    "bolete": (2, 2, [
-        "    wwww",
-        "  w==wwwcc",
-        " ww=wwccccb",
-        " wwwwcccccb",
-        "wcccccccbbbb",
-        "bbaaaaaaaabb",
-        "    taaa",
-        "    ttta",
-        "   ttttaa",
-        "   ttttaa",
-        "   tttaaa",
-        "    aaaa",
-    ]),
+    "fire_pit": (
+        1,
+        3,
+        [
+            "   ==w    =wb",
+            "   wwww  =wwb",
+            " ++ bwww=wwb",
+            "+oos b=wwbb+o",
+            "oss =wwbwwboos",
+            "  ==wwbbwwwbs",
+            " =t=bbb bb=t=b",
+            "+=a=b +oo =a=b",
+            "oobbo+ooossbb",
+            " sssoossssoo",
+            "     ss  ss",
+        ],
+    ),
+    "blueberry": (
+        2,
+        2,
+        [
+            "  lll    lg",
+            "   llgg glg",
+            "    ggwwgg",
+            "   uuu  uuu",
+            "  u*uvvu*uuv",
+            "  uuuvvuuuvv",
+            "  uuvvvuuvvv",
+            "   vvuuuvvv",
+            "    u*uvu",
+            "    uuuvv",
+            "    uuvvv",
+            "     vvv",
+        ],
+    ),
+    "bolete": (
+        2,
+        2,
+        [
+            "    wwww",
+            "  w==wwwcc",
+            " ww=wwccccb",
+            " wwwwcccccb",
+            "wcccccccbbbb",
+            "bbaaaaaaaabb",
+            "    taaa",
+            "    ttta",
+            "   ttttaa",
+            "   ttttaa",
+            "   tttaaa",
+            "    aaaa",
+        ],
+    ),
     # Toasted cap with dark grill marks and a browned stem.
-    "roasted_bolete": (2, 2, [
-        "    aaaa",
-        "  a=wbbwca",
-        " wwcbwwcbc=",
-        " wcbwwcbcwb",
-        "ccbbccbbccbb",
-        "bbwwwwwwwwbb",
-        "    =wwb",
-        "    =awb",
-        "   a=awwb",
-        "   aawwwb",
-        "   wwwwbb",
-        "    bbbb",
-    ]),
+    "roasted_bolete": (
+        2,
+        2,
+        [
+            "    aaaa",
+            "  a=wbbwca",
+            " wwcbwwcbc=",
+            " wcbwwcbcwb",
+            "ccbbccbbccbb",
+            "bbwwwwwwwwbb",
+            "    =wwb",
+            "    =awb",
+            "   a=awwb",
+            "   aawwwb",
+            "   wwwwbb",
+            "    bbbb",
+        ],
+    ),
     # The spindle passes through the cord above a notched hearth board.
-    "bow_drill": (1, 1, [
-        "      bb",
-        "     a==b",
-        "      wb",
-        "      wb     w",
-        "      wb  w=w",
-        "      w=ww  t",
-        "    w=wb   t",
-        "  www wbt t",
-        " ww   twbt",
-        "w ttttwb",
-        "      wb",
-        "      wb",
-        "  awwwbbwwwa",
-        "   bbbbbbbb",
-    ]),
-    "rot": (2, 3, [
-        "      gg",
-        "   g  mg  l",
-        "    mbbmg",
-        "  mmlggbbb",
-        " mbglgmbwwb",
-        " gmggmbbbmm",
-        "mbbbwmmlgggb",
-        "bbmmmggggmbb",
-        " bbbggmbbbb",
-        "   bbbbb",
-    ]),
-    "stone": (3, 4, [
-        "    ++++",
-        "  +++++oo",
-        " ++ooo+ooo",
-        "+ooooo+ooos",
-        "+ooosoossos",
-        "ooosssossss",
-        " ossssssss",
-        "   sssss",
-    ]),
-    "stick": (2, 2, [
-        "          =w",
-        "         wb",
-        "      w wb",
-        "      bwb",
-        "      wb",
-        "     wbbbww",
-        "    wb",
-        "    wb",
-        "   wb",
-        "  wb",
-        " wb",
-        "wb",
-    ]),
-    "stone_pickaxe": (3, 1, [
-        "  ++++",
-        "   +ooo w",
-        "     +oob",
-        "      =oo+",
-        "     w==oo+",
-        "    wb  so+",
-        "         so+",
-        "          o+",
-        "           +",
-    ]),
-    "stone_axe": (5, 1, [
-        "    +++",
-        "   +oooo",
-        "  +ooossw",
-        " +ooos==b",
-        " +oos==os",
-        " +sswb os",
-        "   wb",
-    ]),
-    "stone_shovel": (7, 1, [
-        "     ++",
-        "   ++++o",
-        "  +oo+oo",
-        " +oo+oos",
-        " +o+oos",
-        "  =oss",
-        " ==s",
-    ]),
-    "stone_knife": (5, 1, [
-        "        +",
-        "       +o",
-        "      +os",
-        "     +oos",
-        "    +oos",
-        "   +oos",
-        "  +oos",
-        " +oos",
-        " =ss",
-        "==",
-    ]),
+    "bow_drill": (
+        1,
+        1,
+        [
+            "      bb",
+            "     a==b",
+            "      wb",
+            "      wb     w",
+            "      wb  w=w",
+            "      w=ww  t",
+            "    w=wb   t",
+            "  www wbt t",
+            " ww   twbt",
+            "w ttttwb",
+            "      wb",
+            "      wb",
+            "  awwwbbwwwa",
+            "   bbbbbbbb",
+        ],
+    ),
+    "rot": (
+        2,
+        3,
+        [
+            "      gg",
+            "   g  mg  l",
+            "    mbbmg",
+            "  mmlggbbb",
+            " mbglgmbwwb",
+            " gmggmbbbmm",
+            "mbbbwmmlgggb",
+            "bbmmmggggmbb",
+            " bbbggmbbbb",
+            "   bbbbb",
+        ],
+    ),
+    "stone": (
+        3,
+        4,
+        [
+            "    ++++",
+            "  +++++oo",
+            " ++ooo+ooo",
+            "+ooooo+ooos",
+            "+ooosoossos",
+            "ooosssossss",
+            " ossssssss",
+            "   sssss",
+        ],
+    ),
+    "stick": (
+        2,
+        2,
+        [
+            "          =w",
+            "         wb",
+            "      w wb",
+            "      bwb",
+            "      wb",
+            "     wbbbww",
+            "    wb",
+            "    wb",
+            "   wb",
+            "  wb",
+            " wb",
+            "wb",
+        ],
+    ),
+    "stone_pickaxe": (
+        3,
+        1,
+        [
+            "  ++++",
+            "   +ooo w",
+            "     +oob",
+            "      =oo+",
+            "     w==oo+",
+            "    wb  so+",
+            "         so+",
+            "          o+",
+            "           +",
+        ],
+    ),
+    "stone_axe": (
+        5,
+        1,
+        [
+            "    +++",
+            "   +oooo",
+            "  +ooossw",
+            " +ooos==b",
+            " +oos==os",
+            " +sswb os",
+            "   wb",
+        ],
+    ),
+    "stone_shovel": (
+        7,
+        1,
+        [
+            "     ++",
+            "   ++++o",
+            "  +oo+oo",
+            " +oo+oos",
+            " +o+oos",
+            "  =oss",
+            " ==s",
+        ],
+    ),
+    "stone_knife": (
+        5,
+        1,
+        [
+            "        +",
+            "       +o",
+            "      +os",
+            "     +oos",
+            "    +oos",
+            "   +oos",
+            "  +oos",
+            " +oos",
+            " =ss",
+            "==",
+        ],
+    ),
 }
 
 
@@ -806,8 +897,10 @@ def item_icon(name):
             point = (x // 2, y // 2)
             if point in pixels:
                 tile[y][x] = (*ITEM_PALETTE[pixels[point]], OPAQUE)
-            elif any((point[0] + dx, point[1] + dy) in pixels
-                     for dx, dy in ((0, 1), (0, -1), (1, 0), (-1, 0))):
+            elif any(
+                (point[0] + dx, point[1] + dy) in pixels
+                for dx, dy in ((0, 1), (0, -1), (1, 0), (-1, 0))
+            ):
                 tile[y][x] = (46, 37, 35, OPAQUE)
     return tile
 
@@ -892,9 +985,14 @@ def tool_stone(name, rng):
     rows = blank_canvas()
     # Deterministic flake-scar centres give faceted chipped-stone relief.
     scars = [
-        (5, 6, 4.5, -22), (15, 8, 5.0, 16), (25, 5, 4.0, -18),
-        (9, 17, 5.2, 14), (21, 16, 4.8, -20), (4, 26, 4.2, 12),
-        (16, 25, 5.0, -18), (27, 26, 4.5, 16),
+        (5, 6, 4.5, -22),
+        (15, 8, 5.0, 16),
+        (25, 5, 4.0, -18),
+        (9, 17, 5.2, 14),
+        (21, 16, 4.8, -20),
+        (4, 26, 4.2, 12),
+        (16, 25, 5.0, -18),
+        (27, 26, 4.5, 16),
     ]
     for y in range(SIZE):
         for x in range(SIZE):
@@ -926,7 +1024,9 @@ def tool_stone_edge(name, rng):
     for y in range(SIZE):
         for x in range(SIZE):
             # Diagonal micro-flaking pressure ripples read as a hand-knapped edge.
-            ripple = 12 if (x + y * 2) % 5 == 0 else (-11 if (x + y * 2) % 5 == 3 else 0)
+            ripple = (
+                12 if (x + y * 2) % 5 == 0 else (-11 if (x + y * 2) % 5 == 3 else 0)
+            )
             # Subtle cool flint sheen matching ITEM_PALETTE '+' (213, 222, 223).
             shade = field[y][x] + ripple + rng.randint(-5, 5)
             rgb = shift(base, shade)
@@ -1034,7 +1134,9 @@ def stone(name, rng):
                 col = shift((140, 148, 155), shade + crown)
             else:
                 vert = 6 if y < 26 else (-2 if y < 29 else (-12 if y == 29 else -22))
-                facet = -16 if (x + y * 2) % 10 == 0 else (10 if (x - y) % 11 == 0 else 0)
+                facet = (
+                    -16 if (x + y * 2) % 10 == 0 else (10 if (x - y) % 11 == 0 else 0)
+                )
                 col = shift(base, shade + vert + facet)
             roll = rng.random()
             if roll < 0.08:
@@ -1099,7 +1201,9 @@ def blueberry(name, rng):
                 elif ly > 0.78 or lx < 0.08 or lx > 0.92:
                     col = shift(deep, rng.randint(-6, 6))
                 else:
-                    col = shift(blend_rgb(mid, deep, min(1.0, d_side * 0.6)), rng.randint(-7, 7))
+                    col = shift(
+                        blend_rgb(mid, deep, min(1.0, d_side * 0.6)), rng.randint(-7, 7)
+                    )
             paint_pixel(rows, x, y, col)
     return rows
 
@@ -1322,7 +1426,9 @@ def crack_stages():
                     break
                 tile[y][x] = (39, 32, 30, OPAQUE)
                 # Keep a dominant direction but allow a one-pixel lateral jog.
-                x += dx if dx and (not dy or rng.random() < 0.65) else rng.randint(-1, 1)
+                x += (
+                    dx if dx and (not dy or rng.random() < 0.65) else rng.randint(-1, 1)
+                )
                 y += dy if dy else rng.randint(-1, 1)
             following.append((x, y, dx, dy))
             if stage in (1, 3, 5, 7):
@@ -1396,9 +1502,7 @@ def wood_planks(name, rng):
         for x in range(SIZE):
             seg = ((x + 16 * board) // 16) % 2
             shade = (
-                rng.randint(-8, 8)
-                + patches[y // 2][x // 2]
-                + board_bias[board][seg]
+                rng.randint(-8, 8) + patches[y // 2][x // 2] + board_bias[board][seg]
             )
             if y % 8 == 0 or (x + 16 * board) % SIZE == 0:
                 shade -= seam_drop
@@ -1505,13 +1609,20 @@ def podzol_side(name, rng):
             dist = abs(y - band_center)
             if dist < 3.6:
                 weight = 0.28 * (1.0 - dist / 3.6)
-                rows[y][x] = (*blend_rgb(rows[y][x][:3], (138, 126, 112), weight), OPAQUE)
+                rows[y][x] = (
+                    *blend_rgb(rows[y][x][:3], (138, 126, 112), weight),
+                    OPAQUE,
+                )
     flecks(rows, rng, (66, 40, 26), 28, spread=6)
     fringe = [rng.randint(6, 10) for _ in range(SIZE)]
     litter = ((132, 78, 42), (108, 62, 34), (82, 48, 28), (150, 104, 62))
     for x in range(SIZE):
         for y in range(fringe[x]):
-            col = litter[(x * 3 + y * 5) % len(litter)] if rng.random() < 0.65 else rng.choice(litter)
+            col = (
+                litter[(x * 3 + y * 5) % len(litter)]
+                if rng.random() < 0.65
+                else rng.choice(litter)
+            )
             rows[y][x] = (*shift(col, rng.randint(-10, 10)), OPAQUE)
         y = fringe[x]
         if y < SIZE:
@@ -1608,9 +1719,13 @@ def cactus_side(name, rng):
             paint_wrap_y(rows, rx - 1, sy - 1, shift(spine_tip, rng.randint(-8, 8)))
             paint_wrap_y(rows, rx + 1, sy, shift(spine_tip, rng.randint(-8, 8)))
             if (rib_idx + idx) % 2 == 0:
-                paint_wrap_y(rows, rx + 1, sy - 1, shift(spine_base, rng.randint(-6, 6)))
+                paint_wrap_y(
+                    rows, rx + 1, sy - 1, shift(spine_base, rng.randint(-6, 6))
+                )
             else:
-                paint_wrap_y(rows, rx - 1, sy + 1, shift(spine_base, rng.randint(-6, 6)))
+                paint_wrap_y(
+                    rows, rx - 1, sy + 1, shift(spine_base, rng.randint(-6, 6))
+                )
     return rows
 
 
@@ -1762,7 +1877,9 @@ def _glass_filter_color(dye_name):
     lifted = tuple(round(104 + channel * 0.555) for channel in rgb)
     mean = sum(lifted) / 3.0
     # Restore stained-glass chromaticity around the lifted mean so coloured panes stay vivid.
-    vivid = tuple(max(60, min(252, round(mean + (channel - mean) * 1.65))) for channel in lifted)
+    vivid = tuple(
+        max(60, min(252, round(mean + (channel - mean) * 1.65))) for channel in lifted
+    )
     # Guarantee the linear luminance floor by blending toward white in linear light if needed.
     lin = tuple(_srgb_to_linear(channel) for channel in vivid)
     lum = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
@@ -1797,9 +1914,8 @@ def terracotta(name, rng):
     phase_b = rng.random() * tau
     rows = []
     for y in range(SIZE):
-        band = (
-            1.1 * sin(tau * 3 * y / SIZE + phase_a)
-            + 0.6 * sin(tau * 5 * y / SIZE + phase_b)
+        band = 1.1 * sin(tau * 3 * y / SIZE + phase_a) + 0.6 * sin(
+            tau * 5 * y / SIZE + phase_b
         )
         row = []
         for x in range(SIZE):
@@ -2028,9 +2144,7 @@ def tinted(rows, target):
     greyscale = luminance(rows)
     # Only visible pixels define the mean; empty pixels carry no colour and
     # must not drag the average down.
-    visible = [
-        pixel[0] for row in greyscale for pixel in row if pixel[3] > 0
-    ]
+    visible = [pixel[0] for row in greyscale for pixel in row if pixel[3] > 0]
     mean = sum(visible) / len(visible)
     lifted = []
     for row in greyscale:
@@ -2182,7 +2296,9 @@ def _weave_delta(p, y, perimeter, amp=4):
     thread = (p % 2) if cell == 0 else (y % 2)
     # Integer harmonic over perimeter guarantees exact continuity across the back-right seam.
     freq = max(2, perimeter // 8)
-    wave = sin(tau * freq * p / perimeter + y * 0.35) * 0.45 + cos(tau * y / 10.0) * 0.35
+    wave = (
+        sin(tau * freq * p / perimeter + y * 0.35) * 0.45 + cos(tau * y / 10.0) * 0.35
+    )
     return round((1 if thread == 0 else -1) * (amp * 0.55) + wave * amp * 0.45)
 
 
@@ -2217,13 +2333,73 @@ def _paint_traveler_head(canvas):
     # left(32..47), back(48..63). Neighbouring corners share identical depths.
     hairline = (
         # right: back-right(0) -> behind ear(0..5) -> arch over ear(6..10) -> sideburn(11..15)
-        13, 13, 12, 11, 10, 8, 6, 5, 5, 6, 6, 7, 8, 7, 6, 5,
+        13,
+        13,
+        12,
+        11,
+        10,
+        8,
+        6,
+        5,
+        5,
+        6,
+        6,
+        7,
+        8,
+        7,
+        6,
+        5,
         # front: right temple(16) -> off-center part(20..22) -> swept left bangs(25..31)
-        5, 4, 4, 3, 2, 2, 3, 3, 4, 4, 5, 5, 4, 4, 5, 5,
+        5,
+        4,
+        4,
+        3,
+        2,
+        2,
+        3,
+        3,
+        4,
+        4,
+        5,
+        5,
+        4,
+        4,
+        5,
+        5,
         # left: front-left temple(32) -> sideburn(33..36) -> arch over ear(37..41) -> nape(42..47)
-        5, 6, 7, 8, 7, 6, 6, 5, 5, 6, 8, 10, 11, 12, 13, 13,
+        5,
+        6,
+        7,
+        8,
+        7,
+        6,
+        6,
+        5,
+        5,
+        6,
+        8,
+        10,
+        11,
+        12,
+        13,
+        13,
         # back: tapered tousled nape(48..63) exposing warm neck skin on bottom rows
-        13, 13, 14, 14, 13, 14, 14, 14, 14, 14, 13, 14, 14, 13, 13, 13,
+        13,
+        13,
+        14,
+        14,
+        13,
+        14,
+        14,
+        14,
+        14,
+        14,
+        13,
+        14,
+        14,
+        13,
+        13,
+        13,
     )
 
     def head_ring_inner(p, ly, perimeter, side, lx, rw, rh):
@@ -2286,17 +2462,42 @@ def _paint_traveler_head(canvas):
             for dx, ch in enumerate(row_pat):
                 if ch == " ":
                     continue
-                col = ear_rim if ch == "r" else (pal["skin_mid"] if ch == "l" else ear_hollow)
+                col = (
+                    ear_rim
+                    if ch == "r"
+                    else (pal["skin_mid"] if ch == "l" else ear_hollow)
+                )
                 canvas.set("head", "inner", side, ear_x + dx, 7 + dy, col)
 
     # Paint readable, plain friendly facial features on the 16x16 front face.
     for lx in range(3, 13):
         if canvas.get("head", "inner", "front", lx, 5)[0] > 140:
-            canvas.set("head", "inner", "front", lx, 5, blend_rgb(pal["skin_mid"], pal["skin_lit"], 0.7))
+            canvas.set(
+                "head",
+                "inner",
+                "front",
+                lx,
+                5,
+                blend_rgb(pal["skin_mid"], pal["skin_lit"], 0.7),
+            )
     # Gentle warm cheek tint below outer eyes.
     for cx in (2, 3, 12, 13):
-        canvas.set("head", "inner", "front", cx, 10, blend_rgb(pal["skin_mid"], pal["skin_warm"], 0.55))
-        canvas.set("head", "inner", "front", cx, 11, blend_rgb(pal["skin_mid"], pal["skin_warm"], 0.30))
+        canvas.set(
+            "head",
+            "inner",
+            "front",
+            cx,
+            10,
+            blend_rgb(pal["skin_mid"], pal["skin_warm"], 0.55),
+        )
+        canvas.set(
+            "head",
+            "inner",
+            "front",
+            cx,
+            11,
+            blend_rgb(pal["skin_mid"], pal["skin_warm"], 0.30),
+        )
 
     # Expressive arched eyebrows at row 6 (3 texels wide directly above each eye).
     for bx in (3, 4, 5, 10, 11, 12):
@@ -2306,7 +2507,14 @@ def _paint_traveler_head(canvas):
 
     # Soft upper-eyelid shadow at row 7 for eye depth without harsh outlines.
     for ex in (3, 4, 5, 10, 11, 12):
-        canvas.set("head", "inner", "front", ex, 7, blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.75))
+        canvas.set(
+            "head",
+            "inner",
+            "front",
+            ex,
+            7,
+            blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.75),
+        )
 
     # Symmetric forward-looking eyes (3x2 at y=8..9): outer sclera, centered dark pupil, inner hazel iris.
     # Centering the pupil in each 3-texel eye keeps the gaze calm and straight ahead from any distance.
@@ -2327,17 +2535,47 @@ def _paint_traveler_head(canvas):
 
     # Gentle sculpted nose hint at y=9..10 leaving clean skin above the mouth at y=11.
     canvas.set("head", "inner", "front", 7, 9, pal["skin_lit"])
-    canvas.set("head", "inner", "front", 8, 9, blend_rgb(pal["skin_mid"], pal["skin_lit"], 0.5))
-    canvas.set("head", "inner", "front", 7, 10, blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.55))
-    canvas.set("head", "inner", "front", 8, 10, blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.75))
+    canvas.set(
+        "head", "inner", "front", 8, 9, blend_rgb(pal["skin_mid"], pal["skin_lit"], 0.5)
+    )
+    canvas.set(
+        "head",
+        "inner",
+        "front",
+        7,
+        10,
+        blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.55),
+    )
+    canvas.set(
+        "head",
+        "inner",
+        "front",
+        8,
+        10,
+        blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.75),
+    )
 
     # Plain friendly closed smile at row 12 with subtle lower-lip shadow at row 13.
     canvas.set("head", "inner", "front", 6, 12, pal["mouth_soft"])
     canvas.set("head", "inner", "front", 7, 12, pal["mouth"])
     canvas.set("head", "inner", "front", 8, 12, pal["mouth"])
     canvas.set("head", "inner", "front", 9, 12, pal["mouth_soft"])
-    canvas.set("head", "inner", "front", 7, 13, blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.40))
-    canvas.set("head", "inner", "front", 8, 13, blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.40))
+    canvas.set(
+        "head",
+        "inner",
+        "front",
+        7,
+        13,
+        blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.40),
+    )
+    canvas.set(
+        "head",
+        "inner",
+        "front",
+        8,
+        13,
+        blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.40),
+    )
 
     # Head bottom: shaded under-jaw/neck skin matching row 15 of front, sides and back.
     def head_bottom_inner(lx, ly, rw, rh):
@@ -2358,13 +2596,73 @@ def _paint_traveler_head(canvas):
     # Outer head layer: tousled hair volume (crown tufts, overhanging bangs, temple locks, shaggy nape).
     outer_drop = (
         # right: shaggy back hair -> arches high over ear -> temple wisp at front corner
-        12, 12, 11, 10, 8, 6, 4, 3, 3, 4, 4, 5, 6, 5, 4, 5,
+        12,
+        12,
+        11,
+        10,
+        8,
+        6,
+        4,
+        3,
+        3,
+        4,
+        4,
+        5,
+        6,
+        5,
+        4,
+        5,
         # front: asymmetric tousled fringe overhanging the forehead cleanly above brows
-        5, 4, 3, 2, 1, 2, 3, 4, 4, 5, 5, 4, 3, 4, 5, 5,
+        5,
+        4,
+        3,
+        2,
+        1,
+        2,
+        3,
+        4,
+        4,
+        5,
+        5,
+        4,
+        3,
+        4,
+        5,
+        5,
         # left: temple wisp -> arches over ear -> shaggy back hair
-        5, 4, 5, 6, 5, 4, 4, 3, 3, 4, 6, 8, 10, 11, 12, 12,
+        5,
+        4,
+        5,
+        6,
+        5,
+        4,
+        4,
+        3,
+        3,
+        4,
+        6,
+        8,
+        10,
+        11,
+        12,
+        12,
         # back: layered tousled locks with slight natural length variation
-        12, 13, 12, 13, 13, 12, 13, 14, 13, 12, 13, 13, 12, 13, 12, 12,
+        12,
+        13,
+        12,
+        13,
+        13,
+        12,
+        13,
+        14,
+        13,
+        12,
+        13,
+        13,
+        12,
+        13,
+        12,
+        12,
     )
 
     def head_ring_outer(p, ly, perimeter, side, lx, rw, rh):
@@ -2454,9 +2752,12 @@ def _paint_traveler_body(canvas):
                 return pal["skin_mid"]
             if ly == 1 and 7 <= lx <= 8:
                 return pal["skin_shade"]
-            if (ly == 0 and lx in (4, 5, 10, 11)) or (ly == 1 and lx in (5, 6, 9, 10)) or (
-                ly == 2 and 6 <= lx <= 9
-            ) or (ly == 3 and lx in (7, 8)):
+            if (
+                (ly == 0 and lx in (4, 5, 10, 11))
+                or (ly == 1 and lx in (5, 6, 9, 10))
+                or (ly == 2 and 6 <= lx <= 9)
+                or (ly == 3 and lx in (7, 8))
+            ):
                 return shift(pal["linen_mid"], (1 - ly) * 5 + weave // 2)
             # Laced tunic placket running down center front (rows 4..7).
             if 4 <= ly <= 7 and lx in (7, 8):
@@ -2521,33 +2822,63 @@ def _paint_traveler_body(canvas):
 
     # Outer body layer: folded oatmeal-lined collar, raised belt buckle & right-hip leather pouch.
     collar_front = (
-        (3, 0, "linen_hi"), (4, 0, "linen_hi"), (5, 0, "linen_mid"),
-        (10, 0, "linen_mid"), (11, 0, "linen_hi"), (12, 0, "linen_hi"),
-        (3, 1, "tunic_hi"), (4, 1, "linen_mid"), (5, 1, "linen_mid"), (6, 1, "linen_low"),
-        (9, 1, "linen_low"), (10, 1, "linen_mid"), (11, 1, "linen_mid"), (12, 1, "tunic_hi"),
-        (4, 2, "tunic_mid"), (5, 2, "linen_low"), (6, 2, "linen_low"),
-        (9, 2, "linen_low"), (10, 2, "linen_low"), (11, 2, "tunic_mid"),
-        (5, 3, "tunic_low"), (6, 3, "linen_deep"),
-        (9, 3, "linen_deep"), (10, 3, "tunic_low"),
+        (3, 0, "linen_hi"),
+        (4, 0, "linen_hi"),
+        (5, 0, "linen_mid"),
+        (10, 0, "linen_mid"),
+        (11, 0, "linen_hi"),
+        (12, 0, "linen_hi"),
+        (3, 1, "tunic_hi"),
+        (4, 1, "linen_mid"),
+        (5, 1, "linen_mid"),
+        (6, 1, "linen_low"),
+        (9, 1, "linen_low"),
+        (10, 1, "linen_mid"),
+        (11, 1, "linen_mid"),
+        (12, 1, "tunic_hi"),
+        (4, 2, "tunic_mid"),
+        (5, 2, "linen_low"),
+        (6, 2, "linen_low"),
+        (9, 2, "linen_low"),
+        (10, 2, "linen_low"),
+        (11, 2, "tunic_mid"),
+        (5, 3, "tunic_low"),
+        (6, 3, "linen_deep"),
+        (9, 3, "linen_deep"),
+        (10, 3, "tunic_low"),
     )
     for lx, ly, key in collar_front:
         canvas.set("body", "outer", "front", lx, ly, pal[key])
 
     for lx in range(3, 13):
         canvas.set("body", "outer", "back", lx, 0, pal["linen_hi"])
-        canvas.set("body", "outer", "back", lx, 1, pal["linen_mid"] if 4 <= lx <= 11 else pal["tunic_hi"])
+        canvas.set(
+            "body",
+            "outer",
+            "back",
+            lx,
+            1,
+            pal["linen_mid"] if 4 <= lx <= 11 else pal["tunic_hi"],
+        )
         if 4 <= lx <= 11:
             canvas.set("body", "outer", "back", lx, 2, pal["tunic_mid"])
 
     for lx in range(3, 13):
-        for ly in range(0, 8):
+        for ly in range(8):
             if (lx in (3, 12) or ly in (0, 7)) and not (6 <= lx <= 9 and ly == 7):
                 canvas.set("body", "outer", "top", lx, ly, pal["linen_hi"])
 
     # Raised brass buckle detail on front outer layer.
     for by in range(15, 19):
         for bx in (6, 9):
-            canvas.set("body", "outer", "front", bx, by, pal["brass_hi"] if bx == 6 else pal["brass_mid"])
+            canvas.set(
+                "body",
+                "outer",
+                "front",
+                bx,
+                by,
+                pal["brass_hi"] if bx == 6 else pal["brass_mid"],
+            )
     for bx in (7, 8):
         canvas.set("body", "outer", "front", bx, 15, pal["brass_hi"])
         canvas.set("body", "outer", "front", bx, 18, pal["brass_low"])
@@ -2735,7 +3066,11 @@ def _paint_traveler_leg(canvas, part):
             return canvas.get(part, "inner", "left", ly, 23)[:3]
         if ly == 4:
             return shift(pal["leather_dark"], -6)
-        return pal["leather_low"] if (lx in (2, 5) or ly in (2, 6)) else pal["leather_dark"]
+        return (
+            pal["leather_low"]
+            if (lx in (2, 5) or ly in (2, 6))
+            else pal["leather_dark"]
+        )
 
     canvas.fill_face(part, "inner", "bottom", leg_bottom_inner)
 
@@ -2803,7 +3138,13 @@ def main():
     # Environment assets are addressed independently of the block atlas.
     environment = OUTPUT.parent / "environment"
     environment.mkdir(exist_ok=True)
-    for name in ("sun", "moon_new", "moon_first_quarter", "moon_full", "moon_third_quarter"):
+    for name in (
+        "sun",
+        "moon_new",
+        "moon_first_quarter",
+        "moon_full",
+        "moon_third_quarter",
+    ):
         (environment / f"{name}.png").write_bytes(encode(celestial(name)))
     (environment / "clouds.png").write_bytes(encode(clouds()))
 

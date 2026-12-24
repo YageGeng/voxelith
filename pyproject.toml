@@ -1,0 +1,18 @@
+[project]
+name = "voxelith-tools"
+version = "0.1.0"
+description = "Asset generators of Voxelith"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.5.5",
+    "pillow>=13.0.0",
+]
+
+[tool.uv]
+# The scripts under tools/ run in place and are never built or installed.
+package = false
+
+[dependency-groups]
+dev = [
+    "ty>=1.5.0",
+]

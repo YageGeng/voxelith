@@ -12,6 +12,13 @@ repos:
         entry: cargo test --quiet --workspace --bench '*'
         pass_filenames: false
         files: '\.(rs|toml|json)$'
+      - id: ty
+        name: "Python (ty)"
+        language: system
+        # Run inside the project environment, so that ty can resolve the third-party imports.
+        entry: uv run --locked ty check
+        pass_filenames: false
+        files: '(\.pyi?|^pyproject\.toml|^uv\.lock)$'
   - repo: https://github.com/Narsil/pre-commit-rust
     rev: 2eed6366172ef2a5186e8785ec0e67243d7d73d0
     hooks:
@@ -20,3 +27,10 @@ repos:
       - id: clippy
         name: "Rust (clippy)"
         args: ["--tests", "--examples", "--benches", "--", "-Dwarnings"]
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: 9026c9127e153371d7a78dfcb0c45ae2046a3d10 # v0.17.6
+    hooks:
+      - id: ruff-check
+        name: "Python (ruff check)"
+      - id: ruff-format
+        name: "Python (ruff format)"
