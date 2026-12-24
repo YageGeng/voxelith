@@ -1,13 +1,11 @@
 //! Terrain changes and the objects that rest on the terrain.
-use std::{collections::BTreeMap, sync::Arc};
-
 use bevy::{math::DVec3, prelude::*};
 use serde::{Deserialize, Serialize};
 // The wire format needs only shared climate values, independent of terrain generation.
 use voxelith_climate::{ClimateGrid, WeatherInstant, WeatherSample};
 use voxelith_core::{
-    BlockId, BlockPos, COLUMN_CELLS, CellState, ChunkPos, ChunkStorage,
-    ItemStack, LocalIndex,
+    BlockPos, COLUMN_CELLS, CellState, ChunkCells, ChunkPos, ItemStack,
+    LocalIndex,
 };
 
 /// One X-fastest climate grid shared by all vertical layers.
@@ -112,11 +110,10 @@ impl From<(IVec2, &ClimateGrid)> for ColumnClimate {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChunkData {
     pub pos: ChunkPos,
-    // ponytail: Keep storage uncompressed until M5 adds network transport.
-    // The client must validate it against the session registry before use.
-    pub storage: Arc<ChunkStorage>,
+    // ponytail: Keep the cells uncompressed until M5 adds network transport.
+    // The client must validate them against the session registry before use.
     // The sender's map has unique keys, and LocalIndex validates each cell on decode.
-    pub buried: Arc<BTreeMap<LocalIndex, BlockId>>,
+    pub cells: ChunkCells,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,14 +124,15 @@ pub struct ChunkUnload {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockChanged {
     pub pos: BlockPos,
-    pub block: BlockId,
+    /// The complete cell, so a plant can leave without its water.
+    pub cell: CellState,
 }
 
 /// Coalesce all environmental writes to a layer in one hourly update.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockBatch {
     pub chunk: ChunkPos,
-    // Include the buried plant even when only the snow depth changes.
+    // Include the inner block even when only the snow or ice around it changes.
     pub changes: Vec<(LocalIndex, CellState)>,
 }
 

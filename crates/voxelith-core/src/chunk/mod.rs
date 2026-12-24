@@ -14,20 +14,35 @@ use crate::{
 use glam::DVec3;
 use typed_builder::TypedBuilder;
 
-/// Keep a cell's visible block and any plant buried beneath its snow together.
+/// A block together with the thing that it surrounds: a plant below snow, or
+/// whatever stands in water and its ice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CellState {
     pub block: BlockId,
-    pub buried: Option<BlockId>,
+    pub inner: Option<BlockId>,
+}
+
+impl CellState {
+    /// Name the thing inside, or the block itself when it surrounds nothing.
+    pub fn occupant(self) -> BlockId {
+        self.inner.unwrap_or(self.block)
+    }
+
+    /// Name what stays when the occupant leaves: the block around it, or air.
+    pub fn vacated(self) -> BlockId {
+        self.inner.map_or(BlockId::AIR, |_| self.block)
+    }
+
+    /// List the block and the thing inside, for rules that either of them can meet.
+    pub fn blocks(self) -> impl Iterator<Item = BlockId> {
+        std::iter::once(self.block).chain(self.inner)
+    }
 }
 
 impl From<BlockId> for CellState {
-    /// An ordinary block replacement carries no buried plant.
+    /// An ordinary block surrounds nothing.
     fn from(block: BlockId) -> Self {
-        Self {
-            block,
-            buried: None,
-        }
+        Self { block, inner: None }
     }
 }
 
@@ -197,6 +212,62 @@ impl ChunkStorage {
     }
 }
 
+/// Every cell of a chunk: one block each, and the few things inside snow, water and ice.
+///
+/// Light, liquids and weather read only the storage. A clone shares both halves
+/// until one of them changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChunkCells {
+    pub storage: Arc<ChunkStorage>,
+    pub inner: Arc<BTreeMap<LocalIndex, BlockId>>,
+}
+
+impl From<ChunkStorage> for ChunkCells {
+    /// Start with blocks that surround nothing.
+    fn from(storage: ChunkStorage) -> Self {
+        Self {
+            storage: Arc::new(storage),
+            inner: Arc::default(),
+        }
+    }
+}
+
+impl ChunkCells {
+    /// Read the block of a cell, whatever it surrounds.
+    #[inline]
+    pub fn get(&self, index: LocalIndex) -> BlockId {
+        self.storage.get(index)
+    }
+
+    /// Read the block together with whatever it surrounds at this index.
+    #[inline]
+    pub fn cell(&self, index: LocalIndex) -> CellState {
+        CellState {
+            block: self.get(index),
+            inner: self.inner.get(&index).copied(),
+        }
+    }
+
+    /// Replace one cell and return its old state.
+    ///
+    /// A change on one side keeps the other shared with snapshots.
+    pub fn set(&mut self, index: LocalIndex, cell: CellState) -> CellState {
+        let old = self.cell(index);
+        if old.inner != cell.inner {
+            let inner = Arc::make_mut(&mut self.inner);
+            if let Some(id) = cell.inner {
+                inner.insert(index, id);
+            } else {
+                inner.remove(&index);
+            }
+        }
+        if old.block != cell.block {
+            Arc::make_mut(&mut self.storage).set(index, cell.block);
+        }
+        old
+    }
+}
+
 /// A player's removal persists until thaw or the end of the replay window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct EnvOffset {
@@ -233,11 +304,11 @@ pub struct SavedItem<S = ItemStack> {
     pub keep_separate: bool,
 }
 
-/// A chunk tracks player edits separately from generated storage.
+/// A chunk tracks player edits separately from its generated cells.
 #[derive(Clone, Debug, TypedBuilder)]
 pub struct Chunk {
     // Hourly jobs, sibling scans and pending saves share immutable snapshots.
-    pub storage: Arc<ChunkStorage>,
+    pub cells: ChunkCells,
     /// A persistent edit since the save queue last captured this chunk.
     /// The queue retains unacknowledged snapshots even while this flag is clear.
     #[builder(default)]
@@ -245,9 +316,6 @@ pub struct Chunk {
     /// Player removal offsets are server-side state, separate from wire storage.
     #[builder(default)]
     pub env_offsets: Arc<BTreeMap<LocalIndex, EnvOffset>>,
-    /// Plants buried under snow, shared with snapshots until a plant changes.
-    #[builder(default)]
-    pub buried: Arc<BTreeMap<LocalIndex, BlockId>>,
     /// Calendar year of the last harvest at each bush, kept off the wire.
     #[builder(default)]
     pub harvested: BTreeMap<LocalIndex, u16>,
@@ -265,65 +333,57 @@ pub struct Chunk {
     pub saved_time: f64,
 }
 
-impl From<ChunkStorage> for Chunk {
+impl From<ChunkCells> for Chunk {
     /// Freshly generated layers have no player history.
-    fn from(storage: ChunkStorage) -> Self {
+    fn from(cells: ChunkCells) -> Self {
         // Generated chunks start with empty offset and item snapshots.
-        Self::builder().storage(Arc::new(storage)).build()
+        Self::builder().cells(cells).build()
     }
 }
 
 impl Chunk {
     /// Create an unedited chunk filled with one block type.
     pub fn uniform(id: BlockId) -> Self {
-        ChunkStorage::Uniform(id).into()
+        ChunkCells::from(ChunkStorage::Uniform(id)).into()
     }
 
     /// Read a cell without affecting persistence state.
     #[inline]
     pub fn get(&self, index: LocalIndex) -> BlockId {
-        self.storage.get(index)
+        self.cells.get(index)
     }
 
-    /// Read the visible block together with any plant buried at this index.
+    /// Read the block together with whatever it surrounds at this index.
     #[inline]
     pub fn cell(&self, index: LocalIndex) -> CellState {
-        CellState {
-            block: self.get(index),
-            buried: self.buried.get(&index).copied(),
-        }
+        self.cells.cell(index)
     }
 
-    /// Plain writes remove any buried plant, even when the block is unchanged.
-    pub fn set_environment(&mut self, index: LocalIndex, id: BlockId) {
-        self.set_cell_environment(index, id.into());
-    }
-
-    /// Apply a complete environmental change without marking a player edit.
-    pub fn set_cell_environment(&mut self, index: LocalIndex, cell: CellState) {
-        // Depth-only changes must keep the plant table shared with save snapshots.
-        if self.buried.get(&index).copied() != cell.buried {
-            let buried = Arc::make_mut(&mut self.buried);
-            if let Some(plant) = cell.buried {
-                buried.insert(index, plant);
-            } else {
-                buried.remove(&index);
-            }
+    /// Change a cell without marking a player edit.
+    ///
+    /// A plain block removes the inner one, even when the outer one is unchanged.
+    pub fn set_environment(
+        &mut self,
+        index: LocalIndex,
+        cell: impl Into<CellState>,
+    ) {
+        let cell = cell.into();
+        let old = self.cells.set(index, cell);
+        // Replacing a block invalidates its state, but water may freeze around
+        // it. Pit transitions must carry their rack and fuel across explicitly.
+        if old.occupant() != cell.occupant() {
+            self.fires.remove(&index);
+            self.chests.remove(&index);
         }
-        // Buried-only changes leave block state and the shared palette intact.
-        if self.get(index) == cell.block {
-            return;
-        }
-        // Replacing a block invalidates its state. Pit transitions must carry
-        // their rack and fuel across the edit explicitly.
-        self.fires.remove(&index);
-        self.chests.remove(&index);
-        Arc::make_mut(&mut self.storage).set(index, cell.block);
     }
 
     /// Apply a player edit and mark the chunk for persistence.
-    pub fn set_edited(&mut self, index: LocalIndex, id: BlockId) {
-        self.set_environment(index, id);
+    pub fn set_edited(
+        &mut self,
+        index: LocalIndex,
+        cell: impl Into<CellState>,
+    ) {
+        self.set_environment(index, cell);
         self.dirty = true;
     }
 }
@@ -427,7 +487,7 @@ mod tests {
         assert!(!chunk.dirty);
         // Editing a shared snapshot must preserve the worker's old cells.
         let snapshot = chunk.clone();
-        assert!(Arc::ptr_eq(&chunk.storage, &snapshot.storage));
+        assert!(Arc::ptr_eq(&chunk.cells.storage, &snapshot.cells.storage));
         chunk.set_edited(LocalIndex(42), BlockId(7));
         assert_eq!(snapshot.get(LocalIndex(42)), BlockId::AIR);
         assert!(chunk.dirty);

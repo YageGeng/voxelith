@@ -82,23 +82,19 @@ impl ColumnPass<'_> {
         if surface.y < 0 {
             return None;
         }
-        // Flooding ends at SEA_LEVEL - 1. A carved pool instead retains its
-        // original waterline and the soil below the removed surface cells.
-        let depth =
-            (SEA_LEVEL - 1 - surface.y).max(i32::from(surface.pool_depth));
+        // A carved pool retains the soil below the removed surface cells.
         let mut original = *surface;
         original.y += i32::from(surface.pool_depth);
         let mut cover =
             [rules.strata.base_rock; BlockLayers::MAX_SOIL_DEPTH as usize];
         let bed = cover.get_mut(..=usize::from(surface.pool_depth))?;
-        rules.layers.cover(&original, bed);
+        rules.cover(&original, p, bed);
         let [x, z] = p.to_array().map(i64::from);
         let y = i64::from(surface.y);
         let draw = rules.seed.at(x, y, z);
         let species = rules.trees.choose(
             surface,
             *bed.first()?,
-            depth,
             draw.unit(WorldSeed::SPECIES),
         )?;
         let tree = rules.trees.species.get(species).expect("selected species");
@@ -244,9 +240,9 @@ impl Trees {
         &self,
         surface: &Surface,
         bed: BlockId,
-        depth: i32,
         unit: f64,
     ) -> Option<usize> {
+        let depth = surface.water_depth();
         let eligible = self
             .species
             .iter()

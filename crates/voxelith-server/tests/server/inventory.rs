@@ -12,8 +12,7 @@ use super::harness::Harness;
 impl Harness {
     /// Start mining granite and advance through the first authoritative tick.
     fn mining(uses: Option<u16>, mode: GameMode) -> (Self, BlockPos) {
-        let mut h = Self::bounded(8);
-        let pos = Self::target(h.spawn);
+        let (mut h, pos) = Self::dry_plot();
         h.stamp(pos, h.content.blocks.id("base:granite").expect("granite"));
         let item = h.content.items.id("base:stone-pickaxe").expect("pickaxe");
         h.player(0).mode = mode;
@@ -27,6 +26,23 @@ impl Harness {
         });
         h.send(0, MiningTarget(Some(pos)));
         h.pump(2);
+        (h, pos)
+    }
+
+    /// Clear the cells around the target of a tiny world, which lies in a lake.
+    ///
+    /// Water beside a mined block would close the gap.
+    fn dry_plot() -> (Self, BlockPos) {
+        let mut h = Self::bounded(8);
+        let pos = Self::target(h.spawn);
+        for x in -1..=1 {
+            for y in 0..=1 {
+                for z in -1..=1 {
+                    let near = BlockPos(pos.0 + IVec3::new(x, y, z));
+                    h.stamp(near, BlockId::AIR);
+                }
+            }
+        }
         (h, pos)
     }
 
@@ -274,7 +290,10 @@ fn placement_charges_the_named_hand() {
     assert_eq!(h.player(0).inventory, expected);
     assert_eq!(
         h.received::<BlockChanged>(0),
-        [BlockChanged { pos, block: torch }]
+        [BlockChanged {
+            pos,
+            cell: torch.into()
+        }]
     );
     // An occupied target must not charge even the correct off-hand.
     h.place(0, pos, Offhand);
@@ -291,10 +310,13 @@ fn placement_charges_the_named_hand() {
     assert_eq!(
         h.received::<BlockChanged>(0),
         [
-            BlockChanged { pos, block: torch },
+            BlockChanged {
+                pos,
+                cell: torch.into()
+            },
             BlockChanged {
                 pos: other,
-                block: granite
+                cell: granite.into()
             },
         ]
     );
@@ -481,8 +503,7 @@ fn creative_placement_requires_block_and_keeps_stack() {
 /// Pressing and releasing before the tick must cancel even an instant break.
 #[test]
 fn tap_within_one_tick_does_not_mine() {
-    let mut h = Harness::bounded(8);
-    let pos = Harness::target(h.spawn);
+    let (mut h, pos) = Harness::dry_plot();
     let loose = h.content.blocks.id("base:loose-stones").unwrap();
     h.stamp(pos, loose);
     h.send(0, MiningTarget(Some(pos)));

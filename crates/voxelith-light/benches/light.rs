@@ -3,19 +3,19 @@ use std::{collections::HashMap, hint::black_box, path::Path};
 use criterion::{BatchSize, Criterion};
 use glam::{IVec2, Vec3Swizzles, ivec3};
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, ChunkPos, ChunkStorage,
-    Content, WORLD_HEIGHT, WorldBorder,
+    BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, ChunkCells, ChunkPos,
+    ChunkStorage, Content, WORLD_HEIGHT, WorldBorder,
 };
 use voxelith_light::{BlockSource, LightTables, WorldLight};
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
 #[derive(Default)]
-struct Terrain(HashMap<ChunkPos, ChunkStorage>);
+struct Terrain(HashMap<ChunkPos, ChunkCells>);
 
 impl BlockSource for Terrain {
     /// Borrow the generated blocks without measuring terrain generation.
     fn chunk(&self, pos: ChunkPos) -> Option<&ChunkStorage> {
-        self.0.get(&pos)
+        Some(&self.0.get(&pos)?.storage)
     }
 }
 
@@ -69,7 +69,8 @@ fn main() {
     assert_eq!(sky.chunk(chunk).expect("lit edit layer").block(local), 0);
     let layer = blocks.0.get_mut(&chunk).expect("edit layer");
     assert_eq!(layer.get(local), BlockId::AIR);
-    layer.set(local, registry.id("base:andesite").expect("stone"));
+    let stone = registry.id("base:andesite").expect("stone");
+    layer.set(local, stone.into());
     criterion.bench_function("single_edit", |b| {
         b.iter_batched_ref(
             || sky.clone(),
@@ -83,7 +84,7 @@ fn main() {
         .0
         .get_mut(&chunk)
         .expect("edit layer")
-        .set(local, BlockId::AIR);
+        .set(local, BlockId::AIR.into());
     let snow = registry.id("base:snow-layer-1").expect("snow");
     let mut edits = Vec::new();
     let origin = center * CHUNK_SIZE;
@@ -105,7 +106,7 @@ fn main() {
                 .0
                 .get_mut(&p.chunk())
                 .expect("surface layer")
-                .set(p.local(), snow);
+                .set(p.local(), snow.into());
             edits.push((p, BlockId::AIR));
         }
     }

@@ -761,8 +761,8 @@ mod tests {
             .unwrap();
         let pos = BlockPos(IVec3::new(7, 8, 7));
         let mut chunks = world.resource_mut::<ClientChunks>();
-        std::sync::Arc::make_mut(chunks.0.get_mut(&pos.chunk()).unwrap())
-            .set(pos.local(), water);
+        let cells = chunks.0.get_mut(&pos.chunk()).unwrap();
+        cells.set(pos.local(), water.into());
         assert!((pool.advance(10).y - 8.5).abs() < 1e-6);
     }
 

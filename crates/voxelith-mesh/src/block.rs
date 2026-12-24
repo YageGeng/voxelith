@@ -4,8 +4,8 @@ use std::path::Path;
 use glam::FloatExt;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockDef, BlockPos, BlockShape, BlockTint, Face, RenderLayer, ShapeBox,
-    TextureRef,
+    BlockDef, BlockModel, BlockPos, BlockShape, BlockTint, Face, RenderLayer,
+    ShapeBox, TextureRef, WaterUse,
 };
 
 use crate::MeshModel;
@@ -123,9 +123,15 @@ pub struct MeshBlock {
     /// Cards that form a plant or leaves, or decorate the faces of another block.
     #[builder(default)]
     pub models: Box<[MeshModel]>,
-    /// Links of a hanging chain, which must keep their exact length.
+    /// The topmost link of a stem in place of `models`, one for one.
     #[builder(default)]
-    pub hangs: bool,
+    pub tips: Box<[MeshModel]>,
+    /// Links of a chain, which must keep their exact length.
+    #[builder(default)]
+    pub links: bool,
+    /// A plant that lives in water moves with the current.
+    #[builder(default)]
+    pub sways: bool,
 }
 
 impl MeshBlock {
@@ -155,7 +161,13 @@ impl MeshBlock {
             uv: tile(RenderLayer::Cutout, &overlay.texture),
             tint: overlay.tint,
         });
-        let card = |texture: &Path| tile(RenderLayer::Foliage, texture);
+        let cards = |models: &[BlockModel]| -> Box<[_]> {
+            let tile = |texture: &Path| tile(RenderLayer::Foliage, texture);
+            models
+                .iter()
+                .map(|model| MeshModel::new(model, &def.shape, tile))
+                .collect()
+        };
         Self::builder()
             .layer(def.render)
             .shape(def.shape.clone())
@@ -172,14 +184,17 @@ impl MeshBlock {
             .frames(faces.map(|face| face.1))
             .parts(parts)
             .tint(def.tint)
-            .models(
-                def.models
-                    .iter()
-                    .map(|model| MeshModel::new(model, &def.shape, card))
-                    .collect(),
-            )
-            .hangs(def.hangs())
+            .models(cards(&def.models))
+            .tips(cards(&def.tips))
+            .links(def.hangs() || !def.tips.is_empty())
+            .sways(def.water == WaterUse::Needs)
             .build()
+    }
+
+    /// Nothing shows inside a mass of full blocks, unless they have gaps themselves.
+    pub(super) fn is_dense(&self) -> bool {
+        self.shape.is_full()
+            && !matches!(self.layer, RenderLayer::Cutout | RenderLayer::Foliage)
     }
 
     /// Leaves fill their cell like a cube, but show cards instead of faces.

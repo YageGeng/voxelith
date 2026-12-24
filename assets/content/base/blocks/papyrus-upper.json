@@ -1,0 +1,11 @@
+{
+  "code": "papyrus-upper",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "solid": false,
+  "replaceable": true,
+  "support": "below",
+  "light_opacity": 0,
+  "shape": {"plant": [2, 0, 2, 14, 16, 14]}
+}

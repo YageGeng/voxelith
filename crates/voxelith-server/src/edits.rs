@@ -1,7 +1,7 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockId, BlockPos, Content, GameMode, ItemId, WorldBorder,
+    BlockId, BlockPos, CellState, Content, GameMode, ItemId, WorldBorder,
 };
 use voxelith_protocol::{PlaceBlock, PlayerPose};
 
@@ -31,6 +31,8 @@ impl Edits<'_, '_> {
     }
 
     /// Share reach, border and residency checks across clicks, holds and terrain edits.
+    ///
+    /// Returns the block that a player aims at, which may stand in water.
     pub(crate) fn target(
         &self,
         player: Entity,
@@ -51,7 +53,8 @@ impl Edits<'_, '_> {
         if !pose.can_reach(pos) {
             return Err("out of reach");
         }
-        self.terrain.block(pos).ok_or("chunk not loaded")
+        let cell = self.terrain.cell(pos).ok_or("chunk not loaded")?;
+        Ok(self.content().blocks.target(cell))
     }
 
     /// Report a death that must block every request from this player.
@@ -76,26 +79,61 @@ impl Edits<'_, '_> {
             .ok_or("not a container")
     }
 
-    /// Publish a validated edit, resolving a mined cell through the M2b overlay rules.
-    pub(crate) fn apply(&mut self, pos: BlockPos, placement: Option<BlockId>) {
+    /// Publish a validated edit: fill a cell, or take away what stands in it.
+    pub(crate) fn apply(
+        &mut self,
+        pos: BlockPos,
+        placement: Option<CellState>,
+    ) {
+        let cell = placement.unwrap_or_else(|| self.uncover(pos));
+        self.terrain.commit(&mut self.environment, pos, cell);
+    }
+
+    /// Mine a cell through the snow and ice rules, and close the gap with water.
+    fn uncover(&mut self, pos: BlockPos) -> CellState {
+        let year = self.clock.time().date(&self.clock.calendar()).year;
         let chunk = self
             .terrain
             .chunks
             .0
             .get_mut(&pos.chunk())
             .expect("target validated in this system");
-        let block = placement.unwrap_or_else(|| {
-            let year = self.clock.time().date(&self.clock.calendar()).year;
-            let current = chunk.get(pos.local());
-            self.environment.break_block(pos, chunk, current, year)
-        });
-        // A later bush at this position must not inherit the removed plant's harvest.
-        if !self.environment.simulation.bush.contains(block) {
-            chunk.harvested.remove(&pos.local());
+        let rest = self.environment.break_block(pos, chunk, year);
+        if rest == BlockId::AIR.into() {
+            self.refill(pos).into()
+        } else {
+            rest
         }
-        self.terrain.write(pos, block);
-        // An edit can affect another cell by sheltering a surface or a lake.
-        self.environment.edited(pos.chunk().0.xz());
+    }
+
+    /// Find the still water that fills a gap, or air.
+    ///
+    /// The water above comes first, then the more common one of at least two sides.
+    /// The water never moves on from there.
+    fn refill(&self, pos: BlockPos) -> BlockId {
+        let blocks = &self.environment.simulation.model.blocks;
+        let water = |offset: IVec3| {
+            let block = self.terrain.block(BlockPos(pos.0 + offset))?;
+            // Seasonal ice is fresh water for the rest of the year.
+            if block == blocks.ice {
+                return Some(blocks.water);
+            }
+            self.content().blocks.is_fluid(block).then_some(block)
+        };
+        if let Some(above) = water(IVec3::Y) {
+            return above;
+        }
+        let sides: Vec<_> = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z]
+            .into_iter()
+            .filter_map(water)
+            .collect();
+        let (fresh, other): (Vec<_>, Vec<_>) =
+            sides.iter().partition(|&&id| id == blocks.water);
+        match other.first() {
+            _ if sides.len() < 2 => BlockId::AIR,
+            Some(&salt) if other.len() > fresh.len() => salt,
+            _ => blocks.water,
+        }
     }
 
     /// Record a pick after the interaction router has validated the target.
@@ -115,7 +153,7 @@ impl Edits<'_, '_> {
         if !bush.pick(chunk, pos, date) {
             return None;
         }
-        self.apply(pos, Some(bush.green));
+        self.apply(pos, Some(bush.green.into()));
         Some(bush.fruit)
     }
 
@@ -151,13 +189,15 @@ impl Edits<'_, '_> {
             .and_then(|stack| self.content().items.def(stack.item))
             .and_then(|def| def.block)
             .ok_or("no block in placement slot")?;
-        // Verify the required neighbor before charging the slot. Only ordinary
-        // blocks may displace water; a pad occupies dry space on top of it.
-        if blocks.def(block).is_some_and(|def| def.support.is_some())
-            && (blocks.def(current).is_some_and(|def| def.fluid)
-                || self.terrain.is_attached(pos, block) != Some(true))
-        {
-            return Err("attachment requires dry space and valid support");
+        // Verify the cell and the required neighbor before charging the slot.
+        // A pad occupies dry space on top of the water.
+        let cell = self
+            .terrain
+            .cell(pos)
+            .and_then(|old| blocks.placed(old, block))
+            .ok_or("block does not suit the water in this cell")?;
+        if self.terrain.is_attached(pos, block) != Some(true) {
+            return Err("attachment requires valid support");
         }
         // Test only the proposed geometry so feet may touch a slab top.
         if self.players.iter().any(|(pose, _)| {
@@ -177,7 +217,7 @@ impl Edits<'_, '_> {
                 .ok_or("empty placement hand")?;
             inventory.queue_snapshot();
         }
-        self.apply(pos, Some(block));
+        self.apply(pos, Some(cell));
         Ok(())
     }
 

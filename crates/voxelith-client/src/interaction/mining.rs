@@ -148,7 +148,7 @@ impl Interaction<'_, '_> {
         let input = target.and_then(|pos| {
             Some(MiningInput {
                 pos,
-                block: terrain.block(pos)?,
+                block: terrain.target(pos)?,
                 tool: self.player.inventory.mining_tool(),
             })
         });

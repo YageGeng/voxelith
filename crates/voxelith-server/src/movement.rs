@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use bevy_replicon::prelude::*;
-use voxelith_core::{Aabb, BlockId, BlockPos, Content, GameMode, WorldBorder};
+use voxelith_core::{
+    Aabb, BlockPos, CellState, Content, GameMode, WorldBorder,
+};
 use voxelith_protocol::{Correction, PlayerMove, PlayerPose};
 
 use crate::{
@@ -40,18 +42,15 @@ impl Movement<'_> {
     }
 
     /// Resolve one live cell so sleeping drops can detect a removed support.
-    pub(crate) fn block(&self, cell: BlockPos) -> Option<BlockId> {
-        self.chunks
-            .0
-            .get(&cell.chunk())
-            .map(|chunk| chunk.get(cell.local()))
+    pub(crate) fn cell(&self, pos: BlockPos) -> Option<CellState> {
+        self.chunks.cell(pos)
     }
 
     /// Apply the fluid fall limit only inside known fluid cells.
-    pub(crate) fn is_fluid(&self, cell: BlockPos) -> bool {
-        self.block(cell)
-            .and_then(|id| self.content().blocks.def(id))
-            .is_some_and(|def| def.fluid)
+    pub(crate) fn is_fluid(&self, pos: BlockPos) -> bool {
+        self.chunks
+            .block(pos)
+            .is_some_and(|id| self.content().blocks.is_fluid(id))
     }
 
     /// Check the endpoint against the authoritative world and the elapsed budget.
@@ -85,12 +84,8 @@ impl Movement<'_> {
 
     /// Use only resident terrain because generation could undo a saved excavation.
     pub(crate) fn collision_boxes(&self, pos: BlockPos, out: &mut Vec<Aabb>) {
-        if let Some(chunk) = self.chunks.0.get(&pos.chunk()) {
-            self.registry.0.blocks.collision_boxes(
-                chunk.get(pos.local()),
-                pos,
-                out,
-            );
+        if let Some(cell) = self.cell(pos) {
+            self.content().blocks.collision_boxes(cell, pos, out);
         }
     }
 

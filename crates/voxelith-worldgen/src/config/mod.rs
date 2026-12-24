@@ -1,4 +1,5 @@
 //! Strict pack schemas and resolution of block names to runtime IDs.
+mod aquatic;
 mod landforms;
 mod layers;
 mod strata;
@@ -8,8 +9,12 @@ mod vegetation;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+// Lakes share the limits of their depth between the bed and its plants.
+pub(crate) use aquatic::{Aquatic, Depth};
 pub(crate) use landforms::{ClimateRange, Landform};
-pub(crate) use layers::{BlockLayers, LayerBlock, LayerGate};
+pub(crate) use layers::{
+    BedPatch, BlockLayers, LakeBed, LayerBlock, LayerGate,
+};
 use serde::de::DeserializeOwned;
 pub(crate) use strata::{GenDirection, RockGroup, RockStrata, Stratum};
 use thiserror::Error;
@@ -17,9 +22,7 @@ use thiserror::Error;
 pub(crate) use trees::{Growth, TreeSpecies, Trees};
 use typed_builder::TypedBuilder;
 // The final pass seeds each community with its own flower fields.
-pub(crate) use vegetation::{
-    Community, Flower, Plant, PlantBlocks, Vegetation, Weight,
-};
+pub(crate) use vegetation::{Community, Flower, Plant, Vegetation, Weight};
 use voxelith_core::{BlockId, BlockRegistry};
 
 #[derive(Debug, Error)]
@@ -57,6 +60,7 @@ pub struct WorldGenConfig {
     pub(crate) landforms: Vec<Landform>,
     pub(crate) strata: RockStrata,
     pub(crate) layers: BlockLayers,
+    pub(crate) lakebed: LakeBed,
     pub(crate) trees: Trees,
     // The final placement pass uses the same resolved IDs as trees and scatter.
     pub(crate) vegetation: Vegetation,
@@ -106,7 +110,7 @@ impl WorldGenConfig {
         };
         let (cover, forms) = file("landforms.json").landforms()?;
         // Packs without a default tree whitelist retain their own grass soils.
-        let layers = file("blocklayers.json").layers(&forms)?;
+        let (layers, lakebed) = file("blocklayers.json").layers(&forms)?;
         let mut trees = file("trees.json").trees()?;
         if trees.ground.is_empty() {
             trees.ground = layers.grass.values().copied().collect();
@@ -116,6 +120,7 @@ impl WorldGenConfig {
             .strata(file("rockstrata.json").strata()?)
             // Resolve gate codes against the same order used by density blending.
             .layers(layers)
+            .lakebed(lakebed)
             .landforms(forms)
             .trees(trees)
             .vegetation(file("vegetation.json").vegetation()?)
@@ -238,10 +243,10 @@ mod tests {
     fn loads_base_worldgen() {
         let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
         let registry = Content::load(&root).unwrap().blocks;
-        // Count the cactus and all plants, including three paired uppers.
+        // Count the cactus and all plants on land and in water, with their uppers.
         assert_eq!(
             Fixture { root, registry }.check_references(8, 9, 10),
-            (92, [24, 6, 3])
+            (100, [31, 7, 3])
         );
     }
 
@@ -265,13 +270,14 @@ mod tests {
             let mut ids = HashSet::from([
                 config.strata.base_rock,
                 layers.beach,
-                layers.lakebed,
+                config.lakebed.block,
                 layers.oceanbed,
                 layers.ice,
                 layers.lake_ice,
                 layers.fresh_water,
                 layers.salt_water,
             ]);
+            ids.extend(config.lakebed.patches.iter().map(|p| p.block));
             // A pack may use a distinct material only on shallow ocean floors.
             ids.extend(layers.shallows.map(|rule| rule.block));
             if let Some(scatter) = layers.scatter {
@@ -313,26 +319,30 @@ mod tests {
             }
             // Walk the resolved palettes, including implicit upper halves that
             // are absent from vegetation.json and per-entry short forms.
-            // The same plant may now occur in several communities.
+            // The same plant may occur in several communities and in the water.
             let mut roots = HashSet::new();
             let mut uppers = HashSet::new();
             let mut fallbacks = HashSet::new();
+            let Vegetation {
+                communities,
+                aquatic,
+                ..
+            } = &config.vegetation;
+            ids.extend(communities.iter().flat_map(|c| &c.ground));
+            ids.extend(aquatic.iter().map(|(fluid, _)| fluid));
             // Check every placement, including any configured single-cell fallback.
-            for community in &config.vegetation.communities {
-                ids.extend(community.ground.iter().copied());
-                for plant in community.entries() {
-                    roots.insert(plant.block);
-                    assert_eq!(
-                        reg.def(plant.block).unwrap().upper,
-                        plant.upper
-                    );
-                    ids.insert(plant.block);
-                    ids.extend(plant.upper);
-                    ids.extend(plant.fallback);
-                    uppers.extend(plant.upper);
-                    fallbacks.extend(plant.fallback);
-                }
+            let water = aquatic.iter().flat_map(|(_, list)| list);
+            for plant in communities
+                .iter()
+                .flat_map(Community::entries)
+                .chain(water.map(|entry| &entry.plant))
+            {
+                assert_eq!(reg.def(plant.block).unwrap().upper, plant.upper);
+                roots.insert(plant.block);
+                uppers.extend(plant.upper);
+                fallbacks.extend(plant.fallback);
             }
+            ids.extend(roots.iter().chain(&uppers).chain(&fallbacks));
             assert!(
                 ids.iter()
                     .all(|&id| id != BlockId::AIR && reg.def(id).is_some())

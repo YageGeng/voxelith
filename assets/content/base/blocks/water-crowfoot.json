@@ -1,0 +1,12 @@
+{
+  "code": "water-crowfoot",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "solid": false,
+  "replaceable": true,
+  "support": {"below": ["base:water-fresh", "base:lake-ice"]},
+  "light_opacity": 0,
+  "shape": {"plant": [0, 0, 0, 16, 3, 16]},
+  "models": ["water-crowfoot-1", "water-crowfoot-2", "water-crowfoot-3"]
+}

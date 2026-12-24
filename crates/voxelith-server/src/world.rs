@@ -81,7 +81,7 @@ impl ChunkMap {
         Some(self.0.get(&pos.chunk())?.get(pos.local()))
     }
 
-    /// Include a buried plant when checking support across resident layers.
+    /// Read a block together with whatever stands inside its snow or water.
     pub fn cell(&self, pos: BlockPos) -> Option<CellState> {
         Some(self.0.get(&pos.chunk())?.cell(pos.local()))
     }
@@ -89,11 +89,15 @@ impl ChunkMap {
     /// Edit a resident cell with all of its consequences, like a player would.
     ///
     /// Returns false without any change if the chunk is not loaded.
-    pub fn set_block(world: &mut World, pos: BlockPos, block: BlockId) -> bool {
+    pub fn set_block(
+        world: &mut World,
+        pos: BlockPos,
+        cell: impl Into<CellState>,
+    ) -> bool {
         let loaded = world.resource::<Self>().block(pos).is_some();
         if loaded {
             world
-                .run_system_cached_with(TerrainWriter::set, (pos, block))
+                .run_system_cached_with(TerrainWriter::set, (pos, cell.into()))
                 .expect("server terrain resources");
         } else {
             tracing::warn!("ignored edit at {pos:?} in an unloaded chunk");
@@ -271,7 +275,7 @@ impl SeamRepair<'_> {
         };
         let local = index(y);
         let cell = chunk.cell(local);
-        let block = cell.buried.unwrap_or(cell.block);
+        let block = cell.occupant();
         let Some(def) = self.blocks.def(block) else {
             return false;
         };
@@ -296,14 +300,8 @@ impl SeamRepair<'_> {
             {
                 return false;
             }
-            // Rewriting the snow clears only its buried entry and preserves its storage.
-            let replacement = if cell.buried.is_some() {
-                cell.block
-            } else {
-                BlockId::AIR
-            };
             chunk.harvested.remove(&local);
-            chunk.set_edited(local, replacement);
+            chunk.set_edited(local, cell.vacated());
         }
         detached
     }
@@ -623,10 +621,10 @@ mod tests {
         let mut above = Chunk::uniform(BlockId::AIR);
         let hidden = CellState {
             block: snow,
-            buried: Some(lower),
+            inner: Some(lower),
         };
         for (x, base) in [(0, lower.into()), (1, hidden)] {
-            below.set_cell_environment(LocalIndex::new(x, 31, 0), base);
+            below.set_environment(LocalIndex::new(x, 31, 0), base);
             above.set_environment(LocalIndex::new(x, 0, 0), upper);
         }
         // Keep both layers in a single view, as on the loader worker.
@@ -642,8 +640,8 @@ mod tests {
         for (layer, original) in layers.iter().zip([&below, &above]) {
             let chunk = layer.chunk().unwrap();
             assert!(!chunk.dirty);
-            assert!(Arc::ptr_eq(&chunk.storage, &original.storage));
-            assert!(Arc::ptr_eq(&chunk.buried, &original.buried));
+            assert!(Arc::ptr_eq(&chunk.cells.storage, &original.cells.storage));
+            assert!(Arc::ptr_eq(&chunk.cells.inner, &original.cells.inner));
         }
         // A different upper is not a substitute. Remove both halves but keep snow.
         above.set_environment(LocalIndex(1), other);
@@ -675,11 +673,11 @@ mod tests {
         for y in 0..3 {
             top.set_environment(LocalIndex::new(0, y, 0), cactus);
         }
-        top.set_cell_environment(
+        top.set_environment(
             LocalIndex::new(1, 0, 0),
             CellState {
                 block: snow,
-                buried: Some(grass),
+                inner: Some(grass),
             },
         );
         top.set_environment(LocalIndex::new(1, 1, 0), tip);
@@ -734,6 +732,7 @@ mod tests {
             assert!(chunk.dirty);
             assert!(
                 chunk
+                    .cells
                     .storage
                     .to_cells()
                     .iter()
@@ -742,7 +741,7 @@ mod tests {
         }
         let live = layers[3].chunk().unwrap();
         assert!(!live.dirty);
-        assert!(Arc::ptr_eq(&live.storage, &stack.storage));
+        assert!(Arc::ptr_eq(&live.cells.storage, &stack.cells.storage));
         assert_eq!(live.get(LocalIndex(0)), cactus);
     }
 
@@ -775,11 +774,11 @@ mod tests {
         let mut old = Chunk::uniform(BlockId::AIR);
         old.set_edited(bottom, upper);
         old.set_edited(top, lower);
-        old.set_cell_environment(
+        old.set_environment(
             buried,
             CellState {
                 block: snow,
-                buried: Some(lower),
+                inner: Some(lower),
             },
         );
         old.set_edited(fern, single);
@@ -810,7 +809,7 @@ mod tests {
         assert!(repaired.dirty);
         assert!(!column.layers[8].chunk().unwrap().dirty);
         assert!(!column.layers[10].chunk().unwrap().dirty);
-        assert_eq!(old.cell(buried).buried, Some(lower));
+        assert_eq!(old.cell(buried).inner, Some(lower));
         fs::remove_dir_all(dir).expect("clean test world");
     }
 
@@ -998,7 +997,7 @@ mod tests {
         assert!(matches!(failed, LoadedLayer::Skipped));
         for (layer, expected) in [(pinned, edit), (disk, saved)] {
             assert!(matches!(&layer, LoadedLayer::Ready(_)));
-            assert_eq!(layer.chunk().unwrap().storage, expected.storage);
+            assert_eq!(layer.chunk().unwrap().cells, expected.cells);
         }
         fs::remove_dir_all(dir).expect("clean test world");
     }

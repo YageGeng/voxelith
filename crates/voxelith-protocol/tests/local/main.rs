@@ -96,7 +96,7 @@ fn client_message_reaches_server() {
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
     // Both endpoints must agree on the ordered inventory snapshot layout.
-    assert_eq!(hello.protocol_version, 13);
+    assert_eq!(hello.protocol_version, 14);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -485,7 +485,7 @@ fn invalid_wire_values_fail_deserialization() {
 
     use voxelith_climate::CalendarConfig;
     use voxelith_core::{
-        BlockId, CELL_COUNT, ChunkPos, ChunkStorage, LocalIndex,
+        BlockId, CELL_COUNT, ChunkCells, ChunkPos, ChunkStorage, LocalIndex,
     };
     for calendar in [
         CalendarConfig {
@@ -513,11 +513,12 @@ fn invalid_wire_values_fail_deserialization() {
         let bytes = postcard::to_allocvec(&batch).unwrap();
         assert_eq!(postcard::from_bytes::<BlockBatch>(&bytes).is_ok(), valid);
 
-        // Buried map keys must pass the same LocalIndex check as batch entries.
+        // The keys of inner blocks must pass the same check as batch entries.
+        let mut cells = ChunkCells::from(ChunkStorage::Uniform(BlockId(1)));
+        cells.inner = BTreeMap::from([(LocalIndex(raw), BlockId(2))]).into();
         let chunk = ChunkData {
             pos: batch.chunk,
-            storage: ChunkStorage::Uniform(BlockId(1)).into(),
-            buried: BTreeMap::from([(LocalIndex(raw), BlockId(2))]).into(),
+            cells,
         };
         let bytes = postcard::to_allocvec(&chunk).unwrap();
         assert_eq!(

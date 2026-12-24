@@ -1,11 +1,13 @@
-"""Shared output of the flora generators: the base pack and its model files."""
+"""Shared parts of the flora generators: 32x32 sheets, cards and the model files of the base pack."""
 import json
+import math
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
 PACK = Path(__file__).resolve().parents[2] / "assets/content/base"
+TEXTURES = PACK / "textures/plant"
 
 
 def tidy(value):
@@ -76,3 +78,47 @@ def write_model(name, textures, cards):
     path = PACK / f"models/{name}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
+
+
+def new_canvas():
+    """Start a transparent 32x32 sheet."""
+    return np.zeros((32, 32, 4), dtype=np.uint8)
+
+
+def px(img, x, y, rgb, columns=(0, 32)):
+    """Set the opaque pixel nearest to a fractional position, ignoring points outside the columns."""
+    xi, yi = int(math.floor(x + 0.5)), int(math.floor(y + 0.5))
+    if columns[0] <= xi < columns[1] and 0 <= yi < 32:
+        img[yi, xi] = (
+            int(max(0, min(255, rgb[0]))),
+            int(max(0, min(255, rgb[1]))),
+            int(max(0, min(255, rgb[2]))),
+            255,
+        )
+
+
+def save_tex(img, name):
+    """Save a finished sheet after checking its size and hard transparency."""
+    assert img.shape == (32, 32, 4), f"{name}: bad shape {img.shape}"
+    alphas = set(np.unique(img[..., 3]).tolist())
+    assert alphas.issubset({0, 255}), f"{name}: non-binary alpha {alphas}"
+    Image.fromarray(img, mode="RGBA").save(TEXTURES / f"{name}.png")
+
+
+def clear_border(img, left=False, right=False, top=True, bottom=False):
+    """Keep a transparent rim so no shape is cut off by its card."""
+    if left: img[:, 0, :] = 0
+    if right: img[:, 31, :] = 0
+    if top: img[0, :, :] = 0
+    if bottom: img[31, :, :] = 0
+
+
+def upright(texture, x, z, width, height, uv, rotate, tint=False, shade=(0.86, 1.0)):
+    """Describe a card that stands on the ground and turns about the middle of its foot."""
+    return make_card(texture, (x - width / 2, 0, z), (x + width / 2, height, z), uv, (x, 0, z), rotate, tint, shade)
+
+
+def flat_card(texture, x, y, z, size, uv, rotate, tint=False, shade=(0.94, 1.0), depth=None):
+    """Describe a lying card around its centre, square unless it has a depth of its own."""
+    half, deep = size / 2, (depth or size) / 2
+    return make_card(texture, (x - half, y, z - deep), (x + half, y, z + deep), uv, (x, y, z), rotate, tint, shade)

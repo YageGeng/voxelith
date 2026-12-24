@@ -41,8 +41,8 @@ fn main() {
     let chunks = generator.generate_column(column);
     criterion.bench_function("environment_warm_with_surface", |b| {
         b.iter(|| {
-            let surface =
-                ColumnSurface::from_column(&chunks.each_ref(), &model.blocks);
+            let storages = chunks.each_ref().map(|c| c.storage.as_ref());
+            let surface = ColumnSurface::from_column(&storages, &model.blocks);
             model.column(column, &surface, time)
         })
     });

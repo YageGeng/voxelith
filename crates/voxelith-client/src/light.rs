@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, sync::Arc};
+use std::collections::VecDeque;
 
 use bevy::{
     platform::collections::HashSet,
@@ -17,7 +17,7 @@ use crate::{
 impl BlockSource for ClientChunks {
     /// Borrow the live mirror without cloning worker snapshots.
     fn chunk(&self, pos: ChunkPos) -> Option<&ChunkStorage> {
-        self.snapshot(pos).map(AsRef::as_ref)
+        Some(&self.snapshot(pos)?.storage)
     }
 }
 
@@ -53,7 +53,7 @@ impl LightJob {
             surroundings
                 .into_iter()
                 .flat_map(ChunkPos::column_layers)
-                .filter_map(|pos| Some((pos, Arc::clone(chunks.0.get(&pos)?))))
+                .filter_map(|pos| Some((pos, chunks.0.get(&pos)?.clone())))
                 .collect(),
         );
         let (departed, arrived) = (detached.clone(), columns.clone());
@@ -342,13 +342,16 @@ mod tests {
             (
                 TerrainEvent::Edit(BlockChanged {
                     pos,
-                    block: BlockId::AIR,
+                    cell: BlockId::AIR.into(),
                 }),
                 -1,
                 false,
             ),
             (
-                TerrainEvent::Edit(BlockChanged { pos, block: stone }),
+                TerrainEvent::Edit(BlockChanged {
+                    pos,
+                    cell: stone.into(),
+                }),
                 5,
                 true,
             ),
@@ -385,10 +388,12 @@ mod tests {
         mirror.block(chunk, BlockId::AIR);
         mirror.settle();
         for (block, expected) in [(BlockId(1), 14), (BlockId::AIR, 15)] {
-            mirror
-                .0
-                .world_mut()
-                .write_message(TerrainEvent::Edit(BlockChanged { pos, block }));
+            mirror.0.world_mut().write_message(TerrainEvent::Edit(
+                BlockChanged {
+                    pos,
+                    cell: block.into(),
+                },
+            ));
             mirror.0.update();
             let light = mirror.0.world().resource::<ClientLight>();
             assert_eq!(light.sample(below) & 15, expected);
@@ -406,7 +411,7 @@ mod tests {
             .world_mut()
             .write_message(TerrainEvent::Edit(BlockChanged {
                 pos: ChunkPos(IVec3::ZERO).origin(),
-                block: BlockId(1),
+                cell: BlockId(1).into(),
             }));
         mirror.0.update();
         let world = mirror.0.world();
@@ -503,7 +508,7 @@ mod tests {
             mirror.0.world_mut().write_message(TerrainEvent::Edit(
                 BlockChanged {
                     pos: center.block(LocalIndex::new(31, y, 5)),
-                    block: BlockId(1),
+                    cell: BlockId(1).into(),
                 },
             ));
         }
@@ -535,7 +540,7 @@ mod tests {
             .world_mut()
             .write_message(TerrainEvent::Edit(BlockChanged {
                 pos: roof.block(LocalIndex::new(3, 4, 5)),
-                block: BlockId(1),
+                cell: BlockId(1).into(),
             }));
         mirror.0.update();
         let world = mirror.0.world();

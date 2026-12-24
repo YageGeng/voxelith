@@ -1,0 +1,14 @@
+{
+  "code": "papyrus-lower",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "solid": false,
+  "water": "holds",
+  "replaceable": true,
+  "support": "below",
+  "upper": "papyrus-upper",
+  "light_opacity": 0,
+  "shape": {"plant": [2, 0, 2, 14, 16, 14]},
+  "models": ["papyrus-1", "papyrus-2", "papyrus-3"]
+}

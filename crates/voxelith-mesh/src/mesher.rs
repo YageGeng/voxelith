@@ -40,23 +40,32 @@ impl<'a> ChunkMesher<'a> {
         };
         // Plants have no boundary faces, fluid surface or texture rotation.
         if block.shape.is_plant() {
-            self.plant(index, pos, block, 0.);
-            return;
-        }
-        if block.is_leaves() {
+            self.plant(index, pos, id, block, 0.);
+        } else if block.is_leaves() {
             self.leaves(index, pos, block);
-            return;
+        } else {
+            self.solid(index, pos, id, block);
         }
-        // Interior rock usually has the same ID on every side. Reject it
+    }
+
+    /// Show the faces of a block that no neighbour covers.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "center cells have one padded sample per axis"
+    )]
+    fn solid(
+        &mut self,
+        index: usize,
+        pos: BlockPos,
+        id: BlockId,
+        block: &MeshBlock,
+    ) {
+        // Interior rock and water have the same ID on every side. Reject them
         // before computing rotations or looking up six identical materials.
-        let neighbors = Volume::neighbors(index);
-        if block.shape.is_full()
-            && block.layer == RenderLayer::Opaque
-            && neighbors.iter().all(|&i| self.volume.ids[i] == id)
-        {
+        let fluid = block.layer == RenderLayer::Fluid;
+        if block.is_dense() && self.volume.is_interior::<1>(index, fluid) {
             return;
         }
-        let fluid = block.layer == RenderLayer::Fluid;
         let cell = MeshCell::builder()
             .index(index)
             .pos(pos)
@@ -64,9 +73,12 @@ impl<'a> ChunkMesher<'a> {
             .rotation(block.rotation(BlockPos(self.origin.0 + pos.0)))
             // A fluid above either side of a shared face keeps that surface at full height.
             .lowered(fluid && !self.is_fluid(index + Volume::PLANE))
+            .sunk(self.volume.ids[index] != id)
             .build();
-        for ((face, outside), unseen) in
-            Face::ALL.into_iter().zip(neighbors).zip(self.unseen)
+        for ((face, outside), unseen) in Face::ALL
+            .into_iter()
+            .zip(Volume::neighbors(index))
+            .zip(self.unseen)
         {
             let next = BlockPos(pos.0 + face.normal());
             if unseen && next.chunk().0 != IVec3::ZERO {
@@ -127,32 +139,31 @@ impl<'a> ChunkMesher<'a> {
             .is_some_and(|block| block.layer == RenderLayer::Fluid)
     }
 
-    /// Mesh the sparse buried table once without a tree lookup for each visible cell.
+    /// Show what stands in snow and water, without a lookup for each visible cell.
     pub(super) fn finish(mut self) -> ChunkMeshes {
-        if let Some(buried) = self.input.buried {
-            for (&local, &id) in buried {
-                let Some(plant) = self.input.block(id) else {
-                    continue;
-                };
-                let (x, y, z) = local.xyz();
-                let pos = BlockPos(IVec3::new(x.into(), y.into(), z.into()));
-                // The light volume has one padding cell on each side of every axis.
-                let index = (usize::from(y) + 1) * Volume::PLANE
-                    + (usize::from(z) + 1) * Volume::SIDE
-                    + usize::from(x)
-                    + 1;
-                // The snow hides the foot of the plant, so only its height matters.
-                let Some(snow) = self.block_at(index) else {
-                    continue;
-                };
-                let top = snow
-                    .shape
-                    .boxes()
-                    .iter()
-                    .map(|part| part.max[1])
-                    .max()
-                    .unwrap_or_default();
-                self.plant(index, pos, plant, f32::from(top) / 16.);
+        for (&local, &id) in self.input.inner.into_iter().flatten() {
+            let (x, y, z) = local.xyz();
+            let pos = BlockPos(IVec3::new(x.into(), y.into(), z.into()));
+            // The light volume has one padding cell on each side of every axis.
+            let index = (usize::from(y) + 1) * Volume::PLANE
+                + (usize::from(z) + 1) * Volume::SIDE
+                + usize::from(x)
+                + 1;
+            let (Some(block), Some(outer)) =
+                (self.input.block(id), self.block_at(index))
+            else {
+                continue;
+            };
+            // Water shows everything inside. Snow and ice hide the foot of a
+            // plant, so only their height matters.
+            let clear = outer.layer == RenderLayer::Fluid;
+            if block.shape.is_plant() {
+                let tops = outer.shape.boxes().iter().map(|part| part.max[1]);
+                let cover = if clear { None } else { tops.max() };
+                let cover = f32::from(cover.unwrap_or_default()) / 16.;
+                self.plant(index, pos, id, block, cover);
+            } else if clear {
+                self.solid(index, pos, id, block);
             }
         }
         self.meshes
@@ -199,6 +210,10 @@ impl<'a> ChunkMesher<'a> {
                     };
                 }
             }
+            // The sides and the lid would flicker with the faces of the water.
+            if cell.sunk {
+                quad.shift(face, -Self::OVERLAY_OFFSET);
+            }
             self.emit(cell, quad, face, part, block.part(i));
         }
     }
@@ -232,7 +247,7 @@ impl<'a> ChunkMesher<'a> {
         self.meshes[block.layer].push_face(
             &quad,
             tile,
-            frames,
+            [frames.max(1).ilog2() as u8; 4],
             // Only tinted faces need a column lookup.
             block
                 .tint
@@ -240,18 +255,12 @@ impl<'a> ChunkMesher<'a> {
                 .map(|tint| self.input.tint(tint, cell.pos)),
         );
         if let Some(overlay) = block.overlay.filter(|o| o.faces[index]) {
-            let offset =
-                (face.normal().as_vec3() * Self::OVERLAY_OFFSET).to_array();
-            for position in &mut quad.positions {
-                for (axis, delta) in position.iter_mut().zip(offset) {
-                    *axis += delta;
-                }
-            }
+            quad.shift(face, Self::OVERLAY_OFFSET);
             // The block's colormap also drives overlays on untinted base faces.
             self.meshes[RenderLayer::Cutout].push_face(
                 &quad,
                 project(overlay.uv),
-                0,
+                [0; 4],
                 block
                     .tint
                     .filter(|_| overlay.tint)
@@ -269,6 +278,8 @@ pub(super) struct MeshCell<'a> {
     pub(super) block: &'a MeshBlock,
     rotation: usize,
     pub(super) lowered: bool,
+    /// Stands inside the water of its cell.
+    sunk: bool,
 }
 
 /// The two material layers share these four ordered vertices.
@@ -279,6 +290,16 @@ pub(super) struct Quad {
 }
 
 impl Quad {
+    /// Move the face along its normal, outward or back into the block.
+    fn shift(&mut self, face: Face, distance: f32) {
+        let offset = (face.normal().as_vec3() * distance).to_array();
+        for position in &mut self.positions {
+            for (axis, delta) in position.iter_mut().zip(offset) {
+                *axis += delta;
+            }
+        }
+    }
+
     /// Preserve the original cube basis and scale it only for partial shapes.
     #[inline]
     pub(super) fn new(
@@ -681,7 +702,7 @@ mod tests {
                             0,
                         ),
                         block.uvs[face as usize],
-                        0,
+                        [0; 4],
                         tint.map(PackedTint::from),
                     );
                 }
@@ -735,33 +756,40 @@ mod tests {
     #[test]
     fn indexed_mesh_matches_coordinate_scan() {
         let mut seed = 20261218_u32;
-        let mut random_chunk = || {
+        let mut random_chunk = |lake: bool| {
             // Fixed LCG sequence makes failures reproducible without an RNG dependency.
             let cells = std::array::from_fn(|_| {
                 seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                BlockId(((seed >> 16) % 7) as u16)
+                let draw = seed >> 16;
+                // A few gaps in the water open its surface at every depth.
+                if lake && !draw.is_multiple_of(8) {
+                    Fixtures::WATER
+                } else {
+                    BlockId((draw % 7) as u16)
+                }
             });
             ChunkStorage::from_cells(&cells)
         };
-        for center in [
-            None,
-            None,
-            None,
-            Some(Fixtures::STONE),
-            Some(Fixtures::WATER),
-            Some(Fixtures::CUTOUT),
+        for (center, lake) in [
+            (None, false),
+            (None, false),
+            (None, false),
+            (None, true),
+            (Some(Fixtures::STONE), false),
+            (Some(Fixtures::WATER), false),
+            (Some(Fixtures::WATER), true),
+            (Some(Fixtures::CUTOUT), false),
         ] {
             let fixture = Fixtures(
                 center
-                    .map(ChunkStorage::Uniform)
-                    .unwrap_or_else(&mut random_chunk),
+                    .map_or_else(|| random_chunk(lake), ChunkStorage::Uniform),
             );
-            let chunks = Face::ALL.map(|_| random_chunk());
+            let chunks = Face::ALL.map(|_| random_chunk(lake));
             let neighbors = chunks.each_ref().map(Some);
             // Avoid formatting millions of vertex values on a single mismatched quad.
             assert!(
                 fixture.build(neighbors) == fixture.reference(neighbors),
-                "center: {center:?}"
+                "center: {center:?}, lake: {lake}"
             );
         }
     }
@@ -1400,7 +1428,8 @@ mod tests {
         let mesh = &meshes[RenderLayer::Opaque];
         assert_eq!(mesh.face_count(), 10);
         assert_eq!(mesh.light[0][3], 0);
-        assert_eq!(mesh.light[4][3], 8);
+        // Eight frames double three times.
+        assert_eq!(mesh.light[4][3], 3);
         assert_eq!(mesh.positions[1][0], 8.5);
         assert_eq!(mesh.positions[4][0], 8.5);
     }

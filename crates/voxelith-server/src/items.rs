@@ -9,7 +9,7 @@ use bevy_replicon::prelude::Replicated;
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, ChestSlots, Chunk, ChunkPos, Content, FireState,
+    Aabb, BlockPos, CellState, ChestSlots, Chunk, ChunkPos, Content, FireState,
     FoodDef, ItemContext, SavedItem, WORLD_HEIGHT,
 };
 use voxelith_protocol::{DroppedItem, ItemPosition, PlayerPose};
@@ -206,7 +206,7 @@ pub struct ItemBody {
     pickup_delay: Duration,
     // Retain the actual supporting face, including off-centre slab contacts.
     #[builder(default, setter(skip))]
-    resting: Option<(BlockPos, BlockId)>,
+    resting: Option<(BlockPos, CellState)>,
 }
 
 type MovingItem<'a> = (
@@ -286,30 +286,23 @@ impl ItemBody {
     fn support(
         world: &Movement<'_>,
         pos: DVec3,
-    ) -> Option<(BlockPos, BlockId)> {
+    ) -> Option<(BlockPos, CellState)> {
         let min = pos - Self::HALF;
         let max = pos + Self::HALF;
         let y = min.y.ceil() as i32 - 1;
+        let mut boxes = Vec::new();
         for z in min.z.floor() as i32..max.z.ceil() as i32 {
             for x in min.x.floor() as i32..max.x.ceil() as i32 {
-                let cell = BlockPos(IVec3::new(x, y, z));
-                let Some(block) = world.block(cell) else {
-                    continue;
-                };
-                let Some(def) = world.content().blocks.def(block) else {
-                    continue;
-                };
-                if def.solid
-                    // A decorative flame cannot keep a resting drop suspended.
-                    && def.shape.collision_boxes().any(|part| {
-                        let face = part.to_aabb(cell);
-                        // Shape heights are exact sixteenths at world coordinates.
-                        face.max.y.to_bits() == min.y.to_bits()
-                            && min.xz().cmplt(face.max.xz()).all()
-                            && max.xz().cmpgt(face.min.xz()).all()
-                    })
-                {
-                    return Some((cell, block));
+                let at = BlockPos(IVec3::new(x, y, z));
+                boxes.clear();
+                world.collision_boxes(at, &mut boxes);
+                if boxes.iter().any(|face| {
+                    // Shape heights are exact sixteenths at world coordinates.
+                    face.max.y.to_bits() == min.y.to_bits()
+                        && min.xz().cmplt(face.max.xz()).all()
+                        && max.xz().cmpgt(face.min.xz()).all()
+                }) {
+                    return Some((at, world.cell(at)?));
                 }
             }
         }
@@ -463,10 +456,10 @@ impl ItemSimulation<'_, '_> {
             // A stable supporting cell normally proves residency too. At seams
             // the containing and underlying chunks may be evicted independently.
             let sleeping = body.velocity == Vec3::ZERO
-                && body.resting.is_some_and(|(cell, block)| {
+                && body.resting.is_some_and(|(support, cell)| {
                     let center = BlockPos(position.0.floor().as_ivec3());
-                    sim.world.block(cell) == Some(block)
-                        && ((cell.chunk() == center.chunk()
+                    sim.world.cell(support) == Some(cell)
+                        && ((support.chunk() == center.chunk()
                             && BlockPos(center.0 - IVec3::Y).chunk()
                                 == center.chunk())
                             || sim.world.resident(position.0))

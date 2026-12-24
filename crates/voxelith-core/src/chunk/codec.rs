@@ -1,11 +1,16 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::packed::RawPalette;
-use super::{Chunk, ChunkStorage, EnvOffset, LocalIndex, SavedItem};
-use crate::{BlockDef, ChestSlots, Content, FireState, Rack, SavedStack};
+use super::{
+    CellState, Chunk, ChunkCells, ChunkStorage, EnvOffset, LocalIndex,
+    SavedItem,
+};
+use crate::{
+    BlockId, BlockRegistry, ChestSlots, Content, FireState, Rack, SavedStack,
+};
 
 #[derive(Debug, Error)]
 pub enum CodecError {
@@ -24,26 +29,90 @@ enum SavedStorage<C, W> {
     Paletted { palette: Vec<C>, bits: u8, words: W },
 }
 
-/// Stream the ordered plant entries with their exact sequence length.
-struct SavedPlants<I>(I);
+/// The inner blocks of a chunk. A lake repeats a few codes in thousands of cells.
+#[derive(Serialize, Deserialize)]
+struct SavedInner<'a> {
+    #[serde(borrow)]
+    codes: Vec<&'a str>,
+    // The second value counts from the start of `codes`.
+    cells: Vec<(LocalIndex, u16)>,
+}
 
-impl<'a, I> Serialize for SavedPlants<I>
-where
-    I: Clone + ExactSizeIterator<Item = (LocalIndex, &'a str)>,
-{
-    /// Clone only the map cursor so Postcard can stream codes without a temporary Vec.
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.0.clone())
+impl<'a> SavedInner<'a> {
+    /// Number the codes in the order of their first cells.
+    fn new(
+        inner: &BTreeMap<LocalIndex, BlockId>,
+        code: impl Fn(BlockId) -> &'a str,
+    ) -> Self {
+        let mut ids = Vec::new();
+        let cells = inner
+            .iter()
+            .map(|(&index, &id)| {
+                let slot = ids.iter().position(|&known| known == id);
+                let slot = slot.unwrap_or_else(|| {
+                    ids.push(id);
+                    ids.len() - 1
+                });
+                (index, slot as u16)
+            })
+            .collect();
+        Self {
+            codes: ids.into_iter().map(code).collect(),
+            cells,
+        }
+    }
+
+    /// Put everything back into its cell, except what the cell can no longer hold.
+    fn restore(
+        self,
+        chunk: &mut Chunk,
+        blocks: &BlockRegistry,
+        resolve: impl Fn(&str) -> Result<BlockId, CodecError>,
+    ) -> Result<(), CodecError> {
+        // Validate every entry before filtering so pack changes cannot hide duplicates.
+        let codes: Vec<_> = self
+            .codes
+            .into_iter()
+            .map(resolve)
+            .collect::<Result<_, _>>()?;
+        let mut inner = BTreeMap::new();
+        for (index, slot) in self.cells {
+            let Some(&id) = codes.get(usize::from(slot)) else {
+                return Err(CodecError::Corrupt("unknown inner block".into()));
+            };
+            if inner.insert(index, id).is_some() {
+                return Err(CodecError::Corrupt("duplicate inner cell".into()));
+            }
+        }
+        // A new pack can keep a code but change what snow and water may hold.
+        let saved_count = inner.len();
+        inner.retain(|&index, &mut id| {
+            let kept = blocks.encloses(CellState {
+                block: chunk.get(index),
+                inner: Some(id),
+            });
+            // A chest that lost its place in the water pushes the water out
+            // instead, so that nothing inside it is lost.
+            if !kept && chunk.chests.contains_key(&index) {
+                Arc::make_mut(&mut chunk.cells.storage).set(index, id);
+            }
+            kept
+        });
+        let dropped = saved_count - inner.len();
+        if dropped > 0 {
+            tracing::warn!(
+                "dropped {dropped} blocks that a saved chunk can no longer hold inside snow or water"
+            );
+        }
+        chunk.cells.inner = Arc::new(inner);
+        Ok(())
     }
 }
 
 impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
-    pub const SAVE_FORMAT: u32 = 13;
+    pub const SAVE_FORMAT: u32 = 14;
 
     /// Borrow both registry strings and packed words for the duration of encoding.
     pub fn to_saved_bytes(&self, content: &Content) -> Vec<u8> {
@@ -55,7 +124,7 @@ impl Chunk {
                 .code
                 .as_str()
         };
-        let storage = match self.storage.as_ref() {
+        let storage = match self.cells.storage.as_ref() {
             ChunkStorage::Uniform(id) => SavedStorage::Uniform(code(*id)),
             ChunkStorage::Paletted(data) => SavedStorage::Paletted {
                 palette: data.palette.iter().copied().map(code).collect(),
@@ -99,12 +168,7 @@ impl Chunk {
                 (index, slots)
             })
             .collect();
-        // Resolve even plants absent from the palette as the serializer visits them.
-        let buried = SavedPlants(
-            self.buried
-                .iter()
-                .map(|(&index, &plant)| (index, code(plant))),
-        );
+        let inner = SavedInner::new(&self.cells.inner, code);
         postcard::to_allocvec(&(
             storage,
             self.env_offsets.as_ref(),
@@ -113,7 +177,7 @@ impl Chunk {
             fires,
             self.saved_time,
             chests,
-            buried,
+            inner,
         ))
         .expect("chunk serialization into a vector")
     }
@@ -132,11 +196,11 @@ impl Chunk {
             Vec<(LocalIndex, FireState<SavedStack>)>,
             f64,
             Vec<(LocalIndex, [Option<SavedStack>; ChestSlots::LEN])>,
-            Vec<(LocalIndex, &str)>,
+            SavedInner<'_>,
         )>(bytes)?;
         if !rest.is_empty() {
             return Err(CodecError::Corrupt(
-                "trailing bytes after buried plants".into(),
+                "trailing bytes after the inner blocks".into(),
             ));
         }
         let (
@@ -147,7 +211,7 @@ impl Chunk {
             fires,
             saved_time,
             chests,
-            plants,
+            inner,
         ) = record;
         let resolve = |code: &str| {
             content
@@ -175,7 +239,7 @@ impl Chunk {
                 .try_into()?,
             ),
         };
-        let mut chunk = Self::from(storage);
+        let mut chunk = Self::from(ChunkCells::from(storage));
         // Keep the original time until publication, even for delayed worker results.
         if !saved_time.is_finite() {
             return Err(CodecError::Corrupt("invalid save time".into()));
@@ -200,26 +264,8 @@ impl Chunk {
                 return Err(CodecError::Corrupt("duplicate chest cell".into()));
             }
         }
-        // Validate every entry before filtering so pack changes cannot hide duplicates.
-        let buried = Arc::make_mut(&mut chunk.buried);
-        for (index, code) in plants {
-            if buried.insert(index, resolve(code)?).is_some() {
-                return Err(CodecError::Corrupt(
-                    "duplicate buried cell".into(),
-                ));
-            }
-        }
-        // A new pack can keep a code but change which blocks snow may bury.
-        let saved_count = buried.len();
-        buried.retain(|_, id| {
-            content.blocks.def(*id).is_some_and(BlockDef::buriable)
-        });
-        let dropped = saved_count - buried.len();
-        if dropped > 0 {
-            tracing::warn!(
-                "dropped {dropped} non-buriable blocks from the saved chunk's buried plant table"
-            );
-        }
+        // Chests come first, because one of them can lose its place in the water.
+        inner.restore(&mut chunk, &content.blocks, resolve)?;
         // Reject invalid indices and non-finite potentials before worker access.
         let offsets = Arc::make_mut(&mut chunk.env_offsets);
         for (index, offset) in env_offsets {

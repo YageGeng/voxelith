@@ -63,7 +63,7 @@ fn streams_generated_terrain() {
         ChunkPos::column_layers(column).zip(generator.generate_column(column))
     {
         let chunk = data.iter().find(|c| c.pos == pos).expect("spawn layer");
-        assert_eq!(*chunk.storage, expected);
+        assert_eq!(chunk.cells, expected);
     }
 }
 
@@ -155,7 +155,13 @@ fn moving_away_unloads() {
     let slot = h.equip(1, block);
     h.place(1, pos, slot);
     h.pump(2);
-    assert_eq!(h.received::<BlockChanged>(1), [BlockChanged { pos, block }]);
+    assert_eq!(
+        h.received::<BlockChanged>(1),
+        [BlockChanged {
+            pos,
+            cell: block.into()
+        }]
+    );
     assert!(h.received::<BlockChanged>(0).is_empty());
     drop(h.clients.pop());
     h.pump(2);
@@ -187,10 +193,13 @@ fn shared_chunk_survives_one_client_leaving() {
     assert_eq!(
         h.received::<BlockChanged>(0),
         [
-            BlockChanged { pos, block },
             BlockChanged {
                 pos,
-                block: BlockId::AIR
+                cell: block.into()
+            },
+            BlockChanged {
+                pos,
+                cell: BlockId::AIR.into()
             }
         ]
     );

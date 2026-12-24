@@ -184,7 +184,7 @@ impl ClientClimate {
         ids: impl IntoIterator<Item = &'a BlockId>,
         registry: &BlockRegistry,
     ) {
-        // Hundreds of buried plants usually share one map. Insert each map
+        // Hundreds of inner plants usually share one map. Insert each map
         // once in registry order so input order cannot invalidate the cache.
         let mut used = Vec::new();
         for map in ids
@@ -516,7 +516,7 @@ mod tests {
             app.world_mut()
                 .write_message(TerrainEvent::Edit(BlockChanged {
                     pos: layer.origin(),
-                    block,
+                    cell: block.into(),
                 }));
             assert_eq!(count(&mut app), 1);
         }

@@ -1,97 +1,42 @@
 //! Seed flower patches once, then decorate vacant surfaces in world space.
 use glam::IVec2;
-use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, COLUMN_CELLS, LocalIndex};
+use voxelith_core::{BlockAttachments, BlockId};
 
 use crate::{
-    Field2, Vegetation, WorldSeed,
+    Vegetation, WorldSeed,
+    aquatic::AquaticPatch,
     climate::CellClimate,
     column::{ColumnPass, Surface, SurfaceSite},
-    config::{Community, Flower, Plant, PlantBlocks, Weight},
-    seed::PositionSeed,
+    config::{Community, Flower, Plant, Weight},
+    seed::{NoisePatch, PositionSeed},
 };
 
-/// Keep the calibrated threshold with the exact field used to sample this species.
-#[derive(TypedBuilder)]
+/// A flower with the noise that places its patches in the world.
 pub(super) struct FlowerPatch {
     flower: Flower,
-    field: Field2,
-    threshold: f64,
+    noise: NoisePatch,
     // Keep density independent across communities as well as across species.
     channel: u32,
 }
 
 impl FlowerPatch {
-    const SAMPLE_SIDE: u32 = 256;
-    // A non-integral stride covers 360 wavelengths without locking samples
-    // to the same fractional location in every cell of the noise lattice.
-    const SAMPLE_STRIDE: f64 = std::f64::consts::SQRT_2;
-
     /// Give each entry a stable noise channel in the pack's priority order.
-    fn new(
-        flower: Flower,
-        seed: WorldSeed,
-        index: usize,
-        samples: &mut Vec<f64>,
-    ) -> Self {
-        let field = Field2::new(&seed, WorldSeed::FLOWER_PATCH + index as u32);
-        // Keep disabled entries in place so later density channels do not shift.
-        let threshold = if flower.density <= 0. || flower.cover <= 0. {
-            f64::INFINITY
-        } else if flower.cover >= 1. {
-            f64::NEG_INFINITY
-        } else {
-            Self::calibrate(&field, flower.cover, samples)
-        };
-        Self::builder()
-            .flower(flower)
-            .field(field)
-            .threshold(threshold)
-            .channel(WorldSeed::FLOWER_DRAW + index as u32)
-            .build()
-    }
-
-    /// Calibrate both flower and pool patches against their own seeded field.
-    pub(crate) fn calibrate(
-        field: &Field2,
-        cover: f64,
-        samples: &mut Vec<f64>,
-    ) -> f64 {
-        // Allocate lazily on the first real patch, then reuse the same storage.
-        samples.clear();
-        samples.reserve_exact(Self::SAMPLE_SIDE.pow(2) as usize);
-        for z in 0..Self::SAMPLE_SIDE {
-            for x in 0..Self::SAMPLE_SIDE {
-                samples.push(field.sample(
-                    f64::from(x) * Self::SAMPLE_STRIDE,
-                    f64::from(z) * Self::SAMPLE_STRIDE,
-                ));
-            }
+    fn new(flower: Flower, seed: WorldSeed, index: u32) -> Self {
+        let field = WorldSeed::FLOWER_PATCH + index;
+        Self {
+            noise: NoisePatch::new(seed, field, flower.patch),
+            flower,
+            channel: WorldSeed::FLOWER_DRAW + index,
         }
-        // Partition only at the requested quantile rather than sorting the full grid.
-        #[expect(
-            clippy::cast_sign_loss,
-            reason = "cover is validated in 0..=1"
-        )]
-        let rank = ((1. - cover) * (samples.len() - 1) as f64) as usize;
-        *samples.select_nth_unstable_by(rank, f64::total_cmp).1
-    }
-
-    /// Sample the patch at the configured wavelength in world blocks.
-    fn covers(&self, p: IVec2) -> bool {
-        // Constant coverage never needs coordinate division or a noise lookup.
-        if self.threshold.is_infinite() {
-            return self.threshold.is_sign_negative();
-        }
-        let q = p.as_dvec2() / self.flower.patch;
-        self.field.sample(q.x, q.y) > self.threshold
     }
 }
 
 impl Vegetation {
-    /// Calibrate every community once and reuse one buffer across the whole pack.
-    pub(crate) fn seeded(self, seed: WorldSeed) -> Vegetation<FlowerPatch> {
-        let mut samples = Vec::new();
+    /// Give every plant of the pack its own noise fields in this world.
+    pub(crate) fn seeded(
+        self,
+        seed: WorldSeed,
+    ) -> Vegetation<FlowerPatch, AquaticPatch> {
         // Allocate channels from the last (fallback) community first. Inserting
         // specialized communities before grassland must not move its six fields.
         let mut end: usize =
@@ -106,7 +51,7 @@ impl Vegetation {
                     .into_iter()
                     .enumerate()
                     .map(|(i, flower)| {
-                        FlowerPatch::new(flower, seed, end + i, &mut samples)
+                        FlowerPatch::new(flower, seed, (end + i) as u32)
                     })
                     .collect();
                 Community::builder()
@@ -120,9 +65,24 @@ impl Vegetation {
                     .build()
             })
             .collect();
+        // Count across all fluids, so that no two plants share a noise field.
+        let mut index = 0..;
+        let aquatic = self
+            .aquatic
+            .into_iter()
+            .map(|(fluid, plants)| {
+                let plants = plants
+                    .into_iter()
+                    .zip(index.by_ref())
+                    .map(|(rule, i)| AquaticPatch::new(rule, seed, i))
+                    .collect();
+                (fluid, plants)
+            })
+            .collect();
         Vegetation {
             communities,
-            blocks: self.blocks,
+            aquatic,
+            attachments: self.attachments,
         }
     }
 }
@@ -153,7 +113,7 @@ impl Community<FlowerPatch> {
                 .climate
                 .contains(surface.temperature, surface.rainfall)
                 && draw.unit(patch.channel) < flower.density
-                && patch.covers(p)
+                && patch.noise.covers(p)
             {
                 return Some(&flower.plant);
             }
@@ -194,54 +154,51 @@ impl Community<FlowerPatch> {
 }
 
 impl Plant {
-    /// Check each placement against the compiled rule for that exact block ID.
+    /// Draw how many blocks of a stem stand on top of each other.
+    pub(super) fn height(&self, draw: &PositionSeed) -> u8 {
+        let (min, max) = self.stack;
+        if min == max {
+            return min;
+        }
+        let span = u64::from(max - min + 1);
+        min + (draw.hash(WorldSeed::VEGETATION_STACK) % span) as u8
+    }
+
+    /// Check each placement on a vacant site against the rule for that exact block ID.
     fn place(
         &self,
-        blocks: &PlantBlocks,
+        attachments: &BlockAttachments,
         site: &SurfaceSite<'_>,
         cells: &mut Vec<BlockId>,
         draw: &PositionSeed,
     ) {
-        let Some(&ground) = cells.get(site.ground) else {
-            return;
-        };
-        if !site.vacant(cells) {
-            return;
-        }
+        let ground = *cells.get(site.ground).expect("in-world terrain");
         if let Some(top) = self.upper {
             // Validate both halves before reserving the top so an unsupported
             // root cannot leave an orphan above the original surface.
-            if !blocks.is_attached(self.block, ground, Some(top))
-                || !blocks.is_attached(top, self.block, None)
+            if !attachments.is_attached(self.block, ground.into(), Some(top))
+                || !attachments.is_attached(top, self.block.into(), None)
             {
                 return;
             }
             if site.place_above(cells, 2, top) {
                 site.place_above(cells, 1, self.block);
             } else if let Some(short) = self.fallback
-                && blocks.is_attached(
+                && attachments.is_attached(
                     short,
-                    ground,
-                    cells.get(site.ground + 2 * COLUMN_CELLS).copied(),
+                    ground.into(),
+                    cells.get(site.above(2)).copied(),
                 )
             {
                 site.place_above(cells, 1, short);
             }
             return;
         }
-        let (min, max) = self.stack;
-        let height = if min == max {
-            min
-        } else {
-            min + (draw.hash(WorldSeed::VEGETATION_STACK)
-                % u64::from(max - min + 1)) as u8
-        };
         let mut below = ground;
-        for h in 1..=usize::from(height) {
-            let above =
-                cells.get(site.ground + (h + 1) * COLUMN_CELLS).copied();
+        for h in 1..=usize::from(self.height(draw)) {
+            let above = cells.get(site.above(h + 1)).copied();
             // Stop at the first blocked or unsupported level, even below the minimum.
-            if !blocks.is_attached(self.block, below, above)
+            if !attachments.is_attached(self.block, below.into(), above)
                 || !site.place_above(cells, h, self.block)
             {
                 break;
@@ -251,36 +208,8 @@ impl Plant {
     }
 }
 
-impl Surface {
-    /// Lift a local bed to the last contiguous fluid cell without crossing trunks or ice.
-    fn exposed_site(
-        &mut self,
-        index: usize,
-        cells: &[BlockId],
-        blocks: &PlantBlocks,
-    ) -> Option<SurfaceSite<'_>> {
-        let mut ground = SurfaceSite::new(self, index)?.ground;
-        if *cells.get(ground)? == BlockId::AIR {
-            return None;
-        }
-        while let Some(&above) = cells.get(ground + COLUMN_CELLS) {
-            if above == BlockId::AIR {
-                break;
-            }
-            // A fluid without a community can be rejected at the first submerged cell.
-            if !blocks.accepts_fluid(above) {
-                return None;
-            }
-            self.y += 1;
-            ground += COLUMN_CELLS;
-        }
-        // Recheck the world ceiling and base all placement offsets on the waterline.
-        SurfaceSite::new(self, index)
-    }
-}
-
 impl ColumnPass<'_> {
-    /// Match the first eligible community on the exposed ground or fluid surface.
+    /// Match the first eligible community on all ground that is still open.
     pub(crate) fn vegetate(
         &self,
         surfaces: &[Surface],
@@ -293,15 +222,17 @@ impl ColumnPass<'_> {
         }
         // Borrow plant rules in one reusable buffer instead of copying weight tables.
         let mut weights = Vec::new();
-        for (i, mut surface) in surfaces.iter().copied().enumerate() {
-            let Some(site) = surface.exposed_site(i, cells, &plants.blocks)
-            else {
+        for (i, surface) in surfaces.iter().enumerate() {
+            // Water, trunks and earlier plants need no draws of their own.
+            let site = SurfaceSite::new(surface, i);
+            let Some(site) = site.filter(|site| site.vacant(cells)) else {
                 continue;
             };
-            let surface = site.surface;
-            let ground = cells.get(site.ground).expect("exposed ground");
-            let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
-            let p = self.origin + IVec2::new(x.into(), z.into());
+            // Ground beyond the world's wall can lie above the whole buffer.
+            let Some(ground) = cells.get(site.ground) else {
+                continue;
+            };
+            let p = self.position(i);
             let draw = rules.seed.at(p.x.into(), surface.y.into(), p.y.into());
             // Rejected gates reuse this draw. A missed cover roll leaves bare
             // ground rather than retrying a broader community.
@@ -312,7 +243,7 @@ impl ColumnPass<'_> {
             }) && let Some(plant) =
                 community.choose_plant(p, surface, &draw, &mut weights)
             {
-                plant.place(&plants.blocks, &site, cells, &draw);
+                plant.place(&plants.attachments, &site, cells, &draw);
             }
         }
     }
@@ -325,8 +256,8 @@ mod tests {
     use super::*;
     use crate::{Generator, WorldGenConfig};
     use voxelith_core::{
-        BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, Content, WORLD_HEIGHT,
-        WorldBorder,
+        BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, Content, LocalIndex,
+        WORLD_HEIGHT, WorldBorder,
     };
 
     /// Resolve the configuration against the same IDs used to inspect generated cells.
@@ -590,84 +521,12 @@ mod tests {
         assert!(heights[1..].iter().all(|&n| n > 0), "{heights:?}");
     }
 
-    /// Ignore seawater at the bed unless a community actually uses its surface.
-    #[test]
-    fn unconfigured_fluids_skip_surface_scans() {
-        let bundled = Bundled::load();
-        let salt = bundled.registry.id("base:water-salt").unwrap();
-        let fresh = bundled.registry.id("base:water-fresh").unwrap();
-        let bed = bundled.registry.id("base:mud").unwrap();
-        let mut cells = vec![salt; 32 * COLUMN_CELLS];
-        cells[0] = bed;
-        let ocean = Plot::new(
-            "saltwater",
-            serde_json::json!([
-                {"name":"sea","ground":["base:water-salt"],"cover":{"rain":[[0,1]]},
-                 "plants":[{"block":"base:lily-pad","weight":1}]}
-            ]),
-        );
-        let mut site = ocean.surface;
-        assert!(
-            site.exposed_site(0, &cells, &bundled.config.vegetation.blocks)
-                .is_none()
-        );
-        assert_eq!(site.y, 0);
-        let configured = &ocean.world.rules().vegetation.blocks;
-        assert_eq!(
-            site.exposed_site(0, &cells, configured).unwrap().surface.y,
-            31
-        );
-        cells[COLUMN_CELLS] = fresh;
-        let mut site = ocean.surface;
-        assert!(site.exposed_site(0, &cells, configured).is_none());
-    }
-
-    /// Start at the lowered bed, stop at real water and preserve obstacles above a pool.
-    #[test]
-    fn pond_pads_sit_on_water() {
-        let mut plot = Plot::new(
-            "pond",
-            serde_json::json!([
-                {"name":"pond","ground":["base:water-fresh","base:water-salt","base:mud"],
-                 "cover":{"rain":[[0,1]]},"plants":[{"block":"base:lily-pad","weight":1}]}
-            ]),
-        );
-        let [mud, water, salt, pad, log] = [
-            "base:mud",
-            "base:water-fresh",
-            "base:water-salt",
-            "base:lily-pad",
-            "base:log-mangrove",
-        ]
-        .map(|s| plot.registry.id(s).unwrap());
-        for depth in [1, 2, 7] {
-            plot.surface.pool_depth = if depth <= 2 { depth as u8 } else { 0 };
-            let mut cells = vec![BlockId::AIR; (depth + 3) * COLUMN_CELLS];
-            cells[..COLUMN_CELLS].fill(mud);
-            for h in 1..=depth {
-                let start = h * COLUMN_CELLS;
-                cells[start..start + 3].copy_from_slice(&[water, water, salt]);
-            }
-            let air = (depth + 1) * COLUMN_CELLS;
-            cells[air + 1] = log;
-            let mut expected = cells.clone();
-            expected[air] = pad;
-            plot.decorate(&mut cells);
-            assert!(
-                cells == expected,
-                "incorrect pad or damaged support at depth {depth}"
-            );
-        }
-    }
-
     /// Never create a floating pair, fallback, hanging plant or unsupported second block.
     #[test]
     fn unsupported_plants_are_skipped() {
         let plot = Plot::new(
             "attachments",
             serde_json::json!([
-                {"name":"pair","ground":["base:water-fresh"],"cover":{"rain":[[0,1]]},
-                 "plants":[{"block":"base:reed-lower","fallback":"base:grass-short","weight":1}]},
                 {"name":"hanging","ground":["base:peat"],"cover":{"rain":[[0,1]]},
                  "plants":[{"block":"base:vine","weight":1}]},
                 {"name":"fallback","ground":["base:podzol"],"cover":{"rain":[[0,1]]},
@@ -676,8 +535,7 @@ mod tests {
                  "plants":[{"block":"base:grass-short","weight":1,"stack":[2,2]}]}
             ]),
         );
-        let [water, peat, mud, rock, grass, vine, podzol] = [
-            "base:water-fresh",
+        let [peat, mud, rock, grass, vine, podzol] = [
             "base:peat",
             "base:mud",
             "base:granite",
@@ -687,14 +545,13 @@ mod tests {
         ]
         .map(|s| plot.registry.id(s).unwrap());
         let mut cells = vec![BlockId::AIR; 4 * COLUMN_CELLS];
-        cells[..6].copy_from_slice(&[water, water, peat, peat, mud, podzol]);
+        cells[..4].copy_from_slice(&[peat, peat, mud, podzol]);
         cells[2 * COLUMN_CELLS + 1] = rock;
-        cells[2 * COLUMN_CELLS + 3] = rock;
         // This obstruction blocks the reed and cannot anchor its fallback vine.
-        cells[2 * COLUMN_CELLS + 5] = grass;
+        cells[2 * COLUMN_CELLS + 3] = grass;
         let mut expected = cells.clone();
-        expected[COLUMN_CELLS + 3] = vine;
-        expected[COLUMN_CELLS + 4] = grass;
+        expected[COLUMN_CELLS + 1] = vine;
+        expected[COLUMN_CELLS + 2] = grass;
         plot.decorate(&mut cells);
         assert!(
             cells == expected,
@@ -915,11 +772,11 @@ mod tests {
                 for z in -SIDE..0 {
                     for x in -SIDE..0 {
                         let p = IVec2::new(x, z) * CHUNK_SIZE;
-                        covered += i32::from(patch.covers(p));
+                        covered += i32::from(patch.noise.covers(p));
                     }
                 }
                 let ratio = f64::from(covered) / f64::from(SIDE.pow(2));
-                let cover = patch.flower.cover;
+                let cover = patch.flower.patch.cover;
                 let code = &bundled
                     .registry
                     .def(patch.flower.plant.block)
@@ -957,12 +814,12 @@ mod tests {
                 let before = reference.generate_column(p);
                 let after = decorated.generate_column(p);
                 for (old, new) in before.iter().zip(&after) {
-                    if old == new {
+                    assert_eq!(old.inner, new.inner, "changed water in {p}");
+                    if old.storage == new.storage {
                         continue;
                     }
-                    for (&a, &b) in
-                        old.to_cells().iter().zip(new.to_cells().iter())
-                    {
+                    let [old, new] = [old, new].map(|c| c.storage.to_cells());
+                    for (&a, &b) in old.iter().zip(new.iter()) {
                         if earlier.contains(&a) {
                             scatter += 1;
                         }
@@ -992,57 +849,30 @@ mod tests {
         );
     }
 
-    /// A disabled pass and constant gates need no calibration buffer or noise lookup.
+    /// A disabled flower keeps its place, so that later ones keep their channels.
     #[test]
-    fn inactive_and_constant_patches_skip_sampling() {
-        let mut bundled = Bundled::load();
-        let original = bundled.grassland().flowers[0].clone();
-        bundled.config.vegetation.communities = Box::default();
-        assert!(bundled.world(7).rules().vegetation.communities.is_empty());
-        let mut samples = Vec::new();
-        for (density, cover, expected) in
-            [(0., 0.5, false), (1., 0., false), (1., 1., true)]
-        {
-            let mut flower = original.clone();
-            flower.density = density;
-            flower.cover = cover;
-            let mut patch =
-                FlowerPatch::new(flower, WorldSeed(7), 0, &mut samples);
-            assert_eq!(samples.capacity(), 0);
-            assert!(patch.threshold.is_infinite());
-            // Poison the divisor after validation to catch accidental noise calls.
-            patch.flower.patch = f64::NAN;
-            assert_eq!(patch.covers(IVec2::ONE), expected);
-        }
-    }
-
-    /// Reuse the sample allocation and keep later fields stable across inactive entries.
-    #[test]
-    fn flower_calibration_reuses_one_buffer_in_pack_order() {
+    fn inactive_flowers_keep_later_channels() {
         let mut bundled = Bundled::load();
         let flowers = &mut bundled.grassland().flowers;
-        let mut samples = Vec::new();
-        let seed = WorldSeed(7);
-        let first = FlowerPatch::new(flowers[0].clone(), seed, 0, &mut samples);
-        assert!(first.threshold.is_finite());
-        assert_eq!(samples.len(), 65_536);
-        let allocation = samples.as_ptr();
-        let second =
-            FlowerPatch::new(flowers[1].clone(), seed, 1, &mut samples);
-        assert_eq!(samples.as_ptr(), allocation);
-        assert_eq!(samples.len(), 65_536);
         flowers[0].density = 0.;
+        let second = FlowerPatch::new(flowers[1].clone(), WorldSeed(7), 1);
         let world = bundled.world(7);
-        let seeded =
-            &world.rules().vegetation.communities.last().unwrap().flowers;
-        assert_eq!(seeded[1].threshold.to_bits(), second.threshold.to_bits());
+        let seeded = world.rules().vegetation.communities.last().unwrap();
+        for x in -512..512 {
+            let p = IVec2::new(x, 3 * x);
+            assert_eq!(
+                seeded.flowers[1].noise.covers(p),
+                second.noise.covers(p),
+                "{p}"
+            );
+        }
     }
 
     /// The final two cells can hold a pair, while one free cell only permits a fallback.
     #[test]
     fn paired_plants_respect_the_world_ceiling() {
         let bundled = Bundled::load();
-        let blocks = &bundled.config.vegetation.blocks;
+        let blocks = &bundled.config.vegetation.attachments;
         let rules = bundled.config.vegetation.communities.last().unwrap();
         let draw = WorldSeed(7).at(0, 0, 0);
         let grass = rules
@@ -1087,7 +917,7 @@ mod tests {
     #[test]
     fn blocked_pairs_use_their_own_fallback() {
         let bundled = Bundled::load();
-        let blocks = &bundled.config.vegetation.blocks;
+        let blocks = &bundled.config.vegetation.attachments;
         let registry = &bundled.registry;
         let world = bundled.world(1);
         let pass = ColumnPass::new(&world, IVec2::ZERO);

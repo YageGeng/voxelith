@@ -227,16 +227,11 @@ impl Harness {
     /// Set a known starting cell without registering a player edit or dirtying the chunk.
     ///
     /// Use `ChunkMap::set_block` once the simulation tracks the cell.
-    pub fn stamp(&mut self, pos: BlockPos, block: BlockId) {
-        self.stamp_cell(pos, block.into());
-    }
-
-    /// Seed both the block and its buried plant without a simulated player edit.
-    pub fn stamp_cell(&mut self, pos: BlockPos, cell: CellState) {
+    pub fn stamp(&mut self, pos: BlockPos, cell: impl Into<CellState>) {
         let mut chunks = self.server.world_mut().resource_mut::<ChunkMap>();
         let chunk = chunks.0.get_mut(&pos.chunk()).expect("loaded chunk");
         assert!(!chunk.fires.contains_key(&pos.local()), "burning {pos:?}");
-        chunk.set_cell_environment(pos.local(), cell);
+        chunk.set_environment(pos.local(), cell);
     }
 
     /// Resolve a test client by name so entity ordering never picks another owner.

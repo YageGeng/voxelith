@@ -7,9 +7,8 @@ use glam::IVec2;
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
 use voxelith_core::{
-    BlockId, BlockRegistry, BlockShape, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
-    CellState, ChunkStorage, ContentError, LocalIndex, RenderLayer,
-    WORLD_HEIGHT,
+    BlockId, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, CellState,
+    ChunkStorage, ContentError, LocalIndex, RenderLayer, WORLD_HEIGHT,
 };
 
 use crate::{Generator, LruCache, RegionPos, WorldSeed};
@@ -18,11 +17,11 @@ use series::CornerSeries;
 /// What a block means for falling snow and for a lake below it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SnowRole {
-    /// Air and floating plants cover neither the ground nor a lake.
+    /// Air and plants cover neither the ground nor a lake.
     Open,
     /// The full top of the block carries snow.
     Support,
-    /// Leaves keep snow off the ground, but their twigs carry none themselves.
+    /// Leaves and water keep snow off the ground without carrying any themselves.
     Shelter,
     /// Snow falls past everything else, which still covers a lake.
     Other,
@@ -39,6 +38,8 @@ pub struct EnvironmentBlocks {
     roles: Box<[SnowRole]>,
     // The hourly scan resolves plant eligibility by ID without visiting definitions.
     buriable: Box<[bool]>,
+    // What the ice of a lake can surround, resolved by ID for the same scan.
+    freezes: Box<[bool]>,
 }
 
 impl EnvironmentBlocks {
@@ -68,17 +69,15 @@ impl EnvironmentBlocks {
         let roles = registry
             .iter()
             .map(|(id, def)| {
-                let floating = matches!(
-                    def.shape,
-                    BlockShape::Plant { floating: true, .. }
-                );
-                if id == BlockId::AIR || floating {
+                if id == BlockId::AIR || def.shape.is_plant() {
                     SnowRole::Open
                 } else if snow.contains(&id) || !def.shape.is_full() {
                     SnowRole::Other
                 } else {
                     match def.render {
-                        RenderLayer::Foliage => SnowRole::Shelter,
+                        RenderLayer::Foliage | RenderLayer::Fluid => {
+                            SnowRole::Shelter
+                        },
                         RenderLayer::Opaque => SnowRole::Support,
                         // Glass must be solid to support snow.
                         RenderLayer::Translucent if def.solid => {
@@ -95,6 +94,17 @@ impl EnvironmentBlocks {
             .ice(layers.lake_ice)
             .roles(roles)
             .buriable(registry.iter().map(|(_, def)| def.buriable()).collect())
+            .freezes(
+                registry
+                    .iter()
+                    .map(|(id, _)| {
+                        registry.encloses(CellState {
+                            block: layers.lake_ice,
+                            inner: Some(id),
+                        })
+                    })
+                    .collect(),
+            )
             .build())
     }
 
@@ -116,21 +126,36 @@ impl EnvironmentBlocks {
         id != BlockId::AIR && self.snow.contains(&id)
     }
 
+    /// Freeze or thaw the surface of a lake around whatever stands in it.
+    ///
+    /// Returns nothing for other blocks. Water that holds a slab or a chest stays open.
+    pub fn lake_cell(&self, old: CellState, frozen: bool) -> Option<CellState> {
+        if old.block != self.water && old.block != self.ice {
+            return None;
+        }
+        let frozen = frozen
+            && old.inner.is_none_or(|id| {
+                self.freezes.get(usize::from(id.0)) == Some(&true)
+            });
+        let block = if frozen { self.ice } else { self.water };
+        Some(CellState { block, ..old })
+    }
+
     /// Apply a snow depth to an eligible cell, restoring its plant at thaw.
     pub fn snow_cell(&self, old: CellState, depth: u8) -> Option<CellState> {
-        // Only the first layer moves a visible plant into the buried table.
-        let buried = if self.buriable(old.block) {
+        // Only the first layer moves a visible plant below the snow.
+        let inner = if self.buriable(old.block) {
             Some(old.block)
         } else if old.block == BlockId::AIR || self.is_snow_layer(old.block) {
-            old.buried
+            old.inner
         } else {
             return None;
         };
         Some(match depth {
-            0 => buried.unwrap_or(BlockId::AIR).into(),
+            0 => inner.unwrap_or(BlockId::AIR).into(),
             _ => CellState {
                 block: *self.snow.get(usize::from(depth))?,
-                buried,
+                inner,
             },
         })
     }
@@ -287,7 +312,6 @@ impl ColumnSurface {
             support.iter_mut().zip(lake.iter_mut()).enumerate()
         {
             let mut air_above = true;
-            let mut seen_lake = false;
             // The highest surface settles where snow lies, even if it carries none.
             let mut settled = false;
             'layers: for (layer, storage) in
@@ -310,14 +334,14 @@ impl ColumnSurface {
                         continue;
                     }
                     let y = layer as i32 * CHUNK_SIZE + dy;
-                    // Seasonal ice must remain visible to the thaw scan. Permanent
-                    // ice instead shields the fresh water immediately below it.
                     if is_lake(&id) {
-                        if !seen_lake && (air_above || id == blocks.ice) {
-                            *water = Some(y);
-                        }
-                        seen_lake = true;
-                    } else if !settled {
+                        // Seasonal ice must remain visible to the thaw scan. Permanent
+                        // ice instead shields the fresh water immediately below it.
+                        *water = (air_above || id == blocks.ice).then_some(y);
+                        // No snow lies on the bed, and only the highest lake freezes.
+                        break 'layers;
+                    }
+                    if !settled {
                         let role = blocks.role(id);
                         *ground = (role == SnowRole::Support).then_some(y);
                         settled = matches!(
@@ -325,7 +349,7 @@ impl ColumnSurface {
                             SnowRole::Support | SnowRole::Shelter
                         );
                     }
-                    if settled && (seen_lake || layer < lowest_lake) {
+                    if settled && layer < lowest_lake {
                         break 'layers;
                     }
                     air_above = false;
@@ -419,6 +443,7 @@ mod tests {
                     SnowRole::Support,
                 ]))
                 .buriable(Box::new([false; 5]))
+                .freezes(Box::new([false; 5]))
                 .build();
             let mut layers: [_; CHUNK_LAYERS as usize] =
                 std::array::from_fn(|_| ChunkStorage::Uniform(BlockId::AIR));
@@ -442,7 +467,7 @@ mod tests {
         let surface =
             ColumnSurface::from_column(&pond.layers.each_ref(), &pond.blocks);
         assert_eq!(surface.lake[0], Some(CHUNK_SIZE - 1));
-        assert_eq!(surface.support[0], Some(CHUNK_SIZE - 2));
+        assert_eq!(surface.support[0], None);
         assert_eq!(surface.lake[1], None);
         assert_eq!(surface.support[1], Some(CHUNK_SIZE));
         assert_eq!(surface.lake[2], Some(CHUNK_SIZE - 1));
@@ -507,11 +532,11 @@ mod tests {
         let plant = registry.id("base:grass-double-lower").unwrap();
         let thin = CellState {
             block: blocks.snow[1],
-            buried: Some(plant),
+            inner: Some(plant),
         };
         let deep = CellState {
             block: blocks.snow[8],
-            buried: Some(plant),
+            inner: Some(plant),
         };
         // An unchanged season must leave the visible plant or bare air intact.
         let air = BlockId::AIR.into();
@@ -547,6 +572,24 @@ mod tests {
         assert_eq!((blocks.water, blocks.ice), (water, ice));
         assert_eq!(blocks.snow[1..], snow);
         assert!(blocks.role(leaves) == SnowRole::Shelter);
+        // A reed standing in a lake leaves the water around it open to the frost.
+        let reed = registry.id("base:reed-upper").unwrap();
+        assert!(blocks.role(reed) == SnowRole::Open);
+        for (code, freezes) in [
+            ("base:slab-planks", false),
+            ("base:chest", false),
+            ("base:loose-stones", true),
+            ("base:reed-lower", true),
+        ] {
+            let open = CellState {
+                block: water,
+                inner: registry.id(code),
+            };
+            let winter = blocks.lake_cell(open, true).unwrap();
+            assert_eq!(winter.block == ice, freezes, "{code}");
+            assert_eq!(blocks.lake_cell(winter, false), Some(open));
+        }
+        assert_eq!(blocks.lake_cell(leaves.into(), true), None);
         // Only a supported plant or its lower half can share a snow cell.
         for (code, eligible) in [
             ("base:grass-tall", true),

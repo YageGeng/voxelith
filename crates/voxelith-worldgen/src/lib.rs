@@ -1,5 +1,7 @@
 //! Deterministic terrain generation independent of the rendering engine.
 
+// Lakes take their plants before the land around them.
+mod aquatic;
 mod cache;
 mod climate;
 mod column;
@@ -18,11 +20,12 @@ mod vegetation;
 
 use std::sync::{Arc, OnceLock};
 
+use aquatic::AquaticPatch;
 use cache::LruCache;
 use column::{ColumnPass, ColumnSites, ColumnTerrain, PoolFields};
 use config::{
-    BlockLayers, GenDirection, Growth, Landform, LayerBlock, LayerGate,
-    RockGroup, RockStrata, Stratum, TreeSpecies, Trees, Vegetation,
+    BlockLayers, GenDirection, Growth, LakeBed, Landform, LayerBlock,
+    LayerGate, RockGroup, RockStrata, Stratum, TreeSpecies, Trees, Vegetation,
 };
 pub use config::{WorldGenConfig, WorldGenError};
 // Both surface extraction and server edits use the negotiated environment IDs.
@@ -32,15 +35,15 @@ pub use environment::{
 use glam::{DVec3, IVec2, IVec3};
 use growth::Tree;
 use region::{RegionFields, RegionMaps, RegionPos};
-use seed::{Field2, Field3, WorldSeed};
+use seed::{Field2, Field3, NoisePatch, WorldSeed};
 use trees::TreeRoot;
 use typed_builder::TypedBuilder;
 use vegetation::FlowerPatch;
 // Shared climate types are exposed by their owning crate.
 use voxelith_climate::ClimateGrid;
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, ChunkStorage,
-    LocalIndex, WorldBorder,
+    BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, ChunkCells,
+    ChunkStorage, LocalIndex, WorldBorder,
 };
 
 /// Own the seed-specific fields and share immutable maps across concurrent queries.
@@ -68,9 +71,10 @@ struct ColumnRules {
     #[builder(default)]
     pools: Option<PoolFields>,
     layers: BlockLayers,
+    lakebed: LakeBed<NoisePatch>,
     trees: Trees,
-    // Each flower retains its field and calibrated threshold for every column.
-    vegetation: Vegetation<FlowerPatch>,
+    // Each plant retains its fields and calibrated thresholds for every column.
+    vegetation: Vegetation<FlowerPatch, AquaticPatch>,
     density: [Field3; Landform::OCTAVES],
     strata: RockStrata<(Stratum, Field2)>,
 }
@@ -99,6 +103,7 @@ impl Generator {
             .pools(PoolFields::new(seed, &config.landforms))
             .landforms(config.landforms)
             .layers(config.layers)
+            .lakebed(config.lakebed.seeded(seed))
             .trees(config.trees)
             .vegetation(config.vegetation.seeded(seed))
             .build();
@@ -182,12 +187,12 @@ impl Generator {
     pub fn generate_column(
         &self,
         column: IVec2,
-    ) -> [ChunkStorage; CHUNK_LAYERS as usize] {
+    ) -> [ChunkCells; CHUNK_LAYERS as usize] {
         // Reject remote requests before scaling possibly extreme chunk coordinates.
         let range = self.rules.border.chunk_range();
         if !range.contains(&column.x) || !range.contains(&column.y) {
             return std::array::from_fn(|_| {
-                ChunkStorage::Uniform(BlockId::AIR)
+                ChunkStorage::Uniform(BlockId::AIR).into()
             });
         }
         ColumnPass::new(self, column).chunks()
@@ -260,7 +265,7 @@ mod tests {
         }
     }
 
-    struct Column([ChunkStorage; voxelith_core::CHUNK_LAYERS as usize]);
+    struct Column([ChunkCells; CHUNK_LAYERS as usize]);
 
     impl Column {
         /// Read by local horizontal coordinates and absolute elevation.

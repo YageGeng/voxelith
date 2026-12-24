@@ -12,8 +12,8 @@ use glam::IVec2;
 use image::{Rgb, RgbImage};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, ChunkStorage, Content,
-    LocalIndex,
+    BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, ChunkCells, ChunkStorage,
+    Content, LocalIndex,
 };
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
@@ -131,13 +131,13 @@ impl<'a> Palette<'a> {
     /// Look through all logs and canopies. Only the generator can identify a tree origin.
     fn sample(
         &self,
-        chunks: &[ChunkStorage],
+        chunks: &[ChunkCells],
         x: u8,
         z: u8,
         root: Option<BlockId>,
     ) -> Pixel {
         for (layer, chunk) in chunks.iter().enumerate().rev() {
-            if matches!(chunk, ChunkStorage::Uniform(BlockId::AIR)) {
+            if matches!(*chunk.storage, ChunkStorage::Uniform(BlockId::AIR)) {
                 continue;
             }
             for y in (0..CHUNK_SIZE as u8).rev() {
@@ -372,7 +372,7 @@ mod tests {
                 LocalIndex::new(0, 1, 0),
                 registry.id(cover).expect("cover"),
             );
-            let pixel = palette.sample(&[chunk], 0, 0, None);
+            let pixel = palette.sample(&[chunk.into()], 0, 0, None);
             assert_eq!(pixel.block, bed, "{cover} on {ground}");
             assert_eq!(pixel.height, 0);
         }
@@ -427,14 +427,10 @@ mod tests {
             registry.id("base:soil-low-grass").expect("soil"),
         );
         chunk.set(LocalIndex::new(0, 3, 0), log);
-        assert_eq!(
-            palette
-                .sample(std::slice::from_ref(&chunk), 0, 0, None)
-                .root,
-            None
-        );
+        let pixel = palette.sample(&[chunk.clone().into()], 0, 0, None);
+        assert_eq!(pixel.root, None);
         chunk.set(LocalIndex::new(0, 1, 0), log);
-        assert_eq!(palette.sample(&[chunk], 0, 0, None).root, None);
+        assert_eq!(palette.sample(&[chunk.into()], 0, 0, None).root, None);
     }
 
     /// Match the key to the logs at a vertical seam, excluding unsampled trees.
@@ -453,7 +449,7 @@ mod tests {
                 registry.id(log).expect("log"),
             );
         }
-        let column = [ChunkStorage::Uniform(bed), canopy];
+        let column = [Chunk::uniform(bed), canopy.into()];
         // Mark only the roots belonging to these two sample coordinates.
         let pixels = [0, 1, 2].map(|x| {
             let origin =

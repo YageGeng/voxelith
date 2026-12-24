@@ -29,11 +29,11 @@ impl FogRange {
         colors.fog.lerp(colors.sky, weight)
     }
 
-    /// Keep a quarter of the base range until the eyes adapt past that threshold.
+    /// See a little farther as the eyes adapt, but never to the other shore.
     fn underwater(vision: f32) -> Self {
         Self {
             start: -8.,
-            end: 96. * vision.max(0.25),
+            end: 20. + 36. * vision,
         }
     }
 }
@@ -59,6 +59,10 @@ pub(crate) struct SkyEye {
 }
 
 impl SkyEye {
+    /// The fog of cold and of warm water, both dull enough to keep plants green.
+    const WATER: [Vec3; 2] =
+        [Vec3::new(86., 122., 124.), Vec3::new(98., 140., 124.)];
+
     /// Adapt quickly for 100 ticks and slowly for the remaining 500 at 20 ticks per second.
     fn vision(&self) -> f32 {
         let quick = (self.seconds / 5.).clamp(0., 1.);
@@ -66,13 +70,12 @@ impl SkyEye {
         0.6 * quick + (1. - 0.6) * slow
     }
 
-    /// Brighten toward the normalized water tint before applying open-sky lighting.
+    /// Brighten toward the full water tint before applying open-sky lighting.
     fn color(temperature: f32, lightmap: &Lightmap, vision: f32) -> Vec3 {
-        let warm = ((temperature - 20.) / 10.).clamp(0., 1.);
-        let tint = Vec3::new(5., 5., 51.).lerp(Vec3::new(4., 31., 51.), warm);
+        let [cold, warm] = Self::WATER;
+        let tint = cold.lerp(warm, ((temperature - 5.) / 20.).clamp(0., 1.));
         // Underwater adaptation follows sky alone, independent of fire flicker.
-        (tint / 255.).lerp(tint / tint.max_element(), vision)
-            * lightmap.open_sky()
+        tint / 255. * (0.45 + 0.55 * vision) * lightmap.open_sky()
     }
 
     /// Resolve the fluid boundary once before any layer chooses its visibility or color.
@@ -118,13 +121,13 @@ impl SkyEye {
     ) -> (Vec3, FogRange) {
         let SkyView { climate, sky, eye } = view;
         let (color, range) = if eye.underwater {
-            let vision = eye.vision();
+            // Whole steps keep the shared buffer unchanged for most frames.
+            let vision = SkyState::quantize(eye.vision());
             let mean = climate
                 .annual_temperature(BlockPos(eye.cell))
                 .unwrap_or(20.);
             (
-                // Quantize color uploads while preserving continuous visibility distance.
-                Self::color(mean, &lightmap, SkyState::quantize(vision)),
+                Self::color(mean, &lightmap, vision),
                 FogRange::underwater(vision),
             )
         } else {
@@ -347,12 +350,13 @@ mod tests {
     fn underwater_fog_ramps() {
         let mut view = Harness::view();
         for (y, dt, expected) in [
-            (1.8, 0, (-8., 24.)),
-            (1.8, 5, (-8., 57.6)),
-            (1.8, 25, (-8., 96.)),
+            (1.8, 0, (-8., 20.)),
+            // Five seconds give a vision of 0.6, which rounds to 154/256.
+            (1.8, 5, (-8., 41.65625)),
+            (1.8, 25, (-8., 56.)),
             (1.9, 1, (172.8, 192.)),
             // A second dive after one second in air retains twenty seconds of adaptation.
-            (1.8, 0, (-8., 80.64)),
+            (1.8, 0, (-8., 50.234375)),
             (1.9, 2, (172.8, 192.)),
         ] {
             let FogFalloff::Linear { start, end } = view.frame(y, dt).falloff
@@ -366,7 +370,7 @@ mod tests {
         );
     }
 
-    /// Apply the same vision curve to color without the minimum imposed on range.
+    /// Apply the same vision curve to the color as to the range.
     #[test]
     fn underwater_fog_brightens_with_water_vision() {
         let mut view = Harness::view();
@@ -374,14 +378,13 @@ mod tests {
             .world_mut()
             .resource_mut::<SkyState>()
             .refresh(SunPosition { elevation: 1. }, 0.);
-        for (dt, rgb) in [
-            (0, Vec3::new(5., 5., 51.)),
-            // Five seconds gives 0.6 vision, rounded to 154/256 for color only.
-            (5, Vec3::new(5., 5., 51.) * (1. + 4. * 154. / 256.)),
-            (25, Vec3::new(25., 25., 255.)),
-        ] {
+        // The cell has no climate of its own, so it takes a mild 20 °C.
+        let [cold, warm] = SkyEye::WATER;
+        let mild = cold.lerp(warm, 0.75) / 255.;
+        for (dt, share) in [(0, 0.45), (5, 0.45 + 0.55 * 154. / 256.), (25, 1.)]
+        {
             let actual = view.frame(1.8, dt).color.to_srgba().to_vec3();
-            assert!(actual.abs_diff_eq(rgb / 255., 1e-6));
+            assert!(actual.abs_diff_eq(mild * share, 1e-6));
         }
     }
 
@@ -398,21 +401,18 @@ mod tests {
             );
             view.frame(1.8, 0).color.to_srgba().to_vec3()
         });
-        assert_eq!(day, Vec3::new(5., 5., 51.) / 255.);
-        // The warm endpoint and linear midpoint must use the same daylight scale.
+        // Both endpoints and the midpoint must use the same daylight scale.
         let noon = Lightmap(Lightmap::sample(1., 0., 0.));
-        let warm = Vec3::new(4., 31., 51.) / 255.;
-        assert_eq!(SkyEye::color(30., &noon, 0.), warm);
-        assert!(
-            SkyEye::color(25., &noon, 0.)
-                .abs_diff_eq(day.lerp(warm, 0.5), 1e-6)
-        );
+        let [cold, mild, warm] =
+            [5., 15., 25.].map(|mean| SkyEye::color(mean, &noon, 1.));
+        assert_eq!([cold * 255., warm * 255.], SkyEye::WATER);
+        assert!(mild.abs_diff_eq(cold.lerp(warm, 0.5), 1e-6));
         assert!(night.cmplt(day).all());
         let ratio = Lightmap::sample(0., 0., 0.)[Lightmap::OPEN_SKY]
             / Lightmap::sample(1., 0., 0.)[Lightmap::OPEN_SKY];
         assert!((night / day).abs_diff_eq(ratio.truncate(), 1e-6));
         // Full adaptation must not normalize away the night lighting.
         let adapted = view.frame(1.8, 30).color.to_srgba().to_vec3();
-        assert!(adapted.abs_diff_eq(night * 5., 1e-6));
+        assert!(adapted.abs_diff_eq(night / 0.45, 1e-6));
     }
 }

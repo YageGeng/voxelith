@@ -9,8 +9,8 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, GameTime};
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, CellState,
-    Chunk, ChunkPos, Content, ContentError, LocalIndex, WORLD_HEIGHT,
+    BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, CellState, Chunk,
+    ChunkPos, Content, ContentError, LocalIndex, WORLD_HEIGHT,
 };
 use voxelith_protocol::{BlockBatch, TerrainEvent};
 use voxelith_worldgen::{
@@ -33,7 +33,7 @@ pub(crate) struct Simulation {
     pub bush: BlueberryBush,
 }
 
-/// Compare both visible and buried state before publishing a worker's change.
+/// Compare the complete cell before publishing a worker's change.
 pub(crate) struct CellChange {
     pub index: LocalIndex,
     pub expected: CellState,
@@ -93,9 +93,8 @@ impl Simulation {
         time: GameTime,
     ) -> ColumnUpdate {
         let blocks = &self.model.blocks;
-        // The shared scan recognizes floating plants directly in the borrowed layers.
         let surface = ColumnSurface::from_column(
-            &layers.map(|c| c.storage.as_ref()),
+            &layers.map(|c| c.cells.storage.as_ref()),
             blocks,
         );
         let potentials = self.model.column(column, &surface, time);
@@ -114,6 +113,7 @@ impl Simulation {
                     (y % CHUNK_SIZE).cast_unsigned() as u8,
                 );
                 let chunk = layers[layer];
+                let old = chunk.cell(index);
                 // Ignore expired history before deciding the first visible block.
                 let offsets = chunk
                     .env_offsets
@@ -123,31 +123,18 @@ impl Simulation {
                     .unwrap_or_default();
                 // Offsets above the current potential also yield zero layers or
                 // liquid water. Clamp the stored values only on successful apply.
-                let (expected, new) = if snow {
-                    let old = chunk.cell(index);
-                    // The negotiated palette owns burial and thaw eligibility.
+                // The negotiated palette owns burial, freezing and thaw.
+                let new = if snow {
                     let depth = potentials.snow_layers(cell, offsets.snow);
-                    let Some(new) = blocks.snow_cell(old, depth) else {
-                        continue;
-                    };
-                    (old, new)
+                    blocks.snow_cell(old, depth)
                 } else {
-                    // Lake changes never carry a buried plant.
-                    let old = chunk.get(index);
-                    if old != blocks.water && old != blocks.ice {
-                        continue;
-                    }
-                    let new = if potentials.frozen(cell, offsets.ice) {
-                        blocks.ice
-                    } else {
-                        blocks.water
-                    };
-                    (CellState::from(old), CellState::from(new))
+                    let frozen = potentials.frozen(cell, offsets.ice);
+                    blocks.lake_cell(old, frozen)
                 };
-                if new != expected {
+                if let Some(new) = new.filter(|&new| new != old) {
                     changes[layer].push(CellChange {
                         index,
-                        expected,
+                        expected: old,
                         new,
                     });
                 }
@@ -197,9 +184,9 @@ impl ColumnUpdate {
         }
         let mut applied = Vec::new();
         for change in &self.changes[layer] {
-            // A same-block edit can remove a buried plant while the job runs.
+            // A same-block edit can remove an inner block while the job runs.
             if chunk.cell(change.index) == change.expected {
-                chunk.set_cell_environment(change.index, change.new);
+                chunk.set_environment(change.index, change.new);
                 applied.push((change.index, change.new));
             }
         }
@@ -270,18 +257,18 @@ impl Environment {
         self.cache.retain(|&column, _| chunks.has_layer(column));
     }
 
-    /// Record a removal against the last visible potential and return the exposed material.
+    /// Record a removal against the last visible potential and return what it exposes.
     pub fn break_block(
         &self,
         pos: BlockPos,
         chunk: &mut Chunk,
-        current: BlockId,
         year: u32,
-    ) -> BlockId {
+    ) -> CellState {
         let blocks = &self.simulation.model.blocks;
-        let ice = current == blocks.ice;
         let index = pos.local();
-        let snow = blocks.is_snow_layer(current);
+        let old = chunk.cell(index);
+        let ice = old.block == blocks.ice;
+        let snow = blocks.is_snow_layer(old.block);
         if (ice || snow)
             && let Some(env) = self.cache.get(&pos.chunk().0.xz())
         {
@@ -308,14 +295,15 @@ impl Environment {
                 }
             }
         }
-        if ice {
-            blocks.water
+        // Mining an overlay is an early thaw, which spares whatever is inside.
+        let thawed = if ice {
+            blocks.lake_cell(old, false)
         } else if snow {
-            // Revealing the plant also clears its entry in the buried plant table.
-            chunk.buried.get(&index).copied().unwrap_or(BlockId::AIR)
+            blocks.snow_cell(old, 0)
         } else {
-            BlockId::AIR
-        }
+            None
+        };
+        thawed.unwrap_or_else(|| old.vacated().into())
     }
 
     /// Recompute a running snapshot if an edit changed support or exposure elsewhere.
@@ -353,9 +341,7 @@ impl Environment {
             // Leave out drops, fires and chests, which the scan never reads.
             let snapshot = layers.map(|chunk| {
                 Chunk::builder()
-                    .storage(Arc::clone(&chunk.storage))
-                    // Thaw and depth changes need this snapshot's buried plants.
-                    .buried(Arc::clone(&chunk.buried))
+                    .cells(chunk.cells.clone())
                     .env_offsets(Arc::clone(&chunk.env_offsets))
                     .harvested(chunk.harvested.clone())
                     .build()
@@ -420,8 +406,8 @@ impl Environment {
 mod tests {
     use super::*;
     use std::path::Path;
-    use voxelith_core::BlockRegistry;
     use voxelith_core::WorldBorder;
+    use voxelith_core::{BlockId, BlockRegistry};
     use voxelith_worldgen::WorldGenConfig;
 
     /// Keep the worker and the editable column separate to control race ordering.
@@ -536,14 +522,15 @@ mod tests {
         let pos = ChunkPos::column_layers(column).nth(5).unwrap().block(index);
         let id = h.env.simulation.model.blocks.snow[1];
         let chunk = &mut h.layers[5];
-        h.env.break_block(pos, chunk, id, 2);
-        h.env.break_block(pos, chunk, id, 3);
+        chunk.set_environment(index, id);
+        h.env.break_block(pos, chunk, 2);
+        h.env.break_block(pos, chunk, 3);
         assert_eq!(chunk.env_offsets[&index].year, 2);
         Arc::make_mut(&mut chunk.env_offsets)
             .get_mut(&index)
             .unwrap()
             .snow = 0.5;
-        h.env.break_block(pos, chunk, id, 3);
+        h.env.break_block(pos, chunk, 3);
         assert_eq!(chunk.env_offsets[&index].year, 3);
     }
 
@@ -673,11 +660,11 @@ mod tests {
         // Mining an upper half removes only the buried plant below.
         let buried = LocalIndex(4);
         let snow = worker.model.blocks.snow[1];
-        h.layers[5].set_cell_environment(
+        h.layers[5].set_environment(
             buried,
             CellState {
                 block: snow,
-                buried: Some(h.registry.id("base:grass-double-lower").unwrap()),
+                inner: Some(h.registry.id("base:grass-double-lower").unwrap()),
             },
         );
         h.layers[5].set_environment(b, worker.model.blocks.snow[1]);

@@ -6,6 +6,7 @@
   "tier": 0,
   "drops": [{"item": "stone", "count": [1, 2], "chance": 1.0}],
   "solid": false,
+  "water": "holds",
   "replaceable": true,
   "shape": {"boxes": [
     [9, 0, 1, 15, 2, 7],

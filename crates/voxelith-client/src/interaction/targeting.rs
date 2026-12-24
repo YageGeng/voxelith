@@ -122,7 +122,7 @@ impl Targeting<'_, '_> {
     ) {
         let target = hit.and_then(|hit| {
             let pos = hit.pos;
-            let id = terrain.block(pos)?;
+            let id = terrain.target(pos)?;
             if Some(id) == self.ripe.0 {
                 return Some(Aim::Ripe(pos));
             }

@@ -6,11 +6,14 @@ mod pools;
 mod strata;
 
 use glam::{IVec2, IVec3};
-use std::sync::{Arc, OnceLock};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockId, BlockPos, CELL_COUNT, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
-    ChunkStorage, LocalIndex, WORLD_HEIGHT,
+    ChunkCells, ChunkStorage, LocalIndex, WORLD_HEIGHT,
 };
 
 use crate::{Generator, region::RegionMaps, trees::TreeRoot};
@@ -49,6 +52,45 @@ impl Surface {
     }
 }
 
+/// The dense cells of a column while it is decorated, numbered like those of its chunks.
+pub(crate) struct ColumnCells {
+    /// The sky stays unallocated until something reaches it.
+    pub(crate) blocks: Vec<BlockId>,
+    /// Water keeps its cell, so whatever stands in it is recorded beside the blocks.
+    pub(crate) inner: BTreeMap<usize, BlockId>,
+}
+
+impl From<Vec<BlockId>> for ColumnCells {
+    /// Start with nothing in the water.
+    fn from(blocks: Vec<BlockId>) -> Self {
+        Self {
+            blocks,
+            inner: BTreeMap::new(),
+        }
+    }
+}
+
+impl From<ColumnCells> for [ChunkCells; CHUNK_LAYERS as usize] {
+    /// Pack the layers in storage order and hand each its share of the inner blocks.
+    fn from(cells: ColumnCells) -> Self {
+        let (layers, _) = cells.blocks.as_chunks::<CELL_COUNT>();
+        let mut inner = cells.inner.into_iter().peekable();
+        std::array::from_fn(|layer| {
+            let storage = layers.get(layer).map_or(
+                ChunkStorage::Uniform(BlockId::AIR),
+                ChunkStorage::from_cells,
+            );
+            let within = |cell: &(usize, _)| cell.0 / CELL_COUNT == layer;
+            let table = std::iter::from_fn(|| inner.next_if(within))
+                .map(|(i, id)| (LocalIndex((i % CELL_COUNT) as u16), id));
+            ChunkCells {
+                storage: storage.into(),
+                inner: Arc::new(table.collect()),
+            }
+        })
+    }
+}
+
 /// Scatter and vegetation share the same vertical addressing and lazy sky allocation.
 pub(super) struct SurfaceSite<'a> {
     pub(super) surface: &'a Surface,
@@ -64,11 +106,16 @@ impl<'a> SurfaceSite<'a> {
         })
     }
 
+    /// Address the cell at a height above this surface, where one touches the ground.
+    pub(super) fn above(&self, height: usize) -> usize {
+        self.ground + height * COLUMN_CELLS
+    }
+
     /// Reject water, trees and earlier placements before scanning soil or canopy.
     pub(super) fn vacant(&self, cells: &[BlockId]) -> bool {
         // Unallocated sky is air until a successful placement extends the column.
         cells
-            .get(self.ground + COLUMN_CELLS)
+            .get(self.above(1))
             .is_none_or(|id| *id == BlockId::AIR)
     }
 
@@ -85,7 +132,7 @@ impl<'a> SurfaceSite<'a> {
         if !(1..remaining).contains(&height) {
             return false;
         }
-        let target = self.ground + height * COLUMN_CELLS;
+        let target = self.above(height);
         if target >= cells.len() {
             cells.resize((target / CELL_COUNT + 1) * CELL_COUNT, BlockId::AIR);
         }
@@ -159,6 +206,12 @@ impl<'a> ColumnPass<'a> {
         }
     }
 
+    /// Locate one of the vertical lines of this column in the world.
+    pub(crate) fn position(&self, index: usize) -> IVec2 {
+        let (x, _, z) = LocalIndex::from_column(index, 0).xyz();
+        self.origin + IVec2::new(x.into(), z.into())
+    }
+
     /// Share grid ownership and border clipping across trees, loose items and forage.
     pub(crate) fn jittered_sites(
         &self,
@@ -199,8 +252,7 @@ impl<'a> ColumnPass<'a> {
     fn profiles(&self) -> Vec<Profile<'a>> {
         (0..COLUMN_CELLS)
             .map(|i| {
-                let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
-                let p = self.origin + IVec2::new(x.into(), z.into());
+                let p = self.position(i);
                 Profile::new(
                     self.region.climate(p.x, p.y),
                     self.region.landform(&self.world.rules().landforms, p),
@@ -302,7 +354,7 @@ impl<'a> ColumnPass<'a> {
                     continue;
                 }
                 strata.apply(local, surface.y, line);
-                rules.layers.cover(surface, line);
+                rules.cover(surface, p, line);
                 rules.layers.flood(surface, line);
                 ends[x] = end;
             }
@@ -325,29 +377,24 @@ impl<'a> ColumnPass<'a> {
         cells
     }
 
-    /// Decorate the dense terrain before packing chunks in storage order.
-    pub(super) fn chunks(&self) -> [ChunkStorage; CHUNK_LAYERS as usize] {
+    /// Decorate the dense terrain before packing it into chunks.
+    pub(super) fn chunks(&self) -> [ChunkCells; CHUNK_LAYERS as usize] {
         let rules = self.world.rules();
         let terrain = self
             .world
             .cached_column(self.origin / CHUNK_SIZE, || self.build());
-        let mut cells = self.terrain_cells(&terrain);
+        let mut cells = ColumnCells::from(self.terrain_cells(&terrain));
         // A cache hit and a fresh height query both write the same pool beds.
         let sites = terrain.sites(self.world, self.origin / CHUNK_SIZE);
-        rules.layers.fill_pools(sites, &mut cells);
+        rules.layers.fill_pools(sites, &mut cells.blocks);
         // Resolve tree overlaps before packing, while all layers are directly writable.
-        self.plant(&mut cells);
+        self.plant(&mut cells.blocks);
         // Recheck real air after flooding and tree overhangs have been resolved.
         self.scatter(&sites.surfaces, &mut cells);
-        // Fill only the gaps left by trees, loose items, bushes and mushrooms.
-        self.vegetate(&sites.surfaces, &mut cells);
-        let (chunks, _) = cells.as_chunks::<CELL_COUNT>();
-        std::array::from_fn(|i| {
-            chunks.get(i).map_or(
-                ChunkStorage::Uniform(BlockId::AIR),
-                ChunkStorage::from_cells,
-            )
-        })
+        self.plant_water(&sites.surfaces, &mut cells);
+        // Fill only the gaps left by trees, loose items, bushes and water plants.
+        self.vegetate(&sites.surfaces, &mut cells.blocks);
+        cells.into()
     }
 }
 
@@ -533,11 +580,13 @@ mod tests {
         grove.config.layers.forage = None;
         // Otherwise a removed stone can expose one or two plant cells in the reference.
         grove.config.vegetation.communities = Box::default();
+        grove.config.vegetation.aquatic = Box::default();
         let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
             .unwrap()
             .blocks;
-        let [stones, sticks] = ["base:loose-stones", "base:loose-sticks"]
-            .map(|code| registry.id(code).unwrap());
+        let [stones, sticks, water] =
+            ["base:loose-stones", "base:loose-sticks", "base:water-fresh"]
+                .map(|code| registry.id(code).unwrap());
         let ground = [
             "soil-low",
             "soil-medium",
@@ -549,13 +598,13 @@ mod tests {
             "gravel",
         ]
         .map(|name| registry.id(&format!("base:{name}")).unwrap());
-        // Cross a vertical chunk seam, then repeat on snow and submerged gravel.
+        // Cross a vertical chunk seam, then repeat on snow and on a lakebed.
         let sea = voxelith_core::SEA_LEVEL;
-        for (forest, temperature, y, dry) in [
-            (1., 6., sea + CHUNK_SIZE - 1, true),
-            (0., 6., sea + CHUNK_SIZE - 1, true),
-            (1., -12., sea - 1, false),
-            (1., 6., sea - 2, false),
+        for (forest, temperature, y, expected) in [
+            (1., 6., sea + CHUNK_SIZE - 1, [true, true]),
+            (0., 6., sea + CHUNK_SIZE - 1, [true, false]),
+            (1., -12., sea - 1, [false, false]),
+            (1., 6., sea - 2, [true, false]),
         ] {
             grove.surface.forest = forest;
             grove.surface.temperature = temperature;
@@ -575,16 +624,19 @@ mod tests {
                 if after == before {
                     continue;
                 }
-                for (index, (&id, &old)) in after
-                    .to_cells()
-                    .iter()
-                    .zip(before.to_cells().iter())
-                    .enumerate()
-                {
-                    if id == old {
+                for index in 0..CELL_COUNT {
+                    let [new, old] = [after, before]
+                        .map(|chunk| chunk.cell(LocalIndex(index as u16)));
+                    if new == old {
                         continue;
                     }
-                    assert_eq!(old, BlockId::AIR);
+                    // Dry items fill the air and stones on a lakebed keep their water.
+                    let id = new.occupant();
+                    if new.inner.is_some() {
+                        assert_eq!([new.block, old.block], [water; 2]);
+                    } else {
+                        assert_eq!(old, BlockId::AIR.into());
+                    }
                     assert!(id == stones || id == sticks);
                     found[usize::from(id == sticks)] = true;
                     let height = layer as i32 * CHUNK_SIZE
@@ -601,7 +653,7 @@ mod tests {
                     assert!(sites.insert(p.div_euclid(IVec2::splat(6))));
                 }
             }
-            assert_eq!(found, [dry, dry && forest > 0.]);
+            assert_eq!(found, expected);
         }
     }
 
@@ -743,8 +795,9 @@ mod tests {
             // Test the cold threshold independently of the topsoil selector.
             grove.surface.temperature =
                 if ground == podzol { -12. } else { 6. };
+            let mut cells = ColumnCells::from(cells);
             pass.scatter(&[grove.surface; COLUMN_CELLS], &mut cells);
-            let targets = &cells[COLUMN_CELLS..2 * COLUMN_CELLS];
+            let targets = &cells.blocks[COLUMN_CELLS..2 * COLUMN_CELLS];
             assert_eq!(targets.contains(&forage.blueberry), bush);
             assert_eq!(targets.contains(&forage.bolete), mushroom);
             if occupied != BlockId::AIR {

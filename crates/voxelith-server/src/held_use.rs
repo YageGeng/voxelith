@@ -147,7 +147,7 @@ impl HeldUse {
                 if action.elapsed < action.action.duration() {
                     continue;
                 }
-                edits.apply(pos, Some(blocks.lit));
+                edits.apply(pos, Some(blocks.lit.into()));
                 // As with mining, creative tools never pay for a successful use.
                 if player.mode == GameMode::Survival {
                     player.inventory.damage_held(action.slot);

@@ -1,3 +1,7 @@
+//! Survey the terrain that the bundled pack generates.
+// Lakes are judged by the raw rules of the pack.
+mod lakes;
+
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -9,8 +13,9 @@ use glam::{IVec2, IVec3};
 // Run seasonal checks against the water produced by the complete column pass.
 use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
 use voxelith_core::{
-    BlockId, BlockRegistry, BlockSupport, CHUNK_SIZE, COLUMN_CELLS,
-    ChunkStorage, Content, LocalIndex, SEA_LEVEL, WORLD_HEIGHT, WorldBorder,
+    BlockId, BlockRegistry, BlockSupport, CELL_COUNT, CHUNK_LAYERS, CHUNK_SIZE,
+    COLUMN_CELLS, CellState, ChunkCells, Content, LocalIndex, SEA_LEVEL,
+    WORLD_HEIGHT, WaterUse, WorldBorder,
 };
 use voxelith_worldgen::{
     ColumnSurface, EnvironmentModel, Generator, WorldGenConfig,
@@ -232,29 +237,41 @@ fn ecosystem_willow_marsh() {
 fn ecosystem_mangrove() {
     Terrain::load().check_ecosystem(
         0,
-        IVec2::new(-61, 422),
+        IVec2::new(-307, 345),
         "base:mud",
-        ("base:log-mangrove", 27, 30),
+        ("base:log-mangrove", 24, 21),
         &["base:lily-pad"],
     );
 }
 
-struct Column([ChunkStorage; voxelith_core::CHUNK_LAYERS as usize]);
+struct Column([ChunkCells; CHUNK_LAYERS as usize]);
 
 impl Column {
     /// Read by local horizontal coordinates and absolute elevation.
     fn at(&self, x: u8, y: i32, z: u8) -> BlockId {
+        self.cell(x, y, z).block
+    }
+
+    /// Read the same place together with whatever stands in its water.
+    fn cell(&self, x: u8, y: i32, z: u8) -> CellState {
         self.0
             .get((y / 32).cast_unsigned() as usize)
             .expect("valid layer")
-            .get(LocalIndex::new(x, (y % 32).cast_unsigned() as u8, z))
+            .cell(LocalIndex::new(x, (y % 32).cast_unsigned() as u8, z))
     }
+}
+
+/// A plant on land or in water between its vertical neighbours.
+struct Rooted {
+    below: CellState,
+    id: BlockId,
+    above: BlockId,
 }
 
 /// Keep both vertical neighbours of each plant, even across chunk seams.
 struct PlantSurvey {
     registry: BlockRegistry,
-    cells: HashMap<IVec3, [BlockId; 3]>,
+    cells: HashMap<IVec3, Rooted>,
 }
 
 impl PlantSurvey {
@@ -274,40 +291,52 @@ impl PlantSurvey {
                 let def = registry.def(id).expect("generated block");
                 def.shape.is_plant()
             };
-            let mut cells = HashMap::new();
+            let mut plants = HashMap::new();
             for cz in 0..Self::SIDE {
                 for cx in 0..Self::SIDE {
                     let column = Column(
                         world.generate_column(origin + IVec2::new(cx, cz)),
                     );
                     for (layer, chunk) in column.0.iter().enumerate() {
-                        if !chunk.palette().iter().copied().any(plant) {
+                        let mut palette = chunk.storage.palette().iter();
+                        if chunk.inner.is_empty()
+                            && !palette.any(|&id| plant(id))
+                        {
                             continue;
                         }
-                        for (i, &id) in chunk.to_cells().iter().enumerate() {
+                        for index in (0..CELL_COUNT as u16).map(LocalIndex) {
+                            let id = chunk.cell(index).occupant();
                             if !plant(id) {
                                 continue;
                             }
-                            let (x, dy, z) = LocalIndex(i as u16).xyz();
+                            let (x, dy, z) = index.xyz();
                             let y = layer as i32 * CHUNK_SIZE + i32::from(dy);
                             let p = IVec3::new(
                                 cx * CHUNK_SIZE + i32::from(x),
                                 y,
                                 cz * CHUNK_SIZE + i32::from(z),
                             );
-                            let neighbours = [y - 1, y, y + 1].map(|h| {
+                            let [below, above] = [y - 1, y + 1].map(|h| {
                                 if (0..WORLD_HEIGHT).contains(&h) {
-                                    column.at(x, h, z)
+                                    column.cell(x, h, z)
                                 } else {
-                                    BlockId::AIR
+                                    BlockId::AIR.into()
                                 }
                             });
-                            cells.insert(p, neighbours);
+                            let plant = Rooted {
+                                below,
+                                id,
+                                above: above.block,
+                            };
+                            plants.insert(p, plant);
                         }
                     }
                 }
             }
-            Self { registry, cells }
+            Self {
+                registry,
+                cells: plants,
+            }
         })
     }
 }
@@ -324,15 +353,20 @@ fn vegetation_only_on_ground_blocks() {
     ]
     .map(|code| survey.registry.id(code).unwrap());
     assert!(!survey.cells.is_empty());
-    for (pos, &[below, id, _]) in &survey.cells {
+    for (pos, &Rooted { below, id, .. }) in &survey.cells {
         let def = survey.registry.def(id).unwrap();
+        let holds = |id| below.blocks().any(|block| block == id);
         if let Some(lower) = def.lower {
-            assert_eq!(below, lower, "{pos}");
+            assert!(holds(lower), "{pos}");
         } else if let Some(BlockSupport::BelowAny(beds)) = &def.support {
-            assert!(beds.contains(&below), "{} at {pos}", def.code);
+            assert!(beds.iter().any(|&id| holds(id)), "{} at {pos}", def.code);
+        } else if def.water == WaterUse::Holds {
+            // Reeds take any firm shore or lakebed.
+            let bed = survey.registry.def(below.block).unwrap();
+            assert!(bed.solid, "{} at {pos}", def.code);
         } else if def.replaceable {
             // Bushes and mushrooms follow rules of their own.
-            assert!(soils.contains(&below), "{} at {pos}", def.code);
+            assert!(soils.contains(&below.block), "{} at {pos}", def.code);
         }
     }
 }
@@ -342,14 +376,14 @@ fn vegetation_only_on_ground_blocks() {
 fn two_block_plants_are_paired() {
     let survey = PlantSurvey::sample();
     let mut count = 0;
-    for (pos, &[below, id, above]) in &survey.cells {
+    for (pos, &Rooted { below, id, above }) in &survey.cells {
         let def = survey.registry.def(id).unwrap();
         if let Some(upper) = def.upper {
             assert_eq!(above, upper, "{} at {pos}", def.code);
             count += 1;
         }
         if let Some(lower) = def.lower {
-            assert_eq!(below, lower, "{} at {pos}", def.code);
+            assert_eq!(below.occupant(), lower, "{} at {pos}", def.code);
         }
     }
     assert!(count > 0, "no two-block plants sampled");
@@ -362,7 +396,7 @@ fn flowers_grow_in_patches() {
     let flower = survey.registry.id("base:flower-dandelion").unwrap();
     let (mut neighbours, mut flowers, mut vegetated) = (0, 0, 0);
     let interior = 1..PlantSurvey::SIDE * CHUNK_SIZE - 1;
-    for (&p, &[_, id, _]) in &survey.cells {
+    for (&p, &Rooted { id, .. }) in &survey.cells {
         // Exclude only the outer ring, keeping real neighbours across column edges.
         if !interior.contains(&p.x)
             || !interior.contains(&p.z)
@@ -378,7 +412,7 @@ fn flowers_grow_in_patches() {
                     survey
                         .cells
                         .get(&(p + *d))
-                        .is_some_and(|cell| cell[1] == flower)
+                        .is_some_and(|plant| plant.id == flower)
                 },
             ) {
                 neighbours += 1;
@@ -505,8 +539,8 @@ fn pools_are_fresh_water_and_freeze() {
     .unwrap();
     let pos = IVec2::new(26, -331);
     let column = Column(world.generate_column(pos));
-    let surface =
-        ColumnSurface::from_column(&column.0.each_ref(), &model.blocks);
+    let storages = column.0.each_ref().map(|chunk| chunk.storage.as_ref());
+    let surface = ColumnSurface::from_column(&storages, &model.blocks);
     // January and July noon exercise the same seasonal overlay as natural lakes.
     let [winter, summer] = [2700., 3996.].map(|total_hours| {
         model.column(pos, &surface, GameTime { total_hours })
@@ -568,8 +602,9 @@ fn deterministic_columns() {
                 [0, 1].map(|_| (random.draw() % 1_800_000) as i32 - 900_000),
             )
         })
-        // Seed -123 spawns on land in this column. Distant samples can be ocean.
-        .chain([IVec2::X])
+        // Seed -123 spawns on land in the first of these columns and has a
+        // planted lake in the second. Distant samples can be ocean.
+        .chain([IVec2::X, IVec2::new(-5, 33)])
         .collect();
     thread::scope(|s| {
         let run = |reverse: bool| {
@@ -598,10 +633,11 @@ fn deterministic_columns() {
             columns
                 .iter()
                 .flatten()
-                .flat_map(ChunkStorage::palette)
+                .flat_map(|cells| cells.storage.palette())
                 .any(|&id| terrain.registry.def(id).unwrap().shape.is_plant()),
             "no plants in the compared columns"
         );
+        assert!(columns.iter().flatten().any(|c| !c.inner.is_empty()));
     });
 }
 
@@ -670,7 +706,7 @@ fn outside_border_is_air() {
             world
                 .generate_column(p)
                 .iter()
-                .all(|c| *c == ChunkStorage::Uniform(BlockId::AIR))
+                .all(|c| c.storage.palette() == [BlockId::AIR])
         );
     }
     let col = Column(world.generate_column(IVec2::ZERO));

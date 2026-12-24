@@ -191,7 +191,7 @@ fn torch_drops_when_supporting_ice_melts() {
             );
             assert!(h.received::<BlockChanged>(0).contains(&BlockChanged {
                 pos,
-                block: BlockId::AIR
+                cell: BlockId::AIR.into()
             }));
         }
         assert_eq!(

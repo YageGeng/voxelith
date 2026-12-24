@@ -91,15 +91,14 @@ impl BlueberryBush {
         date: CalendarDate,
         changes: &mut Vec<CellChange>,
     ) {
-        if !chunk.storage.palette().iter().any(|&id| self.contains(id)) {
+        let storage = &chunk.cells.storage;
+        if !storage.palette().iter().any(|&id| self.contains(id)) {
             return;
         }
         // Decode one horizontal slice at a time to bound worker stack usage.
         let mut cells = [BlockId::AIR; COLUMN_CELLS];
         for y in 0..CHUNK_SIZE as u8 {
-            chunk
-                .storage
-                .decode_into(LocalIndex::from_column(0, y), &mut cells);
+            storage.decode_into(LocalIndex::from_column(0, y), &mut cells);
             for (cell, &old) in cells.iter().enumerate() {
                 if !self.contains(old) {
                     continue;

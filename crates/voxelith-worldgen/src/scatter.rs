@@ -2,11 +2,11 @@
 use std::ops::RangeInclusive;
 
 use glam::IVec2;
-use voxelith_core::{BlockId, CHUNK_SIZE, COLUMN_CELLS, LocalIndex};
+use voxelith_core::{CHUNK_SIZE, COLUMN_CELLS, LocalIndex};
 
 use crate::{
     BlockLayers, WorldSeed,
-    column::{ColumnPass, Surface, SurfaceSite},
+    column::{ColumnCells, ColumnPass, Surface, SurfaceSite},
 };
 
 impl ColumnPass<'_> {
@@ -93,13 +93,15 @@ impl ColumnPass<'_> {
     pub(crate) fn scatter(
         &self,
         surfaces: &[Surface],
-        cells: &mut Vec<BlockId>,
+        cells: &mut ColumnCells,
     ) {
         let rules = self.world.rules();
         self.scatter_loose(surfaces, cells);
         let Some(forage) = &rules.layers.forage else {
             return;
         };
+        // Bushes and mushrooms grow only on dry land.
+        let cells = &mut cells.blocks;
         // Both grids use the configured substrates, including taiga podzol.
         for (_, site, roll) in self.scatter_sites(
             surfaces,
@@ -145,7 +147,7 @@ impl ColumnPass<'_> {
             // Scan only generated cells directly above the mushroom, including overhanging trees.
             let canopy = cells
                 .iter()
-                .skip(site.ground + 2 * COLUMN_CELLS)
+                .skip(site.above(2))
                 .step_by(COLUMN_CELLS)
                 .take(Self::BOLETE_CANOPY_HEIGHT)
                 .any(|id| rules.trees.is_leaf(*id));
@@ -156,8 +158,9 @@ impl ColumnPass<'_> {
     }
 
     /// Draw disjoint stone and stick intervals so neither probability is diluted by the other.
-    fn scatter_loose(&self, surfaces: &[Surface], cells: &mut Vec<BlockId>) {
-        let Some(scatter) = &self.world.rules().layers.scatter else {
+    fn scatter_loose(&self, surfaces: &[Surface], cells: &mut ColumnCells) {
+        let layers = &self.world.rules().layers;
+        let Some(scatter) = &layers.scatter else {
             return;
         };
         for (p, site, roll) in self.scatter_sites(
@@ -166,12 +169,17 @@ impl ColumnPass<'_> {
             WorldSeed::SCATTER_JITTER,
             WorldSeed::SCATTER_DRAW,
         ) {
+            // Stones also lie on the bed of a lake, where sticks would float away.
+            let bed = site.above(1);
+            let wet = scatter.sinks
+                && cells.blocks.get(bed) == Some(&layers.fresh_water);
             // The seed draw is unchanged, but occupied sites need no exposure estimate.
-            if !site.vacant(cells) {
+            if !wet && !site.vacant(&cells.blocks) {
                 continue;
             }
             // Count contiguous cover so ledges expose rock even at low altitude.
             let depth = cells
+                .blocks
                 .get(..=site.ground)
                 .expect("in-world terrain")
                 .iter()
@@ -186,16 +194,19 @@ impl ColumnPass<'_> {
             let exposure =
                 self.rock_exposure(surfaces, p, site.surface.y, depth);
             let stones = Self::STONE_BASE + Self::STONE_EXPOSURE * exposure;
-            let block = if roll < stones {
-                scatter.stones
-            } else if roll
-                < stones + Self::STICK_FOREST * f64::from(site.surface.forest)
+            if roll < stones {
+                if wet {
+                    cells.inner.insert(bed, scatter.stones);
+                } else {
+                    site.place_above(&mut cells.blocks, 1, scatter.stones);
+                }
+            } else if !wet
+                && roll
+                    < stones
+                        + Self::STICK_FOREST * f64::from(site.surface.forest)
             {
-                scatter.sticks
-            } else {
-                continue;
-            };
-            site.place_above(cells, 1, block);
+                site.place_above(&mut cells.blocks, 1, scatter.sticks);
+            }
         }
     }
 }

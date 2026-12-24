@@ -182,9 +182,35 @@ impl<'a> From<&MeshInput<'a>> for Volume<'a> {
 }
 
 impl Volume<'_> {
-    const N: usize = CHUNK_SIZE as usize;
+    pub const N: usize = CHUNK_SIZE as usize;
     pub const SIDE: usize = Self::N + 2;
     pub const PLANE: usize = Self::SIDE * Self::SIDE;
+
+    /// Check that only its own block touches a run of cells along X.
+    ///
+    /// A fluid drops next to air, so it also shows below a neighbour's open surface.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "center cells have one padded sample per axis"
+    )]
+    pub fn is_interior<const N: usize>(
+        &self,
+        start: usize,
+        fluid: bool,
+    ) -> bool {
+        let id = self.ids[start];
+        let same =
+            |at: usize, len| self.ids[at..at + len].iter().all(|&v| v == id);
+        let ringed = |at: usize| {
+            same(at - 1, N + 2)
+                && same(at - Self::SIDE, N)
+                && same(at + Self::SIDE, N)
+        };
+        let above = start + Self::PLANE;
+        ringed(start)
+            && same(start - Self::PLANE, N)
+            && (if fluid { ringed(above) } else { same(above, N) })
+    }
 
     /// Return the padded neighbour indices in Face::ALL order.
     pub fn neighbors(i: usize) -> [usize; 6] {

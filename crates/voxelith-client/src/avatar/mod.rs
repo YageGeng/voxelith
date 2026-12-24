@@ -392,7 +392,7 @@ mod tests {
             session.0.world_mut().write_message(TerrainEvent::Edit(
                 BlockChanged {
                     pos: BlockPos(IVec3::new(3, 4, 5)),
-                    block,
+                    cell: block.into(),
                 },
             ));
             session.0.update();

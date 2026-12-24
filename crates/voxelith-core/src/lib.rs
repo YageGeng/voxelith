@@ -17,7 +17,8 @@ pub use aabb::Aabb;
 pub use block::{BlockId, Face};
 // Share cell state and saved drops without coupling core storage to Bevy.
 pub use chunk::{
-    CellState, Chunk, ChunkStorage, CodecError, EnvOffset, SavedItem,
+    CellState, Chunk, ChunkCells, ChunkStorage, CodecError, EnvOffset,
+    SavedItem,
 };
 // Share model geometry and grip metadata without exposing the pack parser.
 pub use content::{
@@ -26,6 +27,7 @@ pub use content::{
     FoodCategory, FoodDef, Ingredient, ItemDef, ItemGrip, ItemId, ItemModel,
     ItemRegistry, ModelCard, Recipe, RecipeBook, RecipeShape, RenderLayer,
     SeasonTint, TagId, TextureRef, TintSample, ToolDef, ToolKind, Translations,
+    WaterUse,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,

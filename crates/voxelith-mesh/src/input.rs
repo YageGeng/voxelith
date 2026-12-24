@@ -18,9 +18,9 @@ use crate::{ChunkMeshes, ColumnTints, MeshBlock, PackedTint};
 pub struct MeshInput<'a> {
     /// X varies fastest, then Z, then Y. Only the center is required.
     pub chunks: [Option<&'a ChunkStorage>; MeshInput::SLOTS],
-    /// Only the center chunk emits plants buried under its snow layers.
+    /// Only the center chunk shows what stands inside its snow and water.
     #[builder(default)]
-    pub buried: Option<&'a BTreeMap<LocalIndex, BlockId>>,
+    pub inner: Option<&'a BTreeMap<LocalIndex, BlockId>>,
     /// Missing light leaves the geometry visible under open sky.
     pub light: [Option<&'a ChunkLight>; MeshInput::SLOTS],
     /// Air has no entry, so it neither emits nor occludes faces.
@@ -107,12 +107,7 @@ impl MeshInput<'_> {
             let Some(block) = self.block(*id) else {
                 return ChunkMeshes::default();
             };
-            // Cutouts and leaves can reveal interior faces through their gaps.
-            block.shape.is_full()
-                && !matches!(
-                    block.layer,
-                    RenderLayer::Cutout | RenderLayer::Foliage
-                )
+            block.is_dense()
         } else {
             false
         };
@@ -128,27 +123,21 @@ impl MeshInput<'_> {
                     + 1;
                 // Air-only rows are common above the surface. Reject them in
                 // bulk before running any per-cell block and face lookups.
-                if mesher.volume.ids[row..row + CHUNK_SIZE as usize]
+                if mesher.volume.ids[row..row + Volume::N]
                     .iter()
                     .all(|&id| id == BlockId::AIR)
                 {
                     continue;
                 }
-                // A buried run of identical opaque cubes has no visible faces.
+                // Rock and water mostly lie inside their own kind.
                 // Compare whole slices so a worker can reject 32 cells at once.
-                let ids = &mesher.volume.ids;
-                let id = ids[row];
-                let width = CHUNK_SIZE as usize;
                 if !rim
-                    && id != BlockId::AIR
-                    && ids[row - 1..row + width + 1].iter().all(|&v| v == id)
-                    && self.block(id).is_some_and(|b| {
-                        b.shape.is_full() && b.layer == RenderLayer::Opaque
-                    })
-                    && [Volume::PLANE, Volume::SIDE].into_iter().all(|d| {
-                        ids[row - d..row - d + width] == ids[row..row + width]
-                            && ids[row + d..row + d + width]
-                                == ids[row..row + width]
+                    && self.block(mesher.volume.ids[row]).is_some_and(|block| {
+                        let fluid = block.layer == RenderLayer::Fluid;
+                        block.is_dense()
+                            && mesher
+                                .volume
+                                .is_interior::<{ Volume::N }>(row, fluid)
                     })
                 {
                     continue;

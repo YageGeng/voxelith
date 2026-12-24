@@ -12,7 +12,6 @@ use bevy::{
 };
 use std::{
     path::Path,
-    sync::Arc,
     time::{Duration, Instant},
 };
 use voxelith_client::{
@@ -21,8 +20,8 @@ use voxelith_client::{
 };
 use voxelith_climate::{CalendarConfig, GameTime, Latitude};
 use voxelith_core::{
-    BlockId, BlockRegistry, COLUMN_CELLS, ChunkPos, ChunkStorage, Content,
-    LocalIndex,
+    BlockId, BlockRegistry, COLUMN_CELLS, ChunkCells, ChunkPos, ChunkStorage,
+    Content, LocalIndex,
 };
 use voxelith_protocol::{
     ChunkData, ColumnClimate, Hello, LocalEndpoint, LocalTransport,
@@ -249,16 +248,13 @@ impl Harness {
         Self::connect(Self::layer_content()).admit(welcome)
     }
 
-    /// Build a layer event from owned storage or a snapshot shared with the test.
+    /// Build a layer event from plain blocks or a snapshot shared with the test.
     pub(crate) fn layer(
         pos: ChunkPos,
-        storage: impl Into<Arc<ChunkStorage>>,
+        cells: impl Into<ChunkCells>,
     ) -> TerrainEvent {
-        TerrainEvent::Data(ChunkData {
-            pos,
-            storage: storage.into(),
-            buried: default(),
-        })
+        let cells = cells.into();
+        TerrainEvent::Data(ChunkData { pos, cells })
     }
 
     /// Queue one layer through the same event stream as live terrain.

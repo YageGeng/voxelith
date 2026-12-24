@@ -1,0 +1,13 @@
+{
+  "code": "stonewort",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "solid": false,
+  "water": "needs",
+  "replaceable": true,
+  "support": {"below": ["base:gravel", "base:sand", "base:mud", "base:peat"]},
+  "light_opacity": 0,
+  "shape": {"plant": [1, 0, 1, 15, 8, 15]},
+  "models": ["stonewort-1", "stonewort-2", "stonewort-3"]
+}

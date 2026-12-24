@@ -16,7 +16,7 @@ bevy = { workspace = true }
 bevy_replicon = { workspace = true }
 
 # Serialization
-serde = { workspace = true, features = ["rc"] }
+serde = { workspace = true }
 
 # Infrastructure
 async-channel = { workspace = true }

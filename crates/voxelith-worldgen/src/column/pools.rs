@@ -3,18 +3,18 @@
 use std::{cell::OnceCell, sync::Arc};
 
 use glam::IVec2;
-use typed_builder::TypedBuilder;
 use voxelith_core::{BlockId, CHUNK_SIZE, COLUMN_CELLS, LocalIndex, SEA_LEVEL};
 
 use super::{ColumnPass, ColumnSites, ColumnTerrain, Surface};
-use crate::{BlockLayers, Field2, FlowerPatch, Generator, Landform, WorldSeed};
+use crate::{
+    BlockLayers, Field2, Generator, Landform, WorldSeed,
+    seed::{NoisePatch, PatchSize},
+};
 
-/// Seed and calibrate the two horizontal fields only once per wetland pack.
-#[derive(TypedBuilder)]
+/// Seed the two horizontal fields only once per wetland pack.
 pub(crate) struct PoolFields {
     wetland: u8,
-    patch: Field2,
-    threshold: f64,
+    patch: NoisePatch,
     depth: Field2,
 }
 
@@ -24,20 +24,18 @@ impl PoolFields {
     // bank checks. Compensate to cover 35% of the whole exposed wetland.
     const PATCH_COVER: f64 = 0.35 / 0.94;
 
-    /// Resolve the validated pack index and the upper quantile of this world's field.
+    /// Resolve the validated pack index and the two fields of this world.
     pub(crate) fn new(seed: WorldSeed, landforms: &[Landform]) -> Option<Self> {
         let index = landforms.iter().position(|form| form.code == "wetland")?;
-        let patch = Field2::new(&seed, WorldSeed::POOL_PATCH);
-        let threshold =
-            FlowerPatch::calibrate(&patch, Self::PATCH_COVER, &mut Vec::new());
-        Some(
-            Self::builder()
-                .wetland(index as u8)
-                .patch(patch)
-                .threshold(threshold)
-                .depth(Field2::new(&seed, WorldSeed::POOL_DEPTH))
-                .build(),
-        )
+        let size = PatchSize {
+            wavelength: Self::WAVELENGTH,
+            cover: Self::PATCH_COVER,
+        };
+        Some(Self {
+            wetland: index as u8,
+            patch: NoisePatch::new(seed, WorldSeed::POOL_PATCH, size),
+            depth: Field2::new(&seed, WorldSeed::POOL_DEPTH),
+        })
     }
 
     /// Reject the ocean floor and higher blended slopes before sampling any noise.
@@ -113,12 +111,11 @@ impl ColumnPass<'_> {
             if !fields.eligible(site) {
                 continue;
             }
-            let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
-            let p = self.origin + IVec2::new(x.into(), z.into());
-            let q = p.as_dvec2() / PoolFields::WAVELENGTH;
-            if fields.patch.sample(q.x, q.y) <= fields.threshold {
+            let p = self.position(i);
+            if !fields.patch.covers(p) {
                 continue;
             }
+            let q = p.as_dvec2() / PoolFields::WAVELENGTH;
             let depth = 1 + u8::from(fields.depth.sample(q.x, q.y) > 0.);
             let bed = site.y - i32::from(depth);
             if !raw.solid_span(i, bed, site.y) {
@@ -198,7 +195,18 @@ mod tests {
     };
 
     use super::super::{ColumnPass, Gap, Surface};
-    use crate::{Generator, WorldGenConfig};
+    use crate::{
+        Generator, WorldGenConfig, WorldSeed,
+        seed::{NoisePatch, PatchSize},
+    };
+
+    impl NoisePatch {
+        /// Force a patch to span an entire fixture, leaving only the other rules.
+        fn everywhere() -> Self {
+            let size = PatchSize::try_from((1., 1.)).unwrap();
+            Self::new(WorldSeed(0), 0, size)
+        }
+    }
 
     #[derive(Default)]
     struct Survey {
@@ -290,7 +298,7 @@ mod tests {
         config.trees.species.clear();
         let mut world = Generator::new(7, 64, config);
         let fields = world.rules.pools.as_mut().unwrap();
-        fields.threshold = f64::NEG_INFINITY;
+        fields.patch = NoisePatch::everywhere();
         let wet = Surface::builder()
             .y(SEA_LEVEL + 1)
             .landform(fields.wetland)
@@ -320,8 +328,7 @@ mod tests {
         config.trees.species.clear();
         let mut world = Generator::new(7, 12, config);
         let fields = world.rules.pools.as_mut().unwrap();
-        // Force the patch to span the entire fixture, leaving only the rim test.
-        fields.threshold = f64::NEG_INFINITY;
+        fields.patch = NoisePatch::everywhere();
         let wet = Surface::builder()
             .y(SEA_LEVEL + 1)
             .landform(fields.wetland)

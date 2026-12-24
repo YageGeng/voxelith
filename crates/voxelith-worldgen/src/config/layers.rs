@@ -2,18 +2,22 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
-use voxelith_core::BlockId;
+use voxelith_core::{BlockId, WaterUse};
 
-use super::{ConfigFile, Landform, WorldGenError};
+use super::{ConfigFile, Depth, Landform, WorldGenError};
+use crate::seed::PatchSize;
 
 /// Keep the allowed surfaces explicit so a custom beach or lakebed need not accept items.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, TypedBuilder)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Scatter<T> {
     pub stones: T,
     pub sticks: T,
     // All ground lists are immutable after code resolution.
     pub ground: Box<[T]>,
+    /// Whether the stones may lie in water, taken from their block.
+    #[serde(skip)]
+    pub sinks: bool,
 }
 
 /// Only the unripe bush belongs to terrain generation. Ripening is seasonal.
@@ -37,6 +41,23 @@ pub(crate) struct Shallows<T> {
     pub max_depth: i32,
 }
 
+/// The bed of every lake, with patches of other materials at some depths.
+#[derive(Debug, Clone)]
+pub(crate) struct LakeBed<N = PatchSize> {
+    pub block: BlockId,
+    pub thickness: u8,
+    /// The first patch that covers a bed replaces the common block.
+    pub patches: Box<[BedPatch<N>]>,
+}
+
+/// One material that replaces the common lakebed within its patches.
+#[derive(Debug, Clone)]
+pub(crate) struct BedPatch<N = PatchSize> {
+    pub block: BlockId,
+    pub depth: Depth,
+    pub noise: N,
+}
+
 #[derive(Debug, Clone, TypedBuilder)]
 pub(crate) struct BlockLayers {
     pub layers: Vec<BlockLayer>,
@@ -48,7 +69,6 @@ pub(crate) struct BlockLayers {
     #[builder(default)]
     pub forage: Option<Forage<BlockId>>,
     pub beach: BlockId,
-    pub lakebed: BlockId,
     pub oceanbed: BlockId,
     // Existing packs keep their beach and oceanbed at every depth.
     #[builder(default)]
@@ -112,7 +132,7 @@ struct LayersFile {
     // Older terrain packs can omit both plants.
     forage: Option<Forage<String>>,
     beach: String,
-    lakebed: String,
+    lakebed: LakeBedRule,
     oceanbed: String,
     shallows: Option<Shallows<String>>,
     ice: String,
@@ -120,6 +140,24 @@ struct LayersFile {
     snow_layers: [String; crate::EnvironmentModel::MAX_SNOW_LAYERS as usize],
     fresh_water: String,
     salt_water: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LakeBedRule {
+    block: String,
+    thickness: u8,
+    #[serde(default)]
+    patches: Vec<BedPatchRule>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BedPatchRule {
+    block: String,
+    depth: Depth,
+    patch: f64,
+    cover: f64,
 }
 
 // Keep the gate fields inline because serde flatten cannot deny unknown keys.
@@ -218,7 +256,7 @@ impl ConfigFile<'_> {
     pub(super) fn layers(
         &self,
         forms: &[Landform],
-    ) -> Result<BlockLayers, WorldGenError> {
+    ) -> Result<(BlockLayers, LakeBed), WorldGenError> {
         let data: LayersFile = self.read()?;
         let layers = data
             .layers
@@ -245,11 +283,23 @@ impl ConfigFile<'_> {
         }
         // Resolve both item IDs and their substrate whitelist before generation.
         let scatter = match data.scatter {
-            Some(rule) => Some(Scatter {
-                stones: self.block(&rule.stones, "scatter.stones")?,
-                sticks: self.block(&rule.sticks, "scatter.sticks")?,
-                ground: self.ground_blocks(&rule.ground, "scatter.ground")?,
-            }),
+            Some(rule) => {
+                let stones = self.block(&rule.stones, "scatter.stones")?;
+                let sinks = self
+                    .registry
+                    .def(stones)
+                    .is_some_and(|def| def.water != WaterUse::Displaces);
+                Some(
+                    Scatter::builder()
+                        .stones(stones)
+                        .sticks(self.block(&rule.sticks, "scatter.sticks")?)
+                        .ground(
+                            self.ground_blocks(&rule.ground, "scatter.ground")?,
+                        )
+                        .sinks(sinks)
+                        .build(),
+                )
+            },
             None => None,
         };
         // Resolve plant IDs once, alongside the substrate and water mappings.
@@ -276,7 +326,7 @@ impl ConfigFile<'_> {
                     || (!def.solid && def.replaceable && !def.fluid)
             })
             .collect();
-        Ok(BlockLayers::builder()
+        let layers = BlockLayers::builder()
             .spawn_passable(spawn_passable)
             .forage(forage)
             .scatter(scatter)
@@ -285,7 +335,6 @@ impl ConfigFile<'_> {
             .layers(layers)
             .grass(grass)
             .beach(self.block(&data.beach, "beach")?)
-            .lakebed(self.block(&data.lakebed, "lakebed")?)
             .oceanbed(self.block(&data.oceanbed, "oceanbed")?)
             .shallows(
                 data.shallows.map(|rule| self.shallows(rule)).transpose()?,
@@ -293,7 +342,37 @@ impl ConfigFile<'_> {
             .ice(self.block(&data.ice, "ice")?)
             .fresh_water(self.block(&data.fresh_water, "fresh_water")?)
             .salt_water(self.block(&data.salt_water, "salt_water")?)
-            .build())
+            .build();
+        Ok((layers, self.lakebed(data.lakebed)?))
+    }
+
+    /// Resolve the common bed and the size of every patch in priority order.
+    fn lakebed(&self, rule: LakeBedRule) -> Result<LakeBed, WorldGenError> {
+        if rule.thickness == 0 {
+            return Err(self.invalid("lakebed.thickness must be positive"));
+        }
+        let patches = rule
+            .patches
+            .into_iter()
+            .enumerate()
+            .map(|(i, patch)| {
+                let path = format!("lakebed.patches[{i}]");
+                Ok(BedPatch {
+                    block: self
+                        .block(&patch.block, &format!("{path}.block"))?,
+                    depth: patch.depth,
+                    noise: PatchSize::try_from((patch.patch, patch.cover))
+                        .map_err(|reason| {
+                            self.invalid(format!("{path}.{reason}"))
+                        })?,
+                })
+            })
+            .collect::<Result<_, WorldGenError>>()?;
+        Ok(LakeBed {
+            block: self.block(&rule.block, "lakebed.block")?,
+            thickness: rule.thickness,
+            patches,
+        })
     }
 
     /// Reject unusable shallow-water limits and resolve the alternative bed material.

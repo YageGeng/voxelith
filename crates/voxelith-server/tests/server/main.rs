@@ -28,3 +28,5 @@ mod streaming;
 mod vegetation;
 // Exercise survival over the real local transport.
 mod vitals;
+// Exercise blocks that share their cell with water.
+mod water;

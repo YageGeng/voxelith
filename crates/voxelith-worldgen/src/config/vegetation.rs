@@ -1,12 +1,15 @@
 //! Ground vegetation rules and block resolution for the last column pass.
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockAttachments, BlockId, BlockRegistry, BlockSupport};
+use voxelith_core::{BlockAttachments, BlockId, BlockSupport};
 
-use super::{ClimateRange, ConfigFile, WorldGenError};
-use crate::column::Surface;
+use super::{
+    ClimateRange, ConfigFile, WorldGenError,
+    aquatic::{Aquatic, AquaticRule},
+};
+use crate::{column::Surface, seed::PatchSize};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(try_from = "Vec<(f32, f32)>")]
@@ -89,8 +92,7 @@ pub(crate) struct Plant {
 pub(crate) struct Flower {
     pub plant: Plant,
     pub climate: ClimateRange,
-    pub patch: f64,
-    pub cover: f64,
+    pub patch: PatchSize,
     pub density: f64,
 }
 
@@ -191,56 +193,21 @@ pub(crate) struct Community<F = Flower> {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct Vegetation<F = Flower> {
+pub(crate) struct Vegetation<F = Flower, A = Aquatic> {
     pub communities: Box<[Community<F>]>,
+    /// The plants of each fluid. The first match wins.
+    pub aquatic: Box<[(BlockId, Box<[A]>)]>,
     // All palettes and seeded worlds share just the placement lookups.
-    pub blocks: Arc<PlantBlocks>,
-}
-
-/// Share the core attachment table and only scan fluids named as community ground.
-#[derive(Debug)]
-pub(crate) struct PlantBlocks {
-    attachments: Arc<BlockAttachments>,
-    fluid_ground: Box<[bool]>,
-}
-
-impl PlantBlocks {
-    /// Filter fluids at load time so an unplantable ocean costs one lookup at its bed.
-    fn new(registry: &BlockRegistry, communities: &[Community]) -> Self {
-        let mut fluid_ground = vec![false; registry.len()];
-        for &ground in communities.iter().flat_map(|c| &c.ground) {
-            if registry.def(ground).is_some_and(|def| def.fluid) {
-                *fluid_ground
-                    .get_mut(usize::from(ground.0))
-                    .expect("registered ground") = true;
-            }
-        }
-        Self {
-            attachments: Arc::clone(registry.attachments()),
-            fluid_ground: fluid_ground.into_boxed_slice(),
-        }
-    }
-
-    /// Reject obstructions and fluids for which the pack has no surface community.
-    pub(crate) fn accepts_fluid(&self, id: BlockId) -> bool {
-        self.fluid_ground.get(usize::from(id.0)) == Some(&true)
-    }
-
-    /// Generated terrain has no buried plants until the first seasonal pass.
-    pub(crate) fn is_attached(
-        &self,
-        block: BlockId,
-        below: BlockId,
-        above: Option<BlockId>,
-    ) -> bool {
-        self.attachments.is_attached(block, below.into(), above)
-    }
+    pub attachments: Arc<BlockAttachments>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VegetationFile {
     communities: Vec<CommunityRule>,
+    // Sorted fluids keep the noise channels independent of the file's order.
+    #[serde(default)]
+    aquatic: BTreeMap<String, Vec<AquaticRule>>,
 }
 
 #[derive(Deserialize)]
@@ -294,21 +261,14 @@ impl FlowerRule {
         if !(0.0..=1.0).contains(&climate.min_rain) {
             return Err("min_rain must be in 0..=1");
         }
-        // Sub-block divisors can push world coordinates outside the noise lattice.
-        if !self.patch.is_finite() || self.patch < 1. {
-            return Err("patch must be finite and at least one block");
-        }
-        if !(0.0..=1.0).contains(&self.cover) {
-            return Err("cover must be in 0..=1");
-        }
+        let patch = PatchSize::try_from((self.patch, self.cover))?;
         if !(0.0..=1.0).contains(&self.density) {
             return Err("density must be in 0..=1");
         }
         Ok(Flower::builder()
             .plant(plant)
             .climate(climate)
-            .patch(self.patch)
-            .cover(self.cover)
+            .patch(patch)
             .density(self.density)
             .build())
     }
@@ -316,14 +276,13 @@ impl FlowerRule {
 
 impl ConfigFile<'_> {
     /// Validate the root and its optional single-block replacement before placement.
-    fn plant(
+    pub(super) fn plant(
         &self,
         code: &str,
         fallback: Option<&str>,
         stack: Option<(u8, u8)>,
         path: &str,
     ) -> Result<Plant, WorldGenError> {
-        // All three kinds of vegetation references use the pack's typed lookup.
         let block = self.block(code, &format!("{path}.block"))?;
         let def = self.registry.def(block).expect("registered plant");
         // A cactus is a box with an explicit substrate whitelist.
@@ -374,19 +333,35 @@ impl ConfigFile<'_> {
             .build())
     }
 
-    /// Resolve palettes first so only their plant IDs need attachment rules.
+    /// Resolve the communities of the land and the plants of every fluid.
     pub(super) fn vegetation(&self) -> Result<Vegetation, WorldGenError> {
         let data: VegetationFile = self.read()?;
-        let communities: Box<[_]> = data
+        let communities = data
             .communities
             .into_iter()
             .enumerate()
             .map(|(i, rule)| rule.resolve(self, i))
             .collect::<Result<_, _>>()?;
-        let blocks = Arc::new(PlantBlocks::new(self.registry, &communities));
+        let mut aquatic = Vec::with_capacity(data.aquatic.len());
+        for (code, rules) in data.aquatic {
+            let path = format!("aquatic.{code}");
+            let fluid = self.block(&code, &path)?;
+            if !self.registry.is_fluid(fluid) {
+                return Err(self.invalid(format!("{path} must be a fluid")));
+            }
+            let plants = rules
+                .into_iter()
+                .enumerate()
+                .map(|(i, rule)| {
+                    rule.resolve(self, fluid, &format!("{path}[{i}]"))
+                })
+                .collect::<Result<_, _>>()?;
+            aquatic.push((fluid, plants));
+        }
         Ok(Vegetation {
             communities,
-            blocks,
+            aquatic: aquatic.into(),
+            attachments: Arc::clone(self.registry.attachments()),
         })
     }
 }
@@ -420,8 +395,8 @@ impl CommunityRule {
             let field = format!("{path}.ground[{i}]");
             let id = file.block(code, &field)?;
             let def = file.registry.def(id).expect("registered ground");
-            // A fluid can host whitelist-based plants even without a solid face.
-            if !def.supports() && !def.fluid {
+            // The plants of a fluid belong to the aquatic list.
+            if !def.supports() {
                 return Err(file.invalid(format!(
                     "{field}: {code} cannot support plants"
                 )));
@@ -526,95 +501,8 @@ impl Ferns<WeightedBlock<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{collections::HashSet, path::Path};
+    use std::path::Path;
     use voxelith_core::{BlockRegistry, Content};
-
-    /// A partial palette must not let an orphan upper half rest on ordinary rock.
-    #[test]
-    fn negotiated_upper_keeps_its_pair_rule_without_a_lower_id() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = Content::load(root)
-            .unwrap()
-            .blocks
-            .reordered(
-                &["core:air", "base:granite", "base:reed-upper"]
-                    .map(String::from),
-            )
-            .unwrap();
-        let rock = registry.id("base:granite").unwrap();
-        let reed = registry.id("base:reed-upper").unwrap();
-        let rule: CommunityRule = serde_json::from_value(serde_json::json!({
-            "name":"test", "ground":["base:granite"], "cover":{"rain":[[0,1]]},
-            "plants":[{"block":"base:reed-upper","weight":1}]
-        }))
-        .unwrap();
-        let file = ConfigFile {
-            file: root.join("base/worldgen/vegetation.json"),
-            registry: &registry,
-        };
-        let blocks =
-            PlantBlocks::new(&registry, &[rule.resolve(&file, 0).unwrap()]);
-        assert!(!registry.is_attached(reed, rock.into(), None));
-        assert_eq!(
-            blocks.is_attached(reed, rock, None),
-            registry.is_attached(reed, rock.into(), None)
-        );
-    }
-
-    /// Compare every resolved plant, upper and fallback against all possible neighbours.
-    #[test]
-    fn precomputed_attachments_match_registry() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = Content::load(root).unwrap().blocks;
-        let rules = ConfigFile {
-            file: root.join("base/worldgen/vegetation.json"),
-            registry: &registry,
-        }
-        .vegetation()
-        .unwrap();
-        // Enumerate independently so the compiler cannot hide a skipped palette.
-        let mut ids = HashSet::new();
-        for community in &rules.communities {
-            let understory = community
-                .understory
-                .iter()
-                .flat_map(|ferns| &ferns.blocks)
-                .map(|(plant, _)| plant);
-            for plant in community
-                .plants
-                .iter()
-                .chain(understory)
-                .chain(community.flowers.iter().map(|flower| &flower.plant))
-            {
-                ids.insert(plant.block);
-                ids.extend(plant.upper);
-                ids.extend(plant.fallback);
-            }
-        }
-        assert!(!ids.is_empty());
-        for (below, def) in registry.iter() {
-            // Include air, ordinary ground, fluids, ice and the lower halves
-            // themselves so an upper cannot accidentally use generic support.
-            let hosts_plants = def.fluid
-                && rules.communities.iter().any(|c| c.ground.contains(&below));
-            assert_eq!(
-                rules.blocks.accepts_fluid(below),
-                hosts_plants,
-                "{}",
-                def.code
-            );
-            for &plant in &ids {
-                assert_eq!(
-                    rules.blocks.is_attached(plant, below, None),
-                    registry.is_attached(plant, below.into(), None),
-                    "{} on {}",
-                    registry.def(plant).unwrap().code,
-                    def.code
-                );
-            }
-        }
-        eprintln!("{} plant IDs × {} substrates", ids.len(), registry.len());
-    }
 
     /// Decimal limits must reach full or zero membership even at extreme hash draws.
     #[test]

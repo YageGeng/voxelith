@@ -230,7 +230,7 @@ mod tests {
         }
     }
 
-    /// Avoid uploading sub-bucket changes while the minimum water range applies.
+    /// Avoid uploading changes of the adaptation that are smaller than one step.
     #[test]
     fn underwater_dome_changes_only_at_bucket_boundaries() {
         let mut view = Harness::view();
@@ -276,9 +276,9 @@ mod tests {
         let initial = changes(view.0.world());
         for (height, seconds, range) in [
             (2., 0, Vec2::new(172.8, 192.)),
-            (1.8, 0, Vec2::new(-8., 24.)),
-            (1.8, 5, Vec2::new(-8., 57.6)),
-            (1.8, 25, Vec2::new(-8., 96.)),
+            (1.8, 0, Vec2::new(-8., 20.)),
+            (1.8, 5, Vec2::new(-8., 41.65625)),
+            (1.8, 25, Vec2::new(-8., 56.)),
             (2., 0, Vec2::new(172.8, 192.)),
         ] {
             view.frame(height, seconds);

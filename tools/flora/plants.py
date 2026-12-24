@@ -8,34 +8,12 @@ Neighbouring blades differ in tone, and the feet stay light, so a meadow reads a
 import math
 import random
 
-import numpy as np
-from PIL import Image
-
-from pack import PACK, make_card, write_model
-
-TEXTURES = PACK / "textures/plant"
+from pack import TEXTURES, clear_border, flat_card, make_card, new_canvas, px, save_tex, upright, write_model
 
 
 # ---------------------------------------------------------------------------
 # Pixel helpers for 32x32 sheets, whose pixels are either opaque or clear
 # ---------------------------------------------------------------------------
-
-def new_canvas():
-    """Start a transparent 32x32 sheet."""
-    return np.zeros((32, 32, 4), dtype=np.uint8)
-
-
-def px(img, x, y, rgb):
-    """Set the opaque pixel nearest to a fractional position, ignoring points outside."""
-    xi, yi = int(math.floor(x + 0.5)), int(math.floor(y + 0.5))
-    if 0 <= xi < 32 and 0 <= yi < 32:
-        img[yi, xi] = (
-            int(max(0, min(255, rgb[0]))),
-            int(max(0, min(255, rgb[1]))),
-            int(max(0, min(255, rgb[2]))),
-            255,
-        )
-
 
 def gray(v):
     """Return a neutral tone that the climate colour will tint."""
@@ -46,22 +24,6 @@ def gray(v):
 def scale_rgb(c, f):
     """Darken or brighten a colour within the byte range."""
     return tuple(int(max(0, min(255, round(v * f)))) for v in c)
-
-
-def save_tex(img, name):
-    """Save a finished sheet after checking its size and hard transparency."""
-    assert img.shape == (32, 32, 4), f"{name}: bad shape {img.shape}"
-    alphas = set(np.unique(img[..., 3]).tolist())
-    assert alphas.issubset({0, 255}), f"{name}: non-binary alpha {alphas}"
-    Image.fromarray(img, mode="RGBA").save(TEXTURES / f"{name}.png")
-
-
-def clear_border(img, left=False, right=False, top=True, bottom=False):
-    """Keep a transparent rim so no shape is cut off by its card."""
-    if left: img[:, 0, :] = 0
-    if right: img[:, 31, :] = 0
-    if top: img[0, :, :] = 0
-    if bottom: img[31, :, :] = 0
 
 
 def paint_scattered_blades(seed, count, h_lo, h_hi, seedheads=0, palette=None, droop=0.0):
@@ -569,17 +531,6 @@ def make_wetland_and_shrub_textures():
 # ---------------------------------------------------------------------------
 # Models
 # ---------------------------------------------------------------------------
-
-def upright(texture, x, z, width, height, uv, rotate, tint=False, shade=(0.86, 1.0)):
-    """Describe a card that stands on the ground and turns about the middle of its foot."""
-    return make_card(texture, (x - width / 2, 0, z), (x + width / 2, height, z), uv, (x, 0, z), rotate, tint, shade)
-
-
-def flat_card(texture, x, y, z, size, uv, rotate, tint=False, shade=(0.94, 1.0)):
-    """Describe a lying square card around its centre."""
-    half = size / 2
-    return make_card(texture, (x - half, y, z - half), (x + half, y, z + half), uv, (x, y, z), rotate, tint, shade)
-
 
 def stalk(texture, x, z, width, height, uv, lean, yaw, shade):
     """Cross two cards into one thick stalk."""

@@ -45,6 +45,20 @@ impl RenderLayer {
     ];
 }
 
+/// How a block gets along with water in its own cell.
+#[derive(Deserialize, Copy, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WaterUse {
+    /// Push the water out. A block that needs support stays on dry land instead.
+    #[default]
+    #[serde(skip)]
+    Displaces,
+    /// Stand on dry land as well as inside water.
+    Holds,
+    /// Live inside water only.
+    Needs,
+}
+
 /// Resolve artwork before publishing the face mask to mesh workers.
 #[derive(Clone, Debug)]
 pub struct BlockOverlay {
@@ -87,6 +101,8 @@ pub struct BlockDef {
     pub render: RenderLayer,
     #[builder(default)]
     pub fluid: bool,
+    #[builder(default)]
+    pub water: WaterUse,
     /// Resolved skylight attenuation, independent of collision.
     pub light_opacity: u8,
     // Only placed-block properties survive item registration.
@@ -129,6 +145,9 @@ pub struct BlockDef {
     /// One of them appears at each position.
     #[builder(default)]
     pub models: Arc<[BlockModel]>,
+    /// The topmost link of a stem shows these in place of `models`, one for one.
+    #[builder(default)]
+    pub tips: Arc<[BlockModel]>,
     /// Preserve the original texture colors for air and blocks without tint.
     #[builder(default)]
     pub tint: Option<BlockTint>,
@@ -210,7 +229,7 @@ impl From<&BlockRegistry> for BlockAttachments {
 }
 
 impl BlockAttachments {
-    /// Check the same contract for generated, placed, buried and restored blocks.
+    /// Check the same contract for generated, placed, inner and restored blocks.
     pub fn is_attached(
         &self,
         block: BlockId,
@@ -221,15 +240,16 @@ impl BlockAttachments {
             return false;
         };
         match rule {
-            Attachment::Upper(lower) => lower.is_some_and(|id| {
-                below.block == id || below.buried == Some(id)
-            }),
-            Attachment::Single(None) => true,
-            Attachment::Single(Some(BlockSupport::Below)) => {
-                self.floors.get(usize::from(below.block.0)) == Some(&true)
+            Attachment::Upper(lower) => {
+                lower.is_some_and(|lower| below.blocks().any(|id| id == lower))
             },
+            Attachment::Single(None) => true,
+            Attachment::Single(Some(BlockSupport::Below)) => below
+                .blocks()
+                .any(|id| self.floors.get(usize::from(id.0)) == Some(&true)),
+            // A stem in water stands on the stem inside the cell below.
             Attachment::Single(Some(BlockSupport::BelowAny(ids))) => {
-                ids.contains(&below.block)
+                below.blocks().any(|id| ids.contains(&id))
             },
             // Each vine may hang from its own kind without a solid bottom face.
             Attachment::Single(Some(BlockSupport::Above)) => {
@@ -337,14 +357,67 @@ impl BlockRegistry {
         self.attachments().is_attached(block, below, above)
     }
 
+    /// Check for a liquid, which flows around the blocks made for it.
+    pub fn is_fluid(&self, id: BlockId) -> bool {
+        self.def(id).is_some_and(|def| def.fluid)
+    }
+
+    /// Check whether the block of a cell may surround the thing inside.
+    ///
+    /// Water takes only the blocks made for it. Snow and ice also cover the plants of
+    /// the land, but a slab or a chest would be locked away in them.
+    pub fn encloses(&self, cell: CellState) -> bool {
+        let Some(inner) = cell.inner else {
+            return true;
+        };
+        self.def(cell.block).zip(self.def(inner)).is_some_and(
+            |(outer, inner)| {
+                let fits = inner.water != WaterUse::Displaces;
+                if outer.fluid {
+                    fits
+                } else {
+                    (fits || inner.buriable())
+                        && !inner.solid
+                        && !inner.container
+                }
+            },
+        )
+    }
+
+    /// Put a block into a cell, inside its water or in place of everything.
+    ///
+    /// Returns nothing for a plant that would leave its water or drown.
+    pub fn placed(&self, old: CellState, block: BlockId) -> Option<CellState> {
+        let def = self.def(block)?;
+        match (self.is_fluid(old.block), def.water) {
+            (false, WaterUse::Needs) => None,
+            (true, WaterUse::Displaces) if def.support.is_some() => None,
+            (true, WaterUse::Holds | WaterUse::Needs) => Some(CellState {
+                block: old.block,
+                inner: Some(block),
+            }),
+            _ => Some(block.into()),
+        }
+    }
+
+    /// Name what a player aims at: the thing in the water, or else the block itself.
+    pub fn target(&self, cell: CellState) -> BlockId {
+        if self.is_fluid(cell.block) {
+            cell.occupant()
+        } else {
+            cell.block
+        }
+    }
+
     /// Append only solid geometry so callers can reuse their scratch buffer.
     pub fn collision_boxes(
         &self,
-        id: BlockId,
+        cell: impl Into<CellState>,
         pos: BlockPos,
         out: &mut Vec<Aabb>,
     ) {
-        if let Some(def) = self.def(id).filter(|def| def.solid) {
+        let defs = cell.into().blocks().filter_map(|id| self.def(id));
+        for def in defs.filter(|def| def.solid) {
             // Decorative flames must never support a player.
             out.extend(
                 def.shape.collision_boxes().map(|part| part.to_aabb(pos)),

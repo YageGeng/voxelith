@@ -13,7 +13,8 @@ pub struct ChunkMeshData {
     pub positions: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
     pub colors: Vec<PackedTint>,
-    /// Quarter-level sky and block sums, shade times AO in percent, and flat frame count.
+    /// Quarter-level sky and block sums, shade times AO in percent, and three bits of
+    /// motion: how often a strip of frames doubles, or how far a plant's card sways.
     pub light: Vec<[u8; 4]>,
     pub indices: Vec<u32>,
     /// Track visible tint masks even while the climate grid is missing.
@@ -42,11 +43,13 @@ impl ChunkMeshData {
     }
 
     /// Emit both full and partial faces with independent tint and light data.
+    ///
+    /// `motion` is the last byte of the light at each corner.
     pub(super) fn push_face(
         &mut self,
         quad: &Quad,
         tile: UvRect,
-        frames: u8,
+        motion: [u8; 4],
         tint: Option<PackedTint>,
     ) {
         // Reserve only layers that actually emit faces. A modest first
@@ -67,9 +70,9 @@ impl ChunkMeshData {
         uv.rotate_left(quad.rotation);
         self.uvs.extend(uv);
         self.light.extend(
-            quad.light
-                .corners
-                .map(|[sky, block, shade]| [sky, block, shade, frames]),
+            quad.light.corners.into_iter().zip(motion).map(
+                |([sky, block, shade], motion)| [sky, block, shade, motion],
+            ),
         );
         self.tinted |= tint.is_some();
         self.colors.extend([tint.unwrap_or(PackedTint::WHITE); 4]);

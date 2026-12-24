@@ -205,10 +205,10 @@ fn lit_pit_burns_fuel_then_goes_out() {
     let out = h.content.blocks.id("base:fire-pit").unwrap();
     assert_eq!(h.layer(pos).get(pos.local()), out);
     assert_eq!(h.pit(pos), (0., None));
-    assert!(
-        h.received::<BlockChanged>(0)
-            .contains(&BlockChanged { pos, block: out })
-    );
+    assert!(h.received::<BlockChanged>(0).contains(&BlockChanged {
+        pos,
+        cell: out.into()
+    }));
 }
 
 /// Verify both heating and the paused rack over the same elapsed interval.
@@ -281,7 +281,7 @@ fn set_block_retires_a_burning_torch() {
     assert!(h.layer(pos).fires.is_empty());
     assert!(h.received::<BlockChanged>(0).contains(&BlockChanged {
         pos,
-        block: BlockId::AIR
+        cell: BlockId::AIR.into()
     }));
 }
 

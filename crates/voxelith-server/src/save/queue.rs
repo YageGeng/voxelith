@@ -656,7 +656,7 @@ mod tests {
         for pos in [saved, fresh] {
             let disk = save.load_chunk(pos, &registry).unwrap().unwrap();
             if pos == saved {
-                assert_eq!(disk.storage, chunk.storage);
+                assert_eq!(disk.cells, chunk.cells);
                 assert_eq!(
                     disk.fires[&index],
                     voxelith_core::FireState::Torch { hours_left: 46.75 }

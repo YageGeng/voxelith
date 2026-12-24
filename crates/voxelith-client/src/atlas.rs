@@ -105,7 +105,8 @@ impl From<&BlockRegistry> for Atlas {
             }
             // Overlays and cards always use the cutout atlas, including frames
             // on glass.
-            let cards = def.models.iter().flat_map(|model| &model.0);
+            let models = def.models.iter().chain(def.tips.iter());
+            let cards = models.flat_map(|model| &model.0);
             let cutouts = cards
                 .map(|card| &card.texture)
                 .chain(def.overlay.as_ref().map(|overlay| &overlay.texture));
@@ -652,7 +653,7 @@ mod tests {
         assert_eq!(meshes[RenderLayer::Translucent].face_count(), 0);
         let water = &meshes[RenderLayer::Fluid];
         assert_eq!(water.face_count(), 6);
-        assert!(water.light.iter().all(|l| l[3] == 32));
+        assert!(water.light.iter().all(|l| 1 << l[3] == 32));
         assert!(water.uvs.iter().all(|&[u, v]| (0.25..=0.75).contains(&u)
             && (0.25 / 32.0..=0.75 / 32.0).contains(&v)));
     }
@@ -741,7 +742,7 @@ mod tests {
         for (i, (&uv, light)) in mesh.uvs.iter().zip(&mesh.light).enumerate() {
             let flame = i / 4 % 6 >= 4;
             let rect = if flame { fire } else { block.uvs[0] };
-            assert_eq!(light[3], if flame { 8 } else { 0 });
+            assert_eq!(light[3], if flame { 3 } else { 0 });
             assert!((0..2).all(|axis| {
                 (rect.min[axis]..=rect.max[axis]).contains(&uv[axis])
             }));

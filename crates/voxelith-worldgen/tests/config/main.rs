@@ -166,7 +166,7 @@ fn landform_indices_fit_in_a_byte() {
     assert!(message.contains("landforms.json") && message.contains("256"));
 }
 
-/// Resolve fluid ground, scalar weights and optional fields before rejecting bad ranges.
+/// Resolve scalar weights and optional fields before rejecting bad ranges.
 #[test]
 fn communities_validate() {
     let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
@@ -174,8 +174,8 @@ fn communities_validate() {
     let fixture = Fixture { root, registry }.editable("communities").unwrap();
     let file = fixture.root.join("base/worldgen/vegetation.json");
     let valid = json!({"communities": [
-        {"name":"pond", "ground":["base:water-fresh"],
-         "cover":{"rain":[[0,0.15]]}, "plants":[{"block":"base:lily-pad","weight":1}]},
+        {"name":"bog", "ground":["base:peat"],
+         "cover":{"rain":[[0,0.15]]}, "plants":[{"block":"base:cottongrass","weight":1}]},
         {"name":"desert", "ground":["base:sand","base:sand-red"],
          "cover":{"rain":[[0,0.03],[0.25,0.08]]},
          "climate":{"min_temp":20,"max_temp":35,"min_rain":0,"max_rain":0.25,
@@ -189,6 +189,8 @@ fn communities_validate() {
         ("/name", json!(" "), "name"),
         ("/ground", json!([]), "ground"),
         ("/ground/1", json!("base:missing"), "ground[1]"),
+        // The plants of a fluid have a list of their own.
+        ("/ground/1", json!("base:water-fresh"), "ground[1]"),
         ("/climate/max_temp", json!(19), "climate.max_temp"),
         ("/climate/min_rain", json!(0.3), "climate.max_rain"),
         ("/climate/min_forest", json!(0.6), "climate.max_forest"),
@@ -216,6 +218,86 @@ fn communities_validate() {
                 && message.contains(&format!("communities[1].{expected}")),
             "{message}"
         );
+    }
+    fs::remove_dir_all(fixture.root).unwrap();
+}
+
+/// Reject impossible beds and water plants with the path of the wrong field.
+#[test]
+fn invalid_lake_rules_name_the_field() {
+    let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
+    let registry = Content::load(&root).unwrap().blocks;
+    let fixture = Fixture { root, registry }.editable("lakes").unwrap();
+    let dir = fixture.root.join("base/worldgen");
+    let plant = |block: &str, depth: [i32; 2]| {
+        json!({"block": block, "depth": depth, "min_temp": 5, "max_temp": 30,
+               "range": 0.5, "patch": 12, "cover": 0.3, "density": 0.4})
+    };
+    for (name, root, path, cases) in [
+        (
+            "blocklayers.json",
+            "/lakebed",
+            "lakebed",
+            vec![
+                ("/block", json!("base:x"), ".block"),
+                ("/thickness", json!(0), ".thickness"),
+                ("/patches/1/block", json!("base:x"), ".patches[1].block"),
+                ("/patches/1/depth", json!([5, 1]), ".patches[1].depth"),
+                ("/patches/1/patch", json!(0.5), ".patches[1].patch"),
+                ("/patches/1/cover", json!(1.1), ".patches[1].cover"),
+            ],
+        ),
+        (
+            "vegetation.json",
+            "/aquatic",
+            "aquatic",
+            vec![("", json!({"base:mud": []}), ".base:mud must be a fluid")],
+        ),
+        (
+            "vegetation.json",
+            "/aquatic/base:water-fresh",
+            "aquatic.base:water-fresh",
+            vec![
+                ("/0", plant("base:x", [2, 4]), "[0].block"),
+                ("/0", plant("base:milfoil", [4, 2]), "[0].depth"),
+                // Neither in the water nor on it.
+                ("/0", plant("base:grass-short", [2, 4]), "[0].block"),
+                // These could not stand on dry ground, or would hide their upper half.
+                ("/0", plant("base:milfoil", [0, 4]), "[0].depth"),
+                ("/0", plant("base:lily-pad", [0, 4]), "[0].depth"),
+                ("/0", plant("base:reed-lower", [0, 2]), "[0].depth"),
+                ("/0/min_temp", json!(60), "[0].min_temp/max_temp"),
+                ("/0/range", json!(1.1), "[0].range"),
+                ("/0/patch", json!(0), "[0].patch"),
+                ("/0/cover", json!(-0.1), "[0].cover"),
+                ("/0/density", json!(1.1), "[0].density"),
+                ("/3/stack", json!([1, 2]), "[3].stack"),
+                // Tape grass does not grow on itself, and milfoil would cross a chunk border.
+                ("/5/stack", json!([1, 2]), "[5].stack"),
+                ("/6/depth", json!([2, 33]), "[6].depth"),
+            ],
+        ),
+    ] {
+        let file = dir.join(name);
+        let original = fs::read(&file).unwrap();
+        for (pointer, value, field) in cases {
+            let mut rules: serde_json::Value =
+                serde_json::from_slice(&original).unwrap();
+            let section = rules.pointer_mut(root).unwrap();
+            // Single plants omit this field, so make room for the wrong value.
+            if let Some(plant) = pointer.strip_suffix("/stack") {
+                section.pointer_mut(plant).unwrap()["stack"] = json!([1, 1]);
+            }
+            *section.pointer_mut(pointer).expect("pack field") = value;
+            fs::write(&file, rules.to_string()).unwrap();
+            let message = fixture.error().to_string();
+            assert!(
+                message.contains(name)
+                    && message.contains(&format!("{path}{field}")),
+                "expected {path}{field} in {message}"
+            );
+        }
+        fs::write(&file, original).unwrap();
     }
     fs::remove_dir_all(fixture.root).unwrap();
 }

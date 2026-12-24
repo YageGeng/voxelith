@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockId, Chunk, Content, ContentError, ItemId, ItemRegistry, ItemStack,
-    LocalIndex, ToolKind,
+    BlockId, CellState, Chunk, Content, ContentError, ItemId, ItemRegistry,
+    ItemStack, LocalIndex, ToolKind,
 };
 
 /// Runtime IDs are valid only for the registry order that resolved them.
@@ -88,10 +88,13 @@ impl FireContent {
         &self,
         chunk: &mut Chunk,
         index: LocalIndex,
-        block: BlockId,
+        cell: impl Into<CellState>,
     ) -> Option<ItemStack> {
+        // Nothing that gives light stands in water, so the outer block tells fires apart.
+        let cell = cell.into();
+        let block = cell.block;
         let old = chunk.fires.remove(&index);
-        chunk.set_edited(index, block);
+        chunk.set_edited(index, cell);
         if self.pit_lit(block).is_some() {
             let pit = match old {
                 Some(pit @ FireState::Pit { .. }) => pit,
@@ -124,7 +127,7 @@ impl FireContent {
         let elapsed = (now - chunk.saved_time).max(0.) as f32;
         let mut swaps = Vec::new();
         for (&index, fire) in &mut chunk.fires {
-            if let Some(out) = self.extinguished(chunk.storage.get(index)) {
+            if let Some(out) = self.extinguished(chunk.cells.get(index)) {
                 let events = fire.burn(elapsed, content);
                 chunk.dirty |= events.cooked;
                 if events.went_out {

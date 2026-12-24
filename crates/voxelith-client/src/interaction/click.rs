@@ -523,15 +523,13 @@ mod tests {
                     .0
                     .get_mut(&cell.chunk())
                     .unwrap()
-                    .set_cell_environment(cell.local(), block.into());
+                    .set_environment(cell.local(), block);
             }
             // Use the same solid hit on both peers, even if the spawn contains snow.
             let world = app.world_mut();
             let mut chunks = world.resource_mut::<ClientChunks>();
-            std::sync::Arc::make_mut(
-                chunks.0.get_mut(&support.chunk()).unwrap(),
-            )
-            .set(support.local(), solid);
+            let cells = chunks.0.get_mut(&support.chunk()).unwrap();
+            cells.set(support.local(), solid.into());
             // Replicon retains earlier sends. Observe this press without draining the transport.
             let mut sent = world
                 .resource::<Messages<PlaceBlock>>()

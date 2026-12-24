@@ -418,8 +418,8 @@ impl ItemShape {
                     let light = source
                         .light
                         .iter()
-                        .map(|&[_, _, shade, frames]| {
-                            [sky, block, shade, frames]
+                        .map(|&[_, _, shade, motion]| {
+                            [sky, block, shade, motion]
                         })
                         .collect();
                     ChunkMeshData::builder()
@@ -608,10 +608,10 @@ mod tests {
             .blocks
             .id("base:torch")
             .unwrap();
-        let beside = |block| {
+        let beside = |block: BlockId| {
             TerrainEvent::Edit(BlockChanged {
                 pos: BlockPos(IVec3::new(4, 5, 5)),
-                block,
+                cell: block.into(),
             })
         };
         session.0.world_mut().write_message(beside(torch));
@@ -619,7 +619,7 @@ mod tests {
         let world = session.0.world();
         assert_eq!(world.get::<Children>(drop).unwrap()[..], layers);
         let expected =
-            [100, 50, 80, 80, 60, 60].map(|shade| [[60, 52, shade, 1]; 4]);
+            [100, 50, 80, 80, 60, 60].map(|shade| [[60, 52, shade, 0]; 4]);
         for (&layer, old) in layers.iter().zip(&original) {
             assert_ne!(world.get::<Mesh3d>(layer).unwrap(), old);
             assert_eq!(
@@ -725,7 +725,7 @@ mod tests {
         );
         assert_eq!(sprite.uvs, [[u, t], [s, t], [s, v], [u, v]]);
         assert_eq!(sprite.colors, [PackedTint::WHITE; 4]);
-        assert_eq!(sprite.light, [[60, 0, 100, 1]; 4]);
+        assert_eq!(sprite.light, [[60, 0, 100, 0]; 4]);
         assert_eq!(
             mesh.indices().unwrap(),
             &Indices::U16(vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0])
@@ -739,7 +739,7 @@ mod tests {
         let (_, [layer]) = session.spawn_drop("base:water-fresh");
         let light = Terrain::unpack(session.layer_mesh(layer)).light;
         assert_eq!(light.len(), 24);
-        assert!(light.iter().all(|v| v[3] == 32));
+        assert!(light.iter().all(|v| 1 << v[3] == 32));
     }
 
     /// Sprite overrides apply only in the UI, and tools and food have their own geometry.

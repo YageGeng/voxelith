@@ -1,21 +1,17 @@
-use std::{
-    collections::{BTreeMap, HashMap},
-    hint::black_box,
-    path::Path,
-};
+use std::{collections::HashMap, hint::black_box, path::Path};
 
 use criterion::Criterion;
 use glam::{IVec3, Vec3Swizzles};
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, ChunkPos, ChunkStorage, ColormapId,
-    Content, LocalIndex, TintSample, WorldBorder,
+    BlockId, BlockPos, BlockRegistry, CellState, ChunkCells, ChunkPos,
+    ChunkStorage, ColormapId, Content, LocalIndex, TintSample, WorldBorder,
 };
 use voxelith_light::{BlockSource, LightTables, WorldLight};
 use voxelith_mesh::{ColumnTints, MeshBlock, MeshInput, PackedTint, UvRect};
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
 #[derive(Default)]
-struct Terrain(HashMap<ChunkPos, ChunkStorage>);
+struct Terrain(HashMap<ChunkPos, ChunkCells>);
 
 impl Terrain {
     /// Pack only the maps used by the original meadow, including future buried plants.
@@ -64,11 +60,11 @@ impl Terrain {
 impl BlockSource for Terrain {
     /// Let the sky engine sample the same generated neighbourhood as the mesher.
     fn chunk(&self, pos: ChunkPos) -> Option<&ChunkStorage> {
-        self.0.get(&pos)
+        Some(&self.0.get(&pos)?.storage)
     }
 }
 
-/// Measure only meshing at spawn and on the same meadow before and after snow.
+/// Measure only meshing: at spawn, in a lake, and on a meadow before and after snow.
 fn main() {
     let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
     // Keep full pack validation outside the timed loop.
@@ -79,6 +75,8 @@ fn main() {
     let spawn = BlockPos(world.spawn_point().floor().as_ivec3()).chunk();
     // Pin a seed-0 meadow with both halves of tall plants in the same layer.
     let grassland = ChunkPos(IVec3::new(68, 5, 4));
+    // This seed-0 lake is ten blocks deep, so most of its water touches only water.
+    let lake = ChunkPos(IVec3::new(341, 4, -22));
     let snow = registry.id("base:snow-layer-3").expect("thin snow");
     // Atlas placement is independent of the measured vertex work.
     let tile = UvRect {
@@ -94,6 +92,7 @@ fn main() {
     let mut criterion = Criterion::default().configure_from_args();
     for (name, center, snowy) in [
         ("mesh_spawn", spawn, false),
+        ("mesh_lake", lake, false),
         ("mesh_temperate_grassland", grassland, false),
         ("mesh_snowy_grassland", grassland, true),
     ] {
@@ -107,10 +106,9 @@ fn main() {
         }
         // Sample the real climate before burying plants and outside Criterion's timer.
         let tints = terrain.tints(center, &world, &registry);
-        let mut buried = BTreeMap::new();
         if center == grassland {
             let layer = terrain.0.get_mut(&center).expect("generated meadow");
-            let cells = layer.to_cells();
+            let cells = layer.storage.to_cells();
             // Seed 0 has 964 roots here. Require at least 800 of 1024 cells
             // to keep the meadow dense without pinning the exact generator output.
             let def = |id| registry.def(id).expect("generated block");
@@ -126,12 +124,14 @@ fn main() {
                 // Cover supported plants before lighting, leaving upper halves exposed.
                 for (i, &id) in cells.iter().enumerate() {
                     if def(id).buriable() {
-                        let index = LocalIndex(i as u16);
-                        buried.insert(index, id);
-                        layer.set(index, snow);
+                        let covered = CellState {
+                            block: snow,
+                            inner: Some(id),
+                        };
+                        layer.set(LocalIndex(i as u16), covered);
                     }
                 }
-                assert_eq!(buried.len(), plants);
+                assert_eq!(layer.inner.len(), plants);
             }
         }
         for col in ChunkPos::column_neighborhood(center.0.xz()) {
@@ -140,7 +140,7 @@ fn main() {
         let positions = MeshInput::neighborhood(center);
         let input = MeshInput::builder()
             .chunks(positions.map(|pos| terrain.chunk(pos)))
-            .buried(snowy.then_some(&buried))
+            .inner(terrain.0.get(&center).map(|cells| &*cells.inner))
             .light(positions.map(|pos| sky.chunk(pos).map(AsRef::as_ref)))
             .blocks(&blocks)
             .tints(&tints)

@@ -142,7 +142,7 @@ impl Harness {
 /// A saved rock at y=159 must invalidate the generated pad before its first snapshot.
 #[test]
 fn mixed_seam_removes_lily_pad_over_saved_granite() {
-    let pad = BlockPos(IVec3::new(-6738, 160, 17467));
+    let pad = BlockPos(IVec3::new(454, 160, 21227));
     let below = BlockPos(pad.0 - IVec3::Y);
     let h = Harness::with_saved_anchor(2, pad, below, "base:granite");
     let raw = h.generator().generate_column(pad.chunk().0.xz());
@@ -155,7 +155,7 @@ fn mixed_seam_removes_lily_pad_over_saved_granite() {
         .iter()
         .find(|c| c.pos == pad.chunk())
         .unwrap();
-    assert_eq!(snapshot.storage.get(pad.local()), BlockId::AIR);
+    assert_eq!(snapshot.cells.get(pad.local()), BlockId::AIR);
     assert_eq!(
         h.layer(below).get(below.local()),
         h.content.blocks.id("base:granite").unwrap()
@@ -180,7 +180,7 @@ fn mixed_seam_removes_vine_tail_below_saved_air() {
             raw[5].get(index),
             h.content.blocks.id("base:vine").unwrap()
         );
-        assert_eq!(snapshot.storage.get(index), BlockId::AIR);
+        assert_eq!(snapshot.cells.get(index), BlockId::AIR);
     }
 }
 
@@ -280,7 +280,7 @@ fn vine_chain_detaches_below_removed_leaves() {
         assert_eq!(h.shore().get(index), BlockId::AIR);
         assert!(h.received::<BlockChanged>(0).contains(&BlockChanged {
             pos: TestWorld::SHORE.block(index),
-            block: BlockId::AIR,
+            cell: BlockId::AIR.into(),
         }));
     }
     for x in [3, 5] {
@@ -319,8 +319,8 @@ fn winter_load_freezes_water_under_lily_pad() {
         .expect("first winter shore snapshot");
     let ice = h.content.blocks.id("base:lake-ice").unwrap();
     let lily = h.content.blocks.id("base:test-pad").unwrap();
-    assert_eq!(snapshot.storage.get(lake), ice);
-    assert_eq!(snapshot.storage.get(pad), lily);
+    assert_eq!(snapshot.cells.get(lake), ice);
+    assert_eq!(snapshot.cells.get(pad), lily);
     assert_eq!(h.shore().get(lake), ice);
     assert_eq!(h.shore().get(pad), lily);
     assert!(h.received::<BlockBatch>(0).is_empty());
@@ -379,7 +379,7 @@ fn thaw_detaches_vine_across_layer_seam() {
     assert_eq!(h.layer(below).get(below.local()), BlockId::AIR);
     assert!(h.received::<BlockChanged>(0).contains(&BlockChanged {
         pos: below,
-        block: BlockId::AIR,
+        cell: BlockId::AIR.into(),
     }));
 }
 

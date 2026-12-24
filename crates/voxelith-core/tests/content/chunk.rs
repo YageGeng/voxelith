@@ -20,11 +20,11 @@ impl Fixtures {
         let mut chunk = Chunk::uniform(BlockId::AIR);
         let snow = content.blocks.id("test:snow").expect("snow");
         for (index, code) in [(13, "test:plant"), (32767, "test:plant-lower")] {
-            chunk.set_cell_environment(
+            chunk.set_environment(
                 LocalIndex(index),
                 CellState {
                     block: snow,
-                    buried: Some(content.blocks.id(code).expect(code)),
+                    inner: Some(content.blocks.id(code).expect(code)),
                 },
             );
         }
@@ -48,23 +48,23 @@ fn set_environment_clears_buried() {
     let snow = BlockId(1);
     let buried = CellState {
         block: snow,
-        buried: Some(BlockId(2)),
+        inner: Some(BlockId(2)),
     };
-    chunk.set_cell_environment(index, buried);
+    chunk.set_environment(index, buried);
     assert_eq!(chunk.cell(index), buried);
     assert!(!chunk.dirty);
 
     // An unrelated write must leave the worker's shared table of buried plants alone.
     let mut snapshot = chunk.clone();
     chunk.set_environment(LocalIndex(43), BlockId::AIR);
-    assert!(Arc::ptr_eq(&chunk.buried, &snapshot.buried));
+    assert!(Arc::ptr_eq(&chunk.cells.inner, &snapshot.cells.inner));
     chunk.set_environment(index, snow);
     assert_eq!(chunk.cell(index), snow.into());
     assert_eq!(snapshot.cell(index), buried);
     assert!(!chunk.dirty);
 
     // A complete cell write can explicitly remove a buried plant.
-    snapshot.set_cell_environment(index, snow.into());
+    snapshot.set_environment(index, snow);
     assert_eq!(snapshot.cell(index), snow.into());
     assert!(!snapshot.dirty);
 }
@@ -76,14 +76,14 @@ fn buried_only_change_shares_block_storage() {
     let index = LocalIndex(42);
     let snow = CellState {
         block: BlockId(1),
-        buried: Some(BlockId(2)),
+        inner: Some(BlockId(2)),
     };
-    chunk.set_cell_environment(index, snow);
+    chunk.set_environment(index, snow);
     let snapshot = chunk.clone();
-    chunk.set_cell_environment(index, snow.block.into());
+    chunk.set_environment(index, snow.block);
     assert_eq!(chunk.cell(index), snow.block.into());
     assert_eq!(snapshot.cell(index), snow);
-    assert!(Arc::ptr_eq(&chunk.storage, &snapshot.storage));
+    assert!(Arc::ptr_eq(&chunk.cells.storage, &snapshot.cells.storage));
 }
 
 /// A change in snow depth must not detach the plant table from a save snapshot.
@@ -93,18 +93,18 @@ fn snow_depth_change_shares_buried_plants() {
     let index = LocalIndex(42);
     let thin = CellState {
         block: BlockId(1),
-        buried: Some(BlockId(2)),
+        inner: Some(BlockId(2)),
     };
-    chunk.set_cell_environment(index, thin);
+    chunk.set_environment(index, thin);
     let snapshot = chunk.clone();
     let deep = CellState {
         block: BlockId(3),
         ..thin
     };
-    chunk.set_cell_environment(index, deep);
+    chunk.set_environment(index, deep);
     assert_eq!(chunk.cell(index), deep);
     assert_eq!(snapshot.cell(index), thin);
-    assert!(Arc::ptr_eq(&chunk.buried, &snapshot.buried));
+    assert!(Arc::ptr_eq(&chunk.cells.inner, &snapshot.cells.inner));
 }
 
 /// Both plant IDs and chest contents must survive a save and reload.
@@ -114,9 +114,8 @@ fn buried_plants_and_chest_round_trip() {
     let (content, chunk) = Fixtures::chest_and_plants(dir.path());
     let bytes = chunk.to_saved_bytes(&content);
     let restored = Chunk::from_saved_bytes(&bytes, &content).unwrap();
-    assert_eq!(restored.buried.len(), 2);
-    assert_eq!(restored.buried, chunk.buried);
-    assert_eq!(restored.storage, chunk.storage);
+    assert_eq!(restored.cells.inner.len(), 2);
+    assert_eq!(restored.cells, chunk.cells);
     assert_eq!(restored.chests, chunk.chests);
 
     // Swapping only the buried IDs exposes accidental persistence of runtime IDs.
@@ -126,8 +125,8 @@ fn buried_plants_and_chest_round_trip() {
     codes.swap(usize::from(plant.0), usize::from(lower.0));
     let other = content.reordered(&codes, &content.items.codes()).unwrap();
     let remapped = Chunk::from_saved_bytes(&bytes, &other).unwrap();
-    assert_eq!(remapped.cell(LocalIndex(13)).buried, Some(lower));
-    assert_eq!(remapped.cell(LocalIndex(32767)).buried, Some(plant));
+    assert_eq!(remapped.cell(LocalIndex(13)).inner, Some(lower));
+    assert_eq!(remapped.cell(LocalIndex(32767)).inner, Some(plant));
 }
 
 /// Preserve both end slots of a chest until the block itself is replaced.
@@ -202,17 +201,17 @@ fn loading_drops_only_non_buriable_blocks() {
     // Neither a solid block nor the upper half of a plant can be buried.
     for (index, code) in [(1, "andesite"), (2, "plant-upper"), (3, "plant")] {
         let id = content.blocks.id(&format!("test:{code}")).unwrap();
-        chunk.set_cell_environment(
+        chunk.set_environment(
             LocalIndex(index),
             CellState {
                 block: snow,
-                buried: Some(id),
+                inner: Some(id),
             },
         );
     }
     let bytes = chunk.to_saved_bytes(&content);
     let restored = Chunk::from_saved_bytes(&bytes, &content).unwrap();
-    assert_eq!(restored.storage, chunk.storage);
-    assert_eq!(restored.buried.len(), 1);
+    assert_eq!(restored.cells.storage, chunk.cells.storage);
+    assert_eq!(restored.cells.inner.len(), 1);
     assert_eq!(restored.cell(LocalIndex(3)), chunk.cell(LocalIndex(3)));
 }

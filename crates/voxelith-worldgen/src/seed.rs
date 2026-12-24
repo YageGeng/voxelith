@@ -1,3 +1,6 @@
+use std::sync::OnceLock;
+
+use glam::IVec2;
 use noise::{NoiseFn, OpenSimplex};
 
 /// Stateless source for independently addressable terrain channels.
@@ -77,6 +80,13 @@ impl WorldSeed {
     /// Use a second continuous field for the one- and two-block pool beds.
     pub(crate) const POOL_DEPTH: u32 = Self::POOL_PATCH + 1;
 
+    /// Seed one patch field per lakebed material, indexed by position in the pack.
+    pub(crate) const BED_PATCH: u32 = 1 << 23;
+    /// Give every water plant its own region, patches and density in pack order.
+    pub(crate) const AQUATIC_RANGE: u32 = Self::BED_PATCH + (1 << 16);
+    pub(crate) const AQUATIC_PATCH: u32 = Self::AQUATIC_RANGE + (1 << 16);
+    pub(crate) const AQUATIC_DRAW: u32 = Self::AQUATIC_PATCH + (1 << 16);
+
     /// Draw a block ID or index in pack order, retaining the last for rounding ties.
     pub(crate) fn weighted_pick<T>(
         unit: f64,
@@ -144,6 +154,81 @@ impl Field2 {
     }
 }
 
+/// The wavelength of a patch in blocks and the share of the world that it covers.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PatchSize {
+    pub wavelength: f64,
+    pub cover: f64,
+}
+
+impl TryFrom<(f64, f64)> for PatchSize {
+    type Error = &'static str;
+
+    /// Reject pack values before they become divisors and quantiles at seeding.
+    fn try_from((wavelength, cover): (f64, f64)) -> Result<Self, Self::Error> {
+        // Sub-block divisors can push world coordinates outside the noise lattice.
+        if !wavelength.is_finite() || wavelength < 1. {
+            return Err("patch must be finite and at least one block");
+        }
+        if !(0.0..=1.0).contains(&cover) {
+            return Err("cover must be in 0..=1");
+        }
+        Ok(Self { wavelength, cover })
+    }
+}
+
+/// A noise field that covers a share of the world with patches.
+pub(crate) struct NoisePatch {
+    field: Field2,
+    size: PatchSize,
+    // Tens of patches take thousands of samples each. The first column that needs
+    // one pays for it, so opening a world does not wait for all of them.
+    threshold: OnceLock<f64>,
+}
+
+impl NoisePatch {
+    const SAMPLE_SIDE: u32 = 256;
+    // A non-integral stride covers 360 wavelengths without locking samples
+    // to the same fractional location in every cell of the noise lattice.
+    const SAMPLE_STRIDE: f64 = std::f64::consts::SQRT_2;
+
+    /// Give a patch the noise field of one channel.
+    pub(crate) fn new(seed: WorldSeed, channel: u32, size: PatchSize) -> Self {
+        Self {
+            field: Field2::new(&seed, channel),
+            size,
+            threshold: OnceLock::new(),
+        }
+    }
+
+    /// Measure which value the requested share of this very field exceeds.
+    #[expect(clippy::cast_sign_loss, reason = "cover is validated in 0..=1")]
+    fn calibrated(&self) -> f64 {
+        let mut samples: Vec<_> = (0..Self::SAMPLE_SIDE)
+            .flat_map(|z| (0..Self::SAMPLE_SIDE).map(move |x| [x, z]))
+            .map(|p| {
+                let [x, z] = p.map(|i| f64::from(i) * Self::SAMPLE_STRIDE);
+                self.field.sample(x, z)
+            })
+            .collect();
+        // Partition only at the requested quantile rather than sorting the full grid.
+        let rank =
+            ((1. - self.size.cover) * (samples.len() - 1) as f64) as usize;
+        *samples.select_nth_unstable_by(rank, f64::total_cmp).1
+    }
+
+    /// Sample the patch at the configured wavelength in world blocks.
+    pub(crate) fn covers(&self, p: IVec2) -> bool {
+        // Constant coverage needs neither the noise nor its threshold.
+        if self.size.cover <= 0. || self.size.cover >= 1. {
+            return self.size.cover >= 1.;
+        }
+        let q = p.as_dvec2() / self.size.wavelength;
+        self.field.sample(q.x, q.y)
+            > *self.threshold.get_or_init(|| self.calibrated())
+    }
+}
+
 pub(crate) struct Field3(OpenSimplex);
 
 impl Field3 {
@@ -194,9 +279,24 @@ mod tests {
         }
     }
 
-    /// Every flower needs separate patch and density channels, including later species.
+    /// Only a patch with an edge measures its field, and only once it is needed.
     #[test]
-    fn flower_channels_are_disjoint() {
+    fn patches_calibrate_on_first_use() {
+        for (cover, constant) in
+            [(0., Some(false)), (1., Some(true)), (0.3, None)]
+        {
+            let size = PatchSize::try_from((20., cover)).unwrap();
+            let patch = NoisePatch::new(WorldSeed(7), 0, size);
+            assert!(patch.threshold.get().is_none());
+            let covered = patch.covers(IVec2::ONE);
+            assert!(constant.is_none_or(|expected| covered == expected));
+            assert_eq!(patch.threshold.get().is_some(), constant.is_none());
+        }
+    }
+
+    /// Every flower and water plant needs channels of its own, including later species.
+    #[test]
+    fn plant_channels_are_disjoint() {
         use WorldSeed as Seed;
         let mut used = std::collections::HashSet::from([
             Seed::CLIMATE,
@@ -217,6 +317,8 @@ mod tests {
             Seed::BOLETE_DRAW,
             Seed::BLUEBERRY_DRAW,
             Seed::SCATTER_DRAW,
+            Seed::POOL_PATCH,
+            Seed::POOL_DEPTH,
         ]);
         for channels in [
             Seed::CLIMATE_JITTER,
@@ -233,10 +335,18 @@ mod tests {
         used.extend(Seed::CONTINENTS);
         used.extend(Seed::DENSITY..=Seed::STRATA);
         for i in 0..64 {
-            for channel in [Seed::FLOWER_PATCH + i, Seed::FLOWER_DRAW + i] {
+            for channel in [
+                Seed::FLOWER_PATCH,
+                Seed::FLOWER_DRAW,
+                Seed::BED_PATCH,
+                Seed::AQUATIC_RANGE,
+                Seed::AQUATIC_PATCH,
+                Seed::AQUATIC_DRAW,
+            ] {
                 assert!(
-                    used.insert(channel),
-                    "flower {i} reuses channel {channel}"
+                    used.insert(channel + i),
+                    "entry {i} reuses channel {}",
+                    channel + i
                 );
             }
         }

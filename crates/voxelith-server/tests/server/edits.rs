@@ -28,10 +28,13 @@ fn place_and_break_broadcast() {
         assert_eq!(
             h.received::<BlockChanged>(i),
             [
-                BlockChanged { pos, block },
                 BlockChanged {
                     pos,
-                    block: BlockId::AIR
+                    cell: block.into()
+                },
+                BlockChanged {
+                    pos,
+                    cell: BlockId::AIR.into()
                 }
             ]
         );
@@ -93,7 +96,7 @@ fn invalid_edits_rejected() {
         h.received::<BlockChanged>(0),
         [BlockChanged {
             pos,
-            block: BlockId(1)
+            cell: BlockId(1).into()
         }]
     );
 }
@@ -124,7 +127,7 @@ fn border_edit_rejected() {
         h.received::<BlockChanged>(0),
         [BlockChanged {
             pos,
-            block: BlockId(1)
+            cell: BlockId(1).into()
         }]
     );
 }
@@ -148,7 +151,13 @@ fn place_into_water_replaces_it() {
     let slot = h.equip(0, block);
     h.place(0, pos, slot);
     h.pump(2);
-    assert_eq!(h.received::<BlockChanged>(0), [BlockChanged { pos, block }]);
+    assert_eq!(
+        h.received::<BlockChanged>(0),
+        [BlockChanged {
+            pos,
+            cell: block.into()
+        }]
+    );
     assert_eq!(
         h.server.world().resource::<ChunkMap>().0[&pos.chunk()]
             .get(pos.local()),

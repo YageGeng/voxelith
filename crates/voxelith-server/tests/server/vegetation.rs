@@ -14,7 +14,7 @@ use super::harness::{Harness, TestWorld};
 
 impl Harness {
     /// Keep each plot within reach but clear of the player's body.
-    fn plot(&self) -> BlockPos {
+    pub(super) fn plot(&self) -> BlockPos {
         BlockPos(Self::target(self.spawn).0 + 2 * IVec3::X)
     }
 
@@ -57,7 +57,7 @@ impl Harness {
             assert_eq!(self.layer(pos).get(pos.local()), BlockId::AIR);
             assert!(edits.contains(&BlockChanged {
                 pos,
-                block: BlockId::AIR,
+                cell: BlockId::AIR.into(),
             }));
         }
         assert!(self.drops().is_empty());
@@ -83,7 +83,7 @@ impl Harness {
     #[track_caller]
     fn buried_depth(&self, index: LocalIndex, plant: BlockId) -> u8 {
         let cell = self.shore().cell(index);
-        assert_eq!(cell.buried, Some(plant));
+        assert_eq!(cell.inner, Some(plant));
         let depth = self
             .content
             .blocks
@@ -266,16 +266,16 @@ fn breaking_upper_preserves_snow_but_clears_buried_half() {
     // Seed a buried plant without depending on seasonal simulation.
     let buried = CellState {
         block: snow,
-        buried: Some(h.layer(lower).get(lower.local())),
+        inner: Some(h.layer(lower).get(lower.local())),
     };
-    h.stamp_cell(lower, buried);
+    h.stamp(lower, buried);
     h.send(0, MiningTarget(Some(upper)));
     h.pump(2);
     assert_eq!(h.layer(upper).get(upper.local()), BlockId::AIR);
     assert_eq!(h.layer(lower).cell(lower.local()), CellState::from(snow));
     assert!(h.received::<BlockChanged>(0).contains(&BlockChanged {
         pos: lower,
-        block: snow,
+        cell: snow.into(),
     }));
 }
 
@@ -303,7 +303,7 @@ fn seasonal_cycle_buries_and_restores_plants() {
         assert_eq!(h.shore().cell(index), plant.into());
     }
     assert_eq!(h.shore().cell(TestWorld::UPPER), upper.into());
-    assert!(h.shore().buried.is_empty());
+    assert!(h.shore().cells.inner.is_empty());
     assert!(!h.shore().dirty);
     assert!(h.received::<BlockChanged>(0).is_empty());
 }
@@ -318,7 +318,7 @@ fn mining_upper_clears_buried_lower() {
     assert_eq!(h.shore().cell(TestWorld::LOWER), snow.into());
     assert!(h.received::<BlockChanged>(0).contains(&BlockChanged {
         pos: TestWorld::SHORE.block(TestWorld::LOWER),
-        block: snow,
+        cell: snow.into(),
     }));
     h.advance_shore_to(TestWorld::THAW);
     assert_eq!(h.shore().cell(TestWorld::LOWER), BlockId::AIR.into());
@@ -336,7 +336,7 @@ fn digging_soil_clears_buried_plant() {
         assert_eq!(h.shore().cell(index), snow.into());
         assert!(h.received::<BlockChanged>(0).contains(&BlockChanged {
             pos: TestWorld::SHORE.block(index),
-            block: snow,
+            cell: snow.into(),
         }));
     }
     assert_eq!(h.shore().cell(TestWorld::UPPER), BlockId::AIR.into());
@@ -354,7 +354,7 @@ fn mining_snow_reveals_buried_plant() {
     assert!(offset.snow > 0.);
     assert!(h.received::<BlockChanged>(0).contains(&BlockChanged {
         pos: TestWorld::SHORE.block(TestWorld::TALL),
-        block: plant,
+        cell: plant.into(),
     }));
 }
 
@@ -367,7 +367,7 @@ fn placing_into_snow_clears_buried_plant() {
     assert_eq!(h.shore().cell(TestWorld::TALL), planks.into());
     assert!(h.received::<BlockChanged>(0).contains(&BlockChanged {
         pos: TestWorld::SHORE.block(TestWorld::TALL),
-        block: planks,
+        cell: planks.into(),
     }));
     h.advance_shore_to(TestWorld::THAW);
     assert_eq!(h.shore().cell(TestWorld::TALL), planks.into());
@@ -419,7 +419,7 @@ fn replacing_snow_during_save_does_not_resurrect_grass() {
     h.place(0, pos, slot);
     h.pump(1);
     assert!(h.received::<TimeSync>(0).last().unwrap().paused);
-    assert!(h.shore().cell(TestWorld::TALL).buried.is_some());
+    assert!(h.shore().cell(TestWorld::TALL).inner.is_some());
     // The shore file already exists, so identify the pause snapshot by its contents.
     let journal = h.save.0.world_dir.join("journal.bin");
     h.pump_until(
@@ -431,7 +431,7 @@ fn replacing_snow_during_save_does_not_resurrect_grass() {
                 .unwrap()
                 .is_some_and(|chunk| {
                     chunk.get(marker) == planks
-                        && chunk.cell(TestWorld::TALL).buried.is_some()
+                        && chunk.cell(TestWorld::TALL).inner.is_some()
                 })
                 && !journal.exists()
         },
@@ -461,7 +461,7 @@ fn snow_batch_precedes_detachment_of_unsupported_upper() {
             && batch.changes.iter().any(|(index, _)| *index == TestWorld::TALL)
     )).expect("snow at the unsupported plant");
     let detached = events.iter().position(|event| matches!(event,
-        TerrainEvent::Edit(change) if change.pos == above && change.block == BlockId::AIR
+        TerrainEvent::Edit(change) if change.pos == above && change.cell.block == BlockId::AIR
     )).expect("unsupported upper removed");
     assert!(batch < detached);
     assert_eq!(h.shore().get(above.local()), BlockId::AIR);
@@ -475,7 +475,7 @@ fn batch_carries_buried() {
     let snow = h.shore().get(TestWorld::TALL);
     let buried = CellState {
         block: snow,
-        buried: Some(plant),
+        inner: Some(plant),
     };
     assert!(h.received::<TerrainEvent>(0).iter().any(|event| {
         matches!(event, TerrainEvent::Batch(batch)
@@ -490,8 +490,7 @@ fn batch_carries_buried() {
         .iter()
         .find(|data| data.pos == TestWorld::SHORE)
         .expect("shore snapshot");
-    assert_eq!(data.storage.get(TestWorld::TALL), snow);
-    assert_eq!(data.buried.get(&TestWorld::TALL), Some(&plant));
+    assert_eq!(data.cells.cell(TestWorld::TALL), buried);
     h.advance_shore_to(TestWorld::THAW);
     assert!(h.received::<BlockBatch>(0).iter().any(|batch| {
         batch.chunk == TestWorld::SHORE

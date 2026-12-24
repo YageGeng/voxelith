@@ -30,7 +30,7 @@ impl Harness {
             self.received::<BlockChanged>(0),
             [BlockChanged {
                 pos,
-                block: BlockId(1)
+                cell: BlockId(1).into()
             }]
         );
     }
@@ -128,7 +128,7 @@ impl Harness {
                         .find(|c| c.pos == pos.chunk())
                 {
                     // The threaded app owns its map, so choose a valid edit from its snapshot.
-                    let current = chunk.storage.get(pos.local());
+                    let current = chunk.cells.get(pos.local());
                     if current == BlockId::AIR
                         || registry
                             .def(current)
@@ -173,7 +173,7 @@ fn edit_persists_across_restart() {
         .iter()
         .find(|c| c.pos == pos.chunk())
         .expect("spawn");
-    assert_eq!(data.storage.get(pos.local()), BlockId(1));
+    assert_eq!(data.cells.get(pos.local()), BlockId(1));
     assert!(!h.server.world().resource::<ChunkMap>().0[&pos.chunk()].dirty);
 }
 
@@ -226,7 +226,7 @@ fn new_world_metadata_records_current_format() {
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 13,
+            "format_version": 14,
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "total_hours": 870.0,
             "rules": {
@@ -444,7 +444,7 @@ fn unknown_block_code_in_save_errors() {
     // Include every empty table so only the block code is invalid.
     let mut bytes = b"\x00\x06x:gone\x00\x00\x00\x00".to_vec();
     bytes.extend_from_slice(&0f64.to_le_bytes());
-    bytes.extend_from_slice(&[0, 0]);
+    bytes.extend_from_slice(&[0, 0, 0]);
     fs::write(&path, &bytes).expect("fixture");
     let save = h.server.world().resource::<WorldSave>();
     assert!(
@@ -805,7 +805,7 @@ fn reload_during_pending_save_keeps_edit() {
     h.send(0, MiningTarget(Some(target)));
     h.pump(2);
     assert_eq!(
-        h.received::<BlockChanged>(0).last().unwrap().block,
+        h.received::<BlockChanged>(0).last().unwrap().cell.block,
         BlockId::AIR
     );
     let h = h.restart();
@@ -885,18 +885,21 @@ fn edits_survive_regeneration() {
     let column = target.chunk().0.xz();
     h.round_trip();
     let chunks = &h.server.world().resource::<ChunkMap>().0;
-    for (pos, storage) in ChunkPos::column_layers(column)
+    for (pos, generated) in ChunkPos::column_layers(column)
         .zip(h.generator().generate_column(column))
     {
         let chunk = &chunks[&pos];
         if pos == target.chunk() {
             // Compare cells rather than palette history after stamping and editing.
-            let mut expected = storage;
-            expected.set(target.local(), BlockId(1));
-            assert_eq!(chunk.storage.to_cells(), expected.to_cells());
+            let mut expected = generated;
+            expected.set(target.local(), BlockId(1).into());
+            assert_eq!(
+                chunk.cells.storage.to_cells(),
+                expected.storage.to_cells()
+            );
         } else {
             // Compare the shared server snapshot with the generated palette.
-            assert_eq!(*chunk.storage, storage);
+            assert_eq!(chunk.cells, generated);
             assert!(!chunk.dirty);
         }
     }
@@ -1113,7 +1116,13 @@ fn interact_harvests_ripe_bush() {
     assert_eq!(chunk.get(pos.local()), block);
     assert_eq!(chunk.harvested.get(&pos.local()), Some(&2));
     assert!(chunk.dirty);
-    assert_eq!(h.received::<BlockChanged>(0), [BlockChanged { pos, block }]);
+    assert_eq!(
+        h.received::<BlockChanged>(0),
+        [BlockChanged {
+            pos,
+            cell: block.into()
+        }]
+    );
     assert_eq!(h.drops().len(), 1);
     let stack = h.drops()[0].stack;
     assert_eq!(stack.item, h.content.items.id("base:blueberry").unwrap());

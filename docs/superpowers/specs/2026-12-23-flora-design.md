@@ -1,6 +1,6 @@
 # 植被与树木设计
 
-状态：现行（2026-12-23），已实现。
+状态：部分现行（2026-12-23），已实现。第 6 节的顶点格式中，植被层的动画帧位已由[湖泊与含水方块设计第 5.2 节](2026-12-23-lakes-design.md#52-摆动)改存水草的摆幅，陆地植物不受影响。
 取代：[地表植被设计](2026-12-21-ground-vegetation-design.md)第 2.3、2.6 节和第 4.3 节的雪面裁切；[群系设计](2026-12-21-biomes-design.md)第 3.2 节的睡莲形状、第 3.5 节的原木、树叶和植物贴图、第 6.1 节的 `shape`、第 6.2 节，以及第 6.3 节的树形和尺寸；[雪与冰设计](2026-12-19-m2b-snow-ice-design.md)第 3.3 节的树叶承雪。
 参考：[Vintage Story Wiki 主页](https://wiki.vintagestory.at/Main_Page/zh)、[树木](https://wiki.vintagestory.at/Tree)、[植物](https://wiki.vintagestory.at/Plants)、[其他植物](https://wiki.vintagestory.at/Other_Plants)。只参考比例、密度和气氛，所有贴图和模型均为原创。
 

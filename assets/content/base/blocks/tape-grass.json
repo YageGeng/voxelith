@@ -1,0 +1,13 @@
+{
+  "code": "tape-grass",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "solid": false,
+  "water": "needs",
+  "replaceable": true,
+  "support": {"below": ["base:sand", "base:mud"]},
+  "light_opacity": 0,
+  "shape": {"plant": [2, 0, 2, 14, 16, 14]},
+  "models": ["tape-grass-1", "tape-grass-2", "tape-grass-3"]
+}

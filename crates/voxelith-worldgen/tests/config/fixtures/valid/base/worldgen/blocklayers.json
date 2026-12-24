@@ -24,7 +24,7 @@
     "base:soil-low": "base:soil-low-grass"
   },
   "beach": "base:sand",
-  "lakebed": "base:gravel",
+  "lakebed": {"block": "base:gravel", "thickness": 1},
   "oceanbed": "base:sand",
   "shallows": { "block": "base:mud", "min_temp": 20, "min_rain": 0.5, "max_depth": 3 },
   "ice": "base:ice",

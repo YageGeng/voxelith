@@ -41,7 +41,14 @@
     ]
   },
   "beach": "base:sand",
-  "lakebed": "base:gravel",
+  "lakebed": {
+    "block": "base:gravel",
+    "thickness": 2,
+    "patches": [
+      { "block": "base:mud", "depth": [3, 64], "patch": 30, "cover": 0.4 },
+      { "block": "base:sand", "depth": [1, 5], "patch": 24, "cover": 0.4 }
+    ]
+  },
   "oceanbed": "base:sand",
   "shallows": { "block": "base:mud", "min_temp": 20, "min_rain": 0.5, "max_depth": 3 },
   "ice": "base:ice",

@@ -5,6 +5,7 @@
   "tool": "axe",
   "tier": 0,
   "solid": true,
+  "water": "holds",
   "shape": {
     "boxes": [
       [

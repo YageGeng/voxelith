@@ -4,7 +4,7 @@
 
 Voxelith 是用 Rust 和 Bevy 构建的体素游戏。单人世界按种子生成，昼夜、四季和天气随游戏时间变化。你可以徒步穿过丘陵和森林，游过湖泊，挖开土层寻找不同的岩石，也可以飞行和自由搭建。
 
-客户端在独立线程启动内置服务端。服务端生成地形、校验移动和编辑、保存世界，并通过进程内协议 v13 同步区块、背包、箱子、掉落物、生命体征和火塘状态。客户端负责输入、碰撞和渲染，先显示背包操作和挖掘进度，收到服务端确认后才显示方块变化。
+客户端在独立线程启动内置服务端。服务端生成地形、校验移动和编辑、保存世界，并通过进程内协议 v14 同步区块、背包、箱子、掉落物、生命体征和火塘状态。客户端负责输入、碰撞和渲染，先显示背包操作和挖掘进度，收到服务端确认后才显示方块变化。
 
 ## 运行
 
@@ -84,6 +84,10 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 植物用 `"shape": {"plant": [...]}` 声明选中框，六个数字的单位是 1/16 格，再用 `models` 列出可以互换的模型，写法见[高草](assets/content/base/blocks/grass-tall.json)。模型放在内容包的 `models/` 目录，由带贴图的双面卡片组成，字段说明见[植被与树木设计](docs/superpowers/specs/2026-12-23-flora-design.md#21-文件)。整格方块写上 `models` 后会像[树叶](assets/content/base/blocks/leaves.json)一样显示成一簇簇小枝。
 
+`water` 字段说明方块能否和水共用一格。`"holds"` 的方块水陆两用，例如[台阶](assets/content/base/blocks/slab-planks.json)。`"needs"` 的方块只能待在水里，例如[狐尾藻](assets/content/base/blocks/water-stems.json)。省略这个字段的方块放进水里时会把水挤掉。满格、发光或悬挂的方块不能写这个字段。能逐格叠高的水草用 `tips` 列出顶端的模型，数量与 `models` 相同。
+
+[`worldgen/vegetation.json`](assets/content/base/worldgen/vegetation.json) 的 `aquatic` 按水的种类列出水生植物，靠前的优先。`depth` 是湖底以上的水格数，0 表示与水面齐平的湖岸。`range` 是这种植物所在区域占的比例，`patch`、`cover` 和 `density` 决定区域内草丛的大小、比例和疏密。湖底的材料由 [`worldgen/blocklayers.json`](assets/content/base/worldgen/blocklayers.json) 的 `lakebed` 决定。
+
 树种和树形都写在 [`worldgen/trees.json`](assets/content/base/worldgen/trees.json) 里。修改高度、大枝或叶团的数值并重启，新生成的区块就会长出新的树。
 
 ## 操作
@@ -128,7 +132,9 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 `context` 是生效条件，可以用 `!`、`&&`、`||` 和括号组合，省略时始终生效。`null` 表示取消绑定，只影响写出的这一个组合：上例里 `ctrl-q` 仍然丢出整叠。写错的条目会在日志里给出警告并被跳过。默认键位见 [`assets/keymap.json`](assets/keymap.json)，全部条件、动作和键名规则见[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)。
 
-在水里，水平移动速度减半，按住空格每秒上浮 3 格，松开后逐渐下沉，最快每秒 2 格。水不会流动。准星可以穿过水面选中水底的实心方块，普通方块可以替换水，火塘、火把等需要支撑的方块不能放进水里。
+在水里，水平移动速度减半，按住空格每秒上浮 3 格，松开后逐渐下沉，最快每秒 2 格。水不会流动。准星可以穿过水面选中水里和水底的东西。
+
+台阶、箱子和散落的石头可以和水共用一格，放进去时水会留下，打掉后也还在。其他方块会把水挤掉，火塘、火把等需要支撑的方块不能放进水里。挖掉水边或水底的方块后，如果上方是水，或者四周至少有两格是水，空出的这一格会补满水。补水不会继续向外扩散。
 
 木板半砖和圆石半砖都占据方块的下半格。贴地行走时，遇到不超过 0.6 格的高差会自动跨上去，走上半砖或薄雪时不用跳。
 
@@ -272,7 +278,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 立体云层从西向东飘动。降水越强，当地的云层越密、越暗，日月和星星也会逐渐隐去。
 
-淡水和海水共用水面动画，每 0.1 秒换一帧。水色随当地年均温度从深蓝过渡到青蓝。水面比方块顶面低 1/8 格，这个高度差不影响游泳。视线没入水面后，水下雾会限制视野，能见距离从 24 格逐渐增至 96 格，约 30 秒后达到最远。夜里水下更暗，露出水面后立即恢复陆地上的视距。
+淡水和海水共用水面动画，每 0.1 秒换一帧。水色随当地年均温度从青灰过渡到碧绿。低头能看清近处的水底，越往远处看，水面越不透明。水面比方块顶面低 1/8 格，这个高度差不影响游泳。视线没入水面后，水下雾会限制视野，能见距离从 20 格逐渐增至 56 格，约 30 秒后达到最远。夜里水下更暗，露出水面后立即恢复陆地上的视距。
 
 ## 日历、季节与天气
 
@@ -280,7 +286,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 北半球的春、夏、秋、冬分别是 3–5 月、6–8 月、9–11 月和 12–2 月。南半球的季节与北半球相差半年。日出、日落时间随纬度和季节变化，高纬度地区会出现极昼和极夜。温带的橡树和桦树入秋后分别转为橙红和金黄，松树保持常绿。持续寒冷时，草地和树叶会呈现白霜。
 
-气温随纬度、海拔、季节和时刻变化，通常凌晨 4 点最冷，下午 4 点最暖。湿润地区昼夜温差较小。降水强度由世界种子、位置和游戏时间共同决定。降水时天空和地形变暗，玩家所在位置低于 4 °C 时下雪，达到 4 °C 时下雨。屋顶和树冠能挡住雨雪。
+气温随纬度、海拔、季节和时刻变化，通常凌晨 4 点最冷，下午 4 点最暖。湿润地区昼夜温差较小。降水强度由世界种子、位置和游戏时间共同决定。降水时天空和地形变暗，玩家所在位置低于 4 °C 时下雪，达到 4 °C 时下雨。屋顶、树冠和水面能挡住雨雪。
 
 调试信息中的天气行例如 `第1年 07-01 12:01  夏  18.6°C  雨 0.42`。末尾数字表示降水强度，范围为 0 到 1。没有降水时显示“晴”，当地气候尚未加载时用“—”占位。
 
@@ -288,7 +294,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 降雪会在露天的地面和屋顶上积成厚薄不一的雪层，回暖后逐渐融化。树冠自己不积雪层，但会替下方的地面挡雪，持续寒冷时整个变白。每格可积 1–8 层雪，每层高 1/8 格。你可以踩在雪上，也可以用左键清掉这一格的积雪。**铲掉的雪只有等新的降雪才会重新积起来**，退出再进入世界也不会立即恢复。
 
-持续低温会让淡水湖面逐渐结冰。冰面可以行走，挖开季节性湖冰会露出淡水，天气转暖后湖冰也会融化。海水不会结冰，地形生成的永久冰不随季节融化。
+持续低温会让淡水湖面逐渐结冰，水边的芦苇会冻在冰里，开春后恢复原样。水里放着台阶或箱子的那一格不会结冰。冰面可以行走，挖开季节性湖冰会露出淡水，天气转暖后湖冰也会融化。海水不会结冰，地形生成的永久冰不随季节融化。
 
 ## 存档
 
@@ -303,7 +309,7 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 └── saves/<文件夹名>/
     ├── world.json               格式版本、名称、最后游玩时间、种子、边界、日历、游戏时间、模式和死亡惩罚
     ├── session.lock             世界运行期间的独占锁，同一个世界不能同时打开两次
-    ├── chunks/<x>_<y>_<z>.bin   区块编辑记录、雪下植物、蓝莓采摘年份、掉落物、箱子内容、火塘和火把状态、保存时间（调色板使用方块代码）
+    ├── chunks/<x>_<y>_<z>.bin   区块编辑记录、雪下和水里的东西、蓝莓采摘年份、掉落物、箱子内容、火塘和火把状态、保存时间（调色板使用方块代码）
     └── players/<name>.json      玩家位置、朝向、生命体征、背包、快捷栏、副手和个人模式设置
 ```
 
@@ -325,13 +331,13 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 }
 ```
 
-**仅支持存档格式 13，其他版本无法打开，也不提供迁移。** 玩家文件中的 `inventory.offhand` 保存副手物品。
+**仅支持存档格式 14，其他版本无法打开，也不提供迁移。** 玩家文件中的 `inventory.offhand` 保存副手物品。
 
 `rules.border` 指定 X 和 Z 轴上正负两个方向的边界，默认距原点 29,999,984 格。区块大小为 32×32×32，方块高度为 Y = 0–383，海平面为 Y = 160。没有存档的区块按需重新生成。自然积雪和湖面冻融不会单独产生区块存档，玩家铲雪和破冰的记录会随区块保存。
 
 重新加载区块时，服务端按经过的游戏时间补算燃料消耗、烤制进度和火把剩余时间，不补算这段时间的雨水影响。
 
-客户端和服务端必须使用相同的**协议 v13**。`PlaceBlock`、`Interact` 和 `Hold` 的 `slot` 字段，以及 `InventoryAction::Swap` 的 `with` 字段，都用 `HeldSlot` 指明快捷栏格子或副手。`PlaceBlock` 和 `Interact` 还用 `expected_item` 携带点击时该格的物品 ID，空手为 `None`。服务端发现物品不符就拒绝操作并同步背包。仅切换选格时，放置仍从原格扣除。服务端通过区块快照 `ChunkData.buried` 和批量更新 `BlockBatch` 同步雪下植物。区块快照、方块修改和卸载都通过 `TerrainEvent` 按发生顺序发送。
+客户端和服务端必须使用相同的**协议 v14**。`PlaceBlock`、`Interact` 和 `Hold` 的 `slot` 字段，以及 `InventoryAction::Swap` 的 `with` 字段，都用 `HeldSlot` 指明快捷栏格子或副手。`PlaceBlock` 和 `Interact` 还用 `expected_item` 携带点击时该格的物品 ID，空手为 `None`。服务端发现物品不符就拒绝操作并同步背包。仅切换选格时，放置仍从原格扣除。雪下的植物和水里的东西通过区块快照 `ChunkData.inner`、单格修改 `BlockChanged` 和批量更新 `BlockBatch` 同步。区块快照、方块修改和卸载都通过 `TerrainEvent` 按发生顺序发送。
 
 客户端用 `Pause` 暂停或恢复单人世界，用 `ViewDistance` 请求调整视距，服务端用 `ViewDistanceConfirmed` 回复实际视距。采摘和火塘的单次右键操作使用 `Interact`，持续点火和进食使用 `HoldUse`。服务端通过 `FirePit` 同步燃料和架上食物，烧伤的伤害类型为 `Fire`。背包和箱子的操作都使用 `InventoryRequest`，服务端按顺序发送 `InventorySnapshot`，一并返回背包和打开的箱子。客户端只重放 `ack` 尚未确认的请求。
 
@@ -366,6 +372,8 @@ total_hours = ((年 − 1) × 108 + (月 − 1) × 9 + (日 − 1)) × 24 + 小�
 
 湿地接近海平面，浅水洼间可以看到泥炭或淤泥。寒冷的泥炭藓沼里长着羊胡子草和矮云杉，温带柳树沼泽的水边有芦苇和香蒲，水面上漂着睡莲。热带的红树林既能长在湿地里，也能沿着浅海扎根。
 
+湖泊从岸边到深处长着不同的植物。芦苇和香蒲站在一格深的水里，热带湖边还有纸莎草。水面上漂着成片的睡莲和开白花的水毛茛。再往下，苦草连成水下草甸，狐尾藻、眼子菜和金鱼藻从湖底一节节长高，轮藻像毯子一样铺在深处。它们随水流轻轻摆动。每一带湖泊的植物都不一样，湖底也有砾石、沙子和淤泥之分。海里目前还没有植物。
+
 湿润的温带草地上长着高低错落的草和成片的野花，林下以蕨类为主。草尖能从薄雪中露出，雪融化或被铲掉后，整株植物重新显露。
 
 在仓库根目录运行以下命令，可以预览种子 1 在原点周围的地形，无需启动客户端。
@@ -382,4 +390,4 @@ cargo run --release -p voxelith-worldgen --example map -- --seed 1 --x -2048 --z
 
 客户端使用双精度世界坐标和浮动渲染原点。方块纹理放大时使用最近邻采样，植物和树叶是双面卡片拼成的立体模型，远处只画一半卡片，水面半透明。天空颜色和地形亮度随时间和降水变化。尚未加入实时阴影、反射、闪电或风。
 
-设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)、[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)、[容器与鼠标操作设计](docs/superpowers/specs/2026-12-21-container-interaction-design.md)、[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)、[地表植被设计](docs/superpowers/specs/2026-12-21-ground-vegetation-design.md)、[群系设计](docs/superpowers/specs/2026-12-21-biomes-design.md)、[多色建材设计](docs/superpowers/specs/2026-12-21-colored-blocks-design.md)和[植被与树木设计](docs/superpowers/specs/2026-12-23-flora-design.md)。
+设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)、[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)、[容器与鼠标操作设计](docs/superpowers/specs/2026-12-21-container-interaction-design.md)、[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)、[地表植被设计](docs/superpowers/specs/2026-12-21-ground-vegetation-design.md)、[群系设计](docs/superpowers/specs/2026-12-21-biomes-design.md)、[多色建材设计](docs/superpowers/specs/2026-12-21-colored-blocks-design.md)、[植被与树木设计](docs/superpowers/specs/2026-12-23-flora-design.md)和[湖泊与含水方块设计](docs/superpowers/specs/2026-12-23-lakes-design.md)。

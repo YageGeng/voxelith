@@ -1,10 +1,40 @@
 use super::Surface;
-use crate::{BlockLayers, LayerBlock, LayerGate, climate::CellClimate};
-use voxelith_core::BlockId;
+use crate::{
+    BlockLayers, ColumnRules, LayerBlock, LayerGate, WorldSeed,
+    climate::CellClimate,
+    config::{BedPatch, LakeBed},
+    seed::NoisePatch,
+};
+use glam::IVec2;
+use voxelith_core::{BlockId, SEA_LEVEL};
 
 impl Surface {
     const SALT_THRESHOLD: f32 = 0.5;
     const PERMANENT_ICE_TEMP: f32 = -15.;
+    const BEACH_ALTITUDE: std::ops::RangeInclusive<i32> = -2..=1;
+    const BEACH_OCEANICITY: f32 = 0.3;
+
+    /// Count the cells up to the sea level, where flooding ends.
+    fn flood_depth(&self) -> i32 {
+        SEA_LEVEL - 1 - self.y
+    }
+
+    /// Count the open water above this surface. Dry ground has none.
+    pub(crate) fn water_depth(&self) -> i32 {
+        // A carved pool retains its original waterline above the removed cells.
+        self.flood_depth().max(self.pool_depth.into())
+    }
+
+    /// Sand replaces the ground on both sides of a waterline near the ocean.
+    fn is_beach(&self) -> bool {
+        Self::BEACH_ALTITUDE.contains(&(self.y - SEA_LEVEL))
+            && self.oceanicity > Self::BEACH_OCEANICITY
+    }
+
+    /// Accept dry ground as high as the water of a lake, which lies next to it.
+    pub(crate) fn is_shore(&self) -> bool {
+        self.flood_depth() == 0 && !self.is_beach()
+    }
 
     /// Water, freezing and seabed rules share one strict salinity threshold.
     fn is_salt(&self) -> bool {
@@ -15,7 +45,7 @@ impl Surface {
     pub(super) fn frozen(&self) -> bool {
         // A raised pool can have a bed below sea level but freezes only seasonally.
         self.pool_depth == 0
-            && self.y < voxelith_core::SEA_LEVEL - 1
+            && self.flood_depth() > 0
             && !self.is_salt()
             && self.temperature <= Self::PERMANENT_ICE_TEMP
     }
@@ -34,45 +64,82 @@ impl LayerGate {
     }
 }
 
+impl LakeBed {
+    /// Bind each patch to its own noise field, preserving the pack's priority.
+    pub(crate) fn seeded(self, seed: WorldSeed) -> LakeBed<NoisePatch> {
+        LakeBed {
+            block: self.block,
+            thickness: self.thickness,
+            patches: (WorldSeed::BED_PATCH..)
+                .zip(self.patches)
+                .map(|(channel, patch)| BedPatch {
+                    block: patch.block,
+                    depth: patch.depth,
+                    noise: NoisePatch::new(seed, channel, patch.noise),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl LakeBed<NoisePatch> {
+    /// Pick the first patch at this place and depth, or else the common bed.
+    fn block(&self, p: IVec2, depth: i32) -> BlockId {
+        self.patches
+            .iter()
+            .find(|patch| patch.depth.contains(depth) && patch.noise.covers(p))
+            .map_or(self.block, |patch| patch.block)
+    }
+}
+
+impl ColumnRules {
+    /// Replace the exposed rock by the layers of dry ground or by a bed below water.
+    pub(crate) fn cover(&self, s: &Surface, p: IVec2, line: &mut [BlockId]) {
+        let depth = s.flood_depth();
+        if depth <= 0 {
+            return self.layers.cover(s, line);
+        }
+        // A single saltwater cell can cover a tropical bed, while a fresh
+        // coastal inlet still keeps its beach.
+        let (block, thickness) = match &self.layers.shallows {
+            Some(rule)
+                if s.is_salt()
+                    && depth <= rule.max_depth
+                    && s.temperature >= rule.min_temp
+                    && s.rainfall >= rule.min_rain =>
+            {
+                (rule.block, 1)
+            },
+            _ if s.is_beach() => (self.layers.beach, 1),
+            _ if s.is_salt() => (self.layers.oceanbed, 1),
+            _ => (self.lakebed.block(p, depth), self.lakebed.thickness),
+        };
+        let solids = line
+            .iter_mut()
+            .take((s.y + 1).cast_unsigned() as usize)
+            .rev()
+            .take_while(|id| **id != BlockId::AIR);
+        for id in solids.take(thickness.into()) {
+            *id = block;
+        }
+    }
+}
+
 impl BlockLayers {
-    const BEACH_ALTITUDE: std::ops::RangeInclusive<i32> = -2..=1;
-    const BEACH_OCEANICITY: f32 = 0.3;
     /// Full soil cover sets the zero-exposure reference for loose stones.
     pub(crate) const MAX_SOIL_DEPTH: i32 = 4;
     const SOIL_HEIGHT_STEP: i32 = 40;
 
-    /// Replace exposed rock in file order without bridging gaps below a ledge.
-    pub(crate) fn cover(&self, s: &Surface, line: &mut [BlockId]) {
+    /// Cover dry ground in file order without bridging gaps below a ledge.
+    pub(super) fn cover(&self, s: &Surface, line: &mut [BlockId]) {
         let mut solids = line
             .iter_mut()
             .take((s.y + 1).cast_unsigned() as usize)
             .rev();
         let Some(top) = solids.next() else { return };
-        let altitude = s.y - voxelith_core::SEA_LEVEL;
-        let beach = Self::BEACH_ALTITUDE.contains(&altitude)
-            && s.oceanicity > Self::BEACH_OCEANICITY;
-        // Flooding stops at SEA_LEVEL - 1. A single saltwater cell can cover
-        // a tropical bed, while a fresh coastal inlet still keeps its beach.
-        let water_depth = -1 - altitude;
-        if water_depth > 0 {
-            *top = if let Some(rule) = self.shallows
-                && s.is_salt()
-                && water_depth <= rule.max_depth
-                && s.temperature >= rule.min_temp
-                && s.rainfall >= rule.min_rain
-            {
-                rule.block
-            } else if beach {
-                self.beach
-            } else if s.is_salt() {
-                self.oceanbed
-            } else {
-                self.lakebed
-            };
-            return;
-        }
         let fertility = CellClimate::fertility(s.temperature, s.rainfall, s.y);
-        let depth = (Self::MAX_SOIL_DEPTH - altitude / Self::SOIL_HEIGHT_STEP)
+        let depth = (Self::MAX_SOIL_DEPTH
+            - (s.y - SEA_LEVEL) / Self::SOIL_HEIGHT_STEP)
             .clamp(1, Self::MAX_SOIL_DEPTH)
             .cast_unsigned() as usize;
         let mut soil = std::iter::once(&mut *top)
@@ -106,22 +173,27 @@ impl BlockLayers {
                 *id = block;
             }
         }
-        if beach {
+        if s.is_beach() {
             *top = self.beach;
         } else if let Some(&grass) = self.grass.get(top) {
             *top = grass;
         }
     }
 
-    /// Flood all voids below sea level, freezing only the open lake surface.
-    pub(super) fn flood(&self, s: &Surface, line: &mut [BlockId]) {
-        let water = if s.is_salt() {
+    /// Name the water that fills this place up to the sea level.
+    pub(crate) fn water(&self, s: &Surface) -> BlockId {
+        if s.is_salt() {
             self.salt_water
         } else {
             self.fresh_water
-        };
+        }
+    }
+
+    /// Flood all voids below sea level, freezing only the open lake surface.
+    pub(super) fn flood(&self, s: &Surface, line: &mut [BlockId]) {
+        let water = self.water(s);
         let submerged = line
-            .get_mut(..voxelith_core::SEA_LEVEL as usize)
+            .get_mut(..SEA_LEVEL as usize)
             .expect("world includes sea level");
         for id in submerged.iter_mut() {
             if *id == BlockId::AIR {
@@ -137,13 +209,13 @@ impl BlockLayers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::WorldGenConfig;
+    use crate::{Generator, WorldGenConfig};
     use std::path::Path;
-    use voxelith_core::{BlockRegistry, Content};
+    use voxelith_core::{BlockRegistry, Content, WorldBorder};
 
     struct Fixture {
         registry: BlockRegistry,
-        layers: BlockLayers,
+        world: Generator,
         surface: Surface,
     }
 
@@ -152,7 +224,8 @@ mod tests {
         fn from(root: &Path) -> Self {
             // Resolve each pack's own IDs so tests also exercise load-time rules.
             let registry = Content::load(root).unwrap().blocks;
-            let layers = WorldGenConfig::load(root, &registry).unwrap().layers;
+            let config = WorldGenConfig::load(root, &registry).unwrap();
+            let world = Generator::new(7, WorldBorder::DEFAULT_RADIUS, config);
             let surface = Surface::builder()
                 .y(voxelith_core::SEA_LEVEL)
                 .temperature(10.0)
@@ -162,7 +235,7 @@ mod tests {
                 .build();
             Self {
                 registry,
-                layers,
+                world,
                 surface,
             }
         }
@@ -184,11 +257,16 @@ mod tests {
 
         /// Read the five uppermost cells from top down after applying the real rules.
         fn profile(&self) -> [BlockId; 5] {
+            self.profile_at(IVec2::ZERO)
+        }
+
+        /// Repeat the profile elsewhere, where the patches of a lakebed differ.
+        fn profile_at(&self, p: IVec2) -> [BlockId; 5] {
             let mut line = vec![
                 self.id("granite");
                 self.surface.y.cast_unsigned() as usize + 1
             ];
-            self.layers.cover(&self.surface, &mut line);
+            self.world.rules().cover(&self.surface, p, &mut line);
             std::array::from_fn(|i| line[line.len() - 1 - i])
         }
 
@@ -259,7 +337,7 @@ mod tests {
         }
     }
 
-    /// Count actual water cells, retaining beaches above water and freshwater beds.
+    /// Count actual water cells, retaining beaches on both sides of the waterline.
     #[test]
     fn tropical_shallows_use_mud() {
         // Check the depth and climate limits that the game actually loads.
@@ -269,7 +347,6 @@ mod tests {
             (1, 1.0, 20.0, 0.5, "mud"),
             (3, 0.501, 20.0, 0.5, "mud"),
             (4, 1.0, 20.0, 0.5, "sand"),
-            (2, 0.5, 20.0, 0.5, "gravel"),
             (1, 0.5, 20.0, 0.5, "sand"),
             (2, 1.0, 19.99, 0.5, "sand"),
             (2, 1.0, 20.0, 0.499, "sand"),
@@ -296,7 +373,7 @@ mod tests {
         let mut f = Fixture::load();
         for t in [-22.0, -18.0] {
             f.surface.temperature = t;
-            assert_eq!(f.profile()[..3], [f.layers.ice; 3]);
+            assert_eq!(f.profile()[..3], [f.id("ice"); 3]);
         }
         // Below the snowfield, tundra begins exactly at its cold threshold.
         for (temp, soil) in [
@@ -374,23 +451,55 @@ mod tests {
         for altitude in -3..=2 {
             f.surface.y = voxelith_core::SEA_LEVEL + altitude;
             f.surface.oceanicity = 0.3;
-            assert_ne!(f.profile()[0], f.layers.beach);
+            let beach = f.world.rules().layers.beach;
+            assert_ne!(f.profile()[0], beach);
             f.surface.oceanicity = 0.31;
-            assert_eq!(
-                f.profile()[0] == f.layers.beach,
-                (-2..=1).contains(&altitude)
-            );
+            assert_eq!(f.profile()[0] == beach, (-2..=1).contains(&altitude));
         }
     }
 
-    /// Deep beds occupy one block only and share the water salinity threshold.
+    /// Both kinds of deep bed share the salinity threshold of their water.
     #[test]
     fn lakebed_and_oceanbed() {
         let mut f = Fixture::load();
         f.surface.y -= 10;
-        for (ocean, bed) in [(0.5, "gravel"), (0.501, "sand")] {
-            f.surface.oceanicity = ocean;
-            assert_eq!(f.profile()[..2], [f.id(bed), f.id("granite")]);
+        let [gravel, mud, sand, rock] =
+            ["gravel", "mud", "sand", "granite"].map(|code| f.id(code));
+        f.surface.oceanicity = 0.5;
+        let [top, below, base, ..] = f.profile();
+        assert!([gravel, mud].contains(&top));
+        assert_eq!([below, base], [top, rock]);
+        f.surface.oceanicity = 0.501;
+        assert_eq!(f.profile()[..2], [sand, rock]);
+    }
+
+    /// Mud lies in deep water and sand near the shore, each on its share of the bed.
+    #[test]
+    fn lakebed_patches_match_their_cover() {
+        let mut f = Fixture::load();
+        let materials = ["mud", "sand", "gravel"].map(|code| f.id(code));
+        // At four blocks both can occur, and mud takes its share first.
+        for (depth, expected) in [
+            (2, [0., 0.4, 0.6]),
+            (4, [0.4, 0.24, 0.36]),
+            (9, [0.4, 0., 0.6]),
+        ] {
+            f.surface.y = SEA_LEVEL - 1 - depth;
+            let mut counts = [0; 3];
+            for z in -64..64 {
+                for x in -64..64 {
+                    let top = f.profile_at(IVec2::new(x, z) * 9)[0];
+                    let i = materials.iter().position(|&id| id == top).unwrap();
+                    counts[i] += 1;
+                }
+            }
+            for (count, share) in counts.into_iter().zip(expected) {
+                let actual = f64::from(count) / f64::from(128 * 128);
+                assert!(
+                    (actual - share).abs() < 0.05,
+                    "depth {depth}: {counts:?}"
+                );
+            }
         }
     }
 }

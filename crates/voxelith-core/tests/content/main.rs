@@ -3,15 +3,17 @@ mod chunk;
 // Exercise the colormap schema and sampling through the public registry.
 mod colormap;
 mod lang;
+mod water;
 
 use std::path::Path;
 
 use glam::{DVec3, ivec3};
 use voxelith_core::{
     Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, BlockSupport,
-    BlockTint, CellState, Chunk, ChunkStorage, CodecError, Content,
+    BlockTint, CellState, Chunk, ChunkCells, ChunkStorage, CodecError, Content,
     ContentError, DropEntry, Face, Ingredient, ItemGrip, ItemId, LocalIndex,
     RecipeShape, RenderLayer, ShapeBox, TextureRef, TintSample, ToolKind,
+    WaterUse,
 };
 
 /// Resolve both shipped and intentionally invalid packs from this crate.
@@ -40,7 +42,7 @@ impl Fixtures {
     const GRASS: Option<&'static str> = Some("base:soil-medium-grass");
 
     /// All biome plants lack items. Green ones share the climate colours of a block.
-    const BIOME_PLANTS: [(&'static str, Option<&'static str>); 17] = [
+    const BIOME_PLANTS: [(&'static str, Option<&'static str>); 25] = [
         ("base:shrub-dwarf", Self::GRASS),
         ("base:cottongrass", Self::GRASS),
         ("base:lichen", None),
@@ -58,6 +60,15 @@ impl Fixtures {
         ("base:cattail-upper", None),
         ("base:cactus", None),
         ("base:lily-pad", Self::GRASS),
+        // Plants of the lakes keep their painted colors all year.
+        ("base:water-crowfoot", None),
+        ("base:papyrus-lower", None),
+        ("base:papyrus-upper", None),
+        ("base:milfoil", None),
+        ("base:pondweed", None),
+        ("base:hornwort", None),
+        ("base:tape-grass", None),
+        ("base:stonewort", None),
     ];
 
     /// Expected display names in palette order, independent of the pack templates.
@@ -119,15 +130,43 @@ impl Fixtures {
                 id("base:sand-red"),
                 id("base:cactus"),
             ])),
-            "base:lily-pad" => BlockSupport::BelowAny(Box::new([
-                id("base:water-fresh"),
-                id("base:lake-ice"),
+            "base:lily-pad" | "base:water-crowfoot" => {
+                BlockSupport::BelowAny(Box::new([
+                    id("base:water-fresh"),
+                    id("base:lake-ice"),
+                ]))
+            },
+            "base:tape-grass" => BlockSupport::BelowAny(Box::new([
+                id("base:sand"),
+                id("base:mud"),
             ])),
+            _ if plant.water == WaterUse::Needs => {
+                let mut beds = vec![
+                    id("base:gravel"),
+                    id("base:sand"),
+                    id("base:mud"),
+                    id("base:peat"),
+                ];
+                // A stem also grows on itself.
+                beds.extend((!plant.tips.is_empty()).then(|| id(code)));
+                BlockSupport::BelowAny(beds.into())
+            },
             "base:willow-strand" => BlockSupport::Above,
             "base:vine" => BlockSupport::Above,
             _ => BlockSupport::Below,
         };
         assert_eq!(plant.support, Some(support), "{code}");
+        let (water, tips) = match code {
+            "base:hornwort" | "base:milfoil" | "base:pondweed" => {
+                (WaterUse::Needs, 3)
+            },
+            "base:stonewort" | "base:tape-grass" => (WaterUse::Needs, 0),
+            "base:reed-lower" | "base:cattail-lower" | "base:papyrus-lower" => {
+                (WaterUse::Holds, 0)
+            },
+            _ => (WaterUse::Displaces, 0),
+        };
+        assert_eq!((plant.water, plant.tips.len()), (water, tips), "{code}");
 
         // The cactus must collide even though a pack can disable individual boxes.
         if code == "base:cactus" {
@@ -149,9 +188,14 @@ impl Fixtures {
         assert_eq!(plant.models.is_empty(), code.ends_with("-upper"), "{code}");
         let faces = plant.textures.iter().map(TextureRef::path);
         assert!(faces.eq([Path::new(""); 6]), "{code}");
-        if code == "base:lily-pad" {
-            let pad = ShapeBox::try_from([0, 0, 0, 16, 1, 16])
-                .expect("lily pad bounds");
+        let height = match code {
+            "base:lily-pad" => 1,
+            "base:water-crowfoot" => 3,
+            _ => 0,
+        };
+        if height > 0 {
+            let pad = ShapeBox::try_from([0, 0, 0, 16, height, 16])
+                .expect("floating bounds");
             let floating = BlockShape::Plant {
                 bounds: pad,
                 floating: true,
@@ -294,7 +338,6 @@ impl Fixtures {
     /// Exercise hanging and selective plants against different supporting faces.
     fn attachments() -> BlockRegistry {
         let dir = Self::plants();
-        let blocks = dir.path().join("test/blocks");
         for (code, mut block) in [
             ("sand", serde_json::json!({"solid": true})),
             ("soil", serde_json::json!({"solid": true})),
@@ -328,20 +371,25 @@ impl Fixtures {
         ] {
             // All blocks look alike to isolate the attachment rule.
             let fields = block.as_object_mut().expect("block object");
-            fields.insert("code".into(), code.into());
             if !fields.contains_key("models") {
-                fields.insert(
-                    "textures".into(),
-                    serde_json::json!({"all": "rock"}),
-                );
+                let textures = serde_json::json!({"all": "rock"});
+                fields.insert("textures".into(), textures);
             }
-            std::fs::write(
-                blocks.join(format!("{code}.json")),
-                block.to_string(),
-            )
-            .expect("write attachment fixture");
+            Self::write_block(&dir, code, block);
         }
         Self::load(dir.path()).expect("load attachments")
+    }
+
+    /// Save one block of the test pack under its own code.
+    fn write_block(
+        dir: &tempfile::TempDir,
+        code: &str,
+        mut block: serde_json::Value,
+    ) {
+        let fields = block.as_object_mut().expect("block object");
+        fields.insert("code".into(), code.into());
+        let file = dir.path().join(format!("test/blocks/{code}.json"));
+        std::fs::write(file, block.to_string()).expect("write block");
     }
 
     /// Load the shipped pack independently of the caller's working directory.
@@ -385,7 +433,7 @@ fn worldgen_only_pack_loads_but_metadata_alone_fails() {
 fn loads_base_pack() {
     let reg = Fixtures::base();
     // Variants join the existing sorted IDs, with air still reserved at zero.
-    assert_eq!(reg.len(), 177);
+    assert_eq!(reg.len(), 185);
     assert_eq!(
         reg.codes(),
         Fixtures::with_colours(&[
@@ -434,6 +482,7 @@ fn loads_base_pack() {
             "base:grass-short",
             "base:grass-tall",
             "base:gravel",
+            "base:hornwort",
             "base:ice",
             "base:lake-ice",
             "base:leaves-acacia",
@@ -457,8 +506,11 @@ fn loads_base_pack() {
             "base:log-willow",
             "base:loose-sticks",
             "base:loose-stones",
+            "base:milfoil",
             "base:mud",
             "base:mushroom-bolete",
+            "base:papyrus-lower",
+            "base:papyrus-upper",
             "base:peat",
             "base:planks",
             "base:planks-acacia",
@@ -469,6 +521,7 @@ fn loads_base_pack() {
             "base:planks-spruce",
             "base:planks-willow",
             "base:podzol",
+            "base:pondweed",
             "base:reed-lower",
             "base:reed-upper",
             "base:sagebrush",
@@ -495,10 +548,13 @@ fn loads_base_pack() {
             "base:soil-medium",
             "base:soil-medium-grass",
             "base:soil-tundra",
+            "base:stonewort",
+            "base:tape-grass",
             "base:terracotta",
             "base:torch",
             "base:torch-out",
             "base:vine",
+            "base:water-crowfoot",
             "base:water-fresh",
             "base:water-salt",
             "base:willow-strand",
@@ -1096,7 +1152,7 @@ fn saved_chunk_roundtrip() {
     };
     for storage in [uniform, mixed, wide(8, 4096, 56), wide(16, 8192, 48)] {
         // Format four keeps local offsets independent of registry ordering.
-        let mut chunk = Chunk::from(storage.clone());
+        let mut chunk = Chunk::from(ChunkCells::from(storage));
         std::sync::Arc::make_mut(&mut chunk.env_offsets).insert(
             LocalIndex(42),
             voxelith_core::EnvOffset {
@@ -1106,10 +1162,8 @@ fn saved_chunk_roundtrip() {
             },
         );
         let bytes = chunk.to_saved_bytes(&content);
-        assert_eq!(
-            *Chunk::from_saved_bytes(&bytes, &content).unwrap().storage,
-            storage
-        );
+        let same = Chunk::from_saved_bytes(&bytes, &content).unwrap();
+        assert_eq!(same.cells, chunk.cells);
         let restored = Chunk::from_saved_bytes(&bytes, &reversed).unwrap();
         assert_eq!(restored.env_offsets, chunk.env_offsets);
         assert_eq!(
@@ -1160,6 +1214,8 @@ fn corrupt_saved_chunk_rejected() {
             0u8,
             0f64,
             0u8,
+            // The inner blocks have a list of codes and a list of cells.
+            0u8,
             0u8,
         ))
         .unwrap();
@@ -1177,6 +1233,7 @@ fn corrupt_saved_chunk_rejected() {
         0u8,
         0u8,
         0f64,
+        0u8,
         0u8,
         0u8,
     ))
@@ -1518,19 +1575,19 @@ fn is_attached_by_kind() {
         assert!(!reg.is_attached(vine, stone.into(), anchor));
     }
     // Ordinary replacements must not preserve a formerly buried plant.
-    assert_eq!(CellState::from(snow).buried, None);
+    assert_eq!(CellState::from(snow).inner, None);
     assert!(reg.is_attached(upper, lower.into(), None));
     assert!(!reg.is_attached(upper, stone.into(), None));
     assert!(!reg.is_attached(upper, snow.into(), None));
     let buried = CellState {
         block: snow,
-        buried: Some(lower),
+        inner: Some(lower),
     };
     assert!(reg.is_attached(upper, buried, None));
     assert!(!reg.is_attached(
         upper,
         CellState {
-            buried: Some(plant),
+            inner: Some(plant),
             ..buried
         },
         None
@@ -1807,7 +1864,7 @@ fn bundled_models_and_flora_textures_are_all_used() {
     let blocks = Fixtures::base();
     let models: Vec<_> = blocks
         .iter()
-        .flat_map(|(_, def)| def.models.iter())
+        .flat_map(|(_, def)| def.models.iter().chain(def.tips.iter()))
         .collect();
     let mut textures: std::collections::BTreeSet<_> = models
         .iter()
@@ -2089,11 +2146,11 @@ fn temperature_stops_colormap() {
         )
     };
     for (mean, expected) in [
-        (-10., linear([0x39, 0x38, 0xc9])),
-        (40., linear([0x43, 0xd5, 0xee])),
+        (-10., linear([0x3f, 0x62, 0x6a])),
+        (40., linear([0x4f, 0xae, 0x9a])),
         (
             17.,
-            (linear([0x3f, 0x76, 0xe4]) + linear([0x45, 0xad, 0xf2])) * 0.5,
+            (linear([0x3c, 0x7a, 0x74]) + linear([0x42, 0x92, 0x84])) * 0.5,
         ),
     ] {
         let mut sample = TintSample::builder()

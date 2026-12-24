@@ -35,11 +35,10 @@ pub type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainLight>;
 
 /// Display-space sky and block colors indexed by the mesher's unscaled light levels.
 #[derive(Asset, AsBindGroup, Clone, TypePath, TypedBuilder)]
-#[bind_group_data(TerrainProjection)]
+#[bind_group_data(TerrainKey)]
 pub struct TerrainLight {
-    // Projection and grip depth priority never depend on the current light.
-    #[builder(default)]
-    projection: TerrainProjection,
+    // Everything that selects a pipeline is independent of the current light.
+    key: TerrainKey,
     // A stable shared binding avoids re-specializing every mesh on flicker ticks.
     #[storage(100, read_only)]
     lightmap: Handle<ShaderBuffer>,
@@ -54,7 +53,15 @@ pub struct TerrainLight {
     held_light: Handle<ShaderBuffer>,
 }
 
-/// A pipeline key selects a projection without adding any GPU bindings.
+/// Select a variant of the shader without adding any GPU bindings.
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+pub struct TerrainKey {
+    pub(crate) projection: TerrainProjection,
+    // Plants sway, and water hides its bed at a flat angle.
+    layer: RenderLayer,
+}
+
+/// Where a material appears: in the world or in the first-person view.
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 pub enum TerrainProjection {
     #[default]
@@ -71,10 +78,10 @@ impl TerrainProjection {
     }
 }
 
-impl From<&TerrainLight> for TerrainProjection {
-    /// Keep the immutable projection independent of the shared lighting buffers.
+impl From<&TerrainLight> for TerrainKey {
+    /// Keep the immutable key independent of the shared lighting buffers.
     fn from(light: &TerrainLight) -> Self {
-        light.projection
+        light.key
     }
 }
 
@@ -169,6 +176,7 @@ impl Terrain {
             materials.add(TerrainMaterial {
                 base: Self::material(&texture.0, layer),
                 extension: TerrainLight::builder()
+                    .key(TerrainKey { layer, ..default() })
                     .lightmap(lightmap.clone())
                     .atmosphere(atmosphere.clone())
                     .held_light(held_light.clone())
@@ -201,7 +209,7 @@ impl Terrain {
     ) -> Handle<TerrainMaterial> {
         let mut hand =
             materials.get(source).expect("installed material").clone();
-        hand.extension.projection = projection;
+        hand.extension.key.projection = projection;
         materials.add(hand)
     }
 
@@ -340,14 +348,21 @@ impl Terrain {
     fn configure_pipeline(
         descriptor: &mut RenderPipelineDescriptor,
         layout: &MeshVertexBufferLayoutRef,
-        projection: TerrainProjection,
+        key: TerrainKey,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        let TerrainKey { projection, layer } = key;
+        let vertex = &mut descriptor.vertex.shader_defs;
         if projection.first_person() {
             // Hands and items share one vertex projection and the world's fragment shader.
-            descriptor
-                .vertex
-                .shader_defs
-                .push("FIRST_PERSON_HAND".into());
+            vertex.push("FIRST_PERSON_HAND".into());
+        }
+        if layer == RenderLayer::Foliage {
+            vertex.push("SWAYS".into());
+        }
+        if layer == RenderLayer::Fluid
+            && let Some(fragment) = &mut descriptor.fragment
+        {
+            fragment.shader_defs.push("WATER".into());
         }
         // Keep glass's sort bias out of the depth test. Its cutout frame is
         // only 1/1024 block closer and would otherwise be tinted at a distance.
@@ -395,7 +410,7 @@ impl Terrain {
             .zip(&data.uvs)
             .zip(&data.colors)
             .zip(&data.light)
-            .map(|(((position, uv), tint), &[sky, block, shade, frames])| {
+            .map(|(((position, uv), tint), &[sky, block, shade, motion])| {
                 // Adding half a step rounds to the nearest one. The casts saturate.
                 let [x, y, z] =
                     position.map(|axis| ((axis + origin) * steps + 0.5) as u16);
@@ -403,11 +418,10 @@ impl Terrain {
                 // skin at 1.0 becomes the last step inside the texture.
                 let [u, v] =
                     uv.map(|value| (value * AtlasLayout::UV_STEPS) as u16);
-                // Six bits hold a sum of four light levels. Strips have a power
-                // of two of frames, and a static tile counts as one frame.
+                // Six bits hold a sum of four light levels.
                 let flags = u16::from(sky)
                     | u16::from(block) << 6
-                    | (frames.max(1).ilog2() as u16) << 12
+                    | u16::from(motion) << 12
                     | u16::from(small) << 15;
                 [
                     halves(x, y),
@@ -466,8 +480,8 @@ mod tests {
                     .push([0, 8, 16].map(|shift| root(shift).powi(2)).into());
                 let [sky, block] =
                     [flags & 63, (flags >> 6) & 63].map(|sum| sum as u8);
-                let frames = 1 << ((flags >> 12) & 7);
-                data.light.push([sky, block, (tint >> 24) as u8, frames]);
+                let motion = ((flags >> 12) & 7) as u8;
+                data.light.push([sky, block, (tint >> 24) as u8, motion]);
             }
             let indices = mesh.indices().expect("indexed terrain").iter();
             data.indices.extend(indices.map(|index| index as u32));
@@ -533,11 +547,9 @@ mod tests {
                 // Atlas corners lie on whole steps.
                 assert_eq!(packed.uvs, data.uvs, "{code}");
                 assert_eq!(packed.indices, data.indices, "{code}");
-                for (a, b) in packed.light.iter().zip(&data.light) {
-                    assert_eq!(a[..3], b[..3], "{code}");
-                    assert_eq!(a[3], b[3].max(1), "{code}");
-                    animated += usize::from(a[3] == 32);
-                }
+                assert_eq!(packed.light, data.light, "{code}");
+                animated +=
+                    data.light.iter().filter(|v| 1 << v[3] == 32).count();
                 // Neutral tints hold no frost, which the vertices replace.
                 assert_eq!(packed.colors, data.colors, "{code}");
                 // Culling must see every corner of the unpacked geometry.
@@ -584,7 +596,7 @@ mod tests {
         Terrain::configure_pipeline(
             &mut descriptor,
             &layout,
-            TerrainProjection::World,
+            TerrainKey::default(),
         )
         .unwrap();
         let buffer = &descriptor.vertex.buffers[0];
@@ -647,8 +659,9 @@ mod tests {
             assert_eq!(a.extension.held_light, b.extension.held_light);
             assert_eq!(a.extension.atmosphere, b.extension.atmosphere);
             assert_eq!(a.extension.animation, b.extension.animation);
-            assert_eq!(a.extension.bind_group_data(), TerrainProjection::World);
-            assert_eq!(b.extension.bind_group_data(), projection);
+            let [a, b] = [a, b].map(|m| m.extension.bind_group_data());
+            assert_eq!(a.projection, TerrainProjection::World);
+            assert_eq!(b, TerrainKey { projection, ..a });
         };
         compare(&body, &hand, TerrainProjection::Sleeve);
         for (base, hand) in terrain.materials.iter().zip(&terrain.hands) {
@@ -689,7 +702,7 @@ mod tests {
         let layout = Terrain::mesh(default())
             .get_mesh_vertex_buffer_layout(&mut default());
         // Test the installed keys against the base material's normal reverse-Z state.
-        for (projection, expected) in [
+        for (key, expected) in [
             (key(&skin.body), CompareFunction::GreaterEqual),
             (item, CompareFunction::GreaterEqual),
             (sleeve, CompareFunction::Greater),
@@ -704,8 +717,7 @@ mod tests {
                 }),
                 ..default()
             };
-            Terrain::configure_pipeline(&mut descriptor, &layout, projection)
-                .unwrap();
+            Terrain::configure_pipeline(&mut descriptor, &layout, key).unwrap();
             assert_eq!(
                 descriptor.depth_stencil.unwrap().depth_compare,
                 Some(expected)
@@ -758,6 +770,11 @@ mod tests {
             materials.get(glass).unwrap().extension.animation,
             materials.get(water).unwrap().extension.animation
         );
+        // The shader learns from the key how water and plants differ from the rest.
+        for layer in RenderLayer::ALL {
+            let extension = &materials.get(handle(layer)).unwrap().extension;
+            assert_eq!(extension.bind_group_data().layer, layer);
+        }
     }
 
     /// Glass must sort last without pulling its fragments in front of the frame.
@@ -788,7 +805,7 @@ mod tests {
         Terrain::configure_pipeline(
             &mut descriptor,
             &layout,
-            TerrainProjection::World,
+            TerrainKey::default(),
         )
         .unwrap();
         assert_eq!(descriptor.depth_stencil.unwrap().bias.constant, 0);

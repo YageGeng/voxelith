@@ -458,7 +458,7 @@ fn pickup_into_held_stack_keeps_mining() {
         h.received::<BlockChanged>(0),
         [BlockChanged {
             pos,
-            block: BlockId::AIR
+            cell: BlockId::AIR.into()
         }]
     );
 }

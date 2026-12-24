@@ -267,9 +267,7 @@ impl Interest {
                     message: TerrainEvent::Data(ChunkData {
                         pos,
                         // Share one immutable snapshot across subscribers until the next edit.
-                        storage: std::sync::Arc::clone(&chunk.storage),
-                        // Keep buried plants consistent with this version of the snow.
-                        buried: std::sync::Arc::clone(&chunk.buried),
+                        cells: chunk.cells.clone(),
                     }),
                 });
                 interest.pending.pop_front();

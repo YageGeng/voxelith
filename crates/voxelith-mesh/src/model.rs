@@ -4,7 +4,8 @@ use std::{f32::consts::TAU, path::Path};
 use glam::{IVec3, Vec2, Vec3};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockModel, BlockPos, BlockShape, Face, ModelCard, RenderLayer, SplitMix64,
+    BlockId, BlockModel, BlockPos, BlockShape, Face, ModelCard, RenderLayer,
+    SplitMix64,
 };
 
 use crate::mesher::{ChunkMesher, Quad};
@@ -112,6 +113,16 @@ impl MeshCard {
     }
 }
 
+/// One corner of a card in its chunk.
+struct Corner {
+    position: Vec3,
+    /// The sky, block and open light. The open light is a brightness in percent
+    /// before the card's own shade.
+    light: [u8; 3],
+    /// How far the current moves the corner, from zero to seven.
+    sway: u8,
+}
+
 /// The variation of one block, which every chunk derives alike.
 #[derive(Clone, Copy)]
 struct Variation(u64);
@@ -152,20 +163,46 @@ impl Variation {
 }
 
 impl ChunkMesher<'_> {
-    /// Show one model of a plant above `cover`, the height of the snow around it.
+    /// Check for another link of a stem inside the water of a cell.
+    fn has_link(&self, pos: BlockPos, id: BlockId) -> bool {
+        pos.chunk().0 == IVec3::ZERO
+            && self
+                .input
+                .inner
+                .is_some_and(|inner| inner.get(&pos.local()) == Some(&id))
+    }
+
+    /// Show one model of a plant above `cover`, the height of the snow or ice around it.
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "the sway is clamped to three bits"
+    )]
     pub(super) fn plant(
         &mut self,
         index: usize,
         pos: BlockPos,
+        id: BlockId,
         plant: &MeshBlock,
         cover: f32,
     ) {
         let world = BlockPos(self.origin.0 + pos.0);
         let variation = Variation::new(plant, world);
-        // Links of a hanging chain must keep their length to meet each other.
-        let scale = if plant.hangs { 1. } else { variation.scale() };
+        // Links of a chain must keep their length to meet each other.
+        let scale = if plant.links { 1. } else { variation.scale() };
+        // On land the next link is an ordinary block, even in the chunk above.
+        let next = self.volume.ids.get(index + Volume::PLANE);
+        let tip = !plant.tips.is_empty()
+            && next != Some(&id)
+            && !self.has_link(BlockPos(pos.0 + IVec3::Y), id);
+        // The current moves a stem as a whole, so count the links below.
+        // Beyond the fourth it sways no farther.
+        let links = (1..=4)
+            .take_while(|&k| {
+                plant.sways && self.has_link(BlockPos(pos.0 - IVec3::Y * k), id)
+            })
+            .count() as f32;
         let Some(model) = variation
-            .model(&plant.models)
+            .model(if tip { &plant.tips } else { &plant.models })
             .filter(|model| model.height * scale > cover)
         else {
             return;
@@ -185,8 +222,16 @@ impl ChunkMesher<'_> {
             self.card(card, tint, |corner| {
                 let local = (corner - Vec3::new(0.5, 0., 0.5)) * scale;
                 let turned = heading.rotate(Vec2::new(local.x, local.z));
-                let light = if local.y < 1. { below } else { above };
-                (foot + Vec3::new(turned.x, local.y, turned.y), light)
+                let sway = if plant.sways {
+                    (2. * (links + local.y)).round().clamp(0., 7.) as u8
+                } else {
+                    0
+                };
+                Corner {
+                    position: foot + Vec3::new(turned.x, local.y, turned.y),
+                    light: if local.y < 1. { below } else { above },
+                    sway,
+                }
             });
         }
     }
@@ -254,7 +299,8 @@ impl ChunkMesher<'_> {
                 flip: false,
             };
             let quad = Quad::new(pos, face, None, light, 0);
-            self.meshes[RenderLayer::Opaque].push_face(&quad, tile, 0, tint);
+            self.meshes[RenderLayer::Opaque]
+                .push_face(&quad, tile, [0; 4], tint);
         }
     }
 
@@ -307,15 +353,16 @@ impl ChunkMesher<'_> {
             }
             self.card(card, tint, |corner| {
                 let local = variation.quarter_turned(corner);
-                (pos.0.as_vec3() + local, light(local))
+                Corner {
+                    position: pos.0.as_vec3() + local,
+                    light: light(local),
+                    sway: 0,
+                }
             });
         }
     }
 
     /// Append one card, which its layer shows from both sides.
-    ///
-    /// `place` returns the position of a corner with its sky, block and open light.
-    /// The open light is a brightness in percent before the card's own shade.
     #[expect(
         clippy::cast_sign_loss,
         reason = "shades and percentages are nonnegative"
@@ -324,22 +371,20 @@ impl ChunkMesher<'_> {
         &mut self,
         card: &MeshCard,
         tint: Option<PackedTint>,
-        place: impl Fn(Vec3) -> (Vec3, [u8; 3]),
+        place: impl Fn(Vec3) -> Corner,
     ) {
         let [foot, tip] = card.shade;
-        let [a, b, c, d] = card.corners.map(place);
+        let corners = card.corners.map(place);
+        let [a, b, c, d] = corners.each_ref().map(|corner| corner.light);
         let dim = |[sky, block, open]: [u8; 3], shade: f32| {
             [sky, block, (f32::from(open) * shade + 0.5) as u8]
         };
         let quad = Quad {
-            positions: [a, b, c, d].map(|(position, _)| position.to_array()),
+            positions: corners
+                .each_ref()
+                .map(|corner| corner.position.to_array()),
             light: FaceLight {
-                corners: [
-                    dim(a.1, foot),
-                    dim(b.1, foot),
-                    dim(c.1, tip),
-                    dim(d.1, tip),
-                ],
+                corners: [dim(a, foot), dim(b, foot), dim(c, tip), dim(d, tip)],
                 flip: false,
             },
             rotation: 0,
@@ -347,7 +392,7 @@ impl ChunkMesher<'_> {
         self.meshes[RenderLayer::Foliage].push_face(
             &quad,
             card.uv,
-            0,
+            corners.map(|corner| corner.sway),
             tint.filter(|_| card.tint),
         );
     }
@@ -403,7 +448,7 @@ mod tests {
         fn mesh(
             &self,
             light: &ChunkLight,
-            buried: &[(u8, u8, &str)],
+            inner: &[(u8, u8, &str)],
         ) -> ChunkMeshes {
             let tile = UvRect {
                 min: [0.; 2],
@@ -422,14 +467,14 @@ mod tests {
             chunks[MeshInput::CENTER] = Some(&self.cells);
             let mut lights = [Some(&Self::SKY); MeshInput::SLOTS];
             lights[MeshInput::CENTER] = Some(light);
-            let buried: BTreeMap<_, _> = buried
+            let inner: BTreeMap<_, _> = inner
                 .iter()
                 .map(|&(x, y, code)| (LocalIndex::new(x, y, 9), self.id(code)))
                 .collect();
             MeshInput::builder()
                 .chunks(chunks)
                 .light(lights)
-                .buried(Some(&buried))
+                .inner(Some(&inner))
                 .blocks(&blocks)
                 .tints(&ColumnTints::default())
                 .build()
@@ -437,9 +482,8 @@ mod tests {
         }
 
         /// Mesh only the cards under a clear sky.
-        fn cards(&self, buried: &[(u8, u8, &str)]) -> ChunkMeshData {
-            let ChunkMeshes([_, _, foliage, ..]) =
-                self.mesh(&Self::SKY, buried);
+        fn cards(&self, inner: &[(u8, u8, &str)]) -> ChunkMeshData {
+            let ChunkMeshes([_, _, foliage, ..]) = self.mesh(&Self::SKY, inner);
             foliage
         }
     }
@@ -566,6 +610,102 @@ mod tests {
         let [water, ice] = ["water-fresh", "lake-ice"].map(height);
         assert!((ice - water - 0.125).abs() < 1e-5, "{water} {ice}");
         assert!(ice >= 7.);
+    }
+
+    /// Water shows a whole plant, ice only what rises above it.
+    #[test]
+    fn plants_rise_from_water_and_ice() {
+        for (code, above_ice) in [("reed-lower", true), ("grass-short", false)]
+        {
+            let dry = Plot::new(&[(8, 7, code)]).cards(&[]);
+            assert!(dry.face_count() > 0);
+            let inside =
+                |outer| Plot::new(&[(8, 7, outer)]).cards(&[(8, 7, code)]);
+            assert_eq!(inside("water-fresh").positions, dry.positions);
+            let frozen = inside("lake-ice").face_count();
+            assert_eq!(frozen > 0, above_ice, "{code}");
+        }
+    }
+
+    /// The surface of the water does not notice what stands in it.
+    #[test]
+    fn slabs_leave_the_water_whole() {
+        // The last cell touches another chunk, which must not need to know either.
+        for x in [8, 31] {
+            let mut plot = Plot::new(&[]);
+            plot.around = plot.id("water-fresh");
+            plot.cells = ChunkStorage::Uniform(plot.around);
+            for y in 8..32 {
+                for z in 0..32 {
+                    for x in 0..32 {
+                        plot.cells.set(LocalIndex::new(x, y, z), BlockId::AIR);
+                    }
+                }
+            }
+            let empty = plot.mesh(&Plot::SKY, &[]);
+            let full = plot.mesh(&Plot::SKY, &[(x, 7, "slab-planks")]);
+            assert_eq!(empty[RenderLayer::Fluid], full[RenderLayer::Fluid]);
+            assert_eq!(empty[RenderLayer::Opaque].face_count(), 0);
+            let slab = &full[RenderLayer::Opaque];
+            assert_eq!(slab.face_count(), 6);
+            // No side shares a plane with the water, or they would flicker.
+            for quad in slab.quads() {
+                let [a, _, c, _] = quad;
+                let flat = (c - a).abs().min_position();
+                let plane = a[flat];
+                assert!((plane - plane.round()).abs() > 1. / 2048., "{plane}");
+            }
+        }
+        // On the ground the neighbour hides the side of the slab as usual.
+        let plot = Plot::new(&[(8, 7, "water-fresh"), (9, 7, "granite")]);
+        let slab = plot.mesh(&Plot::SKY, &[(8, 7, "slab-planks")]);
+        let alone = plot.mesh(&Plot::SKY, &[]);
+        assert_eq!(
+            slab[RenderLayer::Opaque].face_count(),
+            alone[RenderLayer::Opaque].face_count() + 5
+        );
+    }
+
+    /// Only the last link of a stem shows its tip, and the joints move together.
+    #[test]
+    fn stems_end_in_a_tip_and_sway_as_one() {
+        let mut plot = Plot::new(&[]);
+        plot.cells = ChunkStorage::Uniform(plot.id("water-fresh"));
+        let stem = |height: u8| -> Vec<_> {
+            (7..7 + height).map(|y| (8, y, "milfoil")).collect()
+        };
+        let def = plot.registry.def(plot.id("milfoil")).unwrap();
+        let world = Plot::CHUNK.block(LocalIndex::new(8, 7, 9));
+        let block = MeshBlock::new(def, |_, _| UvRect::default());
+        let variation = Variation::new(&block, world);
+        let count =
+            |models: &[MeshModel]| variation.model(models).unwrap().cards.len();
+        let (link, tip) = (count(&block.models), count(&block.tips));
+        for height in 1..=3 {
+            let cards = plot.cards(&stem(height));
+            assert_eq!(
+                cards.face_count(),
+                usize::from(height - 1) * link + tip,
+                "{height}"
+            );
+            for (corner, light) in cards.positions.iter().zip(&cards.light) {
+                let sway = (2. * (corner[1] - 7.)).round().min(7.);
+                assert_eq!(f32::from(light[3]), sway, "{corner:?}");
+            }
+        }
+        // Without a root in this chunk the stem starts at its lowest link.
+        let floating = plot.cards(&[(8, 0, "milfoil")]);
+        assert_eq!(floating.light.iter().map(|light| light[3]).min(), Some(0));
+        // On land the links are ordinary blocks, and the chunk above has the next one.
+        let mut land = Plot::new(&[(8, 30, "milfoil"), (8, 31, "milfoil")]);
+        assert_eq!(land.cards(&[]).face_count(), link + tip);
+        land.around = land.id("milfoil");
+        assert_eq!(land.cards(&[]).face_count(), 2 * link);
+        // Plants on land stand still, and so do leaves.
+        for code in ["grass-tall", "reed-lower", "leaves-oak"] {
+            let cards = Plot::new(&[(8, 7, code)]).cards(&[]);
+            assert!(cards.light.iter().all(|light| light[3] == 0), "{code}");
+        }
     }
 
     /// A plant neither hides nor darkens the block beside it.

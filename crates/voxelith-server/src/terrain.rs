@@ -4,7 +4,10 @@ use bevy_replicon::prelude::*;
 use voxelith_core::{BlockDef, BlockId, BlockPos, CellState};
 use voxelith_protocol::{BlockChanged, TerrainEvent};
 
-use crate::{ChunkMap, DropSpawn, Interest, fire::Fires, world::Registry};
+use crate::{
+    ChunkMap, DropSpawn, Interest, environment::Environment, fire::Fires,
+    world::Registry,
+};
 
 /// Settle edits and checked environment writes against the same resident terrain.
 #[derive(SystemParam)]
@@ -24,7 +27,7 @@ impl TerrainWriter<'_, '_> {
         self.chunks.block(pos)
     }
 
-    /// Read visible and buried support from the layer that owns this cell.
+    /// Read a block and whatever it surrounds from the layer that owns this cell.
     pub(crate) fn cell(&self, pos: BlockPos) -> Option<CellState> {
         self.chunks.cell(pos)
     }
@@ -52,37 +55,48 @@ impl TerrainWriter<'_, '_> {
 
     /// Serve callers outside the schedule through the same path as player edits.
     pub(crate) fn set(
-        In((pos, block)): In<(BlockPos, BlockId)>,
+        In((pos, cell)): In<(BlockPos, CellState)>,
         mut terrain: TerrainWriter<'_, '_>,
-        mut environment: ResMut<'_, crate::environment::Environment>,
+        mut environment: ResMut<'_, Environment>,
+    ) {
+        terrain.commit(&mut environment, pos, cell);
+    }
+
+    /// Replace a cell with all consequences for harvests, neighbors and overlays.
+    pub(crate) fn commit(
+        &mut self,
+        environment: &mut Environment,
+        pos: BlockPos,
+        cell: CellState,
     ) {
         // A later bush here must not inherit the removed plant's harvest.
-        if !environment.simulation.bush.contains(block)
-            && let Some(chunk) = terrain.chunks.0.get_mut(&pos.chunk())
+        if !environment.simulation.bush.contains(cell.block)
+            && let Some(chunk) = self.chunks.0.get_mut(&pos.chunk())
         {
             chunk.harvested.remove(&pos.local());
         }
-        terrain.write(pos, block);
+        self.write(pos, cell);
+        // An edit can affect another cell by sheltering a surface or a lake.
         environment.edited(pos.chunk().0.xz());
     }
 
     /// Publish a durable edit, spilling a removed rack once before settling its neighbors.
-    pub(crate) fn write(&mut self, pos: BlockPos, block: BlockId) {
+    pub(crate) fn write(&mut self, pos: BlockPos, cell: impl Into<CellState>) {
+        let cell = cell.into();
         let chunk = self.chunks.0.get_mut(&pos.chunk()).expect("resident edit");
-        let old = chunk.get(pos.local());
+        let old = chunk.cell(pos.local());
         // Any replacement releases the contents, including creative breaking.
-        if old != block
+        if old.occupant() != cell.occupant()
             && let Some(chest) = chunk.chests.remove(&pos.local())
         {
             tracing::debug!(
-                "spilled the chest at {pos:?}: replaced by block {block:?}"
+                "spilled the chest at {pos:?}: replaced by {cell:?}"
             );
             for stack in chest.0.into_iter().flatten() {
                 self.drops.writer.write(DropSpawn::at_block(pos, stack));
             }
         }
-        if let Some(stack) =
-            self.fires.blocks.replace(chunk, pos.local(), block)
+        if let Some(stack) = self.fires.blocks.replace(chunk, pos.local(), cell)
         {
             self.drops.writer.write(DropSpawn::at_block(pos, stack));
         }
@@ -90,9 +104,9 @@ impl TerrainWriter<'_, '_> {
             &self.clients,
             &mut self.events,
             pos.chunk(),
-            TerrainEvent::Edit(BlockChanged { pos, block }),
+            TerrainEvent::Edit(BlockChanged { pos, cell }),
         );
-        self.after_write(pos, old, block);
+        self.after_write(pos, old.block, cell.block);
     }
 
     /// Reconcile an edit or a newly resident cell before checking the next layer.
@@ -105,23 +119,14 @@ impl TerrainWriter<'_, '_> {
         self.fires.index(pos, old, block, &mut self.commands);
         // Only a replaced upper half can remove its matching partner below.
         let below = BlockPos(pos.0 - IVec3::Y);
-        // Keep definitions borrowed from the world across recursive terrain writes.
-        let registry = Res::clone(&self.registry);
-        let blocks = &registry.0.blocks;
+        let blocks = &self.registry.0.blocks;
         if old != block
             && let Some(lower) = blocks.def(old).and_then(|def| def.lower)
             && let Some(cell) = self.cell(below)
+            && cell.occupant() == lower
         {
-            if cell.block == lower {
-                // A paired lower half detaches just like an unsupported upper half.
-                self.detach(
-                    below,
-                    blocks.def(lower).expect("paired lower half"),
-                );
-            } else if cell.buried == Some(lower) {
-                // An ordinary same-block edit clears the plant but keeps the snow.
-                self.write(below, cell.block);
-            }
+            // A paired lower half detaches just like an unsupported upper half.
+            self.detach(below, cell);
         }
         // Player edits and seasonal batches must visit the same neighbors.
         self.settle_neighbors(pos);
@@ -133,57 +138,43 @@ impl TerrainWriter<'_, '_> {
         self.settle_below(pos);
     }
 
-    /// Check the visible and buried attachments above a changed cell.
+    /// Check the attachment of the block or of the inner block above a changed cell.
     fn settle_above(&mut self, pos: BlockPos) {
         let above = BlockPos(pos.0 + IVec3::Y);
-        let Some(cell) = self.cell(above) else {
-            return;
-        };
-        // Most seasonal changes have empty sky above. Avoid another chunk
-        // and buried-table lookup unless there could be an attachment.
-        if cell.block == BlockId::AIR && cell.buried.is_none() {
-            return;
-        }
-        // Snow itself needs no attachment. Rewriting it drops only the hidden
-        // plant and continues settlement through any exposed upper half.
-        if let Some(plant) = cell.buried
-            && self.is_attached(above, plant) == Some(false)
-        {
-            self.write(above, cell.block);
-            return;
-        }
+        // Snow and water need no support themselves, only what stands in them.
         // Cutting a vine below this cell must not sever its link to the canopy.
-        let registry = Res::clone(&self.registry);
-        if let Some(def) = registry.0.blocks.def(cell.block)
+        if let Some(cell) = self.cell(above)
+            && let Some(def) = self.registry.0.blocks.def(cell.occupant())
             && def.support.is_some()
             && !def.hangs()
-            && self.is_attached(above, cell.block) == Some(false)
+            && self.is_attached(above, cell.occupant()) == Some(false)
         {
-            self.detach(above, def);
+            self.detach(above, cell);
         }
     }
 
     /// Release a hanging neighbor and let its removal settle the rest of the chain.
     fn settle_below(&mut self, pos: BlockPos) {
         let below = BlockPos(pos.0 - IVec3::Y);
-        let registry = Res::clone(&self.registry);
         if let Some(block) = self.block(below)
-            && let Some(def) = registry.0.blocks.def(block)
+            && let Some(def) = self.registry.0.blocks.def(block)
             && def.hangs()
             && self.is_attached(below, block) == Some(false)
         {
-            self.detach(below, def);
+            self.detach(below, block.into());
         }
     }
 
-    /// Spill a detached block's rewards and clear its harvest history before removal.
-    fn detach(&mut self, pos: BlockPos, def: &BlockDef) {
+    /// Release a block without support, or the inner block of snow and water.
+    fn detach(&mut self, pos: BlockPos, cell: CellState) {
         // Passive removal pays the block's own table even if the miner is creative.
-        self.drops.spill(pos, def, false);
+        if let Some(def) = self.registry.0.blocks.def(cell.occupant()) {
+            self.drops.spill(pos, def, false);
+        }
         if let Some(chunk) = self.chunks.0.get_mut(&pos.chunk()) {
             chunk.harvested.remove(&pos.local());
         }
-        self.write(pos, BlockId::AIR);
+        self.write(pos, cell.vacated());
     }
 }
 

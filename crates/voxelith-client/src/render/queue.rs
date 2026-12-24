@@ -2,7 +2,7 @@ use super::{RenderOrigin, Terrain};
 use crate::{
     ClientContent,
     atlas::BlockTables,
-    chunks::{ChunkChanges, ClientBuried, ClientChunks, WorldBounds},
+    chunks::{ChunkChanges, ClientChunks, WorldBounds},
     climate::{ClientClimate, ClientClock},
     light::ClientLight,
     player::Motion,
@@ -23,8 +23,6 @@ use voxelith_mesh::{ChunkMeshes, ColumnTints, MeshInput};
 #[derive(SystemParam)]
 pub(super) struct MeshScene<'w> {
     chunks: Res<'w, ClientChunks>,
-    // Only the center chunk emits buried plants.
-    buried: Res<'w, ClientBuried>,
     light: Res<'w, ClientLight>,
     climate: ResMut<'w, ClientClimate>,
     clock: Res<'w, ClientClock>,
@@ -106,14 +104,12 @@ impl PendingMesh {
         let revision = self.revision;
         // Corner samples cross edges and corners as well as face boundaries.
         let neighborhood = MeshInput::neighborhood(pos);
-        let chunks = neighborhood
-            .map(|neighbor| scene.chunks.0.get(&neighbor).map(Arc::clone));
-        // Pin only nonempty tables for the worker's sparse plant pass.
-        let buried = scene
-            .buried
-            .snapshot(pos)
-            .filter(|table| !table.is_empty())
-            .map(Arc::clone);
+        let chunks = neighborhood.map(|neighbor| {
+            Some(Arc::clone(&scene.chunks.snapshot(neighbor)?.storage))
+        });
+        // Only the center chunk shows what stands in its snow and water.
+        let center = scene.chunks.snapshot(pos);
+        let inner = center.map(|cells| Arc::clone(&cells.inner));
         // Share both immutable neighborhoods in the same slot order.
         let levels = neighborhood
             .map(|neighbor| scene.light.levels.chunk(neighbor).map(Arc::clone));
@@ -121,7 +117,7 @@ impl PendingMesh {
             // All borrows stay inside the worker's immutable snapshots.
             let data = MeshInput::builder()
                 .chunks(chunks.each_ref().map(Option::as_deref))
-                .buried(buried.as_deref())
+                .inner(inner.as_deref())
                 .light(levels.each_ref().map(Option::as_deref))
                 .blocks(&tables.blocks)
                 .tints(&tints)
@@ -766,7 +762,7 @@ mod tests {
             .write_message(TerrainEvent::Edit(BlockChanged {
                 // Grow the opaque layer while removing the only cutout.
                 pos: pos.block(cell(2)),
-                block: BlockId(1),
+                cell: BlockId(1).into(),
             }));
         mirror.settle();
         let world = mirror.0.world();
@@ -854,7 +850,7 @@ mod tests {
             mirror.0.world_mut().write_message(TerrainEvent::Edit(
                 BlockChanged {
                     pos: pos.block(LocalIndex::new(9, 9, 9)),
-                    block: BlockId(1),
+                    cell: BlockId(1).into(),
                 },
             ));
         }
@@ -924,7 +920,7 @@ mod tests {
             .world_mut()
             .write_message(TerrainEvent::Edit(BlockChanged {
                 pos: pos.origin(),
-                block: BlockId(1),
+                cell: BlockId(1).into(),
             }));
         mirror.settle();
         // A single opaque block must not allocate any transparent layer.

@@ -28,7 +28,7 @@ pub(crate) use recipes::RecipeGrid;
 pub use recipes::{Ingredient, Recipe, RecipeBook, RecipeShape};
 pub use registry::{
     BlockAttachments, BlockDef, BlockOverlay, BlockRegistry, BlockSupport,
-    RenderLayer,
+    RenderLayer, WaterUse,
 };
 use thiserror::Error;
 use typed_builder::TypedBuilder;

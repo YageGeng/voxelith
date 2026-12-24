@@ -4,6 +4,7 @@
   "drops": [],
   "no_item": true,
   "solid": false,
+  "water": "holds",
   "replaceable": true,
   "support": "below",
   "upper": "reed-upper",

@@ -9,7 +9,7 @@ use typed_builder::TypedBuilder;
 use super::{
     BlockDef, BlockModel, BlockOverlay, BlockRegistry, BlockSupport, BlockTint,
     ContentError, ContentLoader, DropEntry, ItemGrip, ItemModel, ItemRegistry,
-    PackLoader, RenderLayer, ToolKind,
+    PackLoader, RenderLayer, ToolKind, WaterUse,
     items::DropFile,
     model::{ModelFile, Textures},
 };
@@ -60,6 +60,9 @@ pub(super) struct Block {
     render: RenderLayer,
     #[serde(default)]
     fluid: bool,
+    // Omission keeps the block out of water, or the water out of its cell.
+    #[serde(default)]
+    water: WaterUse,
     // Only omitted opacity follows the shape and render layer defaults.
     light_opacity: Option<LightLevel>,
     #[serde(default)]
@@ -70,6 +73,9 @@ pub(super) struct Block {
     // Pack-relative names of interchangeable models.
     #[serde(default)]
     models: Vec<String>,
+    // The matching tops of plants that grow on themselves.
+    #[serde(default)]
+    tips: Vec<String>,
     tint: Option<Tint>,
 }
 
@@ -295,9 +301,7 @@ impl PendingSupport {
             })
             .collect::<Result<_, _>>()?;
         // Mark the resolved shape so mesh workers and picking use the same waterline.
-        let floats = ids
-            .iter()
-            .any(|&id| blocks.def(id).is_some_and(|b| b.fluid));
+        let floats = ids.iter().any(|&id| blocks.is_fluid(id));
         let id = blocks.id(&self.code).expect("registered attachment");
         let def = blocks
             .defs
@@ -431,9 +435,10 @@ impl BlockFile<'_> {
         })
     }
 
-    /// Compile the interchangeable models of a block in their listed order.
+    /// Compile the interchangeable models of one field in their listed order.
     fn models(
         &self,
+        field: &str,
         names: &[String],
     ) -> Result<Arc<[BlockModel]>, ContentError> {
         names
@@ -444,7 +449,7 @@ impl BlockFile<'_> {
                     || {
                         ContentError::invalid(
                             self.file,
-                            format!("models[{index}]"),
+                            format!("{field}[{index}]"),
                             format!("missing model {name}"),
                         )
                     },
@@ -452,6 +457,30 @@ impl BlockFile<'_> {
                 BlockModel::load(self.pack, &file)
             })
             .collect()
+    }
+
+    /// Give every form of a stem its own top.
+    fn tips(
+        &self,
+        code: &str,
+        block: &Block,
+    ) -> Result<Arc<[BlockModel]>, ContentError> {
+        let invalid =
+            |reason| Err(ContentError::invalid(self.file, "tips", reason));
+        if !block.tips.is_empty() {
+            let grows = matches!(
+                &block.support,
+                Some(SupportFile::BelowAny { below })
+                    if below.iter().any(|ground| ground == code)
+            );
+            if !grows {
+                return invalid("only a plant that supports itself has a top");
+            }
+            if block.tips.len() != block.models.len() {
+                return invalid("expected one top for each model");
+            }
+        }
+        self.models("tips", &block.tips)
     }
 
     /// Overlay artwork belongs to the mask as a whole, not an individual face.
@@ -497,6 +526,7 @@ impl BlockFile<'_> {
             ));
         }
         let full = block.shape.shape.is_full();
+        let tips = self.tips(&code, &block)?;
         // Keep fluid rendering independent of collision and light opacity.
         let render = if block.fluid {
             RenderLayer::Fluid
@@ -553,7 +583,7 @@ impl BlockFile<'_> {
                 ));
             },
         };
-        let models = self.models(&block.models)?;
+        let models = self.models("models", &block.models)?;
         // Resolve the sprite in its source pack before block items are linked.
         let item_texture = block
             .item_texture
@@ -602,13 +632,26 @@ impl BlockFile<'_> {
             .replaceable(block.replaceable)
             .render(render)
             .fluid(block.fluid)
+            .water(block.water)
             .light_opacity(light_opacity)
             .random_rotation(block.random_rotation)
             .overlay(overlay)
             .textures(textures)
             .models(models)
+            .tips(tips)
             .tint(tint)
             .build();
+        // A full block leaves no room for water, plants hang only in the air, and
+        // light does not see what stands in the water.
+        if def.water != WaterUse::Displaces
+            && (full || def.fluid || def.hangs() || def.light_emission > 0)
+        {
+            return Err(ContentError::invalid(
+                self.file,
+                "water",
+                format!("{} cannot share its cell with water", def.code),
+            ));
+        }
         // Keep fuel and tags on the pending item until inventory registration.
         let pending = PendingBlock::builder()
             .def(def)

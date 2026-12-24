@@ -6,6 +6,7 @@ import bevy_pbr::render::{
     pbr_bindings::{base_color_sampler, base_color_texture, material},
     pbr_functions::alpha_discard,
 };
+import bevy_render::maths::PI_2;
 import super::lightmap::{shade, with_held_light};
 import super::super::sky::atmosphere::{dome, sky_color};
 
@@ -23,6 +24,15 @@ struct TerrainVaryings {
     @location(5) color: vec4<f32>,
 }
 
+/// Lean with two slow waves, by at most one block in total.
+fn current(p: vec2<f32>) -> vec2<f32> {
+    // The waves repeat after 32 blocks, so neighbouring chunks agree at their seam.
+    let phase = vec2(p.x + p.y, 2.0 * p.x - p.y) / 32.0;
+    // Both periods divide the hour after which the clock of the engine starts again.
+    let wave = sin(PI_2 * (phase + globals.time / vec2(5.0, 3.125)));
+    return wave.x * vec2(0.6, 0.25) + wave.y * vec2(0.15, -0.3);
+}
+
 /// Unpack the four words written by `Terrain::mesh`.
 @vertex
 fn vertex(@builtin(instance_index) instance: u32, @location(0) words: vec4<u32>) -> TerrainVaryings {
@@ -33,7 +43,18 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) words: vec4<u32>)
     let flags = high.y;
     let small = (flags >> 15u) == 1u;
     let steps = select(1024.0, 16384.0, small);
-    let position = vec3<f32>(vec3(low.x, high.x, low.y)) / steps - select(8.0, 2.0, small);
+    var position = vec3<f32>(vec3(low.x, high.x, low.y)) / steps - select(8.0, 2.0, small);
+    let motion = (flags >> 12u) & 7u;
+    @if(SWAYS) {
+        // Seven steps above its root a plant moves by up to 0.14 blocks.
+        let lean = 0.02 * f32(motion) * current(position.xz);
+        position += vec3(lean.x, 0.0, lean.y);
+        out.frames = 1u;
+    }
+    @else {
+        // A strip has a power of two of frames, and a static tile has one.
+        out.frames = 1u << motion;
+    }
     let transform = mesh_functions::get_world_from_local(instance);
     out.world_position = mesh_functions::mesh_position_local_to_world(transform, vec4(position, 1.0));
     out.position = position_world_to_clip(out.world_position.xyz);
@@ -50,12 +71,18 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) words: vec4<u32>)
     // Restore quarter-level sums and shade percentages before interpolation.
     let light = vec3(flags & 63u, (flags >> 6u) & 63u, words.w >> 24u);
     out.light = vec3<f32>(light) / vec3(4.0, 4.0, 100.0);
-    // A static tile is a strip of one frame.
-    out.frames = 1u << ((flags >> 12u) & 7u);
     // The tint is stored as the square root of its linear channels.
     let root = vec3<f32>((vec3(words.w) >> vec3(0u, 8u, 16u)) & vec3(255u)) / 255.0;
     out.color = vec4(root * root, 1.0);
     return out;
+}
+
+/// Let water hide its bed at a flat angle, and with it the end of the loaded world.
+fn water_opacity(alpha: f32, offset: vec3<f32>) -> f32 {
+    let normal = normalize(cross(dpdx(offset), dpdy(offset)));
+    let facing = max(abs(dot(normalize(offset), normal)), 0.01);
+    // The more a ray slants, the longer it stays in the water above the bed.
+    return 1.0 - (1.0 - alpha) * exp(0.4 - 0.4 / facing);
 }
 
 /// Animate both atlases and select the fog target when specializing the blend mode.
@@ -63,7 +90,7 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) words: vec4<u32>)
 /// The material is unlit without tonemapping, so sample its texture directly instead of
 /// assembling Bevy's full PBR input for every pixel.
 @fragment
-fn fragment(in: TerrainVaryings) -> FragmentOutput {
+fn fragment(in: TerrainVaryings, @builtin(front_facing) outside: bool) -> FragmentOutput {
     var uv = in.uv;
     if (in.frames > 1u) {
         let frame = u32(globals.time * animation.y) % in.frames;
@@ -86,6 +113,10 @@ fn fragment(in: TerrainVaryings) -> FragmentOutput {
         // Discard masked texels before computing distance and skip the gradient up close.
         let offset = in.world_position.xyz - view.world_position.xyz;
         let radius = length(offset);
+        @if(WATER) {
+            // A swimmer below looks at the back of the surface.
+            shaded.a = select(shaded.a, water_opacity(shaded.a, offset), outside);
+        }
         // The first pair holds the sun direction used by sky_color.
         let range = dome.direction_range.zw;
         if (radius > range.x) {

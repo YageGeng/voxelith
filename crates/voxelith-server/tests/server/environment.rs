@@ -229,13 +229,13 @@ impl Harness {
 #[test]
 fn published_column_has_snow_in_winter() {
     let h = Harness::at_lake(TestWorld::winter(true));
-    let storage = &h
+    let cells = &h
         .received::<ChunkData>(0)
         .iter()
         .find(|msg| msg.pos == TestWorld::SHORE)
         .unwrap()
-        .storage;
-    let block = storage.get(LocalIndex::new(2, 1, 0));
+        .cells;
+    let block = cells.get(LocalIndex::new(2, 1, 0));
     assert!(
         h.content
             .blocks
