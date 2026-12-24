@@ -1,5 +1,6 @@
 //! Strict pack schemas and resolution of block names to runtime IDs.
 mod aquatic;
+mod beds;
 mod landforms;
 mod layers;
 mod strata;
@@ -11,10 +12,9 @@ use std::path::{Path, PathBuf};
 
 // The beds of lakes and the plants of all waters share the limits of their depth.
 pub(crate) use aquatic::{Aquatic, Depth};
+pub(crate) use beds::{Bed, BedPatch, Reef, Rocks, SeaBed};
 pub(crate) use landforms::{ClimateRange, Landform};
-pub(crate) use layers::{
-    BedPatch, BlockLayers, LakeBed, LayerBlock, LayerGate, Rocks, SeaBed,
-};
+pub(crate) use layers::{BlockLayers, LayerBlock, LayerGate, Shells};
 use serde::de::DeserializeOwned;
 pub(crate) use strata::{GenDirection, RockGroup, RockStrata, Stratum};
 use thiserror::Error;
@@ -22,8 +22,12 @@ use thiserror::Error;
 pub(crate) use trees::{Growth, TreeSpecies, Trees};
 use typed_builder::TypedBuilder;
 // The final pass seeds each community with its own flower fields.
-pub(crate) use vegetation::{Community, Flower, Plant, Vegetation, Weight};
+pub(crate) use vegetation::{
+    Community, Curve, Flower, Plant, Vegetation, Weight,
+};
 use voxelith_core::{BlockId, BlockRegistry};
+
+use crate::seed::PatchSize;
 
 #[derive(Debug, Error)]
 pub enum WorldGenError {
@@ -60,7 +64,7 @@ pub struct WorldGenConfig {
     pub(crate) landforms: Vec<Landform>,
     pub(crate) strata: RockStrata,
     pub(crate) layers: BlockLayers,
-    pub(crate) lakebed: LakeBed,
+    pub(crate) lakebed: Bed,
     pub(crate) seabed: SeaBed,
     pub(crate) trees: Trees,
     // The final placement pass uses the same resolved IDs as trees and scatter.
@@ -173,8 +177,8 @@ impl ConfigFile<'_> {
             })
     }
 
-    /// Resolve tree, forage and loose-item substrates once with indexed diagnostics.
-    fn ground_blocks(
+    /// Resolve a list of blocks and name the entry that is wrong.
+    fn blocks(
         &self,
         codes: &[String],
         path: &str,
@@ -184,6 +188,24 @@ impl ConfigFile<'_> {
             .enumerate()
             .map(|(i, code)| self.block(code, &format!("{path}[{i}]")))
             .collect()
+    }
+
+    /// Check the size and the cover of the patches of one rule.
+    fn patch(
+        &self,
+        path: &str,
+        size: (f64, f64),
+    ) -> Result<PatchSize, WorldGenError> {
+        PatchSize::try_from(size)
+            .map_err(|reason| self.invalid(format!("{path}.{reason}")))
+    }
+
+    /// Refuse a zero in a field that counts blocks.
+    fn positive(&self, path: &str, value: u8) -> Result<u8, WorldGenError> {
+        if value == 0 {
+            return Err(self.invalid(format!("{path} must be positive")));
+        }
+        Ok(value)
     }
 
     /// Attach this file to an invariant violation detected after deserialization.
@@ -249,7 +271,7 @@ mod tests {
         // Count the cactus and all plants on land and in water, with their uppers.
         assert_eq!(
             Fixture { root, registry }.check_references(8, 9, 10),
-            (107, [38, 7, 3])
+            (131, [55, 7, 3])
         );
     }
 
@@ -283,11 +305,21 @@ mod tests {
             ids.extend(config.lakebed.patches.iter().map(|p| p.block));
             let rocks = config.seabed.rocks.into_iter();
             ids.extend(rocks.flat_map(|rocks| [rocks.block, rocks.rim]));
+            if let Some(Reef { rim, rock, .. }) = config.seabed.reef {
+                ids.extend([rim, rock.block]);
+                ids.extend(rock.patches.iter().map(|patch| patch.block));
+            }
             // A pack may use a distinct material only on shallow ocean floors.
             ids.extend(layers.shallows.map(|rule| rule.block));
             if let Some(scatter) = layers.scatter {
                 ids.extend([scatter.stones, scatter.sticks]);
                 ids.extend(scatter.ground);
+                let shells = scatter.shells.into_iter();
+                ids.extend(
+                    shells
+                        .flat_map(|rule| [rule.blocks, rule.ground])
+                        .flatten(),
+                );
             }
             // Include the optional plant palette in the reference walk.
             if let Some(forage) = layers.forage {

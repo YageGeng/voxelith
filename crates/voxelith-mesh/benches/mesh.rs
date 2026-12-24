@@ -64,7 +64,8 @@ impl BlockSource for Terrain {
     }
 }
 
-/// Measure only meshing: at spawn, in a lake, and on a meadow before and after snow.
+/// Measure only meshing: at spawn, in a lake, on a reef, and on a meadow before and
+/// after snow.
 fn main() {
     let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
     // Keep full pack validation outside the timed loop.
@@ -77,6 +78,8 @@ fn main() {
     let grassland = ChunkPos(IVec3::new(68, 5, 4));
     // This seed-0 lake is ten blocks deep, so most of its water touches only water.
     let lake = ChunkPos(IVec3::new(-690, 4, -575));
+    // The corals here have more cards than those of 4700 other chunks with a reef.
+    let reef = ChunkPos(IVec3::new(620, 4, 544));
     let snow = registry.id("base:snow-layer-3").expect("thin snow");
     // Atlas placement is independent of the measured vertex work.
     let tile = UvRect {
@@ -93,6 +96,7 @@ fn main() {
     for (name, center, snowy) in [
         ("mesh_spawn", spawn, false),
         ("mesh_lake", lake, false),
+        ("mesh_reef", reef, false),
         ("mesh_temperate_grassland", grassland, false),
         ("mesh_snowy_grassland", grassland, true),
     ] {

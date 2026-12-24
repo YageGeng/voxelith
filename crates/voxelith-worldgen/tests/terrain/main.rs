@@ -1,5 +1,6 @@
 //! Survey the terrain that the bundled pack generates.
 mod coast;
+mod reefs;
 // Water plants are judged by the raw rules of the pack.
 mod waters;
 
@@ -53,6 +54,16 @@ impl Terrain {
             runs.into_iter()
                 .flat_map(|run| run.join().expect("survey worker"))
                 .collect()
+        })
+    }
+
+    /// Survey the places of a square grid around the origin.
+    fn survey_grid<T: Send>(
+        side: i32,
+        work: impl Fn(IVec2) -> T + Sync,
+    ) -> Vec<T> {
+        Self::survey(side * side, |i| {
+            work(IVec2::new(i % side, i / side) - IVec2::splat(side / 2))
         })
     }
 

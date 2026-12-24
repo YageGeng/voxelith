@@ -1,4 +1,5 @@
 //! Cache the terrain surface and only those holes that a heightmap loses.
+mod beds;
 mod density;
 mod layers;
 // Wetlands need the original density heights on both sides of each seam.
@@ -17,6 +18,7 @@ use voxelith_core::{
 };
 
 use crate::{Generator, region::RegionMaps, trees::TreeRoot};
+use beds::Outcrop;
 use density::Profile;
 pub(super) use pools::PoolFields;
 
@@ -34,9 +36,9 @@ pub(super) struct Surface {
     // Raised pools have their own waterline, independent of sea-level flooding.
     #[builder(default)]
     pub(super) pool_depth: u8,
-    // The block of the rocks that cover the floor of the sea, with its layers.
+    // What rocks or a reef put in place of the common floor of the sea.
     #[builder(default)]
-    rocks: Option<(BlockId, u8)>,
+    cover: Option<(BlockId, u8)>,
     // By the sea water is salt and the shore a beach.
     #[builder(default)]
     seaside: bool,
@@ -44,17 +46,28 @@ pub(super) struct Surface {
 
 impl Surface {
     /// Reuse the density profile so surface rules need no second map lookup.
-    fn at(profile: &Profile<'_>, y: i32) -> Self {
+    ///
+    /// Rocks stand on the finished floor, but never higher than the world.
+    fn at(profile: &Profile<'_>, floor: i32, outcrop: Outcrop) -> Self {
         let climate = &profile.climate;
+        let y = (floor + i32::from(outcrop.rise)).min(WORLD_HEIGHT - 1);
         Self::builder()
             .y(y)
             .landform(profile.form.dominant)
             .temperature(climate.temperature_at(y))
             .rainfall(climate.rainfall)
             .forest(climate.forest_at(y))
-            .rocks(profile.outcrop.cover)
+            .cover(outcrop.cover)
             .seaside(climate.is_seaside())
             .build()
+    }
+
+    /// Describe the top of blocks that stand in the water on this surface.
+    pub(super) fn raised(mut self, height: u8) -> Self {
+        self.y += i32::from(height);
+        // The waterline of a raised pool stays where it is.
+        self.pool_depth = self.pool_depth.saturating_sub(height);
+        self
     }
 }
 
@@ -261,9 +274,8 @@ impl<'a> ColumnPass<'a> {
             .map(|i| {
                 let p = self.position(i);
                 let climate = self.region.climate(p.x, p.y);
-                let outcrop = rules.seabed.outcrop(p, &climate);
                 let form = self.region.landform(&rules.landforms, p);
-                Profile::new(climate, form, outcrop)
+                Profile::new(climate, form)
             })
             .collect()
     }
@@ -302,7 +314,12 @@ impl<'a> ColumnPass<'a> {
                     start = i + 1;
                 }
             }
-            surfaces.push(Surface::at(&profile, y));
+            let outcrop = self.world.rules().seabed.outcrop(
+                self.position(index),
+                &profile.climate,
+                y,
+            );
+            surfaces.push(Surface::at(&profile, y, outcrop));
         }
         self.terrain_from(surfaces, gaps)
     }
@@ -528,6 +545,36 @@ mod tests {
         }
     }
 
+    /// A pack may raise its rocks by up to 255 blocks, but the world ends above them.
+    #[test]
+    fn rocks_end_at_the_top_of_the_world() {
+        let world = Grove::load().world(1);
+        let profiles = ColumnPass::new(&world, IVec2::ZERO).profiles();
+        for (floor, top) in [(100, 355), (150, WORLD_HEIGHT - 1)] {
+            let rocks = Outcrop {
+                cover: None,
+                rise: u8::MAX,
+            };
+            assert_eq!(Surface::at(&profiles[0], floor, rocks).y, top);
+        }
+    }
+
+    /// Whatever stands in the water leaves less of it above its top, in the sea as well
+    /// as in a raised pool.
+    #[test]
+    fn raised_ground_keeps_its_waterline() {
+        let sea = voxelith_core::SEA_LEVEL;
+        for (y, pool) in [(sea - 5, 0), (sea + 20, 4)] {
+            let mut ground = Grove::load().surface;
+            (ground.y, ground.pool_depth) = (y, pool);
+            for (height, depth) in [(0, 4), (1, 3), (3, 1), (4, 0), (9, 0)] {
+                let top = ground.raised(height);
+                assert_eq!(top.y, y + i32::from(height));
+                assert_eq!(top.water_depth(), depth, "{y}, {height}");
+            }
+        }
+    }
+
     /// A clipped peak cannot extend storage or hide a gap in the next row.
     #[test]
     fn terrain_rows_clip_peaks_and_preserve_gaps() {
@@ -587,6 +634,7 @@ mod tests {
         // Otherwise a removed stone can expose one or two plant cells in the reference.
         grove.config.vegetation.communities = Box::default();
         grove.config.vegetation.aquatic = Box::default();
+        grove.config.layers.scatter.as_mut().unwrap().shells = None;
         let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
             .unwrap()
             .blocks;
@@ -670,6 +718,66 @@ mod tests {
             }
             assert_eq!(found, expected);
         }
+    }
+
+    /// Shells lie on the sand on both sides of the waterline, beside the other items.
+    #[test]
+    fn shells_lie_on_washed_sand() {
+        let mut grove = Grove::load();
+        grove.config.layers.forage = None;
+        grove.config.vegetation.communities = Box::default();
+        grove.config.vegetation.aquatic = Box::default();
+        grove.surface.forest = 0.;
+        let sea = voxelith_core::SEA_LEVEL;
+        let mut kinds = std::collections::HashSet::new();
+        for (y, seaside, expected) in [
+            (sea + 2, true, false),
+            (sea + 1, true, true),
+            (sea - 1, true, true),
+            (sea - 2, true, true),
+            (sea - 17, true, true),
+            (sea - 18, true, false),
+            // Neither a meadow at the same height nor the bed of a lake.
+            (sea, false, false),
+            (sea - 4, false, false),
+        ] {
+            (grove.surface.y, grove.surface.seaside) = (y, seaside);
+            let world = grove.world(5);
+            let scatter = grove.config.layers.scatter.as_mut().unwrap();
+            let shells = scatter.shells.take().unwrap();
+            let bare = grove.world(5);
+            let mut count = 0;
+            for column in
+                [IVec2::NEG_ONE, IVec2::NEG_X, IVec2::NEG_Y, IVec2::ZERO]
+            {
+                let layer = ((y + 1) / CHUNK_SIZE).cast_unsigned() as usize;
+                let [after, before] = [&world, &bare]
+                    .map(|world| world.generate_column(column)[layer].clone());
+                for i in (0..CELL_COUNT as u16).map(LocalIndex) {
+                    let [new, old] = [&after, &before].map(|c| c.cell(i));
+                    if new == old {
+                        continue;
+                    }
+                    // Stones and the water keep their cells.
+                    assert_eq!(old.inner, None, "{y}");
+                    let height = i32::from(i.xyz().1);
+                    assert_eq!(height, (y + 1).rem_euclid(CHUNK_SIZE));
+                    if new.inner.is_some() {
+                        assert_eq!(new.block, old.block, "{y}");
+                    } else {
+                        assert_eq!(old, BlockId::AIR.into(), "{y}");
+                    }
+                    assert!(shells.blocks.contains(&new.occupant()), "{y}");
+                    kinds.insert(new.occupant());
+                    count += 1;
+                }
+            }
+            assert_eq!(count > 0, expected, "{y}, {seaside}");
+            // One square of 36 cells in ten.
+            assert!(count < 25, "{count} at {y}");
+            grove.config.layers.scatter.as_mut().unwrap().shells = Some(shells);
+        }
+        assert_eq!(kinds.len(), 3);
     }
 
     /// Compare complete columns with a loose-items-only reference at the same seed.

@@ -2,8 +2,8 @@
 use std::{path::Path, sync::Arc};
 
 use voxelith_core::{
-    BlockId, BlockRegistry, CellState, ChestSlots, Chunk, CodecError, Content,
-    ItemStack, LocalIndex,
+    BlockId, CellState, ChestSlots, Chunk, CodecError, Content, ItemStack,
+    LocalIndex,
 };
 
 use super::Fixtures;
@@ -132,8 +132,7 @@ fn buried_plants_and_chest_round_trip() {
 /// Preserve both end slots of a chest until the block itself is replaced.
 #[test]
 fn chest_roundtrip_and_replacement() {
-    let content =
-        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let content = Fixtures::bundled();
     let id = content.blocks.id("base:chest").unwrap();
     assert!(content.blocks.def(id).unwrap().container);
     let mut chunk = Chunk::uniform(id);

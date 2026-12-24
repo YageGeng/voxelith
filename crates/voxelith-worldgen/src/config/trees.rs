@@ -213,7 +213,7 @@ impl ConfigFile<'_> {
             .collect::<Result<_, _>>()?;
         Ok(Trees {
             spacing: data.spacing,
-            ground: self.ground_blocks(&data.ground, "ground")?,
+            ground: self.blocks(&data.ground, "ground")?,
             species,
         })
     }
@@ -274,9 +274,7 @@ impl SpeciesRule {
             .climate(climate)
             .min_forest(self.min_forest)
             .base_chance(self.base_chance)
-            .ground(
-                file.ground_blocks(&self.ground, &format!("{path}.ground"))?,
-            )
+            .ground(file.blocks(&self.ground, &format!("{path}.ground"))?)
             .water_depth(self.water_depth)
             .growth(self.growth)
             .strands(strands)

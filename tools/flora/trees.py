@@ -10,7 +10,7 @@ import math
 import random
 
 import numpy as np
-from pack import PACK, make_card, write_model
+from pack import PACK, angles, blend, make_card, value_noise, write_model
 from PIL import Image
 
 N = 32
@@ -19,18 +19,6 @@ N = 32
 def clamp(v, lo=0, hi=255):
     """Round into the byte range."""
     return max(lo, min(hi, round(v)))
-
-
-def to_euler(mat):
-    """Return the angles about X, Y and Z of a rotation that rolls, then pitches, then turns."""
-    x = math.asin(max(-1.0, min(1.0, -mat[1, 2])))
-    if abs(math.cos(x)) > 1e-6:
-        y = math.atan2(mat[0, 2], mat[2, 2])
-        z = math.atan2(mat[1, 0], mat[1, 1])
-    else:
-        y = math.atan2(-mat[2, 0], mat[0, 0])
-        z = 0.0
-    return [round(math.degrees(v), 3) for v in (x, y, z)]
 
 
 def grey(v):
@@ -94,29 +82,6 @@ def draw_line(px, x0, y0, x1, y1, color_fn, wrap=False):
         at = target(round(x0 + (x1 - x0) * t), round(y0 + (y1 - y0) * t), wrap)
         if at is not None:
             px[at] = color_fn(t)
-
-
-def value_noise(rng, period_x, period_y=None):
-    """Return seamless value noise on [0, 1] with its own period on each axis."""
-    period_y = period_y or period_x
-    grid = [[rng.random() for _ in range(period_x)] for _ in range(period_y)]
-    out = np.zeros((N, N), dtype=float)
-    for y in range(N):
-        fy = (y / N) * period_y
-        y0 = math.floor(fy) % period_y
-        y1 = (y0 + 1) % period_y
-        ty = fy - math.floor(fy)
-        ty = ty * ty * (3 - 2 * ty)
-        for x in range(N):
-            fx = (x / N) * period_x
-            x0 = math.floor(fx) % period_x
-            x1 = (x0 + 1) % period_x
-            tx = fx - math.floor(fx)
-            tx = tx * tx * (3 - 2 * tx)
-            a = grid[y0][x0] * (1 - tx) + grid[y0][x1] * tx
-            b = grid[y1][x0] * (1 - tx) + grid[y1][x1] * tx
-            out[y, x] = a * (1 - ty) + b * ty
-    return out
 
 
 def voronoi_plates(rng, n_pts, sx=1.0, sy=1.0, warp_amp=1.0, warp_period=8):
@@ -939,7 +904,7 @@ def leaf_ball(species, variant, growth, count=6):
         up /= np.linalg.norm(up)
         frame = np.stack([np.cross(up, normal), up, normal], 1)
         roll = rng.uniform(0, 360) if growth == "ball" else rng.uniform(-35, 35)
-        pitch, yaw, spin_z = to_euler(frame)
+        pitch, yaw, spin_z = (round(angle, 3) for angle in angles(frame))
         half = rng.uniform(18.5, 22.5) / 2
         x, y, z = (round(8 + rng.uniform(-3.2, 3.2), 2) for _ in range(3))
         cards.append(
@@ -958,12 +923,6 @@ def leaf_ball(species, variant, growth, count=6):
 
 
 # Bark textures
-
-
-def rgb_lerp(a, b, t):
-    """Blend two colours."""
-    t = max(0.0, min(1.0, t))
-    return tuple(clamp(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
 
 def make_log_top(
@@ -988,7 +947,7 @@ def make_log_top(
             d = max(0.0, dist_sq * 0.72 + dist_eu * 0.28 + (n_wob[y, x] - 0.5) * 0.08)
             edge_dist = (1.0 - dist_sq) * 16.0
             if edge_dist < bark_thick * (0.78 + 0.42 * n_fine[y, x]):
-                c = rgb_lerp(
+                c = blend(
                     outer_rgb,
                     tuple(v * 0.72 for v in outer_rgb),
                     0.35 + 0.5 * n_fine[y, x],
@@ -999,8 +958,8 @@ def make_log_top(
             ring = 0.5 + 0.5 * math.sin(
                 (r_norm * ring_count + n_wob[y, x] * 0.55) * math.tau
             )
-            wood = rgb_lerp(heart_rgb, sap_rgb, r_norm**0.75)
-            wood = rgb_lerp(
+            wood = blend(heart_rgb, sap_rgb, r_norm**0.75)
+            wood = blend(
                 wood,
                 tuple(v * 0.74 for v in wood),
                 (1.0 - ring) * 0.48 + (n_fine[y, x] - 0.5) * 0.14,
@@ -1026,15 +985,15 @@ def blend_bark_plate(
     local_thresh = thresh * (0.42 + 0.90 * n_break)
     if g < local_thresh:
         depth = 1.0 - max(0.0, g / max(0.05, local_thresh))
-        base = rgb_lerp(mid, dark, depth * soft_factor + max(0.0, -fiber_val) * 0.35)
+        base = blend(mid, dark, depth * soft_factor + max(0.0, -fiber_val) * 0.35)
     else:
         t = max(
             0.0,
             min(1.0, 0.44 + pt_val * 1.45 + fiber_val * 0.58 + (n_fine - 0.5) * 0.22),
         )
-        base = rgb_lerp(mid, light, t)
+        base = blend(mid, light, t)
         if g < local_thresh + 0.75:
-            base = rgb_lerp(base, dark, 0.16 * (1.0 - (g - local_thresh) / 0.75))
+            base = blend(base, dark, 0.16 * (1.0 - (g - local_thresh) / 0.75))
     return base
 
 
@@ -1063,7 +1022,7 @@ def make_bark_plates(
                 soft,
             )
             if shows(gap[y, x], n_b[y, x], n_f[y, x]):
-                c = rgb_lerp(c, colour, strength)
+                c = blend(c, colour, strength)
             px[x, y] = c + (255,)
     return im, make_log_top(seed + 1, *top)
 
@@ -1178,9 +1137,9 @@ def make_bark_birch():
                     + fib[y, x] * 0.12,
                 ),
             )
-            c = rgb_lerp(cream, warm, t)
+            c = blend(cream, warm, t)
             if n2[y, x] > 0.78 and abs(band) > 0.12:
-                c = rgb_lerp(c, ash, 0.34)
+                c = blend(c, ash, 0.34)
             px[x, y] = c + (255,)
     lenticels = [
         (3, 4, 7, 1, True),
@@ -1198,15 +1157,15 @@ def make_bark_birch():
             for dx in range(w):
                 X, Y = (lx + dx) % N, (ly + dy) % N
                 edge = dx == 0 or dx == w - 1
-                px[X, Y] = rgb_lerp(
+                px[X, Y] = blend(
                     char, ash, 0.32 if edge else 0.08 + rng.random() * 0.12
                 ) + (255,)
         if knot:
             for dx in range(1, w - 1):
-                px[(lx + dx) % N, (ly - 1) % N] = rgb_lerp(
-                    cream, (236, 231, 222), 0.7
-                ) + (255,)
-                px[(lx + dx) % N, (ly + h) % N] = rgb_lerp(ash, warm, 0.55) + (255,)
+                px[(lx + dx) % N, (ly - 1) % N] = blend(cream, (236, 231, 222), 0.7) + (
+                    255,
+                )
+                px[(lx + dx) % N, (ly + h) % N] = blend(ash, warm, 0.55) + (255,)
             px[(lx + w // 2) % N, (ly + h) % N] = (72, 62, 54, 255)
     top = make_log_top(
         1202,
@@ -1253,9 +1212,9 @@ def make_bark_jungle():
                 soft_factor=0.48,
             )
             if n1[y, x] > 0.62 and n2[y, x] > 0.52:
-                c = rgb_lerp(c, moss, min(0.68, (n1[y, x] - 0.56) * 1.7))
+                c = blend(c, moss, min(0.68, (n1[y, x] - 0.56) * 1.7))
             elif n1[y, x] < 0.30 and n2[y, x] > 0.60:
-                c = rgb_lerp(c, lichen, 0.48)
+                c = blend(c, lichen, 0.48)
             px[x, y] = c + (255,)
     return im, make_log_top(
         1602,

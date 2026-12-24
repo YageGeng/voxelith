@@ -21,6 +21,7 @@ from pack import (
     check_stem,
     clear_border,
     close_joints,
+    draw_line,
     draw_stem,
     flat_card,
     make_card,
@@ -108,14 +109,6 @@ PAPYRUS_RAY = (
     (108, 148, 68),
     (188, 170, 86),
 )
-
-
-def draw_line(img, x0, y0, x1, y1, rgb):
-    """Draw a pixel line from (x0, y0) to (x1, y1)."""
-    steps = max(1, math.ceil(math.hypot(x1 - x0, y1 - y0) * 1.5))
-    for i in range(steps + 1):
-        t = i / steps
-        px(img, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, rgb)
 
 
 # ---------------------------------------------------------------------------
@@ -619,7 +612,7 @@ def paint_crowfoot_textures():
         (leaves[0], leaves[8]),
         (leaves[5], leaves[6]),
     ):
-        draw_line(lf, x0, y0, x1, y1, CROWFOOT_LEAF[0])
+        draw_line(lf, (x0, y0), (x1, y1), CROWFOOT_LEAF[0], density=1.5)
     clear_border(lf, left=True, right=True, bottom=True)
     save_tex(lf, "crowfoot_leaf")
 

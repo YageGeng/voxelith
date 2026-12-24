@@ -1,0 +1,8 @@
+{
+  "code": "sand-coral",
+  "hardness": 0.8,
+  "tool": "shovel",
+  "solid": true,
+  "random_rotation": true,
+  "textures": {"all": "block/sand_coral"}
+}

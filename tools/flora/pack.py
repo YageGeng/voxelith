@@ -8,7 +8,6 @@ import numpy as np
 from PIL import Image
 
 PACK = Path(__file__).resolve().parents[2] / "assets/content/base"
-TEXTURES = PACK / "textures/plant"
 
 # The window of a card that shows its whole sheet
 SHEET = (0, 0, 32, 32)
@@ -48,6 +47,16 @@ def rotation_matrix(rx: float, ry: float, rz: float) -> np.ndarray:
         ]
     )
     return my @ mx @ mz
+
+
+def angles(matrix):
+    """Find the pitch, yaw and roll in degrees that `rotation_matrix` turns into this matrix."""
+    pitch = math.degrees(math.asin(max(-1.0, min(1.0, -matrix[1, 2]))))
+    if abs(matrix[1, 2]) < 0.9999:
+        yaw = math.degrees(math.atan2(matrix[0, 2], matrix[2, 2]))
+        return pitch, yaw, math.degrees(math.atan2(matrix[1, 0], matrix[1, 1]))
+    # Straight up or down, yaw and roll turn around the same axis.
+    return pitch, math.degrees(math.atan2(-matrix[2, 0], matrix[0, 0])), 0.0
 
 
 def rotate_point(
@@ -137,9 +146,9 @@ def write_model(name, textures, cards):
     path.write_text(text)
 
 
-def new_canvas():
-    """Start a transparent 32x32 sheet."""
-    return np.zeros((32, 32, 4), dtype=np.uint8)
+def new_canvas(channels=4):
+    """Start a transparent 32x32 sheet, or a black one with three channels."""
+    return np.zeros((32, 32, channels), dtype=np.uint8)
 
 
 def px(img, x, y, rgb, columns=(0, 32)):
@@ -154,12 +163,62 @@ def px(img, x, y, rgb, columns=(0, 32)):
         )
 
 
-def save_tex(img, name):
+def blend(first, second, share):
+    """Mix two colours. A share of 1 gives the second one."""
+    share = max(0.0, min(1.0, share))
+    red, green, blue = (round(a + (b - a) * share) for a, b in zip(first, second))
+    return red, green, blue
+
+
+def scale_rgb(colour, factor):
+    """Darken or brighten a colour within the byte range."""
+    red, green, blue = (max(0, min(255, round(v * factor))) for v in colour)
+    return red, green, blue
+
+
+def value_noise(rng, columns, rows=None):
+    """Draw smooth noise from 0 to 1 that repeats at the edges, with its own period per axis."""
+    rows = rows or columns
+    grid = np.array([[rng.random() for _ in range(columns)] for _ in range(rows)])
+
+    def cells(period):
+        position = np.arange(32) * (period / 32)
+        first = np.floor(position).astype(int)
+        share = position - first
+        return first, (first + 1) % period, share * share * (3 - 2 * share)
+
+    (left, right, x), (top, bottom, y) = cells(columns), cells(rows)
+    lines = grid[:, left] + (grid[:, right] - grid[:, left]) * x
+    return lines[top] + (lines[bottom] - lines[top]) * y[:, None]
+
+
+def draw_line(image, start, end, colour, radius=0.0, density=2.5):
+    """Draw a line of single pixels, or of round spots. A colour may change along it."""
+    columns = (0, image.shape[1])
+    steps = max(1, math.ceil(math.dist(start, end) * density))
+    reach = range(-math.ceil(radius), math.ceil(radius) + 1)
+    for step in range(steps + 1):
+        share = step / steps
+        x = start[0] + (end[0] - start[0]) * share
+        y = start[1] + (end[1] - start[1]) * share
+        rgb = colour(share) if callable(colour) else colour
+        if radius <= 0.25:
+            px(image, x, y, rgb, columns)
+            continue
+        for dy in reach:
+            for dx in reach:
+                if dx * dx + dy * dy <= radius * radius + 0.15:
+                    px(image, x + dx, y + dy, rgb, columns)
+
+
+def save_tex(img, name, folder="plant"):
     """Save a finished sheet after checking its size and hard transparency."""
     assert img.shape == (32, 32, 4), f"{name}: bad shape {img.shape}"
     alphas = set(np.unique(img[..., 3]).tolist())
     assert alphas.issubset({0, 255}), f"{name}: non-binary alpha {alphas}"
-    Image.fromarray(img, mode="RGBA").save(TEXTURES / f"{name}.png")
+    path = PACK / f"textures/{folder}/{name}.png"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(img, mode="RGBA").save(path)
 
 
 def clear_border(img, left=False, right=False, top=True, bottom=False):
@@ -174,14 +233,16 @@ def clear_border(img, left=False, right=False, top=True, bottom=False):
         img[31, :, :] = 0
 
 
-def upright(texture, x, z, width, height, uv, rotate, tint=False, shade=(0.86, 1.0)):
+def upright(
+    texture, x, z, width, height, uv, rotate, tint=False, shade=(0.86, 1.0), y=0
+):
     """Describe a card that stands on the ground and turns about the middle of its foot."""
     return make_card(
         texture,
-        (x - width / 2, 0, z),
-        (x + width / 2, height, z),
+        (x - width / 2, y, z),
+        (x + width / 2, y + height, z),
         uv,
-        (x, 0, z),
+        (x, y, z),
         rotate,
         tint,
         shade,
@@ -205,11 +266,65 @@ def flat_card(
     )
 
 
+def window(rng, width, height, top=False, skip=0):
+    """Cut a random part out of a sheet at two pixels per unit, or from its upper edge.
+
+    A face larger than the sheet shows all of it below the skipped rows.
+    """
+    w, h = (
+        min(most, max(1, round(size * 2)))
+        for size, most in ((width, 32), (height, 32 - skip))
+    )
+    x, y = rng.randrange(33 - w), 0 if top else skip + rng.randrange(33 - skip - h)
+    return x, y, x + w, y + h
+
+
+def box(
+    side,
+    low,
+    high,
+    cut,
+    *,
+    lid=None,
+    floor=False,
+    rotate=(0.0, 0.0, 0.0),
+    shade,
+):
+    """Close a box with cards: four sides, a lid, and a floor where a diver looks below it.
+
+    `cut(width, height)` returns the window of a face, and `lid` may name another texture
+    with its own window. The sides are darker than the lid, since cards ignore the sun.
+    """
+    (x0, y0, z0), (x1, y1, z1) = low, high
+    width, height, depth = x1 - x0, y1 - y0, z1 - z0
+    foot = ((x0 + x1) / 2, y0, (z0 + z1) / 2)
+    across = tuple(0.92 * light for light in shade)
+
+    def face(texture, start, end, uv, light):
+        return make_card(texture, start, end, uv, foot, rotate, False, light)
+
+    cards = [
+        face(side, (x0, y0, z1), high, cut(width, height), shade),
+        face(side, low, (x1, y1, z0), cut(width, height), shade),
+        face(side, low, (x0, y1, z1), cut(depth, height), across),
+        face(side, (x1, y0, z0), high, cut(depth, height), across),
+    ]
+    texture, uv = lid or (side, cut(width, depth))
+    cards.append(face(texture, (x0, y1, z0), high, uv, (1.0, 1.0)))
+    if floor:
+        cards.append(face(texture, low, (x1, y0, z1), uv, (0.5, 0.5)))
+    return cards
+
+
+def around(angle, radius):
+    """Go from the middle of a block into one direction, given in radians."""
+    return 8.0 + math.cos(angle) * radius, 8.0 + math.sin(angle) * radius
+
+
 def ring_place(rng, degrees, jitter, radii):
     """Pick a place around the middle of a block, and return it with its angle in radians."""
     angle = math.radians(degrees + rng.uniform(-jitter, jitter))
-    radius = rng.uniform(*radii)
-    return 8.0 + math.cos(angle) * radius, 8.0 + math.sin(angle) * radius, angle
+    return *around(angle, rng.uniform(*radii)), angle
 
 
 # Slot 0 spans cols [0..14] with exact centre col 7; slot 1 spans [16..30] with centre col 23.

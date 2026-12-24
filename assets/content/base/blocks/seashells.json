@@ -1,0 +1,11 @@
+{
+  "variants": ["scallop", "conch", "cockle"],
+  "code": "seashell-{variant}",
+  "hardness": 0.0,
+  "solid": false,
+  "water": "holds",
+  "replaceable": true,
+  "support": "below",
+  "shape": {"plant": [4, 0, 4, 12, 4, 12]},
+  "models": ["seashell-{variant}-1", "seashell-{variant}-2"]
+}

@@ -41,6 +41,8 @@ pub(crate) struct Aquatic {
     pub plant: Plant,
     /// A block that cannot stand in water lies on its surface instead.
     pub floats: bool,
+    /// A solid block offers its top to another plant.
+    pub solid: bool,
     pub depth: Depth,
     pub temperature: RangeInclusive<f32>,
     /// The regions that have this plant, so that lakes differ from each other.
@@ -123,11 +125,11 @@ impl AquaticRule {
                 return Err(invalid(&format!("{field} must be in 0..=1")));
             }
         }
-        let patch =
-            PatchSize::try_from((self.patch, self.cover)).map_err(invalid)?;
+        let patch = file.patch(path, (self.patch, self.cover))?;
         Ok(Aquatic::builder()
             .plant(plant)
             .floats(floats)
+            .solid(def.solid)
             .depth(self.depth)
             .temperature(temperature)
             .range(PatchSize {

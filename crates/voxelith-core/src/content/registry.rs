@@ -103,6 +103,9 @@ pub struct BlockDef {
     pub fluid: bool,
     #[builder(default)]
     pub water: WaterUse,
+    /// Whether the cards of a plant move with the current.
+    #[builder(default)]
+    pub sways: bool,
     /// Resolved skylight attenuation, independent of collision.
     pub light_opacity: u8,
     // Only placed-block properties survive item registration.

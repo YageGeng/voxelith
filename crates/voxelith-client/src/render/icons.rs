@@ -50,7 +50,8 @@ impl IconAtlas {
         };
         for (index, (code, id)) in (0..).zip(models) {
             let model = ChunkMeshes::of_block(id, &tables.blocks, &tints);
-            cell.draw(&model);
+            let def = content.blocks.def(id).expect("registered icon block");
+            cell.draw(&model, Frame::new(&model, def.shape.is_plant()));
 
             let grid = UVec2::new(index % columns, index / columns);
             let min = (grid * Self::SIZE).as_vec2();
@@ -128,6 +129,41 @@ impl IconAtlas<Handle<Image>> {
     }
 }
 
+/// The part of the fixed inventory view that one icon shows.
+struct Frame {
+    middle: Vec2,
+    /// Pixels per block.
+    scale: f32,
+}
+
+impl Frame {
+    /// Ordinary blocks share this scale, so that their sizes can be compared.
+    const BLOCK: f32 = 0.625;
+    /// A lone shell needs more than twice as much, but no icon shows single pixels.
+    const PLANT: f32 = 1.6;
+    /// The share of a slot that a plant fills, which leaves a margin on all sides.
+    const FILL: f32 = 0.88;
+
+    /// Blocks keep their place in the cell and shrink only when they reach out of it.
+    /// Plants stand anywhere in theirs, so each is drawn around its own middle.
+    fn new(model: &ChunkMeshes, plant: bool) -> Self {
+        let corners = model.0.iter().flat_map(|layer| &layer.positions);
+        let seen = corners.fold(Rect::EMPTY, |seen, &corner| {
+            seen.union_point(IconCell::view(corner).xy())
+        });
+        let (middle, share, most) = if plant {
+            (seen.center(), Self::FILL, Self::PLANT)
+        } else {
+            (Vec2::ZERO, 1., Self::BLOCK)
+        };
+        let reach = (seen.max - middle).max(middle - seen.min).max_element();
+        Self {
+            middle,
+            scale: IconAtlas::SIZE as f32 * (share * 0.5 / reach).min(most),
+        }
+    }
+}
+
 /// One reusable color and depth buffer for the fixed inventory view.
 struct IconCell<'a> {
     atlas: &'a PackedAtlas,
@@ -147,29 +183,18 @@ impl IconCell<'_> {
         Vec3::new(right, near * 0.5 - up * cos, near * cos + up * 0.5)
     }
 
-    /// Return the pixels per block, which shrink for models that reach out of theirs.
-    fn fit(model: &ChunkMeshes) -> f32 {
-        let reach = model
-            .0
-            .iter()
-            .flat_map(|layer| &layer.positions)
-            .map(|&corner| Self::view(corner).xy().abs().max_element())
-            .fold(0., f32::max);
-        IconAtlas::SIZE as f32 * (0.5 / reach).min(0.625)
-    }
-
     /// Mesh quads are parallelograms with constant tint in open air.
     #[expect(
         clippy::indexing_slicing,
         reason = "the mesher emits four attributes together per face"
     )]
-    fn draw(&mut self, model: &ChunkMeshes) {
+    fn draw(&mut self, model: &ChunkMeshes, frame: Frame) {
         self.pixels.fill(0);
         self.depth.fill(f32::NEG_INFINITY);
-        let scale = Self::fit(model);
         let project = |corner| {
             let view = Self::view(corner);
-            (view.xy() * scale + IconAtlas::SIZE as f32 * 0.5).extend(view.z)
+            let place = (view.xy() - frame.middle) * frame.scale;
+            (place + IconAtlas::SIZE as f32 * 0.5).extend(view.z)
         };
         // RenderLayer order puts depth-writing solids and frames before blends.
         for layer in RenderLayer::ALL {
@@ -350,6 +375,35 @@ mod tests {
             }
         }
         assert_eq!(cells.len(), icons.rects.len());
+    }
+
+    /// Plants stand anywhere in their cell, but always in the middle of their slot, and
+    /// even a small shell can be recognised.
+    #[test]
+    fn plant_icons_fill_their_slot() {
+        let (content, icons) = &*BUNDLED;
+        for (_, item) in content.items.iter() {
+            let Some(id) = item.icon_block(&content.blocks) else {
+                continue;
+            };
+            if !content.blocks.def(id).unwrap().shape.is_plant() {
+                continue;
+            }
+            let cell = icons.cell(&item.code);
+            let drawn = cell.enumerate_pixels().filter(|p| p.2[3] != 0);
+            let seen = drawn.fold(Rect::EMPTY, |seen, (x, y, _)| {
+                seen.union_point(UVec2::new(x, y).as_vec2())
+            });
+            let size = seen.size().max_element();
+            assert!((64. ..=118.).contains(&size), "{}: {size}", item.code);
+            let middle = seen.center() - 63.5;
+            // The transparent borders of a card shift what is seen a little.
+            assert!(
+                middle.abs().max_element() < 12.,
+                "{}: {middle}",
+                item.code
+            );
+        }
     }
 
     /// A card shows its picture from the front and the mirrored picture from behind.

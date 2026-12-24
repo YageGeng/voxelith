@@ -51,6 +51,8 @@ impl WorldSeed {
     pub(crate) const FLOWER_PATCH: u32 = 1 << 20;
     /// Reserve 65,536 patch channels before density draws in the same list order.
     pub(crate) const FLOWER_DRAW: u32 = Self::FLOWER_PATCH + (1 << 16);
+    /// Pick one of the shells independently of the draw that places it.
+    pub(crate) const SHELL_PICK: u32 = u32::MAX - 14;
     /// Test every climate gate at this cell against the same uniform draw.
     pub(crate) const COMMUNITY_DRAW: u32 = u32::MAX - 13;
     /// Keep plant height independent of the cover and species draws.
@@ -91,6 +93,11 @@ impl WorldSeed {
         Self::AQUATIC_DRAW + (1 << 16),
         Self::AQUATIC_DRAW + (1 << 16) + 1,
     ];
+
+    /// Place the reefs, cut their steps and wind their grooves.
+    pub(crate) const REEF: [u32; 3] = [1 << 24, (1 << 24) + 1, (1 << 24) + 2];
+    /// Seed one patch field per colour of the reefs, indexed by position in the pack.
+    pub(crate) const REEF_PATCH: u32 = (1 << 24) + 3;
 
     /// Draw a block ID or index in pack order, retaining the last for rounding ties.
     pub(crate) fn weighted_pick<T>(
@@ -235,24 +242,29 @@ impl NoisePatch {
         self.field.sample(q.x, q.y)
     }
 
+    /// Tell how far the noise lies above the edge of the patches, or below it.
+    pub(crate) fn margin(&self, p: IVec2) -> f64 {
+        // Patches that cover nothing need neither the noise nor its threshold.
+        if self.size.cover <= 0. {
+            return f64::NEG_INFINITY;
+        }
+        self.value(p) - self.edge()
+    }
+
     /// Tell whether a patch covers this place.
     pub(crate) fn covers(&self, p: IVec2) -> bool {
-        // Constant coverage needs neither the noise nor its threshold.
-        if self.size.cover <= 0. || self.size.cover >= 1. {
-            return self.size.cover >= 1.;
-        }
-        self.value(p) > self.edge()
+        self.size.cover >= 1. || self.margin(p) > 0.
     }
 
     /// Tell how far inside a patch this place lies, from zero at its edge to one.
     pub(crate) fn intensity(&self, p: IVec2) -> f32 {
-        if self.size.cover <= 0. {
+        let margin = self.margin(p);
+        if margin <= 0. {
             return 0.;
         }
-        let edge = self.edge();
         // The edge of very rare patches lies beyond the usual peak.
-        let span = (Self::PEAK - edge).max(f64::EPSILON);
-        ((self.value(p) - edge) / span).clamp(0., 1.) as f32
+        let span = (Self::PEAK - self.edge()).max(f64::EPSILON);
+        (margin / span).min(1.) as f32
     }
 }
 
@@ -358,6 +370,7 @@ mod tests {
             Seed::BOLETE_DRAW,
             Seed::BLUEBERRY_DRAW,
             Seed::SCATTER_DRAW,
+            Seed::SHELL_PICK,
             Seed::POOL_PATCH,
             Seed::POOL_DEPTH,
         ]);
@@ -375,12 +388,14 @@ mod tests {
             used.extend(channels);
         }
         used.extend(Seed::CONTINENTS);
+        used.extend(Seed::REEF);
         used.extend(Seed::DENSITY..=Seed::STRATA);
         for i in 0..64 {
             for channel in [
                 Seed::FLOWER_PATCH,
                 Seed::FLOWER_DRAW,
                 Seed::BED_PATCH,
+                Seed::REEF_PATCH,
                 Seed::AQUATIC_RANGE,
                 Seed::AQUATIC_PATCH,
                 Seed::AQUATIC_DRAW,

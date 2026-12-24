@@ -10,7 +10,6 @@ import math
 import random
 
 from pack import (
-    TEXTURES,
     clear_border,
     flat_card,
     make_card,
@@ -18,6 +17,7 @@ from pack import (
     px,
     ring_place,
     save_tex,
+    scale_rgb,
     upright,
     write_model,
 )
@@ -31,11 +31,6 @@ def gray(v):
     """Return a neutral tone that the climate colour will tint."""
     c = int(max(0, min(255, round(v))))
     return (c, c, c)
-
-
-def scale_rgb(c, f):
-    """Darken or brighten a colour within the byte range."""
-    return tuple(int(max(0, min(255, round(v * f)))) for v in c)
 
 
 def paint_scattered_blades(
@@ -1362,7 +1357,6 @@ def build_models():
 
 def main():
     """Rebuild every plant texture and model in place."""
-    TEXTURES.mkdir(parents=True, exist_ok=True)
     make_grass_textures()
     make_fern_textures()
     make_flower_textures()

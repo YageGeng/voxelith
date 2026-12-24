@@ -132,10 +132,28 @@
       {"block": "base:eelgrass", "depth": [2, 9], "min_temp": -8, "max_temp": 21, "range": 0.8, "patch": 26, "cover": 0.55, "density": 0.75},
       {"block": "base:turtle-grass", "depth": [1, 10], "min_temp": 19, "max_temp": 50, "range": 0.8, "patch": 26, "cover": 0.55, "density": 0.8},
       {"block": "base:giant-kelp", "depth": [6, 20], "min_temp": -30, "max_temp": 15, "stack": [5, 18], "range": 0.7, "patch": 20, "cover": 0.5, "density": 0.25},
-      {"block": "base:sargassum", "depth": [3, 12], "min_temp": 16, "max_temp": 50, "stack": [1, 5], "range": 0.7, "patch": 14, "cover": 0.45, "density": 0.35},
+      {"block": "base:sargassum", "depth": [3, 12], "min_temp": 16, "max_temp": 22, "stack": [1, 5], "range": 0.7, "patch": 14, "cover": 0.45, "density": 0.35},
       {"block": "base:bladderwrack", "depth": [1, 5], "min_temp": -15, "max_temp": 20, "range": 0.7, "patch": 10, "cover": 0.5, "density": 0.7},
       {"block": "base:sugar-kelp", "depth": [3, 16], "min_temp": -30, "max_temp": 10, "range": 0.6, "patch": 14, "cover": 0.4, "density": 0.6},
-      {"block": "base:red-algae", "depth": [2, 16], "min_temp": -20, "max_temp": 28, "range": 0.7, "patch": 12, "cover": 0.5, "density": 0.7}
+      {"block": "base:red-algae", "depth": [2, 16], "min_temp": -20, "max_temp": 28, "range": 0.7, "patch": 12, "cover": 0.5, "density": 0.7},
+      {"block": "base:reef-pedestal", "depth": [3, 16], "min_temp": 22, "max_temp": 50, "range": 1, "patch": 1, "cover": 1, "density": 0.25},
+      {"block": "base:coral-table", "depth": [2, 8], "min_temp": 22, "max_temp": 50, "range": 0.8, "patch": 13, "cover": 0.4, "density": 0.14},
+      {"block": "base:sponge-barrel", "depth": [6, 16], "min_temp": 22, "max_temp": 50, "range": 0.8, "patch": 16, "cover": 0.4, "density": 0.08},
+      {"block": "base:coral-staghorn-tan", "depth": [2, 7], "min_temp": 22, "max_temp": 50, "range": 0.7, "patch": 10, "cover": 0.32, "density": 0.75},
+      {"block": "base:coral-staghorn-blue", "depth": [2, 6], "min_temp": 22, "max_temp": 50, "range": 0.5, "patch": 9, "cover": 0.22, "density": 0.75},
+      {"block": "base:coral-brain-olive", "depth": [2, 11], "min_temp": 22, "max_temp": 50, "range": 0.8, "patch": 9, "cover": 0.35, "density": 0.35},
+      {"block": "base:coral-brain-rust", "depth": [3, 13], "min_temp": 22, "max_temp": 50, "range": 0.6, "patch": 8, "cover": 0.25, "density": 0.35},
+      {"block": "base:coral-lettuce", "depth": [3, 13], "min_temp": 22, "max_temp": 50, "range": 0.7, "patch": 8, "cover": 0.3, "density": 0.6},
+      {"block": "base:coral-leather", "depth": [2, 10], "min_temp": 22, "max_temp": 50, "range": 0.6, "patch": 7, "cover": 0.25, "density": 0.3},
+      {"block": "base:coral-fan-violet", "depth": [3, 16], "min_temp": 22, "max_temp": 50, "range": 0.6, "patch": 8, "cover": 0.28, "density": 0.4},
+      {"block": "base:coral-fan-gold", "depth": [3, 16], "min_temp": 22, "max_temp": 50, "range": 0.6, "patch": 7, "cover": 0.25, "density": 0.4},
+      {"block": "base:coral-fan-red", "depth": [4, 16], "min_temp": 22, "max_temp": 50, "range": 0.6, "patch": 7, "cover": 0.25, "density": 0.4},
+      {"block": "base:sea-whip", "depth": [5, 16], "min_temp": 22, "max_temp": 50, "range": 0.6, "patch": 7, "cover": 0.25, "density": 0.4},
+      {"block": "base:sponge-tube-yellow", "depth": [4, 16], "min_temp": 22, "max_temp": 50, "range": 0.6, "patch": 6, "cover": 0.25, "density": 0.4},
+      {"block": "base:sponge-tube-purple", "depth": [4, 16], "min_temp": 22, "max_temp": 50, "range": 0.6, "patch": 6, "cover": 0.25, "density": 0.4},
+      {"block": "base:anemone", "depth": [2, 10], "min_temp": 22, "max_temp": 50, "range": 0.7, "patch": 6, "cover": 0.25, "density": 0.35},
+      {"block": "base:sargassum", "depth": [4, 12], "min_temp": 22, "max_temp": 50, "stack": [1, 5], "range": 0.6, "patch": 16, "cover": 0.4, "density": 0.2},
+      {"block": "base:starfish", "depth": [1, 12], "min_temp": 5, "max_temp": 50, "range": 1, "patch": 1, "cover": 1, "density": 0.002}
     ]
   }
 }

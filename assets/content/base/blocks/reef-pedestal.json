@@ -1,0 +1,18 @@
+{
+  "code": "reef-pedestal",
+  "hardness": 4.0,
+  "tool": "pickaxe",
+  "tier": 1,
+  "drops": [{"item": "reef-rock-gray", "count": [1, 1], "chance": 1.0}],
+  "no_item": true,
+  "solid": true,
+  "water": "needs",
+  "support": {"below": ["base:reef-rock-gray", "base:reef-rock-rose", "base:reef-rock-olive"]},
+  "shape": {"boxes": [
+    [2, 0, 2, 14, 16, 14],
+    [0, 0, 3, 16, 7, 13],
+    [3, 0, 0, 13, 10, 16]
+  ]},
+  "textures": {"all": "block/reef_rock_gray"},
+  "models": ["reef-pedestal-1", "reef-pedestal-2", "reef-pedestal-3", "reef-pedestal-4"]
+}

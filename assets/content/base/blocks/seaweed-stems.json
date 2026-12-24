@@ -7,7 +7,7 @@
   "solid": false,
   "water": "needs",
   "replaceable": true,
-  "support": {"below": ["base:gravel", "base:andesite", "base:basalt", "base:granite", "base:limestone", "base:sandstone", "base:slate", "base:{variant}"]},
+  "support": {"below": ["base:gravel", "base:andesite", "base:basalt", "base:granite", "base:limestone", "base:sandstone", "base:slate", "base:reef-rock-gray", "base:reef-rock-rose", "base:reef-rock-olive", "base:{variant}"]},
   "light_opacity": 0,
   "shape": {"plant": [2, 0, 2, 14, 16, 14]},
   "models": ["{variant}-1", "{variant}-2", "{variant}-3"],

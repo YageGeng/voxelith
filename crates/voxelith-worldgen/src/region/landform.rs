@@ -234,14 +234,8 @@ impl<'a> BlendedLandform<'a> {
         Self::interpolate(&self.keys, rel_y, cursor)
     }
 
-    /// Follow the linear segments of a curve, which stays constant beyond both ends.
-    ///
-    /// Source curves, their weighted union and the way down to the sea share this.
-    pub(crate) fn interpolate(
-        keys: &[(f32, f32)],
-        y: f32,
-        cursor: &mut usize,
-    ) -> f32 {
+    /// Use the same linear segments for source curves and their weighted union.
+    fn interpolate(keys: &[(f32, f32)], y: f32, cursor: &mut usize) -> f32 {
         // Both blend construction and density scans visit heights in ascending order.
         while keys.get(*cursor).is_some_and(|&(height, _)| height < y) {
             *cursor += 1;

@@ -259,6 +259,35 @@ fn invalid_water_rules_name_the_field() {
                 ("/rocks/patch", json!(0.5), ".rocks.patch"),
                 ("/rocks/cover", json!(1.1), ".rocks.cover"),
                 ("/rocks/height", json!(0), ".rocks.height"),
+                ("/reef/min_temp", json!(1e39), ".reef.min_temp"),
+                ("/reef/patch", json!(0.5), ".reef.patch"),
+                ("/reef/cover", json!(-0.1), ".reef.cover"),
+                ("/reef/height", json!(0), ".reef.height"),
+                ("/reef/crest", json!(0), ".reef.crest"),
+                ("/reef/rim", json!("base:x"), ".reef.rim"),
+                ("/reef/block", json!("base:x"), ".reef.block"),
+                (
+                    "/reef/patches/1/block",
+                    json!("base:x"),
+                    ".reef.patches[1].block",
+                ),
+                (
+                    "/reef/patches/0/depth",
+                    json!([-1, 5]),
+                    ".reef.patches[0].depth",
+                ),
+            ],
+        ),
+        (
+            "blocklayers.json",
+            "/scatter/shells",
+            "scatter.shells",
+            vec![
+                ("/blocks", json!([]), ".blocks must not be empty"),
+                ("/blocks/1", json!("base:x"), ".blocks[1]"),
+                // A starfish would dry out on the beach.
+                ("/blocks/0", json!("base:starfish"), ".blocks[0]"),
+                ("/ground/1", json!("base:x"), ".ground[1]"),
             ],
         ),
         (

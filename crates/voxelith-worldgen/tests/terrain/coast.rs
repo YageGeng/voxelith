@@ -119,8 +119,7 @@ fn shelves_are_wide() {
 #[test]
 fn the_sea_is_salt_from_the_beach_on() {
     let coast = Coast::new();
-    let columns = Terrain::survey(48 * 48, |i| {
-        let grid = IVec2::new(i % 48, i / 48) - IVec2::splat(24);
+    let columns = Terrain::survey_grid(48, |grid| {
         coast.contacts(grid * 37 + IVec2::new(7, 3))
     });
     let [mixed, shore, beach] = [0, 1, 2]

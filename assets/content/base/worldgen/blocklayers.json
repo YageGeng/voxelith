@@ -30,7 +30,11 @@
       "base:soil-high", "base:soil-medium", "base:soil-low",
       "base:soil-high-grass", "base:soil-medium-grass", "base:soil-low-grass",
       "base:sand", "base:gravel"
-    ]
+    ],
+    "shells": {
+      "blocks": ["base:seashell-scallop", "base:seashell-conch", "base:seashell-cockle"],
+      "ground": ["base:sand", "base:sand-coral"]
+    }
   },
   "forage": {
     "blueberry": "base:berry-bush-blueberry",
@@ -52,7 +56,18 @@
   "oceanbed": {
     "block": "base:sand",
     "thickness": 3,
-    "rocks": { "block": "base:andesite", "rim": "base:gravel", "patch": 44, "cover": 0.35, "height": 4 }
+    "rocks": { "block": "base:andesite", "rim": "base:gravel", "patch": 44, "cover": 0.35, "height": 4 },
+    "reef": {
+      "min_temp": 22,
+      "patch": 70, "cover": 0.7,
+      "height": 9, "crest": 2,
+      "rim": "base:sand-coral",
+      "block": "base:reef-rock-gray",
+      "patches": [
+        { "block": "base:reef-rock-rose", "depth": [1, 64], "patch": 22, "cover": 0.3 },
+        { "block": "base:reef-rock-olive", "depth": [1, 64], "patch": 22, "cover": 0.3 }
+      ]
+    }
   },
   "shallows": { "block": "base:mud", "min_temp": 20, "min_rain": 0.5, "max_depth": 3 },
   "ice": "base:ice",

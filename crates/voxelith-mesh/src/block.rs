@@ -5,7 +5,7 @@ use glam::FloatExt;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockDef, BlockModel, BlockPos, BlockShape, BlockTint, Face, RenderLayer,
-    ShapeBox, TextureRef, WaterUse,
+    ShapeBox, TextureRef,
 };
 
 use crate::MeshModel;
@@ -129,7 +129,7 @@ pub struct MeshBlock {
     /// Links of a chain, which must keep their exact length.
     #[builder(default)]
     pub links: bool,
-    /// A plant that lives in water moves with the current.
+    /// Whether the cards of a plant move with the current.
     #[builder(default)]
     pub sways: bool,
 }
@@ -187,7 +187,7 @@ impl MeshBlock {
             .models(cards(&def.models))
             .tips(cards(&def.tips))
             .links(def.hangs() || !def.tips.is_empty())
-            .sways(def.water == WaterUse::Needs)
+            .sways(def.sways)
             .build()
     }
 

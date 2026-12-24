@@ -68,16 +68,17 @@ impl Fixtures {
 fn water_fields_are_checked() {
     let dir = Fixtures::waters();
     let content = Content::load(dir.path()).unwrap();
-    for (code, water, tips) in [
-        ("andesite", WaterUse::Displaces, 0),
-        ("plant", WaterUse::Displaces, 0),
-        ("slab", WaterUse::Holds, 0),
-        ("reed", WaterUse::Holds, 0),
-        ("stem", WaterUse::Needs, 1),
+    for (code, water, tips, sways) in [
+        ("andesite", WaterUse::Displaces, 0, false),
+        ("plant", WaterUse::Displaces, 0, false),
+        ("slab", WaterUse::Holds, 0, false),
+        ("reed", WaterUse::Holds, 0, false),
+        ("stem", WaterUse::Needs, 1, true),
     ] {
         let id = content.blocks.id(&format!("test:{code}")).unwrap();
         let def = content.blocks.def(id).unwrap();
-        assert_eq!((def.water, def.tips.len()), (water, tips), "{code}");
+        let fields = (def.water, def.tips.len(), def.sways);
+        assert_eq!(fields, (water, tips, sways), "{code}");
     }
     let cube = serde_json::json!({"solid": true, "textures": {"all": "rock"}});
     let stem: serde_json::Value = serde_json::from_slice(
@@ -89,7 +90,16 @@ fn water_fields_are_checked() {
         block[key] = value;
         block
     };
+    // A coral lives in water without following the current.
+    let single = with(&stem, "tips", serde_json::json!([]));
+    Fixtures::write_block(&dir, "coral", with(&single, "sways", false.into()));
+    let coral = Content::load(dir.path()).unwrap().blocks;
+    let coral = coral.def(coral.id("test:coral").unwrap()).unwrap();
+    assert_eq!((coral.water, coral.sways), (WaterUse::Needs, false));
+    std::fs::remove_file(dir.path().join("test/blocks/coral.json")).unwrap();
     for (block, key) in [
+        // Only the cards of a plant can move.
+        (with(&cube, "sways", true.into()), "sways"),
         (with(&cube, "water", "holds".into()), "water"),
         (with(&cube, "water", "maybe".into()), "water"),
         // Light does not see what stands in the water.

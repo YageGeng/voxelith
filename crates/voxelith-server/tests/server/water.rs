@@ -234,6 +234,45 @@ fn support_loss_empties_the_water() {
     assert_eq!(h.drops().len(), before + 1, "the stones drop");
 }
 
+/// Corals hold on to the rock of a reef, in any water, and fall together with it.
+#[test]
+fn corals_fall_with_their_pedestal() {
+    let mut h = Harness::playing(1);
+    for kind in ["base:water-salt", "base:water-fresh"] {
+        let top = h.basin(kind);
+        let bed = BlockPos(top.0 - IVec3::Y);
+        let floor = BlockPos(bed.0 - IVec3::Y);
+        let water = h.holding(kind, None);
+        let coral = h.holding(kind, Some("base:coral-table"));
+        // Neither granite nor open water carries a coral.
+        for pos in [bed, top] {
+            assert_eq!(h.put(pos, "base:coral-table"), water);
+        }
+        h.stamp(floor, h.id("base:reef-rock-rose"));
+        assert_eq!(h.put(bed, "base:coral-table"), coral);
+        // A hand takes it, but no other block crushes it.
+        assert_eq!(h.put(bed, "base:granite"), coral);
+        assert_eq!(h.dig(bed), water);
+        h.set(bed, h.holding(kind, Some("base:reef-pedestal")));
+        assert_eq!(h.put(top, "base:coral-table"), coral);
+        let before = h.drops().len();
+        // Water closes the gap, and both storeys come down as items.
+        assert_eq!(h.dig(floor), water);
+        assert_eq!((h.at(bed), h.at(top)), (water, water));
+        let drops = h.drops();
+        let mut fallen: Vec<_> = drops
+            .iter()
+            .skip(before)
+            .map(|drop| {
+                let item = h.content.items.def(drop.stack.item);
+                item.expect("dropped item").code.as_str()
+            })
+            .collect();
+        fallen.sort_unstable();
+        assert_eq!(fallen, ["base:coral-table", "base:reef-rock-gray"]);
+    }
+}
+
 /// Still water closes a gap from above or from two sides, and never spreads.
 #[test]
 fn removed_blocks_let_the_water_back() {

@@ -2,12 +2,21 @@
 use std::ops::RangeInclusive;
 
 use glam::IVec2;
-use voxelith_core::{CHUNK_SIZE, COLUMN_CELLS, LocalIndex};
+use voxelith_core::{BlockId, CHUNK_SIZE, COLUMN_CELLS, LocalIndex};
 
 use crate::{
     BlockLayers, WorldSeed,
     column::{ColumnCells, ColumnPass, Surface, SurfaceSite},
+    config::Shells,
 };
+
+impl Shells<BlockId> {
+    /// Give every kind the same chance.
+    fn pick(&self, draw: u64) -> BlockId {
+        let index = draw % self.blocks.len() as u64;
+        *self.blocks.get(index as usize).expect("listed shell")
+    }
+}
 
 impl ColumnPass<'_> {
     /// Each world-aligned square contributes at most one loose block.
@@ -34,6 +43,8 @@ impl ColumnPass<'_> {
     const STONE_EXPOSURE: f64 = 0.10;
     /// Stick probability at full forest cover.
     const STICK_FOREST: f64 = 0.12;
+    /// Probability of a shell on ground that the sea washes.
+    const SHELL_CHANCE: f64 = 0.10;
     /// A two-block step between cardinal neighbours gives full slope exposure.
     const EXPOSED_STEP: f64 = 2.;
     /// Give equal weight to slope and the loss of cover from full depth to one block.
@@ -157,9 +168,10 @@ impl ColumnPass<'_> {
         }
     }
 
-    /// Draw disjoint stone and stick intervals so neither probability is diluted by the other.
+    /// Draw disjoint intervals so that no loose item dilutes the chance of another.
     fn scatter_loose(&self, surfaces: &[Surface], cells: &mut ColumnCells) {
-        let layers = &self.world.rules().layers;
+        let rules = self.world.rules();
+        let layers = &rules.layers;
         let Some(scatter) = &layers.scatter else {
             return;
         };
@@ -169,10 +181,9 @@ impl ColumnPass<'_> {
             WorldSeed::SCATTER_JITTER,
             WorldSeed::SCATTER_DRAW,
         ) {
-            // Stones also lie below water, where sticks would float away.
             let bed = site.above(1);
-            let wet = scatter.sinks
-                && cells.blocks.get(bed).is_some_and(|&id| layers.is_water(id));
+            let wet =
+                cells.blocks.get(bed).is_some_and(|&id| layers.is_water(id));
             // The seed draw is unchanged, but occupied sites need no exposure estimate.
             if !wet && !site.vacant(&cells.blocks) {
                 continue;
@@ -188,24 +199,41 @@ impl ColumnPass<'_> {
                 .take(BlockLayers::MAX_SOIL_DEPTH as usize)
                 .take_while(|id| scatter.ground.contains(id))
                 .count();
-            if depth == 0 {
-                continue;
-            }
-            let exposure =
-                self.rock_exposure(surfaces, p, site.surface.y, depth);
-            let stones = Self::STONE_BASE + Self::STONE_EXPOSURE * exposure;
-            if roll < stones {
-                if wet {
-                    cells.inner.insert(bed, scatter.stones);
-                } else {
-                    site.place_above(&mut cells.blocks, 1, scatter.stones);
-                }
-            } else if !wet
-                && roll
-                    < stones
-                        + Self::STICK_FOREST * f64::from(site.surface.forest)
+            let stones = if depth > 0 && (!wet || scatter.sinks) {
+                let exposure =
+                    self.rock_exposure(surfaces, p, site.surface.y, depth);
+                Self::STONE_BASE + Self::STONE_EXPOSURE * exposure
+            } else {
+                0.
+            };
+            // Sticks would float away.
+            let sticks = if depth > 0 && !wet {
+                Self::STICK_FOREST * f64::from(site.surface.forest)
+            } else {
+                0.
+            };
+            let ground = cells.blocks.get(site.ground);
+            let washed = scatter.shells.as_ref().filter(|shells| {
+                site.surface.is_washed()
+                    && ground.is_some_and(|id| shells.ground.contains(id))
+            });
+            let item = if roll < stones {
+                scatter.stones
+            } else if roll < stones + sticks {
+                scatter.sticks
+            } else if let Some(shells) = washed
+                && roll < stones + sticks + Self::SHELL_CHANCE
             {
-                site.place_above(&mut cells.blocks, 1, scatter.sticks);
+                let y = site.surface.y.into();
+                let channel = WorldSeed::SHELL_PICK;
+                shells.pick(rules.seed.hash(p.x.into(), y, p.y.into(), channel))
+            } else {
+                continue;
+            };
+            if wet {
+                cells.inner.insert(bed, item);
+            } else {
+                site.place_above(&mut cells.blocks, 1, item);
             }
         }
     }

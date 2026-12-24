@@ -1,0 +1,10 @@
+{
+  "variants": ["gray", "rose", "olive"],
+  "code": "reef-rock-{variant}",
+  "hardness": 4.0,
+  "tool": "pickaxe",
+  "tier": 1,
+  "solid": true,
+  "random_rotation": true,
+  "textures": {"all": "block/reef_rock_{variant}"}
+}

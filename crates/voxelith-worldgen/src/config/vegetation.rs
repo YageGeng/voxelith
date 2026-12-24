@@ -37,13 +37,18 @@ impl TryFrom<Vec<(f32, f32)>> for Curve {
 impl Curve {
     /// Interpolate the enclosing segment, clamping beyond either end of the table.
     pub(crate) fn at(&self, x: f32) -> f32 {
-        for &[(left, a), (right, b)] in self.0.array_windows() {
+        Self::follow(&self.0, x)
+    }
+
+    /// Interpolate a table that is part of the code in the same way.
+    pub(crate) fn follow(points: &[(f32, f32)], x: f32) -> f32 {
+        for &[(left, a), (right, b)] in points.array_windows() {
             if x <= right {
                 let t = ((x - left) / (right - left)).max(0.);
                 return a + (b - a) * t;
             }
         }
-        self.0.last().expect("nonempty curve").1
+        points.last().expect("nonempty curve").1
     }
 }
 

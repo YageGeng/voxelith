@@ -63,6 +63,8 @@ pub(super) struct Block {
     // Omission keeps the block out of water, or the water out of its cell.
     #[serde(default)]
     water: WaterUse,
+    // Only omission follows the use of water.
+    sways: Option<bool>,
     // Only omitted opacity follows the shape and render layer defaults.
     light_opacity: Option<LightLevel>,
     #[serde(default)]
@@ -534,6 +536,13 @@ impl BlockFile<'_> {
                 format!("{code} must set solid to false for a plant shape"),
             ));
         }
+        if block.sways == Some(true) && !plant {
+            return Err(ContentError::invalid(
+                self.file,
+                "sways",
+                "only a plant can move",
+            ));
+        }
         let full = block.shape.shape.is_full();
         let tips = self.tips(&code, &block)?;
         // Keep fluid rendering independent of collision and light opacity.
@@ -654,6 +663,11 @@ impl BlockFile<'_> {
             .render(render)
             .fluid(block.fluid)
             .water(block.water)
+            .sways(
+                block
+                    .sways
+                    .unwrap_or(plant && block.water == WaterUse::Needs),
+            )
             .light_opacity(light_opacity)
             .random_rotation(block.random_rotation)
             .overlay(overlay)

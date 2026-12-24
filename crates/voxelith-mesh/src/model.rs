@@ -16,8 +16,8 @@ use crate::{MeshBlock, PackedTint, UvRect};
 #[derive(Clone, Debug)]
 pub struct MeshModel {
     cards: Box<[MeshCard]>,
-    /// Every other card, enlarged to cover as much as all of them, and nothing of a
-    /// plant under water. Decoration has no such set, because its growth would show.
+    /// Every other card, enlarged to cover as much as all of them, and nothing at all
+    /// under water. Decoration on land has no such set, because its growth would show.
     distant: Option<Box<[MeshCard]>>,
     /// The highest corner in blocks, before any scaling.
     height: f32,
@@ -58,15 +58,19 @@ impl MeshModel {
         } else {
             def.shape.is_full().then(|| Vec2::splat(ratio.sqrt()))
         };
-        // From afar a diver sees only haze, and others look too flatly into the water.
-        let hidden = def.water == WaterUse::Needs;
+        let distant = if def.water == WaterUse::Needs {
+            // A diver sees only haze that far, and others look too flatly into the water.
+            Some(Box::default())
+        } else {
+            growth.map(|growth| {
+                let kept = cards.iter().step_by(2);
+                kept.map(|card| card.enlarged(growth)).collect()
+            })
+        };
         let corners = cards.iter().flat_map(|card| card.corners);
         Self {
             height: corners.map(|corner| corner.y).fold(0., f32::max),
-            distant: growth.map(|growth| {
-                let kept = cards.iter().step_by(2).filter(|_| !hidden);
-                kept.map(|card| card.enlarged(growth)).collect()
-            }),
+            distant,
             cards,
         }
     }
@@ -205,11 +209,13 @@ impl ChunkMesher<'_> {
         let tip = !plant.tips.is_empty()
             && next != Some(&id)
             && !self.has_link(BlockPos(pos.0 + IVec3::Y), id);
-        // The current moves a stem as a whole, so count the links below.
+        // Only the current moves a plant, so a picked or a frozen one holds still.
+        let sways = plant.sways && self.is_fluid(index);
+        // It moves a stem as a whole, so count the links below.
         // Beyond the fourth it sways no farther.
         let links = (1..=4)
             .take_while(|&k| {
-                plant.sways && self.has_link(BlockPos(pos.0 - IVec3::Y * k), id)
+                sways && self.has_link(BlockPos(pos.0 - IVec3::Y * k), id)
             })
             .count() as f32;
         let Some(model) = variation
@@ -233,7 +239,7 @@ impl ChunkMesher<'_> {
             self.card(card, tint, |corner| {
                 let local = (corner - Vec3::new(0.5, 0., 0.5)) * scale;
                 let turned = heading.rotate(Vec2::new(local.x, local.z));
-                let sway = if plant.sways {
+                let sway = if sways {
                     (2. * (links + local.y)).round().clamp(0., 7.) as u8
                 } else {
                     0
@@ -273,7 +279,6 @@ impl ChunkMesher<'_> {
             self.core(index, pos, block);
             return;
         }
-        self.meshes[RenderLayer::Foliage].varies = true;
         let outward = outward.normalize_or_zero();
         // Snow is brighter than the grey of the texture below the frost.
         let frost = block
@@ -356,6 +361,7 @@ impl ChunkMesher<'_> {
         let Some(model) = variation.model(&block.models) else {
             return;
         };
+        self.meshes[RenderLayer::Foliage].varies |= model.distant.is_some();
         let tint = block.tint.map(|tint| self.input.tint(tint, pos));
         for card in model.cards(self.input.distant) {
             let [low, _, high, _] = card.corners;
@@ -716,10 +722,19 @@ mod tests {
         assert_eq!(land.cards(&[]).face_count(), link + tip);
         land.around = land.id("milfoil");
         assert_eq!(land.cards(&[]).face_count(), 2 * link);
-        // Plants on land stand still, and so do leaves.
-        for code in ["grass-tall", "reed-lower", "leaves-oak"] {
-            let cards = Plot::new(&[(8, 7, code)]).cards(&[]);
-            assert!(cards.light.iter().all(|light| light[3] == 0), "{code}");
+        // Reeds and hard corals resist the current, and without water nothing moves.
+        for (code, moves) in [
+            ("coral-fan-red", true),
+            ("coral-table", false),
+            ("reed-lower", false),
+        ] {
+            let wet = Plot::new(&[(8, 7, "water-salt")]).cards(&[(8, 7, code)]);
+            let dry = Plot::new(&[(8, 7, code)]).cards(&[]);
+            for (cards, expected) in [(wet, moves), (dry, false)] {
+                assert!(cards.face_count() > 0);
+                let sways = cards.light.iter().any(|light| light[3] > 0);
+                assert_eq!(sways, expected, "{code}");
+            }
         }
     }
 
@@ -729,19 +744,25 @@ mod tests {
         for (plant, below, above) in [
             ("milfoil", true, false),
             ("eelgrass", true, false),
+            ("coral-table", true, false),
+            // The cards on the sides of a rock go as well, but the rock stays.
+            ("reef-pedestal", true, false),
             ("reed-lower", true, true),
             ("granite", false, false),
         ] {
             let mut plot = Plot::new(&[(8, 7, "water-salt")]);
             let inner = [(8, 7, plant)];
-            for distant in [false, true] {
+            let faces = [false, true].map(|distant| {
                 plot.distant = distant;
                 let meshes = plot.mesh(&Plot::SKY, &inner);
                 let shown = meshes[RenderLayer::Foliage].face_count() > 0;
                 let expected = if distant { above } else { below };
                 assert_eq!(shown, expected, "{plant}, {distant}");
                 assert_eq!(meshes.varies(), below, "{plant}, {distant}");
-            }
+                meshes[RenderLayer::Opaque].face_count()
+            });
+            assert_eq!(faces[0], faces[1], "{plant}");
+            assert_eq!(faces[0] > 0, !below || plant == "reef-pedestal");
         }
         // A pad floats on the surface and stays, like everything on land.
         for code in ["lily-pad", "grass-tall", "leaves-oak"] {
@@ -751,6 +772,14 @@ mod tests {
             assert!(meshes[RenderLayer::Foliage].face_count() > 0, "{code}");
             assert!(meshes.varies(), "{code}");
         }
+        // The spines of a cactus never change, so its chunk need not be built again.
+        let mut plot = Plot::new(&[(8, 7, "cactus")]);
+        let near = plot.mesh(&Plot::SKY, &[]);
+        plot.distant = true;
+        let far = plot.mesh(&Plot::SKY, &[]);
+        assert!(near[RenderLayer::Foliage].face_count() > 0);
+        assert_eq!(near[RenderLayer::Foliage], far[RenderLayer::Foliage]);
+        assert!(!near.varies() && !far.varies());
     }
 
     /// A plant neither hides nor darkens the block beside it.

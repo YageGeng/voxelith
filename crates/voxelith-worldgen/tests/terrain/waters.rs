@@ -3,9 +3,11 @@ use std::{cell::LazyCell, collections::HashMap, fs, path::Path};
 
 use glam::IVec2;
 use serde::Deserialize;
+use typed_builder::TypedBuilder;
 use voxelith_climate::ClimateClock;
 use voxelith_core::{
-    BlockId, BlockRegistry, CHUNK_SIZE, LocalIndex, SEA_LEVEL, WorldBorder,
+    BlockId, BlockRegistry, BlockShape, CHUNK_SIZE, LocalIndex, SEA_LEVEL,
+    WaterUse, WorldBorder,
 };
 use voxelith_worldgen::Generator;
 
@@ -36,11 +38,14 @@ struct Pack {
 }
 
 /// Generated terrain together with everything needed to judge its water.
+#[derive(TypedBuilder)]
 struct Survey {
     registry: BlockRegistry,
     world: Generator,
-    /// The plants of each fluid.
-    rules: HashMap<BlockId, HashMap<BlockId, Rule>>,
+    /// The plants of each fluid. One plant may follow several rules.
+    rules: HashMap<BlockId, HashMap<BlockId, Vec<Rule>>>,
+    /// Stones and shells, which lie on a bed without any rule.
+    loose: [BlockId; 4],
 }
 
 impl Survey {
@@ -53,28 +58,30 @@ impl Survey {
         let pack: Pack =
             serde_json::from_slice(&file).expect("vegetation rules");
         let id = |code: &str| registry.id(code).expect("bundled block");
-        let rules = pack
-            .aquatic
-            .into_iter()
-            .map(|(fluid, plants)| {
-                let plants =
-                    plants.into_iter().map(|rule| (id(&rule.block), rule));
-                (id(&fluid), plants.collect())
-            })
-            .collect();
-        Self {
-            registry,
-            world: Generator::new(0, WorldBorder::DEFAULT_RADIUS, config),
-            rules,
+        let mut rules: HashMap<_, HashMap<_, Vec<_>>> = HashMap::new();
+        for (fluid, plants) in pack.aquatic {
+            let list = rules.entry(id(&fluid)).or_default();
+            for rule in plants {
+                list.entry(id(&rule.block)).or_default().push(rule);
+            }
         }
+        let loose = [
+            "base:loose-stones",
+            "base:seashell-scallop",
+            "base:seashell-conch",
+            "base:seashell-cockle",
+        ]
+        .map(id);
+        Self::builder()
+            .world(Generator::new(0, WorldBorder::DEFAULT_RADIUS, config))
+            .registry(registry)
+            .rules(rules)
+            .loose(loose)
+            .build()
     }
 
     /// Check all water of one column and count every plant that belongs to it.
     fn check(&self, pos: IVec2, counts: &mut HashMap<BlockId, usize>) {
-        let stones = self
-            .registry
-            .id("base:loose-stones")
-            .expect("bundled block");
         let column = Column(self.world.generate_column(pos));
         let climate = self.world.column_climate(pos);
         for (i, &annual) in climate.temperature.iter().enumerate() {
@@ -89,35 +96,47 @@ impl Survey {
             let depth = (1..).take_while(|&h| at(h).block == water).count();
             let depth = depth as i32;
             let mean = ClimateClock::mean_at(annual, bed);
-            let above = at(depth + 1).block;
-            // A plant of the other fluid counts too, and fails below.
-            let floating =
-                self.rules.values().any(|rules| rules.contains_key(&above));
-            let first = at(1).inner.filter(|&id| id != stones);
-            let height = (1..=depth)
-                .take_while(|&h| first.is_some() && at(h).inner == first)
-                .count() as i32;
-            // Nothing hangs in the water without a connection to the bed.
-            let rest = height.max(1) + 1..=depth;
-            assert!(rest.into_iter().all(|h| at(h).inner.is_none()), "{p}");
-            for id in first.into_iter().chain(floating.then_some(above)) {
-                let def = self.registry.def(id).expect("generated block");
-                let place = format!("{} at {p}, {depth} deep", def.code);
-                let Some(rule) = rules.get(&id) else {
+            // Find a rule for one plant with so much water above its foot.
+            let mut count = |id: BlockId, depth: i32, height: i32| {
+                let code = &self.registry.def(id).expect("generated").code;
+                let place = format!("{code} at {p}, {depth} deep, {mean} °C");
+                let Some(rules) = rules.get(&id) else {
                     unreachable!("wrong water for {place}")
                 };
-                let (low, high) = rule.depth;
-                assert!((low..=high).contains(&depth), "{place}");
-                let warmth = rule.min_temp..=rule.max_temp;
-                assert!(warmth.contains(&mean), "{place}: {mean}");
-                if Some(id) == first {
-                    let limit = rule.stack.1.min((depth - 1).max(1));
-                    assert!(height <= limit, "{place}: {height} high");
-                    let next = Some(at(2).block);
-                    assert!(self.registry.is_attached(id, at(0), next));
-                    assert!(def.upper.is_none_or(|id| next == Some(id)));
-                }
+                let fits = |rule: &Rule| {
+                    (rule.depth.0..=rule.depth.1).contains(&depth)
+                        && (rule.min_temp..=rule.max_temp).contains(&mean)
+                        && height <= rule.stack.1.min((depth - 1).max(1))
+                };
+                assert!(rules.iter().any(fits), "{place}, {height} high");
                 *counts.entry(id).or_default() += 1;
+            };
+            // Climb from the bed over everything that stands on something solid.
+            let mut foot = 0;
+            while foot < depth
+                && let Some(id) = at(foot + 1).inner
+                && !self.loose.contains(&id)
+            {
+                let height = (foot + 1..=depth)
+                    .take_while(|&h| at(h).inner == Some(id))
+                    .count() as i32;
+                count(id, depth - foot, height);
+                let next = Some(at(foot + 2).block);
+                assert!(self.registry.is_attached(id, at(foot), next), "{p}");
+                let def = self.registry.def(id).expect("generated block");
+                assert!(def.upper.is_none_or(|id| next == Some(id)), "{p}");
+                foot += height;
+                if !def.solid {
+                    break;
+                }
+            }
+            // Nothing hangs in the water without a connection to the bed.
+            let rest = foot.max(1) + 1..=depth;
+            assert!(rest.into_iter().all(|h| at(h).inner.is_none()), "{p}");
+            // A plant of the other fluid counts too, and fails.
+            let above = at(depth + 1).block;
+            if self.rules.values().any(|rules| rules.contains_key(&above)) {
+                count(above, depth, 1);
             }
         }
     }
@@ -127,7 +146,7 @@ impl Survey {
 #[test]
 fn water_plants_follow_the_pack() {
     let survey = Survey::new();
-    // Lakes from cool to hot, a willow marsh, and a cold, a mild and a hot sea.
+    // Lakes from cool to hot, a willow marsh, a cold, a mild and a hot sea, and a reef.
     let corners = [
         (216, -16),
         (88, 168),
@@ -137,6 +156,7 @@ fn water_plants_follow_the_pack() {
         (-32, -224),
         (-128, 200),
         (208, 432),
+        (268, 624),
     ];
     let counts = Terrain::survey(corners.len() as i32, |corner| {
         let (x, z) = corners[corner.cast_unsigned() as usize];
@@ -156,6 +176,30 @@ fn water_plants_follow_the_pack() {
         let count = total.get(id).copied().unwrap_or(0);
         eprintln!("{code}: {count}");
         assert!(count > 0, "no {code} in {} columns", corners.len() * 64);
+    }
+}
+
+/// No plant reaches out of the shallowest water in which it grows, however large.
+#[test]
+fn water_plants_stay_below_the_surface() {
+    /// The mesher enlarges plants by up to a seventh.
+    const LARGEST: f32 = 1.14;
+    let survey = Survey::new();
+    for (id, rules) in survey.rules.values().flatten() {
+        let def = survey.registry.def(*id).unwrap();
+        // Reeds and pads belong above the water, and stems end below it by themselves.
+        if def.water != WaterUse::Needs || !def.tips.is_empty() {
+            continue;
+        }
+        let cards = def.models.iter().flat_map(|model| &model.0);
+        let corners = cards.flat_map(|card| card.corners);
+        let height = corners.map(|corner| corner.y).fold(0., f32::max);
+        for rule in rules {
+            let surface = rule.depth.0 as f32 - 1. + BlockShape::FLUID_SURFACE;
+            // Nobody sees a quarter of a pixel.
+            let excess = height * LARGEST - surface;
+            assert!(excess < 1. / 64., "{}: {height}", def.code);
+        }
     }
 }
 
@@ -190,11 +234,9 @@ fn the_shelf_is_planted() {
         }
         (beds, planted)
     };
-    let (beds, planted) = Terrain::survey(SIDE * SIDE, |i| {
-        count((IVec2::new(i % SIDE, i / SIDE) - IVec2::splat(SIDE / 2)) * 41)
-    })
-    .into_iter()
-    .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    let (beds, planted) = Terrain::survey_grid(SIDE, |grid| count(grid * 41))
+        .into_iter()
+        .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
     let share = planted as f64 / beds as f64;
     eprintln!("{planted} of {beds} beds, {share:.3}");
     assert!(beds > 50_000);

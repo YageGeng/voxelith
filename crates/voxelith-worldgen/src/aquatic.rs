@@ -1,10 +1,12 @@
 //! Plant the sea, lakes, pools and shores before the land communities follow.
+use std::collections::BTreeMap;
+
 use glam::IVec2;
 use typed_builder::TypedBuilder;
-use voxelith_core::BlockId;
+use voxelith_core::{BlockAttachments, BlockId};
 
 use crate::{
-    WorldSeed,
+    ColumnRules, WorldSeed,
     column::{ColumnCells, ColumnPass, Surface, SurfaceSite},
     config::{Aquatic, Plant},
     seed::{NoisePatch, PositionSeed},
@@ -32,6 +34,20 @@ impl AquaticPatch {
             .build()
     }
 
+    /// Check for a ground that carries the plant. A floating one lies on the fluid itself.
+    fn rests(
+        &self,
+        below: BlockId,
+        fluid: BlockId,
+        attachments: &BlockAttachments,
+    ) -> bool {
+        let Aquatic { plant, floats, .. } = &self.rule;
+        // The stack alone decides how often a plant stands on itself.
+        *floats == (below == fluid)
+            && plant.block != below
+            && attachments.is_attached(plant.block, below.into(), plant.upper)
+    }
+
     /// Check the depth and the warmth of the water, which rule out most plants.
     fn suits(&self, surface: &Surface) -> bool {
         self.rule.depth.contains(surface.water_depth())
@@ -47,46 +63,88 @@ impl AquaticPatch {
 }
 
 impl Plant {
-    /// Stand on the bed below this fluid, leaving one cell of it above a stem.
+    /// Stand on the bed below this fluid, leaving one cell of it above a stem, and
+    /// count the cells that hold the plant now.
     fn stand(
         &self,
         site: &SurfaceSite<'_>,
         fluid: BlockId,
         cells: &mut ColumnCells,
         draw: &PositionSeed,
-    ) {
+    ) -> u8 {
         // The upper half always reaches the air, where a branch can stop the pair.
         if let Some(top) = self.upper
             && !site.place_above(&mut cells.blocks, 2, top)
         {
-            return;
+            return 0;
         }
         let depth = site.surface.water_depth();
         if depth == 0 {
-            site.place_above(&mut cells.blocks, 1, self.block);
-            return;
+            return site.place_above(&mut cells.blocks, 1, self.block).into();
         }
-        let height = i32::from(self.height(draw)).min(depth - 1).max(1);
-        for h in 1..=height.cast_unsigned() as usize {
-            let cell = site.above(h);
+        let room = u8::try_from(depth - 1).unwrap_or(u8::MAX);
+        let height = self.height(draw).min(room).max(1);
+        for h in 1..=height {
+            let cell = site.above(h.into());
             // A root or a branch in the water ends the stem below it.
             if cells.blocks.get(cell) != Some(&fluid) {
-                break;
+                return h - 1;
             }
             cells.inner.insert(cell, self.block);
         }
+        height
+    }
+}
+
+/// The water plants of a pack while they are chosen for the places of one column.
+struct Choice<'a> {
+    rules: &'a ColumnRules,
+    // A column has few kinds of water and ground, and each carries only some plants.
+    lists: BTreeMap<[u16; 2], Vec<&'a AquaticPatch>>,
+}
+
+impl<'a> Choice<'a> {
+    /// Find the first plant that grows on this block, or floats if that is the fluid
+    /// itself. The draw that let it grow also decides its height.
+    fn plant(
+        &mut self,
+        p: IVec2,
+        floor: &Surface,
+        fluid: BlockId,
+        below: BlockId,
+    ) -> Option<(&'a Aquatic, PositionSeed)> {
+        let plants = &self.rules.vegetation;
+        let list = self.lists.entry([fluid.0, below.0]).or_insert_with(|| {
+            // A trunk or permanent ice on the bed is no fluid and has no plants.
+            let lists = plants.aquatic.iter().filter(|(id, _)| *id == fluid);
+            lists
+                .flat_map(|(_, list)| list)
+                .filter(|entry| entry.rests(below, fluid, &plants.attachments))
+                .collect()
+        });
+        let mut list =
+            list.iter().filter(|entry| entry.suits(floor)).peekable();
+        // Most places suit no plant and need no draw.
+        list.peek()?;
+        let draw = self.rules.seed.at(p.x.into(), floor.y.into(), p.y.into());
+        let entry = list.find(|entry| entry.grows(p, &draw))?;
+        Some((&entry.rule, draw))
     }
 }
 
 impl ColumnPass<'_> {
-    /// Choose one plant for each bed or shore, then one for the water above it.
+    /// Choose one plant for each bed or shore and for the top of each solid plant,
+    /// then one for the water above them.
     pub(crate) fn plant_water(
         &self,
         surfaces: &[Surface],
         cells: &mut ColumnCells,
     ) {
         let rules = self.world.rules();
-        let plants = &rules.vegetation;
+        let mut choice = Choice {
+            rules,
+            lists: BTreeMap::new(),
+        };
         for (i, surface) in surfaces.iter().enumerate() {
             let depth = surface.water_depth();
             if depth == 0 && !surface.is_shore() {
@@ -109,40 +167,28 @@ impl ColumnPass<'_> {
             } else {
                 continue;
             };
-            // A trunk or permanent ice on the bed has no list either.
-            let Some((_, list)) =
-                plants.aquatic.iter().find(|(id, _)| *id == fluid)
-            else {
-                continue;
-            };
             let p = self.position(i);
-            let draw = rules.seed.at(p.x.into(), surface.y.into(), p.y.into());
-            let choose = |floats: bool, below: BlockId| {
-                let entry = list.iter().find(|entry| {
-                    let Aquatic { plant, .. } = &entry.rule;
-                    entry.rule.floats == floats
-                        && entry.suits(surface)
-                        && plants.attachments.is_attached(
-                            plant.block,
-                            below.into(),
-                            plant.upper,
-                        )
-                        && entry.grows(p, &draw)
-                });
-                entry.map(|entry| &entry.rule.plant)
-            };
-            // A loose stone keeps its place on the bed.
-            if let Some(plant) = choose(false, ground)
+            let (mut floor, mut below) = (*surface, ground);
+            while let Some((rule, draw)) =
+                choice.plant(p, &floor, fluid, below)
+                && let Some(site) = SurfaceSite::new(&floor, i)
+                // A loose stone keeps its place on the bed.
                 && !cells.inner.contains_key(&site.above(1))
             {
-                plant.stand(&site, fluid, cells, &draw);
+                let height = rule.plant.stand(&site, fluid, cells, &draw);
+                (floor, below) = (floor.raised(height), rule.plant.block);
+                // Only a solid top carries more, and nothing climbs out of the water.
+                if !rule.solid || height == 0 || floor.water_depth() == 0 {
+                    break;
+                }
             }
             let height = depth.cast_unsigned() as usize;
             if depth > 0
                 && cells.blocks.get(site.above(height)) == Some(&fluid)
-                && let Some(plant) = choose(true, fluid)
+                && let Some((rule, _)) = choice.plant(p, surface, fluid, fluid)
             {
-                site.place_above(&mut cells.blocks, height + 1, plant.block);
+                let pad = rule.plant.block;
+                site.place_above(&mut cells.blocks, height + 1, pad);
             }
         }
     }
@@ -150,7 +196,7 @@ impl ColumnPass<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::{ops::RangeInclusive, path::Path};
+    use std::{collections::BTreeSet, ops::RangeInclusive, path::Path};
 
     use super::*;
     use crate::{Generator, WorldGenConfig};
@@ -159,11 +205,14 @@ mod tests {
         LocalIndex, SEA_LEVEL, WorldBorder,
     };
 
-    /// A flat lake of any depth, planted with some of the bundled species.
+    /// Flat water of any depth, planted with some of the bundled species.
+    #[derive(TypedBuilder)]
     struct Lake {
         registry: BlockRegistry,
         config: WorldGenConfig,
         surface: Surface,
+        water: BlockId,
+        bed: BlockId,
     }
 
     /// The cells of a lake with the index of its bed.
@@ -205,7 +254,16 @@ mod tests {
                 .iter()
                 .map(|code| registry.id(code).unwrap())
                 .collect();
-            let (_, list) = &mut config.vegetation.aquatic[0];
+            // The first plant decides between a lake and the sea.
+            let (water, list) = config
+                .vegetation
+                .aquatic
+                .iter_mut()
+                .find(|(_, list)| {
+                    list.iter().any(|entry| entry.plant.block == codes[0])
+                })
+                .unwrap();
+            let water = *water;
             list.sort_by_key(|entry| {
                 codes.iter().position(|&id| id == entry.plant.block)
             });
@@ -221,11 +279,34 @@ mod tests {
                 })
                 .collect();
             assert_eq!(list.len(), plants.len());
-            Self {
-                registry,
-                config,
-                surface: Self::shore(false),
-            }
+            Self::builder()
+                .config(config)
+                .surface(Self::shore(false))
+                .water(water)
+                .bed(registry.id("base:sand").unwrap())
+                .registry(registry)
+                .build()
+        }
+
+        /// Flood a warm reef, where pedestals may carry sea whips.
+        fn reef() -> (Self, [BlockId; 2]) {
+            let codes = ["base:reef-pedestal", "base:sea-whip"];
+            let mut reef = Self::new(&codes);
+            reef.surface.temperature = 26.;
+            reef.bed = reef.id("base:reef-rock-gray");
+            let plants = codes.map(|code| reef.id(code));
+            (reef, plants)
+        }
+
+        /// Change the rule of one plant.
+        fn change(
+            &mut self,
+            plant: BlockId,
+            change: impl FnOnce(&mut Aquatic),
+        ) {
+            let lists = self.config.vegetation.aquatic.iter_mut();
+            let mut rules = lists.flat_map(|(_, list)| list);
+            change(rules.find(|rule| rule.plant.block == plant).unwrap());
         }
 
         /// Describe temperate ground at the waterline of a lake or of the sea.
@@ -244,7 +325,7 @@ mod tests {
             self.registry.id(code).unwrap()
         }
 
-        /// Plant fresh water over sand after the caller has changed some of its cells.
+        /// Plant the water over its bed after the caller has changed some of its cells.
         fn plant(
             &mut self,
             depth: usize,
@@ -257,8 +338,8 @@ mod tests {
                 cells: sky.into(),
                 ground: self.surface.y.cast_unsigned() as usize * COLUMN_CELLS,
             };
-            lake.fill(0..=depth, self.id("base:water-fresh"));
-            lake.fill(0..=0, self.id("base:sand"));
+            lake.fill(0..=depth, self.water);
+            lake.fill(0..=0, self.bed);
             change(&mut lake);
             let world = Generator::new(
                 7,
@@ -347,6 +428,9 @@ mod tests {
             assert_eq!(salty.at(2, depth + 1).0, BlockId::AIR);
         }
         assert_eq!(lake.plant(4, |_| {}).at(2, 5).0, BlockId::AIR);
+        // A plant that stands never lies on the water, even if that could carry it.
+        lake.change(pad, |rule| rule.floats = false);
+        assert_eq!(lake.plant(3, |_| {}).at(2, 4).0, BlockId::AIR);
     }
 
     /// Stones and trunks that came first stay, and a branch cuts a stem short.
@@ -374,9 +458,9 @@ mod tests {
         let mut lake = Lake::new(&codes);
         let [grass, milfoil, pad] = codes.map(|code| lake.id(code));
         // Tape grass comes first but does not root in gravel.
-        for (bed, plant) in [("base:sand", grass), ("base:gravel", milfoil)] {
-            let block = lake.id(bed);
-            let planted = lake.plant(3, |lake| lake.fill(0..=0, block));
+        for (bed, plant) in [("base:gravel", milfoil), ("base:sand", grass)] {
+            lake.bed = lake.id(bed);
+            let planted = lake.plant(3, |_| {});
             for i in 0..COLUMN_CELLS {
                 assert_eq!(planted.at(i, 1).1, Some(plant), "{bed}");
                 assert_eq!(planted.at(i, 4).0, pad);
@@ -386,6 +470,84 @@ mod tests {
         let cold = lake.plant(3, |_| {});
         assert_eq!(cold.at(0, 1).1, Some(milfoil));
         assert_eq!(cold.at(0, 4).0, BlockId::AIR);
+    }
+
+    /// A pedestal offers its top to a coral, which counts its own depth from there.
+    #[test]
+    fn solid_plants_carry_others() {
+        let (mut reef, [pedestal, whip]) = Lake::reef();
+        // Whips need five cells of water, one more than the pedestal leaves of five.
+        for (depth, above) in [(3, None), (5, None), (6, Some(whip))] {
+            let planted = reef.plant(depth, |_| {});
+            for i in 0..COLUMN_CELLS {
+                assert_eq!(planted.at(i, 1), (reef.water, Some(pedestal)));
+                assert_eq!(planted.at(i, 2), (reef.water, above), "{depth}");
+                assert_eq!(planted.at(i, 3).1, None, "{depth}");
+            }
+        }
+        // Something soft carries nothing, even where a coral would find a hold.
+        reef.change(pedestal, |rule| rule.solid = false);
+        let planted = reef.plant(8, |_| {});
+        assert_eq!(planted.cells.inner.len(), COLUMN_CELLS);
+    }
+
+    /// No coral stands in the place of a pedestal that finds no room or no rock.
+    #[test]
+    fn missing_pedestals_carry_nothing() {
+        let (mut reef, [pedestal, _]) = Lake::reef();
+        let log = reef.id("base:log-mangrove");
+        for (height, pedestals) in [(1, 0), (2, COLUMN_CELLS)] {
+            let planted = reef.plant(8, |reef| reef.fill(height..=height, log));
+            let plants = &planted.cells.inner;
+            assert_eq!(plants.len(), pedestals, "{height}");
+            assert!(plants.values().all(|&plant| plant == pedestal));
+        }
+        reef.bed = reef.id("base:sand");
+        assert!(reef.plant(8, |_| {}).cells.inner.is_empty());
+    }
+
+    /// Pedestals on top of each other carry a single coral, on the last one.
+    #[test]
+    fn stacked_pedestals_carry_one_coral() {
+        let (mut reef, [pedestal, whip]) = Lake::reef();
+        reef.change(pedestal, |rule| rule.plant.stack = (2, 3));
+        let planted = reef.plant(9, |_| {});
+        let mut heights = BTreeSet::new();
+        for i in 0..COLUMN_CELLS {
+            let height = planted.stem(i, pedestal);
+            heights.insert(height);
+            assert_eq!(planted.at(i, height + 1).1, Some(whip));
+            assert_eq!(planted.at(i, height + 2).1, None);
+        }
+        assert!(heights.into_iter().eq([2, 3]));
+    }
+
+    /// No plant climbs out of the water, even if its rule allows it to stand on a shore.
+    #[test]
+    fn solid_plants_end_at_the_surface() {
+        let (mut reef, [pedestal, whip]) = Lake::reef();
+        for plant in [pedestal, whip] {
+            reef.change(plant, |rule| rule.depth = (0, 9).try_into().unwrap());
+        }
+        let planted = reef.plant(1, |_| {});
+        assert_eq!(planted.at(0, 1).1, Some(pedestal));
+        assert_eq!(planted.at(0, 2).0, BlockId::AIR);
+    }
+
+    /// A solid plant that grows on itself is no higher than its stack allows.
+    #[test]
+    fn solid_stems_grow_like_soft_ones() {
+        let mut lake = Lake::new(&["base:milfoil"]);
+        let milfoil = lake.id("base:milfoil");
+        lake.change(milfoil, |rule| rule.depth = (0, 9).try_into().unwrap());
+        for depth in 0..=9 {
+            let [soft, solid] = [false, true].map(|solid| {
+                lake.change(milfoil, |rule| rule.solid = solid);
+                lake.plant(depth, |_| {}).cells
+            });
+            assert_eq!(soft.inner, solid.inner, "{depth}");
+            assert_eq!(soft.blocks, solid.blocks, "{depth}");
+        }
     }
 
     /// Water plants change nothing on land except along the shores.

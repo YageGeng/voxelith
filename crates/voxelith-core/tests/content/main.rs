@@ -3,6 +3,7 @@ mod chunk;
 // Exercise the colormap schema and sampling through the public registry.
 mod colormap;
 mod lang;
+mod reef;
 mod water;
 
 use std::path::Path;
@@ -173,6 +174,12 @@ impl Fixtures {
                     &["base:gravel", "base:sand", "base:mud", "base:peat"]
                 };
                 let mut beds: Vec<_> = beds.iter().map(|bed| id(bed)).collect();
+                if matches!(code, "base:giant-kelp" | "base:sargassum") {
+                    beds.extend(
+                        Self::REEF_ROCKS
+                            .map(|rock| id(&format!("base:{rock}"))),
+                    );
+                }
                 // A stem also grows on itself.
                 beds.extend((!plant.tips.is_empty()).then(|| id(code)));
                 BlockSupport::BelowAny(beds.into())
@@ -420,9 +427,14 @@ impl Fixtures {
     }
 
     /// Load the shipped pack independently of the caller's working directory.
+    fn bundled() -> Content {
+        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+            .expect("load base pack")
+    }
+
+    /// Keep only the blocks of the shipped pack.
     fn base() -> BlockRegistry {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        Content::load(root).expect("load base pack").blocks
+        Self::bundled().blocks
     }
 
     /// Accept checked-in fixture names and absolute paths to isolated test packs.
@@ -460,12 +472,13 @@ fn worldgen_only_pack_loads_but_metadata_alone_fails() {
 fn loads_base_pack() {
     let reg = Fixtures::base();
     // Variants join the existing sorted IDs, with air still reserved at zero.
-    assert_eq!(reg.len(), 192);
+    assert_eq!(reg.len(), 216);
     assert_eq!(
         reg.codes(),
         Fixtures::with_colours(&[
             "core:air",
             "base:andesite",
+            "base:anemone",
             "base:basalt",
             "base:berry-bush-blueberry",
             "base:berry-bush-blueberry-ripe",
@@ -485,6 +498,16 @@ fn loads_base_pack() {
             "base:cattail-upper",
             "base:chest",
             "base:cobblestone",
+            "base:coral-brain-olive",
+            "base:coral-brain-rust",
+            "base:coral-fan-gold",
+            "base:coral-fan-red",
+            "base:coral-fan-violet",
+            "base:coral-leather",
+            "base:coral-lettuce",
+            "base:coral-staghorn-blue",
+            "base:coral-staghorn-tan",
+            "base:coral-table",
             "base:cottongrass",
             "base:dead-bush",
             "base:eelgrass",
@@ -552,14 +575,23 @@ fn loads_base_pack() {
             "base:planks-willow",
             "base:podzol",
             "base:pondweed",
-            "base:reed-lower",
             "base:red-algae",
+            "base:reed-lower",
             "base:reed-upper",
+            "base:reef-pedestal",
+            "base:reef-rock-gray",
+            "base:reef-rock-olive",
+            "base:reef-rock-rose",
             "base:sagebrush",
             "base:sand",
+            "base:sand-coral",
             "base:sand-red",
             "base:sandstone",
             "base:sargassum",
+            "base:sea-whip",
+            "base:seashell-cockle",
+            "base:seashell-conch",
+            "base:seashell-scallop",
             "base:shrub-dwarf",
             "base:slab-cobblestone",
             "base:slab-planks",
@@ -580,6 +612,10 @@ fn loads_base_pack() {
             "base:soil-medium",
             "base:soil-medium-grass",
             "base:soil-tundra",
+            "base:sponge-barrel",
+            "base:sponge-tube-purple",
+            "base:sponge-tube-yellow",
+            "base:starfish",
             "base:stonewort",
             "base:sugar-kelp",
             "base:tape-grass",
@@ -676,8 +712,7 @@ fn base_pack_vegetation_is_decorative() {
 /// Verify the biome woods, shovel drops and plant rules in the shipped registry.
 #[test]
 fn base_pack_biome_blocks() {
-    let content =
-        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let content = Fixtures::bundled();
     let reg = &content.blocks;
     let id =
         |code: &str| reg.id(code).unwrap_or_else(|| panic!("missing {code}"));
@@ -1152,8 +1187,7 @@ fn reordered_follows_server() {
 /// Both storage variants must survive registry changes without persisting runtime IDs.
 #[test]
 fn saved_chunk_roundtrip() {
-    let content =
-        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let content = Fixtures::bundled();
     let granite = content.blocks.id("base:granite").unwrap();
     let mut codes = content.blocks.codes();
     codes[1..].reverse();
@@ -1212,8 +1246,7 @@ fn saved_chunk_roundtrip() {
 /// Construct malformed postcard payloads independently of the save encoder.
 #[test]
 fn corrupt_saved_chunk_rejected() {
-    let content =
-        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let content = Fixtures::bundled();
     let mut invalid_last = vec![0u64; 2048];
     invalid_last[2047] = 1 << 60;
     for (bits, count, words) in [
@@ -1282,8 +1315,7 @@ fn corrupt_saved_chunk_rejected() {
 #[test]
 fn saved_items_survive_content_reorder() {
     use voxelith_core::{ItemStack, SavedItem};
-    let content =
-        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let content = Fixtures::bundled();
     let blocks = content.blocks.codes();
     let mut codes = content.items.codes();
     let mut chunk = Chunk::uniform(BlockId::AIR);
@@ -2077,7 +2109,9 @@ fn random_rotation_and_overlay_parse() {
                     | "base:sand-red"
                     | "base:mud"
                     | "base:peat"
-            );
+                    | "base:sand-coral"
+            )
+            || def.code.starts_with("base:reef-rock-");
         assert_eq!(def.random_rotation, rotates, "{}", def.code);
         // Unlike grass fringes, glass frames wrap every face and keep their own colour.
         let glass =
@@ -2356,15 +2390,14 @@ fn water_blocks_tinted_by_water_colormap() {
 /// Block items share the block prefix but air has no usable item.
 #[test]
 fn item_and_block_codes_share_namespace() {
-    let content =
-        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let content = Fixtures::bundled();
     let items = &content.items;
     assert_eq!(items.def(ItemId(3)).unwrap().block, Some(BlockId(3)));
     assert!(items.def(ItemId(0)).is_none());
     assert!(items.id("core:air").is_none());
-    // Cactus also lacks an item despite being solid, unlike ordinary ground.
+    // Cactus and the pedestal also lack an item despite being solid.
     let no_item =
-        2 + 8 + Fixtures::VEGETATION.len() + Fixtures::BIOME_PLANTS.len();
+        3 + 8 + Fixtures::VEGETATION.len() + Fixtures::BIOME_PLANTS.len();
     assert_eq!(items.len(), content.blocks.len() - no_item + 11);
     for (id, block) in content.blocks.iter().skip(1) {
         if block.no_item {
@@ -2400,9 +2433,7 @@ fn item_and_block_codes_share_namespace() {
 /// The same grounded, disjoint parts must fit in a cell for picking, icons and drops.
 #[test]
 fn small_ground_models_fit_without_overlap() {
-    let blocks = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-        .unwrap()
-        .blocks;
+    let blocks = Fixtures::bundled().blocks;
     for (code, count) in [
         ("base:loose-sticks", 7),
         ("base:loose-stones", 8),
@@ -2435,8 +2466,7 @@ fn small_ground_models_fit_without_overlap() {
 /// Distinguish omitted drops from explicit empty tables and named yields.
 #[test]
 fn block_mining_fields_and_defaults() {
-    let content =
-        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let content = Fixtures::bundled();
     let block = |name| {
         content
             .blocks
@@ -2511,9 +2541,7 @@ fn tool_items_require_stack_one() {
             matches!(Content::load(dir.path()), Err(ContentError::Invalid {path, ..}) if path == "max_stack")
         );
     }
-    let items = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-        .unwrap()
-        .items;
+    let items = Fixtures::bundled().items;
     for (code, kind, speed, durability) in [
         ("base:stone-pickaxe", ToolKind::Pickaxe, 3., 100),
         ("base:stone-axe", ToolKind::Axe, 3., 80),
@@ -2798,8 +2826,7 @@ fn ambiguous_recipes_rejected_at_load() {
 /// Check every shipped grid, output count and temporary stone tool.
 #[test]
 fn base_recipes_load() {
-    let content =
-        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let content = Fixtures::bundled();
     let id = |name: &str| content.items.id(&format!("base:{name}")).unwrap();
     let recipes = content.recipes.all();
     // The same tag must be used in every cell that accepts mixed planks.
@@ -2861,8 +2888,7 @@ fn base_recipes_load() {
 /// Every log and an axe must yield four tagged planks of the same species.
 #[test]
 fn every_log_has_planks_recipe() {
-    let content =
-        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let content = Fixtures::bundled();
     let recipes = content.recipes.all();
     let planks = content.items.tag("planks").unwrap();
     // Discover every log in the pack, including species added after this test.
@@ -3010,8 +3036,7 @@ fn item_model_uses_block_shape_and_texture_rules() {
 /// The shipped art covers every standalone item, including food and the bow drill.
 #[test]
 fn bundled_item_models_and_grips() {
-    let content =
-        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let content = Fixtures::bundled();
     let mut standalone = 0;
     for (_, item) in content.items.iter() {
         if item.block.is_none() {
@@ -3113,8 +3138,7 @@ fn item_model_errors_name_the_file_and_field() {
 /// An icon override must preserve the placed block ID and its inventory sprite.
 #[test]
 fn fire_item_textures_override_block_faces() {
-    let content =
-        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let content = Fixtures::bundled();
     for (code, path, uses_model) in [
         ("base:torch", "item/torch.png", false),
         ("base:torch-out", "item/torch_out.png", false),
@@ -3135,8 +3159,7 @@ fn fire_item_textures_override_block_faces() {
 /// Pin the full set of supported blocks, fuels, light sources and fire products.
 #[test]
 fn fire_content_loads() {
-    let content =
-        Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+    let content = Fixtures::bundled();
     let items = &content.items;
     let item = |code| items.def(items.id(code).unwrap()).unwrap();
     let drill = item("base:bow-drill").tool.unwrap();
@@ -3159,12 +3182,14 @@ fn fire_content_loads() {
     assert_eq!(items.id("base:fire-pit-lit"), None);
     for (_, block) in content.blocks.iter() {
         let code = block.code.as_str();
-        // Biome plants have distinct supports checked by base_pack_biome_blocks.
-        if !Fixtures::BIOME_PLANTS
-            .iter()
-            .any(|&(plant, _)| plant == code)
+        // Biome plants and the life of the reefs have tests for their own supports.
+        if block.water != WaterUse::Needs
+            && !Fixtures::BIOME_PLANTS
+                .iter()
+                .any(|&(plant, _)| plant == code)
         {
             let rooted = Fixtures::VEGETATION.contains(&code)
+                || code.starts_with("base:seashell-")
                 || matches!(
                     code,
                     "base:loose-stones"
