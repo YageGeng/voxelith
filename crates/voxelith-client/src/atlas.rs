@@ -461,9 +461,10 @@ impl AtlasLayout {
         let mut blocks = Vec::with_capacity(registry.len());
         blocks.push(None);
         for (_, def) in registry.iter().skip(1) {
-            blocks.push(Some(MeshBlock::new(def, |layer, path| {
-                self.tile(layer, path)
-            })));
+            // Blanks have models of their own, because their voxels change.
+            blocks.push((!def.knapping).then(|| {
+                MeshBlock::new(def, |layer, path| self.tile(layer, path))
+            }));
         }
         BlockTables { blocks }
     }

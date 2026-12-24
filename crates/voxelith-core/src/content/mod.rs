@@ -3,6 +3,7 @@ mod blocks;
 mod card;
 mod colormap;
 mod items;
+mod knapping;
 mod lang;
 mod model;
 mod pack;
@@ -20,6 +21,7 @@ pub use items::{
     DropEntry, FoodCategory, FoodDef, ItemDef, ItemGrip, ItemId, ItemRegistry,
     TagId, ToolDef, ToolKind,
 };
+pub use knapping::PatternBook;
 pub use lang::Translations;
 pub(crate) use model::TextureName;
 pub use model::{ItemModel, TextureRef};
@@ -110,6 +112,7 @@ pub struct Content {
     pub blocks: BlockRegistry,
     pub items: ItemRegistry,
     pub recipes: RecipeBook,
+    pub patterns: PatternBook,
 }
 
 impl Content {
@@ -168,11 +171,19 @@ impl Content {
             pair.resolve(&mut blocks)?;
         }
         let recipes = RecipeBook::load(&packs, &items)?;
+        let patterns = PatternBook::load(&packs, &blocks, &items)?;
         Ok(Self {
             blocks,
             items,
             recipes,
+            patterns,
         })
+    }
+
+    /// Check whether an item becomes a blank when it is laid down.
+    pub fn becomes_blank(&self, item: &ItemDef) -> bool {
+        item.placed()
+            .is_some_and(|block| self.blocks.is_blank(block))
     }
 
     /// Resolve both Welcome tables together so prediction never mixes local and wire IDs.
@@ -182,9 +193,11 @@ impl Content {
         item_codes: &[String],
     ) -> Result<Self, ContentError> {
         let mut blocks = self.blocks.reordered(block_codes)?;
-        let items = self.items.reordered(&blocks, item_codes)?;
+        let resolve_block = |id| blocks.id(&self.blocks.def(id)?.code);
+        let items = self.items.reordered(&blocks, resolve_block, item_codes)?;
         let resolve = |id| items.id(&self.items.def(id)?.code);
         let recipes = self.recipes.remapped(resolve);
+        let patterns = self.patterns.remapped(resolve_block, resolve);
         // Local packs may include rewards that the server does not advertise.
         for block in &mut blocks.defs {
             block.drops.retain_mut(|entry| {
@@ -199,6 +212,7 @@ impl Content {
             blocks,
             items,
             recipes,
+            patterns,
         })
     }
 }

@@ -9,7 +9,8 @@ use super::{
     SavedItem,
 };
 use crate::{
-    BlockId, BlockRegistry, ChestSlots, Content, FireState, Rack, SavedStack,
+    Blank, BlockId, BlockRegistry, ChestSlots, Content, FireState, Rack,
+    SavedStack, VoxelLayer,
 };
 
 #[derive(Debug, Error)]
@@ -112,7 +113,7 @@ impl<'a> SavedInner<'a> {
 impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
-    pub const SAVE_FORMAT: u32 = 14;
+    pub const SAVE_FORMAT: u32 = 15;
 
     /// Borrow both registry strings and packed words for the duration of encoding.
     pub fn to_saved_bytes(&self, content: &Content) -> Vec<u8> {
@@ -169,6 +170,16 @@ impl Chunk {
             })
             .collect();
         let inner = SavedInner::new(&self.cells.inner, code);
+        // The finished piece names the pattern on disk too.
+        let blanks: Vec<_> = self
+            .blanks
+            .iter()
+            .map(|(&index, blank)| {
+                let def = content.items.def(blank.output);
+                let output = def.expect("registered output").code.as_str();
+                (index, output, blank.voxels)
+            })
+            .collect();
         postcard::to_allocvec(&(
             storage,
             self.env_offsets.as_ref(),
@@ -178,6 +189,7 @@ impl Chunk {
             self.saved_time,
             chests,
             inner,
+            blanks,
         ))
         .expect("chunk serialization into a vector")
     }
@@ -197,10 +209,11 @@ impl Chunk {
             f64,
             Vec<(LocalIndex, [Option<SavedStack>; ChestSlots::LEN])>,
             SavedInner<'_>,
+            Vec<(LocalIndex, &str, VoxelLayer)>,
         )>(bytes)?;
         if !rest.is_empty() {
             return Err(CodecError::Corrupt(
-                "trailing bytes after the inner blocks".into(),
+                "trailing bytes after the blanks".into(),
             ));
         }
         let (
@@ -212,6 +225,7 @@ impl Chunk {
             saved_time,
             chests,
             inner,
+            blanks,
         ) = record;
         let resolve = |code: &str| {
             content
@@ -266,6 +280,7 @@ impl Chunk {
         }
         // Chests come first, because one of them can lose its place in the water.
         inner.restore(&mut chunk, &content.blocks, resolve)?;
+        chunk.restore_blanks(blanks, content)?;
         // Reject invalid indices and non-finite potentials before worker access.
         let offsets = Arc::make_mut(&mut chunk.env_offsets);
         for (index, offset) in env_offsets {
@@ -315,6 +330,34 @@ impl Chunk {
             })
             .collect();
         Ok(chunk)
+    }
+
+    /// Take up the work on blanks again. One that nobody can finish any more turns whole.
+    fn restore_blanks(
+        &mut self,
+        saved: Vec<(LocalIndex, &str, VoxelLayer)>,
+        content: &Content,
+    ) -> Result<(), CodecError> {
+        for (index, code, voxels) in saved {
+            let blank = content
+                .items
+                .id(code)
+                .filter(|&output| {
+                    let pattern = content.patterns.get(self.get(index), output);
+                    pattern.is_some_and(|pattern| pattern.fits(&voxels))
+                })
+                .map(|output| Blank { output, voxels });
+            let Some(blank) = blank else {
+                tracing::warn!(
+                    "restored a whole blank at {index:?}: the work on {code} no longer fits its pattern"
+                );
+                continue;
+            };
+            if self.blanks.insert(index, blank).is_some() {
+                return Err(CodecError::Corrupt("duplicate blank cell".into()));
+            }
+        }
+        Ok(())
     }
 }
 

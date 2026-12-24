@@ -1,11 +1,13 @@
 //! Terrain changes and the objects that rest on the terrain.
+use std::collections::BTreeMap;
+
 use bevy::{math::DVec3, prelude::*};
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 // The wire format needs only shared climate values, independent of terrain generation.
 use voxelith_climate::{ClimateGrid, WeatherInstant, WeatherSample};
 use voxelith_core::{
-    BlockPos, COLUMN_CELLS, CellState, ChunkCells, ChunkPos, ItemStack,
+    Blank, BlockPos, COLUMN_CELLS, CellState, ChunkCells, ChunkPos, ItemStack,
     LocalIndex,
 };
 
@@ -133,6 +135,8 @@ pub struct ChunkData {
     // The client must validate them against the session registry before use.
     // The sender's map has unique keys, and LocalIndex validates each cell on decode.
     pub cells: ChunkCells,
+    /// Blanks with a chosen shape. The others are whole.
+    pub blanks: BTreeMap<LocalIndex, Blank>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +149,13 @@ pub struct BlockChanged {
     pub pos: BlockPos,
     /// The complete cell, so a plant can leave without its water.
     pub cell: CellState,
+}
+
+/// A blank got its shape or lost some voxels.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlankChanged {
+    pub pos: BlockPos,
+    pub blank: Blank,
 }
 
 /// Coalesce all environmental writes to a layer in one hourly update.
@@ -166,6 +177,7 @@ pub enum TerrainEvent {
     Unload(ChunkUnload),
     Batch(BlockBatch),
     Edit(BlockChanged),
+    Blank(BlankChanged),
 }
 
 /// Replicate whole fuel minutes and percent cooked, leaving precise timers on the server.

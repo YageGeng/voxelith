@@ -302,18 +302,27 @@ mod tests {
         }
 
         /// Replace the shipped bindings.
-        fn bind(app: &mut App, json: &str) {
+        pub(crate) fn bind(app: &mut App, json: &str) {
             let root = tempfile::tempdir().unwrap();
             let path = root.path().join("keymap.json");
             std::fs::write(&path, json).unwrap();
             app.insert_resource(Keymap::load(&path));
         }
 
-        /// Queue a real button edge for binding and pointer tests.
+        /// Queue a real edge of the right button for binding and pointer tests.
         pub(crate) fn right(app: &mut App, state: ButtonState) {
+            Self::mouse(app, MouseButton::Right, state);
+        }
+
+        /// Queue a real edge of any button.
+        pub(crate) fn mouse(
+            app: &mut App,
+            button: MouseButton,
+            state: ButtonState,
+        ) {
             app.world_mut().write_message(WindowEvent::from(
                 MouseButtonInput {
-                    button: MouseButton::Right,
+                    button,
                     state,
                     window: Entity::PLACEHOLDER,
                 },

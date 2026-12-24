@@ -15,6 +15,8 @@ mod interact;
 mod inventory;
 // Simulate public drops separately from private player storage.
 mod items;
+// Blanks share the terrain writes and the hand checks of other edits.
+mod knapping;
 mod mining;
 mod movement;
 mod rules;
@@ -111,6 +113,7 @@ impl Plugin for ServerPlugin {
                         HeldUse::ignite,
                         Edits::receive,
                         interact::Interactions::receive,
+                        Edits::knap,
                         Mining::receive,
                         Mining::tick,
                         // Overflow has to become saved drops in this tick, before any shutdown.

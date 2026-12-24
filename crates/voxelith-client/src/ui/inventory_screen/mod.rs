@@ -1,6 +1,7 @@
 //! Inventory layout, cursor ownership and presentation of the open container.
 mod gesture;
 mod input;
+mod shapes;
 
 use bevy::{
     camera::visibility::VisibilitySystems,
@@ -12,10 +13,15 @@ use bevy::{
     },
 };
 use voxelith_core::{
-    ChestSlots, GameMode, Inventory, InventoryAction, ItemId, SlotRef,
+    BlockPos, ChestSlots, GameMode, Inventory, InventoryAction, ItemId, SlotRef,
 };
+use voxelith_protocol::{Knap, KnapAction};
 
-use self::input::ScreenInput;
+pub(crate) use self::shapes::ChooseShape;
+use self::{
+    input::{Ending, ScreenInput},
+    shapes::ShapeRow,
+};
 use super::{Displayed, Slot, UiFont, palette};
 use crate::{
     ClientContent, ClientInventory,
@@ -38,6 +44,8 @@ pub(crate) enum InventoryScreen {
     Backpack,
     /// The opened chest above the backpack.
     Chest,
+    /// Only the shapes that the blank in this cell can take.
+    Shapes(BlockPos),
 }
 
 /// The split a held drag would make, drawn in place of the live inventory.
@@ -85,9 +93,8 @@ impl InventoryView<'_, '_> {
         } else {
             Display::None
         };
-        let chest = *self.screen == InventoryScreen::Chest;
         for (mut node, section) in &mut self.sections {
-            node.display = if (*section == Section::Chest) == chest {
+            node.display = if section.belongs_to(*self.screen) {
                 Display::Flex
             } else {
                 Display::None
@@ -96,11 +103,27 @@ impl InventoryView<'_, '_> {
     }
 }
 
-/// The two upper areas that take turns above the backpack.
-#[derive(Component, PartialEq, Eq)]
+/// The areas of the panel, which every screen combines in its own way.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
 enum Section {
     Craft,
     Chest,
+    /// The off-hand, the backpack and the hotbar below the first two.
+    Storage,
+    Shapes,
+}
+
+impl Section {
+    /// Keep the crafting grid as the layout of a closed panel.
+    fn belongs_to(self, screen: InventoryScreen) -> bool {
+        match screen {
+            InventoryScreen::Shapes(_) => self == Self::Shapes,
+            InventoryScreen::Chest => {
+                matches!(self, Self::Chest | Self::Storage)
+            },
+            _ => matches!(self, Self::Craft | Self::Storage),
+        }
+    }
 }
 
 #[derive(Component)]
@@ -137,6 +160,32 @@ impl Catalog {
     }
 }
 
+impl Slot {
+    /// Keep the slots of a list in the UI tree only while there is something to list.
+    ///
+    /// Returns whether they came or went. Only slots may belong to the list, because Bevy
+    /// removes `Children` with the last one.
+    fn fill(
+        mut list: EntityCommands<'_>,
+        filled: bool,
+        slots: Option<impl Iterator<Item = Self>>,
+    ) -> bool {
+        if slots.is_some() == filled {
+            return false;
+        }
+        if let Some(slots) = slots {
+            list.with_children(|list| {
+                for slot in slots {
+                    slot.spawn(list).insert(RelativeCursorPosition::default());
+                }
+            });
+        } else {
+            list.despawn_children();
+        }
+        true
+    }
+}
+
 #[derive(Component)]
 struct FloatingStack;
 /// Cache only the inputs that affect the label, including displayed tenths of an hour.
@@ -144,9 +193,9 @@ struct FloatingStack;
 struct Tooltip(Option<(ItemId, Option<(u32, f64)>)>);
 
 impl InventoryScreen {
-    /// Both containers own the pointer while their overlay is visible.
+    /// Every visible overlay owns the pointer.
     pub(crate) fn is_open(&self) -> bool {
-        matches!(self, Self::Backpack | Self::Chest)
+        !matches!(self, Self::Closed | Self::JustClosed)
     }
 
     /// Skip pointer queries while gameplay owns the cursor.
@@ -193,14 +242,26 @@ impl InventoryScreen {
         mut input: ScreenInput<'_, '_>,
         mut pointer: Pointer<'_, '_>,
         mut actions: Actions<'_>,
+        mut knaps: MessageWriter<'_, Knap>,
     ) {
         if !view.screen.is_open() || !input.is_owner() {
             input.idle(&actions);
-        } else if input.replay(&mut actions) {
-            actions.send(InventoryAction::Close);
-            input.idle(&actions);
-            view.show(Self::JustClosed, &mut pointer);
+            return;
         }
+        let Some(ending) = input.replay(&mut actions) else {
+            return;
+        };
+        match (*view.screen, ending) {
+            (Self::Shapes(pos), Ending::Chosen(output)) => {
+                let action = KnapAction::Choose(output);
+                knaps.write(Knap { pos, action });
+            },
+            // Nothing went into this screen, so nothing has to come back.
+            (Self::Shapes(_), Ending::Closed) => {},
+            _ => actions.send(InventoryAction::Close),
+        }
+        input.idle(&actions);
+        view.show(Self::JustClosed, &mut pointer);
     }
 
     /// Let world input through again one frame after a close.
@@ -224,26 +285,21 @@ impl InventoryScreen {
         >,
     ) {
         let (entity, mut node, filled) = catalog.into_inner();
-        let visible = screen.is_open() && player.mode == GameMode::Creative;
-        // Only slots belong to the catalog, and Bevy removes Children with the last slot.
-        if visible == filled {
-            return;
-        }
-        if visible {
-            node.display = Display::Grid;
-            commands.entity(entity).with_children(|list| {
-                for (id, def) in content.0.items.iter() {
-                    if def.block.is_some() {
-                        Slot::Creative(id)
-                            .spawn(list)
-                            .insert(RelativeCursorPosition::default());
-                    }
-                }
-            });
-        } else {
-            // Keep ScrollPosition on the container. Layout clamps only the computed offset.
-            node.display = Display::None;
-            commands.entity(entity).despawn_children();
+        let visible = matches!(*screen, Self::Backpack | Self::Chest)
+            && player.mode == GameMode::Creative;
+        let slots = visible.then(|| {
+            let items = content.0.items.iter();
+            items
+                .filter(|(_, def)| def.block.is_some())
+                .map(|(id, _)| Slot::Creative(id))
+        });
+        // Keep ScrollPosition on the container. Layout clamps only the computed offset.
+        if Slot::fill(commands.entity(entity), filled, slots) {
+            node.display = if visible {
+                Display::Grid
+            } else {
+                Display::None
+            };
         }
     }
 
@@ -319,6 +375,11 @@ impl InventoryScreen {
                         &locale
                             .format(line, &[("hours", format!("{hours:.1}"))]),
                     );
+                }
+                // Nothing else in the game tells that a stone can be laid down and shaped.
+                if content.0.becomes_blank(def) {
+                    label.push('\n');
+                    label.push_str(locale.text("knapping.stone"));
                 }
                 // Unrelated preference edits also clear the cache, so keep the layout clean.
                 text.set_if_neq(Text(label));
@@ -433,18 +494,40 @@ impl InventoryScreen {
                             .insert(RelativeCursorPosition::default());
                     });
             });
+        parent
+            .spawn((
+                Section::Shapes,
+                Node {
+                    display: Display::None,
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                },
+            ))
+            .with_children(|shapes| {
+                heading(shapes, "knapping.title");
+                shapes.spawn((
+                    ShapeRow,
+                    Node {
+                        column_gap: px(Slot::GAP),
+                        ..default()
+                    },
+                ));
+            });
         // A nine-column chest leaves exactly the last hotbar column free. Center the
         // title over that column without letting wider translations stretch the panel.
         parent
-            .spawn(Node {
-                position_type: PositionType::Absolute,
-                top: px(0),
-                right: px(0),
-                width: px(Slot::SIZE),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                ..default()
-            })
+            .spawn((
+                Section::Storage,
+                Node {
+                    position_type: PositionType::Absolute,
+                    top: px(0),
+                    right: px(0),
+                    width: px(Slot::SIZE),
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+            ))
             .with_children(|hand| {
                 heading(hand, "inventory.offhand");
                 // Match the middle row of both three-row grids without measuring the font.
@@ -459,19 +542,29 @@ impl InventoryScreen {
                         .insert(RelativeCursorPosition::default());
                 });
             });
-        heading(parent, "inventory.backpack");
-        Self::grid(
-            parent,
-            columns,
-            layout.backpack.len() as u8,
-            SlotRef::Backpack,
-        );
-        parent.spawn(Node {
-            height: px(18),
-            ..default()
-        });
-        heading(parent, "inventory.hotbar");
-        Self::grid(parent, columns, columns, SlotRef::Hotbar);
+        parent
+            .spawn((
+                Section::Storage,
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                },
+            ))
+            .with_children(|parent| {
+                heading(parent, "inventory.backpack");
+                Self::grid(
+                    parent,
+                    columns,
+                    layout.backpack.len() as u8,
+                    SlotRef::Backpack,
+                );
+                parent.spawn(Node {
+                    height: px(18),
+                    ..default()
+                });
+                heading(parent, "inventory.hotbar");
+                Self::grid(parent, columns, columns, SlotRef::Hotbar);
+            });
     }
 
     /// Put the catalog beside the fixed panel and the pointer layer above both.
@@ -601,6 +694,7 @@ impl Plugin for InventoryPlugin {
         // The session initializes the panel before play begins.
         app.session_resource::<InventoryScreen>()
             .session_resource::<SpreadPreview>()
+            .add_message::<ChooseShape>()
             .add_systems(OnEnter(ClientState::Playing), InventoryScreen::spawn)
             .add_systems(
                 PostUpdate,
@@ -614,13 +708,17 @@ impl Plugin for InventoryPlugin {
                     (
                         InventoryScreen::settle.in_set(ClientSet::Input),
                         InventoryScreen::track_chest.in_set(ClientSet::Input),
+                        InventoryScreen::track_blank.in_set(ClientSet::Input),
                         InventoryScreen::interact,
                         InventoryScreen::open.in_set(ClientSet::Input),
                     )
                         .chain()
                         .before(ClientInventory::hotkeys),
                     // Apply slot spawns before painting icons on the opening frame.
-                    InventoryScreen::show_catalog
+                    (
+                        InventoryScreen::show_catalog,
+                        InventoryScreen::show_shapes,
+                    )
                         .in_set(ClientSet::Present)
                         .before(Slot::refresh),
                     InventoryScreen::follow
@@ -683,11 +781,11 @@ mod tests {
             session
         }
 
-        const FRAME: Vec2 = Vec2::new(5., 5.);
-        const OUTSIDE: Vec2 = Vec2::new(-50., -50.);
+        pub(super) const FRAME: Vec2 = Vec2::new(5., 5.);
+        pub(super) const OUTSIDE: Vec2 = Vec2::new(-50., -50.);
 
         /// Place every slot in a synthetic layout, since no renderer computes one.
-        fn at(slot: Slot) -> Vec2 {
+        pub(crate) fn at(slot: Slot) -> Vec2 {
             let (row, column) = match slot {
                 Slot::Cell(SlotRef::Hotbar(i)) => (0, u16::from(i)),
                 Slot::Cell(SlotRef::Backpack(i)) => (1, u16::from(i)),
@@ -697,7 +795,8 @@ mod tests {
                 // Keep synthetic coordinates distinct for every protocol slot.
                 Slot::Cell(SlotRef::Offhand) => (4, 1),
                 Slot::Creative(item) => (5, item.0),
-                Slot::Cursor => (6, 0),
+                Slot::Shape(item) => (6, item.0),
+                Slot::Cursor => (7, 0),
             };
             Vec2::new(f32::from(column), row as f32) * 20. + 20.
         }
@@ -710,7 +809,7 @@ mod tests {
         }
 
         /// Give the panel and all currently spawned slots synthetic hit boxes.
-        fn layout_inventory(&mut self) {
+        pub(crate) fn layout_inventory(&mut self) {
             let world = self.0.world_mut();
             let mut slots = world.query::<(
                 &Slot,
@@ -771,7 +870,7 @@ mod tests {
         }
 
         /// Check every creative slot, including any left outside the catalog.
-        fn assert_catalog(&mut self, visible: bool) {
+        pub(super) fn assert_catalog(&mut self, visible: bool) {
             let world = self.0.world_mut();
             let count = world
                 .query::<&Slot>()
@@ -830,7 +929,7 @@ mod tests {
         }
 
         /// Give the headless session a focused window, as the desktop would.
-        fn focus(&mut self) {
+        pub(super) fn focus(&mut self) {
             let world = self.0.world_mut();
             let entity = world
                 .query_filtered::<Entity, With<CursorOptions>>()
@@ -859,7 +958,7 @@ mod tests {
         }
 
         /// Move the pointer with or without a held button.
-        fn drag(&mut self, position: Vec2) {
+        pub(super) fn drag(&mut self, position: Vec2) {
             let window = self.window();
             // The platform updates the window too, so the carried icon follows the event.
             self.0
@@ -875,7 +974,11 @@ mod tests {
         }
 
         /// Change one button at the last pointer position.
-        fn button(&mut self, button: MouseButton, state: ButtonState) {
+        pub(super) fn button(
+            &mut self,
+            button: MouseButton,
+            state: ButtonState,
+        ) {
             let window = self.window();
             self.event(WindowEvent::MouseButtonInput(MouseButtonInput {
                 button,
@@ -885,17 +988,13 @@ mod tests {
         }
 
         /// Point and press, leaving the button held.
-        pub(in crate::ui) fn press(
-            &mut self,
-            button: MouseButton,
-            position: Vec2,
-        ) {
+        pub(crate) fn press(&mut self, button: MouseButton, position: Vec2) {
             self.drag(position);
             self.button(button, ButtonState::Pressed);
         }
 
         /// Let go of a button wherever the pointer is.
-        pub(in crate::ui) fn release(&mut self, button: MouseButton) {
+        pub(crate) fn release(&mut self, button: MouseButton) {
             self.button(button, ButtonState::Released);
         }
 
@@ -910,14 +1009,14 @@ mod tests {
         }
 
         /// Press and release a key within one frame.
-        fn tap(&mut self, key: KeyCode) {
+        pub(super) fn tap(&mut self, key: KeyCode) {
             Self::press_key(&mut self.0, key);
             Self::release_key(&mut self.0, key);
             self.0.update();
         }
 
         /// Turn the wheel by whole notches for one frame.
-        fn scroll(&mut self, notches: f32) {
+        pub(super) fn scroll(&mut self, notches: f32) {
             Self::turn_wheel(&mut self.0, notches);
             self.0.update();
         }
@@ -929,7 +1028,7 @@ mod tests {
         }
 
         /// Borrow the predicted inventory.
-        fn player(&mut self) -> Mut<'_, ClientInventory> {
+        pub(super) fn player(&mut self) -> Mut<'_, ClientInventory> {
             self.0.world_mut().resource_mut::<ClientInventory>()
         }
 
@@ -940,7 +1039,7 @@ mod tests {
         }
 
         /// Drain requests between simulated clicks because the transport can retain multiple frames.
-        fn actions(&mut self) -> Vec<InventoryAction> {
+        pub(super) fn actions(&mut self) -> Vec<InventoryAction> {
             self.0
                 .world_mut()
                 .resource_mut::<Messages<InventoryRequest>>()
@@ -1107,9 +1206,9 @@ mod tests {
         let mut slots = world.query::<(&Slot, &mut RelativeCursorPosition)>();
         let mut tooltip = world.query_filtered::<&Text, With<Tooltip>>();
         for (language, hovered, expected) in [
-            ("zh_cn", true, "石头"),
-            ("en_us", false, "石头"),
-            ("en_us", true, "Stone"),
+            ("zh_cn", true, "石头\n对着地面按右键，打制石器"),
+            ("en_us", false, "石头\n对着地面按右键，打制石器"),
+            ("en_us", true, "Stone\nRight click the ground to knap it"),
         ] {
             let world = session.0.world_mut();
             let mut settings = world.resource_mut::<crate::Settings>();

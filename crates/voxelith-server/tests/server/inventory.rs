@@ -47,7 +47,7 @@ impl Harness {
     }
 
     /// Read the cell independently of the client-side change history.
-    fn cell(&self, pos: BlockPos) -> BlockId {
+    pub(super) fn cell(&self, pos: BlockPos) -> BlockId {
         self.server
             .world()
             .resource::<ChunkMap>()

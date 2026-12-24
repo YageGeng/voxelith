@@ -14,8 +14,8 @@ use voxelith_protocol::{
 };
 
 use crate::{
-    ClientContent, ClientSet, ClientState, Settings, climate::ClientClimate,
-    light::ClientLight, weather::RainHeightmap,
+    ClientContent, ClientSet, ClientState, Settings, blanks::Blanks,
+    climate::ClientClimate, light::ClientLight, weather::RainHeightmap,
 };
 
 /// Own the simulation mirror independently of GPU assets and mesh scheduling.
@@ -27,6 +27,7 @@ impl Plugin for ChunkPlugin {
         // Session entry owns the mirror, but lighting requires negotiated block IDs.
         // Negotiate view changes alongside incoming column updates.
         app.session_resource::<ClientChunks>()
+            .session_resource::<Blanks>()
             .session_resource::<ChunkChanges>()
             .session_resource::<RainHeightmap>()
             .session_resource::<RequestedView>()
@@ -214,6 +215,7 @@ impl TerrainQuery<'_> {
 #[derive(SystemParam)]
 struct ChunkMessages<'w, 's> {
     chunks: ResMut<'w, ClientChunks>,
+    blanks: ResMut<'w, Blanks>,
     // Borrow the same negotiated registry used for item prediction.
     content: Res<'w, ClientContent>,
     heights: ResMut<'w, RainHeightmap>,
@@ -280,6 +282,9 @@ impl ChunkMessages<'_, '_> {
                     change.pos.chunk(),
                     &[(change.pos.local(), change.cell)],
                 ),
+                TerrainEvent::Blank(change) => {
+                    messages.blanks.update(change, &messages.content.0);
+                },
                 TerrainEvent::Unload(unload) => messages.unload(unload.pos),
             }
         }
@@ -303,7 +308,7 @@ impl ChunkMessages<'_, '_> {
 
     /// Install a complete layer after checking that it fits this session.
     fn snapshot(&mut self, data: ChunkData) {
-        let ChunkData { pos, cells } = data;
+        let ChunkData { pos, cells, blanks } = data;
         let blocks = &self.content.0.blocks;
         if let Err(err) = cells.storage.validate_ids(blocks.len()) {
             tracing::error!("invalid chunk {pos:?}: {err}");
@@ -330,6 +335,7 @@ impl ChunkMessages<'_, '_> {
         // Column lighting owns all 3x3 seam invalidations, including
         // replacement snapshots. Partial arrivals need no eager remesh.
         let column = pos.0.xz();
+        self.blanks.load(pos, &cells, &blanks, &self.content.0);
         self.chunks.0.insert(pos, cells);
         self.tint_layers.insert(pos);
         self.columns.insert(column);
@@ -382,6 +388,7 @@ impl ChunkMessages<'_, '_> {
                 retint |= was.tint.map(|t| t.colormap)
                     != new.tint.map(|t| t.colormap);
                 self.visible_edits.push((index, old.block, cell.block));
+                self.blanks.edit(chunk.block(index), cell.block, new);
             }
         }
         // Both kinds of edit share a single notification for this layer.
@@ -418,6 +425,7 @@ impl ChunkMessages<'_, '_> {
             self.light.unload_column(column);
         }
         self.chunks.0.remove(&pos);
+        self.blanks.unload(pos);
         self.tint_layers.insert(pos);
         self.heights.unload(column);
         self.updates.retired.insert(pos);
@@ -927,6 +935,7 @@ mod tests {
             .0
             // The isolated mirror bypasses normal session resource initialization.
             .init_resource::<ClientChunks>()
+            .init_resource::<Blanks>()
             .init_resource::<ChunkChanges>()
             .init_resource::<RainHeightmap>()
             .init_resource::<crate::LocalWeather>()

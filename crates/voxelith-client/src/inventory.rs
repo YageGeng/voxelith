@@ -194,7 +194,7 @@ impl ClientInventory {
                 && content
                     .items
                     .def(stack.item)
-                    .is_some_and(|def| def.block.is_some())
+                    .is_some_and(|def| def.placed().is_some())
         }) {
             return false;
         }

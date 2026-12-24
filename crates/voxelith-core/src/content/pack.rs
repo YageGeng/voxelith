@@ -39,6 +39,15 @@ impl PackLoader {
             .collect()
     }
 
+    /// Complete a name that leaves out the pack it lives in.
+    pub(super) fn qualified(pack: &str, name: &str) -> String {
+        if name.contains(':') {
+            name.to_owned()
+        } else {
+            format!("{pack}:{name}")
+        }
+    }
+
     /// Apply the same relative path restrictions to item, overlay and base artwork.
     pub(super) fn texture(&self, name: &str) -> Option<PathBuf> {
         self.asset("textures", name, "png")

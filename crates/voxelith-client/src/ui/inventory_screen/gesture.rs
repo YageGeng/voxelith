@@ -16,6 +16,8 @@ use crate::{ClientInventory, inventory::Actions};
 pub(super) enum Pointed {
     Cell(SlotRef),
     Creative(ItemId),
+    /// A shape for the open blank.
+    Shape(ItemId),
     /// The panel around its slots, where clicks do nothing.
     Frame,
     /// Beyond the panel, where a click throws the carried stack.

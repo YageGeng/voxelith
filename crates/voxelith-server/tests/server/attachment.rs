@@ -184,11 +184,11 @@ fn mixed_seam_removes_vine_tail_below_saved_air() {
     }
 }
 
-/// Keep saved inventories over regenerated air while removing an unsupported fern.
+/// Keep saved things that yield items over regenerated air while removing an unsupported fern.
 #[test]
 fn mixed_seam_preserves_loaded_pit_and_container() {
     use voxelith_climate::GameTime;
-    use voxelith_core::{CHUNK_LAYERS, ChestSlots, FireState};
+    use voxelith_core::{Blank, CHUNK_LAYERS, ChestSlots, FireState, Pattern};
 
     // The bundled chest is independent, but a pack can require a floor for it.
     let save = TestWorld::with_private_content();
@@ -201,9 +201,20 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     let mut layer = BlockPos(h.spawn.floor().as_ivec3()).chunk();
     layer.0.y = CHUNK_LAYERS - 1;
     let [pit, chest, fern] = [1, 2, 3].map(|x| LocalIndex::new(x, 0, 1));
-    let [pit_id, chest_id, fern_id] =
-        ["base:fire-pit", "base:chest", "base:fern"]
-            .map(|code| h.content.blocks.id(code).unwrap());
+    // Seasonal ice returns below a blank or a shell only after the seam has been repaired.
+    let [blank, shell] = [4, 5].map(|x| LocalIndex::new(x, 0, 1));
+    let work = Blank {
+        output: h.content.items.id("base:stone-axe-head").unwrap(),
+        voxels: Pattern::WHOLE,
+    };
+    let [pit_id, chest_id, fern_id, blank_id, shell_id] = [
+        "base:fire-pit",
+        "base:chest",
+        "base:fern",
+        "base:stone-blank",
+        "base:seashell-conch",
+    ]
+    .map(|code| h.content.blocks.id(code).unwrap());
     let fire = h.raw_pit(3.);
     let FireState::Pit {
         rack: Some(rack), ..
@@ -219,6 +230,9 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     saved.set_edited(fern, fern_id);
     saved.fires.insert(pit, fire);
     saved.chests.insert(chest, slots);
+    saved.set_edited(blank, blank_id);
+    saved.blanks.insert(blank, work);
+    saved.set_edited(shell, shell_id);
     saved.saved_time = GameTime::NEW_WORLD.total_hours;
     h.server
         .world()
@@ -235,6 +249,9 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     assert_eq!(loaded.fires.get(&pit), Some(&fire));
     assert_eq!(loaded.get(chest), chest_id);
     assert_eq!(loaded.chests.get(&chest), Some(&slots));
+    assert_eq!(loaded.get(blank), blank_id);
+    assert_eq!(loaded.blanks.get(&blank), Some(&work));
+    assert_eq!(loaded.get(shell), shell_id);
     assert!(h.drops().is_empty());
 
     // A slab still lacks a full top. The live edit must now spill the rack exactly once.

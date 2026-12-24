@@ -79,6 +79,7 @@
   "block.base.sponge-tube-purple": "Purple Tube Sponge",
   "block.base.sponge-tube-yellow": "Yellow Tube Sponge",
   "block.base.starfish": "Starfish",
+  "block.base.stone-blank": "Stone Blank",
   "block.base.torch": "Torch",
   "block.base.torch-out": "Burnt-out Torch",
   "block.base.water-fresh": "Fresh Water",
@@ -165,7 +166,11 @@
   "item.base.stick": "Stick",
   "item.base.stone": "Stone",
   "item.base.stone-axe": "Stone Axe",
+  "item.base.stone-axe-head": "Stone Axe Head",
   "item.base.stone-knife": "Stone Knife",
+  "item.base.stone-knife-blade": "Stone Knife Blade",
   "item.base.stone-pickaxe": "Stone Pickaxe",
-  "item.base.stone-shovel": "Stone Shovel"
+  "item.base.stone-pickaxe-head": "Stone Pickaxe Head",
+  "item.base.stone-shovel": "Stone Shovel",
+  "item.base.stone-shovel-head": "Stone Shovel Head"
 }

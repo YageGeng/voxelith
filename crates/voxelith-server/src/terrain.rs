@@ -1,8 +1,8 @@
 //! Commit terrain edits and settle attachments across vertical layer seams.
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
-use voxelith_core::{BlockDef, BlockId, BlockPos, CellState};
-use voxelith_protocol::{BlockChanged, TerrainEvent};
+use voxelith_core::{Blank, BlockDef, BlockId, BlockPos, CellState};
+use voxelith_protocol::{BlankChanged, BlockChanged, TerrainEvent};
 
 use crate::{
     ChunkMap, DropSpawn, Interest, environment::Environment, fire::Fires,
@@ -107,6 +107,20 @@ impl TerrainWriter<'_, '_> {
             TerrainEvent::Edit(BlockChanged { pos, cell }),
         );
         self.after_write(pos, old.block, cell.block);
+    }
+
+    /// Publish the progress on a blank, whose block stays the same.
+    pub(crate) fn set_blank(&mut self, pos: BlockPos, blank: Blank) {
+        let chunk =
+            self.chunks.0.get_mut(&pos.chunk()).expect("resident blank");
+        chunk.blanks.insert(pos.local(), blank);
+        chunk.dirty = true;
+        Interest::broadcast(
+            &self.clients,
+            &mut self.events,
+            pos.chunk(),
+            TerrainEvent::Blank(BlankChanged { pos, blank }),
+        );
     }
 
     /// Reconcile an edit or a newly resident cell before checking the next layer.

@@ -151,11 +151,17 @@ pub struct ItemDef {
     pub cooks_into: Option<ItemId>,
     #[builder(default, setter(strip_option))]
     pub block: Option<BlockId>,
+    /// The block that a right click lays down, while the item keeps its own look.
     #[builder(default)]
-    pub temporary: bool,
+    pub places: Option<BlockId>,
 }
 
 impl ItemDef {
+    /// Name the block that this item puts into the world.
+    pub fn placed(&self) -> Option<BlockId> {
+        self.block.or(self.places)
+    }
+
     /// Return the block used to bake an icon unless a sprite overrides it. World geometry is unchanged.
     pub fn icon_block(&self, blocks: &BlockRegistry) -> Option<BlockId> {
         let id = self.block?;
@@ -182,8 +188,7 @@ struct ItemFile {
     food: Option<FoodFile>,
     fuel_hours: Option<FuelHours>,
     cooks_into: Option<String>,
-    #[serde(default)]
-    temporary: bool,
+    places: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, TypedBuilder)]
@@ -232,6 +237,7 @@ impl ItemRegistry {
     pub(super) fn reordered(
         &self,
         blocks: &BlockRegistry,
+        resolve_block: impl Fn(BlockId) -> Option<BlockId>,
         codes: &[String],
     ) -> Result<Self, ContentError> {
         let missing: Vec<_> = codes
@@ -269,6 +275,7 @@ impl ItemRegistry {
                 )));
             }
             def.block = block;
+            def.places = def.places.and_then(&resolve_block);
             items.defs.push(def);
         }
         if prefix.next().is_some() {
@@ -365,11 +372,7 @@ impl ItemRegistry {
         pack: &str,
         name: &str,
     ) -> Result<ItemId, ContentError> {
-        let code = if name.contains(':') {
-            name.to_owned()
-        } else {
-            format!("{pack}:{name}")
-        };
+        let code = PackLoader::qualified(pack, name);
         self.id(&code).ok_or_else(|| {
             ContentError::invalid(file, key, format!("unknown item {code}"))
         })
@@ -408,6 +411,16 @@ impl ItemRegistry {
 }
 
 impl ContentLoader {
+    /// Look up a block before the registry exists. The blocks are sorted by code already.
+    fn block_id(&self, code: &str) -> Option<BlockId> {
+        let index = self
+            .blocks
+            .binary_search_by(|block| block.def.code.as_str().cmp(code))
+            .ok()?;
+        // Air takes the first ID.
+        u16::try_from(index + 1).ok().map(BlockId)
+    }
+
     /// Use sorted block order for the shared prefix and sorted codes for standalone items.
     pub(super) fn load_items(
         &self,
@@ -458,9 +471,25 @@ impl ContentLoader {
                 // Food references can only be linked once all standalone IDs exist.
                 let food = raw.food.take();
                 let cooks_into = raw.cooks_into.take();
+                let places = raw
+                    .places
+                    .take()
+                    .map(|name| {
+                        let code = PackLoader::qualified(&pack.id, &name);
+                        self.block_id(&code).ok_or_else(|| {
+                            ContentError::invalid(
+                                &file,
+                                "places",
+                                format!("unknown block {code}"),
+                            )
+                        })
+                    })
+                    .transpose()?;
+                let mut def = raw.resolve(pack, &file, &mut items)?;
+                def.places = places;
                 standalone.push(
                     PendingItem::builder()
-                        .def(raw.resolve(pack, &file, &mut items)?)
+                        .def(def)
                         .file(file)
                         .pack(&pack.id)
                         .food(food)
@@ -472,11 +501,7 @@ impl ContentLoader {
         standalone.sort_by(|a, b| a.def.code.cmp(&b.def.code));
         let mut pending = Vec::with_capacity(standalone.len());
         for item in standalone {
-            if self
-                .blocks
-                .binary_search_by(|block| block.def.code.cmp(&item.def.code))
-                .is_ok()
-            {
+            if self.block_id(&item.def.code).is_some() {
                 return Err(ContentError::invalid(
                     &item.file,
                     "code",
@@ -621,7 +646,6 @@ impl ItemFile {
             .max_stack(max_stack)
             .tool(self.tool)
             .fuel_hours(self.fuel_hours.map(|hours| hours.0))
-            .temporary(self.temporary)
             .build())
     }
 }

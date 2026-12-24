@@ -8,6 +8,7 @@ use super::{Aim, Interaction, UseProgress, held_use::UsePress};
 use crate::{
     chunks::TerrainQuery,
     input::{Action, Key},
+    ui::ChooseShape,
 };
 
 /// The one effect of a new right click, decided before anything is sent.
@@ -23,6 +24,7 @@ enum RightClick {
         item: ItemId,
     },
     OpenChest(BlockPos),
+    ChooseShape(BlockPos),
 }
 
 impl Interaction<'_, '_> {
@@ -45,6 +47,10 @@ impl Interaction<'_, '_> {
             // Shift-use bypasses only the chest, not a harvest or a fire pit.
             Aim::Chest(pos) if using != Action::UseItem => {
                 return Some(RightClick::OpenChest(pos));
+            },
+            // A blank keeps the click to itself even when its shape is settled.
+            Aim::Blank { pos, live } if using != Action::UseItem => {
+                return live.is_whole().then_some(RightClick::ChooseShape(pos));
             },
             _ => {},
         }
@@ -84,7 +90,7 @@ impl Interaction<'_, '_> {
         let stack = stack?;
         let def = self.target.content.0.items.def(stack.item)?;
         if let Some(hit) = hit
-            && def.block.is_some()
+            && def.placed().is_some()
         {
             return Some(RightClick::Place {
                 hit,
@@ -120,6 +126,9 @@ impl Interaction<'_, '_> {
                 );
                 self.requests.write(request);
             },
+            RightClick::ChooseShape(pos) => {
+                self.choices.write(ChooseShape(pos));
+            },
             RightClick::Hold(slot, action) => {
                 // A tap released within this frame cannot become a click with the other hand.
                 if let Some(key) = held {
@@ -148,6 +157,14 @@ impl Interaction<'_, '_> {
                         slot,
                         expected_item: Some(item),
                     });
+                    let content = &self.target.content.0;
+                    let def = content.items.def(item);
+                    // A click beside a blank can name its cell. That one is no news.
+                    if def.is_some_and(|def| content.becomes_blank(def))
+                        && self.target.blanks.get(pos).is_none()
+                    {
+                        self.choices.write(ChooseShape(pos));
+                    }
                 }
             },
         }
@@ -174,6 +191,7 @@ mod tests {
         Eat(HeldSlot),
         Ignite(HeldSlot),
         Open,
+        Shape,
     }
 
     impl crate::tests::Harness {
@@ -256,6 +274,15 @@ mod tests {
                 assert_eq!(request.action, InventoryAction::OpenChest(pos));
                 effects.push(Open);
             }
+            for offer in world.resource_mut::<Messages<ChooseShape>>().drain() {
+                // A stone that was laid down in this very click has its offer as well.
+                if effects.is_empty() {
+                    assert_eq!(offer, ChooseShape(pos));
+                    effects.push(Shape);
+                } else {
+                    assert_eq!(offer.0, BlockPos(pos.0 + IVec3::Y));
+                }
+            }
             effects
         }
     }
@@ -293,6 +320,17 @@ mod tests {
             (10, "", Some(Open)),
             (10, "planks", Some(Open)),
             (10, "blueberry", Some(Open)),
+            // A stone lies down on anything but a blank, which takes the click itself.
+            (9, "stone", Some(Place(main))),
+            (10, "stone", Some(Open)),
+            (11, "", Some(Shape)),
+            (11, "stone", Some(Shape)),
+            (11, "planks", Some(Shape)),
+            (11, "blueberry", Some(Shape)),
+            (12, "", None),
+            (12, "stone", None),
+            (12, "planks", None),
+            (12, "blueberry", None),
         ] {
             let effects =
                 session.click_effects(x, [code, ""], Action::Use, false);
@@ -341,6 +379,11 @@ mod tests {
             (9, "stone-axe", "bolete", Use, true, None),
             (0, "torch", "bolete", Use, false, Some(Eat(Offhand))),
             (0, "torch", "granite", Use, false, None),
+            // Shift passes the blank like a chest.
+            (11, "planks", "", UseItem, false, Some(Place(main))),
+            (12, "blueberry", "", UseItem, false, Some(Eat(main))),
+            (12, "", "bolete", UseItem, false, Some(Eat(Offhand))),
+            (9, "stone-axe", "stone", Use, false, Some(Place(Offhand))),
             (0, "", "", Use, false, None),
         ] {
             let effects = session.click_effects(x, [right, left], action, full);

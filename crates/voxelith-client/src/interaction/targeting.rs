@@ -2,13 +2,17 @@
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
     Aabb, BlockId, BlockPos, BlockRegistry, Content, FireContent, ItemStack,
-    PitAction, Ray, RayHit,
+    PitAction, RayHit, VoxelLayer,
 };
 use voxelith_protocol::{FirePit, PlayerPose};
 
 use super::Pointer;
 use crate::{
-    ClientContent, chunks::TerrainQuery, items::PitIndex, render::RenderOrigin,
+    ClientContent,
+    blanks::{Blanks, LiveBlank},
+    chunks::TerrainQuery,
+    items::PitIndex,
+    render::RenderOrigin,
 };
 
 /// Keep world-to-render conversion local to the selection wireframe.
@@ -41,16 +45,21 @@ impl Outline<'_, '_> {
     }
 
     /// Outline the same geometry as the ray, including synthetic border walls.
+    ///
+    /// A voxel that the next strike can take off gets the outline to itself.
     pub(super) fn draw(
         &mut self,
         hit: RayHit,
+        voxel: Option<(u8, u8)>,
         terrain: &TerrainQuery<'_>,
     ) -> Option<Aabb> {
         self.boxes.clear();
         terrain.selection_boxes(hit.pos, &mut self.boxes);
         let bounds = Self::bounds(&self.boxes)?;
+        let framed = voxel
+            .map_or(bounds, |voxel| VoxelLayer::part(voxel).to_aabb(hit.pos));
         self.gizmos
-            .cube(Self::transform(&self.origin, bounds, 0.005), Color::BLACK);
+            .cube(Self::transform(&self.origin, framed, 0.005), Color::BLACK);
         Some(bounds)
     }
 }
@@ -67,6 +76,10 @@ pub(crate) enum Aim {
         replica: Option<FirePit>,
     },
     Chest(BlockPos),
+    Blank {
+        pos: BlockPos,
+        live: LiveBlank,
+    },
 }
 
 /// Cache fire IDs only after the Welcome tables have been applied.
@@ -93,6 +106,7 @@ pub(super) struct Targeting<'w, 's> {
     pub(super) aim: ResMut<'w, Aim>,
     index: Res<'w, PitIndex>,
     pits: Query<'w, 's, &'static FirePit>,
+    pub(super) blanks: Res<'w, Blanks>,
 }
 
 impl Pointer<'_, '_> {
@@ -102,14 +116,10 @@ impl Pointer<'_, '_> {
         dir: DVec3,
         boxes: impl Fn(BlockPos, &mut Vec<Aabb>) -> BlockPos,
     ) -> Option<RayHit> {
-        Ray {
-            origin: pose.eye(),
-            dir,
-            max_dist: PlayerPose::REACH,
-        }
-        // Charge reach and edits against the pad's owner, not its supporting water.
-        .cast(boxes)
-        .filter(|hit| pose.can_reach(hit.pos))
+        pose.ray(dir)
+            // Charge reach and edits against the pad's owner, not its supporting water.
+            .cast(boxes)
+            .filter(|hit| pose.can_reach(hit.pos))
     }
 }
 
@@ -128,6 +138,9 @@ impl Targeting<'_, '_> {
             }
             if self.content.0.blocks.def(id).is_some_and(|b| b.container) {
                 return Some(Aim::Chest(pos));
+            }
+            if let Some(live) = self.blanks.get(pos) {
+                return Some(Aim::Blank { pos, live });
             }
             let lit = self.fire.0.pit_lit(id)?;
             // Terrain and entity replication can arrive in different frames.

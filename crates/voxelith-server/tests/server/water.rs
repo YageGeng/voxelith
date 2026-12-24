@@ -36,12 +36,16 @@ impl Harness {
     }
 
     /// Look up a block of the pack under test.
-    fn id(&self, code: &str) -> BlockId {
+    pub(super) fn id(&self, code: &str) -> BlockId {
         self.content.blocks.id(code).expect(code)
     }
 
     /// Name a cell by the codes of its block and of the thing inside.
-    fn holding(&self, block: &str, inner: Option<&str>) -> CellState {
+    pub(super) fn holding(
+        &self,
+        block: &str,
+        inner: Option<&str>,
+    ) -> CellState {
         CellState {
             block: self.id(block),
             inner: inner.map(|code| self.id(code)),
@@ -49,7 +53,7 @@ impl Harness {
     }
 
     /// Read the authoritative cell.
-    fn at(&self, pos: BlockPos) -> CellState {
+    pub(super) fn at(&self, pos: BlockPos) -> CellState {
         let chunks = self.server.world().resource::<ChunkMap>();
         chunks.cell(pos).expect("resident cell")
     }
@@ -259,17 +263,12 @@ fn corals_fall_with_their_pedestal() {
         // Water closes the gap, and both storeys come down as items.
         assert_eq!(h.dig(floor), water);
         assert_eq!((h.at(bed), h.at(top)), (water, water));
-        let drops = h.drops();
-        let mut fallen: Vec<_> = drops
-            .iter()
-            .skip(before)
-            .map(|drop| {
-                let item = h.content.items.def(drop.stack.item);
-                item.expect("dropped item").code.as_str()
-            })
-            .collect();
+        let mut fallen = h.spilled().split_off(before);
         fallen.sort_unstable();
-        assert_eq!(fallen, ["base:coral-table", "base:reef-rock-gray"]);
+        assert_eq!(
+            fallen,
+            [("base:coral-table", 1), ("base:reef-rock-gray", 1)]
+        );
     }
 }
 

@@ -2,6 +2,7 @@
 mod chunk;
 // Exercise the colormap schema and sampling through the public registry.
 mod colormap;
+mod knapping;
 mod lang;
 mod reef;
 mod water;
@@ -472,7 +473,7 @@ fn worldgen_only_pack_loads_but_metadata_alone_fails() {
 fn loads_base_pack() {
     let reg = Fixtures::base();
     // Variants join the existing sorted IDs, with air still reserved at zero.
-    assert_eq!(reg.len(), 216);
+    assert_eq!(reg.len(), 217);
     assert_eq!(
         reg.codes(),
         Fixtures::with_colours(&[
@@ -616,6 +617,7 @@ fn loads_base_pack() {
             "base:sponge-tube-purple",
             "base:sponge-tube-yellow",
             "base:starfish",
+            "base:stone-blank",
             "base:stonewort",
             "base:sugar-kelp",
             "base:tape-grass",
@@ -1284,6 +1286,8 @@ fn corrupt_saved_chunk_rejected() {
             // The inner blocks have a list of codes and a list of cells.
             0u8,
             0u8,
+            // No blanks.
+            0u8,
         ))
         .unwrap();
         assert!(matches!(
@@ -1300,6 +1304,7 @@ fn corrupt_saved_chunk_rejected() {
         0u8,
         0u8,
         0f64,
+        0u8,
         0u8,
         0u8,
         0u8,
@@ -2395,10 +2400,10 @@ fn item_and_block_codes_share_namespace() {
     assert_eq!(items.def(ItemId(3)).unwrap().block, Some(BlockId(3)));
     assert!(items.def(ItemId(0)).is_none());
     assert!(items.id("core:air").is_none());
-    // Cactus and the pedestal also lack an item despite being solid.
+    // Cactus and the pedestal also lack an item despite being solid, like a blank.
     let no_item =
-        3 + 8 + Fixtures::VEGETATION.len() + Fixtures::BIOME_PLANTS.len();
-    assert_eq!(items.len(), content.blocks.len() - no_item + 11);
+        4 + 8 + Fixtures::VEGETATION.len() + Fixtures::BIOME_PLANTS.len();
+    assert_eq!(items.len(), content.blocks.len() - no_item + 15);
     for (id, block) in content.blocks.iter().skip(1) {
         if block.no_item {
             assert!(items.id(&block.code).is_none());
@@ -2823,7 +2828,7 @@ fn ambiguous_recipes_rejected_at_load() {
     }
 }
 
-/// Check every shipped grid, output count and temporary stone tool.
+/// Check every shipped grid and output count. Heads of tools have their own test.
 #[test]
 fn base_recipes_load() {
     let content = Fixtures::bundled();
@@ -2836,10 +2841,6 @@ fn base_recipes_load() {
     for (output, count, rows) in [
         ("bow-drill", 1, "T  / T /  T"),
         ("fire-pit", 1, "STS/T T/STS"),
-        ("stone-pickaxe", 1, "SSS/ T / T "),
-        ("stone-axe", 1, "SS/ST/ T"),
-        ("stone-shovel", 1, "S/T/T"),
-        ("stone-knife", 1, "S/T"),
         ("stick", 4, "P/P"),
         ("chest", 1, "PPP/P P/PPP"),
         ("cobblestone", 1, "SS/SS"),
@@ -2852,13 +2853,11 @@ fn base_recipes_load() {
             .unwrap();
         let item = content.items.def(id(output)).unwrap();
         // The two temporary grids produce permanent fire content.
-        let stone = output.starts_with("stone-");
         assert_eq!(
             recipe.temporary,
-            stone || matches!(output, "bow-drill" | "fire-pit")
+            matches!(output, "bow-drill" | "fire-pit")
         );
-        assert_eq!(item.temporary, stone);
-        assert_eq!(item.tool.is_some(), stone || output == "bow-drill");
+        assert_eq!(item.tool.is_some(), output == "bow-drill");
         let cells = rows
             .chars()
             .filter(|c| *c != '/')
@@ -3053,7 +3052,7 @@ fn bundled_item_models_and_grips() {
         };
         assert_eq!(item.grip, expected, "{}", item.code);
     }
-    assert_eq!(standalone, 11);
+    assert_eq!(standalone, 15);
 }
 
 /// Empty shapes remain valid for blocks but cannot hide a declared item model.
@@ -3194,6 +3193,7 @@ fn fire_content_loads() {
                     code,
                     "base:loose-stones"
                         | "base:loose-sticks"
+                        | "base:stone-blank"
                         | "base:berry-bush-blueberry"
                         | "base:berry-bush-blueberry-ripe"
                         | "base:mushroom-bolete"

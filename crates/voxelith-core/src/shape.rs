@@ -152,6 +152,17 @@ impl TryFrom<ShapeData> for ShapeFile {
     }
 }
 
+impl From<ShapeBox> for ShapeFile {
+    /// Fix the geometry of a block whose rules depend on it.
+    fn from(ShapeBox { min, max }: ShapeBox) -> Self {
+        let [x0, y0, z0] = min;
+        let [x1, y1, z1] = max;
+        let boxes = vec![PartFile::Plain([x0, y0, z0, x1, y1, z1])];
+        Self::decode(ShapeData::Boxes { boxes }, ModelKind::Block)
+            .expect("bounds inside one cell")
+    }
+}
+
 impl ShapeFile {
     /// Decode the same geometry under the item file's actual field name.
     pub(crate) fn deserialize_model<'de, D: serde::Deserializer<'de>>(

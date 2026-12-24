@@ -9,9 +9,9 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
-    CellState, ChestSlots, Chunk, ChunkPos, Content, FireContent, FireState,
-    LocalIndex,
+    Blank, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE,
+    COLUMN_CELLS, CellState, ChestSlots, Chunk, ChunkPos, Content, FireContent,
+    FireState, LocalIndex,
 };
 use voxelith_protocol::ColumnClimate;
 use voxelith_worldgen::ColumnEnvironment;
@@ -139,6 +139,11 @@ impl ChunkMap {
         } else {
             chunk.chests.insert(pos.local(), slots);
         }
+    }
+
+    /// Read the work on a blank, which is whole without an entry.
+    pub(crate) fn blank(&self, pos: BlockPos) -> Option<Blank> {
+        self.0.get(&pos.chunk())?.blanks.get(&pos.local()).copied()
     }
 
     /// Keep per-column grids alive until the last resident sibling is evicted.
@@ -294,8 +299,10 @@ impl SeamRepair<'_> {
                     ))
         };
         if detached {
-            // Defer stateful blocks to live edits, which can spill racks and containers.
-            if chunk.fires.contains_key(&local)
+            // Only live edits can spill anything, also from racks and containers. Seasonal
+            // ice may even come back below these blocks right after this repair.
+            if !def.drops.is_empty()
+                || chunk.fires.contains_key(&local)
                 || chunk.chests.contains_key(&local)
             {
                 return false;

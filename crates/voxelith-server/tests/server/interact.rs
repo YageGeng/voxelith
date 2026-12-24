@@ -13,7 +13,12 @@ use super::harness::Harness;
 
 impl Harness {
     /// Put a fresh stack in the first hotbar slot without predicting a server edit.
-    fn in_hand(&mut self, player: usize, code: &str, count: u16) -> ItemStack {
+    pub(super) fn in_hand(
+        &mut self,
+        player: usize,
+        code: &str,
+        count: u16,
+    ) -> ItemStack {
         let stack = ItemStack::fresh(
             self.content.items.id(code).expect("fixture item"),
             count,

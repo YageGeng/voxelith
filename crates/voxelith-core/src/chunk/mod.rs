@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BlockId, CELL_COUNT, ChestSlots, FireState, ItemStack, LocalIndex,
+    Blank, BlockId, CELL_COUNT, ChestSlots, FireState, ItemStack, LocalIndex,
 };
 use glam::DVec3;
 use typed_builder::TypedBuilder;
@@ -328,6 +328,9 @@ pub struct Chunk {
     /// Occupied chests only. A chest without an entry is empty.
     #[builder(default)]
     pub chests: BTreeMap<LocalIndex, ChestSlots>,
+    /// Blanks with a chosen shape only. A blank without an entry is whole.
+    #[builder(default)]
+    pub blanks: BTreeMap<LocalIndex, Blank>,
     /// Fractional hours matter for fire catch-up even between spoilage ticks.
     #[builder(default)]
     pub saved_time: f64,
@@ -374,6 +377,7 @@ impl Chunk {
         if old.occupant() != cell.occupant() {
             self.fires.remove(&index);
             self.chests.remove(&index);
+            self.blanks.remove(&index);
         }
     }
 

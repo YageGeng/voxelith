@@ -3,6 +3,8 @@
 mod atlas;
 // Keep the body separate from local motion and input.
 mod avatar;
+// Blanks change between two chunk meshes, one voxel at a time.
+mod blanks;
 mod boot;
 mod chunks;
 mod climate;
@@ -126,6 +128,7 @@ impl Plugin for GameplayPlugin {
             chunks::ChunkPlugin,
             render::RenderPlugin,
             items::ItemPlugin,
+            blanks::BlankPlugin,
             // Install climate and precipitation independently of mesh publication.
             climate::ClimatePlugin,
             weather::WeatherPlugin,

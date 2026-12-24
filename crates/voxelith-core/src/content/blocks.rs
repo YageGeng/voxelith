@@ -14,7 +14,7 @@ use super::{
     model::{ModelFile, Textures},
 };
 use crate::{
-    BlockShape, Face,
+    BlockShape, Face, Pattern,
     shape::{ModelKind, ShapeFile},
 };
 
@@ -29,11 +29,12 @@ pub(super) struct Block {
     drops: Option<Vec<DropFile>>,
     pub(super) code: String,
     // Only a missing list denotes a plain block. Explicit null is malformed.
-    #[serde(default, deserialize_with = "Block::deserialize_variants")]
+    #[serde(default, deserialize_with = "Block::deserialize_present")]
     pub(super) variants: Option<Vec<String>>,
     solid: bool,
-    #[serde(default)]
-    shape: ShapeFile,
+    // Only omission denotes a cube, or the fixed plate of a blank.
+    #[serde(default, deserialize_with = "Block::deserialize_present")]
+    shape: Option<ShapeFile>,
     // Alternate visual states may have no inventory representation.
     #[serde(default)]
     no_item: bool,
@@ -51,6 +52,8 @@ pub(super) struct Block {
     upper: Option<String>,
     #[serde(default)]
     container: bool,
+    #[serde(default)]
+    knapping: bool,
     #[serde(default)]
     light_emission: LightLevel,
     fuel_hours: Option<FuelHours>,
@@ -424,11 +427,7 @@ impl BlockFile<'_> {
         field: &str,
         name: String,
     ) -> Result<ColormapId, ContentError> {
-        let code = if name.contains(':') {
-            name
-        } else {
-            format!("{}:{name}", self.pack.id)
-        };
+        let code = PackLoader::qualified(&self.pack.id, &name);
         self.loader.colormap_ids.get(&code).copied().ok_or_else(|| {
             ContentError::invalid(
                 self.file,
@@ -527,8 +526,26 @@ impl BlockFile<'_> {
             ));
         }
         let code = format!("{}:{}", self.pack.id, block.code);
+        let shape = if block.knapping {
+            let invalid = |key, reason| {
+                Err(ContentError::invalid(self.file, key, reason))
+            };
+            if block.shape.is_some() {
+                return invalid("shape", "a blank is always a flat plate");
+            }
+            // The client draws the voxels of a blank itself, in the world and as stone.
+            if !block.no_item {
+                return invalid("no_item", "a blank cannot be an item");
+            }
+            if block.render != RenderLayer::Opaque || block.fluid {
+                return invalid("render", "a blank is always opaque");
+            }
+            Pattern::PLATE.into()
+        } else {
+            block.shape.take().unwrap_or_default()
+        };
         // A plant's offset box is only for picking, never for solid collision.
-        let plant = block.shape.shape.is_plant();
+        let plant = shape.shape.is_plant();
         if block.solid && plant {
             return Err(ContentError::invalid(
                 self.file,
@@ -543,7 +560,7 @@ impl BlockFile<'_> {
                 "only a plant can move",
             ));
         }
-        let full = block.shape.shape.is_full();
+        let full = shape.shape.is_full();
         let tips = self.tips(&code, &block)?;
         // Keep fluid rendering independent of collision and light opacity.
         let render = if block.fluid {
@@ -595,9 +612,9 @@ impl BlockFile<'_> {
                 file: self.file,
                 kind: ModelKind::Block,
             }
-            .resolve(block.shape, &textures)?,
+            .resolve(shape, &textures)?,
             None if plant => ItemModel {
-                shape: block.shape.shape,
+                shape: shape.shape,
                 textures: Default::default(),
                 part_textures: Box::new([None]),
             },
@@ -659,6 +676,7 @@ impl BlockFile<'_> {
             .light_emission(block.light_emission.0)
             .support(support)
             .container(block.container)
+            .knapping(block.knapping)
             .replaceable(block.replaceable)
             .render(render)
             .fluid(block.fluid)
@@ -678,9 +696,13 @@ impl BlockFile<'_> {
             .fog(fog)
             .build();
         // A full block leaves no room for water, plants hang only in the air, and
-        // light does not see what stands in the water.
+        // neither light nor the drawing of blanks sees what stands in the water.
         if def.water != WaterUse::Displaces
-            && (full || def.fluid || def.hangs() || def.light_emission > 0)
+            && (full
+                || def.fluid
+                || def.hangs()
+                || def.light_emission > 0
+                || def.knapping)
         {
             return Err(ContentError::invalid(
                 self.file,
@@ -713,6 +735,7 @@ impl ContentLoader {
         let optional = [
             "colormaps",
             "items",
+            "knapping",
             "lang",
             "models",
             "recipes",

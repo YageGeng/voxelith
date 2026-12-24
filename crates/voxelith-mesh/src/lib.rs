@@ -4,6 +4,8 @@ mod block;
 // Share the cloud builder with the client and its standalone benchmark.
 pub mod clouds;
 mod input;
+// Blanks change one voxel at a time, outside the mesh of their chunk.
+mod layer;
 mod mesher;
 mod model;
 mod output;

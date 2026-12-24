@@ -1,0 +1,14 @@
+{
+  "code": "stone-pickaxe-head",
+  "texture": "item/stone_pickaxe_head",
+  "model": {"boxes": [
+    [7, 4, 7, 9, 5, 9],
+    [5, 2, 7, 11, 4, 9],
+    [7, 1, 7, 9, 2, 9],
+    [4, 1, 7, 5, 3, 8],
+    {"box": [3, 0, 7, 4, 2, 8], "texture": "item3d/tool_stone_edge"},
+    [11, 1, 7, 12, 3, 8],
+    {"box": [12, 0, 7, 13, 2, 8], "texture": "item3d/tool_stone_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_stone"}
+}

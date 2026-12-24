@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     Aabb, BlockPos, BlockShape, ChestSlots, GameMode, HeldSlot, Inventory,
-    InventoryAction, ItemId,
+    InventoryAction, ItemId, Ray,
 };
 
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +41,15 @@ impl PlayerPose {
     /// Aim eye rays and thrown items along the camera's negative Z axis.
     pub fn look(&self) -> DVec3 {
         self.rotation() * DVec3::NEG_Z
+    }
+
+    /// Reach out from the eye in a direction of unit length.
+    pub fn ray(&self, dir: DVec3) -> Ray {
+        Ray {
+            origin: self.eye(),
+            dir,
+            max_dist: Self::REACH,
+        }
     }
 
     /// Measure to the cell centre in world precision, independent of hit shape.
@@ -129,6 +138,25 @@ pub struct PlaceBlock {
     pub slot: HeldSlot,
     /// A swap must never redirect a placement to a different block item.
     pub expected_item: Option<ItemId>,
+}
+
+/// Work on the blank in one cell: choose its shape first, then strike voxels off.
+///
+/// One message type for both steps keeps them in order.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct Knap {
+    pub pos: BlockPos,
+    pub action: KnapAction,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KnapAction {
+    /// Name a shape by its finished piece.
+    Choose(ItemId),
+    /// Strike off the voxel at this X and Z within the block.
+    Strike(u8, u8),
 }
 
 /// The last target in a tick wins. None cancels the current attempt.

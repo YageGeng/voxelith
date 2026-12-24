@@ -79,6 +79,7 @@
   "block.base.sponge-tube-purple": "紫色管状海绵",
   "block.base.sponge-tube-yellow": "黄色管状海绵",
   "block.base.starfish": "海星",
+  "block.base.stone-blank": "石坯",
   "block.base.torch": "火把",
   "block.base.torch-out": "燃尽的火把",
   "block.base.water-fresh": "淡水",
@@ -165,7 +166,11 @@
   "item.base.stick": "树枝",
   "item.base.stone": "石头",
   "item.base.stone-axe": "石斧",
+  "item.base.stone-axe-head": "石斧头",
   "item.base.stone-knife": "石刀",
+  "item.base.stone-knife-blade": "石刀片",
   "item.base.stone-pickaxe": "石镐",
-  "item.base.stone-shovel": "石铲"
+  "item.base.stone-pickaxe-head": "石镐头",
+  "item.base.stone-shovel": "石铲",
+  "item.base.stone-shovel-head": "石铲头"
 }

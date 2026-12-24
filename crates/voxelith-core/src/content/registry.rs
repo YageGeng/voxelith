@@ -126,6 +126,9 @@ pub struct BlockDef {
     /// Store a chest of items and open it on a right click.
     #[builder(default)]
     pub container: bool,
+    /// A flat blank whose voxels are struck off one by one.
+    #[builder(default)]
+    pub knapping: bool,
     #[builder(default)]
     pub no_item: bool,
     /// The inventory icon may differ from the held, dropped and placed geometry.
@@ -366,6 +369,11 @@ impl BlockRegistry {
     /// Check for a liquid, which flows around the blocks made for it.
     pub fn is_fluid(&self, id: BlockId) -> bool {
         self.def(id).is_some_and(|def| def.fluid)
+    }
+
+    /// Check for a blank, whose voxels can be struck off.
+    pub fn is_blank(&self, id: BlockId) -> bool {
+        self.def(id).is_some_and(|def| def.knapping)
     }
 
     /// Check whether the block of a cell may surround the thing inside.

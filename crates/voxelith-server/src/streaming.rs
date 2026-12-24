@@ -268,6 +268,7 @@ impl Interest {
                         pos,
                         // Share one immutable snapshot across subscribers until the next edit.
                         cells: chunk.cells.clone(),
+                        blanks: chunk.blanks.clone(),
                     }),
                 });
                 interest.pending.pop_front();

@@ -2,6 +2,7 @@
 mod actions;
 mod click;
 mod held_use;
+mod knapping;
 mod mining;
 mod targeting;
 
@@ -10,7 +11,9 @@ use bevy::{
     prelude::*,
     window::{CursorGrabMode, CursorOptions},
 };
-use voxelith_protocol::{Interact, InventoryRequest, MiningTarget, PlaceBlock};
+use voxelith_protocol::{
+    Interact, InventoryRequest, Knap, MiningTarget, PlaceBlock,
+};
 
 use crate::{
     ClientInventory, ClientSet, ClientState,
@@ -18,10 +21,12 @@ use crate::{
     input::{Action, Input},
     player::Motion,
     session::SessionResources,
+    ui::ChooseShape,
     view::Perspective,
 };
 pub(crate) use actions::{HandActions, Swing};
 pub(crate) use held_use::{ActiveUse, UseProgress};
+use knapping::Strikes;
 pub(crate) use mining::Cracks;
 use mining::MiningProgress;
 pub(crate) use targeting::{Aim, ClientFire, RipeBush};
@@ -75,6 +80,9 @@ struct Interaction<'w, 's> {
     requests: MessageWriter<'w, InventoryRequest>,
     // Starts and cancellations must share the same ordered channel.
     targets: MessageWriter<'w, MiningTarget>,
+    strikes: Local<'s, Strikes>,
+    knaps: MessageWriter<'w, Knap>,
+    choices: MessageWriter<'w, ChooseShape>,
 }
 
 /// The primary window owns capture and consumes the initial click.
@@ -168,16 +176,16 @@ impl Pointer<'_, '_> {
             interaction.mine(None, &terrain);
             return;
         }
-        let hit = Self::target(
-            &motion.pose,
-            motion.pose.look(),
-            // Non-solid stones and sticks can be mined through their visible boxes.
-            |pos, out| terrain.selection_boxes(pos, out),
-        );
-        if let Some(hit) = hit {
-            interaction.progress.bounds = outline.draw(hit, &terrain);
-        }
+        let dir = motion.pose.look();
+        // Non-solid stones and sticks can be mined through their visible boxes.
+        let hit = Self::target(&motion.pose, dir, |pos, out| {
+            terrain.selection_boxes(pos, out)
+        });
         interaction.target.update(hit, &terrain);
+        let voxel = interaction.strikable(&motion.pose.ray(dir));
+        if let Some(hit) = hit {
+            interaction.progress.bounds = outline.draw(hit, voxel, &terrain);
+        }
         // A second binding cannot interrupt a bite or inherit it on release.
         let owner = interaction.active.progress.press().map(|press| press.key);
         let released = owner.is_some_and(|key| {
@@ -201,8 +209,12 @@ impl Pointer<'_, '_> {
                 input.key_down(key).then_some(key),
             );
         }
+        // A tap can begin and end within one frame.
+        let struck = captured && input.just_pressed(Action::Attack);
+        let attacking = captured && input.pressed(Action::Attack);
+        let knapping = interaction.knap(voxel, struck || attacking, struck);
         let target = hit
-            .filter(|_| captured && input.pressed(Action::Attack))
+            .filter(|_| attacking && !knapping)
             .filter(|hit| terrain.bounds.border.contains_block(hit.pos))
             .map(|hit| hit.pos);
         interaction.mine(target, &terrain);
@@ -212,13 +224,15 @@ impl Pointer<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ClientContent;
+    use crate::{ClientContent, blanks::LiveBlank};
     use bevy::math::DVec3;
     use voxelith_core::{
         BlockId, BlockPos, Content, FireState, HeldSlot::Hotbar, Inventory,
         ItemId, ItemStack, UseAction,
     };
-    use voxelith_protocol::{FirePit, HoldUse, PlayerPose};
+    use voxelith_protocol::{
+        BlankChanged, FirePit, HoldUse, PlayerPose, TerrainEvent,
+    };
 
     impl crate::tests::Harness {
         /// Stream adjacent targets and independently replicate each rack state.
@@ -238,6 +252,9 @@ mod tests {
                 "fire-pit",
                 "granite",
                 "chest",
+                // The second blank has lost a voxel.
+                "stone-blank",
+                "stone-blank",
             ]
             .into_iter()
             .enumerate()
@@ -257,9 +274,14 @@ mod tests {
                 (60, ItemStack::fresh(raw, 4, content)),
                 (60, ItemStack::fresh(cooked, 1, content)),
             ];
-            world.write_message(voxelith_protocol::TerrainEvent::Batch(
+            let blank = LiveBlank::axe(content, true).work.unwrap();
+            world.write_message(TerrainEvent::Batch(
                 voxelith_protocol::BlockBatch { chunk, changes },
             ));
+            world.write_message(TerrainEvent::Blank(BlankChanged {
+                pos: BlockPos(IVec3::new(12, 4, 5)),
+                blank,
+            }));
             for (i, (fuel_minutes, stack)) in racks.into_iter().enumerate() {
                 world.spawn(FirePit {
                     pos: BlockPos(IVec3::new(4 + i as i32, 4, 5)),
@@ -279,7 +301,7 @@ mod tests {
 
     impl crate::tests::Harness {
         /// Give headless pointer tests a focused window and CPU-only selection gizmos.
-        fn capture(app: &mut App) {
+        pub(super) fn capture(app: &mut App) {
             use bevy::gizmos::gizmos::GizmoStorage;
             let world = app.world_mut();
             // Supply the selection gizmo's CPU storage without starting a renderer.

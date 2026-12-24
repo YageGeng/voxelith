@@ -1,7 +1,8 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockId, BlockPos, CellState, Content, GameMode, ItemId, WorldBorder,
+    BlockId, BlockPos, CellState, Content, GameMode, ItemDef, ItemId,
+    WorldBorder,
 };
 use voxelith_protocol::{PlaceBlock, PlayerPose};
 
@@ -187,14 +188,13 @@ impl Edits<'_, '_> {
                 stack.count > 0 && Some(stack.item) == expected_item
             })
             .and_then(|stack| self.content().items.def(stack.item))
-            .and_then(|def| def.block)
+            .and_then(ItemDef::placed)
             .ok_or("no block in placement slot")?;
         // Verify the cell and the required neighbor before charging the slot.
         // A pad occupies dry space on top of the water.
-        let cell = self
-            .terrain
-            .cell(pos)
-            .and_then(|old| blocks.placed(old, block))
+        let old = self.terrain.cell(pos).ok_or("chunk not loaded")?;
+        let cell = blocks
+            .placed(old, block)
             .ok_or("block does not suit the water in this cell")?;
         if self.terrain.is_attached(pos, block) != Some(true) {
             return Err("attachment requires valid support");
@@ -216,6 +216,14 @@ impl Edits<'_, '_> {
                 .take_held(slot)
                 .ok_or("empty placement hand")?;
             inventory.queue_snapshot();
+            // Loose stones or shells come out instead of vanishing, also from below
+            // snow. A solid block leaves them no room, so they appear on top of it.
+            let blocks = &self.terrain.registry.0.blocks;
+            let solid = blocks.def(block).is_some_and(|def| def.solid);
+            let above = BlockPos(pos.0 + IVec3::Y * i32::from(solid));
+            for def in old.blocks().filter_map(|id| blocks.def(id)) {
+                self.terrain.drops.spill(above, def, true);
+            }
         }
         self.apply(pos, Some(cell));
         Ok(())

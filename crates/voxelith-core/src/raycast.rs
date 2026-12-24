@@ -46,6 +46,12 @@ impl Ray {
             .then_some((near, face?))
     }
 
+    /// Find where a ray of unit direction enters these bounds from outside.
+    pub(crate) fn enter(&self, bounds: &Aabb) -> Option<DVec3> {
+        let (distance, _) = self.entry(bounds)?;
+        Some(self.origin + self.dir * distance)
+    }
+
     /// Hit the first surface along the ray. The callback returns the block
     /// owning its geometry, which can differ from the cell being visited.
     pub fn cast(

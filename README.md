@@ -4,7 +4,7 @@
 
 Voxelith 是用 Rust 和 Bevy 构建的体素游戏。单人世界按种子生成，昼夜、四季和天气随游戏时间变化。你可以徒步穿过丘陵和森林，游过湖泊，挖开土层寻找不同的岩石，也可以飞行和自由搭建。
 
-客户端在独立线程启动内置服务端。服务端生成地形、校验移动和编辑、保存世界，并通过进程内协议 v15 同步区块、背包、箱子、掉落物、生命体征和火塘状态。客户端负责输入、碰撞和渲染，先显示背包操作和挖掘进度，收到服务端确认后才显示方块变化。
+客户端在独立线程启动内置服务端。服务端生成地形、校验移动和编辑、保存世界，并通过进程内协议 v16 同步区块、石坯、背包、箱子、掉落物、生命体征和火塘状态。客户端负责输入、碰撞和渲染，先显示背包操作和挖掘进度，收到服务端确认后才显示方块变化。
 
 ## 运行
 
@@ -78,7 +78,11 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 新增方块时，客户端默认按方块模型生成 [3D 物品图标](docs/superpowers/specs/2026-12-22-item-icons-design.md)。可以像[火把](assets/content/base/blocks/torch.json)那样用 `item_texture` 指定平面图标。手持和掉落时仍显示方块本身的形状。
 
-独立物品的 `texture` 指定平面图标。在 `items/*.json` 里一起写入 `model` 和 `textures` 即可定义手持、掉落和火塘烤架共用的模型，格式与方块的 `shape` 和 `textures` 相同。物品的 `model.boxes` 至少要有一个盒子。没有模型时显示双面贴图。物品和方块的 `grip` 默认是 `palm`，物品放在掌上。[石斧](assets/content/base/items/stone-axe.json)等带柄物品使用 `handle`，握点位于柄的中轴线上，高度为 3/16 格，工作端朝模型的 +Y 方向。
+独立物品的 `texture` 指定平面图标。在 `items/*.json` 里一起写入 `model` 和 `textures` 即可定义手持、掉落和火塘烤架共用的模型，格式与方块的 `shape` 和 `textures` 相同。物品的 `model.boxes` 至少要有一个盒子。没有模型时显示双面贴图。物品和方块的 `grip` 默认是 `palm`，物品放在掌上。[石斧](assets/content/base/items/stone-axe.json)等带柄物品使用 `handle`，握点位于柄的中轴线上，高度为 3/16 格，工作端朝模型的 +Y 方向。物品写上 `places` 后，右键会放下另一个方块，物品自己的样子不变，例如[石头](assets/content/base/items/stone.json)。
+
+### 打制图样
+
+`knapping/*.json` 每个文件定义一种能从石坯里敲出来的形状，写法见[石斧头](assets/content/base/knapping/stone-axe-head.json)。`pattern` 是 10 行、每行 10 个字符，`#` 留下，`.` 敲掉，第一行朝北。`#` 必须靠边连成一整块，只碰到角不算。`output` 是做出的物品，同一种石坯不能有两个图样做出同一种物品。`blank` 是石坯方块，它的定义要写上 `"knapping": true` 和 `"no_item": true`，形状固定而且不透明，不能再写 `shape` 和 `render`，见[石坯](assets/content/base/blocks/stone-blank.json)。带 `hammerstone` 标签的物品都能用来敲。
 
 ### 植物与树
 
@@ -109,15 +113,15 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | 飞行时按空格 / Shift | 上升 / 下降 |
 | 数字键 1–9、0 / 滚轮 | 直接选择 / 循环切换快捷栏槽位，0 选第 10 格 |
 | X | 互换当前快捷栏格与副手的物品，可通过 `swap_offhand` 改键 |
-| 按住左键 | 挖掘准星指向的方块，松开或移开准星会中断挖掘 |
-| 右键 | 优先采摘成熟的蓝莓丛或打开箱子。其他情况先尝试主手，再尝试副手。按住右键可用弓钻点火或进食 |
-| Shift + 右键 | 跳过开箱，按平常的用手顺序操作，例如贴着箱子放置方块 |
+| 按住左键 | 挖掘准星指向的方块，松开或移开准星会中断挖掘。主手拿着石头对准石坯时改为[敲石坯](#打制石器) |
+| 右键 | 优先采摘成熟的蓝莓丛、打开箱子或选择石坯的形状。其他情况先尝试主手，再尝试副手。按住右键可用弓钻点火或进食 |
+| Shift + 右键 | 跳过箱子和石坯，按平常的用手顺序操作，例如贴着箱子放置方块 |
 | E | 打开或关闭背包，也可以关闭箱子 |
 | Q / Ctrl+Q | 从当前快捷栏槽位丢出一个物品 / 整组物品 |
 
 主手是当前选中的快捷栏格。副手可以装任何物品，有物品时才在快捷栏左侧显示独立的一格。挖掘、挖掘造成的工具磨损和在世界中按 Q 丢出物品都只用主手。
 
-采摘和开箱优先。其余右键操作先用主手依次判断火塘操作、放置方块和进食，主手都用不上时才轮到有物品的副手。例如主手拿石斧，副手拿火把，对准合适的地面就能插火把。换成主手拿木板后，右键只会尝试放木板，即使放置失败也不会再插火把。只有空着的主手能从烤架取食物。
+采摘、开箱和石坯优先。其余右键操作先用主手依次判断火塘操作、放置方块和进食，主手都用不上时才轮到有物品的副手。例如主手拿石斧，副手拿火把，对准合适的地面就能插火把。换成主手拿木板后，右键只会尝试放木板，即使放置失败也不会再插火把。只有空着的主手能从烤架取食物。
 
 刚切换快捷栏格子就按住右键时，主手会等服务端确认选格后再开始进食或点火。等待期间松开原按键就会取消，副手无需等待选格确认。同一动作绑定多个按键时，只有发起动作的按键能结束这次长按。
 
@@ -140,7 +144,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 木板半砖和圆石半砖都占据方块的下半格。贴地行走时，遇到不超过 0.6 格的高差会自动跨上去，走上半砖或薄雪时不用跳。
 
-准星指向 8 格内可选中的方块时会显示线框。选中半砖或积雪时，线框贴合实际高度。右键放置的方块会贴在命中面外侧，指向雪层或地面散落物时则直接替换。屏幕底部的 10 格快捷栏显示物品数量和工具耐久条，切换时会短暂显示槽位和物品名。
+准星指向 8 格内可选中的方块时会显示线框。选中半砖或积雪时，线框贴合实际高度。右键放置的方块会贴在命中面外侧，指向雪层或地面散落物时则直接替换，被换掉的石头、树枝或贝壳会掉出来。屏幕底部的 10 格快捷栏显示物品数量和工具耐久条，切换时会短暂显示槽位和物品名。
 
 按 F3 可以查看帧率、脚部坐标、所在区块、区块列（Column）、距最近世界边界的格数（Border）、已加载区块数和当地天气。
 
@@ -217,14 +221,19 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 滚轮、数字键、X 和 Q 需要鼠标上没有拿着物品。副手格和普通格一样支持点击、拖动、双击收集和滚轮操作。Shift 点击副手格时，先补满同类物品，再找空格，两步都先查背包、再查快捷栏。打开箱子时则只送往箱子。Shift 点击其他格子和自动拾取都不会往副手放入或补充物品。关闭界面时，鼠标上和合成格里的物品会收回背包和快捷栏，装不下的掉在脚边。
 
-先收集 3 块石头和 2 根树枝，按下图摆好，点击产出格取出石镐。图中 `石` 表示石头，`枝` 表示树枝，`空` 表示留空。配方可以整体平移，不能镜像。**这四种石制工具的合成配方是临时的，M4 将改用打制（knapping）。**
+按配方摆好材料，点击产出格取出成品。配方可以整体平移，不能镜像。
 
-```text
-石镐       石斧       石铲       石刀
-石 石 石   石 石 空   石 空 空   石 空 空
-空 枝 空   石 枝 空   枝 空 空   枝 空 空
-空 枝 空   空 枝 空   枝 空 空   空 空 空
-```
+### 打制石器
+
+石器要亲手打出来。第一把工具最少需要 2 块石头和 1 根树枝。
+
+1. 手拿石头，对着平整的地面单击右键，放下一块石坯，用掉一块石头。形状面板随即弹出，点选石斧头、石镐头、石铲头或石刀片。
+2. 主手再拿一块石头，对准石坯上橙色的格子单击左键，敲掉一格。按住左键每 0.3 秒敲一格，手里的石头不会消耗。
+3. 灰色的格子要留下，敲不动。和它们断开的部分会整片脱落，所以沿着轮廓敲一圈最快，只要 20～25 下。
+4. 橙色的格子全部去掉后，石器头进入敲最后一下的玩家的背包，装不下就掉在原地。
+5. 在合成格里把石器头放在上面、一根树枝放在下面，合成工具。
+
+准星对准石坯时，快捷栏上方显示还剩多少格。一格都没敲过时，可以对准石坯单击右键换一种形状。走开或退出世界后都能回来接着敲，别人也可以帮忙。换成别的东西或空手，按住左键半秒就能拆掉石坯，拿回一整块石头。石坯只能放在有完整顶面的方块上，不能放进水里。
 
 ### 木板和箱子
 
@@ -234,7 +243,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 ### 生火、烤制与火把
 
-用 3 根树枝（木棍）合成弓钻，再用 4 块石头和 4 根树枝合成火塘。两种临时配方如下，火塘中间一格留空。
+用 3 根树枝（木棍）合成弓钻，再用 4 块石头和 4 根树枝合成火塘。两种临时配方如下，`石` 表示石头，`枝` 表示树枝，`空` 表示留空。
 
 ```text
 弓钻       火塘
@@ -256,7 +265,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 雨会浇灭露天的火塘和火把，雪不会。火塘保留剩余燃料，火把变成燃尽的火把。想在雨天生火，可以在火塘正上方搭个木板棚。
 
-火塘、火把、散落的树枝和石头、蓝莓丛和牛肝菌都需要下方有完整的固体顶面。支撑被挖掉或融化时，上面的方块会按各自的规则掉落。拆掉火塘时，架上的食物也会掉出来，剩余燃料会丢失。
+火塘、火把、石坯、散落的树枝和石头、蓝莓丛和牛肝菌都需要下方有完整的固体顶面。支撑被挖掉或融化时，上面的方块会按各自的规则掉落。拆掉火塘时，架上的食物也会掉出来，剩余燃料会丢失。
 
 ### 挖掘与工具
 
@@ -311,7 +320,7 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 └── saves/<文件夹名>/
     ├── world.json               格式版本、名称、最后游玩时间、种子、边界、日历、游戏时间、模式和死亡惩罚
     ├── session.lock             世界运行期间的独占锁，同一个世界不能同时打开两次
-    ├── chunks/<x>_<y>_<z>.bin   区块编辑记录、雪下和水里的东西、蓝莓采摘年份、掉落物、箱子内容、火塘和火把状态、保存时间（调色板使用方块代码）
+    ├── chunks/<x>_<y>_<z>.bin   区块编辑记录、雪下和水里的东西、蓝莓采摘年份、掉落物、箱子内容、敲到一半的石坯、火塘和火把状态、保存时间（调色板使用方块代码）
     └── players/<name>.json      玩家位置、朝向、生命体征、背包、快捷栏、副手和个人模式设置
 ```
 
@@ -319,7 +328,7 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 
 ```json
 {
-  "format_version": 13,
+  "format_version": 15,
   "last_played": 1797756926,
   "total_hours": 870.0,
   "rules": {
@@ -333,15 +342,15 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 }
 ```
 
-**仅支持存档格式 14，其他版本无法打开，也不提供迁移。** 玩家文件中的 `inventory.offhand` 保存副手物品。
+**仅支持存档格式 15，其他版本无法打开，也不提供迁移。** 玩家文件中的 `inventory.offhand` 保存副手物品。
 
 `rules.border` 指定 X 和 Z 轴上正负两个方向的边界，默认距原点 29,999,984 格。区块大小为 32×32×32，方块高度为 Y = 0–383，海平面为 Y = 160。没有存档的区块按需重新生成。自然积雪和湖面冻融不会单独产生区块存档，玩家铲雪和破冰的记录会随区块保存。
 
 重新加载区块时，服务端按经过的游戏时间补算燃料消耗、烤制进度和火把剩余时间，不补算这段时间的雨水影响。
 
-客户端和服务端必须使用相同的**协议 v15**。`PlaceBlock`、`Interact` 和 `Hold` 的 `slot` 字段，以及 `InventoryAction::Swap` 的 `with` 字段，都用 `HeldSlot` 指明快捷栏格子或副手。`PlaceBlock` 和 `Interact` 还用 `expected_item` 携带点击时该格的物品 ID，空手为 `None`。服务端发现物品不符就拒绝操作并同步背包。仅切换选格时，放置仍从原格扣除。雪下的植物和水里的东西通过区块快照 `ChunkData.inner`、单格修改 `BlockChanged` 和批量更新 `BlockBatch` 同步。区块快照、方块修改和卸载都通过 `TerrainEvent` 按发生顺序发送。
+客户端和服务端必须使用相同的**协议 v16**。`PlaceBlock`、`Interact` 和 `Hold` 的 `slot` 字段，以及 `InventoryAction::Swap` 的 `with` 字段，都用 `HeldSlot` 指明快捷栏格子或副手。`PlaceBlock` 和 `Interact` 还用 `expected_item` 携带点击时该格的物品 ID，空手为 `None`。服务端发现物品不符就拒绝操作并同步背包。仅切换选格时，放置仍从原格扣除。雪下的植物和水里的东西通过区块快照 `ChunkData.inner`、单格修改 `BlockChanged` 和批量更新 `BlockBatch` 同步。敲过或选了形状的石坯记在 `ChunkData.blanks` 里，之后的每次变化用 `BlankChanged` 发送。区块快照、方块和石坯的变化以及卸载都通过 `TerrainEvent` 按发生顺序发送。
 
-客户端用 `Pause` 暂停或恢复单人世界，用 `ViewDistance` 请求调整视距，服务端用 `ViewDistanceConfirmed` 回复实际视距。采摘和火塘的单次右键操作使用 `Interact`，持续点火和进食使用 `HoldUse`。服务端通过 `FirePit` 同步燃料和架上食物，烧伤的伤害类型为 `Fire`。背包和箱子的操作都使用 `InventoryRequest`，服务端按顺序发送 `InventorySnapshot`，一并返回背包和打开的箱子。客户端只重放 `ack` 尚未确认的请求。
+客户端用 `Pause` 暂停或恢复单人世界，用 `ViewDistance` 请求调整视距，服务端用 `ViewDistanceConfirmed` 回复实际视距。采摘和火塘的单次右键操作使用 `Interact`，选择石坯的形状和每一下敲击使用 `Knap`，持续点火和进食使用 `HoldUse`。服务端通过 `FirePit` 同步燃料和架上食物，烧伤的伤害类型为 `Fire`。背包和箱子的操作都使用 `InventoryRequest`，服务端按顺序发送 `InventorySnapshot`，一并返回背包和打开的箱子。客户端只重放 `ack` 尚未确认的请求。
 
 ### 切换游戏模式
 
@@ -398,4 +407,4 @@ cargo run --release -p voxelith-worldgen --example map -- --seed 1 --x -2048 --z
 
 客户端使用双精度世界坐标和浮动渲染原点。方块纹理放大时使用最近邻采样，植物和树叶是双面卡片拼成的立体模型，远处只画一半卡片，水面半透明。天空颜色和地形亮度随时间和降水变化。尚未加入实时阴影、反射、闪电或风。
 
-设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)、[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)、[容器与鼠标操作设计](docs/superpowers/specs/2026-12-21-container-interaction-design.md)、[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)、[地表植被设计](docs/superpowers/specs/2026-12-21-ground-vegetation-design.md)、[群系设计](docs/superpowers/specs/2026-12-21-biomes-design.md)、[多色建材设计](docs/superpowers/specs/2026-12-21-colored-blocks-design.md)、[植被与树木设计](docs/superpowers/specs/2026-12-23-flora-design.md)和[湖泊与含水方块设计](docs/superpowers/specs/2026-12-23-lakes-design.md)。
+设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)、[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)、[容器与鼠标操作设计](docs/superpowers/specs/2026-12-21-container-interaction-design.md)、[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)、[地表植被设计](docs/superpowers/specs/2026-12-21-ground-vegetation-design.md)、[群系设计](docs/superpowers/specs/2026-12-21-biomes-design.md)、[多色建材设计](docs/superpowers/specs/2026-12-21-colored-blocks-design.md)、[植被与树木设计](docs/superpowers/specs/2026-12-23-flora-design.md)、[湖泊与含水方块设计](docs/superpowers/specs/2026-12-23-lakes-design.md)和[打制石器设计](docs/superpowers/specs/2026-12-24-knapping-design.md)。

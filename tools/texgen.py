@@ -876,13 +876,69 @@ ITEM_SPRITES = {
             "==",
         ],
     ),
+    # Knapped stone heads match their 10x10 knapping grids, one big pixel per cell.
+    "stone_axe_head": (
+        3,
+        4,
+        [
+            "  ++",
+            " ++oo",
+            " +ooooos",
+            " +o+oooos",
+            " +oosooss",
+            " +ooososs",
+            " +oss",
+            "  ss",
+        ],
+    ),
+    "stone_pickaxe_head": (
+        3,
+        5,
+        [
+            "    ++",
+            "  ++ooss",
+            " +ooosooo",
+            "+o  os  o+",
+            "+        o",
+        ],
+    ),
+    "stone_shovel_head": (
+        3,
+        4,
+        [
+            "   ++++",
+            "  +o+ooo",
+            " +oo+ooos",
+            " +oo+ooss",
+            " +oo+ooss",
+            "  +oooss",
+            "   ooss",
+            "    os",
+            "    ss",
+        ],
+    ),
+    "stone_knife_blade": (
+        3,
+        3,
+        [
+            "       +",
+            "      +o",
+            "      +o",
+            "     +oo",
+            "     +os",
+            "    +oo",
+            "    +os",
+            "   +os",
+            "   +ss",
+        ],
+    ),
 }
 
 
 def item_icon(name):
     """Outline each sprite after adding a diagonal handle to stone tools."""
     pixels = {}
-    if name.startswith("stone_"):
+    if name in ("stone_pickaxe", "stone_axe", "stone_shovel", "stone_knife"):
         for x in range(2, 12 if name != "stone_knife" else 7):
             pixels[x, 15 - x] = "w"
             pixels[x, 16 - x] = "b"
@@ -2043,6 +2099,65 @@ def glass_frame(name, rng):
     return rows
 
 
+def stone_blank(name, rng):
+    """Generate a light freshly split stone plate for knapping.
+
+    The plate covers pixels 6..25 on both axes, two for each voxel. The engine
+    multiplies the voxels, grey for the shape and orange for the waste, so the
+    texture itself stays bright. Rows 30..31 show on the sides of the plate.
+    """
+    base = (189, 196, 202)
+    field = _soft_field(rng, coarse_amp=11, fine_amp=6)
+    rows = blank_canvas()
+    # Broad shallow conchoidal flake scars catching gentle upper-left light.
+    scars = [
+        (10.0, 10.0, 5.2, 14),
+        (19.5, 11.5, 5.6, -18),
+        (13.5, 19.0, 6.0, -16),
+        (22.0, 21.0, 4.8, 14),
+        (8.0, 22.0, 4.2, -14),
+    ]
+    for y in range(SIZE):
+        for x in range(SIZE):
+            shade = field[y][x] + rng.randint(-4, 4)
+            for cx, cy, rad, amp in scars:
+                dx, dy = x - cx, y - cy
+                d = hypot(dx, dy)
+                if d < rad:
+                    t = d / rad
+                    # Upper-left bevel catches faint light; lower-right holds the hollow.
+                    tilt = -(dx + dy) / (rad * 2.2)
+                    if t > 0.78:
+                        shade += round(abs(amp) * 0.68)
+                    else:
+                        shade += round((amp * 0.78 + tilt * 7.5) * (1.0 - t))
+            col = shift(base, shade)
+            roll = rng.random()
+            if roll < 0.06:
+                col = shift(col, -16)
+            elif roll < 0.10:
+                col = shift(col, 12)
+            paint_pixel(rows, x, y, col)
+
+    # Fine hairline cracks with a faint lit shoulder read as incised split stone.
+    cracks = [
+        [(8, 14), (9, 14), (10, 15), (11, 15), (12, 16), (13, 16)],
+        [(18, 7), (18, 8), (19, 9), (19, 10), (20, 11)],
+        [(17, 21), (18, 21), (19, 22), (20, 22), (21, 23), (22, 23)],
+    ]
+    for path in cracks:
+        for px, py in path:
+            rows[py][px] = (*shift(rows[py][px][:3], -34), OPAQUE)
+            rows[py - 1][px] = (*shift(rows[py - 1][px][:3], 9), OPAQUE)
+
+    # Rows 30..31 wrap the slab sides: faint strata and grounded bottom darkening.
+    for x in range(SIZE):
+        strata = round(sin(x * 0.55) * 4)
+        rows[30][x] = (*shift(base, strata - 2 + rng.randint(-2, 2)), OPAQUE)
+        rows[31][x] = (*shift(base, strata - 12 + rng.randint(-2, 2)), OPAQUE)
+    return rows
+
+
 GENERATORS = {
     # Fire uses its own 16-pixel frames while static tiles retain atlas size.
     "fire_pit": fire_pit,
@@ -2059,6 +2174,7 @@ GENERATORS = {
     "loose_sticks_end": loose_sticks_end,
     "loose_stones": loose_stones,
     "loose_stones_top": loose_stones_top,
+    "stone_blank": stone_blank,
     "granite": rock,
     "andesite": rock,
     "basalt": rock,

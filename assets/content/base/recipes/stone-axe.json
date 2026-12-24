@@ -1,6 +1,5 @@
 {
-  "shape": ["SS", "ST", " T"],
-  "keys": {"S": "stone", "T": "stick"},
-  "output": {"item": "stone-axe", "count": 1},
-  "temporary": true
+  "shape": ["H", "S"],
+  "keys": {"H": "stone-axe-head", "S": "stick"},
+  "output": {"item": "stone-axe", "count": 1}
 }

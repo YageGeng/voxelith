@@ -1,14 +1,14 @@
 use crate::player::Motion;
 use bevy::{math::DVec3, prelude::*};
-use voxelith_core::ChunkPos;
+use voxelith_core::BlockPos;
 
 /// The integer anchor shared by the camera, layer transforms and selection.
 #[derive(Resource, Default)]
 pub struct RenderOrigin(pub IVec3);
 
-/// Retain the exact world position even when the render frame moves.
+/// The exact world position of static geometry, even when the render frame moves.
 #[derive(Component)]
-pub(super) struct ChunkEntity(pub(super) ChunkPos);
+pub(super) struct Anchor(pub(super) BlockPos);
 
 impl RenderOrigin {
     const RECENTER: f64 = 512.;
@@ -22,7 +22,7 @@ impl RenderOrigin {
     pub(super) fn recenter(
         mut origin: ResMut<'_, Self>,
         motion: Res<'_, Motion>,
-        mut layers: Query<'_, '_, (&ChunkEntity, &mut Transform)>,
+        mut anchored: Query<'_, '_, (&Anchor, &mut Transform)>,
     ) {
         let eye = motion.pose.eye();
         if eye.distance_squared(origin.0.as_dvec3())
@@ -31,9 +31,8 @@ impl RenderOrigin {
             return;
         }
         origin.0 = eye.floor().as_ivec3();
-        for (chunk, mut transform) in &mut layers {
-            transform.translation =
-                origin.relative(chunk.0.origin().0.as_dvec3());
+        for (Anchor(pos), mut transform) in &mut anchored {
+            transform.translation = origin.relative(pos.0.as_dvec3());
         }
     }
 }
@@ -42,7 +41,7 @@ impl RenderOrigin {
 mod tests {
     use super::*;
     use crate::{render::MeshQueue, tests::Harness};
-    use voxelith_core::{BlockId, ChunkStorage, LocalIndex};
+    use voxelith_core::{BlockId, ChunkPos, ChunkStorage, LocalIndex};
 
     /// Preserve fractional eye offsets that would disappear in absolute f32 space.
     #[test]
@@ -83,7 +82,8 @@ mod tests {
             IVec3::new(-514, 161, 35)
         );
         for (entity, _) in layers.iter().flatten() {
-            assert_eq!(world.get::<ChunkEntity>(*entity).unwrap().0, pos);
+            let anchor = world.get::<Anchor>(*entity).unwrap();
+            assert_eq!(anchor.0, pos.origin());
             assert_eq!(
                 world.get::<Transform>(*entity).unwrap().translation,
                 Vec3::new(-30., -1., -3.)

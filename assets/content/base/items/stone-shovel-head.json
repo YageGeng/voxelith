@@ -1,0 +1,14 @@
+{
+  "code": "stone-shovel-head",
+  "texture": "item/stone_shovel_head",
+  "model": {"boxes": [
+    {"box": [6, 8, 7, 10, 9, 8], "texture": "item3d/tool_stone_edge"},
+    {"box": [5, 7, 7, 11, 8, 8], "texture": "item3d/tool_stone_edge"},
+    {"box": [4, 4, 7, 5, 7, 8], "texture": "item3d/tool_stone_edge"},
+    {"box": [11, 4, 7, 12, 7, 8], "texture": "item3d/tool_stone_edge"},
+    [5, 3, 7, 11, 7, 9],
+    [6, 2, 7, 10, 3, 9],
+    [7, 0, 7, 9, 2, 9]
+  ]},
+  "textures": {"all": "item3d/tool_stone"}
+}

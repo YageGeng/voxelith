@@ -7,7 +7,7 @@ use bevy::{
     ui_widgets::Scrollbar,
 };
 use voxelith_core::{
-    BlockPos, ClickButton, GameMode, HeldSlot, InventoryAction, SlotRef,
+    BlockPos, ClickButton, GameMode, HeldSlot, InventoryAction, ItemId, SlotRef,
 };
 
 use super::{
@@ -19,6 +19,13 @@ use crate::{
     input::{Action, Fact, Input, Key, Keymap, Modifiers, Signal, Wheel},
     inventory::Actions,
 };
+
+/// How the player leaves the open screen.
+pub(super) enum Ending {
+    Closed,
+    /// With a click on this shape.
+    Chosen(ItemId),
+}
 
 /// Pointer input over the open panel, with the geometry it lands on.
 #[derive(SystemParam)]
@@ -72,8 +79,8 @@ pub(super) struct ScreenInput<'w, 's> {
     shown: Local<'s, usize>,
     mouse: Local<'s, MenuMouse>,
     position: Local<'s, Option<Vec2>>,
-    /// The key that owns the pointer until its release.
-    held: Local<'s, Option<Key>>,
+    /// The key that owns the pointer until its release, and the shape under its press.
+    held: Local<'s, Option<(Key, Option<ItemId>)>>,
     wheel: Local<'s, Wheel>,
     /// Where the wheel turned last, since a part of a notch belongs to one place.
     turned: Local<'s, Option<Pointed>>,
@@ -116,6 +123,7 @@ impl ScreenInput<'_, '_> {
         match hit {
             Some((&Slot::Cell(slot), ..)) => Pointed::Cell(slot),
             Some((&Slot::Creative(item), ..)) => Pointed::Creative(item),
+            Some((&Slot::Shape(item), ..)) => Pointed::Shape(item),
             _ if self.panel.0.contains_point(*self.panel.1, point) => {
                 Pointed::Frame
             },
@@ -133,32 +141,29 @@ impl ScreenInput<'_, '_> {
             )
     }
 
-    /// Replay the frame in arrival order until something closes the screen, which is reported.
-    pub(super) fn replay(&mut self, actions: &mut Actions<'_>) -> bool {
+    /// Replay the frame in arrival order until something ends the screen, which is reported.
+    pub(super) fn replay(
+        &mut self,
+        actions: &mut Actions<'_>,
+    ) -> Option<Ending> {
         let chest = actions.player.viewed();
         if *self.chest != chest {
             // Input aimed at one chest must not reach the next one.
             *self.chest = chest;
             self.reset();
-            return false;
+            return None;
         }
         let input = Res::clone(&self.input);
         for signal in &input.signals {
-            match *signal {
+            let ending = match *signal {
                 Signal::Press(key, modifiers) => {
-                    if self.start(actions, key, modifiers, 1) {
-                        return true;
-                    }
+                    self.start(actions, key, modifiers, 1)
                 },
                 Signal::Wheel {
                     unit,
                     delta,
                     modifiers,
-                } => {
-                    if self.turn(actions, unit, delta, modifiers) {
-                        return true;
-                    }
-                },
+                } => self.turn(actions, unit, delta, modifiers),
                 Signal::Release(key) => self.finish(actions, key),
                 Signal::Moved(position) => {
                     *self.position = Some(position);
@@ -170,12 +175,19 @@ impl ScreenInput<'_, '_> {
                             actions.send(action);
                         }
                     }
+                    None
                 },
-                Signal::Cancel => self.reset(),
+                Signal::Cancel => {
+                    self.reset();
+                    None
+                },
+            };
+            if ending.is_some() {
+                return ending;
             }
         }
         self.show_split(actions);
-        false
+        None
     }
 
     /// Scroll the creative list under the pointer, or resolve whole notches like keys.
@@ -185,10 +197,8 @@ impl ScreenInput<'_, '_> {
         unit: MouseScrollUnit,
         delta: f32,
         modifiers: Modifiers,
-    ) -> bool {
-        let Some(position) = *self.position else {
-            return false;
-        };
+    ) -> Option<Ending> {
+        let position = (*self.position)?;
         let point = position * self.window.scale_factor();
         // Keep one wheel handler for both the grid and its track.
         let over_bar = self.over_scrollbar(position);
@@ -204,56 +214,56 @@ impl ScreenInput<'_, '_> {
             let end = (node.content_size().y - node.size().y).max(0.)
                 * node.inverse_scale_factor();
             scroll.0.y = (scroll.0.y - delta * step).clamp(0., end);
-            return false;
+            return None;
         }
         let pointed = Some(self.pointed(position));
         if std::mem::replace(&mut *self.turned, pointed) != pointed {
             *self.wheel = Wheel::default();
         }
-        self.wheel.turn(unit, delta).is_some_and(|(key, notches)| {
-            self.start(actions, key, modifiers, notches)
-        })
+        let (key, notches) = self.wheel.turn(unit, delta)?;
+        self.start(actions, key, modifiers, notches)
     }
 
-    /// Finish a gesture with the key that began it.
-    fn finish(&mut self, actions: &mut Actions<'_>, key: Key) {
-        if *self.held != Some(key) {
-            return;
+    /// Finish a gesture with the key that began it, which can choose a shape.
+    ///
+    /// Waiting for the release keeps the click out of the world behind the panel.
+    fn finish(
+        &mut self,
+        actions: &mut Actions<'_>,
+        key: Key,
+    ) -> Option<Ending> {
+        let (_, shape) = self.held.take_if(|(held, _)| *held == key)?;
+        let pointed = self.pointed((*self.position)?);
+        if let Some(action) = self.mouse.release(pointed) {
+            actions.send(action);
         }
-        *self.held = None;
-        if let Some(position) = *self.position {
-            let pointed = self.pointed(position);
-            if let Some(action) = self.mouse.release(pointed) {
-                actions.send(action);
-            }
-        }
+        // Only a release in the same place completes the click.
+        shape
+            .filter(|&shape| pointed == Pointed::Shape(shape))
+            .map(Ending::Chosen)
     }
 
     /// Resolve a key against the cell and the stack under the pointer at this very moment.
     ///
-    /// Report whether it closes the screen.
+    /// Report how it ends the screen, if it does.
     fn start(
         &mut self,
         actions: &mut Actions<'_>,
         key: Key,
         modifiers: Modifiers,
         notches: u8,
-    ) -> bool {
+    ) -> Option<Ending> {
         let pointed = self.position.map(|position| self.pointed(position));
         let slot = pointed.and_then(Pointed::cell);
         let mut facts = self.input.facts;
         facts.set(Fact::Slot, slot.is_some());
         facts.set(Fact::Carrying, actions.player.inventory.cursor.is_some());
-        let Some(action) = self.keymap.resolve(key, modifiers, facts) else {
-            return false;
-        };
+        let action = self.keymap.resolve(key, modifiers, facts)?;
         if action == Action::ToggleInventory {
-            return true;
+            return Some(Ending::Closed);
         }
         // Everything else waits until no other key owns the pointer.
-        let Some(pointed) = pointed.filter(|_| self.held.is_none()) else {
-            return false;
-        };
+        let pointed = pointed.filter(|_| self.held.is_none())?;
         let click = match action {
             Action::SlotPrimary => Some((ClickButton::Left, false)),
             Action::SlotSecondary => Some((ClickButton::Right, false)),
@@ -261,12 +271,16 @@ impl ScreenInput<'_, '_> {
             _ => None,
         };
         if let Some((button, quick)) = click {
-            *self.held = Some(key);
+            let shape = match (pointed, button) {
+                (Pointed::Shape(shape), ClickButton::Left) => Some(shape),
+                _ => None,
+            };
+            *self.held = Some((key, shape));
             // A press on this part of the frame belongs to Bevy until release.
             // Starting even an empty spread here would place items on the way out.
             if self.position.is_some_and(|pos| self.over_scrollbar(pos)) {
                 self.mouse.cancel();
-                return false;
+                return None;
             }
             let now = self.time.elapsed();
             let cells = Cells::from(&*actions);
@@ -276,11 +290,11 @@ impl ScreenInput<'_, '_> {
             }
             // A notch has no release of its own.
             if key.is_wheel() {
-                self.finish(actions, key);
+                return self.finish(actions, key);
             }
-            return false;
+            return None;
         }
-        let Some(slot) = slot else { return false };
+        let slot = slot?;
         let steps = i8::try_from(notches).unwrap_or(i8::MAX);
         let request = match action {
             // Number keys keep targeting their specific hotbar slot.
@@ -307,10 +321,10 @@ impl ScreenInput<'_, '_> {
                     steps: -steps,
                 }
             },
-            _ => return false,
+            _ => return None,
         };
         actions.send(request);
-        false
+        None
     }
 
     /// Preview a running split, and only when its cells or the inventory changed.

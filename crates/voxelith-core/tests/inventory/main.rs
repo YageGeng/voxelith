@@ -357,28 +357,30 @@ fn stick_and_slab_accept_any_planks() {
     }
 }
 
-/// Slide the knife into each valid origin and check the axe's handedness.
+/// Slide the knife into each valid origin, and turn neither it nor the bow drill around.
 #[test]
 fn shaped_recipe_translates_but_does_not_mirror() {
     let pack = Pack::load();
     let mut inv = Inventory::default();
-    let s = Some(pack.stack("stone", 1));
+    let blade = Some(pack.stack("stone-knife-blade", 1));
     let t = Some(pack.stack("stick", 1));
     for origin in 0..6 {
         inv.craft.fill(None);
-        inv.craft[origin] = s;
+        inv.craft[origin] = blade;
         inv.craft[origin + 3] = t;
         assert_eq!(
             inv.craft_output(&pack.context()),
             Some(pack.stack("stone-knife", 1))
         );
+        inv.craft.swap(origin, origin + 3);
+        assert_eq!(inv.craft_output(&pack.context()), None);
     }
-    inv.craft = [s, s, None, t, s, None, t, None, None];
+    inv.craft = [None, None, t, None, t, None, t, None, None];
     assert_eq!(inv.craft_output(&pack.context()), None);
-    inv.craft = [s, s, None, s, t, None, None, t, None];
+    inv.craft = [t, None, None, None, t, None, None, None, t];
     assert_eq!(
         inv.craft_output(&pack.context()),
-        Some(pack.stack("stone-axe", 1))
+        Some(pack.stack("bow-drill", 1))
     );
 }
 
@@ -387,9 +389,9 @@ fn shaped_recipe_translates_but_does_not_mirror() {
 fn recipe_rejects_extra_items() {
     let pack = Pack::load();
     let mut inv = Inventory::default();
-    let s = Some(pack.stack("stone", 1));
+    let head = Some(pack.stack("stone-pickaxe-head", 1));
     let t = Some(pack.stack("stick", 1));
-    inv.craft = [s, s, s, None, t, None, None, t, None];
+    inv.craft = [None, head, None, None, t, None, None, None, None];
     assert_eq!(
         inv.craft_output(&pack.context()),
         Some(pack.stack("stone-pickaxe", 1))

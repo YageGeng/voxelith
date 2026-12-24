@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use super::{ContentError, ItemDef, PackLoader};
+use super::{BlockDef, ContentError, ItemDef, PackLoader};
 
 /// Display strings of the game and its installed packs in every language.
 #[derive(Clone, Debug)]
@@ -76,8 +76,22 @@ impl Translations {
     /// Item name in `locale`. Untranslated items show their code.
     pub fn item_name<'a>(&'a self, locale: &str, def: &'a ItemDef) -> &'a str {
         let kind = if def.block.is_some() { "block" } else { "item" };
-        let key = format!("{kind}.{}", def.code.replace(':', "."));
-        self.get(locale, &key).unwrap_or(&def.code)
+        self.name(locale, kind, &def.code)
+    }
+
+    /// Block name in `locale`, also for the blocks that have no item.
+    pub fn block_name<'a>(
+        &'a self,
+        locale: &str,
+        def: &'a BlockDef,
+    ) -> &'a str {
+        self.name(locale, "block", &def.code)
+    }
+
+    /// Derive the key of a definition from its code, which also stands in for a missing text.
+    fn name<'a>(&'a self, locale: &str, kind: &str, code: &'a str) -> &'a str {
+        let key = format!("{kind}.{}", code.replace(':', "."));
+        self.get(locale, &key).unwrap_or(code)
     }
 
     /// Whether `locale` is selectable. A file without a language name only overlays texts.

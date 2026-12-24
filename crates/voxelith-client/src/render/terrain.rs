@@ -1,4 +1,4 @@
-use super::origin::{ChunkEntity, RenderOrigin};
+use super::origin::{Anchor, RenderOrigin};
 use crate::{
     atlas::{AtlasLayout, PackedAtlas},
     avatar::{AvatarSkin, HeldLight},
@@ -28,7 +28,7 @@ use bevy::{
     shape::Aabb3d,
 };
 use typed_builder::TypedBuilder;
-use voxelith_core::{ChunkPos, RenderLayer, TextureRef};
+use voxelith_core::{BlockPos, RenderLayer, TextureRef};
 use voxelith_mesh::{ChunkMeshData, UvRect};
 
 pub type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainLight>;
@@ -307,12 +307,12 @@ impl Terrain {
         }
     }
 
-    /// Place each layer at the same chunk origin with its own alpha mode.
-    pub(super) fn spawn(
+    /// Place static geometry, such as one layer of a chunk, with the alpha mode of its layer.
+    pub(crate) fn spawn(
         &self,
         commands: &mut Commands<'_, '_>,
         origin: &RenderOrigin,
-        pos: ChunkPos,
+        pos: BlockPos,
         layer: RenderLayer,
         mesh: Mesh3d,
     ) -> Entity {
@@ -320,11 +320,9 @@ impl Terrain {
             // No scene geometry may survive a world switch.
             DespawnOnExit(crate::AppState::Session),
             mesh,
-            ChunkEntity(pos),
+            Anchor(pos),
             // A worker may have started before the last origin change.
-            Transform::from_translation(
-                origin.relative(pos.origin().0.as_dvec3()),
-            ),
+            Transform::from_translation(origin.relative(pos.0.as_dvec3())),
         ));
         self.bind(&mut entity, layer, false);
         entity.id()

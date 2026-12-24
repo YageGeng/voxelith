@@ -4,9 +4,12 @@ use bevy::{
     prelude::*,
 };
 use voxelith_climate::{CalendarConfig, GameTime, Season};
+use voxelith_core::{BlockId, ItemId};
+use voxelith_protocol::FirePit;
 
 use crate::{
     ClientContent, ClientInventory, ClientSet, ClientState,
+    blanks::LiveBlank,
     chunks::{ClientChunks, WorldBounds},
     climate::{ClimateView, WeatherSample},
     i18n::{ItemNames, Locale},
@@ -88,24 +91,62 @@ struct DebugText;
 struct SelectionPanel {
     timer: Timer,
     // A slot may change item without a digit or wheel event.
-    last: Option<(u8, voxelith_core::ItemId)>,
+    last: Option<(u8, ItemId)>,
     // Count, spoilage and position do not affect the text.
-    pit: Option<PitLabel>,
+    aimed: Option<AimLabel>,
 }
 
-/// Cache only the inputs that affect the persistent pit label.
+/// Cache only the inputs that affect the persistent label of an aimed pit or blank.
 #[derive(Clone, Copy, PartialEq)]
-enum PitLabel {
-    Cooking { minutes: u16, percent: Option<u8> },
+enum AimLabel {
+    Cooking {
+        minutes: u16,
+        percent: Option<u8>,
+    },
     Cooked,
+    /// A blank that has no shape yet.
+    Blank(BlockId),
+    /// The piece to come, the voxels to strike off, and whether the main hand can do that.
+    Shaping {
+        output: ItemId,
+        waste: u32,
+        hammer: bool,
+    },
 }
 
-impl PitLabel {
-    /// Keep a bare title until the replica arrives and ignore further fuel changes once cooked.
-    fn targeted(aim: &Aim, content: &ClientContent) -> Option<Self> {
-        let Aim::Pit { replica, .. } = aim else {
-            return None;
+impl AimLabel {
+    /// Choose the label of the aimed block, if it has any.
+    fn targeted(
+        aim: &Aim,
+        content: &ClientContent,
+        player: &ClientInventory,
+    ) -> Option<Self> {
+        match *aim {
+            Aim::Pit { replica, .. } => Self::pit(replica, content),
+            Aim::Blank { live, .. } => Some(Self::blank(live, content, player)),
+            _ => None,
+        }
+    }
+
+    /// Count what is left to do, and look for a hammerstone in the main hand.
+    fn blank(
+        LiveBlank { block, work }: LiveBlank,
+        content: &ClientContent,
+        player: &ClientInventory,
+    ) -> Self {
+        let Some(blank) = work else {
+            return Self::Blank(block);
         };
+        let pattern = content.0.patterns.get(block, blank.output);
+        Self::Shaping {
+            output: blank.output,
+            waste: pattern.map_or(0, |p| p.waste(&blank.voxels)),
+            hammer: player.inventory.holds_hammer(&content.0),
+        }
+    }
+
+    /// Keep a bare title until the replica arrives and ignore further fuel changes once cooked.
+    fn pit(replica: Option<FirePit>, content: &ClientContent) -> Option<Self> {
         let percent =
             if let Some((stack, percent)) = replica.and_then(|pit| pit.rack) {
                 if content.0.items.def(stack.item)?.cooks_into.is_none() {
@@ -122,11 +163,34 @@ impl PitLabel {
     }
 
     /// Omit empty sections and replace the details with a single completion notice.
-    fn text(self, locale: &Locale<'_>) -> String {
-        let mut parts = vec![locale.text("block.base.fire-pit").to_owned()];
-        match self {
-            Self::Cooked => parts.push(locale.text("pit.cooked").to_owned()),
+    fn text(self, ItemNames { content, locale }: &ItemNames<'_>) -> String {
+        let text = |key: &str| locale.text(key).to_owned();
+        let parts = match self {
+            Self::Blank(block) => {
+                let def = content.0.blocks.def(block).expect("aimed blank");
+                vec![locale.block(def).to_owned(), text("knapping.choose")]
+            },
+            Self::Shaping {
+                output,
+                waste,
+                hammer,
+            } => {
+                let def = content.0.items.def(output).expect("chosen shape");
+                let count = [("count", waste.to_string())];
+                let mut parts = vec![
+                    locale.item(def).to_owned(),
+                    locale.format("knapping.left", &count),
+                ];
+                if !hammer {
+                    parts.push(text("knapping.hammer"));
+                }
+                parts
+            },
+            Self::Cooked => {
+                vec![text("block.base.fire-pit"), text("pit.cooked")]
+            },
             Self::Cooking { minutes, percent } => {
+                let mut parts = vec![text("block.base.fire-pit")];
                 if minutes > 0 {
                     let hours = format!("{:.1}", f32::from(minutes) / 60.);
                     parts.push(locale.format("pit.fuel", &[("hours", hours)]));
@@ -139,8 +203,9 @@ impl PitLabel {
                         ),
                     );
                 }
+                parts
             },
-        }
+        };
         parts.join(" · ")
     }
 }
@@ -194,7 +259,7 @@ impl SelectionPanel {
     /// Duration in seconds that the block-name label stays visible.
     const VISIBLE_SECONDS: f32 = 2.0;
 
-    /// Let a targeted pit override the slot label without extending its timeout.
+    /// Let an aimed pit or blank override the slot label without extending its timeout.
     fn update(
         time: Res<'_, Time>,
         player: Res<'_, ClientInventory>,
@@ -204,7 +269,7 @@ impl SelectionPanel {
         mut text: Single<'_, '_, &mut Text, With<SelectionText>>,
         mut panel: Single<'_, '_, (&mut Self, &mut Visibility)>,
     ) {
-        let ItemNames { content, locale } = names;
+        let ItemNames { content, locale } = &names;
         let bar = &player.inventory;
         // The transient selection label still follows the active hotbar slot.
         let selected = bar
@@ -217,18 +282,18 @@ impl SelectionPanel {
         } else if !panel.0.timer.is_finished() {
             panel.0.timer.tick(time.delta());
         }
-        let pit = aim
+        let aimed = aim
             .as_deref()
-            .and_then(|aim| PitLabel::targeted(aim, &content));
-        let visible = pit.is_some()
+            .and_then(|aim| AimLabel::targeted(aim, content, &player));
+        let visible = aimed.is_some()
             || (selected.is_some() && !panel.0.timer.is_finished());
-        if pit != panel.0.pit
+        if aimed != panel.0.aimed
             || locale.is_changed()
-            || (pit.is_none() && changed)
+            || (aimed.is_none() && changed)
         {
-            panel.0.pit = pit;
-            if let Some(label) = pit {
-                text.set_if_neq(Text(label.text(&locale)));
+            panel.0.aimed = aimed;
+            if let Some(label) = aimed {
+                text.set_if_neq(Text(label.text(&names)));
             } else if visible
                 && let Some((slot, item)) = selected
                 && let Some(def) = content.0.items.def(item)
@@ -295,7 +360,7 @@ impl Hud {
                     (
                         SelectionPanel {
                             last: None,
-                            pit: None,
+                            aimed: None,
                             timer: Timer::from_seconds(
                                 SelectionPanel::VISIBLE_SECONDS,
                                 TimerMode::Once,
@@ -636,6 +701,56 @@ mod tests {
             *visibility.single(app.world()).unwrap(),
             Visibility::Hidden
         );
+    }
+
+    /// A blank asks for a shape, then counts down and names a missing hammerstone.
+    #[test]
+    fn blank_label_text() {
+        use voxelith_core::{BlockPos, ItemStack, Pattern};
+        let mut app = SelectionPanel::selection_app();
+        app.update();
+        let content = app.world().resource::<ClientContent>().0.clone();
+        let [chosen, struck] =
+            [false, true].map(|struck| LiveBlank::axe(&content, struck));
+        let LiveBlank { block, work } = chosen;
+        let new = LiveBlank { block, work: None };
+        let pattern = content.patterns.get(block, work.unwrap().output);
+        let whole = pattern.unwrap().waste(&Pattern::WHOLE);
+        let stone = content.items.id("base:stone").unwrap();
+        let mut label = app
+            .world_mut()
+            .query_filtered::<&Text, With<SelectionText>>();
+        for (live, hammer, expected) in [
+            (new, false, "石坯 · 右键选择形状".to_owned()),
+            (new, true, "石坯 · 右键选择形状".to_owned()),
+            (chosen, true, format!("石斧头 · 还剩 {whole} 格")),
+            (struck, true, format!("石斧头 · 还剩 {} 格", whole - 1)),
+            (
+                struck,
+                false,
+                format!("石斧头 · 还剩 {} 格 · 主手拿石头来敲", whole - 1),
+            ),
+        ] {
+            let world = app.world_mut();
+            let mut player = world.resource_mut::<ClientInventory>();
+            player.inventory.hotbar[0] = hammer
+                .then(|| ItemStack::fresh(stone, 1, &content))
+                .flatten();
+            // A hammerstone in the other hand does not help.
+            player.inventory.offhand = ItemStack::fresh(stone, 1, &content);
+            world.insert_resource(Aim::Blank {
+                pos: BlockPos(IVec3::ZERO),
+                live,
+            });
+            app.update();
+            assert_eq!(label.single(app.world()).unwrap().0, expected);
+        }
+        let world = app.world_mut();
+        world.resource_mut::<crate::Settings>().language = "en_us".into();
+        app.update();
+        let text = &label.single(app.world()).unwrap().0;
+        assert!(text.starts_with("Stone Axe Head · "), "{text}");
+        assert!(text.contains(&format!("{} left", whole - 1)), "{text}");
     }
 
     /// The label follows real inventory slots, including digit zero.

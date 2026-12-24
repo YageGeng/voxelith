@@ -217,7 +217,7 @@ impl MeshPublisher<'_, '_> {
                 let entity = self.terrain.spawn(
                     &mut self.commands,
                     &self.origin,
-                    pos,
+                    pos.origin(),
                     layer,
                     Mesh3d(handle.clone()),
                 );

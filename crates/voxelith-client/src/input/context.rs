@@ -16,7 +16,7 @@ use crate::{
 pub(crate) enum Fact {
     /// The living player controls the world, with no page or container open.
     World,
-    /// The inventory or a chest is open.
+    /// The inventory, a chest or the shapes of a blank are open.
     Inventory,
     /// A menu page is open, including the pause page.
     Menu,

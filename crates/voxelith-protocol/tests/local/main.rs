@@ -96,7 +96,7 @@ fn client_message_reaches_server() {
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
     // Both endpoints must agree on the ordered inventory snapshot layout.
-    assert_eq!(hello.protocol_version, 15);
+    assert_eq!(hello.protocol_version, 16);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -126,6 +126,16 @@ fn ordered_mining_and_inventory_metadata_round_trip() {
     for click in clicks {
         client.world_mut().write_message(click);
     }
+    // A choice and the strikes after it must not overtake each other.
+    let steps = [
+        KnapAction::Choose(voxelith_core::ItemId(42)),
+        KnapAction::Strike(3, 12),
+        KnapAction::Strike(4, 12),
+    ]
+    .map(|action| Knap { pos, action });
+    for step in steps {
+        client.world_mut().write_message(step);
+    }
     let request = InventoryRequest {
         seq: 42,
         action: InventoryAction::Select(3),
@@ -149,6 +159,14 @@ fn ordered_mining_and_inventory_metadata_round_trip() {
             .map(|event| event.message)
             .collect::<Vec<_>>(),
         clicks
+    );
+    assert_eq!(
+        world
+            .resource_mut::<Messages<FromClient<Knap>>>()
+            .drain()
+            .map(|event| event.message)
+            .collect::<Vec<_>>(),
+        steps
     );
     // Placement must keep its original slot even with a later selection in the same tick.
     assert_eq!(
@@ -523,6 +541,7 @@ fn invalid_wire_values_fail_deserialization() {
         let chunk = ChunkData {
             pos: batch.chunk,
             cells,
+            blanks: BTreeMap::new(),
         };
         let bytes = postcard::to_allocvec(&chunk).unwrap();
         assert_eq!(

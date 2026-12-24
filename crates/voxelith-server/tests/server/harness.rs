@@ -51,6 +51,7 @@ struct TerrainInboxes<'w> {
     unloads: ResMut<'w, Inbox<ChunkUnload>>,
     batches: ResMut<'w, Inbox<BlockBatch>>,
     edits: ResMut<'w, Inbox<BlockChanged>>,
+    blanks: ResMut<'w, Inbox<BlankChanged>>,
 }
 
 impl TerrainInboxes<'_> {
@@ -62,6 +63,7 @@ impl TerrainInboxes<'_> {
             .insert_resource(Inbox::<ChunkUnload>(Vec::new()))
             .insert_resource(Inbox::<BlockBatch>(Vec::new()))
             .insert_resource(Inbox::<BlockChanged>(Vec::new()))
+            .insert_resource(Inbox::<BlankChanged>(Vec::new()))
             .add_systems(Update, Self::sort);
     }
 
@@ -77,6 +79,7 @@ impl TerrainInboxes<'_> {
                 TerrainEvent::Unload(m) => inboxes.unloads.0.push(m),
                 TerrainEvent::Batch(m) => inboxes.batches.0.push(m),
                 TerrainEvent::Edit(m) => inboxes.edits.0.push(m),
+                TerrainEvent::Blank(m) => inboxes.blanks.0.push(m),
             }
         }
     }

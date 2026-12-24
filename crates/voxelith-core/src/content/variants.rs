@@ -9,11 +9,15 @@ use super::{
 };
 
 impl Block {
-    /// Require an array when present, leaving omission to Serde's field default.
-    pub(super) fn deserialize_variants<'de, D: Deserializer<'de>>(
+    /// Require a real value when the field is present, leaving omission to Serde's default.
+    pub(super) fn deserialize_present<'de, T, D>(
         deserializer: D,
-    ) -> Result<Option<Vec<String>>, D::Error> {
-        Vec::deserialize(deserializer).map(Some)
+    ) -> Result<Option<T>, D::Error>
+    where
+        T: Deserialize<'de>,
+        D: Deserializer<'de>,
+    {
+        T::deserialize(deserializer).map(Some)
     }
 }
 

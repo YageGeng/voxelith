@@ -8,7 +8,9 @@ mod vitals;
 mod widgets;
 
 use inventory_screen::SpreadPreview;
-pub(crate) use inventory_screen::{InventoryPlugin, InventoryScreen};
+pub(crate) use inventory_screen::{
+    ChooseShape, InventoryPlugin, InventoryScreen,
+};
 
 use icons::ItemIcons;
 
@@ -104,6 +106,8 @@ impl Plugin for UiPlugin {
 pub(crate) enum Slot {
     Cell(SlotRef),
     Creative(ItemId),
+    /// A finished piece that a blank can turn into.
+    Shape(ItemId),
     Cursor,
 }
 
@@ -150,7 +154,7 @@ impl Slot {
         match self {
             Self::Cell(slot) => player.stack(slot, &content.0),
             // Give food previews a fresh age while keeping tool wear off the palette.
-            Self::Creative(item) => Some(
+            Self::Creative(item) | Self::Shape(item) => Some(
                 ItemStack::builder()
                     .item(item)
                     .count(1)

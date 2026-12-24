@@ -2,7 +2,7 @@
 use std::sync::LazyLock;
 
 use bevy::{ecs::system::SystemParam, prelude::*, ui::UiSystems};
-use voxelith_core::{ItemDef, Translations};
+use voxelith_core::{BlockDef, ItemDef, Translations};
 
 use crate::{ClientContent, Settings};
 
@@ -96,6 +96,11 @@ impl Locale<'_> {
     /// Name an item, falling back to its code.
     pub(crate) fn item<'a>(&'a self, def: &'a ItemDef) -> &'a str {
         self.lang.0.item_name(self.code(), def)
+    }
+
+    /// Name a block, also one without an item.
+    pub(crate) fn block<'a>(&'a self, def: &'a BlockDef) -> &'a str {
+        self.lang.0.block_name(self.code(), def)
     }
 }
 

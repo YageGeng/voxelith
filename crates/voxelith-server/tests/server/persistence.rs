@@ -226,7 +226,7 @@ fn new_world_metadata_records_current_format() {
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 14,
+            "format_version": 15,
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "total_hours": 870.0,
             "rules": {
@@ -444,7 +444,7 @@ fn unknown_block_code_in_save_errors() {
     // Include every empty table so only the block code is invalid.
     let mut bytes = b"\x00\x06x:gone\x00\x00\x00\x00".to_vec();
     bytes.extend_from_slice(&0f64.to_le_bytes());
-    bytes.extend_from_slice(&[0, 0, 0]);
+    bytes.extend_from_slice(&[0, 0, 0, 0]);
     fs::write(&path, &bytes).expect("fixture");
     let save = h.server.world().resource::<WorldSave>();
     assert!(

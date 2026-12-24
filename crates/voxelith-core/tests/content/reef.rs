@@ -30,7 +30,7 @@ impl Fixtures {
     ];
 
     /// Require exactly one guaranteed drop of an item.
-    fn assert_drops(content: &Content, code: &str, item: &str) {
+    pub(super) fn assert_drops(content: &Content, code: &str, item: &str) {
         let Content { blocks, items, .. } = content;
         let block = blocks.id(&format!("base:{code}")).expect(code);
         let item = items.id(&format!("base:{item}")).expect(item);

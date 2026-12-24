@@ -1,0 +1,10 @@
+{
+  "code": "stone-blank",
+  "knapping": true,
+  "no_item": true,
+  "solid": false,
+  "support": "below",
+  "hardness": 0.5,
+  "drops": [{"item": "stone", "count": [1, 1], "chance": 1.0}],
+  "textures": {"all": "block/stone_blank"}
+}

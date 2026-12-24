@@ -254,7 +254,11 @@ impl Harness {
         cells: impl Into<ChunkCells>,
     ) -> TerrainEvent {
         let cells = cells.into();
-        TerrainEvent::Data(ChunkData { pos, cells })
+        TerrainEvent::Data(ChunkData {
+            pos,
+            cells,
+            blanks: default(),
+        })
     }
 
     /// Queue one layer through the same event stream as live terrain.

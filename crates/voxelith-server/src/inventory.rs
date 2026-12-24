@@ -5,8 +5,8 @@ use bevy::{math::DVec3, prelude::*};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockPos, ContainerMenu, GameMode, Inventory, InventoryAction, ItemContext,
-    ItemStack, Outcome,
+    BlockPos, ContainerMenu, Content, GameMode, Inventory, InventoryAction,
+    ItemContext, ItemId, ItemStack, Outcome,
 };
 use voxelith_protocol::{
     ChestView, InventoryRequest, InventorySnapshot, PlayerPose,
@@ -46,6 +46,18 @@ impl PlayerInventory {
     /// Coalesce mutations and rejected predictions into one reply at the end of the tick.
     pub(crate) fn queue_snapshot(&mut self) {
         self.pending = true;
+    }
+
+    /// Hand over one fresh item, or return it when there is no room.
+    pub(crate) fn give(
+        &mut self,
+        item: ItemId,
+        content: &Content,
+    ) -> Option<ItemStack> {
+        let mode = self.mode;
+        let stack = ItemStack::fresh(item, 1, content).expect("known item");
+        self.queue_snapshot();
+        self.inventory.insert(stack, &ItemContext { content, mode })
     }
 
     /// Publish one final state per owner, including unchanged rejection corrections.

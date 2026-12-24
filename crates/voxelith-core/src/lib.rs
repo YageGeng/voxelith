@@ -8,6 +8,8 @@ pub mod coords;
 pub mod fire;
 // Keep predicted actions and authoritative checks on the same implementation.
 pub mod inventory;
+// Share the voxels of a blank between the rules, saves and its mesh.
+pub mod knapping;
 pub mod raycast;
 pub mod shape;
 // Keep survival rules independent of the server's simulation clock.
@@ -25,9 +27,9 @@ pub use content::{
     BlockAttachments, BlockDef, BlockModel, BlockRegistry, BlockSupport,
     BlockTint, Colormap, ColormapId, Content, ContentError, DropEntry,
     FoodCategory, FoodDef, Ingredient, ItemDef, ItemGrip, ItemId, ItemModel,
-    ItemRegistry, ModelCard, Recipe, RecipeBook, RecipeShape, RenderLayer,
-    SeasonTint, TagId, TextureRef, TintSample, ToolDef, ToolKind, Translations,
-    WaterUse,
+    ItemRegistry, ModelCard, PatternBook, Recipe, RecipeBook, RecipeShape,
+    RenderLayer, SeasonTint, TagId, TextureRef, TintSample, ToolDef, ToolKind,
+    Translations, WaterUse,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
@@ -41,6 +43,7 @@ pub use inventory::{
     InventoryAction, ItemContext, ItemStack, MiningTool, Outcome, Reject,
     SavedInventory, SavedStack, SlotRef, UseAction,
 };
+pub use knapping::{Blank, Pattern, VoxelLayer};
 // Export the bounded ray alongside its hit so callers can reuse a query.
 pub use raycast::{Ray, RayHit};
 // Share the same cell geometry with physics and rendering.

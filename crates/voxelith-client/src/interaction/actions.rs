@@ -1,7 +1,9 @@
 //! Sample one-shot strokes and sustained hand actions for the avatar.
 use bevy::{ecs::system::SystemParam, prelude::*};
 use voxelith_core::{InventoryAction, UseAction};
-use voxelith_protocol::{HoldUse, Interact, InventoryRequest, PlaceBlock};
+use voxelith_protocol::{
+    HoldUse, Interact, InventoryRequest, Knap, KnapAction, PlaceBlock,
+};
 
 use super::{MiningProgress, UseProgress};
 use crate::{
@@ -19,6 +21,7 @@ pub(crate) struct HandActions<'w, 's> {
     interacted: MessageReader<'w, 's, Interact>,
     holds: MessageReader<'w, 's, HoldUse>,
     inventory: MessageReader<'w, 's, InventoryRequest>,
+    knaps: MessageReader<'w, 's, Knap>,
 }
 
 /// Each hand keeps its own one-shot clock on the session's avatar.
@@ -26,7 +29,7 @@ pub(crate) struct HandActions<'w, 's> {
 pub(crate) struct Swing([f32; 2]);
 
 impl Swing {
-    const STROKE: f32 = 0.3;
+    pub(super) const STROKE: f32 = 0.3;
 
     /// Restart just the hand that performed the action.
     fn start(&mut self, side: Side) {
@@ -58,6 +61,12 @@ impl HandActions<'_, '_> {
             .chain(ignitions)
         {
             swing.start(slot.into());
+        }
+        // One stroke for each strike, so a steady hold swings without a pause.
+        for step in self.knaps.read() {
+            if matches!(step.action, KnapAction::Strike(..)) {
+                swing.start(Side::Right);
+            }
         }
         // Only a throw from the hovered off-hand cell overrides the normal Q hand.
         for request in self.inventory.read() {
@@ -212,6 +221,30 @@ mod tests {
                     .abs_diff_eq(rest.translation, 0.001),
                 at_rest
             );
+        }
+    }
+
+    /// Each strike is one stroke of the right arm, while a choice needs none.
+    #[test]
+    fn strikes_swing_the_right_hand() {
+        use crate::tests::Harness;
+        use bevy::ecs::system::SystemState;
+        let mut session = Harness::click_scene();
+        let world = session.0.world_mut();
+        let mut state = SystemState::<HandActions<'_, '_>>::new(world);
+        let mut swing = Swing::default();
+        let pos = BlockPos(IVec3::new(12, 4, 5));
+        for (action, expected) in [
+            (KnapAction::Choose(ItemId(1)), [0., 0.]),
+            (KnapAction::Strike(3, 3), [0.5, 0.]),
+            // The next strike of a hold starts over without a pause.
+            (KnapAction::Strike(4, 3), [0.5, 0.]),
+        ] {
+            world.write_message(Knap { pos, action });
+            let mut actions = state.get_mut(world).unwrap();
+            actions.sample(&mut swing, 0.15);
+            let hands = actions.sample(&mut swing, 0.15);
+            assert_eq!(hands.map(|h| h.swing), expected, "{action:?}");
         }
     }
 

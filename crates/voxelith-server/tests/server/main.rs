@@ -20,6 +20,8 @@ mod support;
 mod inventory;
 // Exercise the authoritative drop lifecycle over the local transport.
 mod items;
+// Shape blanks over the same ordered channels as the game.
+mod knapping;
 mod movement;
 mod persistence;
 mod session;

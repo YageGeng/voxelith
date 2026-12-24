@@ -26,9 +26,9 @@ Choose **Singleplayer** to create or open a world. To skip the menu, append `-- 
 | F5 | Cycle through first person, third person from behind, and third person from the front |
 | 1–9, 0 / mouse wheel | Select a hotbar slot (0 selects the tenth) or cycle through the hotbar |
 | X | Swap the selected stack with the off-hand |
-| Left mouse button | Hold to mine |
+| Left mouse button | Hold to mine. With a stone in your main hand, [strike a stone blank](#making-stone-tools) |
 | Right mouse button | Interact or place a block. Hold to eat or ignite a fire pit |
-| Shift + right-click | Skip opening the chest and try the usual hand actions |
+| Shift + right-click | Skip chests and stone blanks and try the usual hand actions |
 | E | Toggle the inventory or close a chest |
 | Esc | Close the current screen, pause, or resume |
 | Q / Ctrl+Q | Drop one item or the whole selected stack while in the world |
@@ -47,11 +47,25 @@ The off-hand slot supports clicking, dragging, double-click collection, and scro
 
 With an empty cursor, Q or Ctrl+Q drops one item or the whole stack from the slot under the pointer. Over the crafting output, either key combination crafts and drops one batch. Food spoils in the off-hand as usual. The off-hand follows the world's death penalty, so its contents drop on death by default.
 
-Right-clicking a ripe blueberry bush or a chest takes priority. Shift + right-click skips opening the chest. The main hand then tries fire pit actions, placement, and eating in that order. If none applies, the equipped off-hand gets the same choices. With an axe in your main hand you can place a torch from your off-hand. With planks selected, a failed placement still uses up that click. Only an empty main hand can take food from the rack.
+Right-clicking a ripe blueberry bush, a chest, or a stone blank takes priority. Shift + right-click skips chests and blanks. The main hand then tries fire pit actions, placement, and eating in that order. If none applies, the equipped off-hand gets the same choices. With an axe in your main hand you can place a torch from your off-hand. With planks selected, a failed placement still uses up that click. Only an empty main hand can take food from the rack.
 
 Hold right-click for 1.5 seconds to eat or 3 seconds to light a fueled fire pit with a bow drill. After a hotbar change, a main-hand action waits for the server to confirm the selection. The off-hand can start immediately. Releasing the initiating button while waiting cancels the request. The progress ring appears on the slot in use. Releasing that button or replacing the item interrupts the action. Other bindings for the same action cannot take over or cancel the hold. Switching hotbar slots interrupts a main-hand action but leaves an off-hand action running. Mining and dropping items with Q in the world use only the main hand. Mining wears down the main-hand tool. Ignition wears down the bow drill in the hand that used it.
 
 **A lit torch in either hand lights your surroundings without using up its burn time.** The brighter hand determines the light level. Two torches do not stack. A spent torch or a torch in your backpack gives no light. Held light is a client-side effect that can pass through walls and leaves chunk lighting unchanged.
+
+## Making stone tools
+
+Stone tools are struck by hand. The first one takes at least two stones and a stick.
+
+1. Hold a stone and right-click flat ground to lay it down as a blank. A panel with the shapes opens at once. Pick the head of an axe, a pickaxe, or a shovel, or the blade of a knife.
+2. Hold another stone in your main hand and left-click the orange cells to strike them off. Keep the button down to strike every 0.3 seconds. The stone in your hand never wears out.
+3. The gray cells stay and cannot be struck off. Whatever loses contact with them falls off in one piece, so the quickest way is once around the outline, 20 to 25 strikes.
+4. When no orange cell is left, the head goes to whoever struck last. It drops on the spot if their inventory is full.
+5. Craft the head above a stick to get the tool.
+
+Aim at a blank to see how many cells are left. Until the first strike, right-click it to choose another shape. You can leave at any time and come back later, even after closing the world, and other players can help. Hold left-click with anything but a stone for half a second to take the blank apart and get the whole stone back. A blank needs a block with a full top face below it and cannot lie in water.
+
+Placing a block on loose stones, sticks, or shells pushes them out as items.
 
 ## Building in creative mode
 
@@ -109,7 +123,11 @@ For non-fluid blocks, `"render": "translucent"` applies a single-sided multiplic
 
 Omit `item_texture` to let the client generate a 3D icon from the block model at startup. Set `item_texture` for a flat icon as in the [torch definition](assets/content/base/blocks/torch.json). Held and dropped blocks always use their block shape.
 
-Standalone items use `texture` for their icon. In `items/*.json`, add `model` and `textures` together using the same syntax as a block's `shape` and `textures`. An item's `model.boxes` must contain at least one box. Hands, drops, and fire pits share this model and fall back to a double-sided sprite when it is absent. Items and blocks default to a `palm` grip. Set `grip` to `handle` for a tool like the [stone axe](assets/content/base/items/stone-axe.json). Its shaft passes through the hand at 3/16 of the model cell height, with the working end pointing along +Y.
+Standalone items use `texture` for their icon. In `items/*.json`, add `model` and `textures` together using the same syntax as a block's `shape` and `textures`. An item's `model.boxes` must contain at least one box. Hands, drops, and fire pits share this model and fall back to a double-sided sprite when it is absent. Items and blocks default to a `palm` grip. Set `grip` to `handle` for a tool like the [stone axe](assets/content/base/items/stone-axe.json). Its shaft passes through the hand at 3/16 of the model cell height, with the working end pointing along +Y. With `places`, a right-click lays down another block while the item keeps its own look, as for the [stone](assets/content/base/items/stone.json).
+
+## Knapping patterns in content packs
+
+Each file in `knapping/*.json` defines a shape to strike out of a blank, like the [axe head](assets/content/base/knapping/stone-axe-head.json). `pattern` has 10 rows of 10 characters: `#` stays, `.` goes, and the first row faces north. The `#` cells must form one piece that shares edges, not just corners. `output` is the finished item, and a blank can have only one pattern for each item. `blank` names a block with `"knapping": true` and `"no_item": true`, such as the [stone blank](assets/content/base/blocks/stone-blank.json). Its shape is fixed and opaque, so it cannot have a `shape` or `render`. Every item with the tag `hammerstone` can strike.
 
 ## Plants and trees in content packs
 
@@ -127,6 +145,6 @@ The [colormap of water](assets/content/base/colormaps/water.json) lists the colo
 
 On Linux, worlds live under `~/.local/share/voxelith/saves/` by default. Use `--data-dir` to change the data directory.
 
-**Only saves in format 14 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, and `death_penalty`. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`.
+**Only saves in format 15 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, and `death_penalty`. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`.
 
-The client and built-in server must both use **protocol v15**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot or the off-hand. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates.
+The client and built-in server must both use **protocol v16**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot or the off-hand. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Knap`.

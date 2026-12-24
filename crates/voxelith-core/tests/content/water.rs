@@ -345,9 +345,10 @@ fn loading_drops_what_water_cannot_hold() {
         restored.cells.inner.keys().copied().collect::<Vec<_>>(),
         [LocalIndex(3)]
     );
-    // An index beyond the code table cannot name any block.
+    // An index beyond the code table cannot name any block. Only the empty table of
+    // blanks follows it.
     let mut broken = bytes;
-    let last = broken.len() - 1;
+    let last = broken.len() - 2;
     broken[last] = 9;
     assert!(matches!(
         Chunk::from_saved_bytes(&broken, &content),

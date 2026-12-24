@@ -20,8 +20,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 15 adds the share of the open sea to the climate of a column.
-pub const PROTOCOL_VERSION: u32 = 15;
+/// Version 16 adds blanks to the terrain stream and the strikes that shape them.
+pub const PROTOCOL_VERSION: u32 = 16;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -43,6 +43,7 @@ impl Plugin for ProtocolPlugin {
             .add_client_message::<PlaceBlock>(Channel::Ordered)
             // Resolve instant actions against authoritative terrain and inventory.
             .add_client_message::<Interact>(Channel::Ordered)
+            .add_client_message::<Knap>(Channel::Ordered)
             // Survival requests and private feedback share the registration order.
             .add_client_message::<Respawn>(Channel::Ordered)
             .add_server_message::<Hurt>(Channel::Ordered)

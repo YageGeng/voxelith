@@ -2,8 +2,7 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockPos, FireState, HeldSlot, ItemContext, ItemId, ItemStack, PitAction,
-    Rack,
+    BlockPos, FireState, HeldSlot, ItemContext, ItemStack, PitAction, Rack,
 };
 use voxelith_protocol::{Interact, PlayerPose};
 
@@ -129,13 +128,18 @@ impl Interactions<'_, '_> {
                 player.inventory.take_held(slot);
             },
             Some(PitAction::LightTorch) => {
-                player.light_torch(
-                    slot,
-                    blocks.torch_item,
-                    &ctx,
-                    pose,
-                    &mut terrain.drops.writer,
-                );
+                // Spend the named input first, then store the torch outside the off-hand.
+                player.inventory.take_held(slot);
+                if let Some(stack) = player.give(blocks.torch_item, ctx.content)
+                {
+                    terrain.drops.writer.write(
+                        DropSpawn::builder()
+                            .pos(pose.position)
+                            .stack(stack)
+                            .velocity(Vec3::ZERO)
+                            .build(),
+                    );
+                }
                 return;
             },
             Some(PitAction::PutRack(stack)) => {
@@ -159,31 +163,6 @@ impl Interactions<'_, '_> {
 }
 
 impl PlayerInventory {
-    /// Spend the named input first, then store the torch outside the off-hand.
-    fn light_torch(
-        &mut self,
-        slot: HeldSlot,
-        item: ItemId,
-        ctx: &ItemContext<'_>,
-        pose: &PlayerPose,
-        drops: &mut MessageWriter<'_, DropSpawn>,
-    ) {
-        // Startup validation guarantees the torch output is registered.
-        let torch = ItemStack::fresh(item, 1, ctx.content)
-            .expect("resolved torch item");
-        self.inventory.take_held(slot);
-        if let Some(overflow) = self.inventory.insert(torch, ctx) {
-            drops.write(
-                DropSpawn::builder()
-                    .pos(pose.position)
-                    .stack(overflow)
-                    .velocity(Vec3::ZERO)
-                    .build(),
-            );
-        }
-        self.queue_snapshot();
-    }
-
     /// Transfer raw units without losing the batch's cooking progress or weighted age.
     fn fill_rack(
         &mut self,
