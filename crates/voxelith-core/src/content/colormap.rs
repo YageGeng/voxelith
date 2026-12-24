@@ -24,8 +24,14 @@ pub struct BlockTint {
 pub struct TintSample {
     pub mean_temperature: f32,
     pub rainfall: f32,
+    /// Without a season, the colors are those of the annual means.
+    #[builder(default)]
     pub season: SeasonTint,
+    #[builder(default = *mean_temperature)]
     pub seasonal_temperature: f32,
+    /// The share of the open sea, which only colors water.
+    #[builder(default)]
+    pub sea: f32,
 }
 
 /// Color and strength at one fraction of the seasonal cycle.
@@ -45,7 +51,8 @@ pub struct SeasonTint {
     pub weight: f32,
 }
 
-/// Linear RGB maps use either seasonal climate corners or annual temperature alone.
+/// Linear RGB maps use either seasonal climate corners or the annual temperature and,
+/// for water, the share of the open sea.
 #[derive(Clone, Debug)]
 pub struct Colormap(MapKind);
 
@@ -58,7 +65,55 @@ enum MapKind {
         season: Vec<SeasonKey>,
         frost: [f32; 3],
     },
-    TemperatureStops(Vec<(f32, [f32; 3])>),
+    Temperature {
+        stops: Stops,
+        // Only water has another color out at sea.
+        sea: Option<Stops>,
+    },
+}
+
+/// Colors at rising temperatures, which stay constant beyond both ends.
+#[derive(Clone, Debug)]
+struct Stops(Vec<(f32, [f32; 3])>);
+
+impl Stops {
+    /// Check the order of the temperatures and name the wrong entry of a field.
+    fn load(
+        field: &str,
+        stops: Vec<(f32, Color)>,
+    ) -> Result<Self, (String, &'static str)> {
+        if stops.len() < 2 {
+            return Err((field.into(), "expected at least two stops"));
+        }
+        let mut previous = f32::NEG_INFINITY;
+        for (index, &(temperature, _)) in stops.iter().enumerate() {
+            if !temperature.is_finite() || temperature <= previous {
+                return Err((
+                    format!("{field}[{index}][0]"),
+                    "expected strictly increasing finite temperatures",
+                ));
+            }
+            previous = temperature;
+        }
+        Ok(Self(
+            stops.into_iter().map(|(t, Color(c))| (t, c)).collect(),
+        ))
+    }
+
+    /// Blend between the two stops around a temperature.
+    fn at(&self, temperature: f32) -> Vec3 {
+        let index = self.0.partition_point(|(t, _)| *t <= temperature);
+        let (before, after) = self.0.split_at(index);
+        match (before.last(), after.first()) {
+            (Some(&(a, left)), Some(&(b, right))) => {
+                Vec3::from(left).lerp(right.into(), (temperature - a) / (b - a))
+            },
+            (end, start) => {
+                let (_, color) = end.or(start).expect("at least two stops");
+                (*color).into()
+            },
+        }
+    }
 }
 
 /// Named corners keep pack authors independent of the runtime array order.
@@ -91,6 +146,8 @@ struct ColormapFile {
     frost: Option<Color>,
     #[serde(default, deserialize_with = "ColormapFile::present")]
     temperature_stops: Option<Vec<(f32, Color)>>,
+    #[serde(default, deserialize_with = "ColormapFile::present")]
+    sea_stops: Option<Vec<(f32, Color)>>,
 }
 
 impl ColormapFile {
@@ -151,27 +208,23 @@ impl Colormap {
                     "cannot combine temperature stops with climate, season or frost",
                 ));
             }
-            if stops.len() < 2 {
-                return Err(invalid(
-                    "temperature_stops",
-                    "expected at least two stops",
-                ));
-            }
-            let mut previous = f32::NEG_INFINITY;
-            let mut linear = Vec::with_capacity(stops.len());
-            for (index, (temperature, Color(color))) in
-                stops.into_iter().enumerate()
-            {
-                if !temperature.is_finite() || temperature <= previous {
-                    return Err(invalid(
-                        &format!("temperature_stops[{index}][0]"),
-                        "expected strictly increasing finite temperatures",
-                    ));
-                }
-                linear.push((temperature, color));
-                previous = temperature;
-            }
-            return Ok(Self(MapKind::TemperatureStops(linear)));
+            let load = |field, stops| {
+                Stops::load(field, stops)
+                    .map_err(|(path, reason)| invalid(&path, reason))
+            };
+            return Ok(Self(MapKind::Temperature {
+                stops: load("temperature_stops", stops)?,
+                sea: data
+                    .sea_stops
+                    .map(|stops| load("sea_stops", stops))
+                    .transpose()?,
+            }));
+        }
+        if data.sea_stops.is_some() {
+            return Err(invalid(
+                "sea_stops",
+                "expected temperature_stops beside them",
+            ));
         }
         let climate = data.climate.ok_or_else(|| {
             invalid("climate", "missing climate or temperature_stops")
@@ -214,7 +267,7 @@ impl Colormap {
     /// Return the share of frost in a sampled color. Annual maps never freeze.
     pub fn frost(&self, sample: TintSample) -> f32 {
         match self.0 {
-            MapKind::TemperatureStops(_) => 0.,
+            MapKind::Temperature { .. } => 0.,
             MapKind::Climate { .. } => {
                 smoothstep(sample.seasonal_temperature / Self::FULL_FROST)
             },
@@ -227,26 +280,18 @@ impl Colormap {
             season,
             mean_temperature,
             rainfall,
+            sea,
             ..
         } = sample;
         // Temperature-only maps bypass season and frost.
         let (climate, frost_color) = match &self.0 {
-            MapKind::TemperatureStops(stops) => {
-                // The loader guarantees at least two stops, including both endpoints.
-                let index =
-                    stops.partition_point(|(t, _)| *t <= mean_temperature);
-                let (before, after) = stops.split_at(index);
-                let Some(&(a, left)) = before.last() else {
-                    return stops
-                        .first()
-                        .expect("validated temperature stops")
-                        .1;
-                };
-                let Some(&(b, right)) = after.first() else {
-                    return left;
-                };
-                return Vec3::from(left)
-                    .lerp(right.into(), (mean_temperature - a) / (b - a))
+            MapKind::Temperature { stops, sea: at_sea } => {
+                let color = stops.at(mean_temperature);
+                return at_sea
+                    .as_ref()
+                    .map_or(color, |stops| {
+                        color.lerp(stops.at(mean_temperature), sea)
+                    })
                     .into();
             },
             MapKind::Climate { climate, frost, .. } => (climate, *frost),

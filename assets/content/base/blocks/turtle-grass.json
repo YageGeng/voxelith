@@ -1,5 +1,5 @@
 {
-  "code": "tape-grass",
+  "code": "turtle-grass",
   "hardness": 0.0,
   "drops": [],
   "no_item": true,
@@ -8,6 +8,6 @@
   "replaceable": true,
   "support": {"below": ["base:sand", "base:mud"]},
   "light_opacity": 0,
-  "shape": {"plant": [2, 0, 2, 14, 16, 14]},
-  "models": ["tape-grass-1", "tape-grass-2", "tape-grass-3"]
+  "shape": {"plant": [1, 0, 1, 15, 10, 15]},
+  "models": ["turtle-grass-1", "turtle-grass-2", "turtle-grass-3"]
 }

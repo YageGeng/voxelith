@@ -1,6 +1,7 @@
 //! Survey the terrain that the bundled pack generates.
-// Lakes are judged by the raw rules of the pack.
-mod lakes;
+mod coast;
+// Water plants are judged by the raw rules of the pack.
+mod waters;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -36,6 +37,23 @@ impl Terrain {
         let config =
             WorldGenConfig::load(root, &registry).expect("bundled terrain");
         Self { registry, config }
+    }
+
+    /// Spread numbered pieces of work over a few threads.
+    fn survey<T: Send>(count: i32, work: impl Fn(i32) -> T + Sync) -> Vec<T> {
+        const WORKERS: i32 = 8;
+        thread::scope(|scope| {
+            let runs: Vec<_> = (0..WORKERS)
+                .map(|worker| {
+                    let own = (worker..count).step_by(WORKERS as usize);
+                    let work = &work;
+                    scope.spawn(move || own.map(work).collect::<Vec<_>>())
+                })
+                .collect();
+            runs.into_iter()
+                .flat_map(|run| run.join().expect("survey worker"))
+                .collect()
+        })
     }
 
     /// Check a real root and plants from the same column in the seed 0..8 survey.
@@ -149,9 +167,9 @@ fn ecosystem_taiga() {
     // Keep the dense stand above and also check a nearby forest edge for both foods.
     Terrain::load().check_ecosystem(
         0,
-        IVec2::new(-200, -303),
+        IVec2::new(-202, -305),
         "base:podzol",
-        ("base:log-spruce", 28, 1),
+        ("base:log-spruce", 28, 27),
         &["base:berry-bush-blueberry", "base:mushroom-bolete"],
     );
 }
@@ -275,7 +293,7 @@ struct PlantSurvey {
 }
 
 impl PlantSurvey {
-    const SIDE: i32 = 6;
+    const SIDE: i32 = 8;
 
     /// Inspect all layers of a contiguous square around the first land spawn.
     fn sample() -> &'static Self {
@@ -604,7 +622,7 @@ fn deterministic_columns() {
         })
         // Seed -123 spawns on land in the first of these columns and has a
         // planted lake in the second. Distant samples can be ocean.
-        .chain([IVec2::X, IVec2::new(-5, 33)])
+        .chain([IVec2::X, IVec2::new(-10, 35)])
         .collect();
     thread::scope(|s| {
         let run = |reverse: bool| {

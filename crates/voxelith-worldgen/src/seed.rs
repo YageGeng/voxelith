@@ -86,6 +86,11 @@ impl WorldSeed {
     pub(crate) const AQUATIC_RANGE: u32 = Self::BED_PATCH + (1 << 16);
     pub(crate) const AQUATIC_PATCH: u32 = Self::AQUATIC_RANGE + (1 << 16);
     pub(crate) const AQUATIC_DRAW: u32 = Self::AQUATIC_PATCH + (1 << 16);
+    /// Place the rocks of the sea and cut them into steps.
+    pub(crate) const SEA_ROCKS: [u32; 2] = [
+        Self::AQUATIC_DRAW + (1 << 16),
+        Self::AQUATIC_DRAW + (1 << 16) + 1,
+    ];
 
     /// Draw a block ID or index in pack order, retaining the last for rounding ties.
     pub(crate) fn weighted_pick<T>(
@@ -191,6 +196,8 @@ impl NoisePatch {
     // A non-integral stride covers 360 wavelengths without locking samples
     // to the same fractional location in every cell of the noise lattice.
     const SAMPLE_STRIDE: f64 = std::f64::consts::SQRT_2;
+    /// One place in a thousand passes this value, which marks the middle of a patch.
+    const PEAK: f64 = 0.5;
 
     /// Give a patch the noise field of one channel.
     pub(crate) fn new(seed: WorldSeed, channel: u32, size: PatchSize) -> Self {
@@ -217,15 +224,35 @@ impl NoisePatch {
         *samples.select_nth_unstable_by(rank, f64::total_cmp).1
     }
 
-    /// Sample the patch at the configured wavelength in world blocks.
+    /// Look up the edge of the patches, which the first caller measures.
+    fn edge(&self) -> f64 {
+        *self.threshold.get_or_init(|| self.calibrated())
+    }
+
+    /// Sample the noise at the configured wavelength in world blocks.
+    fn value(&self, p: IVec2) -> f64 {
+        let q = p.as_dvec2() / self.size.wavelength;
+        self.field.sample(q.x, q.y)
+    }
+
+    /// Tell whether a patch covers this place.
     pub(crate) fn covers(&self, p: IVec2) -> bool {
         // Constant coverage needs neither the noise nor its threshold.
         if self.size.cover <= 0. || self.size.cover >= 1. {
             return self.size.cover >= 1.;
         }
-        let q = p.as_dvec2() / self.size.wavelength;
-        self.field.sample(q.x, q.y)
-            > *self.threshold.get_or_init(|| self.calibrated())
+        self.value(p) > self.edge()
+    }
+
+    /// Tell how far inside a patch this place lies, from zero at its edge to one.
+    pub(crate) fn intensity(&self, p: IVec2) -> f32 {
+        if self.size.cover <= 0. {
+            return 0.;
+        }
+        let edge = self.edge();
+        // The edge of very rare patches lies beyond the usual peak.
+        let span = (Self::PEAK - edge).max(f64::EPSILON);
+        ((self.value(p) - edge) / span).clamp(0., 1.) as f32
     }
 }
 
@@ -294,6 +321,20 @@ mod tests {
         }
     }
 
+    /// A patch rises where it covers the ground and nowhere else, however rare it is.
+    #[test]
+    fn intensity_stays_inside_the_patches() {
+        for cover in [0., 0.0002, 0.35, 0.9] {
+            let size = PatchSize::try_from((20., cover)).unwrap();
+            let patch = NoisePatch::new(WorldSeed(7), 0, size);
+            let places = (-150..150)
+                .flat_map(|z| (-150..150).map(move |x| IVec2::new(x, z) * 5));
+            for p in places {
+                assert_eq!(patch.intensity(p) > 0., patch.covers(p), "{cover}");
+            }
+        }
+    }
+
     /// Every flower and water plant needs channels of its own, including later species.
     #[test]
     fn plant_channels_are_disjoint() {
@@ -329,6 +370,7 @@ mod tests {
             Seed::BOLETE_JITTER,
             Seed::BLUEBERRY_JITTER,
             Seed::SCATTER_JITTER,
+            Seed::SEA_ROCKS,
         ] {
             used.extend(channels);
         }

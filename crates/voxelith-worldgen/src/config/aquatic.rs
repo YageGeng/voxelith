@@ -1,4 +1,4 @@
-//! Plants of lakes and their shores, listed per fluid in the order of priority.
+//! Plants of the sea, lakes and shores, listed per fluid in the order of priority.
 use std::ops::RangeInclusive;
 
 use serde::Deserialize;

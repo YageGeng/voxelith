@@ -278,15 +278,27 @@ impl Harness {
         }
     }
 
+    /// Give all cells of a column the same climate, in the units of the wire.
+    pub(crate) fn climate_of(
+        column: IVec2,
+        temperature: i8,
+        rainfall: u8,
+        sea: u8,
+    ) -> ColumnClimate {
+        ColumnClimate::builder()
+            .column(column)
+            .temperature(Box::new([temperature; COLUMN_CELLS]))
+            .rainfall(Box::new([rainfall; COLUMN_CELLS]))
+            .sea(Box::new([sea; COLUMN_CELLS]))
+            .build()
+    }
+
     /// A warm, dry cell gives the fixture map a pure green climate color.
     pub(crate) fn send_climate(&mut self, column: IVec2) {
-        self.0.world_mut().write_message(TerrainEvent::Climate(
-            ColumnClimate {
-                column,
-                temperature: Box::new([70; COLUMN_CELLS]),
-                rainfall: Box::new([0; COLUMN_CELLS]),
-            },
-        ));
+        let climate = Self::climate_of(column, 70, 0, 0);
+        self.0
+            .world_mut()
+            .write_message(TerrainEvent::Climate(climate));
     }
 
     /// Stream one exposed block away from all chunk seams.

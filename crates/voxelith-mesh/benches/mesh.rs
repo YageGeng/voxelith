@@ -76,7 +76,7 @@ fn main() {
     // Pin a seed-0 meadow with both halves of tall plants in the same layer.
     let grassland = ChunkPos(IVec3::new(68, 5, 4));
     // This seed-0 lake is ten blocks deep, so most of its water touches only water.
-    let lake = ChunkPos(IVec3::new(341, 4, -22));
+    let lake = ChunkPos(IVec3::new(-690, 4, -575));
     let snow = registry.id("base:snow-layer-3").expect("thin snow");
     // Atlas placement is independent of the measured vertex work.
     let tile = UvRect {

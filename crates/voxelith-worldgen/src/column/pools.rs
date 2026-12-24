@@ -305,7 +305,6 @@ mod tests {
             .temperature(8.)
             .rainfall(0.7)
             .forest(0.)
-            .oceanicity(0.)
             .build();
         let pass = ColumnPass::new(&world, IVec2::ZERO);
         // The replacement cache entry has a different height to expose a second fetch.
@@ -335,7 +334,6 @@ mod tests {
             .temperature(8.)
             .rainfall(0.7)
             .forest(0.)
-            .oceanicity(0.)
             .build();
         for column in [IVec2::NEG_X, IVec2::ZERO] {
             world.cached_column(column, || {

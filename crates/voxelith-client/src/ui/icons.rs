@@ -247,8 +247,6 @@ mod tests {
                     TintSample::builder()
                         .mean_temperature(7.5)
                         .rainfall(0.5)
-                        .season(default())
-                        .seasonal_temperature(7.5)
                         .build(),
                 ),
             );

@@ -8,8 +8,8 @@ use typed_builder::TypedBuilder;
 
 use super::{
     BlockDef, BlockModel, BlockOverlay, BlockRegistry, BlockSupport, BlockTint,
-    ContentError, ContentLoader, DropEntry, ItemGrip, ItemModel, ItemRegistry,
-    PackLoader, RenderLayer, ToolKind, WaterUse,
+    ColormapId, ContentError, ContentLoader, DropEntry, ItemGrip, ItemModel,
+    ItemRegistry, PackLoader, RenderLayer, ToolKind, WaterUse,
     items::DropFile,
     model::{ModelFile, Textures},
 };
@@ -77,6 +77,8 @@ pub(super) struct Block {
     #[serde(default)]
     tips: Vec<String>,
     tint: Option<Tint>,
+    // The colormap of the haze below the surface of a fluid.
+    fog: Option<String>,
 }
 
 /// The pack may specify a direction or a set of fully qualified block codes.
@@ -414,23 +416,30 @@ impl BlockFile<'_> {
         }
     }
 
-    /// Resolve local or cross-pack tint names once before meshing.
-    fn tint(&self, tint: Tint) -> Result<BlockTint, ContentError> {
-        let code = if tint.colormap.contains(':') {
-            tint.colormap
+    /// Resolve a local or cross-pack colormap name of one field.
+    fn colormap(
+        &self,
+        field: &str,
+        name: String,
+    ) -> Result<ColormapId, ContentError> {
+        let code = if name.contains(':') {
+            name
         } else {
-            format!("{}:{}", self.pack.id, tint.colormap)
+            format!("{}:{name}", self.pack.id)
         };
-        let colormap =
-            *self.loader.colormap_ids.get(&code).ok_or_else(|| {
-                ContentError::Invalid {
-                    file: self.file.to_owned(),
-                    path: "tint.colormap".into(),
-                    reason: format!("unknown colormap {code}"),
-                }
-            })?;
+        self.loader.colormap_ids.get(&code).copied().ok_or_else(|| {
+            ContentError::invalid(
+                self.file,
+                field,
+                format!("unknown colormap {code}"),
+            )
+        })
+    }
+
+    /// Resolve a tint once before meshing.
+    fn tint(&self, tint: Tint) -> Result<BlockTint, ContentError> {
         Ok(BlockTint {
-            colormap,
+            colormap: self.colormap("tint.colormap", tint.colormap)?,
             faces: tint.faces.map_or([true; 6], FaceSelector::mask),
         })
     }
@@ -554,6 +563,18 @@ impl BlockFile<'_> {
         let tint = block.tint.take().map(|t| self.tint(t)).transpose()?;
         let overlay =
             block.overlay.take().map(|o| self.overlay(o)).transpose()?;
+        if block.fog.is_some() && !block.fluid {
+            return Err(ContentError::invalid(
+                self.file,
+                "fog",
+                "only a fluid can surround the eyes",
+            ));
+        }
+        let fog = block
+            .fog
+            .take()
+            .map(|name| self.colormap("fog", name))
+            .transpose()?;
         // Share face fallback, strip validation and box overrides with item models.
         let ItemModel {
             shape,
@@ -640,6 +661,7 @@ impl BlockFile<'_> {
             .models(models)
             .tips(tips)
             .tint(tint)
+            .fog(fog)
             .build();
         // A full block leaves no room for water, plants hang only in the air, and
         // light does not see what stands in the water.

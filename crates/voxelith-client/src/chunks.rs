@@ -7,7 +7,7 @@ use bevy::{
 use bevy_replicon::prelude::ClientState as ConnectionState;
 use voxelith_core::{
     Aabb, BlockId, BlockPos, CELL_COUNT, CellState, ChunkCells, ChunkPos,
-    LocalIndex, ShapeBox,
+    Colormap, LocalIndex, ShapeBox,
 };
 use voxelith_protocol::{
     ChunkData, TerrainEvent, ViewDistance, ViewDistanceConfirmed,
@@ -127,6 +127,13 @@ pub struct TerrainQuery<'w> {
 }
 
 impl TerrainQuery<'_> {
+    /// Find the colors of the haze inside a fluid. Air and blocks have none.
+    pub(crate) fn fog(&self, pos: BlockPos) -> Option<&Colormap> {
+        let blocks = &self.content.0.blocks;
+        let id = blocks.def(self.cell(pos)?.block)?.fog?;
+        blocks.colormaps().get(usize::from(id.0))
+    }
+
     /// Read a block together with whatever stands inside it.
     fn cell(&self, pos: BlockPos) -> Option<CellState> {
         Some(self.chunks.snapshot(pos.chunk())?.cell(pos.local()))
@@ -830,18 +837,13 @@ mod tests {
     /// A client that is several server ticks behind must still end in the same state.
     #[test]
     fn late_events_apply_in_server_order() {
-        use voxelith_protocol::{ChunkUnload, ColumnClimate};
+        use voxelith_protocol::ChunkUnload;
         let Harness(mut app, _peer) = Harness::new();
         app.update();
         let column = IVec2::new(1, 0);
         let cell = ChunkPos(IVec3::new(1, 0, 0)).origin();
-        let grid = || {
-            TerrainEvent::Climate(ColumnClimate {
-                column,
-                temperature: Box::new([0; voxelith_core::COLUMN_CELLS]),
-                rainfall: Box::new([0; voxelith_core::COLUMN_CELLS]),
-            })
-        };
+        let grid =
+            || TerrainEvent::Climate(Harness::climate_of(column, 0, 0, 0));
         let data = |block| {
             ChunkPos::column_layers(column).map(move |pos| {
                 Harness::layer(pos, ChunkStorage::Uniform(block))

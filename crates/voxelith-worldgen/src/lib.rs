@@ -1,6 +1,6 @@
 //! Deterministic terrain generation independent of the rendering engine.
 
-// Lakes take their plants before the land around them.
+// Waters take their plants before the land around them.
 mod aquatic;
 mod cache;
 mod climate;
@@ -25,7 +25,8 @@ use cache::LruCache;
 use column::{ColumnPass, ColumnSites, ColumnTerrain, PoolFields};
 use config::{
     BlockLayers, GenDirection, Growth, LakeBed, Landform, LayerBlock,
-    LayerGate, RockGroup, RockStrata, Stratum, TreeSpecies, Trees, Vegetation,
+    LayerGate, RockGroup, RockStrata, SeaBed, Stratum, TreeSpecies, Trees,
+    Vegetation,
 };
 pub use config::{WorldGenConfig, WorldGenError};
 // Both surface extraction and server edits use the negotiated environment IDs.
@@ -72,6 +73,7 @@ struct ColumnRules {
     pools: Option<PoolFields>,
     layers: BlockLayers,
     lakebed: LakeBed<NoisePatch>,
+    seabed: SeaBed<NoisePatch>,
     trees: Trees,
     // Each plant retains its fields and calibrated thresholds for every column.
     vegetation: Vegetation<FlowerPatch, AquaticPatch>,
@@ -104,6 +106,7 @@ impl Generator {
             .landforms(config.landforms)
             .layers(config.layers)
             .lakebed(config.lakebed.seeded(seed))
+            .seabed(config.seabed.seeded(seed))
             .trees(config.trees)
             .vegetation(config.vegetation.seeded(seed))
             .build();
@@ -130,7 +133,7 @@ impl Generator {
         self.rules.seed.hash(0, 0, 0, WorldSeed::CLIMATE)
     }
 
-    /// Sample both annual fields with a single region cache lookup per column.
+    /// Sample all annual fields with a single region cache lookup per column.
     pub fn column_climate(&self, column: IVec2) -> ClimateGrid {
         // Aligned columns fit in one region, including at negative boundaries.
         let origin = column * CHUNK_SIZE;
@@ -138,11 +141,13 @@ impl Generator {
         let mut data = ClimateGrid {
             temperature: Box::new([0.; COLUMN_CELLS]),
             rainfall: Box::new([0.; COLUMN_CELLS]),
+            sea: Box::new([0.; COLUMN_CELLS]),
         };
-        for (i, (temperature, rainfall)) in data
+        for (i, ((temperature, rainfall), sea)) in data
             .temperature
             .iter_mut()
             .zip(data.rainfall.iter_mut())
+            .zip(data.sea.iter_mut())
             .enumerate()
         {
             let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
@@ -150,6 +155,7 @@ impl Generator {
                 .climate(origin.x + i32::from(x), origin.y + i32::from(z));
             *temperature = cell.temperature;
             *rainfall = cell.rainfall;
+            *sea = cell.oceanicity();
         }
         data
     }
@@ -344,18 +350,18 @@ mod tests {
             (0, 1.0),
             (100, 1.0),
             (101, 0.0),
-            (178, 0.0),
-            (179, 0.5),
-            (180, 1.0),
-            (181, 0.5),
-            (182, 0.0),
+            (160, 0.0),
+            (161, 0.5),
+            (162, 1.0),
+            (163, 0.5),
+            (164, 0.0),
             (384, 0.0),
         ]
         .map(|(y, k)| (y as f32 / WORLD_HEIGHT as f32, k))
         .to_vec();
         for (cover, shift, water) in [
             (1.0, 0, config.layers.fresh_water),
-            (0.0, 64, config.layers.salt_water),
+            (0.0, 62, config.layers.salt_water),
         ] {
             config.land_cover = cover;
             let world = Generator::new(
@@ -365,7 +371,7 @@ mod tests {
             );
             let col = Column(world.generate_column(IVec2::ZERO));
             for x in 0..32 {
-                let top = 180 - shift;
+                let top = 162 - shift;
                 assert_eq!(world.surface_height(x.into(), 0), top);
                 assert_eq!(col.at(x, 101 - shift, 0), water);
                 for y in [top - 1, top + 1] {

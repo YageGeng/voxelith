@@ -1,0 +1,11 @@
+{
+  "textures": {"a": "plant/giant_kelp_tip_a", "b": "plant/giant_kelp_tip_b", "c": "plant/giant_kelp_tip_c", "d": "plant/giant_kelp_tip_d", "can": "plant/giant_kelp_canopy"},
+  "cards": [
+    {"texture": "b", "from": [6.3, 0, 4.2], "to": [18.3, 11.5, 4.2], "uv": [5, 9, 29, 32], "pivot": [11.8, 0, 4.2], "rotate": [0, 42, 0], "shade": [0.92, 0.978]},
+    {"texture": "c", "from": [5.8, 0, 4.2], "to": [17.8, 13, 4.2], "uv": [4, 6, 28, 32], "pivot": [11.8, 0, 4.2], "rotate": [0, 132, 0], "shade": [0.92, 0.985]},
+    {"texture": "d", "from": [-2.2, 0, 12], "to": [8.8, 10, 12], "uv": [4, 12, 26, 32], "pivot": [3.8, 0, 12], "rotate": [0, 136, 0], "shade": [0.92, 0.97]},
+    {"texture": "a", "from": [-2.2, 0, 12], "to": [10.3, 14.5, 12], "uv": [4, 3, 29, 32], "pivot": [3.8, 0, 12], "rotate": [0, 226, 0], "shade": [0.92, 0.992]},
+    {"texture": "can", "from": [6.925, 3.775, 4.2], "to": [16.269, 11.275, 4.2], "uv": [4, 3, 27, 23], "pivot": [11.8, 12.4, 4.2], "rotate": [34, 80, 8], "shade": [0.914, 0.989]},
+    {"texture": "can", "from": [-1.075, 1.975, 12], "to": [8.269, 9.475, 12], "uv": [4, 3, 27, 23], "pivot": [3.8, 10.6, 12], "rotate": [42, 258, -8], "shade": [0.914, 0.989]}
+  ]
+}

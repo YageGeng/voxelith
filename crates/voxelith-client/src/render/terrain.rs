@@ -57,7 +57,7 @@ pub struct TerrainLight {
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 pub struct TerrainKey {
     pub(crate) projection: TerrainProjection,
-    // Plants sway, and water hides its bed at a flat angle.
+    // Plants sway, and water hides what lies deep below it.
     layer: RenderLayer,
 }
 
@@ -86,6 +86,11 @@ impl From<&TerrainLight> for TerrainKey {
 }
 
 impl MaterialExtension for TerrainLight {
+    /// Water reads the depth of the main pass, so nothing has to be drawn before it.
+    fn enable_prepass() -> bool {
+        false
+    }
+
     /// Decode packed tint before StandardMaterial interpolates the vertex color.
     fn vertex_shader() -> ShaderRef {
         Self::fragment_shader()
@@ -774,6 +779,27 @@ mod tests {
         for layer in RenderLayer::ALL {
             let extension = &materials.get(handle(layer)).unwrap().extension;
             assert_eq!(extension.bind_group_data().layer, layer);
+        }
+    }
+
+    /// Only the surface of water reads the depth behind it, and only plants sway.
+    #[test]
+    fn shaders_know_water_and_plants() {
+        let layout = Terrain::mesh(default())
+            .get_mesh_vertex_buffer_layout(&mut default());
+        for layer in RenderLayer::ALL {
+            let mut descriptor = RenderPipelineDescriptor {
+                fragment: Some(default()),
+                ..default()
+            };
+            let key = TerrainKey { layer, ..default() };
+            Terrain::configure_pipeline(&mut descriptor, &layout, key).unwrap();
+            let vertex = descriptor.vertex.shader_defs;
+            let fragment = descriptor.fragment.unwrap().shader_defs;
+            let [water, plants] =
+                [RenderLayer::Fluid, RenderLayer::Foliage].map(|l| l == layer);
+            assert_eq!(fragment.contains(&"WATER".into()), water, "{layer:?}");
+            assert_eq!(vertex.contains(&"SWAYS".into()), plants, "{layer:?}");
         }
     }
 

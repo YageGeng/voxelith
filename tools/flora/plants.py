@@ -16,6 +16,7 @@ from pack import (
     make_card,
     new_canvas,
     px,
+    ring_place,
     save_tex,
     upright,
     write_model,
@@ -904,16 +905,15 @@ def scatter(
     start = rng.random() * 360.0
     pixels = pixels or min(32, round(width * 2))
     for i in range(n):
-        angle = math.radians(start + 360.0 * i / n + rng.uniform(-22, 22))
-        radius = rng.uniform(*ring)
+        x, z, _ = ring_place(rng, start + 360.0 * i / n, 22, ring)
         left = rng.randrange(0, max(1, 32 - pixels + 1))
         yaw = rng.uniform(0, 180)
         tilt = rng.uniform(-lean, lean)
         cards.append(
             upright(
                 texture,
-                8.0 + math.cos(angle) * radius,
-                8.0 + math.sin(angle) * radius,
+                x,
+                z,
                 width,
                 height * rng.uniform(0.86, 1.12),
                 (left, 0, min(32, left + pixels), 32),

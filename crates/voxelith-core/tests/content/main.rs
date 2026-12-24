@@ -42,7 +42,7 @@ impl Fixtures {
     const GRASS: Option<&'static str> = Some("base:soil-medium-grass");
 
     /// All biome plants lack items. Green ones share the climate colours of a block.
-    const BIOME_PLANTS: [(&'static str, Option<&'static str>); 25] = [
+    const BIOME_PLANTS: [(&'static str, Option<&'static str>); 32] = [
         ("base:shrub-dwarf", Self::GRASS),
         ("base:cottongrass", Self::GRASS),
         ("base:lichen", None),
@@ -60,7 +60,7 @@ impl Fixtures {
         ("base:cattail-upper", None),
         ("base:cactus", None),
         ("base:lily-pad", Self::GRASS),
-        // Plants of the lakes keep their painted colors all year.
+        // Plants in and on the water keep their painted colors all year.
         ("base:water-crowfoot", None),
         ("base:papyrus-lower", None),
         ("base:papyrus-upper", None),
@@ -69,6 +69,22 @@ impl Fixtures {
         ("base:hornwort", None),
         ("base:tape-grass", None),
         ("base:stonewort", None),
+        ("base:eelgrass", None),
+        ("base:turtle-grass", None),
+        ("base:giant-kelp", None),
+        ("base:sargassum", None),
+        ("base:sugar-kelp", None),
+        ("base:bladderwrack", None),
+        ("base:red-algae", None),
+    ];
+
+    /// Seaweed holds on to rock and gravel instead of rooting in a soft bed.
+    const SEAWEED: [&'static str; 5] = [
+        "base:giant-kelp",
+        "base:sargassum",
+        "base:sugar-kelp",
+        "base:bladderwrack",
+        "base:red-algae",
     ];
 
     /// Expected display names in palette order, independent of the pack templates.
@@ -136,17 +152,27 @@ impl Fixtures {
                     id("base:lake-ice"),
                 ]))
             },
-            "base:tape-grass" => BlockSupport::BelowAny(Box::new([
-                id("base:sand"),
-                id("base:mud"),
-            ])),
-            _ if plant.water == WaterUse::Needs => {
-                let mut beds = vec![
-                    id("base:gravel"),
+            "base:tape-grass" | "base:eelgrass" | "base:turtle-grass" => {
+                BlockSupport::BelowAny(Box::new([
                     id("base:sand"),
                     id("base:mud"),
-                    id("base:peat"),
-                ];
+                ]))
+            },
+            _ if plant.water == WaterUse::Needs => {
+                let beds: &[_] = if Self::SEAWEED.contains(&code) {
+                    &[
+                        "base:gravel",
+                        "base:andesite",
+                        "base:basalt",
+                        "base:granite",
+                        "base:limestone",
+                        "base:sandstone",
+                        "base:slate",
+                    ]
+                } else {
+                    &["base:gravel", "base:sand", "base:mud", "base:peat"]
+                };
+                let mut beds: Vec<_> = beds.iter().map(|bed| id(bed)).collect();
                 // A stem also grows on itself.
                 beds.extend((!plant.tips.is_empty()).then(|| id(code)));
                 BlockSupport::BelowAny(beds.into())
@@ -157,10 +183,11 @@ impl Fixtures {
         };
         assert_eq!(plant.support, Some(support), "{code}");
         let (water, tips) = match code {
-            "base:hornwort" | "base:milfoil" | "base:pondweed" => {
-                (WaterUse::Needs, 3)
-            },
-            "base:stonewort" | "base:tape-grass" => (WaterUse::Needs, 0),
+            "base:hornwort" | "base:milfoil" | "base:pondweed"
+            | "base:giant-kelp" | "base:sargassum" => (WaterUse::Needs, 3),
+            "base:stonewort" | "base:tape-grass" | "base:eelgrass"
+            | "base:turtle-grass" => (WaterUse::Needs, 0),
+            _ if Self::SEAWEED.contains(&code) => (WaterUse::Needs, 0),
             "base:reed-lower" | "base:cattail-lower" | "base:papyrus-lower" => {
                 (WaterUse::Holds, 0)
             },
@@ -433,7 +460,7 @@ fn worldgen_only_pack_loads_but_metadata_alone_fails() {
 fn loads_base_pack() {
     let reg = Fixtures::base();
     // Variants join the existing sorted IDs, with air still reserved at zero.
-    assert_eq!(reg.len(), 185);
+    assert_eq!(reg.len(), 192);
     assert_eq!(
         reg.codes(),
         Fixtures::with_colours(&[
@@ -442,6 +469,7 @@ fn loads_base_pack() {
             "base:basalt",
             "base:berry-bush-blueberry",
             "base:berry-bush-blueberry-ripe",
+            "base:bladderwrack",
             "base:branch-acacia",
             "base:branch-birch",
             "base:branch-jungle",
@@ -459,6 +487,7 @@ fn loads_base_pack() {
             "base:cobblestone",
             "base:cottongrass",
             "base:dead-bush",
+            "base:eelgrass",
             "base:fern",
             "base:fern-large-lower",
             "base:fern-large-upper",
@@ -472,6 +501,7 @@ fn loads_base_pack() {
             "base:flower-lupine-upper",
             "base:flower-orchid",
             "base:flower-poppy",
+            "base:giant-kelp",
             "base:glass",
             "base:granite",
             "base:grass-double-lower",
@@ -523,11 +553,13 @@ fn loads_base_pack() {
             "base:podzol",
             "base:pondweed",
             "base:reed-lower",
+            "base:red-algae",
             "base:reed-upper",
             "base:sagebrush",
             "base:sand",
             "base:sand-red",
             "base:sandstone",
+            "base:sargassum",
             "base:shrub-dwarf",
             "base:slab-cobblestone",
             "base:slab-planks",
@@ -549,10 +581,12 @@ fn loads_base_pack() {
             "base:soil-medium-grass",
             "base:soil-tundra",
             "base:stonewort",
+            "base:sugar-kelp",
             "base:tape-grass",
             "base:terracotta",
             "base:torch",
             "base:torch-out",
+            "base:turtle-grass",
             "base:vine",
             "base:water-crowfoot",
             "base:water-fresh",
@@ -591,8 +625,8 @@ fn loads_base_pack() {
             .path()
             .ends_with("soil_medium.png")
     );
-    // Each of the eight woods has its own map alongside grass and water.
-    assert_eq!(reg.colormaps().len(), 10);
+    // Each of the eight woods has its own map beside grass, water and its haze.
+    assert_eq!(reg.colormaps().len(), 11);
     let leaves = reg.def(reg.id("base:leaves-oak").unwrap()).unwrap();
     assert!(leaves.tint.is_some());
     let tint = grass.tint.expect("grass tint");
@@ -2166,6 +2200,18 @@ fn temperature_stops_colormap() {
         sample.seasonal_temperature = 25.;
         assert_eq!(map.sample_with(sample), winter);
     }
+    // Out at sea the second list takes over, and half way both have their share.
+    let [lake, coast, ocean] = [0., 0.5, 1.].map(|sea| {
+        let sample = TintSample::builder()
+            .mean_temperature(-10.)
+            .rainfall(0.)
+            .sea(sea)
+            .build();
+        glam::Vec3::from(map.sample_with(sample))
+    });
+    assert!(lake.abs_diff_eq(linear([0x3f, 0x62, 0x6a]), 1e-6));
+    assert!(ocean.abs_diff_eq(linear([0x35, 0x56, 0x6e]), 1e-6));
+    assert!(coast.abs_diff_eq((lake + ocean) * 0.5, 1e-6));
 }
 
 /// Reject incomplete or unordered interpolation intervals at the source file.
@@ -2174,13 +2220,64 @@ fn temperature_stops_validation() {
     let dir = Fixtures::pack();
     let maps = dir.path().join("test/colormaps");
     std::fs::create_dir(&maps).unwrap();
+    let load = |json: serde_json::Value| {
+        std::fs::write(maps.join("bad.json"), json.to_string()).unwrap();
+        Content::load(dir.path()).map_err(|error| error.to_string())
+    };
+    let good = [(5, "#112233"), (12, "#112233")];
     for temps in [vec![12, 5], vec![12, 12], vec![12], vec![]] {
         let stops: Vec<_> = temps.iter().map(|t| (t, "#112233")).collect();
-        let json = serde_json::json!({"temperature_stops": stops});
-        std::fs::write(maps.join("bad.json"), json.to_string()).unwrap();
+        for (field, json) in [
+            (
+                "temperature_stops",
+                serde_json::json!({"temperature_stops": stops}),
+            ),
+            (
+                "sea_stops",
+                serde_json::json!({
+                    "temperature_stops": good, "sea_stops": stops
+                }),
+            ),
+        ] {
+            let error = load(json).unwrap_err();
+            assert!(
+                error.contains("bad.json") && error.contains(field),
+                "{error}"
+            );
+        }
+    }
+    let error = load(serde_json::json!({"sea_stops": good})).unwrap_err();
+    assert!(error.contains("sea_stops"), "{error}");
+    let both = serde_json::json!({
+        "temperature_stops": good, "sea_stops": good
+    });
+    load(both).unwrap();
+}
+
+/// Only a fluid names a haze, and only one that exists.
+#[test]
+fn fog_belongs_to_fluids() {
+    let base = Fixtures::base();
+    let [fresh, salt, sand] =
+        ["base:water-fresh", "base:water-salt", "base:sand"]
+            .map(|code| base.def(base.id(code).unwrap()).unwrap().fog);
+    assert!(fresh.is_some() && fresh == salt && sand.is_none());
+    let dir = Fixtures::crafting();
+    let file = dir.path().join("test/blocks/rock.json");
+    for (fluid, name, reason) in [
+        (false, "base:water-fog", "only a fluid"),
+        (true, "missing", "unknown colormap test:missing"),
+    ] {
+        let block = serde_json::json!({
+            "code": "rock", "solid": false, "fluid": fluid, "fog": name,
+            "textures": {"all": "rock"}
+        });
+        std::fs::write(&file, block.to_string()).unwrap();
         let error = Content::load(dir.path()).unwrap_err().to_string();
         assert!(
-            error.contains("bad.json") && error.contains("temperature_stops"),
+            error.contains("rock.json")
+                && error.contains("fog")
+                && error.contains(reason),
             "{error}"
         );
     }

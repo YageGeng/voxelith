@@ -1,0 +1,13 @@
+{
+  "code": "red-algae",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "solid": false,
+  "water": "needs",
+  "replaceable": true,
+  "support": {"below": ["base:gravel", "base:andesite", "base:basalt", "base:granite", "base:limestone", "base:sandstone", "base:slate"]},
+  "light_opacity": 0,
+  "shape": {"plant": [2, 0, 2, 14, 8, 14]},
+  "models": ["red-algae-1", "red-algae-2", "red-algae-3"]
+}

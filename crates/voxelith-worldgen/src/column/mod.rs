@@ -34,7 +34,12 @@ pub(super) struct Surface {
     // Raised pools have their own waterline, independent of sea-level flooding.
     #[builder(default)]
     pub(super) pool_depth: u8,
-    oceanicity: f32,
+    // The block of the rocks that cover the floor of the sea, with its layers.
+    #[builder(default)]
+    rocks: Option<(BlockId, u8)>,
+    // By the sea water is salt and the shore a beach.
+    #[builder(default)]
+    seaside: bool,
 }
 
 impl Surface {
@@ -47,7 +52,8 @@ impl Surface {
             .temperature(climate.temperature_at(y))
             .rainfall(climate.rainfall)
             .forest(climate.forest_at(y))
-            .oceanicity(climate.oceanicity)
+            .rocks(profile.outcrop.cover)
+            .seaside(climate.is_seaside())
             .build()
     }
 }
@@ -250,13 +256,14 @@ impl<'a> ColumnPass<'a> {
 
     /// Prepare each profile once so the lattice and local tests share blends.
     fn profiles(&self) -> Vec<Profile<'a>> {
+        let rules = self.world.rules();
         (0..COLUMN_CELLS)
             .map(|i| {
                 let p = self.position(i);
-                Profile::new(
-                    self.region.climate(p.x, p.y),
-                    self.region.landform(&self.world.rules().landforms, p),
-                )
+                let climate = self.region.climate(p.x, p.y);
+                let outcrop = rules.seabed.outcrop(p, &climate);
+                let form = self.region.landform(&rules.landforms, p);
+                Profile::new(climate, form, outcrop)
             })
             .collect()
     }
@@ -434,7 +441,6 @@ mod tests {
                     .temperature(6.0)
                     .rainfall(0.8)
                     .forest(1.0)
-                    .oceanicity(0.0)
                     .build(),
             }
         }
@@ -584,9 +590,13 @@ mod tests {
         let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
             .unwrap()
             .blocks;
-        let [stones, sticks, water] =
-            ["base:loose-stones", "base:loose-sticks", "base:water-fresh"]
-                .map(|code| registry.id(code).unwrap());
+        let [stones, sticks, fresh, salt] = [
+            "base:loose-stones",
+            "base:loose-sticks",
+            "base:water-fresh",
+            "base:water-salt",
+        ]
+        .map(|code| registry.id(code).unwrap());
         let ground = [
             "soil-low",
             "soil-medium",
@@ -598,22 +608,24 @@ mod tests {
             "gravel",
         ]
         .map(|name| registry.id(&format!("base:{name}")).unwrap());
-        // Cross a vertical chunk seam, then repeat on snow and on a lakebed.
+        // Cross a vertical chunk seam, then repeat on snow, in a lake and in the sea.
         let sea = voxelith_core::SEA_LEVEL;
-        for (forest, temperature, y, expected) in [
-            (1., 6., sea + CHUNK_SIZE - 1, [true, true]),
-            (0., 6., sea + CHUNK_SIZE - 1, [true, false]),
-            (1., -12., sea - 1, [false, false]),
-            (1., 6., sea - 2, [true, false]),
+        for (forest, temperature, y, water, expected) in [
+            (1., 6., sea + CHUNK_SIZE - 1, None, [true, true]),
+            (0., 6., sea + CHUNK_SIZE - 1, None, [true, false]),
+            (1., -12., sea - 1, None, [false, false]),
+            (1., 6., sea - 2, Some(fresh), [true, false]),
+            (1., 6., sea - 2, Some(salt), [true, false]),
         ] {
             grove.surface.forest = forest;
             grove.surface.temperature = temperature;
             grove.surface.y = y;
+            grove.surface.seaside = water == Some(salt);
             let column = IVec2::NEG_ONE;
-            let generated = grove.world(1).generate_column(column);
-            assert!(generated == grove.world(1).generate_column(column));
+            let generated = grove.world(3).generate_column(column);
+            assert!(generated == grove.world(3).generate_column(column));
             let scatter = grove.config.layers.scatter.take();
-            let bare = grove.world(1).generate_column(column);
+            let bare = grove.world(3).generate_column(column);
             grove.config.layers.scatter = scatter;
             let support = &bare[(y / CHUNK_SIZE).cast_unsigned() as usize];
             let mut sites = std::collections::HashSet::new();
@@ -630,10 +642,13 @@ mod tests {
                     if new == old {
                         continue;
                     }
-                    // Dry items fill the air and stones on a lakebed keep their water.
+                    // Dry items fill the air and stones on a bed keep their water.
                     let id = new.occupant();
                     if new.inner.is_some() {
-                        assert_eq!([new.block, old.block], [water; 2]);
+                        assert_eq!(
+                            [new.block, old.block].map(Some),
+                            [water; 2]
+                        );
                     } else {
                         assert_eq!(old, BlockId::AIR.into());
                     }
@@ -960,9 +975,9 @@ mod tests {
         assert!(grove.roots(&grove.world(0)).is_empty());
         grove.surface.rainfall = 0.8;
         grove.surface.y = voxelith_core::SEA_LEVEL + 1;
-        grove.surface.oceanicity = 0.4;
+        grove.surface.seaside = true;
         assert!(grove.roots(&grove.world(0)).is_empty());
-        grove.surface.oceanicity = 0.0;
+        grove.surface.seaside = false;
         for y in [voxelith_core::SEA_LEVEL, voxelith_core::SEA_LEVEL - 1] {
             grove.surface.y = y;
             assert!(grove.roots(&grove.world(0)).is_empty());
@@ -1050,15 +1065,13 @@ mod tests {
         }
     }
 
-    /// A small underwater world has no eligible candidate even at the last ring.
+    /// A world without land starts at the origin, on the water instead of below it.
     #[test]
     fn spawn_falls_back_to_origin() {
         let mut grove = Grove::load();
         grove.surface.y = voxelith_core::SEA_LEVEL - 5;
         let world = grove.world(1);
-        assert_eq!(
-            world.spawn_point(),
-            DVec3::new(0.5, f64::from(grove.surface.y + 1), 0.5)
-        );
+        let water = f64::from(voxelith_core::SEA_LEVEL);
+        assert_eq!(world.spawn_point(), DVec3::new(0.5, water, 0.5));
     }
 }

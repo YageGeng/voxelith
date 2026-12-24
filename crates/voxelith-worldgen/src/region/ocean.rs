@@ -8,6 +8,8 @@ impl RegionFields {
     const CONTINENT_WAVELENGTH: f64 = 4096.;
     const CONTINENT_WEIGHTS: [f64; 6] = [0.8, 1.0, 0.72, 0.45, 0.28, 0.16];
     const COAST_WIDTH: f64 = 0.46;
+    /// Far out at sea. Its negative lies far inland.
+    const OPEN_SEA: f32 = 2.;
 
     /// Evaluate a continuous continent field from 4096 down to 128 blocks.
     fn continent(&self, p: IVec2) -> f64 {
@@ -27,7 +29,10 @@ impl RegionFields {
         value
     }
 
-    /// Smooth the shoreline in field space before bilinear block interpolation.
+    /// Measure the distance from the coast in field space, zero where land starts to sink.
+    ///
+    /// One tenth is about twenty blocks. Bilinear interpolation between the pixels
+    /// keeps the slope of the floor smooth.
     pub(super) fn ocean_map(
         &self,
         origin: IVec2,
@@ -45,7 +50,8 @@ impl RegionFields {
         let rank = offset.abs() * 40.0;
         // Tiny positive probabilities can also round to the outermost rank.
         if rank >= 20.0 {
-            return Grid(vec![1.0 - land_cover; Grid::<f32, 32>::SIDE.pow(2)]);
+            let offshore = Self::OPEN_SEA.copysign(0.5 - land_cover);
+            return Grid(vec![offshore; Grid::<f32, 32>::SIDE.pow(2)]);
         }
         #[expect(
             clippy::cast_sign_loss,
@@ -57,9 +63,7 @@ impl RegionFields {
             .expect("interior probability");
         let threshold = offset.signum() * (a + (b - a) * rank.fract());
         Grid(Grid::<_, 32>::sample(origin, 0, |p| {
-            voxelith_core::smoothstep(
-                (self.continent(p) - threshold) / Self::COAST_WIDTH + 0.5,
-            ) as f32
+            ((self.continent(p) - threshold) / Self::COAST_WIDTH + 0.5) as f32
         }))
     }
 }

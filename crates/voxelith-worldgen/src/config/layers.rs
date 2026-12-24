@@ -58,6 +58,36 @@ pub(crate) struct BedPatch<N = PatchSize> {
     pub noise: N,
 }
 
+/// The floor of the sea, with groups of rocks between the common bed.
+#[derive(Debug, Clone)]
+pub(crate) struct SeaBed<N = PatchSize> {
+    pub block: BlockId,
+    pub thickness: u8,
+    // Packs without a word about rocks have an even bed.
+    pub rocks: Option<Rocks<N>>,
+}
+
+/// Rocks that rise in patches, where seaweed finds a hold.
+#[derive(Debug, Clone, TypedBuilder)]
+pub(crate) struct Rocks<N = PatchSize> {
+    pub block: BlockId,
+    /// Covers the edge of a patch, between the rock and the common bed.
+    pub rim: BlockId,
+    /// The highest rise above the common bed in blocks.
+    pub height: u8,
+    pub patch: N,
+    /// Cuts the rise into steps and gullies.
+    pub detail: N,
+}
+
+impl Rocks {
+    /// Steps of three to four blocks in width.
+    const DETAIL: PatchSize = PatchSize {
+        wavelength: 7.,
+        cover: 0.6,
+    };
+}
+
 #[derive(Debug, Clone, TypedBuilder)]
 pub(crate) struct BlockLayers {
     pub layers: Vec<BlockLayer>,
@@ -69,7 +99,6 @@ pub(crate) struct BlockLayers {
     #[builder(default)]
     pub forage: Option<Forage<BlockId>>,
     pub beach: BlockId,
-    pub oceanbed: BlockId,
     // Existing packs keep their beach and oceanbed at every depth.
     #[builder(default)]
     pub shallows: Option<Shallows<BlockId>>,
@@ -133,7 +162,7 @@ struct LayersFile {
     forage: Option<Forage<String>>,
     beach: String,
     lakebed: LakeBedRule,
-    oceanbed: String,
+    oceanbed: SeaBedRule,
     shallows: Option<Shallows<String>>,
     ice: String,
     lake_ice: String,
@@ -158,6 +187,24 @@ struct BedPatchRule {
     depth: Depth,
     patch: f64,
     cover: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeaBedRule {
+    block: String,
+    thickness: u8,
+    rocks: Option<RocksRule>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RocksRule {
+    block: String,
+    rim: String,
+    patch: f64,
+    cover: f64,
+    height: u8,
 }
 
 // Keep the gate fields inline because serde flatten cannot deny unknown keys.
@@ -256,7 +303,7 @@ impl ConfigFile<'_> {
     pub(super) fn layers(
         &self,
         forms: &[Landform],
-    ) -> Result<(BlockLayers, LakeBed), WorldGenError> {
+    ) -> Result<(BlockLayers, LakeBed, SeaBed), WorldGenError> {
         let data: LayersFile = self.read()?;
         let layers = data
             .layers
@@ -335,7 +382,6 @@ impl ConfigFile<'_> {
             .layers(layers)
             .grass(grass)
             .beach(self.block(&data.beach, "beach")?)
-            .oceanbed(self.block(&data.oceanbed, "oceanbed")?)
             .shallows(
                 data.shallows.map(|rule| self.shallows(rule)).transpose()?,
             )
@@ -343,7 +389,38 @@ impl ConfigFile<'_> {
             .fresh_water(self.block(&data.fresh_water, "fresh_water")?)
             .salt_water(self.block(&data.salt_water, "salt_water")?)
             .build();
-        Ok((layers, self.lakebed(data.lakebed)?))
+        let lakebed = self.lakebed(data.lakebed)?;
+        Ok((layers, lakebed, self.seabed(data.oceanbed)?))
+    }
+
+    /// Resolve the common floor of the sea and the size of its rocks.
+    fn seabed(&self, rule: SeaBedRule) -> Result<SeaBed, WorldGenError> {
+        if rule.thickness == 0 {
+            return Err(self.invalid("oceanbed.thickness must be positive"));
+        }
+        let rocks = rule.rocks.map(|rocks| {
+            if rocks.height == 0 {
+                return Err(
+                    self.invalid("oceanbed.rocks.height must be positive")
+                );
+            }
+            let patch = PatchSize::try_from((rocks.patch, rocks.cover))
+                .map_err(|reason| {
+                    self.invalid(format!("oceanbed.rocks.{reason}"))
+                })?;
+            Ok(Rocks::builder()
+                .block(self.block(&rocks.block, "oceanbed.rocks.block")?)
+                .rim(self.block(&rocks.rim, "oceanbed.rocks.rim")?)
+                .height(rocks.height)
+                .patch(patch)
+                .detail(Rocks::DETAIL)
+                .build())
+        });
+        Ok(SeaBed {
+            block: self.block(&rule.block, "oceanbed.block")?,
+            thickness: rule.thickness,
+            rocks: rocks.transpose()?,
+        })
     }
 
     /// Resolve the common bed and the size of every patch in priority order.

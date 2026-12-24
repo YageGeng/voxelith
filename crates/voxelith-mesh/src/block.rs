@@ -165,7 +165,7 @@ impl MeshBlock {
             let tile = |texture: &Path| tile(RenderLayer::Foliage, texture);
             models
                 .iter()
-                .map(|model| MeshModel::new(model, &def.shape, tile))
+                .map(|model| MeshModel::new(model, def, tile))
                 .collect()
         };
         Self::builder()

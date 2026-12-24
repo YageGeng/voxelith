@@ -169,10 +169,10 @@ impl ColumnPass<'_> {
             WorldSeed::SCATTER_JITTER,
             WorldSeed::SCATTER_DRAW,
         ) {
-            // Stones also lie on the bed of a lake, where sticks would float away.
+            // Stones also lie below water, where sticks would float away.
             let bed = site.above(1);
             let wet = scatter.sinks
-                && cells.blocks.get(bed) == Some(&layers.fresh_water);
+                && cells.blocks.get(bed).is_some_and(|&id| layers.is_water(id));
             // The seed draw is unchanged, but occupied sites need no exposure estimate.
             if !wet && !site.vacant(&cells.blocks) {
                 continue;

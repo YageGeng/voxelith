@@ -122,6 +122,7 @@ impl ClimateColumn {
                     .mean_temperature(mean)
                     .rainfall(rain)
                     .seasonal_temperature(mean + offset)
+                    .sea(self.grid.sea_at(x as u8, z as u8))
                     .build();
                 *cell = PackedTint::sampled(map, sample);
             }
@@ -289,11 +290,17 @@ impl ClientClimate {
         Some(grid.rainfall_at(x, z))
     }
 
-    /// Read the unadjusted annual temperature used by the water surface and fog.
-    pub fn annual_temperature(&self, pos: BlockPos) -> Option<f32> {
-        let grid = &self.columns.get(&pos.chunk().0.xz())?.grid;
+    /// Describe a place for maps without a season, like those of water and its haze.
+    pub fn annual(&self, pos: BlockPos) -> TintSample {
         let (x, _, z) = pos.local().xyz();
-        Some(grid.temperature_at(x, z))
+        let grid = self.columns.get(&pos.chunk().0.xz()).map(|c| &c.grid);
+        // Until the grid arrives, assume a mild lake.
+        let mean = grid.map_or(20., |grid| grid.temperature_at(x, z));
+        TintSample::builder()
+            .mean_temperature(mean)
+            .rainfall(grid.map_or(0.5, |grid| grid.rainfall_at(x, z)))
+            .sea(grid.map_or(0., |grid| grid.sea_at(x, z)))
+            .build()
     }
 }
 
@@ -403,13 +410,14 @@ mod tests {
             .build();
         let column = IVec2::ZERO;
         let pos = ChunkPos(IVec3::ZERO);
-        let grid = ColumnClimate {
-            column,
-            temperature: Box::new(std::array::from_fn(|i| {
+        let grid = ColumnClimate::builder()
+            .column(column)
+            .temperature(Box::new(std::array::from_fn(|i| {
                 (i % 100) as i8 - 30
-            })),
-            rainfall: Box::new(std::array::from_fn(|i| i as u8)),
-        };
+            })))
+            .rainfall(Box::new(std::array::from_fn(|i| i as u8)))
+            .sea(Box::new(std::array::from_fn(|i| (i / 4) as u8)))
+            .build();
         climate.columns.insert(
             column,
             ClimateColumn {
@@ -457,6 +465,7 @@ mod tests {
                     let sample = TintSample::builder()
                         .mean_temperature(mean)
                         .rainfall(grid.rainfall_at(x, z))
+                        .sea(grid.sea_at(x, z))
                         .season(map.season_at(
                             time.season_rel(&cfg, lat.northern) as f32,
                         ))
@@ -484,11 +493,8 @@ mod tests {
         let world = app.world_mut();
         let registry = &world.resource::<ClientContent>().0.blocks;
         let oak = registry.id("base:leaves-oak").unwrap();
-        world.write_message(TerrainEvent::Climate(ColumnClimate {
-            column: IVec2::ZERO,
-            temperature: Box::new([10; COLUMN_CELLS]),
-            rainfall: Box::new([0; COLUMN_CELLS]),
-        }));
+        let climate = Harness::climate_of(IVec2::ZERO, 10, 0, 0);
+        world.write_message(TerrainEvent::Climate(climate));
         for pos in [pos, upper] {
             world.write_message(Harness::layer(
                 pos,

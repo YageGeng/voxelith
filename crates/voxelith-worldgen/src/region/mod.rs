@@ -212,7 +212,7 @@ impl RegionMaps {
             }
         }
         let [temperature, rainfall, forest_noise] = climate;
-        let oceanicity = self
+        let offshore = self
             .ocean
             .corners(local)
             .into_iter()
@@ -222,7 +222,7 @@ impl RegionMaps {
             .temperature(temperature)
             .rainfall(rainfall)
             .forest_noise(forest_noise)
-            .oceanicity(oceanicity)
+            .offshore(offshore)
             .build()
     }
 }
@@ -266,17 +266,19 @@ mod tests {
             voxelith_core::WorldBorder::DEFAULT_RADIUS,
             Fixture::load().0,
         );
-        for i in 0..4 {
+        let mut shelf = 0;
+        for i in 0..8 {
             let column = IVec2::from_array([0, 1].map(|axis| {
                 (seed.hash(i, 0, 0, axis) % 1_800_000) as i32 - 900_000
             }));
             let data = world.column_climate(column);
             let side = voxelith_core::CHUNK_SIZE;
             let origin = column * side;
-            for (i, (&temperature, &rainfall)) in data
+            for (i, ((&temperature, &rainfall), &sea)) in data
                 .temperature
                 .iter()
                 .zip(data.rainfall.iter())
+                .zip(data.sea.iter())
                 .enumerate()
             {
                 let sample = world.region((origin.x, origin.y).into()).climate(
@@ -284,11 +286,13 @@ mod tests {
                     origin.y + i as i32 / side,
                 );
                 assert_eq!(
-                    (temperature, rainfall),
-                    (sample.temperature, sample.rainfall)
+                    (temperature, rainfall, sea),
+                    (sample.temperature, sample.rainfall, sample.oceanicity())
                 );
+                shelf += usize::from(sea > 0. && sea < 1.);
             }
         }
+        assert!(shelf > 0, "no sample lies between land and the open sea");
     }
 
     /// Draw random blocks in both hemispheres, reusing each sampled region.
@@ -385,7 +389,7 @@ mod tests {
 
     /// Fully land or water packs must retain exact coverage after filtering.
     #[test]
-    fn oceanicity_respects_land_cover_extremes() {
+    fn sea_respects_land_cover_extremes() {
         let mut fixture = Fixture::load();
         for cover in [0.0, 1.0] {
             fixture.0.land_cover = cover;
@@ -393,7 +397,8 @@ mod tests {
             let maps = world.region((-1, 0).into());
             for x in (-512..0).step_by(17) {
                 let c = maps.climate(x, x + 512);
-                assert!((c.oceanicity - (1.0 - cover)).abs() < f32::EPSILON);
+                assert_eq!(c.oceanicity(), 1.0 - cover);
+                assert_eq!(c.offshore > 1.2, cover == 0.0);
             }
         }
     }
@@ -436,7 +441,7 @@ mod tests {
             assert_eq!(b, left.climate(512, z));
             assert!((a.temperature - b.temperature).abs() / 60.0 < 0.05);
             assert!((a.rainfall - b.rainfall).abs() < 0.05);
-            assert!((a.oceanicity - b.oceanicity).abs() < 0.05);
+            assert!((a.offshore - b.offshore).abs() < 0.05);
             let a = left.landform(&world.rules().landforms, IVec2::new(511, z));
             let b =
                 right.landform(&world.rules().landforms, IVec2::new(512, z));

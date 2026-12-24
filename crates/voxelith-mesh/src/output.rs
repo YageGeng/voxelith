@@ -19,6 +19,8 @@ pub struct ChunkMeshData {
     pub indices: Vec<u32>,
     /// Track visible tint masks even while the climate grid is missing.
     pub tinted: bool,
+    /// Plants or leaves look different from afar, even if none of them shows.
+    pub varies: bool,
 }
 
 impl Default for ChunkMeshData {
@@ -154,6 +156,11 @@ impl ChunkMeshes {
     /// A single visible tinted quad makes the whole chunk season-dependent.
     pub fn tinted(&self) -> bool {
         self.0.iter().any(|layer| layer.tinted)
+    }
+
+    /// Tell whether the distance of the player matters to this chunk.
+    pub fn varies(&self) -> bool {
+        self.0.iter().any(|layer| layer.varies)
     }
 }
 

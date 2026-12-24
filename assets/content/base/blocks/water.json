@@ -1,5 +1,6 @@
 {
-  "code": "water-salt",
+  "variants": ["fresh", "salt"],
+  "code": "water-{variant}",
   "hardness": -1.0,
   "tool": null,
   "tier": 0,
@@ -11,5 +12,6 @@
   "textures": {
     "all": {"strip": "block/water_still"}
   },
-  "tint": { "colormap": "water" }
+  "tint": { "colormap": "water" },
+  "fog": "water-fog"
 }

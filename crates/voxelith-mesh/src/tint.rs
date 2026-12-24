@@ -64,9 +64,7 @@ impl ColumnTints {
     pub fn neutral(colormaps: &[Colormap]) -> Self {
         let sample = TintSample::builder()
             .mean_temperature(7.5)
-            .seasonal_temperature(7.5)
             .rainfall(0.5)
-            .season(Default::default())
             .build();
         // The local registry's map indices survive block and item ID negotiation.
         let colors = (0..=u16::MAX)
@@ -111,9 +109,7 @@ mod tests {
         let tints = ColumnTints::neutral(maps);
         let sample = TintSample::builder()
             .mean_temperature(7.5)
-            .seasonal_temperature(7.5)
             .rainfall(0.5)
-            .season(Default::default())
             .build();
         assert!(!maps.is_empty());
         assert_eq!(tints.colors.len(), maps.len());

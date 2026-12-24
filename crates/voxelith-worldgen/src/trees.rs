@@ -199,10 +199,9 @@ impl TreeColumn<'_> {
         }
         let cell = self.cells.get_mut(index).expect("in-column block");
         let rules = self.world.rules();
-        let water = [rules.layers.fresh_water, rules.layers.salt_water];
         if *cell != BlockId::AIR
             && (id == tree.leaves
-                || !(tree.water_depth > 0 && water.contains(cell)
+                || !(tree.water_depth > 0 && rules.layers.is_water(*cell)
                     || rules.trees.is_leaf(*cell)))
         {
             return;
@@ -220,7 +219,7 @@ impl TreeColumn<'_> {
                 .step_by(COLUMN_CELLS)
                 .skip(1)
             {
-                if !water.contains(below) {
+                if !rules.layers.is_water(*below) {
                     break;
                 }
                 *below = id;
@@ -489,7 +488,6 @@ mod tests {
                 .temperature(temperature)
                 .rainfall(0.8)
                 .forest(1.)
-                .oceanicity(0.)
                 .landform(wetland)
                 .pool_depth(pool_depth)
                 .build();
@@ -512,22 +510,22 @@ mod tests {
         let world =
             Generator::new(1, WorldBorder::DEFAULT_RADIUS, grove.config);
         let pass = ColumnPass::new(&world, IVec2::ZERO);
-        for (depth, ocean, expected) in [
-            (1, 1., true),
-            (2, 1., true),
-            (3, 1., false),
-            (2, 0., false),
-            (0, 1., false),
+        for (depth, seaside, expected) in [
+            (1, true, true),
+            (2, true, true),
+            (3, true, false),
+            (2, false, false),
+            (0, true, false),
         ] {
             let surface = Surface::builder()
                 .y(SEA_LEVEL - 1 - depth)
                 .temperature(20.)
                 .rainfall(0.5)
                 .forest(1.)
-                .oceanicity(ocean)
+                .seaside(seaside)
                 .build();
             let root = pass.root_at(IVec2::ZERO, &surface);
-            assert_eq!(root.is_some(), expected, "{depth}, {ocean}");
+            assert_eq!(root.is_some(), expected, "{depth}, {seaside}");
             if let Some(root) = root {
                 assert_eq!(world.rules().trees.species[root.species].log, log);
                 assert_eq!(root.pos.y, surface.y + 1);
@@ -552,7 +550,6 @@ mod tests {
             .temperature(26.)
             .rainfall(0.5)
             .forest(0.)
-            .oceanicity(0.)
             .build();
         for (rain, forest, expected) in [
             (0.5, 0., 0.03),

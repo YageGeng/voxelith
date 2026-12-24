@@ -9,11 +9,11 @@ mod vegetation;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-// Lakes share the limits of their depth between the bed and its plants.
+// The beds of lakes and the plants of all waters share the limits of their depth.
 pub(crate) use aquatic::{Aquatic, Depth};
 pub(crate) use landforms::{ClimateRange, Landform};
 pub(crate) use layers::{
-    BedPatch, BlockLayers, LakeBed, LayerBlock, LayerGate,
+    BedPatch, BlockLayers, LakeBed, LayerBlock, LayerGate, Rocks, SeaBed,
 };
 use serde::de::DeserializeOwned;
 pub(crate) use strata::{GenDirection, RockGroup, RockStrata, Stratum};
@@ -61,6 +61,7 @@ pub struct WorldGenConfig {
     pub(crate) strata: RockStrata,
     pub(crate) layers: BlockLayers,
     pub(crate) lakebed: LakeBed,
+    pub(crate) seabed: SeaBed,
     pub(crate) trees: Trees,
     // The final placement pass uses the same resolved IDs as trees and scatter.
     pub(crate) vegetation: Vegetation,
@@ -110,7 +111,8 @@ impl WorldGenConfig {
         };
         let (cover, forms) = file("landforms.json").landforms()?;
         // Packs without a default tree whitelist retain their own grass soils.
-        let (layers, lakebed) = file("blocklayers.json").layers(&forms)?;
+        let (layers, lakebed, seabed) =
+            file("blocklayers.json").layers(&forms)?;
         let mut trees = file("trees.json").trees()?;
         if trees.ground.is_empty() {
             trees.ground = layers.grass.values().copied().collect();
@@ -121,6 +123,7 @@ impl WorldGenConfig {
             // Resolve gate codes against the same order used by density blending.
             .layers(layers)
             .lakebed(lakebed)
+            .seabed(seabed)
             .landforms(forms)
             .trees(trees)
             .vegetation(file("vegetation.json").vegetation()?)
@@ -246,7 +249,7 @@ mod tests {
         // Count the cactus and all plants on land and in water, with their uppers.
         assert_eq!(
             Fixture { root, registry }.check_references(8, 9, 10),
-            (100, [31, 7, 3])
+            (107, [38, 7, 3])
         );
     }
 
@@ -271,13 +274,15 @@ mod tests {
                 config.strata.base_rock,
                 layers.beach,
                 config.lakebed.block,
-                layers.oceanbed,
+                config.seabed.block,
                 layers.ice,
                 layers.lake_ice,
                 layers.fresh_water,
                 layers.salt_water,
             ]);
             ids.extend(config.lakebed.patches.iter().map(|p| p.block));
+            let rocks = config.seabed.rocks.into_iter();
+            ids.extend(rocks.flat_map(|rocks| [rocks.block, rocks.rim]));
             // A pack may use a distinct material only on shallow ocean floors.
             ids.extend(layers.shallows.map(|rule| rule.block));
             if let Some(scatter) = layers.scatter {

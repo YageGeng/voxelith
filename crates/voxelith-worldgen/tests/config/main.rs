@@ -224,10 +224,10 @@ fn communities_validate() {
 
 /// Reject impossible beds and water plants with the path of the wrong field.
 #[test]
-fn invalid_lake_rules_name_the_field() {
+fn invalid_water_rules_name_the_field() {
     let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
     let registry = Content::load(&root).unwrap().blocks;
-    let fixture = Fixture { root, registry }.editable("lakes").unwrap();
+    let fixture = Fixture { root, registry }.editable("waters").unwrap();
     let dir = fixture.root.join("base/worldgen");
     let plant = |block: &str, depth: [i32; 2]| {
         json!({"block": block, "depth": depth, "min_temp": 5, "max_temp": 30,
@@ -245,6 +245,20 @@ fn invalid_lake_rules_name_the_field() {
                 ("/patches/1/depth", json!([5, 1]), ".patches[1].depth"),
                 ("/patches/1/patch", json!(0.5), ".patches[1].patch"),
                 ("/patches/1/cover", json!(1.1), ".patches[1].cover"),
+            ],
+        ),
+        (
+            "blocklayers.json",
+            "/oceanbed",
+            "oceanbed",
+            vec![
+                ("/block", json!("base:x"), ".block"),
+                ("/thickness", json!(0), ".thickness"),
+                ("/rocks/block", json!("base:x"), ".rocks.block"),
+                ("/rocks/rim", json!("base:x"), ".rocks.rim"),
+                ("/rocks/patch", json!(0.5), ".rocks.patch"),
+                ("/rocks/cover", json!(1.1), ".rocks.cover"),
+                ("/rocks/height", json!(0), ".rocks.height"),
             ],
         ),
         (

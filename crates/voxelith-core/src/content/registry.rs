@@ -8,8 +8,8 @@ use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockModel, BlockTint, Colormap, ContentError, DropEntry, ItemGrip,
-    TextureRef, ToolKind,
+    BlockModel, BlockTint, Colormap, ColormapId, ContentError, DropEntry,
+    ItemGrip, TextureRef, ToolKind,
 };
 use crate::{Aabb, BlockId, BlockPos, BlockShape, CellState, Face};
 
@@ -151,6 +151,9 @@ pub struct BlockDef {
     /// Preserve the original texture colors for air and blocks without tint.
     #[builder(default)]
     pub tint: Option<BlockTint>,
+    /// The colors of the haze that surrounds eyes inside this fluid.
+    #[builder(default)]
+    pub fog: Option<ColormapId>,
 }
 
 impl BlockDef {

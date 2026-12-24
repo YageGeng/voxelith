@@ -4,8 +4,8 @@ use std::{f32::consts::TAU, path::Path};
 use glam::{IVec3, Vec2, Vec3};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockModel, BlockPos, BlockShape, Face, ModelCard, RenderLayer,
-    SplitMix64,
+    BlockDef, BlockId, BlockModel, BlockPos, Face, ModelCard, RenderLayer,
+    SplitMix64, WaterUse,
 };
 
 use crate::mesher::{ChunkMesher, Quad};
@@ -16,8 +16,8 @@ use crate::{MeshBlock, PackedTint, UvRect};
 #[derive(Clone, Debug)]
 pub struct MeshModel {
     cards: Box<[MeshCard]>,
-    /// Every other card, enlarged to cover as much as all of them.
-    /// Decoration has none, because its growth would show.
+    /// Every other card, enlarged to cover as much as all of them, and nothing of a
+    /// plant under water. Decoration has no such set, because its growth would show.
     distant: Option<Box<[MeshCard]>>,
     /// The highest corner in blocks, before any scaling.
     height: f32,
@@ -33,12 +33,12 @@ struct MeshCard {
 }
 
 impl MeshModel {
-    /// Move every card from its own texture into the atlas.
+    /// Move every card of a block from its own texture into the atlas.
     ///
     /// The shape of the block tells plants, leaves and decoration apart.
     pub(super) fn new(
         model: &BlockModel,
-        shape: &BlockShape,
+        def: &BlockDef,
         tile: impl Fn(&Path) -> UvRect,
     ) -> Self {
         let cards: Box<[_]> = model
@@ -53,16 +53,18 @@ impl MeshModel {
         let ratio = area(1) / area(2);
         // Plants only grow in width, so that their feet and their tips stay in place.
         // Leaves, the only full blocks with cards, grow in both directions.
-        let growth = if shape.is_plant() {
+        let growth = if def.shape.is_plant() {
             Some(Vec2::new(ratio, 1.))
         } else {
-            shape.is_full().then(|| Vec2::splat(ratio.sqrt()))
+            def.shape.is_full().then(|| Vec2::splat(ratio.sqrt()))
         };
+        // From afar a diver sees only haze, and others look too flatly into the water.
+        let hidden = def.water == WaterUse::Needs;
         let corners = cards.iter().flat_map(|card| card.corners);
         Self {
             height: corners.map(|corner| corner.y).fold(0., f32::max),
             distant: growth.map(|growth| {
-                let kept = cards.iter().step_by(2);
+                let kept = cards.iter().step_by(2).filter(|_| !hidden);
                 kept.map(|card| card.enlarged(growth)).collect()
             }),
             cards,
@@ -185,6 +187,15 @@ impl ChunkMesher<'_> {
         plant: &MeshBlock,
         cover: f32,
     ) {
+        // The lower half shows a tall plant as a whole.
+        let Some(model) = plant.models.first() else {
+            return;
+        };
+        self.meshes[RenderLayer::Foliage].varies = true;
+        // All models of a plant agree on whether anything of it shows from afar.
+        if model.cards(self.input.distant).is_empty() {
+            return;
+        }
         let world = BlockPos(self.origin.0 + pos.0);
         let variation = Variation::new(plant, world);
         // Links of a chain must keep their length to meet each other.
@@ -262,6 +273,7 @@ impl ChunkMesher<'_> {
             self.core(index, pos, block);
             return;
         }
+        self.meshes[RenderLayer::Foliage].varies = true;
         let outward = outward.normalize_or_zero();
         // Snow is brighter than the grey of the texture below the frost.
         let frost = block
@@ -412,11 +424,16 @@ mod tests {
     use crate::{ChunkMeshData, ChunkMeshes, ColumnTints, MeshInput};
 
     /// Shipped blocks in a chunk that is otherwise empty.
+    #[derive(TypedBuilder)]
     struct Plot {
         registry: BlockRegistry,
+        #[builder(default = ChunkStorage::Uniform(BlockId::AIR))]
         cells: ChunkStorage,
         /// The only block of all chunks around this one.
+        #[builder(default = BlockId::AIR)]
         around: BlockId,
+        #[builder(default)]
+        distant: bool,
     }
 
     impl Plot {
@@ -427,11 +444,8 @@ mod tests {
         /// Place blocks by their local X and Y in one row of the chunk.
         fn new(placed: &[(u8, u8, &str)]) -> Self {
             let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-            let mut plot = Self {
-                registry: Content::load(root).unwrap().blocks,
-                cells: ChunkStorage::Uniform(BlockId::AIR),
-                around: BlockId::AIR,
-            };
+            let registry = Content::load(root).unwrap().blocks;
+            let mut plot = Self::builder().registry(registry).build();
             for &(x, y, code) in placed {
                 let id = plot.id(code);
                 plot.cells.set(LocalIndex::new(x, y, 9), id);
@@ -475,6 +489,7 @@ mod tests {
                 .chunks(chunks)
                 .light(lights)
                 .inner(Some(&inner))
+                .distant(self.distant)
                 .blocks(&blocks)
                 .tints(&ColumnTints::default())
                 .build()
@@ -708,6 +723,36 @@ mod tests {
         }
     }
 
+    /// From afar the water hides its plants, but the chunk still knows about them.
+    #[test]
+    fn distant_water_hides_its_plants() {
+        for (plant, below, above) in [
+            ("milfoil", true, false),
+            ("eelgrass", true, false),
+            ("reed-lower", true, true),
+            ("granite", false, false),
+        ] {
+            let mut plot = Plot::new(&[(8, 7, "water-salt")]);
+            let inner = [(8, 7, plant)];
+            for distant in [false, true] {
+                plot.distant = distant;
+                let meshes = plot.mesh(&Plot::SKY, &inner);
+                let shown = meshes[RenderLayer::Foliage].face_count() > 0;
+                let expected = if distant { above } else { below };
+                assert_eq!(shown, expected, "{plant}, {distant}");
+                assert_eq!(meshes.varies(), below, "{plant}, {distant}");
+            }
+        }
+        // A pad floats on the surface and stays, like everything on land.
+        for code in ["lily-pad", "grass-tall", "leaves-oak"] {
+            let mut plot = Plot::new(&[(8, 7, code)]);
+            plot.distant = true;
+            let meshes = plot.mesh(&Plot::SKY, &[]);
+            assert!(meshes[RenderLayer::Foliage].face_count() > 0, "{code}");
+            assert!(meshes.varies(), "{code}");
+        }
+    }
+
     /// A plant neither hides nor darkens the block beside it.
     #[test]
     fn plants_never_cull_their_neighbours() {
@@ -787,8 +832,12 @@ mod tests {
             } else {
                 1
             };
-            for model in &block.models {
+            for model in block.models.iter().chain(&block.tips) {
                 let [near, far] = [false, true].map(|far| model.cards(far));
+                if def.water == WaterUse::Needs {
+                    assert!(far.is_empty(), "{}", def.code);
+                    continue;
+                }
                 assert_eq!(
                     far.len(),
                     near.len().div_ceil(share),

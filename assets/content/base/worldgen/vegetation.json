@@ -127,6 +127,15 @@
       {"block": "base:pondweed", "depth": [3, 10], "min_temp": -8, "max_temp": 30, "stack": [2, 7], "range": 0.5, "patch": 14, "cover": 0.3, "density": 0.4},
       {"block": "base:hornwort", "depth": [4, 14], "min_temp": -2, "max_temp": 35, "stack": [1, 4], "range": 0.5, "patch": 12, "cover": 0.3, "density": 0.45},
       {"block": "base:stonewort", "depth": [6, 15], "min_temp": -12, "max_temp": 30, "range": 0.5, "patch": 22, "cover": 0.4, "density": 0.9}
+    ],
+    "base:water-salt": [
+      {"block": "base:eelgrass", "depth": [2, 9], "min_temp": -8, "max_temp": 21, "range": 0.8, "patch": 26, "cover": 0.55, "density": 0.75},
+      {"block": "base:turtle-grass", "depth": [1, 10], "min_temp": 19, "max_temp": 50, "range": 0.8, "patch": 26, "cover": 0.55, "density": 0.8},
+      {"block": "base:giant-kelp", "depth": [6, 20], "min_temp": -30, "max_temp": 15, "stack": [5, 18], "range": 0.7, "patch": 20, "cover": 0.5, "density": 0.25},
+      {"block": "base:sargassum", "depth": [3, 12], "min_temp": 16, "max_temp": 50, "stack": [1, 5], "range": 0.7, "patch": 14, "cover": 0.45, "density": 0.35},
+      {"block": "base:bladderwrack", "depth": [1, 5], "min_temp": -15, "max_temp": 20, "range": 0.7, "patch": 10, "cover": 0.5, "density": 0.7},
+      {"block": "base:sugar-kelp", "depth": [3, 16], "min_temp": -30, "max_temp": 10, "range": 0.6, "patch": 14, "cover": 0.4, "density": 0.6},
+      {"block": "base:red-algae", "depth": [2, 16], "min_temp": -20, "max_temp": 28, "range": 0.7, "patch": 12, "cover": 0.5, "density": 0.7}
     ]
   }
 }

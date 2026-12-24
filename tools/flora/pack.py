@@ -10,6 +10,9 @@ from PIL import Image
 PACK = Path(__file__).resolve().parents[2] / "assets/content/base"
 TEXTURES = PACK / "textures/plant"
 
+# The window of a card that shows its whole sheet
+SHEET = (0, 0, 32, 32)
+
 
 def tidy(value):
     """Write whole numbers without a decimal point."""
@@ -18,6 +21,44 @@ def tidy(value):
     if isinstance(value, float) and value.is_integer():
         return int(value)
     return value
+
+
+def rotation_matrix(rx: float, ry: float, rz: float) -> np.ndarray:
+    """Compute the engine rotation matrix: roll Z, then pitch X, then yaw Y (degrees)."""
+    ax, ay, az = (math.radians(v) for v in (rx, ry, rz))
+    mx = np.array(
+        [
+            [1.0, 0.0, 0.0],
+            [0.0, math.cos(ax), -math.sin(ax)],
+            [0.0, math.sin(ax), math.cos(ax)],
+        ]
+    )
+    my = np.array(
+        [
+            [math.cos(ay), 0.0, math.sin(ay)],
+            [0.0, 1.0, 0.0],
+            [-math.sin(ay), 0.0, math.cos(ay)],
+        ]
+    )
+    mz = np.array(
+        [
+            [math.cos(az), -math.sin(az), 0.0],
+            [math.sin(az), math.cos(az), 0.0],
+            [0.0, 0.0, 1.0],
+        ]
+    )
+    return my @ mx @ mz
+
+
+def rotate_point(
+    pt: tuple[float, float, float],
+    pivot: tuple[float, float, float],
+    rotate: tuple[float, float, float],
+) -> tuple[float, float, float]:
+    """Rotate one 3D point around pivot using the engine rotation order."""
+    p = np.asarray(pivot, dtype=float)
+    out = rotation_matrix(*rotate) @ (np.asarray(pt, dtype=float) - p) + p
+    return (float(out[0]), float(out[1]), float(out[2]))
 
 
 def make_card(texture, low, high, uv, pivot, rotate, tint, shade):
@@ -162,3 +203,102 @@ def flat_card(
         tint,
         shade,
     )
+
+
+def ring_place(rng, degrees, jitter, radii):
+    """Pick a place around the middle of a block, and return it with its angle in radians."""
+    angle = math.radians(degrees + rng.uniform(-jitter, jitter))
+    radius = rng.uniform(*radii)
+    return 8.0 + math.cos(angle) * radius, 8.0 + math.sin(angle) * radius, angle
+
+
+# Slot 0 spans cols [0..14] with exact centre col 7; slot 1 spans [16..30] with centre col 23.
+STEM_SLOTS = ((0, 15, 7), (16, 31, 23))
+STEM_CARD_WIDTH = 7.5  # 15 pixels at exactly 2 pixels per unit
+
+
+def draw_stem(img, slot, palette, spacing, crown, tip_row):
+    """Paint the bare stem of a stalk: dark at its knots, and light in the crown of a tip.
+
+    Return its centre, the columns of its slot and its highest row, for the leaves.
+    """
+    left, right, centre = STEM_SLOTS[slot]
+    top = 0 if tip_row is None else tip_row
+    light = top if tip_row is None else top + crown
+    for y in range(top, 32):
+        tone = 0 if y % spacing == 0 else 2 if y < light else 1
+        px(img, centre, y, palette[tone], (left, right))
+    return centre, (left, right), top
+
+
+def close_joints(img, slot, rgb, tip_row):
+    """Leave only the stem in the rows that meet the next link."""
+    left, right, centre = STEM_SLOTS[slot]
+    for row in (0, 31) if tip_row is None else (31,):
+        img[row, left:right] = 0
+        px(img, centre, row, rgb)
+
+
+def paint_stem_sheets(name, paint, seeds, tips):
+    """Paint the four stalks of a stem on two sheets, and once more as tips that end in `tips`."""
+    for part, seed, rows in zip(("stem", "tip"), seeds, ((None,) * 4, tips)):
+        for sheet, stalks in (("a", (0, 1)), ("b", (2, 3))):
+            img = new_canvas()
+            for stalk in stalks:
+                paint(img, stalk, seed, rows[stalk])
+            save_tex(img, f"{name}_{part}_{sheet}")
+
+
+def crossed(x, z, strips, width, yaw, shade):
+    """Cross two upright strips `(texture, uv)`, so that a thin stalk looks round from all sides."""
+    return [
+        upright(texture, x, z, width, 16.0, uv, (0.0, turn, 0.0), shade=shade)
+        for (texture, uv), turn in zip(strips, (yaw, yaw + 90.0))
+    ]
+
+
+def stalk_pair(x, z, key_a, slot_a, key_b, slot_b, yaw, shade):
+    """Cross two stalks from the slots of stem sheets."""
+    strips = []
+    for key, slot in ((key_a, slot_a), (key_b, slot_b)):
+        left, right, _ = STEM_SLOTS[slot]
+        strips.append((key, (left, 0, right, 32)))
+    return crossed(x, z, strips, STEM_CARD_WIDTH, yaw, shade)
+
+
+def check_stem(name, most=8):
+    """Verify that every link of a stem continues in the next link and in its tip.
+
+    The content tests check every model, but not whether the links meet.
+    """
+    for v in range(1, 4):
+        mid, tip = (
+            json.loads((PACK / f"models/{part}-{v}.json").read_text())
+            for part in (name, f"{name}-tip")
+        )
+        # A tip repeats the strips of its link and may add more leaves after them.
+        assert len(mid["cards"]) <= len(tip["cards"]), f"{name}-{v}: a strip has no tip"
+        for part in (mid, tip):
+            assert 1 <= len(part["cards"]) <= most, f"{name}-{v}: too many cards"
+        sheets = {
+            key: np.asarray(Image.open(PACK / f"textures/{file}.png").convert("RGBA"))
+            for key, file in mid["textures"].items()
+        }
+        for card in tip["cards"]:
+            assert card["to"][1] <= 14.5, f"{name}-tip-{v}: higher than its cell"
+        for link, end in zip(mid["cards"], tip["cards"]):
+            assert (link["from"][1], link["to"][1]) == (0, 16), (
+                f"{name}-{v}: a link must fill the height of its cell"
+            )
+            assert end["from"][1] == 0 and end["to"][1] >= 6, (
+                f"{name}-tip-{v}: a tip must stand on its link"
+            )
+            assert link["pivot"] == end["pivot"] and link["rotate"] == end["rotate"], (
+                f"{name}-{v}: a tip turns away from its link"
+            )
+            # The first and the last row of pixels meet in the next cell.
+            left, top, right, bottom = link["uv"]
+            rows = sheets[link["texture"]][[0, 31], left:right, 3]
+            assert (top, bottom) == (0, 32) and (rows == 255).any(axis=1).all(), (
+                f"{name}-{v}: the texture breaks at the joint"
+            )

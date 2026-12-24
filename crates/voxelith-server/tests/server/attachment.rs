@@ -142,7 +142,7 @@ impl Harness {
 /// A saved rock at y=159 must invalidate the generated pad before its first snapshot.
 #[test]
 fn mixed_seam_removes_lily_pad_over_saved_granite() {
-    let pad = BlockPos(IVec3::new(454, 160, 21227));
+    let pad = BlockPos(IVec3::new(545, 160, 21219));
     let below = BlockPos(pad.0 - IVec3::Y);
     let h = Harness::with_saved_anchor(2, pad, below, "base:granite");
     let raw = h.generator().generate_column(pad.chunk().0.xz());

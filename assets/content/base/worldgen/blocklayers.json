@@ -49,7 +49,11 @@
       { "block": "base:sand", "depth": [1, 5], "patch": 24, "cover": 0.4 }
     ]
   },
-  "oceanbed": "base:sand",
+  "oceanbed": {
+    "block": "base:sand",
+    "thickness": 3,
+    "rocks": { "block": "base:andesite", "rim": "base:gravel", "patch": 44, "cover": 0.35, "height": 4 }
+  },
   "shallows": { "block": "base:mud", "min_temp": 20, "min_rain": 0.5, "max_depth": 3 },
   "ice": "base:ice",
   "lake_ice": "base:lake-ice",

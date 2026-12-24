@@ -11,7 +11,9 @@ pub(crate) struct CellClimate {
     pub temperature: f32,
     pub rainfall: f32,
     pub forest_noise: f32,
-    pub oceanicity: f32,
+    /// The distance from the coast: zero where land starts to sink, and growing
+    /// by about one tenth every twenty blocks towards the open sea.
+    pub offshore: f32,
 }
 
 impl CellClimate {
@@ -22,6 +24,19 @@ impl CellClimate {
     const WARMTH_RANGE: f32 = 20.;
     const FOREST_MIN_RAIN: f32 = 0.2;
     const FOREST_FULL_RAIN: f32 = 0.6;
+    /// The sea begins just inland of the waterline of a plain.
+    const SEASIDE: f32 = 0.2;
+
+    /// Tell the sea from the land with its lakes: salt water, beaches and rocks share
+    /// this strict limit.
+    pub fn is_seaside(&self) -> bool {
+        self.offshore > Self::SEASIDE
+    }
+
+    /// Blend from land to the open sea, for everything that must not change abruptly.
+    pub fn oceanicity(&self) -> f32 {
+        smoothstep(self.offshore)
+    }
 
     /// Apply the lapse rate only above sea level.
     pub fn temperature_at(&self, y: i32) -> f32 {

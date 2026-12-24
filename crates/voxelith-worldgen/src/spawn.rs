@@ -1,5 +1,5 @@
 use glam::{DVec3, IVec2, IVec3};
-use voxelith_core::{BlockId, BlockPos, CHUNK_SIZE, WORLD_HEIGHT};
+use voxelith_core::{BlockId, BlockPos, CHUNK_SIZE, SEA_LEVEL, WORLD_HEIGHT};
 
 use crate::Generator;
 
@@ -11,8 +11,9 @@ impl Generator {
             self.spawn_candidates()
                 .find_map(|p| self.spawn_at(p))
                 .unwrap_or_else(|| {
-                    let y = self.surface_height(0, 0) + 1;
-                    DVec3::new(0.5, f64::from(y), 0.5)
+                    // Without land in reach, players start on the open water.
+                    let y = self.surface_height(0, 0).max(SEA_LEVEL - 1);
+                    DVec3::new(0.5, f64::from(y + 1), 0.5)
                 })
         })
     }
@@ -29,7 +30,7 @@ impl Generator {
             .filter_map(|p| {
                 // Reject submerged terrain using the inexpensive height cache.
                 let y = self.surface_height(p.x, p.y);
-                (y > voxelith_core::SEA_LEVEL && y + 2 < WORLD_HEIGHT)
+                (y > SEA_LEVEL && y + 2 < WORLD_HEIGHT)
                     .then_some(IVec3::new(p.x, y, p.y))
             })
     }
@@ -75,13 +76,8 @@ impl Generator {
                 .copied()
                 .unwrap_or(false)
         };
-        if [
-            BlockId::AIR,
-            layers.fresh_water,
-            layers.salt_water,
-            layers.ice,
-        ]
-        .contains(&ground)
+        if [BlockId::AIR, layers.ice].contains(&ground)
+            || layers.is_water(ground)
             || self.rules().trees.is_leaf(ground)
             || !clear(1)
             || !clear(2)

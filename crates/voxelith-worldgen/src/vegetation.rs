@@ -346,7 +346,6 @@ mod tests {
                     .temperature(15.)
                     .rainfall(0.5)
                     .forest(0.5)
-                    .oceanicity(0.)
                     .build(),
             }
         }
@@ -589,7 +588,6 @@ mod tests {
                 .temperature(15.)
                 .rainfall(1.)
                 .forest(forest)
-                .oceanicity(0.)
                 .build();
             for x in -256..256 {
                 let p = IVec2::new(x, -x);
@@ -647,7 +645,6 @@ mod tests {
                 .temperature(temperature)
                 .rainfall(rainfall)
                 .forest(0.)
-                .oceanicity(0.)
                 .build();
             for x in -256..256 {
                 let p = IVec2::new(x, 0);
@@ -677,7 +674,6 @@ mod tests {
             .temperature(15.)
             .rainfall(1.)
             .forest(0.)
-            .oceanicity(0.)
             .build();
         let meadow = empty.rules().vegetation.communities.last().unwrap();
         let draw = empty.rules().seed.at(0, surface.y.into(), 0);
@@ -891,7 +887,6 @@ mod tests {
             .temperature(10.)
             .rainfall(0.8)
             .forest(0.)
-            .oceanicity(0.)
             .build();
         let site = SurfaceSite::new(&surface, COLUMN_CELLS - 1).unwrap();
         let mut cells =
@@ -929,7 +924,6 @@ mod tests {
             .temperature(10.)
             .rainfall(0.8)
             .forest(0.5)
-            .oceanicity(0.)
             .build();
         let site = SurfaceSite::new(&surface, 0).unwrap();
         let start = site.ground;

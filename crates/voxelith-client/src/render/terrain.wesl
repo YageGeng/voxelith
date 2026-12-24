@@ -6,6 +6,7 @@ import bevy_pbr::render::{
     pbr_bindings::{base_color_sampler, base_color_texture, material},
     pbr_functions::alpha_discard,
 };
+import bevy_pbr::prepass::utils::prepass_depth;
 import bevy_render::maths::PI_2;
 import super::lightmap::{shade, with_held_light};
 import super::super::sky::atmosphere::{dome, sky_color};
@@ -77,12 +78,23 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) words: vec4<u32>)
     return out;
 }
 
-/// Let water hide its bed at a flat angle, and with it the end of the loaded world.
-fn water_opacity(alpha: f32, offset: vec3<f32>) -> f32 {
+/// Let water hide things the more, the longer the view passes through it.
+///
+/// The alpha of the texture is that of about six blocks of water seen from above.
+@if(WATER)
+fn water_opacity(alpha: f32, position: vec4<f32>, offset: vec3<f32>) -> f32 {
     let normal = normalize(cross(dpdx(offset), dpdy(offset)));
-    let facing = max(abs(dot(normalize(offset), normal)), 0.01);
-    // The more a ray slants, the longer it stays in the water above the bed.
-    return 1.0 - (1.0 - alpha) * exp(0.4 - 0.4 / facing);
+    let radius = length(offset);
+    let facing = max(abs(dot(offset, normal)) / radius, 0.01);
+    // A depth is the reciprocal of a distance, and zero where nothing solid follows.
+    let solid = max(prepass_depth(position, 0u), 1e-6);
+    var path = radius * (position.z / solid - 1.0);
+    // Beside glass the water ends long before the next solid thing behind it.
+    if (abs(normal.y) < 0.5 || offset.y > 0.0) {
+        path = min(path, 6.0 / facing);
+    }
+    let clear = (1.0 - alpha) * exp(0.86 - 0.15 / facing - 0.11 * path);
+    return 1.0 - min(clear, 1.0);
 }
 
 /// Animate both atlases and select the fog target when specializing the blend mode.
@@ -115,7 +127,7 @@ fn fragment(in: TerrainVaryings, @builtin(front_facing) outside: bool) -> Fragme
         let radius = length(offset);
         @if(WATER) {
             // A swimmer below looks at the back of the surface.
-            shaded.a = select(shaded.a, water_opacity(shaded.a, offset), outside);
+            shaded.a = select(shaded.a, water_opacity(shaded.a, in.position, offset), outside);
         }
         // The first pair holds the sun direction used by sky_color.
         let range = dome.direction_range.zw;

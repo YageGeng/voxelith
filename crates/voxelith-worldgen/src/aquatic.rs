@@ -1,4 +1,4 @@
-//! Plant lakes, pools and their shores before the land communities follow.
+//! Plant the sea, lakes, pools and shores before the land communities follow.
 use glam::IVec2;
 use typed_builder::TypedBuilder;
 use voxelith_core::BlockId;
@@ -224,18 +224,18 @@ mod tests {
             Self {
                 registry,
                 config,
-                surface: Self::shore(0.),
+                surface: Self::shore(false),
             }
         }
 
-        /// Describe temperate ground at the waterline, more or less near the ocean.
-        fn shore(oceanicity: f32) -> Surface {
+        /// Describe temperate ground at the waterline of a lake or of the sea.
+        fn shore(seaside: bool) -> Surface {
             Surface::builder()
                 .y(SEA_LEVEL - 1)
                 .temperature(15.)
                 .rainfall(0.6)
                 .forest(0.)
-                .oceanicity(oceanicity)
+                .seaside(seaside)
                 .build()
         }
 
@@ -318,7 +318,7 @@ mod tests {
         assert_eq!(wet.at(0, 1), (water, None));
         let deep = lake.plant(2, |_| {});
         assert!(deep.cells.inner.is_empty());
-        lake.surface = Lake::shore(0.4);
+        lake.surface = Lake::shore(true);
         let beach = lake.plant(0, |_| {});
         assert_eq!(beach.at(5, 1), (BlockId::AIR, None));
     }

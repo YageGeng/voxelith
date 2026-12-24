@@ -1,11 +1,11 @@
-//! Compare the plants of natural lakes with the rules of the bundled pack.
-use std::{collections::HashMap, fs, path::Path, thread};
+//! Compare the plants of natural waters with the rules of the bundled pack.
+use std::{cell::LazyCell, collections::HashMap, fs, path::Path};
 
 use glam::IVec2;
 use serde::Deserialize;
 use voxelith_climate::ClimateClock;
 use voxelith_core::{
-    BlockId, BlockRegistry, CHUNK_SIZE, LocalIndex, WorldBorder,
+    BlockId, BlockRegistry, CHUNK_SIZE, LocalIndex, SEA_LEVEL, WorldBorder,
 };
 use voxelith_worldgen::Generator;
 
@@ -29,7 +29,7 @@ impl Rule {
     }
 }
 
-/// The only part of the file that lakes need.
+/// The only part of the file that waters need.
 #[derive(Deserialize)]
 struct Pack {
     aquatic: HashMap<String, Vec<Rule>>,
@@ -39,7 +39,8 @@ struct Pack {
 struct Survey {
     registry: BlockRegistry,
     world: Generator,
-    rules: HashMap<BlockId, Rule>,
+    /// The plants of each fluid.
+    rules: HashMap<BlockId, HashMap<BlockId, Rule>>,
 }
 
 impl Survey {
@@ -49,15 +50,16 @@ impl Survey {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
         let file = fs::read(root.join("base/worldgen/vegetation.json"))
             .expect("bundled vegetation");
-        let mut pack: Pack =
+        let pack: Pack =
             serde_json::from_slice(&file).expect("vegetation rules");
+        let id = |code: &str| registry.id(code).expect("bundled block");
         let rules = pack
             .aquatic
-            .remove("base:water-fresh")
-            .expect("plants of fresh water")
             .into_iter()
-            .map(|rule| {
-                (registry.id(&rule.block).expect("bundled plant"), rule)
+            .map(|(fluid, plants)| {
+                let plants =
+                    plants.into_iter().map(|rule| (id(&rule.block), rule));
+                (id(&fluid), plants.collect())
             })
             .collect();
         Self {
@@ -69,9 +71,10 @@ impl Survey {
 
     /// Check all water of one column and count every plant that belongs to it.
     fn check(&self, pos: IVec2, counts: &mut HashMap<BlockId, usize>) {
-        let [fresh, salt, stones] =
-            ["base:water-fresh", "base:water-salt", "base:loose-stones"]
-                .map(|code| self.registry.id(code).expect("bundled block"));
+        let stones = self
+            .registry
+            .id("base:loose-stones")
+            .expect("bundled block");
         let column = Column(self.world.generate_column(pos));
         let climate = self.world.column_climate(pos);
         for (i, &annual) in climate.temperature.iter().enumerate() {
@@ -80,19 +83,16 @@ impl Survey {
             let bed = self.world.surface_height(p.x, p.y);
             let at = |h: i32| column.cell(x, bed + h, z);
             let water = at(1).block;
-            if water != fresh && water != salt {
+            let Some(rules) = self.rules.get(&water) else {
                 continue;
-            }
+            };
             let depth = (1..).take_while(|&h| at(h).block == water).count();
             let depth = depth as i32;
             let mean = ClimateClock::mean_at(annual, bed);
             let above = at(depth + 1).block;
-            let floating = self.rules.contains_key(&above);
-            if water == salt {
-                assert!((1..=depth).all(|h| at(h).inner.is_none()), "{p}");
-                assert!(!floating, "{p}");
-                continue;
-            }
+            // A plant of the other fluid counts too, and fails below.
+            let floating =
+                self.rules.values().any(|rules| rules.contains_key(&above));
             let first = at(1).inner.filter(|&id| id != stones);
             let height = (1..=depth)
                 .take_while(|&h| first.is_some() && at(h).inner == first)
@@ -101,9 +101,11 @@ impl Survey {
             let rest = height.max(1) + 1..=depth;
             assert!(rest.into_iter().all(|h| at(h).inner.is_none()), "{p}");
             for id in first.into_iter().chain(floating.then_some(above)) {
-                let rule = self.rules.get(&id).expect("listed plant");
                 let def = self.registry.def(id).expect("generated block");
                 let place = format!("{} at {p}, {depth} deep", def.code);
+                let Some(rule) = rules.get(&id) else {
+                    unreachable!("wrong water for {place}")
+                };
                 let (low, high) = rule.depth;
                 assert!((low..=high).contains(&depth), "{place}");
                 let warmth = rule.min_temp..=rule.max_temp;
@@ -125,31 +127,76 @@ impl Survey {
 #[test]
 fn water_plants_follow_the_pack() {
     let survey = Survey::new();
-    // Lakes from cool to hot, a willow marsh and a shore of the sea.
-    let corners = [(-6, 152), (337, -26), (-112, 345), (545, 93), (-284, 0)];
-    let mut total = HashMap::new();
-    thread::scope(|scope| {
-        let runs = corners.map(|(x, z)| {
-            let survey = &survey;
-            scope.spawn(move || {
-                let mut counts = HashMap::new();
-                for i in 0..64 {
-                    let pos = IVec2::new(x + i % 8, z + i / 8);
-                    survey.check(pos, &mut counts);
-                }
-                counts
-            })
-        });
-        for run in runs {
-            for (id, count) in run.join().unwrap() {
-                *total.entry(id).or_insert(0) += count;
-            }
+    // Lakes from cool to hot, a willow marsh, and a cold, a mild and a hot sea.
+    let corners = [
+        (216, -16),
+        (88, 168),
+        (-104, 320),
+        (64, 344),
+        (545, 93),
+        (-32, -224),
+        (-128, 200),
+        (208, 432),
+    ];
+    let counts = Terrain::survey(corners.len() as i32, |corner| {
+        let (x, z) = corners[corner.cast_unsigned() as usize];
+        let mut counts = HashMap::new();
+        for i in 0..64 {
+            let pos = IVec2::new(x + i % 8, z + i / 8);
+            survey.check(pos, &mut counts);
         }
+        counts
     });
-    for id in survey.rules.keys() {
+    let mut total = HashMap::new();
+    for (id, count) in counts.into_iter().flatten() {
+        *total.entry(id).or_insert(0) += count;
+    }
+    for id in survey.rules.values().flat_map(HashMap::keys) {
         let code = &survey.registry.def(*id).unwrap().code;
         let count = total.get(id).copied().unwrap_or(0);
         eprintln!("{code}: {count}");
         assert!(count > 0, "no {code} in {} columns", corners.len() * 64);
     }
+}
+
+/// Meadows and forests fill a good part of the shelf and leave room between them.
+#[test]
+fn the_shelf_is_planted() {
+    const SIDE: i32 = 40;
+    let survey = Survey::new();
+    let salt = survey.registry.id("base:water-salt").unwrap();
+    let count = |pos: IVec2| {
+        // Most columns hold no shelf, so generate their blocks only on demand.
+        let column =
+            LazyCell::new(|| Column(survey.world.generate_column(pos)));
+        let climate = survey.world.column_climate(pos);
+        let (mut beds, mut planted) = (0, 0);
+        for (i, &annual) in climate.temperature.iter().enumerate() {
+            let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
+            let p = pos * CHUNK_SIZE + IVec2::new(x.into(), z.into());
+            let bed = survey.world.surface_height(p.x, p.y);
+            let depth = SEA_LEVEL - 1 - bed;
+            if !(1..=15).contains(&depth) || annual < -10. {
+                continue;
+            }
+            let above = column.cell(x, bed + 1, z);
+            if above.block != salt {
+                continue;
+            }
+            beds += 1;
+            planted += usize::from(above.inner.is_some_and(|id| {
+                survey.registry.def(id).unwrap().shape.is_plant()
+            }));
+        }
+        (beds, planted)
+    };
+    let (beds, planted) = Terrain::survey(SIDE * SIDE, |i| {
+        count((IVec2::new(i % SIDE, i / SIDE) - IVec2::splat(SIDE / 2)) * 41)
+    })
+    .into_iter()
+    .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    let share = planted as f64 / beds as f64;
+    eprintln!("{planted} of {beds} beds, {share:.3}");
+    assert!(beds > 50_000);
+    assert!((0.2..=0.35).contains(&share), "{share}");
 }

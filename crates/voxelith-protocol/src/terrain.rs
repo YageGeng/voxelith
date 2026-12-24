@@ -1,6 +1,7 @@
 //! Terrain changes and the objects that rest on the terrain.
 use bevy::{math::DVec3, prelude::*};
 use serde::{Deserialize, Serialize};
+use typed_builder::TypedBuilder;
 // The wire format needs only shared climate values, independent of terrain generation.
 use voxelith_climate::{ClimateGrid, WeatherInstant, WeatherSample};
 use voxelith_core::{
@@ -9,7 +10,7 @@ use voxelith_core::{
 };
 
 /// One X-fastest climate grid shared by all vertical layers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TypedBuilder)]
 pub struct ColumnClimate {
     pub column: IVec2,
     #[serde(
@@ -22,12 +23,17 @@ pub struct ColumnClimate {
         deserialize_with = "ColumnClimate::deserialize_grid"
     )]
     pub rainfall: Box<[u8; COLUMN_CELLS]>,
+    #[serde(
+        serialize_with = "ColumnClimate::serialize_grid",
+        deserialize_with = "ColumnClimate::deserialize_grid"
+    )]
+    pub sea: Box<[u8; COLUMN_CELLS]>,
 }
 
 impl ColumnClimate {
     // Keep quantisation and decoding on the same wire scales.
     const TEMPERATURE_STEP: f32 = 0.5;
-    const RAINFALL_SCALE: f32 = 255.0;
+    const SHARE_SCALE: f32 = 255.0;
 
     /// Encode large arrays as slices because Serde only derives small arrays.
     fn serialize_grid<T: Serialize, S: serde::Serializer>(
@@ -82,7 +88,17 @@ impl ColumnClimate {
     )]
     pub fn rainfall_at(&self, x: u8, z: u8) -> f32 {
         let index = LocalIndex::column_index(x, z);
-        f32::from(self.rainfall[index]) / Self::RAINFALL_SCALE
+        f32::from(self.rainfall[index]) / Self::SHARE_SCALE
+    }
+
+    /// Decode the share of the open sea at local horizontal coordinates.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "LocalIndex checks both axes within the fixed grid"
+    )]
+    pub fn sea_at(&self, x: u8, z: u8) -> f32 {
+        let index = LocalIndex::column_index(x, z);
+        f32::from(self.sea[index]) / Self::SHARE_SCALE
     }
 }
 
@@ -90,20 +106,23 @@ impl From<(IVec2, &ClimateGrid)> for ColumnClimate {
     /// Round to the nearest wire unit and saturate values outside its range.
     #[expect(
         clippy::cast_sign_loss,
-        reason = "rainfall is clamped to the unsigned byte range before conversion"
+        reason = "shares are clamped to the unsigned byte range before conversion"
     )]
     fn from((column, data): (IVec2, &ClimateGrid)) -> Self {
-        Self {
-            column,
-            temperature: Box::new(data.temperature.map(|t| {
-                (t / Self::TEMPERATURE_STEP).round().clamp(-128., 127.) as i8
-            })),
-            rainfall: Box::new(data.rainfall.map(|r| {
-                (r * Self::RAINFALL_SCALE)
-                    .round()
-                    .clamp(0., Self::RAINFALL_SCALE) as u8
-            })),
-        }
+        let share = |value: f32| {
+            (value * Self::SHARE_SCALE)
+                .round()
+                .clamp(0., Self::SHARE_SCALE) as u8
+        };
+        let half_degrees = |t: f32| {
+            (t / Self::TEMPERATURE_STEP).round().clamp(-128., 127.) as i8
+        };
+        Self::builder()
+            .column(column)
+            .temperature(Box::new(data.temperature.map(half_degrees)))
+            .rainfall(Box::new(data.rainfall.map(share)))
+            .sea(Box::new(data.sea.map(share)))
+            .build()
     }
 }
 

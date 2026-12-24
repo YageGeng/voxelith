@@ -1,46 +1,93 @@
 use glam::IVec2;
 use voxelith_core::{CHUNK_SIZE, WORLD_HEIGHT};
 
-use super::{ColumnPass, ColumnTerrain};
+use super::{ColumnPass, ColumnTerrain, layers::Outcrop};
 use crate::{
     Landform, climate::CellClimate, region::BlendedLandform, seed::Field3,
 };
+
+/// How a landform sinks and flattens on its way out to sea.
+#[derive(Clone, Copy)]
+pub(super) struct Sinking {
+    depth: f32,
+    squeeze: f32,
+}
+
+impl Sinking {
+    /// Blocks of depth by the distance from the coast: the beach, the shelf with
+    /// its slowly falling floor, and the drop to the deep sea.
+    const DEPTH: [(f32, f32); 4] =
+        [(0., 0.), (0.45, 11.), (0.85, 19.), (1.2, 62.)];
+    /// The ground of the plains. Whatever stands higher loses height at sea.
+    const PLAIN: f32 = 166.;
+    /// Only one part in `1 + squeeze` of that height remains, at last a quarter.
+    const SQUEEZE: [(f32, f32); 2] = [(0., 0.), (0.6, 3.)];
+
+    /// Follow both curves, less the blocks by which rocks rise above the floor.
+    pub(super) fn new(offshore: f32, rise: f32) -> Self {
+        let at =
+            |curve: &[_]| BlendedLandform::interpolate(curve, offshore, &mut 0);
+        Self {
+            depth: at(&Self::DEPTH) - rise,
+            squeeze: at(&Self::SQUEEZE),
+        }
+    }
+
+    /// Find which height of the landform shows at a height in the world.
+    fn landform(self, y: f32) -> f32 {
+        let y = y + self.depth;
+        y + self.squeeze * (y - Self::PLAIN).max(0.)
+    }
+
+    /// Find where a height of the landform shows in the world.
+    fn world(self, height: f32) -> f32 {
+        let relief = (height - Self::PLAIN).max(0.);
+        height.min(Self::PLAIN) + relief / (1. + self.squeeze) - self.depth
+    }
+}
 
 /// Keep exact climate and one borrowed or blended curve until the column is built.
 #[derive(typed_builder::TypedBuilder)]
 pub(super) struct Profile<'a> {
     pub climate: CellClimate,
     pub form: BlendedLandform<'a>,
+    pub outcrop: Outcrop,
+    sinking: Sinking,
     pub floor: usize,
     pub limit: usize,
 }
 
 impl<'a> Profile<'a> {
-    const OCEAN_SHIFT: f32 = 64.0;
-
     /// Displace the last active key before rounding up to an exclusive block limit.
     #[expect(
         clippy::cast_sign_loss,
-        reason = "the shifted height is clamped to the world"
+        reason = "the displaced height is clamped to the world"
     )]
-    pub(super) fn new(climate: CellClimate, form: BlendedLandform<'a>) -> Self {
-        let shift = climate.oceanicity * Self::OCEAN_SHIFT;
+    pub(super) fn new(
+        climate: CellClimate,
+        form: BlendedLandform<'a>,
+        outcrop: Outcrop,
+    ) -> Self {
+        let sinking = Sinking::new(climate.offshore, outcrop.rise);
+        let world = |key: f32| {
+            let height = sinking.world(key * WORLD_HEIGHT as f32);
+            height.clamp(0., WORLD_HEIGHT as f32)
+        };
         // Round down to leave fractional transitions in the sampled interval.
-        let floor =
-            (form.floor() * WORLD_HEIGHT as f32 - shift).max(0.) as usize;
+        let floor = world(form.floor()) as usize;
         let ceiling = form.ceiling();
-        let mut limit = (ceiling * WORLD_HEIGHT as f32 - shift)
-            .clamp(0., WORLD_HEIGHT as f32)
-            .ceil() as usize;
+        let mut limit = world(ceiling).ceil() as usize;
         // Match key evaluation if the inverse conversion rounded onto an integer.
         if limit < ColumnTerrain::HEIGHT
-            && (limit as f32 + shift) / (WORLD_HEIGHT as f32) < ceiling
+            && sinking.landform(limit as f32) / (WORLD_HEIGHT as f32) < ceiling
         {
             limit += 1;
         }
         Self::builder()
             .climate(climate)
             .form(form)
+            .outcrop(outcrop)
+            .sinking(sinking)
             .floor(floor)
             .limit(limit)
             .build()
@@ -105,7 +152,7 @@ impl ColumnPass<'_> {
 }
 
 impl Lattice {
-    /// Interpolate only normalized noise. Ocean displacement and K stay local.
+    /// Interpolate only normalized noise. The sinking and K stay local.
     #[expect(
         clippy::indexing_slicing,
         reason = "the final lattice face supplies each last cell's far corner"
@@ -126,8 +173,8 @@ impl Lattice {
                 |k: usize| self.0[k][j] * (1.0 - tx) + self.0[k + 1][j] * tx;
             row(i) * (1.0 - tz) + row(i + Self::SIDE) * tz
         };
-        let shift = profile.climate.oceanicity * Profile::OCEAN_SHIFT;
-        let relative = |y: usize| (y as f32 + shift) / WORLD_HEIGHT as f32;
+        let relative =
+            |y: usize| profile.sinking.landform(y as f32) / WORLD_HEIGHT as f32;
         let form = &profile.form;
         // Bound each linear noise span against all curve extrema inside it,
         // including non-monotone profiles and fractional ocean displacements.
@@ -211,9 +258,54 @@ mod tests {
     use super::*;
     use crate::Generator;
 
+    /// Inland nothing moves, and at sea every height finds its way back.
+    #[test]
+    fn sinking_starts_at_the_coast_and_is_reversible() {
+        for offshore in [-2., -0.1, 0.] {
+            let inland = Sinking::new(offshore, 0.);
+            for y in 0..WORLD_HEIGHT {
+                let y = y as f32 + 0.3;
+                assert_eq!((inland.landform(y), inland.world(y)), (y, y));
+            }
+        }
+        for offshore in [0.1, 0.45, 0.7, 1., 2.] {
+            let sea = Sinking::new(offshore, 2.5);
+            for height in (0..WORLD_HEIGHT).step_by(7) {
+                let height = height as f32;
+                let back = sea.landform(sea.world(height));
+                assert!((back - height).abs() < 1e-3, "{height}: {back}");
+            }
+        }
+    }
+
+    /// Plains follow the curve, mountains keep a quarter of their height, and rocks
+    /// stand on top of both.
+    #[test]
+    fn the_floor_of_the_sea_follows_its_curve() {
+        for (offshore, depth) in [
+            (0., -6.),
+            (0.45, 5.),
+            (0.65, 9.),
+            (0.85, 13.),
+            (1.2, 56.),
+            (2., 56.),
+        ] {
+            let sea = Sinking::new(offshore, 0.);
+            let plain = sea.world(Sinking::PLAIN);
+            let actual = voxelith_core::SEA_LEVEL as f32 - plain;
+            assert!((actual - depth).abs() < 1e-3, "{offshore}: {actual}");
+            if offshore >= 0.6 {
+                let peak = sea.world(Sinking::PLAIN + 80.);
+                assert!((peak - plain - 20.).abs() < 1e-3);
+            }
+            let rock = Sinking::new(offshore, 4.).world(Sinking::PLAIN);
+            assert!((rock - plain - 4.).abs() < 1e-3);
+        }
+    }
+
     /// A trilinear polynomial must interpolate exactly, even at the last cell.
     #[test]
-    fn lattice_matches_analytic_density_with_fractional_shift() {
+    fn lattice_matches_analytic_density_at_sea() {
         // Binary fractions keep the reference independent of interpolation order.
         let noise = |x: usize, y: usize, z: usize| {
             (x + 1) as f32 * (y + 1) as f32 * (z + 1) as f32 / 524_288.0
@@ -231,7 +323,7 @@ mod tests {
             .temperature(0.0)
             .rainfall(0.0)
             .forest_noise(0.0)
-            .oceanicity(0.2578125)
+            .offshore(0.7)
             .build();
         let profile = Profile::new(
             climate,
@@ -245,13 +337,14 @@ mod tests {
                         .into(),
                 )
                 .build(),
+            Outcrop::default(),
         );
         for z in 0..32 {
             for x in 0..32 {
                 let line = lattice.solids(x, z, &profile);
                 for (y, solid) in line.iter().enumerate() {
-                    let key =
-                        profile.form.key((y as f32 + 16.5) / 384.0, &mut 0);
+                    let height = profile.sinking.landform(y as f32);
+                    let key = profile.form.key(height / 384.0, &mut 0);
                     assert_eq!(
                         *solid,
                         noise(x, y, z) > 1.0 - key,
@@ -260,6 +353,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A pack may raise its rocks by up to 255 blocks, but the world ends above them.
+    #[test]
+    fn rocks_end_at_the_top_of_the_world() {
+        let climate = CellClimate::builder()
+            .temperature(0.)
+            .rainfall(0.)
+            .forest_noise(0.)
+            .offshore(0.3)
+            .build();
+        let form = BlendedLandform::builder()
+            .dominant(0)
+            .octaves([1.; Landform::OCTAVES])
+            .thresholds([0.; Landform::OCTAVES])
+            .keys(vec![(0., 1.), (0.6, 1.), (0.7, 0.), (1., 0.)].into())
+            .build();
+        let outcrop = Outcrop {
+            rise: 255.,
+            ..Outcrop::default()
+        };
+        let profile = Profile::new(climate, form, outcrop);
+        let lattice = Lattice([[0.5; Lattice::LEVELS]; Lattice::SIDE.pow(2)]);
+        assert!(lattice.solids(0, 0, &profile).iter().all(|&solid| solid));
     }
 
     /// Full-height sampling must agree for inland, coastal and submerged columns.

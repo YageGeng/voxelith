@@ -52,19 +52,32 @@ struct MeshFrame {
     midpoint: GameTime,
 }
 
+/// What decides whether a finished mesh still suits the season and the distance.
+#[derive(Clone, Copy, Default)]
+struct MeshTraits {
+    /// Some of the colors follow the season.
+    tinted: bool,
+    /// Something here looks different from afar.
+    varies: bool,
+    /// Plants and leaves show only half of their cards or nothing at all.
+    distant: bool,
+}
+
 /// Only populated layers need a render asset when the snapshot is accepted.
 struct PreparedMeshes {
     layers: [Option<Mesh>; RenderLayer::ALL.len()],
-    tinted: bool,
-    distant: bool,
+    traits: MeshTraits,
 }
 
 impl PreparedMeshes {
     /// Pack UVs and indices on the worker while it owns the mesher's buffers.
     fn new(meshes: ChunkMeshes, distant: bool) -> Self {
         Self {
-            tinted: meshes.tinted(),
-            distant,
+            traits: MeshTraits {
+                tinted: meshes.tinted(),
+                varies: meshes.varies(),
+                distant,
+            },
             layers: meshes.0.map(|data| {
                 (!data.indices.is_empty()).then(|| Terrain::mesh(data))
             }),
@@ -142,10 +155,7 @@ impl PendingMesh {
 struct PublishedChunk {
     /// Each mesh asset stays alive until its layer disappears.
     layers: [Option<(Entity, Handle<Mesh>)>; RenderLayer::ALL.len()],
-    /// Some of the colors follow the season.
-    tinted: bool,
-    /// Plants and leaves show only half of their cards.
-    distant: bool,
+    traits: MeshTraits,
 }
 
 impl PublishedChunk {
@@ -174,16 +184,16 @@ impl MeshPublisher<'_, '_> {
         pos: ChunkPos,
         data: PreparedMeshes,
     ) {
-        // Empty chunks must not retain a map entry or allocate layer slots.
-        if data.layers.iter().all(Option::is_none) {
+        // Empty chunks must not retain a map entry or allocate layer slots, unless
+        // only the distance hides their plants.
+        if data.layers.iter().all(Option::is_none) && !data.traits.varies {
             if let Some(chunk) = published.remove(&pos) {
                 chunk.despawn(&mut self.commands);
             }
             return;
         }
         let chunk = published.entry(pos).or_default();
-        chunk.tinted = data.tinted;
-        chunk.distant = data.distant;
+        chunk.traits = data.traits;
         for ((layer, mesh), slot) in RenderLayer::ALL
             .into_iter()
             .zip(data.layers)
@@ -242,13 +252,15 @@ impl MeshQueue {
     // costs more than submitting its job because Bevy also extracts it.
     const SUBMIT_BUDGET: usize = 64;
     const PUBLISH_BUDGET: usize = 32;
-    // Plants and leaves lose half of their cards beyond this many chunks.
+    // Beyond this many chunks plants and leaves lose half of their cards, and plants
+    // under water all of them.
     const DETAIL_RADIUS: i32 = 5;
 
     /// Refresh published layers only. Outstanding jobs check their own snapshots.
     fn refresh_column(&mut self, column: IVec2) {
         for pos in ChunkPos::column_layers(column) {
-            if self.published.get(&pos).is_some_and(|chunk| chunk.tinted) {
+            let shown = self.published.get(&pos);
+            if shown.is_some_and(|chunk| chunk.traits.tinted) {
                 self.pending.entry(pos).or_insert(PendingMesh::REFRESH);
             }
         }
@@ -275,8 +287,8 @@ impl MeshQueue {
     /// A chunk that has lost cards gets them back one step closer, so that walking
     /// to and fro between two chunks does not mesh others again and again.
     fn is_distant(&self, pos: ChunkPos) -> bool {
-        let thinned =
-            self.published.get(&pos).is_some_and(|chunk| chunk.distant);
+        let shown = self.published.get(&pos);
+        let thinned = shown.is_some_and(|chunk| chunk.traits.distant);
         let radius = Self::DETAIL_RADIUS - i32::from(thinned);
         pos.0.distance_squared(self.center.0) > radius * radius
     }
@@ -284,9 +296,10 @@ impl MeshQueue {
     /// Check whether published plants or leaves no longer suit their distance.
     fn is_outdated(&self, pos: ChunkPos) -> bool {
         self.published.get(&pos).is_some_and(|chunk| {
-            let foliage = chunk.layers.get(RenderLayer::Foliage as usize);
-            foliage.is_some_and(Option::is_some)
-                && chunk.distant != self.is_distant(pos)
+            let MeshTraits {
+                varies, distant, ..
+            } = chunk.traits;
+            varies && distant != self.is_distant(pos)
         })
     }
 
@@ -310,7 +323,7 @@ impl MeshQueue {
         }
         self.bucket = Some(next);
         for (&pos, chunk) in &self.published {
-            if chunk.tinted {
+            if chunk.traits.tinted {
                 self.pending.entry(pos).or_insert(PendingMesh::REFRESH);
             }
         }
@@ -428,7 +441,7 @@ impl MeshQueue {
         };
         self.pending.remove(&pos);
         frame.publishes -= 1;
-        let recolor = data.tinted
+        let recolor = data.traits.tinted
             && !Arc::ptr_eq(&tints, &scene.tints(pos, frame.midpoint));
         publisher.publish(&mut self.published, pos, data);
         // The season or the player may have moved on while the worker was busy.
@@ -462,10 +475,11 @@ impl MeshQueue {
 mod tests {
     use super::*;
     use crate::{render::TerrainMaterial, tests::Harness};
+    use bevy::ecs::system::RunSystemOnce;
     use std::time::{Duration, Instant};
-    use voxelith_core::{BlockId, COLUMN_CELLS, ChunkStorage, LocalIndex};
+    use voxelith_core::{BlockId, ChunkStorage, LocalIndex};
     use voxelith_protocol::{
-        BlockChanged, ChunkUnload, ColumnClimate, TerrainEvent, TimeSync,
+        BlockChanged, ChunkUnload, TerrainEvent, TimeSync,
     };
 
     // Keep assertions about worker state and layer slots inside the library.
@@ -551,7 +565,9 @@ mod tests {
 
         /// Confirm the seasonal fixture actually has a visible tint mask.
         pub(crate) fn tinted(&self, pos: ChunkPos) -> bool {
-            self.published.get(&pos).is_some_and(|chunk| chunk.tinted)
+            self.published
+                .get(&pos)
+                .is_some_and(|chunk| chunk.traits.tinted)
         }
     }
 
@@ -566,13 +582,11 @@ mod tests {
         }
         mirror.block(water, BlockId(3));
         // Keep this leaf below the tropical threshold so a bucket changes its color.
-        mirror.0.world_mut().write_message(TerrainEvent::Climate(
-            ColumnClimate {
-                column: leaf.0.xz(),
-                temperature: Box::new([10; COLUMN_CELLS]),
-                rainfall: Box::new([0; COLUMN_CELLS]),
-            },
-        ));
+        let climate = Harness::climate_of(leaf.0.xz(), 10, 0, 0);
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Climate(climate));
         mirror.settle();
         let spring = mirror.leaf_color(leaf);
         mirror.block(removed, BlockId(3));
@@ -587,6 +601,35 @@ mod tests {
         assert!(queue.pending[&leaf].task.is_some());
         mirror.settle();
         assert_ne!(mirror.leaf_color(leaf), spring);
+    }
+
+    /// Plants that only the distance hides send their chunk back to the workers.
+    #[test]
+    fn hidden_plants_return_when_the_player_approaches() {
+        let mut mirror = Harness::new();
+        let [grass, bare] = [9, 10].map(|x| ChunkPos(IVec3::X * x));
+        for (pos, varies) in [(grass, true), (bare, false)] {
+            let publish =
+                move |mut queue: ResMut<'_, MeshQueue>,
+                      mut publisher: MeshPublisher<'_, '_>| {
+                    let data = PreparedMeshes {
+                        layers: std::array::from_fn(|_| None),
+                        traits: MeshTraits {
+                            varies,
+                            distant: true,
+                            ..Default::default()
+                        },
+                    };
+                    publisher.publish(&mut queue.published, pos, data);
+                };
+            mirror.0.world_mut().run_system_once(publish).unwrap();
+        }
+        let mut queue = mirror.0.world_mut().resource_mut::<MeshQueue>();
+        assert!(queue.published.keys().eq([&grass]));
+        for (x, waiting) in [(4, false), (5, true)] {
+            queue.follow(ChunkPos(IVec3::X * x));
+            assert_eq!(queue.pending.contains_key(&grass), waiting, "{x}");
+        }
     }
 
     /// Loading ends for the view the server confirms, even one that shrank meanwhile.

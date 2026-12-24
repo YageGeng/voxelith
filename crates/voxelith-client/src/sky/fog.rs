@@ -59,10 +59,6 @@ pub(crate) struct SkyEye {
 }
 
 impl SkyEye {
-    /// The fog of cold and of warm water, both dull enough to keep plants green.
-    const WATER: [Vec3; 2] =
-        [Vec3::new(86., 122., 124.), Vec3::new(98., 140., 124.)];
-
     /// Adapt quickly for 100 ticks and slowly for the remaining 500 at 20 ticks per second.
     fn vision(&self) -> f32 {
         let quick = (self.seconds / 5.).clamp(0., 1.);
@@ -70,12 +66,12 @@ impl SkyEye {
         0.6 * quick + (1. - 0.6) * slow
     }
 
-    /// Brighten toward the full water tint before applying open-sky lighting.
-    fn color(temperature: f32, lightmap: &Lightmap, vision: f32) -> Vec3 {
-        let [cold, warm] = Self::WATER;
-        let tint = cold.lerp(warm, ((temperature - 5.) / 20.).clamp(0., 1.));
+    /// Brighten toward the full color of the haze before applying open-sky lighting.
+    fn color(tint: [f32; 3], lightmap: &Lightmap, vision: f32) -> Vec3 {
+        let [r, g, b] = tint;
+        let tint = Color::linear_rgb(r, g, b).to_srgba().to_vec3();
         // Underwater adaptation follows sky alone, independent of fire flicker.
-        tint / 255. * (0.45 + 0.55 * vision) * lightmap.open_sky()
+        tint * (0.45 + 0.55 * vision) * lightmap.open_sky()
     }
 
     /// Resolve the fluid boundary once before any layer chooses its visibility or color.
@@ -113,7 +109,7 @@ impl SkyEye {
 
     /// Apply standard fog and forward the same horizon and range to the dome and terrain.
     pub(super) fn apply(
-        bounds: Res<'_, crate::chunks::WorldBounds>,
+        terrain: TerrainQuery<'_>,
         view: SkyView<'_>,
         lightmap: Res<'_, Lightmap>,
         mut camera: Single<'_, '_, &mut DistanceFog, With<WorldCamera>>,
@@ -123,15 +119,17 @@ impl SkyEye {
         let (color, range) = if eye.underwater {
             // Whole steps keep the shared buffer unchanged for most frames.
             let vision = SkyState::quantize(eye.vision());
-            let mean = climate
-                .annual_temperature(BlockPos(eye.cell))
-                .unwrap_or(20.);
+            // A pack may leave the haze of its fluid without a color.
+            let pos = BlockPos(eye.cell);
+            let tint = terrain
+                .fog(pos)
+                .map_or([1.; 3], |map| map.sample_with(climate.annual(pos)));
             (
-                Self::color(mean, &lightmap, vision),
+                Self::color(tint, &lightmap, vision),
                 FogRange::underwater(vision),
             )
         } else {
-            let range = FogRange::view(bounds.view_radius);
+            let range = FogRange::view(terrain.bounds.view_radius);
             (range.horizon(sky.colors), range)
         };
         camera.color = Color::srgb_from_array(color.to_array());
@@ -156,11 +154,11 @@ mod tests {
         tests::Harness,
         view::Perspective,
     };
-    use bevy::math::DVec3;
+    use bevy::{ecs::system::RunSystemOnce, math::DVec3};
     use std::{path::Path, time::Duration};
     use voxelith_climate::{GameTime, SunPosition};
     use voxelith_core::{
-        BlockId, BlockRegistry, ChunkStorage, Content, WorldBorder,
+        BlockId, BlockRegistry, ChunkStorage, Content, TintSample, WorldBorder,
     };
     use voxelith_protocol::PlayerPose;
 
@@ -220,6 +218,21 @@ mod tests {
             .unwrap();
             app.insert_resource(environment);
             session
+        }
+
+        /// Read the haze of water at a temperature and a share of the open sea.
+        fn haze(&self, mean: f32, sea: f32) -> Vec3 {
+            let blocks = &self.0.world().resource::<ClientContent>().0.blocks;
+            let water = blocks.id("base:water-salt").unwrap();
+            let id = blocks.def(water).unwrap().fog.unwrap();
+            let sample = TintSample::builder()
+                .mean_temperature(mean)
+                .rainfall(0.)
+                .sea(sea)
+                .build();
+            let [r, g, b] =
+                blocks.colormaps()[usize::from(id.0)].sample_with(sample);
+            Color::linear_rgb(r, g, b).to_srgba().to_vec3()
         }
 
         /// Set the absolute eye height, advance real time and inspect the gameplay fog.
@@ -378,9 +391,8 @@ mod tests {
             .world_mut()
             .resource_mut::<SkyState>()
             .refresh(SunPosition { elevation: 1. }, 0.);
-        // The cell has no climate of its own, so it takes a mild 20 °C.
-        let [cold, warm] = SkyEye::WATER;
-        let mild = cold.lerp(warm, 0.75) / 255.;
+        // The cell has no climate of its own, so it takes that of a mild lake.
+        let mild = view.haze(20., 0.);
         for (dt, share) in [(0, 0.45), (5, 0.45 + 0.55 * 154. / 256.), (25, 1.)]
         {
             let actual = view.frame(1.8, dt).color.to_srgba().to_vec3();
@@ -401,12 +413,6 @@ mod tests {
             );
             view.frame(1.8, 0).color.to_srgba().to_vec3()
         });
-        // Both endpoints and the midpoint must use the same daylight scale.
-        let noon = Lightmap(Lightmap::sample(1., 0., 0.));
-        let [cold, mild, warm] =
-            [5., 15., 25.].map(|mean| SkyEye::color(mean, &noon, 1.));
-        assert_eq!([cold * 255., warm * 255.], SkyEye::WATER);
-        assert!(mild.abs_diff_eq(cold.lerp(warm, 0.5), 1e-6));
         assert!(night.cmplt(day).all());
         let ratio = Lightmap::sample(0., 0., 0.)[Lightmap::OPEN_SKY]
             / Lightmap::sample(1., 0., 0.)[Lightmap::OPEN_SKY];
@@ -414,5 +420,43 @@ mod tests {
         // Full adaptation must not normalize away the night lighting.
         let adapted = view.frame(1.8, 30).color.to_srgba().to_vec3();
         assert!(adapted.abs_diff_eq(night / 0.45, 1e-6));
+    }
+
+    /// The haze turns from the green of a lake to the blue of the sea without a step.
+    #[test]
+    fn haze_follows_the_way_to_the_sea() {
+        let mut view = Harness::view();
+        view.0
+            .world_mut()
+            .resource_mut::<SkyState>()
+            .refresh(SunPosition { elevation: 1. }, 0.);
+        // The first frame only starts the clock. Then the eyes adapt completely.
+        view.frame(1.8, 0);
+        view.frame(1.8, 30);
+        for sea in [0_u8, 64, 128, 192, 255] {
+            let mut climate =
+                view.0.world_mut().resource_mut::<ClientClimate>();
+            climate.insert(Harness::climate_of(IVec2::NEG_X, 24, 0, sea));
+            let color = view.frame(1.8, 0).color.to_srgba().to_vec3();
+            let expected = view.haze(12., f32::from(sea) / 255.);
+            assert!(color.abs_diff_eq(expected, 1e-6), "{sea}: {color}");
+        }
+    }
+
+    /// A fluid without a map keeps a neutral haze, so that packs may leave it out.
+    #[test]
+    fn haze_without_a_map_is_white() {
+        let mut view = Harness::view();
+        // The first frame places the camera and samples the light.
+        view.frame(1.8, 0);
+        let world = view.0.world_mut();
+        world.insert_resource(SkyEye {
+            underwater: true,
+            seconds: 30.,
+            ..default()
+        });
+        let (white, _) = world.run_system_once(SkyEye::apply).unwrap();
+        let sky = world.resource::<Lightmap>().open_sky();
+        assert!(white.abs_diff_eq(sky, 1e-6), "{white}");
     }
 }

@@ -1,0 +1,9 @@
+{
+  "textures": {"a": "plant/giant_kelp_stem_a", "b": "plant/giant_kelp_stem_b", "c": "plant/giant_kelp_stem_c", "d": "plant/giant_kelp_stem_d"},
+  "cards": [
+    {"texture": "b", "from": [4.8, 0, 4.2], "to": [19.3, 16, 4.2], "uv": [2, 0, 31, 32], "pivot": [11.8, 0, 4.2], "rotate": [0, 42, 0], "shade": [0.94, 0.94]},
+    {"texture": "c", "from": [4.8, 0, 4.2], "to": [19.3, 16, 4.2], "uv": [2, 0, 31, 32], "pivot": [11.8, 0, 4.2], "rotate": [0, 132, 0], "shade": [0.94, 0.94]},
+    {"texture": "d", "from": [-3.7, 0, 12], "to": [11.3, 16, 12], "uv": [1, 0, 31, 32], "pivot": [3.8, 0, 12], "rotate": [0, 136, 0], "shade": [0.94, 0.94]},
+    {"texture": "a", "from": [-3.7, 0, 12], "to": [11.3, 16, 12], "uv": [1, 0, 31, 32], "pivot": [3.8, 0, 12], "rotate": [0, 226, 0], "shade": [0.94, 0.94]}
+  ]
+}

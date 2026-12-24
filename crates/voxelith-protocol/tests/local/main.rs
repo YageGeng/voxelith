@@ -96,7 +96,7 @@ fn client_message_reaches_server() {
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
     // Both endpoints must agree on the ordered inventory snapshot layout.
-    assert_eq!(hello.protocol_version, 14);
+    assert_eq!(hello.protocol_version, 15);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -247,20 +247,24 @@ fn server_message_reaches_client() {
 
 /// Exercise rounding ties and saturation beyond the normal terrain range.
 #[test]
-fn climate_rounds_and_clamps_both_fields() {
+fn climate_rounds_and_clamps_every_field() {
     // Build the shared grid directly so protocol tests require no generator.
     let mut grid = voxelith_climate::ClimateGrid {
         temperature: Box::new([0.; COLUMN_CELLS]),
         rainfall: Box::new([0.; COLUMN_CELLS]),
+        sea: Box::new([0.; COLUMN_CELLS]),
     };
     grid.temperature[..4].copy_from_slice(&[-100., -0.25, 0.25, 100.]);
     grid.rainfall[..4].copy_from_slice(&[-1., 0., 0.5, 2.]);
+    grid.sea[..4].copy_from_slice(&[2., 0.25, 0., -1.]);
     let wire = ColumnClimate::from((IVec2::ZERO, &grid));
     assert_eq!(wire.temperature[..4], [i8::MIN, -1, 1, i8::MAX]);
     assert_eq!(wire.rainfall[..4], [0, 0, 128, 255]);
+    assert_eq!(wire.sea[..4], [255, 64, 0, 0]);
     // Pin decoding independently of the server's exact wire comparisons.
     assert!((wire.temperature_at(1, 0) + 0.5).abs() < f32::EPSILON);
     assert!((wire.rainfall_at(2, 0) - 128. / 255.).abs() < f32::EPSILON);
+    assert!((wire.sea_at(1, 0) - 64. / 255.).abs() < f32::EPSILON);
 }
 
 /// Both player components must arrive on the same replicated entity.

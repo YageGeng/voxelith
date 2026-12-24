@@ -74,6 +74,11 @@ impl FromWorld for Atmosphere {
 }
 
 impl Material for SkyMaterial {
+    /// Save the prepass, which exists only for the depth that water reads.
+    fn enable_prepass() -> bool {
+        false
+    }
+
     /// Retain Bevy's standard sphere vertex layout.
     fn fragment_shader() -> ShaderRef {
         AssetPath::from_path_buf(embedded_path!("dome.wesl"))

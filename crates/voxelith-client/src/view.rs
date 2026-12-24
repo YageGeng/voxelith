@@ -1,5 +1,6 @@
 //! World-camera presentation is independent of the player's interaction ray.
 use bevy::{
+    core_pipeline::prepass::DepthPrepass,
     light::cluster::ClusterConfig,
     math::{DQuat, DVec3},
     prelude::*,
@@ -68,6 +69,8 @@ impl WorldCamera {
             }),
             // MSAA can shade outside subpixel faces far beyond the atlas gutter.
             Msaa::Off,
+            // Provides the texture for the depth that water reads.
+            DepthPrepass,
             ClusterConfig::Single,
             Tonemapping::None,
             DebandDither::Disabled,
@@ -194,6 +197,18 @@ mod tests {
             .set(crate::AppState::MainMenu);
         app.update();
         assert!(!app.world().contains_resource::<Perspective>());
+    }
+
+    /// The shader of the water reads one depth per pixel from the texture of the prepass.
+    #[test]
+    fn camera_provides_the_depth_behind_water() {
+        let Harness(mut app, _peer) = Harness::bundled(None);
+        app.update();
+        let world = app.world_mut();
+        let samples = world
+            .query_filtered::<&Msaa, (With<WorldCamera>, With<DepthPrepass>)>()
+            .single(world);
+        assert_eq!(samples.unwrap(), &Msaa::Off);
     }
 
     /// Both orbit directions keep the eye centered and the camera upright at nonzero pitch.

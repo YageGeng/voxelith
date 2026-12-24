@@ -516,7 +516,6 @@ mod tests {
             .temperature(15.)
             .rainfall(0.625)
             .forest(0.)
-            .oceanicity(0.)
             .build();
         let last = 1. - f64::EPSILON;
         assert!(gate.contains_faded(&site, last));

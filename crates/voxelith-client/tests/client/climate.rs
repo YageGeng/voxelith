@@ -3,10 +3,8 @@ use bevy::prelude::*;
 use std::time::Duration;
 use voxelith_client::{ClientClock, LocalWeather, Motion, SkyState};
 use voxelith_climate::{CalendarConfig, ClimateClock, GameTime, Latitude};
-use voxelith_core::{
-    BlockId, BlockPos, CHUNK_SIZE, COLUMN_CELLS, ChunkPos, ChunkStorage,
-};
-use voxelith_protocol::{ChunkUnload, ColumnClimate, TerrainEvent, TimeSync};
+use voxelith_core::{BlockId, BlockPos, CHUNK_SIZE, ChunkPos, ChunkStorage};
+use voxelith_protocol::{ChunkUnload, TerrainEvent, TimeSync};
 
 impl Harness {
     /// Open the debug panel on the first gameplay frame for clock and weather checks.
@@ -155,11 +153,7 @@ fn climate_survives_partial_unload() {
     let Harness(mut app, _peer) = Harness::climate();
     let pos = BlockPos(Harness::POSE.position.floor().as_ivec3());
     let lower = ChunkPos(pos.chunk().0 - IVec3::Y);
-    let mut data = ColumnClimate {
-        column: IVec2::new(-1, 1),
-        temperature: Box::new([0; COLUMN_CELLS]),
-        rainfall: Box::new([0; COLUMN_CELLS]),
-    };
+    let mut data = Harness::climate_of(IVec2::new(-1, 1), 0, 0, 0);
     data.temperature[3 * CHUNK_SIZE as usize - 1] = 40;
     data.rainfall[3 * CHUNK_SIZE as usize - 1] = 204;
     app.world_mut().write_message(TerrainEvent::Climate(data));

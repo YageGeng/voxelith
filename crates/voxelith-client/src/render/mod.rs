@@ -10,9 +10,19 @@ use crate::session::SessionResources;
 use crate::{ClientSet, ClientState, light::ClientLight};
 use bevy::{
     asset::{embedded_asset, load_embedded_asset},
+    core_pipeline::{
+        Core3d, Core3dSystems,
+        core_3d::{main_opaque_pass_3d, main_transparent_pass_3d},
+        prepass::ViewPrepassTextures,
+    },
     light::cluster::GlobalClusterSettings,
     prelude::*,
-    render::{RenderApp, mesh::allocator::MeshAllocatorSettings},
+    render::{
+        RenderApp,
+        mesh::allocator::MeshAllocatorSettings,
+        renderer::{RenderContext, ViewQuery},
+        view::ViewDepthStencilTexture,
+    },
     shader::Shader,
 };
 pub(crate) use icons::IconAtlas;
@@ -69,6 +79,18 @@ impl Plugin for TerrainPlugin {
         app.add_plugins(MaterialPlugin::<TerrainMaterial>::default())
             .add_systems(Startup, Self::disable_light_clustering);
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            // The main pass clears the depth itself, so only the texture is of use.
+            render.configure_sets(
+                Core3d,
+                Core3dSystems::Prepass.run_if(|| false),
+            );
+            render.add_systems(
+                Core3d,
+                Self::copy_depth
+                    .after(main_opaque_pass_3d)
+                    .before(main_transparent_pass_3d)
+                    .in_set(Core3dSystems::MainPass),
+            );
             let mut pools =
                 render.world_mut().resource_mut::<MeshAllocatorSettings>();
             pools.max_slab_size = Self::MESH_POOL_BYTES;
@@ -82,6 +104,26 @@ impl TerrainPlugin {
     // Bevy grows a full vertex or index pool by half, up to 512 MiB by default, which
     // left over a third of the memory of a wide view unused. Small pools waste little.
     const MESH_POOL_BYTES: u64 = 64 << 20;
+
+    /// Show the finished depth of all solid things to the water, which is drawn next.
+    ///
+    /// The engine creates and binds the copy for its prepass, which never runs here.
+    fn copy_depth(
+        view: ViewQuery<
+            '_,
+            '_,
+            (&ViewDepthStencilTexture, &ViewPrepassTextures),
+        >,
+        mut context: RenderContext<'_, '_>,
+    ) {
+        let (depth, prepass) = view.into_inner();
+        let Some(copy) = &prepass.depth else { return };
+        context.command_encoder().copy_texture_to_texture(
+            depth.texture().as_image_copy(),
+            copy.texture.texture.as_image_copy(),
+            prepass.size,
+        );
+    }
 
     /// Save the per-frame compute passes that would sort lights this unlit world never has.
     fn disable_light_clustering(

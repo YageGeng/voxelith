@@ -1,0 +1,13 @@
+{
+  "code": "bladderwrack",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "solid": false,
+  "water": "needs",
+  "replaceable": true,
+  "support": {"below": ["base:gravel", "base:andesite", "base:basalt", "base:granite", "base:limestone", "base:sandstone", "base:slate"]},
+  "light_opacity": 0,
+  "shape": {"plant": [1, 0, 1, 15, 9, 15]},
+  "models": ["bladderwrack-1", "bladderwrack-2", "bladderwrack-3"]
+}

@@ -14,26 +14,26 @@ forming a big cross through (8, 8). Only narrow individual stems use two crossed
 to read as round stalks.
 """
 
-import json
 import math
 import random
 
-import numpy as np
 from pack import (
-    PACK,
+    check_stem,
     clear_border,
+    close_joints,
+    draw_stem,
     flat_card,
     make_card,
     new_canvas,
+    paint_stem_sheets,
     px,
+    ring_place,
+    rotate_point,
     save_tex,
+    stalk_pair,
     upright,
     write_model,
 )
-from PIL import Image
-
-MODELS = PACK / "models"
-
 
 # ---------------------------------------------------------------------------
 # Palettes (calibrated slightly brighter than land flora for murky water)
@@ -110,11 +110,6 @@ PAPYRUS_RAY = (
 )
 
 
-# ---------------------------------------------------------------------------
-# Pixel and geometry helpers
-# ---------------------------------------------------------------------------
-
-
 def draw_line(img, x0, y0, x1, y1, rgb):
     """Draw a pixel line from (x0, y0) to (x1, y1)."""
     steps = max(1, math.ceil(math.hypot(x1 - x0, y1 - y0) * 1.5))
@@ -123,56 +118,12 @@ def draw_line(img, x0, y0, x1, y1, rgb):
         px(img, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, rgb)
 
 
-def rotation_matrix(rx, ry, rz):
-    """Compute the engine rotation matrix: roll Z, then pitch X, then yaw Y (degrees)."""
-    ax, ay, az = (math.radians(v) for v in (rx, ry, rz))
-    mx = np.array(
-        [
-            [1.0, 0.0, 0.0],
-            [0.0, math.cos(ax), -math.sin(ax)],
-            [0.0, math.sin(ax), math.cos(ax)],
-        ]
-    )
-    my = np.array(
-        [
-            [math.cos(ay), 0.0, math.sin(ay)],
-            [0.0, 1.0, 0.0],
-            [-math.sin(ay), 0.0, math.cos(ay)],
-        ]
-    )
-    mz = np.array(
-        [
-            [math.cos(az), -math.sin(az), 0.0],
-            [math.sin(az), math.cos(az), 0.0],
-            [0.0, 0.0, 1.0],
-        ]
-    )
-    return my @ mx @ mz
-
-
-def rotate_point(pt, pivot, rotate):
-    """Rotate one 3D point around pivot using the engine rotation order."""
-    p = np.asarray(pivot, dtype=float)
-    return (rotation_matrix(*rotate) @ (np.asarray(pt, dtype=float) - p) + p).tolist()
-
-
 # ---------------------------------------------------------------------------
-# Stem helpers (two 15-pixel-wide exact-centre slots per 32x32 sheet)
+# Stems of milfoil, pondweed and hornwort (four stalks in the slots of two sheets)
 # ---------------------------------------------------------------------------
 
-# Slot 0 spans cols [0..14] with exact centre col 7; slot 1 spans [16..30] with centre col 23.
-STEM_SLOTS = ((0, 15, 7), (16, 31, 23))
-STEM_CARD_WIDTH = 7.5  # 15 pixels at exactly 2 pixels per unit
 # Each of the four stalks of a stem has its own seed, so no two look alike.
 STALK_SEEDS = (1, 7, 13, 27)
-
-
-def close_joints(img, slot, rgb, tip_row):
-    """Leave only the stem in the rows that meet the next link."""
-    left, right, centre = STEM_SLOTS[slot]
-    for row in (0, 31) if tip_row is None else (31,):
-        img[row, left:right] = 0
-        px(img, centre, row, rgb)
 
 
 def paint_milfoil_stalk(img, stalk, base, tip_row=None):
@@ -184,16 +135,7 @@ def paint_milfoil_stalk(img, stalk, base, tip_row=None):
     """
     slot, seed = stalk % 2, base + STALK_SEEDS[stalk]
     rng = random.Random(seed)
-    x0, x1, cx = STEM_SLOTS[slot]
-    bounds = (x0, x1)
-    top = 0 if tip_row is None else tip_row
-
-    # Strictly 1 px dull brown-red stalk running exact vertical centre for seamless joins.
-    for y in range(top, 32):
-        tone = (
-            0 if (y % 4 == 0) else (2 if (tip_row is not None and y < top + 5) else 1)
-        )
-        px(img, cx, y, MILFOIL_STEM[tone], bounds)
+    cx, bounds, top = draw_stem(img, slot, MILFOIL_STEM, 4, 5, tip_row)
 
     # Distinct per-stalk whorl spacing keyed off seed so neighbours never line up horizontally.
     mid_patterns = (
@@ -323,15 +265,7 @@ def paint_pondweed_stalk(img, stalk, base, tip_row=None):
     """Paint one shining pondweed stalk with alternating broad oval leaves and light ribs."""
     slot, seed, phase = stalk % 2, base + STALK_SEEDS[stalk], (0, 2, 1, 3)[stalk]
     rng = random.Random(seed)
-    x0, x1, cx = STEM_SLOTS[slot]
-    bounds = (x0, x1)
-    top = 0 if tip_row is None else tip_row
-
-    for y in range(top, 32):
-        tone = (
-            0 if (y % 6 == 0) else (2 if (tip_row is not None and y < top + 6) else 1)
-        )
-        px(img, cx, y, PONDWEED_STEM[tone], bounds)
+    cx, bounds, top = draw_stem(img, slot, PONDWEED_STEM, 6, 6, tip_row)
 
     if tip_row is None:
         spaced = []
@@ -386,15 +320,7 @@ def paint_hornwort_stalk(img, stalk, base, tip_row=None):
     """Paint one dark-green bottle-brush hornwort stalk, densest at a softly rounded crown."""
     slot, seed = stalk % 2, base + STALK_SEEDS[stalk]
     rng = random.Random(seed)
-    x0, x1, cx = STEM_SLOTS[slot]
-    bounds = (x0, x1)
-    top = 0 if tip_row is None else tip_row
-
-    for y in range(top, 32):
-        tone = (
-            0 if (y % 4 == 0) else (2 if (tip_row is not None and y < top + 7) else 1)
-        )
-        px(img, cx, y, HORNWORT_STEM[tone], bounds)
+    cx, bounds, top = draw_stem(img, slot, HORNWORT_STEM, 4, 7, tip_row)
 
     if tip_row is None:
         whorl_rows = [2, 5, 8, 11, 14, 17, 20, 23, 26, 29]
@@ -498,20 +424,6 @@ STEMS = (
     ("pondweed", paint_pondweed_stalk, 300, (4, 11, 7, 14)),
     ("hornwort", paint_hornwort_stalk, 500, (7, 14, 10, 16)),
 )
-
-
-def make_stem_textures():
-    """Paint the stalks of every stem and the matching tips."""
-    for name, paint, seed, tips in STEMS:
-        for part, base, rows in (
-            ("stem", seed, (None,) * 4),
-            ("tip", seed + 100, tips),
-        ):
-            for sheet, stalks in (("a", (0, 1)), ("b", (2, 3))):
-                img = new_canvas()
-                for stalk in stalks:
-                    paint(img, stalk, base, rows[stalk])
-                save_tex(img, f"{name}_{part}_{sheet}")
 
 
 # ---------------------------------------------------------------------------
@@ -896,26 +808,6 @@ def make_other_textures():
 # ---------------------------------------------------------------------------
 
 
-def stalk_pair(x, z, key_a, slot_a, key_b, slot_b, yaw, shade):
-    """Build two perpendicular upright strips at exact (x, z) so a thin stalk reads as round."""
-    cards = []
-    for key, slot, turn in ((key_a, slot_a, yaw), (key_b, slot_b, yaw + 90.0)):
-        left, right, _ = STEM_SLOTS[slot]
-        cards.append(
-            upright(
-                key,
-                x,
-                z,
-                STEM_CARD_WIDTH,
-                16.0,
-                (left, 0, right, 32),
-                (0.0, turn, 0),
-                shade=shade,
-            )
-        )
-    return cards
-
-
 def build_stem_plant(name, layouts):
     """Write NAME-1..3 and matching NAME-tip-1..3 models with identical strip positions and headings."""
     for variant, stalks in enumerate(layouts, start=1):
@@ -1006,10 +898,7 @@ def build_tape_grass_models():
         # All cards in a tuft trail harmonically toward the current side with graceful variation.
         base_yaw = rng.uniform(-16.0, 16.0)
         for i in range(8):
-            angle = math.radians(i * 45.0 + rng.uniform(-18.0, 18.0))
-            radius = rng.uniform(2.2, 5.8)
-            x = 8.0 + math.cos(angle) * radius
-            z = 8.0 + math.sin(angle) * radius
+            x, z, _ = ring_place(rng, i * 45.0, 18.0, (2.2, 5.8))
             tex = "a" if (i + v) % 2 == 0 else "b"
             # Full width slices let all 4 curved slender ribbons read cleanly with gaps between.
             slice_w = rng.choice((20, 24, 28))
@@ -1166,10 +1055,7 @@ def build_water_crowfoot_models():
 
         # Only three individual 1-pixel hanging stalks per plant, each bent/slanted at its own length.
         for i, (suv, target_len) in enumerate(stalk_slices):
-            angle = math.radians(i * 120.0 + v * 34.0 + rng.uniform(-22, 22))
-            radius = rng.uniform(2.0, 4.4)
-            sx = 8.0 + math.cos(angle) * radius
-            sz = 8.0 + math.sin(angle) * radius
+            sx, sz, angle = ring_place(rng, i * 120.0 + v * 34.0, 22.0, (2.0, 4.4))
             yaw = math.degrees(angle) + rng.uniform(-35, 35)
             pitch = rng.uniform(10.0, 22.0) * (1 if i % 2 == 0 else -1)
             roll = rng.uniform(-10.0, 10.0)
@@ -1273,59 +1159,18 @@ def build_papyrus_models():
         write_model(f"papyrus-{variant}", sheets, cards)
 
 
-# ---------------------------------------------------------------------------
-# The content tests check every model, but not whether the links of a stem meet
-# ---------------------------------------------------------------------------
-
-
-def check_joints():
-    """Verify that every link of a stem continues in the next link and in its tip."""
-    for name, *_ in STEMS:
-        for v in range(1, 4):
-            mid = json.loads((MODELS / f"{name}-{v}.json").read_text())
-            tip = json.loads((MODELS / f"{name}-tip-{v}.json").read_text())
-            assert len(mid["cards"]) == len(tip["cards"]), (
-                f"{name}-{v}: mid/tip card count mismatch"
-            )
-            assert 1 <= len(mid["cards"]) <= 8, (
-                f"{name}-{v}: invalid card count {len(mid['cards'])}"
-            )
-            mid_sheets = {
-                k: np.asarray(Image.open(PACK / f"textures/{p}.png").convert("RGBA"))
-                for k, p in mid["textures"].items()
-            }
-            for mc, tc in zip(mid["cards"], tip["cards"]):
-                assert mc["from"][1] == 0 and mc["to"][1] == 16, (
-                    f"{name}-{v}: stem piece must span Y=0..16, got {mc['from'][1]}..{mc['to'][1]}"
-                )
-                assert mc["uv"][1] == 0 and mc["uv"][3] == 32, (
-                    f"{name}-{v}: stem uv must cover rows 0..32, got {mc['uv']}"
-                )
-                assert tc["from"][1] == 0, f"{name}-tip-{v}: tip must start at Y=0"
-                assert 6 <= tc["to"][1] <= 14.5, (
-                    f"{name}-tip-{v}: tip height {tc['to'][1]} out of range 6..14"
-                )
-                assert mc["pivot"] == tc["pivot"] and mc["rotate"] == tc["rotate"], (
-                    f"{name}-{v}: mid/tip pivot or rotate mismatch"
-                )
-                # Confirm top and bottom rows both contain an opaque stem pixel.
-                tex = mid_sheets[mc["texture"]]
-                l, _, r, _ = mc["uv"]
-                assert (tex[0, l:r, 3] == 255).any() and (
-                    tex[31, l:r, 3] == 255
-                ).any(), f"{name}-{v}: stem texture breaks at seam"
-
-
 def main():
     """Rebuild all seven freshwater plants and check their joints."""
-    make_stem_textures()
+    for name, paint, seed, tips in STEMS:
+        paint_stem_sheets(name, paint, (seed, seed + 100), tips)
     make_other_textures()
     build_stem_models()
     build_tape_grass_models()
     build_stonewort_models()
     build_water_crowfoot_models()
     build_papyrus_models()
-    check_joints()
+    for name, *_ in STEMS:
+        check_stem(name)
 
 
 if __name__ == "__main__":

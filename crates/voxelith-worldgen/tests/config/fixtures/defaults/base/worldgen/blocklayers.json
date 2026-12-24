@@ -22,7 +22,7 @@
   "grass": {},
   "beach": "base:rock",
   "lakebed": {"block": "base:rock", "thickness": 1},
-  "oceanbed": "base:rock",
+  "oceanbed": {"block": "base:rock", "thickness": 1},
   "ice": "base:rock",
   "lake_ice": "base:rock",
   "snow_layers": ["base:rock", "base:rock", "base:rock", "base:rock", "base:rock", "base:rock", "base:rock", "base:rock"],

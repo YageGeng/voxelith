@@ -18,4 +18,6 @@ pub use sun::SunPosition;
 pub struct ClimateGrid {
     pub temperature: Box<[f32; COLUMN_CELLS]>,
     pub rainfall: Box<[f32; COLUMN_CELLS]>,
+    /// The share of the open sea, from none inland to one far from any coast.
+    pub sea: Box<[f32; COLUMN_CELLS]>,
 }

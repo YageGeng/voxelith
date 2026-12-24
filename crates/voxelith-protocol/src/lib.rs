@@ -20,8 +20,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 14 sends whole cells, with whatever stands inside their snow or water.
-pub const PROTOCOL_VERSION: u32 = 14;
+/// Version 15 adds the share of the open sea to the climate of a column.
+pub const PROTOCOL_VERSION: u32 = 15;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
