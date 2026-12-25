@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockId, CellState, Chunk, Content, ContentError, ItemId, ItemRegistry,
-    ItemStack, LocalIndex, ToolKind,
+    BlockId, BlockRegistry, CellState, Chunk, Content, ContentError, ItemId,
+    ItemRegistry, ItemStack, Kiln, LocalIndex, ToolKind,
 };
 
 /// Runtime IDs are valid only for the registry order that resolved them.
@@ -19,6 +19,28 @@ pub struct FireContent {
     pub stick: ItemId,
     pub torch_item: ItemId,
     pub spent_item: ItemId,
+    #[builder(default)]
+    pub kiln: Option<KilnFire>,
+}
+
+/// The two stages of a kiln that carry a clock, and the time from one end to the other.
+#[derive(Clone, Copy, Debug)]
+pub struct KilnFire {
+    /// Waits for a fire, the first one or the next one after rain.
+    pub ready: BlockId,
+    pub lit: BlockId,
+    pub hours: f32,
+}
+
+impl From<&Kiln> for KilnFire {
+    /// Only the last stage can burn.
+    fn from(kiln: &Kiln) -> Self {
+        Self {
+            ready: kiln.stages.last().expect("checked stages").block,
+            lit: kiln.lit,
+            hours: kiln.hours,
+        }
+    }
 }
 
 impl TryFrom<&Content> for FireContent {
@@ -46,6 +68,7 @@ impl TryFrom<&Content> for FireContent {
             .stick(item(Self::STICK)?)
             .torch_item(item(Self::TORCH)?)
             .spent_item(item(Self::SPENT)?)
+            .kiln(content.kiln.as_ref().map(KilnFire::from))
             .build())
     }
 }
@@ -54,6 +77,8 @@ impl TryFrom<&Content> for FireContent {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PitAction {
     Ignite(ItemStack),
+    /// A burning torch lights the fuel at once and stays in the hand.
+    Light,
     AddFuel(f32),
     LightTorch,
     PutRack(ItemStack),
@@ -63,7 +88,7 @@ pub enum PitAction {
 impl FireContent {
     const PIT: &str = "base:fire-pit";
     const LIT: &str = "base:fire-pit-lit";
-    const TORCH: &str = "base:torch";
+    pub(crate) const TORCH: &str = "base:torch";
     const SPENT: &str = "base:torch-out";
     const STICK: &str = "base:stick";
 
@@ -72,15 +97,45 @@ impl FireContent {
         (block == self.pit || block == self.lit).then_some(block == self.lit)
     }
 
-    /// Return the transition target only for burning blocks.
-    pub fn extinguished(&self, block: BlockId) -> Option<BlockId> {
-        if block == self.lit {
-            Some(self.pit)
-        } else if block == self.torch {
-            Some(self.spent)
-        } else {
-            None
+    /// Tell a burning kiln from one that waits for fire. Earlier stages have no clock.
+    pub fn kiln_lit(&self, block: BlockId) -> Option<bool> {
+        let kiln = self.kiln?;
+        (block == kiln.ready || block == kiln.lit).then_some(block == kiln.lit)
+    }
+
+    /// Return the burning form of a pit or a kiln that waits for its fire.
+    pub fn kindled(&self, cell: CellState) -> Option<CellState> {
+        let block = match cell.block {
+            block if block == self.pit => self.lit,
+            block => self.kiln.filter(|kiln| block == kiln.ready)?.lit,
+        };
+        Some(CellState { block, ..cell })
+    }
+
+    /// Return what rain leaves of a burning cell, and nothing for any other.
+    pub fn extinguished(&self, cell: CellState) -> Option<CellState> {
+        let block = match cell.block {
+            block if block == self.lit => self.pit,
+            block if block == self.torch => self.spent,
+            block => self.kiln.filter(|kiln| block == kiln.lit)?.ready,
+        };
+        Some(CellState { block, ..cell })
+    }
+
+    /// Return what a burning cell becomes at the end of its time.
+    ///
+    /// Only then does a kiln leave the finished piece behind.
+    pub fn burnt_down(
+        &self,
+        cell: CellState,
+        blocks: &BlockRegistry,
+    ) -> Option<CellState> {
+        let out = self.extinguished(cell)?;
+        if self.kiln_lit(cell.block).is_none() {
+            return Some(out);
         }
+        let fired = cell.inner.and_then(|raw| blocks.def(raw)?.fires_into);
+        Some(fired.unwrap_or(BlockId::AIR).into())
     }
 
     /// Preserve a pit through variant changes and return the rack only on actual removal.
@@ -114,6 +169,21 @@ impl FireContent {
                 },
             );
         }
+        if let Some(kiln) = self.kiln
+            && let Some(lit) = self.kiln_lit(block)
+        {
+            let (hours_left, logs) = match old {
+                Some(FireState::Kiln { hours_left, logs }) => {
+                    (hours_left, logs)
+                },
+                _ => (kiln.hours, None),
+            };
+            // Fire takes the material, even if rain puts it out a moment later.
+            let logs = logs.filter(|_| !lit);
+            chunk
+                .fires
+                .insert(index, FireState::Kiln { hours_left, logs });
+        }
         match old {
             Some(FireState::Pit {
                 rack: Some(rack), ..
@@ -127,7 +197,8 @@ impl FireContent {
         let elapsed = (now - chunk.saved_time).max(0.) as f32;
         let mut swaps = Vec::new();
         for (&index, fire) in &mut chunk.fires {
-            if let Some(out) = self.extinguished(chunk.cells.get(index)) {
+            let cell = chunk.cells.cell(index);
+            if let Some(out) = self.burnt_down(cell, &content.blocks) {
                 let events = fire.burn(elapsed, content);
                 chunk.dirty |= events.cooked;
                 if events.went_out {
@@ -157,11 +228,13 @@ impl FireContent {
         if stack.count == 0 {
             return None;
         }
-        if !lit
-            && fuel > 0.
-            && stack.usable_tool(items) == Some(ToolKind::Firestarter)
-        {
-            return Some(PitAction::Ignite(*stack));
+        if !lit && fuel > 0. {
+            if stack.usable_tool(items) == Some(ToolKind::Firestarter) {
+                return Some(PitAction::Ignite(*stack));
+            }
+            if stack.item == self.torch_item {
+                return Some(PitAction::Light);
+            }
         }
         if let Some(hours) = def.fuel_hours {
             return Some(PitAction::AddFuel(hours));
@@ -177,7 +250,9 @@ impl FireContent {
     }
 }
 
-/// The block ID determines whether a pit burns. Only lit torches carry state.
+/// The block ID determines whether a pit or a kiln burns. Only lit torches carry state.
+///
+/// Saves refer to the variants by their position, so new ones go to the end.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FireState<S = ItemStack> {
     Pit {
@@ -186,6 +261,11 @@ pub enum FireState<S = ItemStack> {
     },
     Torch {
         hours_left: f32,
+    },
+    Kiln {
+        hours_left: f32,
+        /// The last material, which comes back until the first fire takes it.
+        logs: Option<S>,
     },
 }
 
@@ -204,15 +284,17 @@ pub struct FireEvents {
 }
 
 impl<S> FireState<S> {
-    /// Read the same remaining duration for torch and pit clock corrections.
+    /// Read the same remaining duration for all clock corrections.
     pub fn hours_left(&self) -> f32 {
         match self {
-            Self::Torch { hours_left } => *hours_left,
+            Self::Torch { hours_left } | Self::Kiln { hours_left, .. } => {
+                *hours_left
+            },
             Self::Pit { fuel_hours, .. } => *fuel_hours,
         }
     }
 
-    /// Convert the food, which may be unknown, and keep the exact burn and cooking timers.
+    /// Convert the food or the logs, which may be unknown, and keep the exact timers.
     pub(crate) fn map_stack<T>(
         self,
         convert: impl FnOnce(S) -> Option<T>,
@@ -227,6 +309,10 @@ impl<S> FireState<S> {
                         cooked_hours: rack.cooked_hours,
                     })
                 }),
+            },
+            Self::Kiln { hours_left, logs } => FireState::Kiln {
+                hours_left,
+                logs: logs.and_then(convert),
             },
         }
     }
@@ -243,7 +329,7 @@ impl FireState {
     pub fn rack_mut(&mut self) -> Option<&mut ItemStack> {
         match self {
             Self::Pit { rack, .. } => Some(&mut rack.as_mut()?.stack),
-            Self::Torch { .. } => None,
+            Self::Torch { .. } | Self::Kiln { .. } => None,
         }
     }
 
@@ -251,7 +337,9 @@ impl FireState {
     pub fn burn(&mut self, hours: f32, content: &Content) -> FireEvents {
         let (remaining, rack) = match self {
             Self::Pit { fuel_hours, rack } => (fuel_hours, rack.as_mut()),
-            Self::Torch { hours_left } => (hours_left, None),
+            Self::Torch { hours_left } | Self::Kiln { hours_left, .. } => {
+                (hours_left, None)
+            },
         };
         let spent = hours.max(0.).min(*remaining);
         if spent <= 0. {

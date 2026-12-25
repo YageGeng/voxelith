@@ -40,6 +40,7 @@ use bevy::{
     prelude::*,
     render::{ExtractSchedule, Render, RenderApp},
 };
+use bevy_hanabi::HanabiPlugin;
 use clap::Parser;
 use voxelith_core::BlockRegistry;
 
@@ -175,6 +176,14 @@ impl Cli {
                     ..default()
                 },
             ))
+            // The frame of a block often lies in one plane with the walls beside it.
+            .insert_gizmo_config(
+                DefaultGizmoConfigGroup,
+                GizmoConfig {
+                    depth_bias: -0.002,
+                    ..default()
+                },
+            )
             .add_plugins((
                 ClientSchedule,
                 // Apply preferences before sky and terrain allocate their shared tables.
@@ -185,6 +194,9 @@ impl Cli {
                 sky::SkyPlugin,
                 boot::BootPlugin(self),
                 GameplayPlugin,
+                // Flames are simulated on the GPU, so only the window shows them.
+                HanabiPlugin,
+                fires::FlamePlugin,
                 // The window owns menus even when no world is loaded.
                 MenuPlugin,
                 interaction::InteractionPlugin,

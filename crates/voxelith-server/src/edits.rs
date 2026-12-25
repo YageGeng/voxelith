@@ -1,7 +1,7 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockId, BlockPos, CellState, Content, GameMode, ItemDef, ItemId,
+    BlockId, BlockPos, CellState, Content, GameMode, ItemDef, ItemId, ToolKind,
     WorldBorder,
 };
 use voxelith_protocol::{PlaceBlock, PlayerPose};
@@ -90,16 +90,28 @@ impl Edits<'_, '_> {
     }
 
     /// Take away what a player mined. Only survival players get anything out of it.
-    pub(crate) fn mine(&mut self, pos: BlockPos, mode: GameMode) {
+    pub(crate) fn mine(
+        &mut self,
+        pos: BlockPos,
+        mode: GameMode,
+        tool: Option<ToolKind>,
+    ) {
         let left = self.uncover(pos);
         if mode == GameMode::Survival {
-            self.terrain.spill(pos, left, pos, true);
+            self.terrain.spill(pos, left, pos, tool, true);
         }
         self.terrain.commit(&mut self.environment, pos, left);
     }
 
     /// Mine a cell through the snow and ice rules, and close the gap with water.
     fn uncover(&mut self, pos: BlockPos) -> CellState {
+        // A kiln comes apart around its raw piece, which stays in the pit.
+        if let Some(CellState { block, inner }) = self.terrain.cell(pos)
+            && let Some(raw) = inner
+            && self.content().blocks.def(block).is_some_and(|def| def.kiln)
+        {
+            return raw.into();
+        }
         let year = self.clock.time().date(&self.clock.calendar()).year;
         let chunk = self
             .terrain
@@ -143,6 +155,21 @@ impl Edits<'_, '_> {
             Some(&salt) if other.len() > fresh.len() => salt,
             _ => blocks.water,
         }
+    }
+
+    /// Test only the proposed geometry so feet may touch a slab top.
+    pub(crate) fn overlaps_player(
+        &self,
+        pos: BlockPos,
+        block: BlockId,
+    ) -> bool {
+        self.players.iter().any(|(pose, _)| {
+            PlayerPose::bounds_at(pose.position).intersects(|cell, out| {
+                if cell == pos {
+                    self.content().blocks.collision_boxes(block, pos, out);
+                }
+            })
+        })
     }
 
     /// Record a pick after the interaction router has validated the target.
@@ -211,14 +238,7 @@ impl Edits<'_, '_> {
         if self.terrain.is_attached(pos, block) != Some(true) {
             return Err("attachment requires valid support");
         }
-        // Test only the proposed geometry so feet may touch a slab top.
-        if self.players.iter().any(|(pose, _)| {
-            PlayerPose::bounds_at(pose.position).intersects(|cell, out| {
-                if cell == pos {
-                    blocks.collision_boxes(block, pos, out);
-                }
-            })
-        }) {
+        if self.overlaps_player(pos, block) {
             return Err("player overlap");
         }
         if inventory.mode == GameMode::Survival {
@@ -232,7 +252,8 @@ impl Edits<'_, '_> {
             // snow. A solid block leaves them no room, so they appear on top of it.
             let solid = blocks.def(block).is_some_and(|def| def.solid);
             let above = BlockPos(pos.0 + IVec3::Y * i32::from(solid));
-            self.terrain.spill(pos, cell.vacated().into(), above, true);
+            let left = cell.vacated().into();
+            self.terrain.spill(pos, left, above, None, true);
         }
         self.apply(pos, Some(cell));
         Ok(())

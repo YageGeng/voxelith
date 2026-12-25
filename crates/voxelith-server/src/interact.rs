@@ -40,7 +40,7 @@ impl Interactions<'_, '_> {
         }
     }
 
-    /// Pick ripe bushes before inspecting the hand, then handle only the two pit variants.
+    /// Pick ripe bushes before inspecting the hand, then handle only fire pits and kilns.
     fn interact(
         &mut self,
         id: Entity,
@@ -85,22 +85,25 @@ impl Interactions<'_, '_> {
         }
 
         let blocks = self.edits.terrain.fires.blocks;
-        if let Some(lit) = blocks.pit_lit(block) {
-            self.pit(pos, lit, player, pose, slot);
+        if blocks.pit_lit(block).is_some() {
+            self.pit(id, pos, player, pose, slot);
+        } else {
+            self.edits.tend_kiln(id, pos, slot, player);
         }
     }
 
     /// Select one pit action from the live hand, preserving fuel priority even at the cap.
     fn pit(
         &mut self,
+        id: Entity,
         pos: BlockPos,
-        lit: bool,
         player: &mut PlayerInventory,
         pose: &PlayerPose,
         slot: HeldSlot,
     ) {
         let terrain = &mut self.edits.terrain;
         let blocks = terrain.fires.blocks;
+        let lit = terrain.block(pos) == Some(blocks.lit);
         let Some((FireState::Pit { fuel_hours, rack }, dirty)) =
             terrain.chunks.fire_mut(pos)
         else {
@@ -149,6 +152,7 @@ impl Interactions<'_, '_> {
                     return;
                 }
             },
+            Some(PitAction::Light) => return self.edits.light(id, pos),
             // Ignition requires a timed HoldUse, never a single Interact.
             Some(PitAction::Ignite(_)) | None => return,
         }

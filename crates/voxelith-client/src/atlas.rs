@@ -80,6 +80,10 @@ impl From<&Content> for Atlas {
                     &model.part_textures,
                     false,
                 );
+                for card in model.cards.iter().flat_map(|cards| &cards.0) {
+                    let texture = card.texture.clone();
+                    atlas.terrain.0.entry(texture).or_default().cutout = true;
+                }
             }
         }
         atlas
@@ -452,10 +456,14 @@ impl AtlasLayout {
     }
 
     /// Give the pictures of an item a body around their opaque texels.
-    pub(crate) fn thicken(&self, pictures: &ChunkMeshData) -> ChunkMeshData {
+    pub(crate) fn thicken(
+        &self,
+        pictures: &ChunkMeshData,
+        depth: f32,
+    ) -> ChunkMeshData {
         let Sheet { grid, opaque, .. } = self.sheet(RenderLayer::Cutout);
         let size = UVec2::new(grid.columns, grid.rows) * 2 * grid.tile_size;
-        pictures.thickened(size.as_vec2(), |UVec2 { x, y }| {
+        pictures.thickened(depth, size.as_vec2(), |UVec2 { x, y }| {
             opaque.get((y * size.x + x) as usize) == Some(&true)
         })
     }
@@ -690,9 +698,23 @@ mod tests {
         let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
             .unwrap()
             .blocks;
-        let packed = Atlas::from(&registry).pack().unwrap();
+        let mut atlas = Atlas::from(&registry);
+        // The shipped pictures have 32 pixels, and other packs may use fewer.
+        let dir = tempfile::tempdir().unwrap();
+        let small = dir.path().join("small.png");
+        RgbaImage::from_fn(16, 32, |x, y| Rgba([x as u8, y as u8, 0, 255]))
+            .save(&small)
+            .unwrap();
+        atlas.terrain.0.entry(small).or_default().frames = 2;
+        let packed = atlas.pack().unwrap();
         for (name, layer, image, count) in [
-            ("fire.png", RenderLayer::Cutout, &packed.terrain, 8u8),
+            (
+                "kiln_embers.png",
+                RenderLayer::Opaque,
+                &packed.terrain,
+                16u8,
+            ),
+            ("small.png", RenderLayer::Opaque, &packed.terrain, 2),
             (
                 "water_still.png",
                 RenderLayer::Fluid,
@@ -712,7 +734,7 @@ mod tests {
                 let uv = origin
                     + Vec2::Y * f32::from(i) * packed.layout.stride(layer);
                 let start = (uv * image.size().as_vec2()).round().as_uvec2();
-                // A 16px flame shares padded slots with 32px terrain artwork.
+                // Smaller pictures are enlarged to the common size.
                 let scale = sheet.grid.tile_size / source.width();
                 for y in 0..sheet.grid.tile_size {
                     for x in 0..sheet.grid.tile_size {
@@ -732,7 +754,7 @@ mod tests {
         }
     }
 
-    /// The four logs retain their own UVs while both crossed flame boxes animate.
+    /// The coal bed of a kiln shows its own strip, and the logs on it the common one.
     #[test]
     fn box_texture_override_meshes_part_uv() {
         use voxelith_core::{ChunkPos, ChunkStorage, LocalIndex};
@@ -740,7 +762,7 @@ mod tests {
         let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
             .unwrap()
             .blocks
-            .reordered(&["core:air".into(), "base:fire-pit-lit".into()])
+            .reordered(&["core:air".into(), "base:kiln-lit".into()])
             .unwrap();
         let layout = Atlas::from(&registry).pack().unwrap().layout;
         let tables = layout.tables(&registry);
@@ -756,19 +778,15 @@ mod tests {
             .tints(&ColumnTints::default())
             .build()
             .mesh_at(ChunkPos(Default::default()));
-        let mesh = &meshes[RenderLayer::Cutout];
-        assert_eq!(mesh.indices.len(), 36 * 6);
-        let (fire, frames) = block.parts[4].unwrap();
-        assert_eq!(frames, 8);
-        assert_ne!(fire, block.uvs[0]);
-        // Thin top caps must not project a bright horizontal bar above the flame.
-        for uv in &mesh.uvs[16..24] {
-            assert!(uv[1] <= fire.min[1] + (fire.max[1] - fire.min[1]) / 16.);
-        }
+        let mesh = &meshes[RenderLayer::Opaque];
+        assert_eq!(mesh.indices.len(), 36 * 5);
+        let (bed, frames) = block.parts[0].unwrap();
+        assert_eq!(frames, 16);
+        assert_ne!(bed, block.uvs[0]);
         for (i, (&uv, light)) in mesh.uvs.iter().zip(&mesh.light).enumerate() {
-            let flame = i / 4 % 6 >= 4;
-            let rect = if flame { fire } else { block.uvs[0] };
-            assert_eq!(light[3], if flame { 3 } else { 0 });
+            let rect = if i / 4 % 5 == 0 { bed } else { block.uvs[0] };
+            // Both strips play sixteen frames.
+            assert_eq!(light[3], 4);
             assert!((0..2).all(|axis| {
                 (rect.min[axis]..=rect.max[axis]).contains(&uv[axis])
             }));
@@ -964,6 +982,22 @@ mod tests {
                 tile.get_pixel(0, 0).0
             );
         }
+    }
+
+    /// The cards of an item keep their gaps at a distance, like those of plants.
+    #[test]
+    fn cards_of_items_are_cutouts() {
+        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+        let content = Content::load(root).unwrap();
+        let atlas = Atlas::from(&content);
+        let models = content
+            .items
+            .iter()
+            .filter_map(|(_, def)| def.model.as_ref());
+        let cards = models.flat_map(|model| &model.cards);
+        let mut cards = cards.flat_map(|cards| &cards.0).peekable();
+        assert!(cards.peek().is_some());
+        assert!(cards.all(|card| atlas.terrain.0[&card.texture].cutout));
     }
 
     /// Check the entire expanded gutter against the source edge pixels.

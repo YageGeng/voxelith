@@ -1,0 +1,18 @@
+{
+  "code": "kiln-logs",
+  "hardness": 0.5,
+  "support": "below",
+  "no_item": true,
+  "drops": [],
+  "solid": true,
+  "shape": {"boxes": [
+    {"box": [0, 0, 0, 16, 10, 16], "texture": "block/kiln_grass"},
+    {"box": [0, 10, 2, 16, 11, 5], "texture": "block/kiln_sticks"},
+    {"box": [0, 10, 11, 16, 11, 14], "texture": "block/kiln_sticks"},
+    [0, 11, 0, 3, 14, 16],
+    [4, 11, 0, 8, 15, 16],
+    [9, 11, 0, 12, 14, 16],
+    [13, 11, 0, 16, 15, 16]
+  ]},
+  "textures": {"all": "block/kiln_logs"}
+}

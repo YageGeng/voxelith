@@ -76,7 +76,7 @@ impl SeamRepair<'_> {
         };
         let local = index(y);
         let cell = chunk.cell(local);
-        let block = cell.occupant();
+        let block = self.blocks.standing(cell);
         let Some(def) = self.blocks.def(block) else {
             return false;
         };
@@ -95,9 +95,11 @@ impl SeamRepair<'_> {
                     ))
         };
         if detached {
-            // Only live edits can spill anything, also from racks and containers. Seasonal
-            // ice may even come back below these blocks right after this repair.
-            if !def.drops.is_empty()
+            // Only live edits can spill anything, also from racks, kilns and containers.
+            // Seasonal ice may even come back below these blocks right after this repair.
+            // What takes a tool to get is lost with every fall.
+            if def.kiln
+                || def.drops.iter().any(|entry| entry.tool.is_none())
                 || chunk.fires.contains_key(&local)
                 || chunk.chests.contains_key(&local)
             {

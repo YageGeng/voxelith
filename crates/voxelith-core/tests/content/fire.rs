@@ -59,7 +59,7 @@ fn fire_content_loads() {
             block.light_emission,
             match code {
                 "base:torch" => 14,
-                "base:fire-pit-lit" => 15,
+                "base:fire-pit-lit" | "base:kiln-lit" => 15,
                 _ => 0,
             }
         );
@@ -93,33 +93,42 @@ fn fire_content_loads() {
     }
 }
 
-/// Only the two flame planes override the log material and neither is solid.
+/// A burning kiln glows in two ways, and only its coal bed overrides the other one.
 #[test]
 fn box_texture_and_strip_refs_parse() {
     let blocks = Fixtures::base();
     for (_, block) in blocks.iter() {
         assert_eq!(block.shape.boxes().len(), block.part_textures.len());
     }
-    let id = blocks.id("base:fire-pit-lit").unwrap();
-    let pit = blocks.def(id).unwrap();
-    assert_eq!(pit.part_textures.len(), 6);
-    assert!(pit.part_textures[..4].iter().all(Option::is_none));
-    for texture in &pit.part_textures[4..] {
-        let texture = texture.as_ref().expect("flame override");
-        assert!(matches!(texture, TextureRef::Strip { frames: 8, .. }));
-        assert!(texture.path().ends_with("block/fire.png"));
-        assert_eq!(image::image_dimensions(texture).unwrap(), (16, 128));
+    let kiln = Fixtures::block(&blocks, "base:kiln-lit");
+    let [Some(coal), rest @ ..] = &kiln.part_textures[..] else {
+        panic!("the first box is the coal bed");
+    };
+    assert_eq!(rest, [const { None }; 4]);
+    let faces = kiln.textures.iter().map(|face| (face, "kiln_embers"));
+    for (texture, name) in faces.chain([(coal, "kiln_coal_bed")]) {
+        assert!(matches!(texture, TextureRef::Strip { frames: 16, .. }));
+        assert!(texture.path().ends_with(format!("block/{name}.png")));
+        assert_eq!(image::image_dimensions(texture).unwrap(), (32, 512));
     }
-    let mut collision = Vec::new();
-    blocks.collision_boxes(id, BlockPos(IVec3::ZERO), &mut collision);
-    assert_eq!(collision.len(), 4);
-    assert!(collision.iter().all(|part| part.max.y <= 7. / 16.));
-    // Decorative flames must stay out of the new selection iterator as well.
-    assert!(
-        pit.shape
-            .selection_aabbs(BlockPos(IVec3::ZERO))
-            .eq(collision)
-    );
+}
+
+/// A fire changes the look and the light of a pit, but not its four logs.
+#[test]
+fn lit_pit_keeps_its_shape() {
+    let blocks = Fixtures::base();
+    let origin = BlockPos(IVec3::ZERO);
+    let [out, lit] = ["base:fire-pit", "base:fire-pit-lit"].map(|code| {
+        let id = blocks.id(code).unwrap();
+        let mut collision = Vec::new();
+        blocks.collision_boxes(id, origin, &mut collision);
+        let shape = &blocks.def(id).unwrap().shape;
+        assert!(shape.selection_aabbs(origin).eq(collision.iter().copied()));
+        collision
+    });
+    assert_eq!(lit, out);
+    assert_eq!(lit.len(), 4);
+    assert!(lit.iter().all(|part| part.max.y <= 7. / 16.));
 }
 
 /// Reject malformed fire values with file-local key diagnostics.

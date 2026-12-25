@@ -4,8 +4,7 @@ use std::time::Duration;
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    Content, FireState, GameMode, HeldSlot, Inventory, PitAction, ToolKind,
-    UseAction,
+    Content, GameMode, HeldSlot, Inventory, ToolKind, UseAction,
 };
 use voxelith_protocol::{Hold, HoldUse};
 
@@ -114,7 +113,7 @@ impl HeldUse {
         inventory.still_holds(self.slot, self.action)
     }
 
-    /// Validate the live pit every tick and spend wear only on the winning transition.
+    /// Validate the live pit or kiln every tick and charge only whoever lights it.
     pub(crate) fn ignite(
         mut commands: Commands<'_, '_>,
         time: Res<'_, Time<Fixed>>,
@@ -125,24 +124,14 @@ impl HeldUse {
             let UseAction::Ignite { pos, drill } = action.action else {
                 continue;
             };
-            let blocks = edits.terrain.fires.blocks;
             if action.still_held(&player.inventory)
-                && edits.target(id, pos) == Ok(blocks.pit)
-                && let Some(FireState::Pit { fuel_hours, .. }) = edits.terrain.chunks.fire(pos)
-                // The hold channel must still win the shared priority rule at completion.
-                && let Some(PitAction::Ignite(_)) = blocks.choose(
-                    false,
-                    *fuel_hours,
-                    None,
-                    Some(&drill),
-                    &edits.content().items,
-                )
+                && edits.can_ignite(id, pos, &drill)
             {
                 action.elapsed += time.delta();
                 if action.elapsed < action.action.duration() {
                     continue;
                 }
-                edits.apply(pos, Some(blocks.lit.into()));
+                edits.light(id, pos);
                 // As with mining, creative tools never pay for a successful use.
                 if player.mode == GameMode::Survival {
                     player.inventory.damage_held(action.slot);

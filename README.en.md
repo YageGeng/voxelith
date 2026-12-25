@@ -27,7 +27,7 @@ Choose **Singleplayer** to create or open a world. To skip the menu, append `-- 
 | 1–9, 0 / mouse wheel | Select a hotbar slot (0 selects the tenth) or cycle through the hotbar |
 | X | Swap the selected stack with the off-hand |
 | Left mouse button | Hold to mine. With a stone in your main hand, [strike a stone blank](#making-stone-tools). With clay, [mold a clay lump](#molding-pottery) |
-| Right mouse button | Interact or place a block. Hold to eat or ignite a fire pit |
+| Right mouse button | Interact or place a block. Hold to eat or to light a fire pit or a kiln with a bow drill |
 | Shift + right-click | Skip chests, stone blanks, and clay lumps and try the usual hand actions |
 | E | Toggle the inventory or close a chest |
 | Esc | Close the current screen, pause, or resume |
@@ -47,9 +47,9 @@ The off-hand slot supports clicking, dragging, double-click collection, and scro
 
 With an empty cursor, Q or Ctrl+Q drops one item or the whole stack from the slot under the pointer. Over the crafting output, either key combination crafts and drops one batch. Food spoils in the off-hand as usual. The off-hand follows the world's death penalty, so its contents drop on death by default.
 
-Right-clicking a ripe blueberry bush, a chest, a stone blank, or a clay lump takes priority. Shift + right-click skips chests, blanks, and lumps. The main hand then tries fire pit actions, placement, and eating in that order. If none applies, the equipped off-hand gets the same choices. With an axe in your main hand you can place a torch from your off-hand. With planks selected, a failed placement still uses up that click. Only an empty main hand can take food from the rack.
+Right-clicking a ripe blueberry bush, a chest, a stone blank, or a clay lump takes priority. Shift + right-click skips chests, blanks, and lumps. The main hand then tries fire pit and kiln actions, placement, and eating in that order. If none applies, the equipped off-hand gets the same choices. With an axe in your main hand you can place a torch from your off-hand. With planks selected, a failed placement still uses up that click. Only an empty main hand can take food from the rack.
 
-Hold right-click for 1.5 seconds to eat or 3 seconds to light a fueled fire pit with a bow drill. After a hotbar change, a main-hand action waits for the server to confirm the selection. The off-hand can start immediately. Releasing the initiating button while waiting cancels the request. The progress ring appears on the slot in use. Releasing that button or replacing the item interrupts the action. Other bindings for the same action cannot take over or cancel the hold. Switching hotbar slots interrupts a main-hand action but leaves an off-hand action running. Mining and dropping items with Q in the world use only the main hand. Mining wears down the main-hand tool. Ignition wears down the bow drill in the hand that used it.
+Hold right-click for 1.5 seconds to eat or 3 seconds to light a fueled fire pit with a bow drill. A lit torch lights a pit with a single click and is not used up. After a hotbar change, a main-hand action waits for the server to confirm the selection. The off-hand can start immediately. Releasing the initiating button while waiting cancels the request. The progress ring appears on the slot in use. Releasing that button or replacing the item interrupts the action. Other bindings for the same action cannot take over or cancel the hold. Switching hotbar slots interrupts a main-hand action but leaves an off-hand action running. Mining and dropping items with Q in the world use only the main hand. Mining wears down the main-hand tool. Ignition wears down the bow drill in the hand that used it.
 
 **A lit torch in either hand lights your surroundings without using up its burn time.** The brighter hand determines the light level. Two torches do not stack. A spent torch or a torch in your backpack gives no light. Held light is a client-side effect that can pass through walls and leaves chunk lighting unchanged.
 
@@ -79,7 +79,22 @@ Clay lies in low grassland that is neither too cold nor too dry. Where blue-gray
 
 Aim at a lump to see which layer is in work and how many cells it lacks. Until the first dab, right-click it to choose another shape. You can leave at any time and come back later, even after closing the world, and other players can help. Hold left-click with anything but clay for half a second to take the lump apart and get all of its clay back. Like a stone blank, a lump needs a block with a full top face below it and cannot lie in water.
 
-There is no way to fire clay yet, so for now raw pieces can only be put on display.
+## Firing pottery
+
+A raw piece has to burn in a pit for 8 hours of game time, 16 minutes with the default calendar. Aim at the piece or its kiln to see what it needs next.
+
+1. Dig a pit one block deep. Its floor and all four sides must be full, solid blocks, and walls of placed blocks work as well. Put the raw piece inside. Each pit fires one piece, so leave a block between two pits.
+2. Right-click it with 8 dry grass, then with 8 sticks, then with 4 logs. Each step takes its whole share at once. Any kind of log works, but all four must come from one stack.
+3. Light the kiln with a click of a lit torch, or hold right-click with a bow drill for 3 seconds. The torch is not used up.
+4. When the time is over, the cover is gone and the finished piece stands in the pit. You can pick it up by hand.
+
+Cut grass with a stone knife in your main hand to get **dry grass**: one from each plant and two from tall grass of two blocks. The shortest grass has none, and without a knife nothing drops.
+
+Rain puts out a kiln under the open sky. It keeps the hours it has burned and goes on once you light it again. A roof keeps the rain off, and snow does no harm. The kiln goes on burning while you are away.
+
+Take a kiln apart before the first fire to get all of its cover back. After that the cover is lost. The raw piece stays in the pit either way, ready for a new cover. Standing on a burning kiln hurts as much as standing in a fire pit.
+
+For now, a finished storage vessel or flowerpot is only for show.
 
 ## Building in creative mode
 
@@ -148,6 +163,27 @@ Each file in `knapping/*.json` defines a shape to strike out of a blank, like th
 Each file in `clayforming/*.json` defines a shape to mold from clay, like the [raw flowerpot](assets/content/base/clayforming/flowerpot.json). `layers` lists 1 to 16 layers from the bottom up. The `rows` of a layer form a square picture in the middle of the block, with an even width of 2 to 16: `#` is clay, `.` is not, and the first row faces north. `repeat` stacks a layer several times. From the second layer on, every part that holds together by its edges must rest on the layer below with at least one cell. `output` is the finished item, and 25 cells take one piece of clay. `blank` names a block with `"work": "clay"` and `"no_item": true`, such as the [clay lump](assets/content/base/blocks/clay-lump.json). Its `boxes` must leave a part of the cell free and show the lump until a player chooses a shape. Every item with the tag `clay` can be used for molding.
 
 A finished block takes its form from the pattern with `"shape": {"pattern": "flowerpot"}`, as in the [block of the raw flowerpot](assets/content/base/blocks/flowerpot-raw.json). Players collide with its bounding box and aim at it. After a change to a pattern, half-finished pieces in old saves follow the new one.
+
+## Kilns in content packs
+
+[`kilns/pit.json`](assets/content/base/kilns/pit.json) tells how to cover a kiln and how long it burns. All packs together can have only one such file. `stages` lists the steps in order: `item` is the material, `count` the number that one click takes, at most a full stack, and `block` shows the result. The last step may name a `tag` in place of `item` and then takes every item with that tag. The earlier steps cannot take tools or food, because a kiln that is taken apart returns them as new ones. `lit` is the block that burns and `hours` the game time it takes. These blocks must all be different and have `"no_item": true`, and no item may name one of them in `places`. A raw piece names its finished block with `fires_into`, as in the [raw storage vessel](assets/content/base/blocks/storage-vessel-raw.json).
+
+## Flames and smoke in content packs
+
+`particles` lists the flames, sparks, and smoke that rise from a block, as in the [burning kiln](assets/content/base/blocks/kiln-lit.json). A block can have up to 4 kinds and 200 particles at a time, counted as `rate` times the longest `life`. For now, only burning fire pits and kilns show them.
+
+| Field | Meaning |
+| --- | --- |
+| `texture` | Required. Square frames of 16, 32, or 64 pixels with a transparent border. A strip, written as `{"strip": "..."}`, plays once in the life of a particle |
+| `box` | The space where particles appear, in sixteenths of a block |
+| `rate`, `life` | How many appear per second, and their shortest and longest life in seconds |
+| `speed` | The slowest and the fastest start along X, Y, and Z in blocks per second |
+| `size`, `colors` | 1 to 8 widths in blocks and colors (`#rrggbbaa`) that a particle passes through from its first moment to its last |
+| `accel`, `drag` | A steady push, and the share of its speed that a particle loses per second |
+| `sway`, `gather` | How strongly gusts move all particles of a fire together, and how strongly its middle attracts them |
+| `turn` | How many degrees a new particle may be turned to either side |
+| `add` | 0 covers what lies behind like paint, 1 only adds light |
+| `lit` | `true` for particles that show the light around them, like smoke. Others shine by themselves |
 
 ## Plants and trees in content packs
 

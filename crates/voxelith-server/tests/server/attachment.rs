@@ -158,24 +158,36 @@ fn mixed_seam_removes_vine_tail_below_saved_air() {
     }
 }
 
-/// Keep saved things that yield items over regenerated air while removing an unsupported fern.
+/// Keep saved things that yield items over regenerated air, but none of the plants.
 #[test]
 fn mixed_seam_preserves_loaded_pit_and_container() {
     use voxelith_core::{Blank, CHUNK_LAYERS, ChestSlots, FireState, Pattern};
 
     // The bundled chest is independent, but a pack can require a floor for it.
+    // It can also keep a raw piece from yielding anything.
     let save = TestWorld::with_private_content();
-    let file = save.0.content_root.join("base/blocks/chest.json");
-    let mut chest_def: serde_json::Value =
-        serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    chest_def["support"] = json!("below");
-    fs::write(file, chest_def.to_string()).unwrap();
+    for (name, key, value) in [
+        ("chest", "support", json!("below")),
+        ("flowerpot-raw", "drops", json!([])),
+    ] {
+        let file = format!("base/blocks/{name}.json");
+        let file = save.0.content_root.join(file);
+        let mut def: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        def[key] = value;
+        fs::write(file, def.to_string()).unwrap();
+    }
     let mut h = Harness::open(save, 1);
     let mut layer = BlockPos(h.spawn.floor().as_ivec3()).chunk();
     layer.0.y = CHUNK_LAYERS - 1;
     let [pit, chest, fern] = [1, 2, 3].map(|x| LocalIndex::new(x, 0, 1));
     // Seasonal ice returns below a blank or a shell only after the seam has been repaired.
     let [blank, shell] = [4, 5].map(|x| LocalIndex::new(x, 0, 1));
+    // Grass yields something to a knife only.
+    let grass = LocalIndex::new(6, 0, 1);
+    // A kiln has no drops of its own, but holds a piece under its materials.
+    let kiln = LocalIndex::new(7, 0, 1);
+    let covered = h.holding("base:kiln-grass", Some("base:flowerpot-raw"));
     let work = Blank {
         output: h.item("base:stone-axe-head"),
         layer: 0,
@@ -202,11 +214,13 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     saved.set_edited(pit, pit_id);
     saved.set_edited(chest, chest_id);
     saved.set_edited(fern, fern_id);
+    saved.set_edited(grass, h.id("base:grass-tall"));
     saved.fires.insert(pit, fire);
     saved.chests.insert(chest, slots);
     saved.set_edited(blank, blank_id);
     saved.blanks.insert(blank, work);
     saved.set_edited(shell, shell_id);
+    saved.set_edited(kiln, covered);
     saved.saved_time = CalendarConfig::default().new_world().total_hours;
     h.save.write_chunk(layer, &saved, &h.content);
     h.admit();
@@ -215,6 +229,7 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     assert_eq!(h.block(below), BlockId::AIR);
     let loaded = h.layer(layer.block(pit));
     assert_eq!(loaded.get(fern), BlockId::AIR);
+    assert_eq!(loaded.get(grass), BlockId::AIR);
     assert_eq!(loaded.get(pit), pit_id);
     assert_eq!(loaded.fires.get(&pit), Some(&fire));
     assert_eq!(loaded.get(chest), chest_id);
@@ -222,6 +237,7 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     assert_eq!(loaded.get(blank), blank_id);
     assert_eq!(loaded.blanks.get(&blank), Some(&work));
     assert_eq!(loaded.get(shell), shell_id);
+    assert_eq!(loaded.cell(kiln), covered);
     assert!(h.drops().is_empty());
 
     // A slab still lacks a full top. The live edit must now spill the rack exactly once.

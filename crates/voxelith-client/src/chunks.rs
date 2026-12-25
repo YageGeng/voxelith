@@ -127,7 +127,7 @@ impl TerrainQuery<'_> {
     }
 
     /// Read a block together with whatever stands inside it.
-    fn cell(&self, pos: BlockPos) -> Option<CellState> {
+    pub(crate) fn cell(&self, pos: BlockPos) -> Option<CellState> {
         Some(self.chunks.snapshot(pos.chunk())?.cell(pos.local()))
     }
 
@@ -1107,7 +1107,7 @@ mod tests {
         assert!((feet.y - 10.5).abs() < 1e-6, "{feet}");
     }
 
-    /// Keep the outline on the four logs even when the flame panels are rendered.
+    /// Keep the outline on the four logs, whether or not flames rise from them.
     #[test]
     fn pit_selection_ignores_flames() {
         let mut session = Harness::bundled(Some(vec![
@@ -1132,7 +1132,7 @@ mod tests {
         assert_eq!(top, f64::from(pos.0.y) + 7. / 16.);
     }
 
-    /// Shoot across a flame panel and then through the upper row of logs.
+    /// Shoot through the flames above the logs and then at the upper row of logs.
     #[test]
     fn ray_passes_through_flames_but_hits_logs() {
         let mut session = Harness::bundled(Some(vec![

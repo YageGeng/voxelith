@@ -3,9 +3,11 @@ mod blocks;
 mod card;
 mod colormap;
 mod items;
+mod kilns;
 mod lang;
 mod model;
 mod pack;
+mod particles;
 mod patterns;
 mod recipes;
 mod registry;
@@ -24,6 +26,7 @@ pub use lang::Translations;
 pub(crate) use model::TextureName;
 pub use model::{ItemModel, TextureRef};
 use pack::PackLoader;
+pub use particles::{ParticleColor, Particles};
 pub use patterns::PatternBook;
 use patterns::PatternLinks;
 pub(crate) use recipes::RecipeGrid;
@@ -34,7 +37,7 @@ pub use registry::{
 };
 use thiserror::Error;
 
-use crate::Work;
+use crate::{Kiln, Work};
 
 #[derive(Debug, Error)]
 pub enum ContentError {
@@ -71,6 +74,8 @@ pub struct Content {
     pub items: ItemRegistry,
     pub recipes: RecipeBook,
     pub patterns: PatternBook,
+    /// Packs can do without one, and then raw pottery stays raw.
+    pub kiln: Option<Kiln>,
 }
 
 impl Content {
@@ -87,11 +92,13 @@ impl Content {
         }
         let recipes = RecipeBook::load(&packs, &items)?;
         let patterns = PatternBook::link(patterns, &blocks, &items)?;
+        let kiln = Kiln::load(&packs, &mut blocks, &items)?;
         Ok(Self {
             blocks,
             items,
             recipes,
             patterns,
+            kiln,
         })
     }
 
@@ -112,6 +119,10 @@ impl Content {
         let resolve = |id| items.id(&self.items.def(id)?.code);
         let recipes = self.recipes.remapped(resolve);
         let patterns = self.patterns.remapped(resolve_block, resolve);
+        let kiln = self
+            .kiln
+            .as_ref()
+            .and_then(|kiln| kiln.remapped(resolve_block, resolve));
         // Local packs may include rewards that the server does not advertise.
         for block in &mut blocks.defs {
             block.drops.retain_mut(|entry| {
@@ -127,6 +138,7 @@ impl Content {
             items,
             recipes,
             patterns,
+            kiln,
         })
     }
 }

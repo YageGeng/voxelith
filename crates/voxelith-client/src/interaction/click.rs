@@ -1,6 +1,7 @@
 //! Choose one hand and dispatch one action for each right click.
 use voxelith_core::{
-    BlockPos, HeldSlot, InventoryAction, ItemId, PitAction, RayHit, UseAction,
+    BlockPos, HeldSlot, InventoryAction, ItemId, KilnAction, PitAction, RayHit,
+    UseAction,
 };
 use voxelith_protocol::{Interact, PlaceBlock, PlayerPose};
 
@@ -25,6 +26,8 @@ enum RightClick {
     },
     OpenChest(BlockPos),
     ChooseShape(BlockPos),
+    /// End the click without any effect, also for the other hand.
+    Ignore,
 }
 
 impl Interaction<'_, '_> {
@@ -62,7 +65,7 @@ impl Interaction<'_, '_> {
         None
     }
 
-    /// Apply pit, placement and eating priority identically to either equipped stack.
+    /// Apply pit, kiln, placement and eating priority identically to either equipped stack.
     fn use_hand(
         &self,
         slot: HeldSlot,
@@ -73,19 +76,30 @@ impl Interaction<'_, '_> {
         if slot == HeldSlot::Offhand && stack.is_none() {
             return None;
         }
-        if let Some((pos, action)) = self.target.pit_action(stack) {
-            let PitAction::Ignite(drill) = action else {
-                // A rack withdrawal explicitly names the empty hand used for this click.
-                return Some(RightClick::Interact(Interact {
-                    pos,
-                    slot,
-                    expected_item: stack.map(|s| s.item),
-                }));
-            };
-            return Some(RightClick::Hold(
+        // A rack withdrawal explicitly names the empty hand used for this click.
+        let interact = |pos| {
+            RightClick::Interact(Interact {
+                pos,
                 slot,
-                UseAction::Ignite { pos, drill },
-            ));
+                expected_item: stack.map(|s| s.item),
+            })
+        };
+        let ignite = |pos, drill| {
+            RightClick::Hold(slot, UseAction::Ignite { pos, drill })
+        };
+        if let Some((pos, action)) = self.target.pit_action(stack) {
+            return Some(match action {
+                PitAction::Ignite(drill) => ignite(pos, drill),
+                _ => interact(pos),
+            });
+        }
+        if let Some((pos, action)) = self.target.kiln_action(stack) {
+            return Some(match action {
+                KilnAction::Ignite(drill) => ignite(pos, drill),
+                KilnAction::Cover(_) | KilnAction::Light => interact(pos),
+                // Three logs must not land on the kiln as a block.
+                KilnAction::TooFew => RightClick::Ignore,
+            });
         }
         let stack = stack?;
         let def = self.target.content.0.items.def(stack.item)?;
@@ -129,6 +143,7 @@ impl Interaction<'_, '_> {
             RightClick::ChooseShape(pos) => {
                 self.choices.write(ChooseShape(pos));
             },
+            RightClick::Ignore => {},
             RightClick::Hold(slot, action) => {
                 // A tap released within this frame cannot become a click with the other hand.
                 if let Some(key) = held {
@@ -227,12 +242,14 @@ mod tests {
             let (mut input, terrain) = state.get_mut(world).unwrap();
             input.player.mode = GameMode::Survival;
             let content = &input.target.content.0;
+            // One unit, unless a number stands before the name.
             let stack = |name: &str| {
                 if name.is_empty() {
                     return None;
                 }
+                let (count, name) = name.split_once(' ').unwrap_or(("1", name));
                 let item = content.items.id(&format!("base:{name}")).unwrap();
-                ItemStack::fresh(item, 1, content)
+                ItemStack::fresh(item, count.parse().unwrap(), content)
             };
             input.player.inventory.selected = 2;
             input.player.inventory.hotbar[2] = stack(right);
@@ -404,6 +421,187 @@ mod tests {
                 expected.as_slice(),
                 "{x} {right}/{left} {action:?} full={full}"
             );
+        }
+    }
+
+    /// Each step of a kiln takes its own material, and nothing else changes its meaning.
+    #[test]
+    fn right_click_builds_and_lights_kilns() {
+        use Action::{Use, UseItem};
+        use ClickEffect::*;
+        use voxelith_core::HeldSlot::Offhand;
+        let main = Hotbar(2);
+        let mut session = crate::tests::Harness::click_scene();
+        for (x, right, left, action, expected) in [
+            // The pot at 15 lies in the open, so its material does nothing yet.
+            (15, "8 dry-grass", "", Use, None),
+            (15, "4 log-oak", "", Use, Some(Place(main))),
+            (15, "torch", "", Use, Some(Place(main))),
+            (17, "8 dry-grass", "", Use, Some(Instant(main))),
+            (17, "64 dry-grass", "", UseItem, Some(Instant(main))),
+            (17, "", "8 dry-grass", Use, Some(Instant(Offhand))),
+            (17, "stone-axe", "8 dry-grass", Use, Some(Instant(Offhand))),
+            // Too little ends the click, whatever the other hand could do.
+            (17, "7 dry-grass", "torch", Use, None),
+            (17, "7 dry-grass", "8 dry-grass", Use, None),
+            // Later materials keep their usual meaning until it is their turn.
+            (17, "8 stick", "", Use, None),
+            (17, "4 log-oak", "", Use, Some(Place(main))),
+            (19, "8 dry-grass", "", Use, None),
+            (19, "8 stick", "", Use, Some(Instant(main))),
+            (19, "7 stick", "planks", Use, None),
+            (19, "torch", "", Use, Some(Place(main))),
+            (20, "4 log-oak", "", Use, Some(Instant(main))),
+            (20, "4 log-birch", "", UseItem, Some(Instant(main))),
+            (20, "3 log-oak", "", Use, None),
+            (20, "3 log-oak", "torch", Use, None),
+            (20, "4 planks", "", Use, Some(Place(main))),
+            (21, "torch", "", Use, Some(Instant(main))),
+            (21, "4 log-oak", "torch", Use, Some(Place(main))),
+            (21, "stone-axe", "torch", Use, Some(Instant(Offhand))),
+            (21, "torch-out", "", Use, Some(Place(main))),
+            (21, "bow-drill", "", Use, Some(Ignite(main))),
+            (21, "", "bow-drill", Use, Some(Ignite(Offhand))),
+            (21, "", "", Use, None),
+            (22, "bow-drill", "", Use, None),
+            (22, "torch", "", Use, Some(Place(main))),
+            (22, "8 stick", "", Use, None),
+            (22, "blueberry", "", Use, Some(Eat(main))),
+            // A torch lights a pit with fuel and stands beside an empty one.
+            (4, "torch", "", Use, Some(Instant(main))),
+            (7, "stone-axe", "torch", Use, Some(Instant(Offhand))),
+            (6, "torch", "", Use, Some(Place(main))),
+        ] {
+            let effects =
+                session.click_effects(x, [right, left], action, false);
+            assert_eq!(
+                effects,
+                expected.as_slice(),
+                "{x} {right}/{left} {action:?}"
+            );
+        }
+    }
+
+    /// Cover a pot and light it with real clicks, until both sides show the same fire.
+    #[test]
+    fn a_kiln_grows_on_a_real_server() {
+        use crate::{ClientChunks, player::Motion};
+        use bevy::{input::ButtonState, time::TimeUpdateStrategy};
+        use std::time::Duration;
+        use voxelith_core::{CellState, KilnStep};
+        use voxelith_server::{ChunkMap, PlayerInventory};
+        for (lighter, worn) in
+            [("base:torch", None), ("base:bow-drill", Some(9))]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut app, mut server, pos) =
+                Harness::action_scene(dir.path(), None);
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(
+                Duration::from_millis(50),
+            ));
+            let content = app.world().resource::<ClientContent>().0.clone();
+            let block = |code: &str| content.blocks.id(code).unwrap();
+            let raw = block("base:flowerpot-raw");
+            for side in [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z] {
+                let wall = BlockPos(pos.0 + side);
+                let granite = block("base:granite");
+                assert!(ChunkMap::set_block(server.world_mut(), wall, granite));
+            }
+            assert!(ChunkMap::set_block(server.world_mut(), pos, raw));
+            let mut inventory = Inventory::default();
+            for (slot, (code, count)) in [
+                ("base:dry-grass", 8),
+                ("base:stick", 8),
+                ("base:log-willow", 5),
+                (lighter, 1),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let item = content.items.id(code).unwrap();
+                inventory.hotbar[slot] =
+                    ItemStack::fresh(item, count, &content);
+            }
+            let mut players =
+                server.world_mut().query::<&mut PlayerInventory>();
+            let mut owner = players.single_mut(server.world_mut()).unwrap();
+            owner.mode = GameMode::Survival;
+            owner.inventory = inventory.clone();
+            let mut local = app.world_mut().resource_mut::<ClientInventory>();
+            local.mode = GameMode::Survival;
+            local.inventory = inventory;
+
+            // Hover over the pit, because nobody may stand where a stage goes.
+            let pose = PlayerPose {
+                position: pos.0.as_dvec3() + DVec3::new(0.5, 1., 0.5),
+                yaw: 0.,
+                pitch: -std::f32::consts::FRAC_PI_2,
+            };
+            let step = |app: &mut App, server: &mut App| {
+                app.world_mut().resource_mut::<Motion>().pose = pose;
+                let world = server.world_mut();
+                *world.query::<&mut PlayerPose>().single_mut(world).unwrap() =
+                    pose;
+                app.update();
+                server.update();
+            };
+            let stages = ["grass", "sticks", "logs", "lit"];
+            let keys = [
+                KeyCode::Digit1,
+                KeyCode::Digit2,
+                KeyCode::Digit3,
+                KeyCode::Digit4,
+            ];
+            for (stage, key) in stages.into_iter().zip(keys) {
+                Harness::press_key(&mut app, key);
+                step(&mut app, &mut server);
+                Harness::release_key(&mut app, key);
+                Input::right(&mut app, ButtonState::Pressed);
+                // Only the drill needs the button for three seconds.
+                for _ in 0..70 {
+                    step(&mut app, &mut server);
+                }
+                Input::right(&mut app, ButtonState::Released);
+                step(&mut app, &mut server);
+                let cell = CellState {
+                    block: block(&format!("base:kiln-{stage}")),
+                    inner: Some(raw),
+                };
+                let chunks = server.world().resource::<ChunkMap>();
+                assert_eq!(chunks.cell(pos), Some(cell), "{stage}");
+                let chunks = app.world().resource::<ClientChunks>();
+                let cells = chunks.snapshot(pos.chunk()).unwrap();
+                assert_eq!(cells.cell(pos.local()), cell, "{stage}");
+            }
+            let mut left = Inventory::default();
+            let logs = content.items.id("base:log-willow").unwrap();
+            let tool = content.items.id(lighter).unwrap();
+            left.selected = 3;
+            left.hotbar[2] = ItemStack::fresh(logs, 1, &content);
+            left.hotbar[3] = ItemStack::fresh(tool, 1, &content);
+            if let Some(worn) = worn {
+                left.hotbar[3].as_mut().unwrap().durability = Some(worn);
+            }
+            for inventory in [
+                &players.single(server.world()).unwrap().inventory,
+                &app.world().resource::<ClientInventory>().inventory,
+            ] {
+                assert_eq!(*inventory, left);
+            }
+            // The burning kiln now tells how long it takes.
+            let aim = *app.world().resource::<Aim>();
+            assert!(matches!(
+                aim,
+                Aim::Kiln {
+                    step: KilnStep::Wait,
+                    replica: Some(FirePit {
+                        fuel_minutes: 479..=480,
+                        rack: None,
+                        ..
+                    }),
+                    ..
+                }
+            ));
         }
     }
 

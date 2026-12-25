@@ -14,7 +14,9 @@ use super::harness::Harness;
 
 impl Harness {
     /// Select a deterministic wet interval using the exact fields sent to a client.
-    fn wet_scene(snow: bool) -> (Self, BlockPos, BlockPos, BlockPos) {
+    pub(super) fn wet_scene(
+        snow: bool,
+    ) -> (Self, BlockPos, BlockPos, BlockPos) {
         let h = Self::connected(1);
         let mut cell = h.spawn.floor().as_ivec3();
         cell.y = if snow {

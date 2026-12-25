@@ -20,7 +20,7 @@ use crate::{
     ClientSet, ClientState,
     boot::Environment,
     climate::{ClientClimate, ClientClock},
-    render::RenderOrigin,
+    render::{RenderOrigin, Terrain},
     sky::{SkyLayer, SkyState},
     view::{CameraView, WorldCamera},
 };
@@ -58,6 +58,11 @@ impl Material for CloudMaterial {
     /// Blend the cloud opacity and the outer ring over the sky.
     fn alpha_mode(&self) -> AlphaMode {
         AlphaMode::Blend
+    }
+
+    /// Flames and smoke rise in front of the clouds.
+    fn depth_bias(&self) -> f32 {
+        Terrain::BACKDROP_SORT_BIAS
     }
 }
 
@@ -295,6 +300,14 @@ mod tests {
                 view.frame(2., 0);
             }
         }
+    }
+
+    /// The middle of a cloud patch can be near, but flames still belong in front.
+    #[test]
+    fn clouds_are_painted_before_flames() {
+        let clouds = CloudMaterial::from(&SkyState::default());
+        let bias = clouds.depth_bias();
+        assert!((bias - Terrain::BACKDROP_SORT_BIAS).abs() < f32::EPSILON);
     }
 
     /// Measure cumulative motion from the last build, including a wrapped drift.

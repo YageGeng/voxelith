@@ -25,7 +25,7 @@ impl Harness {
     }
 
     /// Start the targeted action on the first hotbar slot.
-    fn drill(&mut self, pos: BlockPos) {
+    pub(super) fn drill(&mut self, pos: BlockPos) {
         self.send(
             0,
             HoldUse(Some(Hold {
@@ -198,6 +198,33 @@ fn light_torch_from_lit_pit() {
         assert_eq!(h.drops().len(), 1);
         assert_eq!(h.drops()[0].stack, torch);
         assert_eq!(h.drops()[0].pos, h.spawn);
+    }
+}
+
+/// A torch in either hand sets a fueled pit on fire at once, and is not used up.
+#[test]
+fn torches_light_a_fueled_pit() {
+    for (fuel, block) in [(0., "base:fire-pit"), (1., "base:fire-pit-lit")] {
+        for slot in [Hotbar(0), Offhand] {
+            let (mut h, pos) = Harness::pit_scene(false, fuel, true);
+            let torch = h.stack("base:torch", 2);
+            let mut player = h.player(0);
+            match slot {
+                Hotbar(_) => player.inventory.hotbar[0] = Some(torch),
+                Offhand => player.inventory.offhand = Some(torch),
+            }
+            let inventory = player.inventory.clone();
+            // The second click finds the pit burning and changes nothing.
+            for _ in 0..2 {
+                h.interact(0, pos, slot);
+                h.pump(2);
+                assert_eq!(h.block(pos), h.id(block), "{fuel} from {slot:?}");
+            }
+            let (left, rack) = h.pit(pos);
+            assert!(left <= fuel && left > fuel - 0.01, "{left}");
+            assert_eq!(rack.unwrap().stack.count, 3);
+            assert_eq!(h.player(0).inventory, inventory);
+        }
     }
 }
 

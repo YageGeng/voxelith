@@ -4,7 +4,7 @@ use bevy::{
     prelude::*,
 };
 use voxelith_climate::{CalendarConfig, GameTime, Season};
-use voxelith_core::{ItemId, Work};
+use voxelith_core::{BlockId, ItemId, KilnStep, Work};
 use voxelith_protocol::FirePit;
 
 use crate::{
@@ -97,7 +97,7 @@ struct SelectionPanel {
 }
 
 impl Aim {
-    /// Describe an aimed pit or blank for as long as the crosshair stays on it.
+    /// Describe what needs some work for as long as the crosshair stays on it.
     fn label(
         &self,
         names: &ItemNames<'_>,
@@ -105,6 +105,12 @@ impl Aim {
     ) -> Option<String> {
         let parts = match *self {
             Self::Pit { replica, .. } => Self::pit(replica, names)?,
+            Self::Kiln {
+                block,
+                step,
+                replica,
+                ..
+            } => Self::kiln(block, step, replica, names)?,
             Self::Blank { live, .. } => Self::blank(live, names, player)?,
             _ => return None,
         };
@@ -131,12 +137,47 @@ impl Aim {
             return Some(parts);
         }
         if fuel_minutes > 0 {
-            let hours = format!("{:.1}", f32::from(fuel_minutes) / 60.);
-            parts.push(locale.format("pit.fuel", &[("hours", hours)]));
+            parts.push(locale.format("pit.fuel", &Self::hours(fuel_minutes)));
         }
         if let Some((_, percent)) = rack {
             let percent = [("percent", percent.to_string())];
             parts.push(locale.format("pit.cooking", &percent));
+        }
+        Some(parts)
+    }
+
+    /// Round game minutes up to a tenth of an hour, so a live fire never shows zero.
+    fn hours(minutes: u16) -> [(&'static str, String); 1] {
+        let hours = (f32::from(minutes) / 6.).ceil() / 10.;
+        [("hours", format!("{hours:.1}"))]
+    }
+
+    /// Tell what a raw piece or a kiln needs next, or how long it still burns.
+    fn kiln(
+        block: BlockId,
+        step: KilnStep,
+        replica: Option<FirePit>,
+        ItemNames { content, locale }: &ItemNames<'_>,
+    ) -> Option<Vec<String>> {
+        let blocks = &content.0.blocks;
+        let mut parts = vec![locale.block(blocks.def(block)?).to_owned()];
+        match step {
+            KilnStep::Pit => parts.push(locale.text("kiln.pit").to_owned()),
+            KilnStep::Cover(stage) => {
+                // Only the pack knows the words to count its material with.
+                let code = &blocks.def(stage.block)?.code;
+                let key = format!("kiln.{}", code.replacen(':', ".", 1));
+                let count = [("count", stage.count.to_string())];
+                parts.push(locale.format(&key, &count));
+            },
+            KilnStep::Fire => parts.push(locale.text("kiln.light").to_owned()),
+            KilnStep::Wait => {
+                // The title stays bare until the replica arrives.
+                parts.extend(replica.map(|fire| {
+                    let hours = Self::hours(fire.fuel_minutes);
+                    locale.format("kiln.left", &hours)
+                }));
+            },
         }
         Some(parts)
     }
@@ -223,7 +264,7 @@ impl SelectionPanel {
     /// Duration in seconds that the block-name label stays visible.
     const VISIBLE_SECONDS: f32 = 2.0;
 
-    /// Let an aimed pit or blank override the slot label without extending its timeout.
+    /// Let what the crosshair is on override the slot label without extending its timeout.
     fn update(
         time: Res<'_, Time>,
         player: Res<'_, ClientInventory>,
@@ -620,6 +661,7 @@ mod tests {
             (150, Some((cooked, 100)), "火塘 · 已烤熟"),
             (0, Some((cooked, 100)), "火塘 · 已烤熟"),
             (60, None, "火塘 · 燃料 1.0 小时"),
+            (1, None, "火塘 · 燃料 0.1 小时"),
             (0, None, "火塘"),
         ] {
             app.insert_resource(Aim::Pit {
@@ -752,6 +794,93 @@ mod tests {
                 world.insert_resource(Aim::Blank {
                     pos: BlockPos(IVec3::ZERO),
                     live,
+                });
+                app.update();
+                assert_eq!(label.single(app.world()).unwrap().0, expected);
+            }
+        }
+    }
+
+    /// Every step of firing asks for the next one, in either language.
+    #[test]
+    fn kiln_label_text() {
+        use voxelith_core::BlockPos;
+        let mut app = SelectionPanel::selection_app();
+        app.update();
+        let content = app.world().resource::<ClientContent>().0.clone();
+        let stages = content.kiln.clone().unwrap().stages;
+        let cover = |index: usize| KilnStep::Cover(stages[index]);
+        let pos = BlockPos(IVec3::ZERO);
+        let mut label = app
+            .world_mut()
+            .query_filtered::<&Text, With<SelectionText>>();
+        for (code, step, minutes, zh, en) in [
+            (
+                "storage-vessel-raw",
+                KilnStep::Pit,
+                None,
+                "生储物罐 · 放进一格深的坑里烧",
+                "Raw Storage Vessel · Fire it in a pit one block deep",
+            ),
+            (
+                "flowerpot-raw",
+                cover(0),
+                None,
+                "生花盆 · 盖上 8 份干草",
+                "Raw Flowerpot · Cover with 8 dry grass",
+            ),
+            (
+                "kiln-grass",
+                cover(1),
+                None,
+                "坑窑 · 盖上 8 根树枝",
+                "Pit Kiln · Cover with 8 sticks",
+            ),
+            (
+                "kiln-sticks",
+                cover(2),
+                None,
+                "坑窑 · 盖上 4 根原木",
+                "Pit Kiln · Cover with 4 logs",
+            ),
+            // Rain leaves a kiln that has burned for a while in this state again.
+            (
+                "kiln-logs",
+                KilnStep::Fire,
+                Some(312),
+                "坑窑 · 用火把或弓钻点火",
+                "Pit Kiln · Light it with a torch or a bow drill",
+            ),
+            ("kiln-lit", KilnStep::Wait, None, "坑窑", "Pit Kiln"),
+            (
+                "kiln-lit",
+                KilnStep::Wait,
+                Some(312),
+                "坑窑 · 还要烧 5.2 小时",
+                "Pit Kiln · 5.2 h left to burn",
+            ),
+            (
+                "kiln-lit",
+                KilnStep::Wait,
+                Some(1),
+                "坑窑 · 还要烧 0.1 小时",
+                "Pit Kiln · 0.1 h left to burn",
+            ),
+        ] {
+            for (language, expected) in [("zh_cn", zh), ("en_us", en)] {
+                let world = app.world_mut();
+                world.resource_mut::<crate::Settings>().language =
+                    language.into();
+                let code = format!("base:{code}");
+                world.insert_resource(Aim::Kiln {
+                    pos,
+                    block: content.blocks.id(&code).unwrap(),
+                    step,
+                    replica: minutes.map(|fuel_minutes| FirePit {
+                        pos,
+                        fuel_minutes,
+                        rack: None,
+                    }),
                 });
                 app.update();
                 assert_eq!(label.single(app.world()).unwrap().0, expected);

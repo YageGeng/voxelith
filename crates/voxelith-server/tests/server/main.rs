@@ -24,6 +24,8 @@ mod support;
 mod inventory;
 // Exercise the authoritative drop lifecycle over the local transport.
 mod items;
+// Fire raw pots in their pits, through rain, restarts and careless diggers.
+mod kiln;
 // Shape blanks over the same ordered channels as the game.
 mod knapping;
 mod movement;

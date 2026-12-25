@@ -12,7 +12,7 @@ use super::Fixtures;
 
 impl Fixtures {
     /// Add clay, its lump and a raw pot with a pattern to the pack of stone.
-    fn pottery() -> tempfile::TempDir {
+    pub(super) fn pottery() -> tempfile::TempDir {
         let dir = Self::crafting();
         Self::write_block(&dir, "lump", Self::lump());
         Self::write_block(&dir, "pot", Self::pot());
@@ -31,7 +31,7 @@ impl Fixtures {
     }
 
     /// The fields of a block that takes its form from the pattern.
-    fn pot() -> Value {
+    pub(super) fn pot() -> Value {
         json!({"solid": true, "support": "below",
                "shape": {"pattern": "pot"}, "textures": {"all": "rock"}})
     }
@@ -56,17 +56,18 @@ impl Fixtures {
         steps
     }
 
-    /// Give every block and every item of the clay pack another ID.
-    fn turned(content: &Content) -> [Vec<String>; 2] {
+    /// Turn the order of all blocks and items around, so that most IDs change.
+    pub(super) fn turned(content: &Content) -> [Vec<String>; 2] {
         let mut blocks = content.blocks.codes();
         // The air keeps its place.
         blocks.split_at_mut(1).1.reverse();
         let mut items = content.items.codes();
         // The items of blocks come first, in the order of their blocks.
-        let (placed, others) = items.split_at_mut(2);
+        let defs = content.items.iter().map(|(_, def)| def);
+        let blocks_first = defs.filter(|def| def.block.is_some()).count();
+        let (placed, others) = items.split_at_mut(blocks_first);
         placed.reverse();
         others.reverse();
-        assert_eq!(placed, ["test:pot", "test:andesite"]);
         [blocks, items]
     }
 }

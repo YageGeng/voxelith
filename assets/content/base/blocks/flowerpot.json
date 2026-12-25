@@ -1,0 +1,23 @@
+{
+  "code": "flowerpot",
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "pattern": "flowerpot",
+    "boxes": [
+      {"box": [4, 5, 7, 12, 6, 9], "texture": "block/soil_medium"},
+      {"box": [5, 5, 6, 11, 6, 7], "texture": "block/soil_medium"},
+      {"box": [5, 5, 9, 11, 6, 10], "texture": "block/soil_medium"},
+      {"box": [6, 5, 5, 10, 6, 6], "texture": "block/soil_medium"},
+      {"box": [6, 5, 10, 10, 6, 11], "texture": "block/soil_medium"},
+      {"box": [7, 5, 4, 9, 6, 5], "texture": "block/soil_medium"},
+      {"box": [7, 5, 11, 9, 6, 12], "texture": "block/soil_medium"}
+    ]
+  },
+  "textures": {
+    "all": "block/clay_fired",
+    "sides": "block/flowerpot_fired",
+    "up": "block/flowerpot_top"
+  }
+}

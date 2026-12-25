@@ -24,18 +24,17 @@ impl From<UvRect> for ChunkMeshData {
 }
 
 impl ChunkMeshData {
-    /// The depth of a picture in blocks, two texels of a block's texture.
-    const DEPTH: f32 = 1. / 16.;
-
     /// Turn every picture into a slab, whose rim repeats the texels at its edges.
     ///
-    /// `sheet` is the size of the atlas in texels, and `shows` finds the opaque ones.
+    /// `depth` is measured in blocks and `sheet`, the size of the atlas, in texels.
+    /// `shows` finds the opaque ones.
     #[expect(
         clippy::cast_sign_loss,
         reason = "a dimmed percentage stays between zero and a hundred"
     )]
     pub fn thickened(
         &self,
+        depth: f32,
         sheet: Vec2,
         shows: impl Fn(UVec2) -> bool,
     ) -> Self {
@@ -59,8 +58,7 @@ impl ChunkMeshData {
             };
             let [a, b, c, d] = corners.map(Vec3::from);
             let (right, down) = (c - d, a - d);
-            let front =
-                down.cross(right).normalize_or_zero() * (Self::DEPTH / 2.);
+            let front = down.cross(right).normalize_or_zero() * (depth / 2.);
             push([a, b, c, d].map(|p| p + front), uvs, light);
             // The back is the same picture, seen from the other side.
             let [i, j, k, l] = uvs;
@@ -149,7 +147,7 @@ mod tests {
         let [min, max] = [CORNER, CORNER + 4]
             .map(|corner| (corner.as_vec2() / SHEET).to_array());
         let flat = ChunkMeshData::from(UvRect { min, max });
-        let slab = flat.thickened(SHEET, shows);
+        let slab = flat.thickened(1. / 16., SHEET, shows);
         let count = slab.positions.len() / 4;
         let quad = |index: usize| {
             let corners = slab.positions.as_chunks::<4>().0[index];
@@ -236,7 +234,7 @@ mod tests {
             .light(vec![foot, foot, tip, tip])
             .indices(vec![0, 1, 2, 0, 2, 3])
             .build();
-        let slab = card.thickened(Vec2::ONE, |_| true);
+        let slab = card.thickened(1. / 16., Vec2::ONE, |_| true);
         assert_eq!(slab.positions.len(), 6 * 4);
         for [_, y, _] in &slab.positions {
             assert_eq!(y.abs(), 1. / 32.);

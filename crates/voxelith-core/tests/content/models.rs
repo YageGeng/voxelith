@@ -187,8 +187,11 @@ fn bundled_models_and_flora_textures_are_all_used() {
         .flat_map(|model| &model.0)
         .map(|card| card.texture.clone())
         .collect();
-    // Each file belongs to exactly one block.
-    assert_eq!(models.len(), files("models").len());
+    let items = Fixtures::bundled().items;
+    let carried = items.iter().filter_map(|(_, item)| item.model.as_ref());
+    let carried = carried.filter(|model| model.cards.is_some()).count();
+    // Each file belongs to exactly one block or item.
+    assert_eq!(models.len() + carried, files("models").len());
     textures.extend(
         blocks
             .iter()

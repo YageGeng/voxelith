@@ -9,7 +9,7 @@ use typed_builder::TypedBuilder;
 
 use super::{
     BlockModel, BlockTint, Colormap, ColormapId, ContentError, DropEntry,
-    ItemGrip, TextureRef, ToolKind,
+    ItemGrip, Particles, TextureRef, ToolKind,
 };
 use crate::{Aabb, BlockId, BlockPos, BlockShape, CellState, Face, Work};
 
@@ -126,6 +126,12 @@ pub struct BlockDef {
     /// The craft that gives this blank its shape, voxel by voxel.
     #[builder(default)]
     pub work: Option<Work>,
+    /// What a kiln makes of this raw piece.
+    #[builder(default)]
+    pub fires_into: Option<BlockId>,
+    /// Covers a raw piece, which stays in the same cell until it is fired.
+    #[builder(default)]
+    pub kiln: bool,
     #[builder(default)]
     pub no_item: bool,
     /// The inventory icon may differ from the held, dropped and placed geometry.
@@ -157,6 +163,9 @@ pub struct BlockDef {
     /// The colors of the haze that surrounds eyes inside this fluid.
     #[builder(default)]
     pub fog: Option<ColormapId>,
+    /// What rises from a burning block, painted in this order.
+    #[builder(default)]
+    pub particles: Vec<Particles>,
 }
 
 impl BlockDef {
@@ -364,13 +373,17 @@ impl BlockRegistry {
     /// Check whether the block of a cell may surround the thing inside.
     ///
     /// Water takes only the blocks made for it. Snow and ice also cover the plants of
-    /// the land, but a slab or a chest would be locked away in them.
+    /// the land, but a slab or a chest would be locked away in them. A kiln is there for
+    /// raw pottery.
     pub fn encloses(&self, cell: CellState) -> bool {
         let Some(inner) = cell.inner else {
             return true;
         };
         self.def(cell.block).zip(self.def(inner)).is_some_and(
             |(outer, inner)| {
+                if outer.kiln {
+                    return inner.fires_into.is_some();
+                }
                 let fits = inner.water != WaterUse::Displaces;
                 if outer.fluid {
                     fits
@@ -405,6 +418,16 @@ impl BlockRegistry {
             cell.occupant()
         } else {
             cell.block
+        }
+    }
+
+    /// Name the part of a cell that needs support: a kiln as a whole, or else whatever
+    /// stands inside snow, water and ice.
+    pub fn standing(&self, cell: CellState) -> BlockId {
+        if self.def(cell.block).is_some_and(|def| def.kiln) {
+            cell.block
+        } else {
+            cell.occupant()
         }
     }
 
@@ -458,6 +481,7 @@ impl BlockRegistry {
             // Partial registries must never point at an unrelated block in an old slot.
             def.upper = def.upper.and_then(remap);
             def.lower = def.lower.and_then(remap);
+            def.fires_into = def.fires_into.and_then(remap);
             if let Some(BlockSupport::BelowAny(ids)) = &mut def.support {
                 // An empty negotiated list allows nothing, unlike absent support.
                 *ids = ids.iter().copied().filter_map(remap).collect();

@@ -70,6 +70,9 @@ impl ItemVisuals {
     // 3600 s wrap period so the wrapped clock never causes a visible jump.
     const SPIN_PERIOD: f32 = 6.;
     const BOB_PERIOD: f32 = 3.;
+    // Depths in blocks, two texels for a whole picture and one for a single stalk.
+    const PICTURE: f32 = 1. / 16.;
+    const STALK: f32 = 1. / 32.;
 
     /// Resolve isolated models and thick pictures once per negotiated item table.
     pub(crate) fn new(
@@ -86,7 +89,7 @@ impl ItemVisuals {
                 // A flat UI override must never replace a world model, including the torch.
                 let (mut model, shape) = if let Some(model) = &def.model {
                     let mesh =
-                        ChunkMeshes::of_item(model, |t| atlas.uv(t.path()));
+                        ChunkMeshes::of_item(model, |path| atlas.uv(path));
                     (mesh, Some(&model.shape))
                 } else if let Some(block) = def.block {
                     let mesh =
@@ -101,11 +104,17 @@ impl ItemVisuals {
                     mesh[RenderLayer::Foliage] = atlas.uv(&def.texture).into();
                     (mesh, None)
                 };
-                // Icons and plants consist of pictures only, which would vanish when
-                // seen from the side.
-                if shape.is_none_or(BlockShape::is_plant) {
+                // Icons, plants and the cards of a model would vanish when seen from
+                // the side. Only the spines of a cactus stay flat, as in the world.
+                let depth = if shape.is_none_or(BlockShape::is_plant) {
+                    Some(Self::PICTURE)
+                } else {
+                    def.model.is_some().then_some(Self::STALK)
+                };
+                if let Some(depth) = depth {
                     let pictures = mem::take(&mut model[RenderLayer::Foliage]);
-                    model[RenderLayer::Cutout] = atlas.thicken(&pictures);
+                    model[RenderLayer::Cutout] =
+                        atlas.thicken(&pictures, depth);
                 }
                 // Scaling a palm item must leave its bottom in contact with the hand.
                 let anchor = match def.grip {
@@ -629,6 +638,54 @@ mod tests {
             plants += 1;
         }
         assert!(plants > 0);
+    }
+
+    /// Loose stalks are thin bodies of their own texture around the boxes of a model.
+    #[test]
+    fn cards_of_a_model_have_a_body() {
+        let session = Harness::bundled(None);
+        let world = session.0.world();
+        let items = &world.resource::<ClientContent>().0.items;
+        let visuals = world.resource::<ItemVisuals>();
+        let atlas = &world.resource::<crate::ClientAssets>().atlas;
+        let mut stalks = 0;
+        for (id, def) in items.iter() {
+            let Some(model) = &def.model else {
+                continue;
+            };
+            let layers = &visuals.shapes[&id].model;
+            // The boxes stay on their layer, and nothing needs the backs of its faces.
+            assert!(!layers[RenderLayer::Opaque].indices.is_empty());
+            assert!(layers[RenderLayer::Foliage].indices.is_empty());
+            let body = &layers[RenderLayer::Cutout];
+            let cards = model.cards.iter().flat_map(|cards| &cards.0);
+            assert_eq!(body.indices.is_empty(), model.cards.is_none());
+            let faces = body.positions.as_chunks::<4>().0;
+            for card in cards {
+                let [a, b, _, d] = card.corners;
+                let normal = (b - a).cross(d - a).normalize();
+                for side in [normal, -normal] {
+                    let face = card.corners.map(|corner| corner + side / 64.);
+                    let drawn = faces.iter().any(|quad| {
+                        face.iter().all(|corner| {
+                            let mut quad = quad.iter().copied().map(Vec3::from);
+                            quad.any(|at| at.abs_diff_eq(*corner, 1e-5))
+                        })
+                    });
+                    assert!(drawn, "{} {:?}", def.code, card.corners);
+                }
+                // Every texel comes from the sheet of the cards.
+                let tile = atlas.uv(&card.texture);
+                let inside = |uv: &[f32; 2]| {
+                    let [low, high] = [tile.min, tile.max].map(Vec2::from);
+                    let at = Vec2::from(*uv);
+                    at.cmpge(low).all() && at.cmple(high).all()
+                };
+                assert!(body.uvs.iter().all(inside), "{}", def.code);
+                stalks += 1;
+            }
+        }
+        assert!(stalks > 0);
     }
 
     /// A water drop must retain the full animation strip, unlike a baked icon.

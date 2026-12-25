@@ -17,6 +17,8 @@ mod interact;
 mod inventory;
 // Simulate public drops separately from private player storage.
 mod items;
+// Raw pottery on its way through the fire.
+mod kilns;
 // Merge saved, pinned and generated terrain off the main thread.
 mod loader;
 mod mining;

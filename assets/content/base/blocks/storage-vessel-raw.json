@@ -1,5 +1,6 @@
 {
   "code": "storage-vessel-raw",
+  "fires_into": "storage-vessel",
   "hardness": 0.5,
   "support": "below",
   "solid": true,

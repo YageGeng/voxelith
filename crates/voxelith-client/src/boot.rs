@@ -17,7 +17,7 @@ use crate::{
     avatar::AvatarPart,
     chunks::WorldBounds,
     climate::{ClientClimate, ClientClock},
-    fires::ClientFire,
+    fires::{ClientFire, ParticleSheet},
     i18n::Lang,
     interaction::Cracks,
     items::ItemVisuals,
@@ -88,6 +88,7 @@ pub struct ClientAssets {
     // The UI resolves both sprite UVs and baked rectangles against each new ID table.
     pub(crate) atlas: AtlasLayout,
     pub(crate) icons: IconAtlas<Handle<Image>>,
+    pub(crate) particles: ParticleSheet<Handle<Image>>,
 }
 
 /// Both entry points validate the CPU images before a session can start.
@@ -95,6 +96,7 @@ struct PreparedAssets {
     local: Content,
     terrain: PackedAtlas,
     icons: IconAtlas,
+    particles: ParticleSheet,
 }
 
 impl TryFrom<Content> for PreparedAssets {
@@ -104,10 +106,12 @@ impl TryFrom<Content> for PreparedAssets {
     fn try_from(local: Content) -> Result<Self, Self::Error> {
         let terrain = Atlas::from(&local).pack()?;
         let icons = IconAtlas::bake(&local, &terrain)?;
+        let particles = ParticleSheet::try_from(&local.blocks)?;
         Ok(Self {
             local,
             terrain,
             icons,
+            particles,
         })
     }
 }
@@ -117,10 +121,12 @@ impl PreparedAssets {
     fn install(self, app: &mut App) {
         let atlas = Terrain::install(app, self.terrain);
         let icons = self.icons.upload(app);
+        let particles = self.particles.upload(app);
         app.insert_resource(ClientAssets {
             local: self.local,
             atlas,
             icons,
+            particles,
         });
     }
 }

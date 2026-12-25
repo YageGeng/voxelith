@@ -145,12 +145,12 @@ impl PlayerVitals {
                 );
                 state.pending_hits.extend(hits);
                 // Flames occupy the whole cell for damage, independent of collision geometry.
+                let blocks = fires.blocks;
+                let burns = |id| blocks.pit_lit(id).or(blocks.kiln_lit(id));
                 if PlayerPose::bounds_at(pose.position).intersects(
                     |pos, out| {
-                        if world
-                            .cell(pos)
-                            .is_some_and(|cell| cell.block == fires.blocks.lit)
-                        {
+                        let block = world.cell(pos).map(|cell| cell.block);
+                        if block.and_then(burns) == Some(true) {
                             out.push(ShapeBox::FULL.to_aabb(pos));
                         }
                     },

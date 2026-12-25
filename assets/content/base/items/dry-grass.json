@@ -1,0 +1,13 @@
+{
+  "code": "dry-grass",
+  "texture": "item/dry_grass",
+  "model": {
+    "boxes": [
+      [4, 0, 7, 12, 2, 9]
+    ]
+  },
+  "cards": "dry-grass",
+  "textures": {
+    "all": "item3d/dry_grass"
+  }
+}

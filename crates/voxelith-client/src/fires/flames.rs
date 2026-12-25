@@ -1,0 +1,511 @@
+//! Let nearby fires give off flames, sparks and smoke.
+use std::collections::HashMap;
+
+use bevy::{
+    asset::AssetEventSystems, ecs::system::SystemParam, math::DVec3, prelude::*,
+};
+use bevy_hanabi::{
+    EffectAsset, EffectMaterial, EffectProperties, EffectSpawner,
+    EffectSystems, ParticleEffect,
+};
+use typed_builder::TypedBuilder;
+use voxelith_core::{BlockId, BlockPos};
+use voxelith_protocol::FirePit;
+
+use super::effects::ParticleSheet;
+use crate::{
+    AppState, ClientAssets, ClientContent, ClientLight, ClientSet, ClientState,
+    WorldCamera, chunks::TerrainQuery, render::RenderOrigin,
+    session::SessionResources, sky::Lightmap, view::CameraView,
+};
+
+/// Only a window shows particles, because they live on the GPU.
+pub(crate) struct FlamePlugin;
+
+impl Plugin for FlamePlugin {
+    /// Follow the fires after terrain, camera and light have settled.
+    fn build(&self, app: &mut App) {
+        app.session_cleanup::<Flames>()
+            // New shaders must reach the renderer together with the effect that needs them,
+            // or the library reports an error for a frame.
+            .configure_sets(
+                PostUpdate,
+                EffectSystems::CompileEffects.before(AssetEventSystems),
+            )
+            .add_systems(OnEnter(ClientState::Playing), Flames::prepare)
+            .add_systems(
+                Update,
+                (Flames::sync, Emitter::animate)
+                    .chain()
+                    .after(ClientSet::Present)
+                    .run_if(in_state(ClientState::Playing)),
+            );
+    }
+}
+
+/// One kind of particle, ready to be shown over any number of fires.
+struct Kind {
+    effect: Handle<EffectAsset>,
+    /// Smoke shows the light around it.
+    lit: bool,
+    /// The longest life of a particle in seconds.
+    life: f32,
+}
+
+/// The particles of all blocks in the order of the server.
+#[derive(Resource)]
+struct Flames(HashMap<BlockId, Vec<Kind>>);
+
+impl Flames {
+    /// How far away a fire shows particles, in blocks.
+    const RANGE: f32 = 64.;
+    /// Over how many blocks they fade in before that.
+    const FADE: f32 = 16.;
+
+    /// Translate the particles of every block once per session.
+    fn prepare(
+        mut commands: Commands<'_, '_>,
+        content: Res<'_, ClientContent>,
+        assets: Res<'_, ClientAssets>,
+        mut effects: ResMut<'_, Assets<EffectAsset>>,
+    ) {
+        let blocks = content.0.blocks.iter();
+        let kinds = blocks.filter(|(_, def)| !def.particles.is_empty());
+        let kinds = kinds.map(|(id, def)| {
+            let kinds = def.particles.iter().map(|kind| Kind {
+                effect: effects.add(assets.particles.effect(kind)),
+                lit: kind.lit,
+                life: kind.life[1],
+            });
+            (id, kinds.collect())
+        });
+        commands.insert_resource(Self(kinds.collect()));
+    }
+
+    /// Start the particles of every fire that burns nearby, once per fire.
+    fn sync(
+        mut commands: Commands<'_, '_>,
+        flames: Res<'_, Self>,
+        assets: Res<'_, ClientAssets>,
+        terrain: TerrainQuery<'_>,
+        camera: Single<'_, '_, &CameraView>,
+        fires: Query<'_, '_, (Entity, &FirePit, Option<&Alight>)>,
+    ) {
+        for (fire, pit, shown) in &fires {
+            let block =
+                terrain
+                    .cell(pit.pos)
+                    .map(|cell| cell.block)
+                    .filter(|block| {
+                        let away =
+                            camera.eye().distance(Emitter::middle(pit.pos));
+                        away < f64::from(Self::RANGE)
+                            && flames.0.contains_key(block)
+                    });
+            if block == shown.map(|shown| shown.0) {
+                continue;
+            }
+            let Some((block, kinds)) =
+                block.and_then(|block| Some((block, flames.0.get(&block)?)))
+            else {
+                commands.entity(fire).remove::<Alight>();
+                continue;
+            };
+            commands.entity(fire).insert(Alight(block));
+            // The same wind for all particles of a fire, and another for the next one.
+            let phase = (
+                ParticleSheet::PHASE.to_owned(),
+                (fastrand::f32() * 100.).into(),
+            );
+            for (order, kind) in kinds.iter().enumerate() {
+                commands.spawn((
+                    DespawnOnExit(AppState::Session),
+                    Emitter::builder()
+                        .fire(fire)
+                        .block(block)
+                        .pos(pit.pos)
+                        .order(order as f32)
+                        .lit(kind.lit)
+                        .life(kind.life)
+                        .build(),
+                    ParticleEffect::new(kind.effect.clone()),
+                    EffectMaterial {
+                        images: vec![assets.particles.image.clone()],
+                    },
+                    EffectProperties::default()
+                        .with_properties([phase.clone()]),
+                ));
+            }
+        }
+    }
+}
+
+/// Marks a fire that shows its particles, together with the block they belong to.
+#[derive(Component)]
+struct Alight(BlockId);
+
+/// One kind of particle over one fire.
+#[derive(Component, TypedBuilder)]
+struct Emitter {
+    /// The fire and its block. Without them no new particles appear.
+    fire: Entity,
+    block: BlockId,
+    pos: BlockPos,
+    /// Later kinds are painted over earlier ones.
+    order: f32,
+    lit: bool,
+    /// How long the last particles outlive their fire.
+    life: f32,
+}
+
+/// The camera of the world with the haze in front of it.
+type FlameCamera<'w, 's> = Single<
+    'w,
+    's,
+    (
+        &'static CameraView,
+        &'static Transform,
+        &'static DistanceFog,
+    ),
+    (With<WorldCamera>, Without<Emitter>),
+>;
+
+/// Everything besides the fire itself that decides how its particles look.
+#[derive(SystemParam)]
+struct FlameView<'w, 's> {
+    camera: FlameCamera<'w, 's>,
+    origin: Res<'w, RenderOrigin>,
+    light: Res<'w, ClientLight>,
+    lightmap: Res<'w, Lightmap>,
+}
+
+impl FlameView<'_, '_> {
+    /// Let a fire vanish in the haze like the terrain, and at the end of the range.
+    fn fade(&self, place: DVec3) -> f32 {
+        let (view, _, fog) = *self.camera;
+        let away = view.eye().distance(place) as f32;
+        let clear = match fog.falloff {
+            FogFalloff::Linear { start, end } => (end - away) / (end - start),
+            _ => 1.,
+        };
+        clear
+            .min((Flames::RANGE - away) / Flames::FADE)
+            .clamp(0., 1.)
+    }
+
+    /// Find the light that falls on the smoke above a fire.
+    fn light(&self, pos: BlockPos) -> Vec3 {
+        let above = BlockPos(pos.0 + IVec3::Y);
+        self.lightmap.shine(self.light.sample(above))
+    }
+}
+
+impl Emitter {
+    /// Transparent things are painted from far to near, so each kind of a fire comes
+    /// this much closer than the one below it.
+    const STEP: f32 = 0.002;
+
+    /// Judge the distance of a fire by its middle.
+    fn middle(pos: BlockPos) -> DVec3 {
+        pos.0.as_dvec3() + 0.5
+    }
+
+    /// Follow the view and the light, and let the last particles finish.
+    fn animate(
+        mut commands: Commands<'_, '_>,
+        time: Res<'_, Time>,
+        view: FlameView<'_, '_>,
+        fires: Query<'_, '_, &Alight>,
+        mut emitters: Query<
+            '_,
+            '_,
+            (
+                Entity,
+                &mut Self,
+                &mut Transform,
+                &mut EffectProperties,
+                Option<&mut EffectSpawner>,
+            ),
+        >,
+    ) {
+        let (_, camera, _) = *view.camera;
+        for (entity, mut emitter, mut transform, properties, spawner) in
+            &mut emitters
+        {
+            let fire = fires.get(emitter.fire);
+            if !fire.is_ok_and(|fire| fire.0 == emitter.block) {
+                // A fire that comes back starts over with new emitters.
+                emitter.fire = Entity::PLACEHOLDER;
+                emitter.life -= time.delta_secs();
+                if emitter.life <= 0. {
+                    commands.entity(entity).despawn();
+                    continue;
+                }
+                if let Some(mut spawner) = spawner {
+                    spawner.active = false;
+                }
+            }
+            let place = view.origin.relative(emitter.pos.0.as_dvec3());
+            let nearer = camera.back() * (emitter.order * Self::STEP);
+            transform.set_if_neq(Transform::from_translation(place + nearer));
+            let light = if emitter.lit {
+                view.light(emitter.pos)
+            } else {
+                Vec3::ONE
+            };
+            let light = light.extend(1.) * view.fade(Self::middle(emitter.pos));
+            EffectProperties::set_if_changed(
+                properties,
+                ParticleSheet::LIGHT,
+                light.into(),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Motion, tests::Harness};
+    use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
+    use bevy_hanabi::SpawnerSettings;
+    use std::time::Duration;
+    use voxelith_core::ChunkPos;
+
+    /// The block that `Harness::block` places, a few steps in front of the player.
+    const PIT: BlockPos = BlockPos(IVec3::new(3, 164, 37));
+
+    impl Harness {
+        /// Light a fire near the player, in an app that never draws it.
+        fn fire(code: &str) -> (Self, Entity) {
+            let mut app = Self::stores();
+            app.init_asset::<EffectAsset>().add_plugins(FlamePlugin);
+            let mut session = Self::bundled_in(app, None);
+            let id = session.id(code);
+            session.block(ChunkPos(PIT.chunk().0), id);
+            let pit = FirePit {
+                pos: PIT,
+                fuel_minutes: 60,
+                rack: None,
+            };
+            let fire = session.0.world_mut().spawn(pit).id();
+            session.light(IVec2::new(0, 1));
+            // Nothing sets the haze without the sky, so clear the view.
+            let world = session.0.world_mut();
+            let mut fog = world.query::<&mut DistanceFog>();
+            fog.single_mut(world).unwrap().falloff = FogFalloff::Linear {
+                start: 100.,
+                end: 120.,
+            };
+            session.0.update();
+            (session, fire)
+        }
+
+        /// Look up a block of the shipped pack.
+        fn id(&self, code: &str) -> BlockId {
+            let content = &self.0.world().resource::<ClientContent>().0;
+            content.blocks.id(code).expect(code)
+        }
+
+        /// Let this much time pass in one frame.
+        fn pass(&mut self, millis: u64) {
+            let step = Duration::from_millis(millis);
+            let strategy = TimeUpdateStrategy::ManualDuration(step);
+            self.0.insert_resource(strategy);
+            self.0.update();
+            let still = TimeUpdateStrategy::ManualDuration(Duration::ZERO);
+            self.0.insert_resource(still);
+        }
+
+        /// List the emitters from the bottom to the top.
+        fn emitters(&mut self) -> Vec<(Entity, bool, Vec3, EffectProperties)> {
+            let world = self.0.world_mut();
+            let mut found: Vec<_> = world
+                .query::<(Entity, &Emitter, &Transform, &EffectProperties)>()
+                .iter(world)
+                .map(|(entity, emitter, place, properties)| {
+                    let place = place.translation;
+                    let shown =
+                        (entity, emitter.lit, place, properties.clone());
+                    (emitter.order, shown)
+                })
+                .collect();
+            found.sort_by(|a, b| a.0.total_cmp(&b.0));
+            found.into_iter().map(|(_, shown)| shown).collect()
+        }
+    }
+
+    /// Smoke, two kinds of flames and sparks stand over the pit, each a little closer.
+    #[test]
+    fn a_fire_shows_its_particles_in_order() {
+        let (mut session, _) = Harness::fire("base:fire-pit-lit");
+        let emitters = session.emitters();
+        let lit: Vec<_> = emitters.iter().map(|shown| shown.1).collect();
+        assert_eq!(lit, [true, false, false, false]);
+        let world = session.0.world();
+        let sheet = world.resource::<ClientAssets>().particles.image.clone();
+        let origin = world.resource::<RenderOrigin>();
+        let corner = origin.relative(PIT.0.as_dvec3());
+        let mut depth = f32::INFINITY;
+        let phase = emitters[0].3.get_stored(ParticleSheet::PHASE).unwrap();
+        let world = session.0.world_mut();
+        let mut cameras =
+            world.query_filtered::<&Transform, With<WorldCamera>>();
+        let camera = *cameras.single(world).unwrap();
+        let world = session.0.world();
+        for (entity, _, place, properties) in &emitters {
+            assert!(place.distance(corner) < 0.01);
+            let next = (place - camera.translation).dot(*camera.forward());
+            assert!(next < depth - 0.001, "{next} after {depth}");
+            depth = next;
+            let material = world.get::<EffectMaterial>(*entity).unwrap();
+            assert_eq!(material.images, std::slice::from_ref(&sheet));
+            // One gust moves everything that belongs to one fire.
+            assert_eq!(
+                properties.get_stored(ParticleSheet::PHASE),
+                Some(phase)
+            );
+        }
+    }
+
+    /// Smoke takes on the light above the fire, and flames keep their own.
+    #[test]
+    fn only_smoke_depends_on_the_light() {
+        let (mut session, _) = Harness::fire("base:kiln-lit");
+        let world = session.0.world_mut();
+        // Right above a light of 15 under the open sky.
+        let above = BlockPos(PIT.0 + IVec3::Y);
+        assert_eq!(world.resource::<ClientLight>().sample(above), 0xef);
+        let mut lightmap = world.resource_mut::<Lightmap>();
+        lightmap.0 = [Vec4::ZERO; 256];
+        lightmap.0[15 * 16 + 14] = Vec4::new(1., 0.5, 0., 1.);
+        world.run_system_once(Emitter::animate).unwrap();
+        let smoke = Color::srgb(1., 0.5, 0.).to_linear().to_vec4();
+        let emitters = session.emitters();
+        for (light, shown) in [smoke, Vec4::ONE, Vec4::ONE, Vec4::ONE]
+            .into_iter()
+            .zip(&emitters)
+        {
+            let stored = shown.3.get_stored(ParticleSheet::LIGHT);
+            assert_eq!(stored, Some(light.into()));
+        }
+        assert_eq!(emitters.len(), 4);
+    }
+
+    /// The last particles finish, whichever way a fire ends, and a new one starts over.
+    #[test]
+    fn particles_outlive_their_fire() {
+        for unload in [false, true] {
+            let (mut session, fire) = Harness::fire("base:fire-pit-lit");
+            let emitters = session.emitters();
+            let entities: Vec<_> =
+                emitters.iter().map(|shown| shown.0).collect();
+            for &entity in &entities {
+                // The library adds these once it runs.
+                let spawner = SpawnerSettings::rate(1f32.into());
+                let spawner = EffectSpawner::new(&spawner);
+                session.0.world_mut().entity_mut(entity).insert(spawner);
+            }
+            let spawning = |session: &Harness| {
+                let world = session.0.world();
+                let live = entities.iter().filter(|&&entity| {
+                    world.get::<EffectSpawner>(entity).is_some_and(|s| s.active)
+                });
+                live.count()
+            };
+            // A fire that burns on keeps its emitters longer than any particle lives.
+            for _ in 0..12 {
+                session.pass(250);
+            }
+            assert_eq!(spawning(&session), 4);
+            let [out, lit] = ["base:fire-pit", "base:fire-pit-lit"]
+                .map(|code| session.id(code));
+            let world = session.0.world_mut();
+            if unload {
+                world.despawn(fire);
+            } else {
+                world.write_message(Harness::edit(PIT, out));
+            }
+            session.0.update();
+            assert_eq!(spawning(&session), 0);
+            // Cores live for 0.54 seconds, tongues 0.82, sparks 1.15 and smoke 2.7.
+            for (passed, left) in
+                [(500, 4), (250, 3), (250, 2), (250, 1), (1250, 1), (250, 0)]
+            {
+                for _ in 0..passed / 250 {
+                    session.pass(250);
+                }
+                assert_eq!(
+                    session.emitters().len(),
+                    left,
+                    "after {passed} more"
+                );
+            }
+            if !unload {
+                let lit = Harness::edit(PIT, lit);
+                session.0.world_mut().write_message(lit);
+                session.0.update();
+                assert_eq!(session.emitters().len(), 4);
+            }
+        }
+    }
+
+    /// Fires far away cost nothing, and come back with the player.
+    #[test]
+    fn distant_fires_show_no_particles() {
+        let (mut session, _) = Harness::fire("base:fire-pit-lit");
+        let home = session.0.world().resource::<Motion>().pose.position;
+        for (away, shown) in [(0., 4), (70., 0), (50., 4), (0., 4)] {
+            let place = home + DVec3::Y * away;
+            let world = session.0.world_mut();
+            *world.resource_mut::<Motion>() =
+                Motion::from(voxelith_protocol::PlayerPose {
+                    position: place,
+                    ..Harness::POSE
+                });
+            for _ in 0..13 {
+                session.pass(250);
+            }
+            assert_eq!(session.emitters().len(), shown, "{away} blocks away");
+        }
+        // A quick return finds new particles, and the old ones still finish.
+        for (away, frames, shown) in [(70., 1, 4), (0., 1, 8), (0., 12, 4)] {
+            let world = session.0.world_mut();
+            let mut motion = world.resource_mut::<Motion>();
+            motion.pose.position = home + DVec3::Y * away;
+            for _ in 0..frames {
+                session.pass(250);
+            }
+            assert_eq!(session.emitters().len(), shown, "{away} {frames}");
+        }
+    }
+
+    /// A fire vanishes with the terrain in the haze, or at the end of the range.
+    #[test]
+    fn fires_fade_with_the_distance() {
+        let (mut session, _) = Harness::fire("base:fire-pit-lit");
+        let world = session.0.world_mut();
+        let mut camera =
+            world.query_filtered::<(&CameraView, &mut DistanceFog), ()>();
+        for (start, end, away, expected) in [
+            (20., 40., 10., 1.),
+            (20., 40., 30., 0.5),
+            (20., 40., 45., 0.),
+            // Water is hazy right before the eyes.
+            (-8., 24., 0., 0.75),
+            (200., 220., 47., 1.),
+            (200., 220., 56., 0.5),
+            (200., 220., 64., 0.),
+        ] {
+            let (view, mut fog) = camera.single_mut(world).unwrap();
+            fog.falloff = FogFalloff::Linear { start, end };
+            let place = view.eye() + DVec3::X * away;
+            let fade = world
+                .run_system_once(move |view: FlameView<'_, '_>| {
+                    view.fade(place)
+                })
+                .unwrap();
+            assert!((fade - expected).abs() < 1e-3, "{away}: {fade}");
+        }
+    }
+}

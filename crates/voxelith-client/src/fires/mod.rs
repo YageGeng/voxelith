@@ -1,9 +1,15 @@
 //! Mirror the fire pits of the loaded world and lay their food on the rack.
+mod effects;
+mod flames;
+
 use std::collections::HashMap;
 
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{BlockPos, Content, ContentError, FireContent};
 use voxelith_protocol::{FirePit, ItemPosition};
+
+pub(crate) use effects::ParticleSheet;
+pub(crate) use flames::FlamePlugin;
 
 use crate::{
     ClientSet, ClientState,
@@ -46,13 +52,12 @@ impl TryFrom<&Content> for ClientFire {
     fn try_from(content: &Content) -> Result<Self, Self::Error> {
         let fire = FireContent::try_from(content)?;
         let pit = content.blocks.def(fire.pit).expect("resolved pit");
-        // Only the logs collide, not the taller flames.
         let logs = pit.shape.collision_boxes();
         let surface = logs
             .map(|part| part.to_aabb(BlockPos(IVec3::ZERO)))
             .max_by(|a, b| a.max.y.total_cmp(&b.max.y))
             .map_or(DVec3::new(0.5, 0., 0.5), |log| {
-                // Rest a quarter of the way along the top log, clear of the crossed flames.
+                // Rest a quarter of the way along the top log, beside the flames.
                 log.min + (log.max - log.min) * DVec3::new(0.25, 1., 0.5)
             });
         Ok(Self {

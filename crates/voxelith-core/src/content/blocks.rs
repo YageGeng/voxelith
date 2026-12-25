@@ -5,8 +5,8 @@ use typed_builder::TypedBuilder;
 
 use super::{
     BlockDef, BlockModel, BlockOverlay, BlockRegistry, BlockSupport, BlockTint,
-    ContentError, DropEntry, ItemGrip, ItemModel, ItemRegistry, RenderLayer,
-    ToolKind, WaterUse,
+    ContentError, DropEntry, ItemGrip, ItemModel, ItemRegistry, Particles,
+    RenderLayer, ToolKind, WaterUse,
     colormap::Colormaps,
     items::DropFile,
     model::{ModelFile, Textures},
@@ -54,6 +54,8 @@ pub(super) struct Block {
     #[serde(default)]
     container: bool,
     work: Option<Work>,
+    // The block that comes out of the kiln.
+    fires_into: Option<String>,
     #[serde(default)]
     light_emission: LightLevel,
     fuel_hours: Option<FuelHours>,
@@ -84,6 +86,8 @@ pub(super) struct Block {
     tint: Option<Tint>,
     // The colormap of the haze below the surface of a fluid.
     fog: Option<String>,
+    #[serde(default)]
+    particles: Vec<Particles>,
 }
 
 /// The pack may specify a direction or a set of fully qualified block codes.
@@ -376,6 +380,7 @@ impl<'a> BlockFile<'a, '_> {
             shape,
             textures,
             part_textures,
+            ..
         } = self.faces(shape, block.textures)?;
         let def = BlockDef::builder()
             .hardness(block.hardness)
@@ -419,10 +424,12 @@ impl<'a> BlockFile<'a, '_> {
                     .map(|name| self.colormaps.id(&self.file, "fog", &name))
                     .transpose()?,
             )
+            .particles(Particles::resolve(block.particles, &self.file)?)
             .build();
         let links = BlockLinks::builder()
             .below(below)
             .upper(block.upper)
+            .fires_into(block.fires_into)
             .drops(block.drops)
             .tags(block.tags)
             .fuel_hours(block.fuel_hours)
@@ -443,11 +450,11 @@ impl<'a> BlockFile<'a, '_> {
                 kind: ModelKind::Block,
             }
             .resolve(shape, &textures),
-            (true, None) => Ok(ItemModel {
-                shape: shape.shape,
-                textures: Default::default(),
-                part_textures: Box::new([None]),
-            }),
+            (true, None) => Ok(ItemModel::builder()
+                .shape(shape.shape)
+                .textures(Default::default())
+                .part_textures(Box::new([None]))
+                .build()),
             (true, Some(_)) => Err(self
                 .file
                 .invalid("textures", "a plant shows only its models")),
@@ -507,6 +514,8 @@ pub(super) struct BlockLinks<'a> {
     below: Option<Vec<String>>,
     #[builder(default)]
     upper: Option<String>,
+    #[builder(default)]
+    fires_into: Option<String>,
     #[builder(default)]
     drops: Option<Vec<DropFile>>,
     // Only the inventory form of the block has these.
@@ -632,11 +641,12 @@ impl BlockLinks<'_> {
                         "expected probability in 0..=1",
                     ));
                 }
-                Ok(DropEntry {
-                    item: self.file.item(key("item"), &drop.item, items)?,
-                    count: min..=max,
-                    chance: drop.chance,
-                })
+                Ok(DropEntry::builder()
+                    .item(self.file.item(key("item"), &drop.item, items)?)
+                    .count(min..=max)
+                    .chance(drop.chance)
+                    .tool(drop.tool)
+                    .build())
             })
             .collect()
     }
@@ -681,6 +691,10 @@ impl BlockRegistry {
         }
         for (id, links) in ids() {
             links.link_upper(id, &mut registry)?;
+            if let Some(name) = &links.fires_into {
+                let fired = links.file.block("fires_into", name, &registry)?;
+                registry.def_mut(id).fires_into = Some(fired);
+            }
         }
         for ((_, def), links) in registry.iter().skip(1).zip(&links) {
             if def.shape.is_plant()

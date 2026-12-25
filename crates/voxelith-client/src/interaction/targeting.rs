@@ -1,8 +1,8 @@
 //! Ray selection, wireframe geometry and the current interaction target.
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, BlockRegistry, Content, ItemStack, PitAction,
-    RayHit, ShapeBox,
+    Aabb, BlockId, BlockPos, BlockRegistry, Content, ItemStack, KilnAction,
+    KilnStep, PitAction, RayHit, ShapeBox,
 };
 use voxelith_protocol::{FirePit, PlayerPose};
 
@@ -58,7 +58,7 @@ impl Outline<'_, '_> {
         let bounds = Self::bounds(&self.boxes)?;
         let framed = stroke.map_or(bounds, |stroke| stroke.to_aabb(hit.pos));
         self.gizmos
-            .cube(Self::transform(&self.origin, framed, 0.005), Color::BLACK);
+            .cube(Self::transform(&self.origin, framed, 0.), Color::BLACK);
         Some(bounds)
     }
 }
@@ -72,6 +72,14 @@ pub(crate) enum Aim {
     Pit {
         pos: BlockPos,
         lit: bool,
+        replica: Option<FirePit>,
+    },
+    /// A raw piece of pottery or a kiln, and what it needs next.
+    Kiln {
+        pos: BlockPos,
+        block: BlockId,
+        step: KilnStep,
+        // It knows how long the kiln still burns.
         replica: Option<FirePit>,
     },
     Chest(BlockPos),
@@ -137,15 +145,24 @@ impl Targeting<'_, '_> {
             if let Some(live) = self.blanks.get(pos) {
                 return Some(Aim::Blank { pos, live });
             }
-            let lit = self.fire.content.pit_lit(id)?;
             // Terrain and entity replication can arrive in different frames.
-            let replica = self
-                .index
-                .0
-                .get(&pos)
-                .and_then(|&entity| self.pits.get(entity).ok())
-                .copied();
-            Some(Aim::Pit { pos, lit, replica })
+            let replica = || {
+                let entity = *self.index.0.get(&pos)?;
+                self.pits.get(entity).ok().copied()
+            };
+            if let Some(lit) = self.fire.content.pit_lit(id) {
+                let replica = replica();
+                return Some(Aim::Pit { pos, lit, replica });
+            }
+            let Content { kiln, blocks, .. } = &self.content.0;
+            let step =
+                kiln.as_ref()?.step(pos, blocks, |at| terrain.cell(at))?;
+            Some(Aim::Kiln {
+                pos,
+                block: id,
+                step,
+                replica: replica(),
+            })
         });
         self.aim.set_if_neq(target.unwrap_or_default());
     }
@@ -173,6 +190,25 @@ impl Targeting<'_, '_> {
             return None;
         }
         Some((pos, action))
+    }
+
+    /// Decide what a stack does to the aimed piece or kiln, as the server will.
+    pub(super) fn kiln_action(
+        &self,
+        stack: Option<&ItemStack>,
+    ) -> Option<(BlockPos, KilnAction)> {
+        let Aim::Kiln { pos, step, .. } = *self.aim else {
+            return None;
+        };
+        Some((pos, step.choose(stack, &self.content.0)?))
+    }
+
+    /// Tell whether a drill can still light the pit or the kiln it was put to.
+    pub(super) fn can_ignite(&self, pos: BlockPos, drill: &ItemStack) -> bool {
+        let pit = self.pit_action(Some(drill));
+        let kiln = self.kiln_action(Some(drill));
+        matches!(pit, Some((at, PitAction::Ignite(_))) if at == pos)
+            || matches!(kiln, Some((at, KilnAction::Ignite(_))) if at == pos)
     }
 }
 
@@ -225,6 +261,52 @@ mod tests {
                 .single(world)
                 .unwrap();
             assert!((camera.translation.z - z).abs() < 1e-5);
+        }
+    }
+
+    /// Every step of firing is told apart by the same ray that finds its cell.
+    #[test]
+    fn firing_shows_its_next_step() {
+        use bevy::ecs::system::SystemState;
+        use voxelith_core::Face;
+        let mut session = crate::tests::Harness::click_scene();
+        let world = session.0.world_mut();
+        let content = world.resource::<ClientContent>().0.clone();
+        let kiln = content.kiln.clone().unwrap();
+        let [grass, sticks, logs] = kiln.stages[..] else {
+            panic!("three stages");
+        };
+        let raw = content.blocks.id("base:flowerpot-raw").unwrap();
+        let mut state =
+            SystemState::<(Targeting<'_, '_>, TerrainQuery<'_>)>::new(world);
+        for (x, block, step, minutes) in [
+            (15, raw, KilnStep::Pit, None),
+            (17, raw, KilnStep::Cover(grass), None),
+            (19, grass.block, KilnStep::Cover(sticks), None),
+            (20, sticks.block, KilnStep::Cover(logs), None),
+            (21, logs.block, KilnStep::Fire, Some(312)),
+            (22, kiln.lit, KilnStep::Wait, Some(312)),
+        ] {
+            let pos = BlockPos(IVec3::new(x, 4, 5));
+            let face = Face::Up;
+            let (mut target, terrain) = state.get_mut(world).unwrap();
+            target.update(Some(RayHit { pos, face }), &terrain);
+            let replica = minutes.map(|fuel_minutes| FirePit {
+                pos,
+                fuel_minutes,
+                rack: None,
+            });
+            let expected = Aim::Kiln {
+                pos,
+                block,
+                step,
+                replica,
+            };
+            assert!(*target.aim == expected, "x={x}");
+            // Nothing else in the row takes part in firing.
+            let stone = BlockPos(IVec3::new(16, 4, 5));
+            target.update(Some(RayHit { pos: stone, face }), &terrain);
+            assert!(*target.aim == Aim::Other);
         }
     }
 

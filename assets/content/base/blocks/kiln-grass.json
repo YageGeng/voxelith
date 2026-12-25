@@ -1,0 +1,15 @@
+{
+  "code": "kiln-grass",
+  "hardness": 0.5,
+  "support": "below",
+  "no_item": true,
+  "drops": [],
+  "solid": true,
+  "shape": {"boxes": [
+    [0, 0, 0, 16, 9, 16],
+    [1, 9, 1, 15, 11, 15],
+    [3, 11, 3, 13, 13, 13],
+    [5, 13, 5, 11, 14, 11]
+  ]},
+  "textures": {"all": "block/kiln_grass", "up": "block/kiln_grass_top"}
+}

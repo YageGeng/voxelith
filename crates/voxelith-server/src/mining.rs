@@ -96,7 +96,9 @@ impl Mining {
             if blocks.def(mining.block).is_some_and(|def| def.container) {
                 tracing::debug!("{id} broke the chest at {:?}", mining.pos);
             }
-            edits.mine(mining.pos, player.mode);
+            let held = mining.tool.def(&edits.content().items);
+            let tool = held.and_then(|item| item.tool).map(|tool| tool.kind);
+            edits.mine(mining.pos, player.mode, tool);
             mining.complete(edits.content(), &mut player);
         }
     }

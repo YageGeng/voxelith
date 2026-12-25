@@ -66,6 +66,8 @@ voxelith-worldgen = { path = "crates/voxelith-worldgen" }
 
 # Engine
 bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_state"] }
+# Simulate and draw the particles of fires on the GPU.
+bevy_hanabi = { version = "0.20", default-features = false, features = ["3d"] }
 # World serialization would pull rendering assets into the headless server.
 bevy_replicon = { version = "0.45", default-features = false, features = ["client", "server"] }
 

@@ -562,31 +562,6 @@ def chest(name, rng):
     return rows
 
 
-def fire(name, rng):
-    """Loop three swaying tongues of flame through eight 16-pixel frames."""
-    rows = []
-    palette = [
-        (0, 0, 0, 0),
-        (218, 57, 17, 255),
-        (255, 128, 16, 255),
-        (255, 209, 46, 255),
-        (255, 248, 165, 255),
-    ]
-    for frame in range(8):
-        phase = tau * frame / 8
-        for y in range(16):
-            row = []
-            for x in range(16):
-                heat = 0
-                for center, peak in ((4, 10), (8, 14), (12, 9)):
-                    sway = 1.4 * sin(phase + y * 0.52 + center) * (16 - y) / 16
-                    height = peak + 1.6 * sin(phase + center)
-                    heat = max(heat, height + y - 15 - 2.6 * abs(x - center - sway))
-                row.append(palette[min(4, int(heat / 2.4 + 1)) if heat > 0 else 0])
-            rows.append(row)
-    return rows
-
-
 def torch(name, rng):
     """Align the glowing or spent wick with the projected tip of the shaft."""
     rows = grained((142, 85, 42), rng)
@@ -2136,7 +2111,6 @@ GENERATORS = {
     "fire_pit": fire_pit,
     "chest_side": chest,
     "chest_top": chest,
-    "fire": fire,
     "torch": torch,
     "torch_out": torch,
     # The mushroom uses its own colours without a tint map.

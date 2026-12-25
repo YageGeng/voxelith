@@ -1,4 +1,6 @@
 //! Tools, food and the models of items.
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 use voxelith_core::{BlockId, Content, Face, ItemGrip, ToolKind};
 
@@ -49,6 +51,58 @@ fn tool_drops_roll_with_full_durability() {
     let stack = drop.roll(&mut rng, &content).unwrap();
     assert_eq!(stack.item, content.items.id("test:axe").unwrap());
     assert_eq!(stack.durability, Some(5));
+}
+
+/// Everything falls out for any tool, except for the grass that takes a knife.
+#[test]
+fn only_a_knife_cuts_dry_grass() {
+    let content = Fixtures::bundled();
+    let dry = content.items.id("base:dry-grass").unwrap();
+    let mut cut = BTreeMap::new();
+    for (_, block) in content.blocks.iter() {
+        for drop in &block.drops {
+            if drop.item == dry {
+                assert_eq!(drop.tool, Some(ToolKind::Knife));
+                assert_eq!(drop.chance, 1.);
+                let earlier = cut.insert(block.code.as_str(), &drop.count);
+                assert!(earlier.is_none(), "{}", block.code);
+            } else {
+                assert_eq!(drop.tool, None, "{}", block.code);
+            }
+        }
+    }
+    let (single, double) = (1..=1, 2..=2);
+    assert_eq!(
+        cut,
+        BTreeMap::from([
+            ("base:bunchgrass", &single),
+            ("base:grass-double-lower", &double),
+            ("base:grass-double-upper", &double),
+            ("base:grass-medium", &single),
+            ("base:grass-savanna-lower", &double),
+            ("base:grass-savanna-upper", &double),
+            ("base:grass-tall", &single),
+        ])
+    );
+}
+
+/// A drop names one of the known kinds of tools, or none at all.
+#[test]
+fn drops_take_known_tools_only() {
+    let dir = Fixtures::crafting();
+    let drops = |tool: Value| json!([{"item": "axe", "count": [1, 1], "chance": 1, "tool": tool}]);
+    for (tool, kind) in [
+        (json!("knife"), Some(ToolKind::Knife)),
+        (json!("firestarter"), Some(ToolKind::Firestarter)),
+        (Value::Null, None),
+    ] {
+        Fixtures::change(&dir, "blocks/rock", "drops", drops(tool));
+        let blocks = Fixtures::load(dir.path()).expect("known tool");
+        let rock = Fixtures::block(&blocks, "test:andesite");
+        assert_eq!(rock.drops[0].tool, kind);
+    }
+    Fixtures::change(&dir, "blocks/rock", "drops", drops("scythe".into()));
+    Fixtures::rejected(&dir, "blocks/rock", "drops[0].tool", &["scythe"]);
 }
 
 /// An omitted product in a standalone pack must resolve outside its namespace.
@@ -147,6 +201,46 @@ fn item_model_uses_block_shape_and_texture_rules() {
     assert_eq!(model.part_textures[1].as_ref().unwrap().frames(), 2);
     assert_eq!(axe.grip, ItemGrip::Handle);
     assert_eq!(block.grip, ItemGrip::Palm);
+}
+
+/// Turned cards join the boxes of a model, in the format that plants use.
+#[test]
+fn item_models_take_cards() {
+    let dir = Fixtures::crafting();
+    // Cards measure their pictures, so the empty file is not enough.
+    image::RgbaImage::new(16, 16)
+        .save(dir.path().join("test/textures/rock.png"))
+        .unwrap();
+    for (key, value) in [
+        ("model", json!({"boxes": [[4, 0, 7, 12, 2, 9]]})),
+        ("textures", json!({"all": "rock"})),
+    ] {
+        Fixtures::change(&dir, "items/axe", key, value);
+    }
+    let cards = |dir: &tempfile::TempDir| {
+        let items = Content::load(dir.path()).unwrap().items;
+        let axe = Fixtures::item(&items, "test:axe").model.as_ref();
+        axe.expect("model").cards.clone()
+    };
+    assert!(cards(&dir).is_none());
+
+    Fixtures::change(&dir, "items/axe", "cards", "stalk");
+    Fixtures::rejected(&dir, "items/axe", "cards", &["missing", "stalk"]);
+    let mut stalk = Fixtures::card();
+    stalk["textures"]["green"] = "rock".into();
+    Fixtures::write(&dir, "models/stalk", &stalk);
+    let model = cards(&dir).expect("cards");
+    assert_eq!(model.0.len(), 1);
+    assert!(model.0[0].texture.ends_with("textures/rock.png"));
+
+    // Errors in the cards name their own file.
+    stalk["cards"][0]["texture"] = "red".into();
+    Fixtures::write(&dir, "models/stalk", &stalk);
+    Fixtures::rejected(&dir, "models/stalk", "cards[0].texture", &["red"]);
+    // Cards alone would leave the item without a body.
+    Fixtures::change(&dir, "items/axe", "model", Value::Null);
+    Fixtures::change(&dir, "items/axe", "textures", Value::Null);
+    Fixtures::rejected(&dir, "items/axe", "cards", &["model"]);
 }
 
 /// The shipped art covers every standalone item, including food and the bow drill.

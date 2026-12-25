@@ -38,6 +38,7 @@ bevy = { workspace = true, features = [
     "system_font_discovery",
     "default_font", "multi_threaded", "png", "wayland", "x11",
 ] }
+bevy_hanabi = { workspace = true }
 bevy_replicon = { workspace = true }
 
 # Serialization

@@ -1,15 +1,16 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use typed_builder::TypedBuilder;
 
-use super::{ContentError, pack::PackFile};
+use super::{BlockModel, ContentError, pack::PackFile};
 use crate::{
     BlockShape, Face,
     shape::{ModelKind, ShapeFile},
 };
 
 /// Only the pack schema accepts unresolved names.
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub(crate) enum TextureName {
     Static(String),
@@ -70,11 +71,14 @@ pub(super) struct Textures {
 }
 
 /// Resolved standalone geometry, using the same face and box order as a block.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, TypedBuilder)]
 pub struct ItemModel {
     pub shape: BlockShape,
     pub textures: [TextureRef; 6],
     pub part_textures: Box<[Option<TextureRef>]>,
+    /// Turned cards beside the boxes, which only the model of an item has.
+    #[builder(default)]
+    pub cards: Option<BlockModel>,
 }
 
 /// Resolve both block shapes and item models against their declaring pack.
@@ -103,15 +107,15 @@ impl ModelFile<'_> {
                     .transpose()
             })
             .collect::<Result<_, _>>()?;
-        Ok(ItemModel {
-            shape: geometry.shape,
-            textures,
-            part_textures,
-        })
+        Ok(ItemModel::builder()
+            .shape(geometry.shape)
+            .textures(textures)
+            .part_textures(part_textures)
+            .build())
     }
 
     /// Find one texture and check the frames of a strip.
-    fn texture(
+    pub(super) fn texture(
         &self,
         key: &str,
         texture: &TextureName,

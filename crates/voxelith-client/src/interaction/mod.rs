@@ -249,13 +249,13 @@ mod tests {
     impl crate::tests::Harness {
         /// Stream adjacent targets and independently replicate each rack state.
         pub(super) fn click_scene() -> Self {
-            use voxelith_core::{ChunkPos, LocalIndex};
+            use voxelith_core::{CellState, ChunkPos, LocalIndex};
             let mut session = Self::bundled(None);
             let chunk = ChunkPos(IVec3::ZERO);
             session.block(chunk, BlockId::AIR);
             let world = session.0.world_mut();
             let content = &world.resource::<ClientContent>().0;
-            let changes = [
+            let row = [
                 "berry-bush-blueberry-ripe",
                 "fire-pit",
                 "fire-pit-lit",
@@ -270,25 +270,43 @@ mod tests {
                 // The second lump has a dab of clay on it.
                 "clay-lump",
                 "clay-lump",
+                // The first raw pot has nothing below it. The second lies in a pit.
                 "flowerpot-raw",
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(i, code)| {
-                (
-                    LocalIndex::new(3 + i as u8, 4, 5),
-                    content.blocks.id(&format!("base:{code}")).unwrap().into(),
-                )
-            })
-            .collect();
+                "granite",
+                "flowerpot-raw",
+                "granite",
+                "kiln-grass",
+                "kiln-sticks",
+                "kiln-logs",
+                "kiln-lit",
+                "kiln-logs",
+            ];
+            let pit = [(3, 5), (4, 4), (4, 6)].map(|(y, z)| (17, y, z));
+            let row = (3..).zip(row).map(|(x, code)| ((x, 4, 5), code));
+            let pit = pit.map(|cell| (cell, "granite"));
+            let id = |code| content.blocks.id(&format!("base:{code}")).unwrap();
+            let changes = row
+                .chain(pit)
+                .map(|((x, y, z), code)| {
+                    let kiln = code.starts_with("kiln-");
+                    let cell = CellState {
+                        block: id(code),
+                        inner: kiln.then(|| id("flowerpot-raw")),
+                    };
+                    (LocalIndex::new(x, y, z), cell)
+                })
+                .collect();
             let raw = content.items.id("base:bolete").unwrap();
             let cooked = content.items.id("base:roasted-bolete").unwrap();
             let racks = [
-                (120, None),
-                (720, ItemStack::fresh(raw, 3, content)),
-                (0, None),
-                (60, ItemStack::fresh(raw, 4, content)),
-                (60, ItemStack::fresh(cooked, 1, content)),
+                (4, 120, None),
+                (5, 720, ItemStack::fresh(raw, 3, content)),
+                (6, 0, None),
+                (7, 60, ItemStack::fresh(raw, 4, content)),
+                (8, 60, ItemStack::fresh(cooked, 1, content)),
+                // Both kilns have burned for a while.
+                (21, 312, None),
+                (22, 312, None),
             ];
             let blanks = [
                 (12, LiveBlank::axe(content, true)),
@@ -303,9 +321,9 @@ mod tests {
                     blank: live.work.unwrap(),
                 }));
             }
-            for (i, (fuel_minutes, stack)) in racks.into_iter().enumerate() {
+            for (x, fuel_minutes, stack) in racks {
                 world.spawn(FirePit {
-                    pos: BlockPos(IVec3::new(4 + i as i32, 4, 5)),
+                    pos: BlockPos(IVec3::new(x, 4, 5)),
                     fuel_minutes,
                     rack: stack.map(|s| (s, 30)),
                 });

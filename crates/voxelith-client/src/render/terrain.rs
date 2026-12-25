@@ -129,6 +129,9 @@ impl Terrain {
     // Sort glass after water even at opposite ends of the view. This must
     // exceed the farthest visible terrain distance (~820 blocks at 16 chunks).
     const GLASS_SORT_BIAS: f32 = 1000.;
+    // Water and clouds come in pieces so large that their middles tell nothing about
+    // what stands in front, so paint both before any fire within 64 blocks.
+    pub(crate) const BACKDROP_SORT_BIAS: f32 = -100.;
 
     /// Everything about a vertex, which the shader unpacks and `mesh` describes.
     pub(crate) const VERTEX: MeshVertexAttribute = MeshVertexAttribute::new(
@@ -290,7 +293,9 @@ impl Terrain {
             RenderLayer::Translucent => {
                 (AlphaMode::Multiply, false, Self::GLASS_SORT_BIAS)
             },
-            RenderLayer::Fluid => (AlphaMode::Blend, true, 0.),
+            RenderLayer::Fluid => {
+                (AlphaMode::Blend, true, Self::BACKDROP_SORT_BIAS)
+            },
         };
         StandardMaterial {
             base_color_texture: Some(texture.clone()),
@@ -576,7 +581,7 @@ mod tests {
         }
         for (_, item) in content.items.iter() {
             if let Some(model) = &item.model {
-                let mesh = ChunkMeshes::of_item(model, |t| layout.uv(t.path()));
+                let mesh = ChunkMeshes::of_item(model, |path| layout.uv(path));
                 check(&item.code, mesh);
             }
         }
@@ -748,7 +753,12 @@ mod tests {
                 false,
                 Terrain::GLASS_SORT_BIAS,
             ),
-            (RenderLayer::Fluid, AlphaMode::Blend, true, 0.),
+            (
+                RenderLayer::Fluid,
+                AlphaMode::Blend,
+                true,
+                Terrain::BACKDROP_SORT_BIAS,
+            ),
         ] {
             let material = materials.get(handle(layer)).unwrap();
             assert_eq!(material.base.alpha_mode, mode, "{layer:?}");

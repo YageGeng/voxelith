@@ -10,6 +10,8 @@ pub mod coords;
 pub mod fire;
 // Keep predicted actions and authoritative checks on the same implementation.
 pub mod inventory;
+// Judge the same kiln on the server and in the hints of a client.
+pub mod kiln;
 pub mod raycast;
 pub mod shape;
 // Keep survival rules independent of the server's simulation clock.
@@ -28,22 +30,23 @@ pub use content::{
     BlockAttachments, BlockDef, BlockModel, BlockRegistry, BlockSupport,
     BlockTint, Colormap, ColormapId, Content, ContentError, DropEntry,
     FoodCategory, FoodDef, Ingredient, ItemDef, ItemGrip, ItemId, ItemModel,
-    ItemRegistry, ModelCard, PatternBook, Recipe, RecipeBook, RecipeShape,
-    RenderLayer, SeasonTint, TagId, TextureRef, TintSample, ToolDef, ToolKind,
-    Translations, WaterUse,
+    ItemRegistry, ModelCard, ParticleColor, Particles, PatternBook, Recipe,
+    RecipeBook, RecipeShape, RenderLayer, SeasonTint, TagId, TextureRef,
+    TintSample, ToolDef, ToolKind, Translations, WaterUse,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
     ChunkPos, LocalIndex, SEA_LEVEL, WORLD_HEIGHT, WorldBorder,
 };
 // Share the same negotiated fire IDs and click priorities on both peers.
-pub use fire::{FireContent, FireEvents, FireState, PitAction, Rack};
+pub use fire::{FireContent, FireEvents, FireState, KilnFire, PitAction, Rack};
 // Use the same hand identity in gameplay, requests and prediction.
 pub use inventory::{
     ChestSlots, ClickButton, ContainerMenu, GameMode, HeldSlot, Inventory,
     InventoryAction, ItemStack, MiningTool, SavedInventory, SavedStack,
     SlotRef, UseAction,
 };
+pub use kiln::{Kiln, KilnAction, KilnStage, KilnStep};
 // Export the bounded ray alongside its hit so callers can reuse a query.
 pub use raycast::{Ray, RayHit};
 // Share the same cell geometry with physics and rendering.

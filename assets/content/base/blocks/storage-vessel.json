@@ -1,0 +1,12 @@
+{
+  "code": "storage-vessel",
+  "hardness": 1.0,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "storage-vessel"},
+  "textures": {
+    "all": "block/clay_fired",
+    "sides": "block/storage_vessel_fired",
+    "up": "block/storage_vessel_top"
+  }
+}

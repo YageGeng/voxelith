@@ -169,18 +169,21 @@ impl Colormap {
     const SEASON_FADE_END: f32 = 20.0;
     const FULL_FROST: f32 = -4.0;
 
+    /// Read exactly this many hexadecimal digits behind the sign of a color.
+    pub(super) fn digits(text: &str, count: usize) -> Option<u32> {
+        text.strip_prefix('#')
+            .filter(|hex| {
+                hex.len() == count && hex.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+    }
+
     /// Decode an exact #rrggbb string while serde still tracks its field path.
     fn color<'de, D: Deserializer<'de>>(d: D) -> Result<[f32; 3], D::Error> {
         let value = String::deserialize(d)?;
-        let rgb = value
-            .strip_prefix('#')
-            .filter(|hex| {
-                hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())
-            })
-            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-            .ok_or_else(|| {
-                D::Error::custom(format!("expected #rrggbb, got {value:?}"))
-            })?;
+        let rgb = Self::digits(&value, 6).ok_or_else(|| {
+            D::Error::custom(format!("expected #rrggbb, got {value:?}"))
+        })?;
         let [_, r, g, b] = rgb.to_be_bytes();
         // Apply the sRGB transfer function before any color interpolation.
         Ok([r, g, b].map(|channel| {

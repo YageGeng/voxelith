@@ -616,6 +616,21 @@ mod tests {
         }
     }
 
+    /// The piece in a kiln is covered from the first layer of grass on.
+    #[test]
+    fn kilns_hide_their_piece() {
+        for stage in ["kiln-grass", "kiln-sticks", "kiln-logs", "kiln-lit"] {
+            let plot = Plot::new(&[(8, 7, stage)]);
+            let empty = plot.mesh(&Plot::SKY, &[]);
+            let piece = [(8, 7, "storage-vessel-raw")];
+            let full = plot.mesh(&Plot::SKY, &piece);
+            assert!(empty[RenderLayer::Opaque].face_count() > 0);
+            for (full, empty) in full.0.iter().zip(&empty.0) {
+                assert_eq!(full, empty, "{stage}");
+            }
+        }
+    }
+
     /// A pad sinks to the surface of water and lies flat on ice.
     #[test]
     fn floating_plant_follows_the_waterline() {

@@ -175,6 +175,15 @@ impl Lightmap {
         self.0[Self::OPEN_SKY].truncate()
     }
 
+    /// Look up the light of one packed sample, decoded for blending.
+    pub(crate) fn shine(&self, sample: u8) -> Vec3 {
+        // Samples keep the sky level in their lower half, but the table in its rows.
+        let index = usize::from(sample.rotate_left(4));
+        let color = self.0.get(index).expect("one color for every byte");
+        let color = Color::srgb_from_array(color.truncate().to_array());
+        color.to_linear().to_vec3()
+    }
+
     /// Index the open sky without adding any block light to weather or fog.
     const OPEN_SKY: usize = 15 * 16;
 

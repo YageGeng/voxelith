@@ -257,14 +257,10 @@ impl RecipeLoader<'_> {
                 .file
                 .item(path, &name, self.items)
                 .map(Ingredient::Item),
-            IngredientFile::Tag(name) => {
-                self.items.tag(&name).map(Ingredient::Tag).ok_or_else(|| {
-                    self.file.invalid(
-                        format!("{path}.tag"),
-                        format!("unknown tag {name}"),
-                    )
-                })
-            },
+            IngredientFile::Tag(name) => self
+                .file
+                .tag(format!("{path}.tag"), &name, self.items)
+                .map(Ingredient::Tag),
             IngredientFile::Tool(tool) => Ok(Ingredient::Tool(tool)),
         }
     }
@@ -335,7 +331,7 @@ impl RecipeLoader<'_> {
 
 impl Ingredient {
     /// Share the same membership rules between recipe validation and live crafting.
-    fn matches(self, id: ItemId, def: &ItemDef) -> bool {
+    pub(super) fn matches(self, id: ItemId, def: &ItemDef) -> bool {
         match self {
             Self::Item(item) => id == item,
             Self::Tag(tag) => def.tags.contains(&tag),
@@ -344,7 +340,11 @@ impl Ingredient {
     }
 
     /// Only tool predicates charge wear and therefore require a usable tool.
-    fn accepts(self, stack: ItemStack, items: &ItemRegistry) -> bool {
+    pub(crate) fn accepts(
+        self,
+        stack: ItemStack,
+        items: &ItemRegistry,
+    ) -> bool {
         stack.count > 0
             && match self {
                 Self::Tool(kind) => stack.usable_tool(items) == Some(kind),

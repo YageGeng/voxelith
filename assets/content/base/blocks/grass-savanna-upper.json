@@ -1,7 +1,9 @@
 {
   "code": "grass-savanna-upper",
   "hardness": 0.0,
-  "drops": [],
+  "drops": [
+    {"item": "dry-grass", "count": [2, 2], "chance": 1.0, "tool": "knife"}
+  ],
   "no_item": true,
   "solid": false,
   "replaceable": true,

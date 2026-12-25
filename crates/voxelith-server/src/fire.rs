@@ -2,8 +2,8 @@
 use bevy::{platform::collections::HashMap, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_SIZE, Chunk, ChunkPos, Content, ContentError,
-    FireContent, FireState, LocalIndex,
+    BlockId, BlockPos, CHUNK_SIZE, CellState, Chunk, ChunkPos, Content,
+    ContentError, FireContent, FireState, LocalIndex,
 };
 use voxelith_protocol::FirePit;
 
@@ -17,6 +17,7 @@ use crate::{
 pub(crate) struct Fires {
     pub(crate) blocks: FireContent,
     active: HashMap<BlockPos, f64>,
+    // Fire pits and finished kilns show their time to the players.
     pits: HashMap<BlockPos, Entity>,
 }
 
@@ -48,16 +49,20 @@ impl Fires {
         block: BlockId,
         commands: &mut Commands<'_, '_>,
     ) {
-        if self.blocks.extinguished(block).is_some() {
+        let blocks = self.blocks;
+        let burns = |id: BlockId| blocks.extinguished(id.into()).is_some();
+        let shown =
+            |id| blocks.pit_lit(id).or_else(|| blocks.kiln_lit(id)).is_some();
+        if burns(block) {
             self.active.entry(pos).or_default();
-        } else if self.blocks.extinguished(old).is_some() {
+        } else if burns(old) {
             self.active.remove(&pos);
         }
-        if self.blocks.pit_lit(block).is_some() {
+        if shown(block) {
             self.pits
                 .entry(pos)
                 .or_insert_with(|| commands.spawn_empty().id());
-        } else if self.blocks.pit_lit(old).is_some()
+        } else if shown(old)
             && let Some(entity) = self.pits.remove(&pos)
         {
             commands.entity(entity).despawn();
@@ -108,12 +113,11 @@ impl Fires {
             let events = fire.burn(due as f32, &terrain.registry.0);
             *error = due - f64::from(before - fire.hours_left());
             if events.went_out {
-                swaps.push((
-                    pos,
-                    blocks
-                        .extinguished(chunk.get(index))
-                        .expect("burning block"),
-                ));
+                let out = blocks
+                    .burnt_down(chunk.cell(index), &terrain.registry.0.blocks)
+                    .expect("burning block");
+                tracing::debug!("the fire at {pos:?} burnt down to {out:?}");
+                swaps.push((pos, out));
             } else if events.cooked {
                 // Only the rack changed. Publication sees it without restarting terrain jobs.
                 chunk.dirty = true;
@@ -148,6 +152,7 @@ impl Fires {
                 && !weather.is_snow()
                 && let Some(out) = terrain.rain_target(pos)
             {
+                tracing::debug!("rain put out the fire at {pos:?}");
                 swaps.push((pos, out));
             }
         }
@@ -167,14 +172,17 @@ impl Fires {
         mut commands: Commands<'_, '_>,
     ) {
         for (&pos, &entity) in &fires.pits {
-            let Some(&FireState::Pit { fuel_hours, rack }) = chunks.fire(pos)
-            else {
+            let Some(fire) = chunks.fire(pos) else {
                 continue;
+            };
+            let rack = match fire {
+                FireState::Pit { rack, .. } => *rack,
+                FireState::Torch { .. } | FireState::Kiln { .. } => None,
             };
             let pit = FirePit {
                 pos,
                 // Any positive remainder is enough to start a new ignition.
-                fuel_minutes: (fuel_hours * 60.).ceil() as u16,
+                fuel_minutes: (fire.hours_left() * 60.).ceil() as u16,
                 rack: rack.map(|rack| {
                     // Completed products report 100% even though the next batch starts at zero.
                     let progress = if registry
@@ -202,8 +210,8 @@ impl Fires {
 }
 
 impl TerrainWriter<'_, '_> {
-    /// Resolve the extinguished block only if every layer proves exposure.
-    fn rain_target(&self, pos: BlockPos) -> Option<BlockId> {
+    /// Resolve the extinguished cell only if every layer proves exposure.
+    fn rain_target(&self, pos: BlockPos) -> Option<CellState> {
         let base = pos.chunk();
         let (x, y, z) = pos.local().xyz();
         let mut target = None;
@@ -213,7 +221,8 @@ impl TerrainWriter<'_, '_> {
             // Reuse the fire's layer for the first roof segment. Missing layers shelter it.
             let chunk = self.chunks.0.get(&layer)?;
             let start = if layer == base {
-                target = self.fires.blocks.extinguished(chunk.get(pos.local()));
+                let cell = chunk.cell(pos.local());
+                target = self.fires.blocks.extinguished(cell);
                 y + 1
             } else {
                 0
@@ -232,12 +241,12 @@ impl TerrainWriter<'_, '_> {
     /// Commit completed burns and rain only if a prior support loss left the cell intact.
     fn apply_transitions(
         &mut self,
-        swaps: Vec<(BlockPos, BlockId)>,
+        swaps: Vec<(BlockPos, CellState)>,
         environment: &mut Environment,
     ) {
-        for (pos, block) in swaps {
+        for (pos, cell) in swaps {
             if self.fires.active.contains_key(&pos) {
-                self.write(pos, block);
+                self.write(pos, cell);
                 environment.edited(pos.chunk().0.xz());
             }
         }

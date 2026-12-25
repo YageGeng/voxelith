@@ -1,5 +1,6 @@
 {
   "code": "flowerpot-raw",
+  "fires_into": "flowerpot",
   "hardness": 0.5,
   "support": "below",
   "solid": true,

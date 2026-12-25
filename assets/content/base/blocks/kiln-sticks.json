@@ -1,0 +1,19 @@
+{
+  "code": "kiln-sticks",
+  "hardness": 0.5,
+  "support": "below",
+  "no_item": true,
+  "drops": [],
+  "solid": true,
+  "shape": {"boxes": [
+    {"box": [0, 0, 0, 16, 10, 16], "texture": "block/kiln_grass"},
+    {"box": [1, 10, 1, 15, 11, 15], "texture": "block/kiln_grass_top"},
+    {"box": [2, 11, 0, 4, 13, 16], "texture": "block/kiln_sticks_ns"},
+    {"box": [7, 11, 0, 9, 13, 16], "texture": "block/kiln_sticks_ns"},
+    {"box": [12, 11, 0, 14, 13, 16], "texture": "block/kiln_sticks_ns"},
+    [0, 13, 2, 16, 15, 4],
+    [0, 13, 7, 16, 15, 9],
+    [0, 13, 12, 16, 15, 14]
+  ]},
+  "textures": {"all": "block/kiln_sticks"}
+}

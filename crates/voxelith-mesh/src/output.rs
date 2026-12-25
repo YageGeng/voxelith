@@ -1,9 +1,11 @@
 //! Vertex buffers for one chunk, split by render layer.
+use std::path::Path;
+
 use typed_builder::TypedBuilder;
 use voxelith_core::{BlockId, BlockPos, ItemModel, RenderLayer, TextureRef};
 
 use crate::mesher::Quad;
-use crate::volume::Volume;
+use crate::volume::{FaceLight, Volume};
 use crate::{ColumnTints, MeshBlock, MeshInput, PackedTint, UvRect};
 
 /// Indexed triangles with four vertices per quad.
@@ -89,14 +91,17 @@ pub struct ChunkMeshes(pub [ChunkMeshData; RenderLayer::ALL.len()]);
 
 impl ChunkMeshes {
     /// Give standalone geometry an air-padded cell without allocating a world block ID.
-    pub fn of_item(
-        model: &ItemModel,
-        uv: impl Fn(&TextureRef) -> UvRect,
-    ) -> Self {
+    ///
+    /// Cards join the foliage, which shows them from both sides.
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "the shade of a card is a fraction"
+    )]
+    pub fn of_item(model: &ItemModel, uv: impl Fn(&Path) -> UvRect) -> Self {
         let parts = model
             .part_textures
             .iter()
-            .map(|part| part.as_ref().map(|t| (uv(t), t.frames())))
+            .map(|part| part.as_ref().map(|t| (uv(t.path()), t.frames())))
             .collect();
         let block = MeshBlock::builder()
             .layer(RenderLayer::Opaque)
@@ -104,16 +109,33 @@ impl ChunkMeshes {
             .occluder(false)
             .light_opacity(0)
             .random_rotation(false)
-            .uvs(model.textures.each_ref().map(uv))
+            .uvs(model.textures.each_ref().map(|t| uv(t.path())))
             .frames(model.textures.each_ref().map(TextureRef::frames))
             .parts(parts)
             .build();
         // The local two-entry table and neutral tints exist only for this one mesh.
-        Self::of_block(
+        let mut meshes = Self::of_block(
             BlockId(1),
             &[None, Some(block)],
             &ColumnTints::default(),
-        )
+        );
+        for card in model.cards.iter().flat_map(|model| &model.0) {
+            // Under open sky, only the card's own shade darkens it.
+            let [foot, tip] = card
+                .shade
+                .map(|shade| [60, 0, (shade * 100.).round() as u8]);
+            let quad = Quad {
+                positions: card.corners.map(Into::into),
+                light: FaceLight {
+                    corners: [foot, foot, tip, tip],
+                    flip: false,
+                },
+                rotation: 0,
+            };
+            let tile = uv(&card.texture).crop(card.uv);
+            meshes[RenderLayer::Foliage].push_face(&quad, tile, [0; 4], None);
+        }
+        meshes
     }
 
     /// Build one block at the origin under open sky, with no occluding neighbours.
@@ -180,9 +202,10 @@ impl std::ops::IndexMut<RenderLayer> for ChunkMeshes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use glam::Vec3;
     use voxelith_core::{
-        BlockRegistry, ChunkPos, ChunkStorage, Content, LocalIndex,
+        BlockModel, BlockRegistry, BlockShape, ChunkPos, ChunkStorage, Content,
+        LocalIndex, ModelCard,
     };
 
     impl ChunkMeshData {
@@ -218,15 +241,69 @@ mod tests {
             &[None, Some(block)],
             &ColumnTints::default(),
         );
-        let model = ItemModel {
-            shape: def.shape.clone(),
-            textures: def.textures.clone(),
-            part_textures: def.part_textures.clone(),
+        let model = ItemModel::builder()
+            .shape(def.shape.clone())
+            .textures(def.textures.clone())
+            .part_textures(def.part_textures.clone())
+            .build();
+        assert_eq!(ChunkMeshes::of_item(&model, uv), reference);
+    }
+
+    /// Cards keep their corners, the cut of their picture and the shade of both edges.
+    #[test]
+    fn cards_of_an_item_stand_beside_its_boxes() {
+        let card = |lift: f32, shade| {
+            ModelCard::builder()
+                .corners([
+                    Vec3::new(0.5, lift, 0.25),
+                    Vec3::new(1.5, lift, 0.5),
+                    Vec3::new(1.5, lift + 0.25, 0.75),
+                    Vec3::new(0.5, lift + 0.25, 0.5),
+                ])
+                .uv([0.25, 0., 0.75, 0.5])
+                .texture("stalk.png".into())
+                .tint(false)
+                .shade(shade)
+                .build()
         };
-        assert_eq!(
-            ChunkMeshes::of_item(&model, |texture| uv(texture.path())),
-            reference
-        );
+        let cards = [card(0., [0.7, 0.925]), card(0.5, [1., 0.])];
+        let plain = ItemModel::builder()
+            .shape(BlockShape::Cube)
+            .textures(Default::default())
+            .part_textures(Box::new([None]))
+            .build();
+        let mut model = plain.clone();
+        model.cards = Some(BlockModel(Box::new(cards.clone())));
+        // Only the stalk lies in the second half of the sheet.
+        let uv = |texture: &Path| {
+            let u = if texture == Path::new("stalk.png") {
+                0.5
+            } else {
+                0.
+            };
+            UvRect {
+                min: [u, 0.],
+                max: [u + 0.5, 1.],
+            }
+        };
+        let meshes = ChunkMeshes::of_item(&model, uv);
+        let boxes = ChunkMeshes::of_item(&plain, uv);
+        for layer in RenderLayer::ALL {
+            if layer != RenderLayer::Foliage {
+                assert_eq!(meshes[layer], boxes[layer], "{layer:?}");
+            }
+        }
+        assert!(boxes[RenderLayer::Foliage].positions.is_empty());
+        let stalks = &meshes[RenderLayer::Foliage];
+        assert_eq!(stalks.face_count(), cards.len());
+        let corners = cards.iter().flat_map(|card| card.corners);
+        let corners = corners.map(<[f32; 3]>::from);
+        assert!(stalks.positions.iter().copied().eq(corners));
+        let cut = [[0.625, 0.5], [0.875, 0.5], [0.875, 0.], [0.625, 0.]];
+        assert_eq!(stalks.uvs, cut.repeat(2));
+        let shades = [[70, 70, 93, 93], [100, 100, 0, 0]].concat();
+        let light = shades.into_iter().map(|shade| [60, 0, shade, 0]);
+        assert!(stalks.light.iter().copied().eq(light));
     }
 
     /// Compare every vertex, UV and light sample with a loaded, air-padded origin.

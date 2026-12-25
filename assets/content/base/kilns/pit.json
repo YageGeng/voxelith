@@ -1,0 +1,9 @@
+{
+  "stages": [
+    {"block": "kiln-grass", "item": "dry-grass", "count": 8},
+    {"block": "kiln-sticks", "item": "stick", "count": 8},
+    {"block": "kiln-logs", "tag": "logs", "count": 4}
+  ],
+  "lit": "kiln-lit",
+  "hours": 8
+}

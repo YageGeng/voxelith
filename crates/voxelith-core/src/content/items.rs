@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockRegistry, ContentError, ItemModel,
+    BlockModel, BlockRegistry, ContentError, ItemModel,
     blocks::{BlockLinks, FuelHours},
     model::{ModelFile, Textures},
     pack::{PackFile, PackLoader},
@@ -175,6 +175,8 @@ struct ItemFile {
     // Model textures are independent of the required flat inventory icon.
     #[serde(default, deserialize_with = "ShapeFile::deserialize_model")]
     model: Option<ShapeFile>,
+    // Boxes stay straight. Turned cards add what sticks out, such as loose stalks.
+    cards: Option<String>,
     textures: Option<Textures>,
     #[serde(default)]
     grip: ItemGrip,
@@ -190,21 +192,20 @@ struct ItemFile {
 }
 
 /// One line of a drop table, rolled independently of the others.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, TypedBuilder)]
 pub struct DropEntry {
     pub item: ItemId,
     pub count: RangeInclusive<u16>,
     pub chance: f32,
+    /// Only mining with this kind of tool yields the item.
+    #[builder(default)]
+    pub tool: Option<ToolKind>,
 }
 
 impl DropEntry {
     /// Drop exactly one item every time.
     pub fn one(item: ItemId) -> Self {
-        Self {
-            item,
-            count: 1..=1,
-            chance: 1.,
-        }
+        Self::builder().item(item).count(1..=1).chance(1.).build()
     }
 }
 
@@ -214,6 +215,7 @@ pub(super) struct DropFile {
     pub(super) item: String,
     pub(super) count: [u16; 2],
     pub(super) chance: f32,
+    pub(super) tool: Option<ToolKind>,
 }
 
 /// What an item file says about other items, until all of them have IDs.
@@ -521,6 +523,11 @@ impl ItemFile {
             ),
             (max_stack == 0, "max_stack", "expected positive stack limit"),
             (
+                self.cards.is_some() && self.model.is_none(),
+                "cards",
+                "expected a model for cards",
+            ),
+            (
                 self.tool.is_some_and(|tool| {
                     !tool.speed.is_finite() || tool.speed <= 0.
                 }),
@@ -546,13 +553,18 @@ impl ItemFile {
                     file.invalid("model.boxes", "expected at least one box")
                 );
             },
-            (Some(shape), Some(textures)) => Some(Box::new(
-                ModelFile {
+            (Some(shape), Some(textures)) => {
+                let mut model = ModelFile {
                     file,
                     kind: ModelKind::Item,
                 }
-                .resolve(shape, &textures)?,
-            )),
+                .resolve(shape, &textures)?;
+                model.cards = self
+                    .cards
+                    .map(|name| BlockModel::load(&file.model("cards", &name)?))
+                    .transpose()?;
+                Some(Box::new(model))
+            },
             (Some(_), None) => {
                 return Err(file
                     .invalid("textures", "expected face textures for model"));

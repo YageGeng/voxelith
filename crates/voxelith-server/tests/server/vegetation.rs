@@ -28,6 +28,19 @@ impl Harness {
         upper
     }
 
+    /// Mine one plant and count the bundles of dry grass, the only thing that may fall out.
+    fn mow(&mut self, target: BlockPos) -> u16 {
+        let before = self.drops().len();
+        for aim in [Some(target), None] {
+            self.send(0, MiningTarget(aim));
+            self.pump(2);
+        }
+        assert_eq!(self.block(target), BlockId::AIR);
+        let drops = self.spilled().split_off(before);
+        assert!(drops.iter().all(|(code, _)| *code == "base:dry-grass"));
+        drops.iter().map(|(_, count)| *count).sum()
+    }
+
     /// Cross the first snowfall through the live worker after a summer admission.
     fn snowy_plot() -> Self {
         let mut h = Self::enter(TestWorld::planted_shore(), 1);
@@ -125,6 +138,90 @@ fn detaching_either_half_spills_its_drop() {
         assert_eq!(drops[0].velocity, Vec3::Y);
         assert_eq!(h.block(detached), BlockId::AIR);
     }
+}
+
+/// Every grass but the shortest is worth a bundle, and a pair of halves is worth two.
+#[test]
+fn a_knife_cuts_dry_grass() {
+    let mut h = Harness::playing(1);
+    let lower = h.plot();
+    let upper = BlockPos(lower.0 + IVec3::Y);
+    let knife = h.in_hand(0, "base:stone-knife", 1);
+    for (code, bundles) in [
+        ("base:grass-short", 0),
+        ("base:grass-medium", 1),
+        ("base:grass-tall", 1),
+        ("base:bunchgrass", 1),
+        ("base:fern", 0),
+    ] {
+        h.plant(lower, code);
+        assert_eq!(h.mow(lower), bundles, "{code}");
+    }
+    for kind in ["double", "savanna"] {
+        for target in [lower, upper] {
+            h.plant(lower, &format!("base:grass-{kind}-lower"));
+            h.stamp(upper, h.id(&format!("base:grass-{kind}-upper")));
+            assert_eq!(h.mow(target), 2, "{kind} at {target:?}");
+            assert_eq!(h.block(lower), BlockId::AIR);
+            assert_eq!(h.block(upper), BlockId::AIR);
+        }
+    }
+    // Cutting grass never wears the blade.
+    assert_eq!(h.player(0).inventory.hotbar[0], Some(knife));
+}
+
+/// Dry grass takes a knife in the main hand, and creative players get nothing.
+#[test]
+fn grass_without_a_knife_is_lost() {
+    let mut h = Harness::playing(1);
+    let pos = h.plot();
+    let [knife, axe, planks] =
+        ["base:stone-knife", "base:stone-axe", "base:planks"]
+            .map(|code| Some(h.stack(code, 1)));
+    for (main, offhand, mode) in [
+        (None, None, GameMode::Survival),
+        (axe, None, GameMode::Survival),
+        (planks, knife, GameMode::Survival),
+        (None, knife, GameMode::Survival),
+        (knife, None, GameMode::Creative),
+    ] {
+        let mut player = h.player(0);
+        player.mode = mode;
+        player.inventory.hotbar[0] = main;
+        player.inventory.offhand = offhand;
+        h.plant(pos, "base:grass-tall");
+        assert_eq!(h.mow(pos), 0, "{main:?} {offhand:?} {mode:?}");
+        h.double_grass(pos);
+        assert_eq!(h.mow(pos), 0, "{main:?} {offhand:?} {mode:?}");
+    }
+}
+
+/// Grass that loses its ground or its place is lost, whatever the player holds.
+#[test]
+fn only_cutting_the_grass_itself_counts() {
+    let mut h = Harness::playing(1);
+    let pos = h.plot();
+    let soil = BlockPos(pos.0 - IVec3::Y);
+    h.double_grass(pos);
+    let knife = h.in_hand(0, "base:stone-knife", 1);
+    h.send(0, MiningTarget(Some(soil)));
+    h.pump_until(|h| h.block(soil) == BlockId::AIR, 100);
+    h.send(0, MiningTarget(None));
+    h.pump(2);
+    assert_eq!(h.block(pos), BlockId::AIR);
+
+    h.plant(pos, "base:grass-tall");
+    let planks = h.id("base:planks");
+    let slot = h.equip(0, planks);
+    h.player(0).inventory.offhand = Some(knife);
+    h.place(0, pos, slot);
+    h.pump(2);
+    assert_eq!(h.block(pos), planks);
+    // Only the soil has fallen out.
+    let [(code, 1)] = h.spilled()[..] else {
+        panic!("{:?}", h.spilled());
+    };
+    assert_ne!(code, "base:dry-grass");
 }
 
 /// A detached single plant vanishes without generating a pickup.

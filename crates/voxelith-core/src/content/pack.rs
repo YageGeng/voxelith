@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, de::DeserializeOwned};
 
-use super::{BlockRegistry, ContentError, ItemId, ItemRegistry};
+use super::{BlockRegistry, ContentError, ItemId, ItemRegistry, TagId};
 use crate::BlockId;
 
 #[derive(Deserialize)]
@@ -22,11 +22,12 @@ pub(super) struct PackLoader {
 
 impl PackLoader {
     /// The directories that give a pack a purpose. Textures only serve the others.
-    const CONTENT: [&str; 9] = [
+    const CONTENT: [&str; 10] = [
         "blocks",
         "clayforming",
         "colormaps",
         "items",
+        "kilns",
         "knapping",
         "lang",
         "models",
@@ -183,6 +184,18 @@ impl PackFile<'_> {
         items
             .id(&code)
             .ok_or_else(|| self.invalid(key, format!("unknown item {code}")))
+    }
+
+    /// Find the group of items that a key refers to. All packs share the same groups.
+    pub(super) fn tag(
+        &self,
+        key: impl Into<String>,
+        name: &str,
+        items: &ItemRegistry,
+    ) -> Result<TagId, ContentError> {
+        items
+            .tag(name)
+            .ok_or_else(|| self.invalid(key, format!("unknown tag {name}")))
     }
 
     /// Find the block that a key refers to, in this pack or a named one.

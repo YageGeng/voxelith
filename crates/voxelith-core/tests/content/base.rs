@@ -101,7 +101,9 @@ impl Fixtures {
     fn check_plant(reg: &BlockRegistry, code: &str, tinted: Option<&str>) {
         let id = |name: &str| reg.id(name).expect(name);
         let plant = reg.def(id(code)).expect("registered plant");
-        assert!(plant.no_item && plant.drops.is_empty(), "{code}");
+        // Only a tool cuts something useful out of a plant.
+        let cut = plant.drops.iter().all(|drop| drop.tool.is_some());
+        assert!(plant.no_item && cut, "{code}");
         let tint = tinted.map(|other| BlockTint {
             colormap: reg
                 .def(id(other))
@@ -291,6 +293,7 @@ fn only_rooted_blocks_need_support() {
                 "base:clay-lump",
                 "base:storage-vessel",
                 "base:flowerpot",
+                "base:kiln-",
                 "base:berry-bush-",
                 "base:mushroom-",
                 "base:torch",

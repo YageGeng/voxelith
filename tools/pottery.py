@@ -610,44 +610,42 @@ def fire_pit_embers(rng: random.Random) -> Grid:
 
 
 def particle_flame_tongue(rng: random.Random) -> Grid:
-    """Paint an 8-frame 32x32 soft flame-tongue strip morphing from plump teardrop to curling wisp."""
-    # Asymmetric lean and twist phases keep every tongue organic rather than symmetric cones.
+    """Paint an 8-frame 32x32 slim licking flame ribbon strip (avoids fat round discs overhead)."""
     lean_sign = rng.choice((-1.0, 1.0))
     frames: Grid = []
     for frame in range(FLAME_PARTICLE_FRAMES):
         age = frame / (FLAME_PARTICLE_FRAMES - 1)
         tile = blank_canvas()
-        # Rounded base sits near y=26 and tapers smoothly upward without flat cuts or needle pins.
-        base_cy = 18.0 - 2.6 * age
-        half_h = 8.4 + 2.8 * math.sin(age * math.pi * 0.8) - 2.0 * (age**1.7)
-        base_rx = 9.2 * (1.0 - 0.48 * (age**1.15))
-        curl_amp = lean_sign * (1.2 + 3.8 * age)
-        wisp_phase = age * 3.6
+        # Taller, noticeably narrower flame tongue reads as darting licks from steep angles too.
+        base_cy = 16.5 - 1.8 * age
+        half_h = 11.4 + 2.2 * math.sin(age * math.pi * 0.85) - 2.4 * (age**1.6)
+        base_rx = 6.2 * (1.0 - 0.44 * (age**1.15))
+        curl_amp = lean_sign * (1.4 + 4.0 * age)
+        wisp_phase = age * 3.8
         for y in range(SIZE):
             v = (base_cy + half_h - y) / max(1.0, 2.0 * half_h)
             if v <= 0.0 or v >= 1.0:
                 continue
-            # True teardrop envelope: smoothly zero at BOTH bottom base (v=0) and tip (v=1).
-            shape_v = math.sin(v * math.pi) ** 0.72 * ((1.0 - v) ** 0.58) * 1.48
+            # Slim tapered teardrop: soft pointed lower tail + slender undulating upper tongue.
+            shape_v = (math.sin(v * math.pi) ** 0.85) * ((1.0 - v) ** 0.65) * 1.65
             rx = base_rx * shape_v
             if rx <= 0.25:
                 continue
-            sway = curl_amp * (v**1.4) * math.sin(wisp_phase + v * 2.6)
+            sway = curl_amp * (v**1.35) * math.sin(wisp_phase + v * 3.0)
             center_x = 15.5 + sway
             for x in range(SIZE):
                 dx = (x - center_x) / rx
-                # Gently pinch upper neck in late frames so small flamelets drift loose organically.
                 neck = 0.0
-                if age > 0.52 and 0.44 < v < 0.68:
-                    neck = (age - 0.52) * 0.92 * (1.0 - abs(v - 0.56) / 0.12)
+                if age > 0.45 and 0.42 < v < 0.70:
+                    neck = (age - 0.45) * 1.05 * (1.0 - abs(v - 0.56) / 0.14)
                 dist = abs(dx) + neck
-                if dist >= 1.08:
+                if dist >= 1.05:
                     continue
-                falloff = max(0.0, 1.0 - (dist / 1.08) ** 1.7)
-                # Fade top tip softly so late-frame wisps dissolve smoothly into smoke.
-                tip_fade = min(1.0, (1.0 - v) * 3.4) * min(1.0, v * 4.2)
-                body_alpha = falloff * tip_fade * (1.0 - 0.28 * (age**1.3))
-                core_lum = round(235 + 20 * max(0.0, 1.0 - dist))
+                falloff = max(0.0, 1.0 - (dist / 1.05) ** 1.5)
+                # Feather both bottom and tip softly so close overhead views show zero hard rims.
+                tip_fade = min(1.0, (1.0 - v) * 3.6) * min(1.0, v * 3.8)
+                body_alpha = falloff * tip_fade * (1.0 - 0.30 * (age**1.3))
+                core_lum = round(232 + 23 * max(0.0, 1.0 - dist))
                 alpha = round(max(0.0, min(1.0, body_alpha)) * OPAQUE)
                 if alpha > 0:
                     tile[y][x] = (core_lum, core_lum, core_lum, alpha)
@@ -656,18 +654,18 @@ def particle_flame_tongue(rng: random.Random) -> Grid:
 
 
 def particle_flame_core(rng: random.Random) -> Grid:
-    """Paint a slim vertical incandescent teardrop glow for overlapping white-hot fire hearts."""
+    """Paint a very slim vertical incandescent glow so overlapping cores burn bright without orbs."""
     tile = blank_canvas()
     _ = rng
     for y in range(SIZE):
         for x in range(SIZE):
-            nx = (x - 15.5) / 7.4
-            ny = (y - 17.5) / 12.6
+            nx = (x - 15.5) / 5.4
+            ny = (y - 17.0) / 13.0
             if ny < 0.0:
-                nx /= max(0.42, 1.0 + ny * 0.52)
+                nx /= max(0.45, 1.0 + ny * 0.50)
             d = math.hypot(nx, ny)
             if d < 1.0:
-                alpha = math.exp(-3.6 * d * d) * (1.0 - d * d)
+                alpha = math.exp(-3.8 * d * d) * (1.0 - d * d)
                 a_byte = round(max(0.0, min(1.0, alpha)) * OPAQUE)
                 if a_byte > 0:
                     tile[y][x] = (255, 255, 255, a_byte)

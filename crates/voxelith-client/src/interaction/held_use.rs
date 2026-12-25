@@ -1,6 +1,6 @@
 //! Bind a sustained bite or ignition to its original press, item and hand.
 use bevy::{ecs::system::SystemParam, prelude::*};
-use voxelith_core::{HeldSlot, Inventory, PitAction, UseAction};
+use voxelith_core::{HeldSlot, Inventory, UseAction};
 use voxelith_protocol::{Hold, HoldUse};
 
 use super::Interaction;
@@ -186,10 +186,9 @@ impl Interaction<'_, '_> {
         };
         let valid = match press.action {
             UseAction::Eat(_) => self.can_eat(),
-            UseAction::Ignite { pos, drill } => matches!(
-                self.target.pit_action(Some(&drill)),
-                Some((target, PitAction::Ignite(_))) if target == pos
-            ),
+            UseAction::Ignite { pos, drill } => {
+                self.target.can_ignite(pos, &drill)
+            },
         };
         if released || !valid {
             self.active.stop();
@@ -854,6 +853,65 @@ mod tests {
                     })),
                     HoldUse(None)
                 ]
+            );
+        }
+    }
+
+    /// A drill on a finished kiln starts once and stops as soon as it cannot light it.
+    #[test]
+    fn kiln_ignition_ends_with_its_kiln() {
+        use voxelith_core::KilnStep;
+        let mut session = Harness::click_scene();
+        let world = session.0.world_mut();
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
+        let at = |x| {
+            Some(RayHit {
+                pos: BlockPos(IVec3::new(x, 4, 5)),
+                face: Face::Up,
+            })
+        };
+        // The aim stays, moves to a pit or another kiln, or meets a kiln that burns by now.
+        for (next, lit, stops) in [
+            (21, false, false),
+            (4, false, true),
+            (23, false, true),
+            (21, true, true),
+        ] {
+            let (mut input, terrain) = state.get_mut(world).unwrap();
+            let content = &input.target.content.0;
+            let drill = content.items.id("base:bow-drill").unwrap();
+            let drill = ItemStack::fresh(drill, 1, content);
+            input.player.inventory.hotbar[0] = drill;
+            input.target.update(at(21), &terrain);
+            input.right_click(
+                at(21),
+                &Harness::POSE,
+                &terrain,
+                Action::Use,
+                Some(MouseButton::Right.into()),
+            );
+            input.hold(false);
+            input.target.update(at(next), &terrain);
+            if lit && let Aim::Kiln { step, .. } = &mut *input.target.aim {
+                *step = KilnStep::Wait;
+            }
+            input.hold(false);
+            input.hold(false);
+            assert_eq!(
+                *input.active.progress == UseProgress::Idle,
+                stops,
+                "x={next}, lit={lit}"
+            );
+            input.active.stop();
+            let mut sent = world.resource_mut::<Messages<HoldUse>>();
+            let start = Hold {
+                slot: Hotbar(0),
+                target: at(21).map(|hit| hit.pos),
+            };
+            assert_eq!(
+                sent.drain().collect::<Vec<_>>(),
+                [HoldUse(Some(start)), HoldUse(None)]
             );
         }
     }

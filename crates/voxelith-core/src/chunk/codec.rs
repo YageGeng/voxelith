@@ -156,24 +156,29 @@ impl<'a> SavedInner<'a> {
             .map(|(index, slot)| Some((index, *codes.get(usize::from(slot))?)))
             .collect::<Option<BTreeMap<_, _>>>()
             .ok_or_else(|| CodecError::Corrupt("unknown inner block".into()))?;
-        // A new pack can keep a code but change what snow and water may hold.
+        // A new pack can keep a code but change what snow, water and kilns may hold.
         let saved_count = inner.len();
         inner.retain(|&index, &mut id| {
-            let kept = blocks.encloses(CellState {
-                block: chunk.get(index),
-                inner: Some(id),
-            });
+            let block = chunk.get(index);
+            let inner = Some(id);
+            let kept = blocks.encloses(CellState { block, inner });
             // A chest that lost its place in the water pushes the water out
-            // instead, so that nothing inside it is lost.
-            if !kept && chunk.chests.contains_key(&index) {
+            // instead, so that nothing inside it is lost. Raw pottery does the same to
+            // a kiln that can no longer fire it.
+            let pottery = [block, id]
+                .into_iter()
+                .filter_map(|id| blocks.def(id))
+                .any(|def| def.kiln || def.fires_into.is_some());
+            if !kept && (pottery || chunk.chests.contains_key(&index)) {
                 Arc::make_mut(&mut chunk.cells.storage).set(index, id);
+                chunk.fires.remove(&index);
             }
             kept
         });
-        let dropped = saved_count - inner.len();
-        if dropped > 0 {
+        let lost = saved_count - inner.len();
+        if lost > 0 {
             tracing::warn!(
-                "dropped {dropped} blocks that a saved chunk can no longer hold inside snow or water"
+                "{lost} blocks of a saved chunk no longer fit into the snow, water or kiln around them"
             );
         }
         chunk.cells.inner = Arc::new(inner);
@@ -342,7 +347,7 @@ impl Chunk {
 }
 
 impl FireState<SavedStack> {
-    /// Reject invalid timers and discard only the rack if its item disappeared.
+    /// Reject invalid timers and discard only a stack whose item disappeared.
     fn resolve(self, content: &Content) -> Result<FireState, CodecError> {
         let valid = match &self {
             Self::Torch { hours_left } => {
@@ -351,9 +356,15 @@ impl FireState<SavedStack> {
             Self::Pit { fuel_hours, .. } => {
                 (0. ..=FireState::MAX_FUEL_HOURS).contains(fuel_hours)
             },
+            // Every pack sets its own duration, so there is no fixed limit.
+            Self::Kiln { hours_left, logs } => {
+                hours_left.is_finite()
+                    && *hours_left > 0.
+                    && logs.as_ref().is_none_or(|logs| logs.count > 0)
+            },
         };
         if !valid {
-            return Err(CodecError::Corrupt("invalid fire duration".into()));
+            return Err(CodecError::Corrupt("invalid fire state".into()));
         }
         if let Self::Pit {
             rack: Some(rack), ..

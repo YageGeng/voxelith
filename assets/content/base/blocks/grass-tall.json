@@ -1,7 +1,9 @@
 {
   "code": "grass-tall",
   "hardness": 0.0,
-  "drops": [],
+  "drops": [
+    {"item": "dry-grass", "count": [1, 1], "chance": 1.0, "tool": "knife"}
+  ],
   "no_item": true,
   "solid": false,
   "replaceable": true,

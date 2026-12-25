@@ -30,9 +30,11 @@ fn shipped_languages_are_complete() {
                 .collect::<BTreeMap<_, _>>()
         });
         assert_eq!(en, zh);
+        // The materials of a kiln have names and measures only a pack knows.
+        let of_pack = ["block.", "item.", "kiln.base."];
         assert!(en.keys().all(|key| {
             names_content
-                == (key.starts_with("block.") || key.starts_with("item."))
+                == of_pack.iter().any(|prefix| key.starts_with(prefix))
         }));
     }
     let content = Content::load(root).unwrap();
