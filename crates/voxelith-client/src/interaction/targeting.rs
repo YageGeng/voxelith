@@ -1,8 +1,8 @@
 //! Ray selection, wireframe geometry and the current interaction target.
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, BlockRegistry, Content, ItemStack, KilnAction,
-    KilnStep, Lighter, PitAction, RayHit, ShapeBox,
+    Aabb, BlockId, BlockPos, BlockRegistry, CellState, Content, ItemStack,
+    KilnAction, KilnStep, Lighter, PitAction, RayHit, ShapeBox,
 };
 use voxelith_protocol::{FirePit, PlayerPose};
 
@@ -83,6 +83,11 @@ pub(crate) enum Aim {
         replica: Option<FirePit>,
     },
     Chest(BlockPos),
+    /// A pot with whatever stands in it.
+    Pot {
+        pos: BlockPos,
+        cell: CellState,
+    },
     Blank {
         pos: BlockPos,
         live: LiveBlank,
@@ -139,8 +144,13 @@ impl Targeting<'_, '_> {
             if Some(id) == self.ripe.0 {
                 return Some(Aim::Ripe(pos));
             }
-            if self.content.0.blocks.def(id).is_some_and(|b| b.container) {
+            let def = self.content.0.blocks.def(id)?;
+            if def.container.is_some() {
                 return Some(Aim::Chest(pos));
+            }
+            if def.soil.is_some() {
+                let cell = terrain.cell(pos)?;
+                return Some(Aim::Pot { pos, cell });
             }
             if let Some(live) = self.blanks.get(pos) {
                 return Some(Aim::Blank { pos, live });

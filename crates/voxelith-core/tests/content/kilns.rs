@@ -122,6 +122,16 @@ fn kiln_files_are_checked() {
     Fixtures::change(&dir, "items/oak", "places", "straw");
     Fixtures::rejected(&dir, "kilns/pit", "stages[0].block", &["item"]);
     Fixtures::change(&dir, "items/oak", "places", Value::Null);
+    // Soil would claim the place of the raw piece for a plant.
+    for (block, field) in [
+        ("blocks/straw", "stages[0].block"),
+        ("blocks/wood", "stages[1].block"),
+        ("blocks/lit", "lit"),
+    ] {
+        let dir = Fixtures::kiln();
+        Fixtures::change(&dir, block, "soil", 5);
+        Fixtures::rejected(&dir, "kilns/pit", field, &["soil"]);
+    }
     // The largest count that every log allows, and a time that is no whole number.
     let (field, value) = stage(1, json!({"count": 16}));
     Fixtures::write(&dir, "kilns/pit", Fixtures::pit());

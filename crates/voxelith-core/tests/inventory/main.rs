@@ -577,13 +577,35 @@ fn spoil_rate_piecewise() {
     }
 }
 
+/// Hours settled one by one, in uneven parts or at once age food by the same minutes.
+#[test]
+fn split_hours_add_up_to_the_whole() {
+    let hours = 870..1370;
+    for temperature in [-5., 7.3, 12., 31.1] {
+        for factor in [1., 0.5, 0.01] {
+            let minutes = |hours| FoodDef::minutes(hours, temperature, factor);
+            let whole = minutes(hours.clone());
+            let single: u32 = hours.clone().map(|h| minutes(h..h + 1)).sum();
+            let uneven = minutes(870..877) + minutes(877..1370);
+            let case = format!("{temperature} {factor}");
+            assert_eq!([single, uneven], [whole; 2], "{case}");
+            let exact = 500. * 60. * FoodDef::rate(temperature) * factor;
+            assert!((whole as f32 - exact).abs() <= 1., "{case}: {whole}");
+        }
+    }
+    // Neither a long pause nor a clock that was set back wraps around.
+    assert_eq!(FoodDef::minutes(0..i64::MAX, 50., f32::MAX), u32::MAX);
+    let back = std::ops::Range { start: 9, end: 2 };
+    assert_eq!(FoodDef::minutes(back, 50., 1.), 0);
+}
+
 /// Weight only the transferred berries and preserve the age of the remainder.
 #[test]
 fn spoil_merge_weighted_average() {
     let pack = Pack::load();
     let mut inv = Inventory::default();
     let mut berries = pack.stack("blueberry", 3);
-    berries.age(600., &pack.0);
+    berries.age(600, &pack.0);
     inv.hotbar[0] = Some(berries);
     let fresh = pack.stack("blueberry", 1);
     assert_eq!(fresh.spoil, Some(0));
@@ -623,9 +645,9 @@ fn food_value_scales_with_freshness() {
 fn rots_into_after_total_hours() {
     let pack = Pack::load();
     let mut berries = pack.stack("blueberry", 5);
-    berries.age(7199., &pack.0);
+    berries.age(7199, &pack.0);
     assert_eq!(berries.spoil, Some(7199));
-    for delta in [1., f32::MAX] {
+    for delta in [1, u32::MAX] {
         let mut aged = berries;
         aged.age(delta, &pack.0);
         assert_eq!(aged, pack.stack("rot", 5));

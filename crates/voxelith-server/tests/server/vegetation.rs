@@ -152,7 +152,6 @@ fn a_knife_cuts_dry_grass() {
         ("base:grass-medium", 1),
         ("base:grass-tall", 1),
         ("base:bunchgrass", 1),
-        ("base:fern", 0),
     ] {
         h.plant(lower, code);
         assert_eq!(h.mow(lower), bundles, "{code}");

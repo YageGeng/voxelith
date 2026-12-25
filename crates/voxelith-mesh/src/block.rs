@@ -126,12 +126,18 @@ pub struct MeshBlock {
     /// The topmost link of a stem in place of `models`, one for one.
     #[builder(default)]
     pub tips: Box<[MeshModel]>,
+    /// The `models` of a plant for pots gathered into bunches, one for one.
+    #[builder(default)]
+    pub bunches: Box<[MeshModel]>,
     /// Links of a chain, which must keep their exact length.
     #[builder(default)]
     pub links: bool,
     /// Whether the cards of a plant move with the current.
     #[builder(default)]
     pub sways: bool,
+    /// The height in pixels at which a plant stands inside this pot.
+    #[builder(default)]
+    pub soil: Option<u8>,
 }
 
 impl MeshBlock {
@@ -161,13 +167,14 @@ impl MeshBlock {
             uv: tile(RenderLayer::Cutout, &overlay.texture),
             tint: overlay.tint,
         });
-        let cards = |models: &[BlockModel]| -> Box<[_]> {
+        let cards = |models: &[BlockModel], bunch| -> Box<[_]> {
             let tile = |texture: &Path| tile(RenderLayer::Foliage, texture);
             models
                 .iter()
-                .map(|model| MeshModel::new(model, def, tile))
+                .map(|model| MeshModel::new(model, def, tile, bunch))
                 .collect()
         };
+        let potted = if def.potted { &def.models[..] } else { &[] };
         Self::builder()
             .layer(def.render)
             .shape(def.shape.clone())
@@ -184,10 +191,12 @@ impl MeshBlock {
             .frames(faces.map(|face| face.1))
             .parts(parts)
             .tint(def.tint)
-            .models(cards(&def.models))
-            .tips(cards(&def.tips))
+            .models(cards(&def.models, false))
+            .tips(cards(&def.tips, false))
+            .bunches(cards(potted, true))
             .links(def.hangs() || !def.tips.is_empty())
             .sways(def.sways)
+            .soil(def.soil)
             .build()
     }
 

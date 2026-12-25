@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockPos, Content, FireState, FoodDef, ItemId, ItemRegistry, ToolKind,
+    BlockPos, Container, Content, FireState, FoodDef, ItemId, ItemRegistry,
+    ToolKind,
 };
 
 pub use menu::ContainerMenu;
@@ -165,6 +166,15 @@ pub struct ChestSlots(pub [Option<ItemStack>; ChestSlots::LEN]);
 
 impl ChestSlots {
     pub const LEN: usize = 27;
+
+    /// Lend only the slots that a container offers. Without one there are none.
+    pub fn offered(
+        &mut self,
+        container: Option<Container>,
+    ) -> &mut [Option<ItemStack>] {
+        let count = container.map_or(0, |container| container.slots);
+        self.0.split_at_mut(usize::from(count).min(Self::LEN)).0
+    }
 }
 
 /// Save the qualified code because pack edits can reassign every runtime ID.

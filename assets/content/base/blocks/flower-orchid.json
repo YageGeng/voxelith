@@ -1,8 +1,7 @@
 {
   "code": "flower-orchid",
   "hardness": 0.0,
-  "drops": [],
-  "no_item": true,
+  "tags": ["potted"],
   "solid": false,
   "replaceable": true,
   "support": "below",

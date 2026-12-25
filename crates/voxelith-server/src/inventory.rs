@@ -1,5 +1,5 @@
 //! Authoritative inventory actions and private reconciliation.
-use std::time::Duration;
+use std::{mem, time::Duration};
 
 use bevy::{math::DVec3, prelude::*};
 use bevy_replicon::prelude::*;
@@ -80,9 +80,12 @@ impl PlayerInventory {
                     .ack(player.ack)
                     .inventory(player.inventory.clone())
                     .mode(player.mode)
-                    .chest(player.chest.map(|pos| ChestView {
-                        pos,
-                        slots: chunks.chest(pos),
+                    .chest(player.chest.and_then(|pos| {
+                        Some(ChestView {
+                            pos,
+                            block: chunks.cell(pos)?.occupant(),
+                            slots: chunks.chest(pos),
+                        })
                     }))
                     .build(),
             });
@@ -126,7 +129,7 @@ impl PlayerInventory {
             if let (InventoryAction::Close, Some(pos)) = (action, player.chest)
             {
                 tracing::debug!(
-                    "closed the chest at {pos:?} for {}: requested by the player",
+                    "closed the container at {pos:?} for {}: requested by the player",
                     session.player
                 );
             }
@@ -160,17 +163,27 @@ impl PlayerInventory {
         }
     }
 
-    /// Close chests that were broken, left behind or orphaned by a death.
+    /// Close containers that were broken, left behind or orphaned by a death.
+    ///
+    /// This runs before the requests of a tick and after its last edit. A request from a
+    /// lost screen therefore never reaches another container in the same cell.
     pub(crate) fn close_lost(
         mut edits: Edits<'_, '_>,
         mut players: Query<'_, '_, (Entity, &PlayerPose, &mut Self)>,
     ) {
+        let lost = mem::take(&mut edits.terrain.lost.0);
         for (id, pose, mut player) in &mut players {
             let Some(pos) = player.chest else { continue };
-            let Err(reason) = edits.container(id, pos) else {
+            let reason = if lost.contains(&pos) {
+                "it left its cell"
+            } else if let Err(reason) = edits.container(id, pos) {
+                reason
+            } else {
                 continue;
             };
-            tracing::debug!("closed the chest at {pos:?} for {id}: {reason}");
+            tracing::debug!(
+                "closed the container at {pos:?} for {id}: {reason}"
+            );
             player
                 .act(id, pose, &InventoryAction::Close, &mut edits)
                 .expect("closing is always valid");
@@ -189,21 +202,23 @@ impl PlayerInventory {
     ) -> Result<Option<BlockPos>, &'static str> {
         if let InventoryAction::OpenChest(pos) = *action {
             edits.container(id, pos)?;
-            tracing::debug!("opened the chest at {pos:?} for {id}");
+            tracing::debug!("opened the container at {pos:?} for {id}");
             self.chest = Some(pos);
             return Ok(None);
         }
-        // Never store into a cell that stopped being a chest earlier in this tick.
-        if let Some(pos) = self.chest
-            && *action != InventoryAction::Close
-        {
-            edits.container(id, pos)?;
-        }
+        // Never store into a cell that stopped being a container earlier in this tick. Closing
+        // moves nothing into or out of a chest, so it needs none of the slots.
+        let container = match self.chest {
+            Some(pos) if *action != InventoryAction::Close => {
+                Some(edits.container(id, pos)?)
+            },
+            _ => None,
+        };
         let before = self.chest.map(|pos| edits.terrain.chunks.chest(pos));
         let mut slots = before;
         let thrown = ContainerMenu {
             inventory: &mut self.inventory,
-            chest: slots.as_mut(),
+            chest: slots.as_mut().map(|slots| slots.offered(container)),
             content: edits.content(),
         }
         .apply(action, self.mode)?;

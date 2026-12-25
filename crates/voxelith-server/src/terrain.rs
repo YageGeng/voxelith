@@ -21,7 +21,14 @@ pub(crate) struct TerrainWriter<'w, 's> {
     pub(crate) clients: Query<'w, 's, (Entity, &'static Interest)>,
     pub(crate) events: MessageWriter<'w, ToClients<TerrainEvent>>,
     pub(crate) drops: BlockDrops<'w, 's>,
+    pub(crate) lost: ResMut<'w, LostContainers>,
 }
+
+/// Where a container left its cell since the last check for open screens.
+///
+/// Another one can take its place in the same tick, which a look at the cell cannot tell.
+#[derive(Resource, Default)]
+pub(crate) struct LostContainers(pub Vec<BlockPos>);
 
 impl TerrainWriter<'_, '_> {
     /// Look up a neighbor without assuming that adjacent layers loaded successfully.
@@ -61,6 +68,17 @@ impl TerrainWriter<'_, '_> {
         mut terrain: TerrainWriter<'_, '_>,
         mut environment: ResMut<'_, Environment>,
     ) {
+        // Like the contents of a chest, the plant in a pot outlives a replacement.
+        let blocks = &terrain.registry.0.blocks;
+        if let Some(old) = terrain.cell(pos)
+            && blocks.def(old.block).is_some_and(|def| def.soil.is_some())
+        {
+            let left = CellState {
+                block: old.block,
+                inner: cell.inner,
+            };
+            terrain.displace(pos, cell, left, false);
+        }
         terrain.commit(&mut environment, pos, cell);
     }
 
@@ -78,8 +96,38 @@ impl TerrainWriter<'_, '_> {
             chunk.harvested.remove(&pos.local());
         }
         self.write(pos, cell);
+        self.keep_floor(environment, pos, cell);
         // An edit can affect another cell by sheltering a surface or a lake.
         environment.edited(pos.chunk().0.xz());
+    }
+
+    /// Save the seasonal floor of an edit together with it, if another layer holds that.
+    ///
+    /// The season alone never marks its layer. After a reload there would be water below
+    /// the edit, which no longer freezes under a roof.
+    fn keep_floor(
+        &mut self,
+        environment: &Environment,
+        pos: BlockPos,
+        cell: CellState,
+    ) {
+        let blocks = &self.registry.0.blocks;
+        let stands = blocks
+            .def(blocks.standing(cell))
+            .is_some_and(|def| def.support.is_some() && !def.hangs());
+        let below = BlockPos(pos.0 - IVec3::Y);
+        let seasons = &environment.simulation.model.blocks;
+        if stands
+            && below.chunk() != pos.chunk()
+            && let Some(chunk) = self.chunks.0.get_mut(&below.chunk())
+            && let floor = chunk.get(below.local())
+            && (floor == seasons.ice || seasons.is_snow_layer(floor))
+        {
+            tracing::debug!(
+                "kept the seasonal floor at {below:?} for {cell:?}"
+            );
+            chunk.dirty = true;
+        }
     }
 
     /// Publish a durable edit, spilling a removed rack once before settling its neighbors.
@@ -88,14 +136,21 @@ impl TerrainWriter<'_, '_> {
         let chunk = self.chunks.0.get_mut(&pos.chunk()).expect("resident edit");
         let old = chunk.cell(pos.local());
         // Any replacement releases the contents, including creative breaking.
-        if old.occupant() != cell.occupant()
-            && let Some(chest) = chunk.chests.remove(&pos.local())
-        {
-            tracing::debug!(
-                "spilled the chest at {pos:?}: replaced by {cell:?}"
-            );
-            for stack in chest.0.into_iter().flatten() {
-                self.drops.writer.write(DropSpawn::at_block(pos, stack));
+        if old.occupant() != cell.occupant() {
+            if let Some(def) = self.registry.0.blocks.def(old.occupant())
+                && def.container.is_some()
+            {
+                tracing::debug!(
+                    "{} left {pos:?} with its contents: replaced by {cell:?}",
+                    def.code
+                );
+                self.lost.0.push(pos);
+            }
+            // A changed pack can also leave contents in what is no container any more.
+            if let Some(slots) = chunk.chests.remove(&pos.local()) {
+                for stack in slots.0.into_iter().flatten() {
+                    self.drops.writer.write(DropSpawn::at_block(pos, stack));
+                }
             }
         }
         if let Some(stack) = self.fires.blocks.replace(chunk, pos.local(), cell)
@@ -181,6 +236,24 @@ impl TerrainWriter<'_, '_> {
         {
             self.detach(below, block.into());
         }
+    }
+
+    /// Drop what the new cell replaces, except for the part that is left.
+    ///
+    /// A solid block leaves the drops no room, so they appear on top of it.
+    pub(crate) fn displace(
+        &mut self,
+        pos: BlockPos,
+        cell: CellState,
+        left: CellState,
+        scatter: bool,
+    ) {
+        let blocks = &self.registry.0.blocks;
+        let solid = cell
+            .blocks()
+            .any(|block| blocks.def(block).is_some_and(|def| def.solid));
+        let at = BlockPos(pos.0 + IVec3::Y * i32::from(solid));
+        self.spill(pos, left, at, None, scatter);
     }
 
     /// Pay out what a write is about to take from a cell. Whatever is in `left` stays.

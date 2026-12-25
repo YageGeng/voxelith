@@ -286,6 +286,9 @@ mod tests {
                 "kiln-logs",
                 "kiln-lit",
                 "kiln-logs",
+                // The second pot has a flower.
+                "flowerpot",
+                "flowerpot",
             ];
             let pit = [(3, 5), (4, 4), (4, 6)].map(|(y, z)| (17, y, z));
             let row = (3..).zip(row).map(|(x, code)| ((x, 4, 5), code));
@@ -294,10 +297,14 @@ mod tests {
             let changes = row
                 .chain(pit)
                 .map(|((x, y, z), code)| {
-                    let kiln = code.starts_with("kiln-");
+                    let inner = if code.starts_with("kiln-") {
+                        Some("flowerpot-raw")
+                    } else {
+                        (x == 25).then_some("flower-poppy")
+                    };
                     let cell = CellState {
                         block: id(code),
-                        inner: kiln.then(|| id("flowerpot-raw")),
+                        inner: inner.map(id),
                     };
                     (LocalIndex::new(x, y, z), cell)
                 })

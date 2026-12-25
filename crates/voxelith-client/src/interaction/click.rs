@@ -1,6 +1,6 @@
 //! Choose one hand and dispatch one action for each right click.
 use voxelith_core::{
-    BlockPos, HeldSlot, InventoryAction, ItemId, KilnAction, Lighter,
+    BlockPos, Content, HeldSlot, InventoryAction, ItemId, KilnAction, Lighter,
     PitAction, RayHit, UseAction,
 };
 use voxelith_protocol::{Interact, PlaceBlock, PlayerPose};
@@ -67,7 +67,7 @@ impl Interaction<'_, '_> {
         None
     }
 
-    /// Apply pit, kiln, placement and eating priority identically to either equipped stack.
+    /// Apply pit, kiln, pot, placement and eating priority identically to either equipped stack.
     fn use_hand(
         &self,
         slot: HeldSlot,
@@ -106,7 +106,20 @@ impl Interaction<'_, '_> {
             });
         }
         let stack = stack?;
-        let def = self.target.content.0.items.def(stack.item)?;
+        let Content { items, blocks, .. } = &self.target.content.0;
+        let def = items.def(stack.item)?;
+        if let Aim::Pot { pos, cell } = *self.target.aim
+            && let Some(plant) = def.block
+            && blocks.def(plant)?.potted
+        {
+            // A second plant must not end up beside the pot that is already taken.
+            let fits = blocks.planted(cell, plant).is_some();
+            return Some(if fits {
+                interact(pos)
+            } else {
+                RightClick::Ignore
+            });
+        }
         if let Some(hit) = hit
             && def.placed().is_some()
         {
@@ -475,6 +488,41 @@ mod tests {
             (4, "torch", "", Use, Some(Instant(main))),
             (7, "stone-axe", "torch", Use, Some(Instant(Offhand))),
             (6, "torch", "", Use, Some(Place(main))),
+        ] {
+            let effects =
+                session.click_effects(x, [right, left], action, false);
+            assert_eq!(
+                effects,
+                expected.as_slice(),
+                "{x} {right}/{left} {action:?}"
+            );
+        }
+    }
+
+    /// A pot takes one plant for it, and a second one ends up nowhere.
+    #[test]
+    fn right_click_plants_into_pots() {
+        use Action::{Use, UseItem};
+        use ClickEffect::*;
+        use voxelith_core::HeldSlot::Offhand;
+        let main = Hotbar(2);
+        let mut session = crate::tests::Harness::click_scene();
+        for (x, right, left, action, expected) in [
+            (24, "flower-poppy", "", Use, Some(Instant(main))),
+            (24, "fern", "", UseItem, Some(Instant(main))),
+            (24, "", "flower-daisy", Use, Some(Instant(Offhand))),
+            (24, "stone-axe", "fern", Use, Some(Instant(Offhand))),
+            (24, "fern", "flower-daisy", Use, Some(Instant(main))),
+            // Everything else keeps its usual meaning.
+            (24, "planks", "fern", Use, Some(Place(main))),
+            (24, "bolete", "", Use, Some(Eat(main))),
+            (24, "", "", Use, None),
+            (25, "flower-daisy", "", Use, None),
+            (25, "", "fern", Use, None),
+            (25, "fern", "planks", Use, None),
+            (25, "planks", "fern", Use, Some(Place(main))),
+            // Other blocks let a flower stand on them.
+            (9, "fern", "", Use, Some(Place(main))),
         ] {
             let effects =
                 session.click_effects(x, [right, left], action, false);

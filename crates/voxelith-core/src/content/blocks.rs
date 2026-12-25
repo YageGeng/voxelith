@@ -5,8 +5,8 @@ use typed_builder::TypedBuilder;
 
 use super::{
     BlockDef, BlockModel, BlockOverlay, BlockRegistry, BlockSupport, BlockTint,
-    ContentError, DropEntry, ItemGrip, ItemModel, ItemRegistry, Particles,
-    RenderLayer, ToolKind, WaterUse,
+    Container, ContentError, DropEntry, ItemGrip, ItemModel, ItemRegistry,
+    Particles, RenderLayer, ToolKind, WaterUse,
     colormap::Colormaps,
     items::DropFile,
     model::{ModelFile, Textures},
@@ -14,7 +14,7 @@ use super::{
     patterns::PatternLinks,
 };
 use crate::{
-    BlockId, BlockShape, Face, Pattern, VoxelLayer, Work,
+    BlockId, BlockShape, ChestSlots, Face, Pattern, VoxelLayer, Work,
     shape::{ModelKind, ShapeFile},
 };
 
@@ -51,8 +51,12 @@ pub(super) struct Block {
     support: Option<SupportFile>,
     // Only the lower half declares the pack-local code of its partner.
     upper: Option<String>,
+    container: Option<Container>,
+    // Only a pot has soil. Without it, no plant can stand inside the block.
+    soil: Option<u8>,
+    // Only snow and ice close over what stands in their cell.
     #[serde(default)]
-    container: bool,
+    buries: bool,
     work: Option<Work>,
     // The block that comes out of the kiln.
     fires_into: Option<String>,
@@ -219,6 +223,11 @@ impl Block {
         )
     }
 
+    /// Check whether the item belongs to the plants for pots.
+    fn potted(&self) -> bool {
+        self.tags.iter().any(|tag| tag == BlockDef::POTTED)
+    }
+
     /// Name the first field that contradicts another one, with the reason.
     fn conflict(&self, code: &str) -> Option<(&'static str, &'static str)> {
         let shape = self.shape.as_ref().map(|file| &file.shape);
@@ -301,6 +310,55 @@ impl Block {
                 "fog",
                 "only a fluid can surround the eyes",
             ),
+            (
+                self.container.is_some_and(|Container { slots, .. }| {
+                    !(1..=ChestSlots::LEN).contains(&slots.into())
+                        || slots % 3 != 0
+                }),
+                "container.slots",
+                "expected a multiple of 3 in 3..=27",
+            ),
+            (
+                self.container.is_some_and(|Container { spoilage, .. }| {
+                    !spoilage.is_finite() || spoilage < 0.
+                }),
+                "container.spoilage",
+                "expected a finite nonnegative value",
+            ),
+            // Thaw and snowfall replace these blocks without looking for contents.
+            (
+                self.buries && self.container.is_some(),
+                "container",
+                "snow and ice come and go, so they cannot store items",
+            ),
+            // The plant takes the second place in the cell, which water needs as well.
+            (
+                self.soil.is_some_and(|height| {
+                    !(1..16).contains(&height)
+                        || plant
+                        || self.fluid
+                        || self.water != WaterUse::Displaces
+                        || self.container.is_some()
+                        || self.work.is_some()
+                        || self.fires_into.is_some()
+                        || self.buries
+                }),
+                "soil",
+                "expected a height in 1..=15 inside an ordinary block",
+            ),
+            // Nothing else fits on the soil, stays there or can be put there.
+            (
+                self.potted()
+                    && (!plant
+                        || self.models.is_empty()
+                        || self.upper.is_some()
+                        || self.no_item
+                        || hangs
+                        || self.water == WaterUse::Needs
+                        || self.light_emission.0 > 0),
+                "tags",
+                "only the item of a low, dark land plant can be potted",
+            ),
             // A full block leaves no room for water, plants hang only in the air, and
             // neither light nor the drawing of blanks sees what stands in the water.
             (
@@ -362,6 +420,7 @@ impl<'a> BlockFile<'a, '_> {
             None if full && render == RenderLayer::Opaque => 15,
             None => 0,
         };
+        let potted = block.potted();
         // Codes in a list wait for the IDs of all blocks.
         let (support, below) = match block.support {
             Some(SupportFile::Side(SupportSide::Below)) => {
@@ -401,6 +460,9 @@ impl<'a> BlockFile<'a, '_> {
             .light_emission(block.light_emission.0)
             .support(support)
             .container(block.container)
+            .soil(block.soil)
+            .buries(block.buries)
+            .potted(potted)
             .work(block.work)
             .replaceable(block.replaceable)
             .render(render)

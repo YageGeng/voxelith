@@ -1,1 +1,1 @@
-{"code": "ice", "solid": true, "textures": {"all": "test"}}
+{"code": "ice", "solid": true, "buries": true, "textures": {"all": "test"}}

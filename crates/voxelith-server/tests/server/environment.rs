@@ -1,8 +1,8 @@
 use std::{collections::HashSet, fs};
 
-use bevy::prelude::*;
+use bevy::{math::DVec3, prelude::*};
 use voxelith_climate::CalendarConfig;
-use voxelith_core::{BlockId, BlockPos, LocalIndex};
+use voxelith_core::{BlockId, BlockPos, ChestSlots, HeldSlot, LocalIndex};
 use voxelith_protocol::{BlockBatch, BlockChanged, ChunkData};
 use voxelith_server::{ChunkMap, WorldSave};
 
@@ -286,4 +286,59 @@ fn snow_skips_loose_item_cells() {
             assert_eq!(h.shore().get(LocalIndex::new(x, 2, 0)), BlockId::AIR);
         }
     }
+}
+
+/// What stands on the ice of the layer below still stands there after a reload.
+#[test]
+fn seasonal_floors_are_saved_with_what_stands_on_them() {
+    let mut h = Harness::enter(TestWorld::winter(false), 1);
+    // Natural ice covers this lake in the highest row of its layer.
+    let shore = BlockPos(IVec3::new(0, 160, -11200));
+    let at = |x| BlockPos(shore.0 + IVec3::X * x);
+    let floor = |x| BlockPos(at(x).0 - IVec3::Y);
+    h.move_player(shore.0.as_dvec3() + DVec3::new(2.5, 1., 2.5));
+    h.pump_until(
+        |h| {
+            let chunks = h.server.world().resource::<ChunkMap>();
+            chunks.block(shore).is_some() && chunks.block(floor(0)).is_some()
+        },
+        300,
+    );
+    let ice = h.id("base:lake-ice");
+    assert!((0..4).all(|x| h.block(floor(x)) == ice));
+    h.stamp(floor(3), h.id("base:granite"));
+    h.stamp(floor(4), h.id("base:snow-layer-8"));
+    for (x, code, kept) in [
+        (0, "base:fern", true),
+        (1, "base:flowerpot", true),
+        (2, "base:storage-vessel", true),
+        // Everything but the season comes back by itself or was an edit before.
+        (3, "base:flowerpot", false),
+        (4, "base:fern", true),
+    ] {
+        h.layer_mut(floor(x)).dirty = false;
+        h.stamp(at(x), BlockId::AIR);
+        let slot = h.equip(0, h.id(code));
+        h.place(0, at(x), slot);
+        h.pump(2);
+        assert_eq!(h.block(at(x)), h.id(code));
+        assert_eq!(h.layer(floor(x)).dirty, kept, "{code} at {x}");
+    }
+    h.in_hand(0, "base:flower-poppy", 1);
+    h.interact(0, at(1), HeldSlot::Hotbar(0));
+    h.pump(2);
+    let mut slots = ChestSlots::default();
+    slots.0[0] = Some(h.stack("base:stone", 5));
+    let vessel = at(2);
+    h.layer_mut(vessel).chests.insert(vessel.local(), slots);
+    let expected = [0, 1, 2].map(|x| h.cell(at(x)));
+    assert_eq!(expected[1].inner, Some(h.id("base:flower-poppy")));
+    h.unload_shore();
+    let mut h = h.reopen_at(TestWorld::WINTER + 1.);
+    h.pump(2);
+    for (x, cell) in (0..).zip(expected) {
+        assert_eq!((h.cell(at(x)), h.block(floor(x))), (cell, ice), "{x}");
+    }
+    assert_eq!(h.layer(vessel).chests[&vessel.local()], slots);
+    assert!(h.drops().is_empty());
 }

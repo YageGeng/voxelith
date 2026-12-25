@@ -82,6 +82,7 @@ impl Plugin for ServerPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Time::<Fixed>::from_duration(Self::TICK))
             .init_resource::<ChunkMap>()
+            .init_resource::<terrain::LostContainers>()
             // Worker state is independent of immutable world identity.
             .init_resource::<ColumnLoader>()
             .init_resource::<save::SaveQueue>()
@@ -120,6 +121,7 @@ impl Plugin for ServerPlugin {
                     (
                         // Clients replay changes in this order, so edits follow the season.
                         environment::Environment::hourly,
+                        PlayerInventory::close_lost,
                         PlayerInventory::receive,
                         HeldUse::eat,
                         HeldUse::ignite,

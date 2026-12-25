@@ -1,13 +1,14 @@
-//! Open chests: authority, sharing, spilling and persistence.
+//! Open chests and storage vessels: authority, sharing, spilling and persistence.
 use bevy::prelude::*;
 use voxelith_core::{
-    BlockId, BlockPos, ChestSlots, ClickButton, DamageCause, HeldSlot,
-    InventoryAction, ItemStack, SlotRef,
+    BlockId, BlockPos, ChestSlots, ClickButton, DamageCause, GameMode,
+    HeldSlot, InventoryAction, ItemStack, SlotRef,
 };
 use voxelith_protocol::{
-    ChestView, DroppedItem, InventoryRequest, InventorySnapshot, PlayerPose,
+    ChestView, DroppedItem, InventoryRequest, InventorySnapshot, MiningTarget,
+    PlayerPose,
 };
-use voxelith_server::{ChunkMap, PlayerVitals};
+use voxelith_server::{ChunkMap, PlayerVitals, WorldClock};
 
 use super::harness::Harness;
 
@@ -25,6 +26,21 @@ impl Harness {
         let block = self.id("base:chest");
         self.stamp(pos, block);
         pos
+    }
+
+    /// Stand a storage vessel on the ground within reach.
+    fn vessel(&mut self) -> BlockPos {
+        let pos = self.plot();
+        let [granite, vessel] =
+            ["base:granite", "base:storage-vessel"].map(|code| self.id(code));
+        self.stamp(BlockPos(pos.0 - IVec3::Y), granite);
+        self.stamp(pos, vessel);
+        pos
+    }
+
+    /// Read which container the newest snapshot shows, with its contents.
+    fn shown(&self, client: usize) -> Option<(BlockPos, ChestSlots)> {
+        self.view(client).map(|view| (view.pos, view.slots))
     }
 
     /// Send one ordered request from a screen that shows this chest, if any.
@@ -66,7 +82,7 @@ fn shared_chest_updates_every_viewer() {
     h.request(0, 1, None, InventoryAction::OpenChest(pos));
     h.pump(2);
     let empty = ChestSlots::default();
-    assert_eq!(h.view(0), Some(ChestView { pos, slots: empty }));
+    assert_eq!(h.shown(0), Some((pos, empty)));
     assert_eq!(h.view(1), None);
     h.request(1, 1, None, InventoryAction::OpenChest(pos));
     h.pump(2);
@@ -76,7 +92,7 @@ fn shared_chest_updates_every_viewer() {
     assert_eq!(slots.0[0], stone);
     assert!(h.layer(pos).dirty);
     for client in 0..2 {
-        assert_eq!(h.view(client), Some(ChestView { pos, slots }));
+        assert_eq!(h.shown(client), Some((pos, slots)));
     }
     assert_eq!(h.player(0).inventory.hotbar[0], None);
     // Both take the same stack in one tick, and only the first can have it.
@@ -96,7 +112,7 @@ fn shared_chest_updates_every_viewer() {
     h.request(0, 4, Some(pos), InventoryAction::Close);
     h.pump(2);
     assert_eq!(h.view(0), None);
-    assert_eq!(h.view(1), Some(ChestView { pos, slots: empty }));
+    assert_eq!(h.shown(1), Some((pos, empty)));
 }
 
 /// Requests for a missing, distant or unopened chest change nothing.
@@ -295,4 +311,179 @@ fn racing_drip_keeps_both_stacks() {
     h.pump(2);
     assert_eq!(h.stored(pos).expect("chest").0[0], sticks);
     assert_eq!(h.player(1).inventory.cursor, stone);
+}
+
+/// A chest in water names itself on the screen, not the water around it.
+#[test]
+fn sunken_chests_name_themselves() {
+    let mut h = Harness::playing(1);
+    let pos = h.vessel();
+    let sunken = h.holding("base:water-fresh", Some("base:chest"));
+    h.stamp(pos, sunken);
+    h.request(0, 1, None, InventoryAction::OpenChest(pos));
+    h.pump(2);
+    let view = h.view(0).expect("open chest");
+    assert_eq!((view.pos, Some(view.block)), (pos, sunken.inner));
+}
+
+/// A vessel names itself on the screen and never fills or empties a hidden slot.
+#[test]
+fn vessels_offer_twelve_slots() {
+    let mut h = Harness::playing(1);
+    let pos = h.vessel();
+    let mut hidden = ChestSlots::default();
+    // Only a changed pack could have left anything behind the last slot.
+    hidden.0[12] = h.stone(5);
+    h.layer_mut(pos).chests.insert(pos.local(), hidden);
+    let full = h.stone(64);
+    h.player(0).inventory.backpack[..14].fill(full);
+    h.request(0, 1, None, InventoryAction::OpenChest(pos));
+    h.pump(2);
+    let view = h.view(0).expect("open vessel");
+    assert_eq!((view.pos, view.block), (pos, h.id("base:storage-vessel")));
+    assert_eq!(view.slots, hidden);
+    // A forged slot is refused, but the answer still corrects the prediction.
+    let before = h.player(0).inventory.clone();
+    let slot = SlotRef::Chest(12);
+    for (seq, action) in (2..).zip([
+        InventoryAction::Click {
+            slot,
+            button: ClickButton::Left,
+            shift: false,
+        },
+        InventoryAction::Throw { slot, all: true },
+        InventoryAction::Swap {
+            slot,
+            with: HeldSlot::Offhand,
+        },
+    ]) {
+        h.request(0, seq, Some(pos), action);
+        h.pump(2);
+        assert_eq!(h.stored(pos), Some(hidden));
+        assert_eq!(h.player(0).inventory, before);
+        let snapshot = h.received::<InventorySnapshot>(0).last().unwrap();
+        assert_eq!((snapshot.ack, snapshot.chest), (seq, Some(view)));
+    }
+    let store = InventoryAction::QuickMoveAll {
+        slot: SlotRef::Backpack(0),
+        item: h.item("base:stone"),
+    };
+    h.request(0, 5, Some(pos), store);
+    h.pump(2);
+    let slots = h.stored(pos).expect("filled vessel");
+    assert_eq!(slots.0[..12], [full; 12]);
+    assert_eq!(slots.0[12..], hidden.0[12..]);
+    assert_eq!(h.player(0).inventory.backpack[12..14], [full; 2]);
+    assert_eq!(h.view(0).unwrap().slots, slots);
+}
+
+/// A screen dies with its container, even if another one is there before the next request.
+#[test]
+fn lost_screens_never_reach_the_next_container() {
+    for next in ["base:chest", "base:storage-vessel"] {
+        let mut h = Harness::playing(2);
+        let pos = h.vessel();
+        for client in 0..2 {
+            h.request(client, 1, None, InventoryAction::OpenChest(pos));
+        }
+        h.pump(2);
+        let stone = h.stone(9);
+        h.player(0).inventory.hotbar[0] = stone;
+        h.player(1).inventory.hotbar[0] = stone;
+        // The request is already on its way, so the next tick finds the new container.
+        h.request(0, 2, Some(pos), Harness::STORE);
+        h.pump(1);
+        for code in ["core:air", next] {
+            let cell = h.id(code);
+            assert!(ChunkMap::set_block(h.server.world_mut(), pos, cell));
+        }
+        h.pump(2);
+        assert_eq!(h.stored(pos), None, "{next}");
+        assert_eq!(h.player(0).inventory.hotbar[0], stone);
+        assert_eq!((h.view(0), h.view(1)), (None, None));
+        // Whoever opens the new one in that same tick can use it at once.
+        h.request(1, 2, None, InventoryAction::OpenChest(pos));
+        h.request(1, 3, Some(pos), Harness::STORE);
+        h.pump(1);
+        for code in ["core:air", next] {
+            let cell = h.id(code);
+            assert!(ChunkMap::set_block(h.server.world_mut(), pos, cell));
+        }
+        h.pump(2);
+        assert_eq!(h.stored(pos).expect("new container").0[0], stone);
+        assert_eq!(h.view(1).expect("open").block, h.id(next));
+    }
+}
+
+/// Food that ages in an open vessel reaches its viewer, who carries none.
+#[test]
+fn viewers_see_stored_food_spoil() {
+    let mut h = Harness::playing(1);
+    let pos = h.vessel();
+    let mut slots = ChestSlots::default();
+    slots.0[3] = Some(h.stack("base:blueberry", 2));
+    h.layer_mut(pos).chests.insert(pos.local(), slots);
+    h.request(0, 1, None, InventoryAction::OpenChest(pos));
+    h.pump(2);
+    assert_eq!(h.shown(0), Some((pos, slots)));
+    let known = h.received::<InventorySnapshot>(0).len();
+    let hour = h.server.world().resource::<WorldClock>().time();
+    h.jump_to(hour.total_hours.floor() + 1.);
+    h.pump(2);
+    let aged = h.stored(pos).expect("stored food");
+    assert_ne!(aged, slots);
+    assert_eq!(h.received::<InventorySnapshot>(0).len(), known + 1);
+    assert_eq!(h.shown(0), Some((pos, aged)));
+}
+
+/// Whatever takes a vessel away, it and its contents come out once and the screen closes.
+#[test]
+fn lost_vessels_spill_once() {
+    let vessel = ("base:storage-vessel", 1);
+    let stone = ("base:stone", 9);
+    for (mode, below, expected) in [
+        (GameMode::Survival, false, vec![vessel, stone]),
+        // Creative players get no blocks, but the contents belong to the world.
+        (GameMode::Creative, false, vec![stone]),
+        (GameMode::Creative, true, vec![vessel, stone]),
+    ] {
+        let mut h = Harness::playing(2);
+        let pos = h.vessel();
+        h.player(0).inventory.hotbar[0] = h.stone(9);
+        for client in 0..2 {
+            h.request(client, 1, None, InventoryAction::OpenChest(pos));
+        }
+        h.request(0, 2, Some(pos), Harness::STORE);
+        h.pump(2);
+        assert!(h.view(1).is_some());
+        h.player(0).mode = mode;
+        let target = BlockPos(pos.0 - IVec3::Y * i32::from(below));
+        h.send(0, MiningTarget(Some(target)));
+        h.pump_until(|h| h.block(pos) == BlockId::AIR, 300);
+        h.send(0, MiningTarget(None));
+        h.pump(3);
+        let mut spilled = h.spilled();
+        spilled.sort_unstable_by_key(|(code, _)| *code != vessel.0);
+        assert_eq!(spilled, expected, "{mode:?} {below}");
+        assert_eq!(h.stored(pos), None);
+        assert_eq!((h.view(0), h.view(1)), (None, None));
+    }
+    // A command puts something else there, which leaves only the contents.
+    let mut h = Harness::playing(1);
+    let pos = h.vessel();
+    h.player(0).inventory.hotbar[0] = h.stone(9);
+    h.request(0, 1, None, InventoryAction::OpenChest(pos));
+    h.request(0, 2, Some(pos), Harness::STORE);
+    h.pump(2);
+    let cell = h.holding("base:granite", None);
+    h.set(pos, cell);
+    assert_eq!(h.spilled(), [stone]);
+    assert_eq!(h.view(0), None);
+    // A changed pack can leave contents in a block that is no container any more.
+    let mut slots = ChestSlots::default();
+    slots.0[0] = h.stone(9);
+    h.layer_mut(pos).chests.insert(pos.local(), slots);
+    let air = h.holding("core:air", None);
+    h.set(pos, air);
+    assert_eq!(h.spilled(), [stone, stone]);
 }

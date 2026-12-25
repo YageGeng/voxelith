@@ -14,6 +14,8 @@ mod pause;
 mod environment;
 // Exercise live fires, offline replay and support loss through the transport.
 mod fire;
+// Put flowers into pots, and get both back.
+mod flowerpot;
 mod harness;
 // Pick bushes once a year, also as two players and after a restart.
 mod harvest;

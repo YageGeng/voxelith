@@ -12,7 +12,7 @@ use bevy::{
     ui::{RelativeCursorPosition, ui_layout_system},
 };
 use voxelith_core::{
-    BlockPos, ChestSlots, Inventory, InventoryAction, SlotRef,
+    BlockId, BlockPos, ChestSlots, Inventory, InventoryAction, SlotRef,
 };
 use voxelith_protocol::{Craft, CraftAction};
 
@@ -27,7 +27,7 @@ use super::{Slot, UiFont, palette};
 use crate::{
     ClientInventory,
     hud::Hud,
-    i18n::LocalizedText,
+    i18n::{ItemNames, LocalizedText},
     input::{Action, Fact, Input},
     interaction::Pointer,
     inventory::Actions,
@@ -129,6 +129,15 @@ impl Section {
 
 #[derive(Component)]
 struct Panel;
+
+/// The slots of a container, arranged for this block. A new grid has room for a chest.
+#[derive(Component, Default)]
+struct ChestGrid(Option<BlockId>);
+
+/// The heading above them, which is the name of the block.
+#[derive(Component)]
+struct ChestTitle;
+
 impl Slot {
     /// Keep the slots of a list in the UI tree only while there is something to list.
     ///
@@ -197,6 +206,50 @@ impl InventoryScreen {
         view.show(next, &mut pointer);
     }
 
+    /// Lay the slots of the open container out in three rows below its name.
+    fn show_chest(
+        player: Res<'_, ClientInventory>,
+        names: ItemNames<'_>,
+        grid: Single<'_, '_, (&mut ChestGrid, &mut Node, &Children)>,
+        mut cells: Query<'_, '_, &mut Node, (With<Slot>, Without<ChestGrid>)>,
+        mut title: Single<'_, '_, &mut Text, With<ChestTitle>>,
+    ) {
+        let (mut arranged, mut node, slots) = grid.into_inner();
+        // The name can also change while no container is open.
+        if names.locale.is_changed() {
+            arranged.0 = None;
+        }
+        // The last arrangement stays while the panel hides it.
+        let Some(block) = player.chest.map(|chest| chest.block) else {
+            return;
+        };
+        if arranged.0 == Some(block) {
+            return;
+        }
+        let Some(def) = names.content.0.blocks.def(block) else {
+            return;
+        };
+        let Some(count) = def.container.map(|container| container.slots) else {
+            return;
+        };
+        arranged.0 = Some(block);
+        title.0 = names.locale.block(def).to_uppercase();
+        *node = Self::grid_style(count / 3);
+        // A full chest leaves just enough room for the off-hand beside it.
+        if usize::from(count) < ChestSlots::LEN {
+            node.align_self = AlignSelf::Center;
+        }
+        for (index, &slot) in (0..).zip(slots) {
+            if let Ok(mut cell) = cells.get_mut(slot) {
+                cell.display = if index < count {
+                    Display::Flex
+                } else {
+                    Display::None
+                };
+            }
+        }
+    }
+
     /// Feed this frame's input to the open container, and drop its gesture at any other time.
     ///
     /// This also runs while the game is paused, or a held drag would go on afterwards.
@@ -256,17 +309,17 @@ impl InventoryScreen {
         columns: u8,
         count: u8,
         region: fn(u8) -> SlotRef,
-    ) {
-        parent
-            .spawn(Self::grid_style(columns))
-            .with_children(|grid| {
-                // Only inventory cells opt into pointer hit testing.
-                for index in 0..count {
-                    Slot::Cell(region(index))
-                        .spawn(grid)
-                        .insert(RelativeCursorPosition::default());
-                }
-            });
+    ) -> Entity {
+        let mut grid = parent.spawn(Self::grid_style(columns));
+        grid.with_children(|grid| {
+            // Only inventory cells opt into pointer hit testing.
+            for index in 0..count {
+                Slot::Cell(region(index))
+                    .spawn(grid)
+                    .insert(RelativeCursorPosition::default());
+            }
+        });
+        grid.id()
     }
 
     /// Build the three regions once and retain the same slots across open/close cycles.
@@ -276,10 +329,8 @@ impl InventoryScreen {
         font: &UiFont,
     ) {
         // Keep section headings consistent with the hover tooltip's typeface.
-        let heading = |parent: &mut ChildSpawnerCommands<'_>,
-                       label: &'static str| {
-            let title = parent.spawn((
-                LocalizedText::from(label),
+        let style = || {
+            (
                 // Let the off-hand title extend into the heading margin on both sides.
                 TextLayout::no_wrap(),
                 font.at(14.),
@@ -288,8 +339,11 @@ impl InventoryScreen {
                     margin: UiRect::bottom(px(6)),
                     ..default()
                 },
-            ));
-            title.id()
+            )
+        };
+        let heading = |parent: &mut ChildSpawnerCommands<'_>,
+                       label: &'static str| {
+            parent.spawn((LocalizedText::from(label), style())).id()
         };
         // Match the fixed arrays in core even when the negotiated inventory is empty.
         let columns = layout.hotbar.len() as u8;
@@ -305,9 +359,14 @@ impl InventoryScreen {
                 },
             ))
             .with_children(|chest| {
-                heading(chest, "inventory.chest");
+                // No fixed text can name the blocks of all packs.
+                chest.spawn((ChestTitle, Text::default(), style()));
                 let cells = ChestSlots::LEN as u8;
-                Self::grid(chest, cells / 3, cells, SlotRef::Chest);
+                let grid = Self::grid(chest, cells / 3, cells, SlotRef::Chest);
+                chest
+                    .commands_mut()
+                    .entity(grid)
+                    .insert(ChestGrid::default());
             });
         parent
             .spawn((
@@ -497,7 +556,11 @@ impl Plugin for InventoryPlugin {
                         .chain()
                         .before(ClientInventory::hotkeys),
                     // Apply slot spawns before painting icons on the opening frame.
-                    (Catalog::show, InventoryScreen::show_shapes)
+                    (
+                        Catalog::show,
+                        InventoryScreen::show_chest,
+                        InventoryScreen::show_shapes,
+                    )
                         .in_set(ClientSet::Present)
                         .before(Slot::refresh),
                     Tooltip::follow
@@ -526,7 +589,7 @@ mod tests {
         window::{CursorGrabMode, CursorMoved, CursorOptions, WindowEvent},
     };
     use voxelith_core::{GameMode, ItemId, ItemStack};
-    use voxelith_protocol::InventoryRequest;
+    use voxelith_protocol::{ChestView, InventoryRequest};
 
     impl Harness {
         /// Add a focused window to the headless session and open the real overlay with E.
@@ -820,6 +883,20 @@ mod tests {
             ItemStack::fresh(content.items.id(code).unwrap(), count, content)
         }
 
+        /// Show an empty container that stands at this place on the X axis.
+        pub(crate) fn chest_view(
+            &self,
+            code: &str,
+            x: i32,
+        ) -> Option<ChestView> {
+            let blocks = &self.0.world().resource::<ClientContent>().0.blocks;
+            Some(ChestView {
+                pos: BlockPos(IVec3::X * x),
+                block: blocks.id(code).unwrap(),
+                slots: ChestSlots::default(),
+            })
+        }
+
         /// Drain requests between simulated clicks because the transport can retain multiple frames.
         pub(crate) fn actions(&mut self) -> Vec<InventoryAction> {
             self.0
@@ -932,10 +1009,7 @@ mod tests {
                 for chest in [false, true] {
                     if chest {
                         session.player().chest =
-                            Some(voxelith_protocol::ChestView {
-                                pos: voxelith_core::BlockPos(IVec3::ONE),
-                                slots: ChestSlots::default(),
-                            });
+                            session.chest_view("base:chest", 1);
                         session.0.update();
                     }
                     let world = session.0.world();
@@ -992,6 +1066,93 @@ mod tests {
         }
     }
 
+    /// Every container has three rows. A small one stands in the middle of the panel,
+    /// and a chest that opens after it looks as if nothing had happened.
+    #[test]
+    fn containers_arrange_their_own_slots() {
+        let (mut session, _, _) = Harness::with_catalog();
+        let world = session.0.world_mut();
+        let mut cells = world.query_filtered::<(&Slot, &ComputedNode, &UiGlobalTransform), With<RelativeCursorPosition>>();
+        let mut titles = world.query_filtered::<&Text, With<ChestTitle>>();
+        let mut rects = |session: &Harness, area: fn(u8) -> SlotRef, count| {
+            (0..count)
+                .map(|index| {
+                    let (_, node, at) = cells
+                        .iter(session.0.world())
+                        .find(|(slot, ..)| **slot == Slot::Cell(area(index)))
+                        .unwrap();
+                    Rect::from_center_size(at.translation, node.size())
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut first = None;
+        // Chests also open in place of a vessel, and the other way round.
+        for (code, columns, names) in [
+            ("base:chest", 9, ["箱子", "CHEST"]),
+            ("base:storage-vessel", 4, ["储物罐", "STORAGE VESSEL"]),
+            ("base:chest", 9, ["箱子", "CHEST"]),
+        ] {
+            session.player().chest = session.chest_view(code, 1);
+            for (language, name) in ["zh_cn", "en_us"].into_iter().zip(names) {
+                session.0.world_mut().resource_mut::<Settings>().language =
+                    language.into();
+                session.0.update();
+                let title = titles.single(session.0.world()).unwrap();
+                assert_eq!(title.0, name);
+            }
+            let slots = rects(&session, SlotRef::Chest, 27);
+            let (shown, hidden) = slots.split_at(3 * columns);
+            assert!(hidden.iter().all(|slot| slot.size() == Vec2::ZERO));
+            for (index, slot) in shown.iter().enumerate() {
+                assert_eq!(slot.size(), Vec2::splat(Slot::SIZE), "{index}");
+                let place = Vec2::new(
+                    (index % columns) as f32,
+                    (index / columns) as f32,
+                );
+                let step = slot.min - shown[0].min;
+                assert!(step.abs_diff_eq(place * Slot::PITCH, 0.1), "{index}");
+            }
+            let hotbar = rects(&session, SlotRef::Hotbar, 10);
+            let hand = rects(&session, |_| SlotRef::Offhand, 1)[0];
+            let middle = (hand.center().y - shown[columns].center().y).abs();
+            assert!(middle <= 1.);
+            if columns == 9 {
+                assert!((shown[0].min.x - hotbar[0].min.x).abs() < 0.1);
+                assert_eq!(*first.get_or_insert(slots.clone()), slots);
+            } else {
+                let center = |row: &[Rect]| {
+                    (row[0].min.x + row[row.len() - 1].max.x) * 0.5
+                };
+                let shift = center(&shown[..columns]) - center(&hotbar);
+                assert!(shift.abs() < 0.1, "{shift}");
+            }
+            // An open screen must not name or lay itself out again without a reason.
+            let world = session.0.world_mut();
+            // The first run of its own takes every resource for a new one.
+            for _ in 0..2 {
+                world.clear_trackers();
+                world
+                    .run_system_cached(InventoryScreen::show_chest)
+                    .unwrap();
+            }
+            let mut nodes = world.query::<Ref<'_, Node>>();
+            assert!(nodes.iter(world).all(|node| !node.is_changed()));
+            let mut texts =
+                world.query_filtered::<Ref<'_, Text>, With<ChestTitle>>();
+            assert!(!texts.single(world).unwrap().is_changed());
+        }
+        // Another language counts for the same container, even if chosen while it was shut.
+        let chest = session.player().chest.take();
+        session.0.update();
+        session.0.world_mut().resource_mut::<Settings>().language =
+            "zh_cn".into();
+        session.0.update();
+        session.0.update();
+        session.player().chest = chest;
+        session.0.update();
+        assert_eq!(titles.single(session.0.world()).unwrap().0, "箱子");
+    }
+
     /// Include measured headings and the entire panel border in the scale budget.
     #[test]
     fn creative_panel_fits_the_minimum_area() {
@@ -1031,8 +1192,6 @@ mod tests {
             .insert_resource(crate::i18n::Lang::bundled());
         session.focus();
         session.0.update();
-        let pos = voxelith_core::BlockPos(IVec3::ONE);
-        let slots = voxelith_core::ChestSlots::default();
         let display = |session: &mut Harness, section: Section| {
             let world = session.0.world_mut();
             world
@@ -1044,8 +1203,7 @@ mod tests {
                 .display
         };
         for close in [false, true] {
-            session.player().chest =
-                Some(voxelith_protocol::ChestView { pos, slots });
+            session.player().chest = session.chest_view("base:chest", 1);
             session.0.update();
             assert_eq!(
                 *session.0.world().resource::<InventoryScreen>(),

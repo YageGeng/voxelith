@@ -40,7 +40,8 @@ impl Interactions<'_, '_> {
         }
     }
 
-    /// Pick ripe bushes before inspecting the hand, then handle only fire pits and kilns.
+    /// Pick ripe bushes before inspecting the hand, then handle only fire pits, pots and
+    /// kilns.
     fn interact(
         &mut self,
         id: Entity,
@@ -87,6 +88,14 @@ impl Interactions<'_, '_> {
         let blocks = self.edits.terrain.fires.blocks;
         if blocks.pit_lit(block).is_some() {
             self.pit(id, pos, player, pose, slot);
+        } else if self
+            .edits
+            .content()
+            .blocks
+            .def(block)
+            .is_some_and(|def| def.soil.is_some())
+        {
+            self.edits.plant(id, pos, slot, player);
         } else {
             self.edits.tend_kiln(id, pos, slot, player);
         }

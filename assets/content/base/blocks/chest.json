@@ -1,6 +1,6 @@
 {
   "code": "chest",
-  "container": true,
+  "container": {"slots": 27},
   "hardness": 2.5,
   "tool": "axe",
   "tier": 0,

@@ -59,6 +59,23 @@ pub enum WaterUse {
     Needs,
 }
 
+/// What a block stores, in rows of a multiple of three slots.
+#[derive(Deserialize, Copy, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Container {
+    pub slots: u8,
+    /// Multiplies the speed at which the food inside spoils.
+    #[serde(default = "Container::default_spoilage")]
+    pub spoilage: f32,
+}
+
+impl Container {
+    /// Spoil food as fast as in a bag.
+    fn default_spoilage() -> f32 {
+        1.
+    }
+}
+
 /// Resolve artwork before publishing the face mask to mesh workers.
 #[derive(Clone, Debug)]
 pub struct BlockOverlay {
@@ -120,9 +137,18 @@ pub struct BlockDef {
     /// The only lower half that can support this upper half.
     #[builder(default)]
     pub lower: Option<BlockId>,
-    /// Store a chest of items and open it on a right click.
+    /// Store items and show them on a right click.
     #[builder(default)]
-    pub container: bool,
+    pub container: Option<Container>,
+    /// The height in pixels of the soil in which a plant may stand.
+    #[builder(default)]
+    pub soil: Option<u8>,
+    /// Whether this block closes over the plants in its cell, as snow and ice do.
+    #[builder(default)]
+    pub buries: bool,
+    /// Whether this plant can stand in a pot.
+    #[builder(default)]
+    pub potted: bool,
     /// The craft that gives this blank its shape, voxel by voxel.
     #[builder(default)]
     pub work: Option<Work>,
@@ -169,6 +195,9 @@ pub struct BlockDef {
 }
 
 impl BlockDef {
+    /// The item tag of plants for pots.
+    pub(super) const POTTED: &str = "potted";
+
     /// Snow can bury ground-attached ground cover and lower halves.
     pub fn buriable(&self) -> bool {
         // Bushes, mushrooms, lily pads and hanging plants stay exposed. Only an
@@ -374,7 +403,7 @@ impl BlockRegistry {
     ///
     /// Water takes only the blocks made for it. Snow and ice also cover the plants of
     /// the land, but a slab or a chest would be locked away in them. A kiln is there for
-    /// raw pottery.
+    /// raw pottery, and a pot for small plants.
     pub fn encloses(&self, cell: CellState) -> bool {
         let Some(inner) = cell.inner else {
             return true;
@@ -384,13 +413,17 @@ impl BlockRegistry {
                 if outer.kiln {
                     return inner.fires_into.is_some();
                 }
+                if outer.soil.is_some() {
+                    return inner.potted;
+                }
                 let fits = inner.water != WaterUse::Displaces;
                 if outer.fluid {
                     fits
                 } else {
-                    (fits || inner.buriable())
+                    outer.buries
+                        && (fits || inner.buriable())
                         && !inner.solid
-                        && !inner.container
+                        && inner.container.is_none()
                 }
             },
         )
@@ -412,6 +445,16 @@ impl BlockRegistry {
         }
     }
 
+    /// Put a plant into the soil of an empty pot.
+    pub fn planted(&self, pot: CellState, plant: BlockId) -> Option<CellState> {
+        self.def(pot.block)?.soil?;
+        let cell = CellState {
+            inner: Some(plant),
+            ..pot
+        };
+        (pot.inner.is_none() && self.encloses(cell)).then_some(cell)
+    }
+
     /// Name what a player aims at: the thing in the water, or else the block itself.
     pub fn target(&self, cell: CellState) -> BlockId {
         if self.is_fluid(cell.block) {
@@ -421,10 +464,11 @@ impl BlockRegistry {
         }
     }
 
-    /// Name the part of a cell that needs support: a kiln as a whole, or else whatever
-    /// stands inside snow, water and ice.
+    /// Name the part of a cell that needs support: a kiln or a pot as a whole, or else
+    /// whatever stands inside snow, water and ice.
     pub fn standing(&self, cell: CellState) -> BlockId {
-        if self.def(cell.block).is_some_and(|def| def.kiln) {
+        let holds = |def: &BlockDef| def.kiln || def.soil.is_some();
+        if self.def(cell.block).is_some_and(holds) {
             cell.block
         } else {
             cell.occupant()

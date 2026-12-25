@@ -140,7 +140,7 @@ impl Session {
                 &admission.environment,
                 &admission.registry.0,
             ) {
-                decay.age(pose.position, inventory.slots_mut().flatten());
+                decay.age(pose.position, 1., inventory.slots_mut().flatten());
             }
             let player = commands
                 .spawn((

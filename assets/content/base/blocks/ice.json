@@ -5,6 +5,7 @@
   "tier": 0,
   "drops": [],
   "solid": true,
+  "buries": true,
   "textures": {
     "all": "block/ice"
   }

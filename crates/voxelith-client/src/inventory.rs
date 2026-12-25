@@ -3,7 +3,7 @@ use crate::session::SessionResources;
 use bevy::{ecs::system::SystemParam, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockPos, ContainerMenu, Content, GameMode, HeldSlot, Inventory,
+    BlockPos, Container, ContainerMenu, Content, GameMode, HeldSlot, Inventory,
     InventoryAction, ItemStack, SlotRef,
 };
 use voxelith_protocol::{ChestView, InventoryRequest, InventorySnapshot};
@@ -96,10 +96,17 @@ impl ClientInventory {
             SlotRef::Backpack(i) => *backpack.get(usize::from(i))?,
             SlotRef::Craft(i) => *craft.get(usize::from(i))?,
             SlotRef::Chest(i) => {
-                *self.chest.as_ref()?.slots.0.get(usize::from(i))?
+                let count = usize::from(self.container(content)?.slots);
+                let offered = self.chest.as_ref()?.slots.0.get(..count)?;
+                *offered.get(usize::from(i))?
             },
             SlotRef::CraftOutput => self.inventory.craft_output(content),
         }
+    }
+
+    /// Look up what the block on the screen offers, by the same rules as the server.
+    pub(crate) fn container(&self, content: &Content) -> Option<Container> {
+        content.blocks.def(self.chest?.block)?.container
     }
 
     /// Name the chest on the screen, which every request carries.
@@ -126,10 +133,14 @@ impl ClientInventory {
 
     /// Run one action on the inventory and the open chest together.
     fn predict(&mut self, action: &InventoryAction, content: &Content) {
+        let container = self.container(content);
         // The server owns side effects, and its snapshot corrects local rejections.
         let _ = ContainerMenu {
             inventory: &mut self.inventory,
-            chest: self.chest.as_mut().map(|chest| &mut chest.slots),
+            chest: self
+                .chest
+                .as_mut()
+                .map(|chest| chest.slots.offered(container)),
             content,
         }
         .apply(action, self.mode);

@@ -418,16 +418,22 @@ fn blanks_need_dry_firm_ground() {
 #[test]
 fn placing_releases_what_the_cell_held() {
     let (mut h, pos) = Harness::workplace(1);
-    let shell = "base:seashell-conch";
+    let [shell, fern] = ["base:seashell-conch", "base:fern"];
     for (block, inner, held, item) in [
         ("base:loose-stones", None, "base:stone", Some("base:stone")),
         ("base:loose-stones", None, "base:planks", Some("base:stone")),
         ("base:loose-sticks", None, "base:stone", Some("base:stick")),
         (shell, None, "base:planks", Some(shell)),
-        // Things below snow come out too, but plants and the snow leave nothing.
+        // Things below snow come out too, but grass and the snow leave nothing.
         ("base:snow-layer-3", Some(shell), "base:stone", Some(shell)),
         ("base:snow-layer-3", Some(shell), "base:planks", Some(shell)),
-        ("base:snow-layer-3", Some("base:fern"), "base:planks", None),
+        ("base:snow-layer-3", Some(fern), "base:planks", Some(fern)),
+        (
+            "base:snow-layer-3",
+            Some("base:grass-tall"),
+            "base:planks",
+            None,
+        ),
         ("base:grass-short", None, "base:stone", None),
         // A slab keeps the water, but not what stood in it.
         (

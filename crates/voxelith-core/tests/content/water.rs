@@ -130,6 +130,11 @@ fn water_fields_are_checked() {
 #[test]
 fn cells_resolve_what_stands_in_water() {
     let dir = Fixtures::waters();
+    let basket = json!({
+        "solid": false, "water": "holds", "container": {"slots": 3},
+        "textures": {"all": "rock"}, "shape": {"boxes": [[0, 0, 0, 16, 8, 16]]}
+    });
+    Fixtures::write_block(&dir, "basket", basket);
     let content = Content::load(dir.path()).unwrap();
     let blocks = &content.blocks;
     for (block, inner, target, valid, boxes) in [
@@ -153,6 +158,9 @@ fn cells_resolve_what_stands_in_water() {
         ("test:snow", Some("test:andesite"), "test:snow", false, 2),
         // Snow and ice would lock a slab away.
         ("test:snow", Some("test:slab"), "test:snow", false, 2),
+        // A container fits by its shape, but nobody could open it in there.
+        ("test:water", Some("test:basket"), "test:basket", true, 0),
+        ("test:snow", Some("test:basket"), "test:snow", false, 1),
     ] {
         let cell = Fixtures::cell(&content, block, inner);
         assert_eq!(

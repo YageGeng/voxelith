@@ -1,8 +1,8 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockId, BlockPos, CellState, Content, GameMode, ItemDef, ItemId, ToolKind,
-    WorldBorder,
+    BlockId, BlockPos, CellState, Container, Content, GameMode, HeldSlot,
+    ItemDef, ItemId, ToolKind, WorldBorder,
 };
 use voxelith_protocol::{PlaceBlock, PlayerPose};
 
@@ -64,18 +64,17 @@ impl Edits<'_, '_> {
             .is_ok_and(|(_, state)| state.vitals.dead.is_some())
     }
 
-    /// Require a reachable chest, both to open it and to keep it open.
+    /// Require a reachable container, both to open it and to keep it open.
     pub(crate) fn container(
         &self,
         player: Entity,
         pos: BlockPos,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Container, &'static str> {
         let block = self.target(player, pos)?;
         self.content()
             .blocks
             .def(block)
-            .is_some_and(|def| def.container)
-            .then_some(())
+            .and_then(|def| def.container)
             .ok_or("not a container")
     }
 
@@ -100,12 +99,18 @@ impl Edits<'_, '_> {
 
     /// Mine a cell through the snow and ice rules, and close the gap with water.
     pub(crate) fn uncover(&mut self, pos: BlockPos) -> CellState {
-        // A kiln comes apart around its raw piece, which stays in the pit.
         if let Some(CellState { block, inner }) = self.terrain.cell(pos)
-            && let Some(raw) = inner
-            && self.content().blocks.def(block).is_some_and(|def| def.kiln)
+            && let Some(inner) = inner
+            && let Some(def) = self.content().blocks.def(block)
         {
-            return raw.into();
+            // A kiln comes apart around its raw piece, which stays in the pit.
+            if def.kiln {
+                return inner.into();
+            }
+            // A plant cannot stay without the soil of its pot.
+            if def.soil.is_some() {
+                return self.refill(pos).into();
+            }
         }
         let year = self.clock.time().date(&self.clock.calendar()).year;
         let chunk = self
@@ -244,14 +249,46 @@ impl Edits<'_, '_> {
                 .ok_or("empty placement hand")?;
             inventory.queue_snapshot();
             // Loose stones or shells come out instead of vanishing, also from below
-            // snow. A solid block leaves them no room, so they appear on top of it.
-            let solid = blocks.def(block).is_some_and(|def| def.solid);
-            let above = BlockPos(pos.0 + IVec3::Y * i32::from(solid));
+            // snow.
             let left = cell.vacated().into();
-            self.terrain.spill(pos, left, above, None, true);
+            self.terrain.displace(pos, cell, left, true);
         }
         self.apply(pos, cell);
         Ok(())
+    }
+
+    /// Put a plant from one hand into the pot that the caller has targeted.
+    pub(crate) fn plant(
+        &mut self,
+        player: Entity,
+        pos: BlockPos,
+        slot: HeldSlot,
+        inventory: &mut PlayerInventory,
+    ) {
+        let content = self.content();
+        let pot = self.terrain.cell(pos).expect("targeted pot");
+        let held = inventory.inventory.held(slot);
+        let held = held.filter(|stack| stack.count > 0);
+        let Some((def, cell)) = held.and_then(|stack| {
+            let def = content.items.def(stack.item)?;
+            Some((def, content.blocks.planted(pot, def.block?)?))
+        }) else {
+            tracing::debug!(
+                "{player} cannot plant into the pot at {pos:?}: it is taken or the hand holds nothing for it"
+            );
+            return;
+        };
+        if inventory.mode == GameMode::Survival {
+            if inventory.inventory.take_held(slot).is_none() {
+                tracing::debug!(
+                    "{player} cannot plant into the pot at {pos:?}: empty hand"
+                );
+                return;
+            }
+            inventory.queue_snapshot();
+        }
+        tracing::debug!("{player} planted {} at {pos:?}", def.code);
+        self.apply(pos, cell);
     }
 
     /// Reconcile placement predictions privately even when validation fails.

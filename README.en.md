@@ -28,8 +28,8 @@ Choose **Singleplayer** to create or open a world. To skip the menu, append `-- 
 | X | Swap the selected stack with the off-hand |
 | Left mouse button | Hold to mine. With a stone in your main hand, [strike a stone blank](#making-stone-tools). With clay, [mold a clay lump](#molding-pottery) |
 | Right mouse button | Interact or place a block. Hold to eat or to light a fire pit or a kiln with a bow drill |
-| Shift + right-click | Skip chests, stone blanks, and clay lumps and try the usual hand actions |
-| E | Toggle the inventory or close a chest |
+| Shift + right-click | Skip chests, storage vessels, stone blanks, and clay lumps and try the usual hand actions |
+| E | Toggle the inventory or close a chest or storage vessel |
 | Esc | Close the current screen, pause, or resume |
 | Q / Ctrl+Q | Drop one item or the whole selected stack while in the world |
 
@@ -47,7 +47,7 @@ The off-hand slot supports clicking, dragging, double-click collection, and scro
 
 With an empty cursor, Q or Ctrl+Q drops one item or the whole stack from the slot under the pointer. Over the crafting output, either key combination crafts and drops one batch. Food spoils in the off-hand as usual. The off-hand follows the world's death penalty, so its contents drop on death by default.
 
-Right-clicking a ripe blueberry bush, a chest, a stone blank, or a clay lump takes priority. Shift + right-click skips chests, blanks, and lumps. The main hand then tries fire pit and kiln actions, placement, and eating in that order. If none applies, the equipped off-hand gets the same choices. With an axe in your main hand you can place a torch from your off-hand. With planks selected, a failed placement still uses up that click. Only an empty main hand can take food from the rack.
+Right-clicking a ripe blueberry bush, a chest, a storage vessel, a stone blank, or a clay lump takes priority. Shift + right-click skips all of these except the bush. The main hand then tries fire pit and kiln actions, planting into a flowerpot, placement, and eating in that order. If none applies, the equipped off-hand gets the same choices. With an axe in your main hand you can place a torch from your off-hand. With planks selected, a failed placement still uses up that click. Only an empty main hand can take food from the rack.
 
 Hold right-click for 1.5 seconds to eat or 3 seconds to light a fueled fire pit with a bow drill. A lit torch lights a pit with a single click and is not used up. After a hotbar change, a main-hand action waits for the server to confirm the selection. The off-hand can start immediately. Releasing the initiating button while waiting cancels the request. The progress ring appears on the slot in use. Releasing that button or replacing the item interrupts the action. Other bindings for the same action cannot take over or cancel the hold. Switching hotbar slots interrupts a main-hand action but leaves an off-hand action running. Mining and dropping items with Q in the world use only the main hand. Mining wears down the main-hand tool. Ignition wears down the bow drill in the hand that used it.
 
@@ -94,7 +94,13 @@ Rain puts out a kiln under the open sky. It keeps the hours it has burned and go
 
 Take a kiln apart before the first fire to get all of its cover back. After that the cover is lost. The raw piece stays in the pit either way, ready for a new cover. Standing on a burning kiln hurts as much as standing in a fire pit.
 
-For now, a finished storage vessel or flowerpot is only for show.
+## Using storage vessels and flowerpots
+
+Right-click a storage vessel to open its 12 slots, which work like those of a chest. Food inside spoils at half the usual speed, and the tooltip shows the longer time. A chest holds more but does not keep food fresh.
+
+Pick dandelions, poppies, cornflowers, daisies, heather, orchids, and ferns by hand. Each gives itself back, ready to go into the ground again or into a pot. Flowers of two blocks and large ferns cannot be picked. Right-click an empty flowerpot with one of the seven plants in either hand to put it in. A pot holds a single plant, so dig the pot up to change it.
+
+You can dig up both by hand, and they fall when the block below them goes. Either way, everything inside comes out with them.
 
 ## Building in creative mode
 
@@ -167,6 +173,14 @@ A finished block takes its form from the pattern with `"shape": {"pattern": "flo
 ## Kilns in content packs
 
 [`kilns/pit.json`](assets/content/base/kilns/pit.json) tells how to cover a kiln and how long it burns. All packs together can have only one such file. `stages` lists the steps in order: `item` is the material, `count` the number that one click takes, at most a full stack, and `block` shows the result. The last step may name a `tag` in place of `item` and then takes every item with that tag. The earlier steps cannot take tools or food, because a kiln that is taken apart returns them as new ones. `lit` is the block that burns and `hours` the game time it takes. These blocks must all be different and have `"no_item": true`, and no item may name one of them in `places`. A raw piece names its finished block with `fires_into`, as in the [raw storage vessel](assets/content/base/blocks/storage-vessel-raw.json).
+
+## Containers and flowerpots in content packs
+
+`"container": {"slots": 12, "spoilage": 0.5}` turns a block into a container, like the [storage vessel](assets/content/base/blocks/storage-vessel.json). `slots` is a multiple of 3 up to 27. The screen always shows three rows below the name of the block. `spoilage` multiplies the speed at which food inside spoils. It is 1 by default, and 0 keeps food forever.
+
+`"soil": 6` makes a block a flowerpot with soil at that height in pixels, like the [flowerpot](assets/content/base/blocks/flowerpot.json). It takes every plant with the tag `potted`, such as the [fern](assets/content/base/blocks/fern.json). Such a plant must be a single block that grows on land, with a 3D model, an item, and no light of its own. In a pot, in the hand, and on the ground it shrinks to a small bunch.
+
+Snow layers and lake ice need `"buries": true` to close over plants, like the [lake ice](assets/content/base/blocks/lake-ice.json). Such a block cannot be a container. World generation refuses snow and lake ice without it.
 
 ## Flames and smoke in content packs
 

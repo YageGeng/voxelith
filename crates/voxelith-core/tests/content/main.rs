@@ -5,6 +5,8 @@ mod chunk;
 mod clay;
 // Exercise the colormap schema and sampling through the public registry.
 mod colormap;
+// Blocks that store items or hold a plant.
+mod containers;
 mod fire;
 mod items;
 mod kilns;

@@ -1,13 +1,15 @@
+use std::fs;
+
 use bevy::{math::DVec3, prelude::*};
 use voxelith_climate::{CalendarConfig, ClimateClock};
 use voxelith_core::{
-    BlockPos, DamageCause, FoodDef, GameMode, HeldSlot, InventoryAction,
-    ItemStack, LocalIndex, SlotRef, Vitals,
+    BlockPos, ChestSlots, DamageCause, FoodDef, GameMode, HeldSlot,
+    InventoryAction, ItemStack, LocalIndex, SlotRef, Vitals,
 };
 use voxelith_protocol::*;
 use voxelith_server::{DropSpawn, WorldClock, WorldSave};
 
-use super::harness::Harness;
+use super::harness::{Harness, TestWorld};
 
 impl Harness {
     /// Untargeted main-hand holds still use the selected hotbar stack.
@@ -346,9 +348,13 @@ fn offline_inventory_spoils_on_rejoin() {
         grid.rainfall[index],
         &voxelith_climate::Latitude::at(pos.0.z),
     );
+    // Both ends round on their own, as if the player had stayed online.
+    let end = welcome.time.whole_hours() as f64;
+    let rate = f64::from(FoodDef::rate(temperature));
+    let settled = |hour: f64| (hour * 60. * rate).round() as i32;
     assert_eq!(
         berry.spoil.unwrap() as i32 - 7,
-        (120. * FoodDef::rate(temperature)).round() as i32
+        settled(end) - settled(end - 2.)
     );
     assert_eq!(
         [inv.backpack[29], inv.craft[8], inv.cursor, inv.offhand],
@@ -465,4 +471,81 @@ fn cold_column_spoils_slower() {
     h.player(0).inventory.hotbar[0] = None;
     h.pump(50);
     assert_eq!(h.received::<InventorySnapshot>(0).len(), 2);
+}
+
+/// A vessel halves the pace of the weather, and leaving the place changes nothing.
+#[test]
+fn containers_set_the_pace_of_spoilage() {
+    // It freezes up there all year, so an hour outside counts for six minutes.
+    // The second pack also hurries the food in a chest, which water must not hide,
+    // and takes many hours for one minute in a vessel.
+    for (pack, [chest, vessel]) in
+        [(None, [6., 3.]), (Some([2.6, 0.02]), [15.6, 0.12])]
+    {
+        let save = TestWorld::with_private_content();
+        let codes = ["chest", "storage-vessel"];
+        for (code, factor) in codes.into_iter().zip(pack.into_iter().flatten())
+        {
+            let file = format!("base/blocks/{code}.json");
+            let file = save.0.content_root.join(file);
+            let mut block: serde_json::Value =
+                serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            block["container"]["spoilage"] = factor.into();
+            fs::write(file, block.to_string()).unwrap();
+        }
+        let mut h = Harness::enter(save, 1);
+        let start = h.server.world().resource::<WorldClock>().time();
+        let high = BlockPos(h.spawn.with_y(380.).floor().as_ivec3());
+        let sites = [
+            (h.holding("base:chest", None), chest),
+            (h.holding("base:water-fresh", Some("base:chest")), chest),
+            (h.holding("base:storage-vessel", None), vessel),
+        ];
+        let food = ItemStack::builder()
+            .item(h.item("base:blueberry"))
+            .count(2)
+            .spoil(Some(11))
+            .build();
+        for (x, (cell, _)) in (0..).zip(sites) {
+            let pos = BlockPos(high.0 + IVec3::X * 2 * x);
+            h.stamp(BlockPos(pos.0 - IVec3::Y), h.id("base:granite"));
+            h.stamp(pos, cell);
+            let mut slots = ChestSlots::default();
+            slots.0[7] = Some(food);
+            h.layer_mut(pos).chests.insert(pos.local(), slots);
+        }
+        let ages = |h: &Harness| {
+            [0, 1, 2].map(|x| {
+                let pos = BlockPos(high.0 + IVec3::X * 2 * x);
+                let slots = h.layer(pos).chests[&pos.local()];
+                slots.0[7].unwrap().spoil.unwrap()
+            })
+        };
+        // Fractions of a minute add up over any number of updates.
+        let first = start.total_hours.floor();
+        let after = |hours: f64| {
+            sites.map(|(_, minutes)| {
+                let [from, to] = [first, first + hours]
+                    .map(|hour| (hour * minutes).round() as i32);
+                11 + (to - from).unsigned_abs()
+            })
+        };
+        for hour in (1..=8).map(f64::from) {
+            h.layer_mut(high).dirty = false;
+            h.jump_to(first + hour);
+            assert_eq!(ages(&h), after(hour), "{pack:?} {hour}");
+            assert!(h.layer(high).dirty);
+        }
+        let left = h.server.world().resource::<WorldClock>().time();
+        h.clients.clear();
+        h.pump_until(
+            |h| {
+                h.save.chunk_path(high.chunk()).is_file()
+                    && h.save.player_path("Player0").is_file()
+            },
+            300,
+        );
+        let h = h.reopen_at(left.total_hours + 6.);
+        assert_eq!(ages(&h), after(14.), "{pack:?} offline");
+    }
 }

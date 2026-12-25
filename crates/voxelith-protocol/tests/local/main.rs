@@ -104,7 +104,10 @@ fn client_message_reaches_server() {
 /// Keep start and cancellation ordered and carry prediction metadata across channels.
 #[test]
 fn ordered_mining_and_inventory_metadata_round_trip() {
-    use voxelith_core::{BlockPos, HeldSlot, InventoryAction};
+    use voxelith_core::{
+        BlockId, BlockPos, ChestSlots, HeldSlot, InventoryAction, ItemId,
+        ItemStack,
+    };
     let (mut server, mut client, entity) = Harness::pair();
     let pos = BlockPos(IVec3::Y);
     let targets = [MiningTarget(Some(pos)), MiningTarget(None)];
@@ -187,19 +190,24 @@ fn ordered_mining_and_inventory_metadata_round_trip() {
             .message,
         request
     );
+    let mut slots = ChestSlots::default();
+    slots.0[4] = Some(ItemStack::builder().item(ItemId(42)).count(7).build());
+    let block = BlockId(300);
     let snapshot = InventorySnapshot::builder()
         .ack(request.seq)
         .inventory(default())
         .mode(default())
+        .chest(Some(ChestView { pos, block, slots }))
         .build();
-    // The acknowledgement directly precedes the inventory on the wire.
+    // The acknowledgement directly precedes the inventory on the wire. An open
+    // container names its place and its kind before the contents.
     assert_eq!(
         postcard::to_allocvec(&snapshot).unwrap(),
         postcard::to_allocvec(&(
             request.seq,
             &snapshot.inventory,
             snapshot.mode,
-            snapshot.chest,
+            Some((pos, block, slots)),
         ))
         .unwrap()
     );

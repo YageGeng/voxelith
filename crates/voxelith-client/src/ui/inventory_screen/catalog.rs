@@ -117,7 +117,7 @@ impl Catalog {
 mod tests {
     use super::*;
     use crate::tests::Harness;
-    use voxelith_core::{BlockPos, ChestSlots, InventoryAction, SlotRef};
+    use voxelith_core::{InventoryAction, SlotRef};
 
     /// Opening and closing each take one frame, including the icons on first display.
     #[test]
@@ -136,10 +136,7 @@ mod tests {
     #[test]
     fn creative_slots_follow_mode_in_an_open_chest() {
         let mut session = Harness::with_ui(Harness::stores());
-        session.player().chest = Some(voxelith_protocol::ChestView {
-            pos: BlockPos(IVec3::ONE),
-            slots: ChestSlots::default(),
-        });
+        session.player().chest = session.chest_view("base:chest", 1);
         for mode in [GameMode::Survival, GameMode::Creative, GameMode::Survival]
         {
             session.player().mode = mode;

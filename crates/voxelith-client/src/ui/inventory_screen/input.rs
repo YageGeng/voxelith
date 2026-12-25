@@ -359,7 +359,7 @@ mod tests {
         math::Affine2,
         window::WindowEvent,
     };
-    use voxelith_core::{ChestSlots, ContainerMenu, Inventory};
+    use voxelith_core::{ContainerMenu, Inventory};
     use voxelith_protocol::InventoryRequest;
 
     /// An outside click predicted against a full cursor may arrive after the cursor emptied.
@@ -833,19 +833,17 @@ mod tests {
     #[test]
     fn chest_switch_cancels_the_gesture() {
         let mut session = Harness::with_layout();
-        let view = |x| voxelith_protocol::ChestView {
-            pos: voxelith_core::BlockPos(IVec3::X * x),
-            slots: ChestSlots::default(),
-        };
+        let [first, second, third] =
+            [1, 2, 3].map(|x| session.chest_view("base:chest", x));
         session.player().inventory.cursor = session.stack("base:stone", 8);
-        session.player().chest = Some(view(1));
+        session.player().chest = first;
         // One frame opens the section, and the next one belongs to it.
         session.0.update();
         session.0.update();
         let at = |i| Harness::at(Slot::Cell(SlotRef::Chest(i)));
         session.press(MouseButton::Left, at(0));
         session.drag(at(1));
-        session.player().chest = Some(view(2));
+        session.player().chest = second;
         session.release(MouseButton::Left);
         assert!(session.actions().is_empty());
         session.press(MouseButton::Left, at(0));
@@ -855,7 +853,7 @@ mod tests {
             .world_mut()
             .resource_mut::<Messages<InventoryRequest>>();
         let request = requests.drain().next().unwrap();
-        assert_eq!(request.chest, Some(view(2).pos));
+        assert_eq!(request.chest, second.map(|view| view.pos));
         // An answer that shows a third chest must not predict that click into it.
         let snapshot = voxelith_protocol::InventorySnapshot::builder()
             .ack(0)
@@ -865,13 +863,55 @@ mod tests {
                     .build(),
             )
             .mode(GameMode::Survival)
-            .chest(Some(view(3)))
+            .chest(third)
             .build();
         session.0.world_mut().write_message(snapshot);
         session.0.update();
         let player = session.player();
-        assert_eq!(player.chest, Some(view(3)));
+        assert_eq!(player.chest, third);
         assert_eq!(player.inventory.cursor.unwrap().count, 8);
+    }
+
+    /// The slots behind the last one of a vessel neither show nor take anything.
+    #[test]
+    fn vessels_hide_their_other_slots() {
+        let mut session = Harness::with_layout();
+        let stone = session.stack("base:stone", 8);
+        let mut view = session.chest_view("base:storage-vessel", 1).unwrap();
+        view.slots.0[11] = stone;
+        view.slots.0[12] = stone;
+        session.player().chest = Some(view);
+        session.0.update();
+        session.0.update();
+        let content = session.0.world().resource::<crate::ClientContent>();
+        let content = content.0.clone();
+        let player = session.player();
+        assert_eq!(player.stack(SlotRef::Chest(11), &content), stone);
+        for index in [12, 26, 27] {
+            assert_eq!(player.stack(SlotRef::Chest(index), &content), None);
+        }
+        // The prediction refuses the request, like the server will.
+        let hidden = Slot::Cell(SlotRef::Chest(12));
+        session.player().inventory.cursor = stone;
+        session.press(MouseButton::Left, Harness::at(hidden));
+        session.release(MouseButton::Left);
+        let player = session.player();
+        assert_eq!(player.inventory.cursor, stone);
+        assert_eq!(player.chest, Some(view));
+        // Twelve full slots leave the rest in the backpack.
+        let full = session.stack("base:stone", 64);
+        let mut player = session.player();
+        player.inventory.cursor = None;
+        player.inventory.backpack[..13].fill(full);
+        let all = InventoryAction::QuickMoveAll {
+            slot: SlotRef::Backpack(0),
+            item: full.unwrap().item,
+        };
+        player.act(all, &content);
+        let slots = player.chest.unwrap().slots.0;
+        assert_eq!(slots[..12], [full; 12]);
+        assert_eq!(slots[12], stone);
+        assert!(slots[13..].iter().all(Option::is_none));
     }
 
     /// Send X through the real event stream, including an earlier selection in the same frame.
@@ -928,10 +968,7 @@ mod tests {
         session.tap(KeyCode::KeyX);
         assert_eq!(session.player().inventory, crafted);
         session.actions();
-        let mut chest = voxelith_protocol::ChestView {
-            pos: voxelith_core::BlockPos(IVec3::ONE),
-            slots: ChestSlots::default(),
-        };
+        let mut chest = session.chest_view("base:chest", 1).unwrap();
         chest.slots.0[26] = stone;
         session.player().chest = Some(chest);
         session.0.update();
@@ -992,10 +1029,7 @@ mod tests {
         for chest in [false, true] {
             let mut session = Harness::with_layout();
             if chest {
-                session.player().chest = Some(voxelith_protocol::ChestView {
-                    pos: voxelith_core::BlockPos(IVec3::ONE),
-                    slots: ChestSlots::default(),
-                });
+                session.player().chest = session.chest_view("base:chest", 1);
                 session.0.update();
             }
             let stone = session.stack("base:stone", 8);

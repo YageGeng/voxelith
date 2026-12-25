@@ -5,6 +5,7 @@
   "tier": 0,
   "drops": [],
   "solid": true,
+  "buries": true,
   "replaceable": true,
   "shape": {
     "boxes": [[0, 0, 0, 16, 10, 16]]

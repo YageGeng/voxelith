@@ -68,6 +68,15 @@ impl EnvironmentBlocks {
                 )));
             }
         }
+        // Everybody else would refuse the plants that the season buries in them.
+        for id in layers.snow_layers.into_iter().chain([layers.lake_ice]) {
+            if let Some(def) = registry.def(id).filter(|def| !def.buries) {
+                return Err(ContentError::InvalidRegistry(format!(
+                    "worldgen block {} does not declare \"buries\"",
+                    def.code
+                )));
+            }
+        }
         let roles = registry
             .iter()
             .map(|(id, def)| {
@@ -587,6 +596,18 @@ mod tests {
             assert_eq!(blocks.lake_cell(winter, false), Some(open));
         }
         assert_eq!(blocks.lake_cell(leaves.into(), true), None);
+        // A season must not hide plants where nobody else expects any.
+        for swap in [
+            |layers: &mut crate::BlockLayers, id| layers.lake_ice = id,
+            |layers: &mut crate::BlockLayers, id| layers.snow_layers[7] = id,
+        ] {
+            let mut config = Bundled::load().config;
+            swap(&mut config.layers, leaves);
+            let generator =
+                Generator::new(42, WorldBorder::DEFAULT_RADIUS, config);
+            let error = EnvironmentBlocks::new(&generator, &registry).err();
+            assert!(error.unwrap().to_string().contains("buries"));
+        }
         // Only a supported plant or its lower half can share a snow cell.
         for (code, eligible) in [
             ("base:grass-tall", true),

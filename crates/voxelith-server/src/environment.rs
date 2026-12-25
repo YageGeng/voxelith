@@ -610,6 +610,7 @@ mod tests {
             // Hourly commits now use the same resources as live edits.
             .add_message::<bevy_replicon::prelude::ToClients<TerrainEvent>>()
             .add_message::<crate::DropSpawn>()
+            .init_resource::<crate::terrain::LostContainers>()
             .insert_resource(chunks)
             .insert_resource(env)
             .insert_resource(

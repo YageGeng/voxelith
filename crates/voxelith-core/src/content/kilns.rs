@@ -125,6 +125,9 @@ impl KilnLoader<'_> {
         let placed = |(_, item): (_, &ItemDef)| item.placed() == Some(id);
         let reason = if self.items.iter().any(placed) {
             "an item can place this block"
+        } else if def.soil.is_some() {
+            // It would hold a plant and a raw piece in the same place.
+            "a kiln cannot have soil"
         } else if def.kiln {
             "another stage already shows this block"
         } else {

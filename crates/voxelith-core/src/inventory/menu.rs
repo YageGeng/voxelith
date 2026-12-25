@@ -1,14 +1,15 @@
 //! Slot rules of the inventory and chest screens, shared by prediction and validation.
 use super::{
-    ChestSlots, ClickButton, HeldSlot, Inventory, InventoryAction, ItemStack,
-    Slot, SlotRef,
+    ClickButton, HeldSlot, Inventory, InventoryAction, ItemStack, Slot, SlotRef,
 };
 use crate::{Content, GameMode, ItemId};
 
 /// The containers behind one open screen. A chest stays `None` in the plain inventory.
+///
+/// The chest lends only the slots that its block offers.
 pub struct ContainerMenu<'a> {
     pub inventory: &'a mut Inventory,
-    pub chest: Option<&'a mut ChestSlots>,
+    pub chest: Option<&'a mut [Slot]>,
     pub content: &'a Content,
 }
 
@@ -109,7 +110,9 @@ impl ContainerMenu<'_> {
             SlotRef::Hotbar(_) => (SlotRef::Hotbar, hotbar.len()),
             SlotRef::Backpack(_) => (SlotRef::Backpack, backpack.len()),
             SlotRef::Craft(_) => (SlotRef::Craft, craft.len()),
-            SlotRef::Chest(_) => (SlotRef::Chest, ChestSlots::LEN),
+            SlotRef::Chest(_) => {
+                (SlotRef::Chest, self.chest.as_deref().map_or(0, <[_]>::len))
+            },
             SlotRef::Offhand => (|_| SlotRef::Offhand, 1),
             SlotRef::CraftOutput => (|_| SlotRef::CraftOutput, 1),
         };
@@ -132,7 +135,7 @@ impl ContainerMenu<'_> {
             SlotRef::Chest(i) => self
                 .chest
                 .as_deref_mut()
-                .and_then(|chest| chest.0.get_mut(usize::from(i))),
+                .and_then(|chest| chest.get_mut(usize::from(i))),
             SlotRef::Craft(_) | SlotRef::CraftOutput => None,
         }
         .ok_or("invalid inventory slot")
@@ -146,7 +149,7 @@ impl ContainerMenu<'_> {
             (
                 SlotRef::Hotbar(_) | SlotRef::Backpack(_) | SlotRef::Offhand,
                 Some(chest),
-            ) => [&mut chest.0, &mut []],
+            ) => [chest, &mut []],
             (SlotRef::Hotbar(_), None) => [&mut inventory.backpack, &mut []],
             (SlotRef::Backpack(_), None) => [&mut inventory.hotbar, &mut []],
             (SlotRef::Craft(_), _) | (SlotRef::Offhand, None) => {
@@ -216,8 +219,8 @@ impl ContainerMenu<'_> {
         let inventory = &*self.inventory;
         let upper = self
             .chest
-            .as_ref()
-            .map_or(inventory.craft.len(), |chest| chest.0.len());
+            .as_deref()
+            .map_or(inventory.craft.len(), <[_]>::len);
         // Both screens expose one additional writable off-hand cell.
         if slots.len()
             > upper + inventory.backpack.len() + inventory.hotbar.len() + 1
@@ -258,7 +261,7 @@ impl ContainerMenu<'_> {
         let limit = self.limit(held.item)?;
         let inventory = &mut *self.inventory;
         let upper: &mut [Slot] = match self.chest.as_deref_mut() {
-            Some(chest) => &mut chest.0,
+            Some(chest) => chest,
             None => &mut inventory.craft,
         };
         for full in [false, true] {

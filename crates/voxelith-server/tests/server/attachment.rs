@@ -164,11 +164,12 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     use voxelith_core::{Blank, CHUNK_LAYERS, ChestSlots, FireState, Pattern};
 
     // The bundled chest is independent, but a pack can require a floor for it.
-    // It can also keep a raw piece from yielding anything.
+    // It can also keep a raw piece or a pot from yielding anything.
     let save = TestWorld::with_private_content();
     for (name, key, value) in [
         ("chest", "support", json!("below")),
         ("flowerpot-raw", "drops", json!([])),
+        ("flowerpot", "drops", json!([])),
     ] {
         let file = format!("base/blocks/{name}.json");
         let file = save.0.content_root.join(file);
@@ -187,6 +188,9 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     let grass = LocalIndex::new(6, 0, 1);
     // A kiln has no drops of its own, but holds a piece under its materials.
     let kiln = LocalIndex::new(7, 0, 1);
+    // A pot keeps its flower, but a wild one goes although players can pick it.
+    let [pot, wild] = [8, 9].map(|x| LocalIndex::new(x, 0, 1));
+    let planted = h.holding("base:flowerpot", Some("base:flower-poppy"));
     let covered = h.holding("base:kiln-grass", Some("base:flowerpot-raw"));
     let work = Blank {
         output: h.item("base:stone-axe-head"),
@@ -221,6 +225,8 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     saved.blanks.insert(blank, work);
     saved.set_edited(shell, shell_id);
     saved.set_edited(kiln, covered);
+    saved.set_edited(pot, planted);
+    saved.set_edited(wild, h.id("base:flower-poppy"));
     saved.saved_time = CalendarConfig::default().new_world().total_hours;
     h.save.write_chunk(layer, &saved, &h.content);
     h.admit();
@@ -238,6 +244,8 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     assert_eq!(loaded.blanks.get(&blank), Some(&work));
     assert_eq!(loaded.get(shell), shell_id);
     assert_eq!(loaded.cell(kiln), covered);
+    assert_eq!(loaded.cell(pot), planted);
+    assert_eq!(loaded.get(wild), BlockId::AIR);
     assert!(h.drops().is_empty());
 
     // A slab still lacks a full top. The live edit must now spill the rack exactly once.

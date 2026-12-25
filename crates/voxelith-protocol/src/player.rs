@@ -6,8 +6,8 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Aabb, BlockPos, BlockShape, ChestSlots, GameMode, HeldSlot, Inventory,
-    InventoryAction, ItemId, Ray, Vitals,
+    Aabb, BlockId, BlockPos, BlockShape, ChestSlots, GameMode, HeldSlot,
+    Inventory, InventoryAction, ItemId, Ray, Vitals,
 };
 
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +222,8 @@ pub struct InventorySnapshot {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChestView {
     pub pos: BlockPos,
+    /// Its definition tells how many of the slots exist, and what to call them.
+    pub block: BlockId,
     pub slots: ChestSlots,
 }
 

@@ -2,7 +2,7 @@
 use super::*;
 // Save compatibility and chest persistence live with the chunk fixtures.
 use voxelith_core::{
-    BlockPos, ChestSlots, ContainerMenu, HeldSlot, SplitMix64,
+    BlockPos, ChestSlots, Container, ContainerMenu, HeldSlot, SplitMix64,
 };
 
 impl Pack {
@@ -15,7 +15,7 @@ impl Pack {
     ) -> Result<Vec<ItemStack>, &'static str> {
         ContainerMenu {
             inventory,
-            chest: Some(chest),
+            chest: Some(&mut chest.0),
             content: &self.0,
         }
         .apply(&action, Survival)
@@ -32,7 +32,7 @@ fn offhand_accepts_container_actions() {
         let mut chest = ChestSlots::default();
         let mut menu = ContainerMenu {
             inventory: &mut inv,
-            chest: open.then_some(&mut chest),
+            chest: open.then_some(&mut chest.0[..]),
             content: &pack.0,
         };
         let click = |button| Click {
@@ -108,7 +108,7 @@ fn offhand_transfers_follow_the_open_screen() {
         let mut chest = ChestSlots::default();
         let mut menu = ContainerMenu {
             inventory: &mut inv,
-            chest: open.then_some(&mut chest),
+            chest: open.then_some(&mut chest.0[..]),
             content: &pack.0,
         };
         for (steps, count) in [(3, 4), (-1, 5)] {
@@ -126,7 +126,7 @@ fn offhand_transfers_follow_the_open_screen() {
         assert_eq!(menu.inventory.offhand, None);
         let destination = if open { Chest(0) } else { Backpack(0) };
         if let Some(chest) = &menu.chest {
-            assert_eq!(chest.0[0], stone(7));
+            assert_eq!(chest[0], stone(7));
             assert_eq!(menu.inventory.backpack[0], None);
         } else {
             assert_eq!(menu.inventory.backpack[0], stone(7));
@@ -155,7 +155,7 @@ fn offhand_transfers_follow_the_open_screen() {
             (None, stone(7))
         );
         if let Some(chest) = &menu.chest {
-            assert_eq!(chest.0[0], stone(3));
+            assert_eq!(chest[0], stone(3));
         } else {
             assert_eq!(menu.inventory.backpack[0], stone(4));
         }
@@ -284,7 +284,7 @@ fn spread_limit_counts_the_offhand() {
         chest.0[9..].fill(Some(pack.stack("stick", 1)));
         let mut menu = ContainerMenu {
             inventory: &mut inv,
-            chest: open.then_some(&mut chest),
+            chest: open.then_some(&mut chest.0[..]),
             content: &pack.0,
         };
         let mut cells = vec![Offhand];
@@ -507,6 +507,149 @@ fn chest_screen_bounds_every_request() {
     ] {
         pack.act(&mut inv, &mut chest, action).expect_err("outside");
         assert_eq!((&inv, &chest), (&before.0, &before.1));
+    }
+}
+
+/// No action reaches the slots behind the last one that a container offers.
+#[test]
+fn small_containers_hide_their_other_slots() {
+    let pack = Pack::load();
+    let stone = |count| Some(pack.stack("stone", count));
+    let item = pack.stack("stone", 1).item;
+    let jar = Container {
+        slots: 12,
+        spoilage: 0.5,
+    };
+    // Partial stacks and gaps behind the edge would attract and give items.
+    let mut hidden = ChestSlots::default();
+    hidden.0[12] = stone(5);
+    hidden.0[26] = stone(64);
+    let act = |inv: &mut Inventory, chest: &mut ChestSlots, action| {
+        ContainerMenu {
+            inventory: inv,
+            chest: Some(chest.offered(Some(jar))),
+            content: &pack.0,
+        }
+        .apply(&action, Survival)
+    };
+    let shift = |slot| Click {
+        slot,
+        button: Left,
+        shift: true,
+    };
+    // Every way to name a slot fails there, whatever the hands hold.
+    for index in [12, 13, 26, 27, u8::MAX] {
+        let slot = Chest(index);
+        for cursor in [None, stone(9)] {
+            let mut inv = Inventory::builder().cursor(cursor).build();
+            inv.hotbar[0] = stone(3);
+            inv.offhand = stone(2);
+            let before = inv.clone();
+            let mut chest = hidden;
+            for action in [
+                Click {
+                    slot,
+                    button: Left,
+                    shift: false,
+                },
+                Click {
+                    slot,
+                    button: Right,
+                    shift: false,
+                },
+                shift(slot),
+                QuickMoveAll { slot, item },
+                Drip(slot),
+                Scroll { slot, steps: 1 },
+                Scroll { slot, steps: -1 },
+                Throw { slot, all: false },
+                Throw { slot, all: true },
+                Swap {
+                    slot,
+                    with: HeldSlot::Hotbar(0),
+                },
+                Swap {
+                    slot,
+                    with: HeldSlot::Offhand,
+                },
+            ] {
+                act(&mut inv, &mut chest, action.clone())
+                    .expect_err(&format!("{action:?}"));
+                assert_eq!((&inv, chest), (&before, hidden), "{action:?}");
+            }
+            // These two look at the slot only with something in hand.
+            for action in [Gather(slot), Spread(vec![Chest(0), slot])] {
+                let refused = act(&mut inv, &mut chest, action.clone());
+                assert_eq!(refused.is_err(), cursor.is_some(), "{action:?}");
+                assert_eq!((&inv, chest), (&before, hidden), "{action:?}");
+            }
+        }
+    }
+    // Transfers stop at the edge even with items left over.
+    let mut inv = Inventory::builder().offhand(stone(8)).build();
+    inv.backpack[..13].fill(stone(64));
+    let mut chest = hidden;
+    let all = |slot| QuickMoveAll { slot, item };
+    act(&mut inv, &mut chest, all(Backpack(0))).unwrap();
+    assert_eq!(chest.0[..12], [stone(64); 12]);
+    assert_eq!(chest.0[12..], hidden.0[12..]);
+    assert_eq!((inv.backpack[11], inv.backpack[12]), (None, stone(64)));
+    for action in [
+        shift(Backpack(12)),
+        shift(Offhand),
+        Scroll {
+            slot: Offhand,
+            steps: 3,
+        },
+    ] {
+        act(&mut inv, &mut chest, action).unwrap();
+        assert_eq!(chest.0[12..], hidden.0[12..]);
+    }
+    assert_eq!((inv.offhand, inv.backpack[12]), (stone(8), stone(64)));
+    // Both the wheel and a double click take only what the screen shows.
+    let mut inv = Inventory::builder().offhand(stone(1)).build();
+    let mut chest = hidden;
+    chest.0[11] = stone(2);
+    let pull = Scroll {
+        slot: Offhand,
+        steps: -9,
+    };
+    act(&mut inv, &mut chest, pull).unwrap();
+    assert_eq!((inv.offhand, chest), (stone(3), hidden));
+    chest.0[11] = stone(2);
+    inv.cursor = stone(1);
+    act(&mut inv, &mut chest, Collect).unwrap();
+    assert_eq!((inv.cursor, inv.offhand), (stone(6), None));
+    assert_eq!(chest, hidden);
+    chest.0[0] = stone(4);
+    chest.0[11] = stone(2);
+    act(&mut inv, &mut chest, all(Chest(0))).unwrap();
+    assert_eq!((inv.hotbar[0], chest), (stone(6), hidden));
+    // A drag may cover the whole screen, but not one cell more.
+    let mut cells = vec![Offhand];
+    cells.extend((0..10).map(Hotbar));
+    cells.extend((0..30).map(Backpack));
+    cells.extend((0..12).map(Chest));
+    act(&mut inv, &mut chest, Spread(cells.clone())).unwrap();
+    cells.push(Offhand);
+    act(&mut inv, &mut chest, Spread(cells)).expect_err("one cell too many");
+}
+
+/// A block lends its own number of slots, and nothing without a container.
+#[test]
+fn containers_lend_their_slots() {
+    let pack = Pack::load();
+    let mut chest = ChestSlots::default();
+    let container = |code: &str| {
+        let blocks = &pack.0.blocks;
+        blocks.def(blocks.id(code).unwrap()).unwrap().container
+    };
+    for (code, count) in [
+        ("base:chest", 27),
+        ("base:storage-vessel", 12),
+        ("base:granite", 0),
+    ] {
+        assert_eq!(chest.offered(container(code)).len(), count, "{code}");
     }
 }
 

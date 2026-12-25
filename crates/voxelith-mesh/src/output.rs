@@ -138,7 +138,9 @@ impl ChunkMeshes {
         meshes
     }
 
-    /// Build one block at the origin under open sky, with no occluding neighbours.
+    /// Build the item of a block at the origin under open sky, without neighbours.
+    ///
+    /// Only plants for pots look different from the block, as a bunch for one hand.
     pub fn of_block(
         id: BlockId,
         blocks: &[Option<MeshBlock>],
@@ -153,6 +155,7 @@ impl ChunkMeshes {
             .build();
         let origin = BlockPos(Default::default());
         let mut mesher = input.mesher(origin, [false; 6]);
+        mesher.item = true;
         // Skip the chunk scan and visit just the first cell.
         let first = Volume::index([0; 3]);
         *mesher.volume.ids.get_mut(first).expect("padded origin") = id;
@@ -304,6 +307,64 @@ mod tests {
         let shades = [[70, 70, 93, 93], [100, 100, 0, 0]].concat();
         let light = shades.into_iter().map(|shade| [60, 0, shade, 0]);
         assert!(stalks.light.iter().copied().eq(light));
+    }
+
+    /// The hand holds a smaller bunch of what grows wild, but every other plant as it is.
+    #[test]
+    fn only_plants_for_pots_are_gathered() {
+        let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+            .unwrap()
+            .blocks;
+        let tile = UvRect {
+            min: [0.; 2],
+            max: [1.; 2],
+        };
+        let tints = ColumnTints::default();
+        let mut blocks: Vec<_> = registry
+            .iter()
+            .map(|(_, def)| Some(MeshBlock::new(def, |_, _| tile)))
+            .collect();
+        blocks[0] = None;
+        let mut counts = [0; 2];
+        for (id, def) in registry.iter() {
+            if !def.shape.is_plant() || def.models.is_empty() {
+                continue;
+            }
+            let model = ChunkMeshes::of_block(id, &blocks, &tints);
+            let mut center = ChunkStorage::Uniform(BlockId::AIR);
+            center.set(LocalIndex::new(0, 0, 0), id);
+            let mut chunks = [None; MeshInput::SLOTS];
+            chunks[MeshInput::CENTER] = Some(&center);
+            let wild = MeshInput::builder()
+                .chunks(chunks)
+                .light([None; MeshInput::SLOTS])
+                .blocks(&blocks)
+                .tints(&tints)
+                .build()
+                .mesh_at(ChunkPos(Default::default()));
+            counts[usize::from(def.potted)] += 1;
+            if !def.potted {
+                assert_eq!(model, wild, "{}", def.code);
+                continue;
+            }
+            let [held, wild] = [&model, &wild].map(|mesh| {
+                let foliage = &mesh[RenderLayer::Foliage];
+                foliage.positions.as_chunks::<4>().0
+            });
+            assert_eq!(held.len(), wild.len());
+            for (held, wild) in held.iter().zip(wild) {
+                let [held, wild] = [held, wild].map(|quad| {
+                    let [a, b, _, d] = quad.map(Vec3::from);
+                    [b - a, d - a]
+                });
+                for (held, wild) in held.into_iter().zip(wild) {
+                    let gap = held - wild * 0.6;
+                    assert!(gap.length() < 1e-4, "{}: {gap}", def.code);
+                }
+            }
+        }
+        assert_eq!(counts[1], 7);
+        assert!(counts[0] > 20, "{counts:?}");
     }
 
     /// Compare every vertex, UV and light sample with a loaded, air-padded origin.

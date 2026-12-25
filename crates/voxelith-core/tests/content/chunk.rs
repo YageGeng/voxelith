@@ -15,7 +15,7 @@ impl Fixtures {
     fn chest_and_plants(root: &Path) -> (Content, Chunk) {
         std::fs::write(
             root.join("test/blocks/chest.json"),
-            r#"{"code":"chest","solid":true,"container":true,"textures":{"all":"rock"}}"#,
+            r#"{"code":"chest","solid":true,"container":{"slots":27},"textures":{"all":"rock"}}"#,
         )
         .expect("write chest fixture");
         let content = Content::load(root).expect("chest and plant pack");
@@ -136,7 +136,7 @@ fn buried_plants_and_chest_round_trip() {
 fn chest_roundtrip_and_replacement() {
     let content = Fixtures::bundled();
     let id = content.blocks.id("base:chest").unwrap();
-    assert!(content.blocks.def(id).unwrap().container);
+    assert!(content.blocks.def(id).unwrap().container.is_some());
     let mut chunk = Chunk::uniform(id);
     let mut slots = ChestSlots::default();
     for (slot, code, count) in

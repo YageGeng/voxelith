@@ -1,9 +1,9 @@
 //! What hangs from the pointer over an open container: the carried stack and a label.
 use bevy::{prelude::*, ui::RelativeCursorPosition};
-use voxelith_core::{FoodDef, ItemStack, Work};
+use voxelith_core::{FoodDef, ItemStack, SlotRef, Work};
 
 use crate::{
-    LocalWeather,
+    ClientInventory, LocalWeather,
     i18n::ItemNames,
     ui::{Displayed, Freshness, Slot, UiFont},
 };
@@ -18,19 +18,26 @@ pub(super) struct Tooltip;
 
 impl Tooltip {
     /// Describe a stack with whatever a player cannot see in its icon.
+    ///
+    /// The place of the stack multiplies the speed of its decay by `spoilage`.
     fn label(
         stack: &ItemStack,
+        spoilage: f32,
         weather: &LocalWeather,
         ItemNames { content, locale }: &ItemNames<'_>,
     ) -> Option<String> {
         let def = content.0.items.def(stack.item)?;
         let mut label = locale.item(def).to_owned();
-        if let Some(food) = def.food.zip(stack.spoil) {
-            let status = Freshness::from(food);
-            // Estimate game hours at the current temperature, without forecasting weather.
-            let rate = weather
+        // Estimate game hours at the current temperature, without forecasting weather.
+        let rate = spoilage
+            * weather
                 .0
                 .map_or(1., |local| FoodDef::rate(local.temperature));
+        // Food that never spoils has no hours left to show.
+        if let Some(food) = def.food.zip(stack.spoil)
+            && rate > 0.
+        {
+            let status = Freshness::from(food);
             let hours = format!("{:.1}", status.remaining / rate);
             let line = if status.fresh {
                 "food.fresh"
@@ -54,9 +61,9 @@ impl Tooltip {
     /// Position the carried stack and the hovered item name at the pointer.
     pub(super) fn follow(
         (window, scale): (Single<'_, '_, &Window>, Res<'_, UiScale>),
-        weather: Res<'_, LocalWeather>,
+        (weather, player): (Res<'_, LocalWeather>, Res<'_, ClientInventory>),
         names: ItemNames<'_>,
-        slots: Query<'_, '_, (&Displayed, &RelativeCursorPosition)>,
+        slots: Query<'_, '_, (&Slot, &Displayed, &RelativeCursorPosition)>,
         mut floating: Single<'_, '_, &mut Node, With<FloatingStack>>,
         tooltip: Single<'_, '_, (&mut Text, &mut Visibility), With<Self>>,
     ) {
@@ -81,9 +88,17 @@ impl Tooltip {
         // Reuse the rendered stack so hovering an output never matches the recipe twice.
         let label = slots
             .iter()
-            .find(|(_, pos)| pos.cursor_over())
-            .and_then(|(shown, _)| shown.0.as_ref())
-            .and_then(|stack| Self::label(stack, &weather, &names));
+            .find(|(_, _, pos)| pos.cursor_over())
+            .and_then(|(slot, shown, _)| {
+                let container = match slot {
+                    Slot::Cell(SlotRef::Chest(_)) => {
+                        player.container(&names.content.0)
+                    },
+                    _ => None,
+                };
+                let spoilage = container.map_or(1., |c| c.spoilage);
+                Self::label(shown.0.as_ref()?, spoilage, &weather, &names)
+            });
         let (mut text, mut visibility) = tooltip.into_inner();
         visibility.set_if_neq(if label.is_some() {
             Visibility::Inherited
@@ -197,6 +212,44 @@ mod tests {
             assert_eq!(text.is_changed(), changed);
             assert!(text.0.contains(hours));
         }
+    }
+
+    /// Food keeps twice as long in a vessel, and the same stack elsewhere does not.
+    #[test]
+    fn food_tooltip_follows_the_container() {
+        let mut session = Harness::with_inventory();
+        let berries = session.stack("base:blueberry", 1);
+        session.player().inventory.hotbar[0] = berries;
+        let world = session.0.world_mut();
+        let mut slots = world.query::<(&Slot, &mut RelativeCursorPosition)>();
+        let mut tooltip = world.query_filtered::<&Text, With<Tooltip>>();
+        for (code, slot, hours) in [
+            ("base:storage-vessel", SlotRef::Chest(0), "240.0"),
+            ("base:storage-vessel", SlotRef::Hotbar(0), "120.0"),
+            ("base:chest", SlotRef::Chest(0), "120.0"),
+            ("base:chest", SlotRef::Hotbar(0), "120.0"),
+        ] {
+            let mut view = session.chest_view(code, 1).unwrap();
+            view.slots.0[0] = berries;
+            session.player().chest = Some(view);
+            for (source, mut at) in slots.iter_mut(session.0.world_mut()) {
+                at.cursor_over = *source == Slot::Cell(slot);
+            }
+            session.0.update();
+            session.0.update();
+            assert_eq!(
+                tooltip.single(session.0.world()).unwrap().0,
+                format!("蓝莓\n新鲜  剩余 {hours} 游戏小时"),
+                "{code}"
+            );
+        }
+        // A pack can stop the decay, and then no number of hours is right.
+        let label = move |weather: Res<'_, LocalWeather>,
+                          names: ItemNames<'_>| {
+            Tooltip::label(&berries.unwrap(), 0., &weather, &names)
+        };
+        let label = session.0.world_mut().run_system_once(label).unwrap();
+        assert_eq!(label.unwrap(), "蓝莓");
     }
 
     /// A language change between two hovers of the same item must not reuse the old label.

@@ -43,7 +43,7 @@ impl Harness {
     }
 
     /// Inspect live entities including the server-only clock.
-    fn ground_items(&mut self) -> Vec<(DVec3, ItemStack, f32)> {
+    pub(super) fn ground_items(&mut self) -> Vec<(DVec3, ItemStack, f32)> {
         let world = self.server.world_mut();
         world
             .query::<(&ItemPosition, &DroppedItem, &ItemBody)>()

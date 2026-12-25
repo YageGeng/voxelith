@@ -166,7 +166,6 @@ mod tests {
     };
     use std::fs;
     use voxelith_core::{BlockId, BlockPos, DamageCause, Vitals};
-    use voxelith_protocol::ChestView;
 
     impl Harness {
         /// Start a real two-handed session before its first presentation tick.
@@ -405,15 +404,12 @@ mod tests {
             InventoryScreen::Backpack
         );
         assert_eq!(session.held_light(), expected);
-        let chest = ChestView {
-            pos: BlockPos(IVec3::ONE),
-            slots: default(),
-        };
+        let chest = session.chest_view("base:chest", 1);
         session
             .0
             .world_mut()
             .resource_mut::<ClientInventory>()
-            .chest = Some(chest);
+            .chest = chest;
         for view in [Perspective::Back, Perspective::Front, Perspective::First]
         {
             session.0.insert_resource(view).update();

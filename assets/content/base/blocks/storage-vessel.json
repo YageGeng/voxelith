@@ -2,6 +2,7 @@
   "code": "storage-vessel",
   "hardness": 1.0,
   "support": "below",
+  "container": {"slots": 12, "spoilage": 0.5},
   "solid": true,
   "shape": {"pattern": "storage-vessel"},
   "textures": {

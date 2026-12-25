@@ -156,7 +156,8 @@ impl<'a> SavedInner<'a> {
             .map(|(index, slot)| Some((index, *codes.get(usize::from(slot))?)))
             .collect::<Option<BTreeMap<_, _>>>()
             .ok_or_else(|| CodecError::Corrupt("unknown inner block".into()))?;
-        // A new pack can keep a code but change what snow, water and kilns may hold.
+        // A new pack can keep a code but change what snow, water, kilns and pots may
+        // hold.
         let saved_count = inner.len();
         inner.retain(|&index, &mut id| {
             let block = chunk.get(index);
@@ -178,7 +179,7 @@ impl<'a> SavedInner<'a> {
         let lost = saved_count - inner.len();
         if lost > 0 {
             tracing::warn!(
-                "{lost} blocks of a saved chunk no longer fit into the snow, water or kiln around them"
+                "{lost} blocks of a saved chunk no longer fit into the snow, water, kiln or pot around them"
             );
         }
         chunk.cells.inner = Arc::new(inner);

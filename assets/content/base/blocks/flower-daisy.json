@@ -1,8 +1,7 @@
 {
   "code": "flower-daisy",
   "hardness": 0.0,
-  "drops": [],
-  "no_item": true,
+  "tags": ["potted"],
   "solid": false,
   "replaceable": true,
   "support": "below",

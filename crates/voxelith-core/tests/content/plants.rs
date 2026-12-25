@@ -37,7 +37,7 @@ impl Fixtures {
         }
         Self::change(&dir, "blocks/plant-lower", "upper", "plant-upper");
         let snow = json!({
-            "solid": true, "textures": {"all": "rock"},
+            "solid": true, "buries": true, "textures": {"all": "rock"},
             "shape": {"boxes": [[0, 0, 0, 16, 2, 16]]}
         });
         Self::write_block(&dir, "snow", snow);

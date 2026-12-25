@@ -15,6 +15,9 @@ pub(super) struct ChunkMesher<'a> {
     pub(super) volume: Volume<'a>,
     /// Sides, in Face::ALL order, whose boundary faces no camera can see.
     unseen: [bool; 6],
+    /// The only cell shows an item instead of a block in the world.
+    #[builder(default)]
+    pub(super) item: bool,
     #[builder(default)]
     pub(super) meshes: ChunkMeshes,
     pub(super) origin: BlockPos,
@@ -40,7 +43,7 @@ impl<'a> ChunkMesher<'a> {
         };
         // Plants have no boundary faces, fluid surface or texture rotation.
         if block.shape.is_plant() {
-            self.plant(index, pos, id, block, 0.);
+            self.plant(index, pos, id, block, None);
         } else if block.is_leaves() {
             self.leaves(index, pos, block);
         } else {
@@ -150,15 +153,9 @@ impl<'a> ChunkMesher<'a> {
             else {
                 continue;
             };
-            // Water shows everything inside. Snow and ice hide the foot of a
-            // plant, so only their height matters.
-            let clear = outer.layer == RenderLayer::Fluid;
             if block.shape.is_plant() {
-                let tops = outer.shape.boxes().iter().map(|part| part.max[1]);
-                let cover = if clear { None } else { tops.max() };
-                let cover = f32::from(cover.unwrap_or_default()) / 16.;
-                self.plant(index, pos, id, block, cover);
-            } else if clear {
+                self.plant(index, pos, id, block, Some(outer));
+            } else if outer.layer == RenderLayer::Fluid {
                 self.solid(index, pos, id, block);
             }
         }

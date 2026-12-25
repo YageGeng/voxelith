@@ -31,7 +31,7 @@ impl Fixtures {
 
     const GRASS: Option<&'static str> = Some("base:soil-medium-grass");
 
-    /// All biome plants lack items. Green ones share the climate colours of a block.
+    /// Few biome plants have items. Green ones share the climate colours of a block.
     pub(super) const BIOME_PLANTS: [(&'static str, Option<&'static str>); 32] = [
         ("base:shrub-dwarf", Self::GRASS),
         ("base:cottongrass", Self::GRASS),
@@ -101,9 +101,9 @@ impl Fixtures {
     fn check_plant(reg: &BlockRegistry, code: &str, tinted: Option<&str>) {
         let id = |name: &str| reg.id(name).expect(name);
         let plant = reg.def(id(code)).expect("registered plant");
-        // Only a tool cuts something useful out of a plant.
+        // Only a tool cuts something useful out of a plant that no pot can hold.
         let cut = plant.drops.iter().all(|drop| drop.tool.is_some());
-        assert!(plant.no_item && cut, "{code}");
+        assert_eq!(plant.no_item && cut, !plant.potted, "{code}");
         let tint = tinted.map(|other| BlockTint {
             colormap: reg
                 .def(id(other))

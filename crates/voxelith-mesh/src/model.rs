@@ -35,17 +35,23 @@ struct MeshCard {
 impl MeshModel {
     /// Move every card of a block from its own texture into the atlas.
     ///
-    /// The shape of the block tells plants, leaves and decoration apart.
+    /// The shape of the block tells plants, leaves and decoration apart. Only a plant
+    /// for pots also comes as a narrow `bunch`.
     pub(super) fn new(
         model: &BlockModel,
         def: &BlockDef,
         tile: impl Fn(&Path) -> UvRect,
+        bunch: bool,
     ) -> Self {
-        let cards: Box<[_]> = model
+        let cards = model
             .0
             .iter()
-            .map(|card| MeshCard::new(card, tile(&card.texture)))
-            .collect();
+            .map(|card| MeshCard::new(card, tile(&card.texture)));
+        let cards: Box<[_]> = if bunch {
+            cards.map(|card| card.bunched()).collect()
+        } else {
+            cards.collect()
+        };
         let area = |step| -> f32 {
             cards.iter().step_by(step).map(MeshCard::area).sum()
         };
@@ -85,6 +91,14 @@ impl MeshModel {
 }
 
 impl MeshCard {
+    // Wild flowers root up to 5.2 pixels from the middle of their block, or 9.6 from
+    // it in the world, but the soil of a pot ends after 4. In a hand they would also
+    // fill a good part of the view.
+    /// What remains of the distance between a stem and the middle of its bunch.
+    const GATHER: f32 = 0.2;
+    /// What remains of the size of a card in a bunch.
+    const SHRINK: f32 = 0.6;
+
     /// Cut the card's part out of its texture in the atlas.
     fn new(card: &ModelCard, sheet: UvRect) -> Self {
         Self::builder()
@@ -99,6 +113,24 @@ impl MeshCard {
     fn area(&self) -> f32 {
         let [a, b, _, d] = self.corners;
         (b - a).cross(d - a).length()
+    }
+
+    /// Pull the card towards the middle of its block and shrink it about its foot.
+    ///
+    /// Blossoms are cards of their own above the ground and sink with their stems.
+    fn bunched(self) -> Self {
+        let [a, b, ..] = self.corners;
+        let root = (a + b) * 0.5;
+        let middle = Vec3::new(0.5, 0., 0.5);
+        let foot = middle
+            + (root - middle)
+                * Vec3::new(Self::GATHER, Self::SHRINK, Self::GATHER);
+        Self {
+            corners: self
+                .corners
+                .map(|corner| foot + (corner - root) * Self::SHRINK),
+            ..self
+        }
     }
 
     /// Stretch the card about its middle by factors for its width and its height.
@@ -178,7 +210,10 @@ impl ChunkMesher<'_> {
                 .is_some_and(|inner| inner.get(&pos.local()) == Some(&id))
     }
 
-    /// Show one model of a plant above `cover`, the height of the snow or ice around it.
+    /// Show one model of a plant, which may stand inside an `outer` block.
+    ///
+    /// In a pot it is a bunch of fixed size in the middle, on top of the soil. An item
+    /// shows the same bunch.
     #[expect(
         clippy::cast_sign_loss,
         reason = "the sway is clamped to three bits"
@@ -189,10 +224,23 @@ impl ChunkMesher<'_> {
         pos: BlockPos,
         id: BlockId,
         plant: &MeshBlock,
-        cover: f32,
+        outer: Option<&MeshBlock>,
     ) {
+        let soil = outer.and_then(|outer| outer.soil);
+        // Water shows everything inside, and a pot what stands on its soil. Snow and ice
+        // hide the foot of a plant, so only their height matters.
+        let cover = outer
+            .filter(|outer| {
+                outer.layer != RenderLayer::Fluid && outer.soil.is_none()
+            })
+            .and_then(|outer| {
+                outer.shape.boxes().iter().map(|part| part.max[1]).max()
+            });
+        let cover = f32::from(cover.unwrap_or_default()) / 16.;
+        let bunch = (soil.is_some() || self.item) && !plant.bunches.is_empty();
+        let models = if bunch { &plant.bunches } else { &plant.models };
         // The lower half shows a tall plant as a whole.
-        let Some(model) = plant.models.first() else {
+        let Some(model) = models.first() else {
             return;
         };
         self.meshes[RenderLayer::Foliage].varies = true;
@@ -203,7 +251,11 @@ impl ChunkMesher<'_> {
         let world = BlockPos(self.origin.0 + pos.0);
         let variation = Variation::new(plant, world);
         // Links of a chain must keep their length to meet each other.
-        let scale = if plant.links { 1. } else { variation.scale() };
+        let scale = if plant.links || soil.is_some() {
+            1.
+        } else {
+            variation.scale()
+        };
         // On land the next link is an ordinary block, even in the chunk above.
         let next = self.volume.ids.get(index + Volume::PLANE);
         let tip = !plant.tips.is_empty()
@@ -219,7 +271,7 @@ impl ChunkMesher<'_> {
             })
             .count() as f32;
         let Some(model) = variation
-            .model(if tip { &plant.tips } else { &plant.models })
+            .model(if tip { &plant.tips } else { models })
             .filter(|model| model.height * scale > cover)
         else {
             return;
@@ -227,9 +279,14 @@ impl ChunkMesher<'_> {
         let lift = plant
             .shape
             .fluid_offset(|| self.is_fluid(index - Volume::PLANE));
-        let foot = pos.0.as_vec3()
-            + plant.shape.offset(world).as_vec3()
-            + Vec3::new(0.5, lift, 0.5);
+        let offset = if soil.is_some() {
+            Vec3::ZERO
+        } else {
+            plant.shape.offset(world).as_vec3()
+        };
+        let ground = f32::from(soil.unwrap_or_default()) / 16.;
+        let foot =
+            pos.0.as_vec3() + offset + Vec3::new(0.5, lift + ground, 0.5);
         let heading = variation.heading();
         // The upper half of a tall plant stands in the light of the cell above.
         let [below, above] = [index, index + Volume::PLANE]
@@ -246,7 +303,7 @@ impl ChunkMesher<'_> {
                 };
                 Corner {
                     position: foot + Vec3::new(turned.x, local.y, turned.y),
-                    light: if local.y < 1. { below } else { above },
+                    light: if ground + local.y < 1. { below } else { above },
                     sway,
                 }
             });
@@ -420,6 +477,7 @@ impl ChunkMesher<'_> {
 mod tests {
     use std::{collections::BTreeMap, path::Path};
 
+    use glam::Vec3Swizzles;
     use voxelith_core::{
         BlockId, BlockRegistry, CELL_COUNT, CHUNK_SIZE, COLUMN_CELLS, ChunkPos,
         ChunkStorage, Content, LocalIndex, TintSample,
@@ -440,6 +498,9 @@ mod tests {
         around: BlockId,
         #[builder(default)]
         distant: bool,
+        /// Replaces the height of the soil in every pot.
+        #[builder(default)]
+        soil: Option<u8>,
     }
 
     impl Plot {
@@ -478,8 +539,10 @@ mod tests {
                 .registry
                 .iter()
                 .map(|(id, def)| {
-                    (id != BlockId::AIR)
-                        .then(|| MeshBlock::new(def, |_, _| tile))
+                    let mut block = MeshBlock::new(def, |_, _| tile);
+                    block.soil =
+                        block.soil.map(|soil| self.soil.unwrap_or(soil));
+                    (id != BlockId::AIR).then_some(block)
                 })
                 .collect();
             let around = ChunkStorage::Uniform(self.around);
@@ -604,6 +667,8 @@ mod tests {
             ("snow-layer-2", "lichen", false),
             ("snow-layer-8", "grass-short", false),
             ("snow-layer-8", "reed-lower", true),
+            // Only a pot or a hand gathers a flower.
+            ("snow-layer-2", "flower-poppy", true),
         ] {
             let covered = Plot::new(&[(8, 7, snow)]).cards(&[(8, 7, plant)]);
             let exposed = Plot::new(&[(8, 7, plant)]).cards(&[]);
@@ -629,6 +694,91 @@ mod tests {
                 assert_eq!(full, empty, "{stage}");
             }
         }
+    }
+
+    /// A plant in a pot is a narrow bunch, rooted in the soil and not hidden by the rim.
+    #[test]
+    fn potted_plants_stand_on_their_soil() {
+        const PLANTS: [&str; 7] = [
+            "fern",
+            "flower-cornflower",
+            "flower-daisy",
+            "flower-dandelion",
+            "flower-heather",
+            "flower-orchid",
+            "flower-poppy",
+        ];
+        for (x, code) in (0..32).zip(PLANTS.into_iter().cycle()) {
+            let plot = Plot::new(&[(x, 7, "flowerpot")]);
+            let def = plot.registry.def(plot.id(code)).unwrap();
+            let quads: Vec<_> = plot.cards(&[(x, 7, code)]).quads().collect();
+            let soil = Vec3::new(f32::from(x) + 0.5, 7.375, 9.5);
+            // Only a turn about the middle of the pot separates it from one gathered model.
+            let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+            let shown = def.models.iter().any(|model| {
+                model.0.len() == quads.len()
+                    && model.0.iter().zip(&quads).all(|(card, placed)| {
+                        let [a, b, _, d] = card.corners;
+                        let [p, q, _, s] = *placed;
+                        let wild = (a + b) * 0.5 - Vec3::new(0.5, 0., 0.5);
+                        let root = (p + q) * 0.5 - soil;
+                        near(root.xz().length(), 0.2 * wild.xz().length())
+                            && near(root.y, 0.6 * wild.y)
+                            && near((q - p).length(), 0.6 * (b - a).length())
+                            && near((s - p).length(), 0.6 * (d - a).length())
+                    })
+            });
+            assert!(shown, "{code} at {x}");
+            // A block on top of the pot never cuts it.
+            assert!(quads.iter().flatten().all(|corner| corner.y < 8.));
+            let roots = quads.iter().map(|[a, b, ..]| (a + b) * 0.5 - soil);
+            // Blossoms float above their stems, and everything else grows from the soil.
+            let stems: Vec<_> = roots.filter(|root| root.y < 0.1).collect();
+            assert!(stems.len() > 4, "{code}");
+            for root in stems {
+                assert!(root.y.abs() < 1e-3, "{code}: {root}");
+                assert!(root.xz().length() <= 4. / 16., "{code}: {root}");
+            }
+            // The pot looks the same with and without it.
+            let empty = plot.mesh(&Plot::SKY, &[]);
+            let full = plot.mesh(&Plot::SKY, &[(x, 7, code)]);
+            assert_eq!(full[RenderLayer::Opaque], empty[RenderLayer::Opaque]);
+            assert_eq!(empty[RenderLayer::Foliage].face_count(), 0);
+        }
+    }
+
+    /// Snow hides what is lower, but a pot is open however low its plant is.
+    #[test]
+    fn pots_never_hide_a_low_plant() {
+        for (outer, visible) in [("flowerpot", true), ("snow-layer-3", false)] {
+            let plot = Plot::new(&[(8, 7, outer)]);
+            let lichen = plot.cards(&[(8, 7, "lichen")]);
+            assert_eq!(lichen.face_count() > 0, visible, "{outer}");
+        }
+    }
+
+    /// Flowers that reach out of their cell do so into the light of the one above.
+    #[test]
+    fn potted_plants_light_what_sticks_out() {
+        // Only the layer of the pot itself is dark.
+        let mut levels = Box::new([ChunkLight::MAX; CELL_COUNT]);
+        for (index, level) in (0..).zip(levels.iter_mut()) {
+            if LocalIndex(index).xyz().1 == 7 {
+                *level = 0;
+            }
+        }
+        let light = ChunkLight::Dense(levels);
+        let mut plot = Plot::new(&[(8, 7, "flowerpot")]);
+        // No shipped plant is that tall in the shipped pot.
+        plot.soil = Some(12);
+        let mesh = plot.mesh(&light, &[(8, 7, "flower-poppy")]);
+        let foliage = &mesh[RenderLayer::Foliage];
+        let mut bright = 0;
+        for (corner, light) in foliage.positions.iter().zip(&foliage.light) {
+            assert_eq!(light[0] > 0, corner[1] >= 8., "{corner:?}");
+            bright += usize::from(light[0] > 0);
+        }
+        assert!((1..foliage.positions.len()).contains(&bright));
     }
 
     /// A pad sinks to the surface of water and lies flat on ice.

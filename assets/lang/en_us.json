@@ -70,7 +70,6 @@
   "inventory.offhand": "Off-hand",
   "inventory.backpack": "BACKPACK",
   "inventory.hotbar": "HOTBAR",
-  "inventory.chest": "CHEST",
   "food.fresh": "Fresh, {hours} game hours left",
   "food.spoiling": "Spoiling, {hours} game hours left",
   "pit.fuel": "Fuel {hours} h",

@@ -93,8 +93,10 @@ impl Mining {
             }
             commands.entity(id).remove::<Self>();
             let blocks = &edits.content().blocks;
-            if blocks.def(mining.block).is_some_and(|def| def.container) {
-                tracing::debug!("{id} broke the chest at {:?}", mining.pos);
+            if let Some(def) = blocks.def(mining.block)
+                && def.container.is_some()
+            {
+                tracing::debug!("{id} broke {} at {:?}", def.code, mining.pos);
             }
             let held = mining.tool.def(&edits.content().items);
             let tool = held.and_then(|item| item.tool).map(|tool| tool.kind);

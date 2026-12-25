@@ -1,4 +1,6 @@
 //! Temperature scales elapsed game minutes before they enter a food stack.
+use std::ops::Range;
+
 use super::ItemStack;
 use crate::{Content, FoodDef};
 
@@ -17,6 +19,22 @@ impl FoodDef {
         };
         let fraction = (temperature_c.clamp(low, high) - low) / (high - low);
         start + (end - start) * fraction
+    }
+
+    /// Count the fresh-equivalent minutes between two world hours at one temperature.
+    ///
+    /// Each end rounds on its own, so the parts of a longer interval add up to it
+    /// exactly, whether they were settled online by the hour or at once after a pause.
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "float-to-u32 casts saturate negative time at zero"
+    )]
+    pub fn minutes(hours: Range<i64>, temperature_c: f32, factor: f32) -> u32 {
+        let rate = f64::from(Self::rate(temperature_c)) * f64::from(factor);
+        let [start, end] = [hours.start, hours.end]
+            .map(|hour| (hour as f64 * 60. * rate).round());
+        // The difference stays in floating point until the cast saturates.
+        (end - start) as u32
     }
 
     /// Return the fraction of satiety left after the initial fresh period.
@@ -48,21 +66,14 @@ impl ItemStack {
     /// Add temperature-adjusted minutes and replace expired food without changing the count.
     ///
     /// Returns false for anything that no longer changes.
-    #[expect(
-        clippy::cast_sign_loss,
-        reason = "float-to-u32 casts saturate negative time at zero"
-    )]
-    pub fn age(&mut self, minutes: f32, content: &Content) -> bool {
+    pub fn age(&mut self, minutes: u32, content: &Content) -> bool {
         let Some(food) = content.items.def(self.item).and_then(|def| def.food)
         else {
             return false;
         };
         let before = *self;
-        // Round once per update. Both the cast and addition saturate on long offline gaps.
-        let elapsed = self
-            .spoil
-            .unwrap_or_default()
-            .saturating_add(minutes.round() as u32);
+        // The addition saturates on long offline gaps.
+        let elapsed = self.spoil.unwrap_or_default().saturating_add(minutes);
         if food.expired(elapsed) {
             *self = Self::builder()
                 .item(food.rots_into)
