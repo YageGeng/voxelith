@@ -1,13 +1,13 @@
 //! Sample one-shot strokes and sustained hand actions for the avatar.
 use bevy::{ecs::system::SystemParam, prelude::*};
-use voxelith_core::{InventoryAction, UseAction};
+use voxelith_core::{InventoryAction, UseAction, Work};
 use voxelith_protocol::{
-    HoldUse, Interact, InventoryRequest, Knap, KnapAction, PlaceBlock,
+    Craft, CraftAction, HoldUse, Interact, InventoryRequest, PlaceBlock,
 };
 
 use super::{MiningProgress, UseProgress};
 use crate::{
-    ClientInventory,
+    ClientContent, ClientInventory,
     avatar::{HandInput, Side},
 };
 
@@ -21,7 +21,8 @@ pub(crate) struct HandActions<'w, 's> {
     interacted: MessageReader<'w, 's, Interact>,
     holds: MessageReader<'w, 's, HoldUse>,
     inventory: MessageReader<'w, 's, InventoryRequest>,
-    knaps: MessageReader<'w, 's, Knap>,
+    crafts: MessageReader<'w, 's, Craft>,
+    content: Res<'w, ClientContent>,
 }
 
 /// Each hand keeps its own one-shot clock on the session's avatar.
@@ -62,9 +63,13 @@ impl HandActions<'_, '_> {
         {
             swing.start(slot.into());
         }
-        // One stroke for each strike, so a steady hold swings without a pause.
-        for step in self.knaps.read() {
-            if matches!(step.action, KnapAction::Strike(..)) {
+        // One stroke for each strike, so a steady hold swings without a pause. Dabs of clay
+        // follow each other faster than that, so the arm ends its stroke before the next.
+        let dabs = self.player.inventory.can_work(&self.content.0, Work::Clay);
+        for step in self.crafts.read() {
+            if matches!(step.action, CraftAction::Shape(..))
+                && !(dabs && Side::Right.select(swing.0) > 0.)
+            {
                 swing.start(Side::Right);
             }
         }
@@ -231,16 +236,45 @@ mod tests {
         let mut swing = Swing::default();
         let pos = BlockPos(IVec3::new(12, 4, 5));
         for (action, expected) in [
-            (KnapAction::Choose(ItemId(1)), [0., 0.]),
-            (KnapAction::Strike(3, 3), [0.5, 0.]),
+            (CraftAction::Choose(ItemId(1)), [0., 0.]),
+            (CraftAction::Shape(3, 3), [0.5, 0.]),
             // The next strike of a hold starts over without a pause.
-            (KnapAction::Strike(4, 3), [0.5, 0.]),
+            (CraftAction::Shape(4, 3), [0.5, 0.]),
         ] {
-            world.write_message(Knap { pos, action });
+            world.write_message(Craft { pos, action });
             let mut actions = state.get_mut(world).unwrap();
             actions.sample(&mut swing, 0.15);
             let hands = actions.sample(&mut swing, 0.15);
             assert_eq!(hands.map(|h| h.swing), expected, "{action:?}");
+        }
+    }
+
+    /// Dabs come faster than the arm moves, so they must not hold it at the start of a stroke.
+    #[test]
+    fn dabs_let_the_arm_finish() {
+        let mut session = Harness::click_scene();
+        let world = session.0.world_mut();
+        let mut state = SystemState::<HandActions<'_, '_>>::new(world);
+        let pos = BlockPos(IVec3::new(14, 4, 5));
+        for (code, expected) in [
+            ("base:clay", [0., 0.4, 0.8, 0., 0.4]),
+            // A click with a stone counts at once.
+            ("base:stone", [0.; 5]),
+        ] {
+            let mut swing = Swing::default();
+            for expected in expected {
+                let content = &world.resource::<ClientContent>().0;
+                let item = content.items.id(code).unwrap();
+                let stack = ItemStack::fresh(item, 1, content);
+                world.resource_mut::<ClientInventory>().inventory.hotbar[0] =
+                    stack;
+                let action = CraftAction::Shape(7, 7);
+                world.write_message(Craft { pos, action });
+                let mut actions = state.get_mut(world).unwrap();
+                let [right, left] = actions.sample(&mut swing, 0.12);
+                assert!((right.swing - expected).abs() < 1e-5, "{code}");
+                assert_eq!(left.swing, 0.);
+            }
         }
     }
 

@@ -89,6 +89,15 @@ impl Edits<'_, '_> {
         self.terrain.commit(&mut self.environment, pos, cell);
     }
 
+    /// Take away what a player mined. Only survival players get anything out of it.
+    pub(crate) fn mine(&mut self, pos: BlockPos, mode: GameMode) {
+        let left = self.uncover(pos);
+        if mode == GameMode::Survival {
+            self.terrain.spill(pos, left, pos, true);
+        }
+        self.terrain.commit(&mut self.environment, pos, left);
+    }
+
     /// Mine a cell through the snow and ice rules, and close the gap with water.
     fn uncover(&mut self, pos: BlockPos) -> CellState {
         let year = self.clock.time().date(&self.clock.calendar()).year;
@@ -195,6 +204,10 @@ impl Edits<'_, '_> {
         let cell = blocks
             .placed(old, block)
             .ok_or("block does not suit the water in this cell")?;
+        // A second copy would pay out the first one, which keeps all of its state.
+        if cell == old {
+            return Err("the same block is already there");
+        }
         if self.terrain.is_attached(pos, block) != Some(true) {
             return Err("attachment requires valid support");
         }
@@ -217,12 +230,9 @@ impl Edits<'_, '_> {
             inventory.queue_snapshot();
             // Loose stones or shells come out instead of vanishing, also from below
             // snow. A solid block leaves them no room, so they appear on top of it.
-            let content = &self.terrain.registry.0;
-            let solid = content.blocks.def(block).is_some_and(|def| def.solid);
+            let solid = blocks.def(block).is_some_and(|def| def.solid);
             let above = BlockPos(pos.0 + IVec3::Y * i32::from(solid));
-            for id in old.blocks() {
-                self.terrain.drops.spill(above, id, content, true);
-            }
+            self.terrain.spill(pos, cell.vacated().into(), above, true);
         }
         self.apply(pos, Some(cell));
         Ok(())

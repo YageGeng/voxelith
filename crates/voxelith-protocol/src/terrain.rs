@@ -150,7 +150,7 @@ pub struct BlockChanged {
     pub cell: CellState,
 }
 
-/// A blank got its shape or lost some voxels.
+/// Somebody chose the shape of a blank, or worked on it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlankChanged {
     pub pos: BlockPos,

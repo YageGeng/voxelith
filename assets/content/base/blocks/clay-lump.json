@@ -1,0 +1,17 @@
+{
+  "code": "clay-lump",
+  "work": "clay",
+  "no_item": true,
+  "solid": false,
+  "support": "below",
+  "hardness": 0.5,
+  "drops": [{"item": "clay", "count": [1, 1], "chance": 1.0}],
+  "shape": {"boxes": [
+    [4, 0, 5, 12, 2, 11],
+    [5, 0, 4, 11, 2, 5],
+    [5, 0, 11, 11, 2, 12],
+    [5, 2, 5, 11, 3, 11],
+    [6, 3, 6, 9, 4, 9]
+  ]},
+  "textures": {"all": "block/clay_raw"}
+}

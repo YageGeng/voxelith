@@ -1,4 +1,6 @@
 pub mod aabb;
+// Share the voxels of a blank between the rules, saves and its mesh.
+pub mod blank;
 pub mod block;
 pub mod chunk;
 // Expose pack loading to both ends of a session.
@@ -8,14 +10,13 @@ pub mod coords;
 pub mod fire;
 // Keep predicted actions and authoritative checks on the same implementation.
 pub mod inventory;
-// Share the voxels of a blank between the rules, saves and its mesh.
-pub mod knapping;
 pub mod raycast;
 pub mod shape;
 // Keep survival rules independent of the server's simulation clock.
 pub mod vitals;
 
 pub use aabb::Aabb;
+pub use blank::{Blank, Pattern, VoxelFace, VoxelLayer, Work};
 pub use block::{BlockId, Face};
 // Share cell state and saved drops without coupling core storage to Bevy.
 pub use chunk::{
@@ -43,7 +44,6 @@ pub use inventory::{
     InventoryAction, ItemStack, MiningTool, SavedInventory, SavedStack,
     SlotRef, UseAction,
 };
-pub use knapping::{Blank, Pattern, VoxelLayer};
 // Export the bounded ray alongside its hit so callers can reuse a query.
 pub use raycast::{Ray, RayHit};
 // Share the same cell geometry with physics and rendering.

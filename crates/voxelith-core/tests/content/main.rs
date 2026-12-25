@@ -2,6 +2,7 @@
 mod base;
 // Exercise the save codec with the same plant registry as the shape tests.
 mod chunk;
+mod clay;
 // Exercise the colormap schema and sampling through the public registry.
 mod colormap;
 mod fire;

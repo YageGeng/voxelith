@@ -26,9 +26,9 @@ Choose **Singleplayer** to create or open a world. To skip the menu, append `-- 
 | F5 | Cycle through first person, third person from behind, and third person from the front |
 | 1–9, 0 / mouse wheel | Select a hotbar slot (0 selects the tenth) or cycle through the hotbar |
 | X | Swap the selected stack with the off-hand |
-| Left mouse button | Hold to mine. With a stone in your main hand, [strike a stone blank](#making-stone-tools) |
+| Left mouse button | Hold to mine. With a stone in your main hand, [strike a stone blank](#making-stone-tools). With clay, [mold a clay lump](#molding-pottery) |
 | Right mouse button | Interact or place a block. Hold to eat or ignite a fire pit |
-| Shift + right-click | Skip chests and stone blanks and try the usual hand actions |
+| Shift + right-click | Skip chests, stone blanks, and clay lumps and try the usual hand actions |
 | E | Toggle the inventory or close a chest |
 | Esc | Close the current screen, pause, or resume |
 | Q / Ctrl+Q | Drop one item or the whole selected stack while in the world |
@@ -47,7 +47,7 @@ The off-hand slot supports clicking, dragging, double-click collection, and scro
 
 With an empty cursor, Q or Ctrl+Q drops one item or the whole stack from the slot under the pointer. Over the crafting output, either key combination crafts and drops one batch. Food spoils in the off-hand as usual. The off-hand follows the world's death penalty, so its contents drop on death by default.
 
-Right-clicking a ripe blueberry bush, a chest, or a stone blank takes priority. Shift + right-click skips chests and blanks. The main hand then tries fire pit actions, placement, and eating in that order. If none applies, the equipped off-hand gets the same choices. With an axe in your main hand you can place a torch from your off-hand. With planks selected, a failed placement still uses up that click. Only an empty main hand can take food from the rack.
+Right-clicking a ripe blueberry bush, a chest, a stone blank, or a clay lump takes priority. Shift + right-click skips chests, blanks, and lumps. The main hand then tries fire pit actions, placement, and eating in that order. If none applies, the equipped off-hand gets the same choices. With an axe in your main hand you can place a torch from your off-hand. With planks selected, a failed placement still uses up that click. Only an empty main hand can take food from the rack.
 
 Hold right-click for 1.5 seconds to eat or 3 seconds to light a fueled fire pit with a bow drill. After a hotbar change, a main-hand action waits for the server to confirm the selection. The off-hand can start immediately. Releasing the initiating button while waiting cancels the request. The progress ring appears on the slot in use. Releasing that button or replacing the item interrupts the action. Other bindings for the same action cannot take over or cancel the hold. Switching hotbar slots interrupts a main-hand action but leaves an off-hand action running. Mining and dropping items with Q in the world use only the main hand. Mining wears down the main-hand tool. Ignition wears down the bow drill in the hand that used it.
 
@@ -65,7 +65,21 @@ Stone tools are struck by hand. The first one takes at least two stones and a st
 
 Aim at a blank to see how many cells are left. Until the first strike, right-click it to choose another shape. You can leave at any time and come back later, even after closing the world, and other players can help. Hold left-click with anything but a stone for half a second to take the blank apart and get the whole stone back. A blank needs a block with a full top face below it and cannot lie in water.
 
-Placing a block on loose stones, sticks, or shells pushes them out as items.
+Placing a block on loose stones, sticks, or shells pushes them out as items. A block cannot replace another one of its own kind.
+
+## Molding pottery
+
+Clay lies in low grassland that is neither too cold nor too dry. Where blue-gray patches show through thin turf, the ground is clay three blocks deep. Shallow lakes have it on their beds, too. Each block gives four pieces. You can dig it by hand, but a shovel is faster.
+
+1. Hold clay and right-click flat ground to lay down a lump, which uses up one piece. A panel with the shapes opens at once. Pick the raw flowerpot or the raw storage vessel.
+2. Thin black frames show the cells that this layer still lacks. With clay in your main hand, hold left-click on them. Every 0.1 seconds, a dab fills whatever is missing in the 3×3 cells around the crosshair. Clay never goes beyond the shape, so you cannot spoil it.
+3. When a layer is full, the frames rise to the next one. Keep the button down and follow the rim. With some practice, the 7 layers of a pot take about 5 seconds and the 14 layers of a vessel about 20.
+4. Every 25 cells take one piece of clay from your main hand. Together with the first piece, a pot needs 9 and a vessel 24.
+5. The raw piece goes to whoever fills the last layer. It drops on the spot if their inventory is full.
+
+Aim at a lump to see which layer is in work and how many cells it lacks. Until the first dab, right-click it to choose another shape. You can leave at any time and come back later, even after closing the world, and other players can help. Hold left-click with anything but clay for half a second to take the lump apart and get all of its clay back. Like a stone blank, a lump needs a block with a full top face below it and cannot lie in water.
+
+There is no way to fire clay yet, so for now raw pieces can only be put on display.
 
 ## Building in creative mode
 
@@ -97,13 +111,13 @@ Every tree grows on its own, so no two of a kind share their trunk, limbs, or cr
 
 Shallow pools dot low-lying wetlands. Cottongrass and dwarf spruce grow in cold peat bogs. Reeds, cattails, and lily pads surround temperate willow swamps. Mangroves take root in tropical wetlands and shallow coastal waters.
 
-Lakes change from the shore to the depths. Reeds and cattails stand in shallow water, joined by papyrus in the tropics. Lily pads and white water crowfoot float on the surface. Below, tape grass forms meadows, stems of milfoil, pondweed, and hornwort rise from the bed, and stonewort carpets the deeper parts. All of them sway in the current. Each region has its own mix of plants, on beds of gravel, sand, and mud.
+Lakes change from the shore to the depths. Reeds and cattails stand in shallow water, joined by papyrus in the tropics. Lily pads and white water crowfoot float on the surface. Below, tape grass forms meadows, stems of milfoil, pondweed, and hornwort rise from the bed, and stonewort carpets the deeper parts. All of them sway in the current. Each region has its own mix of plants, on beds of gravel, sand, mud, and clay.
 
 In the sea, meadows cover the sand: slender eelgrass in temperate water, low turtle grass in the tropics. Seaweed holds on to the rocks. Giant kelp grows from up to 20 blocks of depth to just below the surface and forms forests in cold seas, above broad sugar kelp and dark red algae. You can see its golden crowns from the shore. Golden sargassum takes its place in warm water, and bladderwrack carpets the rocks near the shore. Plants under water show only within five chunks, because the water hides them beyond.
 
 More than half of a reef is overgrown. Thickets of staghorn coral and wide table corals fill the shallows, between brain, lettuce, and leather corals and anemones. Sea fans and sea whips sway on the slopes, next to tube and barrel sponges. You can pick corals by hand. Take some reef rock along to grow them in a pool at home. Look for scallop, conch, and cockle shells on beaches and on the sand below, and for starfish in shallow seas.
 
-Grasses and wildflowers fill wet temperate meadows, and ferns dominate the forest floor. In the taiga, look for blueberries at forest edges and boletes on podzol beneath the canopy. Tall grass pokes through shallow snow. Plants reappear when the snow melts or you dig it away.
+Grasses and wildflowers fill wet temperate meadows, and ferns dominate the forest floor. Patches of clay lie between them in the lowlands, blue-gray under thin turf. In the taiga, look for blueberries at forest edges and boletes on podzol beneath the canopy. Tall grass pokes through shallow snow. Plants reappear when the snow melts or you dig it away.
 
 Craft a log with an axe to get four matching planks. Oak, birch, pine, spruce, acacia, jungle, willow, and mangrove each have their own planks. Mix any of the eight kinds when crafting chests, plank slabs, or sticks.
 
@@ -127,7 +141,13 @@ Standalone items use `texture` for their icon. In `items/*.json`, add `model` an
 
 ## Knapping patterns in content packs
 
-Each file in `knapping/*.json` defines a shape to strike out of a blank, like the [axe head](assets/content/base/knapping/stone-axe-head.json). `pattern` has 10 rows of 10 characters: `#` stays, `.` goes, and the first row faces north. The `#` cells must form one piece that shares edges, not just corners. `output` is the finished item, and a blank can have only one pattern for each item. `blank` names a block with `"knapping": true` and `"no_item": true`, such as the [stone blank](assets/content/base/blocks/stone-blank.json). Its shape is fixed and opaque, so it cannot have a `shape` or `render`. Every item with the tag `hammerstone` can strike.
+Each file in `knapping/*.json` defines a shape to strike out of a blank, like the [axe head](assets/content/base/knapping/stone-axe-head.json). `pattern` has 10 rows of 10 characters: `#` stays, `.` goes, and the first row faces north. The `#` cells must form one piece that shares edges, not just corners. `output` is the finished item, and a blank can have only one pattern for each item. `blank` names a block with `"work": "knapping"` and `"no_item": true`, such as the [stone blank](assets/content/base/blocks/stone-blank.json). Its shape is fixed and opaque, so it cannot have a `shape` or `render`. Every item with the tag `hammerstone` can strike.
+
+## Clay patterns in content packs
+
+Each file in `clayforming/*.json` defines a shape to mold from clay, like the [raw flowerpot](assets/content/base/clayforming/flowerpot.json). `layers` lists 1 to 16 layers from the bottom up. The `rows` of a layer form a square picture in the middle of the block, with an even width of 2 to 16: `#` is clay, `.` is not, and the first row faces north. `repeat` stacks a layer several times. From the second layer on, every part that holds together by its edges must rest on the layer below with at least one cell. `output` is the finished item, and 25 cells take one piece of clay. `blank` names a block with `"work": "clay"` and `"no_item": true`, such as the [clay lump](assets/content/base/blocks/clay-lump.json). Its `boxes` must leave a part of the cell free and show the lump until a player chooses a shape. Every item with the tag `clay` can be used for molding.
+
+A finished block takes its form from the pattern with `"shape": {"pattern": "flowerpot"}`, as in the [block of the raw flowerpot](assets/content/base/blocks/flowerpot-raw.json). Players collide with its bounding box and aim at it. After a change to a pattern, half-finished pieces in old saves follow the new one.
 
 ## Plants and trees in content packs
 
@@ -135,7 +155,7 @@ A plant declares its selection box with `"shape": {"plant": [...]}`, six integer
 
 The `water` field tells whether a block can share its place with water. Blocks with `"holds"` work on land and in water, like [slabs](assets/content/base/blocks/slab-planks.json). Blocks with `"needs"` only exist in water, like [milfoil](assets/content/base/blocks/water-stems.json). Without the field, a block replaces the water. Full, glowing, and hanging blocks cannot have it. Water plants that stack into stems list the models of their top under `tips`, one for each entry in `models`. Plants that need water sway in the current. Stiff ones, like hard corals, add `"sways": false`.
 
-The `aquatic` lists in [`worldgen/vegetation.json`](assets/content/base/worldgen/vegetation.json) place water plants by depth, temperature, and region. The first match wins. A `depth` of 0 means a shore level with the water. A solid water block, like the [pedestal](assets/content/base/blocks/reef-pedestal.json) of a reef, gets another plant on its top by the same rules. `lakebed` and `oceanbed` in [`worldgen/blocklayers.json`](assets/content/base/worldgen/blocklayers.json) set the materials of the beds. `oceanbed.rocks` raises patches of rock from the sea floor by up to `height` blocks. `oceanbed.reef` replaces them with coral reefs above a yearly mean of `min_temp`. Its `cover` is the share of the outer shelf that reefs take, and `crest` is how many blocks of water stay free above them. `scatter.shells` lists the shells on beaches and on the sea floor, with the ground they lie on.
+The `aquatic` lists in [`worldgen/vegetation.json`](assets/content/base/worldgen/vegetation.json) place water plants by depth, temperature, and region. The first match wins. A `depth` of 0 means a shore level with the water. A solid water block, like the [pedestal](assets/content/base/blocks/reef-pedestal.json) of a reef, gets another plant on its top by the same rules. `lakebed` and `oceanbed` in [`worldgen/blocklayers.json`](assets/content/base/worldgen/blocklayers.json) set the materials of the beds. `oceanbed.rocks` raises patches of rock from the sea floor by up to `height` blocks. `oceanbed.reef` replaces them with coral reefs above a yearly mean of `min_temp`. Its `cover` is the share of the outer shelf that reefs take, and `crest` is how many blocks of water stay free above them. `scatter.shells` lists the shells on beaches and on the sea floor, with the ground they lie on. `deposits` turn patches of grassland into another ground, such as [clay soil](assets/content/base/blocks/clay-soil-grass.json): `top` replaces the turf, `block` the soil below it, and `thickness` counts the layers of both. `max_rise` limits the height above the sea, `min_temp` and `min_rain` the yearly climate. `patch` and `cover` set the size of the patches and their share. The first match wins.
 
 The [colormap of water](assets/content/base/colormaps/water.json) lists the colors of lakes under `temperature_stops` and those of the open sea under `sea_stops`. Water fades from one to the other on its way to the sea. The `fog` field of a fluid names the colormap of the haze below its surface. Without it, the haze is white. The alpha of a fluid's texture tells how much about six blocks of it hide when seen from above, so an opaque texture hides everything below its surface.
 
@@ -145,6 +165,6 @@ The [colormap of water](assets/content/base/colormaps/water.json) lists the colo
 
 On Linux, worlds live under `~/.local/share/voxelith/saves/` by default. Use `--data-dir` to change the data directory.
 
-**Only saves in format 15 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, and `death_penalty`. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`.
+**Only saves in format 16 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, and `death_penalty`. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`.
 
-The client and built-in server must both use **protocol v17**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot or the off-hand. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Knap`.
+The client and built-in server must both use **protocol v18**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot or the off-hand. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`.

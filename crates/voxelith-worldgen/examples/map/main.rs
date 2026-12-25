@@ -107,6 +107,8 @@ impl<'a> Palette<'a> {
                     "base:podzol" => [142, 95, 76],
                     "base:peat" => [89, 61, 71],
                     "base:mud" => [112, 102, 70],
+                    "base:clay-soil-grass" => [120, 144, 176],
+                    "base:clay-soil" => [92, 116, 156],
                     // Saturated markers stay distinct from the shaded ground.
                     "base:log-oak" => [13, 59, 23],
                     "base:log-birch" => [255, 252, 196],

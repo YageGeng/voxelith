@@ -1,6 +1,6 @@
 //! What hangs from the pointer over an open container: the carried stack and a label.
 use bevy::{prelude::*, ui::RelativeCursorPosition};
-use voxelith_core::{FoodDef, ItemStack};
+use voxelith_core::{FoodDef, ItemStack, Work};
 
 use crate::{
     LocalWeather,
@@ -40,10 +40,13 @@ impl Tooltip {
             label.push('\n');
             label.push_str(&locale.format(line, &[("hours", hours)]));
         }
-        // Nothing else in the game tells that a stone can be laid down and shaped.
-        if content.0.becomes_blank(def) {
+        // Nothing else in the game tells that this can be laid down and shaped.
+        if let Some(work) = content.0.becomes_blank(def) {
             label.push('\n');
-            label.push_str(locale.text("knapping.stone"));
+            label.push_str(locale.text(match work {
+                Work::Knapping => "knapping.stone",
+                Work::Clay => "clay.tip",
+            }));
         }
         Some(label)
     }
@@ -202,15 +205,25 @@ mod tests {
         let mut session = Harness::with_inventory();
         let world = session.0.world_mut();
         let items = &world.resource::<ClientContent>().0.items;
-        let stone = items.id("base:stone").unwrap();
-        world.resource_mut::<ClientInventory>().inventory.hotbar[0] =
-            Some(ItemStack::builder().item(stone).count(1).build());
+        let stacks = ["base:stone", "base:clay"].map(|code| {
+            let item = items.id(code).unwrap();
+            Some(ItemStack::builder().item(item).count(1).build())
+        });
+        world.resource_mut::<ClientInventory>().inventory.hotbar[..2]
+            .copy_from_slice(&stacks);
         let mut slots = world.query::<(&Slot, &mut RelativeCursorPosition)>();
         let mut tooltip = world.query_filtered::<&Text, With<Tooltip>>();
-        for (language, hovered, expected) in [
-            ("zh_cn", true, "石头\n对着地面按右键，打制石器"),
-            ("en_us", false, "石头\n对着地面按右键，打制石器"),
-            ("en_us", true, "Stone\nRight click the ground to knap it"),
+        for (index, language, hovered, expected) in [
+            (0, "zh_cn", true, "石头\n对着地面按右键，打制石器"),
+            (0, "en_us", false, "石头\n对着地面按右键，打制石器"),
+            (0, "en_us", true, "Stone\nRight click the ground to knap it"),
+            (
+                1,
+                "en_us",
+                true,
+                "Clay\nRight click the ground to mold pottery",
+            ),
+            (1, "zh_cn", true, "黏土\n对着地面按右键，捏制陶器"),
         ] {
             let world = session.0.world_mut();
             let mut settings = world.resource_mut::<crate::Settings>();
@@ -219,7 +232,7 @@ mod tests {
             }
             for (slot, mut position) in slots.iter_mut(world) {
                 position.cursor_over =
-                    hovered && *slot == Slot::Cell(SlotRef::Hotbar(0));
+                    hovered && *slot == Slot::Cell(SlotRef::Hotbar(index));
             }
             // The first frame only fills the slot that the next one hovers.
             session.0.update();

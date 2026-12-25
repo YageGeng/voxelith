@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 pub(crate) use aquatic::{Aquatic, Depth};
 pub(crate) use beds::{Bed, BedPatch, Reef, Rocks, SeaBed};
 pub(crate) use landforms::{ClimateRange, Landform};
-pub(crate) use layers::{BlockLayers, LayerBlock, LayerGate, Shells};
+pub(crate) use layers::{BlockLayers, Deposit, LayerBlock, LayerGate, Shells};
 use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, Error},
@@ -67,6 +67,7 @@ pub struct WorldGenConfig {
     pub(crate) landforms: Vec<Landform>,
     pub(crate) strata: RockStrata,
     pub(crate) layers: BlockLayers,
+    pub(crate) deposits: Vec<Deposit>,
     pub(crate) lakebed: Bed,
     pub(crate) seabed: SeaBed,
     pub(crate) trees: Trees,
@@ -118,7 +119,7 @@ impl WorldGenConfig {
         };
         let (cover, forms) = file("landforms.json").landforms()?;
         // Packs without a default tree whitelist retain their own grass soils.
-        let (layers, lakebed, seabed) =
+        let (layers, deposits, lakebed, seabed) =
             file("blocklayers.json").layers(&forms)?;
         let mut trees = file("trees.json").trees()?;
         if trees.ground.is_empty() {
@@ -129,6 +130,7 @@ impl WorldGenConfig {
             .strata(file("rockstrata.json").strata()?)
             // Resolve gate codes against the same order used by density blending.
             .layers(layers)
+            .deposits(deposits)
             .lakebed(lakebed)
             .seabed(seabed)
             .landforms(forms)
@@ -279,7 +281,7 @@ mod tests {
         // Count the cactus and all plants on land and in water, with their uppers.
         assert_eq!(
             Fixture { root, registry }.check_references(8, 9, 10),
-            (131, [55, 7, 3])
+            (133, [55, 7, 3])
         );
     }
 
@@ -311,6 +313,7 @@ mod tests {
                 layers.salt_water,
             ]);
             ids.extend(config.lakebed.patches.iter().map(|p| p.block));
+            ids.extend(config.deposits.iter().flat_map(|d| [d.top, d.block]));
             let rocks = config.seabed.rocks.into_iter();
             ids.extend(rocks.flat_map(|rocks| [rocks.block, rocks.rim]));
             if let Some(Reef { rim, rock, .. }) = config.seabed.reef {

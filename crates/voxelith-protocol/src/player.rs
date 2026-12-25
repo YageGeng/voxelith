@@ -157,23 +157,23 @@ pub struct PlaceBlock {
     pub expected_item: Option<ItemId>,
 }
 
-/// Work on the blank in one cell: choose its shape first, then strike voxels off.
+/// Work on the blank in one cell: choose its shape first, then strike stone off or add clay.
 ///
 /// One message type for both steps keeps them in order.
 #[derive(
     Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
 )]
-pub struct Knap {
+pub struct Craft {
     pub pos: BlockPos,
-    pub action: KnapAction,
+    pub action: CraftAction,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum KnapAction {
+pub enum CraftAction {
     /// Name a shape by its finished piece.
     Choose(ItemId),
-    /// Strike off the voxel at this X and Z within the block.
-    Strike(u8, u8),
+    /// Do one stroke at the voxel with this X and Z within the block.
+    Shape(u8, u8),
 }
 
 /// The last target in a tick wins. None cancels the current attempt.

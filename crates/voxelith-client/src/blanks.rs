@@ -3,18 +3,22 @@ use std::collections::BTreeMap;
 
 use bevy::{
     ecs::system::SystemParam,
+    math::U8Vec3,
     platform::collections::{HashMap, HashSet},
     prelude::*,
 };
+use typed_builder::TypedBuilder;
 use voxelith_core::{
     Blank, BlockDef, BlockId, BlockPos, CELL_COUNT, ChunkCells, ChunkPos,
-    Content, LocalIndex, Pattern, RenderLayer,
+    Content, Face, LocalIndex, Pattern, RenderLayer, ShapeBox, VoxelFace,
+    VoxelLayer, Work,
 };
 use voxelith_mesh::{ChunkMeshData, PackedTint};
 use voxelith_protocol::BlankChanged;
 
 use crate::{
     ClientAssets, ClientContent, ClientLight, ClientSet, ClientState,
+    WorldCamera,
     render::{RenderOrigin, Terrain},
 };
 
@@ -25,24 +29,50 @@ impl Plugin for BlankPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            BlankModel::sync
+            (BlankModel::sync, BlankModel::fade)
+                .chain()
                 .after(ClientSet::Present)
                 .run_if(in_state(ClientState::Playing)),
         );
     }
 }
 
-/// A blank with the work on it. Without any work it is whole and has no shape yet.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A blank with the work on it. Without any work it has no shape yet.
+#[derive(Clone, Copy, Debug, PartialEq, TypedBuilder)]
 pub(crate) struct LiveBlank {
     pub block: BlockId,
+    #[builder(default)]
     pub work: Option<Blank>,
+    /// The first stroke settles the shape.
+    pub open: bool,
+    /// What the crosshair rests on, as soon as the work has a form of its own.
+    #[builder(default)]
+    pub bounds: Option<ShapeBox>,
+}
+
+impl From<BlockId> for LiveBlank {
+    /// Lay down a blank that nobody has worked on.
+    fn from(block: BlockId) -> Self {
+        Self::builder().block(block).open(true).build()
+    }
 }
 
 impl LiveBlank {
-    /// The shape is open until the first strike.
-    pub(crate) fn is_whole(&self) -> bool {
-        self.work.is_none_or(|blank| blank.is_whole())
+    /// Take over the work so far. A pack without its pattern cannot offer another shape.
+    fn follow(&mut self, blank: Blank, content: &Content) {
+        let pattern = content.patterns.get(self.block, blank.output);
+        self.work = Some(blank);
+        self.open = pattern.is_some_and(|p| p.is_untouched(&blank));
+        self.bounds = pattern.map(|p| p.bounds(&blank));
+    }
+
+    /// List the sides of the work so far. A pack without its pattern cannot tell them.
+    pub(crate) fn sides(&self, content: &Content) -> Vec<VoxelFace> {
+        let shaped = self.work.and_then(|blank| {
+            let pattern = content.patterns.get(self.block, blank.output)?;
+            Some(pattern.built(&blank))
+        });
+        shaped.map_or_else(Vec::new, |built| VoxelLayer::faces(&built))
     }
 }
 
@@ -71,15 +101,15 @@ impl Blanks {
             .storage
             .palette()
             .iter()
-            .any(|&id| blocks.is_blank(id))
+            .any(|&id| blocks.work(id).is_some())
         {
             return;
         }
         for index in (0..CELL_COUNT as u16).map(LocalIndex) {
             let block = cells.get(index);
-            if blocks.is_blank(block) {
+            if blocks.work(block).is_some() {
                 let pos = chunk.block(index);
-                self.0.insert(pos, LiveBlank { block, work: None });
+                self.0.insert(pos, block.into());
                 if let Some(&blank) = started.get(&index) {
                     self.update(BlankChanged { pos, blank }, content);
                 }
@@ -87,15 +117,15 @@ impl Blanks {
         }
     }
 
-    /// Follow a new block. A blank always starts whole.
+    /// Follow a new block. A blank always starts without any work.
     pub(crate) fn edit(
         &mut self,
         pos: BlockPos,
         block: BlockId,
         def: &BlockDef,
     ) {
-        if def.knapping {
-            self.0.insert(pos, LiveBlank { block, work: None });
+        if def.work.is_some() {
+            self.0.insert(pos, block.into());
         } else {
             self.0.remove(&pos);
         }
@@ -109,7 +139,7 @@ impl Blanks {
     ) {
         match self.0.get_mut(&pos) {
             Some(live) if content.items.def(blank.output).is_some() => {
-                live.work = Some(blank);
+                live.follow(blank, content);
             },
             _ => tracing::debug!("ignored {blank:?} at {pos:?}"),
         }
@@ -128,45 +158,114 @@ struct BlankModel {
     shown: (LiveBlank, u8),
 }
 
-/// What the voxels of a blank are made of.
+/// Draw a blank and what is left to do: waste in orange, missing clay as empty frames.
 #[derive(SystemParam)]
-struct Stonework<'w> {
+struct BlankMesher<'w> {
     content: Res<'w, ClientContent>,
     assets: Res<'w, ClientAssets>,
     meshes: ResMut<'w, Assets<Mesh>>,
+    frames: ResMut<'w, Assets<GizmoAsset>>,
 }
 
-impl Stonework<'_> {
-    // Linear factors for the pale texture. Two tones make the voxels countable.
+impl BlankMesher<'_> {
+    // Linear factors for the pale texture of a stone. Two tones make the voxels countable.
     const KEPT: [[f32; 3]; 2] = [[0.47; 3], [0.57; 3]];
     const WASTE: [[f32; 3]; 2] = [[1., 0.32, 0.05], [0.83, 0.26, 0.04]];
 
-    /// Upload the voxels that are left, with everything that has to go in orange.
-    fn mesh(
+    /// Upload the work so far and the frames of all that is still missing.
+    ///
+    /// A pack without the pattern cannot tell what is left to do.
+    fn draw(
         &mut self,
-        (LiveBlank { block, work }, level): (LiveBlank, u8),
-    ) -> Handle<Mesh> {
+        (live, level): (LiveBlank, u8),
+    ) -> (Handle<Mesh>, Handle<GizmoAsset>) {
         let content = &self.content.0;
-        // A pack without this pattern still shows what is left of the blank.
-        let pattern =
-            work.and_then(|blank| content.patterns.get(block, blank.output));
-        let voxels = work.map_or(Pattern::WHOLE, |blank| blank.voxels);
+        let LiveBlank { block, work, .. } = live;
         let def = content.blocks.def(block).expect("registered blank");
         let uvs = def
             .textures
             .each_ref()
             .map(|t| self.assets.atlas.uv(t.path()));
-        let data = ChunkMeshData::of_layer(&voxels, &uvs, level, |x, z| {
-            let waste = pattern.is_some_and(|p| p.is_waste(&voxels, (x, z)));
-            let tones = if waste { Self::WASTE } else { Self::KEPT };
-            let [even, odd] = tones;
-            PackedTint::from(if (x + z) % 2 == 0 { even } else { odd })
-        });
-        self.meshes.add(Terrain::mesh(data))
+        let pattern =
+            work.and_then(|blank| content.patterns.get(block, blank.output));
+        let shaped = work.zip(pattern);
+        let mut frames = Handle::default();
+        let data = if def.work == Some(Work::Clay) {
+            let sides = match shaped {
+                Some((blank, pattern)) => {
+                    let todo = pattern.todo(&blank);
+                    frames = self.frames.add(Self::frames(blank.layer, &todo));
+                    VoxelLayer::faces(&pattern.built(&blank))
+                },
+                // Until somebody chooses a shape, the clay is the lump of its block.
+                None => {
+                    let sides = |&bounds| {
+                        Face::ALL.map(|face| VoxelFace { face, bounds })
+                    };
+                    def.shape.boxes().iter().flat_map(sides).collect()
+                },
+            };
+            let sides = sides.into_iter().map(|side| (side, PackedTint::WHITE));
+            ChunkMeshData::of_faces(sides, &uvs, level)
+        } else {
+            let todo = shaped.map(|(blank, pattern)| pattern.todo(&blank));
+            let voxels = work.map_or(Pattern::WHOLE, |blank| blank.voxels);
+            ChunkMeshData::of_layer(&voxels, &uvs, level, |x, z| {
+                let waste = todo.is_some_and(|todo| todo.has(x, z));
+                let tones = if waste { Self::WASTE } else { Self::KEPT };
+                let [even, odd] = tones;
+                PackedTint::from(if (x + z) % 2 == 0 { even } else { odd })
+            })
+        };
+        // Between the choice of a shape and the first dab there is no clay to show.
+        let mesh = if data.positions.is_empty() {
+            Handle::default()
+        } else {
+            self.meshes.add(Terrain::mesh(data))
+        };
+        (mesh, frames)
+    }
+
+    /// Draw a thin black frame around every missing voxel of a layer, each edge only once.
+    ///
+    /// Between two of them only the upper edge shows, or a wide layer would be a tangle.
+    fn frames(layer: u8, todo: &VoxelLayer) -> GizmoAsset {
+        let mut frames = GizmoAsset::new();
+        let mut line = |from: U8Vec3, to: U8Vec3| {
+            let [from, to] = [from, to].map(|end| end.as_vec3() / 16.);
+            frames.line(from, to, Color::BLACK);
+        };
+        let ends = 0..=VoxelLayer::SIZE;
+        for (x, z) in
+            ends.clone().flat_map(|x| ends.clone().map(move |z| (x, z)))
+        {
+            // A step off the first row or column wraps to a voxel that never exists.
+            let [west, north] = [x, z].map(|at: u8| at.wrapping_sub(1));
+            let around = [(x, z), (west, z), (x, north), (west, north)];
+            let around = around.map(|(x, z)| todo.has(x, z));
+            let [here, beside, behind, _] = around;
+            let foot = U8Vec3::new(x, layer, z);
+            let top = foot + U8Vec3::Y;
+            for (along, next) in [(U8Vec3::X, behind), (U8Vec3::Z, beside)] {
+                if here || next {
+                    line(top, top + along);
+                }
+                if here != next {
+                    line(foot, foot + along);
+                }
+            }
+            if around.contains(&true) && around.contains(&false) {
+                line(foot, top);
+            }
+        }
+        frames
     }
 }
 
 impl BlankModel {
+    /// Up to this many blocks away the frames show in full.
+    const NEAR: f32 = 4.;
+
     /// Keep one model on every blank and rebuild it only for a visible change.
     fn sync(
         mut commands: Commands<'_, '_>,
@@ -176,12 +275,12 @@ impl BlankModel {
             Res<'_, RenderOrigin>,
             Res<'_, Terrain>,
         ),
-        mut stonework: Stonework<'_>,
-        mut models: Query<'_, '_, (Entity, &mut Self, &mut Mesh3d)>,
+        mut mesher: BlankMesher<'_>,
+        mut models: Query<'_, '_, (Entity, &mut Self, &mut Mesh3d, &mut Gizmo)>,
         mut missing: Local<'_, HashSet<BlockPos>>,
     ) {
         missing.extend(blanks.0.keys());
-        for (entity, mut model, mut mesh) in &mut models {
+        for (entity, mut model, mut mesh, mut frames) in &mut models {
             let pos = model.pos;
             let Some(blank) = blanks.get(pos) else {
                 commands.entity(entity).despawn();
@@ -191,39 +290,89 @@ impl BlankModel {
             let next = (blank, light.sample(pos));
             if model.shown != next {
                 model.shown = next;
-                mesh.0 = stonework.mesh(next);
+                (mesh.0, frames.handle) = mesher.draw(next);
             }
         }
         for pos in missing.drain() {
             let blank = blanks.get(pos).expect("listed blank");
             let shown = (blank, light.sample(pos));
-            let mesh = Mesh3d(stonework.mesh(shown));
+            let (mesh, handle) = mesher.draw(shown);
+            let mesh = Mesh3d(mesh);
             let layer = RenderLayer::Opaque;
             let model = terrain.spawn(&mut commands, &origin, pos, layer, mesh);
-            commands.entity(model).insert(Self { pos, shown });
+            let frames = Gizmo {
+                handle,
+                // Many lines share a plane with the clay or the ground.
+                depth_bias: -0.001,
+                ..default()
+            };
+            commands.entity(model).insert((Self { pos, shown }, frames));
+        }
+    }
+
+    /// Let the frames grow paler with the distance, or they would run into a black clump.
+    fn fade(
+        camera: Single<'_, '_, &Transform, With<WorldCamera>>,
+        mut models: Query<'_, '_, (&Transform, &mut Gizmo), With<Self>>,
+    ) {
+        for (at, mut frames) in &mut models {
+            let far = camera.translation.distance(at.translation + 0.5);
+            // Bevy makes a line below one pixel paler instead of thinner.
+            frames.line_config.width = (Self::NEAR / far).min(1.);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use crate::tests::Harness;
+    use bevy::ecs::system::RunSystemOnce;
     use voxelith_core::{ChunkStorage, ItemId};
     use voxelith_protocol::{ChunkData, ColumnUnload, TerrainEvent};
 
     impl LiveBlank {
+        /// Choose a shape, finish its first layers and do these strokes on the next one.
+        pub(crate) fn shaped(
+            content: &Content,
+            [block, output]: [&str; 2],
+            layers: u8,
+            strokes: &[(u8, u8)],
+        ) -> Self {
+            let block = content.blocks.id(block).unwrap();
+            let output = content.items.id(output).unwrap();
+            let pattern = content.patterns.get(block, output).unwrap();
+            let mut blank = pattern.start();
+            while blank.layer < layers {
+                let next = pattern.todo(&blank).voxels().next().unwrap();
+                blank = pattern.shape(blank, next).unwrap();
+            }
+            for &stroke in strokes {
+                blank = pattern.shape(blank, stroke).unwrap();
+            }
+            let mut live = Self::from(block);
+            live.follow(blank, content);
+            live
+        }
+
         /// The shipped blank on its way to the head of an axe, whole or without a corner.
         pub(crate) fn axe(content: &Content, struck: bool) -> Self {
-            let block = content.blocks.id("base:stone-blank").unwrap();
-            let output = content.items.id("base:stone-axe-head").unwrap();
-            let mut voxels = Pattern::WHOLE;
-            if struck {
-                let pattern = content.patterns.get(block, output).unwrap();
-                voxels = pattern.strike(voxels, (3, 3)).unwrap();
-            }
-            let work = Some(Blank { output, voxels });
-            Self { block, work }
+            let strokes = [(3, 3)];
+            let strokes = if struck { &strokes[..] } else { &[] };
+            let names = ["base:stone-blank", "base:stone-axe-head"];
+            Self::shaped(content, names, 0, strokes)
+        }
+
+        /// The shipped lump on its way to a pot.
+        pub(crate) fn pot(
+            content: &Content,
+            layers: u8,
+            dabs: &[(u8, u8)],
+        ) -> Self {
+            let names = ["base:clay-lump", "base:flowerpot-raw"];
+            Self::shaped(content, names, layers, dabs)
         }
     }
 
@@ -241,10 +390,15 @@ mod tests {
 
         /// Stream a layer with a whole blank and one that has lost a corner.
         fn new() -> Self {
+            Self::with(|content| LiveBlank::axe(content, true))
+        }
+
+        /// Stream a layer with an untouched blank and one with this work on it.
+        fn with(live: impl Fn(&Content) -> LiveBlank) -> Self {
             let mut session = Harness::bundled(None);
             let world = session.0.world_mut();
             let content = &world.resource::<ClientContent>().0;
-            let LiveBlank { block, work } = LiveBlank::axe(content, true);
+            let LiveBlank { block, work, .. } = live(content);
             let work = work.unwrap();
             let mut cells = ChunkStorage::Uniform(BlockId::AIR);
             for index in [Self::FIRST, Self::LAST] {
@@ -308,12 +462,36 @@ mod tests {
                 .map(|(id, _, mesh, at)| (id, mesh.0.clone(), at.translation));
             let (id, handle, at) = found.next()?;
             assert!(found.next().is_none(), "two models on {pos:?}");
-            let corners = world
-                .resource::<Assets<Mesh>>()
-                .get(&handle)
-                .unwrap()
-                .count_vertices();
+            // Without any clay there is no mesh.
+            let meshes = world.resource::<Assets<Mesh>>();
+            let corners = meshes.get(&handle).map_or(0, Mesh::count_vertices);
             Some((id, handle, corners, at))
+        }
+
+        /// List the lines of the frames on a cell in voxels. All are black and none is double.
+        fn frames(&mut self, index: LocalIndex) -> BTreeSet<[[u8; 3]; 2]> {
+            let (model, ..) = self.model(index).unwrap();
+            let world = self.session.0.world();
+            let handle = &world.get::<Gizmo>(model).unwrap().handle;
+            let assets = world.resource::<Assets<GizmoAsset>>();
+            let Some(art) = assets.get(handle).map(GizmoAsset::buffer) else {
+                return BTreeSet::new();
+            };
+            assert!(art.strip_positions.is_empty());
+            assert!(art.list_colors.iter().all(|c| *c == LinearRgba::BLACK));
+            let lines = art.list_positions.as_chunks::<2>().0;
+            let frames: BTreeSet<_> = lines
+                .iter()
+                .map(|line| {
+                    line.map(|end| {
+                        let voxel = (end * 16.).as_u8vec3();
+                        assert_eq!(voxel.as_vec3() / 16., end);
+                        voxel.to_array()
+                    })
+                })
+                .collect();
+            assert_eq!(frames.len(), lines.len());
+            frames
         }
     }
 
@@ -330,8 +508,8 @@ mod tests {
             let pos = Yard::CHUNK.block(index);
             yard.session.0.world().resource::<Blanks>().get(pos)
         };
-        assert!(live(&yard, Yard::FIRST).unwrap().is_whole());
-        assert!(!live(&yard, Yard::LAST).unwrap().is_whole());
+        assert!(live(&yard, Yard::FIRST).unwrap().open);
+        assert!(!live(&yard, Yard::LAST).unwrap().open);
         assert_eq!(live(&yard, LocalIndex(77)), None);
         // A choice alone does not touch the voxels.
         let chosen = Blank {
@@ -342,7 +520,7 @@ mod tests {
             let pos = Yard::CHUNK.block(index);
             yard.send(TerrainEvent::Blank(BlankChanged { pos, blank: chosen }));
         }
-        assert!(live(&yard, Yard::FIRST).unwrap().is_whole());
+        assert!(live(&yard, Yard::FIRST).unwrap().open);
         assert_eq!(
             yard.blanks(),
             [(Yard::FIRST, Some(chosen)), (Yard::LAST, Some(work))]
@@ -380,6 +558,8 @@ mod tests {
         assert_eq!(corners, 4 * 139);
         yard.session.0.update();
         assert_eq!(yard.model(Yard::FIRST).unwrap().1, whole);
+        // Waste is orange and needs no frame.
+        assert!(yard.frames(Yard::LAST).is_empty());
 
         // The choice of a shape only repaints the same voxels.
         let chosen = Blank {
@@ -404,6 +584,96 @@ mod tests {
         assert_eq!(yard.model(Yard::LAST).unwrap().0, last);
         yard.send(TerrainEvent::Unload(ColumnUnload(Yard::CHUNK.0.xz())));
         assert!(yard.model(Yard::LAST).is_none());
+    }
+
+    /// Clay shows the lump of its block, and later all that lies there among empty frames.
+    #[test]
+    fn clay_grows_into_its_frames() {
+        let mut yard =
+            Yard::with(|content| LiveBlank::pot(content, 2, &[(4, 7)]));
+        let world = yard.session.0.world();
+        let content = world.resource::<ClientContent>().0.clone();
+        let def = content.blocks.def(yard.block).unwrap();
+        let pattern = content.patterns.get(yard.block, yard.work.output);
+        let pattern = pattern.unwrap();
+        let pos = Yard::CHUNK.block(Yard::FIRST);
+        let live =
+            |yard: &Yard| yard.session.0.world().resource::<Blanks>().get(pos);
+        let (_, mut shown, corners, _) = yard.model(Yard::FIRST).unwrap();
+        assert_eq!(corners, 4 * 6 * def.shape.boxes().len());
+        assert!(yard.frames(Yard::FIRST).is_empty());
+        assert_eq!(live(&yard), Some(yard.block.into()));
+        for (layers, dabs) in [
+            (0, &[][..]),
+            (0, &[(7, 7)]),
+            (2, &[]),
+            (6, &[(4, 7), (8, 4)]),
+        ] {
+            let work = LiveBlank::pot(&content, layers, dabs);
+            let blank = work.work.unwrap();
+            yard.send(TerrainEvent::Blank(BlankChanged { pos, blank }));
+            assert_eq!(live(&yard), Some(work));
+            assert_eq!(work.open, layers == 0 && dabs.is_empty());
+            assert_eq!(work.bounds, Some(pattern.bounds(&blank)));
+            // The choice alone removes the lump and shows nothing but frames.
+            let (_, mesh, corners, _) = yard.model(Yard::FIRST).unwrap();
+            assert_ne!(mesh, shown);
+            assert_eq!(corners == 0, work.open);
+            let built = VoxelLayer::faces(&pattern.built(&blank)).len();
+            assert_eq!(corners, 4 * built);
+            // Each missing voxel has a frame on top and one on every free side.
+            let todo = pattern.todo(&blank);
+            let mut frames = BTreeSet::new();
+            for (x, z) in todo.voxels() {
+                for (beside, [a, b]) in [
+                    ((x - 1, z), [(x, z), (x, z + 1)]),
+                    ((x + 1, z), [(x + 1, z), (x + 1, z + 1)]),
+                    ((x, z - 1), [(x, z), (x + 1, z)]),
+                    ((x, z + 1), [(x, z + 1), (x + 1, z + 1)]),
+                ] {
+                    let corner = |(x, z), up| [x, layers + up, z];
+                    frames.insert([corner(a, 1), corner(b, 1)]);
+                    if !todo.has(beside.0, beside.1) {
+                        frames.insert([corner(a, 0), corner(b, 0)]);
+                        frames.insert([corner(a, 0), corner(a, 1)]);
+                        frames.insert([corner(b, 0), corner(b, 1)]);
+                    }
+                }
+            }
+            assert_eq!(yard.frames(Yard::FIRST), frames);
+            // Nothing new means no new mesh.
+            yard.send(TerrainEvent::Blank(BlankChanged { pos, blank }));
+            assert_eq!(yard.model(Yard::FIRST).unwrap().1, mesh);
+            shown = mesh;
+        }
+        // A snapshot carries the same work as single changes.
+        let (_, _, corners, _) = yard.model(Yard::LAST).unwrap();
+        let built = VoxelLayer::faces(&pattern.built(&yard.work)).len();
+        assert_eq!(corners, 4 * built);
+        assert!(!yard.frames(Yard::LAST).is_empty());
+    }
+
+    /// Lines keep their width on the screen, so far away they have to turn pale.
+    #[test]
+    fn distant_frames_turn_pale() {
+        let mut yard = Yard::with(|content| LiveBlank::pot(content, 2, &[]));
+        let (model, _, _, at) = yard.model(Yard::LAST).unwrap();
+        let world = yard.session.0.world_mut();
+        let width = |world: &World| {
+            world.get::<Gizmo>(model).unwrap().line_config.width
+        };
+        // Every frame takes care of it, not only this test.
+        assert!(width(world) <= 1.);
+        for (far, expected) in
+            [(0., 1.), (2., 1.), (4., 1.), (8., 0.5), (40., 0.1)]
+        {
+            let mut camera =
+                world.query_filtered::<&mut Transform, With<WorldCamera>>();
+            camera.single_mut(world).unwrap().translation =
+                at + 0.5 + Vec3::X * far;
+            world.run_system_once(BlankModel::fade).unwrap();
+            assert!((width(world) - expected).abs() < 1e-4, "{far} blocks");
+        }
     }
 
     /// The model stays on its block when the origin moves, and follows the light of its cell.
@@ -478,7 +748,7 @@ mod tests {
         let tables = world.resource::<ClientAssets>().atlas.tables(blocks);
         for (id, def) in blocks.iter().skip(1) {
             let mesh = &tables.blocks[usize::from(id.0)];
-            assert_eq!(mesh.is_none(), def.knapping, "{}", def.code);
+            assert_eq!(mesh.is_none(), def.work.is_some(), "{}", def.code);
         }
     }
 }

@@ -4,7 +4,7 @@ use bevy::{
     prelude::*,
 };
 use voxelith_climate::{CalendarConfig, GameTime, Season};
-use voxelith_core::ItemId;
+use voxelith_core::{ItemId, Work};
 use voxelith_protocol::FirePit;
 
 use crate::{
@@ -141,9 +141,9 @@ impl Aim {
         Some(parts)
     }
 
-    /// Count the voxels to strike off, and ask for a hammerstone in the main hand.
+    /// Count the voxels that are left to do, and ask for what the main hand has to hold.
     fn blank(
-        LiveBlank { block, work }: LiveBlank,
+        LiveBlank { block, work, .. }: LiveBlank,
         ItemNames { content, locale }: &ItemNames<'_>,
         player: &ClientInventory,
     ) -> Option<Vec<String>> {
@@ -153,13 +153,22 @@ impl Aim {
             return Some(vec![name.to_owned(), choose.to_owned()]);
         };
         let pattern = content.0.patterns.get(block, blank.output)?;
-        let count = pattern.waste(&blank.voxels).to_string();
-        let mut parts = vec![
-            locale.item(content.0.items.def(blank.output)?).to_owned(),
-            locale.format("knapping.left", &[("count", count)]),
-        ];
-        if !player.inventory.holds_hammer(&content.0) {
-            parts.push(locale.text("knapping.hammer").to_owned());
+        let output = content.0.items.def(blank.output)?;
+        let mut parts = vec![locale.item(output).to_owned()];
+        let (left, hand) = match pattern.work {
+            Work::Knapping => ("knapping.left", "knapping.hammer"),
+            Work::Clay => {
+                let layer = (u16::from(blank.layer) + 1).to_string();
+                let layers = pattern.layers.len().to_string();
+                let progress = [("layer", layer), ("layers", layers)];
+                parts.push(locale.format("clay.layer", &progress));
+                ("clay.left", "clay.hand")
+            },
+        };
+        let count = pattern.todo(&blank).count().to_string();
+        parts.push(locale.format(left, &[("count", count)]));
+        if !player.inventory.can_work(&content.0, pattern.work) {
+            parts.push(locale.text(hand).to_owned());
         }
         Some(parts)
     }
@@ -646,16 +655,17 @@ mod tests {
     /// A blank asks for a shape, then counts down and names a missing hammerstone.
     #[test]
     fn blank_label_text() {
-        use voxelith_core::{BlockPos, Pattern};
+        use voxelith_core::BlockPos;
         let mut app = SelectionPanel::selection_app();
         app.update();
         let content = app.world().resource::<ClientContent>().0.clone();
         let [chosen, struck] =
             [false, true].map(|struck| LiveBlank::axe(&content, struck));
-        let LiveBlank { block, work } = chosen;
-        let new = LiveBlank { block, work: None };
-        let pattern = content.patterns.get(block, work.unwrap().output);
-        let whole = pattern.unwrap().waste(&Pattern::WHOLE);
+        let LiveBlank { block, work, .. } = chosen;
+        let new = LiveBlank::from(block);
+        let blank = work.unwrap();
+        let pattern = content.patterns.get(block, blank.output);
+        let whole = pattern.unwrap().todo(&blank).count();
         let stone = content.items.id("base:stone").unwrap();
         let mut label = app
             .world_mut()
@@ -691,6 +701,62 @@ mod tests {
         let text = &label.single(app.world()).unwrap().0;
         assert!(text.starts_with("Stone Axe Head · "), "{text}");
         assert!(text.contains(&format!("{} left", whole - 1)), "{text}");
+    }
+
+    /// Clay names the layer in work and what it misses, in either language.
+    #[test]
+    fn clay_label_text() {
+        use voxelith_core::BlockPos;
+        let mut app = SelectionPanel::selection_app();
+        app.update();
+        let content = app.world().resource::<ClientContent>().0.clone();
+        let pot = |layers, dabs| LiveBlank::pot(&content, layers, dabs);
+        let block = pot(0, &[]).block;
+        let mut label = app
+            .world_mut()
+            .query_filtered::<&Text, With<SelectionText>>();
+        for (live, hand, zh, en) in [
+            (
+                LiveBlank::from(block),
+                "base:clay",
+                "黏土坯 · 右键选择形状",
+                "Clay Lump · Right click to choose a shape",
+            ),
+            (
+                pot(0, &[]),
+                "base:clay",
+                "生花盆 · 第 1 层，共 7 层 · 还差 32 格",
+                "Raw Flowerpot · Layer 1 of 7 · 32 to add",
+            ),
+            (
+                pot(0, &[(7, 7)]),
+                "base:clay",
+                "生花盆 · 第 1 层，共 7 层 · 还差 23 格",
+                "Raw Flowerpot · Layer 1 of 7 · 23 to add",
+            ),
+            (
+                pot(6, &[]),
+                "base:stone",
+                "生花盆 · 第 7 层，共 7 层 · 还差 36 格 · 主手拿黏土来捏",
+                "Raw Flowerpot · Layer 7 of 7 · 36 to add · Mold with clay in the main hand",
+            ),
+        ] {
+            for (language, expected) in [("zh_cn", zh), ("en_us", en)] {
+                let world = app.world_mut();
+                let item = content.items.id(hand).unwrap();
+                let mut player = world.resource_mut::<ClientInventory>();
+                player.inventory.hotbar[0] =
+                    ItemStack::fresh(item, 1, &content);
+                world.resource_mut::<crate::Settings>().language =
+                    language.into();
+                world.insert_resource(Aim::Blank {
+                    pos: BlockPos(IVec3::ZERO),
+                    live,
+                });
+                app.update();
+                assert_eq!(label.single(app.world()).unwrap().0, expected);
+            }
+        }
     }
 
     /// The label follows real inventory slots, including digit zero.

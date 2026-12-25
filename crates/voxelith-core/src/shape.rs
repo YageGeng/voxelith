@@ -1,8 +1,13 @@
 //! Cell-local geometry shared by content, collision and picking.
+use std::sync::Arc;
+
 use glam::DVec3;
 use serde::Deserialize;
 
-use crate::{Aabb, BlockPos, Face, SplitMix64, content::TextureName};
+use crate::{
+    Aabb, BlockPos, Face, SplitMix64, VoxelFace, VoxelLayer,
+    content::TextureName,
+};
 
 /// Integer sixteenths keep shared faces exact even near the world border.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,12 +34,34 @@ impl ShapeBox {
         }
     }
 
+    /// Enclose this box together with another one.
+    pub(crate) fn union(self, other: Self) -> Self {
+        let [x0, y0, z0] = other.min;
+        let [x1, y1, z1] = other.max;
+        let [a0, b0, c0] = self.min;
+        let [a1, b1, c1] = self.max;
+        Self {
+            min: [a0.min(x0), b0.min(y0), c0.min(z0)],
+            max: [a1.max(x1), b1.max(y1), c1.max(z1)],
+        }
+    }
+
     /// Translate a local box directly into double-precision world coordinates.
     pub fn to_aabb(&self, pos: BlockPos) -> Aabb {
         let origin = pos.0.as_dvec3();
         Aabb {
             min: origin + DVec3::from_array(self.min.map(f64::from)) / 16.,
             max: origin + DVec3::from_array(self.max.map(f64::from)) / 16.,
+        }
+    }
+}
+
+impl From<[u8; 3]> for ShapeBox {
+    /// Bound the place of a single voxel.
+    fn from(min: [u8; 3]) -> Self {
+        Self {
+            min,
+            max: min.map(|at| at + 1),
         }
     }
 }
@@ -78,12 +105,21 @@ impl ModelKind {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "cube, plant with six integers, or boxes with six integers per box"
+    expecting = "cube, plant with six integers, boxes with six integers per box, or pattern with the name of a clay pattern and optional boxes"
 )]
 enum ShapeData {
     Name(String),
-    Plant { plant: [u8; 6] },
-    Boxes { boxes: Vec<PartFile> },
+    Plant {
+        plant: [u8; 6],
+    },
+    Pattern {
+        pattern: String,
+        #[serde(default)]
+        boxes: Vec<PartFile>,
+    },
+    Boxes {
+        boxes: Vec<PartFile>,
+    },
 }
 
 /// Decorative planes render without raising the floor or intercepting clicks.
@@ -106,6 +142,8 @@ enum PartFile {
 pub(crate) struct ShapeFile {
     pub shape: BlockShape,
     pub textures: Box<[Option<TextureName>]>,
+    /// The clay pattern that this shape still has to be molded from.
+    pub pattern: Option<String>,
 }
 
 impl Default for ShapeFile {
@@ -114,6 +152,7 @@ impl Default for ShapeFile {
         Self {
             shape: BlockShape::Cube,
             textures: Box::new([None]),
+            pattern: None,
         }
     }
 }
@@ -131,6 +170,15 @@ pub enum BlockShape {
         floating: bool,
     },
     Boxes(ValidatedBoxes),
+    /// A finished piece of clay, whose walls are too fine for boxes.
+    ///
+    /// Players collide with its bounds and aim at them, as if it had no hollow.
+    Pattern {
+        bounds: ShapeBox,
+        faces: Arc<[VoxelFace]>,
+        /// Whatever else the block shows, such as soil inside a pot.
+        extra: ValidatedBoxes,
+    },
 }
 
 /// Only the pack decoder can create partial geometry with a matching face mask.
@@ -221,7 +269,7 @@ impl ShapeFile {
     /// Validate every box before checking coverage, even after a full box.
     fn decode(data: ShapeData, kind: ModelKind) -> Result<Self, String> {
         let field = kind.field();
-        let boxes = match data {
+        let (boxes, pattern) = match data {
             ShapeData::Name(name) if name == "cube" => {
                 return Ok(Self::default());
             },
@@ -231,6 +279,11 @@ impl ShapeFile {
             // Items have no models of their own to show in place of the bounds.
             ShapeData::Plant { .. } if matches!(kind, ModelKind::Item) => {
                 return Err(format!("{field}.plant is only valid for blocks"));
+            },
+            ShapeData::Pattern { .. } if matches!(kind, ModelKind::Item) => {
+                return Err(format!(
+                    "{field}.pattern is only valid for blocks"
+                ));
             },
             ShapeData::Plant { plant } => {
                 // Plants never enter the occupancy grid. Their support decides
@@ -245,7 +298,8 @@ impl ShapeFile {
                     ..Self::default()
                 });
             },
-            ShapeData::Boxes { boxes } => boxes,
+            ShapeData::Boxes { boxes } => (boxes, None),
+            ShapeData::Pattern { pattern, boxes } => (boxes, Some(pattern)),
         };
         if boxes.len() > BlockShape::MAX_BOXES {
             return Err(format!(
@@ -280,15 +334,27 @@ impl ShapeFile {
         }
         let boxes = ValidatedBoxes::new(parts, no_collision);
         // Canonicalizing a textured union would lose its box-to-texture mapping.
-        if boxes.full
+        if pattern.is_none()
+            && boxes.full
             && no_collision == 0
             && textures.iter().all(Option::is_none)
         {
             return Ok(Self::default());
         }
+        let shape = if pattern.is_some() {
+            // Only the block loader knows the pattern, so it completes this shape.
+            BlockShape::Pattern {
+                bounds: ShapeBox::FULL,
+                faces: Arc::new([]),
+                extra: boxes,
+            }
+        } else {
+            BlockShape::Boxes(boxes)
+        };
         Ok(Self {
-            shape: BlockShape::Boxes(boxes),
+            shape,
             textures: textures.into_boxed_slice(),
+            pattern,
         })
     }
 }
@@ -297,6 +363,27 @@ impl BlockShape {
     pub const MAX_BOXES: usize = 8;
     /// Exposed fluid geometry and eye immersion share this height.
     pub const FLUID_SURFACE: f32 = 14.0 / 16.0;
+
+    /// Give a shape with a pattern the form of its layers.
+    pub(crate) fn mold(&mut self, layers: &[VoxelLayer]) {
+        if let Self::Pattern { bounds, faces, .. } = self {
+            let outside = VoxelLayer::faces(layers);
+            *bounds = outside
+                .iter()
+                .map(|face| face.bounds)
+                .reduce(ShapeBox::union)
+                .expect("no layer is empty");
+            *faces = outside.into();
+        }
+    }
+
+    /// List the rectangles of a pattern. Other shapes consist of boxes alone.
+    pub fn faces(&self) -> &[VoxelFace] {
+        match self {
+            Self::Pattern { faces, .. } => faces,
+            _ => &[],
+        }
+    }
 
     /// Lower floating geometry only over liquid, keeping its normal height on ice.
     pub fn fluid_offset(&self, liquid_below: impl FnOnce() -> bool) -> f32 {
@@ -331,19 +418,20 @@ impl BlockShape {
     pub fn is_full(&self) -> bool {
         match self {
             Self::Cube => true,
-            Self::Plant { .. } => false,
+            Self::Plant { .. } | Self::Pattern { .. } => false,
             Self::Boxes(parts) => parts.full,
         }
     }
 
     /// Exclude decorative parts from both physics and picking, regardless of block solidity.
     pub fn collision_boxes(&self) -> impl Iterator<Item = &ShapeBox> {
-        let skip = match self {
+        let (boxes, skip) = match self {
             // Picking needs the plant's box even though non-solid blocks skip physics.
-            Self::Cube | Self::Plant { .. } => 0,
-            Self::Boxes(parts) => parts.no_collision,
+            Self::Cube | Self::Plant { .. } => (self.boxes(), 0),
+            Self::Boxes(parts) => (self.boxes(), parts.no_collision),
+            Self::Pattern { bounds, .. } => (std::slice::from_ref(bounds), 0),
         };
-        self.boxes()
+        boxes
             .iter()
             .enumerate()
             .filter_map(move |(i, part)| (skip & (1 << i) == 0).then_some(part))
@@ -368,17 +456,21 @@ impl BlockShape {
         match self {
             Self::Cube => 0b11_1111,
             // Selection bounds cannot occlude a neighbouring face.
-            Self::Plant { .. } => 0,
+            Self::Plant { .. } | Self::Pattern { .. } => 0,
             Self::Boxes(parts) => parts.covered,
         }
     }
 
     /// Borrow local geometry without allocating a box list for single-box shapes.
+    ///
+    /// A pattern shows its faces besides these boxes.
     pub fn boxes(&self) -> &[ShapeBox] {
         match self {
             Self::Cube => &[ShapeBox::FULL],
             Self::Plant { bounds, .. } => std::slice::from_ref(bounds),
-            Self::Boxes(parts) => &parts.parts,
+            Self::Boxes(parts) | Self::Pattern { extra: parts, .. } => {
+                &parts.parts
+            },
         }
     }
 }

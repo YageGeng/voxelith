@@ -345,7 +345,7 @@ pub struct Chunk {
     /// Occupied chests only. A chest without an entry is empty.
     #[builder(default)]
     pub chests: BTreeMap<LocalIndex, ChestSlots>,
-    /// Blanks with a chosen shape only. A blank without an entry is whole.
+    /// Blanks with a chosen shape only. Nobody has worked on one without an entry.
     #[builder(default)]
     pub blanks: BTreeMap<LocalIndex, Blank>,
     /// Fractional hours matter for fire catch-up even between spoilage ticks.

@@ -99,6 +99,9 @@ impl WorldSeed {
     /// Seed one patch field per colour of the reefs, indexed by position in the pack.
     pub(crate) const REEF_PATCH: u32 = (1 << 24) + 3;
 
+    /// Seed one patch field per deposit on land, indexed by position in the pack.
+    pub(crate) const DEPOSIT_PATCH: u32 = 1 << 25;
+
     /// Draw a block ID or index in pack order, retaining the last for rounding ties.
     pub(crate) fn weighted_pick<T>(
         unit: f64,
@@ -386,6 +389,7 @@ mod tests {
                 Seed::FLOWER_DRAW,
                 Seed::BED_PATCH,
                 Seed::REEF_PATCH,
+                Seed::DEPOSIT_PATCH,
                 Seed::AQUATIC_RANGE,
                 Seed::AQUATIC_PATCH,
                 Seed::AQUATIC_DRAW,

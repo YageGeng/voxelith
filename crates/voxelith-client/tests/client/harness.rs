@@ -117,6 +117,7 @@ impl Harness {
             .init_asset::<bevy::render::storage::ShaderBuffer>()
             .init_resource::<Assets<Image>>()
             .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<GizmoAsset>>()
             .init_resource::<Assets<StandardMaterial>>()
             // The terrain store also owns blended water materials.
             .init_asset::<TerrainMaterial>()

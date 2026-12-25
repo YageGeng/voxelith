@@ -180,8 +180,13 @@ impl<'a> ChunkMesher<'a> {
     ) {
         let block = cell.block;
         // Cubes expose the same canonical box list as partial shapes.
+        let boxes = block.shape.boxes().iter().enumerate();
+        let boxes = boxes.map(|(i, &part)| (part, block.part(i)));
+        // A pattern knows its open sides, and shows them all in the same texture.
+        let sides = block.shape.faces().iter().filter(|side| side.face == face);
+        let sides = sides.map(|side| (side.bounds, None));
         let mut lighting = [None; 2];
-        for (i, &part) in block.shape.boxes().iter().enumerate() {
+        for (part, texture) in boxes.chain(sides) {
             let boundary = part.flush(face);
             // Full unions retain individual textures, but their internal planes are buried.
             if (hidden && boundary) || (!boundary && block.shape.is_full()) {
@@ -210,7 +215,7 @@ impl<'a> ChunkMesher<'a> {
             if cell.sunk {
                 quad.shift(face, -Self::OVERLAY_OFFSET);
             }
-            self.emit(cell, quad, face, part, block.part(i));
+            self.emit(cell, quad, face, part, texture);
         }
     }
 
@@ -350,7 +355,7 @@ mod tests {
     use crate::{ChunkMeshData, ColumnTints, MeshOverlay, PackedTint};
     use voxelith_core::{
         BlockTint, CELL_COUNT, COLUMN_CELLS, ChunkPos, ChunkStorage,
-        ColormapId, LocalIndex,
+        ColormapId, LocalIndex, VoxelFace, VoxelLayer,
     };
     use voxelith_light::ChunkLight;
 
@@ -928,6 +933,78 @@ mod tests {
         assert!(mesh.positions.as_chunks::<4>().0.iter().any(|quad| {
             quad.iter().all(|p| (p[1] - 7.125).abs() < f32::EPSILON)
         }));
+    }
+
+    /// A pot between full blocks shows both sides of its walls, and hides none of theirs.
+    #[test]
+    fn pattern_shows_every_open_side() {
+        let square = |low: u8, high: u8| -> VoxelLayer {
+            (low..high)
+                .flat_map(|z| (low..high).map(move |x| (x, z)))
+                .collect()
+        };
+        let wall = square(6, 10) - square(7, 9);
+        let sides = VoxelLayer::faces(&[square(6, 10), wall, wall]);
+        // Four walls with an inside, the floor from both sides, and the rim.
+        assert_eq!(sides.len(), 4 + 4 + 2 + 4);
+        let BlockShape::Boxes(extra) =
+            Fixtures::shape(serde_json::json!([[7, 1, 7, 9, 2, 9]]))
+        else {
+            panic!("a box of soil");
+        };
+        let soil = UvRect {
+            min: [0.5, 0.75],
+            max: [0.75, 1.],
+        };
+        let mut blocks = Vec::from(Fixtures::blocks());
+        let mut pot = blocks[usize::from(Fixtures::STONE.0)].clone().unwrap();
+        pot.shape = BlockShape::Pattern {
+            bounds: ShapeBox {
+                min: [6, 0, 6],
+                max: [10, 3, 10],
+            },
+            faces: sides.clone().into(),
+            extra,
+        };
+        pot.parts = Box::new([Some((soil, 0))]);
+        pot.occluder = false;
+        pot.light_opacity = 0;
+        blocks.push(Some(pot));
+
+        let pos = BlockPos(IVec3::new(8, 7, 9));
+        let mut fixture = Fixtures::row(&[]);
+        for face in Face::ALL {
+            let around = BlockPos(pos.0 + face.normal());
+            fixture.0.set(around.local(), Fixtures::STONE);
+        }
+        let light = ChunkLight::Uniform(ChunkLight::MAX);
+        let empty = fixture.lit(&blocks, &light);
+        fixture.0.set(pos.local(), Fixtures::PARTIAL);
+        let meshes = fixture.lit(&blocks, &light);
+        let mesh = &meshes[RenderLayer::Opaque];
+        // Only the floor of the pot lies on a full block. The soil is a whole box.
+        let added = mesh.face_count() - empty[RenderLayer::Opaque].face_count();
+        assert_eq!(added, sides.len() - 1 + 6);
+        let (quads, _) = mesh.positions.as_chunks::<4>();
+        let (uvs, _) = mesh.uvs.as_chunks::<4>();
+        for VoxelFace { face, bounds } in sides {
+            let light = FaceLight::uniform(face, ChunkLight::MAX.into());
+            let quad = Quad::new(pos, face, Some(bounds), light, 0);
+            let shown: Vec<_> = quads
+                .iter()
+                .zip(uvs)
+                .filter(|(positions, _)| **positions == quad.positions)
+                .collect();
+            let hidden = bounds.flush(face);
+            assert_eq!(shown.len(), usize::from(!hidden), "{face:?}");
+            // The side keeps its own tile although the soil has another one.
+            let left = f32::from(face as u8) / 8.;
+            assert!(shown.iter().all(|(_, uvs)| {
+                uvs.iter().all(|[u, _]| (left..=left + 0.125).contains(u))
+            }));
+        }
+        let filled = uvs.iter().flatten().filter(|[_, v]| *v > 0.75);
+        assert_eq!(filled.count(), 6 * 4);
     }
 
     /// Partial cells retain even their shared sides throughout a uniform chunk.

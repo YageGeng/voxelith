@@ -8,6 +8,7 @@ use super::{
     Bed, ConfigFile, Landform, SeaBed, WorldGenError,
     beds::{BedRule, SeaBedRule},
 };
+use crate::seed::PatchSize;
 
 /// Keep the allowed surfaces explicit so a custom beach or lakebed need not accept items.
 #[derive(Debug, Clone, Deserialize, TypedBuilder)]
@@ -53,6 +54,21 @@ pub(crate) struct Shallows<T> {
     #[serde(deserialize_with = "ConfigFile::share")]
     pub min_rain: f32,
     pub max_depth: i32,
+}
+
+/// Another ground that takes the place of the grass in patches of low land.
+#[derive(Debug, Clone, TypedBuilder)]
+pub(crate) struct Deposit<N = PatchSize> {
+    /// Lies on top, above the block itself.
+    pub top: BlockId,
+    pub block: BlockId,
+    /// The number of layers with the top.
+    pub thickness: u8,
+    /// The highest place in blocks above the waterline.
+    pub max_rise: u8,
+    pub min_temp: f32,
+    pub min_rain: f32,
+    pub noise: N,
 }
 
 #[derive(Debug, Clone, TypedBuilder)]
@@ -124,6 +140,8 @@ pub(crate) struct LayerGate {
 struct LayersFile {
     layers: Vec<LayerRule>,
     grass: HashMap<String, String>,
+    #[serde(default)]
+    deposits: Vec<DepositRule>,
     scatter: Option<Scatter<String>>,
     // Older terrain packs can omit both plants.
     forage: Option<Forage<String>>,
@@ -136,6 +154,21 @@ struct LayersFile {
     snow_layers: [String; crate::EnvironmentModel::MAX_SNOW_LAYERS as usize],
     fresh_water: String,
     salt_water: String,
+}
+
+/// A deposit with its patches as the pack writes it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DepositRule {
+    top: String,
+    block: String,
+    thickness: NonZeroU8,
+    max_rise: u8,
+    min_temp: f32,
+    #[serde(deserialize_with = "ConfigFile::share")]
+    min_rain: f32,
+    patch: f64,
+    cover: f64,
 }
 
 // Keep the gate fields inline because serde flatten cannot deny unknown keys.
@@ -235,7 +268,7 @@ impl ConfigFile<'_> {
     pub(super) fn layers(
         &self,
         forms: &[Landform],
-    ) -> Result<(BlockLayers, Bed, SeaBed), WorldGenError> {
+    ) -> Result<(BlockLayers, Vec<Deposit>, Bed, SeaBed), WorldGenError> {
         let data: LayersFile = self.read()?;
         let layers = data
             .layers
@@ -324,8 +357,32 @@ impl ConfigFile<'_> {
             .fresh_water(self.block(&data.fresh_water, "fresh_water")?)
             .salt_water(self.block(&data.salt_water, "salt_water")?)
             .build();
+        let deposits = data.deposits.into_iter().enumerate();
+        let deposits = deposits
+            .map(|(i, rule)| self.deposit(&format!("deposits[{i}]"), &rule))
+            .collect::<Result<_, _>>()?;
         let lakebed = self.bed("lakebed", data.lakebed)?;
-        Ok((layers, lakebed, self.seabed(data.oceanbed)?))
+        Ok((layers, deposits, lakebed, self.seabed(data.oceanbed)?))
+    }
+
+    /// Resolve both blocks of a deposit and the size of its patches.
+    fn deposit(
+        &self,
+        path: &str,
+        rule: &DepositRule,
+    ) -> Result<Deposit, WorldGenError> {
+        if !rule.min_temp.is_finite() {
+            return Err(self.invalid(format!("{path}.min_temp must be finite")));
+        }
+        Ok(Deposit::builder()
+            .top(self.block(&rule.top, &format!("{path}.top"))?)
+            .block(self.block(&rule.block, &format!("{path}.block"))?)
+            .thickness(rule.thickness.get())
+            .max_rise(rule.max_rise)
+            .min_temp(rule.min_temp)
+            .min_rain(rule.min_rain)
+            .noise(self.patch(path, (rule.patch, rule.cover))?)
+            .build())
     }
 
     /// Resolve the shells, which lie in the water as well as on the beach.

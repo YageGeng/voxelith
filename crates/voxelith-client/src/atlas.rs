@@ -487,7 +487,7 @@ impl AtlasLayout {
         blocks.push(None);
         for (_, def) in registry.iter().skip(1) {
             // Blanks have models of their own, because their voxels change.
-            blocks.push((!def.knapping).then(|| {
+            blocks.push(def.work.is_none().then(|| {
                 MeshBlock::new(def, |layer, path| self.tile(layer, path))
             }));
         }

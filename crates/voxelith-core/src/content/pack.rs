@@ -22,8 +22,9 @@ pub(super) struct PackLoader {
 
 impl PackLoader {
     /// The directories that give a pack a purpose. Textures only serve the others.
-    const CONTENT: [&str; 8] = [
+    const CONTENT: [&str; 9] = [
         "blocks",
+        "clayforming",
         "colormaps",
         "items",
         "knapping",
@@ -225,7 +226,7 @@ impl PackFile<'_> {
     }
 
     /// Find a file by its pack-relative name without leaving its directory.
-    fn asset(
+    pub(super) fn asset(
         &self,
         directory: &str,
         name: &str,

@@ -1,6 +1,7 @@
 use super::Surface;
 use crate::{
-    BlockLayers, ColumnRules, LayerBlock, LayerGate, climate::CellClimate,
+    BlockLayers, ColumnRules, Deposit, LayerBlock, LayerGate, WorldSeed,
+    climate::CellClimate, seed::NoisePatch,
 };
 use glam::IVec2;
 use voxelith_core::{BlockId, SEA_LEVEL};
@@ -63,6 +64,35 @@ impl LayerGate {
     }
 }
 
+impl Deposit {
+    /// Bind the patches to the noise field of one channel.
+    pub(crate) fn seeded(
+        self,
+        seed: WorldSeed,
+        channel: u32,
+    ) -> Deposit<NoisePatch> {
+        Deposit::builder()
+            .top(self.top)
+            .block(self.block)
+            .thickness(self.thickness)
+            .max_rise(self.max_rise)
+            .min_temp(self.min_temp)
+            .min_rain(self.min_rain)
+            .noise(NoisePatch::new(seed, channel, self.noise))
+            .build()
+    }
+}
+
+impl Deposit<NoisePatch> {
+    /// Check the height and the climate before any noise.
+    fn covers(&self, s: &Surface, p: IVec2) -> bool {
+        -s.flood_depth() <= self.max_rise.into()
+            && s.temperature >= self.min_temp
+            && s.rainfall >= self.min_rain
+            && self.noise.covers(p)
+    }
+}
+
 impl ColumnRules {
     /// Name the ground of a place. A carved pool keeps the soil below the removed cells.
     pub(crate) fn ground(&self, surface: &Surface, p: IVec2) -> BlockId {
@@ -81,9 +111,26 @@ impl ColumnRules {
     pub(crate) fn cover(&self, s: &Surface, p: IVec2, line: &mut [BlockId]) {
         let depth = s.flood_depth();
         if depth <= 0 {
-            return self.layers.cover(s, line);
+            self.layers.cover(s, line);
         }
-        let (block, thickness) = if !s.seaside {
+        let mut solids = line
+            .iter_mut()
+            .take((s.y + 1).cast_unsigned() as usize)
+            .rev()
+            .take_while(|id| **id != BlockId::AIR);
+        let (block, thickness) = if depth <= 0 {
+            // Only grass gives way, so beaches, bogs and tundra stay as they are.
+            if let Some(top) = solids.next()
+                && self.layers.grass.values().any(|turf| turf == top)
+                && let Some(deposit) =
+                    self.deposits.iter().find(|deposit| deposit.covers(s, p))
+            {
+                *top = deposit.top;
+                (deposit.block, deposit.thickness - 1)
+            } else {
+                return;
+            }
+        } else if !s.seaside {
             (self.lakebed.block(p, depth), self.lakebed.thickness)
         } else if let Some(cover) = s.cover {
             cover
@@ -99,11 +146,6 @@ impl ColumnRules {
         } else {
             (self.seabed.block, self.seabed.thickness)
         };
-        let solids = line
-            .iter_mut()
-            .take((s.y + 1).cast_unsigned() as usize)
-            .rev()
-            .take_while(|id| **id != BlockId::AIR);
         for id in solids.take(thickness.into()) {
             *id = block;
         }
@@ -199,7 +241,7 @@ impl BlockLayers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Generator, WorldGenConfig};
+    use crate::{Generator, WorldGenConfig, seed::PatchSize};
     use std::path::Path;
     use voxelith_core::{BlockRegistry, Content, WorldBorder};
 
@@ -425,6 +467,77 @@ mod tests {
         assert_eq!(profile[4], f.id("granite"));
     }
 
+    /// Clay takes the place of the grass in low, mild and damp places, below its own turf.
+    #[test]
+    fn clay_replaces_the_grass_of_low_damp_land() {
+        let mut f = Fixture::load();
+        // Patches without a gap leave the choice to the place alone.
+        let everywhere = PatchSize {
+            wavelength: 1.,
+            cover: 1.,
+        };
+        let [deposit] = f.world.rules.deposits.as_mut() else {
+            panic!("clay is the only deposit");
+        };
+        deposit.noise = NoisePatch::new(WorldSeed(7), 0, everywhere);
+        let [turf, clay, soil, rock] =
+            ["clay-soil-grass", "clay-soil", "soil-medium", "granite"]
+                .map(|code| f.id(code));
+        assert_eq!(f.profile(), [turf, clay, clay, soil, rock]);
+        // Plants and trees ask for the ground before anything is written.
+        assert_eq!(f.world.rules().ground(&f.surface, IVec2::ZERO), turf);
+        // A ledge keeps its clay above the gap.
+        let y = f.surface.y.cast_unsigned() as usize;
+        let mut ledge = vec![rock; y + 1];
+        ledge[y - 2] = BlockId::AIR;
+        f.world.rules().cover(&f.surface, IVec2::ZERO, &mut ledge);
+        assert_eq!(ledge[y - 3..], [rock, BlockId::AIR, clay, turf]);
+
+        let shore = SEA_LEVEL - 1;
+        for (rise, temperature, rainfall, top) in [
+            (0, 10., 0.55, "clay-soil-grass"),
+            (8, 10., 0.55, "clay-soil-grass"),
+            (9, 10., 0.55, "soil-medium-grass"),
+            (4, 10., 0.3, "clay-soil-grass"),
+            (4, 10., 0.299, "soil-low-grass"),
+            (4, -2.99, 0.55, "clay-soil-grass"),
+            (4, -3., 0.55, "soil-tundra"),
+        ] {
+            f.surface.y = shore + rise;
+            f.surface.temperature = temperature;
+            f.surface.rainfall = rainfall;
+            let case = format!("{rise}, {temperature}, {rainfall}");
+            assert_eq!(f.profile()[0], f.id(top), "{case}");
+        }
+        // Tundra hides the coldest limit of the pack, so try a milder one.
+        f.world.rules.deposits[0].min_temp = 8.;
+        for (temperature, top) in
+            [(8., "clay-soil-grass"), (7.99, "soil-low-grass")]
+        {
+            f.surface.temperature = temperature;
+            f.surface.rainfall = 0.3;
+            assert_eq!(f.profile()[0], f.id(top), "{temperature}");
+        }
+        // Everything without grass keeps its own material.
+        f.world.rules.deposits[0].min_temp = -100.;
+        f.surface.y = SEA_LEVEL + 1;
+        for (temperature, forest, landform, seaside, top) in [
+            (4., 0.5, 0, false, "podzol"),
+            (5., 0., 7, false, "peat"),
+            (12., 0., 7, false, "mud"),
+            (12., 0., 0, true, "sand"),
+            (-12., 0., 0, false, "snow"),
+        ] {
+            f.surface.temperature = temperature;
+            f.surface.forest = forest;
+            f.surface.landform = landform;
+            f.surface.seaside = seaside;
+            let profile = f.profile();
+            assert_eq!(profile[0], f.id(top));
+            assert!(!profile.contains(&clay), "{top}");
+        }
+    }
+
     /// Depth drops every forty blocks but never below one.
     #[test]
     fn soil_depth_shrinks_with_altitude() {
@@ -477,19 +590,22 @@ mod tests {
         assert_eq!(f.profile(), [stone, stone, stone, stone, rock]);
     }
 
-    /// Mud lies in deep water and sand near the shore, each on its share of the bed.
+    /// Clay and sand lie near the shore and mud in deep water, each on its share of
+    /// the bed.
     #[test]
     fn lakebed_patches_match_their_cover() {
         let mut f = Fixture::load();
-        let materials = ["mud", "sand", "gravel"].map(|code| f.id(code));
-        // At four blocks both can occur, and mud takes its share first.
+        let materials =
+            ["clay-soil", "mud", "sand", "gravel"].map(|code| f.id(code));
+        // Four blocks deep all of them occur, and clay and mud take their shares first.
         for (depth, expected) in [
-            (2, [0., 0.4, 0.6]),
-            (4, [0.4, 0.24, 0.36]),
-            (9, [0.4, 0., 0.6]),
+            (2, [0.15, 0., 0.34, 0.51]),
+            (4, [0.15, 0.34, 0.2, 0.31]),
+            (5, [0., 0.4, 0.24, 0.36]),
+            (9, [0., 0.4, 0., 0.6]),
         ] {
             f.surface.y = SEA_LEVEL - 1 - depth;
-            let mut counts = [0; 3];
+            let mut counts = [0; 4];
             for z in -64..64 {
                 for x in -64..64 {
                     let top = f.profile_at(IVec2::new(x, z) * 9)[0];

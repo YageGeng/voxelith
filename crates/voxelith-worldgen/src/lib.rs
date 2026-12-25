@@ -24,8 +24,9 @@ use aquatic::AquaticPatch;
 use cache::LruCache;
 use column::{ColumnPass, ColumnSites, ColumnTerrain, PoolFields};
 use config::{
-    Bed, BlockLayers, GenDirection, Growth, Landform, LayerBlock, LayerGate,
-    RockGroup, RockStrata, SeaBed, Stratum, TreeSpecies, Trees, Vegetation,
+    Bed, BlockLayers, Deposit, GenDirection, Growth, Landform, LayerBlock,
+    LayerGate, RockGroup, RockStrata, SeaBed, Stratum, TreeSpecies, Trees,
+    Vegetation,
 };
 pub use config::{WorldGenConfig, WorldGenError};
 // Both surface extraction and server edits use the negotiated environment IDs.
@@ -71,6 +72,7 @@ struct ColumnRules {
     #[builder(default)]
     pools: Option<PoolFields>,
     layers: BlockLayers,
+    deposits: Box<[Deposit<NoisePatch>]>,
     lakebed: Bed<NoisePatch>,
     seabed: SeaBed<NoisePatch>,
     trees: Trees,
@@ -104,6 +106,12 @@ impl Generator {
             .pools(PoolFields::new(seed, &config.landforms))
             .landforms(config.landforms)
             .layers(config.layers)
+            .deposits(
+                (WorldSeed::DEPOSIT_PATCH..)
+                    .zip(config.deposits)
+                    .map(|(channel, deposit)| deposit.seeded(seed, channel))
+                    .collect(),
+            )
             .lakebed(config.lakebed.seeded(seed, WorldSeed::BED_PATCH))
             .seabed(config.seabed.seeded(seed))
             .trees(config.trees)

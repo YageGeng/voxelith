@@ -179,11 +179,39 @@ impl TerrainWriter<'_, '_> {
         }
     }
 
+    /// Pay out what a write is about to take from a cell. Whatever is in `left` stays.
+    ///
+    /// This has to happen before the write, which also forgets the work on a blank. The
+    /// drops appear in the cell `at`, where they have room.
+    pub(crate) fn spill(
+        &mut self,
+        pos: BlockPos,
+        left: CellState,
+        at: BlockPos,
+        scatter: bool,
+    ) {
+        let content = &self.registry.0;
+        let blank = self.chunks.blank(pos);
+        let cell = self.chunks.cell(pos);
+        for block in cell.into_iter().flat_map(CellState::blocks) {
+            if left.blocks().any(|kept| kept == block) {
+                continue;
+            }
+            // A blank returns all the material that went into it.
+            let rolls = blank.map_or(1, |blank| {
+                let pattern = content.patterns.get(block, blank.output);
+                pattern.map_or(1, |pattern| pattern.material(&blank))
+            });
+            for _ in 0..rolls {
+                self.drops.spill(at, block, content, scatter);
+            }
+        }
+    }
+
     /// Release a block without support, or the inner block of snow and water.
     fn detach(&mut self, pos: BlockPos, cell: CellState) {
         // Passive removal pays the block's own table even if the miner is creative.
-        self.drops
-            .spill(pos, cell.occupant(), &self.registry.0, false);
+        self.spill(pos, cell.vacated().into(), pos, false);
         if let Some(chunk) = self.chunks.0.get_mut(&pos.chunk()) {
             chunk.harvested.remove(&pos.local());
         }

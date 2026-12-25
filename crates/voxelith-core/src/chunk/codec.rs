@@ -42,8 +42,8 @@ struct SavedChunk<'a> {
     saved_time: f64,
     chests: SavedCells<[Option<SavedStack>; ChestSlots::LEN]>,
     inner: SavedInner<'a>,
-    // The finished piece names the pattern of a blank.
-    blanks: SavedCells<(&'a str, VoxelLayer)>,
+    // The finished piece names the pattern of a blank. Layer and voxels tell the progress.
+    blanks: SavedCells<(&'a str, u8, VoxelLayer)>,
 }
 
 impl SavedChunk<'_> {
@@ -184,7 +184,7 @@ impl<'a> SavedInner<'a> {
 impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
-    pub const SAVE_FORMAT: u32 = 15;
+    pub const SAVE_FORMAT: u32 = 16;
 
     /// Freeze the chunk against the registries that issued its IDs.
     pub fn to_saved_bytes(&self, content: &Content) -> Vec<u8> {
@@ -204,7 +204,7 @@ impl Chunk {
         let blanks = self.blanks.iter().map(|(&index, blank)| {
             let def = content.items.def(blank.output);
             let output = def.expect("registered output").code.as_str();
-            (index, (output, blank.voxels))
+            (index, (output, blank.layer, blank.voxels))
         });
         let saved = SavedChunk::builder()
             .storage(storage)
@@ -308,26 +308,32 @@ impl Chunk {
         Ok(chunk)
     }
 
-    /// Take up the work on blanks again. One that nobody can finish any more turns whole.
+    /// Take up the work on blanks again. One that nobody can finish any more starts anew.
     fn restore_blanks(
         &mut self,
-        saved: SavedCells<(&str, VoxelLayer)>,
+        saved: SavedCells<(&str, u8, VoxelLayer)>,
         content: &Content,
     ) -> Result<(), CodecError> {
-        for (index, (code, voxels)) in SavedChunk::unique("blank", saved)? {
+        for (index, work) in SavedChunk::unique("blank", saved)? {
+            let (code, layer, voxels) = work;
             let blank = content
                 .items
                 .id(code)
-                .filter(|&output| {
-                    let pattern = content.patterns.get(self.get(index), output);
-                    pattern.is_some_and(|pattern| pattern.fits(&voxels))
+                .map(|output| Blank {
+                    output,
+                    layer,
+                    voxels,
                 })
-                .map(|output| Blank { output, voxels });
+                .filter(|blank| {
+                    let block = self.get(index);
+                    let pattern = content.patterns.get(block, blank.output);
+                    pattern.is_some_and(|pattern| pattern.fits(blank))
+                });
             if let Some(blank) = blank {
                 self.blanks.insert(index, blank);
             } else {
                 tracing::warn!(
-                    "restored a whole blank at {index:?}: the work on {code} no longer fits its pattern"
+                    "restored an untouched blank at {index:?}: the work on layer {layer} of {code} no longer fits its pattern"
                 );
             }
         }

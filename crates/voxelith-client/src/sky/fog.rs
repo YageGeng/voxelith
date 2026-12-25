@@ -187,6 +187,7 @@ mod tests {
             // Match VisibilityPlugin's required component without a renderer.
             app.register_required_components::<Mesh3d, Visibility>()
                 .insert_resource(ClientContent(content))
+                .init_resource::<crate::blanks::Blanks>()
                 .insert_resource(ClientClimate::from(&welcome))
                 .insert_resource(ClientClock::from(&welcome))
                 .insert_resource(chunks)

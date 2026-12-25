@@ -20,8 +20,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 17 unloads whole columns and drops the polar distance from the welcome.
-pub const PROTOCOL_VERSION: u32 = 17;
+/// Version 18 shapes blanks of stone and of clay by the same messages, layer by layer.
+pub const PROTOCOL_VERSION: u32 = 18;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -43,7 +43,7 @@ impl Plugin for ProtocolPlugin {
             .add_client_message::<PlaceBlock>(Channel::Ordered)
             // Resolve instant actions against authoritative terrain and inventory.
             .add_client_message::<Interact>(Channel::Ordered)
-            .add_client_message::<Knap>(Channel::Ordered)
+            .add_client_message::<Craft>(Channel::Ordered)
             // Survival requests and private feedback share the registration order.
             .add_client_message::<Respawn>(Channel::Ordered)
             .add_server_message::<Hurt>(Channel::Ordered)

@@ -222,9 +222,9 @@ fn communities_validate() {
     fs::remove_dir_all(fixture.root).unwrap();
 }
 
-/// Reject impossible beds and water plants with the path of the wrong field.
+/// Reject impossible deposits, beds and water plants with the path of the wrong field.
 #[test]
-fn invalid_water_rules_name_the_field() {
+fn invalid_ground_and_water_rules_name_the_field() {
     let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
     let registry = Content::load(&root).unwrap().blocks;
     let fixture = Fixture { root, registry }.editable("waters").unwrap();
@@ -234,6 +234,21 @@ fn invalid_water_rules_name_the_field() {
                "range": 0.5, "patch": 12, "cover": 0.3, "density": 0.4})
     };
     for (name, root, path, cases) in [
+        (
+            "blocklayers.json",
+            "/deposits",
+            "deposits",
+            vec![
+                ("/0/top", json!("base:x"), "[0].top"),
+                ("/0/block", json!("base:x"), "[0].block"),
+                ("/0/thickness", json!(0), "[0].thickness"),
+                ("/0/max_rise", json!(-1), "[0].max_rise"),
+                ("/0/min_temp", json!(1e39), "[0].min_temp"),
+                ("/0/min_rain", json!(1.1), "[0].min_rain"),
+                ("/0/patch", json!(0.5), "[0].patch"),
+                ("/0/cover", json!(-0.1), "[0].cover"),
+            ],
+        ),
         (
             "blocklayers.json",
             "/lakebed",

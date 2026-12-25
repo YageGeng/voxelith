@@ -1,0 +1,14 @@
+{
+  "code": "clay",
+  "texture": "item/clay",
+  "tags": ["clay"],
+  "places": "clay-lump",
+  "model": {"boxes": [
+    [5, 0, 6, 11, 2, 11],
+    [6, 0, 5, 10, 2, 6],
+    [5, 2, 6, 10, 3, 10],
+    [10, 2, 7, 11, 3, 9],
+    [6, 3, 7, 9, 4, 10]
+  ]},
+  "textures": {"all": "item3d/clay"}
+}

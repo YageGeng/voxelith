@@ -1,4 +1,6 @@
 //! Authoritative headless world driven by the caller's app loop.
+// Blanks share the terrain writes and the hand checks of other edits.
+mod blanks;
 mod clock;
 mod config;
 mod edits;
@@ -15,8 +17,6 @@ mod interact;
 mod inventory;
 // Simulate public drops separately from private player storage.
 mod items;
-// Blanks share the terrain writes and the hand checks of other edits.
-mod knapping;
 // Merge saved, pinned and generated terrain off the main thread.
 mod loader;
 mod mining;
@@ -123,7 +123,7 @@ impl Plugin for ServerPlugin {
                         HeldUse::ignite,
                         Edits::receive,
                         interact::Interactions::receive,
-                        Edits::knap,
+                        Edits::craft,
                         Mining::receive,
                         Mining::tick,
                         // Overflow has to become saved drops in this tick, before any shutdown.

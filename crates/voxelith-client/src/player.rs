@@ -602,6 +602,7 @@ mod tests {
             .init_resource::<MoveInput>()
             // Use the block table produced by normal client startup.
             .insert_resource(ClientContent(Content::load(root).unwrap()))
+            .init_resource::<crate::blanks::Blanks>()
             .insert_resource(time)
             .insert_resource(Motion::from(PlayerPose {
                 position: start,
@@ -642,6 +643,7 @@ mod tests {
             let mut app = App::new();
             app.insert_resource(chunks)
                 .insert_resource(ClientContent(content))
+                .init_resource::<crate::blanks::Blanks>()
                 .insert_resource(WorldBounds {
                     view_radius: 1,
                     border: voxelith_core::WorldBorder(10),

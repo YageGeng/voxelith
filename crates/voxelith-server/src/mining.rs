@@ -4,10 +4,10 @@ use std::time::Duration;
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos, GameMode, MiningTool};
+use voxelith_core::{BlockId, BlockPos, Content, GameMode, MiningTool};
 use voxelith_protocol::MiningTarget;
 
-use crate::{Edits, PlayerInventory, session::Session, terrain::TerrainWriter};
+use crate::{Edits, PlayerInventory, session::Session};
 
 /// Bind progress to the original block, slot and tool, independently of stack count.
 #[derive(Component, TypedBuilder)]
@@ -96,26 +96,20 @@ impl Mining {
             if blocks.def(mining.block).is_some_and(|def| def.container) {
                 tracing::debug!("{id} broke the chest at {:?}", mining.pos);
             }
-            edits.apply(mining.pos, None);
-            mining.complete(&mut edits.terrain, &mut player);
+            edits.mine(mining.pos, player.mode);
+            mining.complete(edits.content(), &mut player);
         }
     }
 
-    /// Use the shared terrain drop table, charging only matching survival tools.
-    fn complete(
-        &self,
-        terrain: &mut TerrainWriter<'_, '_>,
-        player: &mut PlayerInventory,
-    ) {
+    /// Charge a survival player for the use of a matching tool.
+    fn complete(&self, content: &Content, player: &mut PlayerInventory) {
         if player.mode != GameMode::Survival {
             return;
         }
-        let content = &terrain.registry.0;
         let def = content
             .blocks
             .def(self.block)
             .expect("validated mining target");
-        terrain.drops.spill(self.pos, self.block, content, true);
         // A world drop alone does not change private inventory state.
         if def.wears(self.tool.def(&content.items)) {
             // Charge only the hotbar tool that started this mining attempt.

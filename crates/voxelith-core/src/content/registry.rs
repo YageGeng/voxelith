@@ -11,7 +11,7 @@ use super::{
     BlockModel, BlockTint, Colormap, ColormapId, ContentError, DropEntry,
     ItemGrip, TextureRef, ToolKind,
 };
-use crate::{Aabb, BlockId, BlockPos, BlockShape, CellState, Face};
+use crate::{Aabb, BlockId, BlockPos, BlockShape, CellState, Face, Work};
 
 /// Separate face visibility from collision and fluid behavior.
 #[derive(Deserialize, Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -123,9 +123,9 @@ pub struct BlockDef {
     /// Store a chest of items and open it on a right click.
     #[builder(default)]
     pub container: bool,
-    /// A flat blank whose voxels are struck off one by one.
+    /// The craft that gives this blank its shape, voxel by voxel.
     #[builder(default)]
-    pub knapping: bool,
+    pub work: Option<Work>,
     #[builder(default)]
     pub no_item: bool,
     /// The inventory icon may differ from the held, dropped and placed geometry.
@@ -356,9 +356,9 @@ impl BlockRegistry {
         self.def(id).is_some_and(|def| def.fluid)
     }
 
-    /// Check for a blank, whose voxels can be struck off.
-    pub fn is_blank(&self, id: BlockId) -> bool {
-        self.def(id).is_some_and(|def| def.knapping)
+    /// Tell how a player works on a blank. Every other block has no craft.
+    pub fn work(&self, id: BlockId) -> Option<Work> {
+        self.def(id)?.work
     }
 
     /// Check whether the block of a cell may surround the thing inside.

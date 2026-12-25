@@ -11,9 +11,10 @@ use super::{
     items::DropFile,
     model::{ModelFile, Textures},
     pack::{PackFile, PackLoader},
+    patterns::PatternLinks,
 };
 use crate::{
-    BlockId, BlockShape, Face, Pattern,
+    BlockId, BlockShape, Face, Pattern, Work,
     shape::{ModelKind, ShapeFile},
 };
 
@@ -32,7 +33,7 @@ pub(super) struct Block {
     #[serde(default, deserialize_with = "Block::deserialize_present")]
     pub(super) variants: Option<Vec<String>>,
     solid: bool,
-    // Only omission denotes a cube, or the fixed plate of a blank.
+    // Only omission denotes a cube, or the fixed plate of a stone blank.
     #[serde(default, deserialize_with = "Block::deserialize_present")]
     shape: Option<ShapeFile>,
     // Alternate visual states may have no inventory representation.
@@ -52,8 +53,7 @@ pub(super) struct Block {
     upper: Option<String>,
     #[serde(default)]
     container: bool,
-    #[serde(default)]
-    knapping: bool,
+    work: Option<Work>,
     #[serde(default)]
     light_emission: LightLevel,
     fuel_hours: Option<FuelHours>,
@@ -219,7 +219,8 @@ impl Block {
     fn conflict(&self, code: &str) -> Option<(&'static str, &'static str)> {
         let shape = self.shape.as_ref().map(|file| &file.shape);
         let plant = shape.is_some_and(BlockShape::is_plant);
-        let full = !self.knapping && shape.is_none_or(BlockShape::is_full);
+        let stone = self.work == Some(Work::Knapping);
+        let full = !stone && shape.is_none_or(BlockShape::is_full);
         let hangs =
             matches!(self.support, Some(SupportFile::Side(SupportSide::Above)));
         [
@@ -230,18 +231,29 @@ impl Block {
                 "unexpanded {variant}: declare variants and write the placeholder literally",
             ),
             (
-                self.knapping && shape.is_some(),
+                stone && shape.is_some(),
                 "shape",
-                "a blank is always a flat plate",
+                "a stone blank is always a flat plate",
             ),
-            // The client draws the voxels of a blank itself, in the world and as stone.
+            // They show the lump until a player chooses what to make of it.
             (
-                self.knapping && !self.no_item,
+                self.work == Some(Work::Clay)
+                    && !shape.is_some_and(|shape| {
+                        matches!(shape, BlockShape::Boxes(_))
+                            && !shape.is_full()
+                            && shape.collision_boxes().next().is_some()
+                    }),
+                "shape",
+                "a clay blank needs boxes to aim at that do not fill its cell",
+            ),
+            // The client draws the voxels of a blank itself, in the world and opaque.
+            (
+                self.work.is_some() && !self.no_item,
                 "no_item",
                 "a blank cannot be an item",
             ),
             (
-                self.knapping
+                self.work.is_some()
                     && (self.render != RenderLayer::Opaque || self.fluid),
                 "render",
                 "a blank is always opaque",
@@ -293,7 +305,7 @@ impl Block {
                         || self.fluid
                         || hangs
                         || self.light_emission.0 > 0
-                        || self.knapping),
+                        || self.work.is_some()),
                 "water",
                 "the block cannot share its cell with water",
             ),
@@ -303,10 +315,11 @@ impl Block {
     }
 }
 
-/// Resolve one definition against its pack and the maps of all packs.
+/// Resolve one definition against its pack, the maps of all packs and their patterns.
 struct BlockFile<'a, 'b> {
     file: PackFile<'a>,
     colormaps: &'b Colormaps,
+    patterns: &'b [PatternLinks<'a>],
 }
 
 impl<'a> BlockFile<'a, '_> {
@@ -319,11 +332,15 @@ impl<'a> BlockFile<'a, '_> {
         if let Some((key, reason)) = block.conflict(&code) {
             return Err(self.file.invalid(key, reason));
         }
-        let shape = if block.knapping {
+        let mut shape = if block.work == Some(Work::Knapping) {
             Pattern::PLATE.into()
         } else {
             block.shape.take().unwrap_or_default()
         };
+        if let Some(name) = &shape.pattern {
+            let form = PatternLinks::form(self.patterns, &self.file, name)?;
+            shape.shape.mold(&form);
+        }
         let plant = shape.shape.is_plant();
         let full = shape.shape.is_full();
         // Keep fluid rendering independent of collision and light opacity.
@@ -379,7 +396,7 @@ impl<'a> BlockFile<'a, '_> {
             .light_emission(block.light_emission.0)
             .support(support)
             .container(block.container)
-            .knapping(block.knapping)
+            .work(block.work)
             .replaceable(block.replaceable)
             .render(render)
             .fluid(block.fluid)
@@ -629,16 +646,21 @@ impl BlockRegistry {
     /// Load the blocks of all packs with IDs in the order of their codes.
     ///
     /// The links follow the same order and start behind the air.
-    pub(super) fn load(
-        packs: &[PackLoader],
+    pub(super) fn load<'a>(
+        packs: &'a [PackLoader],
         colormaps: Colormaps,
-    ) -> Result<(Self, Vec<BlockLinks<'_>>), ContentError> {
+        patterns: &[PatternLinks<'a>],
+    ) -> Result<(Self, Vec<BlockLinks<'a>>), ContentError> {
         let mut blocks = Vec::new();
         for pack in packs {
             for file in pack.json_files("blocks")? {
                 for (block, file) in Block::read(file)? {
-                    let colormaps = &colormaps;
-                    blocks.push(BlockFile { file, colormaps }.resolve(block)?);
+                    let context = BlockFile {
+                        file,
+                        colormaps: &colormaps,
+                        patterns,
+                    };
+                    blocks.push(context.resolve(block)?);
                 }
             }
         }

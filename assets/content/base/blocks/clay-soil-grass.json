@@ -1,0 +1,14 @@
+{
+  "code": "clay-soil-grass",
+  "hardness": 1.2,
+  "tool": "shovel",
+  "tier": 0,
+  "drops": [{"item": "clay", "count": [4, 4], "chance": 1.0}],
+  "solid": true,
+  "random_rotation": true,
+  "overlay": {"faces": ["up"], "texture": "block/clay_turf_overlay", "tint": true},
+  "textures": {
+    "all": "block/clay_soil"
+  },
+  "tint": {"colormap": "grass", "faces": []}
+}

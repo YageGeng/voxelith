@@ -4,7 +4,7 @@
 
 Voxelith 是用 Rust 和 Bevy 构建的体素游戏。单人世界按种子生成，昼夜、四季和天气随游戏时间变化。你可以徒步穿过丘陵和森林，游过湖泊，挖开土层寻找不同的岩石，也可以飞行和自由搭建。
 
-客户端在独立线程启动内置服务端。服务端生成地形、校验移动和编辑、保存世界，并通过进程内协议 v17 同步区块、石坯、背包、箱子、掉落物、生命体征和火塘状态。客户端负责输入、碰撞和渲染，先显示背包操作和挖掘进度，收到服务端确认后才显示方块变化。
+客户端在独立线程启动内置服务端。服务端生成地形、校验移动和编辑、保存世界，并通过进程内协议 v18 同步区块、石坯和黏土坯、背包、箱子、掉落物、生命体征和火塘状态。客户端负责输入、碰撞和渲染，先显示背包操作和挖掘进度，收到服务端确认后才显示方块变化。
 
 ## 运行
 
@@ -82,7 +82,13 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 ### 打制图样
 
-`knapping/*.json` 每个文件定义一种能从石坯里敲出来的形状，写法见[石斧头](assets/content/base/knapping/stone-axe-head.json)。`pattern` 是 10 行、每行 10 个字符，`#` 留下，`.` 敲掉，第一行朝北。`#` 必须靠边连成一整块，只碰到角不算。`output` 是做出的物品，同一种石坯不能有两个图样做出同一种物品。`blank` 是石坯方块，它的定义要写上 `"knapping": true` 和 `"no_item": true`，形状固定而且不透明，不能再写 `shape` 和 `render`，见[石坯](assets/content/base/blocks/stone-blank.json)。带 `hammerstone` 标签的物品都能用来敲。
+`knapping/*.json` 每个文件定义一种能从石坯里敲出来的形状，写法见[石斧头](assets/content/base/knapping/stone-axe-head.json)。`pattern` 是 10 行、每行 10 个字符，`#` 留下，`.` 敲掉，第一行朝北。`#` 必须靠边连成一整块，只碰到角不算。`output` 是做出的物品，同一种石坯不能有两个图样做出同一种物品。`blank` 是石坯方块，它的定义要写上 `"work": "knapping"` 和 `"no_item": true`，形状固定而且不透明，不能再写 `shape` 和 `render`，见[石坯](assets/content/base/blocks/stone-blank.json)。带 `hammerstone` 标签的物品都能用来敲。
+
+### 黏土图样
+
+`clayforming/*.json` 每个文件定义一种能用黏土捏出来的形状，写法见[生花盆](assets/content/base/clayforming/flowerpot.json)。`layers` 从最下面一层写起，总共 1–16 层。每层的 `rows` 是一幅方形图样，`#` 有黏土，`.` 没有，边长是 2–16 之间的偶数，摆在方块正中，第一行朝北。写上 `repeat` 就把这一层重复几遍。从第二层起，靠边相连的每一片都至少要有一格压在下面那层上。`output` 是做出的物品，每 25 格用一块黏土。`blank` 是黏土坯方块，它的定义要写上 `"work": "clay"` 和 `"no_item": true`，再用占不满整格的 `boxes` 画出还没选形状时的样子，见[黏土坯](assets/content/base/blocks/clay-lump.json)。带 `clay` 标签的物品都能用来捏。
+
+做出的方块写上 `"shape": {"pattern": "flowerpot"}`，外形就直接取自这份图样，见[生花盆方块](assets/content/base/blocks/flowerpot-raw.json)。碰撞和准星使用它的外包盒。改了图样以后，旧存档里捏到一半的坯按新图样算。
 
 ### 植物与树
 
@@ -91,6 +97,8 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 `water` 字段说明方块能否和水共用一格。`"holds"` 的方块水陆两用，例如[台阶](assets/content/base/blocks/slab-planks.json)。`"needs"` 的方块只能待在水里，例如[狐尾藻](assets/content/base/blocks/water-stems.json)。省略这个字段的方块放进水里时会把水挤掉。满格、发光或悬挂的方块不能写这个字段。能逐格叠高的水草用 `tips` 列出顶端的模型，数量与 `models` 相同。只能待在水里的植物会随水流摆动，硬珊瑚这样不动的再写上 `"sways": false`。
 
 [`worldgen/vegetation.json`](assets/content/base/worldgen/vegetation.json) 的 `aquatic` 按水的种类列出水生植物，靠前的优先。`depth` 是湖底以上的水格数，0 表示与水面齐平的湖岸。`range` 是这种植物所在区域占的比例，`patch`、`cover` 和 `density` 决定区域内草丛的大小、比例和疏密。实心的水生方块（例如[礁墩](assets/content/base/blocks/reef-pedestal.json)）顶上会按同样的规则再选一种。湖底和海底的材料由 [`worldgen/blocklayers.json`](assets/content/base/worldgen/blocklayers.json) 的 `lakebed` 和 `oceanbed` 决定，`oceanbed.rocks` 是海底成片隆起的礁石，`height` 是最多高出几格。`oceanbed.reef` 是年均温 `min_temp` 以上代替礁石的珊瑚礁，`cover` 是它在大陆架外缘占的比例，`crest` 是礁顶以上至少留几格水。`scatter.shells` 列出散落在海滩和海底的贝壳，以及它们能落在哪些地面上。
+
+同一个文件的 `deposits` 把成片的草地换成另一种地面，例如[黏土地](assets/content/base/blocks/clay-soil-grass.json)。`top` 换掉草皮，`block` 换掉下面的土，`thickness` 是两者合起来的层数。`max_rise` 是最多高出海平面几格，`min_temp` 和 `min_rain` 是年均温和降雨的下限，`patch` 和 `cover` 决定每片的大小和所占的比例。同一处符合几种时用靠前的一种。
 
 水的颜色由[色图](assets/content/base/colormaps/water.json)决定：`temperature_stops` 是湖水的颜色，`sea_stops` 是外海的颜色，两者按离海远近渐变。流体方块用 `fog` 指定水下雾的色图，不写就是白雾。流体贴图的透明度表示从正上方看时大约 6 格深的流体能挡住多少，完全不透明的贴图在任何深度都看不透。
 
@@ -113,15 +121,15 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | 飞行时按空格 / Shift | 上升 / 下降 |
 | 数字键 1–9、0 / 滚轮 | 直接选择 / 循环切换快捷栏槽位，0 选第 10 格 |
 | X | 互换当前快捷栏格与副手的物品，可通过 `swap_offhand` 改键 |
-| 按住左键 | 挖掘准星指向的方块，松开或移开准星会中断挖掘。主手拿着石头对准石坯时改为[敲石坯](#打制石器) |
-| 右键 | 优先采摘成熟的蓝莓丛、打开箱子或选择石坯的形状。其他情况先尝试主手，再尝试副手。按住右键可用弓钻点火或进食 |
-| Shift + 右键 | 跳过箱子和石坯，按平常的用手顺序操作，例如贴着箱子放置方块 |
+| 按住左键 | 挖掘准星指向的方块，松开或移开准星会中断挖掘。主手拿着石头对准石坯时改为[敲石坯](#打制石器)，拿着黏土对准黏土坯时改为[捏黏土](#捏制陶器) |
+| 右键 | 优先采摘成熟的蓝莓丛、打开箱子，或者选择石坯和黏土坯的形状。其他情况先尝试主手，再尝试副手。按住右键可用弓钻点火或进食 |
+| Shift + 右键 | 跳过箱子、石坯和黏土坯，按平常的用手顺序操作，例如贴着箱子放置方块 |
 | E | 打开或关闭背包，也可以关闭箱子 |
 | Q / Ctrl+Q | 从当前快捷栏槽位丢出一个物品 / 整组物品 |
 
 主手是当前选中的快捷栏格。副手可以装任何物品，有物品时才在快捷栏左侧显示独立的一格。挖掘、挖掘造成的工具磨损和在世界中按 Q 丢出物品都只用主手。
 
-采摘、开箱和石坯优先。其余右键操作先用主手依次判断火塘操作、放置方块和进食，主手都用不上时才轮到有物品的副手。例如主手拿石斧，副手拿火把，对准合适的地面就能插火把。换成主手拿木板后，右键只会尝试放木板，即使放置失败也不会再插火把。只有空着的主手能从烤架取食物。
+采摘、开箱、石坯和黏土坯优先。其余右键操作先用主手依次判断火塘操作、放置方块和进食，主手都用不上时才轮到有物品的副手。例如主手拿石斧，副手拿火把，对准合适的地面就能插火把。换成主手拿木板后，右键只会尝试放木板，即使放置失败也不会再插火把。只有空着的主手能从烤架取食物。
 
 刚切换快捷栏格子就按住右键时，主手会等服务端确认选格后再开始进食或点火。等待期间松开原按键就会取消，副手无需等待选格确认。同一动作绑定多个按键时，只有发起动作的按键能结束这次长按。
 
@@ -144,7 +152,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 木板半砖和圆石半砖都占据方块的下半格。贴地行走时，遇到不超过 0.6 格的高差会自动跨上去，走上半砖或薄雪时不用跳。
 
-准星指向 8 格内可选中的方块时会显示线框。选中半砖或积雪时，线框贴合实际高度。右键放置的方块会贴在命中面外侧，指向雪层或地面散落物时则直接替换，被换掉的石头、树枝或贝壳会掉出来。屏幕底部的 10 格快捷栏显示物品数量和工具耐久条，切换时会短暂显示槽位和物品名。
+准星指向 8 格内可选中的方块时会显示线框。选中半砖或积雪时，线框贴合实际高度。右键放置的方块会贴在命中面外侧，指向雪层或地面散落物时则直接替换，被换掉的石头、树枝或贝壳会掉出来。同一种方块不能替换自己。屏幕底部的 10 格快捷栏显示物品数量和工具耐久条，切换时会短暂显示槽位和物品名。
 
 按 F3 可以查看帧率、脚部坐标、所在区块、区块列（Column）、距最近世界边界的格数（Border）、已加载区块数和当地天气。
 
@@ -235,6 +243,20 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 准星对准石坯时，快捷栏上方显示还剩多少格。一格都没敲过时，可以对准石坯单击右键换一种形状。走开或退出世界后都能回来接着敲，别人也可以帮忙。换成别的东西或空手，按住左键半秒就能拆掉石坯，拿回一整块石头。石坯只能放在有完整顶面的方块上，不能放进水里。
 
+### 捏制陶器
+
+不太冷也不太干的低处草地上，草皮稀疏、露出一块块灰蓝色的地方就是黏土地，往下共 3 格厚。浅水的湖底也有。每格挖出 4 块黏土，徒手就能挖，用铲子更快。
+
+1. 手拿黏土，对着平整的地面单击右键，放下一块黏土坯，用掉一块黏土。形状面板随即弹出，点选生花盆或生储物罐。
+2. 黑色的细线框是这一层还缺的格子。主手拿着黏土，对准线框按住左键。每 0.1 秒抹一下，补上准星周围 3×3 格里缺的部分。图样以外抹不上去，所以不会捏错。
+3. 一层抹满后，线框升到上一层，不用松手，绕着圈抹就行。花盆有 7 层，熟练时 5 秒左右。储物罐有 14 层，20 秒左右。
+4. 每 25 格从主手扣一块黏土。连同放下的那块，花盆一共要 9 块，储物罐要 24 块。
+5. 最后一层抹满后，生坯进入抹最后一下的玩家的背包，装不下就掉在原地。
+
+准星对准黏土坯时，快捷栏上方显示捏到第几层、这一层还差多少格。一下都没抹过时，可以对准黏土坯单击右键换一种形状。走开或退出世界后都能回来接着捏，别人也可以帮忙。换成别的东西或空手，按住左键半秒就能拆掉黏土坯，用掉的黏土全部拿回。黏土坯和石坯一样，只能放在有完整顶面的方块上，不能放进水里。
+
+目前还不能烧制，捏好的生坯只能摆在地上看。
+
 ### 木板和箱子
 
 把一根原木和斧头放进合成格，可以得到 4 块同种木板。橡树、桦树、松树、云杉、金合欢、丛林树、柳树和红树各有自己的木板。合成箱子、木板半砖和树枝时，8 种木板可以混用。
@@ -265,7 +287,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 雨会浇灭露天的火塘和火把，雪不会。火塘保留剩余燃料，火把变成燃尽的火把。想在雨天生火，可以在火塘正上方搭个木板棚。
 
-火塘、火把、石坯、散落的树枝和石头、蓝莓丛和牛肝菌都需要下方有完整的固体顶面。支撑被挖掉或融化时，上面的方块会按各自的规则掉落。拆掉火塘时，架上的食物也会掉出来，剩余燃料会丢失。
+火塘、火把、石坯、黏土坯、生坯、散落的树枝和石头、蓝莓丛和牛肝菌都需要下方有完整的固体顶面。支撑被挖掉或融化时，上面的方块会按各自的规则掉落。拆掉火塘时，架上的食物也会掉出来，剩余燃料会丢失。
 
 ### 挖掘与工具
 
@@ -320,7 +342,7 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 └── saves/<文件夹名>/
     ├── world.json               格式版本、名称、最后游玩时间、种子、边界、日历、游戏时间、模式和死亡惩罚
     ├── session.lock             世界运行期间的独占锁，同一个世界不能同时打开两次
-    ├── chunks/<x>_<y>_<z>.bin   区块编辑记录、雪下和水里的东西、蓝莓采摘年份、掉落物、箱子内容、敲到一半的石坯、火塘和火把状态、保存时间（调色板使用方块代码）
+    ├── chunks/<x>_<y>_<z>.bin   区块编辑记录、雪下和水里的东西、蓝莓采摘年份、掉落物、箱子内容、没做完的石坯和黏土坯、火塘和火把状态、保存时间（调色板使用方块代码）
     └── players/<name>.json      玩家位置、朝向、生命体征、背包、快捷栏、副手和个人模式设置
 ```
 
@@ -328,7 +350,7 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 
 ```json
 {
-  "format_version": 15,
+  "format_version": 16,
   "last_played": 1797756926,
   "total_hours": 870.0,
   "rules": {
@@ -342,15 +364,15 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 }
 ```
 
-**仅支持存档格式 15，其他版本无法打开，也不提供迁移。** 玩家文件中的 `inventory.offhand` 保存副手物品。
+**仅支持存档格式 16，其他版本无法打开，也不提供迁移。** 玩家文件中的 `inventory.offhand` 保存副手物品。
 
 `rules.border` 指定 X 和 Z 轴上正负两个方向的边界，默认距原点 29,999,984 格。区块大小为 32×32×32，方块高度为 Y = 0–383，海平面为 Y = 160。没有存档的区块按需重新生成。自然积雪和湖面冻融不会单独产生区块存档，玩家铲雪和破冰的记录会随区块保存。
 
 重新加载区块时，服务端按经过的游戏时间补算燃料消耗、烤制进度和火把剩余时间，不补算这段时间的雨水影响。
 
-客户端和服务端必须使用相同的**协议 v17**。`PlaceBlock`、`Interact` 和 `Hold` 的 `slot` 字段，以及 `InventoryAction::Swap` 的 `with` 字段，都用 `HeldSlot` 指明快捷栏格子或副手。`PlaceBlock` 和 `Interact` 还用 `expected_item` 携带点击时该格的物品 ID，空手为 `None`。服务端发现物品不符就拒绝操作并同步背包。仅切换选格时，放置仍从原格扣除。雪下的植物和水里的东西通过区块快照 `ChunkData.inner`、单格修改 `BlockChanged` 和批量更新 `BlockBatch` 同步。敲过或选了形状的石坯记在 `ChunkData.blanks` 里，之后的每次变化用 `BlankChanged` 发送。区块快照、方块和石坯的变化以及卸载都通过 `TerrainEvent` 按发生顺序发送，离开视野的地形按整列卸载。
+客户端和服务端必须使用相同的**协议 v18**。`PlaceBlock`、`Interact` 和 `Hold` 的 `slot` 字段，以及 `InventoryAction::Swap` 的 `with` 字段，都用 `HeldSlot` 指明快捷栏格子或副手。`PlaceBlock` 和 `Interact` 还用 `expected_item` 携带点击时该格的物品 ID，空手为 `None`。服务端发现物品不符就拒绝操作并同步背包。仅切换选格时，放置仍从原格扣除。雪下的植物和水里的东西通过区块快照 `ChunkData.inner`、单格修改 `BlockChanged` 和批量更新 `BlockBatch` 同步。选了形状的石坯和黏土坯记在 `ChunkData.blanks` 里，之后的每次变化用 `BlankChanged` 发送。区块快照、方块和坯的变化以及卸载都通过 `TerrainEvent` 按发生顺序发送，离开视野的地形按整列卸载。
 
-客户端用 `Pause` 暂停或恢复单人世界，用 `ViewDistance` 请求调整视距，服务端用 `ViewDistanceConfirmed` 回复实际视距。采摘和火塘的单次右键操作使用 `Interact`，选择石坯的形状和每一下敲击使用 `Knap`，持续点火和进食使用 `HoldUse`。服务端通过 `FirePit` 同步燃料和架上食物，烧伤的伤害类型为 `Fire`。背包和箱子的操作都使用 `InventoryRequest`，服务端按顺序发送 `InventorySnapshot`，一并返回背包和打开的箱子。客户端只重放 `ack` 尚未确认的请求。
+客户端用 `Pause` 暂停或恢复单人世界，用 `ViewDistance` 请求调整视距，服务端用 `ViewDistanceConfirmed` 回复实际视距。采摘和火塘的单次右键操作使用 `Interact`，选择坯的形状、每敲一下或抹一下都使用 `Craft`，持续点火和进食使用 `HoldUse`。服务端通过 `FirePit` 同步燃料和架上食物，烧伤的伤害类型为 `Fire`。背包和箱子的操作都使用 `InventoryRequest`，服务端按顺序发送 `InventorySnapshot`，一并返回背包和打开的箱子。客户端只重放 `ack` 尚未确认的请求。
 
 ### 切换游戏模式
 
@@ -385,13 +407,13 @@ total_hours = ((年 − 1) × 108 + (月 − 1) × 9 + (日 − 1)) × 24 + 小�
 
 湿地接近海平面，浅水洼间可以看到泥炭或淤泥。寒冷的泥炭藓沼里长着羊胡子草和矮云杉，温带柳树沼泽的水边有芦苇和香蒲，水面上漂着睡莲。热带的红树林既能长在湿地里，也能沿着浅海扎根。
 
-湖泊从岸边到深处长着不同的植物。芦苇和香蒲站在一格深的水里，热带湖边还有纸莎草。水面上漂着成片的睡莲和开白花的水毛茛。再往下，苦草连成水下草甸，狐尾藻、眼子菜和金鱼藻从湖底一节节长高，轮藻像毯子一样铺在深处。它们随水流轻轻摆动。每一带湖泊的植物都不一样，湖底也有砾石、沙子和淤泥之分。
+湖泊从岸边到深处长着不同的植物。芦苇和香蒲站在一格深的水里，热带湖边还有纸莎草。水面上漂着成片的睡莲和开白花的水毛茛。再往下，苦草连成水下草甸，狐尾藻、眼子菜和金鱼藻从湖底一节节长高，轮藻像毯子一样铺在深处。它们随水流轻轻摆动。每一带湖泊的植物都不一样，湖底也有砾石、沙子、淤泥和黏土之分。
 
 海里的沙地上是海草床，温带长着细长的大叶藻，热带铺着低矮的泰来藻。礁石上是海藻。冷海里的巨藻能从 20 格深处长到水面下，连成海藻林，在岸上就能看见金色的树冠，林下是宽大的海带和暗红的红藻。暖海里是金黄的马尾藻，岸边的礁石上铺满墨角藻。水下的植物只在 5 个区块以内显示，更远处早已被水遮住。
 
 珊瑚礁上一半以上的地方长着东西。浅处是成片的鹿角珊瑚和宽大的桌珊瑚，其间有脑珊瑚、莴苣珊瑚、皮革珊瑚和海葵，坡上还有随水摆动的海扇和海鞭，以及管状和桶状的海绵。珊瑚徒手就能采下。把它和礁石一起带回家，就能在自己的水池里造景。海滩和海底的沙子上能捡到扇贝、海螺和蛤蜊的壳，浅海里还有海星。
 
-湿润的温带草地上长着高低错落的草和成片的野花，林下以蕨类为主。草尖能从薄雪中露出，雪融化或被铲掉后，整株植物重新显露。
+湿润的温带草地上长着高低错落的草和成片的野花，林下以蕨类为主。低处的草地间夹着黏土地，稀疏的草皮下露出灰蓝色的黏土。草尖能从薄雪中露出，雪融化或被铲掉后，整株植物重新显露。
 
 在仓库根目录运行以下命令，可以预览种子 1 在原点周围的地形，无需启动客户端。
 
@@ -407,4 +429,4 @@ cargo run --release -p voxelith-worldgen --example map -- --seed 1 --x -2048 --z
 
 客户端使用双精度世界坐标和浮动渲染原点。方块纹理放大时使用最近邻采样，植物和树叶是双面卡片拼成的立体模型，远处只画一半卡片，水面半透明。天空颜色和地形亮度随时间和降水变化。尚未加入实时阴影、反射、闪电或风。
 
-设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)、[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)、[容器与鼠标操作设计](docs/superpowers/specs/2026-12-21-container-interaction-design.md)、[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)、[地表植被设计](docs/superpowers/specs/2026-12-21-ground-vegetation-design.md)、[群系设计](docs/superpowers/specs/2026-12-21-biomes-design.md)、[多色建材设计](docs/superpowers/specs/2026-12-21-colored-blocks-design.md)、[植被与树木设计](docs/superpowers/specs/2026-12-23-flora-design.md)、[湖泊与含水方块设计](docs/superpowers/specs/2026-12-23-lakes-design.md)和[打制石器设计](docs/superpowers/specs/2026-12-24-knapping-design.md)。
+设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)、[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)、[容器与鼠标操作设计](docs/superpowers/specs/2026-12-21-container-interaction-design.md)、[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)、[地表植被设计](docs/superpowers/specs/2026-12-21-ground-vegetation-design.md)、[群系设计](docs/superpowers/specs/2026-12-21-biomes-design.md)、[多色建材设计](docs/superpowers/specs/2026-12-21-colored-blocks-design.md)、[植被与树木设计](docs/superpowers/specs/2026-12-23-flora-design.md)、[湖泊与含水方块设计](docs/superpowers/specs/2026-12-23-lakes-design.md)、[打制石器设计](docs/superpowers/specs/2026-12-24-knapping-design.md)和[黏土和陶器设计](docs/superpowers/specs/2026-12-24-pottery-design.md)。

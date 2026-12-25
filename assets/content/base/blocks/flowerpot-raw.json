@@ -1,0 +1,8 @@
+{
+  "code": "flowerpot-raw",
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "flowerpot"},
+  "textures": {"all": "block/clay_raw"}
+}

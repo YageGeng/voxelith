@@ -133,7 +133,7 @@ impl ChunkMap {
         }
     }
 
-    /// Read the work on a blank, which is whole without an entry.
+    /// Read the work on a blank. Without an entry nobody has chosen a shape yet.
     pub(crate) fn blank(&self, pos: BlockPos) -> Option<Blank> {
         self.0.get(&pos.chunk())?.blanks.get(&pos.local()).copied()
     }

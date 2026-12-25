@@ -5,9 +5,9 @@ use voxelith_core::{
     HeldSlot::Hotbar, ItemStack, Pattern,
 };
 use voxelith_protocol::{
-    BlankChanged, BlockChanged, ChunkData, InventorySnapshot, Knap,
-    KnapAction::{self, Choose, Strike},
-    MiningTarget, PROTOCOL_VERSION, TerrainEvent,
+    BlankChanged, BlockChanged, ChunkData, Craft,
+    CraftAction::{self, Choose, Shape},
+    InventorySnapshot, MiningTarget, PROTOCOL_VERSION, TerrainEvent,
 };
 use voxelith_server::{ChunkMap, PlayerVitals};
 
@@ -15,7 +15,7 @@ use super::harness::Harness;
 
 impl Harness {
     /// Clear a cell above planks within reach and give everybody five stones.
-    fn workplace(players: usize) -> (Self, BlockPos) {
+    pub(super) fn workplace(players: usize) -> (Self, BlockPos) {
         let mut h = Self::playing(players);
         let pos = h.plot();
         h.stamp(BlockPos(pos.0 - IVec3::Y), h.id("base:planks"));
@@ -26,54 +26,65 @@ impl Harness {
         (h, pos)
     }
 
-    /// Lay a stone down through the ordinary placement of blocks.
-    fn lay(&mut self, player: usize, pos: BlockPos) {
-        self.place(player, pos, Hotbar(0));
+    /// Lay a stone or clay down through the ordinary placement of blocks.
+    pub(super) fn lay(&mut self, player: usize, pos: BlockPos) {
+        let held = self.place(player, pos, Hotbar(0)).expected_item;
         self.pump(2);
-        assert_eq!(self.block(pos), self.blank());
+        let blank = if held == Some(self.item("base:clay")) {
+            self.id("base:clay-lump")
+        } else {
+            self.blank()
+        };
+        assert_eq!(self.block(pos), blank);
     }
 
     /// Send one step of the work without waiting for it.
-    fn knap(&mut self, player: usize, pos: BlockPos, action: KnapAction) {
-        self.send(player, Knap { pos, action });
+    pub(super) fn craft(
+        &mut self,
+        player: usize,
+        pos: BlockPos,
+        action: CraftAction,
+    ) {
+        self.send(player, Craft { pos, action });
     }
 
-    /// Name the only shipped blank.
+    /// Name the only shipped blank of stone.
     fn blank(&self) -> BlockId {
         self.id("base:stone-blank")
     }
 
     /// Find a shipped pattern by its finished piece.
-    fn pattern(&self, piece: &str) -> Pattern {
+    pub(super) fn pattern(&self, piece: &str) -> Pattern {
         let output = self.item(piece);
-        let pattern = self.content.patterns.get(self.blank(), output);
-        *pattern.expect("shape of the blank")
+        let blanks = [self.blank(), self.id("base:clay-lump")];
+        let mut patterns = blanks.into_iter().filter_map(|blank| {
+            self.content.patterns.get(blank, output).cloned()
+        });
+        patterns.next().expect("shape of a blank")
     }
 
     /// List the fewest strikes for a pattern: everything that touches the shape.
     fn rim(pattern: &Pattern) -> Vec<(u8, u8)> {
-        let whole = Pattern::WHOLE;
-        let kept =
-            |x: u8, z: u8| whole.has(x, z) && !pattern.is_waste(&whole, (x, z));
-        whole
+        let waste = pattern.todo(&pattern.start());
+        let shape = Pattern::WHOLE - waste;
+        waste
             .voxels()
             .filter(|&(x, z)| {
-                !kept(x, z)
-                    && (kept(x - 1, z)
-                        || kept(x + 1, z)
-                        || kept(x, z - 1)
-                        || kept(x, z + 1))
+                shape.has(x - 1, z)
+                    || shape.has(x + 1, z)
+                    || shape.has(x, z - 1)
+                    || shape.has(x, z + 1)
             })
             .collect()
     }
 
     /// Read the live work on a blank.
-    fn work(&self, pos: BlockPos) -> Option<Blank> {
+    pub(super) fn work(&self, pos: BlockPos) -> Option<Blank> {
         self.layer(pos).blanks.get(&pos.local()).copied()
     }
 
     /// Count the items of one kind over the whole inventory of a player.
-    fn owned(&mut self, player: usize, code: &str) -> u16 {
+    pub(super) fn owned(&mut self, player: usize, code: &str) -> u16 {
         let item = self.item(code);
         let inventory = &self.player(player).inventory;
         inventory
@@ -96,20 +107,18 @@ fn a_stone_becomes_the_head_of_an_axe() {
     assert_eq!(h.work(pos), None);
     assert!(h.received::<BlankChanged>(0).is_empty());
     let pattern = h.pattern("base:stone-axe-head");
-    h.knap(0, pos, Choose(pattern.output));
+    h.craft(0, pos, Choose(pattern.output));
     h.pump(2);
-    let mut blank = Blank {
-        output: pattern.output,
-        voxels: Pattern::WHOLE,
-    };
+    let mut blank = pattern.start();
+    assert_eq!(blank.voxels, Pattern::WHOLE);
     assert_eq!(h.work(pos), Some(blank));
     assert!(h.layer(pos).dirty);
     let mut expected = vec![BlankChanged { pos, blank }];
     let rim = Harness::rim(&pattern);
     let (last, first) = rim.split_last().unwrap();
     for &at in first {
-        h.knap(0, pos, Strike(at.0, at.1));
-        blank.voxels = pattern.strike(blank.voxels, at).unwrap();
+        h.craft(0, pos, Shape(at.0, at.1));
+        blank = pattern.shape(blank, at).unwrap();
         expected.push(BlankChanged { pos, blank });
     }
     // Every strike of one frame counts, and each of them is published in order.
@@ -118,7 +127,7 @@ fn a_stone_becomes_the_head_of_an_axe() {
     assert_eq!(h.received::<BlankChanged>(0), expected);
     assert_eq!(h.owned(0, "base:stone-axe-head"), 0);
     let snapshots = h.received::<InventorySnapshot>(0).len();
-    h.knap(0, pos, Strike(last.0, last.1));
+    h.craft(0, pos, Shape(last.0, last.1));
     h.pump(2);
     assert_eq!(h.block(pos), BlockId::AIR);
     assert_eq!(h.work(pos), None);
@@ -137,13 +146,13 @@ fn the_choice_is_open_until_the_first_strike() {
     h.lay(0, pos);
     let [axe, knife] = ["base:stone-axe-head", "base:stone-knife-blade"]
         .map(|piece| h.pattern(piece));
-    for pattern in [axe, knife, axe] {
-        h.knap(0, pos, Choose(pattern.output));
+    for pattern in [&axe, &knife, &axe] {
+        h.craft(0, pos, Choose(pattern.output));
         h.pump(2);
         assert_eq!(h.work(pos).unwrap().output, pattern.output);
     }
-    h.knap(0, pos, Strike(3, 3));
-    h.knap(0, pos, Choose(knife.output));
+    h.craft(0, pos, Shape(3, 3));
+    h.craft(0, pos, Choose(knife.output));
     h.pump(2);
     let work = h.work(pos).unwrap();
     assert_eq!(work.output, axe.output);
@@ -162,27 +171,25 @@ fn invalid_steps_change_nothing() {
     let axe = h.item("base:stone-axe");
     for (at, action) in [
         // No shape has been chosen yet, or there is no such shape.
-        (pos, Strike(3, 3)),
+        (pos, Shape(3, 3)),
         (pos, Choose(axe)),
         (floor, choose),
         (BlockPos(pos.0 + IVec3::Y), choose),
         (far, choose),
         (BlockPos(IVec3::new(0, -5, 0)), choose),
     ] {
-        h.knap(0, at, action);
+        h.craft(0, at, action);
         h.pump(2);
         assert_eq!(h.work(pos), None, "{at:?} {action:?}");
     }
-    h.knap(0, pos, choose);
+    h.craft(0, pos, choose);
     h.pump(2);
     let work = h.work(pos);
     assert!(work.is_some());
-    let kept = Pattern::WHOLE
-        .voxels()
-        .find(|&at| !pattern.is_waste(&Pattern::WHOLE, at))
-        .unwrap();
+    let shape = Pattern::WHOLE - pattern.todo(&pattern.start());
+    let kept = shape.voxels().next().unwrap();
     for (x, z) in [kept, (2, 3), (13, 3), (16, 3), (255, 255)] {
-        h.knap(0, pos, Strike(x, z));
+        h.craft(0, pos, Shape(x, z));
     }
     h.pump(2);
     assert_eq!(h.work(pos), work);
@@ -198,7 +205,7 @@ fn invalid_steps_change_nothing() {
         let mut player = h.player(0);
         player.inventory.hotbar[0] = main;
         player.inventory.offhand = offhand;
-        h.knap(0, pos, Strike(3, 3));
+        h.craft(0, pos, Shape(3, 3));
         h.pump(2);
         assert_eq!(h.work(pos), work, "{main:?} {offhand:?}");
     }
@@ -207,7 +214,7 @@ fn invalid_steps_change_nothing() {
     let world = h.server.world_mut();
     let mut vitals = world.query::<&mut PlayerVitals>();
     vitals.single_mut(world).unwrap().vitals.dead = Some(DamageCause::Fall);
-    h.knap(0, pos, Strike(3, 3));
+    h.craft(0, pos, Shape(3, 3));
     h.pump(2);
     assert_eq!(h.work(pos), work);
     assert_eq!(h.received::<BlankChanged>(0).len(), 1);
@@ -221,8 +228,8 @@ fn two_players_share_a_blank() {
     let [axe, knife] = ["base:stone-axe-head", "base:stone-knife-blade"]
         .map(|piece| h.pattern(piece));
     // Both choose in the same tick. The later choice counts for both.
-    h.knap(0, pos, Choose(axe.output));
-    h.knap(1, pos, Choose(knife.output));
+    h.craft(0, pos, Choose(axe.output));
+    h.craft(1, pos, Choose(knife.output));
     h.pump(2);
     let pattern = if h.work(pos).unwrap().output == axe.output {
         axe
@@ -232,18 +239,18 @@ fn two_players_share_a_blank() {
     let rim = Harness::rim(&pattern);
     let (last, first) = rim.split_last().unwrap();
     for (i, &(x, z)) in first.iter().enumerate() {
-        h.knap(i % 2, pos, Strike(x, z));
+        h.craft(i % 2, pos, Shape(x, z));
         // The same voxel again, from the other side.
-        h.knap((i + 1) % 2, pos, Strike(x, z));
+        h.craft((i + 1) % 2, pos, Shape(x, z));
         h.pump(1);
     }
     h.pump(2);
     assert_eq!(h.received::<BlankChanged>(0), h.received::<BlankChanged>(1));
     assert_eq!(h.received::<BlankChanged>(1).len(), 2 + first.len());
     let code = h.content.items.def(pattern.output).unwrap().code.clone();
-    h.knap(1, pos, Strike(last.0, last.1));
+    h.craft(1, pos, Shape(last.0, last.1));
     h.pump(1);
-    h.knap(0, pos, Strike(last.0, last.1));
+    h.craft(0, pos, Shape(last.0, last.1));
     h.pump(2);
     assert_eq!([h.owned(0, &code), h.owned(1, &code)], [0, 1]);
     assert_eq!(h.block(pos), BlockId::AIR);
@@ -257,16 +264,16 @@ fn mining_and_striking_yield_one_thing() {
         let (mut h, pos) = Harness::workplace(2);
         h.lay(0, pos);
         let pattern = h.pattern("base:stone-knife-blade");
-        h.knap(0, pos, Choose(pattern.output));
+        h.craft(0, pos, Choose(pattern.output));
         let rim = Harness::rim(&pattern);
         let (last, first) = rim.split_last().unwrap();
         for &(x, z) in first {
-            h.knap(0, pos, Strike(x, z));
+            h.craft(0, pos, Shape(x, z));
         }
         h.player(1).inventory.hotbar[0] = None;
         h.send(1, MiningTarget(Some(pos)));
         h.pump(if finished { 5 } else { 14 });
-        h.knap(0, pos, Strike(last.0, last.1));
+        h.craft(0, pos, Shape(last.0, last.1));
         h.pump(12);
         assert_eq!(h.block(pos), BlockId::AIR);
         let heads = h.owned(0, "base:stone-knife-blade");
@@ -287,7 +294,7 @@ fn the_head_reaches_every_kind_of_player() {
         h.lay(0, pos);
         assert_eq!(h.owned(0, "base:stone"), if creative { 5 } else { 4 });
         let pattern = h.pattern("base:stone-shovel-head");
-        h.knap(0, pos, Choose(pattern.output));
+        h.craft(0, pos, Choose(pattern.output));
         if !creative {
             let item = h.item("base:stick");
             let sticks = ItemStack::fresh(item, 64, &h.content);
@@ -296,7 +303,7 @@ fn the_head_reaches_every_kind_of_player() {
             player.inventory.backpack.fill(sticks);
         }
         for (x, z) in Harness::rim(&pattern) {
-            h.knap(0, pos, Strike(x, z));
+            h.craft(0, pos, Shape(x, z));
         }
         h.pump(2);
         assert_eq!(h.block(pos), BlockId::AIR);
@@ -319,8 +326,8 @@ fn a_removed_blank_returns_its_stone() {
         let (mut h, pos) = Harness::workplace(1);
         h.lay(0, pos);
         let pattern = h.pattern("base:stone-axe-head");
-        h.knap(0, pos, Choose(pattern.output));
-        h.knap(0, pos, Strike(3, 3));
+        h.craft(0, pos, Choose(pattern.output));
+        h.craft(0, pos, Shape(3, 3));
         h.pump(2);
         assert!(h.work(pos).is_some());
         if creative || ground {
@@ -424,6 +431,25 @@ fn placing_releases_what_the_cell_held() {
     }
 }
 
+/// A copy of the same block would pay out the old one, which stays where it is.
+#[test]
+fn a_block_cannot_replace_itself() {
+    let (mut h, pos) = Harness::workplace(1);
+    let shell = "base:seashell-conch";
+    for old in [
+        h.holding(shell, None),
+        h.holding("base:water-salt", Some(shell)),
+    ] {
+        h.stamp(pos, old);
+        h.in_hand(0, shell, 2);
+        h.place(0, pos, Hotbar(0));
+        h.pump(2);
+        assert_eq!(h.cell(pos), old);
+        assert_eq!(h.owned(0, shell), 2);
+        assert!(h.drops().is_empty());
+    }
+}
+
 /// The work is part of the chunk for later players, only for those who see it, and after a restart.
 #[test]
 fn progress_reaches_late_players_and_saves() {
@@ -442,8 +468,8 @@ fn progress_reaches_late_players_and_saves() {
     h.in_hand(0, "base:stone", 5);
     h.lay(0, pos);
     let pattern = h.pattern("base:stone-pickaxe-head");
-    h.knap(0, pos, Choose(pattern.output));
-    h.knap(0, pos, Strike(3, 3));
+    h.craft(0, pos, Choose(pattern.output));
+    h.craft(0, pos, Shape(3, 3));
     h.pump(2);
     let work = h.work(pos).unwrap();
     assert_eq!(work.voxels.count(), 99);
@@ -474,7 +500,7 @@ fn progress_reaches_late_players_and_saves() {
     assert_eq!(sent(&h, 0), work);
     assert!(!h.layer(pos).dirty);
     h.in_hand(0, "base:stone", 1);
-    h.knap(0, pos, Strike(4, 3));
+    h.craft(0, pos, Shape(4, 3));
     h.pump(2);
     assert_eq!(h.work(pos).unwrap().voxels.count(), 98);
     assert!(h.layer(pos).dirty);

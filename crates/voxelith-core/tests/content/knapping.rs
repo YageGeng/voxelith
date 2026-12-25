@@ -2,14 +2,14 @@
 use serde_json::{Value, json};
 use voxelith_core::{
     Blank, BlockId, Chunk, CodecError, Content, Ingredient, ItemId, LocalIndex,
-    Pattern, RecipeShape, Translations, VoxelLayer,
+    Pattern, RecipeShape, Translations, VoxelLayer, Work,
 };
 
 use super::Fixtures;
 
 impl Fixtures {
     /// Add a blank, a hammerstone that places it, a head and its pattern to the pack of stone.
-    fn workshop() -> tempfile::TempDir {
+    pub(super) fn workshop() -> tempfile::TempDir {
         let dir = Self::crafting();
         Self::write_block(&dir, "blank", Self::blank());
         for (file, body) in [
@@ -28,7 +28,7 @@ impl Fixtures {
 
     /// The fields of a valid blank.
     fn blank() -> Value {
-        json!({"solid": false, "knapping": true, "no_item": true,
+        json!({"solid": false, "work": "knapping", "no_item": true,
                "support": "below", "textures": {"all": "rock"}})
     }
 
@@ -54,8 +54,8 @@ fn patterns_follow_negotiated_ids() {
         let blank = content.blocks.id("test:blank");
         let pebble = content.items.def(item("test:pebble").unwrap()).unwrap();
         let axe = content.items.def(item("test:axe").unwrap()).unwrap();
-        assert!(content.patterns.is_hammer(pebble));
-        assert!(!content.patterns.is_hammer(axe));
+        assert!(content.patterns.is_tool(pebble, Work::Knapping));
+        assert!(!content.patterns.is_tool(axe, Work::Knapping));
         // The item keeps its own look and only names what it lays down.
         assert_eq!((pebble.block, pebble.places), (None, blank));
         assert_eq!(pebble.placed(), blank);
@@ -65,13 +65,14 @@ fn patterns_follow_negotiated_ids() {
         assert_eq!(rock.placed(), rock.block);
         let Some(blank) = blank else { return };
         let def = content.blocks.def(blank).unwrap();
-        assert!(def.knapping && def.shape.boxes() == [Pattern::PLATE]);
+        assert_eq!(def.work, Some(Work::Knapping));
+        assert_eq!(def.shape.boxes(), [Pattern::PLATE]);
         let shapes: Vec<_> = content.patterns.of(blank).collect();
         assert_eq!(shapes.len(), usize::from(whole));
         for pattern in shapes {
             assert_eq!(pattern.blank, blank);
             assert_eq!(Some(pattern.output), item("test:head"));
-            assert_eq!(pattern.waste(&Pattern::WHOLE), 96);
+            assert_eq!(pattern.todo(&pattern.start()).count(), 96);
             assert_eq!(
                 content.patterns.get(blank, pattern.output),
                 Some(pattern)
@@ -186,7 +187,7 @@ fn blanks_and_placed_blocks_are_checked() {
         content
             .items
             .iter()
-            .all(|(_, def)| !content.patterns.is_hammer(def))
+            .all(|(_, def)| !content.patterns.is_tool(def, Work::Knapping))
     );
 }
 
@@ -200,43 +201,35 @@ fn every_shipped_shape_can_be_finished() {
     for pattern in content.patterns.of(blank) {
         let code = &content.items.def(pattern.output).unwrap().code;
         names.push(code.as_str());
-        let whole = Pattern::WHOLE;
-        let shape: VoxelLayer = whole
-            .voxels()
-            .filter(|&v| !pattern.is_waste(&whole, v))
-            .collect();
+        let waste = pattern.todo(&pattern.start());
+        let shape = Pattern::WHOLE - waste;
         // Voxels beside the shape never lose their hold, so each takes a strike.
-        let rim: Vec<_> = whole
+        let rim: Vec<_> = waste
             .voxels()
             .filter(|&(x, z)| {
-                pattern.is_waste(&whole, (x, z))
-                    && [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)]
-                        .into_iter()
-                        .any(|(x, z)| shape.has(x, z))
+                [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)]
+                    .into_iter()
+                    .any(|(x, z)| shape.has(x, z))
             })
             .collect();
         assert!((18..=28).contains(&rim.len()), "{code}: {}", rim.len());
         for round in 0..200 {
-            let mut voxels = whole;
+            let mut blank = pattern.start();
             let mut strikes = 0;
-            while !pattern.is_done(&voxels) {
-                assert!(pattern.fits(&voxels), "{code}");
-                let left: Vec<_> = voxels
-                    .voxels()
-                    .filter(|&v| pattern.is_waste(&voxels, v))
-                    .collect();
-                assert_eq!(left.len() as u32, pattern.waste(&voxels));
-                let mut choice = left;
+            while !pattern.is_done(&blank) {
+                assert!(pattern.fits(&blank), "{code}");
+                let mut choice: Vec<_> =
+                    pattern.todo(&blank).voxels().collect();
                 if round == 0 {
                     choice.retain(|voxel| rim.contains(voxel));
                 }
                 let at = *rng.choice(&choice).unwrap();
-                let next = pattern.strike(voxels, at).unwrap();
-                assert!(next.count() < voxels.count());
-                voxels = next;
+                let next = pattern.shape(blank, at).unwrap();
+                assert!(next.voxels.count() < blank.voxels.count());
+                blank = next;
                 strikes += 1;
             }
-            assert_eq!(voxels, shape, "{code}");
+            assert_eq!(blank.voxels, shape, "{code}");
             if round == 0 {
                 assert_eq!(strikes, rim.len(), "{code}");
             }
@@ -261,11 +254,11 @@ fn shipped_heads_match_their_patterns_and_make_tools() {
     let blank = content.blocks.id("base:stone-blank").unwrap();
     let stone = content.items.def(id("stone")).unwrap();
     assert_eq!(stone.placed(), Some(blank));
-    assert!(content.patterns.is_hammer(stone));
+    assert!(content.patterns.is_tool(stone, Work::Knapping));
     let hammers = content
         .items
         .iter()
-        .filter(|(_, def)| content.patterns.is_hammer(def));
+        .filter(|(_, def)| content.patterns.is_tool(def, Work::Knapping));
     assert_eq!(hammers.count(), 1);
     Fixtures::assert_drops(&content, "stone-blank", "stone");
     for (head, tool) in [
@@ -281,12 +274,8 @@ fn shipped_heads_match_their_patterns_and_make_tools() {
         // It stands on the palm with the northern edge up, so rows of the plate are heights.
         let boxes = def.model.as_ref().unwrap().shape.boxes();
         let whole = Pattern::WHOLE;
-        let lowest = whole
-            .voxels()
-            .filter(|&voxel| !pattern.is_waste(&whole, voxel))
-            .map(|(_, z)| z)
-            .max()
-            .unwrap();
+        let shape = whole - pattern.todo(&pattern.start());
+        let lowest = shape.voxels().map(|(_, z)| z).max().unwrap();
         assert_eq!(boxes.iter().map(|part| part.min[1]).min(), Some(0));
         let outline: VoxelLayer = boxes
             .iter()
@@ -296,7 +285,7 @@ fn shipped_heads_match_their_patterns_and_make_tools() {
                 })
             })
             .collect();
-        assert!(pattern.is_done(&outline), "{head}");
+        assert_eq!(outline, shape, "{head}");
         // The icon draws one big pixel per voxel, inside a dark outline.
         let icon = image::open(&def.texture).unwrap().to_rgba8();
         let drawn: VoxelLayer = whole
@@ -306,7 +295,7 @@ fn shipped_heads_match_their_patterns_and_make_tools() {
                 pixel[0] > 46
             })
             .collect();
-        assert!(pattern.is_done(&drawn), "icon of {head}");
+        assert_eq!(drawn, shape, "icon of {head}");
         let ways: Vec<_> = content
             .recipes
             .all()
@@ -342,15 +331,11 @@ fn started_blanks_round_trip() {
     let content = Content::load(dir.path()).unwrap();
     let blank = content.blocks.id("test:blank").unwrap();
     let head = content.items.id("test:head").unwrap();
-    let pattern = *content.patterns.get(blank, head).unwrap();
+    let pattern = content.patterns.get(blank, head).unwrap();
     let mut chunk = Chunk::uniform(BlockId::AIR);
-    let voxels = pattern.strike(Pattern::WHOLE, (3, 12)).unwrap();
-    for (index, voxels) in [(5, Pattern::WHOLE), (32767, voxels)] {
+    let struck = pattern.shape(pattern.start(), (3, 12)).unwrap();
+    for (index, work) in [(5, pattern.start()), (32767, struck)] {
         chunk.set_edited(LocalIndex(index), blank);
-        let work = Blank {
-            output: head,
-            voxels,
-        };
         chunk.blanks.insert(LocalIndex(index), work);
     }
     // A third blank without a choice needs no entry.
@@ -367,7 +352,7 @@ fn started_blanks_round_trip() {
     let output = other.items.id("test:head").unwrap();
     assert_ne!(output, head);
     assert_eq!(moved.blanks[&LocalIndex(5)].output, output);
-    assert_eq!(moved.blanks[&LocalIndex(32767)].voxels, voxels);
+    assert_eq!(moved.blanks[&LocalIndex(32767)].voxels, struck.voxels);
 
     // The work belongs to the block, so nothing inherits it.
     let mut chunk = restored;
@@ -388,19 +373,24 @@ fn unusable_work_restores_a_whole_blank() {
     let content = Content::load(dir.path()).unwrap();
     let blank = content.blocks.id("test:blank").unwrap();
     let head = content.items.id("test:head").unwrap();
-    let pattern = *content.patterns.get(blank, head).unwrap();
+    let pattern = content.patterns.get(blank, head).unwrap();
     let rock = content.blocks.id("test:andesite").unwrap();
     let index = LocalIndex(77);
     let save = |block: BlockId, output: ItemId, voxels: VoxelLayer| {
         let mut chunk = Chunk::uniform(BlockId::AIR);
         chunk.set_edited(index, block);
-        chunk.blanks.insert(index, Blank { output, voxels });
+        let work = Blank {
+            output,
+            layer: 0,
+            voxels,
+        };
+        chunk.blanks.insert(index, work);
         chunk.to_saved_bytes(&content)
     };
-    let started = pattern.strike(Pattern::WHOLE, (3, 3)).unwrap();
+    let started = pattern.shape(pattern.start(), (3, 3)).unwrap().voxels;
     let shape: VoxelLayer =
         [(7, 7), (8, 7), (7, 8), (8, 8)].into_iter().collect();
-    assert!(pattern.is_done(&shape));
+    assert_eq!(shape, Pattern::WHOLE - pattern.todo(&pattern.start()));
     let good = save(blank, head, started);
     let load = |bytes: &[u8], content: &Content| {
         let chunk = Chunk::from_saved_bytes(bytes, content).unwrap();
@@ -446,7 +436,7 @@ fn unusable_work_restores_a_whole_blank() {
 fn duplicate_work_is_corrupt() {
     let dir = Fixtures::workshop();
     let content = Content::load(dir.path()).unwrap();
-    let work = (LocalIndex(5), "test:head", Pattern::WHOLE);
+    let work = (LocalIndex(5), "test:head", 0u8, Pattern::WHOLE);
     // A layer of blanks alone, with empty tables before the one with the work.
     let bytes = postcard::to_allocvec(&(
         0u8,

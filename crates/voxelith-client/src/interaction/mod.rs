@@ -1,8 +1,8 @@
 //! Route captured world input after prediction and before presentation.
 mod actions;
+mod blanks;
 mod click;
 mod held_use;
-mod knapping;
 mod mining;
 mod targeting;
 
@@ -12,7 +12,7 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 use voxelith_protocol::{
-    Interact, InventoryRequest, Knap, MiningTarget, PlaceBlock,
+    Craft, Interact, InventoryRequest, MiningTarget, PlaceBlock,
 };
 
 use crate::{
@@ -25,8 +25,8 @@ use crate::{
     view::Perspective,
 };
 pub(crate) use actions::{HandActions, Swing};
+use blanks::Strokes;
 pub(crate) use held_use::{ActiveUse, UseProgress};
-use knapping::Strikes;
 pub(crate) use mining::Cracks;
 use mining::MiningProgress;
 pub(crate) use targeting::{Aim, RipeBush};
@@ -91,8 +91,8 @@ struct Interaction<'w, 's> {
     requests: MessageWriter<'w, InventoryRequest>,
     // Starts and cancellations must share the same ordered channel.
     targets: MessageWriter<'w, MiningTarget>,
-    strikes: Local<'s, Strikes>,
-    knaps: MessageWriter<'w, Knap>,
+    strokes: Local<'s, Strokes>,
+    crafts: MessageWriter<'w, Craft>,
     choices: MessageWriter<'w, ChooseShape>,
 }
 
@@ -193,9 +193,10 @@ impl Pointer<'_, '_> {
             terrain.selection_boxes(pos, out)
         });
         interaction.target.update(hit, &terrain);
-        let voxel = interaction.strikable(&motion.pose.ray(dir));
+        let stroke = interaction.aimed_stroke(&motion.pose.ray(dir));
         if let Some(hit) = hit {
-            interaction.progress.bounds = outline.draw(hit, voxel, &terrain);
+            let reach = stroke.map(|stroke| stroke.bounds);
+            interaction.progress.bounds = outline.draw(hit, reach, &terrain);
         }
         // A second binding cannot interrupt a bite or inherit it on release.
         let owner = interaction.active.progress.press().map(|press| press.key);
@@ -223,9 +224,9 @@ impl Pointer<'_, '_> {
         // A tap can begin and end within one frame.
         let struck = captured && input.just_pressed(Action::Attack);
         let attacking = captured && input.pressed(Action::Attack);
-        let knapping = interaction.knap(voxel, struck || attacking, struck);
+        let working = interaction.craft(stroke, struck || attacking, struck);
         let target = hit
-            .filter(|_| attacking && !knapping)
+            .filter(|_| attacking && !working)
             .filter(|hit| terrain.bounds.border.contains_block(hit.pos))
             .map(|hit| hit.pos);
         interaction.mine(target, &terrain);
@@ -266,6 +267,10 @@ mod tests {
                 // The second blank has lost a voxel.
                 "stone-blank",
                 "stone-blank",
+                // The second lump has a dab of clay on it.
+                "clay-lump",
+                "clay-lump",
+                "flowerpot-raw",
             ]
             .into_iter()
             .enumerate()
@@ -285,14 +290,19 @@ mod tests {
                 (60, ItemStack::fresh(raw, 4, content)),
                 (60, ItemStack::fresh(cooked, 1, content)),
             ];
-            let blank = LiveBlank::axe(content, true).work.unwrap();
+            let blanks = [
+                (12, LiveBlank::axe(content, true)),
+                (14, LiveBlank::pot(content, 0, &[(7, 7)])),
+            ];
             world.write_message(TerrainEvent::Batch(
                 voxelith_protocol::BlockBatch { chunk, changes },
             ));
-            world.write_message(TerrainEvent::Blank(BlankChanged {
-                pos: BlockPos(IVec3::new(12, 4, 5)),
-                blank,
-            }));
+            for (x, live) in blanks {
+                world.write_message(TerrainEvent::Blank(BlankChanged {
+                    pos: BlockPos(IVec3::new(x, 4, 5)),
+                    blank: live.work.unwrap(),
+                }));
+            }
             for (i, (fuel_minutes, stack)) in racks.into_iter().enumerate() {
                 world.spawn(FirePit {
                     pos: BlockPos(IVec3::new(4 + i as i32, 4, 5)),

@@ -14,13 +14,13 @@ use bevy::{
 use voxelith_core::{
     BlockPos, ChestSlots, Inventory, InventoryAction, SlotRef,
 };
-use voxelith_protocol::{Knap, KnapAction};
+use voxelith_protocol::{Craft, CraftAction};
 
 pub(crate) use self::shapes::ChooseShape;
 use self::{
     catalog::Catalog,
     input::{Ending, ScreenInput},
-    shapes::ShapeRow,
+    shapes::{ShapeRow, ShapeTitle},
     tooltip::Tooltip,
 };
 use super::{Slot, UiFont, palette};
@@ -205,7 +205,7 @@ impl InventoryScreen {
         mut input: ScreenInput<'_, '_>,
         mut pointer: Pointer<'_, '_>,
         mut actions: Actions<'_>,
-        mut knaps: MessageWriter<'_, Knap>,
+        mut crafts: MessageWriter<'_, Craft>,
     ) {
         if !view.screen.is_open() || !input.is_owner() {
             input.idle(&actions);
@@ -216,8 +216,8 @@ impl InventoryScreen {
         };
         match (*view.screen, ending) {
             (Self::Shapes(pos), Ending::Chosen(output)) => {
-                let action = KnapAction::Choose(output);
-                knaps.write(Knap { pos, action });
+                let action = CraftAction::Choose(output);
+                crafts.write(Craft { pos, action });
             },
             // Nothing went into this screen, so nothing has to come back.
             (Self::Shapes(_), Ending::Closed) => {},
@@ -278,7 +278,7 @@ impl InventoryScreen {
         // Keep section headings consistent with the hover tooltip's typeface.
         let heading = |parent: &mut ChildSpawnerCommands<'_>,
                        label: &'static str| {
-            parent.spawn((
+            let title = parent.spawn((
                 LocalizedText::from(label),
                 // Let the off-hand title extend into the heading margin on both sides.
                 TextLayout::no_wrap(),
@@ -289,6 +289,7 @@ impl InventoryScreen {
                     ..default()
                 },
             ));
+            title.id()
         };
         // Match the fixed arrays in core even when the negotiated inventory is empty.
         let columns = layout.hotbar.len() as u8;
@@ -348,7 +349,8 @@ impl InventoryScreen {
                 },
             ))
             .with_children(|shapes| {
-                heading(shapes, "knapping.title");
+                let title = heading(shapes, "knapping.title");
+                shapes.commands_mut().entity(title).insert(ShapeTitle);
                 shapes.spawn((
                     ShapeRow,
                     Node {

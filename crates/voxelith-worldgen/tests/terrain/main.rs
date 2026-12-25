@@ -1,4 +1,5 @@
 //! Survey the terrain that the bundled pack generates.
+mod clay;
 mod coast;
 mod reefs;
 // Water plants are judged by the raw rules of the pack.

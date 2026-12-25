@@ -1,6 +1,6 @@
 {
   "code": "stone-blank",
-  "knapping": true,
+  "work": "knapping",
   "no_item": true,
   "solid": false,
   "support": "below",

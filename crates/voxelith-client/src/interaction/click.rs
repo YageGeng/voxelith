@@ -50,7 +50,7 @@ impl Interaction<'_, '_> {
             },
             // A blank keeps the click to itself even when its shape is settled.
             Aim::Blank { pos, live } if using != Action::UseItem => {
-                return live.is_whole().then_some(RightClick::ChooseShape(pos));
+                return live.open.then_some(RightClick::ChooseShape(pos));
             },
             _ => {},
         }
@@ -160,7 +160,7 @@ impl Interaction<'_, '_> {
                     let content = &self.target.content.0;
                     let def = content.items.def(item);
                     // A click beside a blank can name its cell. That one is no news.
-                    if def.is_some_and(|def| content.becomes_blank(def))
+                    if def.and_then(|def| content.becomes_blank(def)).is_some()
                         && self.target.blanks.get(pos).is_none()
                     {
                         self.choices.write(ChooseShape(pos));
@@ -329,6 +329,17 @@ mod tests {
             (12, "stone", None),
             (12, "planks", None),
             (12, "blueberry", None),
+            // So does a piece of clay with the lumps at 13 and 14.
+            (9, "clay", Some(Place(main))),
+            (10, "clay", Some(Open)),
+            (11, "clay", Some(Shape)),
+            (13, "", Some(Shape)),
+            (13, "clay", Some(Shape)),
+            (13, "stone", Some(Shape)),
+            (13, "planks", Some(Shape)),
+            (14, "", None),
+            (14, "clay", None),
+            (14, "blueberry", None),
         ] {
             let effects =
                 session.click_effects(x, [code, ""], Action::Use, false);
@@ -381,6 +392,9 @@ mod tests {
             (11, "planks", "", UseItem, false, Some(Place(main))),
             (12, "blueberry", "", UseItem, false, Some(Eat(main))),
             (12, "", "bolete", UseItem, false, Some(Eat(Offhand))),
+            (13, "clay", "", UseItem, false, Some(Place(main))),
+            (14, "planks", "", UseItem, false, Some(Place(main))),
+            (14, "", "bolete", UseItem, false, Some(Eat(Offhand))),
             (9, "stone-axe", "stone", Use, false, Some(Place(Offhand))),
             (0, "", "", Use, false, None),
         ] {

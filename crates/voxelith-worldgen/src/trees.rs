@@ -327,7 +327,9 @@ mod tests {
         let spruce = pack.registry.id("base:log-spruce").unwrap();
         let mut old = pack.config.clone();
         // In this temperature band the pre-biome pack used grass over fertile soil
-        // and only the original oak, birch and pine took part in the draw.
+        // and only the original oak, birch and pine took part in the draw. Clay, where
+        // nothing grows, would replace some of that grass but never podzol.
+        old.deposits.clear();
         old.layers
             .layers
             .retain(|l| matches!(l.block, LayerBlock::ByFertility(_)));
@@ -528,7 +530,9 @@ mod tests {
     /// Dry acacias can grow in open savanna, up to and including the maximum rainfall.
     #[test]
     fn base_chance_grows_trees_without_forest() {
-        let pack = Bundled::load();
+        let mut pack = Bundled::load();
+        // Nothing grows on clay, which would lower every chance a little.
+        pack.config.deposits.clear();
         // Every climate consumer must see the upper rain limit, even outside tree selection.
         let range = pack.specimen("acacia").climate;
         assert!(range.contains(26., 0.5));

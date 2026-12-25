@@ -3,10 +3,10 @@ mod blocks;
 mod card;
 mod colormap;
 mod items;
-mod knapping;
 mod lang;
 mod model;
 mod pack;
+mod patterns;
 mod recipes;
 mod registry;
 mod variants;
@@ -20,11 +20,12 @@ pub use items::{
     DropEntry, FoodCategory, FoodDef, ItemDef, ItemGrip, ItemId, ItemRegistry,
     TagId, ToolDef, ToolKind,
 };
-pub use knapping::PatternBook;
 pub use lang::Translations;
 pub(crate) use model::TextureName;
 pub use model::{ItemModel, TextureRef};
 use pack::PackLoader;
+pub use patterns::PatternBook;
+use patterns::PatternLinks;
 pub(crate) use recipes::RecipeGrid;
 pub use recipes::{Ingredient, Recipe, RecipeBook, RecipeShape};
 pub use registry::{
@@ -32,6 +33,8 @@ pub use registry::{
     RenderLayer, WaterUse,
 };
 use thiserror::Error;
+
+use crate::Work;
 
 #[derive(Debug, Error)]
 pub enum ContentError {
@@ -75,13 +78,15 @@ impl Content {
     pub fn load(content_root: &Path) -> Result<Self, ContentError> {
         let packs = PackLoader::discover(content_root)?;
         let colormaps = Colormaps::load(&packs)?;
-        let (mut blocks, links) = BlockRegistry::load(&packs, colormaps)?;
+        let patterns = PatternLinks::load(&packs)?;
+        let (mut blocks, links) =
+            BlockRegistry::load(&packs, colormaps, &patterns)?;
         let items = ItemRegistry::load(&packs, &blocks, &links)?;
         for (def, links) in blocks.defs.iter_mut().skip(1).zip(&links) {
             def.drops = links.drops(def, &items)?;
         }
         let recipes = RecipeBook::load(&packs, &items)?;
-        let patterns = PatternBook::load(&packs, &blocks, &items)?;
+        let patterns = PatternBook::link(patterns, &blocks, &items)?;
         Ok(Self {
             blocks,
             items,
@@ -90,10 +95,9 @@ impl Content {
         })
     }
 
-    /// Check whether an item becomes a blank when it is laid down.
-    pub fn becomes_blank(&self, item: &ItemDef) -> bool {
-        item.placed()
-            .is_some_and(|block| self.blocks.is_blank(block))
+    /// Tell what can be made of an item that becomes a blank when it is laid down.
+    pub fn becomes_blank(&self, item: &ItemDef) -> Option<Work> {
+        self.blocks.work(item.placed()?)
     }
 
     /// Resolve both Welcome tables together so prediction never mixes local and wire IDs.

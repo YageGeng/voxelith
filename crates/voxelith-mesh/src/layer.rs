@@ -1,6 +1,6 @@
-//! One layer of voxels at the bottom of a cell, each in a color of its own.
+//! Shapes of voxels that belong to no chunk, such as the work on a blank.
 use glam::IVec3;
-use voxelith_core::{BlockPos, Face, VoxelLayer};
+use voxelith_core::{BlockPos, Face, ShapeBox, VoxelFace, VoxelLayer};
 
 use crate::{
     ChunkMeshData, PackedTint, UvRect, mesher::Quad, volume::FaceLight,
@@ -16,37 +16,43 @@ impl ChunkMeshData {
         level: u8,
         tint: impl Fn(u8, u8) -> PackedTint,
     ) -> Self {
+        let sides = layer.voxels().flat_map(|(x, z)| {
+            let (tint, bounds) = (tint(x, z), ShapeBox::from([x, 0, z]));
+            Face::ALL
+                .into_iter()
+                .filter(move |face| {
+                    let step = face.normal();
+                    // A step off the first row or column wraps to a voxel that never exists.
+                    let next = [(x, step.x), (z, step.z)]
+                        .map(|(at, step)| at.wrapping_add_signed(step as i8));
+                    match face {
+                        Face::Up => true,
+                        Face::Down => false,
+                        _ => !layer.has(next[0], next[1]),
+                    }
+                })
+                .map(move |face| (VoxelFace { face, bounds }, tint))
+        });
+        Self::of_faces(sides, uvs, level)
+    }
+
+    /// Show rectangles in colors of their own, with the texels of their places.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Face discriminants address exactly six tiles"
+    )]
+    pub fn of_faces(
+        sides: impl IntoIterator<Item = (VoxelFace, PackedTint)>,
+        uvs: &[UvRect; 6],
+        level: u8,
+    ) -> Self {
         let mut data = Self::default();
-        for (x, z) in layer.voxels() {
-            let part = VoxelLayer::part((x, z));
-            for (face, uv) in Face::ALL.into_iter().zip(uvs) {
-                let step = face.normal();
-                // A step off the first row or column wraps to a voxel that never exists.
-                let next = [(x, step.x), (z, step.z)]
-                    .map(|(at, step)| at.wrapping_add_signed(step as i8));
-                let hidden = match face {
-                    Face::Up => false,
-                    Face::Down => true,
-                    _ => layer.has(next[0], next[1]),
-                };
-                if hidden {
-                    continue;
-                }
-                let light = FaceLight::uniform(face, level.into());
-                let quad = Quad::new(
-                    BlockPos(IVec3::ZERO),
-                    face,
-                    Some(part),
-                    light,
-                    0,
-                );
-                data.push_face(
-                    &quad,
-                    uv.projected(face, part),
-                    [0; 4],
-                    Some(tint(x, z)),
-                );
-            }
+        for (VoxelFace { face, bounds }, tint) in sides {
+            let light = FaceLight::uniform(face, level.into());
+            let origin = BlockPos(IVec3::ZERO);
+            let quad = Quad::new(origin, face, Some(bounds), light, 0);
+            let uv = uvs[face as usize].projected(face, bounds);
+            data.push_face(&quad, uv, [0; 4], Some(tint));
         }
         data
     }
@@ -144,6 +150,47 @@ mod tests {
             assert_eq!(faces(&single).len(), 5);
         }
         assert!(faces(&VoxelLayer::default()).is_empty());
+    }
+
+    /// A merged side spans the texels of all its voxels.
+    #[test]
+    fn rectangles_keep_their_place_and_color() {
+        let sides = [
+            (Face::Up, [2, 4, 6], [10, 5, 8]),
+            (Face::Up, [0, 0, 15], [1, 1, 16]),
+            (Face::East, [9, 0, 3], [10, 6, 7]),
+        ];
+        let tint = |i: usize| PackedTint::from([i as f32 / 4., 0.5, 1.]);
+        let sides =
+            sides.into_iter().enumerate().map(|(i, (face, min, max))| {
+                let bounds = ShapeBox { min, max };
+                (VoxelFace { face, bounds }, tint(i))
+            });
+        let whole = UvRect {
+            min: [0.; 2],
+            max: [1.; 2],
+        };
+        let data = ChunkMeshData::of_faces(sides, &[whole; 6], 0xf3);
+        assert_eq!(
+            data.faces(),
+            [
+                (Vec3::new(6., 5., 7.), IVec3::Y),
+                (Vec3::new(0.5, 1., 15.5), IVec3::Y),
+                (Vec3::new(10., 3., 5.), IVec3::X),
+            ]
+        );
+        for (i, colors) in data.colors.as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(*colors, [tint(i); 4]);
+        }
+        let texels = |uvs: [[f32; 2]; 4]| uvs.map(|uv| uv.map(|at| at * 16.));
+        let (uvs, _) = data.uvs.as_chunks::<4>();
+        assert_eq!(texels(uvs[0]), [[2., 8.], [10., 8.], [10., 6.], [2., 6.]]);
+        // Seen from the east, the image runs from south to north and down to the ground.
+        assert_eq!(
+            texels(uvs[2]),
+            [[9., 16.], [13., 16.], [13., 10.], [9., 10.]]
+        );
+        assert!(data.light.iter().all(|light| light[..2] == [12, 60]));
     }
 
     /// Each quad carries the color of its voxel and the texels below it.

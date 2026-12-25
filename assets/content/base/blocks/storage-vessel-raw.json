@@ -1,0 +1,8 @@
+{
+  "code": "storage-vessel-raw",
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "storage-vessel"},
+  "textures": {"all": "block/clay_raw"}
+}

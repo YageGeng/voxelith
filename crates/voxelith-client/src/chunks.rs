@@ -7,7 +7,7 @@ use bevy::{
 use bevy_replicon::prelude::ClientState as ConnectionState;
 use voxelith_core::{
     Aabb, BlockId, BlockPos, CELL_COUNT, CellState, ChunkCells, ChunkPos,
-    ChunkStorage, Colormap, LocalIndex, ShapeBox,
+    ChunkStorage, Colormap, Face, LocalIndex, ShapeBox, VoxelFace,
 };
 use voxelith_protocol::{
     ChunkData, TerrainEvent, ViewDistance, ViewDistanceConfirmed,
@@ -115,6 +115,7 @@ pub struct TerrainQuery<'w> {
     pub bounds: Res<'w, WorldBounds>,
     // Borrow the same negotiated registry used for item prediction.
     content: Res<'w, ClientContent>,
+    blanks: Res<'w, Blanks>,
 }
 
 impl TerrainQuery<'_> {
@@ -160,6 +161,12 @@ impl TerrainQuery<'_> {
             out.push(ShapeBox::FULL.to_aabb(pos));
             return pos;
         }
+        // Clay grows out of the shape that its block has in the content pack.
+        if let Some(bounds) = self.blanks.get(pos).and_then(|live| live.bounds)
+        {
+            out.push(bounds.to_aabb(pos));
+            return pos;
+        }
         let definition = |at| {
             let id = self.target(at)?;
             self.content.0.blocks.def(id).filter(|_| id != BlockId::AIR)
@@ -189,6 +196,33 @@ impl TerrainQuery<'_> {
         let shift = bevy::math::DVec3::Y * f64::from(offset);
         out.extend(shape.selection_aabbs(owner).map(|b| b.translated(shift)));
         owner
+    }
+
+    /// List the sides of a target that leaves a part of its bounds empty.
+    ///
+    /// Whatever consists of one box has none, because it fills its bounds.
+    pub(crate) fn sides(&self, pos: BlockPos) -> Vec<VoxelFace> {
+        let content = &self.content.0;
+        if let Some(live) = self.blanks.get(pos)
+            && live.work.is_some()
+        {
+            return live.sides(content);
+        }
+        let def = self.target(pos).and_then(|id| content.blocks.def(id));
+        let Some(shape) = def.map(|def| &def.shape) else {
+            return Vec::new();
+        };
+        if !shape.faces().is_empty() {
+            return shape.faces().to_vec();
+        }
+        let boxes: Vec<_> = shape.collision_boxes().collect();
+        if boxes.len() == 1 {
+            return Vec::new();
+        }
+        let sides = boxes.into_iter().flat_map(|&bounds| {
+            Face::ALL.map(|face| VoxelFace { face, bounds })
+        });
+        sides.collect()
     }
 
     /// Movement still collides only with solids and the world border.

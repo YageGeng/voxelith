@@ -96,7 +96,7 @@ fn client_message_reaches_server() {
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
     // Both endpoints must agree on the ordered inventory snapshot layout.
-    assert_eq!(hello.protocol_version, 17);
+    assert_eq!(hello.protocol_version, 18);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -126,13 +126,13 @@ fn ordered_mining_and_inventory_metadata_round_trip() {
     for click in clicks {
         client.world_mut().write_message(click);
     }
-    // A choice and the strikes after it must not overtake each other.
+    // A choice and the strokes after it must not overtake each other.
     let steps = [
-        KnapAction::Choose(voxelith_core::ItemId(42)),
-        KnapAction::Strike(3, 12),
-        KnapAction::Strike(4, 12),
+        CraftAction::Choose(voxelith_core::ItemId(42)),
+        CraftAction::Shape(3, 12),
+        CraftAction::Shape(4, 12),
     ]
-    .map(|action| Knap { pos, action });
+    .map(|action| Craft { pos, action });
     for step in steps {
         client.world_mut().write_message(step);
     }
@@ -162,7 +162,7 @@ fn ordered_mining_and_inventory_metadata_round_trip() {
     );
     assert_eq!(
         world
-            .resource_mut::<Messages<FromClient<Knap>>>()
+            .resource_mut::<Messages<FromClient<Craft>>>()
             .drain()
             .map(|event| event.message)
             .collect::<Vec<_>>(),

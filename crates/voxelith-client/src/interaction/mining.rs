@@ -1,6 +1,11 @@
 //! Track the current mining attempt and draw its crack overlay.
-use bevy::prelude::*;
-use voxelith_core::{Aabb, BlockId, BlockPos, MiningTool};
+use bevy::{
+    asset::RenderAssetUsages,
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+};
+use voxelith_core::{Aabb, BlockId, BlockPos, MiningTool, VoxelFace};
+use voxelith_mesh::{ChunkMeshData, PackedTint, UvRect};
 use voxelith_protocol::MiningTarget;
 
 use super::{Interaction, Outline};
@@ -14,6 +19,9 @@ pub(super) struct MiningProgress {
     pub(super) previous: Option<MiningInput>,
     #[builder(default)]
     pub(super) bounds: Option<Aabb>,
+    /// The sides of a target that does not fill its bounds.
+    #[builder(default)]
+    sides: Vec<VoxelFace>,
     pub(super) elapsed: f32,
     #[builder(default, setter(strip_option))]
     required: Option<f32>,
@@ -47,11 +55,14 @@ pub(super) struct MiningInput {
 #[derive(Resource)]
 pub(crate) struct Cracks(Vec<Handle<StandardMaterial>>);
 
-#[derive(Component)]
-pub(super) struct CrackOverlay;
+/// The sides that the mesh shows now. Without any it is a unit cube.
+#[derive(Component, Default)]
+pub(super) struct CrackOverlay(Vec<VoxelFace>);
 
 impl Cracks {
     const STAGES: usize = 10;
+    // Keep the crack inside the outline but above the selected surface.
+    const CLEARANCE: f32 = 0.001;
 
     /// Validate all ten cutouts before opening the world, like the environment textures.
     pub(crate) fn install(
@@ -67,7 +78,7 @@ impl Cracks {
             let mut image = Image::from_dynamic(
                 pixels,
                 true,
-                bevy::asset::RenderAssetUsages::RENDER_WORLD,
+                RenderAssetUsages::RENDER_WORLD,
             );
             image.sampler = bevy::image::ImageSampler::nearest();
             let texture =
@@ -87,16 +98,39 @@ impl Cracks {
         Ok(())
     }
 
-    /// Allocate a unit cube to scale to the hit bounds when visible.
+    /// Lay the picture of a whole block over some sides, or over a cube to scale.
+    fn mesh(sides: &[VoxelFace]) -> Mesh {
+        if sides.is_empty() {
+            return Cuboid::default().into();
+        }
+        let whole = UvRect {
+            min: [0.; 2],
+            max: [1.; 2],
+        };
+        let plain = sides.iter().map(|&side| (side, PackedTint::WHITE));
+        let mut data = ChunkMeshData::of_faces(plain, &[whole; 6], 0);
+        let normals = sides.iter().flat_map(|side| [side.face.normal(); 4]);
+        for (corner, normal) in data.positions.iter_mut().zip(normals) {
+            let lift = normal.as_vec3() * Self::CLEARANCE;
+            *corner = (Vec3::from(*corner) + lift).into();
+        }
+        let usage = RenderAssetUsages::default();
+        Mesh::new(PrimitiveTopology::TriangleList, usage)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, data.positions)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, data.uvs)
+            .with_inserted_indices(Indices::U32(data.indices))
+    }
+
+    /// Prepare a hidden overlay that waits for something to break.
     pub(super) fn spawn(
         mut commands: Commands<'_, '_>,
         mut meshes: ResMut<'_, Assets<Mesh>>,
     ) {
         commands.spawn((
-            CrackOverlay,
+            CrackOverlay::default(),
             // Keep this root scoped to its world, including the saving screen.
             DespawnOnExit(crate::AppState::Session),
-            Mesh3d(meshes.add(Cuboid::default())),
+            Mesh3d(meshes.add(Self::mesh(&[]))),
             MeshMaterial3d::<StandardMaterial>::default(),
             Transform::default(),
             Visibility::Hidden,
@@ -108,26 +142,38 @@ impl Cracks {
         cracks: Res<'_, Self>,
         progress: Res<'_, MiningProgress>,
         origin: Res<'_, RenderOrigin>,
+        mut meshes: ResMut<'_, Assets<Mesh>>,
         overlay: Single<
             '_,
             '_,
             (
+                &mut CrackOverlay,
+                &mut Mesh3d,
                 &mut Transform,
                 &mut MeshMaterial3d<StandardMaterial>,
                 &mut Visibility,
             ),
-            With<CrackOverlay>,
         >,
     ) {
-        let (mut transform, mut material, mut visibility) =
+        let (mut shown, mut mesh, mut transform, mut material, mut visibility) =
             overlay.into_inner();
         let Some((bounds, stage)) = progress.bounds.zip(progress.stage())
         else {
             visibility.set_if_neq(Visibility::Hidden);
             return;
         };
-        // Keep the crack inside the outline but above the selected surface.
-        transform.set_if_neq(Outline::transform(&origin, bounds, 0.002));
+        if shown.0 != progress.sides {
+            shown.0.clone_from(&progress.sides);
+            mesh.0 = meshes.add(Self::mesh(&shown.0));
+        }
+        // The sides already have their size and their place in the cell.
+        let place = if shown.0.is_empty() {
+            Outline::transform(&origin, bounds, 2. * Self::CLEARANCE)
+        } else {
+            let cell = origin.relative(bounds.min.floor());
+            Transform::from_translation(cell)
+        };
+        transform.set_if_neq(place);
         // Do not dirty the material component between stage transitions.
         let handle = cracks.0.get(stage).expect("bounded crack stage");
         if material.0 != *handle {
@@ -152,20 +198,26 @@ impl Interaction<'_, '_> {
                 tool: self.player.inventory.mining_tool(),
             })
         });
+        let content = &self.target.content.0;
         if self.progress.previous == input {
-            if input.is_some() {
+            if let Some(input) = input {
                 self.progress.elapsed += self.time.delta_secs();
+                // Somebody else may go on with the work while the player takes it apart.
+                if content.blocks.work(input.block).is_some() {
+                    self.progress.sides = terrain.sides(input.pos);
+                }
             }
             return;
         }
         self.targets.write(MiningTarget(target));
         self.progress.elapsed = 0.;
-        let content = &self.target.content.0;
         self.progress.required = input.as_ref().and_then(|input| {
             let block = content.blocks.def(input.block)?;
             let held = input.tool.def(&content.items);
             block.mining_seconds(held, self.player.mode)
         });
+        self.progress.sides =
+            target.map_or_else(Vec::new, |pos| terrain.sides(pos));
         self.progress.previous = input;
     }
 }
@@ -174,9 +226,14 @@ impl Interaction<'_, '_> {
 mod tests {
     use super::super::{Aim, UseProgress};
     use super::*;
-    use crate::tests::Harness;
+    use crate::{
+        ClientContent,
+        blanks::{Blanks, LiveBlank},
+        tests::Harness,
+    };
     use bevy::ecs::system::SystemState;
     use voxelith_core::{ChunkPos, ItemStack};
+    use voxelith_protocol::BlankChanged;
 
     /// Exercise real hold transitions as well as the boundaries of the displayed stage.
     #[test]
@@ -309,6 +366,86 @@ mod tests {
                 Vec3::new(3.5, 4. + height / 2., 5.5)
             );
             assert_eq!(transform.scale, Vec3::new(1., height, 1.) + 0.002);
+        }
+    }
+
+    /// The cracks climb with the work of another player, and the attempt goes on.
+    #[test]
+    fn cracks_follow_the_work_of_others() {
+        let mut session = Harness::click_scene();
+        let world = session.0.world_mut();
+        let content = world.resource::<ClientContent>().0.clone();
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
+        // The scene has a started pot there.
+        let pos = BlockPos(IVec3::new(14, 4, 5));
+        for layer in 1..4 {
+            let blank = LiveBlank::pot(&content, layer, &[]).work.unwrap();
+            let change = BlankChanged { pos, blank };
+            world.resource_mut::<Blanks>().update(change, &content);
+            let (mut input, terrain) = state.get_mut(world).unwrap();
+            input.mine(Some(pos), &terrain);
+            let sides = input.progress.sides.iter();
+            let top = sides.map(|side| side.bounds.max[1]).max();
+            assert_eq!(top, Some(layer));
+            input.progress.elapsed += 1.;
+        }
+        assert_eq!(world.resource::<MiningProgress>().elapsed, 3.);
+        assert_eq!(world.resource::<Messages<MiningTarget>>().len(), 1);
+    }
+
+    /// Cracks lie on what a block shows, so none of them hangs over the opening of a pot.
+    #[test]
+    fn cracks_follow_the_sides_of_a_shape() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut session = Harness::click_scene();
+        let world = session.0.world_mut();
+        world.insert_resource(Cracks(vec![default(); Cracks::STAGES]));
+        world.run_system_once(Cracks::spawn).unwrap();
+        // Each block has this many voxels at its highest point.
+        for (block, x, height, voxels) in [
+            ("a lump", 13, 4., 9.),
+            ("the first dab on a lump", 14, 1., 9.),
+            ("a raw pot", 15, 7., 36.),
+            ("a chest", 10, 14., 196.),
+            ("a stone without a corner", 12, 1., 99.),
+        ] {
+            let pos = BlockPos(IVec3::new(x, 4, 5));
+            world
+                .run_system_once(
+                    move |mut input: Interaction<'_, '_>,
+                          terrain: TerrainQuery<'_>| {
+                        let mut boxes = Vec::new();
+                        terrain.selection_boxes(pos, &mut boxes);
+                        input.progress.bounds = Outline::bounds(&boxes);
+                        input.mine(Some(pos), &terrain);
+                    },
+                )
+                .unwrap();
+            world.run_system_once(Cracks::show).unwrap();
+            let mut overlay = world
+                .query_filtered::<(&Transform, &Visibility, &Mesh3d), With<CrackOverlay>>();
+            let (transform, visibility, mesh) = overlay.single(world).unwrap();
+            assert_eq!(*visibility, Visibility::Visible, "{block}");
+            let mesh = world.resource::<Assets<Mesh>>().get(&mesh.0).unwrap();
+            let top = 4. + height / 16. + Cracks::CLEARANCE;
+            let area: f32 = mesh
+                .triangles()
+                .unwrap()
+                .map(|side| side.vertices.map(|corner| *transform * corner))
+                .filter(|side| side.iter().all(|at| (at.y - top).abs() < 1e-5))
+                .map(|[a, b, c]| (b - a).cross(c - a).length() / 2.)
+                .sum();
+            assert!((area * 256. - voxels).abs() < 2., "{block}: {area}");
+            let place = pos.0.as_vec3();
+            for corner in mesh.triangles().unwrap().flat_map(|t| t.vertices) {
+                let inside = *transform * corner - place;
+                let limit = -0.0011..=1.0011;
+                assert!(
+                    inside.to_array().iter().all(|at| limit.contains(at)),
+                    "{block} at {inside}"
+                );
+            }
         }
     }
 }

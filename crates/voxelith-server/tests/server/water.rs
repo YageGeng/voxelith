@@ -352,8 +352,15 @@ fn ice_surrounds_what_stands_in_the_lake() {
         );
     }
     assert_eq!(h.cell(at(2, 2)), h.id("base:reed-upper").into());
-    // Mining the ice frees the stones, which stay where they are.
-    assert_eq!(h.dig(at(3, 1)), h.holding("base:water-fresh", inner[2]));
+    // Mining the ice frees the stones, which stay where they are and give nothing.
+    let stones = at(3, 1);
+    let frozen = h.cell(stones);
+    h.player(0).mode = GameMode::Survival;
+    h.send(0, MiningTarget(Some(stones)));
+    h.pump_until(|h| h.cell(stones) != frozen, 200);
+    h.pump(2);
+    assert_eq!(h.cell(stones), h.holding("base:water-fresh", inner[2]));
+    assert!(h.drops().is_empty());
 
     h.save.write_chunk(TestWorld::SHORE, h.shore(), &h.content);
     let h = h.reopen_at(TestWorld::SUMMER + year);

@@ -178,6 +178,7 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     let [blank, shell] = [4, 5].map(|x| LocalIndex::new(x, 0, 1));
     let work = Blank {
         output: h.item("base:stone-axe-head"),
+        layer: 0,
         voxels: Pattern::WHOLE,
     };
     let [pit_id, chest_id, fern_id, blank_id, shell_id] = [

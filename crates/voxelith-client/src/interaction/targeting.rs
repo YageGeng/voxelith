@@ -2,7 +2,7 @@
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
     Aabb, BlockId, BlockPos, BlockRegistry, Content, ItemStack, PitAction,
-    RayHit, VoxelLayer,
+    RayHit, ShapeBox,
 };
 use voxelith_protocol::{FirePit, PlayerPose};
 
@@ -46,18 +46,17 @@ impl Outline<'_, '_> {
 
     /// Outline the same geometry as the ray, including synthetic border walls.
     ///
-    /// A voxel that the next strike can take off gets the outline to itself.
+    /// The reach of the next stroke on a blank gets the outline to itself.
     pub(super) fn draw(
         &mut self,
         hit: RayHit,
-        voxel: Option<(u8, u8)>,
+        stroke: Option<ShapeBox>,
         terrain: &TerrainQuery<'_>,
     ) -> Option<Aabb> {
         self.boxes.clear();
         terrain.selection_boxes(hit.pos, &mut self.boxes);
         let bounds = Self::bounds(&self.boxes)?;
-        let framed = voxel
-            .map_or(bounds, |voxel| VoxelLayer::part(voxel).to_aabb(hit.pos));
+        let framed = stroke.map_or(bounds, |stroke| stroke.to_aabb(hit.pos));
         self.gizmos
             .cube(Self::transform(&self.origin, framed, 0.005), Color::BLACK);
         Some(bounds)

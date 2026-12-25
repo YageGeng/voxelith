@@ -288,6 +288,9 @@ fn only_rooted_blocks_need_support() {
                 "base:seashell-",
                 "base:loose-",
                 "base:stone-blank",
+                "base:clay-lump",
+                "base:storage-vessel",
+                "base:flowerpot",
                 "base:berry-bush-",
                 "base:mushroom-",
                 "base:torch",
@@ -497,7 +500,7 @@ fn light_opacity_defaults_and_bounds() {
     }
 }
 
-/// Rotate only the selected materials and tint only the grass fringe on sides.
+/// Rotate only the selected materials and tint only the grass on them.
 #[test]
 fn random_rotation_and_overlay_parse() {
     let reg = Fixtures::base();
@@ -508,8 +511,11 @@ fn random_rotation_and_overlay_parse() {
                 | "base:soil-medium-grass"
                 | "base:soil-high-grass"
         );
+        // Its thin turf lies on the clay, which shows its own color in between.
+        let turf = def.code == "base:clay-soil-grass";
         // Biome grounds rotate like sand and soil without a tinted grass fringe.
         let rotates = grass
+            || turf
             || matches!(
                 def.code.as_str(),
                 "base:soil-medium"
@@ -521,18 +527,30 @@ fn random_rotation_and_overlay_parse() {
                     | "base:mud"
                     | "base:peat"
                     | "base:sand-coral"
+                    | "base:clay-soil"
             )
             || def.code.starts_with("base:reef-rock-");
         assert_eq!(def.random_rotation, rotates, "{}", def.code);
         // Unlike grass fringes, glass frames wrap every face and keep their own colour.
         let glass =
             def.code == "base:glass" || def.code.starts_with("base:glass-");
-        assert_eq!(def.overlay.is_some(), grass || glass, "{}", def.code);
+        assert_eq!(
+            def.overlay.is_some(),
+            grass || turf || glass,
+            "{}",
+            def.code
+        );
         if let Some(overlay) = &def.overlay {
             assert!(overlay.texture.is_file());
-            assert_eq!(overlay.tint, grass, "{}", def.code);
+            assert_eq!(overlay.tint, grass || turf, "{}", def.code);
             if glass {
                 assert_eq!(overlay.faces, [true; 6], "{}", def.code);
+            } else if turf {
+                assert_eq!(overlay.faces, Face::ALL.map(|f| f == Face::Up));
+                assert_eq!(def.tint.unwrap().faces, [false; 6]);
+                assert!(
+                    overlay.texture.ends_with("block/clay_turf_overlay.png")
+                );
             } else {
                 assert_eq!(
                     overlay.faces,

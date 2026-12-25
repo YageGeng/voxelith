@@ -6,6 +6,8 @@ mod eating;
 // Exercise directory confinement and live controls against real saves.
 mod catalog;
 mod chest;
+// Build pots out of clay, and get every piece of it back.
+mod clay;
 mod edits;
 mod pause;
 // Exercise seasonal publication, streaming and persistence over the real transport.

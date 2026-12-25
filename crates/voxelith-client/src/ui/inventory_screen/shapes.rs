@@ -1,9 +1,12 @@
 //! Offer the shapes that a blank on the ground can still take.
 use bevy::prelude::*;
-use voxelith_core::BlockPos;
+use voxelith_core::{BlockId, BlockPos, Work};
 
 use super::{InventoryScreen, InventoryView, Slot};
-use crate::{ClientContent, Motion, blanks::Blanks, interaction::Pointer};
+use crate::{
+    ClientContent, Motion, blanks::Blanks, i18n::LocalizedText,
+    interaction::Pointer,
+};
 
 /// Ask for the shapes of a blank, which can still be on its way to the ground.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,6 +15,10 @@ pub(crate) struct ChooseShape(pub(crate) BlockPos);
 /// The row that lists the shapes of the open blank.
 #[derive(Component)]
 pub(super) struct ShapeRow;
+
+/// The heading of the shapes, which names the craft.
+#[derive(Component)]
+pub(super) struct ShapeTitle;
 
 impl InventoryScreen {
     /// Seconds to wait for a new blank, longer than any answer of a playable server.
@@ -32,10 +39,10 @@ impl InventoryScreen {
         if let Some(&ChooseShape(pos)) = requests.read().last() {
             *wanted = Some((pos, Self::PATIENCE));
         }
-        // Somebody may have struck, mined or finished it, and the player may have been moved.
+        // Somebody may have shaped, mined or finished it, and the player may have been moved.
         let has_choice = |pos| {
             motion.pose.can_reach(pos)
-                && blanks.get(pos).is_some_and(|blank| blank.is_whole())
+                && blanks.get(pos).is_some_and(|blank| blank.open)
         };
         let next = match (*view.screen, wanted.take()) {
             (Self::Shapes(pos), _) if !has_choice(pos) => Self::JustClosed,
@@ -60,17 +67,32 @@ impl InventoryScreen {
         screen: Res<'_, Self>,
         (blanks, content): (Res<'_, Blanks>, Res<'_, ClientContent>),
         row: Single<'_, '_, (Entity, Has<Children>), With<ShapeRow>>,
+        mut title: Single<'_, '_, &mut LocalizedText, With<ShapeTitle>>,
+        mut shown: Local<'_, Option<BlockId>>,
     ) {
         let (row, filled) = *row;
         let blank = match *screen {
             Self::Shapes(pos) => blanks.get(pos),
             _ => None,
         };
+        // Another kind can take the place of a blank at once. The row is empty for one frame.
+        let blank =
+            blank.filter(|blank| !filled || *shown == Some(blank.block));
         let slots = blank.map(|blank| {
             let patterns = content.0.patterns.of(blank.block);
             patterns.map(|pattern| Slot::Shape(pattern.output))
         });
-        Slot::fill(commands.entity(row), filled, slots);
+        // The title comes and goes with the shapes, so it never outlives its blank.
+        if Slot::fill(commands.entity(row), filled, slots)
+            && let Some(blank) = blank
+            && let Some(work) = content.0.blocks.work(blank.block)
+        {
+            *shown = Some(blank.block);
+            **title = LocalizedText::from(match work {
+                Work::Knapping => "knapping.title",
+                Work::Clay => "clay.title",
+            });
+        }
     }
 }
 
@@ -88,9 +110,9 @@ mod tests {
         window::{CursorGrabMode, CursorOptions},
     };
     use std::time::Duration;
-    use voxelith_core::{BlockId, ChunkStorage, GameMode, ItemId};
+    use voxelith_core::{ChunkStorage, GameMode, ItemId};
     use voxelith_protocol::{
-        BlankChanged, BlockChanged, Knap, KnapAction, TerrainEvent,
+        BlankChanged, BlockChanged, Craft, CraftAction, TerrainEvent,
     };
 
     impl Harness {
@@ -122,10 +144,18 @@ mod tests {
         }
 
         /// Report the progress on the blank, which starts with a chosen shape.
-        fn work(&mut self, struck: bool) {
+        fn work(&mut self, touched: bool) {
             let world = self.0.world_mut();
             let content = &world.resource::<ClientContent>().0;
-            let blank = LiveBlank::axe(content, struck).work.unwrap();
+            let block = world.resource::<Blanks>().get(Self::BLANK).unwrap();
+            let dabs = [(7, 7)];
+            let dabs = if touched { &dabs[..] } else { &[] };
+            let blank = match content.blocks.work(block.block).unwrap() {
+                Work::Knapping => LiveBlank::axe(content, touched),
+                Work::Clay => LiveBlank::pot(content, 0, dabs),
+            }
+            .work
+            .unwrap();
             world.write_message(TerrainEvent::Blank(BlankChanged {
                 pos: Self::BLANK,
                 blank,
@@ -168,10 +198,77 @@ mod tests {
         }
 
         /// Drain the steps that this client asked for.
-        fn steps(&mut self) -> Vec<Knap> {
+        fn steps(&mut self) -> Vec<Craft> {
             let world = self.0.world_mut();
-            world.resource_mut::<Messages<Knap>>().drain().collect()
+            world.resource_mut::<Messages<Craft>>().drain().collect()
         }
+    }
+
+    /// Each craft has its own title and shapes, even when one panel follows the other.
+    #[test]
+    fn the_panel_follows_the_craft() {
+        let mut session = Harness::beside_a_blank();
+        let clay = (
+            "base:clay-lump",
+            ["选择要捏的形状", "Choose a shape to mold"],
+            &["base:flowerpot-raw", "base:storage-vessel-raw"][..],
+        );
+        let stone = (
+            "base:stone-blank",
+            ["选择要打的形状", "Choose a shape"],
+            &[
+                "base:stone-axe-head",
+                "base:stone-knife-blade",
+                "base:stone-pickaxe-head",
+                "base:stone-shovel-head",
+            ][..],
+        );
+        for (block, titles, shapes) in [clay, stone, clay] {
+            session.put(Harness::BLANK, block);
+            for (language, title) in ["zh_cn", "en_us"].into_iter().zip(titles)
+            {
+                let world = session.0.world_mut();
+                world.resource_mut::<crate::Settings>().language =
+                    language.into();
+                // The first frame of the panel already has the right title.
+                session.ask(Harness::BLANK);
+                assert!(session.screen().is_open());
+                let world = session.0.world_mut();
+                let mut text =
+                    world.query_filtered::<&Text, With<ShapeTitle>>();
+                assert_eq!(text.single(world).unwrap().0, title);
+                let content = world.resource::<ClientContent>().0.clone();
+                let expected: Vec<_> = shapes
+                    .iter()
+                    .map(|code| content.items.id(code).unwrap())
+                    .collect();
+                session.0.update();
+                assert_eq!(session.shapes(), expected);
+                session.tap(KeyCode::Escape);
+                session.0.update();
+                assert_eq!(session.screen(), InventoryScreen::Closed);
+            }
+        }
+    }
+
+    /// Somebody else can lay clay down where the stone was, all within one frame.
+    #[test]
+    fn a_swapped_blank_brings_its_own_shapes() {
+        let mut session = Harness::beside_a_blank();
+        session.ask(Harness::BLANK);
+        session.0.update();
+        assert_eq!(session.shapes().len(), 4);
+        session.put(Harness::BLANK, "base:clay-lump");
+        for _ in 0..2 {
+            session.0.update();
+        }
+        let world = session.0.world_mut();
+        let mut title = world.query_filtered::<&Text, With<ShapeTitle>>();
+        assert_eq!(title.single(world).unwrap().0, "选择要捏的形状");
+        let content = &world.resource::<ClientContent>().0;
+        let pieces = ["base:flowerpot-raw", "base:storage-vessel-raw"]
+            .map(|code| content.items.id(code).unwrap());
+        assert_eq!(session.shapes(), pieces);
     }
 
     /// The panel lists every shape of the blank and nothing of the player.
@@ -326,9 +423,9 @@ mod tests {
         assert_eq!(session.screen(), InventoryScreen::JustClosed);
         assert_eq!(
             session.steps(),
-            [Knap {
+            [Craft {
                 pos: Harness::BLANK,
-                action: KnapAction::Choose(shapes[1]),
+                action: CraftAction::Choose(shapes[1]),
             }]
         );
         session.0.update();
@@ -364,30 +461,34 @@ mod tests {
         session.drag(Harness::at(Slot::Shape(shape)));
         session.scroll(1.);
         assert_eq!(session.screen(), InventoryScreen::JustClosed);
-        let [Knap { action, .. }] = session.steps()[..] else {
+        let [Craft { action, .. }] = session.steps()[..] else {
             panic!("one choice");
         };
-        assert_eq!(action, KnapAction::Choose(shape));
+        assert_eq!(action, CraftAction::Choose(shape));
     }
 
-    /// Nothing is left to choose once the blank is struck, gone, out of reach or the player dead.
+    /// Nothing is left to choose once the blank is touched, gone, out of reach or the player dead.
     #[test]
     fn shapes_close_with_the_choice() {
         let open = InventoryScreen::Shapes(Harness::BLANK);
-        for (event, expected) in [
-            ("chosen", open),
-            ("struck", InventoryScreen::JustClosed),
-            ("mined", InventoryScreen::JustClosed),
-            ("moved", InventoryScreen::JustClosed),
-            ("dead", InventoryScreen::Closed),
+        for (block, event, expected) in [
+            ("base:stone-blank", "chosen", open),
+            ("base:stone-blank", "touched", InventoryScreen::JustClosed),
+            ("base:clay-lump", "chosen", open),
+            ("base:clay-lump", "touched", InventoryScreen::JustClosed),
+            ("base:stone-blank", "mined", InventoryScreen::JustClosed),
+            ("base:clay-lump", "mined", InventoryScreen::JustClosed),
+            ("base:stone-blank", "moved", InventoryScreen::JustClosed),
+            ("base:stone-blank", "dead", InventoryScreen::Closed),
         ] {
             let mut session = Harness::beside_a_blank();
+            session.put(Harness::BLANK, block);
             session.ask(Harness::BLANK);
             session.0.update();
             assert_eq!(session.screen(), open);
             match event {
                 "chosen" => session.work(false),
-                "struck" => session.work(true),
+                "touched" => session.work(true),
                 "mined" => session.put(Harness::BLANK, "core:air"),
                 "moved" => {
                     let world = session.0.world_mut();
