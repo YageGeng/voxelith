@@ -136,10 +136,7 @@ impl HeldUse {
                 }
                 edits.light(id, pos);
                 // As with mining, creative tools never pay for a successful use.
-                if player.mode == GameMode::Survival {
-                    player.inventory.damage_held(action.slot);
-                    player.queue_snapshot();
-                }
+                player.wear(action.slot, edits.content());
             }
             commands.entity(id).remove::<Self>();
         }

@@ -1,0 +1,15 @@
+{
+  "code": "straw-bale",
+  "fuel_hours": 0.75,
+  "insulation": 0.9,
+  "hardness": 0.6,
+  "solid": true,
+  "textures": {
+    "up": "block/straw_bale_top",
+    "down": "block/straw_bale_top",
+    "north": "block/straw_bale_side",
+    "south": "block/straw_bale_side",
+    "east": "block/straw_bale_end",
+    "west": "block/straw_bale_end"
+  }
+}

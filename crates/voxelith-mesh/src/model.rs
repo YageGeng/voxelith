@@ -401,7 +401,7 @@ impl ChunkMesher<'_> {
                     .any(|cell| !self.is_filled(cell)))
     }
 
-    /// Turn a model by quarters and leave out cards on the far side from `outward`.
+    /// Turn a model by quarters, unless its block is fixed, and leave out cards on the far side from `outward`.
     ///
     /// `light` returns the sky, block and open light at a point of the block.
     pub(super) fn cards(
@@ -419,15 +419,22 @@ impl ChunkMesher<'_> {
             return;
         };
         self.meshes[RenderLayer::Foliage].varies |= model.distant.is_some();
+        let turned = |point| {
+            if block.fixed {
+                point
+            } else {
+                variation.quarter_turned(point)
+            }
+        };
         let tint = block.tint.map(|tint| self.input.tint(tint, pos));
         for card in model.cards(self.input.distant) {
             let [low, _, high, _] = card.corners;
-            let middle = variation.quarter_turned((low + high) * 0.5) - 0.5;
+            let middle = turned((low + high) * 0.5) - 0.5;
             if middle.dot(outward) < -DEPTH {
                 continue;
             }
             self.card(card, tint, |corner| {
-                let local = variation.quarter_turned(corner);
+                let local = turned(corner);
                 Corner {
                     position: pos.0.as_vec3() + local,
                     light: light(local),

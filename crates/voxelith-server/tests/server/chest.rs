@@ -6,9 +6,9 @@ use voxelith_core::{
 };
 use voxelith_protocol::{
     ChestView, DroppedItem, InventoryRequest, InventorySnapshot, MiningTarget,
-    PlayerPose,
+    Pause, PlayerPose,
 };
-use voxelith_server::{ChunkMap, PlayerVitals, WorldClock};
+use voxelith_server::{ChunkMap, PlayerVitals, ServerConfig, WorldClock};
 
 use super::harness::Harness;
 
@@ -201,6 +201,33 @@ fn distance_closes_chest() {
     assert_eq!(h.view(0), None);
     assert!(h.stored(pos).is_some());
     assert!(h.drops().is_empty());
+}
+
+/// Reading the handbook over an open chest pauses the world, but the chest stays open.
+#[test]
+fn pause_keeps_the_chest_open() {
+    let mut h = Harness::playing(1);
+    h.server.world_mut().resource_mut::<ServerConfig>().pausable = true;
+    let pos = h.chest_at(0);
+    h.player(0).inventory.hotbar[0] = h.stone(9);
+    h.request(0, 1, None, InventoryAction::OpenChest(pos));
+    h.request(0, 2, Some(pos), Harness::STORE);
+    h.pump(2);
+    h.player(0).inventory.cursor = h.stone(3);
+    let shown = h.shown(0);
+    assert!(shown.is_some());
+    h.send(0, Pause(true));
+    h.pump(40);
+    h.send(0, Pause(false));
+    h.pump(2);
+    assert_eq!(h.shown(0), shown);
+    let taken = h.stone(3);
+    assert_eq!(h.player(0).inventory.cursor, taken);
+    // The next request still reaches the same chest.
+    let next = InventoryAction::Close;
+    h.request(0, 3, Some(pos), next);
+    h.pump(2);
+    assert_eq!(h.shown(0), None);
 }
 
 /// Leaving with the screen open keeps every item exactly once, on the right side.

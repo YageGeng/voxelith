@@ -5,14 +5,7 @@ mod input;
 mod shapes;
 mod tooltip;
 
-use bevy::{
-    asset::RenderAssetUsages,
-    camera::visibility::VisibilitySystems,
-    ecs::system::SystemParam,
-    image::ImageSampler,
-    prelude::*,
-    ui::{RelativeCursorPosition, ui_layout_system},
-};
+use bevy::{ecs::system::SystemParam, prelude::*, ui::RelativeCursorPosition};
 use voxelith_core::{
     BlockId, BlockPos, ChestSlots, Container, Content, Inventory,
     InventoryAction, SlotRef,
@@ -26,9 +19,9 @@ use self::{
     shapes::{ShapeRow, ShapeTitle},
     tooltip::Tooltip,
 };
-use super::{Slot, UiFont, palette};
+use super::{Embedded, Slot, UiFont, palette};
 use crate::{
-    ClientInventory,
+    ClientInventory, Paused,
     hud::Hud,
     i18n::{ItemNames, LocalizedText},
     input::{Action, Fact, Input},
@@ -638,12 +631,7 @@ impl InventoryScreen {
         *screen = Self::Closed;
         let outline =
             include_bytes!("../../../../../assets/ui/basket_slot.png");
-        let outline = image::load_from_memory(outline)
-            .expect("the embedded outline is a valid image");
-        let mut outline =
-            Image::from_dynamic(outline, true, RenderAssetUsages::RENDER_WORLD);
-        outline.sampler = ImageSampler::nearest();
-        let outline = images.add(outline);
+        let outline = Embedded(outline).load(&mut images);
         let columns = vec![
             // Both sides take what is left, so the panel stays in the middle while there
             // is room. A basket on the left side always gets its full width.
@@ -734,12 +722,6 @@ impl Plugin for InventoryPlugin {
             .add_message::<ChooseShape>()
             .add_systems(OnEnter(ClientState::Playing), InventoryScreen::spawn)
             .add_systems(
-                PostUpdate,
-                Catalog::sync_scrollbar
-                    .after(ui_layout_system)
-                    .before(VisibilitySystems::VisibilityPropagate),
-            )
-            .add_systems(
                 Update,
                 (
                     (
@@ -764,7 +746,9 @@ impl Plugin for InventoryPlugin {
                     Tooltip::follow
                         .after(Slot::refresh)
                         .in_set(ClientSet::Present)
-                        .run_if(InventoryScreen::opened),
+                        .run_if(InventoryScreen::opened)
+                        // The handbook can lie above the container.
+                        .run_if(not(Paused::is_paused)),
                 ),
             );
     }

@@ -161,7 +161,7 @@ fn plant_needs_models_unless_upper() {
     // The lower half reports the pair.
     let dir = Fixtures::plants();
     Fixtures::change(&dir, "blocks/plant-upper", "models", json!(["leaf"]));
-    Fixtures::rejected(&dir, "blocks/plant-lower", "upper", &[]);
+    Fixtures::rejected(&dir, "blocks/plant-lower", "partner", &[]);
 }
 
 /// Every shipped model and flora texture must appear in the game.
@@ -178,14 +178,18 @@ fn bundled_models_and_flora_textures_are_all_used() {
             .collect()
     };
     let blocks = Fixtures::base();
+    // Turned blocks share the models of their file.
     let models: Vec<_> = blocks
         .iter()
+        .filter(|(_, def)| def.look_of.is_none())
         .flat_map(|(_, def)| def.models.iter().chain(def.tips.iter()))
         .collect();
     let mut textures: BTreeSet<_> = models
         .iter()
         .flat_map(|model| &model.0)
         .map(|card| card.texture.clone())
+        // The straw of a bed lies among the textures of ordinary blocks.
+        .filter(|path| !path.starts_with(root.join("textures/block")))
         .collect();
     let items = Fixtures::bundled().items;
     let carried = items.iter().filter_map(|(_, item)| item.model.as_ref());

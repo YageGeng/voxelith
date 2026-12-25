@@ -6,7 +6,7 @@ use voxelith_core::{BlockId, BlockPos, ItemModel, RenderLayer, TextureRef};
 
 use crate::mesher::Quad;
 use crate::volume::{FaceLight, Volume};
-use crate::{ColumnTints, MeshBlock, MeshInput, PackedTint, UvRect};
+use crate::{ColumnTints, MeshBlock, MeshInput, MeshPart, PackedTint, UvRect};
 
 /// Indexed triangles with four vertices per quad.
 #[derive(Debug, PartialEq, TypedBuilder)]
@@ -101,7 +101,10 @@ impl ChunkMeshes {
         let parts = model
             .part_textures
             .iter()
-            .map(|part| part.as_ref().map(|t| (uv(t.path()), t.frames())))
+            .map(|part| {
+                let tile = part.as_ref().map(|t| (uv(t.path()), t.frames()));
+                MeshPart::from(tile)
+            })
             .collect();
         let block = MeshBlock::builder()
             .layer(RenderLayer::Opaque)

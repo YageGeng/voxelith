@@ -4,7 +4,7 @@ use std::sync::Arc;
 use glam::{DVec3, U8Vec3};
 use serde::Deserialize;
 
-use crate::{Aabb, BlockPos, Face, SplitMix64, content::TextureName};
+use crate::{Aabb, BlockPos, Face, Facing, SplitMix64, content::TextureName};
 
 /// Integer sixteenths keep shared faces exact even near the world border.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +37,18 @@ impl ShapeBox {
             min: U8Vec3::from(self.min).min(other.min.into()).into(),
             max: U8Vec3::from(self.max).max(other.max.into()).into(),
         }
+    }
+
+    /// Turn the box about the middle of its cell, from north to `facing`.
+    pub fn turned(self, facing: Facing) -> Self {
+        (0..facing as u8).fold(self, |Self { min, max }, _| {
+            let [x0, y0, z0] = min;
+            let [x1, y1, z1] = max;
+            Self {
+                min: [16 - z1, y0, x0],
+                max: [16 - z0, y1, x1],
+            }
+        })
     }
 
     /// List all six sides, each with the whole box behind it.
@@ -196,7 +208,7 @@ pub enum BlockShape {
 pub struct ValidatedBoxes {
     parts: Vec<ShapeBox>,
     covered: u8,
-    no_collision: u8,
+    no_collision: u16,
     full: bool,
 }
 
@@ -204,7 +216,7 @@ impl ValidatedBoxes {
     /// Find the faces that checked parts seal together.
     ///
     /// Parts without collision cannot seal a face or fill a gap in the solid union.
-    fn new(parts: Vec<ShapeBox>, no_collision: u8) -> Self {
+    fn new(parts: Vec<ShapeBox>, no_collision: u16) -> Self {
         const FULL: u16 = u16::MAX;
         // One occupancy grid resolves both complete unions and all six boundary masks.
         let mut rows = [[0_u16; 16]; 16];
@@ -319,7 +331,7 @@ impl ShapeFile {
         let mut parts = Vec::with_capacity(boxes.len());
         let mut textures = Vec::with_capacity(boxes.len());
         // Each part owns one bit in the collision mask.
-        const { assert!(BlockShape::MAX_BOXES <= u8::BITS as usize) };
+        const { assert!(BlockShape::MAX_BOXES <= u16::BITS as usize) };
         let mut no_collision = 0;
         for (i, data) in boxes.into_iter().enumerate() {
             let (bounds, texture) = match data {
@@ -367,7 +379,7 @@ impl ShapeFile {
 }
 
 impl BlockShape {
-    pub const MAX_BOXES: usize = 8;
+    pub const MAX_BOXES: usize = 16;
     /// Exposed fluid geometry and eye immersion share this height.
     pub const FLUID_SURFACE: f32 = 14.0 / 16.0;
 
@@ -381,6 +393,26 @@ impl BlockShape {
                 .expect("no layer is empty");
             *faces = outside.into();
         }
+    }
+
+    /// Turn each piece and put their boxes into one cell, in the given order.
+    ///
+    /// The pieces have at most [`Self::MAX_BOXES`] boxes together. Plants and patterns
+    /// have none to turn.
+    pub(crate) fn assembled(pieces: &[(&Self, Facing)]) -> Self {
+        if let [(Self::Cube, _)] = pieces {
+            return Self::Cube;
+        }
+        let mut parts = Vec::new();
+        let mut no_collision = 0;
+        for &(piece, facing) in pieces {
+            if let Self::Boxes(boxes) = piece {
+                no_collision |= boxes.no_collision << parts.len();
+                parts
+                    .extend(boxes.parts.iter().map(|part| part.turned(facing)));
+            }
+        }
+        Self::Boxes(ValidatedBoxes::new(parts, no_collision))
     }
 
     /// List the rectangles of a pattern. Other shapes consist of boxes alone.

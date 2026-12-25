@@ -68,10 +68,10 @@ impl WorldSeed {
     pub(crate) const BOLETE_JITTER: [u32; 2] = [u32::MAX - 8, u32::MAX - 7];
     /// Draw bolete density independently of the candidate offset.
     pub(crate) const BOLETE_DRAW: u32 = u32::MAX - 6;
-    /// Jitter blueberry sites without shifting any existing seed channels.
-    pub(crate) const BLUEBERRY_JITTER: [u32; 2] = [u32::MAX - 5, u32::MAX - 4];
-    /// Draw blueberry density independently of the candidate offset.
-    pub(crate) const BLUEBERRY_DRAW: u32 = u32::MAX - 3;
+    /// Jitter the sites of berry bushes independently of all other plants.
+    pub(crate) const BERRY_JITTER: [u32; 2] = [u32::MAX - 5, u32::MAX - 4];
+    /// Draw the kind and the density of the bushes independently of the offset.
+    pub(crate) const BERRY_DRAW: u32 = u32::MAX - 3;
     /// Reserve high channels for scatter without renumbering existing rock beds.
     pub(crate) const SCATTER_JITTER: [u32; 2] = [u32::MAX - 2, u32::MAX - 1];
     /// Share one draw between mutually exclusive loose items.
@@ -361,7 +361,7 @@ mod tests {
             Seed::VEGETATION_PICK,
             Seed::VEGETATION_COVER,
             Seed::BOLETE_DRAW,
-            Seed::BLUEBERRY_DRAW,
+            Seed::BERRY_DRAW,
             Seed::SCATTER_DRAW,
             Seed::SHELL_PICK,
             Seed::POOL_PATCH,
@@ -374,7 +374,7 @@ mod tests {
             Seed::LANDFORM_WARP,
             Seed::OCEAN_WARP,
             Seed::BOLETE_JITTER,
-            Seed::BLUEBERRY_JITTER,
+            Seed::BERRY_JITTER,
             Seed::SCATTER_JITTER,
             Seed::SEA_ROCKS,
         ] {

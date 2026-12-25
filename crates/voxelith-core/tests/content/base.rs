@@ -2,14 +2,20 @@
 use std::{collections::HashSet, path::Path};
 
 use voxelith_core::{
-    BlockId, BlockRegistry, BlockShape, BlockSupport, BlockTint, Content,
-    DropEntry, Face, ItemId, RenderLayer, ShapeBox, TextureRef, ToolKind,
-    Translations, WaterUse,
+    BlockDef, BlockId, BlockRegistry, BlockShape, BlockSupport, BlockTint,
+    Content, DropEntry, Face, ItemId, Partner, RenderLayer, ShapeBox,
+    TextureRef, ToolKind, Translations, WaterUse,
 };
 
 use super::Fixtures;
 
 impl Fixtures {
+    /// Name the lower half that carries this block.
+    fn below(def: &BlockDef) -> Option<BlockId> {
+        let half = def.partner.filter(|half| half.side == Face::Down)?;
+        Some(half.block)
+    }
+
     /// The pack owns each plant's selection bounds, so only list the codes here.
     pub(super) const VEGETATION: [&'static str; 15] = [
         "base:grass-short",
@@ -103,8 +109,10 @@ impl Fixtures {
     fn check_plant(reg: &BlockRegistry, code: &str, tinted: Option<&str>) {
         let id = |name: &str| reg.id(name).expect(name);
         let plant = reg.def(id(code)).expect("registered plant");
-        // Only a tool cuts something useful out of a plant that no pot can hold.
-        let cut = plant.drops.iter().all(|drop| drop.tool.is_some());
+        // Only a tool cuts something useful out of a plant that no pot can hold, and
+        // only a stub can have a root to dig for.
+        let cut = plant.regrows.is_some()
+            || plant.drops.iter().all(|drop| drop.tool.is_some());
         assert_eq!(plant.no_item && cut, !plant.potted, "{code}");
         let tint = tinted.map(|other| BlockTint {
             colormap: reg
@@ -161,7 +169,7 @@ impl Fixtures {
             },
             "base:willow-strand" => BlockSupport::Above,
             "base:vine" => BlockSupport::Above,
-            _ => plant.lower.map_or(BlockSupport::Below, |lower| {
+            _ => Self::below(plant).map_or(BlockSupport::Below, |lower| {
                 BlockSupport::BelowAny(Box::new([lower]))
             }),
         };
@@ -190,7 +198,9 @@ impl Fixtures {
             return;
         }
         assert!(!plant.solid && plant.replaceable, "{code}");
-        assert_eq!(plant.hardness, 0., "{code}");
+        // Digging out a root takes a moment.
+        let hardness = if code == "base:cattail-cut" { 0.8 } else { 0. };
+        assert_eq!(plant.hardness, hardness, "{code}");
         assert_eq!(plant.light_opacity, 0, "{code}");
         assert_eq!(plant.render, RenderLayer::Foliage, "{code}");
         assert!(plant.shape.is_plant(), "{code}");
@@ -219,7 +229,11 @@ impl Fixtures {
         let lower = code
             .strip_suffix("-upper")
             .map(|s| id(&format!("{s}-lower")));
-        assert_eq!((plant.upper, plant.lower), (upper, lower), "{code}");
+        let partner = upper
+            .map(|block| (block, Face::Up))
+            .or(lower.map(|block| (block, Face::Down)))
+            .map(|(block, side)| Partner { block, side });
+        assert_eq!(plant.partner, partner, "{code}");
     }
 }
 
@@ -283,7 +297,9 @@ fn only_rooted_blocks_need_support() {
         // Biome plants and the life of the reefs have tests for their own supports.
         let biome =
             Fixtures::BIOME_PLANTS.iter().any(|(name, _)| *name == code);
-        if block.water == WaterUse::Needs || biome {
+        // So do the cuttings of berries.
+        let cutting = block.regrows.is_some_and(|g| g.withers_into.is_some());
+        if block.water == WaterUse::Needs || biome || cutting {
             continue;
         }
         let rooted = Fixtures::VEGETATION.contains(&code)
@@ -300,12 +316,15 @@ fn only_rooted_blocks_need_support() {
                 "base:mushroom-",
                 "base:torch",
                 "base:fire-pit",
+                "base:door",
+                "base:hay-bed",
             ]
             .iter()
             .any(|prefix| code.starts_with(prefix));
-        let support = block.lower.map_or(BlockSupport::Below, |lower| {
-            BlockSupport::BelowAny(Box::new([lower]))
-        });
+        let support = Fixtures::below(block)
+            .map_or(BlockSupport::Below, |lower| {
+                BlockSupport::BelowAny(Box::new([lower]))
+            });
         assert_eq!(block.support, rooted.then_some(support), "{code}");
     }
 }

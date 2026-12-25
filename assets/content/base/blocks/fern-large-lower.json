@@ -6,7 +6,7 @@
   "solid": false,
   "replaceable": true,
   "support": "below",
-  "upper": "fern-large-upper",
+  "partner": {"block": "fern-large-upper", "at": "up"},
   "light_opacity": 0,
   "shape": {"plant": [2, 0, 2, 14, 16, 14]},
   "models": ["fern-large-1", "fern-large-2"],

@@ -1,31 +1,35 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockId, BlockPos, CellState, ChestSlots, Container, Content, GameMode,
-    HeldSlot, ItemDef, ItemId, ItemStack, ToolKind, WorldBorder,
+    BlockDef, BlockId, BlockPos, CellState, ChestSlots, Container, Content,
+    Face, Facing, Feat, GameMode, HeldSlot, ItemDef, ItemStack, ToolKind,
+    WorldBorder,
 };
 use voxelith_protocol::{PlaceBlock, PlayerPose};
 
 use crate::{
     DropSpawn, PlayerInventory, PlayerVitals, WorldClock, WorldRules,
+    deeds::Did,
     environment::Environment,
     playlog::{News, Note},
     session::Session,
-    terrain::TerrainWriter,
+    terrain::{CellFilled, TerrainWriter},
+    world::Half,
 };
 
 #[derive(SystemParam)]
 pub(crate) struct Edits<'w, 's> {
     // Removal offsets use the last published potential, never an unfinished job.
-    environment: ResMut<'w, Environment>,
+    pub(crate) environment: ResMut<'w, Environment>,
     // A removal belongs to the edit year even when overlay work is queued.
-    clock: Res<'w, WorldClock>,
+    pub(crate) clock: Res<'w, WorldClock>,
     // Edit targets use the same border as movement and streaming.
     rules: Res<'w, WorldRules>,
     // Share every committed write with fire and attachment handling.
     pub(crate) terrain: TerrainWriter<'w, 's>,
     players: Query<'w, 's, (&'static PlayerPose, &'static PlayerVitals)>,
     notes: MessageWriter<'w, Note>,
+    deeds: MessageWriter<'w, Did>,
 }
 
 impl Edits<'_, '_> {
@@ -42,11 +46,7 @@ impl Edits<'_, '_> {
         player: Entity,
         pos: BlockPos,
     ) -> Result<BlockId, &'static str> {
-        if !pos.in_world()
-            || !WorldBorder(self.rules.border).contains_block(pos)
-        {
-            return Err("outside world");
-        }
+        let cell = self.cell(pos)?;
         let Ok((pose, state)) = self.players.get(player) else {
             return Err("player missing");
         };
@@ -57,13 +57,49 @@ impl Edits<'_, '_> {
         if !pose.can_reach(pos) {
             return Err("out of reach");
         }
-        let cell = self.terrain.cell(pos).ok_or("chunk not loaded")?;
         Ok(self.content().blocks.target(cell))
+    }
+
+    /// Require that nothing hides the other half of a block that a player wants to change,
+    /// or of anything above that may fall together with it.
+    ///
+    /// Otherwise one half would stay behind alone in the chunk that is not in memory.
+    pub(crate) fn unhidden(&self, pos: BlockPos) -> Result<(), &'static str> {
+        let blocks = &self.content().blocks;
+        let mut at = pos;
+        let mut next = Some(self.cell(pos)?.occupant());
+        while let Some(block) = next {
+            if self.terrain.half(at, block) == Some(Half::Unloaded) {
+                return Err("the other half is not loaded");
+            }
+            at.0 += IVec3::Y;
+            next = self
+                .terrain
+                .cell(at)
+                .map(|cell| blocks.standing(cell))
+                .filter(|&id| blocks.def(id).is_some_and(BlockDef::stands));
+        }
+        Ok(())
+    }
+
+    /// Read a cell that players may change, wherever they stand.
+    fn cell(&self, pos: BlockPos) -> Result<CellState, &'static str> {
+        if !pos.in_world()
+            || !WorldBorder(self.rules.border).contains_block(pos)
+        {
+            return Err("outside world");
+        }
+        self.terrain.cell(pos).ok_or("chunk not loaded")
     }
 
     /// Tell the playlog about something that only the caller sees.
     pub(crate) fn note(&mut self, player: Entity, news: News) {
         self.notes.write(Note { player, news });
+    }
+
+    /// Report something that the handbook may ask for.
+    pub(crate) fn did(&mut self, player: Entity, feat: Feat) {
+        self.deeds.write(Did { player, feat });
     }
 
     /// Report an action that the rules forbid. Only the log tells the place.
@@ -111,7 +147,48 @@ impl Edits<'_, '_> {
 
     /// Publish a validated edit.
     pub(crate) fn apply(&mut self, pos: BlockPos, cell: CellState) {
-        self.terrain.commit(&mut self.environment, pos, cell);
+        self.apply_all(&[(pos, cell)]);
+    }
+
+    /// Publish edits that belong together, such as both halves of a door.
+    pub(crate) fn apply_all(&mut self, cells: &[(BlockPos, CellState)]) {
+        self.terrain.commit(&mut self.environment, cells);
+        for &(pos, cell) in cells {
+            let def = self.content().blocks.def(cell.occupant());
+            if def.is_some_and(|def| def.solid) {
+                self.terrain.filled.write(CellFilled(pos));
+            }
+        }
+    }
+
+    /// Open or close a block with both of its halves, whoever asks for it.
+    ///
+    /// The caller checks the reach, so animals can use the same entry as players.
+    pub(crate) fn toggle(&mut self, pos: BlockPos) -> Result<(), &'static str> {
+        let cell = self.cell(pos)?;
+        let blocks = &self.content().blocks;
+        let mut cells = vec![(pos, cell)];
+        self.unhidden(pos)?;
+        match self.terrain.half(pos, cell.occupant()) {
+            Some(Half::Found(at, half)) => cells.push((at, half)),
+            Some(_) => return Err("the other half is missing"),
+            None => {},
+        }
+        for (_, cell) in &mut cells {
+            let other = blocks
+                .def(cell.occupant())
+                .and_then(|def| def.toggles)
+                .ok_or("the block neither opens nor closes")?;
+            *cell = cell.with_occupant(other);
+        }
+        if cells.iter().any(|&(at, cell)| {
+            self.overlaps_player(at, cell.occupant(), BlockId::AIR)
+        }) {
+            return Err("player overlap");
+        }
+        tracing::debug!("toggled the block at {pos:?}, before {cell:?}");
+        self.apply_all(&cells);
+        Ok(())
     }
 
     /// Take away what a player mined. Only survival players get anything out of it, except
@@ -126,19 +203,32 @@ impl Edits<'_, '_> {
         let lifted =
             basket.is_some_and(|basket| self.lift(pos, basket, player));
         let stub = self.stub(pos);
+        // Water fills both gaps of a pair from what surrounds them now, before either opens.
         let (pos, left) = stub.unwrap_or_else(|| (pos, self.uncover(pos)));
+        let mut cells = vec![(pos, left)];
+        if let Some(cell) = self.terrain.cell(pos)
+            && cell.occupant() != left.occupant()
+            && let Some(Half::Found(at, half)) =
+                self.terrain.half(pos, cell.occupant())
+        {
+            let rest = match half.vacated() {
+                BlockId::AIR => self.refill(at),
+                around => around,
+            };
+            cells.push((at, rest.into()));
+        }
         let pays = player.mode == GameMode::Survival || basket.is_some();
         if pays && !lifted {
-            self.terrain.spill(pos, left, pos, tool, true);
+            // The tool only hits one half. The other one falls out by itself.
+            let hits = std::iter::once((tool, true));
+            let hits = hits.chain(std::iter::repeat((None, false)));
+            for (&(at, left), (tool, scatter)) in cells.iter().zip(hits) {
+                self.terrain.spill(at, left, at, tool, scatter);
+            }
         }
-        self.apply(pos, left);
-        if stub.is_some()
-            && let Some(chunk) = self.terrain.chunks.0.get_mut(&pos.chunk())
-        {
-            let hour = self.clock.time().whole_hours();
-            tracing::debug!("cut the plant at {pos:?} in hour {hour}");
-            let hour = u32::try_from(hour).unwrap_or(u32::MAX);
-            chunk.harvested.insert(pos.local(), hour);
+        self.apply_all(&cells);
+        if stub.is_some() {
+            self.tend(pos);
         }
     }
 
@@ -229,40 +319,80 @@ impl Edits<'_, '_> {
         }
     }
 
-    /// Test only the proposed geometry so feet may touch a slab top.
+    /// Tell whether a cell would grow into a player who has room beside the old block.
+    ///
+    /// Only the proposed geometry counts, so feet may touch a slab top.
     pub(crate) fn overlaps_player(
         &self,
         pos: BlockPos,
         block: BlockId,
+        old: BlockId,
     ) -> bool {
         self.players.iter().any(|(pose, _)| {
-            PlayerPose::bounds_at(pose.position).intersects(|cell, out| {
-                if cell == pos {
-                    self.content().blocks.collision_boxes(block, pos, out);
-                }
-            })
+            let body = PlayerPose::bounds_at(pose.position);
+            let touches = |block| {
+                body.intersects(|at, out| {
+                    if at == pos {
+                        self.content().blocks.collision_boxes(block, pos, out);
+                    }
+                })
+            };
+            touches(block) && !touches(old)
         })
     }
 
-    /// Record a pick after the interaction router has validated the target.
-    pub(crate) fn harvest(
-        &mut self,
+    /// Tell whether a fence beside these new blocks would reach out into a player.
+    fn fences_overlap(&self, cells: &[(BlockPos, CellState)]) -> bool {
+        let new = |pos| cells.iter().find(|&&(at, _)| at == pos);
+        let sides = Facing::ALL.map(|side| Face::from(side).normal());
+        cells
+            .iter()
+            .flat_map(|(pos, _)| sides.map(|side| BlockPos(pos.0 + side)))
+            .filter(|&pos| new(pos).is_none())
+            .any(|pos| {
+                let Some(cell) = self.terrain.cell(pos) else {
+                    return false;
+                };
+                let old = cell.occupant();
+                let joined = self.content().blocks.joined(old, |side| {
+                    let at = BlockPos(pos.0 + side.normal());
+                    let placed = new(at).map(|(_, cell)| cell.block);
+                    placed.or_else(|| self.terrain.block(at))
+                });
+                joined != old && self.overlaps_player(pos, joined, old)
+            })
+    }
+
+    /// Work out what a cell becomes when a block goes into it, or why it has no room.
+    fn fitted(
+        &self,
         pos: BlockPos,
         block: BlockId,
-    ) -> Option<ItemId> {
-        let bush = self.environment.simulation.bush;
-        // Skip calendar conversion for pit clicks. The pick still verifies the live ripe form.
-        if !bush.contains(block) {
-            return None;
+    ) -> Result<CellState, &'static str> {
+        let old = self.cell(pos)?;
+        self.unhidden(pos)?;
+        let blocks = &self.content().blocks;
+        let current = blocks.target(old);
+        if current != BlockId::AIR
+            && !blocks
+                .def(current)
+                .is_some_and(|def| def.fluid || def.replaceable)
+        {
+            return Err("occupied cell");
         }
-        let date = self.clock.time().date(&self.clock.calendar());
-        let chunk = self.terrain.chunks.0.get_mut(&pos.chunk())?;
-        // Leave seasonal eligibility and history to the same rule as hourly replay.
-        if !bush.pick(chunk, pos, date) {
-            return None;
+        // A fence must not reach into a player beside it either.
+        let block = blocks.joined(block, |side| {
+            self.terrain.block(BlockPos(pos.0 + side.normal()))
+        });
+        // A pad occupies dry space on top of the water.
+        let cell = blocks
+            .placed(old, block)
+            .ok_or("block does not suit the water in this cell")?;
+        // A second copy would pay out the first one, which keeps all of its state.
+        if cell == old {
+            return Err("the same block is already there");
         }
-        self.apply(pos, bush.green.into());
-        Some(bush.fruit)
+        Ok(cell)
     }
 
     /// Resolve the block from the predicted slot and charge it only after all checks.
@@ -277,15 +407,8 @@ impl Edits<'_, '_> {
             slot,
             expected_item,
         } = request;
-        let current = self.target(player, pos)?;
+        self.target(player, pos)?;
         let blocks = &self.content().blocks;
-        if current != BlockId::AIR
-            && !blocks
-                .def(current)
-                .is_some_and(|def| def.fluid || def.replaceable)
-        {
-            return Err("occupied cell");
-        }
         // Unlike a hold, a placement may arrive after another selection.
         // A swap can also arrive first. Match only the clicked item, not its count or age.
         let block = inventory
@@ -297,21 +420,31 @@ impl Edits<'_, '_> {
             .and_then(|stack| self.content().items.def(stack.item))
             .and_then(ItemDef::placed)
             .ok_or("no block in placement slot")?;
-        // Verify the cell and the required neighbor before charging the slot.
-        // A pad occupies dry space on top of the water.
-        let old = self.terrain.cell(pos).ok_or("chunk not loaded")?;
-        let cell = blocks
-            .placed(old, block)
-            .ok_or("block does not suit the water in this cell")?;
-        // A second copy would pay out the first one, which keeps all of its state.
-        if cell == old {
-            return Err("the same block is already there");
+        let (pose, _) =
+            self.players.get(player).map_err(|_gone| "player missing")?;
+        let block = blocks
+            .faced(block, Facing::from_yaw(pose.yaw))
+            .ok_or("the block lacks this direction")?;
+        // Verify every cell and its required neighbor before charging the slot.
+        let mut cells = vec![(pos, self.fitted(pos, block)?)];
+        if let Some(half) = blocks.def(block).and_then(|def| def.partner) {
+            let other = BlockPos(pos.0 + half.side.normal());
+            cells.push((other, self.fitted(other, half.block)?));
         }
-        if self.terrain.is_attached(pos, block) != Some(true) {
+        // An upper half stands on the lower one, which comes with it.
+        if cells.iter().any(|&(at, cell)| {
+            at.0 != pos.0 + IVec3::Y
+                && self.terrain.is_attached(at, cell.occupant()) != Some(true)
+        }) {
             return Err("attachment requires valid support");
         }
-        if self.overlaps_player(pos, block) {
+        if cells.iter().any(|&(at, cell)| {
+            self.overlaps_player(at, cell.occupant(), BlockId::AIR)
+        }) {
             return Err("player overlap");
+        }
+        if self.fences_overlap(&cells) {
+            return Err("a fence beside it would reach into a player");
         }
         // Even creative players have only one of these, or they would copy its contents.
         let contents = match slot {
@@ -332,10 +465,16 @@ impl Edits<'_, '_> {
         if inventory.mode == GameMode::Survival {
             // Loose stones or shells come out instead of vanishing, also from below
             // snow.
-            let left = cell.vacated().into();
-            self.terrain.displace(pos, cell, left, true);
+            for &(at, cell) in &cells {
+                let left = cell.vacated().into();
+                self.terrain.displace(at, cell, left, true);
+            }
         }
-        self.apply(pos, cell);
+        self.apply_all(&cells);
+        let def = self.content().blocks.def(block);
+        if def.is_some_and(|def| def.regrows.is_some()) {
+            self.tend(pos);
+        }
         if let Some(contents) = contents {
             self.terrain.chunks.set_chest(pos, contents);
         }

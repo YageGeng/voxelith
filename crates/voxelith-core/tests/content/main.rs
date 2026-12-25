@@ -1,6 +1,8 @@
 //! Content packs, from their files to the registries.
 mod base;
+mod berries;
 // Exercise the save codec with the same plant registry as the shape tests.
+mod camp;
 mod chunk;
 mod clay;
 // Exercise the colormap schema and sampling through the public registry.
@@ -8,10 +10,12 @@ mod colormap;
 // Blocks that store items or hold a plant.
 mod containers;
 mod fire;
+mod handbook;
 mod items;
 mod kilns;
 mod knapping;
 mod lang;
+mod looks;
 mod models;
 mod packs;
 mod particles;

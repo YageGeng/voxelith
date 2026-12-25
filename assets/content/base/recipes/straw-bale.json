@@ -1,0 +1,5 @@
+{
+  "shape": ["GGG", "GGG", "GGG"],
+  "keys": {"G": "dry-grass"},
+  "output": {"item": "straw-bale", "count": 1}
+}

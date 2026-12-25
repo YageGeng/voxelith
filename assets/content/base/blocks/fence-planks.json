@@ -1,0 +1,14 @@
+{
+  "code": "fence-planks",
+  "connects": "fence",
+  "porous": true,
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "shape": {"boxes": [[6, 0, 6, 10, 16, 10]]},
+  "arms": {"boxes": [
+    {"box": [7, 11, 0, 9, 13, 6], "texture": "block/fence_plank"},
+    {"box": [7, 4, 0, 9, 6, 6], "texture": "block/fence_plank"}
+  ]},
+  "textures": {"all": "block/fence_post"}
+}

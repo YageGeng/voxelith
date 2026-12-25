@@ -1,0 +1,21 @@
+{
+  "code": "hay-bed-head",
+  "facing": true,
+  "no_item": true,
+  "hardness": 1.0,
+  "tool": "axe",
+  "drops": [],
+  "support": "below",
+  "solid": true,
+  "shape": {"boxes": [
+    {"box": [1, 0, 0, 15, 2, 16], "texture": "block/hay_bed_frame"},
+    [1, 2, 0, 15, 4, 16],
+    [2, 4, 1, 14, 5, 16],
+    [1, 4, 7, 2, 5, 13],
+    [14, 4, 3, 15, 5, 10],
+    {"box": [2, 5, 1, 13, 6, 5], "texture": "block/hay_bed_pillow"},
+    {"box": [4, 5, 5, 14, 6, 7], "texture": "block/hay_bed_pillow"}
+  ]},
+  "textures": {"all": "block/hay_bed_straw"},
+  "models": ["hay-bed-head"]
+}

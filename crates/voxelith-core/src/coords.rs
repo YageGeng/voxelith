@@ -3,7 +3,7 @@ use std::ops::RangeInclusive;
 use glam::{DVec3, IVec2, IVec3};
 use serde::{Deserialize, Serialize};
 
-use crate::Aabb;
+use crate::{Aabb, Face};
 
 /// One axis occupies this many bits in the packed X/Z/Y index.
 pub const CHUNK_BITS: u32 = 5;
@@ -215,6 +215,21 @@ impl LocalIndex {
         Self::from_column(Self::column_index(x, z), y)
     }
 
+    /// Visit the outermost cells on one side of a chunk.
+    pub fn rim(side: Face) -> impl Iterator<Item = Self> {
+        const LAST: u8 = (CHUNK_SIZE - 1) as u8;
+        (0..=LAST)
+            .flat_map(|a| (0..=LAST).map(move |b| (a, b)))
+            .map(move |(a, b)| match side {
+                Face::Up => Self::new(a, LAST, b),
+                Face::Down => Self::new(a, 0, b),
+                Face::North => Self::new(a, b, 0),
+                Face::South => Self::new(a, b, LAST),
+                Face::East => Self::new(LAST, a, b),
+                Face::West => Self::new(0, a, b),
+            })
+    }
+
     /// Unpack the storage order into conventional x, y, z coordinates.
     #[inline]
     pub const fn xyz(self) -> (u8, u8, u8) {
@@ -228,6 +243,8 @@ impl LocalIndex {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use glam::ivec3;
 
@@ -290,6 +307,20 @@ mod tests {
         assert_eq!(LocalIndex::from_column(index.column(), 2), index);
         assert_eq!(index.xyz(), (1, 2, 3));
         assert_eq!(LocalIndex::new(31, 31, 31).0, 32767);
+    }
+
+    /// Every cell on a side has its neighbor on that side in another chunk.
+    #[test]
+    fn a_rim_borders_the_next_chunk() {
+        let chunk = ChunkPos(ivec3(5, 1, -3));
+        for side in Face::ALL {
+            let cells: BTreeSet<_> = LocalIndex::rim(side).collect();
+            assert_eq!(cells.len(), COLUMN_CELLS);
+            for index in cells {
+                let next = BlockPos(chunk.block(index).0 + side.normal());
+                assert_eq!(next.chunk().0, chunk.0 + side.normal());
+            }
+        }
     }
 
     /// A corner cell is padding for eight chunks and an inner cell for its own only.

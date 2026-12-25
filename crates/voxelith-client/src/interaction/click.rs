@@ -32,20 +32,21 @@ impl Interaction<'_, '_> {
     /// Resolve target-only actions first and give each hand at most one chance.
     fn decide(&self, hit: Option<RayHit>, using: Action) -> Option<RightClick> {
         let main = self.player.inventory.main_hand();
+        // These need no item, so an empty main hand can do them as well.
+        let interact = |pos| {
+            let held = self.player.inventory.held(main);
+            Some(RightClick::Interact(Interact {
+                pos,
+                slot: main,
+                expected_item: held.map(|stack| stack.item),
+            }))
+        };
         match *self.target.aim {
-            Aim::Ripe(pos) => {
-                return Some(RightClick::Interact(Interact {
-                    pos,
-                    slot: main,
-                    // Harvest also permits an empty main hand.
-                    expected_item: self
-                        .player
-                        .inventory
-                        .held(main)
-                        .map(|s| s.item),
-                }));
+            Aim::Ripe(pos) => return interact(pos),
+            // Shift-use bypasses chests, doors and beds, not a harvest or a fire pit.
+            Aim::Fixture(pos) if using != Action::UseItem => {
+                return interact(pos);
             },
-            // Shift-use bypasses only the chest, not a harvest or a fire pit.
             Aim::Chest(pos) if using != Action::UseItem => {
                 return Some(RightClick::OpenChest(pos));
             },
@@ -379,6 +380,13 @@ mod tests {
             (14, "", None),
             (14, "clay", None),
             (14, "blueberry", None),
+            // A door opens whatever the hand holds.
+            (26, "", Some(Instant(main))),
+            (26, "planks", Some(Instant(main))),
+            (26, "blueberry", Some(Instant(main))),
+            (26, "stone", Some(Instant(main))),
+            // So does either half of a bed.
+            (27, "planks", Some(Instant(main))),
         ] {
             let effects =
                 session.click_effects(x, [code, ""], Action::Use, false);
@@ -434,6 +442,9 @@ mod tests {
             (13, "clay", "", UseItem, false, Some(Place(main))),
             (14, "planks", "", UseItem, false, Some(Place(main))),
             (14, "", "bolete", UseItem, false, Some(Eat(Offhand))),
+            (26, "planks", "", UseItem, false, Some(Place(main))),
+            (26, "", "bolete", UseItem, false, Some(Eat(Offhand))),
+            (26, "", "torch", Use, false, Some(Instant(main))),
             (9, "stone-axe", "stone", Use, false, Some(Place(Offhand))),
             (0, "", "", Use, false, None),
         ] {

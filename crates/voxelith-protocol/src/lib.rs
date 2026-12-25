@@ -20,8 +20,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 18 shapes blanks of stone and of clay by the same messages, layer by layer.
-pub const PROTOCOL_VERSION: u32 = 19;
+/// Version 20 opens doors by a click and adds beds to sleep in and to return to.
+pub const PROTOCOL_VERSION: u32 = 20;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -46,7 +46,10 @@ impl Plugin for ProtocolPlugin {
             .add_client_message::<Craft>(Channel::Ordered)
             // Survival requests and private feedback share the registration order.
             .add_client_message::<Respawn>(Channel::Ordered)
+            .add_client_message::<Rise>(Channel::Ordered)
+            .add_server_message::<BedNotice>(Channel::Ordered)
             .add_server_message::<Hurt>(Channel::Ordered)
+            .add_server_message::<Progress>(Channel::Ordered)
             .add_server_message::<Welcome>(Channel::Ordered)
             // Confirm the effective radius before publishing the new subscription.
             .add_server_message::<ViewDistanceConfirmed>(Channel::Ordered)

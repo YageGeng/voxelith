@@ -1,0 +1,21 @@
+{
+  "code": "door-open",
+  "facing": true,
+  "partner": {"block": "door-open-upper", "at": "up"},
+  "porous": true,
+  "no_item": true,
+  "hardness": 2.0,
+  "tool": "axe",
+  "drops": [{"item": "door", "count": [1, 1], "chance": 1.0}],
+  "support": "below",
+  "solid": true,
+  "shape": {"boxes": [[0, 0, 0, 3, 16, 16]]},
+  "textures": {
+    "east": "block/door_lower",
+    "west": "block/door_lower_back",
+    "north": "block/door_edge",
+    "south": "block/door_edge",
+    "up": "block/door_edge",
+    "down": "block/door_edge"
+  }
+}

@@ -57,6 +57,7 @@ struct TerrainInboxes<'w> {
     batches: ResMut<'w, Inbox<BlockBatch>>,
     edits: ResMut<'w, Inbox<BlockChanged>>,
     blanks: ResMut<'w, Inbox<BlankChanged>>,
+    tended: ResMut<'w, Inbox<PlantTended>>,
 }
 
 impl TerrainInboxes<'_> {
@@ -69,6 +70,7 @@ impl TerrainInboxes<'_> {
             .insert_resource(Inbox::<BlockBatch>(Vec::new()))
             .insert_resource(Inbox::<BlockChanged>(Vec::new()))
             .insert_resource(Inbox::<BlankChanged>(Vec::new()))
+            .insert_resource(Inbox::<PlantTended>(Vec::new()))
             .add_systems(Update, Self::sort);
     }
 
@@ -85,6 +87,7 @@ impl TerrainInboxes<'_> {
                 TerrainEvent::Batch(m) => inboxes.batches.0.push(m),
                 TerrainEvent::Edit(m) => inboxes.edits.0.push(m),
                 TerrainEvent::Blank(m) => inboxes.blanks.0.push(m),
+                TerrainEvent::Tended(m) => inboxes.tended.0.push(m),
             }
         }
     }
@@ -182,6 +185,8 @@ impl Harness {
         Inbox::<Correction>::install(&mut app);
         // Record hit feedback separately on each connected client.
         Inbox::<Hurt>::install(&mut app);
+        Inbox::<BedNotice>::install(&mut app);
+        Inbox::<Progress>::install(&mut app);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             ServerPlugin::TICK,
         ));

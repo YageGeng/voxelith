@@ -14,6 +14,13 @@ repos:
         files: '\.(rs|toml|json)$'
         # The Python project file cannot affect the Rust benchmarks.
         exclude: '^pyproject\.toml$'
+      - id: handbook
+        name: "Handbook covers every item"
+        language: system
+        # The failure lists each missing item or text with the file to edit.
+        entry: cargo test --quiet -p voxelith-core --test content handbook::the_base_pack_has_no_gaps
+        pass_filenames: false
+        files: '^(assets/content/base/|assets/lang/|crates/voxelith-core/src/content/)'
       - id: ty
         name: "Python (ty)"
         language: system

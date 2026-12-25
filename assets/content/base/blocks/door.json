@@ -1,0 +1,21 @@
+{
+  "code": "door",
+  "tags": ["milestone"],
+  "facing": true,
+  "partner": {"block": "door-upper", "at": "up"},
+  "toggles": "door-open",
+  "hardness": 2.0,
+  "tool": "axe",
+  "support": "below",
+  "item_texture": "item/door",
+  "solid": true,
+  "shape": {"boxes": [[0, 0, 13, 16, 16, 16]]},
+  "textures": {
+    "south": "block/door_lower",
+    "north": "block/door_lower_back",
+    "east": "block/door_edge",
+    "west": "block/door_edge",
+    "up": "block/door_edge",
+    "down": "block/door_edge"
+  }
+}

@@ -252,8 +252,8 @@ mod tests {
     use super::*;
     use crate::{Generator, WorldGenConfig, tests::Bundled};
     use voxelith_core::{
-        BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, Content, LocalIndex,
-        WORLD_HEIGHT, WorldBorder,
+        BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, Content, Face,
+        LocalIndex, WORLD_HEIGHT, WorldBorder,
     };
 
     impl Bundled {
@@ -905,7 +905,8 @@ mod tests {
             .flat_map(Community::entries);
         let (mut replaced, mut skipped) = (false, false);
         for plant in plants {
-            let Some(upper) = registry.def(plant.block).unwrap().upper else {
+            let Some(upper) = registry.def(plant.block).unwrap().half(Face::Up)
+            else {
                 continue;
             };
             let mut cells = ColumnCells::from(Vec::new());

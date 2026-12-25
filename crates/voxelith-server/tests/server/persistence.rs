@@ -7,7 +7,7 @@ use bevy::{math::DVec3, prelude::*};
 use voxelith_climate::CalendarConfig;
 use voxelith_core::{
     BlockId, BlockPos, Chunk, ChunkPos, Content, GameMode, HeldSlot::Hotbar,
-    Inventory, ItemId, ItemStack, Vitals,
+    Inventory, ItemStack, Vitals,
 };
 use voxelith_protocol::*;
 use voxelith_server::{
@@ -23,14 +23,14 @@ impl Harness {
         let pos = Self::target(self.spawn);
         // The target can contain leaves even when the body is clear.
         self.stamp(pos, BlockId::AIR);
-        let slot = self.equip(0, BlockId(1));
+        let slot = self.equip(0, self.id("base:andesite"));
         self.place(0, pos, slot);
         self.pump(2);
         assert_eq!(
             self.received::<BlockChanged>(0),
             [BlockChanged {
                 pos,
-                cell: BlockId(1).into()
+                cell: self.id("base:andesite").into()
             }]
         );
     }
@@ -45,8 +45,9 @@ impl Harness {
         let spawn = save.files().expect("threaded world").spawn();
         let mut inventory = Inventory::default();
         // Use stack defaults so non-food fixtures carry no spoilage.
+        let rock = content.items.id("base:andesite").expect("rock item");
         inventory.hotbar[0] =
-            Some(ItemStack::builder().item(ItemId(1)).count(1).build());
+            Some(ItemStack::builder().item(rock).count(1).build());
         let player = PlayerSave::builder()
             .pose(PlayerPose {
                 position: spawn,
@@ -146,7 +147,7 @@ fn restart_restores_only_the_edit() {
         .iter()
         .find(|c| c.pos == pos.chunk())
         .expect("spawn");
-    assert_eq!(data.cells.get(pos.local()), BlockId(1));
+    assert_eq!(data.cells.get(pos.local()), h.id("base:andesite"));
     assert!(!h.layer(pos).dirty);
     let files: Vec<_> = fs::read_dir(h.save.0.world_dir.join("chunks"))
         .expect("chunks")
@@ -185,7 +186,7 @@ fn new_world_metadata_records_current_format() {
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 17,
+            "format_version": 18,
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "total_hours": 870.0,
             "rules": {
@@ -436,8 +437,10 @@ fn invalid_content_creates_no_world() {
     // Keep the damaged pack in a second fixture so the save directory must stay empty.
     let pack = TestWorld::with_private_content();
     save.0.content_root.clone_from(&pack.0.content_root);
-    fs::remove_file(save.0.content_root.join("base/blocks/torch-out.json"))
-        .unwrap();
+    // Its guides may go along, because a pack does not need any.
+    let base = save.0.content_root.join("base");
+    fs::remove_file(base.join("blocks/torch-out.json")).unwrap();
+    fs::remove_dir_all(base.join("handbook")).unwrap();
     Content::load(&save.0.content_root)
         .expect("a loadable pack without spent torches");
     let (server, _client) = LocalTransport::pair();
@@ -732,7 +735,7 @@ fn reload_during_pending_save_keeps_edit() {
     fs::create_dir(&blocked).expect("hold the edit in memory");
     h.round_trip();
     let reloaded = h.layer(target);
-    assert_eq!(reloaded.get(target.local()), BlockId(1));
+    assert_eq!(reloaded.get(target.local()), h.id("base:andesite"));
     assert!(!path.exists());
     fs::remove_dir(blocked).expect("restore writes");
     // A newer snapshot must supersede the pending one on the next eviction.
@@ -785,7 +788,10 @@ fn failed_async_save_is_retried() {
         .load_chunk(Harness::target(h.spawn).chunk(), &h.content)
         .unwrap()
         .unwrap();
-    assert_eq!(saved.get(Harness::target(h.spawn).local()), BlockId(1));
+    assert_eq!(
+        saved.get(Harness::target(h.spawn).local()),
+        h.id("base:andesite")
+    );
 }
 
 /// A menu can poll the same worker until it is safe to open the world again.
@@ -824,7 +830,7 @@ fn edits_survive_regeneration() {
         if pos == target.chunk() {
             // Compare cells rather than palette history after stamping and editing.
             let mut expected = generated;
-            expected.set(target.local(), BlockId(1).into());
+            expected.set(target.local(), h.id("base:andesite").into());
             assert_eq!(
                 chunk.cells.storage.to_cells(),
                 expected.storage.to_cells()
@@ -957,6 +963,8 @@ fn inventory_persists_in_player_save() {
     let departed = disk.load_player("Player0").unwrap().unwrap();
     assert!(departed.vitals.satiety < player.vitals.satiety);
     player.vitals = departed.vitals;
+    // Creative mode has not counted the tool, but survival does.
+    player.deeds.items.insert("base:stone-pickaxe".into());
     assert_eq!(departed, player);
     assert_eq!(
         disk.load_player("Player1").unwrap().unwrap().game_mode,
@@ -1073,7 +1081,7 @@ fn last_played_updates_on_save() {
     // The final write must retain the loaded rules, even with different creation defaults.
     meta["rules"]["name"] = "renamed".into();
     meta["rules"]["game_mode"] = "creative".into();
-    meta["rules"]["calendar"]["minutes_per_day"] = 1.0.into();
+    meta["rules"]["calendar"]["minutes_per_day"] = 100.0.into();
     save.write_metadata(&meta);
     let (end, _client) = LocalTransport::pair();
     let start = SystemTime::now()

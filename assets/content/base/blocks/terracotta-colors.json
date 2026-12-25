@@ -4,6 +4,7 @@
     "lime", "green", "cyan", "sky", "blue", "purple", "magenta", "pink"
   ],
   "code": "terracotta-{variant}",
+  "tags": ["creative"],
   "hardness": 1.5,
   "tool": "pickaxe",
   "tier": 0,

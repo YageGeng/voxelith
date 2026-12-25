@@ -46,6 +46,16 @@ pub struct ToolDef {
     pub durability: u16,
 }
 
+impl ToolDef {
+    /// A tool with this share of its uses left is about to break.
+    const LOW: f32 = 0.15;
+
+    /// Tell whether the owner should soon make another one.
+    pub fn is_low(&self, uses: u16) -> bool {
+        f32::from(uses) <= f32::from(self.durability) * Self::LOW
+    }
+}
+
 /// Nutritional groups are descriptive only until diet rules are introduced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -200,22 +210,32 @@ pub struct DropEntry {
     /// Only mining with this kind of tool yields the item.
     #[builder(default)]
     pub tool: Option<ToolKind>,
+    /// Mining with this kind of tool yields other things instead.
+    #[builder(default)]
+    pub unless: Option<ToolKind>,
 }
 
 impl DropEntry {
+    /// Check whether a block that was mined with this tool yields the item at all.
+    pub fn applies(&self, tool: Option<ToolKind>) -> bool {
+        (self.tool.is_none() || self.tool == tool)
+            && (self.unless.is_none() || self.unless != tool)
+    }
+
     /// Drop exactly one item every time.
     pub fn one(item: ItemId) -> Self {
         Self::builder().item(item).count(1..=1).chance(1.).build()
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct DropFile {
     pub(super) item: String,
     pub(super) count: [u16; 2],
     pub(super) chance: f32,
     pub(super) tool: Option<ToolKind>,
+    pub(super) unless: Option<ToolKind>,
 }
 
 /// What an item file says about other items, until all of them have IDs.
@@ -234,6 +254,9 @@ pub struct ItemRegistry {
 }
 
 impl ItemRegistry {
+    /// The tag of everything that survival players cannot get.
+    const CREATIVE: &str = "creative";
+
     /// Assign the server's one-based IDs while preserving the shared block prefix.
     pub(super) fn reordered(
         &self,
@@ -314,6 +337,20 @@ impl ItemRegistry {
     /// Look up a shared tag without implicitly declaring it from a recipe.
     pub fn tag(&self, name: &str) -> Option<TagId> {
         self.tags.get(name).copied()
+    }
+
+    /// Name a tag again for a text about it.
+    pub fn tag_name(&self, tag: TagId) -> Option<&str> {
+        let mut names = self.tags.iter();
+        names
+            .find(|(_, id)| **id == tag)
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// Check whether players only ever get an item in creative mode.
+    pub fn is_creative(&self, item: &ItemDef) -> bool {
+        self.tag(Self::CREATIVE)
+            .is_some_and(|tag| item.tags.contains(&tag))
     }
 
     /// Intern block and standalone item tags in the same deterministic load order.

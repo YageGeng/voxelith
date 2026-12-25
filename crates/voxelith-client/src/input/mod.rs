@@ -45,6 +45,8 @@ pub(crate) enum Action {
     Drop,
     DropStack,
     ToggleInventory,
+    /// Look up what the crosshair or the pointer is on. It also closes the handbook.
+    OpenHandbook,
     /// Take, put down or split over the cells of a drag.
     SlotPrimary,
     /// Take half or put down single items.
@@ -256,9 +258,10 @@ impl Input {
 
     /// Look up a key, unless an earlier event of this frame hands the keys to another screen.
     fn resolve(&self, keymap: &Keymap, key: Key) -> Option<Action> {
-        let leaving = [Action::ToggleInventory, Action::Back]
-            .into_iter()
-            .any(|action| self.just_pressed(action));
+        let leaving =
+            [Action::ToggleInventory, Action::OpenHandbook, Action::Back]
+                .into_iter()
+                .any(|action| self.just_pressed(action));
         if leaving {
             return None;
         }

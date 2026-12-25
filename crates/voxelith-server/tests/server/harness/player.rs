@@ -2,7 +2,7 @@
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{BlockId, BlockPos, HeldSlot, ItemId, ItemStack};
 use voxelith_protocol::{
-    Interact, PlaceBlock, PlayerMove, PlayerName, PlayerPose,
+    Interact, MiningTarget, PlaceBlock, PlayerMove, PlayerName, PlayerPose,
 };
 use voxelith_server::{DropSpawn, PlayerInventory, PlayerVitals};
 
@@ -123,6 +123,37 @@ impl Harness {
             .single_mut(world)
             .expect("single active player")
             .position = position;
+    }
+
+    /// Place any player without walking there, looking level in this direction.
+    pub fn face(&mut self, client: usize, position: DVec3, yaw: f32) {
+        let world = self.server.world_mut();
+        let name = format!("Player{client}");
+        let (_, mut pose) = world
+            .query::<(&PlayerName, &mut PlayerPose)>()
+            .iter_mut(world)
+            .find(|(player, _)| player.0 == name)
+            .expect("admitted player");
+        *pose = PlayerPose {
+            position,
+            yaw,
+            pitch: 0.,
+        };
+    }
+
+    /// Break a cell with whatever the first player holds, for as long as it takes.
+    pub fn break_down(&mut self, pos: BlockPos) {
+        let block = self.cell(pos).occupant();
+        self.send(0, MiningTarget(Some(pos)));
+        for _ in 0..100 {
+            self.pump(1);
+            if self.cell(pos).occupant() != block {
+                break;
+            }
+        }
+        self.send(0, MiningTarget(None));
+        self.pump(2);
+        assert_ne!(self.cell(pos).occupant(), block, "still at {pos:?}");
     }
 
     /// Read all server-side spawn requests across the simulated ticks.

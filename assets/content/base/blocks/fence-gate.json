@@ -1,0 +1,28 @@
+{
+  "code": "fence-gate",
+  "facing": true,
+  "connects": "fence",
+  "toggles": "fence-gate-open",
+  "porous": true,
+  "hardness": 1.5,
+  "tool": "axe",
+  "solid": true,
+  "shape": {"boxes": [
+    {"box": [0, 0, 7, 2, 15, 9], "texture": "block/fence_post"},
+    {"box": [14, 0, 7, 16, 15, 9], "texture": "block/fence_post"},
+    [2, 11, 7, 7, 13, 9],
+    [2, 4, 7, 7, 6, 9],
+    [3, 6, 7, 4, 11, 9],
+    [6, 6, 7, 7, 11, 9],
+    [9, 11, 7, 14, 13, 9],
+    [9, 4, 7, 14, 6, 9],
+    [9, 6, 7, 10, 11, 9],
+    [12, 6, 7, 13, 11, 9],
+    {
+      "box": [6, 10, 9, 10, 11, 10],
+      "texture": "block/door_handle",
+      "no_collision": true
+    }
+  ]},
+  "textures": {"all": "block/fence_plank"}
+}

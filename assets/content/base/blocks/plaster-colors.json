@@ -4,6 +4,7 @@
     "lime", "green", "cyan", "sky", "blue", "purple", "magenta", "pink"
   ],
   "code": "plaster-{variant}",
+  "tags": ["creative"],
   "hardness": 1.5,
   "tool": "pickaxe",
   "tier": 0,

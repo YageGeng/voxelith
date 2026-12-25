@@ -27,7 +27,7 @@ impl Harness {
     ];
 
     /// Put a raw piece into a pit of stone, with a roof high above against the rain.
-    fn dig_in(&mut self, pos: BlockPos, raw: &str) {
+    pub(super) fn dig_in(&mut self, pos: BlockPos, raw: &str) {
         let granite = self.id("base:granite");
         for side in Self::PIT {
             self.stamp(BlockPos(pos.0 + side), granite);
@@ -61,7 +61,7 @@ impl Harness {
     }
 
     /// Read the time that a finished kiln needs, and the logs that it still contains.
-    fn kiln(&self, pos: BlockPos) -> (f32, Option<ItemStack>) {
+    pub(super) fn kiln(&self, pos: BlockPos) -> (f32, Option<ItemStack>) {
         let fire = self.layer(pos).fires.get(&pos.local());
         let Some(&FireState::Kiln { hours_left, logs }) = fire else {
             unreachable!("no kiln but {fire:?} at {pos:?}")
@@ -70,7 +70,7 @@ impl Harness {
     }
 
     /// Shorten the time that is left, because eight hours take sixteen minutes.
-    fn hurry(&mut self, pos: BlockPos, hours_left: f32) {
+    pub(super) fn hurry(&mut self, pos: BlockPos, hours_left: f32) {
         let fire = FireState::Kiln {
             hours_left,
             logs: None,

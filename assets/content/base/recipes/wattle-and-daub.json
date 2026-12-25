@@ -1,0 +1,4 @@
+{
+  "ingredients": ["stick", "stick", "stick", "stick", {"tag": "daub"}, {"tag": "daub"}],
+  "output": {"item": "wattle-and-daub", "count": 4}
+}

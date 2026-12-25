@@ -24,7 +24,8 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    BlockRegistry, Chunk, ChunkPos, Content, GameMode, SavedInventory, Vitals,
+    BlockPos, BlockRegistry, Chunk, ChunkPos, Content, Deeds, GameMode,
+    SavedInventory, Vitals,
 };
 use voxelith_protocol::PlayerPose;
 use voxelith_worldgen::{Generator, WorldGenConfig};
@@ -40,6 +41,12 @@ pub struct PlayerSave {
     // Only new admissions get fresh meters. Existing files must contain survival state.
     #[builder(default = Vitals::fresh())]
     pub vitals: Vitals,
+    /// The bed to return to after death, which may be gone by then.
+    #[builder(default)]
+    pub bed: Option<BlockPos>,
+    /// What the handbook ticks off, for good.
+    #[builder(default)]
+    pub deeds: Deeds,
     // Runtime IDs can change between sessions when packs are edited.
     pub inventory: SavedInventory,
     /// Count offline decay from the same instant as the inventory snapshot.
@@ -109,9 +116,9 @@ impl Metadata {
         }
         let meta: Self = serde_json::from_slice(bytes)
             .map_err(|e| ServerError::at(path, e))?;
-        if meta.rules.border < 0 {
-            return Err(ServerError::at(path, "negative world border"));
-        }
+        meta.rules
+            .validate()
+            .map_err(|e| ServerError::at(path, e))?;
         if meta.total_hours < 0. {
             return Err(ServerError::at(path, "negative world time"));
         }
@@ -158,7 +165,6 @@ impl OpenWorld {
         if lock.is_some() {
             Journal::recover(dir)?;
         }
-        // Existing worlds use the saved calendar bounds, independent of menu limits.
         let (rules, time) = if let Some(bytes) = WorldSave::read(&path)? {
             let meta = Metadata::decode(&path, &bytes)?;
             (

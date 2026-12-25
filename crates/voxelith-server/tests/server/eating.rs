@@ -320,6 +320,32 @@ fn eating_clamps_to_max() {
     assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 1);
 }
 
+/// Food thrown away in the tick that ends an hour ages like the rest of its stack.
+#[test]
+fn food_thrown_at_the_full_hour_ages_once() {
+    let mut h = Harness::evening(1, 883.);
+    let mut berries = h.stack("base:blueberry", 2);
+    // One more hour turns them to rot.
+    berries.spoil = Some(120 * 60 - 1);
+    h.player(0).inventory.hotbar[0] = Some(berries);
+    let step = 24. / (10. * 60. * 20.);
+    while (h.hours() + step).floor() <= h.hours().floor() {
+        h.pump(1);
+    }
+    let action = InventoryAction::Drop { all: false };
+    let (seq, chest) = (1, None);
+    h.send(0, InventoryRequest { seq, action, chest });
+    h.clients[0].update();
+    h.pump(1);
+    let rot = h.item("base:rot");
+    let kept = h.player(0).inventory.hotbar[0].expect("the other one");
+    let thrown = h.ground_items()[0].1;
+    assert_eq!(
+        [kept, thrown].map(|stack| (stack.item, stack.count)),
+        [(rot, 1); 2]
+    );
+}
+
 /// Admission includes every storage area in the very first private snapshot.
 #[test]
 fn offline_inventory_spoils_on_rejoin() {
@@ -417,10 +443,10 @@ fn long_offline_spoils_to_rot_without_overflow() {
 /// A polar drop and a temperate inventory cross the same single hour boundary.
 #[test]
 fn cold_column_spoils_slower() {
-    // Use fifty fixed ticks per hour so two boundaries fit before any autosave.
+    // Use 500 fixed ticks per hour so two boundaries fit before any autosave.
     let initial = Harness::connected(1);
     let day = "/rules/calendar/minutes_per_day";
-    initial.save.set_metadata(day, 1.);
+    initial.save.set_metadata(day, 10.);
     drop(initial.server);
     let mut h = Harness::open(initial.save, 1);
     h.hello(0, PROTOCOL_VERSION);
@@ -444,7 +470,7 @@ fn cold_column_spoils_slower() {
             .velocity(Vec3::ZERO)
             .build(),
     );
-    h.pump(50);
+    h.pump(500);
     let warm = h.player(0).inventory.hotbar[0].unwrap().spoil.unwrap();
     let world = h.server.world_mut();
     let cold = world
@@ -469,7 +495,7 @@ fn cold_column_spoils_slower() {
     assert_eq!(h.received::<InventorySnapshot>(0).len(), 2);
     // Only the nonperishable rot remains at the second hour.
     h.player(0).inventory.hotbar[0] = None;
-    h.pump(50);
+    h.pump(500);
     assert_eq!(h.received::<InventorySnapshot>(0).len(), 2);
 }
 

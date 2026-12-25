@@ -161,7 +161,7 @@ fn moving_away_unloads() {
     // The stationary client still owns the old column. Deltas go only there.
     let pos = Harness::target(h.spawn);
     h.stamp(pos, BlockId::AIR);
-    let block = BlockId(1);
+    let block = h.id("base:andesite");
     // Use the editing client’s own hand, independent of the other viewer.
     let slot = h.equip(1, block);
     h.place(1, pos, slot);
@@ -185,7 +185,7 @@ fn shared_chunk_survives_one_client_leaving() {
     let mut h = Harness::playing(2);
     let pos = Harness::target(h.spawn);
     h.stamp(pos, BlockId::AIR);
-    let block = BlockId(1);
+    let block = h.id("base:andesite");
     let slot = h.equip(1, block);
     h.place(1, pos, slot);
     h.pump(2);

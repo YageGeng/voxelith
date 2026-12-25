@@ -1,8 +1,8 @@
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockId, BlockPos, DamageCause, GameMode,
+    BlockId, BlockPos, ClickButton, DamageCause, GameMode,
     HeldSlot::{Hotbar, Offhand},
-    InventoryAction, ItemStack,
+    InventoryAction, ItemStack, SlotRef, Wear,
 };
 use voxelith_protocol::*;
 
@@ -399,7 +399,7 @@ fn close_overflow_drops_at_feet() {
 #[test]
 fn drop_uses_eye_and_view_direction() {
     let mut h = Harness::bounded(8);
-    h.equip(0, BlockId(1));
+    h.equip(0, h.id("base:andesite"));
     let world = h.server.world_mut();
     let mut pose = world.query::<&mut PlayerPose>().single_mut(world).unwrap();
     pose.yaw = std::f32::consts::FRAC_PI_2;
@@ -552,4 +552,81 @@ fn snapshot_acks_last_seq() {
     let snaps = h.received::<InventorySnapshot>(0);
     assert_eq!(snaps.len(), 3);
     assert_eq!(snaps[1], snaps[2]);
+}
+
+/// Only the owner hears of a worn tool, once for the low mark and once for the end.
+#[test]
+fn worn_tools_are_announced_once() {
+    let news = |h: &Harness| {
+        let snapshots = h.received::<InventorySnapshot>(0);
+        snapshots
+            .iter()
+            .filter_map(|it| it.worn)
+            .collect::<Vec<_>>()
+    };
+    let (mut h, pos) = Harness::mining(Some(16), GameMode::Survival);
+    let item = h.item("base:stone-pickaxe");
+    h.pump(40);
+    assert_eq!(h.block(pos), BlockId::AIR);
+    assert_eq!(news(&h), [Wear::Low(item)]);
+    // Neither the next use nor a change of hands repeats it.
+    h.stamp(pos, h.id("base:granite"));
+    h.send(0, MiningTarget(None));
+    h.pump(2);
+    h.break_down(pos);
+    for index in [1, 0] {
+        let request = InventoryRequest {
+            seq: 1,
+            action: InventoryAction::Select(index),
+            chest: None,
+        };
+        h.send(0, request);
+        h.pump(2);
+    }
+    assert_eq!(news(&h), [Wear::Low(item)]);
+    let (mut h, _) = Harness::mining(Some(1), GameMode::Survival);
+    h.pump(40);
+    assert!(h.player(0).inventory.hotbar[0].is_none());
+    assert_eq!(news(&h), [Wear::Broken(item)]);
+    // Creative work costs nothing.
+    let (mut h, _) = Harness::mining(Some(1), GameMode::Creative);
+    h.pump(40);
+    assert_eq!(news(&h), []);
+}
+
+/// Tools wear down in the crafting grid as well, but taking one out is no news.
+#[test]
+fn crafting_wears_tools_out_loud() {
+    let mut h = Harness::playing(1);
+    h.player(0).mode = GameMode::Survival;
+    let mut axe = h.stack("base:stone-axe", 1);
+    axe.durability = Some(17);
+    let mut craft = |tool: Option<ItemStack>, slot, shift| {
+        let logs = h.stack("base:log-oak", 32);
+        let mut player = h.player(0);
+        player.inventory.cursor = None;
+        player.inventory.craft[0] = Some(logs);
+        if tool.is_some() {
+            player.inventory.craft[1] = tool;
+        }
+        let seen = h.received::<InventorySnapshot>(0).len();
+        let request = InventoryRequest {
+            seq: 1,
+            action: InventoryAction::Click {
+                slot,
+                button: ClickButton::Left,
+                shift,
+            },
+            chest: None,
+        };
+        h.send(0, request);
+        h.pump(2);
+        let news = &h.received::<InventorySnapshot>(0)[seen..];
+        news.iter().find_map(|it| it.worn)
+    };
+    let output = SlotRef::CraftOutput;
+    assert_eq!(craft(Some(axe), output, false), None);
+    assert_eq!(craft(None, output, false), Some(Wear::Low(axe.item)));
+    assert_eq!(craft(None, output, true), Some(Wear::Broken(axe.item)));
+    assert_eq!(craft(Some(axe), SlotRef::Craft(1), false), None);
 }

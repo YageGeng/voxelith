@@ -2,13 +2,18 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    Blank, BlockId, BlockPos, CellState, Content, ItemStack, ToolKind,
+    Blank, BlockDef, BlockId, BlockPos, CellState, ChunkPos, Content, Face,
+    Facing, ItemStack, LocalIndex, ToolKind,
 };
-use voxelith_protocol::{BlankChanged, BlockChanged, TerrainEvent};
+use voxelith_protocol::{
+    BlankChanged, BlockChanged, PlantTended, TerrainEvent,
+};
 
 use crate::{
-    ChunkMap, DropSpawn, Interest, environment::Environment, fire::Fires,
-    world::Registry,
+    ChunkMap, DropSpawn, Interest,
+    environment::Environment,
+    fire::Fires,
+    world::{Half, Registry},
 };
 
 /// Settle edits and checked environment writes against the same resident terrain.
@@ -22,7 +27,12 @@ pub(crate) struct TerrainWriter<'w, 's> {
     pub(crate) events: MessageWriter<'w, ToClients<TerrainEvent>>,
     pub(crate) drops: BlockDrops<'w, 's>,
     pub(crate) lost: ResMut<'w, LostContainers>,
+    pub(crate) filled: MessageWriter<'w, CellFilled>,
 }
+
+/// This cell got a solid form that it did not have before, which can enclose dropped items.
+#[derive(Message, Clone, Copy)]
+pub(crate) struct CellFilled(pub(crate) BlockPos);
 
 /// Where a container left its cell since the last check for open screens.
 ///
@@ -79,31 +89,41 @@ impl TerrainWriter<'_, '_> {
             };
             terrain.displace(pos, cell, left, false);
         }
-        terrain.commit(&mut environment, pos, cell);
+        terrain.commit(&mut environment, &[(pos, cell)]);
     }
 
-    /// Replace a cell with all consequences for harvests, neighbors and overlays.
+    /// Replace cells with all consequences for harvests, neighbors and overlays.
+    ///
+    /// Both halves of a block belong into the same call, or the first one would take the
+    /// other one along.
     pub(crate) fn commit(
         &mut self,
         environment: &mut Environment,
-        pos: BlockPos,
-        cell: CellState,
+        cells: &[(BlockPos, CellState)],
     ) {
-        // A later bush or stub here must not inherit the harvest of the removed plant. A
-        // picked bush only changes its form.
-        let bush = environment.simulation.bush;
-        let new = cell.occupant();
-        if let Some(chunk) = self.chunks.0.get_mut(&pos.chunk())
-            && let old = chunk.cell(pos.local()).occupant()
-            && old != new
-            && !(bush.contains(old) && bush.contains(new))
-        {
-            chunk.harvested.remove(&pos.local());
+        let mut replaced = Vec::with_capacity(cells.len());
+        for &(pos, cell) in cells {
+            // A later plant here must not inherit the hour of the removed one. A picked
+            // bush only changes its form.
+            let new = cell.occupant();
+            let blocks = &self.registry.0.blocks;
+            // Both forms of a bush share one berry.
+            let bush = |id| blocks.berry(id).map(|berry| berry.green);
+            if let Some(chunk) = self.chunks.0.get_mut(&pos.chunk())
+                && let old = chunk.cell(pos.local()).occupant()
+                && old != new
+                && (bush(old).is_none() || bush(old) != bush(new))
+            {
+                chunk.tended.remove(&pos.local());
+            }
+            replaced.push(self.put(pos, cell));
         }
-        self.write(pos, cell);
-        self.keep_floor(environment, pos, cell);
-        // An edit can affect another cell by sheltering a surface or a lake.
-        environment.edited(pos.chunk().0.xz());
+        for (&(pos, cell), old) in cells.iter().zip(replaced) {
+            self.after_write(pos, old, cell);
+            self.keep_floor(environment, pos, cell);
+            // An edit can affect another cell by sheltering a surface or a lake.
+            environment.edited(pos.chunk().0.xz());
+        }
     }
 
     /// Save the seasonal floor of an edit together with it, if another layer holds that.
@@ -119,7 +139,7 @@ impl TerrainWriter<'_, '_> {
         let blocks = &self.registry.0.blocks;
         let stands = blocks
             .def(blocks.standing(cell))
-            .is_some_and(|def| def.support.is_some() && !def.hangs());
+            .is_some_and(BlockDef::stands);
         let below = BlockPos(pos.0 - IVec3::Y);
         let seasons = &environment.simulation.model.blocks;
         if stands
@@ -135,9 +155,15 @@ impl TerrainWriter<'_, '_> {
         }
     }
 
-    /// Publish a durable edit, spilling a removed rack once before settling its neighbors.
+    /// Publish a durable edit and settle its neighbors.
     pub(crate) fn write(&mut self, pos: BlockPos, cell: impl Into<CellState>) {
         let cell = cell.into();
+        let old = self.put(pos, cell);
+        self.after_write(pos, old, cell);
+    }
+
+    /// Exchange one cell and return the old one, spilling everything stored in it once.
+    fn put(&mut self, pos: BlockPos, cell: CellState) -> CellState {
         let chunk = self.chunks.0.get_mut(&pos.chunk()).expect("resident edit");
         let old = chunk.cell(pos.local());
         // Any replacement releases the contents, including creative breaking.
@@ -168,7 +194,7 @@ impl TerrainWriter<'_, '_> {
             pos.chunk(),
             TerrainEvent::Edit(BlockChanged { pos, cell }),
         );
-        self.after_write(pos, old.block, cell.block);
+        old
     }
 
     /// Publish the progress on a blank, whose block stays the same.
@@ -185,33 +211,112 @@ impl TerrainWriter<'_, '_> {
         );
     }
 
+    /// Keep the hour of a harvest or a planting. Clients tell only the time left for a cutting.
+    pub(crate) fn tend(&mut self, pos: BlockPos, hour: u32) {
+        let chunk =
+            self.chunks.0.get_mut(&pos.chunk()).expect("resident plant");
+        chunk.tended.insert(pos.local(), hour);
+        chunk.dirty = true;
+        let block = chunk.cell(pos.local()).occupant();
+        if !self.registry.0.blocks.is_cutting(block) {
+            return;
+        }
+        Interest::broadcast(
+            &self.clients,
+            &mut self.events,
+            pos.chunk(),
+            TerrainEvent::Tended(PlantTended { pos, hour }),
+        );
+    }
+
     /// Reconcile an edit or a newly resident cell before checking the next layer.
     pub(crate) fn after_write(
         &mut self,
         pos: BlockPos,
-        old: BlockId,
-        block: BlockId,
+        old: CellState,
+        cell: CellState,
     ) {
-        self.fires.index(pos, old, block, &mut self.commands);
-        // Only a replaced upper half can remove its matching partner below.
-        let below = BlockPos(pos.0 - IVec3::Y);
-        let blocks = &self.registry.0.blocks;
-        if old != block
-            && let Some(lower) = blocks.def(old).and_then(|def| def.lower)
-            && let Some(cell) = self.cell(below)
-            && cell.occupant() == lower
+        self.fires
+            .index(pos, old.block, cell.block, &mut self.commands);
+        if old.occupant() != cell.occupant()
+            && let Some(Half::Found(other, half)) =
+                self.half(pos, old.occupant())
         {
-            // A paired lower half detaches just like an unsupported upper half.
-            self.detach(below, cell);
+            // No half can stay alone, just like a block without support.
+            self.detach(other, half);
         }
         // Player edits and seasonal batches must visit the same neighbors.
         self.settle_neighbors(pos);
     }
 
-    /// Recheck both sides after publication, including recursive detachment writes.
+    /// Look for the other half of a block that is or was in this cell.
+    pub(crate) fn half(&self, pos: BlockPos, block: BlockId) -> Option<Half> {
+        self.chunks.half(pos, block, &self.registry.0.blocks)
+    }
+
+    /// Clear every half on the rim of a new layer whose other half did not come along.
+    ///
+    /// A neighbor may have been out of sight, or on a damaged disk, when one of them fell.
+    /// Nothing drops. The other half may have dropped the item already, and one lost door
+    /// does less harm than two doors for one.
+    pub(crate) fn clear_lone_halves(&mut self, pos: ChunkPos) {
+        let mut lone = Vec::new();
+        for side in Face::ALL {
+            let next = ChunkPos(pos.0 + side.normal());
+            let sides = [(pos, side), (next, side.opposite())];
+            for (layer, side) in sides {
+                let Some(chunk) = self.chunks.0.get(&layer) else {
+                    continue;
+                };
+                // Few layers have any pair that reaches in this direction.
+                let blocks = &self.registry.0.blocks;
+                let reaches = |id: &BlockId| {
+                    blocks.def(*id).is_some_and(|def| def.half(side).is_some())
+                };
+                if !chunk.cells.storage.palette().iter().any(reaches)
+                    && !chunk.cells.inner.values().any(reaches)
+                {
+                    continue;
+                }
+                lone.extend(LocalIndex::rim(side).filter_map(|index| {
+                    let at = layer.block(index);
+                    let cell = chunk.cell(index);
+                    (reaches(&cell.occupant())
+                        && self.half(at, cell.occupant())
+                            == Some(Half::Missing))
+                    .then_some((at, cell))
+                }));
+            }
+        }
+        for (at, cell) in lone {
+            tracing::warn!("removed {cell:?} at {at:?} without its other half");
+            self.write(at, cell.vacated());
+        }
+    }
+
+    /// Recheck all sides after publication, including recursive detachment writes.
     pub(crate) fn settle_neighbors(&mut self, pos: BlockPos) {
         self.settle_above(pos);
         self.settle_below(pos);
+        self.join_fences(pos);
+    }
+
+    /// Let the fences in and beside a changed cell reach out to their new neighbours.
+    fn join_fences(&mut self, pos: BlockPos) {
+        let sides = Facing::ALL.map(|side| Face::from(side).normal());
+        for offset in std::iter::once(IVec3::ZERO).chain(sides) {
+            let at = BlockPos(pos.0 + offset);
+            let Some(cell) = self.cell(at) else { continue };
+            let fence = cell.occupant();
+            let joined = self.registry.0.blocks.joined(fence, |side| {
+                self.block(BlockPos(at.0 + side.normal()))
+            });
+            if joined != fence {
+                // Every form holds the same blocks, so nothing else has to settle.
+                self.put(at, cell.with_occupant(joined));
+                self.filled.write(CellFilled(at));
+            }
+        }
     }
 
     /// Check the attachment of the block or of the inner block above a changed cell.
@@ -223,8 +328,7 @@ impl TerrainWriter<'_, '_> {
         if let Some(cell) = self.cell(above)
             && let standing = blocks.standing(cell)
             && let Some(def) = blocks.def(standing)
-            && def.support.is_some()
-            && !def.hangs()
+            && def.stands()
             && self.is_attached(above, standing) == Some(false)
         {
             self.detach(above, cell);
@@ -313,7 +417,7 @@ impl TerrainWriter<'_, '_> {
         // Passive removal pays the block's own table even if the miner is creative.
         self.spill(pos, left.into(), pos, None, false);
         if let Some(chunk) = self.chunks.0.get_mut(&pos.chunk()) {
-            chunk.harvested.remove(&pos.local());
+            chunk.tended.remove(&pos.local());
         }
         self.write(pos, left);
     }
@@ -340,7 +444,7 @@ impl BlockDrops<'_, '_> {
     ) {
         let def = content.blocks.def(block);
         for entry in def.into_iter().flat_map(|def| &def.drops) {
-            if entry.tool.is_some() && entry.tool != tool {
+            if !entry.applies(tool) {
                 continue;
             }
             if let Some(stack) = entry.roll(&mut self.rng, content) {

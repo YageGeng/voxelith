@@ -5,14 +5,14 @@ use bevy::{math::DVec3, prelude::*};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockPos, ContainerMenu, Content, GameMode, Inventory, InventoryAction,
-    ItemId, ItemStack,
+    BlockPos, ContainerMenu, Content, Feat, GameMode, HeldSlot, Inventory,
+    InventoryAction, ItemId, ItemStack, Wear,
 };
 use voxelith_protocol::{
     ChestView, InventoryRequest, InventorySnapshot, PlayerPose,
 };
 
-use crate::{ChunkMap, Edits, HeldUse, session::Session};
+use crate::{ChunkMap, Edits, HeldUse, deeds::Record, session::Session};
 
 /// Only the owning session receives this component's contents.
 #[derive(Component, TypedBuilder)]
@@ -24,6 +24,9 @@ pub struct PlayerInventory {
     pub(crate) chest: Option<BlockPos>,
     #[builder(default, setter(skip))]
     ack: u32,
+    /// What the next reply tells about a worn tool.
+    #[builder(default, setter(skip))]
+    worn: Option<Wear>,
     // Admission needs the same private flush as subsequent corrections.
     #[builder(default = true, setter(skip))]
     pending: bool,
@@ -54,6 +57,31 @@ impl PlayerInventory {
     /// Tell whether anything may have changed since the last reply.
     pub(crate) fn has_news(&self) -> bool {
         self.pending
+    }
+
+    /// Charge a survival player for one use of the tool in this hand.
+    pub(crate) fn wear(&mut self, slot: HeldSlot, content: &Content) {
+        if self.mode != GameMode::Survival {
+            return;
+        }
+        let before = self.inventory.held(slot).copied();
+        self.inventory.damage_held(slot);
+        let after = self.inventory.held(slot).copied();
+        self.note_wear(before, after, content);
+        self.queue_snapshot();
+    }
+
+    /// Keep the latest news about a tool for the next reply.
+    fn note_wear(
+        &mut self,
+        before: Option<ItemStack>,
+        after: Option<ItemStack>,
+        content: &Content,
+    ) {
+        if let Some(wear) = Wear::between(before, after, &content.items) {
+            tracing::debug!("a tool wore down: {wear:?}");
+            self.worn = Some(wear);
+        }
     }
 
     /// Hand over one fresh item, or return it when there is no room.
@@ -88,6 +116,7 @@ impl PlayerInventory {
                     .ack(player.ack)
                     .inventory(player.inventory.clone())
                     .mode(player.mode)
+                    .worn(player.worn.take())
                     .chest(player.chest.and_then(|pos| {
                         Some(ChestView {
                             pos,
@@ -105,7 +134,11 @@ impl PlayerInventory {
         mut commands: Commands<'_, '_>,
         mut edits: Edits<'_, '_>,
         sessions: Query<'_, '_, &Session>,
-        mut players: Query<'_, '_, (&PlayerPose, &mut Self, Option<&HeldUse>)>,
+        mut players: Query<
+            '_,
+            '_,
+            (&PlayerPose, &mut Self, &mut Record, Option<&HeldUse>),
+        >,
         mut requests: MessageReader<'_, '_, FromClient<InventoryRequest>>,
     ) {
         for request in requests.read() {
@@ -115,7 +148,8 @@ impl PlayerInventory {
             let Ok(session) = sessions.get(client) else {
                 continue;
             };
-            let Ok((pose, mut player, hold)) = players.get_mut(session.player)
+            let Ok((pose, mut player, mut record, hold)) =
+                players.get_mut(session.player)
             else {
                 continue;
             };
@@ -152,6 +186,8 @@ impl PlayerInventory {
                         continue;
                     },
                 };
+            // The next request of the same tick can already give the item away.
+            record.discover(&player, edits.content());
             // Check every transition so swapping away and back within one tick
             // cannot restore a bite or ignition that has already been interrupted.
             if hold.is_some_and(|hold| !hold.still_held(&player.inventory)) {
@@ -159,7 +195,7 @@ impl PlayerInventory {
             }
             // Everyone looking into the same chest needs its new contents.
             if let Some(chest) = edited {
-                for (_, mut viewer, _) in &mut players {
+                for (_, mut viewer, ..) in &mut players {
                     if viewer.chest == Some(chest) {
                         viewer.queue_snapshot();
                     }
@@ -221,13 +257,26 @@ impl PlayerInventory {
         };
         let before = self.chest.map(|pos| edits.terrain.chunks.chest(pos));
         let mut slots = before;
+        let tools = self.inventory.craft;
         let thrown = ContainerMenu {
             inventory: &mut self.inventory,
             chest: slots.as_mut().map(|slots| slots.offered(container)),
             content: edits.content(),
         }
         .apply(action, self.mode)?;
+        if action.crafts() {
+            for (before, after) in tools.into_iter().zip(self.inventory.craft) {
+                self.note_wear(before, after, edits.content());
+            }
+        }
         let edited = self.chest.filter(|_| slots != before);
+        if let (Some(before), Some(after), Some(container)) =
+            (before, slots, container)
+            && container.spoilage < 1.
+            && after.food() > before.food()
+        {
+            edits.did(id, Feat::Preserve);
+        }
         if let Some((pos, slots)) = edited.zip(slots) {
             edits.terrain.chunks.set_chest(pos, slots);
         }

@@ -1,6 +1,7 @@
 {
   "variants": ["fresh", "salt"],
   "code": "water-{variant}",
+  "tags": ["creative"],
   "hardness": -1.0,
   "tool": null,
   "tier": 0,

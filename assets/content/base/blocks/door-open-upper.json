@@ -1,0 +1,26 @@
+{
+  "code": "door-open-upper",
+  "facing": true,
+  "porous": true,
+  "no_item": true,
+  "hardness": 2.0,
+  "tool": "axe",
+  "drops": [],
+  "solid": true,
+  "shape": {"boxes": [
+    [0, 0, 0, 3, 16, 16],
+    {
+      "box": [3, 1, 2, 4, 4, 4],
+      "texture": "block/door_handle",
+      "no_collision": true
+    }
+  ]},
+  "textures": {
+    "east": "block/door_upper",
+    "west": "block/door_upper_back",
+    "north": "block/door_edge",
+    "south": "block/door_edge",
+    "up": "block/door_edge",
+    "down": "block/door_edge"
+  }
+}

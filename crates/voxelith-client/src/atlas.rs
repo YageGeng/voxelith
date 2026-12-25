@@ -772,7 +772,7 @@ mod tests {
             .mesh_at(ChunkPos(Default::default()));
         let mesh = &meshes[RenderLayer::Opaque];
         assert_eq!(mesh.indices.len(), 36 * 5);
-        let (bed, frames) = block.parts[0].unwrap();
+        let (bed, frames) = block.parts[0].tile.unwrap();
         assert_eq!(frames, 16);
         assert_ne!(bed, block.uvs[0]);
         for (i, (&uv, light)) in mesh.uvs.iter().zip(&mesh.light).enumerate() {

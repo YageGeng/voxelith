@@ -14,9 +14,11 @@ use voxelith_protocol::{DroppedItem, ItemPosition, PlayerPose};
 
 use crate::{
     DropSpawn, PlayerInventory, PlayerVitals,
+    deeds::Record,
     movement::Movement,
     playlog::{News, Note},
     session::Session,
+    terrain::CellFilled,
 };
 
 /// Motion and timers are server-only. Pickup delay is measured from birth.
@@ -56,6 +58,8 @@ impl ItemBody {
     const STOP_SPEED: f32 = 0.001;
     // Expand the replicated centre equally along each collision axis.
     const HALF: DVec3 = DVec3::splat(ItemPosition::HALF);
+    // Keep an item that was pushed out of a block clear of rounding errors.
+    const CLEARANCE: f64 = 1. / 1024.;
 
     /// Derive the same lifetime on first spawn and after a chunk reload.
     pub fn lifetime(&self) -> Duration {
@@ -137,6 +141,41 @@ impl ItemBody {
         None
     }
 
+    /// Find the nearest free place for an item inside the new form of a cell.
+    ///
+    /// A sweep ignores what it starts in, so the item would stay in there for good.
+    fn squeezed(
+        world: &Movement<'_>,
+        pos: DVec3,
+        filled: BlockPos,
+    ) -> Option<DVec3> {
+        let mut parts = Vec::new();
+        world.collision_boxes(filled, &mut parts);
+        let free = |pos: DVec3| {
+            let body = Aabb {
+                min: pos - Self::HALF,
+                max: pos + Self::HALF,
+            };
+            !body.intersects(|cell, out| world.collision_boxes(cell, out))
+        };
+        if free(pos) {
+            return None;
+        }
+        let reach = Self::HALF + Self::CLEARANCE;
+        let shifts = parts.iter().flat_map(|part| {
+            [part.min - reach - pos, part.max + reach - pos]
+                .into_iter()
+                .flat_map(|way| {
+                    [DVec3::X, DVec3::Y, DVec3::Z].map(|axis| way * axis)
+                })
+        });
+        shifts
+            .map(|shift| (shift.length_squared(), pos + shift))
+            .filter(|&(_, pos)| world.resident(pos) && free(pos))
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map(|(_, pos)| pos)
+    }
+
     /// Integrate one server step against the same collision boxes as a player.
     fn advance(
         &mut self,
@@ -211,7 +250,12 @@ impl ItemBody {
         mut players: Query<
             '_,
             '_,
-            (&PlayerPose, &mut PlayerInventory, &PlayerVitals),
+            (
+                &PlayerPose,
+                &mut PlayerInventory,
+                &PlayerVitals,
+                &mut Record,
+            ),
         >,
         mut notes: MessageWriter<'_, Note>,
     ) {
@@ -220,7 +264,7 @@ impl ItemBody {
                 continue;
             }
             for session in &sessions {
-                let Ok((pose, mut player, state)) =
+                let Ok((pose, mut player, state, mut record)) =
                     players.get_mut(session.player)
                 else {
                     continue;
@@ -245,6 +289,8 @@ impl ItemBody {
                     continue;
                 }
                 player.queue_snapshot();
+                // In a skipped night it can spoil before the tick is over.
+                record.discover(&player, world.content());
                 let Some(stack) = left else {
                     commands.entity(entity).despawn();
                     break;
@@ -261,6 +307,7 @@ pub(crate) struct ItemSimulation<'w, 's> {
     commands: Commands<'w, 's>,
     world: Movement<'w>,
     items: Query<'w, 's, MovingItem<'static>>,
+    filled: MessageReader<'w, 's, CellFilled>,
 }
 
 impl ItemSimulation<'_, '_> {
@@ -278,6 +325,7 @@ impl ItemSimulation<'_, '_> {
             *elapsed = Duration::ZERO;
             return;
         }
+        sim.make_room();
         *elapsed += time.delta();
         let due = *elapsed >= Self::MERGE_INTERVAL;
         if due {
@@ -316,6 +364,27 @@ impl ItemSimulation<'_, '_> {
         }
         if due {
             sim.merge(&mut active);
+        }
+    }
+
+    /// Push the items aside that a closing door or a new block has caught.
+    fn make_room(&mut self) {
+        for &CellFilled(cell) in self.filled.read() {
+            for (_, mut position, _, mut body) in &mut self.items {
+                if BlockPos(position.0.floor().as_ivec3())
+                    .0
+                    .chebyshev_distance(cell.0)
+                    > 1
+                {
+                    continue;
+                }
+                let next = ItemBody::squeezed(&self.world, position.0, cell);
+                if let Some(next) = next {
+                    tracing::debug!("pushed an item out of {cell:?}");
+                    position.0 = next;
+                    body.resting = None;
+                }
+            }
         }
     }
 

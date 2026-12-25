@@ -11,7 +11,7 @@ use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
-    Chunk, ChunkPos, Content, LocalIndex,
+    Chunk, ChunkPos, Content, Face, LocalIndex,
 };
 use voxelith_protocol::ColumnClimate;
 use voxelith_worldgen::ColumnEnvironment;
@@ -86,7 +86,8 @@ impl SeamRepair<'_> {
                 && !self.blocks.is_attached(block, support, None)
         } else {
             // A lower half also requires its matching upper, independent of its floor.
-            def.upper.is_some_and(|upper| upper != support.block)
+            def.half(Face::Up)
+                .is_some_and(|upper| upper != support.block)
                 || (def.hangs()
                     && !self.blocks.is_attached(
                         block,
@@ -108,7 +109,7 @@ impl SeamRepair<'_> {
             {
                 return false;
             }
-            chunk.harvested.remove(&local);
+            chunk.tended.remove(&local);
             chunk.set_edited(local, cell.vacated());
         }
         detached
@@ -279,11 +280,14 @@ impl ColumnLoader {
                     },
                 }
             }
+            for pos in ChunkPos::column_layers(column) {
+                terrain.clear_lone_halves(pos);
+            }
             // Use the final block, since an earlier settlement may have removed it.
             for pos in changed {
-                if let Some(block) = terrain.block(pos) {
+                if let Some(cell) = terrain.cell(pos) {
                     // New layers have no previous index entries.
-                    terrain.after_write(pos, BlockId::AIR, block);
+                    terrain.after_write(pos, BlockId::AIR.into(), cell);
                 }
             }
             false
@@ -425,7 +429,7 @@ mod tests {
         let cactus = registry.id("base:cactus").unwrap();
         let snow = registry.id("base:snow-layer-2").unwrap();
         let grass = registry.id("base:grass-double-lower").unwrap();
-        let tip = registry.def(grass).unwrap().upper.unwrap();
+        let tip = registry.def(grass).unwrap().half(Face::Up).unwrap();
         let mut top = Chunk::uniform(BlockId::AIR);
         for y in 0..3 {
             top.set_environment(LocalIndex::new(0, y, 0), cactus);

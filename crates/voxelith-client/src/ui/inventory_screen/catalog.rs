@@ -1,17 +1,11 @@
 //! Every block for the taking, beside the inventory of a creative player.
-use bevy::{
-    prelude::*,
-    ui::RelativeCursorPosition,
-    ui_widgets::{
-        ControlOrientation, Scrollbar, ScrollbarDragState, ScrollbarThumb,
-    },
-};
+use bevy::{prelude::*, ui::RelativeCursorPosition};
 use voxelith_core::GameMode;
 
 use super::InventoryScreen;
 use crate::{
     ClientContent, ClientInventory,
-    ui::{Slot, palette},
+    ui::{ScrollTrack, Slot},
 };
 
 #[derive(Component)]
@@ -21,29 +15,6 @@ impl Catalog {
     // Leave room for the crafting controls beside the catalog at 1280×720.
     const COLUMNS: u8 = 8;
     const HEIGHT: f32 = 392.;
-
-    /// Let the measured overflow control the bar, including when a hidden catalog collapses.
-    pub(super) fn sync_scrollbar(
-        catalog: Single<
-            '_,
-            '_,
-            &ComputedNode,
-            (With<Self>, Changed<ComputedNode>),
-        >,
-        mut bar: Single<'_, '_, &mut Visibility, With<Scrollbar>>,
-        mut thumb: Single<'_, '_, &mut ScrollbarDragState>,
-    ) {
-        let height = catalog.size().y;
-        if height > 0. && catalog.content_size().y > height {
-            bar.set_if_neq(Visibility::Inherited);
-        } else {
-            bar.set_if_neq(Visibility::Hidden);
-            // Closing the overlay can capture the pointer before Bevy sees the release.
-            if thumb.dragging {
-                thumb.dragging = false;
-            }
-        }
-    }
 
     /// Keep block slots in the UI tree only while the creative catalog is visible.
     pub(super) fn show(
@@ -101,23 +72,17 @@ impl Catalog {
             ))
             .id();
         // Center the track in the existing right padding to keep every slot in place.
-        panel.spawn((
-            Scrollbar::new(catalog, ControlOrientation::Vertical, 20.),
-            Visibility::Hidden,
+        ScrollTrack::spawn(
+            panel,
+            catalog,
             Node {
-                position_type: PositionType::Absolute,
                 top: px(22),
                 right: px(7),
                 width: px(8),
                 height: px(Self::HEIGHT),
                 ..default()
             },
-            BackgroundColor(palette::DARK),
-            children![(
-                ScrollbarThumb::default(),
-                BackgroundColor(palette::MUTED)
-            )],
-        ));
+        );
     }
 }
 
@@ -125,6 +90,7 @@ impl Catalog {
 mod tests {
     use super::*;
     use crate::tests::Harness;
+    use bevy::ui_widgets::{Scrollbar, ScrollbarDragState, ScrollbarThumb};
     use voxelith_core::{InventoryAction, SlotRef};
 
     /// Opening and closing each take one frame, including the icons on first display.

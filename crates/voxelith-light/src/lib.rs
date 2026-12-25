@@ -65,12 +65,58 @@ mod tests {
     use super::*;
     use glam::{IVec2, IVec3};
     use std::path::Path;
-    use voxelith_core::{BlockId, Content, LocalIndex};
+    use voxelith_core::{BlockId, BlockPos, Content, Face, Facing, LocalIndex};
 
     impl BlockSource for HashMap<ChunkPos, ChunkStorage> {
         /// Let the propagation engine read a complete column of real pack IDs.
         fn chunk(&self, pos: ChunkPos) -> Option<&ChunkStorage> {
             self.get(&pos)
+        }
+    }
+
+    /// A closed door keeps a dark room dark, and an open one lets the daylight in.
+    #[test]
+    fn only_open_doors_pass_light() {
+        let registry = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+            .unwrap()
+            .blocks;
+        let id = |code: &str| registry.id(&format!("base:{code}")).expect(code);
+        for facing in Facing::ALL {
+            for (lower, lit) in [("door", false), ("door-open", true)] {
+                let lower = registry.faced(id(lower), facing).unwrap();
+                let upper = registry.def(lower).unwrap().partner.unwrap().block;
+                let pos = ChunkPos(IVec3::Y);
+                let mut blocks: HashMap<_, _> =
+                    ChunkPos::column_layers(IVec2::ZERO)
+                        .map(|pos| (pos, ChunkStorage::Uniform(BlockId::AIR)))
+                        .collect();
+                let layer = blocks.get_mut(&pos).unwrap();
+                // A hollow cube of stone around one cell, with the door in one wall.
+                let room = IVec3::new(8, 8, 8);
+                for cell in 0..5 * 4 * 5 {
+                    let at = IVec3::new(cell % 5, cell / 25, cell / 5 % 5);
+                    let at = at + room - IVec3::new(2, 1, 2);
+                    layer.set(BlockPos(at).local(), id("granite"));
+                }
+                let normal = Face::from(facing).normal();
+                // The way in passes the doorway in the inner layer of the wall.
+                for (step, height, block) in [
+                    (0, 0, BlockId::AIR),
+                    (0, 1, BlockId::AIR),
+                    (1, 0, lower),
+                    (1, 1, upper),
+                    (2, 0, BlockId::AIR),
+                    (2, 1, BlockId::AIR),
+                ] {
+                    let at = room + normal * step + IVec3::Y * height;
+                    layer.set(BlockPos(at).local(), block);
+                }
+                let mut light = WorldLight::new(LightTables::from(&registry));
+                light.light_column(IVec2::ZERO, &blocks);
+                let inside = LocalIndex::new(8, 8, 8);
+                let sky = light.chunk(pos).unwrap().sky(inside);
+                assert_eq!(sky > 0, lit, "{facing:?} lit={lit}: {sky}");
+            }
         }
     }
 

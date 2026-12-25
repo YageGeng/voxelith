@@ -9,7 +9,7 @@
   "water": "holds",
   "replaceable": true,
   "support": "below",
-  "upper": "cattail-upper",
+  "partner": {"block": "cattail-upper", "at": "up"},
   "cut_into": "cattail-cut",
   "light_opacity": 0,
   "shape": {"plant": [2, 0, 2, 14, 16, 14]},

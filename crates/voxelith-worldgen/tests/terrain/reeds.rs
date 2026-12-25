@@ -87,7 +87,7 @@ impl Shores {
 #[test]
 fn lakeshores_pay_for_a_basket() {
     let (mut lakes, mut enough) = (0, 0);
-    for seed in 0..12 {
+    for seed in 0..16 {
         let mut shores = Shores::survey(seed);
         while let Some((size, plants)) = shores.next_lake() {
             // Ponds have hardly any shore.
@@ -102,4 +102,26 @@ fn lakeshores_pay_for_a_basket() {
     }
     assert!(lakes >= 10, "{lakes} lakes");
     assert!(enough * 10 >= lakes * 9, "{enough} of {lakes} lakes");
+}
+
+/// Tell how many lakes near a spawn have neither reeds nor cattails on their shores.
+#[test]
+#[ignore = "takes a minute"]
+fn count_the_lakes_without_reeds() {
+    let lakes: Vec<_> = Terrain::survey(100, |seed| {
+        let mut shores = Shores::survey(seed.into());
+        std::iter::from_fn(|| shores.next_lake())
+            .filter(|&(size, _)| size >= 1000)
+            .collect::<Vec<_>>()
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    let count = |most| lakes.iter().filter(|&&(_, it)| it <= most).count();
+    eprintln!(
+        "{} of {} lakes have no plants to cut, {} have ten at the most",
+        count(0),
+        lakes.len(),
+        count(10)
+    );
 }

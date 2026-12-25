@@ -19,7 +19,7 @@ use glam::{IVec2, IVec3};
 use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
 use voxelith_core::{
     BlockId, BlockRegistry, BlockSupport, CELL_COUNT, CHUNK_LAYERS, CHUNK_SIZE,
-    COLUMN_CELLS, CellState, ChunkCells, Content, LocalIndex, SEA_LEVEL,
+    COLUMN_CELLS, CellState, ChunkCells, Content, Face, LocalIndex, SEA_LEVEL,
     WORLD_HEIGHT, WaterUse, WorldBorder,
 };
 use voxelith_worldgen::{
@@ -141,7 +141,7 @@ impl Terrain {
                     ),
                     "unattached at {p}"
                 );
-                if let Some(upper) = def.upper {
+                if let Some(upper) = def.half(Face::Up) {
                     assert_eq!(at(top + 2), upper, "missing upper at {p}");
                 }
                 *count += 1;
@@ -382,15 +382,16 @@ fn vegetation_only_on_ground_blocks() {
         "base:soil-low-grass",
         "base:soil-medium-grass",
         "base:soil-high-grass",
-        // Cold forests have a floor of their own.
+        // Cold forests and high mountains have a floor of their own.
         "base:podzol",
+        "base:soil-tundra",
     ]
     .map(|code| survey.registry.id(code).unwrap());
     assert!(!survey.cells.is_empty());
     for (pos, &Rooted { below, id, .. }) in &survey.cells {
         let def = survey.registry.def(id).unwrap();
         let holds = |id| below.blocks().any(|block| block == id);
-        if let Some(lower) = def.lower {
+        if let Some(lower) = def.half(Face::Down) {
             assert!(holds(lower), "{pos}");
         } else if let Some(BlockSupport::BelowAny(beds)) = &def.support {
             assert!(beds.iter().any(|&id| holds(id)), "{} at {pos}", def.code);
@@ -412,11 +413,11 @@ fn two_block_plants_are_paired() {
     let mut count = 0;
     for (pos, &Rooted { below, id, above }) in &survey.cells {
         let def = survey.registry.def(id).unwrap();
-        if let Some(upper) = def.upper {
+        if let Some(upper) = def.half(Face::Up) {
             assert_eq!(above, upper, "{} at {pos}", def.code);
             count += 1;
         }
-        if let Some(lower) = def.lower {
+        if let Some(lower) = def.half(Face::Down) {
             assert_eq!(below.occupant(), lower, "{} at {pos}", def.code);
         }
     }
@@ -434,7 +435,7 @@ fn flowers_grow_in_patches() {
         // Exclude only the outer ring, keeping real neighbours across column edges.
         if !interior.contains(&p.x)
             || !interior.contains(&p.z)
-            || survey.registry.def(id).unwrap().lower.is_some()
+            || survey.registry.def(id).unwrap().half(Face::Down).is_some()
         {
             continue;
         }

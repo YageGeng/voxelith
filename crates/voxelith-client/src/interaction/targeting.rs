@@ -1,8 +1,8 @@
 //! Ray selection, wireframe geometry and the current interaction target.
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, BlockRegistry, CellState, Content, ItemStack,
-    KilnAction, KilnStep, Lighter, PitAction, RayHit, ShapeBox,
+    Aabb, BlockId, BlockPos, CellState, Climate, Content, ItemStack,
+    KilnAction, KilnStep, Lighter, PitAction, RayHit, Regrowth, ShapeBox,
 };
 use voxelith_protocol::{FirePit, PlayerPose};
 
@@ -10,7 +10,8 @@ use super::Pointer;
 use crate::{
     ClientContent,
     blanks::{Blanks, LiveBlank},
-    chunks::TerrainQuery,
+    chunks::{Tended, TerrainQuery},
+    climate::{ClientClimate, ClientClock},
     fires::{ClientFire, PitIndex},
     render::RenderOrigin,
 };
@@ -69,6 +70,12 @@ pub(crate) enum Aim {
     #[default]
     Other,
     Ripe(BlockPos),
+    /// A cutting, how it likes the place, and the days until that shows.
+    Cutting {
+        block: BlockId,
+        climate: Climate,
+        days: u32,
+    },
     Pit {
         pos: BlockPos,
         lit: bool,
@@ -83,6 +90,8 @@ pub(crate) enum Aim {
         replica: Option<FirePit>,
     },
     Chest(BlockPos),
+    /// Either half of something that opens and closes, or of a bed.
+    Fixture(BlockPos),
     /// A pot with whatever stands in it.
     Pot {
         pos: BlockPos,
@@ -94,22 +103,13 @@ pub(crate) enum Aim {
     },
 }
 
-/// Cache the negotiated harvest target, absent in packs without blueberries.
-#[derive(Resource)]
-pub(crate) struct RipeBush(Option<BlockId>);
-
-impl From<&Content> for RipeBush {
-    /// Resolve the block once per handshake, after applying the server's block order.
-    fn from(content: &Content) -> Self {
-        Self(content.blocks.id(BlockRegistry::RIPE_BUSH))
-    }
-}
-
 /// Resolve what the crosshair points at from terrain and replicated pits.
 #[derive(SystemParam)]
 pub(super) struct Targeting<'w, 's> {
     pub(super) content: Res<'w, ClientContent>,
-    ripe: Res<'w, RipeBush>,
+    clock: Res<'w, ClientClock>,
+    climate: Res<'w, ClientClimate>,
+    tended: Res<'w, Tended>,
     fire: Res<'w, ClientFire>,
     pub(super) aim: ResMut<'w, Aim>,
     index: Res<'w, PitIndex>,
@@ -141,12 +141,20 @@ impl Targeting<'_, '_> {
         let target = hit.and_then(|hit| {
             let pos = hit.pos;
             let id = terrain.target(pos)?;
-            if Some(id) == self.ripe.0 {
+            let def = self.content.0.blocks.def(id)?;
+            if def.berry.as_ref().is_some_and(|berry| berry.ripe == id) {
                 return Some(Aim::Ripe(pos));
             }
-            let def = self.content.0.blocks.def(id)?;
+            if let Some(growth) = def.regrows
+                && growth.is_cutting()
+            {
+                return self.cutting(pos, id, growth);
+            }
             if def.container.is_some() {
                 return Some(Aim::Chest(pos));
+            }
+            if def.toggles.is_some() || def.bed {
+                return Some(Aim::Fixture(pos));
             }
             if def.soil.is_some() {
                 let cell = terrain.cell(pos)?;
@@ -175,6 +183,26 @@ impl Targeting<'_, '_> {
             })
         });
         self.aim.set_if_neq(target.unwrap_or_default());
+    }
+
+    /// Foretell what becomes of a cutting by the rules of the server.
+    fn cutting(
+        &self,
+        pos: BlockPos,
+        block: BlockId,
+        growth: Regrowth,
+    ) -> Option<Aim> {
+        let (mean, rain) = self.climate.annual_at(pos)?;
+        let planted = self.tended.hour(pos)?;
+        let left = growth.due(pos, planted) - self.clock.now().total_hours;
+        // The server looks after plants once an hour, so the last day never ends early.
+        #[expect(clippy::cast_sign_loss, reason = "at least one day is left")]
+        let days = (left / 24.).ceil().max(1.) as u32;
+        Some(Aim::Cutting {
+            block,
+            climate: growth.climate(&self.content.0.blocks, mean, rain),
+            days,
+        })
     }
 
     /// Translate the latest replica into the same inputs used by the server.
@@ -322,6 +350,122 @@ mod tests {
             target.update(Some(RayHit { pos: stone, face }), &terrain);
             assert!(*target.aim == Aim::Other);
         }
+    }
+
+    /// The crosshair foretells a cutting from the replicated hour and the local climate.
+    #[test]
+    fn cuttings_foretell_their_end() {
+        use crate::tests::Harness;
+        use bevy::ecs::system::SystemState;
+        use voxelith_core::{CellState, Climate, Face};
+        use voxelith_protocol::{PlantTended, TerrainEvent};
+        let mut session = Harness::click_scene();
+        let content = session.0.world().resource::<ClientContent>().0.clone();
+        let block = content.blocks.id("base:strawberry-cutting").unwrap();
+        let growth = content.blocks.def(block).unwrap().regrows.unwrap();
+        let pos = BlockPos(IVec3::new(7, 7, 9));
+        let hit = RayHit {
+            pos,
+            face: Face::Up,
+        };
+        // The map counts in half degrees and in shares of 255.
+        for (half_degrees, rain, climate) in [
+            (20, 200, Climate::Suitable),
+            (-20, 200, Climate::TooCold),
+            (60, 200, Climate::TooHot),
+            (20, 40, Climate::TooDry),
+        ] {
+            let grid = Harness::climate_of(IVec2::ZERO, half_degrees, rain, 0);
+            let world = session.0.world_mut();
+            world.write_message(TerrainEvent::Climate(grid));
+            world.write_message(Harness::edit(pos, CellState::from(block)));
+            session.0.update();
+            for hour in [None, Some(12), Some(0)] {
+                let world = session.0.world_mut();
+                if let Some(hour) = hour {
+                    let news = PlantTended { pos, hour };
+                    world.write_message(TerrainEvent::Tended(news));
+                }
+                session.0.update();
+                let world = session.0.world_mut();
+                let now = world.resource::<ClientClock>().now().total_hours;
+                let mut state = SystemState::<(
+                    Targeting<'_, '_>,
+                    TerrainQuery<'_>,
+                )>::new(world);
+                let (mut target, terrain) = state.get_mut(world).unwrap();
+                target.update(Some(hit), &terrain);
+                let Some(hour) = target.tended.hour(pos) else {
+                    // Without its hour nobody can tell the day.
+                    assert!(*target.aim == Aim::Other);
+                    continue;
+                };
+                let left = (growth.due(pos, hour) - now) / 24.;
+                assert!((9. ..=14.).contains(&left), "{left}");
+                #[expect(clippy::cast_sign_loss, reason = "checked above")]
+                let days = left.ceil() as u32;
+                let expected = Aim::Cutting {
+                    block,
+                    climate,
+                    days,
+                };
+                assert!(*target.aim == expected, "{climate:?}");
+            }
+        }
+        // Snow around the cutting changes nothing, but its bush counts no days.
+        let snow = content.blocks.id("base:snow-layer-1").unwrap();
+        let bush = content.blocks.id("base:berry-bush-strawberry").unwrap();
+        let snowed = CellState {
+            block: snow,
+            inner: Some(content.blocks.id("base:grass-short").unwrap()),
+        };
+        let other = BlockPos(pos.0 + IVec3::X);
+        for (at, cell, kept) in [
+            (other, snowed, true),
+            (pos, CellState::from(block), true),
+            (pos, CellState::from(bush), false),
+        ] {
+            session.0.world_mut().write_message(Harness::edit(at, cell));
+            session.0.update();
+            let tended = session.0.world().resource::<Tended>();
+            assert_eq!(tended.hour(pos).is_some(), kept, "{cell:?}");
+            // A layer without any cutting takes up no room.
+            assert_eq!(tended.0.is_empty(), !kept, "{cell:?}");
+        }
+    }
+
+    /// Every ripe bush can be picked, whatever its berries are.
+    #[test]
+    fn all_ripe_bushes_can_be_picked() {
+        use crate::tests::Harness;
+        use bevy::ecs::system::SystemState;
+        use voxelith_core::{CellState, Face};
+        let mut session = Harness::click_scene();
+        let content = session.0.world().resource::<ClientContent>().0.clone();
+        let pos = BlockPos(IVec3::new(7, 7, 9));
+        let mut bushes = 0;
+        for (id, def) in content.blocks.iter() {
+            let Some(berry) = &def.berry else { continue };
+            bushes += 1;
+            let world = session.0.world_mut();
+            world.write_message(Harness::edit(pos, CellState::from(id)));
+            session.0.update();
+            let world = session.0.world_mut();
+            let mut state =
+                SystemState::<(Targeting<'_, '_>, TerrainQuery<'_>)>::new(
+                    world,
+                );
+            let (mut target, terrain) = state.get_mut(world).unwrap();
+            let face = Face::Up;
+            target.update(Some(RayHit { pos, face }), &terrain);
+            let expected = if berry.ripe == id {
+                Aim::Ripe(pos)
+            } else {
+                Aim::Other
+            };
+            assert!(*target.aim == expected, "{}", def.code);
+        }
+        assert_eq!(bushes, 8);
     }
 
     /// A face can be inside the ray limit while its centre is already too far.

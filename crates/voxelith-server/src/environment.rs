@@ -18,8 +18,8 @@ use voxelith_worldgen::{
 };
 
 use crate::{
-    ChunkMap, Interest, WorldClock, harvest::BlueberryBush,
-    loader::LoadedLayers, terrain::TerrainWriter,
+    ChunkMap, Interest, WorldClock, loader::LoadedLayers,
+    terrain::TerrainWriter,
 };
 
 /// The loader and hourly workers share regional history and resolved block IDs.
@@ -28,9 +28,8 @@ pub(crate) struct Simulation {
     // Food uses the same weather fields as seasonal replay.
     pub(crate) model: EnvironmentModel,
     // Fruit ripeness uses the same calendar as the snow and ice replay.
-    calendar: CalendarConfig,
-    pub bush: BlueberryBush,
-    // Stubs find the plants that they become in here.
+    pub(crate) calendar: CalendarConfig,
+    // Stubs, cuttings and bushes find what they become in here.
     pub(crate) content: Arc<Content>,
 }
 
@@ -44,6 +43,9 @@ pub(crate) struct CellChange {
     /// reload works out again. Its halves can lie in two layers with files of their own.
     #[builder(default)]
     grown: bool,
+    /// The hour from which a grown plant counts on, if it needs one.
+    #[builder(default)]
+    tended: Option<u32>,
 }
 
 /// Keep each layer's checked changes with the potentials that produced them.
@@ -147,14 +149,8 @@ impl Simulation {
             }
         }
         // Include roofed bushes at any height in the same checked batch.
-        let date = time.date(&self.calendar);
         for (chunk, changes) in layers.into_iter().zip(&mut changes) {
-            self.bush.collect_changes(
-                chunk,
-                column.y * CHUNK_SIZE,
-                date,
-                changes,
-            );
+            self.ripen(chunk, column.y * CHUNK_SIZE, time, changes);
         }
         self.regrow(column, layers, time, &mut changes);
         ColumnUpdate {
@@ -194,7 +190,10 @@ impl ColumnUpdate {
             // A same-block edit can remove an inner block while the job runs.
             if chunk.cell(change.index) == change.expected {
                 if change.grown {
-                    chunk.harvested.remove(&change.index);
+                    match change.tended {
+                        Some(hour) => chunk.tended.insert(change.index, hour),
+                        None => chunk.tended.remove(&change.index),
+                    };
                     chunk.set_edited(change.index, change.new);
                 } else {
                     chunk.set_environment(change.index, change.new);
@@ -240,7 +239,6 @@ impl Environment {
                         calendar,
                     )?)
                     .calendar(calendar)
-                    .bush(content.as_ref().try_into()?)
                     .content(Arc::clone(content))
                     .build(),
             ))
@@ -356,7 +354,7 @@ impl Environment {
                 Chunk::builder()
                     .cells(chunk.cells.clone())
                     .env_offsets(Arc::clone(&chunk.env_offsets))
-                    .harvested(chunk.harvested.clone())
+                    .tended(chunk.tended.clone())
                     .build()
             });
             let worker = Arc::clone(simulation);
@@ -420,7 +418,8 @@ mod tests {
     use super::*;
     use std::path::Path;
     use voxelith_core::WorldBorder;
-    use voxelith_core::{BlockId, BlockRegistry};
+    use voxelith_core::{BlockId, BlockRegistry, Climate};
+    use voxelith_protocol::ColumnClimate;
     use voxelith_worldgen::WorldGenConfig;
 
     /// Keep the worker and the editable column separate to control race ordering.
@@ -499,9 +498,9 @@ mod tests {
         }
     }
 
-    /// Only the harvested cell waits until the next calendar year's season.
+    /// Only the picked bush waits until the season of the next year.
     #[test]
-    fn harvested_bush_stays_unripe_until_next_year() {
+    fn picked_bush_stays_unripe_until_next_year() {
         let mut h = Harness::new();
         let green = h.content.blocks.id("base:berry-bush-blueberry").unwrap();
         let ripe = h
@@ -510,7 +509,8 @@ mod tests {
             .id("base:berry-bush-blueberry-ripe")
             .unwrap();
         let bush = LocalIndex(0);
-        h.layers[5].harvested.insert(bush, 1);
+        // Noon of the first day of July.
+        h.layers[5].tended.insert(bush, 6 * 9 * 24 + 12);
         h.layers[5].set_environment(bush, green);
         h.layers[5].set_environment(LocalIndex(1), green);
         for (month, expected) in [(7, green), (8, green), (19, ripe)] {
@@ -525,6 +525,234 @@ mod tests {
             assert_eq!(h.layers[5].get(bush), expected);
             assert_eq!(h.layers[5].get(LocalIndex(1)), ripe);
             assert!(!h.layers[5].dirty);
+        }
+    }
+
+    impl Harness {
+        /// Run one hourly job on a column and commit it.
+        fn pass(&mut self, column: IVec2, hour: u32) {
+            let time = GameTime {
+                total_hours: f64::from(hour),
+            };
+            let update = self.env.simulation.compute(
+                column,
+                self.layers.each_ref(),
+                time,
+            );
+            for (i, layer) in self.layers.iter_mut().enumerate() {
+                update.apply(i, layer);
+            }
+        }
+
+        /// Find a column where a cutting fares like this, between a pole and the equator.
+        fn column_for(&self, cutting: BlockId, climate: Climate) -> IVec2 {
+            let blocks = &self.content.blocks;
+            let growth = blocks.def(cutting).unwrap().regrows.unwrap();
+            let model = &self.env.simulation.model;
+            (-930..620)
+                .step_by(5)
+                .flat_map(|z| (0..20).map(move |x| IVec2::new(x * 40, z)))
+                .find(|&column| {
+                    let grid = (column, &model.climate(column)).into();
+                    let pos = ChunkPos::column_layers(column)
+                        .nth(5)
+                        .unwrap()
+                        .block(LocalIndex(0));
+                    let (mean, rain) = ColumnClimate::annual_at(&grid, pos);
+                    growth.climate(blocks, mean, rain) == climate
+                })
+                .expect("a place with this climate")
+        }
+    }
+
+    /// Every shipped berry ripens in the months of its file, half a year later in the south.
+    #[test]
+    fn berries_ripen_in_their_local_months() {
+        let mut h = Harness::new();
+        let content = Arc::clone(&h.content);
+        let berries: Vec<_> = content
+            .blocks
+            .iter()
+            .filter_map(|(id, def)| {
+                def.berry.as_ref().filter(|berry| berry.green == id)
+            })
+            .collect();
+        assert_eq!(berries.len(), 4);
+        let at = |i: usize| LocalIndex(i as u16);
+        for (z, shift) in [(0, 0), (800, 6)] {
+            for (i, berry) in berries.iter().enumerate() {
+                h.layers[5].set_environment(at(i), berry.green);
+            }
+            for month in 0..24 {
+                h.pass(IVec2::new(0, z), month * 9 * 24);
+                let local = (month + shift) % 12 + 1;
+                for (i, berry) in berries.iter().enumerate() {
+                    let ripe = h.layers[5].get(at(i)) == berry.ripe;
+                    let season = berry.months.contains(&local);
+                    assert_eq!(ripe, season, "{berry:?} {z} {month}");
+                }
+            }
+        }
+    }
+
+    /// The southern season of the acerola spans New Year and still bears only once.
+    #[test]
+    fn a_season_around_new_year_bears_once() {
+        let mut h = Harness::new();
+        let id = |code| h.content.blocks.id(code).unwrap();
+        let green = id("base:berry-bush-acerola");
+        let ripe = id("base:berry-bush-acerola-ripe");
+        let (picked, other) = (LocalIndex(0), LocalIndex(1));
+        h.layers[5].set_environment(picked, green);
+        h.layers[5].set_environment(other, green);
+        let month = |month: u32| (month - 1) * 9 * 24;
+        // November of the first year, in local May.
+        h.layers[5].tended.insert(picked, month(11) + 30);
+        for (now, expected) in [
+            (11, green),
+            (12, green),
+            (13, green),
+            (16, green),
+            (17, green),
+            (21, green),
+            // The next local April is October.
+            (22, ripe),
+        ] {
+            h.pass(IVec2::new(0, 800), month(now) + 40);
+            assert_eq!(h.layers[5].get(picked), expected, "month {now}");
+            let season = !(17..22).contains(&now);
+            let expected = if season { ripe } else { green };
+            assert_eq!(h.layers[5].get(other), expected, "month {now}");
+        }
+    }
+
+    /// A cutting always grows where the climate suits it, and always dies elsewhere.
+    #[test]
+    fn cuttings_follow_the_climate() {
+        let mut h = Harness::new();
+        let id = |code| h.content.blocks.id(code).unwrap();
+        let cutting = id("base:strawberry-cutting");
+        let bush = id("base:berry-bush-strawberry");
+        let dead = id("base:dead-bush");
+        // December, when no bush of the northern half bears fruit.
+        let planted = 11 * 9 * 24;
+        for (climate, expected) in [
+            (Climate::Suitable, bush),
+            (Climate::TooCold, dead),
+            (Climate::TooHot, dead),
+            (Climate::TooDry, dead),
+        ] {
+            let column = h.column_for(cutting, climate);
+            for i in 0..COLUMN_CELLS as u16 {
+                h.layers[5].set_environment(LocalIndex(i), cutting);
+                h.layers[5].tended.insert(LocalIndex(i), planted);
+            }
+            h.pass(column, planted + 10 * 24 - 1);
+            let grown = |h: &Harness| {
+                let cells = (0..COLUMN_CELLS as u16).map(LocalIndex);
+                cells.filter(|&i| h.layers[5].get(i) != cutting).count()
+            };
+            assert_eq!(grown(&h), 0, "{climate:?} at {column}");
+            // Neighbours take their turns.
+            h.pass(column, planted + 12 * 24);
+            assert!((1..COLUMN_CELLS).contains(&grown(&h)), "{climate:?}");
+            h.pass(column, planted + 14 * 24 + 1);
+            // The climate can change within the column, but never at its first cell.
+            // Snow can already lie on what has died.
+            let first = h.layers[5].cell(LocalIndex(0)).occupant();
+            assert_eq!(first, expected, "{column}");
+            assert_eq!(grown(&h), COLUMN_CELLS);
+            assert!(h.layers[5].tended.is_empty() && h.layers[5].dirty);
+            h.layers[5] = Chunk::uniform(BlockId::AIR);
+        }
+    }
+
+    /// A bush that grew up in the middle of a season waits for the next one, whether or not
+    /// anybody was there to see it.
+    #[test]
+    fn a_new_bush_bears_in_its_next_season() {
+        let mut h = Harness::new();
+        let id = |code| h.content.blocks.id(code).unwrap();
+        let cutting = id("base:strawberry-cutting");
+        let green = id("base:berry-bush-strawberry");
+        let ripe = id("base:berry-bush-strawberry-ripe");
+        let column = h.column_for(cutting, Climate::Suitable);
+        let z = column.y * CHUNK_SIZE;
+        let northern = voxelith_climate::Latitude::at(z).northern;
+        // The first day of a local month, which has nine days.
+        let month =
+            |local: u32| (local - 1 + if northern { 0 } else { 6 }) * 216;
+        let index = LocalIndex(0);
+        // Strawberries bear in May and June, and a cutting takes up to fourteen days.
+        for (planted, looks) in [
+            // Grown in May: nothing before the next May.
+            (
+                month(4),
+                [
+                    (month(5) + 150, green),
+                    (month(6) + 215, green),
+                    (month(9), green),
+                    (month(17), ripe),
+                ],
+            ),
+            // Grown in February: the first season is still to come.
+            (
+                month(1),
+                [
+                    (month(3), green),
+                    (month(5), ripe),
+                    (month(6), ripe),
+                    (month(7), green),
+                ],
+            ),
+        ] {
+            // The visitor comes every hour, now and then, or once at the very end.
+            for (last, (hour, expected)) in looks.into_iter().enumerate() {
+                for visits in [vec![], vec![0], (0..last).collect()] {
+                    h.layers[5].set_environment(index, cutting);
+                    h.layers[5].tended.insert(index, planted);
+                    for visit in visits.into_iter().filter(|&i| i < last) {
+                        h.pass(column, looks[visit].0);
+                        h.pass(column, looks[visit].0 + 1);
+                    }
+                    h.pass(column, hour);
+                    let block = h.layers[5].get(index);
+                    assert_eq!(block, expected, "{planted} at {hour}");
+                }
+            }
+        }
+    }
+
+    /// Snow lies beside a cutting and on the block above it, and it grows all the same.
+    #[test]
+    fn snow_does_not_stop_a_cutting() {
+        let mut h = Harness::new();
+        let id = |code| h.content.blocks.id(code).unwrap();
+        let cutting = id("base:lingonberry-cutting");
+        let bush = id("base:berry-bush-lingonberry");
+        let roof = id("base:granite");
+        let column = h.column_for(cutting, Climate::Suitable);
+        let planted = 11 * 9 * 24;
+        let [open, roofed, bare] = [0, 1, 2].map(LocalIndex);
+        for index in [open, roofed] {
+            h.layers[5].set_environment(index, cutting);
+            h.layers[5].tended.insert(index, planted);
+        }
+        let above = LocalIndex(roofed.0 + COLUMN_CELLS as u16);
+        h.layers[5].set_environment(above, roof);
+        let mut snowed = false;
+        for day in 1..10 {
+            h.pass(column, planted + day * 24);
+            let snow = &h.env.simulation.model.blocks;
+            snowed |= snow.is_snow_layer(h.layers[5].get(bare));
+            for index in [open, roofed] {
+                assert_eq!(h.layers[5].cell(index), cutting.into());
+            }
+        }
+        assert!(snowed, "no snow at {column}");
+        h.pass(column, planted + 14 * 24 + 1);
+        for index in [open, roofed] {
+            assert_eq!(h.layers[5].cell(index), bush.into());
         }
     }
 
@@ -637,6 +865,7 @@ mod tests {
             // Hourly commits now use the same resources as live edits.
             .add_message::<bevy_replicon::prelude::ToClients<TerrainEvent>>()
             .add_message::<crate::DropSpawn>()
+            .add_message::<crate::terrain::CellFilled>()
             .init_resource::<crate::terrain::LostContainers>()
             .insert_resource(chunks)
             .insert_resource(env)

@@ -37,7 +37,7 @@ struct SavedChunk<'a> {
     storage: SavedStorage<'a>,
     env_offsets: SavedCells<EnvOffset>,
     items: Vec<SavedItem<SavedStack>>,
-    harvested: SavedCells<u32>,
+    tended: SavedCells<u32>,
     fires: SavedCells<FireState<SavedStack>>,
     saved_time: f64,
     chests: SavedCells<[Option<SavedStack>; ChestSlots::LEN]>,
@@ -190,7 +190,7 @@ impl<'a> SavedInner<'a> {
 impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
-    pub const SAVE_FORMAT: u32 = 17;
+    pub const SAVE_FORMAT: u32 = 18;
 
     /// Freeze the chunk against the registries that issued its IDs.
     pub fn to_saved_bytes(&self, content: &Content) -> Vec<u8> {
@@ -223,9 +223,7 @@ impl Chunk {
                     .filter_map(|item| item.map_stack(|s| Some(stack(s))))
                     .collect(),
             )
-            .harvested(
-                self.harvested.iter().map(|(&i, &time)| (i, time)).collect(),
-            )
+            .tended(self.tended.iter().map(|(&i, &time)| (i, time)).collect())
             .fires(
                 self.fires
                     .iter()
@@ -295,7 +293,7 @@ impl Chunk {
             ));
         }
         chunk.env_offsets = Arc::new(offsets);
-        chunk.harvested = SavedChunk::unique("harvest", saved.harvested)?;
+        chunk.tended = SavedChunk::unique("harvest", saved.tended)?;
         // Never publish corrupt positions or timers to the physics loop.
         if saved.items.iter().any(|item| {
             !item.pos.is_finite()

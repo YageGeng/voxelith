@@ -9,6 +9,8 @@ mod boot;
 mod chunks;
 mod climate;
 mod fires;
+// Pages about every item and the guides of the packs.
+mod handbook;
 // Each hint keeps its text, occasion and lesson in one table.
 mod hints;
 mod hud;
@@ -27,6 +29,8 @@ mod render;
 mod session;
 mod settings;
 mod sky;
+// A sleeper sees nothing but the dark until the server reports the morning.
+mod sleep;
 // Share slot rendering between the persistent HUD and the inventory screen.
 mod ui;
 // Keep perspective and camera collision out of movement prediction.
@@ -149,9 +153,9 @@ impl Plugin for GameplayPlugin {
             player::PlayerPlugin,
             // Publish local motion as independent avatar inputs.
             avatar::AvatarPlugin,
-            (hud::HudPlugin, hints::HintPlugin),
+            (hud::HudPlugin, hints::HintPlugin, sleep::SleepPlugin),
             // Install inventory input in the same schedule as the HUD.
-            ui::InventoryPlugin,
+            (ui::InventoryPlugin, handbook::HandbookPlugin),
         ));
     }
 }

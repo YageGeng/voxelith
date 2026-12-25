@@ -4,8 +4,8 @@ use std::path::Path;
 use glam::FloatExt;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockDef, BlockModel, BlockPos, BlockShape, BlockTint, Face, RenderLayer,
-    ShapeBox, TextureRef,
+    BlockDef, BlockModel, BlockPos, BlockShape, BlockTint, Face, Facing,
+    RenderLayer, ShapeBox, TextureRef,
 };
 
 use crate::MeshModel;
@@ -98,6 +98,48 @@ pub struct MeshOverlay {
     pub tint: bool,
 }
 
+/// What one box of a shape shows.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MeshPart {
+    /// The tile and the frame count in place of those of the block.
+    pub tile: Option<(UvRect, u8)>,
+    /// How far the box was turned, which the artwork on its ends has to follow.
+    pub facing: Facing,
+}
+
+impl From<Option<(UvRect, u8)>> for MeshPart {
+    /// Keep the direction of the pack for a box with or without its own tile.
+    fn from(tile: Option<(UvRect, u8)>) -> Self {
+        Self {
+            tile,
+            facing: Facing::North,
+        }
+    }
+}
+
+impl MeshPart {
+    /// Count the quarter turns by which the corners of a tile move around a face.
+    pub(super) fn turns(self, face: Face) -> usize {
+        match face {
+            Face::Up => self.facing as usize,
+            // Seen from below, the same turn goes the other way round.
+            Face::Down => self.facing.inverse() as usize,
+            _ => 0,
+        }
+    }
+
+    /// Find the box that the artwork on a face was made for.
+    ///
+    /// On the sides, a turned box already shows the same part of its tile.
+    pub(super) fn drawn(self, face: Face, part: ShapeBox) -> ShapeBox {
+        if matches!(face, Face::Up | Face::Down) {
+            part.turned(self.facing.inverse())
+        } else {
+            part
+        }
+    }
+}
+
 /// One negotiated ID resolves both visibility and all six atlas tiles.
 ///
 /// Prefer [`MeshBlock::new`], which keeps `parts` in step with `shape`.
@@ -115,8 +157,8 @@ pub struct MeshBlock {
     pub uvs: [UvRect; 6],
     /// A zero count leaves the face at its static atlas coordinates.
     pub frames: [u8; 6],
-    /// Overrides follow the canonical shape order, including the implicit cube.
-    pub parts: Box<[Option<(UvRect, u8)>]>,
+    /// Follow the canonical shape order, including the implicit cube.
+    pub parts: Box<[MeshPart]>,
     // Keep the local colormap index independent of negotiated block IDs.
     #[builder(default)]
     pub tint: Option<BlockTint>,
@@ -129,6 +171,9 @@ pub struct MeshBlock {
     /// The `models` of a plant for pots gathered into bunches, one for one.
     #[builder(default)]
     pub bunches: Box<[MeshModel]>,
+    /// Whether the pack or the neighbours settle where the models point.
+    #[builder(default)]
+    pub fixed: bool,
     /// Links of a chain, which must keep their exact length.
     #[builder(default)]
     pub links: bool,
@@ -159,7 +204,13 @@ impl MeshBlock {
         };
         // Definitions without overrides still need one slot per box.
         let parts = (0..def.shape.boxes().len())
-            .map(|i| def.part_textures.get(i)?.as_ref().map(face))
+            .map(|i| MeshPart {
+                tile: def
+                    .part_textures
+                    .get(i)
+                    .and_then(|texture| texture.as_ref().map(face)),
+                facing: def.part_facings.get(i).copied().unwrap_or_default(),
+            })
             .collect();
         // Overlays and cards have holes, whatever layer shows the faces.
         let overlay = def.overlay.as_ref().map(|overlay| MeshOverlay {
@@ -194,6 +245,7 @@ impl MeshBlock {
             .models(cards(&def.models, false))
             .tips(cards(&def.tips, false))
             .bunches(cards(potted, true))
+            .fixed(!def.looks.is_empty())
             .links(def.hangs() || !def.tips.is_empty())
             .sways(def.sways)
             .soil(def.soil)
@@ -211,9 +263,9 @@ impl MeshBlock {
         self.layer == RenderLayer::Foliage && self.shape.is_full()
     }
 
-    /// Read a box override, so a table built by hand cannot crash a worker.
-    pub(super) fn part(&self, index: usize) -> Option<(UvRect, u8)> {
-        self.parts.get(index).copied().flatten()
+    /// Read the look of a box, so a table built by hand cannot crash a worker.
+    pub(super) fn part(&self, index: usize) -> MeshPart {
+        self.parts.get(index).copied().unwrap_or_default()
     }
 
     /// Decide whether this neighbour covers the shared boundary of a cell.

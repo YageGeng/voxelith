@@ -11,9 +11,9 @@ use bevy::{
     prelude::*,
     window::{CursorGrabMode, CursorOptions},
 };
-use voxelith_core::HeldSlot;
+use voxelith_core::{BlockId, HeldSlot};
 use voxelith_protocol::{
-    Craft, Interact, InventoryRequest, MiningTarget, PlaceBlock,
+    Craft, Interact, InventoryRequest, MiningTarget, PlaceBlock, Rise,
 };
 
 use crate::{
@@ -22,6 +22,7 @@ use crate::{
     input::{Action, Input},
     player::Motion,
     session::SessionResources,
+    sleep::Bed,
     ui::ChooseShape,
     view::Perspective,
 };
@@ -30,7 +31,7 @@ use blanks::Strokes;
 pub(crate) use held_use::{ActiveUse, UseProgress};
 pub(crate) use mining::Cracks;
 use mining::MiningProgress;
-pub(crate) use targeting::{Aim, RipeBush};
+pub(crate) use targeting::Aim;
 use targeting::{Outline, Targeting};
 
 pub(crate) struct InteractionPlugin;
@@ -41,8 +42,7 @@ pub(crate) struct InteractionState;
 impl Plugin for InteractionState {
     /// A new world must never inherit a target, and a client without a pointer has none.
     fn build(&self, app: &mut App) {
-        app.session_cleanup::<RipeBush>()
-            .session_resource::<Aim>()
+        app.session_resource::<Aim>()
             .session_resource::<MiningProgress>()
             .session_resource::<UseProgress>();
     }
@@ -69,6 +69,7 @@ impl Plugin for InteractionPlugin {
                 OnEnter(crate::MenuScreen::Pause),
                 Pointer::cancel.run_if(in_state(ClientState::Playing)),
             )
+            .add_systems(OnEnter(crate::MenuScreen::Handbook), Pointer::cancel)
             .add_systems(
                 Update,
                 (
@@ -101,6 +102,8 @@ struct Interaction<'w, 's> {
     strokes: Local<'s, Strokes>,
     crafts: MessageWriter<'w, Craft>,
     choices: MessageWriter<'w, ChooseShape>,
+    bed: Res<'w, Bed>,
+    rises: MessageWriter<'w, Rise>,
 }
 
 /// The primary window owns capture and consumes the initial click.
@@ -113,6 +116,17 @@ pub(crate) struct Pointer<'w, 's> {
 }
 
 impl Pointer<'_, '_> {
+    /// Find the block under the crosshair, whether or not anything can be done to it.
+    pub(crate) fn aimed(
+        motion: &Motion,
+        terrain: &TerrainQuery<'_>,
+    ) -> Option<BlockId> {
+        let look = motion.pose.look();
+        let boxes = |pos, out: &mut _| terrain.selection_boxes(pos, out);
+        let hit = Self::target(&motion.pose, look, boxes)?;
+        terrain.target(hit.pos)
+    }
+
     /// Notify the window backend only when a capture setting actually changes.
     pub(crate) fn set_capture(&mut self, locked: bool) {
         // Closing a panel in an unfocused window cannot recapture the mouse.
@@ -188,7 +202,17 @@ impl Pointer<'_, '_> {
         let blocked = *screen != crate::InventoryScreen::Closed
             || interaction.local.dead().is_some();
         let captured = !blocked && pointer.captured();
-        if blocked || *view == Perspective::Front {
+        let lying = interaction.bed.lying;
+        // Hands do nothing in the dark, except that another click gets up.
+        if lying
+            && captured
+            && [Action::Use, Action::UseItem]
+                .into_iter()
+                .any(|action| input.just_pressed(action))
+        {
+            interaction.rises.write(Rise);
+        }
+        if blocked || lying || *view == Perspective::Front {
             interaction.target.aim.set_if_neq(Aim::Other);
             interaction.hold(true);
             interaction.mine(None, &terrain);
@@ -297,6 +321,8 @@ mod tests {
                 // The second pot has a flower.
                 "flowerpot",
                 "flowerpot",
+                "door-east",
+                "hay-bed-head",
             ];
             let pit = [(3, 5), (4, 4), (4, 6)].map(|(y, z)| (17, y, z));
             let row = (3..).zip(row).map(|(x, code)| ((x, 4, 5), code));
@@ -469,6 +495,31 @@ mod tests {
             frame(&[(Left, Pressed)]),
             [MiningTarget(Some(BlockPos(IVec3::new(9, 4, 5))))]
         );
+    }
+
+    /// Whoever lies in bed can only get up: a click neither builds nor mines.
+    #[test]
+    fn a_click_in_bed_gets_up() {
+        use crate::tests::Harness;
+        use bevy::ecs::system::RunSystemOnce;
+        use voxelith_protocol::BedNotice;
+        for lying in [true, false] {
+            let Harness(mut app, _peer) = Harness::aiming_with("base:planks");
+            if lying {
+                app.world_mut().write_message(BedNotice::Lying);
+            }
+            app.update();
+            let world = app.world_mut();
+            world.run_system_once(Pointer::interact).unwrap();
+            assert_eq!(
+                [
+                    world.resource::<Messages<Rise>>().len(),
+                    world.resource::<Messages<PlaceBlock>>().len(),
+                    world.resource::<Messages<MiningTarget>>().len(),
+                ],
+                if lying { [1, 0, 0] } else { [0, 1, 1] }
+            );
+        }
     }
 
     /// Front view blocks both new clicks and sends exactly one stop per active channel.

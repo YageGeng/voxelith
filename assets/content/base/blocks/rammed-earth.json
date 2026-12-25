@@ -1,0 +1,8 @@
+{
+  "code": "rammed-earth",
+  "tool": "shovel",
+  "insulation": 0.4,
+  "hardness": 1.5,
+  "solid": true,
+  "textures": {"all": "block/rammed_earth"}
+}

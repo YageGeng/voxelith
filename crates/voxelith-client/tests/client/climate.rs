@@ -99,6 +99,13 @@ fn clock_sync_never_jumps_backward() {
     });
     app.update();
     assert!(now(&app) > last && now(&app) < 12.1);
+    // A night in bed is no error to smooth out: the sun must not race over the sky.
+    app.world_mut().write_message(TimeSync {
+        time: GameTime { total_hours: 30. },
+        paused: false,
+    });
+    app.update();
+    assert!((now(&app) - 30.).abs() < 0.001);
 }
 
 /// A paused sync must freeze both sky and HUD until resume.

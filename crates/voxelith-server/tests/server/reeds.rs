@@ -50,7 +50,7 @@ impl Harness {
         let upper = self.id("base:reed-upper");
         assert_eq!(self.halves(lower), [root, upper.into()], "{lower:?}");
         let layer = self.layer(lower);
-        assert!(!layer.harvested.contains_key(&lower.local()));
+        assert!(!layer.tended.contains_key(&lower.local()));
         assert!(layer.dirty);
     }
 
@@ -107,10 +107,7 @@ fn a_knife_cuts_reeds() {
                     );
                     let hour = h.hour();
                     let layer = h.layer(lower);
-                    assert_eq!(
-                        layer.harvested.get(&lower.local()),
-                        Some(&hour)
-                    );
+                    assert_eq!(layer.tended.get(&lower.local()), Some(&hour));
                 }
             }
         }
@@ -132,7 +129,7 @@ fn a_stub_can_be_dug_out() {
     assert!(h.reap(lower) > 0);
     assert_eq!(h.reap(lower), 0);
     assert_eq!(h.halves(lower), [BlockId::AIR.into(); 2]);
-    assert!(h.layer(lower).harvested.is_empty());
+    assert!(h.layer(lower).tended.is_empty());
 }
 
 /// Stubs grow back within two to three days, across layers and in the water.
@@ -191,7 +188,7 @@ fn stubs_grow_while_the_world_is_closed() {
     let h = h.restart();
     let stub = h.id("base:reed-cut");
     assert_eq!(h.halves(lower), [stub.into(), BlockId::AIR.into()]);
-    assert_eq!(h.layer(lower).harvested.get(&lower.local()), Some(&cut));
+    assert_eq!(h.layer(lower).tended.get(&lower.local()), Some(&cut));
     let mut h = h;
     // Write the departure before the hour changes on disk.
     h.clients.clear();
@@ -207,11 +204,43 @@ fn bushes_do_not_inherit_the_cut_of_a_reed() {
     let pos = h.plot();
     h.reed(pos, None);
     h.reap(pos);
-    assert!(h.layer(pos).harvested.contains_key(&pos.local()));
+    assert!(h.layer(pos).tended.contains_key(&pos.local()));
     let bush = h.id("base:berry-bush-blueberry");
     let slot = h.equip(0, bush);
     h.place(0, pos, slot);
     h.pump(3);
     assert_eq!(h.block(pos), bush);
-    assert_eq!(h.layer(pos).harvested.get(&pos.local()), None);
+    assert_eq!(h.layer(pos).tended.get(&pos.local()), None);
+}
+
+/// Digging out the stub of a cattail gives its root. Reeds have none.
+#[test]
+fn cattail_stubs_give_one_root() {
+    let mut h = Harness::playing(1);
+    let pos = h.plot();
+    let soil = h.id("base:soil-medium-grass");
+    h.stamp(BlockPos(pos.0 - IVec3::Y), soil);
+    for (stub, around, tool, root) in [
+        ("base:cattail-cut", None, None, true),
+        ("base:cattail-cut", None, Some("base:stone-shovel"), true),
+        ("base:cattail-cut", Some("base:water-fresh"), None, true),
+        ("base:reed-cut", None, None, false),
+    ] {
+        let cell = h.around(around, stub);
+        h.stamp(pos, cell);
+        h.clear_ground();
+        let tool = tool.map(|code| h.stack(code, 1));
+        h.player(0).inventory.hotbar[0] = tool;
+        let before = h.drops().len();
+        h.break_down(pos);
+        h.pump(1);
+        let left = around.map_or(BlockId::AIR, |water| h.id(water));
+        assert_eq!(h.cell(pos), left.into(), "{stub} {around:?}");
+        let expected: &[_] = if root {
+            &[("base:cattail-root", 1)]
+        } else {
+            &[]
+        };
+        assert_eq!(h.spilled()[before..], *expected, "{stub} {around:?}");
+    }
 }

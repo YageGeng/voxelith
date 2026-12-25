@@ -1,0 +1,262 @@
+//! Berry bushes: both forms name each other, and cuttings judge the climate by them.
+use serde_json::{Value, json};
+use voxelith_core::{BlockSupport, Climate, Content, Regrowth, ToolKind};
+
+use super::Fixtures;
+
+impl Fixtures {
+    /// Give the test pack two kinds of berries, and a cutting of the first one.
+    fn orchard() -> tempfile::TempDir {
+        let dir = Self::plants();
+        std::fs::write(dir.path().join("test/textures/fruit.png"), [])
+            .expect("write texture");
+        for kind in ["red", "blue"] {
+            let fruit = json!({"code": kind, "texture": "fruit"});
+            Self::write(&dir, &format!("items/{kind}"), fruit);
+            let green = json!({
+                "ripe": format!("{kind}-ripe"), "fruit": kind,
+                "count": [2, 4], "months": [5, 6],
+                "habitat": {"temperature": [4, 18], "min_rain": 0.35}
+            });
+            for (code, field, link) in [
+                (format!("{kind}-bush"), "berry", green),
+                (
+                    format!("{kind}-ripe"),
+                    "picked_into",
+                    json!(format!("{kind}-bush")),
+                ),
+            ] {
+                let mut bush = json!({
+                    "shape": {"plant": [1, 0, 1, 15, 14, 15]},
+                    "solid": false, "support": "below", "models": ["leaf"]
+                });
+                let entries = bush.as_object_mut().expect("an object");
+                entries.insert(field.into(), link);
+                Self::write_block(&dir, &code, bush);
+            }
+        }
+        let cutting = json!({
+            "shape": {"plant": [3, 0, 3, 13, 7, 13]}, "solid": false,
+            "support": {"below_tag": "soil"}, "models": ["leaf"],
+            "regrows": {
+                "into": "red-bush", "days": [10, 14], "withers_into": "plant"
+            }
+        });
+        Self::write_block(&dir, "red-cutting", cutting);
+        Self::change(&dir, "blocks/rock", "tags", json!(["soil"]));
+        dir
+    }
+
+    /// Set one entry of the berry of the red bush.
+    fn change_berry(dir: &tempfile::TempDir, field: &str, value: Value) {
+        let mut berry = json!({
+            "ripe": "red-ripe", "fruit": "red", "count": [2, 4],
+            "months": [5, 6],
+            "habitat": {"temperature": [4, 18], "min_rain": 0.35}
+        });
+        let entries = berry.as_object_mut().expect("an object");
+        entries.insert(field.into(), value);
+        Self::change(dir, "blocks/red-bush", "berry", berry);
+    }
+}
+
+/// Both forms share one berry, and a cutting stands on everything with the tag.
+#[test]
+fn bushes_name_each_other() {
+    let dir = Fixtures::orchard();
+    let blocks = Fixtures::load(dir.path()).expect("orchard");
+    let id = |code: &str| blocks.id(code).expect(code);
+    for kind in ["red", "blue"] {
+        let [green, ripe] =
+            ["bush", "ripe"].map(|form| id(&format!("test:{kind}-{form}")));
+        let berry = blocks.berry(green).expect("green bush");
+        assert_eq!((berry.green, berry.ripe), (green, ripe));
+        assert_eq!(Some(berry), blocks.berry(ripe));
+    }
+    let cutting = Fixtures::block(&blocks, "test:red-cutting");
+    let soil = BlockSupport::BelowAny(Box::new([id("test:andesite")]));
+    assert_eq!(cutting.support, Some(soil));
+}
+
+/// Bushes of two berries that point at each other are reported, whichever is wrong.
+#[test]
+fn crossed_bushes_rejected() {
+    // Both green bushes claim the same ripe one. The blue one comes first.
+    let dir = Fixtures::orchard();
+    Fixtures::change_berry(&dir, "ripe", json!("blue-ripe"));
+    Fixtures::rejected(
+        &dir,
+        "blocks/red-bush",
+        "berry.ripe",
+        &["another berry"],
+    );
+    // Both ripe bushes return to the other green one.
+    let dir = Fixtures::orchard();
+    Fixtures::change(&dir, "blocks/red-ripe", "picked_into", "blue-bush");
+    Fixtures::change(&dir, "blocks/blue-ripe", "picked_into", "red-bush");
+    let words = ["test:blue-bush"];
+    Fixtures::rejected(&dir, "blocks/blue-ripe", "picked_into", &words);
+    // A ripe bush without a way back, and one that nothing ripens into.
+    let dir = Fixtures::orchard();
+    Fixtures::change(&dir, "blocks/red-ripe", "picked_into", Value::Null);
+    let words = ["test:red-bush"];
+    Fixtures::rejected(&dir, "blocks/red-ripe", "picked_into", &words);
+    let dir = Fixtures::orchard();
+    Fixtures::change(&dir, "blocks/plant", "picked_into", "red-bush");
+    let words = ["does not ripen"];
+    Fixtures::rejected(&dir, "blocks/plant", "picked_into", &words);
+}
+
+/// Every field of a berry is checked, and so is the target of a cutting.
+#[test]
+fn malformed_berries_rejected() {
+    let habitat = |temperature: [f32; 2], rain: f32| json!({"temperature": temperature, "min_rain": rain});
+    for (field, value, key) in [
+        ("months", json!([6, 5]), "berry.months"),
+        ("months", json!([0, 5]), "berry.months"),
+        ("months", json!([5, 13]), "berry.months"),
+        ("count", json!([0, 2]), "berry.count"),
+        ("count", json!([4, 2]), "berry.count"),
+        ("fruit", json!("missing"), "berry.fruit"),
+        ("ripe", json!("missing"), "berry.ripe"),
+        ("habitat", habitat([18., 4.], 0.3), "berry.habitat"),
+        ("habitat", habitat([4., 18.], 1.5), "berry.habitat"),
+    ] {
+        let dir = Fixtures::orchard();
+        Fixtures::change_berry(&dir, field, value);
+        Fixtures::rejected(&dir, "blocks/red-bush", key, &[]);
+    }
+    for (into, dead, key) in [
+        ("red-ripe", "plant", "regrows.into"),
+        ("plant", "plant", "regrows.into"),
+        ("red-bush", "missing", "regrows.withers_into"),
+    ] {
+        let dir = Fixtures::orchard();
+        let growth =
+            json!({"into": into, "days": [10, 14], "withers_into": dead});
+        Fixtures::change(&dir, "blocks/red-cutting", "regrows", growth);
+        Fixtures::rejected(&dir, "blocks/red-cutting", key, &[]);
+    }
+    let dir = Fixtures::orchard();
+    let nothing = json!({"below_tag": "nothing"});
+    Fixtures::change(&dir, "blocks/red-cutting", "support", nothing);
+    let key = "support.below_tag";
+    Fixtures::rejected(&dir, "blocks/red-cutting", key, &[]);
+}
+
+/// The shipped berries have the numbers of the design.
+#[test]
+fn shipped_berries_follow_the_table() {
+    let content = Fixtures::bundled();
+    let blocks = &content.blocks;
+    for (name, satiety, months, temperature, rain) in [
+        ("strawberry", 80., 5..=6, [4., 18.], 0.35),
+        ("blueberry", 100., 7..=8, [-12., 20.], 0.3),
+        ("lingonberry", 90., 8..=10, [-8., 5.], 0.3),
+        ("acerola", 110., 4..=10, [17., 40.], 0.3),
+    ] {
+        let id = blocks.id(&format!("base:berry-bush-{name}")).expect(name);
+        let berry = blocks.berry(id).expect(name);
+        assert_eq!(berry.months, months, "{name}");
+        assert_eq!(berry.count, 2..=4, "{name}");
+        assert_eq!(berry.habitat.temperature, temperature, "{name}");
+        assert_eq!(berry.habitat.min_rain, rain, "{name}");
+        let fruit = content.items.def(berry.fruit).expect(name);
+        assert_eq!(fruit.code, format!("base:{name}"));
+        let food = fruit.food.expect("edible");
+        assert_eq!((food.satiety, food.fresh_hours), (satiety, 72.), "{name}");
+
+        // Either form gives two cuttings to a knife, and otherwise at most a stick.
+        let cutting = format!("base:{name}-cutting");
+        for bush in [berry.green, berry.ripe] {
+            let drops = &blocks.def(bush).expect(name).drops;
+            for tool in [None, Some(ToolKind::Axe), Some(ToolKind::Knife)] {
+                let paid: Vec<_> = drops
+                    .iter()
+                    .filter(|entry| entry.applies(tool))
+                    .map(|entry| {
+                        let item = content.items.def(entry.item).unwrap();
+                        (item.code.as_str(), entry.count.clone(), entry.chance)
+                    })
+                    .collect();
+                let expected = if tool == Some(ToolKind::Knife) {
+                    (cutting.as_str(), 2..=2, 1.)
+                } else {
+                    ("base:stick", 1..=1, 0.5)
+                };
+                assert_eq!(paid, [expected], "{name} {tool:?}");
+            }
+        }
+        let def = Fixtures::block(blocks, &cutting);
+        let growth = def.regrows.expect("cutting");
+        assert_eq!((growth.into, growth.days), (berry.green, [10., 14.]));
+        // Snow covers what a player can simply build over, which a cutting is not.
+        assert!(!def.buriable());
+    }
+}
+
+/// The climate alone decides about a cutting, including the bounds of the range.
+#[test]
+fn cuttings_judge_the_climate() {
+    let content = Fixtures::bundled();
+    let blocks = &content.blocks;
+    let growth = |code| Fixtures::block(blocks, code).regrows.expect(code);
+    let cutting = growth("base:strawberry-cutting");
+    let dead = blocks.id("base:dead-bush");
+    for (temperature, rain, climate) in [
+        (4., 0.35, Climate::Suitable),
+        (18., 1., Climate::Suitable),
+        (3.5, 1., Climate::TooCold),
+        (18.5, 0., Climate::TooHot),
+        (10., 0.34, Climate::TooDry),
+    ] {
+        assert_eq!(cutting.climate(blocks, temperature, rain), climate);
+        let outcome = cutting.outcome(climate);
+        let grows = climate == Climate::Suitable;
+        let expected = if grows { Some(cutting.into) } else { dead };
+        assert_eq!(Some(outcome), expected, "{climate:?}");
+    }
+    // A stub comes back wherever the plant stood before.
+    let stub = growth("base:reed-cut");
+    assert_eq!(stub.climate(blocks, -40., 0.), Climate::Suitable);
+    let Regrowth { into, .. } = stub;
+    assert_eq!(stub.outcome(Climate::TooDry), into);
+}
+
+/// A client renumbers the berries, and drops one that its server lacks a part of.
+#[test]
+fn berries_survive_negotiation() {
+    let content = Fixtures::bundled();
+    // The items of blocks come first, in the order of the blocks.
+    let mut item_codes = content.items.codes();
+    let prefix = content
+        .items
+        .iter()
+        .take_while(|(_, def)| def.block.is_some())
+        .count();
+    item_codes[..prefix].reverse();
+    let mut codes = content.blocks.codes();
+    codes[1..].reverse();
+    let negotiated = |blocks: &[String], items: &[String]| -> Content {
+        content.reordered(blocks, items).expect("known codes")
+    };
+    let green = "base:berry-bush-acerola";
+    let berry = |content: &Content| {
+        Fixtures::block(&content.blocks, green).berry.clone()
+    };
+    let full = negotiated(&codes, &item_codes);
+    let found = berry(&full).expect("acerola");
+    assert_eq!(full.blocks.id(green), Some(found.green));
+    let ripe = full.blocks.id("base:berry-bush-acerola-ripe");
+    assert_eq!(ripe, Some(found.ripe));
+    assert_eq!(full.items.id("base:acerola"), Some(found.fruit));
+    let cutting = Fixtures::block(&full.blocks, "base:acerola-cutting");
+    let growth = cutting.regrows.expect("cutting");
+    assert_eq!(growth.into, found.green);
+    assert_eq!(growth.withers_into, full.blocks.id("base:dead-bush"));
+
+    let ripe = "base:berry-bush-acerola-ripe";
+    codes.retain(|code| code != ripe);
+    item_codes.retain(|code| code != ripe);
+    assert_eq!(berry(&negotiated(&codes, &item_codes)), None);
+}

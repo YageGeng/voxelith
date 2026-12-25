@@ -1,0 +1,5 @@
+{
+  "shape": ["SPS", "SPS"],
+  "keys": {"P": {"tag": "planks"}, "S": "stick"},
+  "output": {"item": "fence-gate", "count": 1}
+}

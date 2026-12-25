@@ -38,19 +38,21 @@ pub struct WorldRules {
 
 impl WorldRules {
     pub const DEFAULT_NAME: &str = "New World";
-    // Only creation uses the menu limits. Existing saves use the climate codec's wider bounds.
+    // Creation and every later reading of the save share the limits of the menu.
     pub const MINUTES_PER_DAY: RangeInclusive<f64> = 10.0..=120.0;
     pub const DAYS_PER_MONTH: RangeInclusive<u32> = 3..=30;
 
-    /// Check builder inputs before creating a directory or writing the initial header.
+    /// Check the rules before anything trusts them, whether they are new or come from a file.
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.border < 0 {
             return Err("negative world border");
         }
-        if !Self::MINUTES_PER_DAY.contains(&self.calendar.minutes_per_day)
-            || !Self::DAYS_PER_MONTH.contains(&self.calendar.days_per_month)
-        {
-            return Err("invalid creation calendar");
+        // A day of any length could stop the clock, or turn it by years in a single step.
+        if !Self::MINUTES_PER_DAY.contains(&self.calendar.minutes_per_day) {
+            return Err("invalid calendar: a day takes 10 to 120 minutes");
+        }
+        if !Self::DAYS_PER_MONTH.contains(&self.calendar.days_per_month) {
+            return Err("invalid calendar: a month has 3 to 30 days");
         }
         Ok(())
     }

@@ -26,6 +26,9 @@ pub struct VitalsInput {
     pub sprinting: bool,
     #[builder(default)]
     pub eye_underwater: bool,
+    /// Nobody starves in bed, although the meter goes on falling.
+    #[builder(default)]
+    pub asleep: bool,
     /// Monotonic time in seconds at the end of this tick.
     pub now: f64,
 }
@@ -83,7 +86,8 @@ impl Vitals {
     const REGEN_PER_SECOND: f32 = 0.1;
     const SATIETY_PER_HEALTH: f32 = 30.;
     const SPRINT_DRAIN: f64 = 0.75;
-    const BASE_DRAIN: f64 = 0.5;
+    /// Satiety lost in a second by walking around, or in bed.
+    pub const BASE_DRAIN: f64 = 0.5;
     const STARVATION_INTERVAL: f64 = 5.;
     const DROWNING_INTERVAL: f64 = 1.;
     const STARVATION_DAMAGE: f32 = 0.5;
@@ -140,6 +144,9 @@ impl Vitals {
             dt,
             f64::from(heal) * f64::from(Self::SATIETY_PER_HEALTH),
         );
+        if input.asleep {
+            self.hunger.elapsed = 0.;
+        }
         if input.eye_underwater {
             self.breath.drain(
                 &mut self.air,

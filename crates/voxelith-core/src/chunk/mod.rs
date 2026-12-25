@@ -344,10 +344,10 @@ pub struct Chunk {
     /// Player removal offsets are server-side state, separate from wire storage.
     #[builder(default)]
     pub env_offsets: Arc<BTreeMap<LocalIndex, EnvOffset>>,
-    /// When each bush or stub was last harvested, kept off the wire. A bush counts
-    /// calendar years, a stub whole world hours.
+    /// The whole world hour in which a player last picked, cut or planted what stands
+    /// in a cell. It goes as soon as another plant or block takes the place.
     #[builder(default)]
-    pub harvested: BTreeMap<LocalIndex, u32>,
+    pub tended: BTreeMap<LocalIndex, u32>,
     /// Last save snapshot; live entities remain authoritative between saves.
     #[builder(default)]
     pub items: Vec<SavedItem>,

@@ -1,5 +1,6 @@
 //! Show what a player holds, aims at and needs to know during the game.
 mod label;
+mod wear;
 
 use bevy::{
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
@@ -17,9 +18,11 @@ use crate::{
     input::{Action, Input},
     interaction::Aim,
     player::Motion,
-    ui::{Displayed, Slot, VitalBar, palette},
+    sleep::Bed,
+    ui::{Displayed, Slot, UiFont, VitalBar, palette},
     view::Perspective,
 };
+use wear::WearNotice;
 
 pub struct HudPlugin;
 
@@ -44,6 +47,7 @@ impl Plugin for HudPlugin {
                         .after(DebugPanel::toggle)
                         .run_if(DebugPanel::visible),
                     SelectionPanel::update,
+                    WearNotice::update,
                     Crosshair::update,
                 )
                     .in_set(ClientSet::Present),
@@ -146,11 +150,39 @@ impl SelectionPanel {
     /// Duration in seconds that the block-name label stays visible.
     const VISIBLE_SECONDS: f32 = 2.0;
 
+    /// Lay out the label, which starts without any text.
+    fn bundle(font: &UiFont, count: u8) -> impl Bundle + use<> {
+        (
+            Self {
+                last: None,
+                timer: Timer::from_seconds(
+                    Self::VISIBLE_SECONDS,
+                    TimerMode::Once,
+                ),
+            },
+            Node {
+                padding: UiRect::axes(px(16), px(9)),
+                // Break long instructions before they reach a hint in the corner.
+                max_width: px(Slot::span(count) + 24.),
+                ..default()
+            },
+            BackgroundColor(palette::HUD.with_alpha(0.8)),
+            Visibility::Visible,
+            children![(
+                SelectionText,
+                Text::default(),
+                // The same label now displays Chinese pit details.
+                font.at(20.),
+                TextLayout::justify(Justify::Center)
+            )],
+        )
+    }
+
     /// Let what the crosshair is on override the slot label without extending its timeout.
     fn update(
         time: Res<'_, Time>,
         player: Res<'_, ClientInventory>,
-        aim: Res<'_, Aim>,
+        (aim, bed): (Res<'_, Aim>, Res<'_, Bed>),
         names: ItemNames<'_>,
         mut text: Single<'_, '_, &mut Text, With<SelectionText>>,
         panel: Single<'_, '_, (&mut Self, &mut Visibility)>,
@@ -167,13 +199,16 @@ impl SelectionPanel {
         } else if !panel.timer.is_finished() {
             panel.timer.tick(time.delta());
         }
-        let label = aim.label(&names, &player).or_else(|| {
-            let (slot, item) =
-                selected.filter(|_| !panel.timer.is_finished())?;
-            let def = names.content.0.items.def(item)?;
-            let name = names.locale.item(def);
-            Some(format!("[{}]  {name}", (slot + 1) % 10))
-        });
+        // Nothing under the crosshair is as urgent as the reason for a lost bed.
+        let notice = bed.notice().map(|key| names.locale.text(key).to_owned());
+        let label =
+            notice.or_else(|| aim.label(&names, &player)).or_else(|| {
+                let (slot, item) =
+                    selected.filter(|_| !panel.timer.is_finished())?;
+                let def = names.content.0.items.def(item)?;
+                let name = names.locale.item(def);
+                Some(format!("[{}]  {name}", (slot + 1) % 10))
+            });
         visibility.set_if_neq(if label.is_some() {
             Visibility::Visible
         } else {
@@ -194,7 +229,7 @@ impl Hud {
     /// Center the reticle independently of the sizes of both text panels.
     fn spawn(
         mut commands: Commands<'_, '_>,
-        font: Res<'_, crate::ui::UiFont>,
+        font: Res<'_, UiFont>,
         player: Res<'_, ClientInventory>,
     ) {
         // Bind each frame to its negotiated inventory index, including digit zero.
@@ -232,33 +267,21 @@ impl Hud {
                         )]
                     ),
                     (
-                        SelectionPanel {
-                            last: None,
-                            timer: Timer::from_seconds(
-                                SelectionPanel::VISIBLE_SECONDS,
-                                TimerMode::Once,
-                            ),
-                        },
                         Node {
                             position_type: PositionType::Absolute,
-                            // Keep the transient name above the oxygen track.
+                            // Keep the transient lines above the oxygen track.
                             bottom: px(VitalBar::BOTTOM
                                 + VitalBar::HEIGHT
                                 + 6.),
-                            padding: UiRect::axes(px(16), px(9)),
-                            // Break long instructions before they reach a hint in the corner.
-                            max_width: px(Slot::span(count) + 24.),
+                            flex_direction: FlexDirection::Column,
+                            align_items: AlignItems::Center,
+                            row_gap: px(4),
                             ..default()
                         },
-                        BackgroundColor(palette::HUD.with_alpha(0.8)),
-                        Visibility::Visible,
-                        children![(
-                            SelectionText,
-                            Text::default(),
-                            // The same label now displays Chinese pit details.
-                            font.at(20.),
-                            TextLayout::justify(Justify::Center)
-                        )]
+                        children![
+                            WearNotice::bundle(&font),
+                            SelectionPanel::bundle(&font, count),
+                        ]
                     ),
                 ],
             ))
@@ -500,6 +523,7 @@ mod tests {
             .insert_resource(crate::i18n::Lang::bundled())
             .init_resource::<Time>()
             .init_resource::<Aim>()
+            .init_resource::<Bed>()
             .init_resource::<crate::interaction::UseProgress>()
             .insert_resource(player)
             .insert_resource(ClientContent(content))

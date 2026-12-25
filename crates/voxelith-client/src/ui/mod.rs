@@ -12,18 +12,20 @@ pub(crate) use inventory_screen::{
     ChooseShape, InventoryPlugin, InventoryScreen,
 };
 
-use icons::ItemIcons;
+pub(crate) use icons::ItemIcons;
+use icons::LowMeter;
 
 use crate::session::SessionResources;
 use bevy::{
+    camera::visibility::VisibilitySystems,
     prelude::*,
     text::{FontCx, FontSource},
-    ui::RelativeCursorPosition,
+    ui::{RelativeCursorPosition, ui_layout_system},
 };
 use death_screen::DeathScreen;
 pub(crate) use vitals::VitalBar;
 use voxelith_core::{FoodDef, ItemId, ItemStack, SlotRef};
-pub(crate) use widgets::Style;
+pub(crate) use widgets::{Embedded, ScrollTrack, Style};
 
 use crate::{ClientContent, ClientInventory, ClientSet, ClientState};
 
@@ -92,7 +94,18 @@ impl Plugin for UiPlugin {
             )
             // Paint the prompt on its first frame and menus even outside a session.
             .add_systems(Update, Style::paint.after(DeathScreen::sync))
-            .add_systems(Update, Slot::refresh.in_set(ClientSet::Present));
+            .add_systems(
+                PostUpdate,
+                ScrollTrack::sync
+                    .after(ui_layout_system)
+                    .before(VisibilitySystems::VisibilityPropagate),
+            )
+            .add_systems(
+                Update,
+                (Slot::refresh, LowMeter::pulse)
+                    .chain()
+                    .in_set(ClientSet::Present),
+            );
     }
 }
 

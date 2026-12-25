@@ -1,6 +1,7 @@
 //! Authoritative survival and respawn transitions.
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
+use typed_builder::TypedBuilder;
 use voxelith_core::{
     DamageCause, FallTracker, GameMode, ShapeBox, Vitals, VitalsInput,
 };
@@ -15,25 +16,28 @@ use crate::{
     movement::Movement,
     playlog::{News, Note},
     session::Session,
+    sleep::{BedSearch, RespawnBed, Sleep},
 };
 
 /// Keep validated fall history private while exposing the core meters to gameplay.
-#[derive(Component)]
+#[derive(Component, TypedBuilder)]
+#[builder(builder_method(vis = ""), builder_type(vis = "pub(crate)"))]
 pub struct PlayerVitals {
     pub vitals: Vitals,
+    #[builder(default)]
     fall: FallTracker,
     // Applied hits await one feedback and death pass before player actions.
+    #[builder(default)]
     pending_hits: Vec<DamageCause>,
+    // What the body used up since the playlog last heard of it.
+    #[builder(default)]
+    burnt: f64,
 }
 
 impl From<Vitals> for PlayerVitals {
     /// Start admission and respawn without movement history or unreported hits.
     fn from(vitals: Vitals) -> Self {
-        Self {
-            vitals,
-            fall: FallTracker::default(),
-            pending_hits: Vec::new(),
-        }
+        Self::builder().vitals(vitals).build()
     }
 }
 
@@ -118,7 +122,7 @@ impl PlayerVitals {
         mut players: Query<
             '_,
             '_,
-            (&PlayerPose, &mut PlayerInventory, &mut Self),
+            (&PlayerPose, &mut PlayerInventory, &mut Self, &mut Sleep),
         >,
         mut effects: DamageEffects<'_>,
     ) {
@@ -132,7 +136,7 @@ impl PlayerVitals {
                             * elapsed.as_secs_f64().max(sampled)
                 },
             );
-            let Ok((pose, mut inventory, mut state)) =
+            let Ok((pose, mut inventory, mut state, mut sleep)) =
                 players.get_mut(session.player)
             else {
                 continue;
@@ -150,15 +154,12 @@ impl PlayerVitals {
                         .now(clock.elapsed.as_secs_f64())
                         .sprinting(sprinting)
                         .eye_underwater(underwater)
+                        .asleep(sleep.0.is_some())
                         .build(),
                 );
                 state.pending_hits.extend(hits);
-                effects.notes.write(Note {
-                    player: session.player,
-                    news: News::Satiety(
-                        f64::from(state.vitals.satiety) - f64::from(before),
-                    ),
-                });
+                state.burnt +=
+                    f64::from(before) - f64::from(state.vitals.satiety);
                 // Flames occupy the whole cell for damage, independent of collision geometry.
                 let blocks = fires.blocks;
                 if PlayerPose::bounds_at(pose.position).intersects(
@@ -180,6 +181,9 @@ impl PlayerVitals {
                 }
             }
             if !state.pending_hits.is_empty() {
+                if let Some(asleep) = &mut sleep.0 {
+                    asleep.disturbed = true;
+                }
                 effects.resolve(
                     client,
                     session.player,
@@ -191,12 +195,31 @@ impl PlayerVitals {
         }
     }
 
+    /// Tell the playlog once per tick what the body has used up, however long that tick was.
+    pub(crate) fn note(
+        mut players: Query<'_, '_, (Entity, &mut Self)>,
+        mut notes: MessageWriter<'_, Note>,
+    ) {
+        for (player, mut state) in &mut players {
+            if state.burnt != 0. {
+                let burnt = std::mem::take(&mut state.burnt);
+                let news = News::Satiety(-burnt);
+                notes.write(Note { player, news });
+            }
+        }
+    }
+
     /// Teleport after action processing so queued dead input cannot move the new body.
     pub(crate) fn respawn(
         save: Res<'_, WorldSave>,
         mut requests: MessageReader<'_, '_, FromClient<Respawn>>,
         mut sessions: Query<'_, '_, &mut Session>,
-        mut players: Query<'_, '_, (&mut PlayerPose, &mut Self)>,
+        mut players: Query<
+            '_,
+            '_,
+            (&mut PlayerPose, &mut Self, &mut RespawnBed),
+        >,
+        mut beds: BedSearch<'_>,
         mut corrections: MessageWriter<'_, ToClients<Correction>>,
     ) {
         for request in requests.read() {
@@ -206,7 +229,8 @@ impl PlayerVitals {
             let Ok(mut session) = sessions.get_mut(client) else {
                 continue;
             };
-            let Ok((mut pose, mut state)) = players.get_mut(session.player)
+            let Ok((mut pose, mut state, mut bed)) =
+                players.get_mut(session.player)
             else {
                 continue;
             };
@@ -215,7 +239,9 @@ impl PlayerVitals {
             }
             // Neither the old peak nor the old displacement budget crosses lives.
             session.last_move = None;
-            pose.position = save.spawn();
+            pose.position = beds
+                .place(request.client_id, &mut bed)
+                .unwrap_or_else(|| save.spawn());
             *state = Vitals::respawned().into();
             tracing::info!(
                 "player {} respawned at {:?}",

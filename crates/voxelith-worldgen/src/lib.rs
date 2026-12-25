@@ -454,6 +454,7 @@ mod tests {
         config.trees.species.clear();
         // The air above the ledge measures density before ground cover is added.
         config.vegetation.communities = Box::default();
+        config.layers.forage = None;
         config.landforms.truncate(1);
         let form = &mut config.landforms[0];
         // With every dead zone at one, n is exactly 0.5. The narrow peak lies

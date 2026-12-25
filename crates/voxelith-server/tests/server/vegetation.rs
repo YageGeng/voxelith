@@ -119,24 +119,45 @@ fn detaching_either_half_spills_its_drop() {
         fs::write(path, block.to_string()).unwrap();
     }
     let mut h = Harness::enter(save, 1);
-    // Creative mining suppresses the targeted half's own reward.
-    h.player(0).mode = GameMode::Creative;
     let lower = h.plot();
     let upper = BlockPos(lower.0 + IVec3::Y);
-    for (target, detached, item) in
-        [(lower, upper, "base:stone"), (upper, lower, "base:stick")]
-    {
+    for (mode, target, detached, items) in [
+        (
+            GameMode::Survival,
+            lower,
+            upper,
+            ["base:stick", "base:stone"],
+        ),
+        (
+            GameMode::Survival,
+            upper,
+            lower,
+            ["base:stone", "base:stick"],
+        ),
+        // Creative players get neither, whichever half they break.
+        (GameMode::Creative, lower, upper, [""; 2]),
+        (GameMode::Creative, upper, lower, [""; 2]),
+    ] {
+        h.player(0).mode = mode;
         h.double_grass(lower);
         let before = h.drops().len();
         h.send(0, MiningTarget(Some(target)));
         h.pump(2);
-        let drops = &h.drops()[before..];
-        assert_eq!(drops.len(), 1, "detached {detached:?}");
-        assert_eq!(drops[0].stack.item, h.item(item));
-        // The passive drop belongs to the partner's cell and must not scatter.
-        assert_eq!(drops[0].pos.floor().as_ivec3(), detached.0);
-        assert_eq!(drops[0].velocity, Vec3::Y);
+        assert_eq!(h.block(target), BlockId::AIR);
         assert_eq!(h.block(detached), BlockId::AIR);
+        let drops = &h.drops()[before..];
+        if mode == GameMode::Creative {
+            assert!(drops.is_empty(), "{target:?}");
+            continue;
+        }
+        let [own, passive] = drops else {
+            panic!("two drops expected at {target:?}: {drops:?}");
+        };
+        let found = [own, passive].map(|drop| drop.stack.item);
+        assert_eq!(found, items.map(|item| h.item(item)));
+        // The passive drop belongs to the partner's cell and must not scatter.
+        assert_eq!(passive.pos.floor().as_ivec3(), detached.0);
+        assert_eq!(passive.velocity, Vec3::Y);
     }
 }
 

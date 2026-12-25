@@ -7,8 +7,9 @@ use serde_json::{Map, Value};
 
 use super::{
     Action,
-    context::{Condition, Facts},
+    context::{Condition, Fact, Facts},
 };
+use crate::i18n::Locale;
 
 /// Anything that can trigger a binding. A wheel notch is a press without a release.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -135,6 +136,18 @@ impl Key {
             Self::Keyboard(KeyCode::AltRight) => KeyCode::AltLeft.into(),
             Self::Keyboard(KeyCode::SuperRight) => KeyCode::SuperLeft.into(),
             key => key,
+        }
+    }
+
+    /// Name the key as it is printed on a keyboard, or as players call the button.
+    fn label(self, locale: &Locale<'_>) -> String {
+        let name = Self::NAMES.iter().find(|(_, key)| *key == self);
+        let name = name.map_or("", |(name, _)| name);
+        let digits = |rest: &str| rest.bytes().all(|b| b.is_ascii_digit());
+        if name.len() == 1 || name.strip_prefix('f').is_some_and(digits) {
+            name.to_ascii_uppercase()
+        } else {
+            locale.text(&format!("key.{name}")).to_owned()
         }
     }
 
@@ -314,6 +327,38 @@ impl Keymap {
         Ok(problems)
     }
 
+    /// Name the key that triggers an action, preferring the one that works in the world.
+    pub(crate) fn label(&self, action: Action, locale: &Locale<'_>) -> String {
+        let places: [&[Fact]; 3] = [
+            &[Fact::World],
+            &[Fact::Inventory, Fact::Slot],
+            &[Fact::Menu, Fact::Handbook],
+        ];
+        let chord = places.into_iter().find_map(|place| {
+            let mut facts = Facts::default();
+            for &fact in place {
+                facts.set(fact, true);
+            }
+            // A later rule of the player can have taken the key away.
+            let mut chords = self.0.iter().map(|binding| binding.chord);
+            chords.find(|chord| {
+                self.resolve(chord.key, chord.modifiers, facts) == Some(action)
+            })
+        });
+        let Some(Chord { key, modifiers }) = chord else {
+            return locale.text("key.unbound").to_owned();
+        };
+        let mut label = String::new();
+        for (index, (_, code)) in Modifiers::KEYS.into_iter().enumerate() {
+            if modifiers.0 & (1 << index) != 0 {
+                label.push_str(&Key::from(code).label(locale));
+                label.push_str(" + ");
+            }
+        }
+        label.push_str(&key.label(locale));
+        label
+    }
+
     /// Find what a key does now.
     ///
     /// Extra modifiers are allowed, since sprinting must not disable walking. The rule that
@@ -412,10 +457,69 @@ mod tests {
             ("enter", &[Menu, Composing], None),
             ("f3", &[Menu], None),
             ("f11", &[Menu], Some(ToggleFullscreen)),
+            ("h", &[World], Some(OpenHandbook)),
+            ("h", &[Inventory, Chest, Slot, Carrying], Some(OpenHandbook)),
+            ("h", &[Menu], None),
+            ("h", &[Menu, Handbook], Some(OpenHandbook)),
+            ("e", &[Menu, Handbook], Some(Back)),
+            ("h", &[Menu, Handbook, Typing], None),
+            ("e", &[Menu, Handbook, Typing], None),
+            ("escape", &[Menu, Handbook, Typing], Some(Back)),
         ] {
             let found = keymap.action(keys, facts);
             assert_eq!(found, expected, "{keys} {facts:?}");
         }
+    }
+
+    /// The guides name the keys that work now, in the language of the game.
+    #[test]
+    fn labels_follow_the_bindings() {
+        use crate::{Settings, i18n::Lang};
+        use bevy::ecs::system::RunSystemOnce;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("keymap.json");
+        let mut world = World::new();
+        world.init_resource::<Lang>();
+        world.insert_resource(Settings::builder().language("zh_cn").build());
+        let mut label = |rules: &str, action: Action| {
+            fs::write(&path, rules).unwrap();
+            let keymap = Keymap::load(&path);
+            world
+                .run_system_once(move |locale: Locale<'_>| {
+                    keymap.label(action, &locale)
+                })
+                .unwrap()
+        };
+        let free = r#"{"context": "world || inventory || handbook",
+            "bindings": {"h": null}}"#;
+        let moved = r#"{"context": "world",
+            "bindings": {"ctrl-j": "open_handbook"}}"#;
+        for (rules, action, expected) in [
+            ("[]".to_owned(), Action::OpenHandbook, "H"),
+            ("[]".to_owned(), Action::Attack, "左键"),
+            (
+                format!("[{free}, {moved}]"),
+                Action::OpenHandbook,
+                "Ctrl + J",
+            ),
+            (format!("[{free}]"), Action::OpenHandbook, "未设置"),
+        ] {
+            assert_eq!(label(&rules, action), expected, "{rules}");
+        }
+        // Every key that a player can choose has a name of its own.
+        let names = world
+            .run_system_once(|locale: Locale<'_>| {
+                Key::NAMES
+                    .iter()
+                    .map(|(_, key)| key.label(&locale))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap();
+
+        assert!(
+            !names.iter().any(|name| name.starts_with("key.")),
+            "{names:?}"
+        );
     }
 
     /// Player rules replace, add and remove keys, and one mistake spares the others.
@@ -427,7 +531,7 @@ mod tests {
             &path,
             r#"[
                 {"context": "world", "bindings": {
-                    "q": null, "g": "drop", "hyper-x": "jump", "h": "fly_away"
+                    "q": null, "g": "drop", "hyper-x": "jump", "j": "fly_away"
                 }},
                 {"context": "world && flying", "bindings": {"w": "sprint"}},
                 {"context": "nowhere", "bindings": {"e": null}}
@@ -439,7 +543,7 @@ mod tests {
         assert_eq!(keymap.action("q", &world), None);
         assert_eq!(keymap.action("ctrl-q", &world), Some(Action::DropStack));
         assert_eq!(keymap.action("g", &world), Some(Action::Drop));
-        assert_eq!(keymap.action("h", &world), None);
+        assert_eq!(keymap.action("j", &world), None);
         assert_eq!(keymap.action("w", &world), Some(Action::MoveForward));
         assert_eq!(
             keymap.action("w", &[Fact::World, Fact::Flying]),

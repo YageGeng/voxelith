@@ -6,7 +6,7 @@
   "solid": false,
   "replaceable": true,
   "support": "below",
-  "upper": "flower-lupine-upper",
+  "partner": {"block": "flower-lupine-upper", "at": "up"},
   "light_opacity": 0,
   "shape": {"plant": [2, 0, 2, 14, 16, 14]},
   "models": ["lupine-1", "lupine-2"]

@@ -1,0 +1,16 @@
+{
+  "code": "camp",
+  "order": 20,
+  "icon": "storage-vessel",
+  "about": [
+    "stone-knife", "stone-axe", "stone-pickaxe", "stone-shovel", "door", "hay-bed",
+    "storage-vessel"
+  ],
+  "goals": [
+    {"code": "tools", "obtain": ["stone-knife", "stone-axe", "stone-pickaxe", "stone-shovel"]},
+    {"code": "door", "obtain": ["door"]},
+    {"code": "sleep", "feat": "sleep"},
+    {"code": "vessel", "obtain": ["storage-vessel"]},
+    {"code": "store", "feat": "preserve"}
+  ]
+}

@@ -1,8 +1,13 @@
-use std::{path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use crate::session::SessionResources;
 use bevy::{asset::RenderAssetUsages, image::ImageSampler, prelude::*};
 use bevy_replicon::prelude::{ClientState as ConnectionState, RepliconPlugins};
+use typed_builder::TypedBuilder;
 use voxelith_core::{Content, Translations};
 use voxelith_mesh::clouds::CloudDensity;
 use voxelith_protocol::{
@@ -18,6 +23,7 @@ use crate::{
     chunks::WorldBounds,
     climate::{ClientClimate, ClientClock},
     fires::{ClientFire, ParticleSheet},
+    handbook::Book,
     i18n::Lang,
     interaction::Cracks,
     items::ItemVisuals,
@@ -82,21 +88,25 @@ impl Environment {
 
 /// Keep the original pack and atlas across negotiations with different ID orders.
 /// Environment and Cracks retain their own shared GPU handles alongside this resource.
-#[derive(Resource)]
+#[derive(Resource, TypedBuilder)]
 pub struct ClientAssets {
     local: Content,
     // The UI resolves both sprite UVs and baked rectangles against each new ID table.
     pub(crate) atlas: AtlasLayout,
     pub(crate) icons: IconAtlas<Handle<Image>>,
     pub(crate) particles: ParticleSheet<Handle<Image>>,
+    /// The pictures of the guides with their sizes, by their files.
+    pub(crate) pictures: HashMap<PathBuf, (Handle<Image>, Vec2)>,
 }
 
 /// Both entry points validate the CPU images before a session can start.
+#[derive(TypedBuilder)]
 struct PreparedAssets {
     local: Content,
     terrain: PackedAtlas,
     icons: IconAtlas,
     particles: ParticleSheet,
+    pictures: Vec<(PathBuf, image::DynamicImage)>,
 }
 
 impl TryFrom<Content> for PreparedAssets {
@@ -107,12 +117,22 @@ impl TryFrom<Content> for PreparedAssets {
         let terrain = Atlas::from(&local).pack()?;
         let icons = IconAtlas::bake(&local, &terrain)?;
         let particles = ParticleSheet::try_from(&local.blocks)?;
-        Ok(Self {
-            local,
-            terrain,
-            icons,
-            particles,
-        })
+        let files = local.handbook.guides.iter();
+        let pictures = files
+            .filter_map(|guide| guide.image.as_ref())
+            .map(|path| {
+                let picture = image::open(path)
+                    .map_err(|err| format!("{}: {err}", path.display()))?;
+                Ok((path.clone(), picture))
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Self::builder()
+            .local(local)
+            .terrain(terrain)
+            .icons(icons)
+            .particles(particles)
+            .pictures(pictures)
+            .build())
     }
 }
 
@@ -122,12 +142,23 @@ impl PreparedAssets {
         let atlas = Terrain::install(app, self.terrain);
         let icons = self.icons.upload(app);
         let particles = self.particles.upload(app);
-        app.insert_resource(ClientAssets {
-            local: self.local,
-            atlas,
-            icons,
-            particles,
+        let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+        let pictures = self.pictures.into_iter().map(|(path, picture)| {
+            let size =
+                Vec2::new(picture.width() as f32, picture.height() as f32);
+            let usage = RenderAssetUsages::RENDER_WORLD;
+            let image = Image::from_dynamic(picture, true, usage);
+            (path, (images.add(image), size))
         });
+        let pictures = pictures.collect();
+        let assets = ClientAssets::builder()
+            .local(self.local)
+            .atlas(atlas)
+            .icons(icons)
+            .particles(particles)
+            .pictures(pictures)
+            .build();
+        app.insert_resource(assets);
     }
 }
 
@@ -183,6 +214,7 @@ impl Cli {
             Translations::load(&self.content).map_err(|e| e.to_string())?;
         app.insert_resource(Lang(lang));
         let local = Content::load(&self.content).map_err(|e| e.to_string())?;
+        Book::check(&local, &app.world().resource::<Lang>().0)?;
         // Fail on a malformed traveller before packing terrain or baking any icons.
         let skin = AvatarPart::load_skin(&self.content)?;
         let assets = PreparedAssets::try_from(local)?;
@@ -300,8 +332,6 @@ impl Handshake {
         });
         commands.insert_resource(motion);
         // Terrain and inventory share one negotiated registry, including colormaps.
-        // Cache the harvest ID only after negotiation has fixed the registry order.
-        commands.insert_resource(crate::interaction::RipeBush::from(&content));
         commands.insert_resource(ClientContent(content));
         Ok(())
     }
@@ -383,6 +413,48 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    /// A wrong value in a guide stops the game at startup. A pack without guides does not.
+    #[test]
+    fn wrong_values_in_a_guide_fail_boot() {
+        use clap::Parser;
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let pack = root.path().join("base");
+        for folder in ["blocks", "handbook", "lang", "textures"] {
+            fs::create_dir_all(pack.join(folder)).unwrap();
+        }
+        fs::write(pack.join("pack.json"), r#"{"id":"base"}"#).unwrap();
+        fs::write(
+            pack.join("blocks/rock.json"),
+            r#"{"code":"rock","solid":true,"textures":{"all":"rock"}}"#,
+        )
+        .unwrap();
+        fs::write(pack.join("textures/rock.png"), b"never decoded").unwrap();
+        let boot = || {
+            let mut cli = Cli::parse_from(["voxelith"]);
+            cli.content = root.path().to_owned();
+            let mut app = Harness::stores();
+            app.init_resource::<Lang>().add_plugins(BootPlugin(cli));
+            app.world().resource::<AssetError>().0.clone()
+        };
+        // The rock has no guide, and the start gets as far as the missing skin.
+        let error = boot();
+        assert!(error.contains("traveler.png"), "{error}");
+        fs::write(
+            pack.join("handbook/rocks.json"),
+            r#"{"code":"rocks","order":1,"icon":"rock","about":["rock"]}"#,
+        )
+        .unwrap();
+        fs::write(
+            pack.join("lang/en_us.json"),
+            r#"{"guide.base.rocks.title":"Rocks",
+                "guide.base.rocks.text":"It holds {rock.slots}."}"#,
+        )
+        .unwrap();
+        let error = boot();
+        assert!(error.contains("rock.slots"), "{error}");
     }
 
     /// A later save must retain the disk radius even after an overridden greeting.

@@ -1,4 +1,5 @@
 //! Choose the place where a world begins.
+mod camp;
 mod survey;
 
 use std::{collections::HashMap, time::Instant};
@@ -7,7 +8,16 @@ use glam::{DVec3, IVec2, IVec3};
 use voxelith_core::{SEA_LEVEL, WORLD_HEIGHT};
 
 use crate::Generator;
+use camp::Camp;
 use survey::{Provisions, Survey};
+
+/// The place where a world begins, and what the search has found around it.
+struct Spawn {
+    ground: IVec3,
+    provisions: Provisions,
+    /// The nearest camp with as much as this world lets anybody hope for.
+    camp: Option<(IVec2, Camp)>,
+}
 
 impl Generator {
     /// The distance between two candidates for the spawn.
@@ -20,35 +30,45 @@ impl Generator {
         *self.spawn.get_or_init(|| {
             let start = Instant::now();
             let mut survey = Survey::new(self);
-            let Some((ground, provisions)) = self.choose_spawn(&mut survey)
-            else {
+            let Some(spawn) = self.choose_spawn(&mut survey) else {
                 // Without land in reach, players start on the open water.
                 let y = self.surface_height(0, 0).max(SEA_LEVEL - 1);
                 tracing::warn!("found no land to begin on, using the origin");
                 return DVec3::new(0.5, f64::from(y + 1), 0.5);
             };
+            let Spawn {
+                ground,
+                provisions,
+                camp,
+            } = spawn;
             if provisions.met() < Provisions::ALL {
                 tracing::warn!(
                     "no place meets every need of the first day, {ground} has {provisions:?}"
                 );
             }
+            if camp.is_none_or(|(_, camp)| camp.met() < Camp::ENOUGH) {
+                tracing::warn!(
+                    "no spawn has a good camp nearby, {ground} has {camp:?}"
+                );
+            }
             tracing::info!(
-                "chose the spawn {ground} in {:.0?}",
+                "chose the spawn {ground} with the camp {camp:?} in {:.0?}",
                 start.elapsed()
             );
             ground.as_dvec3() + DVec3::new(0.5, 1.0, 0.5)
         })
     }
 
-    /// Take the nearest place with everything for the first day, or else with the most.
-    fn choose_spawn(
-        &self,
-        survey: &mut Survey<'_>,
-    ) -> Option<(IVec3, Provisions)> {
+    /// Take the nearest place with everything for the first day and a camp not far away,
+    /// or else with the most. The first day counts more than the camp.
+    fn choose_spawn(&self, survey: &mut Survey<'_>) -> Option<Spawn> {
         let border = self.rules().border.0;
         let rings = border.min(Self::SPAWN_RADIUS) / Self::SPAWN_STEP;
         let mut known = HashMap::new();
-        for goal in (0..=survey.limit.met()).rev() {
+        let goals = (0..=survey.limit.met()).rev().flat_map(|goal| {
+            (0..=survey.camp_goal).rev().map(move |camp| (goal, camp))
+        });
+        for (goal, camp_goal) in goals.collect::<Vec<_>>() {
             for ring in 0..=rings {
                 let sites: Vec<_> = Self::spawn_sites(ring).collect();
                 survey.scout(&sites);
@@ -61,14 +81,25 @@ impl Generator {
                     if y <= SEA_LEVEL || y + 2 >= WORLD_HEIGHT {
                         continue;
                     }
+                    if !survey.may_have_camp(p, camp_goal) {
+                        continue;
+                    }
                     let ground = IVec3::new(p.x, y, p.y);
                     let provisions = *known
                         .entry(p)
                         .or_insert_with(|| survey.provisions(ground));
-                    if let Some(provisions) = provisions
-                        && provisions.met() >= goal
-                    {
-                        return Some((ground, provisions));
+                    let Some(provisions) =
+                        provisions.filter(|it| it.met() >= goal)
+                    else {
+                        continue;
+                    };
+                    let camp = survey.nearest_camp(p, camp_goal);
+                    if camp.is_some() || camp_goal == 0 {
+                        return Some(Spawn {
+                            ground,
+                            provisions,
+                            camp,
+                        });
                     }
                 }
             }
@@ -225,8 +256,13 @@ mod tests {
         grove.pack.config.vegetation.communities = Box::default();
         let world = grove.world(3);
         let mut survey = Survey::new(&world);
-        let (ground, found) = world.choose_spawn(&mut survey).unwrap();
+        let spawn = world.choose_spawn(&mut survey).unwrap();
+        let (ground, found) = (spawn.ground, spawn.provisions);
         assert!(!found.water);
+        // Without water and reeds the search also settles for a poorer camp.
+        assert_eq!(survey.camp_goal, Camp::ENOUGH);
+        let (_, camp) = spawn.camp.unwrap();
+        assert_eq!(camp, Camp::CLAY | Camp::FOOD | Camp::TREES);
         for candidate in (0..2).flat_map(Generator::spawn_sites) {
             let ground = candidate.extend(0).xzy().with_y(grove.surface.y);
             let other = survey.provisions(ground);
@@ -249,7 +285,8 @@ mod tests {
                 let scatter = config.layers.scatter.as_mut();
                 scatter.unwrap().ground = Box::default();
             }),
-            ("no trees", 3, |config| config.trees.species.clear()),
+            // Berries grow without the shade of real trees.
+            ("no trees", 4, |config| config.trees.species.clear()),
             ("no soil", 3, |config| config.layers.layers.clear()),
             // The loader takes the grass for each of these lists that is empty.
             ("no ground for plants", 3, |config| {
@@ -264,13 +301,94 @@ mod tests {
             change(&mut config);
             let world = Generator::new(0, WorldBorder::DEFAULT_RADIUS, config);
             let mut survey = Survey::new(&world);
-            let (ground, found) = world.choose_spawn(&mut survey).unwrap();
+            // What a camp needs can be a long way off without soil or forage.
+            survey.camp_goal = 0;
+            let spawn = world.choose_spawn(&mut survey).unwrap();
+            let (ground, found) = (spawn.ground, spawn.provisions);
             assert_eq!(found, survey.limit, "{name}");
             assert_eq!(found.met(), needs, "{name}");
             // The search ends at the first place with all of it, not at its last ring.
             assert!(ground.xz().abs().max_element() < 512, "{name}: {ground}");
             let studied = survey.studied();
             assert!(studied < 1_000, "{name}: {studied} columns");
+        }
+    }
+
+    /// Only bushes that bear fruit in the first month feed somebody on the first day.
+    #[test]
+    fn berries_need_their_season_and_ground() {
+        let mut config = Bundled::load().config;
+        let has_berries = |config: &crate::WorldGenConfig| {
+            let border = WorldBorder::DEFAULT_RADIUS;
+            let world = Generator::new(0, border, config.clone());
+            world.rules().has_berries()
+        };
+        assert!(has_berries(&config));
+        let forage = config.layers.forage.as_mut().unwrap();
+        let ripe: Vec<_> =
+            forage.first_berries(0).map(|berry| berry.green).collect();
+        let all = forage.berries.clone();
+        // In May it is November south of the equator.
+        let south = voxelith_climate::Latitude::at(60_000);
+        assert!(!south.northern);
+        assert!(
+            forage
+                .first_berries(60_000)
+                .all(|berry| berry.months.contains(&11))
+        );
+        forage.berries = all
+            .iter()
+            .filter(|berry| !ripe.contains(&berry.green))
+            .cloned()
+            .collect();
+        assert!(!forage.berries.is_empty() && !has_berries(&config));
+        let forage = config.layers.forage.as_mut().unwrap();
+        forage.berries = all;
+        forage.ground = Box::default();
+        assert!(!has_berries(&config));
+    }
+
+    /// Measure how many worlds begin elsewhere because of the camp, and what that costs.
+    #[test]
+    #[ignore = "takes a minute"]
+    fn camps_move_some_spawns() {
+        let config = Bundled::load().config;
+        let mut times = [Vec::new(), Vec::new()];
+        let mut moved = Vec::new();
+        for seed in 0..100 {
+            let choices = [false, true].map(|camps| {
+                let border = WorldBorder::DEFAULT_RADIUS;
+                let world = Generator::new(seed, border, config.clone());
+                let start = Instant::now();
+                let mut survey = Survey::new(&world);
+                if !camps {
+                    survey.camp_goal = 0;
+                }
+                let spawn = world.choose_spawn(&mut survey).unwrap();
+                times[usize::from(camps)].push(start.elapsed());
+                spawn
+            });
+            let [before, after] = &choices;
+            if before.ground != after.ground {
+                moved.push(seed);
+            }
+            eprintln!(
+                "seed {seed}: {} -> {}, camp {:?} in {:.0?}",
+                before.ground,
+                after.ground,
+                after.camp,
+                times[1].last().unwrap()
+            );
+            assert_eq!(after.provisions.met(), Provisions::ALL, "{seed}");
+        }
+        eprintln!("{} worlds begin elsewhere: {moved:?}", moved.len());
+        for (name, times) in ["without", "with"].into_iter().zip(times) {
+            let total: std::time::Duration = times.iter().sum();
+            let longest = times.iter().max().unwrap();
+            eprintln!(
+                "{name} camps: average {:.2?}, longest {longest:.2?}",
+                total / times.len() as u32
+            );
         }
     }
 

@@ -62,6 +62,9 @@ impl ClientClock {
         self.time
     }
 
+    /// Hours by which only a night in bed can put the server ahead.
+    const SKIPPED: f64 = 1.;
+
     /// Smooth sync errors while using the same stall cap as the fixed simulation.
     fn update(
         mut clock: ResMut<'_, Self>,
@@ -86,9 +89,14 @@ impl ClientClock {
         }
         // Ease active corrections over roughly two seconds. A pause freezes immediately.
         // If far ahead, wait for the server to catch up instead of reversing the sun.
-        let weight = if clock.paused { 1. } else { (dt / 0.5).min(1.) };
-        let next = predicted.total_hours
-            + (clock.target.total_hours - predicted.total_hours) * weight;
+        let gap = clock.target.total_hours - predicted.total_hours;
+        // The sun must not race over the sky when somebody has slept through the night.
+        let weight = if clock.paused || gap > Self::SKIPPED {
+            1.
+        } else {
+            (dt / 0.5).min(1.)
+        };
+        let next = predicted.total_hours + gap * weight;
         clock.time.total_hours = previous.max(next);
     }
 }
@@ -286,6 +294,12 @@ impl ClientClimate {
         let grid = &self.columns.get(&pos.chunk().0.xz())?.grid;
         let (x, _, z) = pos.local().xyz();
         Some(grid.rainfall_at(x, z))
+    }
+
+    /// Read the annual means that decide where a plant can live.
+    pub fn annual_at(&self, pos: BlockPos) -> Option<(f32, f32)> {
+        let column = self.columns.get(&pos.chunk().0.xz())?;
+        Some(column.grid.annual_at(pos))
     }
 
     /// Describe a place for maps without a season, like those of water and its haze.

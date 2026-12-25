@@ -5,7 +5,9 @@ use bevy::{math::DVec3, prelude::*};
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 // The wire format needs only shared climate values, independent of terrain generation.
-use voxelith_climate::{ClimateGrid, WeatherInstant, WeatherSample};
+use voxelith_climate::{
+    ClimateClock, ClimateGrid, WeatherInstant, WeatherSample,
+};
 use voxelith_core::{
     Blank, BlockPos, COLUMN_CELLS, CellState, ChunkCells, ChunkPos, ItemStack,
     LocalIndex,
@@ -83,6 +85,15 @@ impl ColumnClimate {
         f32::from(self.temperature[index]) * Self::TEMPERATURE_STEP
     }
 
+    /// Read the annual mean temperature at the height of a block, and its rain.
+    ///
+    /// Both peers judge the climate of a plant by these values.
+    pub fn annual_at(&self, pos: BlockPos) -> (f32, f32) {
+        let (x, _, z) = pos.local().xyz();
+        let mean = ClimateClock::mean_at(self.temperature_at(x, z), pos.0.y);
+        (mean, self.rainfall_at(x, z))
+    }
+
     /// Decode normalized moisture at local horizontal coordinates.
     #[expect(
         clippy::indexing_slicing,
@@ -137,6 +148,8 @@ pub struct ChunkData {
     pub cells: ChunkCells,
     /// Blanks with a chosen shape. The others are whole.
     pub blanks: BTreeMap<LocalIndex, Blank>,
+    /// The world hours in which players planted the cuttings.
+    pub tended: BTreeMap<LocalIndex, u32>,
 }
 
 /// Drop all layers of a column, which also arrived together.
@@ -155,6 +168,14 @@ pub struct BlockChanged {
 pub struct BlankChanged {
     pub pos: BlockPos,
     pub blank: Blank,
+}
+
+/// Somebody planted a cutting, which counts from this hour until the cell changes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlantTended {
+    pub pos: BlockPos,
+    /// The whole world hour.
+    pub hour: u32,
 }
 
 /// Coalesce all environmental writes to a layer in one hourly update.
@@ -177,6 +198,7 @@ pub enum TerrainEvent {
     Batch(BlockBatch),
     Edit(BlockChanged),
     Blank(BlankChanged),
+    Tended(PlantTended),
 }
 
 /// Replicate whole fuel minutes and percent cooked, leaving precise timers on the server.

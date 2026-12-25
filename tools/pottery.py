@@ -1,5 +1,5 @@
 #!/usr/bin/env -S uv run python
-"""Generate pottery, clay terrain, pit-kiln, glowing ember and item textures for Voxelith.
+"""Generate pottery, pit-kiln, glowing ember and item textures for Voxelith.
 
 Run from the repository root with `PYTHONPATH=tools uv run python tools/pottery.py [out_dir]`.
 Every texture is seeded independently by its own logical name so edits stay isolated and
@@ -24,8 +24,6 @@ from texgen import (
     paint_wrap,
     periodic_field,
     shift,
-    stratified_points,
-    tinted,
 )
 
 RGB = tuple[int, int, int]
@@ -34,8 +32,6 @@ Grid = list[list[RGBA]]
 
 DEFAULT_OUTPUT = Path(__file__).resolve().parents[1] / "assets/content/base/textures"
 
-# Mean luminance for biome-tinted grass overlay pixels.
-TURF_OVERLAY_LUMINANCE = 205
 # Number of square 32x32 frames in animated ember and coal-bed strips (power of 2, 10 fps).
 EMBER_FRAMES = 16
 # Number of square 32x32 frames played across a flame particle's lifetime.
@@ -57,11 +53,6 @@ CLAY_FIRED_WARM: RGB = (204, 132, 74)
 CLAY_FIRED_SOOT: RGB = (92, 56, 38)
 SLIP_BAND_DARK: RGB = (86, 48, 30)
 SLIP_BAND_LIGHT: RGB = (214, 174, 118)
-
-# Clay soil deposit: smooth putty blue-grey loam distinct from teal water and crisp stone.
-CLAY_SOIL_BASE: RGB = (138, 146, 151)
-CLAY_SOIL_WARM_FLECK: RGB = (164, 154, 136)
-CLAY_SOIL_DARK_CLOD: RGB = (118, 125, 131)
 
 # Pit-kiln fuel palettes.
 STRAW_DARK: RGB = (132, 96, 40)
@@ -281,86 +272,6 @@ def flowerpot_top(rng: random.Random) -> Grid:
                 col = shift(blend_rgb(col, CLAY_FIRED_WARM, 0.3), 7)
             paint_pixel(rows, x, y, col)
     return rows
-
-
-def clay_soil(rng: random.Random) -> Grid:
-    """Paint seamless, rotation-invariant smooth grey-blue clay earth distinct from water and rock."""
-    broad = periodic_field(rng, ((8, 0.85), (4, 0.55), (2, 0.25)))
-    clods = periodic_field(rng, ((4, 0.9), (2, 0.45)))
-    rows = blank_canvas()
-    for y in range(SIZE):
-        for x in range(SIZE):
-            val = broad[y][x] * 0.68 + clods[y][x] * 0.32
-            if val > 0.24:
-                col = blend_rgb(CLAY_SOIL_BASE, (158, 166, 170), min(1.0, val - 0.15))
-            elif val < -0.24:
-                col = blend_rgb(
-                    CLAY_SOIL_BASE, CLAY_SOIL_DARK_CLOD, min(1.0, -val * 0.8)
-                )
-            else:
-                col = CLAY_SOIL_BASE
-            paint_pixel(rows, x, y, shift(col, round(val * 13.0) + rng.randint(-4, 4)))
-
-    # Soft wrap-around plastic clay lumps evoke dense diggable earth.
-    for cx, cy in stratified_points(rng, 4):
-        rx = rng.uniform(1.8, 3.0)
-        ry = rng.uniform(1.8, 3.0)
-        polarity = rng.choice((-1, 1))
-        for dy in range(-3, 4):
-            for dx in range(-3, 4):
-                d = math.hypot(dx / rx, dy / ry)
-                if d < 1.0:
-                    px = int(cx + dx) % SIZE
-                    py = int(cy + dy) % SIZE
-                    delta = round((1.0 - d) * 7.0 * polarity)
-                    paint_wrap(rows, px, py, shift(rows[py][px][:3], delta))
-
-    # Gentle warm silt flecks and soft dark clods (avoid harsh pinhole contrast).
-    for _ in range(26):
-        x, y = rng.randrange(SIZE), rng.randrange(SIZE)
-        paint_pixel(rows, x, y, shift(CLAY_SOIL_WARM_FLECK, rng.randint(-7, 7)))
-    for _ in range(18):
-        x, y = rng.randrange(SIZE), rng.randrange(SIZE)
-        paint_pixel(rows, x, y, shift(CLAY_SOIL_DARK_CLOD, rng.randint(-5, 5)))
-    return rows
-
-
-def clay_turf_overlay(rng: random.Random) -> Grid:
-    """Paint a bright greyscale sparse grass overlay (~36% cover, binary alpha, mean ~205)."""
-    # Blend medium and fine octaves to produce small organic grass tufts without tiling echoes.
-    clump_field = periodic_field(rng, ((8, 0.55), (4, 0.95), (2, 0.45)))
-    blade_field = periodic_field(rng, ((4, 0.55), (2, 0.85)))
-    scored = sorted(
-        clump_field[y][x] + 0.22 * blade_field[y][x]
-        for y in range(SIZE)
-        for x in range(SIZE)
-    )
-    target_cover = 0.36
-    threshold = scored[int((1.0 - target_cover) * len(scored))]
-
-    raw = blank_canvas()
-    for y in range(SIZE):
-        for x in range(SIZE):
-            score = clump_field[y][x] + 0.22 * blade_field[y][x]
-            if score >= threshold:
-                edge_lift = min(1.0, (score - threshold) * 3.0)
-                base_tone = round(146 + 58 * edge_lift + 18 * blade_field[y][x])
-                tone = max(92, min(245, base_tone + rng.randint(-12, 12)))
-                raw[y][x] = (tone, tone, tone, OPAQUE)
-
-    cleaned = blank_canvas()
-    for y in range(SIZE):
-        for x in range(SIZE):
-            if raw[y][x][3] == 0:
-                continue
-            neighbours = sum(
-                1
-                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))
-                if raw[(y + dy) % SIZE][(x + dx) % SIZE][3] > 0
-            )
-            if neighbours >= 1:
-                cleaned[y][x] = raw[y][x]
-    return tinted(cleaned, TURF_OVERLAY_LUMINANCE)
 
 
 def kiln_grass(rng: random.Random) -> Grid:
@@ -787,8 +698,6 @@ BLOCK_GENERATORS = {
     "storage_vessel_top": storage_vessel_top,
     "flowerpot_fired": flowerpot_fired,
     "flowerpot_top": flowerpot_top,
-    "clay_soil": clay_soil,
-    "clay_turf_overlay": clay_turf_overlay,
     "kiln_grass": kiln_grass,
     "kiln_grass_top": kiln_grass_top,
     "kiln_sticks": kiln_sticks,

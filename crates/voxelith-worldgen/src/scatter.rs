@@ -2,12 +2,13 @@
 use std::ops::RangeInclusive;
 
 use glam::IVec2;
-use voxelith_core::{BlockId, CHUNK_SIZE, LocalIndex};
+use voxelith_climate::{CalendarConfig, Latitude};
+use voxelith_core::{Berry, BlockId, CHUNK_SIZE, Climate, LocalIndex};
 
 use crate::{
     BlockLayers, ColumnRules, LayerBlock, WorldSeed,
     column::{ColumnCells, ColumnPass, Surface, SurfaceSite},
-    config::Shells,
+    config::{Forage, Shells},
 };
 
 impl Shells<BlockId> {
@@ -23,11 +24,31 @@ impl Surface {
     pub(crate) fn may_grow_boletes(&self) -> bool {
         self.forest >= ColumnPass::BOLETE_MIN_FOREST
     }
+
+    /// Berries need the climate that their bush names, and the edge of a forest.
+    pub(crate) fn may_grow(&self, berry: &Berry) -> bool {
+        ColumnPass::BERRY_FOREST.contains(&self.forest)
+            && berry.habitat.judge(self.temperature, self.rainfall)
+                == Climate::Suitable
+    }
+}
+
+impl Forage<BlockId> {
+    /// List the berries that are ripe at this latitude when a new world begins.
+    pub(crate) fn first_berries(&self, z: i32) -> impl Iterator<Item = &Berry> {
+        let calendar = CalendarConfig::default();
+        // Every calendar starts a world in the same month.
+        let date = calendar.new_world().date(&calendar);
+        let month = date.local_month(Latitude::at(z).northern);
+        self.berries
+            .iter()
+            .filter(move |berry| berry.months.contains(&month))
+    }
 }
 
 impl BlockLayers {
-    /// Check the soil of a bolete, which can also be the bare variant of a grassy one.
-    fn feeds_boletes(&self, ground: BlockId) -> bool {
+    /// Check the soil of forage, which can also be the bare variant of a grassy one.
+    fn feeds_forage(&self, ground: BlockId) -> bool {
         self.forage.as_ref().is_some_and(|forage| {
             forage.ground.contains(&ground)
                 || self
@@ -41,8 +62,20 @@ impl BlockLayers {
 impl ColumnRules {
     /// Tell whether this pack has a tree and some dry ground for boletes at all.
     pub(crate) fn has_boletes(&self) -> bool {
+        self.trees.may_grow()
+            && self.has_ground(|id| self.layers.feeds_forage(id))
+    }
+
+    /// Tell whether some berries are ripe near the origin on the first day.
+    pub(crate) fn has_berries(&self) -> bool {
+        let forage = self.layers.forage.as_ref();
+        forage.is_some_and(|forage| forage.first_berries(0).next().is_some())
+            && self.has_ground(|id| self.layers.feeds_forage(id))
+    }
+
+    /// Look for a block of this kind among everything that dry land can consist of.
+    pub(crate) fn has_ground(&self, feeds: impl Fn(BlockId) -> bool) -> bool {
         let layers = &self.layers;
-        let feeds = |id| layers.feeds_boletes(id);
         let soil = layers.layers.iter().any(|layer| match &layer.block {
             LayerBlock::Single(id) => feeds(*id),
             LayerBlock::ByFertility(choices) => {
@@ -55,21 +88,19 @@ impl ColumnRules {
             .into_iter()
             .chain(rocks)
             .chain(self.deposits.iter().map(|(deposit, _)| deposit.top));
-        self.trees.may_grow() && (soil || others.any(feeds))
+        soil || others.any(feeds)
     }
 }
 
 impl ColumnPass<'_> {
     /// Each world-aligned square contributes at most one loose block.
     const SCATTER_SPACING: i32 = 6;
-    /// Distance between blueberry candidates in world blocks.
-    const BLUEBERRY_SPACING: i32 = 8;
-    /// Probability of a bush at an eligible site.
-    const BLUEBERRY_CHANCE: f64 = 0.15;
-    /// Include cold taiga edges while keeping the temperate upper limit.
-    const BLUEBERRY_TEMPERATURE: RangeInclusive<f32> = -12.0..=20.0;
-    /// Forest edges suitable for blueberries.
-    const BLUEBERRY_FOREST: RangeInclusive<f32> = 0.2..=0.6;
+    /// Distance between the candidates for berry bushes in world blocks.
+    const BERRY_SPACING: i32 = 8;
+    /// Probability of a bush of one kind at a site that suits it.
+    const BERRY_CHANCE: f64 = 0.15;
+    /// All berries grow along the edges of forests.
+    const BERRY_FOREST: RangeInclusive<f32> = 0.2..=0.6;
     /// Distance between bolete candidates in world blocks.
     const BOLETE_SPACING: i32 = 6;
     /// Probability of a bolete at an eligible site.
@@ -152,21 +183,29 @@ impl ColumnPass<'_> {
         };
         // Bushes and mushrooms grow only on dry land. Both grids use the
         // configured substrates, including taiga podzol.
+        // Disjoint intervals of one draw keep the kinds from displacing each other.
+        let kinds = forage.berries.len() as f64;
+        let chance = Self::BERRY_CHANCE.min(1. / kinds);
         for (_, site, roll) in self.scatter_sites(
             surfaces,
-            Self::BLUEBERRY_SPACING,
-            WorldSeed::BLUEBERRY_JITTER,
-            WorldSeed::BLUEBERRY_DRAW,
+            Self::BERRY_SPACING,
+            WorldSeed::BERRY_JITTER,
+            WorldSeed::BERRY_DRAW,
         ) {
-            if roll >= Self::BLUEBERRY_CHANCE || !site.vacant(cells) {
+            #[expect(
+                clippy::cast_sign_loss,
+                reason = "a roll is never negative"
+            )]
+            let kind = (roll / chance) as usize;
+            let Some(berry) = forage.berries.get(kind) else {
                 continue;
-            }
-            if Self::BLUEBERRY_TEMPERATURE.contains(&site.surface.temperature)
-                && Self::BLUEBERRY_FOREST.contains(&site.surface.forest)
+            };
+            if site.surface.may_grow(berry)
+                && site.vacant(cells)
                 && forage.ground.contains(&cells.at(site.ground))
             {
                 // Scatter always occupies the first cell above its original support.
-                site.place_above(cells, 1, forage.blueberry);
+                site.place_above(cells, 1, berry.green);
             }
         }
         for (_, site, roll) in self.scatter_sites(
@@ -181,7 +220,7 @@ impl ColumnPass<'_> {
             {
                 continue;
             }
-            if !rules.layers.feeds_boletes(cells.at(site.ground)) {
+            if !rules.layers.feeds_forage(cells.at(site.ground)) {
                 continue;
             }
             // Look for leaves directly above the mushroom, including overhanging trees.
@@ -420,7 +459,8 @@ mod tests {
         grove.pack.config.vegetation.communities = Box::default();
         // Keep only IDs across the temporary removal of the configured ground list.
         let forage = grove.pack.config.layers.forage.as_ref().unwrap();
-        let (blueberry, bolete) = (forage.blueberry, forage.bolete);
+        let (berries, bolete) = (forage.berries.clone(), forage.bolete);
+        assert_eq!(berries.len(), 4);
         // The ground is the last row of a chunk. Both plants and the entire
         // canopy check belong to the next chunk, even if it began as sky.
         let y = SEA_LEVEL + CHUNK_SIZE - 1;
@@ -456,7 +496,16 @@ mod tests {
             grove.pack.config.layers.forage = Some(forage);
 
             let grass = &grove.pack.config.layers.grass;
-            let mut bushes = false;
+            let mut bushes = HashSet::new();
+            let suited: HashSet<_> = berries
+                .iter()
+                .filter(|berry| {
+                    let [coldest, warmest] = berry.habitat.temperature;
+                    (coldest..=warmest).contains(&temperature)
+                        && (0.2..=0.6).contains(&forest)
+                })
+                .map(|berry| berry.green)
+                .collect();
             let mut boletes = false;
             for column in
                 [IVec2::NEG_ONE, IVec2::NEG_X, IVec2::NEG_Y, IVec2::ZERO]
@@ -480,13 +529,9 @@ mod tests {
                     );
                     let forage_ground = grass.values().any(|&g| g == ground)
                         || ground == podzol;
-                    if id == blueberry {
-                        assert!(
-                            forage_ground
-                                && (-12.0..=20.0).contains(&temperature)
-                        );
-                        assert!((0.2..=0.6).contains(&forest));
-                        bushes = true;
+                    if suited.contains(&id) {
+                        assert!(forage_ground);
+                        bushes.insert(id);
                     } else {
                         assert_eq!(id, bolete);
                         assert!(
@@ -499,11 +544,7 @@ mod tests {
                     }
                 }
             }
-            assert_eq!(
-                bushes,
-                (-12.0..=20.0).contains(&temperature)
-                    && (0.2..=0.6).contains(&forest)
-            );
+            assert_eq!(bushes, suited, "{temperature} {forest}");
             if forest >= 1. && temperature > 0. {
                 assert!(boletes);
             }
@@ -519,7 +560,7 @@ mod tests {
         let forage = layers.forage.as_ref().unwrap();
         let (&soil, &grass) = layers.grass.iter().next().unwrap();
         let leaf = grove.pack.config.trees.species[0].leaves;
-        let world = grove.world(1);
+        let world = grove.world(2);
         let pass = ColumnPass::new(&world, IVec2::ZERO);
         grove.surface.y = 0;
         grove.surface.forest = 0.5;
@@ -541,12 +582,13 @@ mod tests {
             rows[1].fill(occupied);
             rows[1 + distance].fill(leaf);
             // Test the cold threshold independently of the topsoil selector.
-            grove.surface.temperature =
-                if ground == podzol { -12. } else { 6. };
+            grove.surface.temperature = if ground == podzol { -8. } else { 6. };
             let mut cells = ColumnCells::from(cells);
             pass.scatter(&[grove.surface; COLUMN_CELLS], &mut cells);
             let targets = &cells.blocks()[COLUMN_CELLS..2 * COLUMN_CELLS];
-            assert_eq!(targets.contains(&forage.blueberry), bush);
+            let bushes = forage.berries.iter().map(|berry| berry.green);
+            let grown = bushes.filter(|green| targets.contains(green)).count();
+            assert_eq!(grown > 0, bush);
             assert_eq!(targets.contains(&forage.bolete), mushroom);
             if occupied != BlockId::AIR {
                 assert!(targets.iter().all(|&id| id == occupied));

@@ -1,6 +1,5 @@
 //! Append the rows of one player to a file that any spreadsheet opens.
 use std::{
-    collections::HashSet,
     fmt, fs,
     io::{self, BufRead as _, Write as _},
     path::PathBuf,
@@ -75,35 +74,6 @@ impl fmt::Display for Stamp {
     }
 }
 
-/// What a later session wants to know from a finished row.
-struct Row<'a> {
-    online: f64,
-    event: &'a str,
-    detail: &'a str,
-}
-
-impl<'a> Row<'a> {
-    /// Read one line. The header and a row that a crash cut short are neither.
-    fn parse(line: &'a str) -> Option<Self> {
-        let mut quoted = false;
-        let cells: Vec<_> = line
-            .split(|c| {
-                quoted ^= c == '"';
-                c == ',' && !quoted
-            })
-            .collect();
-        let [_, online, _, event, detail, _, _, _, _] = cells[..] else {
-            return None;
-        };
-        let online = online.parse().ok()?;
-        Some(Self {
-            online,
-            event,
-            detail,
-        })
-    }
-}
-
 /// The file of one player, with the rows that are not written yet.
 #[derive(TypedBuilder)]
 pub(super) struct Sheet {
@@ -113,16 +83,13 @@ pub(super) struct Sheet {
     /// Seconds of play over all sessions.
     #[builder(default)]
     pub online: f64,
-    /// Everything that already has its row.
-    #[builder(default)]
-    firsts: HashSet<String>,
 }
 
 impl Sheet {
     const HEADER: &str =
         "time,online_seconds,game_date,event,detail,x,y,z,value\n";
 
-    /// Continue a file. Only its own rows tell what has happened before.
+    /// Continue a file. Only its own rows tell how long the player has been online.
     pub(super) fn open(path: PathBuf) -> Self {
         let mut sheet = Self::builder().path(path).build();
         let start = sheet.recall().unwrap_or_else(|err| {
@@ -133,6 +100,21 @@ impl Sheet {
         });
         sheet.rows.extend(start.bytes());
         sheet
+    }
+
+    /// Read the seconds of one line. The header and a row that a crash cut short have none.
+    fn seconds(line: &str) -> Option<f64> {
+        let mut quoted = false;
+        let cells: Vec<_> = line
+            .split(|c| {
+                quoted ^= c == '"';
+                c == ',' && !quoted
+            })
+            .collect();
+        let [_, online, _, _, _, _, _, _, _] = cells[..] else {
+            return None;
+        };
+        online.parse().ok()
     }
 
     /// Go through the old rows, and tell what the file needs before the next one.
@@ -150,11 +132,8 @@ impl Sheet {
                 (false, _) => "\"\n",
             };
             let text = String::from_utf8_lossy(&line);
-            if let Some(row) = Row::parse(text.trim_end()) {
-                self.online = self.online.max(row.online);
-                if row.event == Event::First.name() {
-                    self.firsts.insert(row.detail.to_owned());
-                }
+            if let Some(online) = Self::seconds(text.trim_end()) {
+                self.online = self.online.max(online);
             }
             line.clear();
         }
@@ -194,16 +173,6 @@ impl Sheet {
             self.online, pos.x, pos.y, pos.z
         )
         .expect("memory takes every row");
-    }
-
-    /// Add a row only for the first time ever, and report whether it was.
-    pub(super) fn first(&mut self, detail: &str, moment: Moment) -> bool {
-        let new = !self.firsts.contains(detail);
-        if new {
-            self.firsts.insert(detail.to_owned());
-            self.add(Event::First, detail, None, moment);
-        }
-        new
     }
 
     /// Append the new rows, or keep them for the next save.
@@ -293,14 +262,13 @@ mod tests {
     /// Only whole rows count, and quoted reasons keep their commas.
     #[test]
     fn rows_are_read_whole_or_not_at_all() {
-        let online = |line| Row::parse(line).map(|row| row.online);
         let row = "2026-12-25T00:00:00Z,900,1-05-01 09:00,stuck,\"a, \"\"b\"\", c\",1,2,3,";
-        assert_eq!(online(row), Some(900.));
+        assert_eq!(Sheet::seconds(row), Some(900.));
         for end in 0..row.len() {
             let part = row.get(..end).unwrap();
-            assert_eq!(online(part), None, "{part}");
+            assert_eq!(Sheet::seconds(part), None, "{part}");
         }
-        assert_eq!(online(Sheet::HEADER.trim_end()), None);
+        assert_eq!(Sheet::seconds(Sheet::HEADER.trim_end()), None);
     }
 
     /// Compare with the dates that `date -u` prints, including leap days.

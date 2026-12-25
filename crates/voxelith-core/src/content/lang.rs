@@ -69,6 +69,19 @@ impl Translations {
         })
     }
 
+    /// Whether `locale` itself has a text for `key`, without help from English.
+    pub fn defines(&self, locale: &str, key: &str) -> bool {
+        self.locales
+            .get(locale)
+            .is_some_and(|table| table.contains_key(key))
+    }
+
+    /// Keys of all texts that `locale` itself has.
+    pub fn keys(&self, locale: &str) -> impl Iterator<Item = &str> {
+        let table = self.locales.get(locale).into_iter();
+        table.flat_map(HashMap::keys).map(String::as_str)
+    }
+
     /// Item name in `locale`. Untranslated items show their code.
     pub fn item_name<'a>(&'a self, locale: &str, def: &'a ItemDef) -> &'a str {
         let kind = if def.block.is_some() { "block" } else { "item" };
@@ -81,7 +94,7 @@ impl Translations {
         locale: &str,
         def: &'a BlockDef,
     ) -> &'a str {
-        self.name(locale, "block", &def.code)
+        self.name(locale, "block", def.family())
     }
 
     /// Derive the key of a definition from its code, which also stands in for a missing text.
@@ -92,9 +105,7 @@ impl Translations {
 
     /// Whether `locale` is selectable. A file without a language name only overlays texts.
     pub fn offers(&self, locale: &str) -> bool {
-        self.locales
-            .get(locale)
-            .is_some_and(|table| table.contains_key(Self::NAME_KEY))
+        self.defines(locale, Self::NAME_KEY)
     }
 
     /// Selectable languages, ordered by code.

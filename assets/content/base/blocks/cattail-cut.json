@@ -1,7 +1,8 @@
 {
   "code": "cattail-cut",
-  "hardness": 0.0,
-  "drops": [],
+  "hardness": 0.8,
+  "tool": "shovel",
+  "drops": [{"item": "cattail-root", "count": [1, 1], "chance": 1.0}],
   "no_item": true,
   "water": "holds",
   "replaceable": true,

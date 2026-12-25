@@ -83,6 +83,8 @@ pub enum MenuScreen {
     Failed,
     ConfirmDelete,
     Rename,
+    /// Pauses a world of one's own, like the pause page.
+    Handbook,
     None,
 }
 
@@ -136,6 +138,7 @@ impl Plugin for SessionPlugin {
                 OnEnter(MenuScreen::Pause),
                 Paused::pause.run_if(in_state(ClientState::Playing)),
             )
+            .add_systems(OnEnter(MenuScreen::Handbook), Paused::pause)
             .add_systems(
                 OnEnter(MenuScreen::None),
                 Paused::resume.run_if(in_state(ClientState::Playing)),
@@ -339,7 +342,7 @@ impl MenuScreen {
             Self::None if client == Some(ClientState::Playing) => {
                 Some(Self::Pause)
             },
-            Self::Pause => Some(Self::None),
+            Self::Pause | Self::Handbook => Some(Self::None),
             Self::Settings if client == Some(ClientState::Playing) => {
                 Some(Self::Pause)
             },
@@ -364,7 +367,10 @@ impl MenuScreen {
     ) {
         // Loss of focus also pauses while the inventory owns the keys.
         let unfocused = **context.current == Self::None && !window.focused;
-        if unfocused || input.just_pressed(Action::Back) {
+        // The key that opens the handbook closes it as well.
+        let done = **context.current == Self::Handbook
+            && input.just_pressed(Action::OpenHandbook);
+        if unfocused || done || input.just_pressed(Action::Back) {
             nav.go_back(&context);
         }
     }

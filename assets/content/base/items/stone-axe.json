@@ -15,5 +15,5 @@
   ]},
   "textures": {"all": "item3d/tool_stone"},
   "max_stack": 1,
-  "tool": {"kind": "axe", "tier": 1, "speed": 3.0, "durability": 80}
+  "tool": {"kind": "axe", "tier": 1, "speed": 3.0, "durability": 100}
 }

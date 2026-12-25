@@ -357,7 +357,7 @@ impl Ingredient {
     }
 
     /// Share the same membership rules between recipe validation and live crafting.
-    pub(super) fn matches(self, id: ItemId, def: &ItemDef) -> bool {
+    pub fn matches(self, id: ItemId, def: &ItemDef) -> bool {
         match self {
             Self::Item(item) => id == item,
             Self::Tag(tag) => def.tags.contains(&tag),

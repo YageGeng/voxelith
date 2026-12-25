@@ -1,0 +1,12 @@
+{
+  "code": "food",
+  "order": 100,
+  "icon": "strawberry",
+  "about": [
+    "strawberry", "strawberry-cutting", "berry-bush-strawberry", "berry-bush-strawberry-ripe",
+    "blueberry", "blueberry-cutting", "berry-bush-blueberry", "berry-bush-blueberry-ripe",
+    "lingonberry", "lingonberry-cutting", "berry-bush-lingonberry", "berry-bush-lingonberry-ripe",
+    "acerola", "acerola-cutting", "berry-bush-acerola", "berry-bush-acerola-ripe", "dead-bush",
+    "mushroom-bolete", "bolete", "cattail-cut", "cattail-root", {"tag": "roasted"}
+  ]
+}

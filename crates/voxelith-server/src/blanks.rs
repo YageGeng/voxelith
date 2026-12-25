@@ -40,6 +40,7 @@ impl Edits<'_, '_> {
         inventory: &mut PlayerInventory,
     ) -> Result<(), &'static str> {
         let block = self.target(player, pos)?;
+        self.unhidden(pos)?;
         let started = self.terrain.chunks.blank(pos);
         let content = self.content();
         let pattern = |output| {

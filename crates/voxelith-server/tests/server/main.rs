@@ -5,6 +5,10 @@ mod attachment;
 mod basket;
 // Exercise timed use and climate aging through the real transport.
 mod eating;
+// Put doors and beds down, open them and break them up again.
+mod doors;
+// First times, for the goals of the handbook.
+mod deeds;
 // Exercise directory confinement and live controls against real saves.
 mod catalog;
 mod chest;
@@ -16,6 +20,8 @@ mod pause;
 mod environment;
 // Exercise live fires, offline replay and support loss through the transport.
 mod fire;
+// Line up fences and gates, also across the borders of chunks.
+mod fences;
 // Put flowers into pots, and get both back.
 mod flowerpot;
 mod harness;
@@ -39,6 +45,8 @@ mod playlog;
 // Cut reeds with a knife, and wait for them to grow back.
 mod reeds;
 mod session;
+// Sleep through the night, and return to the bed after death.
+mod sleep;
 mod streaming;
 // Exercise plant support and paired edits through the local transport.
 mod vegetation;

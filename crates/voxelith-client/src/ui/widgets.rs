@@ -1,10 +1,115 @@
-//! Shared button construction and painting for menus and in-game prompts.
+//! Buttons, text fields, scrollbars and pictures shared by menus and in-game screens.
 use bevy::{
-    picking::hover::Hovered, prelude::*, ui::InteractionDisabled,
-    ui_widgets::Button,
+    asset::RenderAssetUsages,
+    image::ImageSampler,
+    picking::hover::Hovered,
+    prelude::*,
+    text::{EditableText, TextCursorStyle},
+    ui::InteractionDisabled,
+    ui_widgets::{
+        Button, ControlOrientation, Scrollbar, ScrollbarDragState,
+        ScrollbarThumb, TextInput,
+    },
 };
 
-use super::palette;
+use super::{UiFont, palette};
+
+/// A small picture of the interface that is part of the program.
+pub(crate) struct Embedded(pub(crate) &'static [u8]);
+
+impl Embedded {
+    /// Upload the picture without smoothing its pixels.
+    pub(crate) fn load(self, images: &mut Assets<Image>) -> Handle<Image> {
+        let image = image::load_from_memory(self.0)
+            .expect("the embedded picture is valid");
+        let mut image =
+            Image::from_dynamic(image, true, RenderAssetUsages::RENDER_WORLD);
+        image.sampler = ImageSampler::nearest();
+        images.add(image)
+    }
+}
+
+impl UiFont {
+    /// Use Bevy's text widget for native composition, caret positioning and Tab focus.
+    pub(crate) fn editor(
+        &self,
+        value: &str,
+        size: f32,
+        node: Node,
+    ) -> impl Bundle + use<> {
+        (
+            TextInput,
+            EditableText::new(value),
+            TextCursorStyle {
+                color: palette::GOLD,
+                ..default()
+            },
+            self.at(size),
+            TextLayout::no_wrap(),
+            Node {
+                min_width: px(0),
+                overflow: Overflow::clip_x(),
+                border: UiRect::all(px(1)),
+                ..node
+            },
+            BorderColor::all(palette::EDGE),
+            BackgroundColor(palette::DARK),
+        )
+    }
+}
+
+/// The scrollbar of a list or a page, which hides while everything fits.
+pub(crate) struct ScrollTrack;
+
+impl ScrollTrack {
+    /// Put a bar with its thumb wherever the node says.
+    pub(crate) fn spawn(
+        parent: &mut ChildSpawnerCommands<'_>,
+        target: Entity,
+        node: Node,
+    ) {
+        parent.spawn((
+            Scrollbar::new(target, ControlOrientation::Vertical, 20.),
+            Visibility::Hidden,
+            Node {
+                position_type: PositionType::Absolute,
+                ..node
+            },
+            BackgroundColor(palette::DARK),
+            children![(
+                ScrollbarThumb::default(),
+                BackgroundColor(palette::MUTED)
+            )],
+        ));
+    }
+
+    /// Let the measured overflow control each bar, including when its list collapses.
+    pub(super) fn sync(
+        areas: Query<'_, '_, &ComputedNode, Changed<ComputedNode>>,
+        mut bars: Query<'_, '_, (&Scrollbar, &mut Visibility, &Children)>,
+        mut thumbs: Query<'_, '_, &mut ScrollbarDragState>,
+    ) {
+        for (bar, mut visibility, children) in &mut bars {
+            let Ok(area) = areas.get(bar.target) else {
+                continue;
+            };
+            let height = area.size().y;
+            if height > 0. && area.content_size().y > height {
+                visibility.set_if_neq(Visibility::Inherited);
+                continue;
+            }
+            visibility.set_if_neq(Visibility::Hidden);
+            // Closing the overlay can capture the pointer before Bevy sees the release.
+            for &child in children {
+                if let Ok(mut thumb) = thumbs.get_mut(child)
+                    && thumb.dragging
+                {
+                    thumb.dragging = false;
+                }
+            }
+        }
+    }
+}
 
 /// Keep the surface and border consistent across buttons and other controls.
 #[derive(Component, Default, Clone, Copy, PartialEq)]

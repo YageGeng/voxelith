@@ -29,8 +29,9 @@ Choose **Singleplayer** to create or open a world. To skip the menu, append `-- 
 | X | Swap the selected stack with the off-hand |
 | Left mouse button | Hold to mine. With a stone in your main hand, [strike a stone blank](#making-stone-tools). With clay, [mold a clay lump](#molding-pottery) |
 | Right mouse button | Interact or place a block. Hold to eat or to light a fire pit or a kiln with a bow drill |
-| Shift + right-click | Skip chests, storage vessels, stone blanks, and clay lumps and try the usual hand actions |
+| Shift + right-click | Skip chests, storage vessels, doors, beds, stone blanks, and clay lumps and try the usual hand actions |
 | E | Toggle the inventory or close a chest or storage vessel |
+| H | Open or close the [handbook](#handbook) at whatever you point at |
 | Esc | Close the current screen, pause, or resume |
 | Q / Ctrl+Q | Drop one item or the whole selected stack while in the world |
 
@@ -48,7 +49,7 @@ The off-hand slot supports clicking, dragging, double-click collection, and scro
 
 With an empty cursor, Q or Ctrl+Q drops one item or the whole stack from the slot under the pointer. Over the crafting output, either key combination crafts and drops one batch. Food spoils in the off-hand as usual. The off-hand follows the world's death penalty, so its contents drop on death by default.
 
-Right-clicking a ripe blueberry bush, a chest, a storage vessel, a stone blank, or a clay lump takes priority. Shift + right-click skips all of these except the bush. The main hand then tries fire pit and kiln actions, planting into a flowerpot, placement, and eating in that order. If none applies, the equipped off-hand gets the same choices. With an axe in your main hand you can place a torch from your off-hand. With planks selected, a failed placement still uses up that click. Only an empty main hand can take food from the rack.
+Right-clicking a ripe berry bush, a chest, a storage vessel, a door, a gate, a bed, a stone blank, or a clay lump takes priority. Shift + right-click skips all of these except the bush. The main hand then tries fire pit and kiln actions, planting into a flowerpot, placement, and eating in that order. If none applies, the equipped off-hand gets the same choices. With an axe in your main hand you can place a torch from your off-hand. With planks selected, a failed placement still uses up that click. Only an empty main hand can take food from the rack.
 
 Hold right-click for 1.5 seconds to eat or 3 seconds to light a fueled fire pit with a bow drill. A lit torch lights a pit with a single click and is not used up. After a hotbar change, a main-hand action waits for the server to confirm the selection. The off-hand can start immediately. Releasing the initiating button while waiting cancels the request. The progress ring appears on the slot in use. Releasing that button or replacing the item interrupts the action. Other bindings for the same action cannot take over or cancel the hold. Switching hotbar slots interrupts a main-hand action but leaves an off-hand action running. Mining and dropping items with Q in the world use only the main hand. Mining wears down the main-hand tool. Ignition wears down the bow drill in the hand that used it.
 
@@ -63,6 +64,8 @@ Stone tools are struck by hand. The first one takes at least two stones and a st
 3. The gray cells stay and cannot be struck off. Whatever loses contact with them falls off in one piece, so the quickest way is once around the outline, 20 to 25 strikes.
 4. When no orange cell is left, the head goes to whoever struck last. It drops on the spot if their inventory is full.
 5. Craft the head above a stick to get the tool.
+
+Knives and shovels last for 80 uses, axes and pickaxes for 100. Below 15 percent the bar turns red and pulses, and a message tells you once.
 
 Aim at a blank to see how many cells are left. Until the first strike, right-click it to choose another shape. You can leave at any time and come back later, even after closing the world, and other players can help. Hold left-click with anything but a stone for half a second to take the blank apart and get the whole stone back. A blank needs a block with a full top face below it and cannot lie in water.
 
@@ -105,7 +108,9 @@ You can dig up both by hand, and they fall when the block below them goes. Eithe
 
 ## Weaving baskets and reed chests
 
-Cut reeds or cattails with a stone knife in your main hand to get one or two **reeds** from each plant, whichever half you hit. Without a knife nothing drops. The cut leaves a stub that grows back in two to three days of game time, once there is room above it. Hit the stub as well and the plant is gone.
+Cut reeds or cattails with a stone knife in your main hand to get one or two **reeds** from each plant, whichever half you hit. Without a knife nothing drops. The cut leaves a stub that grows back in two to three days of game time, once there is room above it.
+
+Dig out the stub of a cattail to get a **cattail root**, by hand or faster with a shovel. It restores 80 points of satiety, or 140 after roasting on a fire pit, and starts to rot after 48 hours. The plant does not grow back without its root. Reeds have none.
 
 `R` takes one reed, `2` and `3` need at least that many in the cell, and `.` stays empty:
 
@@ -129,6 +134,58 @@ A **reed chest** works like a chest:
 | Chest | 8 planks | 27 | as fast as in your bag |
 | Reed chest | 24 reeds | 8 | as fast as in your bag |
 | Storage vessel | 24 clay, fired | 12 | half as fast |
+
+## Picking berries
+
+Right-click a bush with fruit to get two to four berries. Each bush bears once a year, and the months shift by half a year in the south.
+
+| Berry | Satiety | Ripe in the north | Yearly mean |
+| --- | --- | --- | --- |
+| Wild strawberry | 80 | May to June | 4 to 18 °C |
+| Blueberry | 100 | July to August | −12 to 20 °C |
+| Lingonberry | 90 | August to October | −8 to 5 °C |
+| Acerola | 110 | April to October | 17 °C and more |
+
+To bring berries home, dig up a bush with a stone knife in your main hand. You get two **cuttings** and lose the bush. Plant a cutting in soil and aim at it to read whether the climate suits it. If it does, it grows into a bush within 10 to 14 days of game time and bears fruit from its next season on. If not, it withers. Chance plays no part.
+
+## Building a camp
+
+These blocks need little or no wood, and you can take all of them back by hand:
+
+| Block | Made of | Yields | Burns for |
+| --- | --- | --- | --- |
+| Thatch | 4 dry grass | 2 | 0.25 hours |
+| Straw bale | 9 dry grass, and back again | 1 | 0.75 hours |
+| Rammed earth | 4 soil, with a shovel | 2 | – |
+| Mud bricks | 2 soil, 2 dry grass | 2 | – |
+| Wattle and daub | 4 sticks, 2 clay or mud | 4 | – |
+
+`P` is a plank, `S` a stick, and `G` dry grass:
+
+```text
+Door (1)    Stick fence (2)    Plank fence (3)    Gate (1)    Hay bed (1)
+P P         S S S              P S P              S P S       G G G
+P P         S S S              P S P              S P S       P P P
+P P
+```
+
+A **door** is two blocks high and stands on your side of the cell. Right-click it to open or close it, whatever you hold. Closed, it keeps out rain and light. It never moves into anyone who stands in its way, and items in the cell slide aside. Breaking either half gives you the whole door.
+
+**Fences** join their neighbors, gates, and full blocks. They stop everyone who walks but not a jump. Rain falls through them, so they make no roof. You cannot place one if a new rail would end up inside somebody. While the other half of a door or a bed has yet to load, you can neither break nor use it, nor dig away or replace the ground below it.
+
+A **hay bed** takes two blocks along your line of sight and needs level ground. Right-click it to return there after death. If the bed is gone, incomplete, or blocked, you return to the world spawn and read why. From 19:00 to 5:00 you also lie down: the screen turns dark and the morning comes at 6:00. Moving, getting hurt, opening your inventory, losing the bed, another click, or anything else you do gets you up, and the clock stays where it is.
+
+A night in bed costs as much as a night awake. You get hungry, about 620 points, food spoils, fires burn down, and rain puts them out. You cannot starve in your sleep, though.
+
+## Handbook
+
+Press **H** to open the handbook. It opens the page about the block you aim at or the item under the mouse, or else the goals of the first day. A guide about things that the server does not have stays hidden. H, E, or Esc closes it. A singleplayer world pauses while you read.
+
+- 13 **guides** lead from the first day to storage vessels and a house. The first two list five goals each. They are ticked off by themselves, without a deadline or a reward.
+- **Item pages** come from the game data. They show how to get an item, what it is for, and which guides mention it. Click an item in a recipe to open its page.
+- The search field looks through titles and texts. Everything is open from the start.
+
+To use another key, bind `open_handbook` in `keymap.json`.
 
 ## Hints
 
@@ -170,7 +227,7 @@ In the sea, meadows cover the sand: slender eelgrass in temperate water, low tur
 
 More than half of a reef is overgrown. Thickets of staghorn coral and wide table corals fill the shallows, between brain, lettuce, and leather corals and anemones. Sea fans and sea whips sway on the slopes, next to tube and barrel sponges. You can pick corals by hand. Take some reef rock along to grow them in a pool at home. Look for scallop, conch, and cockle shells on beaches and on the sand below, and for starfish in shallow seas.
 
-Grasses and wildflowers fill wet temperate meadows, and ferns dominate the forest floor. Patches of clay lie between them in the lowlands, blue-gray under thin turf. In the taiga, look for blueberries at forest edges and boletes on podzol beneath the canopy. Tall grass pokes through shallow snow. Plants reappear when the snow melts or you dig it away.
+Grasses and wildflowers fill wet temperate meadows, and ferns dominate the forest floor. Patches of clay lie between them in the lowlands, blue-gray under thin turf. In the taiga, look for berries at forest edges and boletes on podzol beneath the canopy. Tall grass pokes through shallow snow. Plants reappear when the snow melts or you dig it away.
 
 Craft a log with an axe to get four matching planks. Oak, birch, pine, spruce, acacia, jungle, willow, and mangrove each have their own planks. Mix any of the eight kinds when crafting chests, plank slabs, or sticks.
 
@@ -206,6 +263,28 @@ A finished block takes its form from the pattern with `"shape": {"pattern": "flo
 
 [`kilns/pit.json`](assets/content/base/kilns/pit.json) tells how to cover a kiln and how long it burns. All packs together can have only one such file. `stages` lists the steps in order: `item` is the material, `count` the number that one click takes, at most a full stack, and `block` shows the result. The last step may name a `tag` in place of `item` and then takes every item with that tag. The earlier steps cannot take tools or food, because a kiln that is taken apart returns them as new ones. `lit` is the block that burns and `hours` the game time it takes. These blocks must all be different and have `"no_item": true`, and no item may name one of them in `places`. A raw piece names its finished block with `fires_into`, as in the [raw storage vessel](assets/content/base/blocks/storage-vessel-raw.json).
 
+## Doors, fences, and beds in content packs
+
+Every look of a door or a fence is a block of its own. The loader makes them from one file, like the [door](assets/content/base/blocks/door.json) or the [plank fence](assets/content/base/blocks/fence-planks.json).
+
+| Field | Meaning |
+| --- | --- |
+| `"facing": true` | The block faces the way its player looks. The file shows it facing north |
+| `partner` | The other half as `block`, placed `at` the top (`up`) or ahead (`front`). Both come and go together |
+| `toggles` | The block that a right-click turns it into. That one names the way back |
+| `connects`, `arms` | Blocks of one group join each other and full sides. `arms` is the part that reaches north. Without it, a block only lets others join |
+| `"porous": true` | Air and rain get through, so it is no roof |
+| `"bed": true` | Players sleep here and return after death |
+| `insulation` | How well it keeps the warmth in, 0 to 1. Nothing uses it yet |
+
+Only the look that faces north or joins nothing can have an item.
+
+## Berries in content packs
+
+The green bush describes its berry under `berry`, like the [wild strawberry](assets/content/base/blocks/berry-bush-strawberry.json): the `ripe` block, the `fruit` and its `count`, the `months` of a northern harvest, and the `habitat` with the range of the yearly mean and the least rain. World generation, seasons, and cuttings all read it. The ripe bush points back with `picked_into`. A cutting names what it `regrows` into, after how many `days`, and what it `withers_into` in the wrong climate, like the [acerola cutting](assets/content/base/blocks/acerola-cutting.json).
+
+`camp` in [`worldgen/blocklayers.json`](assets/content/base/worldgen/blocklayers.json) names the blocks that count as clay and as reeds. Near every spawn there is a place with at least four of these within 32 blocks: fresh water, clay, reeds, food, and trees.
+
 ## Containers and flowerpots in content packs
 
 `"container": {"slots": 12, "spoilage": 0.5}` turns a block into a container, like the [storage vessel](assets/content/base/blocks/storage-vessel.json). `slots` is a multiple of 3 up to 27, shown in three rows, or a multiple of 2 up to 18, shown in two. The block gives the screen its title. `spoilage` multiplies the speed at which food inside spoils. It is 1 by default, and 0 keeps food forever. With `"carried": true`, players can take the block on their back with everything in it, like the [basket](assets/content/base/blocks/basket.json). It then has at most 12 slots and needs an item.
@@ -213,6 +292,21 @@ A finished block takes its form from the pattern with `"shape": {"pattern": "flo
 `"soil": 6` makes a block a flowerpot with soil at that height in pixels, like the [flowerpot](assets/content/base/blocks/flowerpot.json). It takes every plant with the tag `potted`, such as the [fern](assets/content/base/blocks/fern.json). Such a plant must be a single block that grows on land, with a 3D model, an item, and no light of its own. In a pot, in the hand, and on the ground it shrinks to a small bunch.
 
 Snow layers and lake ice need `"buries": true` to close over plants, like the [lake ice](assets/content/base/blocks/lake-ice.json). Such a block cannot be a container. World generation refuses snow and lake ice without it.
+
+## Handbook guides in content packs
+
+The game writes the item pages by itself. Guides are files in `handbook/`, like the [first day](assets/content/base/handbook/first-day.json).
+
+| Field | Meaning |
+| --- | --- |
+| `code`, `order` | The name of the guide and its place in the list |
+| `icon`, `image` | The item shown in the list, and an optional picture |
+| `about` | The items and blocks it explains. `{"tag": "roasted"}` stands for all items with that tag |
+| `goals` | Optional goals. `obtain` lists what the player must have had. `feat` is `fire` (light a fire pit, not a kiln), `roof` (be under a roof in the dark), `sleep` (sleep until morning), or `preserve` (put food into a storage vessel) |
+
+The language files in `lang/` hold the texts under `guide.<pack>.<code>.title`, `.text`, and `.goal.<goal>`. Lines that start with `# ` are headings. Write numbers and keys as placeholders, such as `{bolete.satiety}`, `{kiln.hours}`, or `{key.use}`, and the game fills in the current values. [`GuideWriter`](crates/voxelith-core/src/content/handbook/text.rs) explains all of them.
+
+In the base pack, a guide must mention every item, and survival players must be able to get it unless it has the tag `creative`. A test and the `handbook` pre-commit hook list every missing item or text along with the file to edit. Other packs only get a warning in the log.
 
 ## Flames and smoke in content packs
 
@@ -247,6 +341,6 @@ The [colormap of water](assets/content/base/colormaps/water.json) lists the colo
 
 On Linux, worlds live under `~/.local/share/voxelith/saves/` by default. Use `--data-dir` to change the data directory.
 
-**Only saves in format 17 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, and `death_penalty`. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
+**Only saves in format 18 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, and `death_penalty`. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
 
-The client and built-in server must both use **protocol v19**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`.
+The client and built-in server must both use **protocol v20**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. Doors and beds use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed.

@@ -1,5 +1,6 @@
 {
   "code": "soil-high-grass",
+  "tags": ["soil", "creative"],
   "hardness": 1.2,
   "tool": "shovel",
   "tier": 0,

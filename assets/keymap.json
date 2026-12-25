@@ -24,6 +24,18 @@
     }
   },
   {
+    "context": "(world || inventory || handbook) && !typing",
+    "bindings": {
+      "h": "open_handbook"
+    }
+  },
+  {
+    "context": "handbook && !typing",
+    "bindings": {
+      "e": "back"
+    }
+  },
+  {
     "context": "world",
     "bindings": {
       "w": "move_forward",

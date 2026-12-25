@@ -1,0 +1,9 @@
+{
+  "code": "vessel",
+  "order": 90,
+  "icon": "roasted-bolete",
+  "about": [
+    "storage-vessel", "rot", {"tag": "roasted"}, "strawberry", "blueberry", "lingonberry",
+    "acerola", "bolete", "cattail-root"
+  ]
+}

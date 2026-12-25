@@ -1,0 +1,24 @@
+{
+  "code": "berry-bush-acerola-ripe",
+  "tags": ["creative"],
+  "picked_into": "berry-bush-acerola",
+  "hardness": 0.5,
+  "tool": "knife",
+  "drops": [
+    {
+      "item": "acerola-cutting",
+      "count": [2, 2],
+      "chance": 1.0,
+      "tool": "knife"
+    },
+    {"item": "stick", "count": [1, 1], "chance": 0.5, "unless": "knife"}
+  ],
+  "support": "below",
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 16, 15]},
+  "models": [
+    "berry-bush-acerola-ripe-1",
+    "berry-bush-acerola-ripe-2",
+    "berry-bush-acerola-ripe-3"
+  ]
+}

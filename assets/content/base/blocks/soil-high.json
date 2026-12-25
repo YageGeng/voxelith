@@ -1,5 +1,6 @@
 {
   "code": "soil-high",
+  "tags": ["soil"],
   "hardness": 1.0,
   "tool": "shovel",
   "tier": 0,

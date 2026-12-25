@@ -15,6 +15,7 @@ use crate::{
     ChunkMap, ColumnLoader, ServerConfig, WorldRules,
     loader::ColumnRequests,
     session::{Refusals, Session},
+    world::Registry,
 };
 
 /// Whole columns wait for delivery, and delivered ones survive one extra ring.
@@ -204,8 +205,10 @@ impl Interest {
         mut clients: Query<'_, '_, (Entity, &mut Self)>,
         chunks: Res<'_, ChunkMap>,
         jobs: Res<'_, ColumnLoader>,
+        registry: Res<'_, Registry>,
         mut events: MessageWriter<'_, ToClients<TerrainEvent>>,
     ) {
+        let blocks = &registry.0.blocks;
         for (client, mut interest) in &mut clients {
             let targets = SendTargets::Single(client.into());
             let mut budget = Self::BUDGET;
@@ -235,6 +238,15 @@ impl Interest {
                             // Share one immutable snapshot across subscribers until the next edit.
                             cells: chunk.cells.clone(),
                             blanks: chunk.blanks.clone(),
+                            tended: chunk
+                                .tended
+                                .iter()
+                                .map(|(&index, &hour)| (index, hour))
+                                .filter(|&(index, _)| {
+                                    let cell = chunk.cell(index);
+                                    blocks.is_cutting(cell.occupant())
+                                })
+                                .collect(),
                         }),
                     });
                 }

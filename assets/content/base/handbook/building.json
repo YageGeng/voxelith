@@ -1,0 +1,10 @@
+{
+  "code": "building",
+  "order": 120,
+  "icon": "planks",
+  "about": [
+    "dry-grass", "thatch", "straw-bale", {"tag": "logs"}, {"tag": "planks"}, "slab-planks",
+    "stick", {"tag": "soil"}, "mud", "rammed-earth", "mud-bricks", "wattle-and-daub",
+    "cobblestone", "slab-cobblestone"
+  ]
+}

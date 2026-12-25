@@ -1,0 +1,8 @@
+{
+  "code": "wattle-and-daub",
+  "tool": "axe",
+  "insulation": 0.4,
+  "hardness": 1.2,
+  "solid": true,
+  "textures": {"all": "block/wattle_and_daub"}
+}

@@ -12,8 +12,10 @@ use voxelith_protocol::{
 use crate::{
     PlayerInventory, PlayerSave, PlayerVitals, ServerConfig, WorldClock,
     WorldRules, WorldSave,
+    deeds::Record,
     environment::Environment,
     save::{ModeOverride, SaveQueue, SavedPlayer},
+    sleep::RespawnBed,
     spoilage::Spoilage,
     streaming::Interest,
     world::Registry,
@@ -155,6 +157,8 @@ impl Session {
                     // Replicate meters immediately, without publishing the fall peak.
                     PlayerVitals::from(saved.vitals),
                     ReplicatedVitals::from(saved.vitals),
+                    RespawnBed(saved.bed),
+                    Record::from(saved.deeds),
                 ))
                 .id();
             if saved.game_mode.is_some() {

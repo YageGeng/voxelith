@@ -1,0 +1,123 @@
+//! Expand a block file that turns or joins its neighbours into one block per look.
+use std::sync::Arc;
+
+use super::{BlockDef, BlockModel, ItemModel, TextureRef, blocks::BlockLinks};
+use crate::{BlockShape, Facing};
+
+/// A resolved block file and whatever its other looks are made of.
+pub(super) struct Looks<'a> {
+    pub(super) def: BlockDef,
+    pub(super) links: BlockLinks<'a>,
+    /// What the block reaches out with to a neighbour in the north.
+    pub(super) arms: Option<ItemModel>,
+}
+
+impl<'a> Looks<'a> {
+    /// List all blocks of the file. The first one keeps its code and its item.
+    ///
+    /// Joining blocks follow in the order of a mask with one bit per [`Facing`].
+    pub(super) fn expand(self) -> Vec<(BlockDef, BlockLinks<'a>)> {
+        let forms: Vec<(String, Vec<Facing>)> = if self.arms.is_some() {
+            (0..1 << Facing::ALL.len())
+                .map(|mask| {
+                    let sides = Facing::ALL
+                        .into_iter()
+                        .filter(|&side| mask & (1 << side as u8) != 0);
+                    let mut suffix = String::new();
+                    for side in sides.clone() {
+                        suffix.push_str(if suffix.is_empty() {
+                            "-"
+                        } else {
+                            ""
+                        });
+                        suffix.extend(side.name().chars().next());
+                    }
+                    (suffix, sides.collect())
+                })
+                .collect()
+        } else if self.def.facing.is_some() {
+            let suffix = |side: Facing| match side {
+                Facing::North => String::new(),
+                _ => format!("-{}", side.name()),
+            };
+            Facing::ALL.map(|side| (suffix(side), vec![side])).into()
+        } else {
+            return vec![(self.def, self.links)];
+        };
+        let code = &self.def.code;
+        let codes: Arc<[String]> = forms
+            .iter()
+            .map(|(suffix, _)| format!("{code}{suffix}"))
+            .collect();
+        forms
+            .into_iter()
+            .map(|(suffix, sides)| {
+                let mut links = self.links.clone();
+                links.looks = Arc::clone(&codes);
+                let def = self.look(&suffix, &sides);
+                links.suffix = suffix;
+                (def, links)
+            })
+            .collect()
+    }
+
+    /// Build one look: turned to its only side, or with an arm to each of them.
+    fn look(&self, suffix: &str, sides: &[Facing]) -> BlockDef {
+        let mut def = self.def.clone();
+        let mut pieces: Vec<(&BlockShape, &[Option<TextureRef>], Facing)> =
+            Vec::with_capacity(1 + sides.len());
+        if let Some(arms) = &self.arms {
+            pieces.push((
+                &self.def.shape,
+                &self.def.part_textures,
+                Facing::North,
+            ));
+            pieces.extend(
+                sides
+                    .iter()
+                    .map(|&side| (&arms.shape, &arms.part_textures[..], side)),
+            );
+        } else if let &[facing] = sides {
+            pieces.push((&self.def.shape, &self.def.part_textures, facing));
+            def.facing = Some(facing);
+            def.textures = facing.turned(&self.def.textures);
+            if let Some(tint) = &mut def.tint {
+                tint.faces = facing.turned(&tint.faces);
+            }
+            def.models =
+                self.def.models.iter().map(|m| m.turned(facing)).collect();
+        }
+        def.part_textures = pieces
+            .iter()
+            .flat_map(|(_, textures, _)| textures.iter().cloned())
+            .collect();
+        def.part_facings = pieces
+            .iter()
+            .flat_map(|(_, textures, side)| textures.iter().map(|_| *side))
+            .collect();
+        let shapes: Vec<_> = pieces
+            .iter()
+            .map(|&(shape, _, side)| (shape, side))
+            .collect();
+        def.shape = BlockShape::assembled(&shapes);
+        if !suffix.is_empty() {
+            def.look_of = Some(self.def.code.clone());
+            def.code.push_str(suffix);
+            def.no_item = true;
+        }
+        def
+    }
+}
+
+impl BlockModel {
+    /// Turn all cards about the middle of the block, from north to `facing`.
+    fn turned(&self, facing: Facing) -> Self {
+        let mut model = self.clone();
+        for corner in model.0.iter_mut().flat_map(|card| &mut card.corners) {
+            for _ in 0..facing as u8 {
+                (corner.x, corner.z) = (1. - corner.z, corner.x);
+            }
+        }
+        model
+    }
+}

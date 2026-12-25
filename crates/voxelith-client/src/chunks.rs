@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
+
 use crate::session::SessionResources;
 use bevy::{
     ecs::system::SystemParam,
-    platform::collections::{HashMap, HashSet},
+    platform::collections::{HashMap, HashSet, hash_map::Entry},
     prelude::*,
 };
 use bevy_replicon::prelude::ClientState as ConnectionState;
@@ -10,7 +12,7 @@ use voxelith_core::{
     ChunkStorage, Colormap, LocalIndex, ShapeBox, VoxelFace,
 };
 use voxelith_protocol::{
-    ChunkData, TerrainEvent, ViewDistance, ViewDistanceConfirmed,
+    ChunkData, PlantTended, TerrainEvent, ViewDistance, ViewDistanceConfirmed,
 };
 
 use crate::{
@@ -28,6 +30,7 @@ impl Plugin for ChunkPlugin {
         // Negotiate view changes alongside incoming column updates.
         app.session_resource::<ClientChunks>()
             .session_resource::<Blanks>()
+            .session_resource::<Tended>()
             .session_resource::<ChunkChanges>()
             .session_resource::<RainHeightmap>()
             .session_resource::<RequestedView>()
@@ -87,6 +90,31 @@ pub(crate) struct ChunkChanges {
 /// Share immutable versions between the mirror and concurrent mesh jobs.
 #[derive(Resource, Default)]
 pub struct ClientChunks(pub(crate) HashMap<ChunkPos, ChunkCells>);
+
+/// The hours in which players planted the cuttings of the loaded world.
+///
+/// A layer without any has no entry.
+#[derive(Resource, Default)]
+pub(crate) struct Tended(
+    pub(crate) HashMap<ChunkPos, BTreeMap<LocalIndex, u32>>,
+);
+
+impl Tended {
+    /// Read the world hour of one plant.
+    pub(crate) fn hour(&self, pos: BlockPos) -> Option<u32> {
+        self.0.get(&pos.chunk())?.get(&pos.local()).copied()
+    }
+
+    /// Forget the hour of whatever has left this cell.
+    fn forget(&mut self, chunk: ChunkPos, index: LocalIndex) {
+        if let Entry::Occupied(mut hours) = self.0.entry(chunk) {
+            hours.get_mut().remove(&index);
+            if hours.get().is_empty() {
+                hours.remove();
+            }
+        }
+    }
+}
 
 /// Bevy resource wrapping the server's continuous horizontal walls, independent of loaded terrain.
 #[derive(Resource)]
@@ -238,6 +266,7 @@ impl TerrainQuery<'_> {
 struct ChunkMessages<'w, 's> {
     chunks: ResMut<'w, ClientChunks>,
     blanks: ResMut<'w, Blanks>,
+    tended: ResMut<'w, Tended>,
     // Borrow the same negotiated registry used for item prediction.
     content: Res<'w, ClientContent>,
     heights: ResMut<'w, RainHeightmap>,
@@ -314,13 +343,21 @@ impl ChunkMessages<'_, '_> {
                 TerrainEvent::Blank(change) => {
                     messages.blanks.update(change, &messages.content.0);
                 },
+                TerrainEvent::Tended(PlantTended { pos, hour }) => {
+                    // A late notice cannot bring an unloaded layer back.
+                    if messages.chunks.0.contains_key(&pos.chunk()) {
+                        let layer = messages.tended.0.entry(pos.chunk());
+                        layer.or_default().insert(pos.local(), hour);
+                    }
+                },
                 TerrainEvent::Unload(unload) => messages.unload(unload.0),
             }
         }
         messages.refresh_tint_layers();
         // Scan each streamed roof only once, whatever happened to it above.
         for column in messages.columns.drain() {
-            messages.heights.refresh(column, &messages.chunks);
+            let blocks = &messages.content.0.blocks;
+            messages.heights.refresh(column, &messages.chunks, blocks);
         }
     }
 
@@ -337,7 +374,12 @@ impl ChunkMessages<'_, '_> {
 
     /// Install a complete layer after checking that it fits this session.
     fn snapshot(&mut self, data: ChunkData) {
-        let ChunkData { pos, cells, blanks } = data;
+        let ChunkData {
+            pos,
+            cells,
+            blanks,
+            tended,
+        } = data;
         let blocks = &self.content.0.blocks;
         if let Err(err) = cells.storage.validate_ids(blocks.len()) {
             tracing::error!("invalid chunk {pos:?}: {err}");
@@ -365,6 +407,11 @@ impl ChunkMessages<'_, '_> {
         // replacement snapshots. Partial arrivals need no eager remesh.
         let column = pos.0.xz();
         self.blanks.load(pos, &cells, &blanks, &self.content.0);
+        if tended.is_empty() {
+            self.tended.0.remove(&pos);
+        } else {
+            self.tended.0.insert(pos, tended);
+        }
         self.chunks.0.insert(pos, cells);
         self.tint_layers.insert(pos);
         self.columns.insert(column);
@@ -411,6 +458,9 @@ impl ChunkMessages<'_, '_> {
             }
             let old = cells.set(index, cell);
             remesh |= old != cell;
+            if old.occupant() != cell.occupant() {
+                self.tended.forget(chunk, index);
+            }
             retint |= old.inner != cell.inner;
             if old.block != cell.block {
                 let was = blocks.def(old.block).expect("validated block");
@@ -443,6 +493,7 @@ impl ChunkMessages<'_, '_> {
                 .drain(..)
                 .map(|(index, _, block)| (index, block)),
             &self.chunks,
+            blocks,
         );
     }
 
@@ -454,6 +505,7 @@ impl ChunkMessages<'_, '_> {
         for pos in ChunkPos::column_layers(column) {
             self.chunks.0.remove(&pos);
             self.blanks.unload(pos);
+            self.tended.0.remove(&pos);
             self.tint_layers.insert(pos);
             self.updates.retired.insert(pos);
         }
@@ -937,6 +989,7 @@ mod tests {
             // The isolated mirror bypasses normal session resource initialization.
             .init_resource::<ClientChunks>()
             .init_resource::<Blanks>()
+            .init_resource::<Tended>()
             .init_resource::<ChunkChanges>()
             .init_resource::<RainHeightmap>()
             .init_resource::<crate::LocalWeather>()

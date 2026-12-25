@@ -271,7 +271,7 @@ fn full_inventory_leaves_drops_on_ground() {
 fn thrown_item_not_picked_up_for_1_5_s() {
     let mut h = Harness::item_floor();
     // Track the original hand across the throw and its delayed pickup.
-    let slot = h.equip(0, BlockId(1));
+    let slot = h.equip(0, h.id("base:andesite"));
     let world = h.server.world_mut();
     world
         .query::<&mut PlayerPose>()
@@ -507,7 +507,7 @@ fn drops_above_the_world_fall_back_into_it() {
         .single_mut(world)
         .unwrap()
         .pitch = std::f32::consts::FRAC_PI_2;
-    h.equip(0, BlockId(1));
+    h.equip(0, h.id("base:andesite"));
     h.send(
         0,
         InventoryRequest {

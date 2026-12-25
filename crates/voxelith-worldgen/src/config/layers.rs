@@ -2,7 +2,7 @@ use std::{collections::HashMap, num::NonZeroU8};
 
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, WaterUse};
+use voxelith_core::{Berry, BlockId, WaterUse};
 
 use super::{
     Bed, ConfigFile, Landform, SeaBed, WorldGenError,
@@ -34,15 +34,25 @@ pub(crate) struct Shells<T> {
     pub ground: Box<[T]>,
 }
 
-/// Only the unripe bush belongs to terrain generation. Ripening is seasonal.
+/// What players can gather, and the ground that it grows on.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Forage<T> {
-    pub blueberry: T,
     pub bolete: T,
     // Packs without a whitelist inherit their grass surfaces.
     #[serde(default)]
     pub ground: Box<[T]>,
+    /// The berries of all packs, whose bushes name the climate that they need.
+    #[serde(skip)]
+    pub berries: Box<[Berry]>,
+}
+
+/// What a good camp has around it, besides fresh water, food and trees.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CampGoods<T> {
+    pub clay: Box<[T]>,
+    pub reeds: Box<[T]>,
 }
 
 /// Replace the saltwater bed only within the pack's climate and depth limits.
@@ -81,6 +91,9 @@ pub(crate) struct BlockLayers {
     // Keep forage independent of loose items for packs that provide only one.
     #[builder(default)]
     pub forage: Option<Forage<BlockId>>,
+    // Without these a camp only looks for water, food and trees.
+    #[builder(default)]
+    pub camp: Option<CampGoods<BlockId>>,
     pub beach: BlockId,
     // Existing packs keep their beach and oceanbed at every depth.
     #[builder(default)]
@@ -145,6 +158,7 @@ struct LayersFile {
     scatter: Option<Scatter<String>>,
     // Older terrain packs can omit both plants.
     forage: Option<Forage<String>>,
+    camp: Option<CampGoods<String>>,
     beach: String,
     lakebed: BedRule,
     oceanbed: SeaBedRule,
@@ -320,7 +334,6 @@ impl ConfigFile<'_> {
         // Resolve plant IDs once, alongside the substrate and water mappings.
         let forage = match data.forage {
             Some(rule) => Some(Forage {
-                blueberry: self.block(&rule.blueberry, "forage.blueberry")?,
                 bolete: self.block(&rule.bolete, "forage.bolete")?,
                 // Preserve the old grass-only fallback for packs without explicit soils.
                 ground: if rule.ground.is_empty() {
@@ -328,6 +341,20 @@ impl ConfigFile<'_> {
                 } else {
                     self.blocks(&rule.ground, "forage.ground")?
                 },
+                berries: self
+                    .registry
+                    .iter()
+                    .filter_map(|(id, def)| {
+                        def.berry.clone().filter(|berry| berry.green == id)
+                    })
+                    .collect(),
+            }),
+            None => None,
+        };
+        let camp = match data.camp {
+            Some(rule) => Some(CampGoods {
+                clay: self.blocks(&rule.clay, "camp.clay")?,
+                reeds: self.blocks(&rule.reeds, "camp.reeds")?,
             }),
             None => None,
         };
@@ -344,6 +371,7 @@ impl ConfigFile<'_> {
         let layers = BlockLayers::builder()
             .spawn_passable(spawn_passable)
             .forage(forage)
+            .camp(camp)
             .scatter(scatter)
             .lake_ice(self.block(&data.lake_ice, "lake_ice")?)
             .snow_layers(snow_layers)

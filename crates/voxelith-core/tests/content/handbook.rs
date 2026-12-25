@@ -1,0 +1,556 @@
+//! Guides, the values in their texts, and the pages that make themselves.
+use std::path::Path;
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use voxelith_core::{
+    BlockId, BlockRegistry, Content, ContentError, Deeds, Feat, FireContent,
+    GuideText, GuideWriter, Ingredient, ItemId, Page, Step, ToolKind,
+    Translations, Ways,
+};
+
+use crate::Fixtures;
+
+/// The shipped pack with all of its texts.
+struct Base {
+    content: Content,
+    lang: Translations,
+}
+
+impl Base {
+    /// Load everything that the handbook reads.
+    fn load() -> Self {
+        Self::of(Path::new(BlockRegistry::BUNDLED_CONTENT))
+            .expect("shipped pack")
+    }
+
+    /// Load any other packs in the same way.
+    fn of(root: &Path) -> Result<Self, ContentError> {
+        Ok(Self {
+            content: Content::load(root)?,
+            lang: Translations::load(root)?,
+        })
+    }
+
+    /// Fill in all guides, with the names of the actions in place of keys.
+    fn write(&self, locale: &str) -> Result<Vec<GuideText>, ContentError> {
+        let key =
+            |action: &str| (action != "unknown").then(|| format!("<{action}>"));
+        GuideWriter::builder()
+            .content(&self.content)
+            .lang(&self.lang)
+            .locale(locale)
+            .hour_seconds(120.)
+            .key(&key)
+            .build()
+            .write()
+    }
+
+    /// Look up an item of the base pack.
+    fn item(&self, code: &str) -> ItemId {
+        let id = self.content.items.id(&format!("base:{code}"));
+        id.expect(code)
+    }
+
+    /// Name the page that opens for a block.
+    fn page(&self, block: &str) -> Option<String> {
+        let id = self.content.blocks.id(&format!("base:{block}"));
+        let id = id.expect(block);
+        let content = &self.content;
+        Some(match content.handbook.page(id, content)? {
+            Page::Item(item) => content.items.def(item)?.code.clone(),
+            Page::Guide(at) => {
+                format!("guide {}", content.handbook.guides.get(at)?.code)
+            },
+        })
+    }
+}
+
+/// A small pack with a rock that a guide explains.
+struct Pack(TempDir);
+
+impl Pack {
+    /// Write one guide and its texts in both languages of the game.
+    fn new() -> Self {
+        let pack = Self(Fixtures::crafting());
+        pack.guide(json!({}));
+        pack.text("Dig {andesite} with {axe.uses} blows");
+        pack
+    }
+
+    /// Replace some fields of the only guide.
+    fn guide(&self, changes: Value) {
+        let mut guide = json!({
+            "code": "rocks", "order": 1, "icon": "axe",
+            "about": ["andesite", "axe"],
+        });
+        let fields = guide.as_object_mut().expect("guide");
+        fields.extend(changes.as_object().expect("fields").clone());
+        Fixtures::write(&self.0, "handbook/rocks", guide);
+    }
+
+    /// Replace the body of the guide.
+    fn text(&self, body: &str) {
+        for locale in ["en_us", "zh_cn"] {
+            Fixtures::write(
+                &self.0,
+                &format!("lang/{locale}"),
+                json!({
+                    "block.test.andesite": "Rock",
+                    "item.test.axe": "Axe",
+                    "guide.test.rocks.title": "Rocks",
+                    "guide.test.rocks.text": body,
+                }),
+            );
+        }
+    }
+
+    /// Fill in the guide, or tell what is wrong with it.
+    fn write(&self) -> Result<Vec<GuideText>, ContentError> {
+        Base::of(self.0.path())?.write("en_us")
+    }
+
+    /// List the gaps as one text.
+    fn gaps(&self) -> String {
+        let base = Base::of(self.0.path()).expect("pack without errors");
+        base.content.handbook_gaps(&base.lang).join("\n")
+    }
+}
+
+/// A commit hook runs this test alone. Whatever it prints is still to be written.
+#[test]
+fn the_base_pack_has_no_gaps() {
+    let Base { content, lang } = Base::load();
+    let gaps = content.handbook_gaps(&lang);
+    assert!(
+        gaps.is_empty(),
+        "the handbook in assets/content is not complete:\n{}",
+        gaps.join("\n")
+    );
+}
+
+/// Every shipped text takes its numbers and names from the rules, in both languages.
+#[test]
+fn shipped_guides_are_filled_in() {
+    let base = Base::load();
+    let find = |texts: &[GuideText], title: &str| {
+        let guide = texts.iter().find(|text| text.title == title).unwrap();
+        let body = guide.body.iter().map(|part| part.text.as_str());
+        body.collect::<Vec<_>>().join("\n")
+    };
+    let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
+    for texts in [&zh, &en] {
+        assert_eq!(texts.len(), 13);
+        for text in texts {
+            assert!(!text.title.is_empty() && text.body.len() > 3);
+            for part in &text.body {
+                assert!(!part.text.contains(['{', '}', '#']), "{}", part.text);
+            }
+        }
+    }
+    assert!(find(&zh, "野外的食物").contains("5 月到 6 月成熟"));
+    assert!(find(&en, "Food in the Wild").contains("from May to June"));
+    assert!(find(&zh, "坑窑").contains("先盖 8 份干草，再盖 8 根树枝"));
+    assert!(find(&en, "Pit Kiln").contains("after 8 hours"));
+    assert!(find(&en, "Pit Kiln").contains("press [<use>]"));
+    // The first page is the one that opens without a target.
+    let [first, camp] = [&zh[0], &zh[1]];
+    assert_eq!([first, camp].map(|text| text.goals.len()), [5, 5]);
+    assert!(find(&zh, &camp.title).contains("种田、养鸡和找铜矿都还没有开放"));
+}
+
+/// A text can use names, properties, amounts and rules, and nothing else.
+#[test]
+fn values_come_from_the_rules() {
+    let pack = Pack::new();
+    let write = |body: &str| {
+        pack.text(body);
+        let guides = pack.write()?;
+        Ok::<_, ContentError>(guides[0].body.clone())
+    };
+    let body = write("{test:axe} {axe.uses} {fire.cook} [{key.use}]");
+    assert_eq!(body.unwrap()[0].text, "Axe 5 0.25 [<use>]");
+    let body = write("# Rocks\n\nDig {andesite}").unwrap();
+    let parts: Vec<_> =
+        body.iter().map(|p| (p.heading, p.text.as_str())).collect();
+    assert_eq!(parts, [(true, "Rocks"), (false, "Dig Rock")]);
+    for wrong in [
+        "{granite}",
+        "{axe.satiety}",
+        "{axe.andesite}",
+        "{andesite.uses}",
+        "{fire.colour}",
+        "{kiln.hours}",
+        "{key.unknown}",
+        "{}",
+        "{axe",
+    ] {
+        let message = write(wrong).unwrap_err().to_string();
+        assert!(
+            message.starts_with(
+                "test/lang/en_us.json at guide.test.rocks.text: unknown value"
+            ),
+            "{message}"
+        );
+    }
+}
+
+/// A guide with a wrong reference never loads, and the message names the field.
+#[test]
+fn wrong_references_are_rejected() {
+    let pack = Pack::new();
+    pack.write().unwrap();
+    for (change, field, word) in [
+        (json!({"icon": "spade"}), "icon", "test:spade"),
+        (json!({"image": "clay"}), "image", "missing texture clay"),
+        (json!({"about": ["axe", "sand"]}), "about[1]", "test:sand"),
+        (json!({"about": [{"tag": "x"}]}), "about[0].tag", "tag x"),
+        (
+            json!({"goals": [{"code": "a"}]}),
+            "goals[0]",
+            "obtain or feat",
+        ),
+        (
+            json!({"goals": [{"code": "a", "obtain": ["spade"]}]}),
+            "goals[0].obtain[0]",
+            "test:spade",
+        ),
+    ] {
+        pack.guide(change);
+        Fixtures::rejected(&pack.0, "handbook/rocks", field, &[word]);
+    }
+    pack.guide(json!({"image": "rock"}));
+    pack.write().unwrap();
+    let guide = json!({"code": "rocks", "order": 2, "icon": "axe"});
+    Fixtures::write(&pack.0, "handbook/stones", guide);
+    Fixtures::rejected(&pack.0, "handbook/stones", "code", &["duplicate"]);
+}
+
+/// New items, missing texts and texts without a guide are all listed by name.
+#[test]
+fn gaps_name_the_item_and_the_file() {
+    let pack = Pack::new();
+    let first = pack.gaps();
+    // The rock lies around, but nobody can make the axe.
+    assert_eq!(first.lines().count(), 1, "{first}");
+    assert!(first.contains("the item test:axe cannot be obtained"));
+    Fixtures::change(&pack.0, "items/axe", "tags", json!(["creative"]));
+    assert_eq!(pack.gaps(), "");
+    Fixtures::write_block(
+        &pack.0,
+        "sand",
+        json!({"tags": ["creative"], "solid": true, "textures": {"all": "rock"},
+            "drops": [{"item": "andesite", "count": [1, 1], "chance": 1.0}]}),
+    );
+    pack.guide(json!({"goals": [{"code": "dig", "obtain": ["andesite"]}]}));
+    Fixtures::change(&pack.0, "lang/en_us", "guide.test.old.title", "Old");
+    Fixtures::change(&pack.0, "items/axe", "tags", json!([]));
+    let recipe = json!({"ingredients": ["andesite"],
+        "output": {"item": "sand", "count": 1}});
+    Fixtures::write(&pack.0, "recipes/sand", recipe);
+    let gaps = pack.gaps();
+    for expected in [
+        "no guide mentions the item test:sand: add it to \"about\" in one of \
+         test/handbook/*.json",
+        "the item test:sand has the tag \"creative\", but survival players can \
+         get it",
+        "the text guide.test.rocks.goal.dig is missing: add it to \
+         test/lang/en_us.json",
+        "the text guide.test.rocks.goal.dig is missing: add it to \
+         test/lang/zh_cn.json",
+        "the text block.test.sand is missing",
+        "no guide uses the text guide.test.old.title: remove it from \
+         test/lang/en_us.json",
+    ] {
+        assert!(gaps.contains(expected), "{expected}\n---\n{gaps}");
+    }
+}
+
+/// Every look of a block opens the page that a player would expect.
+#[test]
+fn any_block_leads_to_its_page() {
+    let base = Base::load();
+    for (block, page) in [
+        ("granite", "base:granite"),
+        ("clay-soil-grass", "base:clay-soil-grass"),
+        (
+            "berry-bush-strawberry-ripe",
+            "base:berry-bush-strawberry-ripe",
+        ),
+        // Another facing, another set of joined sides and either half.
+        ("door-east", "base:door"),
+        ("door-open-west", "base:door"),
+        ("door-open-upper-south", "base:door"),
+        ("door-upper", "base:door"),
+        ("hay-bed-head-east", "base:hay-bed"),
+        ("fence-gate-open", "base:fence-gate"),
+        // Without an item a guide explains the block, if there is one.
+        ("cattail-cut", "guide base:food"),
+        ("kiln-lit", "guide base:kiln"),
+        ("kiln-grass", "guide base:kiln"),
+        ("clay-lump", "guide base:clayforming"),
+        ("stone-blank", "guide base:knapping"),
+        ("reed-cut", "guide base:baskets"),
+        ("cactus", "guide base:misc"),
+        ("dead-bush", "guide base:food"),
+        // Otherwise it is worth what it drops, also when the drop is in the other half.
+        ("fire-pit-lit", "base:fire-pit"),
+        ("grass-double-upper", "base:dry-grass"),
+        ("cattail-upper", "base:reed"),
+        ("reed-lower", "base:reed"),
+        ("branch-oak", "base:log-oak"),
+    ] {
+        assert_eq!(base.page(block).as_deref(), Some(page), "{block}");
+    }
+    // Nothing in the shipped pack leaves a player without an answer.
+    let content = &base.content;
+    for (id, def) in content.blocks.iter().skip(1) {
+        let page = content.handbook.page(id, content);
+        assert!(page.is_some(), "{}", def.code);
+    }
+}
+
+/// The ways repeat what the packs say about mining, crafting, firing and growing.
+#[test]
+fn ways_follow_the_rules() {
+    let base = Base::load();
+    let ways = Ways::from(&base.content);
+    let sources = |code| ways.sources(base.item(code)).collect::<Vec<_>>();
+    let uses = |code| ways.uses(base.item(code)).collect::<Vec<_>>();
+    // Grass that gives one and grass that gives two, both only to a knife, and bales.
+    let grass = sources("dry-grass");
+    assert_eq!(grass.len(), 3);
+    let knife = Ingredient::Tool(ToolKind::Knife);
+    for way in grass.iter().filter(|way| way.step != Step::Craft) {
+        assert_eq!(way.inputs[0].unwrap().item, knife);
+        assert!(way.blocks.len() > 1);
+    }
+    // What the player has made is no source of itself.
+    for code in ["chest", "planks", "door", "fire-pit", "storage-vessel"] {
+        let mined = sources(code)
+            .iter()
+            .any(|way| matches!(way.step, Step::Mine { .. }));
+        assert!(!mined, "{code}");
+    }
+    let [fired] = sources("storage-vessel")[..] else {
+        panic!("expected only the kiln");
+    };
+    assert_eq!(fired.step, Step::Fire { hours: 8. });
+    let counts = fired.inputs.iter().flatten().map(|input| input.count);
+    assert_eq!(counts.collect::<Vec<_>>(), [1, 8, 8, 4]);
+    // The amount of clay is what really leaves the hand.
+    let [molded] = sources("storage-vessel-raw")[..] else {
+        panic!("expected only clay");
+    };
+    assert_eq!(molded.inputs[0].unwrap().count, 24);
+    let [picked] = sources("strawberry")[..] else {
+        panic!("expected only the bush");
+    };
+    assert_eq!(picked.step, Step::Pick { months: 5..=6 });
+    assert_eq!(picked.output, Some((base.item("strawberry"), 2..=4)));
+    assert!(sources("torch").iter().all(|way| way.step == Step::Light));
+    assert_eq!(uses("bolete").len(), 1);
+    assert_eq!(uses("bolete")[0].step, Step::Cook);
+    let days = [10., 14.];
+    assert_eq!(uses("strawberry-cutting")[0].step, Step::Plant { days });
+    // A block that only creative mode has still tells what comes out of it.
+    assert!(sources("granite").is_empty());
+    assert_eq!(uses("granite")[0].output.clone().unwrap().1, 2..=4);
+    // A pickaxe is good for rocks, and a log for planks and for the kiln.
+    assert!(!uses("stone-pickaxe").is_empty());
+    let steps: Vec<_> = uses("log-oak").iter().map(|way| &way.step).collect();
+    assert!(steps.contains(&&Step::Craft));
+    assert!(steps.contains(&&Step::Fire { hours: 8. }));
+}
+
+/// Whoever does what the page of an item says gets that item.
+#[test]
+fn sources_keep_their_word() {
+    let Base { content, .. } = Base::load();
+    let Content { blocks, items, .. } = &content;
+    let ways = Ways::from(&content);
+    for (id, item) in items.iter() {
+        for way in ways.sources(id) {
+            let code = &item.code;
+            let (output, count) = way.output.as_ref().expect(code);
+            assert_eq!(*output, id);
+            let inputs: Vec<_> = way.inputs.iter().flatten().collect();
+            let block = |id: &BlockId| blocks.def(*id).expect(code);
+            let input = || {
+                let Some(Ingredient::Item(item)) =
+                    inputs.first().map(|input| input.item)
+                else {
+                    panic!("{code}: expected an item in {way:?}");
+                };
+                items.def(item).expect(code)
+            };
+            let kept = match &way.step {
+                Step::Mine { chance, faster, .. } => {
+                    let needed = inputs.iter().map(|input| match input.item {
+                        Ingredient::Tool(tool) => tool,
+                        other => panic!("{code}: {other:?} is no tool"),
+                    });
+                    let needed: Vec<_> = needed.collect();
+                    // What the page advises, and bare hands if it does not mind them.
+                    let mut hands: Vec<_> = needed
+                        .iter()
+                        .chain(faster)
+                        .copied()
+                        .map(Some)
+                        .collect();
+                    hands.extend(needed.is_empty().then_some(None));
+                    way.blocks.iter().map(block).all(|def| {
+                        hands.iter().all(|&hand| {
+                            let reaches = def.tier == 0 || def.tool == hand;
+                            reaches
+                                && def.drops.iter().any(|entry| {
+                                    entry.item == id
+                                        && entry.count == *count
+                                        && entry.chance.to_bits()
+                                            == chance.to_bits()
+                                        && entry.applies(hand)
+                                })
+                        })
+                    })
+                },
+                Step::Pick { months } => way.blocks.iter().all(|ripe| {
+                    let berry = block(ripe).berry.as_ref().expect(code);
+                    berry.ripe == *ripe
+                        && berry.fruit == id
+                        && berry.months == *months
+                        && berry.count == *count
+                }),
+                Step::Craft => content.recipes.all().iter().any(|recipe| {
+                    recipe.output == (id, *count.start())
+                        && recipe
+                            .shape
+                            .inputs()
+                            .eq(inputs.iter().copied().copied())
+                }),
+                Step::Work(work) => {
+                    let blank = input().placed().expect(code);
+                    let pattern = content.patterns.get(blank, id).expect(code);
+                    pattern.work == *work && pattern.cost() == inputs[0].count
+                },
+                Step::Fire { hours } => {
+                    let raw = input().block.expect(code);
+                    let fired = block(&raw).fires_into.expect(code);
+                    let kiln = content.kiln.as_ref().expect(code);
+                    item.block == Some(fired)
+                        && kiln.hours.to_bits() == hours.to_bits()
+                        && kiln.stages.len() + 1 == inputs.len()
+                },
+                Step::Cook => input().cooks_into == Some(id),
+                Step::Light | Step::BurnOut { .. } => {
+                    let fire = FireContent::try_from(&content).expect(code);
+                    let lit = matches!(way.step, Step::Light);
+                    id == if lit {
+                        fire.torch_item
+                    } else {
+                        fire.spent_item
+                    }
+                },
+                // Plants name no item, because a bush is none.
+                Step::Plant { .. } => false,
+                Step::Rot => inputs.iter().all(|input| {
+                    let Ingredient::Item(food) = input.item else {
+                        return false;
+                    };
+                    let food = items.def(food).and_then(|def| def.food);
+                    food.is_some_and(|food| food.rots_into == id)
+                }),
+            };
+            assert!(kept, "{code}: {way:?}");
+        }
+    }
+}
+
+/// A server without some blocks only costs the guides that write about them.
+#[test]
+fn guides_fail_one_by_one() {
+    let mut base = Base::load();
+    let whole = base.write("en_us").unwrap();
+    let kept = |code: &&String| !code.starts_with("base:hay-bed");
+    let [blocks, items] =
+        [base.content.blocks.codes(), base.content.items.codes()].map(
+            |codes| codes.iter().filter(kept).cloned().collect::<Vec<_>>(),
+        );
+    base.content = base.content.reordered(&blocks, &items).unwrap();
+    let failure = base.write("en_us").unwrap_err().to_string();
+    assert!(failure.contains("guide.base.shelter.text"), "{failure}");
+    let key = |action: &str| Some(format!("<{action}>"));
+    let writer = GuideWriter::builder()
+        .content(&base.content)
+        .lang(&base.lang)
+        .locale("en_us")
+        .hour_seconds(120.)
+        .key(&key)
+        .build();
+    let left: Vec<_> = writer.each().collect();
+    assert_eq!(left.len(), whole.len());
+    let guides = &base.content.handbook.guides;
+    for ((guide, text), whole) in guides.iter().zip(left).zip(whole) {
+        match text {
+            Ok(text) => assert_eq!(text.title, whole.title),
+            Err(_) => assert_eq!(guide.code, "base:shelter"),
+        }
+    }
+}
+
+/// The same pages come out of any order of IDs that a server asks for.
+#[test]
+fn a_server_may_number_everything_differently() {
+    let base = Base::load();
+    let [codes, order] = Fixtures::turned(&base.content);
+    let other = Base {
+        content: base.content.reordered(&codes, &order).unwrap(),
+        lang: base.lang.clone(),
+    };
+    assert_ne!(other.item("stone"), base.item("chest"));
+    for block in ["kiln-lit", "door-open-west", "cattail-upper", "granite"] {
+        assert_eq!(other.page(block), base.page(block));
+    }
+    let [here, there] = [&base, &other].map(|base| {
+        let ways = Ways::from(&base.content);
+        let count = |code: &String| {
+            let id = base.content.items.id(code).unwrap();
+            [ways.sources(id).count(), ways.uses(id).count()]
+        };
+        order.iter().map(count).collect::<Vec<_>>()
+    });
+    assert_eq!(here, there);
+}
+
+/// Goals ask for everything on their list, but for any one item of a group.
+#[test]
+fn goals_follow_the_deeds() {
+    let base = Base::load();
+    let guides = &base.content.handbook.guides;
+    let mut deeds = Deeds::default();
+    let met = |deeds: &Deeds| {
+        let goals = guides.iter().flat_map(|guide| &guide.goals);
+        let met = goals.filter(|goal| goal.is_met(deeds));
+        met.map(|goal| goal.code.clone()).collect::<Vec<_>>()
+    };
+    assert!(met(&deeds).is_empty());
+    for (code, expected) in [
+        ("base:stone-knife", vec![]),
+        ("base:stone-axe", vec!["tools"]),
+        ("base:roasted-cattail-root", vec!["tools", "cook"]),
+        ("base:stone-pickaxe", vec!["tools", "cook"]),
+        ("base:stone-shovel", vec!["tools", "cook", "tools"]),
+    ] {
+        deeds.items.insert(code.into());
+        assert_eq!(met(&deeds), expected, "{code}");
+    }
+    deeds.items.clear();
+    for (feat, goal) in [
+        (Feat::Fire, "fire"),
+        (Feat::Roof, "roof"),
+        (Feat::Sleep, "sleep"),
+        (Feat::Preserve, "store"),
+    ] {
+        deeds.feats = [feat].into();
+        assert_eq!(met(&deeds), [goal]);
+    }
+}

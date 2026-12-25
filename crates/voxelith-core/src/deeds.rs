@@ -1,0 +1,29 @@
+//! What a player has achieved so far. The handbook ticks its goals off by it.
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+/// Something that a player does without getting an item for it.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Feat {
+    /// Lit a fire pit or a kiln.
+    Fire,
+    /// Stood under a roof in the dark.
+    Roof,
+    /// Slept in a bed until the morning.
+    Sleep,
+    /// Put food where it keeps longer.
+    Preserve,
+}
+
+/// Everything that a player has done for the first time in survival mode.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Deeds {
+    /// Every kind of item that the player ever had, by its code.
+    pub items: BTreeSet<String>,
+    pub feats: BTreeSet<Feat>,
+}

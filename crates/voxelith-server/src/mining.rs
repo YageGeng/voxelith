@@ -4,7 +4,7 @@ use std::time::Duration;
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos, Content, GameMode, MiningTool};
+use voxelith_core::{BlockId, BlockPos, Content, MiningTool};
 use voxelith_protocol::MiningTarget;
 
 use crate::{Edits, PlayerInventory, session::Session};
@@ -22,6 +22,17 @@ pub(crate) struct Mining {
 }
 
 impl Mining {
+    /// Name the block that a player may break, now and as a whole.
+    fn target(
+        edits: &Edits<'_, '_>,
+        player: Entity,
+        pos: BlockPos,
+    ) -> Result<BlockId, &'static str> {
+        let block = edits.target(player, pos)?;
+        edits.unhidden(pos)?;
+        Ok(block)
+    }
+
     /// Collapse a tick's targets before validating even an instant break.
     pub(crate) fn receive(
         mut commands: Commands<'_, '_>,
@@ -48,7 +59,7 @@ impl Mining {
             let Some(pos) = pos else {
                 continue;
             };
-            let block = match edits.target(id, pos) {
+            let block = match Self::target(&edits, id, pos) {
                 Ok(block) => block,
                 Err(reason) => {
                     edits.refuse(id, "mining", Some(pos), reason);
@@ -87,7 +98,7 @@ impl Mining {
         mut players: Query<'_, '_, (Entity, &mut Self, &mut PlayerInventory)>,
     ) {
         for (id, mut mining, mut player) in &mut players {
-            if edits.target(id, mining.pos) != Ok(mining.block)
+            if Self::target(&edits, id, mining.pos) != Ok(mining.block)
                 || mining.tool != player.inventory.mining_tool()
             {
                 commands.entity(id).remove::<Self>();
@@ -112,11 +123,8 @@ impl Mining {
         }
     }
 
-    /// Charge a survival player for the use of a matching tool.
+    /// Charge the player for the use of a matching tool.
     fn complete(&self, content: &Content, player: &mut PlayerInventory) {
-        if player.mode != GameMode::Survival {
-            return;
-        }
         let def = content
             .blocks
             .def(self.block)
@@ -124,8 +132,7 @@ impl Mining {
         // A world drop alone does not change private inventory state.
         if def.wears(self.tool.def(&content.items)) {
             // Charge only the hotbar tool that started this mining attempt.
-            player.inventory.damage_held(self.tool.slot);
-            player.queue_snapshot();
+            player.wear(self.tool.slot, content);
         }
     }
 }

@@ -11,5 +11,8 @@ pub(crate) const MUTED: Color = Color::srgb(0.72, 0.81, 0.85);
 pub(crate) const OVERLAY: Color = Color::srgba(0.01, 0.025, 0.04, 0.60);
 pub(crate) const GRADIENT_START: Color = Color::srgb(0.045, 0.075, 0.1);
 pub(crate) const GRADIENT_END: Color = Color::srgb(0.13, 0.22, 0.26);
+// The bar of a tool that is about to break moves between these two.
+pub(crate) const ALARM: Color = Color::srgb(0.72, 0.18, 0.15);
+pub(crate) const ALARM_GLOW: Color = Color::srgb(0.95, 0.28, 0.22);
 // Each HUD panel and survival track sets its own opacity.
 pub(crate) const HUD: Color = Color::srgb(0.02, 0.04, 0.06);

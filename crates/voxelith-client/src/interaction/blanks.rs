@@ -518,6 +518,7 @@ mod tests {
             world.write_message(TerrainEvent::Data(ChunkData {
                 pos: chunk,
                 cells: cells.into(),
+                tended: default(),
                 blanks: [(index, blank)].into_iter().collect(),
             }));
             session.0.update();

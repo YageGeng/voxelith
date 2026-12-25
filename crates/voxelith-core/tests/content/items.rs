@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use voxelith_core::{BlockId, Content, Face, ItemGrip, ToolKind};
+use voxelith_core::{BlockId, Content, Face, FoodCategory, ItemGrip, ToolKind};
 
 use super::Fixtures;
 
@@ -21,9 +21,9 @@ fn tool_items_require_stack_one() {
     let items = Fixtures::bundled().items;
     for (code, kind, speed, durability) in [
         ("base:stone-pickaxe", ToolKind::Pickaxe, 3., 100),
-        ("base:stone-axe", ToolKind::Axe, 3., 80),
+        ("base:stone-axe", ToolKind::Axe, 3., 100),
         ("base:stone-shovel", ToolKind::Shovel, 3., 80),
-        ("base:stone-knife", ToolKind::Knife, 2., 50),
+        ("base:stone-knife", ToolKind::Knife, 2., 80),
     ] {
         let item = Fixtures::item(&items, code);
         let tool = item.tool.unwrap();
@@ -68,7 +68,8 @@ fn only_a_knife_cuts_grass_and_reeds() {
                 let earlier =
                     cut.insert(block.code.as_str(), (drop.item, &drop.count));
                 assert!(earlier.is_none(), "{}", block.code);
-            } else {
+            } else if block.berry.is_none() {
+                // Berry bushes have a test for their own drops.
                 assert_eq!(drop.tool, None, "{}", block.code);
             }
         }
@@ -308,7 +309,7 @@ fn item_model_errors_name_the_file_and_field() {
             "model.boxes[0]",
         ),
         (
-            boxes(json!(vec![[0, 0, 0, 1, 1, 1]; 9])),
+            boxes(json!(vec![[0, 0, 0, 1, 1, 1]; 17])),
             "model",
             "model.boxes",
         ),
@@ -339,4 +340,22 @@ fn item_model_errors_name_the_file_and_field() {
     let dir = Fixtures::crafting();
     Fixtures::change(&dir, "blocks/rock", "grip", "tool");
     Fixtures::rejected(&dir, "blocks/rock", "grip", &["tool"]);
+}
+
+/// The root of a cattail feeds somebody raw, and nearly twice as much from the fire.
+#[test]
+fn cattail_roots_are_better_roasted() {
+    let items = Fixtures::bundled().items;
+    let raw = Fixtures::item(&items, "base:cattail-root");
+    let roasted = Fixtures::item(&items, "base:roasted-cattail-root");
+    assert_eq!(raw.cooks_into, items.id("base:roasted-cattail-root"));
+    assert_eq!(roasted.cooks_into, None);
+    for (item, satiety) in [(raw, 80.), (roasted, 140.)] {
+        let food = item.food.unwrap();
+        assert_eq!(food.category, FoodCategory::Vegetable);
+        assert_eq!(
+            (food.satiety, food.fresh_hours, food.rot_hours),
+            (satiety, 48., 24.)
+        );
+    }
 }

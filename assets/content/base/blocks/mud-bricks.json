@@ -1,0 +1,8 @@
+{
+  "code": "mud-bricks",
+  "tool": "pickaxe",
+  "insulation": 0.5,
+  "hardness": 2.0,
+  "solid": true,
+  "textures": {"all": "block/mud_bricks"}
+}

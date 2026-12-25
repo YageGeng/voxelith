@@ -4,12 +4,12 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use voxelith_core::{ItemId, ItemStack, RenderLayer};
 
-use super::{Freshness, UiFont};
+use super::{Freshness, UiFont, palette};
 use crate::{ClientAssets, ClientContent, render::Terrain};
 
 /// Every UI slot keeps using a ready-to-draw crop indexed by negotiated item ID.
 #[derive(Resource)]
-pub(super) struct ItemIcons(HashMap<ItemId, ImageNode>);
+pub(crate) struct ItemIcons(HashMap<ItemId, ImageNode>);
 
 impl ItemIcons {
     /// Resolve codes again on each handshake without reloading or redrawing any image.
@@ -44,6 +44,11 @@ impl ItemIcons {
         commands.insert_resource(Self(icons));
     }
 
+    /// Look up the picture of an item.
+    pub(crate) fn get(&self, item: ItemId) -> Option<&ImageNode> {
+        self.0.get(&item)
+    }
+
     /// Overlay counts on stackable items and show remaining uses against the tool maximum.
     pub(super) fn draw(
         &self,
@@ -68,36 +73,49 @@ impl ItemIcons {
         let Some(def) = content.0.items.def(stack.item) else {
             return;
         };
+        let worn = stack.durability.zip(def.tool);
+        let low = worn.is_some_and(|(uses, tool)| tool.is_low(uses));
         let meter = if let Some(age) = def.food.zip(stack.spoil) {
             let status = Freshness::from(age);
             Some((status.fraction, status.color()))
         } else {
-            stack.durability.zip(def.tool).map(|(uses, tool)| {
+            worn.map(|(uses, tool)| {
                 let fraction = f32::from(uses) / f32::from(tool.durability);
-                (fraction, Color::srgb(1. - fraction, 0.85 * fraction, 0.3))
+                let color = if low {
+                    palette::ALARM
+                } else {
+                    Color::srgb(1. - fraction, 0.85 * fraction, 0.3)
+                };
+                (fraction, color)
             })
         };
         if let Some((fraction, color)) = meter {
-            parent.spawn((
-                Pickable::IGNORE,
-                Node {
-                    position_type: PositionType::Absolute,
-                    bottom: px(0),
-                    width: px(32),
-                    height: px(3),
-                    ..default()
-                },
-                BackgroundColor(Color::BLACK),
-                children![(
+            parent
+                .spawn((
                     Pickable::IGNORE,
                     Node {
-                        width: percent(100. * fraction),
-                        height: percent(100),
+                        position_type: PositionType::Absolute,
+                        bottom: px(0),
+                        width: px(32),
+                        height: px(3),
                         ..default()
                     },
-                    BackgroundColor(color)
-                )],
-            ));
+                    BackgroundColor(Color::BLACK),
+                ))
+                .with_children(|track| {
+                    let mut bar = track.spawn((
+                        Pickable::IGNORE,
+                        Node {
+                            width: percent(100. * fraction),
+                            height: percent(100),
+                            ..default()
+                        },
+                        BackgroundColor(color),
+                    ));
+                    if low {
+                        bar.insert(LowMeter);
+                    }
+                });
         }
         // Draw digits last so the freshness track cannot cover their baseline.
         if stack.count > 1 {
@@ -115,6 +133,28 @@ impl ItemIcons {
                     ..default()
                 },
             ));
+        }
+    }
+}
+
+/// The bar of a tool that is about to break.
+#[derive(Component)]
+pub(super) struct LowMeter;
+
+impl LowMeter {
+    /// How often the bar lights up in a second.
+    const PULSES: f32 = 1.2;
+
+    /// Let all of these bars glow and fade together.
+    pub(super) fn pulse(
+        time: Res<'_, Time>,
+        mut bars: Query<'_, '_, &mut BackgroundColor, With<Self>>,
+    ) {
+        // The clock starts over after an hour, which holds a whole number of pulses.
+        let phase = time.elapsed_secs_wrapped() * Self::PULSES;
+        let glow = 0.5 + 0.5 * (phase * std::f32::consts::TAU).sin();
+        for mut color in &mut bars {
+            color.0 = palette::ALARM.mix(&palette::ALARM_GLOW, glow);
         }
     }
 }
@@ -303,6 +343,48 @@ mod tests {
             });
             assert_eq!(colors.len(), 24);
             assert_eq!(colors, faces.as_flattened(), "{code}");
+        }
+    }
+
+    /// Only a tool in its last uses gets a bar that glows and fades with the clock.
+    #[test]
+    fn low_tools_pulse() {
+        let mut session = Harness::bundled(None);
+        let world = session.0.world_mut();
+        let content = world.resource::<ClientContent>().0.clone();
+        let axe = content.items.id("base:stone-axe").unwrap();
+        for (uses, low) in [(16, false), (15, true), (1, true)] {
+            let mut stack = ItemStack::fresh(axe, 1, &content).unwrap();
+            stack.durability = Some(uses);
+            let world = session.0.world_mut();
+            world
+                .resource_mut::<crate::ClientInventory>()
+                .inventory
+                .hotbar[3] = Some(stack);
+            session.0.update();
+            let world = session.0.world_mut();
+            let bars = world.query::<&LowMeter>().iter(world).count();
+            assert_eq!(bars > 0, low, "{uses}");
+        }
+        let world = session.0.world_mut();
+        // A quarter of a pulse lies between the middle and either end.
+        for (pulses, expected) in [
+            (1., palette::ALARM.mix(&palette::ALARM_GLOW, 0.5)),
+            (1.25, palette::ALARM_GLOW),
+            (1.75, palette::ALARM),
+        ] {
+            let mut time = Time::<()>::default();
+            time.advance_to(std::time::Duration::from_secs_f64(pulses / 1.2));
+            world.insert_resource(time);
+            world.run_system_once(LowMeter::pulse).unwrap();
+            let color = world
+                .query_filtered::<&BackgroundColor, With<LowMeter>>()
+                .iter(world)
+                .next()
+                .unwrap();
+            let [actual, expected] =
+                [color.0, expected].map(|it| it.to_srgba().to_vec4());
+            assert!(actual.abs_diff_eq(expected, 1e-3), "{pulses}");
         }
     }
 }

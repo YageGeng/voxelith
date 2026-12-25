@@ -15,7 +15,9 @@ use voxelith_protocol::{
     Hello, LocalClient, LocalClientPlugin, LocalTransport, PROTOCOL_VERSION,
     ProtocolPlugin,
 };
-use voxelith_server::{ChunkMap, ServerConfig, ServerPlugin, WorldRules};
+use voxelith_server::{
+    ChunkMap, ServerConfig, ServerPlugin, WorldClock, WorldRules,
+};
 
 /// Own one private world directory across all sessions of a benchmark.
 struct Bench {
@@ -98,17 +100,15 @@ impl Bench {
         }
     }
 
-    /// Shorten the day in the saved calendar so every tick starts a new hour.
-    fn hour_per_tick(&self) {
-        let path = self.config.world_dir.join("world.json");
-        let mut metadata: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).expect("metadata"))
-                .expect("world JSON");
-        *metadata
-            .pointer_mut("/rules/calendar/minutes_per_day")
-            .expect("saved calendar") =
-            (ServerPlugin::TICK.as_secs_f64() * 24. / 60.).into();
-        fs::write(path, metadata.to_string()).expect("fast calendar");
+    /// Let one server tick take a whole hour of the game, however long a day is.
+    fn pass_hour(server: &mut App) {
+        let world = server.world_mut();
+        let calendar = world.resource::<WorldClock>().calendar();
+        let hour = calendar.game_hours_per_real_second().recip();
+        world
+            .resource_mut::<Time<Fixed>>()
+            .advance_by(Duration::from_secs_f64(hour));
+        world.run_schedule(FixedUpdate);
     }
 }
 
@@ -144,8 +144,6 @@ fn main() {
         });
     }
     let bench = Bench::new("hourly");
-    drop(bench.join());
-    bench.hour_per_tick();
     let (mut server, _client) = bench.join();
     Bench::load(&mut server);
     let raw = content.items.id("base:bolete").expect("raw food");
@@ -164,7 +162,7 @@ fn main() {
         }));
     }
     criterion.bench_function("hourly_with_fires", |b| {
-        b.iter(|| server.update());
+        b.iter(|| Bench::pass_hour(&mut server));
     });
     criterion.final_summary();
 }

@@ -12,7 +12,7 @@ use voxelith_core::{
     InventoryAction::{self, *},
     ItemDef, ItemId, ItemStack, RenderLayer, SavedStack,
     SlotRef::{self, *},
-    ToolKind,
+    ToolKind, Wear,
 };
 
 /// Keep plain inventory fixtures independent of chest setup.
@@ -264,7 +264,7 @@ fn craft_output_consumes_ingredients_and_tool_durability() {
     }
     inv.cursor = None;
     pack.click(&mut inv, CraftOutput, Left, false);
-    axe.durability = Some(79);
+    axe.durability = Some(99);
     assert_eq!(
         (inv.cursor, inv.craft[0], inv.craft[8]),
         (planks(4), Some(axe), Some(pack.stack("log-oak", 1)))
@@ -539,6 +539,40 @@ fn creative_pick_and_held_stack_costs() {
     assert_eq!(inv.held(hand), None);
 }
 
+/// A tool is low from its last 15 percent on, and only the use that gets there says so.
+#[test]
+fn tools_tell_when_they_wear_out() {
+    let pack = Pack::load();
+    let items = &pack.0.items;
+    for (code, uses, last_good) in [
+        ("stone-knife", 80, 13),
+        ("stone-shovel", 80, 13),
+        ("stone-axe", 100, 16),
+        ("stone-pickaxe", 100, 16),
+        ("bow-drill", 10, 2),
+    ] {
+        let new = pack.stack(code, 1);
+        assert_eq!(new.durability, Some(uses), "{code}");
+        let mut inv = Inventory::default();
+        let hand = HeldSlot::Hotbar(0);
+        inv.hotbar[0] = Some(new);
+        for left in (0..uses).rev() {
+            let before = inv.held(hand).copied();
+            inv.damage_held(hand);
+            let after = inv.held(hand).copied();
+            let expected = match left {
+                0 => Some(Wear::Broken(new.item)),
+                left if left == last_good - 1 => Some(Wear::Low(new.item)),
+                _ => None,
+            };
+            assert_eq!(Wear::between(before, after, items), expected, "{left}");
+        }
+    }
+    let stone = Some(pack.stack("stone", 1));
+    assert_eq!(Wear::between(stone, None, items), None);
+    assert_eq!(Wear::between(None, None, items), None);
+}
+
 /// Return cursor and grid overflow exactly once, including partial merges.
 #[test]
 fn close_overflow_returns_leftover() {
@@ -680,7 +714,9 @@ fn food_items_and_bush_blocks_load() {
         assert!(!bush.solid && !bush.replaceable);
         assert_eq!(bush.render, RenderLayer::Foliage);
         assert_eq!(bush.tool, Some(ToolKind::Knife));
-        let [drop] = bush.drops.as_slice() else {
+        // A knife takes cuttings instead.
+        let mut drops = bush.drops.iter().filter(|drop| drop.applies(None));
+        let (Some(drop), None) = (drops.next(), drops.next()) else {
             unreachable!()
         };
         assert_eq!([bush.hardness, drop.chance], [0.5, 0.5]);
@@ -717,9 +753,9 @@ fn food_items_and_bush_blocks_load() {
 fn saved_durability_follows_the_current_tool_definition() {
     let pack = Pack::load();
     for (code, durability, expected) in [
-        ("stone-axe", None, Some(80)),
+        ("stone-axe", None, Some(100)),
         ("stone", Some(17), None),
-        ("stone-axe", Some(100), Some(80)),
+        ("stone-axe", Some(120), Some(100)),
         ("stone-axe", Some(17), Some(17)),
     ] {
         let mut saved = SavedStack::from((pack.stack(code, 1), &pack.0));

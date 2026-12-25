@@ -1,0 +1,24 @@
+{
+  "code": "berry-bush-strawberry-ripe",
+  "tags": ["creative"],
+  "picked_into": "berry-bush-strawberry",
+  "hardness": 0.5,
+  "tool": "knife",
+  "drops": [
+    {
+      "item": "strawberry-cutting",
+      "count": [2, 2],
+      "chance": 1.0,
+      "tool": "knife"
+    },
+    {"item": "stick", "count": [1, 1], "chance": 0.5, "unless": "knife"}
+  ],
+  "support": "below",
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 7, 15]},
+  "models": [
+    "berry-bush-strawberry-ripe-1",
+    "berry-bush-strawberry-ripe-2",
+    "berry-bush-strawberry-ripe-3"
+  ]
+}

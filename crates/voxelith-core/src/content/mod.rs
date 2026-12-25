@@ -1,10 +1,13 @@
 //! Strict content pack schemas, local textures and cross-pack colormaps.
+mod berries;
 mod blocks;
 mod card;
 mod colormap;
+mod handbook;
 mod items;
 mod kilns;
 mod lang;
+mod looks;
 mod model;
 mod pack;
 mod particles;
@@ -15,9 +18,14 @@ mod variants;
 
 use std::path::{Path, PathBuf};
 
+pub use berries::{Berry, Climate, Habitat};
 pub use card::{BlockModel, ModelCard};
 use colormap::Colormaps;
 pub use colormap::{BlockTint, Colormap, ColormapId, SeasonTint, TintSample};
+pub use handbook::{
+    Goal, Guide, GuideText, GuideWriter, Handbook, Page, Paragraph, Step, Way,
+    Ways,
+};
 pub use items::{
     DropEntry, FoodCategory, FoodDef, ItemDef, ItemGrip, ItemId, ItemRegistry,
     TagId, ToolDef, ToolKind,
@@ -33,9 +41,10 @@ pub(crate) use recipes::RecipeGrid;
 pub use recipes::{Ingredient, Recipe, RecipeBook, RecipeInput, RecipeShape};
 pub use registry::{
     BlockAttachments, BlockDef, BlockOverlay, BlockRegistry, BlockSupport,
-    Container, Regrowth, RenderLayer, WaterUse,
+    Container, Partner, Regrowth, RenderLayer, WaterUse,
 };
 use thiserror::Error;
+use typed_builder::TypedBuilder;
 
 use crate::{Kiln, Work};
 
@@ -68,14 +77,17 @@ pub enum ContentError {
 }
 
 /// A single ID space for all references resolved during pack loading.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, TypedBuilder)]
 pub struct Content {
     pub blocks: BlockRegistry,
     pub items: ItemRegistry,
     pub recipes: RecipeBook,
     pub patterns: PatternBook,
     /// Packs can do without one, and then raw pottery stays raw.
+    #[builder(default)]
     pub kiln: Option<Kiln>,
+    /// The guides that packs have written. Pages about items need no file.
+    pub handbook: Handbook,
 }
 
 impl Content {
@@ -90,16 +102,19 @@ impl Content {
         for (def, links) in blocks.defs.iter_mut().skip(1).zip(&links) {
             def.drops = links.drops(def, &items)?;
         }
+        blocks.link_berries(&links, &items)?;
         let recipes = RecipeBook::load(&packs, &items)?;
         let patterns = PatternBook::link(patterns, &blocks, &items)?;
         let kiln = Kiln::load(&packs, &mut blocks, &items)?;
-        Ok(Self {
-            blocks,
-            items,
-            recipes,
-            patterns,
-            kiln,
-        })
+        let handbook = Handbook::load(&packs, &blocks, &items)?;
+        Ok(Self::builder()
+            .blocks(blocks)
+            .items(items)
+            .recipes(recipes)
+            .patterns(patterns)
+            .kiln(kiln)
+            .handbook(handbook)
+            .build())
     }
 
     /// Tell what a player can store in an item that goes on the back, and nowhere else.
@@ -138,13 +153,19 @@ impl Content {
                 entry.item = id;
                 true
             });
+            // A bush without its fruit never ripens.
+            block.berry = block.berry.take().and_then(|mut berry| {
+                berry.fruit = resolve(berry.fruit)?;
+                Some(berry)
+            });
         }
-        Ok(Self {
-            blocks,
-            items,
-            recipes,
-            patterns,
-            kiln,
-        })
+        Ok(Self::builder()
+            .blocks(blocks)
+            .items(items)
+            .recipes(recipes)
+            .patterns(patterns)
+            .kiln(kiln)
+            .handbook(self.handbook.clone())
+            .build())
     }
 }

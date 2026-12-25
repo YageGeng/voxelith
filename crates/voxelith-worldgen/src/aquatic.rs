@@ -132,6 +132,35 @@ impl<'a> Choice<'a> {
     }
 }
 
+impl ColumnRules {
+    /// Tell whether any water of this pack grows one of these plants.
+    pub(crate) fn has_water(&self, blocks: &[BlockId]) -> bool {
+        self.vegetation
+            .aquatic
+            .iter()
+            .flat_map(|(_, list)| list)
+            .any(|entry| blocks.contains(&entry.rule.plant.block))
+    }
+
+    /// Foretell whether one of these plants could stand here, whatever the ground is.
+    pub(crate) fn may_stand(
+        &self,
+        blocks: &[BlockId],
+        surface: &Surface,
+        p: IVec2,
+    ) -> bool {
+        if surface.water_depth() == 0 && !surface.is_shore() {
+            return false;
+        }
+        let draw = self.seed.at(p, surface.y);
+        let plants = self.vegetation.aquatic.iter();
+        plants
+            .flat_map(|(_, list)| list)
+            .filter(|entry| blocks.contains(&entry.rule.plant.block))
+            .any(|entry| entry.suits(surface) && entry.grows(p, &draw))
+    }
+}
+
 impl ColumnPass<'_> {
     /// Choose one plant for each bed or shore and for the top of each solid plant,
     /// then one for the water above them.

@@ -4,6 +4,7 @@
     "lime", "green", "cyan", "sky", "blue", "purple", "magenta", "pink"
   ],
   "code": "glass-{variant}",
+  "tags": ["creative"],
   "hardness": 0.3,
   "tier": 0,
   "drops": [],

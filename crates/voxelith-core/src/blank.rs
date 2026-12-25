@@ -218,6 +218,15 @@ impl Pattern {
         }
     }
 
+    /// Count the pieces of material in a finished shape.
+    pub fn cost(&self) -> u16 {
+        self.material(&Blank {
+            layer: self.layers.len() as u8,
+            voxels: VoxelLayer::default(),
+            ..self.start()
+        })
+    }
+
     /// Bound everything that one stroke at this voxel reaches.
     pub fn stroke(&self, blank: &Blank, (x, z): (u8, u8)) -> ShapeBox {
         let reach = self.work.reach();

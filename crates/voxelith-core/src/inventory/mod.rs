@@ -151,6 +151,18 @@ impl InventoryAction {
                 | Self::OpenChest(_)
         )
     }
+
+    /// Tell whether the action makes something, which leaves its tools in the grid.
+    pub fn crafts(&self) -> bool {
+        matches!(
+            self,
+            Self::Click { slot, .. }
+            | Self::QuickMoveAll { slot, .. }
+            | Self::Swap { slot, .. }
+            | Self::Throw { slot, .. }
+                if *slot == SlotRef::CraftOutput
+        )
+    }
 }
 
 #[derive(
@@ -164,6 +176,32 @@ pub enum GameMode {
 }
 
 type Slot = Option<ItemStack>;
+
+/// What its owner should know about a tool after some work with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Wear {
+    /// This very work left the tool with few uses.
+    Low(ItemId),
+    Broken(ItemId),
+}
+
+impl Wear {
+    /// Compare a cell before and after the work that was done with the tool in it.
+    pub fn between(
+        before: Slot,
+        after: Slot,
+        items: &ItemRegistry,
+    ) -> Option<Self> {
+        let before = before?;
+        let tool = items.def(before.item)?.tool?;
+        let Some(after) = after else {
+            return Some(Self::Broken(before.item));
+        };
+        let low = !tool.is_low(before.durability?);
+        (low && tool.is_low(after.durability?))
+            .then_some(Self::Low(before.item))
+    }
+}
 
 /// The contents of one chest.
 #[derive(
@@ -180,6 +218,13 @@ impl ChestSlots {
         container: Option<Container>,
     ) -> &mut [Option<ItemStack>] {
         Container::lend(container, &mut self.0)
+    }
+
+    /// Count everything that can spoil.
+    pub fn food(&self) -> u32 {
+        let stacks = self.0.iter().flatten();
+        let food = stacks.filter(|stack| stack.spoil.is_some());
+        food.map(|stack| u32::from(stack.count)).sum()
     }
 }
 

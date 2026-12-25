@@ -1,0 +1,14 @@
+{
+  "code": "strawberry-cutting",
+  "hardness": 0.0,
+  "support": {"below_tag": "soil"},
+  "regrows": {
+    "into": "berry-bush-strawberry",
+    "days": [10, 14],
+    "withers_into": "dead-bush"
+  },
+  "item_texture": "item/strawberry_cutting",
+  "solid": false,
+  "shape": {"plant": [3, 0, 3, 13, 5, 13]},
+  "models": ["strawberry-cutting-1", "strawberry-cutting-2"]
+}

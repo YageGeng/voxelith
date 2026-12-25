@@ -13,7 +13,7 @@ mod picture;
 mod tint;
 mod volume;
 
-pub use block::{MeshBlock, MeshOverlay, UvRect};
+pub use block::{MeshBlock, MeshOverlay, MeshPart, UvRect};
 pub use input::MeshInput;
 pub use model::MeshModel;
 pub use output::{ChunkMeshData, ChunkMeshes};

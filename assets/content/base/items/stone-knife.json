@@ -14,5 +14,5 @@
   ]},
   "textures": {"all": "item3d/tool_stone"},
   "max_stack": 1,
-  "tool": {"kind": "knife", "tier": 1, "speed": 2.0, "durability": 50}
+  "tool": {"kind": "knife", "tier": 1, "speed": 2.0, "durability": 80}
 }

@@ -1,0 +1,15 @@
+{
+  "code": "fence-sticks",
+  "connects": "fence",
+  "porous": true,
+  "hardness": 1.0,
+  "tool": "axe",
+  "solid": true,
+  "shape": {"boxes": [[7, 0, 7, 9, 16, 9]]},
+  "arms": {"boxes": [
+    {"box": [7, 13, 0, 9, 14, 7], "texture": "block/fence_stick_rail"},
+    {"box": [7, 8, 0, 9, 9, 7], "texture": "block/fence_stick_rail"},
+    {"box": [7, 3, 0, 9, 4, 7], "texture": "block/fence_stick_rail"}
+  ]},
+  "textures": {"all": "block/fence_stick_bark"}
+}

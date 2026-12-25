@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockPos, DamageCause, GameMode, Inventory, InventoryAction, ItemStack,
-    Vitals,
+    BlockPos, ChestSlots, ClickButton, DamageCause, GameMode, Inventory,
+    InventoryAction, ItemStack, SlotRef, Vitals,
 };
 use voxelith_protocol::*;
 use voxelith_server::{ItemBody, ServerPlugin};
@@ -390,4 +390,51 @@ fn creative_mode_no_damage_no_hunger() {
     h.pump(430);
     assert_eq!(h.survival().vitals, Vitals::fresh());
     assert!(h.received::<Hurt>(0).is_empty());
+}
+
+/// Death takes what is on the cursor before the chest closes, so it lies there as long as
+/// everything else that the player had.
+#[test]
+fn a_fatal_fall_beats_the_closing_chest() {
+    let mut h = Harness::shaft();
+    let chest = h.plot();
+    h.stamp(chest, h.id("base:chest"));
+    let gift = h.stack("base:blueberry", 1);
+    let mut slots = ChestSlots::default();
+    slots.0[0] = Some(gift);
+    h.layer_mut(chest).chests.insert(chest.local(), slots);
+    // Nothing on the cursor could go back into this bag.
+    let stone = Some(h.stack("base:stone", 64));
+    let inventory = &mut h.player(0).inventory;
+    inventory.hotbar.fill(stone);
+    inventory.backpack.fill(stone);
+    for y in 1..=6 {
+        h.move_to(h.spawn + DVec3::Y * f64::from(y));
+    }
+    h.survival().vitals.health = 1.;
+    h.survival().vitals.satiety = 10.;
+    let take = InventoryAction::Click {
+        slot: SlotRef::Chest(0),
+        button: ClickButton::Left,
+        shift: false,
+    };
+    for (seq, action, chest) in [
+        (1, InventoryAction::OpenChest(chest), None),
+        (2, take, Some(chest)),
+    ] {
+        h.send(0, InventoryRequest { seq, action, chest });
+        h.pump(2);
+    }
+    assert_eq!(h.player(0).inventory.cursor, Some(gift));
+    h.move_to(h.spawn);
+    assert_eq!(h.survival().vitals.dead, Some(DamageCause::Fall));
+    assert!(h.drops().len() > 40);
+    assert!(h.drops().iter().all(|drop| drop.keep_separate));
+    let world = h.server.world_mut();
+    let mut items = world.query::<(&DroppedItem, &ItemBody)>();
+    let mut gifts = items
+        .iter(world)
+        .filter(|(item, _)| item.stack.item == gift.item);
+    let (_, body) = gifts.next().expect("the gift");
+    assert_eq!(body.lifetime(), Duration::from_mins(30));
 }

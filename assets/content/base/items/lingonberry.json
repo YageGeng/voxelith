@@ -1,0 +1,22 @@
+{
+  "code": "lingonberry",
+  "texture": "item/lingonberry",
+  "model": {"boxes": [
+    [6, 0, 6, 8, 2, 8],
+    [8, 0, 7, 10, 2, 9],
+    [6, 0, 8, 8, 2, 10],
+    [8, 0, 9, 10, 2, 11],
+    [7, 2, 7, 9, 4, 9],
+    {"box": [7, 4, 7, 8, 6, 8], "texture": "item3d/tool_handle"},
+    {"box": [5, 4, 6, 7, 5, 8], "texture": "item3d/lingonberry_leaf"},
+    {"box": [8, 4, 8, 11, 5, 10], "texture": "item3d/lingonberry_leaf"}
+  ]},
+  "textures": {"all": "item3d/lingonberry"},
+  "food": {
+    "satiety": 90,
+    "category": "fruit",
+    "fresh_hours": 72,
+    "rot_hours": 48,
+    "rots_into": "rot"
+  }
+}

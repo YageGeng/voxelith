@@ -1,5 +1,6 @@
 {
   "code": "bricks",
+  "tags": ["creative"],
   "hardness": 5.0,
   "tool": "pickaxe",
   "tier": 1,

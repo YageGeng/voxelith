@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 pub(crate) use aquatic::{Aquatic, Depth};
 pub(crate) use beds::{Bed, BedPatch, Reef, Rocks, SeaBed};
 pub(crate) use landforms::{ClimateRange, Landform};
-pub(crate) use layers::{BlockLayers, Deposit, LayerBlock, LayerGate, Shells};
+pub(crate) use layers::{
+    BlockLayers, Deposit, Forage, LayerBlock, LayerGate, Shells,
+};
 use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, Error},
@@ -231,7 +233,7 @@ impl ConfigFile<'_> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
-    use voxelith_core::Content;
+    use voxelith_core::{Content, Face};
 
     impl Community {
         /// Walk every palette when checking resolved references in fixtures.
@@ -281,7 +283,7 @@ mod tests {
         // Count the cactus and all plants on land and in water, with their uppers.
         assert_eq!(
             Fixture { root, registry }.check_references(8, 9, 10),
-            (133, [55, 7, 3])
+            (136, [55, 7, 3])
         );
     }
 
@@ -334,8 +336,12 @@ mod tests {
             }
             // Include the optional plant palette in the reference walk.
             if let Some(forage) = layers.forage {
-                ids.extend([forage.blueberry, forage.bolete]);
+                ids.insert(forage.bolete);
+                ids.extend(forage.berries.iter().map(|berry| berry.green));
                 ids.extend(forage.ground);
+            }
+            if let Some(camp) = layers.camp {
+                ids.extend(camp.clay.into_iter().chain(camp.reeds));
             }
             // Count seasonal blocks alongside the permanent surface palette.
             ids.extend(layers.snow_layers);
@@ -385,7 +391,10 @@ mod tests {
                 .flat_map(Community::entries)
                 .chain(water.map(|entry| &entry.plant))
             {
-                assert_eq!(reg.def(plant.block).unwrap().upper, plant.upper);
+                assert_eq!(
+                    reg.def(plant.block).unwrap().half(Face::Up),
+                    plant.upper
+                );
                 roots.insert(plant.block);
                 uppers.extend(plant.upper);
                 fallbacks.extend(plant.fallback);

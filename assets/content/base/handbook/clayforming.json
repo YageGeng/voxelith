@@ -1,0 +1,8 @@
+{
+  "code": "clayforming",
+  "order": 70,
+  "icon": "storage-vessel-raw",
+  "about": [
+    "clay", "clay-lump", "storage-vessel-raw", "flowerpot-raw"
+  ]
+}

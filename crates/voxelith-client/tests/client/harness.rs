@@ -257,6 +257,7 @@ impl Harness {
             pos,
             cells,
             blanks: default(),
+            tended: default(),
         })
     }
 

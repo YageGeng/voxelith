@@ -44,12 +44,15 @@
     }
   },
   "forage": {
-    "blueberry": "base:berry-bush-blueberry",
     "bolete": "base:mushroom-bolete",
     "ground": [
       "base:soil-high-grass", "base:soil-medium-grass", "base:soil-low-grass",
       "base:podzol"
     ]
+  },
+  "camp": {
+    "clay": ["base:clay-soil-grass", "base:clay-soil"],
+    "reeds": ["base:reed-lower", "base:cattail-lower"]
   },
   "beach": "base:sand",
   "lakebed": {

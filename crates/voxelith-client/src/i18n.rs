@@ -23,6 +23,28 @@ impl Plugin for I18nPlugin {
 #[derive(Resource, Default)]
 pub(crate) struct Lang(pub Translations);
 
+impl Lang {
+    /// Put the values into a text in the order that its translation has chosen.
+    pub(crate) fn fill(mut rest: &str, args: &[(&str, String)]) -> String {
+        let mut text = String::with_capacity(rest.len());
+        // A single pass never expands braces that came from a value, such as a world name.
+        while let Some((before, tail)) = rest.split_once('{')
+            && let Some((name, after)) = tail.split_once('}')
+        {
+            text.push_str(before);
+            if let Some((_, value)) = args.iter().find(|(n, _)| *n == name) {
+                text.push_str(value);
+            } else {
+                // Leave a mistyped placeholder visible, like a missing key.
+                text.extend(["{", name, "}"]);
+            }
+            rest = after;
+        }
+        text.push_str(rest);
+        text
+    }
+}
+
 /// Resolve labels from language settings and translations alone.
 #[derive(SystemParam)]
 pub(crate) struct Locale<'w> {
@@ -32,7 +54,7 @@ pub(crate) struct Locale<'w> {
 
 impl Locale<'_> {
     /// Use the chosen language while the packs offer it, else the nearest to the system's.
-    fn code(&self) -> &str {
+    pub(crate) fn code(&self) -> &str {
         let chosen = self.settings.language.as_str();
         if self.lang.0.offers(chosen) {
             chosen
@@ -74,23 +96,7 @@ impl Locale<'_> {
 
     /// Substitute only caller-provided values, in the order chosen by the translation.
     pub(crate) fn format(&self, key: &str, args: &[(&str, String)]) -> String {
-        let mut rest = self.text(key);
-        let mut text = String::with_capacity(rest.len());
-        // A single pass never expands braces that came from a value, such as a world name.
-        while let Some((before, tail)) = rest.split_once('{')
-            && let Some((name, after)) = tail.split_once('}')
-        {
-            text.push_str(before);
-            if let Some((_, value)) = args.iter().find(|(n, _)| *n == name) {
-                text.push_str(value);
-            } else {
-                // Leave a mistyped placeholder visible, like a missing key.
-                text.extend(["{", name, "}"]);
-            }
-            rest = after;
-        }
-        text.push_str(rest);
-        text
+        Lang::fill(self.text(key), args)
     }
 
     /// Name an item, falling back to its code.

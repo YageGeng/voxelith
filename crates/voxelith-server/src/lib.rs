@@ -3,6 +3,8 @@
 mod blanks;
 mod clock;
 mod config;
+// First times count for the goals of a player and for the playlog.
+mod deeds;
 mod edits;
 // Seasonal simulation shares the authoritative fixed tick.
 mod environment;
@@ -29,8 +31,11 @@ mod rules;
 // Expose the catalog and save types only through the crate root.
 mod save;
 mod session;
+mod sleep;
 // Food ages alike in every place that can hold it.
 mod spoilage;
+// Waking hours and skipped nights pass in the same steps.
+mod step;
 mod streaming;
 // Player edits, loading and seasonal updates share attachment handling.
 mod terrain;
@@ -61,6 +66,7 @@ pub use save::{
     Catalog, OpenWorld, PlayerSave, WorldEntry, WorldSave, WorldSummary,
 };
 use session::Session;
+use step::{Step, StepPlugin};
 pub(crate) use streaming::Interest;
 pub use thread::ServerHandle;
 pub use vitals::PlayerVitals;
@@ -91,6 +97,9 @@ impl Plugin for ServerPlugin {
             .init_resource::<save::SaveQueue>()
             .add_message::<DropSpawn>()
             .add_message::<playlog::Note>()
+            .add_message::<deeds::Did>()
+            .add_message::<terrain::CellFilled>()
+            .add_plugins(StepPlugin)
             .add_observer(Session::disconnect)
             .add_observer(Playlog::leave)
             // Process controls before evaluating the gate, including on the resume tick.
@@ -109,14 +118,11 @@ impl Plugin for ServerPlugin {
                 (
                     (
                         // Advance resident fires before new layers catch up to this tick.
-                        WorldClock::advance,
-                        fire::Fires::tick,
-                        fire::Fires::rain,
-                        spoilage::Spoilage::hourly,
+                        Step::World.run(),
                         // Apply lethal hits before any inventory or terrain request.
                         Movement::receive,
                         HeldUse::receive,
-                        PlayerVitals::tick,
+                        Step::Bodies.run(),
                     )
                         .chain()
                         .in_set(Gameplay),
@@ -132,6 +138,8 @@ impl Plugin for ServerPlugin {
                         HeldUse::ignite,
                         Edits::receive,
                         interact::Interactions::receive,
+                        // The clicks have decided who lies in bed.
+                        sleep::Asleep::disturb,
                         Edits::craft,
                         Mining::receive,
                         Mining::tick,
@@ -141,20 +149,24 @@ impl Plugin for ServerPlugin {
                         .chain()
                         .in_set(Gameplay),
                     // Loading while paused can also detach blocks, and the messages expire.
-                    ItemBody::spawn,
+                    Step::Drops.run(),
                     (
-                        // Flush spawns, expired items and merged donors before pickup.
-                        items::ItemSimulation::simulate,
-                        ItemBody::pickup,
+                        Step::Items.run(),
+                        // The whole tick has run, so nobody who has just got up sleeps on.
+                        Step::skip_night,
+                        WorldClock::publish,
+                        PlayerVitals::note,
                         // Consume stale actions while still dead, then snap and publish once.
                         PlayerVitals::respawn,
                         PlayerVitals::publish,
                         // Every change of the tick is in, and none has been sent.
                         (
+                            deeds::Record::follow,
                             Playlog::join,
                             Playlog::turn_day,
                             Playlog::listen,
                             Playlog::watch,
+                            deeds::Record::publish,
                         )
                             .chain(),
                         PlayerInventory::flush,

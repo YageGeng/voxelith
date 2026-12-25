@@ -6,8 +6,8 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, BlockShape, ChestSlots, GameMode, HeldSlot,
-    Inventory, InventoryAction, ItemId, Ray, Vitals,
+    Aabb, BlockId, BlockPos, BlockShape, ChestSlots, Deeds, GameMode, HeldSlot,
+    Inventory, InventoryAction, ItemId, Ray, Vitals, Wear,
 };
 
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +134,39 @@ pub struct Hurt {
 )]
 pub struct Respawn;
 
+/// Get out of bed again. Walking off or a second click on the bed does the same.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct Rise;
+
+/// Tell one player what became of the bed or of the night in it.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub enum BedNotice {
+    /// The player lies down, and the night passes as soon as everybody else does.
+    Lying,
+    /// The player got up or was woken, and no time was skipped.
+    Risen,
+    /// The night is over.
+    Morning,
+    /// The bed is the new respawn point, but nobody can sleep by day.
+    TooEarly,
+    /// The player returned to the world spawn, because the bed is gone.
+    Missing,
+    /// The same, because there is no room to stand on the bed.
+    Blocked,
+    /// The same, because the files of the world could not be read around the bed.
+    Unreadable,
+}
+
+/// Tell one player everything that they have achieved so far, whenever something is new.
+#[derive(
+    Message, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct Progress(pub Deeds);
+
 /// Request one instant action without predicting the reward or replacement.
 #[derive(
     Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
@@ -216,6 +249,9 @@ pub struct InventorySnapshot {
     /// Travel with the inventory so one acknowledgement covers both sides of a move.
     #[builder(default)]
     pub chest: Option<ChestView>,
+    /// News about a tool that wore down since the last snapshot.
+    #[builder(default)]
+    pub worn: Option<Wear>,
 }
 
 /// The chest its viewer has open.

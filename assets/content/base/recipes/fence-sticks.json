@@ -1,0 +1,5 @@
+{
+  "shape": ["SSS", "SSS"],
+  "keys": {"S": "stick"},
+  "output": {"item": "fence-sticks", "count": 2}
+}

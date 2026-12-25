@@ -83,6 +83,60 @@ fn catalog_lists_sorts_and_marks_unreadable() {
     catalog.delete(&bad).unwrap();
 }
 
+/// A calendar that no menu offers could stop the clock, so nobody gets to play in it.
+#[test]
+fn a_foreign_calendar_makes_a_world_unreadable() {
+    let world = TestWorld::new();
+    drop(world.files().unwrap());
+    world.wait_for_writer();
+    let root = world.0.world_dir.parent().unwrap().to_owned();
+    let folder = world.0.world_dir.file_name().unwrap().to_owned();
+    let summary = || {
+        let entries = Catalog::new(root.clone()).list();
+        let entry = entries.into_iter().find(|entry| *entry.folder == folder);
+        entry.unwrap().summary
+    };
+    let days = WorldRules::MINUTES_PER_DAY;
+    let months = WorldRules::DAYS_PER_MONTH;
+    for (field, good, bad) in [
+        (
+            "minutes_per_day",
+            [*days.start(), *days.end()],
+            [days.start() - 1., 1e14],
+        ),
+        (
+            "days_per_month",
+            [*months.start(), *months.end()].map(f64::from),
+            [months.start() - 1, months.end() + 1].map(f64::from),
+        ),
+    ] {
+        let pointer = format!("/rules/calendar/{field}");
+        let old = world.metadata().pointer(&pointer).unwrap().clone();
+        let write = |value: f64| {
+            // Whole days have to stay whole numbers in the file.
+            if field == "days_per_month" {
+                world.set_metadata(&pointer, value.round() as i64);
+            } else {
+                world.set_metadata(&pointer, value);
+            }
+        };
+        for value in good {
+            write(value);
+            assert!(summary().is_ok(), "{field} {value}");
+            drop(world.files().unwrap());
+            world.wait_for_writer();
+        }
+        for value in bad {
+            write(value);
+            let reason = summary().unwrap_err();
+            assert!(reason.contains("calendar"), "{reason}");
+            let reason = world.files().err().unwrap().to_string();
+            assert!(reason.contains("calendar"), "{reason}");
+        }
+        world.set_metadata(&pointer, old);
+    }
+}
+
 /// Mutations must preserve the folder identity and reject unrelated paths.
 #[test]
 fn catalog_rename_and_delete() {

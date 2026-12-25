@@ -16,7 +16,8 @@ use crate::{
     climate::ClientClimate,
     fires::ClientFire,
     hud::Hud,
-    i18n::LocalizedText,
+    i18n::{Locale, LocalizedText},
+    input::{Action, Keymap},
     session::SessionResources,
     ui::{Slot, UiFont, palette},
     vitals::LocalVitals,
@@ -363,8 +364,8 @@ impl Hints {
         mut commands: Commands<'_, '_>,
         mut hints: ResMut<'_, Self>,
         scene: Scene<'_, '_>,
-        settings: Res<'_, Settings>,
-        time: Res<'_, Time>,
+        (settings, time): (Res<'_, Settings>, Res<'_, Time>),
+        (keymap, locale): (Res<'_, Keymap>, Locale<'_>),
         (hud, font): (Single<'_, '_, Entity, With<Hud>>, Res<'_, UiFont>),
     ) {
         hints.clock += time.delta_secs_f64();
@@ -390,8 +391,13 @@ impl Hints {
             hints.shown.insert(hint.key, end);
             hints.next = end + Self::GAP;
             let slots = scene.player.inventory.hotbar.len() as u8;
+            let key = keymap.label(Action::OpenHandbook, &locale);
+            let texts = [
+                LocalizedText::from(hint.key),
+                LocalizedText::from("hint.handbook").with("key", key),
+            ];
             commands.entity(*hud).with_children(|root| {
-                HintCard::spawn(root, hint.key, slots, &font);
+                HintCard::spawn(root, texts, slots, &font);
             });
         }
     }
@@ -419,10 +425,19 @@ impl HintCard {
     /// Keep the card in the corner beside the hotbar, however narrow the window is.
     fn spawn(
         root: &mut ChildSpawnerCommands<'_>,
-        key: &'static str,
+        texts: [LocalizedText; 2],
         slots: u8,
         font: &UiFont,
     ) {
+        let [text, more] = texts.map(|text| {
+            (
+                HintText,
+                text,
+                font.at(UiFont::DETAIL),
+                LineHeight::Px(Self::LINE),
+                TextColor(Color::NONE),
+            )
+        });
         root.spawn((
             Self::default(),
             Node {
@@ -438,6 +453,7 @@ impl HintCard {
             },
             children![(
                 Node {
+                    flex_direction: FlexDirection::Column,
                     max_width: px(Self::WIDTH),
                     min_width: px(0),
                     padding: UiRect::axes(px(12), px(8)),
@@ -446,13 +462,7 @@ impl HintCard {
                 },
                 BackgroundColor(Color::NONE),
                 BorderColor::DEFAULT,
-                children![(
-                    HintText,
-                    LocalizedText::from(key),
-                    font.at(UiFont::DETAIL),
-                    LineHeight::Px(Self::LINE),
-                    TextColor(Color::NONE),
-                )],
+                children![text, more],
             )],
         ));
     }
@@ -602,8 +612,11 @@ mod tests {
             let world = self.0.0.world_mut();
             let mut cards =
                 world.query_filtered::<&LocalizedText, With<HintText>>();
-            let keys: Vec<_> =
-                cards.iter(world).map(LocalizedText::key).collect();
+            let keys: Vec<_> = cards
+                .iter(world)
+                .map(LocalizedText::key)
+                .filter(|&key| key != "hint.handbook")
+                .collect();
             assert!(keys.len() <= 1, "two cards at once");
             keys.first().copied()
         }
@@ -971,8 +984,8 @@ mod tests {
         camp.wait(1.);
         let world = camp.0.0.world_mut();
         let color = world.query_filtered::<&TextColor, With<HintText>>();
-        let color = { color }.single(world).unwrap().0;
-        assert_eq!(color, HintCard::TEXT.with_alpha(0.92));
+        let colors: Vec<_> = { color }.iter(world).map(|text| text.0).collect();
+        assert_eq!(colors, [HintCard::TEXT.with_alpha(0.92); 2]);
     }
 
     /// The switch hides the card at once, and lessons outlive the world.
@@ -1076,8 +1089,13 @@ mod tests {
                         world.despawn(old);
                     }
                     world.resource_scope(|world, font: Mut<'_, UiFont>| {
+                        let texts = [
+                            LocalizedText::from(hint.key),
+                            LocalizedText::from("hint.handbook")
+                                .with("key", "PageDown".into()),
+                        ];
                         world.commands().entity(hud).with_children(|root| {
-                            HintCard::spawn(root, hint.key, 10, &font);
+                            HintCard::spawn(root, texts, 10, &font);
                         });
                     });
                     world.flush();
@@ -1087,12 +1105,17 @@ mod tests {
                     let context =
                         format!("{width}x{height} {scale} {language}");
                     let window = Vec2::new(width as f32, height as f32);
-                    let text = camp.0.area::<HintText>();
-                    // The frame adds its padding and border around the text.
-                    let card = Rect::from_corners(
-                        text.min - Vec2::new(14., 9.) * scale,
-                        text.max + Vec2::new(13., 9.) * scale,
-                    );
+                    let world = camp.0.0.world_mut();
+                    // The visible frame hugs the text inside the space beside the hotbar.
+                    let frame = world
+                        .query_filtered::<&Children, With<HintCard>>()
+                        .single(world)
+                        .unwrap()[0];
+                    let (node, at) = world
+                        .query::<(&ComputedNode, &UiGlobalTransform)>()
+                        .get(world, frame)
+                        .unwrap();
+                    let card = Harness::rect(node, at);
                     let gap = window - card.max;
                     assert!(
                         gap.abs_diff_eq(Vec2::splat(16. * scale), 1.),
@@ -1103,7 +1126,9 @@ mod tests {
                         card.width() <= HintCard::WIDTH * scale + 1.,
                         "{context}"
                     );
-                    assert!(text.height() >= 21. * scale - 1., "{context}");
+                    // Two lines at least, for the hint and the key of the handbook.
+                    let lines = 2. * HintCard::LINE * scale;
+                    assert!(card.height() >= lines, "{context}");
                     let world = camp.0.0.world_mut();
                     let mut bars = world.query_filtered::<
                         (&ComputedNode, &UiGlobalTransform),

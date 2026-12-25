@@ -1,0 +1,24 @@
+{
+  "code": "fence-gate-open",
+  "facing": true,
+  "connects": "fence",
+  "porous": true,
+  "hardness": 1.5,
+  "tool": "axe",
+  "no_item": true,
+  "drops": [{"item": "fence-gate", "count": [1, 1], "chance": 1.0}],
+  "solid": false,
+  "shape": {"boxes": [
+    {"box": [0, 0, 7, 2, 15, 9], "texture": "block/fence_post"},
+    {"box": [14, 0, 7, 16, 15, 9], "texture": "block/fence_post"},
+    [2, 11, 2, 4, 13, 7],
+    [2, 4, 2, 4, 6, 7],
+    [2, 6, 2, 4, 11, 3],
+    [2, 6, 5, 4, 11, 6],
+    [12, 11, 2, 14, 13, 7],
+    [12, 4, 2, 14, 6, 7],
+    [12, 6, 2, 14, 11, 3],
+    [12, 6, 5, 14, 11, 6]
+  ]},
+  "textures": {"all": "block/fence_plank"}
+}

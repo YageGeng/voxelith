@@ -2,14 +2,14 @@
 use bevy::{platform::collections::HashMap, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, ContentError,
+    BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, ContentError, Feat,
     FireContent, FireState, ItemStack, KilnAction, Lighter, PitAction,
 };
 use voxelith_protocol::FirePit;
 
 use crate::{
     ChunkMap, ColumnLoader, Edits, WorldClock, environment::Environment,
-    playlog::News, terrain::TerrainWriter, world::Registry,
+    terrain::TerrainWriter, world::Registry,
 };
 
 /// Carry the rounding remainder per active cell so a 48-hour torch lasts its full duration.
@@ -218,6 +218,9 @@ impl Edits<'_, '_> {
         let Ok(block) = self.target(player, pos) else {
             return false;
         };
+        if self.unhidden(pos).is_err() {
+            return false;
+        }
         let blocks = self.terrain.fires.blocks;
         if let Some(lit) = blocks.pit_lit(block) {
             let fire = self.terrain.chunks.fire(pos);
@@ -237,7 +240,10 @@ impl Edits<'_, '_> {
         let cell = self.terrain.cell(pos);
         if let Some(lit) = cell.and_then(|cell| blocks.kindled(cell)) {
             tracing::debug!("{player} lit the fire at {pos:?}");
-            self.note(player, News::Lit);
+            // A kiln needs a flame that somebody has made before.
+            if blocks.pit_lit(lit.block).is_some() {
+                self.did(player, Feat::Fire);
+            }
             self.apply(pos, lit);
         }
     }

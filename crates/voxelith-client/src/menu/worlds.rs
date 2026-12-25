@@ -134,11 +134,15 @@ impl Worlds {
         now: u64,
         locale: &Locale<'_>,
     ) -> (&'a str, String) {
-        let Ok(summary) = &entry.summary else {
-            return (
-                &entry.folder,
-                locale.text("worlds.unreadable").to_owned(),
-            );
+        let summary = match &entry.summary {
+            Ok(summary) => summary,
+            Err(reason) => {
+                let reason = [("reason", reason.clone())];
+                return (
+                    &entry.folder,
+                    locale.format("worlds.unreadable", &reason),
+                );
+            },
         };
         let date = GameTime {
             total_hours: summary.total_hours,

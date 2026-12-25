@@ -1,0 +1,288 @@
+//! The texts of the guides, with every number taken from the rules themselves.
+use std::{fmt::Display, ops::RangeInclusive, path::PathBuf};
+
+use typed_builder::TypedBuilder;
+
+use super::Guide;
+use crate::{
+    Content, ContentError, FireState, FoodDef, Ingredient, Night, RecipeInput,
+    Translations, Vitals,
+};
+
+/// One paragraph of a guide.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paragraph {
+    pub heading: bool,
+    pub text: String,
+}
+
+/// The finished texts of one guide in one language.
+#[derive(Clone, Debug)]
+pub struct GuideText {
+    pub title: String,
+    pub body: Vec<Paragraph>,
+    /// One line for each goal, in the same order.
+    pub goals: Vec<String>,
+}
+
+/// Write guides in one language.
+///
+/// A text names each value in braces, such as `{bolete.satiety}` or `{kiln.hours}`:
+///
+/// - `{chest}`: the name of an item or a block
+/// - `{chest.planks}`: how much of an item or a group goes into it, or comes out of a block
+/// - `{chest.slots}` and other fields: a property from the files of the pack
+/// - `{kiln.hours}`, `{fire.cook}`, `{night.from}`, `{player.satiety}`: rules of the game
+/// - `{hour.seconds}`, `{night.hunger}`: what depends on the length of a day in this world
+/// - `{key.open_handbook}`: the key that the player has bound to an action
+#[derive(TypedBuilder)]
+pub struct GuideWriter<'a> {
+    content: &'a Content,
+    lang: &'a Translations,
+    locale: &'a str,
+    /// How many real seconds one hour of the game takes.
+    hour_seconds: f64,
+    /// Label the key of an action, or nothing if there is no such action.
+    key: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl GuideWriter<'_> {
+    /// Marks a paragraph as a heading.
+    const HEADING: &str = "# ";
+
+    /// Write every guide, or name the first text with a wrong value.
+    pub fn write(&self) -> Result<Vec<GuideText>, ContentError> {
+        self.each().collect()
+    }
+
+    /// Write one guide after the other, so that a wrong value only costs its own guide.
+    ///
+    /// A server may lack things that the guides of a local pack write about.
+    pub fn each(
+        &self,
+    ) -> impl Iterator<Item = Result<GuideText, ContentError>> {
+        let guides = self.content.handbook.guides.iter();
+        guides.map(|guide| self.guide(guide))
+    }
+
+    /// Fill in the texts of one guide.
+    fn guide(&self, guide: &Guide) -> Result<GuideText, ContentError> {
+        let text = self.fill(guide, "text")?;
+        let body = text
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                let heading = line.strip_prefix(Self::HEADING);
+                Paragraph {
+                    heading: heading.is_some(),
+                    text: heading.unwrap_or(line).to_owned(),
+                }
+            })
+            .collect();
+        Ok(GuideText {
+            title: self.fill(guide, "title")?,
+            body,
+            goals: guide
+                .goals
+                .iter()
+                .map(|goal| self.fill(guide, &goal.key()))
+                .collect::<Result<_, _>>()?,
+        })
+    }
+
+    /// Replace every value in one text. A missing text shows its key.
+    fn fill(&self, guide: &Guide, name: &str) -> Result<String, ContentError> {
+        let key = guide.key(name);
+        let mut rest = self.lang.get(self.locale, &key).unwrap_or(&key);
+        let (pack, _) = guide.code.split_once(':').unwrap_or_default();
+        let mut text = String::with_capacity(rest.len());
+        while let Some((before, after)) = rest.split_once('{') {
+            let value = after.split_once('}').and_then(|(name, after)| {
+                rest = after;
+                self.value(pack, name)
+            });
+            let Some(value) = value else {
+                let name = after.split('}').next().unwrap_or_default();
+                // English fills in for what another language lacks.
+                let locale = if self.lang.defines(self.locale, &key) {
+                    self.locale
+                } else {
+                    Translations::FALLBACK
+                };
+                return Err(ContentError::Invalid {
+                    file: PathBuf::from(format!("{pack}/lang/{locale}.json")),
+                    path: key.clone(),
+                    reason: format!("unknown value {{{name}}}"),
+                });
+            };
+            text.push_str(before);
+            text.push_str(&value);
+        }
+        text.push_str(rest);
+        Ok(text)
+    }
+
+    /// Look up one value by its name in the braces.
+    fn value(&self, pack: &str, name: &str) -> Option<String> {
+        let Some((subject, field)) = name.split_once('.') else {
+            return self.name(&Self::code(pack, name));
+        };
+        let number = match (subject, field) {
+            ("key", action) => return (self.key)(action),
+            ("fire", "cook") => FireState::COOK_HOURS.into(),
+            ("fire", "fuel") => FireState::MAX_FUEL_HOURS.into(),
+            ("fire", "torch") => FireState::TORCH_HOURS.into(),
+            ("fire", "rack") => FireState::RACK_MAX.into(),
+            ("fire", "drill") => FireState::IGNITE_DURATION.as_secs_f64(),
+            ("night", "from") => Night::EVENING,
+            ("night", "until") => Night::LAST_CALL,
+            ("night", "morning") => Night::MORNING,
+            ("night", "hunger") => {
+                let hours = 24. - Night::EVENING + Night::MORNING;
+                let loss = Vitals::BASE_DRAIN * hours * self.hour_seconds;
+                // Nobody goes to bed on the minute, so more digits would only mislead.
+                (loss / 10.).round() * 10.
+            },
+            ("hour", "seconds") => self.hour_seconds.round(),
+            ("player", "satiety") => Vitals::MAX_SATIETY.into(),
+            ("player", "bite") => FoodDef::BITE_DURATION.as_secs_f64(),
+            ("kiln", field) => return self.kiln(pack, field),
+            _ => return self.property(pack, &Self::code(pack, subject), field),
+        };
+        Some(number.to_string())
+    }
+
+    /// Complete a code that leaves out the pack of the guide.
+    fn code(pack: &str, name: &str) -> String {
+        if name.contains(':') {
+            name.to_owned()
+        } else {
+            format!("{pack}:{name}")
+        }
+    }
+
+    /// Name an item, or a block that has none.
+    fn name(&self, code: &str) -> Option<String> {
+        let Content { items, blocks, .. } = self.content;
+        let name = match items.id(code).and_then(|id| items.def(id)) {
+            Some(def) => self.lang.item_name(self.locale, def),
+            None => self
+                .lang
+                .block_name(self.locale, blocks.def(blocks.id(code)?)?),
+        };
+        Some(name.to_owned())
+    }
+
+    /// Tell how long a kiln burns, or how much of a material covers it.
+    fn kiln(&self, pack: &str, field: &str) -> Option<String> {
+        let kiln = self.content.kiln.as_ref()?;
+        if field == "hours" {
+            return Some(kiln.hours.to_string());
+        }
+        let wanted = self.ingredient(pack, field);
+        let mut stages = kiln.stages.iter();
+        let stage = stages.find(|stage| wanted.contains(&Some(stage.item)))?;
+        Some(stage.count.to_string())
+    }
+
+    /// Find both an item and a group, because some of them share a name.
+    fn ingredient(&self, pack: &str, name: &str) -> [Option<Ingredient>; 2] {
+        let items = &self.content.items;
+        let item = items.id(&Self::code(pack, name)).map(Ingredient::Item);
+        [item, items.tag(name).map(Ingredient::Tag)]
+    }
+
+    /// Read a property of an item or a block, or else an amount of something.
+    fn property(&self, pack: &str, code: &str, field: &str) -> Option<String> {
+        let Content { items, blocks, .. } = self.content;
+        let item = items.id(code).and_then(|id| items.def(id));
+        let block = blocks.id(code).and_then(|id| blocks.def(id));
+        let food = || item?.food;
+        let berry = || block?.berry.as_ref();
+        let month = |month: u32| {
+            let name = self.lang.get(self.locale, &format!("month.{month}"));
+            name.map(str::to_owned)
+        };
+        match field {
+            "satiety" => Some(food()?.satiety.to_string()),
+            "fresh" => Some(food()?.fresh_hours.to_string()),
+            "rot" => Some(food()?.rot_hours.to_string()),
+            "uses" => Some(item?.tool?.durability.to_string()),
+            "fuel" => Some(item?.fuel_hours?.to_string()),
+            "slots" => Some(block?.container?.slots.to_string()),
+            "spoilage" => Some(block?.container?.spoilage.to_string()),
+            "days" => {
+                let [min, max] = block?.regrows?.days;
+                Some(Self::range(min..=max))
+            },
+            "first" => month(*berry()?.months.start()),
+            "last" => month(*berry()?.months.end()),
+            "coldest" => Some(berry()?.habitat.temperature[0].to_string()),
+            "warmest" => Some(berry()?.habitat.temperature[1].to_string()),
+            "rain" => Some((berry()?.habitat.min_rain * 100.).to_string()),
+            "fruits" => Some(Self::range(berry()?.count.clone())),
+            "makes" => {
+                let output = items.id(code)?;
+                let recipes = self.content.recipes.all().iter();
+                recipes
+                    .map(|recipe| recipe.output)
+                    .find(|(item, _)| *item == output)
+                    .map(|(_, count)| count.to_string())
+            },
+            _ => self.amount(code, self.ingredient(pack, field)),
+        }
+    }
+
+    /// Tell how much of something an item takes, or how much of it a block drops.
+    fn amount(
+        &self,
+        code: &str,
+        wanted: [Option<Ingredient>; 2],
+    ) -> Option<String> {
+        let Content {
+            items,
+            blocks,
+            recipes,
+            patterns,
+            ..
+        } = self.content;
+        if let Some(output) = items.id(code) {
+            let count = |inputs: &mut dyn Iterator<Item = RecipeInput>| {
+                let same =
+                    inputs.filter(|input| wanted.contains(&Some(input.item)));
+                let sum: u16 = same.map(|input| input.count).sum();
+                (sum > 0).then(|| sum.to_string())
+            };
+            let crafted = recipes
+                .all()
+                .iter()
+                .filter(|recipe| recipe.output.0 == output)
+                .find_map(|recipe| count(&mut recipe.shape.inputs()));
+            let worked = || {
+                let Some(Ingredient::Item(material)) = wanted[0] else {
+                    return None;
+                };
+                let blank = items.def(material)?.placed()?;
+                Some(patterns.get(blank, output)?.cost().to_string())
+            };
+            if let Some(amount) = crafted.or_else(worked) {
+                return Some(amount);
+            }
+        }
+        let drops = &blocks.def(blocks.id(code)?)?.drops;
+        let drop = drops.iter().find(|entry| {
+            wanted.contains(&Some(Ingredient::Item(entry.item)))
+        })?;
+        Some(Self::range(drop.count.clone()))
+    }
+
+    /// Write a range as one number if both ends are the same.
+    fn range<T: Display + PartialEq>(range: RangeInclusive<T>) -> String {
+        let (min, max) = range.into_inner();
+        if min == max {
+            min.to_string()
+        } else {
+            format!("{min}–{max}")
+        }
+    }
+}

@@ -3,16 +3,16 @@
 //! The notes stay in the world folder. Nothing in the game depends on them.
 mod sheet;
 
-use std::collections::HashSet;
-
 use bevy::{math::DVec3, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, GameTime};
-use voxelith_core::{Content, DamageCause, GameMode, Inventory, ItemId};
+use voxelith_core::{Content, DamageCause, GameMode, Inventory};
 use voxelith_protocol::{PlayerName, PlayerPose};
 
 use crate::{
-    HeldUse, Mining, PlayerInventory, WorldClock, WorldSave, world::Registry,
+    HeldUse, Mining, PlayerInventory, WorldClock, WorldSave,
+    deeds::{First, Record},
+    world::Registry,
 };
 use sheet::{Event, Moment, Sheet};
 
@@ -24,8 +24,6 @@ pub(crate) struct Note {
 }
 
 pub(crate) enum News {
-    /// The player lit a fire.
-    Lit,
     /// An item found no room. Each one counts once.
     Full,
     /// The rules forbade an action, for this reason.
@@ -178,14 +176,13 @@ pub(crate) struct Playlog {
     #[builder(default)]
     flow: Flow,
     day: i64,
-    /// Every kind of item seen in this session.
-    known: HashSet<ItemId>,
 }
 
 /// Everything the notes look at. Mining and holding a button count as work.
 type Followed<'a> = (
     &'a PlayerPose,
     &'a PlayerInventory,
+    &'a Record,
     Has<Mining>,
     Has<HeldUse>,
     &'a mut Playlog,
@@ -238,7 +235,6 @@ impl Playlog {
                     .sheet(sheet)
                     .stock(Stock::of(inventory, &registry.0))
                     .day(Self::day(time))
-                    .known(inventory.stacks().map(|stack| stack.item).collect())
                     .build(),
             );
         }
@@ -262,11 +258,11 @@ impl Playlog {
     pub(crate) fn listen(
         clock: Res<'_, WorldClock>,
         mut notes: MessageReader<'_, '_, Note>,
-        mut players: Query<'_, '_, (&PlayerPose, &mut Self)>,
+        mut players: Query<'_, '_, &mut Self>,
     ) {
         let date = clock.time().date(&clock.calendar());
         for Note { player, news } in notes.read() {
-            let Ok((pose, mut log)) = players.get_mut(*player) else {
+            let Ok(mut log) = players.get_mut(*player) else {
                 continue;
             };
             match *news {
@@ -279,13 +275,6 @@ impl Playlog {
                     let cause = format!("{cause:?}").to_lowercase();
                     let moment = Moment { date, pos };
                     log.sheet.add(Event::Death, &cause, None, moment);
-                },
-                News::Lit => {
-                    let pos = pose.position;
-                    let moment = Moment { date, pos };
-                    if log.sheet.first("fire", moment) {
-                        log.end_search(pos);
-                    }
                 },
             }
         }
@@ -300,7 +289,7 @@ impl Playlog {
     ) {
         let content = &registry.0;
         let date = clock.time().date(&clock.calendar());
-        for (pose, player, mining, holding, mut log) in &mut players {
+        for (pose, player, record, mining, holding, mut log) in &mut players {
             let log = &mut *log;
             let pos = pose.position;
             let moment = Moment { date, pos };
@@ -313,9 +302,10 @@ impl Playlog {
                 log.search.active |= stock != log.stock;
                 log.flow.book(log.stock, stock);
                 log.stock = stock;
-                if log.discover(&player.inventory, content, moment) {
-                    log.end_search(pos);
-                }
+            }
+            if !record.fresh.is_empty() {
+                log.discover(&record.fresh, content, moment);
+                log.end_search(pos);
             }
             if log.sheet.online.floor() > second {
                 log.search.step(log.sheet.online, moment);
@@ -323,27 +313,25 @@ impl Playlog {
         }
     }
 
-    /// Note every new kind of item, and the first of each milestone.
-    fn discover(
-        &mut self,
-        inventory: &Inventory,
-        content: &Content,
-        moment: Moment,
-    ) -> bool {
-        let mut news = false;
-        for stack in inventory.stacks() {
-            if !self.known.insert(stack.item) {
-                continue;
-            }
-            news = true;
-            let milestone = content.items.tag(Self::MILESTONE);
-            if let Some(def) = content.items.def(stack.item)
-                && milestone.is_some_and(|tag| def.tags.contains(&tag))
-            {
-                self.sheet.first(&def.code, moment);
+    /// Note every new feat, and every new item that is a milestone.
+    fn discover(&mut self, fresh: &[First], content: &Content, moment: Moment) {
+        let items = &content.items;
+        for first in fresh {
+            match first {
+                First::Feat(feat) => {
+                    let feat = format!("{feat:?}").to_lowercase();
+                    self.sheet.add(Event::First, &feat, None, moment);
+                },
+                First::Item(item) => {
+                    let milestone = items.tag(Self::MILESTONE);
+                    if let Some(def) = items.def(*item)
+                        && milestone.is_some_and(|tag| def.tags.contains(&tag))
+                    {
+                        self.sheet.add(Event::First, &def.code, None, moment);
+                    }
+                },
             }
         }
-        news
     }
 
     /// Start to wait for the next find, and note the last wait if it took too long.

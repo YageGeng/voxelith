@@ -1,0 +1,11 @@
+{
+  "code": "knapping",
+  "order": 30,
+  "icon": "stone",
+  "about": [
+    "stone", "loose-stones", "stick", "loose-sticks", "stone-blank", "stone-knife-blade",
+    "stone-knife", "stone-axe-head", "stone-axe", "stone-pickaxe-head", "stone-pickaxe",
+    "stone-shovel-head", "stone-shovel", "andesite", "basalt", "granite", "limestone",
+    "sandstone", "slate"
+  ]
+}

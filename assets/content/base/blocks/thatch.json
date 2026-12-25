@@ -1,0 +1,12 @@
+{
+  "code": "thatch",
+  "fuel_hours": 0.25,
+  "insulation": 0.7,
+  "hardness": 0.5,
+  "solid": true,
+  "textures": {
+    "sides": "block/thatch_side",
+    "up": "block/thatch_top",
+    "down": "block/thatch_top"
+  }
+}

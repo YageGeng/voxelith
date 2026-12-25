@@ -68,6 +68,8 @@ fn fire_content_loads() {
             "base:planks" => Some(1.),
             code if code.starts_with("base:planks-") => Some(1.),
             code if code.starts_with("base:log-") => Some(3.),
+            "base:thatch" => Some(0.25),
+            "base:straw-bale" => Some(0.75),
             _ => None,
         };
         if let Some(id) = items.id(code) {

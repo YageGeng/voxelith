@@ -1,6 +1,6 @@
 {
   "code": "roasted-bolete",
-  "tags": ["milestone"],
+  "tags": ["milestone", "roasted"],
   "texture": "item/roasted_bolete",
   "model": {"boxes": [
     {"box": [5, 0, 5, 10, 2, 10], "texture": "item3d/roasted_bolete_stem"},

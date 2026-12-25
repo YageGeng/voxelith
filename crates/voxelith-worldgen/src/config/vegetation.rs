@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Deserializer, de::Error};
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockAttachments, BlockId, BlockSupport};
+use voxelith_core::{BlockAttachments, BlockId, BlockSupport, Face};
 
 use super::{
     ClimateRange, ConfigFile, WorldGenError,
@@ -295,7 +295,7 @@ impl ConfigFile<'_> {
         let block = self.block(code, &format!("{path}.block"))?;
         let def = self.registry.def(block).expect("registered plant");
         // A cactus is a box with an explicit substrate whitelist.
-        if def.lower.is_some()
+        if def.half(Face::Down).is_some()
             || (!def.shape.is_plant()
                 && !matches!(def.support, Some(BlockSupport::BelowAny(_))))
         {
@@ -307,7 +307,7 @@ impl ConfigFile<'_> {
         let stack = stack.unwrap_or((1, 1));
         if stack.0 == 0
             || stack.0 > stack.1
-            || (def.upper.is_some() && stack.1 > 1)
+            || (def.half(Face::Up).is_some() && stack.1 > 1)
         {
             return Err(self.invalid(format!(
                 "{path}.stack must be positive, ordered and [1, 1] for pairs"
@@ -315,7 +315,7 @@ impl ConfigFile<'_> {
         }
         let fallback = if let Some(short) = fallback {
             let path = format!("{path}.fallback");
-            if def.upper.is_none() {
+            if def.half(Face::Up).is_none() {
                 return Err(
                     self.invalid(format!("{path}: {code} has no upper half"))
                 );
@@ -323,8 +323,8 @@ impl ConfigFile<'_> {
             let id = self.block(short, &path)?;
             let alt = self.registry.def(id).expect("registered fallback");
             if !alt.shape.is_plant()
-                || alt.upper.is_some()
-                || alt.lower.is_some()
+                || alt.half(Face::Up).is_some()
+                || alt.half(Face::Down).is_some()
             {
                 return Err(self.invalid(format!(
                     "{path}: {short} must be a single plant block"
@@ -336,7 +336,7 @@ impl ConfigFile<'_> {
         };
         Ok(Plant::builder()
             .block(block)
-            .upper(def.upper)
+            .upper(def.half(Face::Up))
             .stack(stack)
             .fallback(fallback)
             .build())

@@ -30,7 +30,7 @@ impl Harness {
     }
 
     /// Remove every item that lies around.
-    fn clear_ground(&mut self) {
+    pub(super) fn clear_ground(&mut self) {
         let world = self.server.world_mut();
         let mut items = world.query_filtered::<Entity, With<DroppedItem>>();
         let items: Vec<_> = items.iter(world).collect();
@@ -238,6 +238,8 @@ fn picked_plants_can_be_planted_again() {
     let soil = h.id("base:soil-medium");
     let above = BlockPos(pos.0 + IVec3::Y);
     for code in Harness::POTTED {
+        // The granite pushes old drops aside, to where the player would collect them.
+        h.clear_ground();
         h.stamp(BlockPos(pos.0 - IVec3::Y), soil);
         h.stamp(pos, h.id(code));
         h.player(0).inventory.hotbar[0] = None;

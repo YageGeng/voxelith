@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use glam::IVec2;
 use typed_builder::TypedBuilder;
 use voxelith_climate::{
-    CalendarConfig, ClimateClock, GameTime, Latitude, WeatherInstant,
+    CalendarConfig, ClimateClock, ClimateGrid, GameTime, Latitude,
+    WeatherInstant,
 };
 use voxelith_core::{
     BlockId, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, CellState,
@@ -209,6 +210,11 @@ impl EnvironmentModel {
     /// Freeze the weather that both snow and fires see at this time.
     pub fn weather(&self, time: &GameTime) -> WeatherInstant<'_> {
         self.clock.instant(time)
+    }
+
+    /// Read the annual means of a column, which decide where a cutting can live.
+    pub fn climate(&self, column: IVec2) -> ClimateGrid {
+        self.generator.column_climate(column)
     }
 
     /// Sample live weather at a cell even before its terrain has been published.

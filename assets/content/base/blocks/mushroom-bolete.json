@@ -1,5 +1,6 @@
 {
   "code": "mushroom-bolete",
+  "tags": ["creative"],
   "support": "below",
   "hardness": 0.0,
   "drops": [{"item": "bolete", "count": [1, 1], "chance": 1.0}],

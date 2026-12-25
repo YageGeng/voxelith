@@ -1,0 +1,14 @@
+{
+  "code": "lingonberry-cutting",
+  "hardness": 0.0,
+  "support": {"below_tag": "soil"},
+  "regrows": {
+    "into": "berry-bush-lingonberry",
+    "days": [10, 14],
+    "withers_into": "dead-bush"
+  },
+  "item_texture": "item/lingonberry_cutting",
+  "solid": false,
+  "shape": {"plant": [3, 0, 3, 13, 6, 13]},
+  "models": ["lingonberry-cutting-1", "lingonberry-cutting-2"]
+}

@@ -6,12 +6,16 @@ pub mod chunk;
 // Expose pack loading to both ends of a session.
 pub mod content;
 pub mod coords;
+// Tick off the goals of the handbook by the same record on both ends.
+pub mod deeds;
 // Keep live and catch-up burning on one clock-independent rule.
 pub mod fire;
 // Keep predicted actions and authoritative checks on the same implementation.
 pub mod inventory;
 // Judge the same kiln on the server and in the hints of a client.
 pub mod kiln;
+// Agree on the hours for beds and roofs.
+pub mod night;
 pub mod raycast;
 pub mod shape;
 // Keep survival rules independent of the server's simulation clock.
@@ -21,7 +25,7 @@ pub mod voxels;
 
 pub use aabb::Aabb;
 pub use blank::{Blank, Pattern, Work};
-pub use block::{BlockId, Face};
+pub use block::{BlockId, Face, Facing};
 // Share cell state and saved drops without coupling core storage to Bevy.
 pub use chunk::{
     CellState, Chunk, ChunkCells, ChunkStorage, CodecError, EnvOffset,
@@ -29,19 +33,21 @@ pub use chunk::{
 };
 // Share model geometry and grip metadata without exposing the pack parser.
 pub use content::{
-    BlockAttachments, BlockDef, BlockModel, BlockRegistry, BlockSupport,
-    BlockTint, Colormap, ColormapId, Container, Content, ContentError,
-    DropEntry, FoodCategory, FoodDef, Ingredient, ItemDef, ItemGrip, ItemId,
-    ItemModel, ItemRegistry, ModelCard, ParticleColor, Particles, PatternBook,
-    Recipe, RecipeBook, RecipeInput, RecipeShape, Regrowth, RenderLayer,
-    SeasonTint, TagId, TextureRef, TintSample, ToolDef, ToolKind, Translations,
-    WaterUse,
+    Berry, BlockAttachments, BlockDef, BlockModel, BlockRegistry, BlockSupport,
+    BlockTint, Climate, Colormap, ColormapId, Container, Content, ContentError,
+    DropEntry, FoodCategory, FoodDef, Goal, Guide, GuideText, GuideWriter,
+    Habitat, Handbook, Ingredient, ItemDef, ItemGrip, ItemId, ItemModel,
+    ItemRegistry, ModelCard, Page, Paragraph, ParticleColor, Particles,
+    Partner, PatternBook, Recipe, RecipeBook, RecipeInput, RecipeShape,
+    Regrowth, RenderLayer, SeasonTint, Step, TagId, TextureRef, TintSample,
+    ToolDef, ToolKind, Translations, WaterUse, Way, Ways,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
     ChunkPos, LocalIndex, SEA_LEVEL, WORLD_HEIGHT, WorldBorder,
 };
 // Share the same negotiated fire IDs and click priorities on both peers.
+pub use deeds::{Deeds, Feat};
 pub use fire::{
     FireContent, FireEvents, FireState, KilnFire, Lighter, PitAction, Rack,
 };
@@ -49,10 +55,11 @@ pub use fire::{
 pub use inventory::{
     ChestSlots, ClickButton, ContainerMenu, GameMode, HeldSlot, Inventory,
     InventoryAction, ItemStack, MiningTool, SavedInventory, SavedStack,
-    SlotRef, UseAction,
+    SlotRef, UseAction, Wear,
 };
 pub use kiln::{Kiln, KilnAction, KilnStage, KilnStep};
 // Export the bounded ray alongside its hit so callers can reuse a query.
+pub use night::Night;
 pub use raycast::{Ray, RayHit};
 // Share the same cell geometry with physics and rendering.
 pub use shape::{BlockShape, ShapeBox, VoxelFace};

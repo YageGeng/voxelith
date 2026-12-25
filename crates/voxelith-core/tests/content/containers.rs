@@ -121,7 +121,12 @@ fn pot_files_are_checked() {
         ("pot", "buries", json!(true), "soil"),
         ("flower", "soil", json!(6), "soil"),
         ("flower", "no_item", json!(true), "tags"),
-        ("flower", "upper", json!("plant-upper"), "tags"),
+        (
+            "flower",
+            "partner",
+            json!({"block": "plant-upper", "at": "up"}),
+            "tags",
+        ),
         ("flower", "support", json!("above"), "tags"),
         ("flower", "water", json!("needs"), "tags"),
         ("flower", "light_emission", json!(4), "tags"),

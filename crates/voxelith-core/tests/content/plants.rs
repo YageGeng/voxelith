@@ -5,7 +5,7 @@ use glam::{DVec3, ivec3};
 use serde_json::{Value, json};
 use voxelith_core::{
     Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, BlockSupport,
-    CellState, Face, Ray, RayHit, Regrowth, RenderLayer, ShapeBox,
+    CellState, Face, Partner, Ray, RayHit, Regrowth, RenderLayer, ShapeBox,
 };
 
 use super::Fixtures;
@@ -37,7 +37,8 @@ impl Fixtures {
             });
             Self::write_block(&dir, code, block);
         }
-        Self::change(&dir, "blocks/plant-lower", "upper", "plant-upper");
+        let upper = json!({"block": "plant-upper", "at": "up"});
+        Self::change(&dir, "blocks/plant-lower", "partner", upper);
         let snow = json!({
             "solid": true, "buries": true, "textures": {"all": "rock"},
             "shape": {"boxes": [[0, 0, 0, 16, 2, 16]]}
@@ -235,8 +236,9 @@ fn upper_pairs_resolve_both_ways() {
         let upper_id = reg.id("test:plant-upper").unwrap();
         let lower = reg.def(lower_id).unwrap();
         let upper = reg.def(upper_id).unwrap();
-        assert_eq!(lower.upper, Some(upper_id));
-        assert_eq!(upper.lower, Some(lower_id));
+        let partner = |block, side| Some(Partner { block, side });
+        assert_eq!(lower.partner, partner(upper_id, Face::Up));
+        assert_eq!(upper.partner, partner(lower_id, Face::Down));
         assert!(lower.buriable());
         assert!(!upper.buriable());
         assert!(!lower.shape.is_full());
@@ -253,7 +255,7 @@ fn upper_pairs_resolve_both_ways() {
             .unwrap();
         let kept_id = partial.id(kept).unwrap();
         let def = partial.def(kept_id).unwrap();
-        assert_eq!((def.lower, def.upper), (None, None));
+        assert_eq!(def.partner, None);
         // Dropping the lower ID must never turn an upper into an ordinary plant.
         let stone = partial.id("test:andesite").unwrap();
         let is_lower = kept == "test:plant-lower";
@@ -401,24 +403,24 @@ fn upper_errors_rejected() {
         ("plant-upper", "plant-lower"),
     ] {
         let block = json!({
-            "code": "another-lower", "upper": upper, "solid": false,
+            "code": "another-lower", "solid": false,
+            "partner": {"block": upper, "at": "up"},
             "shape": {"plant": [2, 0, 2, 14, 16, 14]}, "models": ["leaf"]
         });
         Fixtures::write(&dir, "blocks/another-lower", &block);
         let file = format!("blocks/{blamed}");
         let target = format!("test:{upper}");
-        Fixtures::rejected(&dir, &file, "upper", &[&target]);
+        Fixtures::rejected(&dir, &file, "partner", &[&target]);
     }
 }
 
-/// Unsupported upper halves would float after their lower half disappears.
+/// A player could put down an upper half with an item of its own without the lower one.
 #[test]
-fn upper_without_support_rejected() {
+fn upper_with_item_rejected() {
     let dir = Fixtures::plants();
-    // An absent attachment must be diagnosed at the declaring lower half.
-    Fixtures::change(&dir, "blocks/plant-upper", "support", Value::Null);
-    let words = ["test:plant-upper", "support"];
-    Fixtures::rejected(&dir, "blocks/plant-lower", "upper", &words);
+    Fixtures::change(&dir, "blocks/plant-upper", "no_item", false);
+    let words = ["test:plant-upper", "item"];
+    Fixtures::rejected(&dir, "blocks/plant-lower", "partner", &words);
 }
 
 /// A block with both roles would start a chain of halves or a cycle.
@@ -426,12 +428,13 @@ fn upper_without_support_rejected() {
 fn upper_pairs_reject_chains_and_cycles() {
     for target in ["plant", "plant-lower"] {
         let dir = Fixtures::plants();
-        Fixtures::change(&dir, "blocks/plant-upper", "upper", target);
+        let half = json!({"block": target, "at": "up"});
+        Fixtures::change(&dir, "blocks/plant-upper", "partner", half);
         // An upper half has no models, so only the pairing can fail.
         let half = format!("blocks/{target}");
         Fixtures::change(&dir, &half, "models", json!([]));
         let words = ["test:plant-upper", "both"];
-        Fixtures::rejected(&dir, "blocks/plant-upper", "upper", &words);
+        Fixtures::rejected(&dir, "blocks/plant-upper", "partner", &words);
     }
 }
 
@@ -467,6 +470,7 @@ fn stubs_and_plants_name_each_other() {
     let growth = Regrowth {
         into: id("test:plant-lower"),
         days: [2., 3.],
+        withers_into: None,
     };
     let stub = Fixtures::block(&blocks, "test:plant-cut");
     assert_eq!(stub.regrows, Some(growth));
@@ -509,6 +513,7 @@ fn stubs_come_back_one_after_another() {
     let growth = Regrowth {
         into: BlockId(1),
         days: [2., 3.],
+        withers_into: None,
     };
     let cut = 870_u32;
     let mut hours = HashSet::new();

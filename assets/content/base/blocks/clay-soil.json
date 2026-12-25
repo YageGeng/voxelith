@@ -1,5 +1,6 @@
 {
   "code": "clay-soil",
+  "tags": ["soil", "creative"],
   "hardness": 1.0,
   "tool": "shovel",
   "tier": 0,

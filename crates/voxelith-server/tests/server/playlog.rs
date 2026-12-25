@@ -115,7 +115,7 @@ impl Harness {
     }
 
     /// Make the server look at an inventory that a test has changed behind its back.
-    fn refresh(&mut self) {
+    pub(super) fn refresh(&mut self) {
         self.act(InventoryAction::Select(0));
     }
 
@@ -185,7 +185,7 @@ fn milestones_count_once_across_sessions() {
     assert_eq!(notes.about("leave").len(), 1);
 }
 
-/// A row that a crash has cut short spoils neither the next one nor the memory.
+/// A row that a crash has cut short spoils neither the next one nor the time.
 #[test]
 fn torn_rows_stay_alone() {
     let start = "time,online_seconds,game_date,event,detail,x,y,z,value\n\
@@ -212,13 +212,14 @@ fn torn_rows_stay_alone() {
         h.pump(3);
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.starts_with(&old));
-        // The knife has its row already, the axe has only half of one, and the seconds
-        // never go back.
+        // What is a first is up to the save, not to the old rows. The seconds never go
+        // back.
         let records = Notes::records(&text);
-        let [_, _, _, _, join, axe] = &records[..] else {
+        let [_, _, _, _, join, knife, axe] = &records[..] else {
             panic!("{text}");
         };
         assert_eq!((join.len(), axe.len()), (9, 9));
+        assert_eq!(knife[3..5], ["first", "base:stone-knife"]);
         assert_eq!((join[1], join[3]), ("900", "join"), "{torn}");
         assert_eq!(axe[1], "900");
         assert_eq!(axe[3..5], ["first", "base:stone-axe"]);
@@ -461,6 +462,27 @@ fn midnight_comes_before_the_notes_of_the_day() {
     let mut full = notes.about("day");
     full.retain(|(name, _)| *name == "no_room");
     assert_eq!(full, [("no_room", "0"), ("no_room", "1")]);
+}
+
+/// What the body uses up in bed before midnight counts for the evening, as it would awake.
+#[test]
+fn an_evening_in_bed_belongs_to_the_old_day() {
+    let [awake, slept] = [false, true].map(|sleeps| {
+        let mut h = Harness::evening(1, 870. + 14.);
+        let bed = h.make_bed();
+        if sleeps {
+            h.lie_down(0, bed);
+            h.sleep_in(0);
+        } else {
+            while h.hours() < 870. + 18.1 {
+                h.pump(20);
+            }
+        }
+        h.notes().sum("satiety_out")
+    });
+    assert!(awake > 40., "{awake}");
+    // Joining takes a few ticks more or less each time.
+    assert!((awake - slept).abs() < 0.5, "{awake} {slept}");
 }
 
 /// A finished piece without room counts even if nobody comes close enough to pick it up.

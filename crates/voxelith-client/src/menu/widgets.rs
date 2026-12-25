@@ -11,12 +11,10 @@ use bevy::{
         tab_navigation::{TabGroup, TabIndex},
     },
     prelude::*,
-    text::{EditableText, TextCursorStyle},
     ui::{Checked, Pressed},
     ui_widgets::{
         Activate, Button, Checkbox, ScrollArea, Slider, SliderPrecision,
-        SliderRange, SliderThumb, SliderValue, TextInput, TrackClick,
-        ValueChange,
+        SliderRange, SliderThumb, SliderValue, TrackClick, ValueChange,
     },
 };
 use typed_builder::TypedBuilder;
@@ -266,7 +264,7 @@ impl UiFont {
             });
     }
 
-    /// Use Bevy's text widget for native composition, caret positioning and Tab focus.
+    /// Put a text field into a row of its own.
     pub(super) fn field(
         &self,
         parent: &mut ChildSpawnerCommands<'_>,
@@ -275,28 +273,16 @@ impl UiFont {
         value: &str,
     ) {
         self.row(parent, label, |row| {
+            let node = Node {
+                height: px(40),
+                flex_grow: 1.,
+                padding: UiRect::all(px(6)),
+                ..default()
+            };
             let mut editor = row.spawn((
                 field,
-                TextInput,
-                EditableText::new(value),
-                TextCursorStyle {
-                    color: palette::GOLD,
-                    ..default()
-                },
-                self.at(18.),
-                TextLayout::no_wrap(),
                 TabIndex(i32::from(field == Field::Seed)),
-                Node {
-                    height: px(40),
-                    flex_grow: 1.,
-                    min_width: px(0),
-                    overflow: Overflow::clip_x(),
-                    padding: UiRect::all(px(6)),
-                    border: UiRect::all(px(1)),
-                    ..default()
-                },
-                BorderColor::all(palette::EDGE),
-                BackgroundColor(palette::DARK),
+                self.editor(value, 18., node),
             ));
             if field == Field::Name {
                 editor.insert(AutoFocus);

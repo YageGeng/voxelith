@@ -1,5 +1,5 @@
 //! Tell what the thing under the crosshair needs next.
-use voxelith_core::{BlockId, KilnStep, Work};
+use voxelith_core::{BlockId, Climate, KilnStep, Work};
 use voxelith_protocol::FirePit;
 
 use crate::{
@@ -22,6 +22,11 @@ impl Aim {
                 ..
             } => Self::kiln(block, step, replica, names)?,
             Self::Blank { live, .. } => Self::blank(live, names, player)?,
+            Self::Cutting {
+                block,
+                climate,
+                days,
+            } => Self::cutting(block, climate, days, names)?,
             _ => return None,
         };
         Some(parts.join(" · "))
@@ -89,6 +94,30 @@ impl Aim {
                 }));
             },
         }
+        Some(parts)
+    }
+
+    /// Tell whether a cutting likes the place, or else why it will die.
+    fn cutting(
+        block: BlockId,
+        climate: Climate,
+        days: u32,
+        ItemNames { content, locale }: &ItemNames<'_>,
+    ) -> Option<Vec<String>> {
+        let days = [("days", days.to_string())];
+        let mut parts =
+            vec![locale.block(content.0.blocks.def(block)?).to_owned()];
+        let reason = match climate {
+            Climate::Suitable => {
+                parts.push(locale.format("cutting.grows", &days));
+                return Some(parts);
+            },
+            Climate::TooCold => "cutting.too_cold",
+            Climate::TooHot => "cutting.too_hot",
+            Climate::TooDry => "cutting.too_dry",
+        };
+        parts.push(locale.text(reason).to_owned());
+        parts.push(locale.format("cutting.withers", &days));
         Some(parts)
     }
 
@@ -388,6 +417,57 @@ mod tests {
                         fuel_minutes,
                         rack: None,
                     }),
+                });
+                app.update();
+                assert_eq!(label.single(app.world()).unwrap().0, expected);
+            }
+        }
+    }
+
+    /// A cutting tells its days, and what is wrong with the place, in either language.
+    #[test]
+    fn cutting_label_text() {
+        let mut app = SelectionPanel::selection_app();
+        app.update();
+        let content = app.world().resource::<ClientContent>().0.clone();
+        let block = content.blocks.id("base:strawberry-cutting").unwrap();
+        let mut label = app
+            .world_mut()
+            .query_filtered::<&Text, With<SelectionText>>();
+        for (climate, days, zh, en) in [
+            (
+                Climate::Suitable,
+                9,
+                "野草莓插条 · 气候合适，约 9 天后长成",
+                "Wild Strawberry Cutting · Suits the climate, grows up in about 9 d",
+            ),
+            (
+                Climate::TooCold,
+                12,
+                "野草莓插条 · 这里太冷，活不了 · 约 12 天后枯死",
+                "Wild Strawberry Cutting · Too cold here to survive · Withers in about 12 d",
+            ),
+            (
+                Climate::TooHot,
+                1,
+                "野草莓插条 · 这里太热，活不了 · 约 1 天后枯死",
+                "Wild Strawberry Cutting · Too hot here to survive · Withers in about 1 d",
+            ),
+            (
+                Climate::TooDry,
+                3,
+                "野草莓插条 · 这里太干，活不了 · 约 3 天后枯死",
+                "Wild Strawberry Cutting · Too dry here to survive · Withers in about 3 d",
+            ),
+        ] {
+            for (language, expected) in [("zh_cn", zh), ("en_us", en)] {
+                let world = app.world_mut();
+                world.resource_mut::<crate::Settings>().language =
+                    language.into();
+                world.insert_resource(Aim::Cutting {
+                    block,
+                    climate,
+                    days,
                 });
                 app.update();
                 assert_eq!(label.single(app.world()).unwrap().0, expected);

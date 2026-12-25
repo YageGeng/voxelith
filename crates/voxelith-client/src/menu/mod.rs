@@ -485,6 +485,27 @@ mod tests {
         assert!(request.creation.is_none());
     }
 
+    /// A save with a foreign calendar stays in the list, next to the rule that it breaks.
+    #[test]
+    fn unreadable_worlds_tell_why() {
+        let mut ui = Menus::new();
+        ui.save("test");
+        let path = ui.1.path().join("saves/world/world.json");
+        let mut meta: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        meta["rules"]["calendar"]["minutes_per_day"] = 1e14.into();
+        fs::write(&path, meta.to_string()).unwrap();
+        ui.0.update();
+        ui.click(MenuAction::Singleplayer);
+        let w = ui.0.world_mut();
+        let mut texts = w.query::<&Text>();
+        let told = texts.iter(w).any(|text| {
+            text.0.contains("无法读取")
+                && text.0.contains("a day takes 10 to 120 minutes")
+        });
+        assert!(told);
+    }
+
     /// Use the next available display name and the shared server defaults.
     #[test]
     fn create_defaults_and_unique_name() {

@@ -1,0 +1,4 @@
+{
+  "ingredients": [{"tag": "soil"}, {"tag": "soil"}, {"tag": "soil"}, {"tag": "soil"}, {"tool": "shovel"}],
+  "output": {"item": "rammed-earth", "count": 2}
+}

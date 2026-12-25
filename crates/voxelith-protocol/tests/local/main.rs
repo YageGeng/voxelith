@@ -96,7 +96,7 @@ fn client_message_reaches_server() {
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
     // Both endpoints must agree on the ordered inventory snapshot layout.
-    assert_eq!(hello.protocol_version, 19);
+    assert_eq!(hello.protocol_version, 20);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -208,6 +208,7 @@ fn ordered_mining_and_inventory_metadata_round_trip() {
             &snapshot.inventory,
             snapshot.mode,
             Some((pos, block, slots)),
+            snapshot.worn,
         ))
         .unwrap()
     );
@@ -550,6 +551,7 @@ fn invalid_wire_values_fail_deserialization() {
             pos: batch.chunk,
             cells,
             blanks: BTreeMap::new(),
+            tended: BTreeMap::from([(LocalIndex(7), 870)]),
         };
         let bytes = postcard::to_allocvec(&chunk).unwrap();
         assert_eq!(

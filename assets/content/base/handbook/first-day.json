@@ -1,0 +1,15 @@
+{
+  "code": "first-day",
+  "order": 10,
+  "icon": "stone-knife",
+  "about": [
+    "stone-knife", "stone-axe", "basket", "fire-pit", {"tag": "roasted"}, "thatch"
+  ],
+  "goals": [
+    {"code": "tools", "obtain": ["stone-knife", "stone-axe"]},
+    {"code": "basket", "obtain": ["basket"]},
+    {"code": "fire", "feat": "fire"},
+    {"code": "cook", "obtain": [{"tag": "roasted"}]},
+    {"code": "roof", "feat": "roof"}
+  ]
+}

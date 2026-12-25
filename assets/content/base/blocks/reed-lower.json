@@ -9,7 +9,7 @@
   "water": "holds",
   "replaceable": true,
   "support": "below",
-  "upper": "reed-upper",
+  "partner": {"block": "reed-upper", "at": "up"},
   "cut_into": "reed-cut",
   "light_opacity": 0,
   "shape": {"plant": [2, 0, 2, 14, 16, 14]},

@@ -8,8 +8,8 @@ use bevy::{
 };
 
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, ChunkPos,
-    ChunkStorage, LocalIndex,
+    BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
+    ChunkPos, ChunkStorage, LocalIndex,
 };
 
 use crate::{
@@ -44,25 +44,30 @@ pub struct RainHeightmap {
 }
 
 impl RainHeightmap {
-    /// Find the highest block in one layer below the exclusive local ceiling.
-    ///
-    /// Everything but air stops rain, from a leaf to the surface of a lake.
+    /// Find the highest roof in one layer below the exclusive local ceiling.
     fn layer_top(
+        blocks: &BlockRegistry,
         storage: &ChunkStorage,
         cell: usize,
         ceiling: u8,
     ) -> Option<u8> {
         match storage {
-            ChunkStorage::Uniform(BlockId::AIR) => None,
-            ChunkStorage::Uniform(_) => ceiling.checked_sub(1),
+            ChunkStorage::Uniform(id) => {
+                ceiling.checked_sub(1).filter(|_| blocks.stops_rain(*id))
+            },
             _ => (0..ceiling).rev().find(|&y| {
-                storage.get(LocalIndex::from_column(cell, y)) != BlockId::AIR
+                blocks.stops_rain(storage.get(LocalIndex::from_column(cell, y)))
             }),
         }
     }
 
     /// Borrow each layer once per snapshot and reuse the existing grid on replacement.
-    pub fn refresh(&mut self, column: IVec2, chunks: &ClientChunks) {
+    pub fn refresh(
+        &mut self,
+        column: IVec2,
+        chunks: &ClientChunks,
+        blocks: &BlockRegistry,
+    ) {
         // A fixed stack of references avoids allocating a scratch vector per scan.
         let mut layers = ChunkPos::column_layers(column);
         let stack: [_; CHUNK_LAYERS as usize] = std::array::from_fn(|_| {
@@ -82,6 +87,7 @@ impl RainHeightmap {
                 .rev()
                 .find_map(|(layer, storage)| {
                     let y = Self::layer_top(
+                        blocks,
                         storage.as_ref()?,
                         cell,
                         CHUNK_SIZE as u8,
@@ -98,6 +104,7 @@ impl RainHeightmap {
         chunk: ChunkPos,
         changes: impl IntoIterator<Item = (LocalIndex, BlockId)>,
         chunks: &ClientChunks,
+        blocks: &BlockRegistry,
     ) {
         // Reuse the batch's local coordinates instead of unpacking a world position.
         let Some(grid) = self.columns.get_mut(&chunk.0.xz()) else {
@@ -111,7 +118,7 @@ impl RainHeightmap {
             if height < *top {
                 continue;
             }
-            if block != BlockId::AIR {
+            if blocks.stops_rain(block) {
                 *top = height;
             } else if height == *top {
                 // The grid guarantees a complete column. Stop looking up layers at the first roof.
@@ -120,7 +127,7 @@ impl RainHeightmap {
                     .find_map(|layer| {
                         let layer_pos = ChunkPos(chunk.0.with_y(layer));
                         let storage = &chunks.0.get(&layer_pos)?.storage;
-                        let y = Self::layer_top(storage, cell, ceiling);
+                        let y = Self::layer_top(blocks, storage, cell, ceiling);
                         ceiling = CHUNK_SIZE as u8;
                         y.map(|y| layer * CHUNK_SIZE + i32::from(y))
                     })
@@ -374,6 +381,12 @@ mod tests {
     use voxelith_protocol::{ColumnUnload, TerrainEvent};
 
     impl RainHeightmap {
+        /// Load the shipped blocks, which decide what stops the rain.
+        fn blocks() -> BlockRegistry {
+            let root = std::path::Path::new(BlockRegistry::BUNDLED_CONTENT);
+            voxelith_core::Content::load(root).unwrap().blocks
+        }
+
         /// Cover the full test disk on both sides of the origin.
         fn flat() -> Self {
             let mut map = Self::default();
@@ -547,8 +560,9 @@ mod tests {
     fn heightmap_edit_fast_paths() {
         let mut map = RainHeightmap::flat();
         let mut chunks = ClientChunks::default();
-        let rock = BlockId(1);
-        let water = BlockId(3);
+        let blocks = RainHeightmap::blocks();
+        let rock = blocks.id("base:granite").unwrap();
+        let water = blocks.id("base:water-fresh").unwrap();
         let pos = |y| BlockPos(IVec3::Y * y);
         // A missing stack makes any accidental full scan observable on insertion.
         for (y, block, expected) in [
@@ -559,7 +573,8 @@ mod tests {
             (20, BlockId::AIR, 40),
         ] {
             // Supply the chunk and local index just like the terrain mirror.
-            map.edit_layer(pos(y).chunk(), [(pos(y).local(), block)], &chunks);
+            let change = [(pos(y).local(), block)];
+            map.edit_layer(pos(y).chunk(), change, &chunks, &blocks);
             assert_eq!(map.height(0, 0), Some(expected));
         }
         for pos in ChunkPos::column_layers(IVec2::ZERO) {
@@ -574,20 +589,19 @@ mod tests {
             pos(40).chunk(),
             [(pos(40).local(), BlockId::AIR)],
             &chunks,
+            &blocks,
         );
         assert_eq!(map.height(0, 0), Some(10));
-        map.edit_layer(lower.chunk(), [(lower.local(), BlockId::AIR)], &chunks);
+        let change = [(lower.local(), BlockId::AIR)];
+        map.edit_layer(lower.chunk(), change, &chunks, &blocks);
         assert_eq!(map.height(0, 0), Some(-1));
     }
 
-    /// Glass stops rain on a full column scan and after a live roof edit.
+    /// Glass stops rain on a full column scan and after a live roof edit, but
+    /// nothing with gaps does.
     #[test]
     fn glass_roof_stops_rain() {
-        let registry = voxelith_core::Content::load(std::path::Path::new(
-            voxelith_core::BlockRegistry::BUNDLED_CONTENT,
-        ))
-        .unwrap()
-        .blocks;
+        let registry = RainHeightmap::blocks();
         let mut chunks = ClientChunks::default();
         for pos in ChunkPos::column_layers(IVec2::ZERO) {
             chunks
@@ -599,7 +613,7 @@ mod tests {
         let cells = chunks.0.get_mut(&roof.chunk()).unwrap();
         cells.set(roof.local(), glass.into());
         let mut map = RainHeightmap::default();
-        map.refresh(IVec2::ZERO, &chunks);
+        map.refresh(IVec2::ZERO, &chunks, &registry);
         assert_eq!(map.height(0, 0), Some(40));
         assert_eq!(map.height(1, 0), Some(-1));
 
@@ -607,8 +621,28 @@ mod tests {
         let tinted = registry.id("base:glass-blue").expect("blue glass");
         let cells = chunks.0.get_mut(&next.chunk()).unwrap();
         cells.set(next.local(), tinted.into());
-        map.edit_layer(next.chunk(), [(next.local(), tinted)], &chunks);
+        let change = [(next.local(), tinted)];
+        map.edit_layer(next.chunk(), change, &chunks, &registry);
         assert_eq!(map.height(1, 0), Some(40));
+
+        // The curtain ends where a fire below would get wet, so it passes a plant, a
+        // fence and an open door.
+        let above = BlockPos(next.0 + IVec3::Y);
+        for (code, height) in [
+            ("base:grass-short", 40),
+            ("base:fence-planks-nesw", 40),
+            ("base:door-open", 40),
+            ("base:door", 41),
+        ] {
+            let block = registry.id(code).expect(code);
+            let cells = chunks.0.get_mut(&above.chunk()).unwrap();
+            cells.set(above.local(), block.into());
+            let change = [(above.local(), block)];
+            map.edit_layer(above.chunk(), change, &chunks, &registry);
+            assert_eq!(map.height(1, 0), Some(height), "{code}");
+            map.refresh(IVec2::ZERO, &chunks, &registry);
+            assert_eq!(map.height(1, 0), Some(height), "{code}");
+        }
     }
 
     /// A roof edit changes one cell, while replacement and unload affect only its grid.
@@ -619,7 +653,7 @@ mod tests {
             for pos in ChunkPos::column_layers(column) {
                 let block = match pos.0.y {
                     0 => BlockId(1),
-                    1 => BlockId(3), // The surface of the water is the roof.
+                    1 => BlockId(2),
                     _ => BlockId::AIR,
                 };
                 app.world_mut().write_message(Harness::layer(

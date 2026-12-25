@@ -5,8 +5,8 @@ use bevy::{
 };
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    Blank, BlockId, BlockPos, CHUNK_LAYERS, CellState, ChestSlots, Chunk,
-    ChunkPos, Content, FireContent, FireState,
+    Blank, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CellState,
+    ChestSlots, Chunk, ChunkPos, Content, FireContent, FireState,
 };
 
 use crate::{
@@ -29,6 +29,16 @@ pub(crate) struct Registry(pub Arc<Content>);
 /// Use [`ChunkMap::set_block`] for gameplay edits.
 #[derive(Resource, Default)]
 pub struct ChunkMap(pub HashMap<ChunkPos, Chunk>);
+
+/// What stands where the other half of a block belongs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Half {
+    /// Its chunk is not in memory, so nobody knows.
+    Unloaded,
+    /// Something else is there, and this half is alone.
+    Missing,
+    Found(BlockPos, CellState),
+}
 
 /// Reconcile disk and pending snapshots against the same world rules.
 pub(crate) struct ChunkCatchUp<'a> {
@@ -76,6 +86,28 @@ impl ChunkMap {
     /// Read a block together with whatever stands inside its snow or water.
     pub fn cell(&self, pos: BlockPos) -> Option<CellState> {
         Some(self.0.get(&pos.chunk())?.cell(pos.local()))
+    }
+
+    /// Look for the other half of a block that is or was in this cell.
+    ///
+    /// Returns nothing for a block that has only one part.
+    pub(crate) fn half(
+        &self,
+        pos: BlockPos,
+        block: BlockId,
+        blocks: &BlockRegistry,
+    ) -> Option<Half> {
+        let partner = blocks.def(block)?.partner?;
+        let other = BlockPos(pos.0 + partner.side.normal());
+        Some(match self.cell(other) {
+            // No half ever reaches out of the world.
+            None if !other.in_world() => Half::Missing,
+            None => Half::Unloaded,
+            Some(cell) if cell.occupant() == partner.block => {
+                Half::Found(other, cell)
+            },
+            Some(_) => Half::Missing,
+        })
     }
 
     /// Edit a resident cell with all of its consequences, like a player would.

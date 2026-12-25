@@ -502,6 +502,51 @@ mod tests {
         }
     }
 
+    /// Fences and closed gates stop walkers but not jumpers, and open ones let them through.
+    #[test]
+    fn fences_can_only_be_jumped() {
+        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+        let blocks = Content::load(root).unwrap().blocks;
+        for (code, walks, jumps) in [
+            ("fence-sticks-ns", false, true),
+            ("fence-planks-ns", false, true),
+            ("fence-gate-east", false, true),
+            ("fence-gate-open-east", true, true),
+            // The upper half of a door leaves no way over it.
+            ("door-east", false, false),
+            ("door-open-east", true, true),
+        ] {
+            let block = blocks.id(&format!("base:{code}")).expect(code);
+            let upper =
+                blocks.def(block).unwrap().half(voxelith_core::Face::Up);
+            for (jump, passes) in [(false, walks), (true, jumps)] {
+                let mut course = StepCourse::new();
+                course.input.direction.y = f64::from(u8::from(jump));
+                for _ in 0..120 {
+                    course.motion.step(
+                        course.input,
+                        1. / 60.,
+                        |pos, out| {
+                            Motion::floor(pos, out);
+                            // The line goes on in both directions.
+                            let block = match (pos.0.x, pos.0.y) {
+                                (1, 1) => Some(block),
+                                (1, 2) => upper,
+                                _ => None,
+                            };
+                            if let Some(block) = block {
+                                blocks.collision_boxes(block, pos, out);
+                            }
+                        },
+                        |_| false,
+                    );
+                }
+                let x = course.motion.pose.position.x;
+                assert_eq!(x > 2.3, passes, "{code} jump={jump}: {x}");
+            }
+        }
+    }
+
     /// A thin layer must support the feet without losing walking speed.
     #[test]
     fn steps_onto_snow_layer() {

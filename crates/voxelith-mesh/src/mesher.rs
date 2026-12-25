@@ -6,7 +6,7 @@ use voxelith_core::{
 };
 
 use crate::volume::{FaceLight, Volume};
-use crate::{ChunkMeshes, MeshBlock, MeshInput, UvRect};
+use crate::{ChunkMeshes, MeshBlock, MeshInput, MeshPart, UvRect};
 
 /// A single worker owns the padded samples and all layer outputs for one chunk.
 #[derive(TypedBuilder)]
@@ -117,9 +117,10 @@ impl<'a> ChunkMesher<'a> {
             {
                 let light =
                     self.volume.lighting(cell.index, outside, face, true);
-                let quad =
-                    Quad::new(cell.pos, face, None, light, cell.rotation);
-                self.emit(&cell, quad, face, None, block.part(0));
+                let look = block.part(0);
+                let rotation = cell.rotation + look.turns(face);
+                let quad = Quad::new(cell.pos, face, None, light, rotation);
+                self.emit(&cell, quad, face, None, look);
                 continue;
             }
             self.face(&cell, face, outside, hidden, strip);
@@ -181,9 +182,9 @@ impl<'a> ChunkMesher<'a> {
         let boxes = boxes.map(|(i, &part)| (part, block.part(i)));
         // A pattern knows its open sides, and shows them all in the same texture.
         let sides = block.shape.faces().iter().filter(|side| side.face == face);
-        let sides = sides.map(|side| (side.bounds, None));
+        let sides = sides.map(|side| (side.bounds, MeshPart::default()));
         let mut lighting = [None; 2];
-        for (part, texture) in boxes.chain(sides) {
+        for (part, look) in boxes.chain(sides) {
             let boundary = part.flush(face);
             // Full unions retain individual textures, but their internal planes are buried.
             if (hidden && boundary) || (!boundary && block.shape.is_full()) {
@@ -195,8 +196,8 @@ impl<'a> ChunkMesher<'a> {
                 });
             let part =
                 (!matches!(block.shape, BlockShape::Cube)).then_some(part);
-            let mut quad =
-                Quad::new(cell.pos, face, part, light, cell.rotation);
+            let rotation = cell.rotation + look.turns(face);
+            let mut quad = Quad::new(cell.pos, face, part, light, rotation);
             // Water keeps its frame UVs and original boundary light samples.
             if cell.lowered || strip {
                 let surface = cell.pos.0.y as f32 + BlockShape::FLUID_SURFACE;
@@ -212,7 +213,7 @@ impl<'a> ChunkMesher<'a> {
             if cell.sunk {
                 quad.shift(face, -Self::OVERLAY_OFFSET);
             }
-            self.emit(cell, quad, face, part, texture);
+            self.emit(cell, quad, face, part, look);
         }
     }
 
@@ -228,15 +229,16 @@ impl<'a> ChunkMesher<'a> {
         mut quad: Quad,
         face: Face,
         part: Option<ShapeBox>,
-        texture: Option<(UvRect, u8)>,
+        look: MeshPart,
     ) {
         let block = cell.block;
         let index = face as usize;
+        let part = part.map(|part| look.drawn(face, part));
         let project =
             |tile: UvRect| part.map_or(tile, |p| tile.projected(face, p));
         // A part overrides the source tile before the usual box projection.
         let (uv, frames) =
-            texture.unwrap_or((block.uvs[index], block.frames[index]));
+            look.tile.unwrap_or((block.uvs[index], block.frames[index]));
         // Thin cutout panels wrap their rim even when the sprite is static.
         let tile = match part {
             Some(p) if block.layer == RenderLayer::Cutout => uv.panel(face, p),
@@ -352,7 +354,7 @@ mod tests {
     use crate::{ChunkMeshData, ColumnTints, MeshOverlay, PackedTint};
     use voxelith_core::{
         BlockTint, CELL_COUNT, COLUMN_CELLS, ChunkPos, ChunkStorage,
-        ColormapId, LocalIndex, VoxelFace, VoxelLayer,
+        ColormapId, Facing, LocalIndex, VoxelFace, VoxelLayer,
     };
     use voxelith_light::ChunkLight;
 
@@ -420,7 +422,7 @@ mod tests {
                         .random_rotation(false)
                         .uvs(tiles)
                         .frames([0; 6])
-                        .parts(Box::new([None]))
+                        .parts(Box::new([MeshPart::default()]))
                         .tint(tint)
                         .build(),
                 )
@@ -490,7 +492,8 @@ mod tests {
                 .map(|part| [part.min, part.max].concat())
                 .collect();
             block.shape = Self::shape(serde_json::json!(boxes));
-            block.parts = vec![None; block.shape.boxes().len()].into();
+            block.parts =
+                vec![MeshPart::default(); block.shape.boxes().len()].into();
             block.occluder = block.shape.is_full();
             block.light_opacity = if block.shape.is_full() {
                 ChunkLight::MAX
@@ -963,7 +966,7 @@ mod tests {
             faces: sides.clone().into(),
             extra,
         };
-        pot.parts = Box::new([Some((soil, 0))]);
+        pot.parts = Box::new([Some((soil, 0)).into()]);
         pot.occluder = false;
         pot.light_opacity = 0;
         blocks.push(Some(pot));
@@ -1496,7 +1499,7 @@ mod tests {
             serde_json::json!([[0,0,0,8,16,16],{"box":[8,0,0,16,16,16],"texture":"right"}]),
         );
         assert!(block.shape.is_full());
-        block.parts = Box::new([None, Some((block.uvs[1], 8))]);
+        block.parts = Box::new([None.into(), Some((block.uvs[1], 8)).into()]);
         let meshes =
             fixture.lit(&blocks, &ChunkLight::Uniform(ChunkLight::MAX));
         let mesh = &meshes[RenderLayer::Opaque];
@@ -1569,7 +1572,7 @@ mod tests {
         for shape in [BlockShape::Cube, slab] {
             let mut block = blocks[1].take().unwrap();
             block.shape = shape;
-            block.parts = Box::new([None]);
+            block.parts = Box::new([None.into()]);
             blocks[1] = Some(block.clone());
             let expected = fixture.lit(&blocks, &light);
             block.parts = Box::new([]);
@@ -1630,6 +1633,60 @@ mod tests {
             assert_eq!(a[8..], b[8..]);
         }
         assert!(seen.into_iter().filter(|&used| used).count() >= 3);
+    }
+
+    /// A turned block shows on every face what it would show there without the turn.
+    #[test]
+    fn artwork_turns_with_its_block() {
+        let boxes = serde_json::json!([[2, 0, 1, 13, 8, 6]]);
+        let partial = Fixtures::shape(boxes);
+        for shape in [BlockShape::Cube, partial] {
+            // Name each corner by its place before the turn and by its texel.
+            let corners = |facing: Facing| {
+                let mut block = Fixtures::blocks()[1].clone().unwrap();
+                block.uvs = facing.turned(&block.uvs);
+                block.parts = Box::new([MeshPart { tile: None, facing }]);
+                block.shape = match &shape {
+                    BlockShape::Cube => BlockShape::Cube,
+                    shape => {
+                        let part = shape.boxes()[0].turned(facing);
+                        let bounds = [part.min, part.max].concat();
+                        Fixtures::shape(serde_json::json!([bounds]))
+                    },
+                };
+                let mut fixture = Fixtures::row(&[]);
+                let cell = LocalIndex::new(8, 8, 8);
+                fixture.0.set(cell, Fixtures::STONE);
+                let mut blocks = Fixtures::blocks();
+                blocks[1] = Some(block);
+                let light = ChunkLight::Uniform(ChunkLight::MAX);
+                let meshes = fixture.lit(&blocks, &light);
+                let data = &meshes[RenderLayer::Opaque];
+                assert_eq!(data.face_count(), 6);
+                let mut corners: Vec<_> = data
+                    .positions
+                    .iter()
+                    .zip(&data.uvs)
+                    .map(|(position, uv)| {
+                        let local = Vec3::from_array(*position) - 8.;
+                        let local = (0..facing.inverse() as u8)
+                            .fold(local, |p, _| Vec3::new(1. - p.z, p.y, p.x));
+                        let texel = local.to_array().map(|n| n * 16.);
+                        [texel.as_slice(), &uv.map(|n| n * 1024.)]
+                            .concat()
+                            .into_iter()
+                            .map(|n| n.round() as i32)
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                corners.sort_unstable();
+                corners
+            };
+            let north = corners(Facing::North);
+            for facing in Facing::ALL {
+                assert_eq!(corners(facing), north, "{facing:?}");
+            }
+        }
     }
 
     /// Overlay tint bypasses the base mask and shares the base corner samples.

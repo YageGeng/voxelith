@@ -1,7 +1,7 @@
 {
   "code": "clay",
   "texture": "item/clay",
-  "tags": ["clay"],
+  "tags": ["clay", "daub"],
   "places": "clay-lump",
   "model": {"boxes": [
     [5, 0, 6, 11, 2, 11],

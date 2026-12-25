@@ -1,0 +1,8 @@
+{
+  "code": "shelter",
+  "order": 110,
+  "icon": "hay-bed",
+  "about": [
+    "door", "hay-bed", "fence-sticks", "fence-planks", "fence-gate"
+  ]
+}

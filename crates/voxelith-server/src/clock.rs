@@ -50,7 +50,12 @@ impl WorldClock {
 
     /// Select the one tick that needs a pause snapshot and final time correction.
     pub(crate) fn suspending(clock: Res<'_, Self>) -> bool {
-        clock.suspension == Suspension::Pending
+        clock.pausing()
+    }
+
+    /// Tell whether this tick is the last one before a pause.
+    pub(crate) fn pausing(&self) -> bool {
+        self.suspension == Suspension::Pending
     }
 
     /// Report whether the menu or the absence of players has stopped the clock.
@@ -96,15 +101,15 @@ impl WorldClock {
         mut syncs: MessageWriter<'_, ToClients<TimeSync>>,
     ) {
         clock.suspension = Suspension::Suspended;
-        clock.sync(true, &mut syncs);
+        clock.pause(true);
+        clock.sync(&mut syncs);
     }
 
-    /// Run one active fixed step and report departures, resumes and periodic corrections.
+    /// Run one active fixed step, which nobody hears about before the end of the tick.
     pub(crate) fn advance(
         mut clock: ResMut<'_, Self>,
         fixed: Res<'_, Time<Fixed>>,
         sessions: Query<'_, '_, (), With<Session>>,
-        mut syncs: MessageWriter<'_, ToClients<TimeSync>>,
     ) {
         clock.elapsed += fixed.delta();
         let paused = sessions.is_empty();
@@ -114,31 +119,52 @@ impl WorldClock {
             // Accumulate exact fixed durations to preserve the minute boundary.
             clock.since_sync += fixed.delta();
         }
-        if clock.paused != paused || clock.since_sync >= Self::SYNC {
-            clock.sync(paused, &mut syncs);
+        clock.pause(paused);
+    }
+
+    /// Tell whether the next step belongs to another day.
+    pub(crate) fn ends_day(&self, step: Duration) -> bool {
+        let next = self.time.advanced(step.as_secs_f64(), &self.calendar);
+        next.total_days().floor() > self.time.total_days().floor()
+    }
+
+    /// Report departures, resumes, skipped hours and periodic corrections once per tick.
+    pub(crate) fn publish(
+        mut clock: ResMut<'_, Self>,
+        mut syncs: MessageWriter<'_, ToClients<TimeSync>>,
+    ) {
+        if clock.since_sync >= Self::SYNC {
+            clock.sync(&mut syncs);
         }
     }
 
-    /// Broadcast the authoritative instant at a state transition or correction boundary.
-    fn sync(
-        &mut self,
-        paused: bool,
-        syncs: &mut MessageWriter<'_, ToClients<TimeSync>>,
-    ) {
-        if self.paused != paused {
-            self.paused = paused;
-            let action = if paused { "paused" } else { "resumed" };
-            tracing::info!(
-                "world clock {action} at {} hours",
-                self.time.total_hours
-            );
+    /// Correct the clients at the end of this tick, after more than one step.
+    pub(crate) fn resync(&mut self) {
+        self.since_sync = Self::SYNC;
+    }
+
+    /// Stop or resume the time, which the clients have to hear in the same tick.
+    fn pause(&mut self, paused: bool) {
+        if self.paused == paused {
+            return;
         }
+        self.paused = paused;
+        self.resync();
+        let action = if paused { "paused" } else { "resumed" };
+        tracing::info!(
+            "world clock {action} at {} hours",
+            self.time.total_hours
+        );
+    }
+
+    /// Broadcast the authoritative instant at a state transition or correction boundary.
+    fn sync(&mut self, syncs: &mut MessageWriter<'_, ToClients<TimeSync>>) {
         self.since_sync = Duration::ZERO;
         syncs.write(ToClients {
             targets: SendTargets::CLIENTS_ONLY,
             message: TimeSync {
                 time: self.time,
-                paused,
+                paused: self.paused,
             },
         });
     }

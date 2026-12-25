@@ -112,7 +112,16 @@ pub struct CalendarDate {
 }
 
 impl CalendarDate {
-    /// Shift southern months by half a year without changing the harvest year.
+    /// Count the local year, which starts in July south of the equator.
+    ///
+    /// Every season therefore lies within one local year, even around New Year.
+    pub fn local_year(&self, northern: bool) -> u32 {
+        let begun =
+            !northern && u32::from(self.month) > CalendarConfig::MONTHS / 2;
+        self.year + u32::from(begun)
+    }
+
+    /// Shift southern months by half a year.
     pub fn local_month(&self, northern: bool) -> u32 {
         let shift = if northern {
             0
@@ -136,6 +145,15 @@ pub enum Season {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GameTime {
     pub total_hours: f64,
+}
+
+impl From<u32> for GameTime {
+    /// Begin a whole hour, as saves count them.
+    fn from(hour: u32) -> Self {
+        Self {
+            total_hours: hour.into(),
+        }
+    }
 }
 
 impl GameTime {

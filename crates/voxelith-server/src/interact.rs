@@ -7,13 +7,15 @@ use voxelith_core::{
 use voxelith_protocol::{Interact, PlayerPose};
 
 use crate::{
-    DropSpawn, Edits, PlayerInventory, harvest::BlueberryBush, session::Session,
+    DropSpawn, Edits, PlayerInventory, deeds::Record, session::Session,
+    sleep::Beds, world::Half,
 };
 
 /// Share the terrain edit gate and the drop stream between picking and fire actions.
 #[derive(SystemParam)]
 pub(crate) struct Interactions<'w, 's> {
     edits: Edits<'w, 's>,
+    beds: Beds<'w, 's>,
     rng: Local<'s, fastrand::Rng>,
 }
 
@@ -22,28 +24,37 @@ impl Interactions<'_, '_> {
     pub(crate) fn receive(
         mut actions: Interactions<'_, '_>,
         sessions: Query<'_, '_, &Session>,
-        mut players: Query<'_, '_, (&PlayerPose, &mut PlayerInventory)>,
+        mut players: Query<
+            '_,
+            '_,
+            (&PlayerPose, &mut PlayerInventory, &mut Record),
+        >,
         mut requests: MessageReader<'_, '_, FromClient<Interact>>,
     ) {
         for request in requests.read() {
             if let ClientId::Client(client) = request.client_id
                 && let Ok(session) = sessions.get(client)
-                && let Ok((pose, mut player)) = players.get_mut(session.player)
+                && let Ok((pose, mut player, mut record)) =
+                    players.get_mut(session.player)
             {
                 actions.interact(
+                    request.client_id,
                     session.player,
                     pose,
                     &mut player,
                     request.message,
                 );
+                // The next click can already put it back on the rack.
+                record.discover(&player, actions.edits.content());
             }
         }
     }
 
-    /// Pick ripe bushes before inspecting the hand, then handle only fire pits, pots and
-    /// kilns.
+    /// Pick ripe bushes before inspecting the hand, then handle only beds, doors,
+    /// fire pits, pots and kilns.
     fn interact(
         &mut self,
+        client: ClientId,
         id: Entity,
         pose: &PlayerPose,
         player: &mut PlayerInventory,
@@ -63,7 +74,9 @@ impl Interactions<'_, '_> {
             player.queue_snapshot();
             return;
         }
-        let block = match self.edits.target(id, pos) {
+        let block = self.edits.target(id, pos);
+        let whole = self.edits.unhidden(pos);
+        let block = match whole.and(block) {
             Ok(block) => block,
             Err(reason) => {
                 self.edits.refuse(id, "click", Some(pos), reason);
@@ -72,14 +85,12 @@ impl Interactions<'_, '_> {
         };
         // Harvest is always a main-hand action, independent of its contents.
         if matches!(slot, HeldSlot::Hotbar(_))
-            && let Some(fruit) = self.edits.harvest(pos, block)
+            && let Some(berry) = self.edits.pick(pos, block)
         {
-            let stack = ItemStack::fresh(
-                fruit,
-                self.rng.u16(BlueberryBush::YIELD),
-                self.edits.content(),
-            )
-            .expect("registered blueberry");
+            let count = self.rng.u16(berry.count);
+            let content = self.edits.content();
+            let stack = ItemStack::fresh(berry.fruit, count, content)
+                .expect("registered berry");
             // Harvest and passive block rewards originate from the same cell center.
             self.edits
                 .terrain
@@ -90,15 +101,24 @@ impl Interactions<'_, '_> {
         }
 
         let blocks = self.edits.terrain.fires.blocks;
-        if blocks.pit_lit(block).is_some() {
+        let def = self.edits.content().blocks.def(block);
+        let toggles = def.is_some_and(|def| def.toggles.is_some());
+        let bed = def.is_some_and(|def| def.bed);
+        let pot = def.is_some_and(|def| def.soil.is_some());
+        if bed {
+            if self.edits.terrain.half(pos, block) == Some(Half::Missing) {
+                let reason = "the other half of the bed is missing";
+                self.edits.refuse(id, "sleep", Some(pos), reason);
+            } else {
+                self.beds.lie_down(client, id, pose, pos);
+            }
+        } else if toggles {
+            if let Err(reason) = self.edits.toggle(pos) {
+                self.edits.refuse(id, "toggle", Some(pos), reason);
+            }
+        } else if blocks.pit_lit(block).is_some() {
             self.pit(id, pos, player, pose, slot);
-        } else if self
-            .edits
-            .content()
-            .blocks
-            .def(block)
-            .is_some_and(|def| def.soil.is_some())
-        {
+        } else if pot {
             self.edits.plant(id, pos, slot, player);
         } else {
             self.edits.tend_kiln(id, pos, slot, player);

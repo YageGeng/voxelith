@@ -1,0 +1,21 @@
+{
+  "code": "cattail-root",
+  "texture": "item/cattail_root",
+  "model": {"boxes": [
+    [1, 0, 7, 4, 1, 8],
+    [4, 0, 6, 8, 1, 8],
+    [8, 0, 7, 10, 2, 8],
+    [10, 0, 7, 14, 1, 9],
+    {"box": [14, 0, 7, 15, 2, 8], "texture": "item3d/cattail_root_stem"},
+    {"box": [15, 1, 7, 16, 3, 8], "texture": "item3d/cattail_root_stem"}
+  ]},
+  "cards": "cattail-root",
+  "textures": {"all": "item3d/cattail_root"},
+  "cooks_into": "roasted-cattail-root",
+  "food": {
+    "satiety": 80,
+    "category": "vegetable",
+    "fresh_hours": 48,
+    "rot_hours": 24
+  }
+}

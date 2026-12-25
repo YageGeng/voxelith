@@ -19,9 +19,11 @@ use super::{Journal, Metadata, PlayerSave, WorldSave};
 use crate::{
     ChunkMap, PlayerInventory, PlayerVitals, ServerError, WorldClock,
     WorldRules,
+    deeds::Record,
     environment::Environment,
     fire::Fires,
     items::{ItemSnapshots, LiveItem},
+    sleep::RespawnBed,
     world::{ChunkCatchUp, Registry},
 };
 
@@ -35,6 +37,8 @@ pub(crate) type SavedPlayer<'a> = (
     &'a PlayerPose,
     &'a PlayerInventory,
     &'a PlayerVitals,
+    &'a RespawnBed,
+    &'a Record,
     Option<&'a ModeOverride>,
 );
 
@@ -180,7 +184,7 @@ impl SaveQueue {
     /// Coalesce saves by the sanitized path so aliases cannot race each other.
     pub fn player(
         &mut self,
-        (name, pose, player, state, overridden): SavedPlayer<'_>,
+        (name, pose, player, state, bed, record, overridden): SavedPlayer<'_>,
         time: GameTime,
     ) -> Result<(), ServerError> {
         // Freeze death and the post-penalty inventory at the same boundary.
@@ -189,6 +193,8 @@ impl SaveQueue {
             .inventory((&player.inventory, self.registry.as_ref()).into())
             .game_mode(overridden.map(|_| player.mode))
             .vitals(state.vitals)
+            .bed(bed.0)
+            .deeds(record.deeds.clone())
             // Reconnects can read this copy before the disk writer finishes.
             .last_spoil_hour(time.whole_hours())
             .build();
@@ -310,8 +316,11 @@ impl SaveQueue {
         }));
     }
 
-    /// Preserve pinned edits and existing drops before appending a pending group.
-    fn unloaded_chunk(&self, pos: ChunkPos) -> Result<Chunk, ServerError> {
+    /// Read a layer outside memory, with everything that still waits for the disk.
+    pub(crate) fn unloaded_chunk(
+        &self,
+        pos: ChunkPos,
+    ) -> Result<Chunk, ServerError> {
         if let Some(chunk) = self.pinned(pos) {
             return Ok(Arc::unwrap_or_clone(chunk));
         }

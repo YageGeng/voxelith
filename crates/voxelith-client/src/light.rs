@@ -330,18 +330,17 @@ mod tests {
             .after(ClientSet::Mirror)
             .before(ClientSet::Present),
         );
-        for (event, height, neighbour) in [
-            (
-                TerrainEvent::Batch(BlockBatch {
-                    chunk: own,
-                    changes: vec![(index, grass.into())],
-                }),
-                5,
-                false,
-            ),
-            (Harness::edit(pos, BlockId::AIR), -1, false),
-            (Harness::edit(pos, stone), 5, true),
+        let planted = TerrainEvent::Batch(BlockBatch {
+            chunk: own,
+            changes: vec![(index, grass.into())],
+        });
+        for (event, block, height) in [
+            // Rain falls through grass, so only the stone becomes a roof.
+            (planted, grass, -1),
+            (Harness::edit(pos, BlockId::AIR), BlockId::AIR, -1),
+            (Harness::edit(pos, stone), stone, 5),
         ] {
+            let neighbour = block == stone;
             mirror.0.world_mut().write_message(event);
             mirror.0.update();
             let world = mirror.0.world();
@@ -358,7 +357,7 @@ mod tests {
                 if neighbour { 0 } else { 15 }
             );
             mirror.settle();
-            if !neighbour && height == 5 {
+            if block == grass {
                 assert_ne!(mirror.leaf_color(own), [1.; 4]);
             }
         }

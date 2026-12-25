@@ -1,0 +1,9 @@
+{
+  "code": "site",
+  "order": 60,
+  "icon": "clay",
+  "image": "handbook/landform",
+  "about": [
+    "clay-soil-grass", "clay-soil", "clay", "reed", "water-fresh"
+  ]
+}

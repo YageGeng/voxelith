@@ -60,14 +60,20 @@ fn invalid_edits_rejected() {
     h.send(0, MiningTarget(Some(BlockPos(clear))));
     h.pump(2);
     for (cell, block) in [
-        (feet + IVec3::Y * voxelith_core::WORLD_HEIGHT, BlockId(1)),
-        (clear + 10 * IVec3::X, BlockId(1)),
-        (feet + 2 * IVec3::Y, BlockId(1)),
-        (feet + IVec3::Y, BlockId(1)),
+        (
+            feet + IVec3::Y * voxelith_core::WORLD_HEIGHT,
+            h.id("base:andesite"),
+        ),
+        (clear + 10 * IVec3::X, h.id("base:andesite")),
+        (feet + 2 * IVec3::Y, h.id("base:andesite")),
+        (feet + IVec3::Y, h.id("base:andesite")),
         (clear, BlockId(999)),
-        (feet + 2 * voxelith_core::CHUNK_SIZE * IVec3::X, BlockId(1)),
+        (
+            feet + 2 * voxelith_core::CHUNK_SIZE * IVec3::X,
+            h.id("base:andesite"),
+        ),
         (clear, BlockId::AIR),
-        (feet - IVec3::Y, BlockId(1)),
+        (feet - IVec3::Y, h.id("base:andesite")),
     ] {
         let slot = h.equip(0, block);
         let edit = h.place(0, BlockPos(cell), slot);
@@ -85,7 +91,7 @@ fn invalid_edits_rejected() {
         );
     }
     // A silent or disconnected server would also ignore every invalid request.
-    let slot = h.equip(0, BlockId(1));
+    let slot = h.equip(0, h.id("base:andesite"));
     let pos = BlockPos(clear);
     h.place(0, pos, slot);
     h.pump(2);
@@ -93,7 +99,7 @@ fn invalid_edits_rejected() {
         h.received::<BlockChanged>(0),
         [BlockChanged {
             pos,
-            cell: BlockId(1).into()
+            cell: h.id("base:andesite").into()
         }]
     );
 }
@@ -104,7 +110,7 @@ fn border_edit_rejected() {
     let mut h = Harness::bounded(2);
     let mut pos = Harness::target(h.spawn);
     pos.0.x = h.received::<Welcome>(0)[0].border;
-    let slot = h.equip(0, BlockId(1));
+    let slot = h.equip(0, h.id("base:andesite"));
     assert!(
         h.server
             .world()
@@ -124,7 +130,7 @@ fn border_edit_rejected() {
         h.received::<BlockChanged>(0),
         [BlockChanged {
             pos,
-            cell: BlockId(1).into()
+            cell: h.id("base:andesite").into()
         }]
     );
 }

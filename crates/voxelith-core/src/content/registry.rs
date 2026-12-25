@@ -9,12 +9,12 @@ use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockModel, BlockTint, Colormap, ColormapId, ContentError, DropEntry,
-    ItemGrip, Particles, TextureRef, ToolKind,
+    Berry, BlockModel, BlockTint, Climate, Colormap, ColormapId, ContentError,
+    DropEntry, ItemGrip, Particles, TextureRef, ToolKind,
 };
 use crate::{
     Aabb, BlockId, BlockPos, BlockShape, CHUNK_SIZE, CellState, ChunkCells,
-    ChunkPos, Face, LocalIndex, SplitMix64, Work,
+    ChunkPos, Face, Facing, LocalIndex, SplitMix64, Work,
 };
 
 /// Separate face visibility from collision and fluid behavior.
@@ -101,18 +101,29 @@ impl Container {
     }
 }
 
-/// How the stub of a cut plant turns into the plant again.
+/// The other half of a block that takes two cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Partner {
+    pub block: BlockId,
+    /// The side on which the other half stands.
+    pub side: Face,
+}
+
+/// How a stub turns into the plant again, or a cutting into a bush.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Regrowth {
     pub into: BlockId,
     /// The shortest and the longest time that it takes.
     pub days: [f32; 2],
+    /// What is left of a cutting in the wrong climate. A stub grows anywhere.
+    pub withers_into: Option<BlockId>,
 }
 
 impl Regrowth {
-    /// Settle the time of one stub by where and when it was cut, in world hours.
+    /// Settle the time of one plant by where and when it was cut or planted, in world
+    /// hours.
     ///
-    /// Neighbours that were cut together therefore come back one after another.
+    /// Neighbours of the same hour therefore grow one after another.
     #[expect(
         clippy::cast_sign_loss,
         reason = "only the bits of a position enter its hash"
@@ -124,6 +135,33 @@ impl Regrowth {
         let fraction = f64::from((draw >> 32) as u32) / f64::from(u32::MAX);
         let [min, max] = self.days.map(f64::from);
         f64::from(cut) + (min + (max - min) * fraction) * 24.
+    }
+
+    /// Judge a place by its annual means, which alone decide what becomes of a cutting.
+    pub fn climate(
+        &self,
+        blocks: &BlockRegistry,
+        temperature: f32,
+        rain: f32,
+    ) -> Climate {
+        let bush = self.withers_into.and_then(|_| blocks.def(self.into));
+        bush.and_then(|bush| bush.berry.as_ref())
+            .map_or(Climate::Suitable, |berry| {
+                berry.habitat.judge(temperature, rain)
+            })
+    }
+
+    /// Tell a cutting, which can wither, from the stub of a plant.
+    pub fn is_cutting(&self) -> bool {
+        self.withers_into.is_some()
+    }
+
+    /// Name what stands here once the time is up.
+    pub fn outcome(&self, climate: Climate) -> BlockId {
+        match self.withers_into {
+            Some(dead) if climate != Climate::Suitable => dead,
+            _ => self.into,
+        }
     }
 }
 
@@ -182,18 +220,43 @@ pub struct BlockDef {
     /// Omission leaves the block independent of both vertical neighbors.
     #[builder(default)]
     pub support: Option<BlockSupport>,
-    /// The paired upper half declared by a two-block plant's lower half.
+    /// The other half, without which this one cannot stay.
     #[builder(default)]
-    pub upper: Option<BlockId>,
-    /// The only lower half that can support this upper half.
+    pub partner: Option<Partner>,
+    /// The code of the block that this one is only another look of.
     #[builder(default)]
-    pub lower: Option<BlockId>,
+    pub look_of: Option<String>,
+    /// Every look from the same file: one per [`Facing`], or one per set of joined sides
+    /// as a mask with a bit per facing.
+    #[builder(default)]
+    pub looks: Arc<[BlockId]>,
+    /// Where this block faces, if players can turn it.
+    #[builder(default)]
+    pub facing: Option<Facing>,
+    /// Blocks of the same group reach out to each other.
+    #[builder(default)]
+    pub connects: Option<Arc<str>>,
+    /// What a right click turns this block into, and back again.
+    #[builder(default)]
+    pub toggles: Option<BlockId>,
+    /// Whether air and rain get through, whatever the shape looks like.
+    #[builder(default)]
+    pub porous: bool,
+    /// Players can sleep on either half of this block and return to it after death.
+    #[builder(default)]
+    pub bed: bool,
+    /// How well the block keeps the warmth in, from zero to one.
+    #[builder(default)]
+    pub insulation: f32,
     /// The stub that stays when a player breaks either half of this plant.
     #[builder(default)]
     pub cut_into: Option<BlockId>,
-    /// What this stub becomes after a few days with room above it.
+    /// What this stub or cutting becomes after a few days with room above it.
     #[builder(default)]
     pub regrows: Option<Regrowth>,
+    /// The fruit of this bush, whether it is ripe or not.
+    #[builder(default)]
+    pub berry: Option<Berry>,
     /// Store items and show them on a right click.
     #[builder(default)]
     pub container: Option<Container>,
@@ -236,6 +299,9 @@ pub struct BlockDef {
     /// One override per retained box, including the implicit cube.
     #[builder(default = Box::new([None]))]
     pub part_textures: Box<[Option<TextureRef>]>,
+    /// How far the artwork of each box is turned along with it.
+    #[builder(default = Box::new([Facing::North]))]
+    pub part_facings: Box<[Facing]>,
     /// Interchangeable forms of a plant or leaves, or decoration on another block.
     /// One of them appears at each position.
     #[builder(default)]
@@ -257,6 +323,22 @@ pub struct BlockDef {
 impl BlockDef {
     /// The item tag of plants for pots.
     pub(super) const POTTED: &str = "potted";
+
+    /// Name the block whose item and text this one shares, which is usually itself.
+    pub fn family(&self) -> &str {
+        self.look_of.as_deref().unwrap_or(&self.code)
+    }
+
+    /// Name the other half if it stands on this side.
+    pub fn half(&self, side: Face) -> Option<BlockId> {
+        let partner = self.partner.filter(|half| half.side == side)?;
+        Some(partner.block)
+    }
+
+    /// Check whether rain stops at this block instead of reaching the cell below.
+    fn stops_rain(&self) -> bool {
+        !self.porous && (self.solid || self.light_opacity != 0)
+    }
 
     /// Snow can bury ground-attached ground cover and lower halves.
     pub fn buriable(&self) -> bool {
@@ -284,6 +366,11 @@ impl BlockDef {
     /// Recognize a block that needs something above it.
     pub fn hangs(&self) -> bool {
         matches!(self.support, Some(BlockSupport::Above))
+    }
+
+    /// Check whether this block falls once the ground below it is gone.
+    pub fn stands(&self) -> bool {
+        self.support.is_some() && !self.hangs()
     }
 
     /// Ordinary ground attachments also exclude fluids.
@@ -365,9 +452,6 @@ impl BlockRegistry {
     pub const BUNDLED_CONTENT: &str =
         concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/content");
 
-    /// Resolve the same harvest target in the crosshair and the server's seasonal simulation.
-    pub const RIPE_BUSH: &str = "base:berry-bush-blueberry-ripe";
-
     /// Yield definitions in negotiated ID order, including built-in air.
     pub fn iter(&self) -> impl Iterator<Item = (BlockId, &BlockDef)> {
         // Construction already checked that every index fits in a BlockId.
@@ -434,6 +518,17 @@ impl BlockRegistry {
             .expect("registered block")
     }
 
+    /// Find the berry of a bush in either of its forms.
+    pub fn berry(&self, id: BlockId) -> Option<&Berry> {
+        self.def(id)?.berry.as_ref()
+    }
+
+    /// Recognize a cutting, whose time left the players want to know.
+    pub fn is_cutting(&self, id: BlockId) -> bool {
+        let growth = self.def(id).and_then(|def| def.regrows);
+        growth.is_some_and(|growth| growth.is_cutting())
+    }
+
     /// Expose the compact immutable lookup without keeping the full registry alive.
     pub fn attachments(&self) -> &Arc<BlockAttachments> {
         self.attachments.get_or_init(|| Arc::new(self.into()))
@@ -454,6 +549,51 @@ impl BlockRegistry {
         self.def(id).is_some_and(|def| def.fluid)
     }
 
+    /// Check whether rain stops at a block, for fires as well as for the drops on screen.
+    pub fn stops_rain(&self, id: BlockId) -> bool {
+        // Most cells under the sky are air, which needs no lookup.
+        id != BlockId::AIR && self.def(id).is_none_or(BlockDef::stops_rain)
+    }
+
+    /// Choose the look of a block that a player puts down while facing this way.
+    pub fn faced(&self, block: BlockId, facing: Facing) -> Option<BlockId> {
+        let def = self.def(block)?;
+        if def.facing.is_none() {
+            return Some(block);
+        }
+        def.looks.get(facing as usize).copied()
+    }
+
+    /// Choose the look of a fence that joins the right neighbours.
+    ///
+    /// Any other block stays as it is, and so does a side without a known neighbour.
+    pub fn joined(
+        &self,
+        block: BlockId,
+        neighbor: impl Fn(Face) -> Option<BlockId>,
+    ) -> BlockId {
+        let Some(def) = self.def(block).filter(|def| def.facing.is_none())
+        else {
+            return block;
+        };
+        let Some(now) = def.looks.iter().position(|&look| look == block) else {
+            return block;
+        };
+        let mask = Facing::ALL.into_iter().fold(0, |mask, facing| {
+            let bit = 1 << facing as usize;
+            let side = Face::from(facing);
+            let joins = match neighbor(side).and_then(|id| self.def(id)) {
+                Some(next) => {
+                    next.connects == def.connects
+                        || next.solid_face(side.opposite())
+                },
+                None => now & bit != 0,
+            };
+            if joins { mask | bit } else { mask }
+        });
+        def.looks.get(mask).copied().unwrap_or(block)
+    }
+
     /// Check whether anything above a cell keeps the rain off it.
     ///
     /// A layer that is not loaded counts as a roof, so nothing gets wet unseen.
@@ -472,8 +612,7 @@ impl BlockRegistry {
                 };
                 let start = if chunk == base { y + 1 } else { 0 };
                 (start..CHUNK_SIZE as u8).any(|height| {
-                    self.def(cells.get(LocalIndex::new(x, height, z)))
-                        .is_none_or(|def| def.solid || def.light_opacity != 0)
+                    self.stops_rain(cells.get(LocalIndex::new(x, height, z)))
                 })
             })
     }
@@ -607,13 +746,38 @@ impl BlockRegistry {
         let remap = |id| registry.ids.get(&self.def(id)?.code).copied();
         for def in &mut registry.defs {
             // Partial registries must never point at an unrelated block in an old slot.
-            def.upper = def.upper.and_then(remap);
-            def.lower = def.lower.and_then(remap);
+            def.partner = def.partner.and_then(|partner| {
+                let block = remap(partner.block)?;
+                Some(Partner { block, ..partner })
+            });
+            def.toggles = def.toggles.and_then(remap);
+            // An incomplete set would give the remaining looks the wrong meaning.
+            def.looks = def
+                .looks
+                .iter()
+                .copied()
+                .map(remap)
+                .collect::<Option<_>>()
+                .unwrap_or_default();
             def.fires_into = def.fires_into.and_then(remap);
             def.cut_into = def.cut_into.and_then(remap);
             def.regrows = def.regrows.and_then(|growth| {
                 let into = remap(growth.into)?;
-                Some(Regrowth { into, ..growth })
+                let withers_into = match growth.withers_into {
+                    Some(dead) => Some(remap(dead)?),
+                    None => None,
+                };
+                Some(Regrowth {
+                    into,
+                    withers_into,
+                    ..growth
+                })
+            });
+            // Content translates the fruit once it knows the items.
+            def.berry = def.berry.take().and_then(|mut berry| {
+                berry.green = remap(berry.green)?;
+                berry.ripe = remap(berry.ripe)?;
+                Some(berry)
             });
             if let Some(BlockSupport::BelowAny(ids)) = &mut def.support {
                 // An empty negotiated list allows nothing, unlike absent support.

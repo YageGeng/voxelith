@@ -1,0 +1,4 @@
+{
+  "ingredients": [{"tag": "soil"}, {"tag": "soil"}, "dry-grass", "dry-grass"],
+  "output": {"item": "mud-bricks", "count": 2}
+}

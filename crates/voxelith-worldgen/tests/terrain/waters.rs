@@ -6,8 +6,8 @@ use serde::Deserialize;
 use typed_builder::TypedBuilder;
 use voxelith_climate::ClimateClock;
 use voxelith_core::{
-    BlockId, BlockRegistry, BlockShape, CHUNK_SIZE, LocalIndex, SEA_LEVEL,
-    WaterUse, WorldBorder,
+    BlockId, BlockRegistry, BlockShape, CHUNK_SIZE, Face, LocalIndex,
+    SEA_LEVEL, WaterUse, WorldBorder,
 };
 use voxelith_worldgen::Generator;
 
@@ -124,7 +124,10 @@ impl Survey {
                 let next = Some(at(foot + 2).block);
                 assert!(self.registry.is_attached(id, at(foot), next), "{p}");
                 let def = self.registry.def(id).expect("generated block");
-                assert!(def.upper.is_none_or(|id| next == Some(id)), "{p}");
+                assert!(
+                    def.half(Face::Up).is_none_or(|id| next == Some(id)),
+                    "{p}"
+                );
                 foot += height;
                 if !def.solid {
                     break;

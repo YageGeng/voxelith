@@ -4,6 +4,7 @@
     "lime", "green", "cyan", "sky", "blue", "purple", "magenta", "pink"
   ],
   "code": "cloth-{variant}",
+  "tags": ["creative"],
   "hardness": 0.6,
   "tier": 0,
   "drops": [{"item": "cloth-{variant}", "count": [1, 1], "chance": 1.0}],

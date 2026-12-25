@@ -1,0 +1,17 @@
+{
+  "code": "misc",
+  "order": 130,
+  "icon": "flower-poppy",
+  "about": [
+    {"tag": "creative"}, {"tag": "potted"}, "flowerpot", "sand", "sand-red", "sand-coral",
+    "gravel", "peat", "reef-rock-gray", "reef-rock-rose", "reef-rock-olive", "coral-staghorn-tan",
+    "coral-staghorn-blue", "coral-table", "coral-brain-olive", "coral-brain-rust",
+    "coral-lettuce", "coral-leather", "coral-fan-violet", "coral-fan-gold", "coral-fan-red",
+    "sea-whip", "anemone", "sponge-tube-yellow", "sponge-tube-purple", "sponge-barrel",
+    "seashell-scallop", "seashell-conch", "seashell-cockle", "starfish", "grass-short", "cactus",
+    "dead-bush", "sagebrush", "shrub-dwarf", "cottongrass", "lichen", "vine", "willow-strand",
+    "fern-large-lower", "flower-lupine-lower", "lily-pad", "papyrus-lower", "water-crowfoot",
+    "tape-grass", "eelgrass", "milfoil", "pondweed", "hornwort", "stonewort", "turtle-grass",
+    "giant-kelp", "sugar-kelp", "sargassum", "bladderwrack", "red-algae"
+  ]
+}

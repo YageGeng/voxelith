@@ -1,7 +1,10 @@
 //! Conditions that decide whether a key binding applies.
 use std::str::FromStr;
 
-use bevy::{ecs::system::SystemParam, prelude::*, text::EditableText};
+use bevy::{
+    ecs::system::SystemParam, input_focus::InputFocus, prelude::*,
+    text::EditableText,
+};
 use serde::{Deserialize, de::IntoDeserializer};
 use voxelith_core::GameMode;
 
@@ -22,6 +25,8 @@ pub(crate) enum Fact {
     Inventory,
     /// A menu page is open, including the pause page.
     Menu,
+    /// That page is the handbook.
+    Handbook,
     /// The open container is a chest.
     Chest,
     /// The pointer is over an inventory cell.
@@ -31,6 +36,8 @@ pub(crate) enum Fact {
     Dead,
     Flying,
     Creative,
+    /// A text field takes the letters.
+    Typing,
     /// An input method is composing text in a field.
     Composing,
 }
@@ -157,6 +164,7 @@ pub(crate) struct Situation<'w, 's> {
     motion: Option<Res<'w, Motion>>,
     player: Option<Res<'w, ClientInventory>>,
     editors: Query<'w, 's, &'static EditableText>,
+    focus: Option<Res<'w, InputFocus>>,
 }
 
 impl From<Situation<'_, '_>> for Facts {
@@ -169,8 +177,12 @@ impl From<Situation<'_, '_>> for Facts {
         let menu = if playing {
             now.paused.is_some_and(|paused| paused.0)
         } else {
-            now.page.is_some_and(|page| **page != MenuScreen::None)
+            now.page
+                .as_ref()
+                .is_some_and(|page| ***page != MenuScreen::None)
         };
+        let handbook = now.page.is_some_and(|p| **p == MenuScreen::Handbook);
+        let focused = now.focus.and_then(|focus| focus.get());
         let dead = now.vitals.is_some_and(|v| v.dead().is_some());
         let live = playing && !menu && !dead;
         // By this input sample, a JustClosed screen belongs to the preceding frame.
@@ -180,6 +192,7 @@ impl From<Situation<'_, '_>> for Facts {
             (Fact::World, live && !screen.is_open()),
             (Fact::Inventory, live && screen.is_open()),
             (Fact::Menu, menu),
+            (Fact::Handbook, handbook),
             (Fact::Chest, screen == InventoryScreen::Chest),
             (Fact::Dead, dead),
             (Fact::Flying, now.motion.is_some_and(|m| m.is_flying())),
@@ -192,6 +205,10 @@ impl From<Situation<'_, '_>> for Facts {
             (
                 Fact::Creative,
                 now.player.is_some_and(|p| p.mode == GameMode::Creative),
+            ),
+            (
+                Fact::Typing,
+                focused.is_some_and(|field| now.editors.contains(field)),
             ),
             (
                 Fact::Composing,

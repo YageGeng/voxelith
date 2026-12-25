@@ -1,6 +1,7 @@
 {
   "variants": ["acacia", "birch", "jungle", "mangrove", "oak", "pine", "spruce", "willow"],
   "code": "leaves-{variant}",
+  "tags": ["creative"],
   "hardness": 0.3,
   "tool": "knife",
   "tier": 0,
