@@ -24,7 +24,11 @@ fn hello_gets_welcome() {
             .item_codes(h.content.items.codes())
             .game_mode(default())
             // A first join receives the initial calendar before the first active tick.
-            .pose(PlayerPose { position: h.spawn, yaw: 0., pitch: 0. })
+            .pose(PlayerPose {
+                position: h.spawn,
+                yaw: 0.,
+                pitch: 0.
+            })
             .calendar(default())
             .time(voxelith_climate::CalendarConfig::default().new_world())
             .climate_seed(h.generator().climate_seed())

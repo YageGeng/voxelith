@@ -195,7 +195,8 @@ mod tests {
                     border: WorldBorder(welcome.border),
                 })
                 .insert_resource(Motion::from(welcome.pose))
-                .init_resource::<SkyState>().init_resource::<SkyEye>()
+                .init_resource::<SkyState>()
+                .init_resource::<SkyEye>()
                 .init_resource::<Assets<Image>>()
                 .init_resource::<Assets<Mesh>>()
                 .init_resource::<Assets<CelestialMaterial>>()

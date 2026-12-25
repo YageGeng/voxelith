@@ -66,7 +66,8 @@ impl Plugin for InteractionPlugin {
                 Update,
                 (
                     interact.run_if(in_state(ClientState::Playing)),
-                    (Cracks::show, UseProgress::show).in_set(ClientSet::Present),
+                    (Cracks::show, UseProgress::show)
+                        .in_set(ClientSet::Present),
                 ),
             )
             // A failed session no longer has gameplay systems to release the cursor.

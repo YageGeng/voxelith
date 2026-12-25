@@ -1,5 +1,5 @@
 //! Key bindings loaded from the shipped keymap and the player's own file.
-use std::{fs, io, path::Path};
+use std::{fs, io, path::Path, str::FromStr};
 
 use bevy::prelude::*;
 use serde::{Deserialize, de::IntoDeserializer};
@@ -176,11 +176,11 @@ struct Chord {
     modifiers: Modifiers,
 }
 
-impl TryFrom<&str> for Chord {
-    type Error = String;
+impl FromStr for Chord {
+    type Err = String;
 
     /// Read any modifiers in front of the key.
-    fn try_from(source: &str) -> Result<Self, String> {
+    fn from_str(source: &str) -> Result<Self, String> {
         let mut parts = source.split('-');
         let name = parts.next_back().unwrap_or_default();
         let &(_, key) = Key::NAMES
@@ -278,7 +278,7 @@ impl Keymap {
                     },
                 };
             let condition =
-                match context.as_deref().map(Condition::try_from).transpose() {
+                match context.as_deref().map(Condition::from_str).transpose() {
                     Ok(condition) => condition,
                     Err(err) => {
                         let context = context.unwrap_or_default();
@@ -290,13 +290,13 @@ impl Keymap {
                 let action = match &action {
                     Value::Null => Ok(None),
                     Value::String(name) => {
-                        Action::try_from(name.as_str()).map(Some)
+                        Action::from_str(name.as_str()).map(Some)
                     },
                     other => {
                         Err(format!("`{other}` is neither an action nor null"))
                     },
                 };
-                match Chord::try_from(keys.as_str())
+                match Chord::from_str(keys.as_str())
                     .and_then(|chord| Ok((chord, action?)))
                 {
                     // Only diagnostics need the original spelling of a chord.
@@ -341,11 +341,11 @@ impl Keymap {
     }
 }
 
-impl TryFrom<&str> for Action {
-    type Error = String;
+impl FromStr for Action {
+    type Err = String;
 
     /// Read the snake case name, counting hotbar slots from one.
-    fn try_from(name: &str) -> Result<Self, String> {
+    fn from_str(name: &str) -> Result<Self, String> {
         if let Some(slot) = name.strip_prefix("hotbar_")
             && let Ok(slot @ 1..=10) = slot.parse::<u8>()
         {
@@ -363,7 +363,7 @@ mod tests {
     impl Keymap {
         /// Resolve a key written as in a keymap file.
         fn action(&self, keys: &str, facts: &[Fact]) -> Option<Action> {
-            let Chord { key, modifiers } = Chord::try_from(keys).unwrap();
+            let Chord { key, modifiers } = Chord::from_str(keys).unwrap();
             let mut now = Facts::default();
             for &fact in facts {
                 now.set(fact, true);
@@ -379,7 +379,7 @@ mod tests {
         use Fact::*;
         let keymap = Keymap::default();
         // Swapping must remain a named action without displacing either view control.
-        let swap = Action::try_from("swap_offhand").unwrap();
+        let swap = Action::from_str("swap_offhand").unwrap();
         for (keys, facts, expected) in [
             ("x", &[World][..], Some(swap)),
             ("x", &[Inventory, Slot], Some(swap)),

@@ -54,7 +54,9 @@ impl Harness {
                 pitch: 0.,
             })
             // The stack is as old as the new world.
-            .last_spoil_hour(CalendarConfig::default().new_world().whole_hours())
+            .last_spoil_hour(
+                CalendarConfig::default().new_world().whole_hours(),
+            )
             .game_mode(Some(GameMode::Creative))
             .inventory((&inventory, &content).into())
             .build();
@@ -624,7 +626,13 @@ fn player_name_sanitized() {
                 pitch: 0.
             })
             .inventory(default())
-            .last_spoil_hour(h.server.world().resource::<WorldClock>().time().whole_hours())
+            .last_spoil_hour(
+                h.server
+                    .world()
+                    .resource::<WorldClock>()
+                    .time()
+                    .whole_hours()
+            )
             // Reload restores public meters and resets session-only timers.
             .vitals(
                 Vitals::builder()

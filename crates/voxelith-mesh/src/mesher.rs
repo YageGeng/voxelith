@@ -410,7 +410,11 @@ mod tests {
                         .shape(BlockShape::Cube)
                         // Separate AO from attenuation in the fixture registry.
                         .occluder(layer != RenderLayer::Fluid)
-                        .light_opacity(if layer == RenderLayer::Opaque {ChunkLight::MAX} else {1})
+                        .light_opacity(if layer == RenderLayer::Opaque {
+                            ChunkLight::MAX
+                        } else {
+                            1
+                        })
                         .random_rotation(false)
                         .uvs(tiles)
                         .frames([0; 6])

@@ -92,7 +92,9 @@ impl Plugin for ServerPlugin {
             )
             .configure_sets(
                 FixedUpdate,
-                Gameplay.after(WorldClock::control).run_if(WorldClock::running),
+                Gameplay
+                    .after(WorldClock::control)
+                    .run_if(WorldClock::running),
             )
             .add_systems(
                 FixedUpdate,
@@ -107,7 +109,9 @@ impl Plugin for ServerPlugin {
                         Movement::receive,
                         HeldUse::receive,
                         PlayerVitals::tick,
-                    ).chain().in_set(Gameplay),
+                    )
+                        .chain()
+                        .in_set(Gameplay),
                     // Streaming remains live while paused. Publication uses the frozen clock.
                     ColumnLoader::poll,
                     Interest::plan.pipe(ChunkMap::unload),
@@ -124,7 +128,9 @@ impl Plugin for ServerPlugin {
                         Mining::tick,
                         // Overflow has to become saved drops in this tick, before any shutdown.
                         PlayerInventory::close_lost,
-                    ).chain().in_set(Gameplay),
+                    )
+                        .chain()
+                        .in_set(Gameplay),
                     // Loading while paused can also detach blocks, and the messages expire.
                     ItemBody::spawn,
                     (
@@ -135,20 +141,25 @@ impl Plugin for ServerPlugin {
                         PlayerVitals::respawn,
                         PlayerVitals::publish,
                         PlayerInventory::flush,
-                    ).chain().in_set(Gameplay),
+                    )
+                        .chain()
+                        .in_set(Gameplay),
                     // Newly streamed pits need replicas even when their fuel is frozen.
                     fire::Fires::publish,
                     Interest::send,
                     // Tick the timer only during gameplay and coalesce coincident saves.
-                    save::SaveQueue::autosave.run_if(WorldClock::running.and_then(
-                        on_timer(Self::AUTOSAVE)
-                            .or_else(WorldClock::suspending)
-                            .or_else(save::SaveQueue::requested),
-                    )),
+                    save::SaveQueue::autosave.run_if(
+                        WorldClock::running.and_then(
+                            on_timer(Self::AUTOSAVE)
+                                .or_else(WorldClock::suspending)
+                                .or_else(save::SaveQueue::requested),
+                        ),
+                    ),
                     // Finish outstanding writes even while paused.
                     save::SaveQueue::update,
                     WorldClock::suspend.run_if(WorldClock::suspending),
-                ).chain(),
+                )
+                    .chain(),
             );
     }
 }

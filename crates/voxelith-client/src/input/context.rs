@@ -1,4 +1,6 @@
 //! Conditions that decide whether a key binding applies.
+use std::str::FromStr;
+
 use bevy::{ecs::system::SystemParam, prelude::*, text::EditableText};
 use serde::{Deserialize, de::IntoDeserializer};
 use voxelith_core::GameMode;
@@ -75,11 +77,11 @@ impl Condition {
     }
 }
 
-impl TryFrom<&str> for Condition {
-    type Error = String;
+impl FromStr for Condition {
+    type Err = String;
 
     /// Parse `!`, `&&`, `||` and parentheses, where `&&` binds tighter than `||`.
-    fn try_from(source: &str) -> Result<Self, String> {
+    fn from_str(source: &str) -> Result<Self, String> {
         let mut parser = Parser(source);
         let condition = parser.any()?;
         if parser.0.trim().is_empty() {
@@ -221,7 +223,7 @@ mod tests {
                 ("!world && !(slot || carrying)", bits == 0),
                 (" ! ! slot ", slot),
             ] {
-                let condition = Condition::try_from(source).unwrap();
+                let condition = Condition::from_str(source).unwrap();
                 assert_eq!(condition.holds(facts), expected, "{source}");
             }
         }
@@ -231,7 +233,7 @@ mod tests {
     #[test]
     fn malformed_conditions_are_rejected() {
         for source in ["", "wrold", "world &&", "(world", "world slot", "!"] {
-            Condition::try_from(source).expect_err(source);
+            Condition::from_str(source).expect_err(source);
         }
     }
 }

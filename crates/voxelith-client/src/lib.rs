@@ -165,7 +165,9 @@ impl Cli {
         app.insert_resource(input::Keymap::load(&data.keymap()))
             .insert_resource(data)
             // Use the same viewport limit before the first settings update.
-            .insert_resource(UiScale(settings.effective_ui_scale(window.size())))
+            .insert_resource(UiScale(
+                settings.effective_ui_scale(window.size()),
+            ))
             .insert_resource(settings)
             .add_plugins(DefaultPlugins.build().disable::<LogPlugin>().set(
                 WindowPlugin {

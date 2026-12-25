@@ -28,7 +28,10 @@ impl Plugin for HudPlugin {
         app.add_plugins(FrameTimeDiagnosticsPlugin::default())
             .add_systems(OnEnter(ClientState::Playing), Hud::spawn)
             // Read the final drag preview after slot refresh and before this frame's layout.
-            .add_systems(PostUpdate, HudOffhand::update.before(bevy::ui::UiSystems::Prepare))
+            .add_systems(
+                PostUpdate,
+                HudOffhand::update.before(bevy::ui::UiSystems::Prepare),
+            )
             .add_systems(
                 Update,
                 // Read the same clock and column snapshot as the sky.
