@@ -9,6 +9,7 @@ mod layer;
 mod mesher;
 mod model;
 mod output;
+mod picture;
 mod tint;
 mod volume;
 

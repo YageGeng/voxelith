@@ -1,18 +1,16 @@
 //! Render replicated pickups using the terrain atlas, lightmap and floating origin.
-use std::{collections::HashMap, f32::consts::TAU};
+use std::{collections::HashMap, f32::consts::TAU, mem};
 
 use crate::session::SessionResources;
 use bevy::{ecs::system::SystemParam, prelude::*};
 use voxelith_core::{
     BlockPos, BlockShape, Content, ItemGrip, ItemId, RenderLayer,
 };
-use voxelith_mesh::{
-    ChunkMeshData, ChunkMeshes, ColumnTints, PackedTint, UvRect,
-};
+use voxelith_mesh::{ChunkMeshData, ChunkMeshes, ColumnTints};
 use voxelith_protocol::{DroppedItem, ItemPosition};
 
 use crate::{
-    ClientLight, ClientSet, ClientState, WorldCamera,
+    ClientLight, ClientSet, ClientState,
     atlas::{AtlasLayout, BlockTables},
     avatar::{Hand, Side},
     render::{RenderOrigin, Terrain},
@@ -43,16 +41,9 @@ pub(crate) struct ItemVisuals {
 
 /// Keep attachment coordinates in the same units as the cached quarter-scale mesh.
 struct ItemShape {
-    geometry: ItemGeometry,
+    model: ChunkMeshes,
     grip: ItemGrip,
     anchor: Vec3,
-}
-
-// Most negotiated items are models, so keep them inline in the per-session table.
-#[expect(clippy::large_enum_variant, reason = "avoid boxing every block model")]
-enum ItemGeometry {
-    Model(ChunkMeshes),
-    Sprite(UvRect),
 }
 
 // Align the cached handles and each replica's children with the terrain material slots.
@@ -80,7 +71,7 @@ impl ItemVisuals {
     const SPIN_PERIOD: f32 = 6.;
     const BOB_PERIOD: f32 = 3.;
 
-    /// Resolve isolated models and sprite rectangles once per negotiated item table.
+    /// Resolve isolated models and thick pictures once per negotiated item table.
     pub(crate) fn new(
         content: &Content,
         atlas: &AtlasLayout,
@@ -93,10 +84,10 @@ impl ItemVisuals {
             .iter()
             .map(|(id, def)| {
                 // A flat UI override must never replace a world model, including the torch.
-                let (geometry, shape) = if let Some(model) = &def.model {
+                let (mut model, shape) = if let Some(model) = &def.model {
                     let mesh =
                         ChunkMeshes::of_item(model, |t| atlas.uv(t.path()));
-                    (ItemGeometry::Model(mesh), Some(&model.shape))
+                    (mesh, Some(&model.shape))
                 } else if let Some(block) = def.block {
                     let mesh =
                         ChunkMeshes::of_block(block, &tables.blocks, &tints);
@@ -104,10 +95,18 @@ impl ItemVisuals {
                         .blocks
                         .def(block)
                         .expect("registered block item");
-                    (ItemGeometry::Model(mesh), Some(&def.shape))
+                    (mesh, Some(&def.shape))
                 } else {
-                    (ItemGeometry::Sprite(atlas.uv(&def.texture)), None)
+                    let mut mesh = ChunkMeshes::default();
+                    mesh[RenderLayer::Foliage] = atlas.uv(&def.texture).into();
+                    (mesh, None)
                 };
+                // Icons and plants consist of pictures only, which would vanish when
+                // seen from the side.
+                if shape.is_none_or(BlockShape::is_plant) {
+                    let pictures = mem::take(&mut model[RenderLayer::Foliage]);
+                    model[RenderLayer::Cutout] = atlas.thicken(&pictures);
+                }
                 // Scaling a palm item must leave its bottom in contact with the hand.
                 let anchor = match def.grip {
                     ItemGrip::Palm => Vec3::NEG_Y * ItemShape::HALF,
@@ -116,7 +115,7 @@ impl ItemVisuals {
                 (
                     id,
                     ItemShape {
-                        geometry,
+                        model,
                         grip: def.grip,
                         anchor,
                     },
@@ -129,22 +128,15 @@ impl ItemVisuals {
         }
     }
 
-    /// Anchor sprites to camera orientation before spinning both shapes about their local Y.
+    /// Let pickups spin and bob, while resting items only follow the render origin.
     fn animate(
         time: Res<'_, Time>,
         origin: Res<'_, RenderOrigin>,
-        visuals: Res<'_, Self>,
-        // Only the world camera determines which way a pickup faces.
-        camera: Single<
-            '_,
-            '_,
-            &Transform,
-            (With<WorldCamera>, Without<ItemMesh>),
-        >,
         mut items: Query<
             '_,
             '_,
-            (&ItemMesh, &ItemPosition, Has<RestingItem>, &mut Transform),
+            (&ItemPosition, Has<RestingItem>, &mut Transform),
+            With<ItemMesh>,
         >,
     ) {
         let elapsed = time.elapsed_secs_wrapped();
@@ -152,19 +144,12 @@ impl ItemVisuals {
         // Keep the bottom of a resting cube above the terrain throughout the bob.
         let phase = elapsed / Self::BOB_PERIOD * TAU;
         let bob = Vec3::Y * (0.04 * (1. + phase.sin()));
-        for (key, position, resting, mut transform) in &mut items {
-            // A resting sprite still faces the camera but never inherits pickup spin or bob.
+        for (position, resting, mut transform) in &mut items {
             let mut next =
                 Transform::from_translation(origin.relative(position.0));
-            if matches!(
-                visuals.shapes.get(&key.item).map(|shape| &shape.geometry),
-                Some(ItemGeometry::Sprite(_))
-            ) {
-                next.rotation = camera.rotation;
-            }
             if !resting {
                 next.translation += bob;
-                next.rotation *= spin;
+                next.rotation = spin;
             }
             transform.set_if_neq(next);
         }
@@ -259,7 +244,7 @@ impl ItemRenderer<'_, '_> {
                     self.terrain.bind(&mut child, layer, first_person);
                     child.id()
                 });
-                // Even a reused cutout can change between a sprite and a model.
+                // Even a reused layer can change between a palm item and a tool.
                 self.commands.entity(*child).insert((mesh, transform()));
             } else if let Some(child) = slot.take() {
                 self.commands.entity(child).despawn();
@@ -280,7 +265,7 @@ impl ItemShape {
     /// Find the shaft at y=3/16 without letting the head pull an asymmetric tool off centre.
     fn shaft(shape: Option<&BlockShape>) -> Vec3 {
         const HEIGHT: u8 = 3;
-        // Prefer the longest vertical piece at the grip. A bare sprite uses its centre line.
+        // Prefer the longest vertical piece at the grip. A bare picture uses its centre line.
         let shaft = shape
             .into_iter()
             .flat_map(BlockShape::boxes)
@@ -305,54 +290,30 @@ impl ItemShape {
         // Match the sleeve and body lighting without resampling terrain per vertex.
         let [sky, block] = ChunkMeshData::light_channels(level);
         RenderLayer::ALL.map(|layer| {
-            let mut data = match &self.geometry {
-                ItemGeometry::Model(model) => {
-                    let source = &model[layer];
-                    if source.indices.is_empty() {
-                        return None;
-                    }
-                    // Scale around the cell center, not the shape's center, so
-                    // slabs and thin snow keep the same bottom as full cubes.
-                    let positions = source
-                        .positions
-                        .iter()
-                        .map(|p| p.map(|axis| (axis - 0.5) * (2. * Self::HALF)))
-                        .collect();
-                    // Preserve the mesher's directional shade and animation strip.
-                    let light = source
-                        .light
-                        .iter()
-                        .map(|&[_, _, shade, motion]| {
-                            [sky, block, shade, motion]
-                        })
-                        .collect();
-                    ChunkMeshData::builder()
-                        .positions(positions)
-                        .uvs(source.uvs.clone())
-                        .colors(source.colors.clone())
-                        .light(light)
-                        .indices(source.indices.clone())
-                        .build()
-                },
-                ItemGeometry::Sprite(uv) if layer == RenderLayer::Cutout => {
-                    // Keep the original unshaded quad visible from both sides as it spins.
-                    let h = Self::HALF;
-                    let ([u, v], [s, t]) = (uv.min, uv.max);
-                    ChunkMeshData::builder()
-                        .positions(vec![
-                            [-h, -h, 0.],
-                            [h, -h, 0.],
-                            [h, h, 0.],
-                            [-h, h, 0.],
-                        ])
-                        .uvs(vec![[u, t], [s, t], [s, v], [u, v]])
-                        .colors(vec![PackedTint::WHITE; 4])
-                        .light(vec![[sky, block, 100, 0]; 4])
-                        .indices(vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0])
-                        .build()
-                },
-                ItemGeometry::Sprite(_) => return None,
-            };
+            let source = &self.model[layer];
+            if source.indices.is_empty() {
+                return None;
+            }
+            // Scale around the cell center, not the shape's center, so
+            // slabs and thin snow keep the same bottom as full cubes.
+            let positions = source
+                .positions
+                .iter()
+                .map(|p| p.map(|axis| (axis - 0.5) * (2. * Self::HALF)))
+                .collect();
+            // Preserve the mesher's directional shade and animation strip.
+            let light = source
+                .light
+                .iter()
+                .map(|&[_, _, shade, motion]| [sky, block, shade, motion])
+                .collect();
+            let mut data = ChunkMeshData::builder()
+                .positions(positions)
+                .uvs(source.uvs.clone())
+                .colors(source.colors.clone())
+                .light(light)
+                .indices(source.indices.clone())
+                .build();
             if side == Side::Left {
                 // A reflection reverses every triangle. Restore front faces before uploading
                 // so ordinary back-face culling also works for asymmetric left-hand tools.
@@ -372,8 +333,8 @@ impl ItemShape {
 mod tests {
     use super::*;
     use crate::{ClientContent, TerrainMaterial, tests::Harness};
-    use bevy::mesh::Indices;
     use voxelith_core::{BlockId, ChunkPos, ItemStack};
+    use voxelith_mesh::PackedTint;
 
     impl Harness {
         /// Collect the expected layers one frame after spawning above the fixture's torch.
@@ -408,7 +369,7 @@ mod tests {
             world.resource::<Assets<Mesh>>().get(handle).unwrap()
         }
 
-        /// Opposite windings of one flat sprite cannot supply three independent face axes.
+        /// A body needs faces along three independent axes, unlike a flat picture.
         pub(crate) fn assert_model_faces(&self, layer: Entity) {
             let mesh = Terrain::unpack(self.layer_mesh(layer));
             let mut axes = Vec3::ZERO;
@@ -569,7 +530,7 @@ mod tests {
             &ColumnTints::default(),
         );
         let shape = ItemShape {
-            geometry: ItemGeometry::Model(model),
+            model,
             grip: ItemGrip::Palm,
             anchor: Vec3::ZERO,
         };
@@ -597,39 +558,77 @@ mod tests {
         }
     }
 
-    /// A fixture with no item model must still use the original double-sided quad.
+    /// An icon keeps its size and gains a body, which turns like every other drop.
     #[test]
-    fn model_free_drop_keeps_both_sprite_faces() {
+    fn model_free_drop_is_two_pixels_thick() {
         let mut session = Harness::new();
         let code = "base:stick";
         let (drop, [layer]) = session.spawn_drop(code);
-        let world = session.0.world_mut();
+        let world = session.0.world();
         // The fixture clock is at zero, before any pickup spin is applied.
-        let mut camera =
-            world.query_filtered::<&Transform, With<WorldCamera>>();
         assert_eq!(
             world.get::<Transform>(drop).unwrap().rotation,
-            camera.single(world).unwrap().rotation
+            Quat::IDENTITY
         );
         let items = &world.resource::<ClientContent>().0.items;
         let path = &items.def(items.id(code).unwrap()).unwrap().texture;
         let uv = world.resource::<crate::ClientAssets>().atlas.uv(path);
         let ([u, v], [s, t]) = (uv.min, uv.max);
-        let mesh = session.layer_mesh(layer);
-        let h = 0.125;
         // Compare what the shader decodes with the CPU atlas.
-        let sprite = Terrain::unpack(mesh);
+        let slab = Terrain::unpack(session.layer_mesh(layer));
+        // Drops are a quarter as large as blocks, so two of 32 pixels measure 1/64.
+        let (h, front) = (0.125, 1. / 128.);
         assert_eq!(
-            sprite.positions,
-            [[-h, -h, 0.], [h, -h, 0.], [h, h, 0.], [-h, h, 0.]]
+            slab.positions[..4],
+            [
+                [-h, -h, front],
+                [h, -h, front],
+                [h, h, front],
+                [-h, h, front]
+            ]
         );
-        assert_eq!(sprite.uvs, [[u, t], [s, t], [s, v], [u, v]]);
-        assert_eq!(sprite.colors, [PackedTint::WHITE; 4]);
-        assert_eq!(sprite.light, [[60, 0, 100, 0]; 4]);
-        assert_eq!(
-            mesh.indices().unwrap(),
-            &Indices::U16(vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0])
-        );
+        assert_eq!(slab.uvs[..4], [[u, t], [s, t], [s, v], [u, v]]);
+        assert_eq!(slab.light[..8], [[60, 0, 100, 0]; 8]);
+        assert!(slab.colors.iter().all(|&color| color == PackedTint::WHITE));
+        for [_, _, z] in &slab.positions {
+            assert_eq!(z.abs(), front);
+        }
+        // The rim closes the slab on all sides.
+        session.assert_model_faces(layer);
+    }
+
+    /// Plants are as thick as icons, so none of them vanishes when it turns sideways.
+    #[test]
+    fn plants_have_a_body() {
+        let session = Harness::bundled(None);
+        let world = session.0.world();
+        let content = &world.resource::<ClientContent>().0;
+        let visuals = world.resource::<ItemVisuals>();
+        let mut plants = 0;
+        for (id, def) in content.items.iter() {
+            let block = def.block.and_then(|block| content.blocks.def(block));
+            let Some(block) = block.filter(|block| block.shape.is_plant())
+            else {
+                continue;
+            };
+            let model = &visuals.shapes[&id].model;
+            // A closed body needs no layer that shows the back of its faces.
+            for layer in RenderLayer::ALL {
+                let empty = model[layer].indices.is_empty();
+                assert_eq!(empty, layer != RenderLayer::Cutout, "{}", def.code);
+            }
+            let cards = block.models.iter().map(|model| model.0.len());
+            let faces = model[RenderLayer::Cutout].positions.as_chunks().0;
+            assert!(faces.len() > 2 * cards.max().unwrap(), "{}", def.code);
+            // Both faces and the whole rim of a body face away from each other.
+            let areas = faces.iter().map(|corners: &[_; 4]| {
+                let [a, b, _, d] = corners.map(Vec3::from_array);
+                (b - a).cross(d - a)
+            });
+            assert!(areas.sum::<Vec3>().length() < 1e-4, "{}", def.code);
+            plants += 1;
+        }
+        assert!(plants > 0);
     }
 
     /// A water drop must retain the full animation strip, unlike a baked icon.
@@ -671,11 +670,7 @@ mod tests {
         let def = content.items.def(planks).unwrap();
         let face = layout.uv(&def.texture);
         // Every model face must still use the complete, untinted planks tile.
-        let ItemGeometry::Model(model) = &visuals.shapes[&planks].geometry
-        else {
-            panic!("expected a planks model");
-        };
-        let planks_mesh = &model[RenderLayer::Opaque];
+        let planks_mesh = &visuals.shapes[&planks].model[RenderLayer::Opaque];
         let ([u, v], [s, t]) = (face.min, face.max);
         assert_eq!(planks_mesh.indices.len(), 6 * 6);
         assert_eq!(planks_mesh.uvs, [[u, t], [s, t], [s, v], [u, v]].repeat(6));

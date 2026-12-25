@@ -73,7 +73,7 @@ Press **E** to open your inventory. The block catalog on the right lists blocks 
 
 If the creative inventory would extend beyond the window, the game temporarily scales down the entire UI, including menus and the hotbar. The slider and saved setting keep your chosen scale, which returns automatically when the window is large enough.
 
-The hotbar, inventory, chests, crafting grid, cursor, and creative catalog show 3D block icons by default. Tools, food, torches, spent torches, and fire pits keep their flat icons. Held items, drops, and food on a fire pit use 3D models. Drops use quarter-scale models, so slabs stay half as tall as full blocks and glass keeps its frame and tint.
+The hotbar, inventory, chests, crafting grid, cursor, and creative catalog show 3D block icons by default. Tools, food, torches, spent torches, and fire pits keep their flat icons. Held items, drops, and food on a fire pit use 3D models. Flat pictures without a model and plants built from cards are 2 pixels thick there, so they stay visible from the side. Drops use quarter-scale models, so slabs stay half as tall as full blocks and glass keeps its frame and tint.
 
 Terracotta, plaster, cloth, and glass each come in 16 colors. Plain terracotta and clear glass bring the total to **66 full blocks**. These blocks are currently available only from the creative catalog and have no crafting recipes. Terracotta has a fine grain, plaster has a smooth finish, and cloth has a woven texture. Cloth cannot fuel a fire.
 
@@ -123,7 +123,7 @@ For non-fluid blocks, `"render": "translucent"` applies a single-sided multiplic
 
 Omit `item_texture` to let the client generate a 3D icon from the block model at startup. Set `item_texture` for a flat icon as in the [torch definition](assets/content/base/blocks/torch.json). Held and dropped blocks always use their block shape.
 
-Standalone items use `texture` for their icon. In `items/*.json`, add `model` and `textures` together using the same syntax as a block's `shape` and `textures`. An item's `model.boxes` must contain at least one box. Hands, drops, and fire pits share this model and fall back to a double-sided sprite when it is absent. Items and blocks default to a `palm` grip. Set `grip` to `handle` for a tool like the [stone axe](assets/content/base/items/stone-axe.json). Its shaft passes through the hand at 3/16 of the model cell height, with the working end pointing along +Y. With `places`, a right-click lays down another block while the item keeps its own look, as for the [stone](assets/content/base/items/stone.json).
+Standalone items use `texture` for their icon. In `items/*.json`, add `model` and `textures` together using the same syntax as a block's `shape` and `textures`. An item's `model.boxes` must contain at least one box. Hands, drops, and fire pits share this model. When it is absent, they extrude the icon to a thickness of 2 pixels (1/16 block). Items and blocks default to a `palm` grip. Set `grip` to `handle` for a tool like the [stone axe](assets/content/base/items/stone-axe.json). Its shaft passes through the hand at 3/16 of the model cell height, with the working end pointing along +Y. With `places`, a right-click lays down another block while the item keeps its own look, as for the [stone](assets/content/base/items/stone.json).
 
 ## Knapping patterns in content packs
 

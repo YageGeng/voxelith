@@ -201,7 +201,6 @@ mod tests {
         camera::visibility::NoFrustumCulling,
         ecs::system::RunSystemOnce,
         math::DVec3,
-        mesh::Indices,
         prelude::*,
         render::{batching::NoAutomaticBatching, view::NoIndirectDrawing},
         time::TimeUpdateStrategy,
@@ -1078,22 +1077,16 @@ mod tests {
         }
     }
 
-    /// Third-party items without a model retain a double-sided fallback in either view.
+    /// Items without a model show their picture as a body in either view.
     #[test]
-    fn held_sprite_is_double_sided() {
+    fn held_picture_has_a_body() {
         let mut session = Harness::new();
         session.0.insert_resource(AvatarSkin::default());
         session.equip("base:stick");
         for view in [Perspective::First, Perspective::Back] {
             session.0.insert_resource(view).update();
             let [layer] = session.held_layers(view == Perspective::First);
-            let mesh = session.layer_mesh(layer);
-            assert_eq!(mesh.count_vertices(), 4);
-            // The compact index buffer must preserve both windings.
-            assert_eq!(
-                mesh.indices(),
-                Some(&Indices::U16(vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0]))
-            );
+            session.assert_model_faces(layer);
         }
     }
 

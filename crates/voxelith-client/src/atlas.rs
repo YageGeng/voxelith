@@ -8,11 +8,11 @@ use bevy::{
     asset::RenderAssetUsages,
     color::{ColorToComponents, ColorToPacked, LinearRgba, Srgba},
     image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
-    prelude::{Image, Vec3},
+    prelude::{Image, UVec2, Vec3},
 };
 use image::{Rgba, RgbaImage};
 use voxelith_core::{BlockRegistry, Content, RenderLayer, TextureRef};
-use voxelith_mesh::{MeshBlock, UvRect};
+use voxelith_mesh::{ChunkMeshData, MeshBlock, UvRect};
 
 /// Water and glass share one atlas, while opaque and cutout tiles use the other.
 #[derive(Default)]
@@ -41,6 +41,8 @@ pub struct AtlasLayout {
 struct Sheet {
     tiles: BTreeMap<PathBuf, TileSlot>,
     grid: TileGrid,
+    /// The texels that pass the alpha mask, row by row at full resolution.
+    opaque: Box<[bool]>,
 }
 
 #[derive(Debug)]
@@ -360,17 +362,31 @@ impl Sources {
             rows: used_rows.next_power_of_two(),
             tile_size,
         };
-        Ok((grid.pack(frames), Sheet { tiles, grid }))
+        let (image, opaque) = grid.pack(frames);
+        Ok((
+            image,
+            Sheet {
+                tiles,
+                grid,
+                opaque,
+            },
+        ))
     }
 }
 
 impl TileGrid {
     /// Upload one texture with a complete chain of isolated, padded levels.
-    fn pack(&self, mut decoded: Vec<(TileSlot, RgbaImage)>) -> Image {
+    ///
+    /// Its opaque texels stay behind, since the pixels move to the GPU.
+    fn pack(
+        &self,
+        mut decoded: Vec<(TileSlot, RgbaImage)>,
+    ) -> (Image, Box<[bool]>) {
         // A 2N stride leaves N/2 texels of clamped padding on each side.
         // Stop at N=2: one more level would leave only half a texel per edge.
         let levels = self.tile_size.ilog2();
         let base = self.level(&mut decoded, self.tile_size);
+        let opaque = base.pixels().map(|pixel| pixel[3] >= 128).collect();
         let mut image = Image::from_dynamic(
             base.into(),
             true,
@@ -389,7 +405,7 @@ impl TileGrid {
             mag_filter: ImageFilterMode::Nearest,
             ..ImageSamplerDescriptor::linear()
         });
-        image
+        (image, opaque)
     }
 
     /// Rebuild each gutter from its own mip so filtering never mixes neighbors.
@@ -433,6 +449,15 @@ impl AtlasLayout {
     /// Find a sprite or an item texture, which share the sheet of the opaque blocks.
     pub(crate) fn uv(&self, path: &Path) -> UvRect {
         self.tile(RenderLayer::Opaque, path)
+    }
+
+    /// Give the pictures of an item a body around their opaque texels.
+    pub(crate) fn thicken(&self, pictures: &ChunkMeshData) -> ChunkMeshData {
+        let Sheet { grid, opaque, .. } = self.sheet(RenderLayer::Cutout);
+        let size = UVec2::new(grid.columns, grid.rows) * 2 * grid.tile_size;
+        pictures.thickened(size.as_vec2(), |UVec2 { x, y }| {
+            opaque.get((y * size.x + x) as usize) == Some(&true)
+        })
     }
 
     /// Find a texture on the sheet that a layer samples.
@@ -816,7 +841,7 @@ mod tests {
                 Rgba([255, 0, 0, 0])
             }
         });
-        let packed = TileGrid {
+        let (packed, _) = TileGrid {
             columns: 1,
             rows: 1,
             tile_size: 16,
