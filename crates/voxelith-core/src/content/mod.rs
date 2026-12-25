@@ -11,11 +11,10 @@ mod recipes;
 mod registry;
 mod variants;
 
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use blocks::{PendingBlock, PendingPair, PendingSupport};
 pub use card::{BlockModel, ModelCard};
+use colormap::Colormaps;
 pub use colormap::{BlockTint, Colormap, ColormapId, SeasonTint, TintSample};
 pub use items::{
     DropEntry, FoodCategory, FoodDef, ItemDef, ItemGrip, ItemId, ItemRegistry,
@@ -33,9 +32,6 @@ pub use registry::{
     RenderLayer, WaterUse,
 };
 use thiserror::Error;
-use typed_builder::TypedBuilder;
-
-use crate::Face;
 
 #[derive(Debug, Error)]
 pub enum ContentError {
@@ -57,53 +53,12 @@ pub enum ContentError {
         path: String,
         reason: String,
     },
-    #[error("duplicate block code: {0}")]
-    DuplicateCode(String),
-    #[error(
-        "{}: missing texture for {face:?}: {}",
-        file.display(),
-        texture.as_deref().unwrap_or("no assignment")
-    )]
-    MissingTexture {
-        file: PathBuf,
-        face: Face,
-        texture: Option<String>,
-    },
     #[error("missing blocks: {0:?}")]
     MissingBlocks(Vec<String>),
     #[error("missing items: {0:?}")]
     MissingItems(Vec<String>),
     #[error("invalid block registry: {0}")]
     InvalidRegistry(String),
-}
-
-impl ContentError {
-    /// Preserve the JSON key when a reference or value fails semantic validation.
-    fn invalid(
-        file: &Path,
-        path: impl Into<String>,
-        reason: impl Into<String>,
-    ) -> Self {
-        Self::Invalid {
-            file: file.to_owned(),
-            path: path.into(),
-            reason: reason.into(),
-        }
-    }
-}
-
-/// Accumulate pack-wide state across the discovery and resolution passes.
-#[derive(TypedBuilder)]
-struct ContentLoader {
-    #[builder(default)]
-    colormap_ids: HashMap<String, ColormapId>,
-    #[builder(default)]
-    colormaps: Vec<Colormap>,
-    #[builder(default)]
-    blocks: Vec<PendingBlock>,
-    // Lists can name blocks in packs discovered later.
-    #[builder(default)]
-    supports: Vec<PendingSupport>,
 }
 
 /// A single ID space for all references resolved during pack loading.
@@ -116,59 +71,14 @@ pub struct Content {
 }
 
 impl Content {
-    /// Load every pack, assigning IDs only after all definitions are resolved.
+    /// Load every pack. Each step may refer to anything of the steps before it.
     pub fn load(content_root: &Path) -> Result<Self, ContentError> {
         let packs = PackLoader::discover(content_root)?;
-        let mut content = ContentLoader::builder().build();
-        // A block may refer to a map in a later pack, so load all maps first.
-        for pack in &packs {
-            content.load_colormaps(pack)?;
-        }
-        for pack in &packs {
-            content.load_blocks(pack)?;
-        }
-        // Preserve file order for duplicate-owner errors before sorting by code.
-        let mut pairs = Vec::new();
-        for block in &mut content.blocks {
-            if let Some(upper) = block.upper.take() {
-                pairs.push(PendingPair {
-                    file: block.file.clone(),
-                    lower: block.def.code.clone(),
-                    upper,
-                });
-            }
-        }
-        // Only the upper half of a tall plant may stay invisible.
-        let uppers: HashSet<&str> =
-            pairs.iter().map(|pair| pair.upper.as_str()).collect();
-        for block in &content.blocks {
-            if block.def.shape.is_plant()
-                && block.def.models.is_empty()
-                && !uppers.contains(block.def.code.as_str())
-            {
-                return Err(ContentError::invalid(
-                    &block.file,
-                    "models",
-                    "a plant needs a model unless it is an upper half",
-                ));
-            }
-        }
-        // Register every item before resolving cross-pack drops or recipe keys.
-        content.blocks.sort_by(|a, b| a.def.code.cmp(&b.def.code));
-        let items = content.load_items(&packs)?;
-        let defs = content
-            .blocks
-            .into_iter()
-            .map(|block| block.resolve(&items))
-            .collect::<Result<_, _>>()?;
-        // A list also counts as a declaration when validating an upper half.
-        let mut blocks = BlockRegistry::from_ordered(defs, content.colormaps)?;
-        for support in content.supports {
-            support.resolve(&mut blocks)?;
-        }
-        // Preserve declaration order for competing lower halves.
-        for pair in pairs {
-            pair.resolve(&mut blocks)?;
+        let colormaps = Colormaps::load(&packs)?;
+        let (mut blocks, links) = BlockRegistry::load(&packs, colormaps)?;
+        let items = ItemRegistry::load(&packs, &blocks, &links)?;
+        for (def, links) in blocks.defs.iter_mut().skip(1).zip(&links) {
+            def.drops = links.drops(def, &items)?;
         }
         let recipes = RecipeBook::load(&packs, &items)?;
         let patterns = PatternBook::load(&packs, &blocks, &items)?;

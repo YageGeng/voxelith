@@ -7,7 +7,7 @@ mod queue;
 mod terrain;
 
 use crate::session::SessionResources;
-use crate::{ClientSet, ClientState, light::ClientLight};
+use crate::{ClientSet, light::ClientLight};
 use bevy::{
     asset::{embedded_asset, load_embedded_asset},
     core_pipeline::{
@@ -52,8 +52,7 @@ impl Plugin for RenderPlugin {
                         )
                         .after(ClientLight::update)
                         .in_set(ClientSet::Present),
-                )
-                    .run_if(in_state(ClientState::Playing)),
+                ),
             );
     }
 }

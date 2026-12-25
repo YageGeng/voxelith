@@ -113,9 +113,8 @@ impl RockStrata<(&Stratum, [f32; 4])> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{WorldGenConfig, WorldSeed};
-    use std::path::Path;
-    use voxelith_core::{BlockRegistry, Content, WORLD_HEIGHT};
+    use crate::{WorldSeed, tests::Bundled};
+    use voxelith_core::WORLD_HEIGHT;
 
     struct Fixture {
         strata: RockStrata<(Stratum, Field2)>,
@@ -124,11 +123,7 @@ mod tests {
     impl Fixture {
         /// Remove noise variation to measure exact thickness and ordering.
         fn load() -> Self {
-            let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-            // Resolve rock IDs through the game loader before sampling.
-            let registry = Content::load(root).unwrap().blocks;
-            let mut strata =
-                WorldGenConfig::load(root, &registry).unwrap().strata;
+            let mut strata = Bundled::load().config.strata;
             for rule in &mut strata.beds {
                 rule.amplitude = 0.0;
                 rule.offset = 6.0;

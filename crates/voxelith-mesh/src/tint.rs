@@ -78,11 +78,6 @@ impl ColumnTints {
     }
 
     /// Resolve sparse registry IDs without allocating slots for unused maps.
-    pub fn sample(&self, id: ColormapId, cell: usize) -> [f32; 3] {
-        self.packed(id, cell).into()
-    }
-
-    /// Keep the mesher's lookup internal; clients receive packed vertex colors.
     pub(super) fn packed(&self, id: ColormapId, cell: usize) -> PackedTint {
         self.colors
             .iter()

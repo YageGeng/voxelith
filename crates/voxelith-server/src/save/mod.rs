@@ -123,19 +123,16 @@ impl Metadata {
 ///
 /// Startup can still fail on the content pack, which must not leave a new
 /// world behind.
-#[derive(TypedBuilder)]
-pub(crate) struct OpenWorld {
+pub struct OpenWorld {
+    // Existing worlds are locked before their first byte is read.
     pub(crate) save: WorldSave,
     pub(crate) rules: WorldRules,
     pub(crate) time: GameTime,
-    // Existing worlds are locked before their first byte is read.
-    #[builder(default)]
-    lock: Option<WorldLock>,
 }
 
 impl OpenWorld {
     /// Read an existing world, or describe the requested one without writing it.
-    pub(crate) fn load(
+    pub fn load(
         config: &ServerConfig,
         registry: &BlockRegistry,
     ) -> Result<Self, ServerError> {
@@ -183,42 +180,35 @@ impl OpenWorld {
         let save = WorldSave {
             dir: dir.to_owned(),
             generator: Arc::new(generator),
-            lock: None,
+            lock: lock.map(Arc::new),
         };
-        Ok(Self::builder()
-            .save(save)
-            .rules(rules)
-            .time(time)
-            .lock(lock)
-            .build())
+        Ok(Self { save, rules, time })
     }
 
     /// Write a new world, or adopt the existing one, and keep it locked.
-    pub(crate) fn commit(
+    pub fn commit(
         self,
     ) -> Result<(WorldSave, WorldRules, GameTime), ServerError> {
         let Self {
             mut save,
             rules,
             time,
-            lock,
         } = self;
         let dir = &save.dir;
-        let action = if lock.is_some() { "opened" } else { "created" };
-        let lock = match lock {
-            Some(lock) => lock,
-            None => {
-                fs::create_dir_all(dir).map_err(|e| ServerError::at(dir, e))?;
-                let lock = WorldLock::acquire(dir)?;
-                let path = dir.join("world.json");
-                // Another process may have created the same world in the meantime.
-                if path.exists() {
-                    return Err(ServerError::at(&path, "world already exists"));
-                }
-                let header = Metadata::new(rules.clone(), time);
-                WorldSave::write_json(&path, &header)?;
-                lock
-            },
+        let action = if save.lock.is_some() {
+            "opened"
+        } else {
+            fs::create_dir_all(dir).map_err(|e| ServerError::at(dir, e))?;
+            let lock = WorldLock::acquire(dir)?;
+            let path = dir.join("world.json");
+            // Another process may have created the same world in the meantime.
+            if path.exists() {
+                return Err(ServerError::at(&path, "world already exists"));
+            }
+            let header = Metadata::new(rules.clone(), time);
+            WorldSave::write_json(&path, &header)?;
+            save.lock = Some(Arc::new(lock));
+            "created"
         };
         for subdir in [dir.join("chunks"), dir.join("players")] {
             fs::create_dir_all(&subdir)
@@ -233,22 +223,11 @@ impl OpenWorld {
             rules.calendar,
             time.total_hours
         );
-        save.lock = Some(Arc::new(lock));
         Ok((save, rules, time))
     }
 }
 
 impl WorldSave {
-    /// Reject incompatible saves before starting gameplay or modifying their data.
-    pub fn open_or_create(
-        config: &ServerConfig,
-        registry: &BlockRegistry,
-    ) -> Result<(Self, GameTime), ServerError> {
-        // Direct file users only need the locked save and its persisted instant.
-        let (save, _, time) = OpenWorld::load(config, registry)?.commit()?;
-        Ok((save, time))
-    }
-
     /// Copy the paths and generator for a job that only reads.
     ///
     /// Cancelled loads can outlive the server and must not keep the world locked.
@@ -267,11 +246,6 @@ impl WorldSave {
     /// Share the derived weather seed without exposing the terrain seed to clients.
     pub(crate) fn climate_seed(&self) -> u64 {
         self.generator.climate_seed()
-    }
-
-    /// Keep client weather on the terrain generator's latitude scale.
-    pub(crate) fn polar_equator_distance(&self) -> f64 {
-        voxelith_climate::Latitude::POLAR_EQUATOR_DISTANCE
     }
 
     /// Only a missing file permits fresh generation or a default spawn.
@@ -338,16 +312,6 @@ impl WorldSave {
                     .map_err(|e| ServerError::at(&path, e))
             })
             .transpose()
-    }
-
-    /// Persist a snapshot using stable block and item codes.
-    pub fn save_chunk(
-        &self,
-        pos: ChunkPos,
-        chunk: &Chunk,
-        content: &Content,
-    ) -> Result<(), ServerError> {
-        Self::write(&self.chunk_path(pos), &chunk.to_saved_bytes(content))
     }
 
     /// Apply the same single-component whitelist on reads and writes.

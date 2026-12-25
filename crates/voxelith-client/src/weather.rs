@@ -15,7 +15,7 @@ use voxelith_core::{
 use crate::{
     ClientSet, ClientState,
     chunks::ClientChunks,
-    climate::{Form, LocalWeather},
+    climate::{LocalWeather, WeatherSample},
     render::RenderOrigin,
     sky::Lightmap,
     view::{CameraView, WorldCamera},
@@ -32,8 +32,7 @@ impl Plugin for WeatherPlugin {
                 Update,
                 Precipitation::update
                     .in_set(ClientSet::Present)
-                    .after(WorldCamera::follow)
-                    .run_if(in_state(ClientState::Playing)),
+                    .after(WorldCamera::follow),
             );
     }
 }
@@ -130,7 +129,7 @@ impl RainHeightmap {
         }
     }
 
-    /// Drop the grid as soon as any of its layers leaves the mirror.
+    /// Drop the grid of a column that leaves the mirror.
     pub fn unload(&mut self, column: IVec2) {
         self.columns.remove(&column);
     }
@@ -173,6 +172,25 @@ struct WeatherView<'w, 's> {
     origin: Res<'w, RenderOrigin>,
     heights: Res<'w, RainHeightmap>,
     lightmap: Res<'w, Lightmap>,
+}
+
+/// What falls from the sky. The climate decides which.
+#[derive(Default, Debug, PartialEq, Eq, Clone, Copy)]
+enum Form {
+    #[default]
+    Rain,
+    Snow,
+}
+
+impl From<WeatherSample> for Form {
+    /// Convert the shared phase decision to the particle type used for rendering.
+    fn from(sample: WeatherSample) -> Self {
+        if sample.is_snow() {
+            Self::Snow
+        } else {
+            Self::Rain
+        }
+    }
 }
 
 impl Form {
@@ -352,7 +370,8 @@ impl Precipitation {
 mod tests {
     use super::*;
     use crate::tests::Harness;
-    use voxelith_protocol::{BlockChanged, ChunkUnload, TerrainEvent};
+    use voxelith_climate::{ClimateClock, Latitude};
+    use voxelith_protocol::{ColumnUnload, TerrainEvent};
 
     impl RainHeightmap {
         /// Cover the full test disk on both sides of the origin.
@@ -366,6 +385,19 @@ mod tests {
             }
             map
         }
+    }
+
+    /// Both particle and HUD labels must use the strict climate threshold.
+    #[test]
+    fn snow_only_below_threshold() {
+        let mut local = WeatherSample {
+            latitude: Latitude::at(0),
+            temperature: ClimateClock::SNOW_BELOW,
+            precipitation: 1.,
+        };
+        assert_eq!(Form::from(local), Form::Rain);
+        local.temperature = ClimateClock::SNOW_BELOW.next_down();
+        assert_eq!(Form::from(local), Form::Snow);
     }
 
     /// Test rounding, saturation at full rain and clearing after a shower.
@@ -612,17 +644,11 @@ mod tests {
             cells.set(control.local(), BlockId(1).into());
         }
         app.world_mut()
-            .write_message(TerrainEvent::Edit(BlockChanged {
-                pos,
-                cell: BlockId(2).into(),
-            }));
+            .write_message(Harness::edit(pos, BlockId(2)));
         app.update();
         assert_eq!(roofs(&app), [Some(63), Some(90), Some(63)]);
         app.world_mut()
-            .write_message(TerrainEvent::Edit(BlockChanged {
-                pos,
-                cell: BlockId::AIR.into(),
-            }));
+            .write_message(Harness::edit(pos, BlockId::AIR));
         app.update();
         assert_eq!(roofs(&app), [Some(63); 3]);
         app.world_mut().write_message(Harness::layer(
@@ -632,9 +658,9 @@ mod tests {
         app.update();
         assert_eq!(roofs(&app), [Some(95), Some(95), Some(63)]);
         app.world_mut()
-            .write_message(TerrainEvent::Unload(ChunkUnload {
-                pos: pos.chunk(),
-            }));
+            .write_message(TerrainEvent::Unload(ColumnUnload(
+                pos.chunk().0.xz(),
+            )));
         app.update();
         assert_eq!(roofs(&app), [None, None, Some(63)]);
     }

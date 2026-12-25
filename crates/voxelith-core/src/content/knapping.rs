@@ -1,10 +1,9 @@
 //! Read the shapes that players can strike out of a blank.
-use std::path::Path;
-
 use serde::Deserialize;
 
 use super::{
-    BlockRegistry, ContentError, ItemDef, ItemRegistry, PackLoader, TagId,
+    BlockRegistry, ContentError, ItemDef, ItemRegistry, TagId,
+    pack::{PackFile, PackLoader},
 };
 use crate::{BlockId, ItemId, Pattern, VoxelLayer};
 
@@ -18,20 +17,17 @@ struct PatternFile {
 
 impl PatternFile {
     /// Read the rows into the middle of a layer, the first one at the northern edge.
-    fn kept(&self, file: &Path) -> Result<VoxelLayer, ContentError> {
+    fn kept(&self, file: &PackFile<'_>) -> Result<VoxelLayer, ContentError> {
         let [west, _, north] = Pattern::PLATE.min;
         let size = usize::from(Pattern::PLATE.max[0] - west);
         if self.pattern.len() != size {
-            return Err(ContentError::invalid(
-                file,
-                "pattern",
-                format!("expected {size} rows"),
-            ));
+            return Err(
+                file.invalid("pattern", format!("expected {size} rows"))
+            );
         }
         for (index, row) in self.pattern.iter().enumerate() {
             if row.len() != size || !row.bytes().all(|b| b"#.".contains(&b)) {
-                return Err(ContentError::invalid(
-                    file,
+                return Err(file.invalid(
                     format!("pattern[{index}]"),
                     format!(
                         "expected {size} characters, # to keep and . to strike off"
@@ -71,32 +67,23 @@ impl PatternBook {
     ) -> Result<Self, ContentError> {
         let mut patterns: Vec<Pattern> = Vec::new();
         for pack in packs {
-            for file in pack.json_files("knapping", true)? {
-                let raw: PatternFile = PackLoader::read_json(&file)?;
-                let code = PackLoader::qualified(&pack.id, &raw.blank);
-                let blank = blocks
-                    .id(&code)
-                    .filter(|&id| blocks.is_blank(id))
-                    .ok_or_else(|| {
-                        ContentError::invalid(
-                            &file,
-                            "blank",
-                            format!("{code} is not a block with knapping"),
-                        )
-                    })?;
-                let output =
-                    items.resolve(&file, "output", &pack.id, &raw.output)?;
+            for file in pack.json_files("knapping")? {
+                let raw: PatternFile = file.read()?;
+                let blank = file.block("blank", &raw.blank, blocks)?;
+                if !blocks.is_blank(blank) {
+                    return Err(
+                        file.invalid("blank", "expected a block with knapping")
+                    );
+                }
+                let output = file.item("output", &raw.output, items)?;
                 let pattern = Pattern::new(blank, output, raw.kept(&file)?)
-                    .map_err(|reason| {
-                        ContentError::invalid(&file, "pattern", reason)
-                    })?;
+                    .map_err(|reason| file.invalid("pattern", reason))?;
                 // The output names the pattern in messages and saves.
                 if patterns
                     .iter()
                     .any(|p| (p.blank, p.output) == (blank, output))
                 {
-                    return Err(ContentError::invalid(
-                        &file,
+                    return Err(file.invalid(
                         "output",
                         "the blank already has a pattern for this item",
                     ));

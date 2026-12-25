@@ -5,7 +5,6 @@ use voxelith_core::{
     InventoryAction, ItemStack,
 };
 use voxelith_protocol::*;
-use voxelith_server::ChunkMap;
 
 use super::harness::Harness;
 
@@ -13,8 +12,8 @@ impl Harness {
     /// Start mining granite and advance through the first authoritative tick.
     fn mining(uses: Option<u16>, mode: GameMode) -> (Self, BlockPos) {
         let (mut h, pos) = Self::dry_plot();
-        h.stamp(pos, h.content.blocks.id("base:granite").expect("granite"));
-        let item = h.content.items.id("base:stone-pickaxe").expect("pickaxe");
+        h.stamp(pos, h.id("base:granite"));
+        let item = h.item("base:stone-pickaxe");
         h.player(0).mode = mode;
         // Use stack defaults so non-food fixtures carry no spoilage.
         h.player(0).inventory.hotbar[0] = uses.map(|n| {
@@ -45,31 +44,20 @@ impl Harness {
         }
         (h, pos)
     }
-
-    /// Read the cell independently of the client-side change history.
-    pub(super) fn cell(&self, pos: BlockPos) -> BlockId {
-        self.server
-            .world()
-            .resource::<ChunkMap>()
-            .0
-            .get(&pos.chunk())
-            .expect("loaded target")
-            .get(pos.local())
-    }
 }
 
 /// At 20 Hz the pick needs forty ticks; bare hands never satisfy the tier.
 #[test]
 fn mining_completes_after_required_ticks() {
     let (mut h, pos) = Harness::mining(Some(100), GameMode::Survival);
-    let granite = h.content.blocks.id("base:granite").unwrap();
+    let granite = h.id("base:granite");
     h.pump(37);
-    assert_eq!(h.cell(pos), granite);
+    assert_eq!(h.block(pos), granite);
     h.pump(3);
-    assert_eq!(h.cell(pos), BlockId::AIR);
+    assert_eq!(h.block(pos), BlockId::AIR);
     let (mut h, pos) = Harness::mining(None, GameMode::Survival);
     h.pump(150);
-    assert_eq!(h.cell(pos), granite);
+    assert_eq!(h.block(pos), granite);
     assert!(h.drops().is_empty());
 }
 
@@ -77,17 +65,12 @@ fn mining_completes_after_required_ticks() {
 #[test]
 fn mining_ignores_the_offhand() {
     let (mut h, pos) = Harness::mining(None, GameMode::Survival);
-    let granite = h.cell(pos);
-    let pick = ItemStack::fresh(
-        h.content.items.id("base:stone-pickaxe").unwrap(),
-        1,
-        &h.content,
-    )
-    .unwrap();
+    let granite = h.block(pos);
+    let pick = h.stack("base:stone-pickaxe", 1);
     h.player(0).inventory.offhand = Some(pick);
     h.send(0, MiningTarget(Some(pos)));
     h.pump(45);
-    assert_eq!(h.cell(pos), granite);
+    assert_eq!(h.block(pos), granite);
     assert!(h.drops().is_empty());
 
     let mut worn = pick;
@@ -95,7 +78,7 @@ fn mining_ignores_the_offhand() {
     h.player(0).inventory.hotbar[0] = Some(worn);
     h.send(0, MiningTarget(Some(pos)));
     h.pump(42);
-    assert_eq!(h.cell(pos), BlockId::AIR);
+    assert_eq!(h.block(pos), BlockId::AIR);
     worn.durability = Some(1);
     assert_eq!(h.player(0).inventory.hotbar[0], Some(worn));
     assert_eq!(h.player(0).inventory.offhand, Some(pick));
@@ -116,14 +99,14 @@ fn mining_ignores_the_offhand() {
 #[test]
 fn death_cancels_mining_before_respawn() {
     let (mut h, pos) = Harness::mining(Some(8), GameMode::Survival);
-    let granite = h.cell(pos);
+    let granite = h.block(pos);
     h.pump(20);
     // Isolate target validation from inventory loss and movement.
     h.survival().vitals.dead = Some(DamageCause::Fall);
     h.send(0, Respawn);
     h.pump(45);
     assert!(h.survival().vitals.dead.is_none());
-    assert_eq!(h.cell(pos), granite);
+    assert_eq!(h.block(pos), granite);
     assert_eq!(h.player(0).inventory.hotbar[0].unwrap().durability, Some(8));
 }
 
@@ -132,10 +115,10 @@ fn death_cancels_mining_before_respawn() {
 fn mining_cancelled_when_target_changes() {
     let (mut h, pos) = Harness::mining(Some(8), GameMode::Survival);
     h.pump(12);
-    let other = h.content.blocks.id("base:basalt").unwrap();
+    let other = h.id("base:basalt");
     h.stamp(pos, other);
     h.pump(45);
-    assert_eq!(h.cell(pos), other);
+    assert_eq!(h.block(pos), other);
     assert!(h.drops().is_empty());
     assert_eq!(h.player(0).inventory.hotbar[0].unwrap().durability, Some(8));
 }
@@ -145,7 +128,7 @@ fn mining_cancelled_when_target_changes() {
 fn mining_cancels_on_stop_reach_or_stack_change() {
     for reason in 0..4 {
         let (mut h, pos) = Harness::mining(Some(8), GameMode::Survival);
-        let granite = h.cell(pos);
+        let granite = h.block(pos);
         match reason {
             0 => h.send(0, MiningTarget(None)),
             1 => {
@@ -177,7 +160,7 @@ fn mining_cancels_on_stop_reach_or_stack_change() {
         }
         // Observe the outcome beyond the completion deadline without exporting Mining.
         h.pump(45);
-        assert_eq!(h.cell(pos), granite);
+        assert_eq!(h.block(pos), granite);
         assert!(h.drops().is_empty());
     }
 }
@@ -186,7 +169,7 @@ fn mining_cancels_on_stop_reach_or_stack_change() {
 #[test]
 fn break_spawns_drops_and_uses_durability() {
     let (mut h, pos) = Harness::mining(Some(8), GameMode::Survival);
-    let stone = h.content.items.id("base:stone").unwrap();
+    let stone = h.item("base:stone");
     let full = Some(ItemStack::builder().item(stone).count(64).build());
     h.player(0).inventory.backpack.fill(full);
     h.player(0).inventory.hotbar[1..].fill(full);
@@ -208,7 +191,7 @@ fn break_spawns_drops_and_uses_durability() {
 fn tool_breaking_on_last_use_is_removed() {
     let (mut h, pos) = Harness::mining(Some(1), GameMode::Survival);
     h.pump(41);
-    assert_eq!(h.cell(pos), BlockId::AIR);
+    assert_eq!(h.block(pos), BlockId::AIR);
     assert_eq!(h.drops().len(), 1);
     assert!(h.player(0).inventory.held(Hotbar(0)).is_none());
 }
@@ -217,7 +200,7 @@ fn tool_breaking_on_last_use_is_removed() {
 #[test]
 fn creative_mining_instant_without_drops() {
     let (mut h, pos) = Harness::mining(Some(1), GameMode::Creative);
-    assert_eq!(h.cell(pos), BlockId::AIR);
+    assert_eq!(h.block(pos), BlockId::AIR);
     assert!(h.drops().is_empty());
     assert_eq!(h.player(0).inventory.hotbar[0].unwrap().durability, Some(1));
     // Creative breaks leave inventory unchanged.
@@ -230,7 +213,7 @@ fn place_consumes_selected_item() {
     let mut h = Harness::playing(2);
     let pos = Harness::target(h.spawn);
     h.stamp(pos, BlockId::AIR);
-    let block = h.content.blocks.id("base:granite").unwrap();
+    let block = h.id("base:granite");
     h.equip(0, block);
     h.player(0).inventory.hotbar.swap(0, 7);
     h.send(
@@ -243,7 +226,7 @@ fn place_consumes_selected_item() {
     );
     h.place(0, pos, Hotbar(7));
     h.pump(2);
-    assert_eq!(h.cell(pos), block);
+    assert_eq!(h.block(pos), block);
     assert!(h.player(0).inventory.hotbar[7].is_none());
     let snaps = h.received::<InventorySnapshot>(0);
     // One snapshot acknowledges selection and shows the result of placement.
@@ -257,9 +240,9 @@ fn place_consumes_selected_item() {
 #[test]
 fn placement_charges_the_named_hand() {
     let mut h = Harness::playing(1);
-    let torch = h.content.blocks.id("base:torch").unwrap();
-    let granite = h.content.blocks.id("base:granite").unwrap();
-    let planks = h.content.blocks.id("base:planks").unwrap();
+    let torch = h.id("base:torch");
+    let granite = h.id("base:granite");
+    let planks = h.id("base:planks");
     let pos = BlockPos(Harness::target(h.spawn).0 + 2 * IVec3::X);
     let other = BlockPos(pos.0 + IVec3::X);
     h.stamp(pos, BlockId::AIR);
@@ -327,7 +310,7 @@ fn placement_charges_the_named_hand() {
 fn rejected_place_does_not_consume() {
     let mut h = Harness::bounded(8);
     let pos = Harness::target(h.spawn);
-    let block = h.content.blocks.id("base:granite").unwrap();
+    let block = h.id("base:granite");
     h.stamp(pos, block);
     h.equip(0, block);
     let before = h.player(0).inventory.clone();
@@ -350,7 +333,7 @@ fn rejected_place_does_not_consume() {
             },
         );
         h.pump(2);
-        assert_eq!(h.cell(pos), BlockId::AIR);
+        assert_eq!(h.block(pos), BlockId::AIR);
         assert_eq!(h.player(0).inventory, before);
         assert_eq!(
             h.received::<InventorySnapshot>(0)[replies].inventory,
@@ -384,7 +367,7 @@ fn invalid_inventory_action_rejected_with_snapshot() {
 fn close_overflow_drops_at_feet() {
     let mut h = Harness::bounded(8);
     let stack = ItemStack::builder()
-        .item(h.content.items.id("base:stone").unwrap())
+        .item(h.item("base:stone"))
         .count(64)
         .build();
     let mut player = h.player(0);
@@ -446,17 +429,14 @@ fn drop_uses_eye_and_view_direction() {
 fn simultaneous_mining_rewards_only_one_owner() {
     let mut h = Harness::playing(2);
     let pos = Harness::target(h.spawn);
-    h.stamp(pos, h.content.blocks.id("base:loose-stones").unwrap());
+    h.stamp(pos, h.id("base:loose-stones"));
     for client in 0..2 {
         h.send(client, MiningTarget(Some(pos)));
     }
     h.pump(2);
-    assert_eq!(h.cell(pos), BlockId::AIR);
+    assert_eq!(h.block(pos), BlockId::AIR);
     assert_eq!(h.drops().len(), 1);
-    assert_eq!(
-        h.drops()[0].stack.item,
-        h.content.items.id("base:stone").unwrap()
-    );
+    assert_eq!(h.drops()[0].stack.item, h.item("base:stone"));
     assert_eq!(
         [0, 1].map(|i| h.received::<InventorySnapshot>(i).len()),
         [1, 1]
@@ -473,30 +453,30 @@ fn creative_placement_requires_block_and_keeps_stack() {
     let pos = Harness::target(h.spawn);
     h.stamp(pos, BlockId::AIR);
     h.player(0).mode = GameMode::Creative;
-    let stone = h.content.items.id("base:stone").unwrap();
+    let stone = h.item("base:stone");
     h.player(0).inventory.hotbar[0] =
         Some(ItemStack::builder().item(stone).count(1).build());
     h.place(0, pos, Hotbar(0));
     h.pump(2);
-    assert_eq!(h.cell(pos), BlockId::AIR);
-    let block = h.content.blocks.id("base:planks").unwrap();
+    assert_eq!(h.block(pos), BlockId::AIR);
+    let block = h.id("base:planks");
     h.equip(0, block);
     let before = h.player(0).inventory.clone();
     h.place(0, pos, Hotbar(0));
     h.pump(2);
-    assert_eq!(h.cell(pos), block);
+    assert_eq!(h.block(pos), block);
     assert_eq!(h.player(0).inventory, before);
     // Creative placement is free in either hand, but an empty off-hand cannot
     // substitute the block in the hotbar.
     h.stamp(pos, BlockId::AIR);
     h.place(0, pos, Offhand);
     h.pump(2);
-    assert_eq!(h.cell(pos), BlockId::AIR);
+    assert_eq!(h.block(pos), BlockId::AIR);
     h.player(0).inventory.offhand = before.hotbar[0];
     let before = h.player(0).inventory.clone();
     h.place(0, pos, Offhand);
     h.pump(2);
-    assert_eq!(h.cell(pos), block);
+    assert_eq!(h.block(pos), block);
     assert_eq!(h.player(0).inventory, before);
 }
 
@@ -504,18 +484,18 @@ fn creative_placement_requires_block_and_keeps_stack() {
 #[test]
 fn tap_within_one_tick_does_not_mine() {
     let (mut h, pos) = Harness::dry_plot();
-    let loose = h.content.blocks.id("base:loose-stones").unwrap();
+    let loose = h.id("base:loose-stones");
     h.stamp(pos, loose);
     h.send(0, MiningTarget(Some(pos)));
     h.send(0, MiningTarget(None));
     h.pump(3);
-    assert_eq!(h.cell(pos), loose);
+    assert_eq!(h.block(pos), loose);
     assert!(h.drops().is_empty());
     // The opposite order must still start an attempt.
     h.send(0, MiningTarget(None));
     h.send(0, MiningTarget(Some(pos)));
     h.pump(2);
-    assert_eq!(h.cell(pos), BlockId::AIR);
+    assert_eq!(h.block(pos), BlockId::AIR);
     assert_eq!(h.drops().len(), 1);
 }
 
@@ -525,20 +505,20 @@ fn placement_uses_predicted_slot() {
     let mut h = Harness::bounded(8);
     let pos = Harness::target(h.spawn);
     h.stamp(pos, BlockId::AIR);
-    let predicted = h.content.blocks.id("base:planks").unwrap();
+    let predicted = h.id("base:planks");
     h.equip(0, predicted);
     h.player(0).inventory.hotbar.swap(0, 7);
-    h.equip(0, h.content.blocks.id("base:granite").unwrap());
+    h.equip(0, h.id("base:granite"));
     let selected = h.player(0).inventory.hotbar[0];
     for slot in [Hotbar(u8::MAX), Hotbar(6)] {
         h.place(0, pos, slot);
         h.pump(2);
-        assert_eq!(h.cell(pos), BlockId::AIR);
+        assert_eq!(h.block(pos), BlockId::AIR);
         assert_eq!(h.player(0).inventory.hotbar[0], selected);
     }
     h.place(0, pos, Hotbar(7));
     h.pump(2);
-    assert_eq!(h.cell(pos), predicted);
+    assert_eq!(h.block(pos), predicted);
     let player = h.player(0);
     assert_eq!(player.inventory.selected, 0);
     assert_eq!(player.inventory.hotbar[0], selected);

@@ -24,7 +24,7 @@ use dome::SkyMaterial;
 // Expose immersion for systems that run after the fog boundary update.
 pub(crate) use fog::SkyEye;
 use typed_builder::TypedBuilder;
-use voxelith_climate::SunPosition;
+use voxelith_climate::{Latitude, SunPosition};
 
 /// Read a consistent local climate and absolute pose for both fog and celestial motion.
 #[derive(SystemParam)]
@@ -72,6 +72,8 @@ impl Plugin for SkyCyclePlugin {
     /// Evaluate weather after this frame's grid updates and before presentation.
     fn build(&self, app: &mut App) {
         app.session_resource::<SkyState>()
+            // The bar of the lungs asks for the eye even where nothing draws the sky.
+            .session_resource::<SkyEye>()
             .session_resource::<Flicker>()
             // Keep the GPU table across worlds, but reset the sky sample and flicker.
             .init_resource::<Lightmap>()
@@ -79,8 +81,7 @@ impl Plugin for SkyCyclePlugin {
                 Update,
                 SkyState::update
                     .after(LocalWeather::update)
-                    .in_set(ClientSet::Climate)
-                    .run_if(in_state(ClientState::Playing)),
+                    .in_set(ClientSet::Climate),
             );
     }
 }
@@ -91,8 +92,7 @@ pub struct SkyViewPlugin;
 impl Plugin for SkyViewPlugin {
     /// Share the eye, body and dome ordering with camera-only sessions.
     fn build(&self, app: &mut App) {
-        app.session_resource::<SkyEye>()
-            .session_cleanup::<Celestial>()
+        app.session_cleanup::<Celestial>()
             // CPU-only views also need the two material stores without GPU registration.
             .init_resource::<Assets<SkyMaterial>>()
             .init_resource::<Assets<CelestialMaterial>>()
@@ -116,8 +116,7 @@ impl Plugin for SkyViewPlugin {
                     .chain()
                     // Resolve immersion after the camera has cleared nearby terrain.
                     .after(WorldCamera::follow)
-                    .in_set(ClientSet::Present)
-                    .run_if(in_state(ClientState::Playing)),
+                    .in_set(ClientSet::Present),
             );
     }
 }
@@ -292,14 +291,7 @@ impl SkyState {
         } = view;
         // Solar latitude remains available even before the first weather grid.
         let (latitude, rain) = local.0.map_or_else(
-            || {
-                (
-                    climate
-                        .fields
-                        .latitude(motion.pose.position.z.floor() as i32),
-                    0.,
-                )
-            },
+            || (Latitude::at(motion.pose.position.z.floor() as i32), 0.),
             |sample| (sample.latitude, sample.precipitation),
         );
         let sun =
@@ -360,7 +352,7 @@ mod tests {
         render::{MeshQueue, Terrain},
         tests::Harness,
     };
-    use voxelith_climate::{ClimateClock, GameTime, Latitude};
+    use voxelith_climate::{ClimateClock, GameTime};
     use voxelith_core::{BlockId, ChunkPos};
     use voxelith_protocol::{TerrainEvent, TimeSync};
 
@@ -466,10 +458,9 @@ mod tests {
         let noon = Terrain::table(world);
         // Keep both samples in the same seasonal tint bucket.
         let time = GameTime { total_hours: 24. };
-        let rain =
-            ClimateClock::new(0, default(), Latitude::POLAR_EQUATOR_DISTANCE)
-                .instant(&time)
-                .precipitation(0, 0, 1.);
+        let rain = ClimateClock::new(0, default())
+            .instant(&time)
+            .precipitation(0, 0, 1.);
         assert!(rain > 0.);
         world.write_message(TimeSync { time, paused: true });
         mirror.0.update();

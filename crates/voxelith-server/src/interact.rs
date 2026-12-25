@@ -2,13 +2,12 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockPos, FireState, HeldSlot, ItemContext, ItemStack, PitAction, Rack,
+    BlockPos, Content, FireState, HeldSlot, ItemStack, PitAction, Rack,
 };
 use voxelith_protocol::{Interact, PlayerPose};
 
 use crate::{
-    DropSpawn, Edits, Interest, PlayerInventory, harvest::BlueberryBush,
-    session::Session,
+    DropSpawn, Edits, PlayerInventory, harvest::BlueberryBush, session::Session,
 };
 
 /// Share the terrain edit gate and the drop stream between picking and fire actions.
@@ -22,7 +21,7 @@ impl Interactions<'_, '_> {
     /// Process every click independently, including competing clicks within one tick.
     pub(crate) fn receive(
         mut actions: Interactions<'_, '_>,
-        sessions: Query<'_, '_, &Session, With<Interest>>,
+        sessions: Query<'_, '_, &Session>,
         mut players: Query<'_, '_, (&PlayerPose, &mut PlayerInventory)>,
         mut requests: MessageReader<'_, '_, FromClient<Interact>>,
     ) {
@@ -107,17 +106,14 @@ impl Interactions<'_, '_> {
         else {
             return;
         };
-        let ctx = ItemContext {
-            content: &terrain.registry.0,
-            mode: player.mode,
-        };
+        let content = &terrain.registry.0;
         // Re-evaluate each click against the live rack, even within one server tick.
         match blocks.choose(
             lit,
             *fuel_hours,
             rack.as_ref().map(|r| &r.stack),
             player.inventory.held(slot),
-            &ctx.content.items,
+            &content.items,
         ) {
             Some(PitAction::AddFuel(hours)) => {
                 // Reserve the click at the cap without consuming a partial unit.
@@ -130,8 +126,7 @@ impl Interactions<'_, '_> {
             Some(PitAction::LightTorch) => {
                 // Spend the named input first, then store the torch outside the off-hand.
                 player.inventory.take_held(slot);
-                if let Some(stack) = player.give(blocks.torch_item, ctx.content)
-                {
+                if let Some(stack) = player.give(blocks.torch_item, content) {
                     terrain.drops.writer.write(
                         DropSpawn::builder()
                             .pos(pose.position)
@@ -149,7 +144,8 @@ impl Interactions<'_, '_> {
             },
             Some(PitAction::TakeRack) => {
                 // Only an empty main hand can retrieve food from a rack.
-                if slot == HeldSlot::Offhand || !player.take_rack(rack, &ctx) {
+                if slot == HeldSlot::Offhand || !player.take_rack(rack, content)
+                {
                     return;
                 }
             },
@@ -192,10 +188,10 @@ impl PlayerInventory {
     fn take_rack(
         &mut self,
         rack: &mut Option<Rack>,
-        ctx: &ItemContext<'_>,
+        content: &Content,
     ) -> bool {
         let Some(batch) = rack else { return false };
-        if let Some(rest) = self.inventory.insert(batch.stack, ctx) {
+        if let Some(rest) = self.inventory.insert(batch.stack, content) {
             if rest.count == batch.stack.count {
                 return false;
             }
@@ -211,17 +207,13 @@ impl PlayerInventory {
 mod tests {
     use super::*;
     use std::path::Path;
-    use voxelith_core::{BlockRegistry, Content, GameMode, Inventory};
+    use voxelith_core::{BlockRegistry, GameMode, Inventory};
 
     /// Exercise partial storage directly because the default empty hand fits an entire rack.
     #[test]
     fn rack_retains_unstored_food() {
         let content =
             Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
-        let ctx = ItemContext {
-            content: &content,
-            mode: GameMode::Survival,
-        };
         let item = content.items.id("base:bolete").unwrap();
         let full = ItemStack::fresh(
             item,
@@ -234,15 +226,15 @@ mod tests {
         inventory.hotbar[0].as_mut().unwrap().count -= 1;
         let mut player = PlayerInventory::builder()
             .inventory(inventory)
-            .mode(ctx.mode)
+            .mode(GameMode::Survival)
             .build();
         let mut rack = Some(Rack {
             stack: ItemStack::fresh(item, 4, &content).unwrap(),
             cooked_hours: 0.125,
         });
-        assert!(player.take_rack(&mut rack, &ctx));
+        assert!(player.take_rack(&mut rack, &content));
         assert_eq!(player.inventory.hotbar[0], full);
-        assert!(!player.take_rack(&mut rack, &ctx));
+        assert!(!player.take_rack(&mut rack, &content));
         assert_eq!(rack.unwrap().stack.count, 3);
         assert_eq!(rack.unwrap().cooked_hours.to_bits(), 0.125f32.to_bits());
     }

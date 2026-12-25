@@ -2,7 +2,7 @@
 use std::ops::RangeInclusive;
 
 use glam::IVec2;
-use voxelith_core::{BlockId, CHUNK_SIZE, COLUMN_CELLS, LocalIndex};
+use voxelith_core::{BlockId, CHUNK_SIZE, LocalIndex};
 
 use crate::{
     BlockLayers, WorldSeed,
@@ -94,9 +94,7 @@ impl ColumnPass<'_> {
                 let surface =
                     surfaces.get(index).expect("local scatter candidate");
                 let site = SurfaceSite::new(surface, index)?;
-                let roll =
-                    seed.unit(p.x.into(), surface.y.into(), p.y.into(), draw);
-                Some((p, site, roll))
+                Some((p, site, seed.at(p, surface.y).unit(draw)))
             })
     }
 
@@ -111,9 +109,8 @@ impl ColumnPass<'_> {
         let Some(forage) = &rules.layers.forage else {
             return;
         };
-        // Bushes and mushrooms grow only on dry land.
-        let cells = &mut cells.blocks;
-        // Both grids use the configured substrates, including taiga podzol.
+        // Bushes and mushrooms grow only on dry land. Both grids use the
+        // configured substrates, including taiga podzol.
         for (_, site, roll) in self.scatter_sites(
             surfaces,
             Self::BLUEBERRY_SPACING,
@@ -123,10 +120,9 @@ impl ColumnPass<'_> {
             if roll >= Self::BLUEBERRY_CHANCE || !site.vacant(cells) {
                 continue;
             }
-            let ground = cells.get(site.ground).expect("in-world terrain");
             if Self::BLUEBERRY_TEMPERATURE.contains(&site.surface.temperature)
                 && Self::BLUEBERRY_FOREST.contains(&site.surface.forest)
-                && forage.ground.contains(ground)
+                && forage.ground.contains(&cells.at(site.ground))
             {
                 // Scatter always occupies the first cell above its original support.
                 site.place_above(cells, 1, forage.blueberry);
@@ -144,24 +140,20 @@ impl ColumnPass<'_> {
             {
                 continue;
             }
-            let ground = cells.get(site.ground).expect("in-world terrain");
+            let ground = cells.at(site.ground);
             // A bolete can also grow on the bare variant of an eligible grassy soil.
-            if !forage.ground.contains(ground)
+            if !forage.ground.contains(&ground)
                 && !rules
                     .layers
                     .grass
-                    .get(ground)
+                    .get(&ground)
                     .is_some_and(|id| forage.ground.contains(id))
             {
                 continue;
             }
-            // Scan only generated cells directly above the mushroom, including overhanging trees.
-            let canopy = cells
-                .iter()
-                .skip(site.above(2))
-                .step_by(COLUMN_CELLS)
-                .take(Self::BOLETE_CANOPY_HEIGHT)
-                .any(|id| rules.trees.is_leaf(*id));
+            // Look for leaves directly above the mushroom, including overhanging trees.
+            let canopy = (2..2 + Self::BOLETE_CANOPY_HEIGHT)
+                .any(|h| rules.trees.is_leaf(cells.at(site.above(h))));
             if canopy {
                 site.place_above(cells, 1, forage.bolete);
             }
@@ -182,22 +174,15 @@ impl ColumnPass<'_> {
             WorldSeed::SCATTER_DRAW,
         ) {
             let bed = site.above(1);
-            let wet =
-                cells.blocks.get(bed).is_some_and(|&id| layers.is_water(id));
-            // The seed draw is unchanged, but occupied sites need no exposure estimate.
-            if !wet && !site.vacant(&cells.blocks) {
+            let wet = layers.is_water(cells.at(bed));
+            // Occupied sites need no exposure estimate.
+            if !wet && !site.vacant(cells) {
                 continue;
             }
             // Count contiguous cover so ledges expose rock even at low altitude.
-            let depth = cells
-                .blocks
-                .get(..=site.ground)
-                .expect("in-world terrain")
-                .iter()
-                .rev()
-                .step_by(COLUMN_CELLS)
+            let depth = ColumnCells::down(site.ground)
                 .take(BlockLayers::MAX_SOIL_DEPTH as usize)
-                .take_while(|id| scatter.ground.contains(id))
+                .take_while(|&cell| scatter.ground.contains(&cells.at(cell)))
                 .count();
             let stones = if depth > 0 && (!wet || scatter.sinks) {
                 let exposure =
@@ -212,10 +197,9 @@ impl ColumnPass<'_> {
             } else {
                 0.
             };
-            let ground = cells.blocks.get(site.ground);
             let washed = scatter.shells.as_ref().filter(|shells| {
                 site.surface.is_washed()
-                    && ground.is_some_and(|id| shells.ground.contains(id))
+                    && shells.ground.contains(&cells.at(site.ground))
             });
             let item = if roll < stones {
                 scatter.stones
@@ -224,16 +208,315 @@ impl ColumnPass<'_> {
             } else if let Some(shells) = washed
                 && roll < stones + sticks + Self::SHELL_CHANCE
             {
-                let y = site.surface.y.into();
-                let channel = WorldSeed::SHELL_PICK;
-                shells.pick(rules.seed.hash(p.x.into(), y, p.y.into(), channel))
+                let draw = rules.seed.at(p, site.surface.y);
+                shells.pick(draw.hash(WorldSeed::SHELL_PICK))
             } else {
                 continue;
             };
             if wet {
-                cells.inner.insert(bed, item);
+                cells.sink(bed, item);
             } else {
-                site.place_above(&mut cells.blocks, 1, item);
+                site.place_above(cells, 1, item);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::tests::Grove;
+    use voxelith_core::{CELL_COUNT, COLUMN_CELLS, SEA_LEVEL};
+
+    /// Compare each placement with the same terrain and trees before scattering.
+    #[test]
+    fn loose_items_deterministic_and_on_surface() {
+        let mut grove = Grove::load();
+        // Isolate loose items so plants cannot change the reference diff.
+        grove.pack.config.layers.forage = None;
+        // Otherwise a removed stone can expose one or two plant cells in the reference.
+        grove.pack.config.vegetation.communities = Box::default();
+        grove.pack.config.vegetation.aquatic = Box::default();
+        grove.pack.config.layers.scatter.as_mut().unwrap().shells = None;
+        let [stones, sticks, fresh, salt] =
+            ["loose-stones", "loose-sticks", "water-fresh", "water-salt"]
+                .map(|name| grove.pack.id(name));
+        let ground = [
+            "soil-low",
+            "soil-medium",
+            "soil-high",
+            "soil-low-grass",
+            "soil-medium-grass",
+            "soil-high-grass",
+            "sand",
+            "gravel",
+        ]
+        .map(|name| grove.pack.id(name));
+        // Cross a vertical chunk seam, then repeat on snow, in a lake and in the sea.
+        let sea = SEA_LEVEL;
+        for (forest, temperature, y, water, expected) in [
+            (1., 6., sea + CHUNK_SIZE - 1, None, [true, true]),
+            (0., 6., sea + CHUNK_SIZE - 1, None, [true, false]),
+            (1., -12., sea - 1, None, [false, false]),
+            (1., 6., sea - 2, Some(fresh), [true, false]),
+            (1., 6., sea - 2, Some(salt), [true, false]),
+        ] {
+            grove.surface.forest = forest;
+            grove.surface.temperature = temperature;
+            grove.surface.y = y;
+            grove.surface.seaside = water == Some(salt);
+            let column = IVec2::NEG_ONE;
+            let generated = grove.world(3).generate_column(column);
+            assert!(generated == grove.world(3).generate_column(column));
+            let scatter = grove.pack.config.layers.scatter.take();
+            let bare = grove.world(3).generate_column(column);
+            grove.pack.config.layers.scatter = scatter;
+            let support = &bare[(y / CHUNK_SIZE).cast_unsigned() as usize];
+            let mut sites = HashSet::new();
+            let mut found = [false; 2];
+            for (layer, (after, before)) in
+                generated.iter().zip(&bare).enumerate()
+            {
+                if after == before {
+                    continue;
+                }
+                for index in 0..CELL_COUNT {
+                    let [new, old] = [after, before]
+                        .map(|chunk| chunk.cell(LocalIndex(index as u16)));
+                    if new == old {
+                        continue;
+                    }
+                    // Dry items fill the air and stones on a bed keep their water.
+                    let id = new.occupant();
+                    if new.inner.is_some() {
+                        assert_eq!(
+                            [new.block, old.block].map(Some),
+                            [water; 2]
+                        );
+                    } else {
+                        assert_eq!(old, BlockId::AIR.into());
+                    }
+                    assert!(id == stones || id == sticks);
+                    found[usize::from(id == sticks)] = true;
+                    let height = layer as i32 * CHUNK_SIZE
+                        + (index / COLUMN_CELLS) as i32;
+                    assert_eq!(height, y + 1);
+                    let local = LocalIndex::from_column(
+                        index % COLUMN_CELLS,
+                        y.rem_euclid(CHUNK_SIZE) as u8,
+                    );
+                    assert!(ground.contains(&support.get(local)));
+                    let (x, _, z) = local.xyz();
+                    let p =
+                        column * CHUNK_SIZE + IVec2::new(x.into(), z.into());
+                    assert!(sites.insert(p.div_euclid(IVec2::splat(6))));
+                }
+            }
+            assert_eq!(found, expected);
+        }
+    }
+
+    /// Shells lie on the sand on both sides of the waterline, beside the other items.
+    #[test]
+    fn shells_lie_on_washed_sand() {
+        let mut grove = Grove::load();
+        grove.pack.config.layers.forage = None;
+        grove.pack.config.vegetation.communities = Box::default();
+        grove.pack.config.vegetation.aquatic = Box::default();
+        grove.surface.forest = 0.;
+        let sea = SEA_LEVEL;
+        let mut kinds = HashSet::new();
+        for (y, seaside, expected) in [
+            (sea + 2, true, false),
+            (sea + 1, true, true),
+            (sea - 1, true, true),
+            (sea - 2, true, true),
+            (sea - 17, true, true),
+            (sea - 18, true, false),
+            // Neither a meadow at the same height nor the bed of a lake.
+            (sea, false, false),
+            (sea - 4, false, false),
+        ] {
+            (grove.surface.y, grove.surface.seaside) = (y, seaside);
+            let world = grove.world(5);
+            let scatter = grove.pack.config.layers.scatter.as_mut().unwrap();
+            let shells = scatter.shells.take().unwrap();
+            let bare = grove.world(5);
+            let mut count = 0;
+            for column in
+                [IVec2::NEG_ONE, IVec2::NEG_X, IVec2::NEG_Y, IVec2::ZERO]
+            {
+                let layer = ((y + 1) / CHUNK_SIZE).cast_unsigned() as usize;
+                let [after, before] = [&world, &bare]
+                    .map(|world| world.generate_column(column)[layer].clone());
+                for i in (0..CELL_COUNT as u16).map(LocalIndex) {
+                    let [new, old] = [&after, &before].map(|c| c.cell(i));
+                    if new == old {
+                        continue;
+                    }
+                    // Stones and the water keep their cells.
+                    assert_eq!(old.inner, None, "{y}");
+                    let height = i32::from(i.xyz().1);
+                    assert_eq!(height, (y + 1).rem_euclid(CHUNK_SIZE));
+                    if new.inner.is_some() {
+                        assert_eq!(new.block, old.block, "{y}");
+                    } else {
+                        assert_eq!(old, BlockId::AIR.into(), "{y}");
+                    }
+                    assert!(shells.blocks.contains(&new.occupant()), "{y}");
+                    kinds.insert(new.occupant());
+                    count += 1;
+                }
+            }
+            assert_eq!(count > 0, expected, "{y}, {seaside}");
+            // One square of 36 cells in ten.
+            assert!(count < 25, "{count} at {y}");
+            grove.pack.config.layers.scatter.as_mut().unwrap().shells =
+                Some(shells);
+        }
+        assert_eq!(kinds.len(), 3);
+    }
+
+    /// Compare complete columns with a loose-items-only reference at the same seed.
+    #[test]
+    fn bushes_and_mushrooms_deterministic_and_placed() {
+        let mut grove = Grove::load();
+        // Keep the reference air above grass soil when forage is switched off.
+        grove.pack.config.vegetation.communities = Box::default();
+        // Keep only IDs across the temporary removal of the configured ground list.
+        let forage = grove.pack.config.layers.forage.as_ref().unwrap();
+        let (blueberry, bolete) = (forage.blueberry, forage.bolete);
+        // The ground is the last row of a chunk. Both plants and the entire
+        // canopy check belong to the next chunk, even if it began as sky.
+        let y = SEA_LEVEL + CHUNK_SIZE - 1;
+        grove.surface.y = y;
+        let layer = ((y + 1) / CHUNK_SIZE).cast_unsigned() as usize;
+        let leaves = grove
+            .pack
+            .config
+            .trees
+            .species
+            .iter()
+            .map(|tree| tree.leaves)
+            .collect::<Vec<_>>();
+        let podzol = grove.pack.id("podzol");
+        // Include the cold forest edge where both grids can land on podzol.
+        for (temperature, forest) in [
+            (5., 0.2),
+            (20., 0.6),
+            (4., 0.4),
+            (4., 0.5),
+            (21., 0.4),
+            (10., 0.19),
+            (10., 0.61),
+            (10., 1.),
+            (-12., 1.),
+        ] {
+            grove.surface.temperature = temperature;
+            grove.surface.forest = forest;
+            let world = grove.world(1);
+            let repeat = grove.world(1);
+            let forage = grove.pack.config.layers.forage.take().unwrap();
+            let reference = grove.world(1);
+            grove.pack.config.layers.forage = Some(forage);
+
+            let grass = &grove.pack.config.layers.grass;
+            let mut bushes = false;
+            let mut boletes = false;
+            for column in
+                [IVec2::NEG_ONE, IVec2::NEG_X, IVec2::NEG_Y, IVec2::ZERO]
+            {
+                let generated = world.generate_column(column);
+                assert!(generated == repeat.generate_column(column));
+                let before = reference.generate_column(column);
+                for i in 0..COLUMN_CELLS {
+                    let at = |dy| {
+                        generated[layer].get(LocalIndex::from_column(i, dy))
+                    };
+                    let id = at(0);
+                    let old = before[layer].get(LocalIndex::from_column(i, 0));
+                    if id == old {
+                        continue;
+                    }
+                    // A changed cell must have been empty even after loose items were placed.
+                    assert_eq!(old, BlockId::AIR);
+                    let ground = generated[layer - 1].get(
+                        LocalIndex::from_column(i, (CHUNK_SIZE - 1) as u8),
+                    );
+                    let forage_ground = grass.values().any(|&g| g == ground)
+                        || ground == podzol;
+                    if id == blueberry {
+                        assert!(
+                            forage_ground
+                                && (-12.0..=20.0).contains(&temperature)
+                        );
+                        assert!((0.2..=0.6).contains(&forest));
+                        bushes = true;
+                    } else {
+                        assert_eq!(id, bolete);
+                        assert!(
+                            forest >= 0.5
+                                && (forage_ground
+                                    || grass.contains_key(&ground))
+                        );
+                        assert!((1..=12).any(|dy| leaves.contains(&at(dy))));
+                        boletes = true;
+                    }
+                }
+            }
+            assert_eq!(
+                bushes,
+                (-12.0..=20.0).contains(&temperature)
+                    && (0.2..=0.6).contains(&forest)
+            );
+            if forest >= 1. && temperature > 0. {
+                assert!(boletes);
+            }
+        }
+    }
+
+    /// Hold candidate draws fixed while moving the canopy and blocking every target.
+    #[test]
+    fn forage_respects_canopy_limit_and_occupied_cells() {
+        let mut grove = Grove::load();
+        let loose = grove.pack.config.layers.scatter.take().unwrap();
+        let layers = &grove.pack.config.layers;
+        let forage = layers.forage.as_ref().unwrap();
+        let (&soil, &grass) = layers.grass.iter().next().unwrap();
+        let leaf = grove.pack.config.trees.species[0].leaves;
+        let world = grove.world(1);
+        let pass = ColumnPass::new(&world, IVec2::ZERO);
+        grove.surface.y = 0;
+        grove.surface.forest = 0.5;
+        let podzol = grove.pack.id("podzol");
+        // Use bare soil to isolate mushrooms and grass to exercise both grids.
+        for (ground, distance, occupied, bush, mushroom) in [
+            (soil, 12, BlockId::AIR, false, true),
+            (soil, 13, BlockId::AIR, false, false),
+            (grass, 12, BlockId::AIR, true, true),
+            (podzol, 12, BlockId::AIR, true, true),
+            (grass, 12, loose.stones, false, false),
+            (grass, 12, loose.sticks, false, false),
+            (grass, 12, layers.fresh_water, false, false),
+            (layers.snow_layers[0], 12, BlockId::AIR, false, false),
+        ] {
+            let mut cells = vec![BlockId::AIR; CELL_COUNT];
+            let rows = cells.as_chunks_mut::<COLUMN_CELLS>().0;
+            rows[0].fill(ground);
+            rows[1].fill(occupied);
+            rows[1 + distance].fill(leaf);
+            // Test the cold threshold independently of the topsoil selector.
+            grove.surface.temperature =
+                if ground == podzol { -12. } else { 6. };
+            let mut cells = ColumnCells::from(cells);
+            pass.scatter(&[grove.surface; COLUMN_CELLS], &mut cells);
+            let targets = &cells.blocks()[COLUMN_CELLS..2 * COLUMN_CELLS];
+            assert_eq!(targets.contains(&forage.blueberry), bush);
+            assert_eq!(targets.contains(&forage.bolete), mushroom);
+            if occupied != BlockId::AIR {
+                assert!(targets.iter().all(|&id| id == occupied));
             }
         }
     }

@@ -249,7 +249,6 @@ impl BlendedLandform<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Generator;
 
     /// Inland nothing moves, and at sea every height finds its way back.
     #[test]
@@ -347,16 +346,10 @@ mod tests {
     /// Full-height sampling must agree for inland, coastal and submerged columns.
     #[test]
     fn bounded_density_matches_full_height() {
-        use std::path::Path;
-        use voxelith_core::{BlockRegistry, Content, WorldBorder};
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        // Use the validated block table before adjusting terrain settings.
-        let registry = Content::load(root).unwrap().blocks;
-        let mut config = crate::WorldGenConfig::load(root, &registry).unwrap();
+        let mut pack = crate::tests::Bundled::load();
         for cover in [0., 0.6, 1.] {
-            config.land_cover = cover;
-            let world =
-                Generator::new(1, WorldBorder::DEFAULT_RADIUS, config.clone());
+            pack.config.land_cover = cover;
+            let world = pack.world(1);
             let pass = ColumnPass::new(&world, IVec2::NEG_ONE);
             let mut profiles = pass.profiles();
             assert!(profiles.iter().all(|p| p.limit < ColumnTerrain::HEIGHT));

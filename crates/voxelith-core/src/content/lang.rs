@@ -43,18 +43,14 @@ impl Translations {
     pub fn load(content_root: &Path) -> Result<Self, ContentError> {
         let mut translations = Self::default();
         for pack in PackLoader::discover(content_root)? {
-            for file in pack.json_files("lang", true)? {
-                let table: HashMap<String, String> =
-                    PackLoader::read_json(&file)?;
+            for file in pack.json_files("lang")? {
+                let table: HashMap<String, String> = file.read()?;
                 let code = file
+                    .path
                     .file_stem()
                     .and_then(|stem| stem.to_str())
                     .ok_or_else(|| {
-                        ContentError::invalid(
-                            &file,
-                            ".",
-                            "invalid language filename",
-                        )
+                        file.invalid(".", "invalid language filename")
                     })?;
                 translations
                     .locales

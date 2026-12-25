@@ -230,7 +230,7 @@ impl ClientLight {
         }
     }
 
-    /// Cancel queued arrivals and withdraw light when the first layer departs.
+    /// Cancel queued arrivals and withdraw the light of a column that leaves the mirror.
     pub(crate) fn unload_column(&mut self, column: IVec2) {
         self.detach(column);
         self.ready.retain(|&queued| queued != column);
@@ -291,7 +291,7 @@ mod tests {
     use super::*;
     use crate::{render::MeshQueue, tests::Harness};
     use voxelith_core::{LocalIndex, RenderLayer};
-    use voxelith_protocol::{BlockChanged, ChunkUnload, TerrainEvent};
+    use voxelith_protocol::{BlockChanged, ColumnUnload, TerrainEvent};
 
     impl ClientLight {
         /// Replace the running job with one that never finishes.
@@ -339,22 +339,8 @@ mod tests {
                 5,
                 false,
             ),
-            (
-                TerrainEvent::Edit(BlockChanged {
-                    pos,
-                    cell: BlockId::AIR.into(),
-                }),
-                -1,
-                false,
-            ),
-            (
-                TerrainEvent::Edit(BlockChanged {
-                    pos,
-                    cell: stone.into(),
-                }),
-                5,
-                true,
-            ),
+            (Harness::edit(pos, BlockId::AIR), -1, false),
+            (Harness::edit(pos, stone), 5, true),
         ] {
             mirror.0.world_mut().write_message(event);
             mirror.0.update();
@@ -406,13 +392,10 @@ mod tests {
         let mut mirror = Harness::new();
         let missing = ChunkPos(IVec3::Y * 5);
         mirror.fill_air_except(missing);
-        mirror
-            .0
-            .world_mut()
-            .write_message(TerrainEvent::Edit(BlockChanged {
-                pos: ChunkPos(IVec3::ZERO).origin(),
-                cell: BlockId(1).into(),
-            }));
+        mirror.0.world_mut().write_message(Harness::edit(
+            ChunkPos(IVec3::ZERO).origin(),
+            BlockId(1),
+        ));
         mirror.0.update();
         let world = mirror.0.world();
         assert_eq!(world.resource::<ClientChunks>().0.len(), 11);
@@ -422,8 +405,9 @@ mod tests {
         mirror.light(IVec2::ZERO);
         let world = mirror.0.world();
         let queue = world.resource::<MeshQueue>();
+        // Only the edited layer has anything to mesh. Air needs no job at all.
         for pos in ChunkPos::column_layers(IVec2::ZERO) {
-            assert!(queue.job(pos).unwrap().1);
+            assert_eq!(queue.job(pos).is_some_and(|job| job.1), pos.0.y == 0);
         }
     }
 
@@ -483,7 +467,7 @@ mod tests {
         mirror
             .0
             .world_mut()
-            .write_message(TerrainEvent::Unload(ChunkUnload { pos: east }));
+            .write_message(TerrainEvent::Unload(ColumnUnload(IVec2::X)));
         mirror.0.update();
         let world = mirror.0.world();
         assert!(!world.resource::<ClientLight>().levels.is_lit(IVec2::X));
@@ -535,13 +519,10 @@ mod tests {
         mirror.block(bottom, BlockId(1));
         mirror.settle();
         let roof = ChunkPos(IVec3::Y * 2);
-        mirror
-            .0
-            .world_mut()
-            .write_message(TerrainEvent::Edit(BlockChanged {
-                pos: roof.block(LocalIndex::new(3, 4, 5)),
-                cell: BlockId(1).into(),
-            }));
+        mirror.0.world_mut().write_message(Harness::edit(
+            roof.block(LocalIndex::new(3, 4, 5)),
+            BlockId(1),
+        ));
         mirror.0.update();
         let world = mirror.0.world();
         let levels = &world.resource::<ClientLight>().levels;
@@ -550,8 +531,11 @@ mod tests {
                 levels.chunk(pos).unwrap().sky(LocalIndex::new(3, 5, 5)),
                 14
             );
-            assert!(world.resource::<MeshQueue>().job(pos).unwrap().1);
         }
+        // The air between the two layers has nothing to mesh.
+        let queue = world.resource::<MeshQueue>();
+        assert!(queue.job(bottom).unwrap().1);
+        assert!(queue.job(ChunkPos(IVec3::Y)).is_none());
         mirror.settle();
         let mesh = mirror.chunk_mesh(bottom, RenderLayer::Opaque);
         // Inspect sky independently of the new block, shade and frame components.
@@ -634,7 +618,7 @@ mod tests {
         mirror
             .0
             .world_mut()
-            .write_message(TerrainEvent::Unload(ChunkUnload { pos: east }));
+            .write_message(TerrainEvent::Unload(ColumnUnload(IVec2::X)));
         mirror.0.update();
         let queue = mirror.0.world().resource::<MeshQueue>();
         assert!(queue.job(center).is_none());

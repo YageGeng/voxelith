@@ -1,9 +1,11 @@
 //! Chunk cell state and the trailing tables in saved chunks.
 use std::{path::Path, sync::Arc};
 
+use glam::DVec3;
 use voxelith_core::{
-    BlockId, CellState, ChestSlots, Chunk, CodecError, Content, ItemStack,
-    LocalIndex,
+    BlockId, CELL_COUNT, CellState, ChestSlots, Chunk, ChunkCells,
+    ChunkStorage, CodecError, Content, ContentError, EnvOffset, ItemStack,
+    LocalIndex, SavedItem,
 };
 
 use super::Fixtures;
@@ -213,4 +215,160 @@ fn loading_drops_only_non_buriable_blocks() {
     assert_eq!(restored.cells.storage, chunk.cells.storage);
     assert_eq!(restored.cells.inner.len(), 1);
     assert_eq!(restored.cell(LocalIndex(3)), chunk.cell(LocalIndex(3)));
+}
+
+/// Both storage variants must survive registry changes without persisting runtime IDs.
+#[test]
+fn saved_chunk_roundtrip() {
+    let content = Fixtures::bundled();
+    let granite = content.blocks.id("base:granite").unwrap();
+    let mut codes = content.blocks.codes();
+    codes[1..].reverse();
+    let mut items = content.items.codes();
+    // State-only blocks have no entry in the corresponding item prefix.
+    let prefix = content
+        .items
+        .iter()
+        .take_while(|(_, def)| def.block.is_some())
+        .count();
+    items[..prefix].reverse();
+    let reversed = content.reordered(&codes, &items).unwrap();
+    let partial = content.reordered(&codes[..1], &[]).unwrap();
+    let uniform = ChunkStorage::Uniform(granite);
+    let mut mixed = uniform.clone();
+    mixed.set(LocalIndex(32767), BlockId::AIR);
+    // Widened chunks keep their width even when only two types remain.
+    let wide = |bits: u8, count, shift| {
+        let mut words = vec![0u64; count];
+        words[count - 1] = 1_u64 << shift;
+        // Use a wire fixture to build valid wider storage without exposing its fields.
+        let bytes = postcard::to_allocvec(&(
+            1u8,
+            [granite, BlockId::AIR].as_slice(),
+            bits,
+            words,
+        ))
+        .unwrap();
+        postcard::from_bytes::<ChunkStorage>(&bytes).unwrap()
+    };
+    for storage in [uniform, mixed, wide(8, 4096, 56), wide(16, 8192, 48)] {
+        // Format four keeps local offsets independent of registry ordering.
+        let mut chunk = Chunk::from(ChunkCells::from(storage));
+        Arc::make_mut(&mut chunk.env_offsets).insert(
+            LocalIndex(42),
+            EnvOffset {
+                snow: 1.5,
+                ice: 12.,
+                year: 17,
+            },
+        );
+        let bytes = chunk.to_saved_bytes(&content);
+        let same = Chunk::from_saved_bytes(&bytes, &content).unwrap();
+        assert_eq!(same.cells, chunk.cells);
+        let restored = Chunk::from_saved_bytes(&bytes, &reversed).unwrap();
+        assert_eq!(restored.env_offsets, chunk.env_offsets);
+        assert_eq!(
+            restored.get(LocalIndex(0)),
+            reversed.blocks.id("base:granite").unwrap()
+        );
+        assert!(matches!(Chunk::from_saved_bytes(&bytes, &partial),
+            Err(CodecError::UnknownCode(code)) if code == "base:granite"));
+    }
+}
+
+/// Construct malformed postcard payloads independently of the save encoder.
+#[test]
+fn corrupt_saved_chunk_rejected() {
+    let content = Fixtures::bundled();
+    // Only the storage or the offsets are wrong, and valid empty tables follow.
+    let empty = Chunk::uniform(BlockId::AIR).to_saved_bytes(&content);
+    let uniform = postcard::to_allocvec(&(0u8, "core:air")).unwrap();
+    let tables = empty.strip_prefix(&uniform[..]).unwrap();
+    let mut invalid_last = vec![0u64; 2048];
+    invalid_last[2047] = 1 << 60;
+    for (bits, count, words) in [
+        (0u8, 1, vec![]),
+        (2, 1, vec![0; 1024]),
+        (64, 1, vec![0; CELL_COUNT]),
+        (4, 1, vec![0; 2047]),
+        (4, 1, vec![0; 2049]),
+        (4, 1, invalid_last),
+        (4, 0, vec![0; 2048]),
+        (4, 17, vec![0; 2048]),
+        (4, 2, vec![0; 2048]),
+    ] {
+        // Both formats use the same structural checks, with different palette types.
+        let live = (1u8, vec![BlockId::AIR; count], bits, &words);
+        let live = postcard::to_allocvec(&live).unwrap();
+        postcard::from_bytes::<ChunkStorage>(&live).unwrap_err();
+        let saved = (1u8, vec!["core:air"; count], bits, &words);
+        let saved = postcard::to_allocvec(&saved).unwrap();
+        assert!(matches!(
+            Chunk::from_saved_bytes(&[&saved, tables].concat(), &content),
+            Err(CodecError::Corrupt(_))
+        ));
+    }
+    let offsets = vec![(u16::MAX, EnvOffset::default())];
+    let offsets = postcard::to_allocvec(&offsets).unwrap();
+    let (none, rest) = tables.split_first().unwrap();
+    assert_eq!(*none, 0);
+    assert!(matches!(
+        Chunk::from_saved_bytes(&[&uniform, &offsets, rest].concat(), &content),
+        Err(CodecError::Decode(_))
+    ));
+}
+
+/// Reordering keeps tool wear and food age, dropping only removed codes.
+#[test]
+fn saved_items_survive_content_reorder() {
+    let content = Fixtures::bundled();
+    let blocks = content.blocks.codes();
+    let mut codes = content.items.codes();
+    let mut chunk = Chunk::uniform(BlockId::AIR);
+    for (code, durability, spoil) in [
+        ("base:stone-pickaxe", Some(17), None),
+        ("base:blueberry", None, Some(137)),
+        ("base:stick", None, None),
+    ] {
+        // Exercise both lifetime classes through code remapping.
+        chunk.items.push(
+            SavedItem::builder()
+                .pos(DVec3::Y)
+                .stack(
+                    ItemStack::builder()
+                        .item(content.items.id(code).unwrap())
+                        .count(1)
+                        .durability(durability)
+                        .spoil(spoil)
+                        .build(),
+                )
+                .age(4.)
+                .keep_separate(spoil.is_some())
+                .build(),
+        );
+    }
+    let bytes = chunk.to_saved_bytes(&content);
+    let prefix = content
+        .items
+        .iter()
+        .take_while(|(_, def)| def.block.is_some())
+        .count();
+    codes[prefix..].reverse();
+    codes.retain(|code| code != "base:stick");
+    let reordered = content.reordered(&blocks, &codes).unwrap();
+    let item = reordered.items.id("base:stone-pickaxe").unwrap();
+    assert_ne!(item, chunk.items[0].stack.item);
+    chunk.items[0].stack.item = item;
+    // Both the saved berry and its decay product must follow the new IDs.
+    let berry = reordered.items.id("base:blueberry").unwrap();
+    chunk.items[1].stack.item = berry;
+    let food = reordered.items.def(berry).unwrap().food.unwrap();
+    assert_eq!(food.rots_into, reordered.items.id("base:rot").unwrap());
+    let restored = Chunk::from_saved_bytes(&bytes, &reordered).unwrap();
+    assert_eq!(restored.items, chunk.items[..2]);
+
+    codes.push("test:missing".into());
+    assert!(
+        matches!(content.reordered(&blocks, &codes), Err(ContentError::MissingItems(missing)) if missing == ["test:missing"])
+    );
 }

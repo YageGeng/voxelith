@@ -1,129 +1,18 @@
 use std::time::Duration;
 
 use bevy::{math::DVec3, prelude::*};
-use voxelith_climate::{ClimateClock, GameTime, Latitude};
+use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
 use voxelith_core::{
-    BlockId, BlockPos, Chunk, DamageCause, FireState, ItemStack, Rack,
-    SEA_LEVEL, WORLD_HEIGHT,
+    BlockId, BlockPos, Chunk, DamageCause, FireState, SEA_LEVEL, WORLD_HEIGHT,
 };
 use voxelith_protocol::{
-    BlockChanged, ChunkData, ColumnClimate, FirePit, Hurt, MiningTarget,
-    PROTOCOL_VERSION, PlayerPose,
+    BlockChanged, ColumnClimate, FirePit, Hurt, MiningTarget, PlayerPose,
 };
 use voxelith_server::{ChunkMap, ServerPlugin, WorldClock, WorldSave};
 
 use super::harness::Harness;
 
 impl Harness {
-    /// Write controlled cells before admission so the real loader creates the fire indexes.
-    pub(super) fn seed_cell(
-        &self,
-        pos: BlockPos,
-        code: &str,
-        fire: Option<FireState>,
-        now: f64,
-    ) {
-        let disk = self.server.world().resource::<WorldSave>();
-        let mut chunk = disk
-            .load_chunk(pos.chunk(), &self.content)
-            .expect("read fixture layer")
-            .unwrap_or_else(|| Chunk::uniform(BlockId::AIR));
-        chunk.set_edited(
-            pos.local(),
-            self.content.blocks.id(code).expect("fixture block"),
-        );
-        if let Some(fire) = fire {
-            chunk.fires.insert(pos.local(), fire);
-        }
-        chunk.saved_time = now;
-        disk.save_chunk(pos.chunk(), &chunk, &self.content)
-            .expect("save fixture layer");
-    }
-
-    /// Give a pit a raw batch with a detectable freshness reset.
-    pub(super) fn raw_pit(&self, fuel_hours: f32) -> FireState {
-        let mut stack = ItemStack::fresh(
-            self.content.items.id("base:bolete").expect("raw food"),
-            3,
-            &self.content,
-        )
-        .expect("perishable batch");
-        stack.spoil = Some(17);
-        FireState::Pit {
-            fuel_hours,
-            rack: Some(Rack {
-                stack,
-                cooked_hours: 0.,
-            }),
-        }
-    }
-
-    /// Wait until the viewer owns the base snapshots for all subsequent edits.
-    pub(super) fn admit_fires(&mut self) {
-        self.hello(0, PROTOCOL_VERSION);
-        self.pump_until(
-            |h| h.received::<ChunkData>(0).len() == Self::chunks_for(1),
-            300,
-        );
-    }
-
-    /// Keep a reachable pit dry and away from the player until a test moves them.
-    // Interaction tests need the same sheltered, indexed pit.
-    pub(super) fn pit_scene(
-        lit: bool,
-        fuel: f32,
-        food: bool,
-    ) -> (Self, BlockPos) {
-        let mut h = Self::connected(1);
-        let pos = BlockPos(Self::target(h.spawn).0 + IVec3::X * 2);
-        let now = GameTime::NEW_WORLD.total_hours;
-        let fire = if food {
-            h.raw_pit(fuel)
-        } else {
-            FireState::Pit {
-                fuel_hours: fuel,
-                rack: None,
-            }
-        };
-        h.seed_cell(BlockPos(pos.0 - IVec3::Y), "base:planks", None, now);
-        h.seed_cell(
-            pos,
-            if lit {
-                "base:fire-pit-lit"
-            } else {
-                "base:fire-pit"
-            },
-            Some(fire),
-            now,
-        );
-        h.seed_cell(BlockPos(pos.0 + IVec3::Y * 3), "base:planks", None, now);
-        h.admit_fires();
-        (h, pos)
-    }
-
-    /// Inspect the authoritative layer without inferring timers from rounded replicas.
-    pub(super) fn layer(&self, pos: BlockPos) -> &Chunk {
-        self.server
-            .world()
-            .resource::<ChunkMap>()
-            .0
-            .get(&pos.chunk())
-            .expect("resident fire layer")
-    }
-
-    /// Read a loaded pit while checking that its state survived any variant swap.
-    pub(super) fn pit(&self, pos: BlockPos) -> (f32, Option<Rack>) {
-        let FireState::Pit { fuel_hours, rack } = *self
-            .layer(pos)
-            .fires
-            .get(&pos.local())
-            .expect("resident pit")
-        else {
-            unreachable!()
-        };
-        (fuel_hours, rack)
-    }
-
     /// Select a deterministic wet interval using the exact fields sent to a client.
     fn wet_scene(snow: bool) -> (Self, BlockPos, BlockPos, BlockPos) {
         let h = Self::connected(1);
@@ -137,11 +26,7 @@ impl Harness {
         let sheltered = BlockPos(cell + IVec3::X);
         let torch = BlockPos(cell + IVec3::Z);
         let generator = h.generator();
-        let clock = ClimateClock::new(
-            generator.climate_seed(),
-            default(),
-            Latitude::POLAR_EQUATOR_DISTANCE,
-        );
+        let clock = ClimateClock::new(generator.climate_seed(), default());
         let sites = [exposed, sheltered, torch].map(|p| {
             let col = p.chunk().0.xz();
             (
@@ -197,13 +82,22 @@ impl Harness {
     }
 }
 
-/// One game hour is 120 seconds on the default calendar.
+/// One game hour is 120 seconds on the default calendar, so a twentieth burns in six.
 #[test]
 fn lit_pit_burns_fuel_then_goes_out() {
     let (mut h, pos) = Harness::pit_scene(true, 1., false);
-    h.pump(Harness::ticks(Duration::from_secs(120)));
-    let out = h.content.blocks.id("base:fire-pit").unwrap();
-    assert_eq!(h.layer(pos).get(pos.local()), out);
+    // Measure from now on, because loading the view takes any number of ticks.
+    let fuel = FireState::Pit {
+        fuel_hours: 0.05,
+        rack: None,
+    };
+    h.set_pit(pos, fuel);
+    h.pump(Harness::ticks(Duration::from_secs(5)));
+    assert_eq!(h.block(pos), h.id("base:fire-pit-lit"));
+    // One more tick, because the fuel does not end exactly on one.
+    h.pump(Harness::ticks(Duration::from_secs(1)) + 1);
+    let out = h.id("base:fire-pit");
+    assert_eq!(h.block(pos), out);
     assert_eq!(h.pit(pos), (0., None));
     assert!(h.received::<BlockChanged>(0).contains(&BlockChanged {
         pos,
@@ -223,7 +117,7 @@ fn rack_cooks_only_while_lit() {
         } else {
             "base:bolete"
         };
-        assert_eq!(rack.stack.item, h.content.items.id(code).unwrap());
+        assert_eq!(rack.stack.item, h.item(code));
         assert_eq!(rack.stack.count, 3);
         assert_eq!(rack.stack.spoil, Some(if lit { 0 } else { 17 }));
         assert_eq!(h.layer(pos).dirty, lit);
@@ -240,7 +134,7 @@ fn rack_cooks_only_while_lit() {
 fn torch_burns_out_after_48_hours() {
     let h = Harness::connected(1);
     let pos = Harness::target(h.spawn);
-    let now = GameTime::NEW_WORLD.total_hours;
+    let now = CalendarConfig::default().new_world().total_hours;
     h.seed_cell(
         pos,
         "base:torch",
@@ -248,10 +142,7 @@ fn torch_burns_out_after_48_hours() {
         now,
     );
     let h = h.reopen_at(now + 48.);
-    assert_eq!(
-        h.layer(pos).get(pos.local()),
-        h.content.blocks.id("base:torch-out").unwrap()
-    );
+    assert_eq!(h.block(pos), h.id("base:torch-out"));
     assert!(!h.layer(pos).fires.contains_key(&pos.local()));
     assert!(h.layer(pos).dirty);
 }
@@ -261,7 +152,7 @@ fn torch_burns_out_after_48_hours() {
 fn set_block_retires_a_burning_torch() {
     let h = Harness::connected(1);
     let pos = Harness::target(h.spawn);
-    let now = GameTime::NEW_WORLD.total_hours;
+    let now = CalendarConfig::default().new_world().total_hours;
     h.seed_cell(
         pos,
         "base:torch",
@@ -294,10 +185,7 @@ fn rain_extinguishes_exposed_not_sheltered() {
         (sheltered, "base:fire-pit-lit"),
         (torch, "base:torch-out"),
     ] {
-        assert_eq!(
-            h.layer(pos).get(pos.local()),
-            h.content.blocks.id(code).unwrap()
-        );
+        assert_eq!(h.block(pos), h.id(code));
     }
     let (fuel, rack) = h.pit(exposed);
     assert!(fuel > 2.9 && fuel < 3.);
@@ -310,10 +198,7 @@ fn rain_extinguishes_exposed_not_sheltered() {
 fn snow_does_not_extinguish() {
     let (h, exposed, sheltered, torch) = Harness::wet_scene(true);
     for pos in [exposed, sheltered] {
-        assert_eq!(
-            h.layer(pos).get(pos.local()),
-            h.content.blocks.id("base:fire-pit-lit").unwrap()
-        );
+        assert_eq!(h.block(pos), h.id("base:fire-pit-lit"));
     }
     assert!(h.layer(torch).fires.contains_key(&torch.local()));
 }
@@ -347,7 +232,7 @@ fn standing_in_lit_pit_burns_and_kills() {
 fn catch_up_after_unload() {
     let h = Harness::connected(1);
     let pos = Harness::target(h.spawn);
-    let now = GameTime::NEW_WORLD.total_hours + 50.375;
+    let now = CalendarConfig::default().new_world().total_hours + 50.375;
     h.seed_cell(pos, "base:fire-pit-lit", Some(h.raw_pit(3.)), now - 2.);
     // A different layer can have an independent save instant.
     let torch = BlockPos(pos.0 + IVec3::Y * voxelith_core::CHUNK_SIZE);
@@ -363,15 +248,9 @@ fn catch_up_after_unload() {
         h.server.world().resource::<WorldClock>().time().total_hours - now;
     assert!((fuel - (1. - elapsed as f32)).abs() < 1e-5);
     let rack = rack.unwrap();
-    assert_eq!(
-        rack.stack.item,
-        h.content.items.id("base:roasted-bolete").unwrap()
-    );
+    assert_eq!(rack.stack.item, h.item("base:roasted-bolete"));
     assert!(rack.stack.spoil.unwrap() > 0);
-    assert_eq!(
-        h.layer(torch).get(torch.local()),
-        h.content.blocks.id("base:torch-out").unwrap()
-    );
+    assert_eq!(h.block(torch), h.id("base:torch-out"));
 }
 
 /// The same clean disk snapshot can be reused without compounding earlier catch-up.
@@ -394,8 +273,9 @@ fn reload_without_save_matches_continuous_burn() {
             300,
         );
         let now = h.server.world().resource::<WorldClock>().time();
-        let elapsed =
-            (now.total_hours - GameTime::NEW_WORLD.total_hours) as f32;
+        let elapsed = (now.total_hours
+            - CalendarConfig::default().new_world().total_hours)
+            as f32;
         assert!((h.pit(pos).0 - (3. - elapsed)).abs() <= 1. / 2400.);
         assert!(!h.layer(pos).dirty);
         assert_eq!(std::fs::read(&path).unwrap(), initial);
@@ -443,7 +323,7 @@ fn mining_pit_returns_item_and_rack() {
     let stack = h.pit(pos).1.unwrap().stack;
     h.send(0, MiningTarget(Some(pos)));
     h.pump(15);
-    assert_eq!(h.layer(pos).get(pos.local()), BlockId::AIR);
+    assert_eq!(h.block(pos), BlockId::AIR);
     assert_eq!(h.drops().len(), 2);
     assert!(h.drops().iter().any(|d| d.stack == stack));
     assert!(
@@ -465,14 +345,8 @@ fn fires_survive_save() {
     ));
     let at_save = h.server.world().resource::<WorldClock>().time().total_hours;
     let (fuel, rack) = h.pit(pos);
-    assert_eq!(
-        rack.unwrap().stack.item,
-        h.content.items.id("base:roasted-bolete").unwrap()
-    );
-    h.pump_until(
-        |h| h.save.0.world_dir.join("players/Player0.json").is_file(),
-        300,
-    );
+    assert_eq!(rack.unwrap().stack.item, h.item("base:roasted-bolete"));
+    h.pump_until(|h| h.save.player_path("Player0").is_file(), 300);
     let disk = h
         .server
         .world()
@@ -501,7 +375,7 @@ fn fires_survive_save() {
 fn rack_spoils_with_ground_food() {
     let h = Harness::connected(1);
     let pos = Harness::target(h.spawn);
-    let now = GameTime::NEW_WORLD.total_hours + 0.9;
+    let now = CalendarConfig::default().new_world().total_hours + 0.9;
     h.seed_cell(pos, "base:fire-pit", Some(h.raw_pit(1.)), now);
     h.seed_cell(BlockPos(pos.0 - IVec3::Y), "base:planks", None, now);
     let mut h = h.reopen_at(now);

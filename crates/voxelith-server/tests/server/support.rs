@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use voxelith_climate::GameTime;
+use voxelith_climate::CalendarConfig;
 use voxelith_core::{BlockId, BlockPos, FireState, GameMode, SEA_LEVEL};
 use voxelith_protocol::{
     BlockBatch, BlockChanged, DroppedItem, MiningTarget, PROTOCOL_VERSION,
@@ -25,14 +25,14 @@ fn support_drops_attached_blocks() {
         ("base:berry-bush-blueberry", "base:stick"),
         ("base:mushroom-bolete", "base:bolete"),
     ] {
-        h.stamp(floor, h.content.blocks.id("base:planks").unwrap());
+        h.stamp(floor, h.id("base:planks"));
         h.stamp(pos, BlockId::AIR);
-        let id = h.content.blocks.id(code).unwrap();
+        let id = h.id(code);
         // Place from the equipped slot before mining its support.
         let slot = h.equip(0, id);
         h.place(0, pos, slot);
         h.pump(2);
-        assert_eq!(h.layer(pos).get(pos.local()), id, "{code}");
+        assert_eq!(h.block(pos), id, "{code}");
         if code == "base:torch" {
             assert_eq!(
                 h.layer(pos).fires[&pos.local()],
@@ -54,7 +54,7 @@ fn support_drops_attached_blocks() {
         let before = h.drops().len();
         h.send(0, MiningTarget(Some(floor)));
         h.pump(2);
-        assert_eq!(h.layer(pos).get(pos.local()), BlockId::AIR);
+        assert_eq!(h.block(pos), BlockId::AIR);
         assert!(!h.layer(pos).fires.contains_key(&pos.local()));
         let drops = &h.drops()[before..];
         // Bush sticks have an independent 50 percent chance.
@@ -83,9 +83,9 @@ fn glass_supports_torch_and_vine() {
     let support = BlockPos(Harness::target(h.spawn).0 + IVec3::X * 2);
     let above = BlockPos(support.0 + IVec3::Y);
     let below = BlockPos(support.0 - IVec3::Y);
-    let glass = h.content.blocks.id("base:glass-red").expect("red glass");
-    let torch = h.content.blocks.id("base:torch").unwrap();
-    let vine = h.content.blocks.id("base:vine").unwrap();
+    let glass = h.id("base:glass-red");
+    let torch = h.id("base:torch");
+    let vine = h.id("base:vine");
     h.stamp(above, BlockId::AIR);
     // Vines have no item. Writing their ceiling rechecks the seeded plant.
     h.stamp(below, vine);
@@ -98,21 +98,18 @@ fn glass_supports_torch_and_vine() {
     h.place(0, above, slot);
     h.pump(2);
     for (pos, id) in [(above, torch), (support, glass), (below, vine)] {
-        assert_eq!(h.layer(pos).get(pos.local()), id, "{pos:?}");
+        assert_eq!(h.block(pos), id, "{pos:?}");
     }
     let before = h.drops().len();
     h.send(0, MiningTarget(Some(support)));
     h.pump(2);
     for pos in [above, support, below] {
-        assert_eq!(h.layer(pos).get(pos.local()), BlockId::AIR, "{pos:?}");
+        assert_eq!(h.block(pos), BlockId::AIR, "{pos:?}");
     }
     assert!(!h.layer(above).fires.contains_key(&above.local()));
     let drops = &h.drops()[before..];
     assert_eq!(drops.len(), 1);
-    assert_eq!(
-        drops[0].stack.item,
-        h.content.items.id("base:torch").unwrap()
-    );
+    assert_eq!(drops[0].stack.item, h.item("base:torch"));
     assert_eq!(drops[0].stack.count, 1);
 }
 
@@ -126,7 +123,7 @@ fn torch_dropped_by_a_paused_load_survives() {
         .pausable = true;
     let mut pos = Harness::target(h.spawn);
     pos.0.y = SEA_LEVEL;
-    let now = GameTime::NEW_WORLD.total_hours;
+    let now = CalendarConfig::default().new_world().total_hours;
     let floor = BlockPos(pos.0 - IVec3::Y);
     h.seed_cell(
         pos,
@@ -150,7 +147,7 @@ fn torch_dropped_by_a_paused_load_survives() {
         .iter(world)
         .map(|drop| drop.stack.item)
         .collect();
-    assert_eq!(stacks, [h.content.items.id("base:torch").unwrap()]);
+    assert_eq!(stacks, [h.item("base:torch")]);
 }
 
 /// A live hourly thaw and a thaw during publication both cross the same chunk seam.
@@ -162,7 +159,7 @@ fn torch_drops_when_supporting_ice_melts() {
         pos.0.y = SEA_LEVEL;
         let floor = BlockPos(pos.0 - IVec3::Y);
         assert_ne!(floor.chunk(), pos.chunk());
-        let now = GameTime::NEW_WORLD.total_hours;
+        let now = CalendarConfig::default().new_world().total_hours;
         h.seed_cell(
             pos,
             "base:torch",
@@ -172,17 +169,14 @@ fn torch_drops_when_supporting_ice_melts() {
         h.seed_cell(BlockPos(pos.0 + 3 * IVec3::Y), "base:planks", None, now);
         if offline {
             h.seed_cell(floor, "base:lake-ice", None, now);
-            h.admit_fires();
+            h.admit();
         } else {
             // The running worker must see the newly frozen floor, not the loader's fixture.
             h.seed_cell(floor, "base:planks", None, now);
             h = h.reopen_at(now + 0.9);
-            h.stamp(floor, h.content.blocks.id("base:lake-ice").unwrap());
+            h.stamp(floor, h.id("base:lake-ice"));
             h.pump(245);
-            h.pump_until(
-                |h| h.layer(pos).get(pos.local()) == BlockId::AIR,
-                300,
-            );
+            h.pump_until(|h| h.block(pos) == BlockId::AIR, 300);
             assert!(
                 h.received::<BlockBatch>(0)
                     .iter()
@@ -194,11 +188,8 @@ fn torch_drops_when_supporting_ice_melts() {
                 cell: BlockId::AIR.into()
             }));
         }
-        assert_eq!(
-            h.layer(floor).get(floor.local()),
-            h.content.blocks.id("base:water-fresh").unwrap()
-        );
-        assert_eq!(h.layer(pos).get(pos.local()), BlockId::AIR);
+        assert_eq!(h.block(floor), h.id("base:water-fresh"));
+        assert_eq!(h.block(pos), BlockId::AIR);
         assert!(!h.layer(pos).fires.contains_key(&pos.local()));
         assert_eq!(
             h.drops()

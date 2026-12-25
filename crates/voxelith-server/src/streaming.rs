@@ -5,36 +5,34 @@ use bevy::{
 };
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockPos, ChunkPos, WorldBorder};
+use voxelith_core::{BlockPos, ChunkPos, ChunkStorage, WorldBorder};
 use voxelith_protocol::{
-    ChunkData, ChunkUnload, PlayerPose, TerrainEvent, ViewDistance,
+    ChunkData, ColumnUnload, PlayerPose, TerrainEvent, ViewDistance,
     ViewDistanceConfirmed,
 };
 
 use crate::{
-    ChunkMap, ServerConfig, WorldRules,
+    ChunkMap, ColumnLoader, ServerConfig, WorldRules,
+    loader::ColumnRequests,
     session::{Refusals, Session},
-    world::{ColumnLoader, ColumnRequests},
 };
 
-/// The queue tracks unsent demand; sent chunks survive one extra ring.
+/// Whole columns wait for delivery, and delivered ones survive one extra ring.
 #[derive(Component, TypedBuilder)]
 pub(crate) struct Interest {
     // Keep the negotiated radius with the queue so eviction agrees with planning.
     radius: u32,
     #[builder(default)]
-    center: Option<ChunkPos>,
+    center: Option<IVec2>,
     #[builder(default)]
-    pending: VecDeque<ChunkPos>,
+    pending: VecDeque<IVec2>,
     #[builder(default)]
-    pub(crate) sent: HashSet<ChunkPos>,
-    // Track delivery per client even when several clients share the same grid.
-    #[builder(default)]
-    climate_sent: HashSet<IVec2>,
+    sent: HashSet<IVec2>,
 }
 
 impl Interest {
-    /// Bound per-client traffic while filling the default view in 28 ticks.
+    /// Bound the layers with real contents per client and tick. A layer of a
+    /// single block takes a few bytes and is free.
     const BUDGET: usize = 128;
     /// A text key, since the client translates the reasons it knows.
     const DAMAGED: &str = "failed.damaged_chunk";
@@ -80,7 +78,7 @@ impl Interest {
         // therefore delivers a large seasonal batch without a deep copy.
         let mut targets = clients
             .iter()
-            .filter(|(_, interest)| interest.sent.contains(&pos))
+            .filter(|(_, interest)| interest.sent.contains(&pos.0.xz()))
             .map(|(peer, _)| SendTargets::Single(peer.into()));
         let Some(first) = targets.next() else {
             return;
@@ -98,51 +96,33 @@ impl Interest {
     }
 
     /// Include pending demand and the extra ring retained by this subscriber.
-    pub(crate) fn covers(&self, pos: ChunkPos) -> bool {
-        self.sent.contains(&pos) || self.wants_column(pos.0.xz())
+    pub(crate) fn covers(&self, column: IVec2) -> bool {
+        self.sent.contains(&column) || self.wants(column)
     }
 
-    /// Only active demand can keep a full column job alive after recentering.
-    pub(crate) fn wants_column(&self, column: IVec2) -> bool {
-        self.center
-            .is_some_and(|center| Self::distance(center, column) <= self.radius)
+    /// Only active demand can keep a job alive after recentering.
+    pub(crate) fn wants(&self, column: IVec2) -> bool {
+        self.center.is_some_and(|center| {
+            center.chebyshev_distance(column) <= self.radius
+        })
     }
 
-    /// Measure column separation without subtracting signed coordinates.
-    fn distance(center: ChunkPos, column: IVec2) -> u32 {
-        let dx = center.0.x.abs_diff(column.x);
-        let dz = center.0.z.abs_diff(column.y);
-        dx.max(dz)
-    }
-
-    /// Rebuild full-height demand on a horizontal crossing, a resize or first join.
-    fn recenter(&mut self, center: ChunkPos, border: i32) {
-        self.pending.clear();
-        // Ignore columns that only touch a wall, matching the client's load count.
-        let border = WorldBorder(border);
-        let extent = |axis| border.interest_extent(axis, self.radius);
-        for z in extent(center.0.z) {
-            for x in extent(center.0.x) {
-                for pos in ChunkPos::column_layers(IVec2::new(x, z)) {
-                    if !self.sent.contains(&pos) {
-                        self.pending.push_back(pos);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Finish nearby columns first so the client can light their entire height.
-    fn prioritize(&mut self, center: ChunkPos) {
-        // Vertical crossings only reprioritize existing demand. Widen before squaring.
+    /// Queue the missing columns of the view around a new center, nearest first.
+    fn recenter(&mut self, center: IVec2, border: i32) {
         self.center = Some(center);
-        self.pending.make_contiguous().sort_unstable_by_key(|pos| {
-            let delta = pos.0.as_i64vec3() - center.0.as_i64vec3();
-            (delta.xz().length_squared(), delta.y.abs())
-        });
+        self.pending = WorldBorder(border)
+            .columns(center, self.radius)
+            .filter(|column| !self.sent.contains(column))
+            .collect();
+        // Widen before squaring.
+        self.pending
+            .make_contiguous()
+            .sort_unstable_by_key(|column| {
+                column.as_i64vec2().distance_squared(center.as_i64vec2())
+            });
     }
 
-    /// Send unloads outside the buffer and prefetch the next two batches.
+    /// Withdraw columns outside the buffer and load what the views still miss.
     pub(crate) fn plan(
         mut clients: Query<'_, '_, (Entity, &Session, &mut Self)>,
         players: Query<'_, '_, &PlayerPose>,
@@ -161,54 +141,42 @@ impl Interest {
             let Ok(pose) = players.get(session.player) else {
                 continue;
             };
-            let center = BlockPos(pose.position.floor().as_ivec3()).chunk();
+            let chunk = BlockPos(pose.position.floor().as_ivec3()).chunk();
             // Movement needs both layers, so a damaged one would trap the player.
-            if [center, ChunkPos(center.0 - IVec3::Y)]
+            if [chunk, ChunkPos(chunk.0 - IVec3::Y)]
                 .into_iter()
                 .any(|pos| requests.is_failed(pos))
             {
                 tracing::error!(
-                    "disconnecting {client}: damaged chunk at {center:?}"
+                    "disconnecting {client}: damaged chunk at {chunk:?}"
                 );
                 refusals.refuse(client, Self::DAMAGED);
                 continue;
             }
-            if interest.center.map(|old| old.0.xz()) != Some(center.0.xz()) {
+            let center = chunk.0.xz();
+            if interest.center != Some(center) {
                 resubscribed = true;
-                // Clip demand to the same border advertised at admission.
-                interest.recenter(center, rules.border);
                 // Keep a travel buffer only for movement. An explicit shrink should
                 // release the outer ring even for a one-column change.
-                let buffer = if interest.center.is_some() {
-                    interest.radius.saturating_add(1)
-                } else {
-                    interest.radius
-                };
-                // Horizontal eviction drops every sent layer in a column together.
-                interest
-                    .climate_sent
-                    .retain(|&column| Self::distance(center, column) <= buffer);
-                interest.sent.retain(|&pos| {
-                    if Self::distance(center, pos.0.xz()) <= buffer {
-                        return true;
+                let ring = u32::from(interest.center.is_some());
+                let buffer = interest.radius.saturating_add(ring);
+                interest.sent.retain(|&column| {
+                    let kept = center.chebyshev_distance(column) <= buffer;
+                    if !kept {
+                        events.write(ToClients {
+                            targets: SendTargets::Single(client.into()),
+                            message: TerrainEvent::Unload(ColumnUnload(column)),
+                        });
                     }
-                    events.write(ToClients {
-                        targets: SendTargets::Single(client.into()),
-                        message: TerrainEvent::Unload(ChunkUnload { pos }),
-                    });
-                    false
+                    kept
                 });
-            }
-            if interest.center != Some(center) {
-                interest.prioritize(center);
+                // Clip demand to the same border advertised at admission.
+                interest.recenter(center, rules.border);
             }
             // Borrow pending work directly while visiting this client.
             if !interest.pending.is_empty() {
                 let pending = &interest.into_inner().pending;
-                queues.push((
-                    queues.len(),
-                    pending.iter().take(2 * Self::BUDGET),
-                ));
+                queues.push((queues.len(), pending.iter()));
             }
         }
         // Take at most one new column per client per round. Resume after the
@@ -219,7 +187,7 @@ impl Interest {
             while !queues.is_empty() && !requests.full() {
                 queues.retain_mut(|(index, pending)| {
                     if requests.full()
-                        || !pending.any(|&pos| requests.request(pos))
+                        || !pending.any(|&column| requests.request(column))
                     {
                         return false;
                     }
@@ -231,7 +199,7 @@ impl Interest {
         resubscribed
     }
 
-    /// Stop at the first unfinished task so faster jobs cannot jump the queue.
+    /// Stop at the first unfinished column so faster jobs cannot jump the queue.
     pub(crate) fn send(
         mut clients: Query<'_, '_, (Entity, &mut Self)>,
         chunks: Res<'_, ChunkMap>,
@@ -239,40 +207,37 @@ impl Interest {
         mut events: MessageWriter<'_, ToClients<TerrainEvent>>,
     ) {
         for (client, mut interest) in &mut clients {
-            for _ in 0..Self::BUDGET {
-                let Some(&pos) = interest.pending.front() else {
-                    break;
-                };
-                // Skip known failures so one bad file cannot stall all later snapshots.
-                if jobs.is_failed(pos) {
-                    interest.pending.pop_front();
-                    continue;
-                }
-                let Some(chunk) = chunks.0.get(&pos) else {
-                    break;
-                };
-                // Only a ready layer starts a subscription, never a skipped failure.
-                let targets = SendTargets::Single(client.into());
-                let column = pos.0.xz();
-                if interest.climate_sent.insert(column) {
-                    events.write(ToClients {
-                        targets,
-                        message: TerrainEvent::Climate(
-                            jobs.climate(column).clone(),
-                        ),
-                    });
-                }
+            let targets = SendTargets::Single(client.into());
+            let mut budget = Self::BUDGET;
+            while budget > 0
+                && let Some(&column) = interest.pending.front()
+                && let Some(climate) = jobs.climate(column)
+            {
+                interest.pending.pop_front();
+                interest.sent.insert(column);
                 events.write(ToClients {
                     targets,
-                    message: TerrainEvent::Data(ChunkData {
-                        pos,
-                        // Share one immutable snapshot across subscribers until the next edit.
-                        cells: chunk.cells.clone(),
-                        blanks: chunk.blanks.clone(),
-                    }),
+                    message: TerrainEvent::Climate(climate.clone()),
                 });
-                interest.pending.pop_front();
-                interest.sent.insert(pos);
+                for pos in ChunkPos::column_layers(column) {
+                    // A damaged layer stays a gap in its column.
+                    let Some(chunk) = chunks.0.get(&pos) else {
+                        continue;
+                    };
+                    if !matches!(*chunk.cells.storage, ChunkStorage::Uniform(_))
+                    {
+                        budget = budget.saturating_sub(1);
+                    }
+                    events.write(ToClients {
+                        targets,
+                        message: TerrainEvent::Data(ChunkData {
+                            pos,
+                            // Share one immutable snapshot across subscribers until the next edit.
+                            cells: chunk.cells.clone(),
+                            blanks: chunk.blanks.clone(),
+                        }),
+                    });
+                }
             }
         }
     }
@@ -299,7 +264,7 @@ mod tests {
         world.spawn(Interest::builder().radius(1).build());
         for count in 1..=2 {
             let mut interested = Interest::builder().radius(1).build();
-            interested.sent.insert(chunk);
+            interested.sent.insert(chunk.0.xz());
             world.spawn(interested);
             let changes = vec![(LocalIndex(0), BlockId::AIR.into())];
             let original = changes.as_ptr();
@@ -322,9 +287,8 @@ mod tests {
                 else {
                     unreachable!()
                 };
-                assert!(
-                    world.get::<Interest>(peer).unwrap().sent.contains(&chunk)
-                );
+                let sent = &world.get::<Interest>(peer).unwrap().sent;
+                assert!(sent.contains(&chunk.0.xz()));
                 assert!(peers.insert(peer));
                 let TerrainEvent::Batch(batch) = &event.message else {
                     unreachable!()
@@ -335,21 +299,25 @@ mod tests {
         }
     }
 
-    /// Even the most distant spawn layer must beat the nearest adjacent layer.
+    /// Only missing columns are queued, the own one first, even at the far walls.
     #[test]
-    fn pending_sorted_horizontal_first() {
-        let center = ChunkPos(IVec3::new(3, 5, -1));
-        let mut interest = Interest::builder().radius(1).build();
-        interest.recenter(center, WorldBorder::DEFAULT_RADIUS);
-        interest.prioritize(center);
-        let mut pending = interest.pending.into_iter();
-        let mut own: Vec<_> = ChunkPos::column_layers(center.0.xz()).collect();
-        own.sort_by_key(|p| p.0.y.abs_diff(center.0.y));
-        for expected in own {
-            let next = pending.next().unwrap().0;
-            assert_eq!(next.xz(), center.0.xz());
-            assert_eq!(next.y.abs_diff(5), expected.0.y.abs_diff(5));
+    fn missing_columns_wait_nearest_first() {
+        let far = WorldBorder(i32::MAX).chunk_range();
+        for center in [IVec2::new(3, -1), IVec2::splat(*far.end())] {
+            let mut interest = Interest::builder().radius(2).build();
+            interest.sent.insert(center - IVec2::X);
+            interest.recenter(center, i32::MAX);
+            let distances: Vec<_> = interest
+                .pending
+                .iter()
+                .map(|column| column.distance_squared(center))
+                .collect();
+            assert_eq!(distances.first(), Some(&0));
+            assert!(distances.is_sorted());
+            // Two rows and columns lie beyond a corner of the world.
+            let view = if center.x == 3 { 25 } else { 9 };
+            assert_eq!(distances.len(), view - 1);
+            assert!(!interest.pending.contains(&(center - IVec2::X)));
         }
-        assert_eq!((pending.next().unwrap().0 - center.0).length_squared(), 1);
     }
 }

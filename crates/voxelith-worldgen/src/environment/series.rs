@@ -117,7 +117,7 @@ impl EnvironmentModel {
             Mutex::new(
                 CornerSeries::builder()
                     // Compute latitude once per weather corner instead of once per block.
-                    .latitude(self.clock.latitude(point.y))
+                    .latitude(Latitude::at(point.y))
                     .rainfall(climate.rainfall)
                     .means(means)
                     .build(),
@@ -186,22 +186,17 @@ impl EnvironmentModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Generator, WorldGenConfig};
-    use std::{path::Path, sync::Arc};
-    use voxelith_core::{BlockRegistry, Content, WorldBorder};
+    use crate::tests::Bundled;
+    use std::sync::Arc;
 
     /// Late reads across New Year must use the old anchor without rewinding the cache.
     #[test]
     fn previous_hour_survives_anchor_change() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        // Resolve environment blocks after validating pack references.
-        let registry = Content::load(root).unwrap().blocks;
-        let config = WorldGenConfig::load(root, &registry).unwrap();
-        let generator =
-            Arc::new(Generator::new(42, WorldBorder::DEFAULT_RADIUS, config));
+        let pack = Bundled::load();
+        let generator = Arc::new(pack.world(42));
+        let calendar = Default::default();
         let model =
-            EnvironmentModel::new(generator, &registry, Default::default())
-                .unwrap();
+            EnvironmentModel::new(generator, &pack.registry, calendar).unwrap();
         let region = RegionPos::from((0, 0));
         let shared = model.corner(region, IVec2::ZERO);
         assert!(Arc::ptr_eq(

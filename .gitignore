@@ -1,5 +1,5 @@
-# Build output
-/target
+# Build output, also where a benchmark reports beside its crate
+target/
 **/*.rs.bk
 *.pdb
 

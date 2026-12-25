@@ -18,7 +18,7 @@ impl Harness {
             .single_mut(world)
             .expect("single player")
             .position = h.spawn;
-        let rock = h.content.blocks.id("base:granite").expect("granite");
+        let rock = h.id("base:granite");
         for x in -1..=7 {
             h.stamp(BlockPos(IVec3::new(x, 299, 0)), rock);
         }
@@ -29,7 +29,7 @@ impl Harness {
     fn drop_stones(&mut self, pos: DVec3, count: u16) -> ItemStack {
         // Use stack defaults so non-food fixtures carry no spoilage.
         let stack = ItemStack::builder()
-            .item(self.content.items.id("base:stone").expect("stone"))
+            .item(self.item("base:stone"))
             .count(count)
             .build();
         self.server.world_mut().write_message(
@@ -86,7 +86,7 @@ fn item_falls_and_rests_on_ground() {
     assert!((velocity.x - 0.02).abs() < 1e-6);
 
     // Start a second drop in water with enough depth to measure terminal speed.
-    let water = h.content.blocks.id("base:water-fresh").unwrap();
+    let water = h.id("base:water-fresh");
     let surface = feet + DVec3::Y * 5.5;
     h.stamp(BlockPos(surface.floor().as_ivec3()), water);
     h.drop_stones(surface, 1);
@@ -131,7 +131,7 @@ fn drops_merge_within_one_block() {
     );
 
     // Ground entities must use the same weighted age as an inventory merge.
-    let item = h.content.items.id("base:blueberry").expect("berries");
+    let item = h.item("base:blueberry");
     for (count, age) in [(3, 600), (1, 0)] {
         let stack = ItemStack::builder()
             .item(item)
@@ -246,10 +246,10 @@ fn pickup_respects_capacity_and_delay() {
 fn full_inventory_leaves_drops_on_ground() {
     let mut h = Harness::item_floor();
     let pos = Harness::target(h.spawn);
-    h.stamp(pos, h.content.blocks.id("base:loose-stones").unwrap());
+    h.stamp(pos, h.id("base:loose-stones"));
     let full = Some(
         ItemStack::builder()
-            .item(h.content.items.id("base:stone").unwrap())
+            .item(h.item("base:stone"))
             .count(64)
             .build(),
     );
@@ -348,7 +348,7 @@ fn dropped_items_persist_with_chunk() {
     let mut h = Harness::playing(1);
     let p = DVec3::new(h.spawn.x, 300.125, h.spawn.z);
     let floor = BlockPos(p.floor().as_ivec3() - IVec3::Y);
-    h.stamp(floor, h.content.blocks.id("base:granite").unwrap());
+    h.stamp(floor, h.id("base:granite"));
     let stack = h.drop_stones(p, 7);
     h.pump(21);
     let age = h.ground_items()[0].2;
@@ -445,7 +445,7 @@ fn two_players_same_drop_same_tick() {
 fn pickup_into_held_stack_keeps_mining() {
     let mut h = Harness::item_floor();
     let pos = Harness::target(h.spawn);
-    let soil = h.content.blocks.id("base:soil-medium").unwrap();
+    let soil = h.id("base:soil-medium");
     h.stamp(pos, soil);
     let stack = h.drop_stones(h.spawn + DVec3::Y, 2);
     h.player(0).inventory.hotbar[0] = Some(stack);
@@ -531,7 +531,7 @@ fn drop_age_survives_repeated_unloads() {
     let mut h = Harness::playing(1);
     let p = DVec3::new(h.spawn.x, 300.125, h.spawn.z);
     let floor = BlockPos(p.floor().as_ivec3() - IVec3::Y);
-    h.stamp(floor, h.content.blocks.id("base:granite").unwrap());
+    h.stamp(floor, h.id("base:granite"));
     h.drop_stones(p, 7);
     let mut age = 0.;
     for _ in 0..3 {

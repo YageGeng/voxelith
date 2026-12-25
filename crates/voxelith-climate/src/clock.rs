@@ -11,7 +11,6 @@ use crate::{CalendarConfig, GameTime, Latitude};
 pub struct ClimateClock {
     // Bind the seasonal period to the world alongside the noise tables.
     calendar: CalendarConfig,
-    polar_equator_distance: f64,
     yearly: Fbm<OpenSimplex>,
     daily: Fbm<OpenSimplex>,
     clouds: Fbm<OpenSimplex>,
@@ -52,11 +51,7 @@ impl ClimateClock {
     pub const SNOW_BELOW: f32 = 4.0;
 
     /// Build immutable octave tables once from independent SplitMix64 draws.
-    pub fn new(
-        seed: u64,
-        calendar: CalendarConfig,
-        polar_equator_distance: f64,
-    ) -> Self {
+    pub fn new(seed: u64, calendar: CalendarConfig) -> Self {
         let mut draws = SplitMix64(seed);
         let mut field = |octaves, frequency| {
             // Fbm::new seeds its default octaves consecutively before resizing.
@@ -66,7 +61,6 @@ impl ClimateClock {
         };
         Self::builder()
             .calendar(calendar)
-            .polar_equator_distance(polar_equator_distance)
             .yearly(field(3, 0.001))
             .daily(field(3, 1.0))
             .clouds(field(4, 0.02 / 3.0))
@@ -85,11 +79,6 @@ impl ClimateClock {
             - Self::LAPSE_PER_BLOCK
                 * (y.max(voxelith_core::SEA_LEVEL) - voxelith_core::SEA_LEVEL)
                     as f32
-    }
-
-    /// Bind latitude to the same negotiated scale as the weather fields.
-    pub fn latitude(&self, z: i32) -> Latitude {
-        Latitude::at(z, self.polar_equator_distance)
     }
 
     /// Evaluate the shared fields just once for all sites sampled at this time.
@@ -149,7 +138,7 @@ impl WeatherInstant<'_> {
         sea_level_mean: f32,
         rainfall: f32,
     ) -> WeatherSample {
-        let latitude = self.clock.latitude(pos.0.z);
+        let latitude = Latitude::at(pos.0.z);
         let mean = ClimateClock::mean_at(sea_level_mean, pos.0.y);
         WeatherSample {
             latitude,
@@ -259,7 +248,7 @@ mod tests {
             days_per_month: 2,
             ..Default::default()
         };
-        let clock = ClimateClock::new(1, cfg, Latitude::POLAR_EQUATOR_DISTANCE);
+        let clock = ClimateClock::new(1, cfg);
         let lat = Latitude {
             t: 0.0,
             northern: true,
@@ -282,11 +271,7 @@ mod tests {
     /// Sample the whole seasonal curve so both extrema and their phases are pinned.
     #[test]
     fn coldest_mid_january_north_mid_july_south() {
-        let clock = ClimateClock::new(
-            1,
-            CalendarConfig::default(),
-            Latitude::POLAR_EQUATOR_DISTANCE,
-        );
+        let clock = ClimateClock::new(1, CalendarConfig::default());
         for northern in [true, false] {
             let lat = Latitude { t: 0.5, northern };
             let sample = |hour| {
@@ -306,11 +291,7 @@ mod tests {
     /// The equator has no seasonal swing and the poles have the full range.
     #[test]
     fn seasonal_amplitude_is_lat_times_65() {
-        let clock = ClimateClock::new(
-            1,
-            CalendarConfig::default(),
-            Latitude::POLAR_EQUATOR_DISTANCE,
-        );
+        let clock = ClimateClock::new(1, CalendarConfig::default());
         for t in [0.0, 0.25, 0.5, 1.0] {
             let lat = Latitude { t, northern: true };
             let [jan, jul] = [108.0, 1404.0].map(|total_hours| {
@@ -326,12 +307,8 @@ mod tests {
     /// Subtract simultaneous wet readings to cancel the shared weather noise.
     #[test]
     fn coldest_4am_warmest_4pm() {
-        let clock = ClimateClock::new(
-            1,
-            CalendarConfig::default(),
-            Latitude::POLAR_EQUATOR_DISTANCE,
-        );
-        let lat = Latitude::at(0, 50_000.0);
+        let clock = ClimateClock::new(1, CalendarConfig::default());
+        let lat = Latitude::at(0);
         let swing = |hour| {
             let [dry, wet] = [0.0, 1.0].map(|rain| {
                 clock
@@ -353,12 +330,8 @@ mod tests {
     /// Confirm the damped swing in the complete temperature including noise.
     #[test]
     fn rain_damps_daily_swing() {
-        let clock = ClimateClock::new(
-            1,
-            CalendarConfig::default(),
-            Latitude::POLAR_EQUATOR_DISTANCE,
-        );
-        let lat = Latitude::at(20_000, 50_000.0);
+        let clock = ClimateClock::new(1, CalendarConfig::default());
+        let lat = Latitude::at(20_000);
         let [dry, wet] = [0.0, 1.0].map(|rain| {
             let [low, high] = [4.0, 16.0].map(|total_hours| {
                 clock
@@ -374,17 +347,12 @@ mod tests {
     #[test]
     fn deterministic_across_instances() {
         let sample = |seed| {
-            let clock = ClimateClock::new(
-                seed,
-                CalendarConfig::default(),
-                Latitude::POLAR_EQUATOR_DISTANCE,
-            );
-            let time = GameTime::NEW_WORLD;
-            let temp = clock.instant(&time).temperature(
-                10.0,
-                0.5,
-                &Latitude::at(0, 50_000.0),
-            );
+            let clock = ClimateClock::new(seed, CalendarConfig::default());
+            let time = CalendarConfig::default().new_world();
+            let temp =
+                clock
+                    .instant(&time)
+                    .temperature(10.0, 0.5, &Latitude::at(0));
             let rain = clock.instant(&time).precipitation(120, 0, 0.9);
             (temp.to_bits(), rain.to_bits())
         };
@@ -401,11 +369,7 @@ mod tests {
         let mut total = DVec3::ZERO;
         let mut samples = 0;
         for seed in 1..=4 {
-            let clock = ClimateClock::new(
-                seed,
-                CalendarConfig::default(),
-                Latitude::POLAR_EQUATOR_DISTANCE,
-            );
+            let clock = ClimateClock::new(seed, CalendarConfig::default());
             for (x, z) in ClimateClock::SITES {
                 let [dry, temperate, wet] = [0.1, 0.5, 0.9].map(|rain| {
                     let hours = (0..2592)
@@ -442,11 +406,7 @@ mod tests {
     #[test]
     fn precipitation_spatially_continuous() {
         for seed in [1, 2, 3, 4, 42] {
-            let clock = ClimateClock::new(
-                seed,
-                CalendarConfig::default(),
-                Latitude::POLAR_EQUATOR_DISTANCE,
-            );
+            let clock = ClimateClock::new(seed, CalendarConfig::default());
             let mut peak = 0.0_f32;
             for (x, z) in ClimateClock::SITES {
                 for h in 0..2592 {
@@ -472,11 +432,7 @@ mod tests {
     /// Exercise signed coordinates beyond the block precision of f32.
     #[test]
     fn climate_finite_and_continuous_far_from_origin() {
-        let clock = ClimateClock::new(
-            42,
-            CalendarConfig::default(),
-            Latitude::POLAR_EQUATOR_DISTANCE,
-        );
+        let clock = ClimateClock::new(42, CalendarConfig::default());
         for z in [-29_000_000, 29_000_000] {
             for h in 0..2592 {
                 let time = GameTime {
@@ -484,7 +440,7 @@ mod tests {
                 };
                 let instant = clock.instant(&time);
                 let [a, b] = [z, z + 32].map(|row| {
-                    let lat = clock.latitude(row);
+                    let lat = Latitude::at(row);
                     let t = instant.temperature(10.0, 0.5, &lat);
                     let p = instant.precipitation(-z, row, 0.5);
                     assert!(t.is_finite() && (0.0..=1.0).contains(&p));

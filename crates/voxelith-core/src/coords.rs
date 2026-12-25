@@ -82,12 +82,19 @@ impl WorldBorder {
         f64::from(self.0) - position.x.abs().max(position.z.abs())
     }
 
-    /// Clip a subscription axis without overflowing at extreme view radii.
-    pub fn interest_extent(
+    /// List the columns that a view covers. Those that only touch a wall are left out.
+    pub fn columns(
         self,
-        axis: i32,
+        center: IVec2,
         radius: u32,
-    ) -> RangeInclusive<i32> {
+    ) -> impl Iterator<Item = IVec2> {
+        let rows = self.extent(center.y, radius);
+        self.extent(center.x, radius)
+            .flat_map(move |x| rows.clone().map(move |z| IVec2::new(x, z)))
+    }
+
+    /// Clip a view along one axis without overflowing at extreme radii.
+    fn extent(self, axis: i32, radius: u32) -> RangeInclusive<i32> {
         let (first, last) = self.chunk_range().into_inner();
         axis.saturating_sub_unsigned(radius).max(first)
             ..=axis.saturating_add_unsigned(radius).min(last)
@@ -255,10 +262,10 @@ mod tests {
             let chunk = BlockPos(IVec3::X * edge).chunk();
             assert_eq!(chunk.checked_origin(), Some(chunk.origin()));
             assert_eq!(ChunkPos(IVec3::X * edge).checked_origin(), None);
-            assert_eq!(WorldBorder(33).interest_extent(edge, u32::MAX), -2..=1);
+            assert_eq!(WorldBorder(33).extent(edge, u32::MAX), -2..=1);
         }
-        assert!(WorldBorder(0).interest_extent(0, 1).is_empty());
-        assert_eq!(WorldBorder(32).interest_extent(-1, 0), -1..=-1);
+        assert!(WorldBorder(0).extent(0, 1).is_empty());
+        assert_eq!(WorldBorder(32).extent(-1, 0), -1..=-1);
     }
 
     /// Truncating division would put negative blocks in the wrong chunk.

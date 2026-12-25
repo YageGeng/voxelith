@@ -123,7 +123,8 @@ fn main() {
             let grass = def(registry.id("base:grass-medium").expect("grass"))
                 .tint
                 .expect("tinted grass");
-            assert_ne!(tints.sample(grass.colormap, 0), [1.; 3]);
+            let mut maps = tints.colors.iter().map(|(map, _)| *map);
+            assert!(maps.any(|map| map == grass.colormap));
             if snowy {
                 // Cover supported plants before lighting, leaving upper halves exposed.
                 for (i, &id) in cells.iter().enumerate() {

@@ -2,14 +2,14 @@
 use std::{collections::HashMap, f32::consts::TAU};
 
 use crate::session::SessionResources;
-use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
+use bevy::{ecs::system::SystemParam, prelude::*};
 use voxelith_core::{
     BlockPos, BlockShape, Content, ItemGrip, ItemId, RenderLayer,
 };
 use voxelith_mesh::{
     ChunkMeshData, ChunkMeshes, ColumnTints, PackedTint, UvRect,
 };
-use voxelith_protocol::{DroppedItem, FirePit, ItemPosition};
+use voxelith_protocol::{DroppedItem, ItemPosition};
 
 use crate::{
     ClientLight, ClientSet, ClientState, WorldCamera,
@@ -23,19 +23,13 @@ pub(crate) struct ItemPlugin;
 impl Plugin for ItemPlugin {
     /// Attach after lighting and animate after deferred mesh insertion, including on spawn.
     fn build(&self, app: &mut App) {
-        // Replica positions are fixed for the lifetime of a server pit entity.
-        // Session entry installs the index before the first replicated pit.
-        app.session_resource::<PitIndex>()
-            .session_cleanup::<ItemVisuals>()
-            .add_observer(PitIndex::add)
-            .add_observer(PitIndex::remove)
-            .add_systems(
-                Update,
-                (RackItem::sync, ItemRenderer::attach, ItemVisuals::animate)
-                    .chain()
-                    .after(ClientSet::Present)
-                    .run_if(in_state(ClientState::Playing)),
-            );
+        app.session_cleanup::<ItemVisuals>().add_systems(
+            Update,
+            (ItemRenderer::attach, ItemVisuals::animate)
+                .chain()
+                .after(ClientSet::Present)
+                .run_if(in_state(ClientState::Playing)),
+        );
     }
 }
 
@@ -43,7 +37,6 @@ impl Plugin for ItemPlugin {
 #[derive(Resource)]
 pub(crate) struct ItemVisuals {
     shapes: HashMap<ItemId, ItemShape>,
-    rack_offset: DVec3,
     // Left-handed geometry needs its own winding, but both views share each upload.
     meshes: HashMap<(ItemId, u8, Side), ItemLayers<Handle<Mesh>>>,
 }
@@ -74,87 +67,12 @@ struct ItemMesh {
     layers: ItemLayers<Entity>,
 }
 
-// Only the source of the item ID differs between pickups and rack displays.
-type ItemSource = AnyOf<(&'static DroppedItem, &'static RackItem)>;
+// Only the source of the item ID differs between pickups and resting items.
+type ItemSource = AnyOf<(&'static DroppedItem, &'static RestingItem)>;
 
-/// Keep rack displays local and distinct from collectible dropped items.
+/// An item that lies still in the world, such as the food on a rack, for nobody to pick up.
 #[derive(Component, PartialEq)]
-struct RackItem(ItemId);
-
-/// Index pit replicas independently of rack occupancy and terrain arrival order.
-#[derive(Resource, Default)]
-pub(crate) struct PitIndex(pub HashMap<BlockPos, Entity>);
-
-impl PitIndex {
-    /// Make a newly replicated pit available to the current frame's ray query.
-    fn add(
-        event: On<'_, '_, Add<FirePit>>,
-        pits: Query<'_, '_, &FirePit>,
-        mut index: ResMut<'_, Self>,
-    ) {
-        let pit = pits.get(event.entity).expect("added pit");
-        index.0.insert(pit.pos, event.entity);
-    }
-
-    /// Forget unloaded pits without evicting a newer replica at the same position.
-    fn remove(
-        event: On<'_, '_, Remove<FirePit>>,
-        pits: Query<'_, '_, &FirePit>,
-        mut index: ResMut<'_, Self>,
-    ) {
-        let pit = pits.get(event.entity).expect("removed pit");
-        if index.0.get(&pit.pos) == Some(&event.entity) {
-            index.0.remove(&pit.pos);
-        }
-    }
-}
-
-/// Link the display lifetime to the replica without inheriting a transform.
-#[derive(Component)]
-#[relationship(relationship_target = RackDisplay)]
-struct OnRack(Entity);
-
-/// Each pit may own at most one displayed stack.
-#[derive(Component)]
-#[relationship_target(relationship = OnRack, linked_spawn)]
-struct RackDisplay(Entity);
-
-impl RackItem {
-    /// Update occupied racks and let linked despawn handle replica unloads.
-    fn sync(
-        mut commands: Commands<'_, '_>,
-        pits: Query<
-            '_,
-            '_,
-            (Entity, &FirePit, Option<&RackDisplay>),
-            Changed<FirePit>,
-        >,
-        mut items: Query<'_, '_, (&mut Self, &mut ItemPosition)>,
-        visuals: Res<'_, ItemVisuals>,
-    ) {
-        for (owner, pit, display) in &pits {
-            let Some((stack, _)) = pit.rack else {
-                if let Some(display) = display {
-                    commands.entity(display.0).despawn();
-                }
-                continue;
-            };
-            // Use the log surface, excluding the taller non-colliding flame panels.
-            let position =
-                ItemPosition(pit.pos.0.as_dvec3() + visuals.rack_offset);
-            let item = Self(stack.item);
-            if let Some(display) = display {
-                let (mut old, mut anchor) =
-                    items.get_mut(display.0).expect("linked rack display");
-                // Progress and fuel changes alone do not invalidate the mesh.
-                old.set_if_neq(item);
-                anchor.set_if_neq(position);
-            } else {
-                commands.spawn((item, position, OnRack(owner)));
-            }
-        }
-    }
-}
+pub(crate) struct RestingItem(pub ItemId);
 
 impl ItemVisuals {
     // Seconds per full pickup turn and per bob cycle; both divide Bevy's
@@ -165,7 +83,6 @@ impl ItemVisuals {
     /// Resolve isolated models and sprite rectangles once per negotiated item table.
     pub(crate) fn new(
         content: &Content,
-        pit: voxelith_core::BlockId,
         atlas: &AtlasLayout,
         tables: &BlockTables,
     ) -> Self {
@@ -206,21 +123,8 @@ impl ItemVisuals {
                 )
             })
             .collect();
-        // Compute the fixed rack anchor once from the negotiated pit geometry.
-        let surface = content
-            .blocks
-            .def(pit)
-            .into_iter()
-            .flat_map(|block| block.shape.collision_boxes())
-            .map(|part| part.to_aabb(BlockPos(IVec3::ZERO)))
-            .max_by(|a, b| a.max.y.total_cmp(&b.max.y))
-            .map_or(DVec3::new(0.5, 0., 0.5), |log| {
-                // Rest a quarter of the way along the top log, clear of the crossed flames.
-                log.min + (log.max - log.min) * DVec3::new(0.25, 1., 0.5)
-            });
         Self {
             shapes,
-            rack_offset: surface + DVec3::Y * f64::from(ItemShape::HALF),
             meshes: HashMap::new(),
         }
     }
@@ -240,7 +144,7 @@ impl ItemVisuals {
         mut items: Query<
             '_,
             '_,
-            (&ItemMesh, &ItemPosition, Has<RackItem>, &mut Transform),
+            (&ItemMesh, &ItemPosition, Has<RestingItem>, &mut Transform),
         >,
     ) {
         let elapsed = time.elapsed_secs_wrapped();
@@ -248,8 +152,8 @@ impl ItemVisuals {
         // Keep the bottom of a resting cube above the terrain throughout the bob.
         let phase = elapsed / Self::BOB_PERIOD * TAU;
         let bob = Vec3::Y * (0.04 * (1. + phase.sin()));
-        for (key, position, rack, mut transform) in &mut items {
-            // Rack sprites still face the camera but never inherit pickup spin or bob.
+        for (key, position, resting, mut transform) in &mut items {
+            // A resting sprite still faces the camera but never inherits pickup spin or bob.
             let mut next =
                 Transform::from_translation(origin.relative(position.0));
             if matches!(
@@ -258,7 +162,7 @@ impl ItemVisuals {
             ) {
                 next.rotation = camera.rotation;
             }
-            if !rack {
+            if !resting {
                 next.translation += bob;
                 next.rotation *= spin;
             }
@@ -267,7 +171,7 @@ impl ItemVisuals {
     }
 }
 
-/// Bind pickups, racks and hand joints through the same per-layer mesh cache.
+/// Bind pickups, resting items and hand joints through the same per-layer mesh cache.
 #[derive(SystemParam)]
 pub(crate) struct ItemRenderer<'w, 's> {
     commands: Commands<'w, 's>,
@@ -279,19 +183,19 @@ pub(crate) struct ItemRenderer<'w, 's> {
 
 impl ItemRenderer<'_, '_> {
     /// Resample stationary items when a roof changes or a column finishes lighting.
-    fn attach(
+    pub(crate) fn attach(
         mut renderer: ItemRenderer<'_, '_>,
         light: Res<'_, ClientLight>,
         items: Query<'_, '_, (Entity, ItemSource, &ItemPosition)>,
     ) {
-        for (entity, (drop, rack), position) in &items {
-            let id = match (drop, rack) {
+        for (entity, (drop, resting), position) in &items {
+            let id = match (drop, resting) {
                 (Some(drop), _) => drop.stack.item,
-                (_, Some(rack)) => rack.0,
+                (_, Some(resting)) => resting.0,
                 _ => continue,
             };
             let cell = BlockPos(position.0.floor().as_ivec3());
-            // Drop and rack transforms already live on the parent.
+            // The transform already lives on the parent.
             renderer.display(entity, Some(id), light.sample(cell), None);
         }
     }
@@ -370,7 +274,7 @@ impl ItemRenderer<'_, '_> {
 }
 
 impl ItemShape {
-    // Fit the mesh and rack placement to the pickup box in render precision.
+    // Fit the mesh to the pickup box in render precision.
     const HALF: f32 = ItemPosition::HALF as f32;
 
     /// Find the shaft at y=3/16 without letting the head pull an asymmetric tool off centre.
@@ -470,7 +374,6 @@ mod tests {
     use crate::{ClientContent, TerrainMaterial, tests::Harness};
     use bevy::mesh::Indices;
     use voxelith_core::{BlockId, ChunkPos, ItemStack};
-    use voxelith_protocol::{BlockChanged, TerrainEvent};
 
     impl Harness {
         /// Collect the expected layers one frame after spawning above the fixture's torch.
@@ -485,7 +388,7 @@ mod tests {
             let entity = world
                 .spawn((
                     DroppedItem { stack },
-                    ItemPosition(DVec3::new(3.5, 5.125, 5.5)),
+                    ItemPosition(bevy::math::DVec3::new(3.5, 5.125, 5.5)),
                 ))
                 .id();
             self.0.update();
@@ -609,10 +512,7 @@ mod tests {
             .id("base:torch")
             .unwrap();
         let beside = |block: BlockId| {
-            TerrainEvent::Edit(BlockChanged {
-                pos: BlockPos(IVec3::new(4, 5, 5)),
-                cell: block.into(),
-            })
+            Harness::edit(BlockPos(IVec3::new(4, 5, 5)), block)
         };
         session.0.world_mut().write_message(beside(torch));
         session.0.update();
@@ -777,100 +677,8 @@ mod tests {
         };
         let planks_mesh = &model[RenderLayer::Opaque];
         let ([u, v], [s, t]) = (face.min, face.max);
-        assert_eq!(planks_mesh.face_count(), 6);
+        assert_eq!(planks_mesh.indices.len(), 6 * 6);
         assert_eq!(planks_mesh.uvs, [[u, t], [s, t], [s, v], [u, v]].repeat(6));
         assert_eq!(planks_mesh.colors, [PackedTint::WHITE; 24]);
-    }
-
-    /// A late removal must not hide the replacement replica at the same block.
-    #[test]
-    fn pit_index_keeps_replacement() {
-        let mut session = Harness::bundled(None);
-        let world = session.0.world_mut();
-        let pit = FirePit {
-            pos: BlockPos(IVec3::ZERO),
-            fuel_minutes: 1,
-            rack: None,
-        };
-        let old = world.spawn(pit).id();
-        let new = world.spawn(pit).id();
-        world.despawn(old);
-        assert_eq!(world.resource::<PitIndex>().0.get(&pit.pos), Some(&new));
-        world.despawn(new);
-        assert!(world.resource::<PitIndex>().0.is_empty());
-    }
-
-    /// Check spawn, lighting, stable transforms, cooking, emptying and pit despawn.
-    #[test]
-    fn rack_item_follows_component() {
-        let mut session = Harness::bundled(None);
-        let world = session.0.world_mut();
-        let content = &world.resource::<ClientContent>().0;
-        let lit = content.blocks.id("base:fire-pit-lit").unwrap();
-        let raw = ItemStack::fresh(
-            content.items.id("base:bolete").unwrap(),
-            3,
-            content,
-        )
-        .unwrap();
-        let cooked = ItemStack::fresh(
-            content.items.id("base:roasted-bolete").unwrap(),
-            3,
-            content,
-        )
-        .unwrap();
-        let pos = BlockPos(IVec3::new(3, 4, 5));
-        let pit = world
-            .spawn(FirePit {
-                pos,
-                fuel_minutes: 120,
-                rack: None,
-            })
-            .id();
-        let mut items = world
-            .query_filtered::<(Entity, &ItemMesh, &Transform), With<RackItem>>(
-            );
-        session.block(ChunkPos(IVec3::ZERO), lit);
-        session.light(IVec2::ZERO);
-        assert!(items.iter(session.0.world()).next().is_none());
-        session.0.world_mut().get_mut::<FirePit>(pit).unwrap().rack =
-            Some((raw, 30));
-        session.0.update();
-        let world = session.0.world();
-        let (entity, key, transform) = items.single(world).unwrap();
-        assert_eq!(key.item, raw.item);
-        assert_eq!(key.level, world.resource::<ClientLight>().sample(pos));
-        assert_eq!(key.level >> 4, 15);
-        assert_eq!(transform.translation, Vec3::new(3.25, 4.5625, 5.75));
-        // The same three-dimensional mushroom rests on the logs before and after cooking.
-        session.assert_model_faces(world.get::<Children>(entity).unwrap()[0]);
-        let original = *transform;
-        session.0.insert_resource(
-            bevy::time::TimeUpdateStrategy::ManualDuration(
-                std::time::Duration::from_millis(125),
-            ),
-        );
-        session.0.world_mut().get_mut::<FirePit>(pit).unwrap().rack =
-            Some((cooked, 100));
-        session.0.update();
-        let (same, key, transform) = items.single(session.0.world()).unwrap();
-        assert_eq!(same, entity);
-        assert_eq!(key.item, cooked.item);
-        session.assert_model_faces(
-            session.0.world().get::<Children>(same).unwrap()[0],
-        );
-        assert_eq!(*transform, original);
-        session.0.world_mut().get_mut::<FirePit>(pit).unwrap().rack = None;
-        session.0.update();
-        assert!(session.0.world().get_entity(entity).is_err());
-        session.0.world_mut().get_mut::<FirePit>(pit).unwrap().rack =
-            Some((raw, 0));
-        session.0.update();
-        let (display, ..) = items.single(session.0.world()).unwrap();
-        session.0.world_mut().despawn(pit);
-        // The relationship and index must clean up even without another playing frame.
-        assert!(session.0.world().get_entity(display).is_err());
-        assert!(session.0.world().resource::<PitIndex>().0.is_empty());
-        assert!(items.iter(session.0.world()).next().is_none());
     }
 }

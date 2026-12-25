@@ -119,9 +119,7 @@ impl MeshInput<'_> {
             for z in 0..CHUNK_SIZE {
                 let rim =
                     shell && (1..last).contains(&y) && (1..last).contains(&z);
-                let row = (y + 1).cast_unsigned() as usize * Volume::PLANE
-                    + (z + 1).cast_unsigned() as usize * Volume::SIDE
-                    + 1;
+                let row = Volume::index([0, y, z]);
                 // Air-only rows are common above the surface. Reject them in
                 // bulk before running any per-cell block and face lookups.
                 if mesher.volume.ids[row..row + Volume::N]

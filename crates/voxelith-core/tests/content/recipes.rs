@@ -1,0 +1,310 @@
+//! Recipes by item, tag and tool, and the ones that contradict each other.
+use voxelith_core::{
+    ClickButton, ContainerMenu, Content, GameMode, Ingredient, Inventory,
+    InventoryAction, ItemStack, RecipeShape, SlotRef, ToolKind,
+};
+
+use super::Fixtures;
+
+impl Fixtures {
+    /// Write a recipe for one stone from the fields that name its inputs.
+    fn recipe(dir: &tempfile::TempDir, name: &str, inputs: &str) {
+        let output = r#""output":{"item":"andesite","count":1}"#;
+        let body = format!("{{{inputs},{output}}}");
+        Self::write(dir, &format!("recipes/{name}"), body);
+    }
+}
+
+/// Block items and standalone items share tags even when their runtime IDs change.
+#[test]
+fn tag_ingredient_matches_any_tagged_item() {
+    let dir = Fixtures::crafting();
+    for (file, body) in [
+        (
+            "blocks/rock",
+            r#"{"code":"andesite","solid":true,"textures":{"all":"rock"},"tags":["stone","hard"]}"#,
+        ),
+        (
+            "blocks/sand",
+            r#"{"code":"sand","solid":true,"textures":{"all":"rock"},"tags":["loose"]}"#,
+        ),
+        (
+            "items/pebble",
+            r#"{"code":"pebble","texture":"rock","tags":["stone"]}"#,
+        ),
+        (
+            "recipes/single",
+            r#"{"ingredients":[{"tag":"stone"}],"output":{"item":"axe","count":1}}"#,
+        ),
+        (
+            "recipes/loose",
+            r#"{"ingredients":[{"tag":"loose"}],"output":{"item":"pebble","count":1}}"#,
+        ),
+        (
+            "recipes/pair",
+            r#"{"ingredients":[{"tag":"stone"},{"tag":"hard"}],"output":{"item":"andesite","count":1}}"#,
+        ),
+    ] {
+        Fixtures::write(&dir, file, body);
+    }
+    let local = Content::load(dir.path()).unwrap();
+    // Move both the shared block prefix and the standalone item suffix.
+    let blocks = ["core:air", "test:sand", "test:andesite"].map(String::from);
+    let items = ["test:sand", "test:andesite", "test:pebble", "test:axe"]
+        .map(String::from);
+    let remote = local.reordered(&blocks, &items).unwrap();
+    let stone = local.items.tag("stone").expect("shared tag");
+    for content in [&local, &remote] {
+        assert_eq!(content.items.tag("stone"), Some(stone));
+        assert_eq!(content.items.tag("missing"), None);
+        let [rock, sand, pebble, axe] = ["andesite", "sand", "pebble", "axe"]
+            .map(|code| {
+                let item = content.items.id(&format!("test:{code}"));
+                ItemStack::fresh(item.unwrap(), 1, content)
+            });
+        let mut inv = Inventory::default();
+        for (input, expected) in
+            [(rock, axe), (pebble, axe), (sand, pebble), (axe, None)]
+        {
+            inv.craft[0] = input;
+            assert_eq!(inv.craft_output(content), expected);
+        }
+        // The first stack matches both tags. Only the pebble can be spared for "stone".
+        inv.craft[0] = rock;
+        inv.craft[8] = pebble;
+        assert_eq!(inv.craft_output(content), rock);
+        inv.craft[0] = pebble;
+        assert_eq!(inv.craft_output(content), None);
+    }
+}
+
+/// Preserve the first material slot when a second axe can pay the tool cost.
+#[test]
+fn shapeless_material_and_tool_costs_are_stable() {
+    let dir = Fixtures::crafting();
+    Fixtures::write(
+        &dir,
+        "items/axe",
+        r#"{"code":"axe","texture":"rock","tags":["sharp"],
+            "tool":{"kind":"axe","tier":2,"speed":3,"durability":5}}"#,
+    );
+    for inputs in [
+        r#""ingredients":["axe",{"tool":"axe"}]"#,
+        r#""ingredients":[{"tag":"sharp"},{"tool":"axe"}]"#,
+        r#""ingredients":[{"tool":"axe"},{"tag":"sharp"}]"#,
+    ] {
+        Fixtures::recipe(&dir, "cut", inputs);
+        let content = Content::load(dir.path()).unwrap();
+        let axe = content.items.id("test:axe").unwrap();
+        let mut inv = Inventory::default();
+        inv.craft[0] = ItemStack::fresh(axe, 1, &content);
+        inv.craft[8] = ItemStack::fresh(axe, 1, &content);
+        // The crafting grid is available only on the player's own screen.
+        ContainerMenu {
+            inventory: &mut inv,
+            chest: None,
+            content: &content,
+        }
+        .apply(
+            &InventoryAction::Click {
+                slot: SlotRef::CraftOutput,
+                button: ClickButton::Left,
+                shift: false,
+            },
+            GameMode::Survival,
+        )
+        .unwrap();
+        assert_eq!(inv.craft[0], None, "{inputs}");
+        assert_eq!(inv.craft[8].unwrap().durability, Some(4), "{inputs}");
+    }
+}
+
+/// Pin the source and nested tag field for both recipe syntaxes.
+#[test]
+fn unknown_tag_rejected() {
+    let dir = Fixtures::crafting();
+    for (body, key) in [
+        (
+            r#""ingredients":["andesite",{"tag":"missing"}]"#,
+            "ingredients[1].tag",
+        ),
+        (
+            r#""shape":["P"],"keys":{"P":{"tag":"missing"}}"#,
+            "keys.P.tag",
+        ),
+    ] {
+        Fixtures::recipe(&dir, "bad", body);
+        Fixtures::rejected(&dir, "recipes/bad", key, &["missing"]);
+    }
+}
+
+/// Reject intersecting tag, item and tool inputs, including non-greedy pairings.
+#[test]
+fn overlapping_tag_recipes_rejected() {
+    let dir = Fixtures::crafting();
+    Fixtures::write(
+        &dir,
+        "items/axe",
+        r#"{"code":"axe","texture":"rock","tags":["hard","sharp"],
+            "tool":{"kind":"axe","tier":2,"speed":3,"durability":5}}"#,
+    );
+    Fixtures::write(
+        &dir,
+        "items/pebble",
+        r#"{"code":"pebble","texture":"rock","tags":["hard","stone"]}"#,
+    );
+    for (first, second) in [
+        (r#""axe""#, r#"{"tag":"sharp"}"#),
+        (r#"{"tag":"sharp"}"#, r#"{"tool":"axe"}"#),
+        (r#"{"tag":"hard"}"#, r#"{"tag":"stone"}"#),
+        (r#""axe","pebble""#, r#"{"tag":"hard"},{"tag":"sharp"}"#),
+    ] {
+        for (name, inputs) in [("first", first), ("second", second)] {
+            let inputs = format!(r#""ingredients":[{inputs}]"#);
+            Fixtures::recipe(&dir, name, &inputs);
+        }
+        Fixtures::rejected(
+            &dir,
+            "recipes/second",
+            "ingredients",
+            &["first.json"],
+        );
+    }
+}
+
+/// Reject translated patterns, reordered multisets and overlapping tool predicates.
+#[test]
+fn ambiguous_recipes_rejected_at_load() {
+    let dir = Fixtures::crafting();
+    let loose = r#""ingredients":["andesite",{"tool":"axe"}]"#;
+    let shaped = r#""shape":[" A "," R "],"keys":{"A":"axe","R":"andesite"}"#;
+    for (first, second, field) in [
+        (
+            loose,
+            r#""ingredients":[{"tool":"axe"},"andesite"]"#,
+            "ingredients",
+        ),
+        (loose, shaped, "shape"),
+        (
+            shaped,
+            r#""shape":["  ","T ","S "],"keys":{"T":{"tool":"axe"},"S":"andesite"}"#,
+            "shape",
+        ),
+    ] {
+        Fixtures::recipe(&dir, "first", first);
+        Fixtures::recipe(&dir, "second", second);
+        Fixtures::rejected(&dir, "recipes/second", field, &["first.json"]);
+    }
+    // A malformed recipe must identify its own key before overlap checking.
+    for (bad, key) in [
+        (r#""shape":["AAAA"],"keys":{"A":"axe"}"#, "shape[0]"),
+        (r#""shape":["A"],"keys":{"A":"missing"}"#, "keys.A"),
+        (r#""ingredients":["unknown"]"#, "ingredients[0]"),
+        (
+            r#""ingredients":[{"tool":"axe","typo":true}]"#,
+            "ingredients[0].typo",
+        ),
+        (r#""ingredients":[{"tool":"saw"}]"#, "ingredients[0].tool"),
+        // Tag objects must be as strict as the original tool objects.
+        (r#""ingredients":[{"tag":23}]"#, "ingredients[0].tag"),
+        (
+            r#""ingredients":[{"tool":"axe","tag":"stone"}]"#,
+            "ingredients[0]",
+        ),
+    ] {
+        Fixtures::recipe(&dir, "first", bad);
+        Fixtures::rejected(&dir, "recipes/first", key, &[]);
+    }
+}
+
+/// Check every shipped grid and output count. Heads of tools have their own test.
+#[test]
+fn base_recipes_load() {
+    let content = Fixtures::bundled();
+    let id = |name: &str| content.items.id(&format!("base:{name}")).unwrap();
+    let recipes = content.recipes.all();
+    // The same tag must be used in every cell that accepts mixed planks.
+    let planks = content.items.tag("planks").expect("plank tag");
+    for (output, count, rows) in [
+        ("bow-drill", 1, "T  / T /  T"),
+        ("fire-pit", 1, "STS/T T/STS"),
+        ("stick", 4, "P/P"),
+        ("chest", 1, "PPP/P P/PPP"),
+        ("cobblestone", 1, "SS/SS"),
+        ("slab-planks", 6, "PPP"),
+        ("slab-cobblestone", 6, "CCC"),
+    ] {
+        let recipe = recipes
+            .iter()
+            .find(|r| r.output == (id(output), count))
+            .unwrap();
+        let item = content.items.def(id(output)).unwrap();
+        // The two temporary grids produce permanent fire content.
+        assert_eq!(
+            recipe.temporary,
+            matches!(output, "bow-drill" | "fire-pit")
+        );
+        assert_eq!(item.tool.is_some(), output == "bow-drill");
+        let cells = rows
+            .chars()
+            .filter(|c| *c != '/')
+            .map(|c| match c {
+                'S' => Some(Ingredient::Item(id("stone"))),
+                'T' => Some(Ingredient::Item(id("stick"))),
+                'C' => Some(Ingredient::Item(id("cobblestone"))),
+                'P' => Some(Ingredient::Tag(planks)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            recipe.shape,
+            RecipeShape::Shaped {
+                width: rows.split('/').next().unwrap().len() as u8,
+                height: rows.split('/').count() as u8,
+                occupied_count: rows
+                    .chars()
+                    .filter(|c| c.is_ascii_uppercase())
+                    .count(),
+                cells
+            }
+        );
+    }
+}
+
+/// Every log and an axe must yield four tagged planks of the same species.
+#[test]
+fn every_log_has_planks_recipe() {
+    let content = Fixtures::bundled();
+    let recipes = content.recipes.all();
+    let planks = content.items.tag("planks").unwrap();
+    // Discover every log in the pack, including species added after this test.
+    for (log, item) in content.items.iter() {
+        let Some(wood) = item.code.strip_prefix("base:log-") else {
+            continue;
+        };
+        // Oak keeps its original output code for saved stacks.
+        let code = if wood == "oak" {
+            "base:planks".to_owned()
+        } else {
+            format!("base:planks-{wood}")
+        };
+        let output = content
+            .items
+            .id(&code)
+            .unwrap_or_else(|| panic!("missing {code}"));
+        assert!(
+            content.items.def(output).unwrap().tags.contains(&planks),
+            "{code}"
+        );
+        let shape = RecipeShape::Shapeless(vec![
+            Ingredient::Item(log),
+            Ingredient::Tool(ToolKind::Axe),
+        ]);
+        assert!(
+            recipes.iter().any(|r| r.output == (output, 4)
+                && !r.temporary
+                && r.shape == shape),
+            "missing axe recipe for {wood}"
+        );
+    }
+}

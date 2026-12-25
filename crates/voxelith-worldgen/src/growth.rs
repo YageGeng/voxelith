@@ -409,15 +409,10 @@ impl Grower<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::{HashMap, HashSet},
-        path::Path,
-    };
-
-    use voxelith_core::{BlockRegistry, Content};
+    use std::collections::{HashMap, HashSet};
 
     use super::*;
-    use crate::WorldGenConfig;
+    use crate::tests::Bundled;
 
     /// One grown tree with its blocks relative to the root.
     struct Specimen {
@@ -429,9 +424,7 @@ mod tests {
     impl Specimen {
         /// Grow every bundled species from several seeds.
         fn all(seeds: std::ops::Range<u64>) -> impl Iterator<Item = Self> {
-            let path = Path::new(BlockRegistry::BUNDLED_CONTENT);
-            let registry = Content::load(path).unwrap().blocks;
-            let trees = WorldGenConfig::load(path, &registry).unwrap().trees;
+            let trees = Bundled::load().config.trees;
             assert_eq!(trees.species.len(), 10);
             trees.species.into_iter().flat_map(move |species| {
                 seeds

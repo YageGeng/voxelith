@@ -74,23 +74,23 @@ impl Plant {
     ) -> u8 {
         // The upper half always reaches the air, where a branch can stop the pair.
         if let Some(top) = self.upper
-            && !site.place_above(&mut cells.blocks, 2, top)
+            && !site.place_above(cells, 2, top)
         {
             return 0;
         }
         let depth = site.surface.water_depth();
         if depth == 0 {
-            return site.place_above(&mut cells.blocks, 1, self.block).into();
+            return site.place_above(cells, 1, self.block).into();
         }
         let room = u8::try_from(depth - 1).unwrap_or(u8::MAX);
         let height = self.height(draw).min(room).max(1);
         for h in 1..=height {
             let cell = site.above(h.into());
             // A root or a branch in the water ends the stem below it.
-            if cells.blocks.get(cell) != Some(&fluid) {
+            if cells.at(cell) != fluid {
                 return h - 1;
             }
-            cells.inner.insert(cell, self.block);
+            cells.sink(cell, self.block);
         }
         height
     }
@@ -126,7 +126,7 @@ impl<'a> Choice<'a> {
             list.iter().filter(|entry| entry.suits(floor)).peekable();
         // Most places suit no plant and need no draw.
         list.peek()?;
-        let draw = self.rules.seed.at(p.x.into(), floor.y.into(), p.y.into());
+        let draw = self.rules.seed.at(p, floor.y);
         let entry = list.find(|entry| entry.grows(p, &draw))?;
         Some((&entry.rule, draw))
     }
@@ -154,15 +154,14 @@ impl ColumnPass<'_> {
                 continue;
             };
             // The world's wall leaves air in place of the ground behind it.
-            let ground =
-                *cells.blocks.get(site.ground).expect("in-world terrain");
+            let ground = cells.at(site.ground);
             if ground == BlockId::AIR {
                 continue;
             }
             // A shore takes the plants of the water that would flood it.
             let fluid = if depth > 0 {
-                *cells.blocks.get(site.above(1)).expect("flooded cell")
-            } else if site.vacant(&cells.blocks) {
+                cells.at(site.above(1))
+            } else if site.vacant(cells) {
                 rules.layers.water(surface)
             } else {
                 continue;
@@ -173,7 +172,7 @@ impl ColumnPass<'_> {
                 choice.plant(p, &floor, fluid, below)
                 && let Some(site) = SurfaceSite::new(&floor, i)
                 // A loose stone keeps its place on the bed.
-                && !cells.inner.contains_key(&site.above(1))
+                && cells.within(site.above(1)).is_none()
             {
                 let height = rule.plant.stand(&site, fluid, cells, &draw);
                 (floor, below) = (floor.raised(height), rule.plant.block);
@@ -184,11 +183,11 @@ impl ColumnPass<'_> {
             }
             let height = depth.cast_unsigned() as usize;
             if depth > 0
-                && cells.blocks.get(site.above(height)) == Some(&fluid)
+                && cells.at(site.above(height)) == fluid
                 && let Some((rule, _)) = choice.plant(p, surface, fluid, fluid)
             {
                 let pad = rule.plant.block;
-                site.place_above(&mut cells.blocks, height + 1, pad);
+                site.place_above(cells, height + 1, pad);
             }
         }
     }
@@ -196,13 +195,13 @@ impl ColumnPass<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, ops::RangeInclusive, path::Path};
+    use std::{collections::BTreeSet, ops::RangeInclusive};
 
     use super::*;
-    use crate::{Generator, WorldGenConfig};
+    use crate::{Generator, WorldGenConfig, tests::Bundled};
     use voxelith_core::{
-        BlockRegistry, CELL_COUNT, CHUNK_SIZE, COLUMN_CELLS, Content,
-        LocalIndex, SEA_LEVEL, WorldBorder,
+        BlockRegistry, CELL_COUNT, CHUNK_SIZE, COLUMN_CELLS, LocalIndex,
+        SEA_LEVEL, WorldBorder,
     };
 
     /// Flat water of any depth, planted with some of the bundled species.
@@ -226,14 +225,15 @@ mod tests {
         fn fill(&mut self, levels: RangeInclusive<usize>, block: BlockId) {
             let [start, end] = [*levels.start(), levels.end() + 1]
                 .map(|h| self.ground + h * COLUMN_CELLS);
-            self.cells.blocks[start..end].fill(block);
+            for cell in start..end {
+                self.cells.put(cell, block);
+            }
         }
 
         /// Read one level above the bed at a horizontal index.
         fn at(&self, i: usize, h: usize) -> (BlockId, Option<BlockId>) {
             let cell = self.ground + h * COLUMN_CELLS + i;
-            let ColumnCells { blocks, inner } = &self.cells;
-            (blocks[cell], inner.get(&cell).copied())
+            (self.cells.at(cell), self.cells.within(cell))
         }
 
         /// Count the cells of one plant in the water above a horizontal index.
@@ -247,9 +247,10 @@ mod tests {
     impl Lake {
         /// Keep only the named plants and let them grow wherever they are able to.
         fn new(plants: &[&str]) -> Self {
-            let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-            let registry = Content::load(root).unwrap().blocks;
-            let mut config = WorldGenConfig::load(root, &registry).unwrap();
+            let Bundled {
+                registry,
+                mut config,
+            } = Bundled::load();
             let codes: Vec<_> = plants
                 .iter()
                 .map(|code| registry.id(code).unwrap())
@@ -375,7 +376,7 @@ mod tests {
             }
             // Nothing else changes, neither the water nor a cell above a gap.
             let stems: usize = seen.iter().zip(0..).map(|(n, h)| n * h).sum();
-            assert_eq!(planted.cells.inner.len(), stems);
+            assert_eq!(planted.cells.inner().len(), stems);
         }
     }
 
@@ -389,16 +390,16 @@ mod tests {
         let shore = lake.plant(0, |_| {});
         assert_eq!(shore.at(5, 1), (lower, None));
         assert_eq!(shore.at(5, 2), (upper, None));
-        assert!(shore.cells.inner.is_empty());
+        assert!(shore.cells.inner().is_empty());
         // A branch over the water stops the whole pair.
         let wet = lake.plant(1, |lake| {
-            lake.cells.blocks[lake.ground + 2 * COLUMN_CELLS] = lower;
+            lake.cells.put(lake.ground + 2 * COLUMN_CELLS, lower);
         });
         assert_eq!(wet.at(5, 1), (water, Some(lower)));
         assert_eq!(wet.at(5, 2), (upper, None));
         assert_eq!(wet.at(0, 1), (water, None));
         let deep = lake.plant(2, |_| {});
-        assert!(deep.cells.inner.is_empty());
+        assert!(deep.cells.inner().is_empty());
         lake.surface = Lake::shore(true);
         let beach = lake.plant(0, |_| {});
         assert_eq!(beach.at(5, 1), (BlockId::AIR, None));
@@ -418,8 +419,8 @@ mod tests {
         for depth in [1, 3] {
             let planted = lake.plant(depth, |lake| {
                 let top = lake.ground + depth * COLUMN_CELLS;
-                lake.cells.blocks[top] = ice;
-                lake.cells.blocks[top + COLUMN_CELLS + 1] = log;
+                lake.cells.put(top, ice);
+                lake.cells.put(top + COLUMN_CELLS + 1, log);
             });
             assert_eq!(planted.at(0, depth + 1).0, BlockId::AIR);
             assert_eq!(planted.at(1, depth + 1).0, log);
@@ -442,8 +443,8 @@ mod tests {
                 .map(|code| lake.id(code));
         let planted = lake.plant(6, |lake| {
             let first = lake.ground + COLUMN_CELLS;
-            lake.cells.inner.insert(first, stone);
-            lake.cells.blocks[first + 1] = log;
+            lake.cells.sink(first, stone);
+            lake.cells.put(first + 1, log);
             lake.fill(2..=2, log);
         });
         assert_eq!(planted.at(0, 1).1, Some(stone));
@@ -488,7 +489,7 @@ mod tests {
         // Something soft carries nothing, even where a coral would find a hold.
         reef.change(pedestal, |rule| rule.solid = false);
         let planted = reef.plant(8, |_| {});
-        assert_eq!(planted.cells.inner.len(), COLUMN_CELLS);
+        assert_eq!(planted.cells.inner().len(), COLUMN_CELLS);
     }
 
     /// No coral stands in the place of a pedestal that finds no room or no rock.
@@ -498,12 +499,12 @@ mod tests {
         let log = reef.id("base:log-mangrove");
         for (height, pedestals) in [(1, 0), (2, COLUMN_CELLS)] {
             let planted = reef.plant(8, |reef| reef.fill(height..=height, log));
-            let plants = &planted.cells.inner;
+            let plants = planted.cells.inner();
             assert_eq!(plants.len(), pedestals, "{height}");
             assert!(plants.values().all(|&plant| plant == pedestal));
         }
         reef.bed = reef.id("base:sand");
-        assert!(reef.plant(8, |_| {}).cells.inner.is_empty());
+        assert!(reef.plant(8, |_| {}).cells.inner().is_empty());
     }
 
     /// Pedestals on top of each other carry a single coral, on the last one.
@@ -545,17 +546,15 @@ mod tests {
                 lake.change(milfoil, |rule| rule.solid = solid);
                 lake.plant(depth, |_| {}).cells
             });
-            assert_eq!(soft.inner, solid.inner, "{depth}");
-            assert_eq!(soft.blocks, solid.blocks, "{depth}");
+            assert_eq!(soft.inner(), solid.inner(), "{depth}");
+            assert_eq!(soft.blocks(), solid.blocks(), "{depth}");
         }
     }
 
     /// Water plants change nothing on land except along the shores.
     #[test]
     fn dry_land_keeps_its_vegetation() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = Content::load(root).unwrap().blocks;
-        let config = WorldGenConfig::load(root, &registry).unwrap();
+        let Bundled { registry, config } = Bundled::load();
         let mut bare = config.clone();
         bare.vegetation.aquatic = Box::default();
         let [planted, bare] = [config, bare].map(|config| {

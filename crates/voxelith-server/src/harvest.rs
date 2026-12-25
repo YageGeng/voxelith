@@ -52,7 +52,7 @@ impl BlueberryBush {
 
     /// Return the stored harvest year only when the local season permits picking.
     fn ripe_year(date: CalendarDate, z: i32, last: Option<u16>) -> Option<u16> {
-        let latitude = Latitude::at(z, Latitude::POLAR_EQUATOR_DISTANCE);
+        let latitude = Latitude::at(z);
         // Both worker replay and live picks compare the same compact world year.
         let year = date.year as u16;
         (Self::RIPE_MONTHS.contains(&date.local_month(latitude.northern))

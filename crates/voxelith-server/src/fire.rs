@@ -1,7 +1,6 @@
 //! Keep fire timers in chunks and index only resident fires for simulation.
 use bevy::{platform::collections::HashMap, prelude::*};
 use bevy_replicon::prelude::*;
-use voxelith_climate::ClimateClock;
 use voxelith_core::{
     BlockId, BlockPos, CHUNK_SIZE, Chunk, ChunkPos, Content, ContentError,
     FireContent, FireState, LocalIndex,
@@ -9,7 +8,7 @@ use voxelith_core::{
 use voxelith_protocol::FirePit;
 
 use crate::{
-    ChunkMap, ColumnLoader, WorldClock, WorldSave, environment::Environment,
+    ChunkMap, ColumnLoader, WorldClock, environment::Environment,
     terrain::TerrainWriter, world::Registry,
 };
 
@@ -128,12 +127,8 @@ impl Fires {
         mut terrain: TerrainWriter<'_, '_>,
         mut environment: ResMut<'_, Environment>,
         clock: Res<'_, WorldClock>,
-        save: Res<'_, WorldSave>,
         loader: Res<'_, ColumnLoader>,
-        (mut fields, mut last): (
-            Local<'_, Option<ClimateClock>>,
-            Local<'_, i64>,
-        ),
+        mut last: Local<'_, i64>,
     ) {
         let now = clock.time();
         let minute = (now.total_hours * 60.).floor() as i64;
@@ -142,17 +137,12 @@ impl Fires {
         {
             return;
         }
-        let climate = fields.get_or_insert_with(|| {
-            ClimateClock::new(
-                save.climate_seed(),
-                clock.calendar(),
-                save.polar_equator_distance(),
-            )
-        });
-        let instant = climate.instant(&now);
+        let instant = environment.simulation.model.weather(&now);
         let mut swaps = Vec::new();
         for &pos in terrain.fires.active.keys() {
-            let grid = loader.climate(pos.chunk().0.xz());
+            let Some(grid) = loader.climate(pos.chunk().0.xz()) else {
+                continue;
+            };
             let weather = grid.weather_at(pos, &instant);
             if weather.precipitation > 0.
                 && !weather.is_snow()

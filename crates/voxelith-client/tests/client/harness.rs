@@ -18,14 +18,14 @@ use voxelith_client::{
     ClientChunks, ClientLight, ClientSchedule, ClientSession, GameplayPlugin,
     SessionPlugin, Settings, SettingsPlugin, SkyCyclePlugin, TerrainMaterial,
 };
-use voxelith_climate::{CalendarConfig, GameTime, Latitude};
+use voxelith_climate::{CalendarConfig, GameTime};
 use voxelith_core::{
-    BlockId, BlockRegistry, COLUMN_CELLS, ChunkCells, ChunkPos, ChunkStorage,
-    Content, LocalIndex,
+    BlockId, BlockPos, BlockRegistry, COLUMN_CELLS, CellState, ChunkCells,
+    ChunkPos, ChunkStorage, Content, LocalIndex,
 };
 use voxelith_protocol::{
-    ChunkData, ColumnClimate, Hello, LocalEndpoint, LocalTransport,
-    PROTOCOL_VERSION, PlayerPose, TerrainEvent, Welcome,
+    BlockChanged, ChunkData, ColumnClimate, Hello, LocalEndpoint,
+    LocalTransport, PROTOCOL_VERSION, PlayerPose, TerrainEvent, Welcome,
 };
 
 /// Keep the server endpoint alive until a test deliberately disconnects it.
@@ -207,7 +207,6 @@ impl Harness {
             })
             .time(GameTime { total_hours: 12. })
             .climate_seed(17)
-            .polar_equator_distance(80.)
             .view_radius(1)
             .border(100)
             .build();
@@ -235,7 +234,6 @@ impl Harness {
             .calendar(default())
             .time(GameTime { total_hours: 12. })
             .climate_seed(0)
-            .polar_equator_distance(Latitude::POLAR_EQUATOR_DISTANCE)
             .view_radius(1)
             .border(10000)
             .build()
@@ -259,6 +257,15 @@ impl Harness {
             cells,
             blanks: default(),
         })
+    }
+
+    /// Build the event of one changed cell.
+    pub(crate) fn edit(
+        pos: BlockPos,
+        cell: impl Into<CellState>,
+    ) -> TerrainEvent {
+        let cell = cell.into();
+        TerrainEvent::Edit(BlockChanged { pos, cell })
     }
 
     /// Queue one layer through the same event stream as live terrain.

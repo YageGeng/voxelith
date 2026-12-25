@@ -12,12 +12,12 @@ fn place_and_break_broadcast() {
     let pos = Harness::target(h.spawn);
     // Decorations can extend above the guaranteed body clearance.
     h.stamp(pos, BlockId::AIR);
-    let block = h.content.blocks.id("base:granite").expect("granite");
+    let block = h.id("base:granite");
     // Bind each request to the hand holding the block under test.
     let slot = h.equip(0, block);
     h.place(0, pos, slot);
     h.pump(2);
-    let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
+    let chunk = h.layer(pos);
     assert!(chunk.dirty);
     assert_eq!(chunk.get(pos.local()), block);
     // Exercise instant mining through the same authoritative checks.
@@ -51,10 +51,7 @@ fn invalid_edits_rejected() {
     for dy in 0..=4 {
         h.stamp(BlockPos(feet + dy * IVec3::Y), BlockId::AIR);
     }
-    h.stamp(
-        BlockPos(feet - IVec3::Y),
-        h.content.blocks.id("base:granite").unwrap(),
-    );
+    h.stamp(BlockPos(feet - IVec3::Y), h.id("base:granite"));
     h.move_to(h.spawn + DVec3::Y * 2.);
     assert!(h.received::<Correction>(0).is_empty());
     let clear = feet + 4 * IVec3::Y;
@@ -132,49 +129,17 @@ fn border_edit_rejected() {
     );
 }
 
-impl Harness {
-    /// Exercise water rules in a known cell independent of spawn terrain.
-    fn submerged() -> Self {
-        let mut h = Self::bounded(8);
-        let water = h.content.blocks.id("base:water-fresh").expect("water");
-        h.stamp(Self::target(h.spawn), water);
-        h
-    }
-}
-
-/// Placement displaces water and broadcasts the replacement.
-#[test]
-fn place_into_water_replaces_it() {
-    let mut h = Harness::submerged();
-    let pos = Harness::target(h.spawn);
-    let block = h.content.blocks.id("base:granite").unwrap();
-    let slot = h.equip(0, block);
-    h.place(0, pos, slot);
-    h.pump(2);
-    assert_eq!(
-        h.received::<BlockChanged>(0),
-        [BlockChanged {
-            pos,
-            cell: block.into()
-        }]
-    );
-    assert_eq!(
-        h.server.world().resource::<ChunkMap>().0[&pos.chunk()]
-            .get(pos.local()),
-        block
-    );
-}
-
 /// Breaking water cannot create an air pocket or a dirty snapshot.
 #[test]
 fn break_water_rejected() {
-    let mut h = Harness::submerged();
+    let mut h = Harness::bounded(8);
     let pos = Harness::target(h.spawn);
+    h.stamp(pos, h.id("base:water-fresh"));
     // Exercise instant mining through the same authoritative checks.
     h.player(0).mode = voxelith_core::GameMode::Creative;
     h.send(0, MiningTarget(Some(pos)));
     h.pump(2);
-    let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
+    let chunk = h.layer(pos);
     assert!(!chunk.dirty);
     assert!(h.content.blocks.def(chunk.get(pos.local())).unwrap().fluid);
     assert!(h.received::<BlockChanged>(0).is_empty());

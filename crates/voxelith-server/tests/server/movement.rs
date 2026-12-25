@@ -1,10 +1,8 @@
 use std::fs;
 
 use bevy::math::{DVec3, IVec3};
-use voxelith_core::{BlockId, BlockPos, Chunk};
-use voxelith_protocol::{
-    ChunkData, Correction, PROTOCOL_VERSION, PlayerMove, PlayerPose, Welcome,
-};
+use voxelith_core::BlockPos;
+use voxelith_protocol::{Correction, PlayerMove, PlayerPose, Welcome};
 use voxelith_server::ChunkMap;
 
 use super::harness::{Harness, TestWorld};
@@ -30,45 +28,19 @@ impl TestWorld {
     }
 }
 
-impl Harness {
-    /// Isolate motion from terrain and place solid ground directly beneath the feet.
-    pub(super) fn movement_fixture(&mut self) {
-        for chunk in self
-            .server
-            .world_mut()
-            .resource_mut::<ChunkMap>()
-            .0
-            .values_mut()
-        {
-            *chunk = Chunk::uniform(BlockId::AIR);
-        }
-        let ground = BlockPos(self.spawn.floor().as_ivec3() - IVec3::Y);
-        self.stamp(
-            ground,
-            self.content.blocks.id("base:granite").expect("granite"),
-        );
-    }
-}
-
 /// Walk from level ground onto each partial surface over the local transport.
 #[test]
 fn server_accepts_step_up_moves() {
-    let mut h = Harness::open(TestWorld::with_steps(), 1);
-    h.hello(0, PROTOCOL_VERSION);
-    let expected = Harness::chunks_for(h.save.0.view_radius);
-    h.pump_until(|h| h.received::<ChunkData>(0).len() == expected, 300);
-    h.movement_fixture();
+    let mut h = Harness::enter(TestWorld::with_steps(), 1);
+    h.bare_ground();
 
     for (code, axis, rise) in [
         ("base:test-slab", IVec3::X, 0.5),
         ("base:test-snow-3", IVec3::Z, 0.375),
     ] {
         let cell = h.spawn.floor().as_ivec3() + axis;
-        h.stamp(
-            BlockPos(cell - IVec3::Y),
-            h.content.blocks.id("base:granite").expect("ground"),
-        );
-        h.stamp(BlockPos(cell), h.content.blocks.id(code).expect("step"));
+        h.stamp(BlockPos(cell - IVec3::Y), h.id("base:granite"));
+        h.stamp(BlockPos(cell), h.id(code));
         // The leading edge crosses first, while the centre is still over ground.
         for distance in [0.25, 0.5, 0.75, 1., 0.75, 0.5, 0.25, 0.] {
             let y = if distance > 0. { rise } else { 0. };
@@ -87,7 +59,7 @@ fn server_accepts_step_up_moves() {
 #[test]
 fn teleport_move_corrected() {
     let mut h = Harness::playing(1);
-    h.movement_fixture();
+    h.bare_ground();
     // Keep the accepted sample over known ground, even on a slope.
     let good = h.spawn + DVec3::Y;
     for position in [
@@ -144,7 +116,7 @@ fn teleport_move_corrected() {
 #[test]
 fn fall_not_corrected() {
     let mut h = Harness::playing(1);
-    h.movement_fixture();
+    h.bare_ground();
     for step in (1..=16).chain([1]) {
         let position = h.spawn + DVec3::Y * f64::from(2 * step);
         h.send(
@@ -174,7 +146,7 @@ fn fall_not_corrected() {
 #[test]
 fn absent_chunk_not_solid_for_movement() {
     let mut h = Harness::playing(1);
-    h.movement_fixture();
+    h.bare_ground();
     let target = h.spawn - DVec3::Y;
     h.send(
         0,
@@ -209,7 +181,7 @@ fn absent_chunk_not_solid_for_movement() {
 #[test]
 fn border_move_rejected() {
     let mut h = Harness::bounded(2);
-    h.movement_fixture();
+    h.bare_ground();
     let mut position = h.spawn + DVec3::Y;
     position.x =
         f64::from(h.received::<Welcome>(0)[0].border) - PlayerPose::HALF_WIDTH;

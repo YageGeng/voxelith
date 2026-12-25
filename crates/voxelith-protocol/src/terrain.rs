@@ -139,10 +139,9 @@ pub struct ChunkData {
     pub blanks: BTreeMap<LocalIndex, Blank>,
 }
 
+/// Drop all layers of a column, which also arrived together.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChunkUnload {
-    pub pos: ChunkPos,
-}
+pub struct ColumnUnload(pub IVec2);
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockChanged {
@@ -174,7 +173,7 @@ pub struct BlockBatch {
 pub enum TerrainEvent {
     Climate(ColumnClimate),
     Data(ChunkData),
-    Unload(ChunkUnload),
+    Unload(ColumnUnload),
     Batch(BlockBatch),
     Edit(BlockChanged),
     Blank(BlankChanged),

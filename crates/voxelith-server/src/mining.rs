@@ -115,7 +115,7 @@ impl Mining {
             .blocks
             .def(self.block)
             .expect("validated mining target");
-        terrain.drops.spill(self.pos, def, true);
+        terrain.drops.spill(self.pos, self.block, content, true);
         // A world drop alone does not change private inventory state.
         if def.wears(self.tool.def(&content.items)) {
             // Charge only the hotbar tool that started this mining attempt.

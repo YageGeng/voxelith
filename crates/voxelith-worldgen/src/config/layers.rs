@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, num::NonZeroU8};
 
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
@@ -50,6 +50,7 @@ pub(crate) struct Forage<T> {
 pub(crate) struct Shallows<T> {
     pub block: T,
     pub min_temp: f32,
+    #[serde(deserialize_with = "ConfigFile::share")]
     pub min_rain: f32,
     pub max_depth: i32,
 }
@@ -155,12 +156,13 @@ struct LayerRule {
     max_y: Option<i32>,
     block: Option<String>,
     by_fertility: Option<Vec<FertilityRule>>,
-    thickness: u8,
+    thickness: NonZeroU8,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FertilityRule {
+    #[serde(deserialize_with = "ConfigFile::share")]
     min_fertility: f32,
     block: String,
 }
@@ -359,9 +361,6 @@ impl ConfigFile<'_> {
         if !rule.min_temp.is_finite() {
             return Err(self.invalid("shallows.min_temp must be finite"));
         }
-        if !(0.0..=1.0).contains(&rule.min_rain) {
-            return Err(self.invalid("shallows.min_rain must be in 0..=1"));
-        }
         if rule.max_depth <= 0 {
             return Err(self.invalid("shallows.max_depth must be positive"));
         }
@@ -383,9 +382,6 @@ impl ConfigFile<'_> {
         let invalid = |reason: &str| {
             self.invalid(format!("layers[{i}] ({}): {reason}", rule.name))
         };
-        if rule.thickness == 0 {
-            return Err(invalid("thickness must be positive"));
-        }
         // Keep nested field paths contiguous even when a layer has a display name.
         let gate = LayerGate::try_from((&rule, forms)).map_err(|reason| {
             self.invalid(format!("layers[{i}].{reason} ({})", rule.name))
@@ -398,11 +394,6 @@ impl ConfigFile<'_> {
             (None, Some(options)) if !options.is_empty() => {
                 let mut choices = Vec::with_capacity(options.len());
                 for (j, option) in options.into_iter().enumerate() {
-                    if !(0.0..=1.0).contains(&option.min_fertility) {
-                        return Err(invalid(
-                            "by_fertility min_fertility must be in 0..=1",
-                        ));
-                    }
                     choices.push((
                         option.min_fertility,
                         self.block(
@@ -424,7 +415,7 @@ impl ConfigFile<'_> {
         Ok(BlockLayer {
             gate,
             block,
-            thickness: rule.thickness,
+            thickness: rule.thickness.get(),
         })
     }
 }

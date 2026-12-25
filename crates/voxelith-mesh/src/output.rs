@@ -39,11 +39,6 @@ impl ChunkMeshData {
         ]
     }
 
-    /// Count quads, each represented by two indexed triangles.
-    pub fn face_count(&self) -> usize {
-        self.indices.len() / 6
-    }
-
     /// Emit both full and partial faces with independent tint and light data.
     ///
     /// `motion` is the last byte of the light at each corner.
@@ -136,8 +131,8 @@ impl ChunkMeshes {
             .build();
         let origin = BlockPos(Default::default());
         let mut mesher = input.mesher(origin, [false; 6]);
-        // Skip the chunk scan and visit just the first cell inside the one-cell halo.
-        let first = Volume::PLANE + Volume::SIDE + 1;
+        // Skip the chunk scan and visit just the first cell.
+        let first = Volume::index([0; 3]);
         *mesher.volume.ids.get_mut(first).expect("padded origin") = id;
         mesher.cell(first, origin);
         // Only isolated models outlive the upload as templates for relighting.
@@ -189,6 +184,13 @@ mod tests {
     use voxelith_core::{
         BlockRegistry, ChunkPos, ChunkStorage, Content, LocalIndex,
     };
+
+    impl ChunkMeshData {
+        /// Count the faces, each of two indexed triangles.
+        pub(crate) fn face_count(&self) -> usize {
+            self.indices.len() / 6
+        }
+    }
 
     /// An identical set of thin boxes must keep each end grain tile and its projected UVs.
     #[test]

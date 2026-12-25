@@ -77,10 +77,10 @@ impl InventoryScreen {
 #[cfg(test)]
 mod tests {
     use super::{
-        super::{Displayed, Section, Tooltip},
+        super::{Section, Tooltip},
         *,
     };
-    use crate::{blanks::LiveBlank, tests::Harness};
+    use crate::{blanks::LiveBlank, tests::Harness, ui::Displayed};
     use bevy::{
         input::ButtonState,
         time::TimeUpdateStrategy,

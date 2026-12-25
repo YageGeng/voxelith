@@ -352,13 +352,33 @@ fn main() -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::*;
 
+    /// The bundled blocks beside the terrain rules that refer to them.
+    struct Bundled {
+        registry: BlockRegistry,
+        config: WorldGenConfig,
+    }
+
+    impl Bundled {
+        /// Resolve the pack like the preview itself.
+        fn load() -> Self {
+            let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
+            let registry = Content::load(root).expect("bundled blocks").blocks;
+            let config =
+                WorldGenConfig::load(root, &registry).expect("terrain");
+            Self { registry, config }
+        }
+
+        /// Color every block of the pack.
+        fn palette(&self) -> Palette<'_> {
+            Palette::new(&self.registry, &self.config)
+        }
+    }
+
     /// Plants and floating pads must reveal the material underneath them.
     #[test]
     fn ground_cover_does_not_hide_the_surface() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = Content::load(root).expect("bundled blocks").blocks;
-        let config = WorldGenConfig::load(root, &registry).expect("terrain");
-        let palette = Palette::new(&registry, &config);
+        let pack = Bundled::load();
+        let (registry, palette) = (&pack.registry, pack.palette());
         for (ground, cover) in [
             ("base:peat", "base:cottongrass"),
             ("base:water-fresh", "base:lily-pad"),
@@ -381,18 +401,16 @@ mod tests {
     /// Count origins, never the extra grounded shafts of giants or mangrove feet.
     #[test]
     fn map_marks_only_actual_tree_origins() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = Content::load(root).unwrap().blocks;
-        let config = WorldGenConfig::load(root, &registry).unwrap();
-        let palette = Palette::new(&registry, &config);
+        let pack = Bundled::load();
+        let (registry, palette) = (&pack.registry, pack.palette());
         let world = Generator::new(
             0,
             voxelith_core::WorldBorder::DEFAULT_RADIUS,
-            config,
+            pack.config.clone(),
         );
-        for (x, z, code, count) in [
-            (-61, 422, "base:log-mangrove", 1),
-            (-310, 354, "base:log-jungle", 6),
+        for (x, z, code) in [
+            (-61, 422, "base:log-mangrove"),
+            (-310, 354, "base:log-jungle"),
         ] {
             let map = Map::builder()
                 .seed(0)
@@ -403,23 +421,20 @@ mod tests {
                 .out(PathBuf::new())
                 .build();
             let image = map.render(&world, &palette).unwrap();
-            let color =
-                palette.blocks[usize::from(registry.id(code).unwrap().0)].color;
-            assert_eq!(
-                image.pixels().filter(|p| p.0 == color).count(),
-                count,
-                "{code}"
-            );
+            let log = registry.id(code).unwrap();
+            let color = palette.blocks[usize::from(log.0)].color;
+            let marks = image.pixels().filter(|p| p.0 == color).count();
+            let roots = world.tree_roots(glam::IVec2::new(x, z));
+            assert_eq!(marks, roots.filter(|(_, id)| *id == log).count());
+            assert!(marks > 0, "{code}");
         }
     }
 
     /// Even a grounded log can be a branch or a foot instead of a tree origin.
     #[test]
     fn grounded_logs_without_origins_do_not_mark_roots() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = Content::load(root).expect("bundled blocks").blocks;
-        let config = WorldGenConfig::load(root, &registry).expect("terrain");
-        let palette = Palette::new(&registry, &config);
+        let pack = Bundled::load();
+        let (registry, palette) = (&pack.registry, pack.palette());
         let log = registry.id("base:log-acacia").expect("acacia");
         let mut chunk = ChunkStorage::Uniform(BlockId::AIR);
         chunk.set(
@@ -436,10 +451,8 @@ mod tests {
     /// Match the key to the logs at a vertical seam, excluding unsampled trees.
     #[test]
     fn legend_distinguishes_sampled_species() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = Content::load(root).expect("bundled blocks").blocks;
-        let config = WorldGenConfig::load(root, &registry).expect("terrain");
-        let palette = Palette::new(&registry, &config);
+        let pack = Bundled::load();
+        let (registry, palette) = (&pack.registry, pack.palette());
         let bed = registry.id("base:podzol").expect("soil");
         let mut canopy = ChunkStorage::Uniform(BlockId::AIR);
         let logs = ["base:log-pine", "base:log-spruce"];
@@ -449,7 +462,7 @@ mod tests {
                 registry.id(log).expect("log"),
             );
         }
-        let column = [Chunk::uniform(bed), canopy.into()];
+        let column = [ChunkStorage::Uniform(bed).into(), canopy.into()];
         // Mark only the roots belonging to these two sample coordinates.
         let pixels = [0, 1, 2].map(|x| {
             let origin =

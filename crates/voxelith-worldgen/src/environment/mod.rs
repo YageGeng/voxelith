@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 
 use glam::IVec2;
 use typed_builder::TypedBuilder;
-use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
+use voxelith_climate::{
+    CalendarConfig, ClimateClock, GameTime, Latitude, WeatherInstant,
+};
 use voxelith_core::{
     BlockId, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, CellState,
     ChunkStorage, ContentError, LocalIndex, RenderLayer, WORLD_HEIGHT,
@@ -188,15 +190,16 @@ impl EnvironmentModel {
     ) -> Result<Self, ContentError> {
         Ok(Self::builder()
             .blocks(EnvironmentBlocks::new(&generator, registry)?)
-            .clock(ClimateClock::new(
-                generator.climate_seed(),
-                calendar,
-                voxelith_climate::Latitude::POLAR_EQUATOR_DISTANCE,
-            ))
+            .clock(ClimateClock::new(generator.climate_seed(), calendar))
             .calendar(calendar)
             .generator(generator)
             .corners(LruCache::new(Self::CORNER_CAPACITY))
             .build())
+    }
+
+    /// Freeze the weather that both snow and fires see at this time.
+    pub fn weather(&self, time: &GameTime) -> WeatherInstant<'_> {
+        self.clock.instant(time)
     }
 
     /// Sample live weather at a cell even before its terrain has been published.
@@ -211,7 +214,7 @@ impl EnvironmentModel {
         self.clock.instant(&time).temperature(
             cell.temperature_at(y),
             cell.rainfall,
-            &self.clock.latitude(z),
+            &Latitude::at(z),
         )
     }
 
@@ -379,11 +382,9 @@ impl ColumnEnvironment {
 
     /// Use 24 high bits so the half-open interval survives conversion to f32.
     fn jitter(&self, cell: usize, channel: u32) -> f32 {
-        let (dx, _, dz) = LocalIndex::from_column(cell, 0).xyz();
-        let x = self.column.x * CHUNK_SIZE + i32::from(dx);
-        let z = self.column.y * CHUNK_SIZE + i32::from(dz);
-        (self.seed.hash(x.into(), 0, z.into(), channel) >> 40) as f32
-            / 16_777_216.
+        let (x, _, z) = LocalIndex::from_column(cell, 0).xyz();
+        let p = self.column * CHUNK_SIZE + IVec2::new(x.into(), z.into());
+        (self.seed.at(p, 0).hash(channel) >> 40) as f32 / 16_777_216.
     }
 
     /// Quantize remaining potential into eighths of a block.
@@ -412,9 +413,7 @@ impl ColumnEnvironment {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::WorldGenConfig;
-    use std::path::Path;
-    use voxelith_core::Content;
+    use crate::tests::Bundled;
     use voxelith_core::WorldBorder;
 
     /// A small scan fixture with a water surface at the top of a chunk.
@@ -477,11 +476,9 @@ mod tests {
     /// Clear and coloured glass collect snow above grass, even across chunk seams.
     #[test]
     fn glass_roof_collects_snow() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = Content::load(root).unwrap().blocks;
-        let config = WorldGenConfig::load(root, &registry).unwrap();
-        let generator =
-            Arc::new(Generator::new(42, WorldBorder::DEFAULT_RADIUS, config));
+        let pack = Bundled::load();
+        let generator = Arc::new(pack.world(42));
+        let registry = pack.registry;
         let model = EnvironmentModel::new(
             generator,
             &registry,
@@ -524,10 +521,9 @@ mod tests {
     /// Depth changes must retain a buried plant and leave other occupants alone.
     #[test]
     fn snow_cell_preserves_plants_until_thaw() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = Content::load(root).unwrap().blocks;
-        let config = WorldGenConfig::load(root, &registry).unwrap();
-        let generator = Generator::new(42, WorldBorder::DEFAULT_RADIUS, config);
+        let pack = Bundled::load();
+        let generator = pack.world(42);
+        let registry = pack.registry;
         let blocks = EnvironmentBlocks::new(&generator, &registry).unwrap();
         let plant = registry.id("base:grass-double-lower").unwrap();
         let thin = CellState {
@@ -557,9 +553,10 @@ mod tests {
     /// The pack determines which leaves shelter the ground and which IDs represent overlays.
     #[test]
     fn environment_follows_resolved_palette() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = Content::load(root).unwrap().blocks;
-        let mut config = WorldGenConfig::load(root, &registry).unwrap();
+        let Bundled {
+            registry,
+            mut config,
+        } = Bundled::load();
         let leaves = config.trees.species[0].leaves;
         let water = config.layers.salt_water;
         let ice = config.layers.ice;

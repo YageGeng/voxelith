@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     Aabb, BlockPos, BlockShape, ChestSlots, GameMode, HeldSlot, Inventory,
-    InventoryAction, ItemId, Ray,
+    InventoryAction, ItemId, Ray, Vitals,
 };
 
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,7 +101,24 @@ pub struct Correction {
 #[derive(
     Component, Deref, Clone, Copy, Debug, PartialEq, Serialize, Deserialize,
 )]
-pub struct ReplicatedVitals(pub voxelith_core::Vitals);
+pub struct ReplicatedVitals(pub Vitals);
+
+impl From<Vitals> for ReplicatedVitals {
+    /// Round to what a meter can show, since hunger alone changes on every tick.
+    fn from(vitals: Vitals) -> Self {
+        // Neither a living nor a breathing player may look empty.
+        let tenths = |level: f32| (level * 10.).ceil() / 10.;
+        Self(
+            Vitals::builder()
+                .health(tenths(vitals.health))
+                // Only a completely full player cannot eat.
+                .satiety(vitals.satiety.floor())
+                .air(tenths(vitals.air))
+                .dead(vitals.dead)
+                .build(),
+        )
+    }
+}
 
 /// Notify only the hit player, independently of public meter updates.
 #[derive(

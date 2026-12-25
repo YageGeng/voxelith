@@ -12,7 +12,7 @@ use crate::{
 
 impl UiPlugin {
     /// Register the tracks and flash here to keep their presentation components private.
-    pub(super) fn register_vitals(&self, app: &mut App) {
+    pub(super) fn register_vitals(app: &mut App) {
         app.add_systems(OnEnter(ClientState::Playing), HurtFlash::spawn)
             .add_systems(
                 Update,
@@ -21,8 +21,7 @@ impl UiPlugin {
                     VitalBar::update.after(SkyEye::update),
                     HurtFlash::update,
                 )
-                    .in_set(ClientSet::Present)
-                    .run_if(in_state(ClientState::Playing)),
+                    .in_set(ClientSet::Present),
             );
     }
 }
@@ -45,7 +44,7 @@ impl VitalBar {
 
     /// Anchor both track edges to the negotiated hotbar and mark each full health point.
     pub(crate) fn spawn(root: &mut ChildSpawnerCommands<'_>, count: u8) {
-        let width = f32::from(count) * (Slot::SIZE + Slot::GAP) - Slot::GAP;
+        let width = Slot::span(count);
         root.spawn(Node {
             position_type: PositionType::Absolute,
             bottom: px(Self::BOTTOM),
@@ -117,7 +116,7 @@ impl VitalBar {
     fn update(
         local: Res<'_, LocalVitals>,
         player: Res<'_, ClientInventory>,
-        eye: Option<Res<'_, SkyEye>>,
+        eye: Res<'_, SkyEye>,
         mut tracks: Query<'_, '_, (&Self, &Children, &mut Visibility)>,
         mut fills: Query<'_, '_, &mut Node, With<Fill>>,
     ) {
@@ -128,12 +127,7 @@ impl VitalBar {
                 .and_then(|v| match bar {
                     Self::Health => Some(v.health / Vitals::MAX_HEALTH),
                     Self::Satiety => Some(v.satiety / Vitals::MAX_SATIETY),
-                    Self::Air
-                        if v.air < Vitals::MAX_AIR
-                            || eye
-                                .as_ref()
-                                .is_some_and(|eye| eye.underwater) =>
-                    {
+                    Self::Air if v.air < Vitals::MAX_AIR || eye.underwater => {
                         Some(v.air / Vitals::MAX_AIR)
                     },
                     Self::Air => None,

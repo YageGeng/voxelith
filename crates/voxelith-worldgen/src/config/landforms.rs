@@ -55,7 +55,10 @@ pub(crate) struct Landform {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LandformsFile {
-    #[serde(default = "LandformsFile::default_cover")]
+    #[serde(
+        default = "LandformsFile::default_cover",
+        deserialize_with = "ConfigFile::share"
+    )]
     land_cover: f32,
     landforms: Vec<Landform>,
 }
@@ -74,9 +77,6 @@ impl ConfigFile<'_> {
     ) -> Result<(f32, Vec<Landform>), WorldGenError> {
         let data: LandformsFile = self.read()?;
         let unit = 0.0..=1.0;
-        if !unit.contains(&data.land_cover) {
-            return Err(self.invalid("land_cover must be in 0..=1"));
-        }
         if data.landforms.is_empty() {
             return Err(self.invalid("landforms must not be empty"));
         }

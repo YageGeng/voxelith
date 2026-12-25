@@ -1,16 +1,17 @@
-//! Assign block items first, then link drop tables against the full namespace.
+//! Items follow the blocks, first the inventory form of each block and then all others.
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockRegistry, ContentError, ContentLoader, ItemModel, PackLoader,
-    blocks::FuelHours,
+    BlockRegistry, ContentError, ItemModel,
+    blocks::{BlockLinks, FuelHours},
     model::{ModelFile, Textures},
+    pack::{PackFile, PackLoader},
 };
 use crate::{
     BlockId, Face,
@@ -88,8 +89,7 @@ impl FoodFile {
     fn resolve(
         &self,
         items: &ItemRegistry,
-        pack: &str,
-        file: &Path,
+        file: &PackFile<'_>,
     ) -> Result<FoodDef, ContentError> {
         for (key, value) in [
             ("food.satiety", self.satiety),
@@ -97,11 +97,9 @@ impl FoodFile {
             ("food.rot_hours", self.rot_hours),
         ] {
             if !value.is_finite() || value < 0. {
-                return Err(ContentError::invalid(
-                    file,
-                    key,
-                    "expected a finite nonnegative value",
-                ));
+                return Err(
+                    file.invalid(key, "expected a finite nonnegative value")
+                );
             }
         }
         let product = self
@@ -113,7 +111,7 @@ impl FoodFile {
             .category(self.category)
             .fresh_hours(self.fresh_hours)
             .rot_hours(self.rot_hours)
-            .rots_into(items.resolve(file, "food.rots_into", pack, product)?)
+            .rots_into(file.item("food.rots_into", product, items)?)
             .build())
     }
 }
@@ -191,17 +189,23 @@ struct ItemFile {
     places: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, TypedBuilder)]
+/// One line of a drop table, rolled independently of the others.
+#[derive(Debug, Clone, PartialEq)]
 pub struct DropEntry {
     pub item: ItemId,
     pub count: RangeInclusive<u16>,
     pub chance: f32,
-    /// Resolve full tool wear once so even uncollected drops are complete stacks.
-    #[builder(default)]
-    pub durability: Option<u16>,
-    /// Drop rolls have no registry, so remember which stacks start fresh.
-    #[builder(default)]
-    pub perishable: bool,
+}
+
+impl DropEntry {
+    /// Drop exactly one item every time.
+    pub fn one(item: ItemId) -> Self {
+        Self {
+            item,
+            count: 1..=1,
+            chance: 1.,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -212,15 +216,10 @@ pub(super) struct DropFile {
     pub(super) chance: f32,
 }
 
-/// A standalone item whose references wait until every item has an ID.
-#[derive(TypedBuilder)]
-struct PendingItem<'a> {
-    def: ItemDef,
-    file: PathBuf,
-    pack: &'a str,
-    #[builder(default)]
+/// What an item file says about other items, until all of them have IDs.
+struct ItemLinks<'a> {
+    file: PackFile<'a>,
     food: Option<FoodFile>,
-    #[builder(default)]
     cooks_into: Option<String>,
 }
 
@@ -318,7 +317,7 @@ impl ItemRegistry {
     /// Intern block and standalone item tags in the same deterministic load order.
     fn intern_tags(
         &mut self,
-        file: &Path,
+        file: &PackFile<'_>,
         names: &[String],
     ) -> Result<Box<[TagId]>, ContentError> {
         names
@@ -331,8 +330,7 @@ impl ItemRegistry {
                 // Tag zero is usable because there is no reserved air tag.
                 let id =
                     u16::try_from(self.tags.len()).map_err(|_overflow| {
-                        ContentError::invalid(
-                            file,
+                        file.invalid(
                             format!("tags[{index}]"),
                             "tag ID exceeds u16 capacity",
                         )
@@ -364,39 +362,20 @@ impl ItemRegistry {
         (1..=u16::MAX).map(ItemId).zip(&self.defs)
     }
 
-    /// Resolve local or explicitly qualified references at their source key.
-    pub(super) fn resolve(
-        &self,
-        file: &Path,
-        key: impl Into<String>,
-        pack: &str,
-        name: &str,
-    ) -> Result<ItemId, ContentError> {
-        let code = PackLoader::qualified(pack, name);
-        self.id(&code).ok_or_else(|| {
-            ContentError::invalid(file, key, format!("unknown item {code}"))
-        })
-    }
-
     /// Reserve a unique code before publishing the next dense ID.
     fn insert(
         &mut self,
-        file: &Path,
+        file: &PackFile<'_>,
         def: ItemDef,
     ) -> Result<ItemId, ContentError> {
         let id = u16::try_from(self.defs.len() + 1).map_err(|_overflow| {
-            ContentError::invalid(file, "code", "item ID exceeds u16 capacity")
+            file.invalid("code", "item ID exceeds u16 capacity")
         })?;
         let id = ItemId(id);
-
-        if def.code == BlockRegistry::AIR
-            || self.ids.insert(def.code.clone(), id).is_some()
-        {
-            return Err(ContentError::invalid(
-                file,
-                "code",
-                format!("duplicate item or block code {}", def.code),
-            ));
+        if self.ids.insert(def.code.clone(), id).is_some() {
+            return Err(
+                file.invalid("code", format!("duplicate item {}", def.code))
+            );
         }
         self.defs.push(def);
         Ok(id)
@@ -410,147 +389,115 @@ impl ItemRegistry {
     }
 }
 
-impl ContentLoader {
-    /// Look up a block before the registry exists. The blocks are sorted by code already.
-    fn block_id(&self, code: &str) -> Option<BlockId> {
-        let index = self
-            .blocks
-            .binary_search_by(|block| block.def.code.as_str().cmp(code))
-            .ok()?;
-        // Air takes the first ID.
-        u16::try_from(index + 1).ok().map(BlockId)
-    }
-
-    /// Use sorted block order for the shared prefix and sorted codes for standalone items.
-    pub(super) fn load_items(
-        &self,
+impl ItemRegistry {
+    /// Number the block items in the order of their blocks and the others by their codes.
+    pub(super) fn load(
         packs: &[PackLoader],
-    ) -> Result<ItemRegistry, ContentError> {
-        let mut items = ItemRegistry::default();
-        for (index, block) in self.blocks.iter().enumerate() {
-            // Block IDs retain their full order even when a state has no item.
-            if block.def.no_item {
+        blocks: &BlockRegistry,
+        block_links: &[BlockLinks<'_>],
+    ) -> Result<Self, ContentError> {
+        let mut items = Self::default();
+        for ((id, def), links) in blocks.iter().skip(1).zip(block_links) {
+            if def.no_item {
                 continue;
             }
-            let block_id = u16::try_from(index + 1).map_err(|_overflow| {
-                ContentError::invalid(
-                    &block.file,
-                    "code",
-                    "block ID exceeds u16 capacity",
-                )
-            })?;
             // The north face supplies only a fallback path for model items.
             // Even an explicit sprite only replaces the inventory icon.
-            let texture =
-                block.def.item_texture.as_deref().unwrap_or_else(|| {
-                    block
-                        .def
-                        .textures
-                        .get(Face::North as usize)
-                        .expect("six faces")
-                        .path()
-                });
+            let texture = def.item_texture.as_deref().unwrap_or_else(|| {
+                def.textures
+                    .get(Face::North as usize)
+                    .expect("six faces")
+                    .path()
+            });
             // Only a real inventory form can declare a recipe tag.
-            let tags = items.intern_tags(&block.file, &block.tags)?;
+            let tags = items.intern_tags(&links.file, &links.tags)?;
             items.insert(
-                &block.file,
+                &links.file,
                 ItemDef::builder()
-                    .code(block.def.code.clone())
+                    .code(def.code.clone())
                     .texture(texture.to_owned())
-                    .grip(block.def.grip)
+                    .grip(def.grip)
                     .tags(tags)
-                    .fuel_hours(block.fuel_hours.map(|hours| hours.0))
-                    .block(BlockId(block_id))
+                    .fuel_hours(links.fuel_hours.map(|hours| hours.0))
+                    .block(id)
                     .build(),
             )?;
         }
         let mut standalone = Vec::new();
         for pack in packs {
-            for file in pack.json_files("items", true)? {
-                let mut raw: ItemFile = PackLoader::read_json(&file)?;
-                // Food references can only be linked once all standalone IDs exist.
-                let food = raw.food.take();
-                let cooks_into = raw.cooks_into.take();
-                let places = raw
-                    .places
-                    .take()
-                    .map(|name| {
-                        let code = PackLoader::qualified(&pack.id, &name);
-                        self.block_id(&code).ok_or_else(|| {
-                            ContentError::invalid(
-                                &file,
-                                "places",
-                                format!("unknown block {code}"),
-                            )
-                        })
-                    })
-                    .transpose()?;
-                let mut def = raw.resolve(pack, &file, &mut items)?;
-                def.places = places;
-                standalone.push(
-                    PendingItem::builder()
-                        .def(def)
-                        .file(file)
-                        .pack(&pack.id)
-                        .food(food)
-                        .cooks_into(cooks_into)
-                        .build(),
-                );
+            for file in pack.json_files("items")? {
+                let mut raw: ItemFile = file.read()?;
+                let (food, cooks_into) =
+                    (raw.food.take(), raw.cooks_into.take());
+                let def = raw.resolve(&file, blocks, &mut items)?;
+                // A state without an item still owns its code.
+                if blocks.id(&def.code).is_some() {
+                    return Err(file.invalid(
+                        "code",
+                        format!("{} is a block already", def.code),
+                    ));
+                }
+                let links = ItemLinks {
+                    file,
+                    food,
+                    cooks_into,
+                };
+                standalone.push((def, links));
             }
         }
-        standalone.sort_by(|a, b| a.def.code.cmp(&b.def.code));
-        let mut pending = Vec::with_capacity(standalone.len());
-        for item in standalone {
-            if self.block_id(&item.def.code).is_some() {
-                return Err(ContentError::invalid(
-                    &item.file,
-                    "code",
-                    format!("duplicate item or block code {}", item.def.code),
-                ));
-            }
-            let id = items.insert(&item.file, item.def.clone())?;
-            pending.push((id, item));
-        }
-        for (id, item) in &pending {
-            if let Some(food) = &item.food {
-                let food = food.resolve(&items, item.pack, &item.file)?;
-                items.def_mut(*id).food = Some(food);
+        standalone.sort_by(|(a, _), (b, _)| a.code.cmp(&b.code));
+        let links = standalone
+            .into_iter()
+            .map(|(def, links)| Ok((items.insert(&links.file, def)?, links)))
+            .collect::<Result<Vec<_>, ContentError>>()?;
+        for (id, ItemLinks { file, food, .. }) in &links {
+            if let Some(food) = food {
+                items.def_mut(*id).food = Some(food.resolve(&items, file)?);
             }
         }
-        // Only now can a forward reference be checked for edible output.
-        for (id, item) in &pending {
-            let Some(product) = &item.cooks_into else {
-                continue;
-            };
-            let product =
-                items.resolve(&item.file, "cooks_into", item.pack, product)?;
-            if items.def(product).is_none_or(|def| def.food.is_none()) {
-                return Err(ContentError::invalid(
-                    &item.file,
-                    "cooks_into",
-                    "expected a food product",
-                ));
-            }
-            items.def_mut(*id).cooks_into = Some(product);
-        }
-        // Check after linking every food so forward references cannot hide a
-        // perishable product. Conversion replaces a whole stack without wear.
-        for (id, PendingItem { file, .. }) in &pending {
-            let source = items.def(*id).expect("registered item");
-            let Some(food) = source.food else { continue };
-            let product = items.def(food.rots_into).expect("linked product");
-            let reason = if product.tool.is_some() {
-                "rot product cannot be a tool"
-            } else if product.food.is_some() {
-                "rot product cannot be food"
-            } else if product.max_stack < source.max_stack {
-                "rot product must hold a full stack of the source food"
-            } else {
-                continue;
-            };
-            return Err(ContentError::invalid(file, "food.rots_into", reason));
+        // Only now does every product tell whether it is food itself.
+        for (id, links) in &links {
+            links.finish(*id, &mut items)?;
         }
         Ok(items)
+    }
+}
+
+impl ItemLinks<'_> {
+    /// Check what the food becomes once every product is known.
+    fn finish(
+        &self,
+        id: ItemId,
+        items: &mut ItemRegistry,
+    ) -> Result<(), ContentError> {
+        let source = items.def(id).expect("registered item");
+        // Conversion replaces a whole stack without wear.
+        if let Some(food) = source.food {
+            let product = items.def(food.rots_into).expect("linked product");
+            let conflict = [
+                (product.tool.is_some(), "rot product cannot be a tool"),
+                (product.food.is_some(), "rot product cannot be food"),
+                (
+                    product.max_stack < source.max_stack,
+                    "rot product must hold a full stack of the source food",
+                ),
+            ];
+            if let Some((_, reason)) =
+                conflict.into_iter().find(|(broken, _)| *broken)
+            {
+                return Err(self.file.invalid("food.rots_into", reason));
+            }
+        }
+        if let Some(name) = &self.cooks_into {
+            let product = self.file.item("cooks_into", name, items)?;
+            if items.def(product).is_none_or(|def| def.food.is_none()) {
+                return Err(self
+                    .file
+                    .invalid("cooks_into", "expected a food product"));
+            }
+            items.def_mut(id).cooks_into = Some(product);
+        }
+        Ok(())
     }
 }
 
@@ -558,94 +505,79 @@ impl ItemFile {
     /// Validate tools, resolve icons and share the block items' tag namespace.
     fn resolve(
         self,
-        pack: &PackLoader,
-        file: &Path,
+        file: &PackFile<'_>,
+        blocks: &BlockRegistry,
         items: &mut ItemRegistry,
     ) -> Result<ItemDef, ContentError> {
-        let max_stack = if let Some(tool) = self.tool {
-            // Only an omitted limit may inherit the tool default.
-            if self.max_stack.is_some_and(|limit| limit != 1) {
-                return Err(ContentError::invalid(
-                    file,
-                    "max_stack",
-                    "tools require a stack limit of 1",
-                ));
-            }
-            if !tool.speed.is_finite() || tool.speed <= 0. {
-                return Err(ContentError::invalid(
-                    file,
-                    "tool.speed",
-                    "expected positive finite speed",
-                ));
-            }
-            if tool.durability == 0 {
-                return Err(ContentError::invalid(
-                    file,
-                    "tool.durability",
-                    "expected positive durability",
-                ));
-            }
-            1
-        } else {
-            self.max_stack.unwrap_or(64)
-        };
-        if max_stack == 0 {
-            return Err(ContentError::invalid(
-                file,
+        // Only an omitted limit may inherit the tool default.
+        let max_stack =
+            self.max_stack
+                .unwrap_or(if self.tool.is_some() { 1 } else { 64 });
+        let conflict = [
+            (
+                self.tool.is_some() && max_stack != 1,
                 "max_stack",
-                "expected positive stack limit",
-            ));
+                "tools require a stack limit of 1",
+            ),
+            (max_stack == 0, "max_stack", "expected positive stack limit"),
+            (
+                self.tool.is_some_and(|tool| {
+                    !tool.speed.is_finite() || tool.speed <= 0.
+                }),
+                "tool.speed",
+                "expected positive finite speed",
+            ),
+            (
+                self.tool.is_some_and(|tool| tool.durability == 0),
+                "tool.durability",
+                "expected positive durability",
+            ),
+        ];
+        if let Some((_, key, reason)) =
+            conflict.into_iter().find(|(broken, ..)| *broken)
+        {
+            return Err(file.invalid(key, reason));
         }
-        let texture = pack.texture(&self.texture).ok_or_else(|| {
-            ContentError::invalid(
-                file,
-                "texture",
-                format!("missing texture {}", self.texture),
-            )
-        })?;
         // Keep malformed model pairs from silently degrading to a sprite.
         let model = match (self.model, self.textures) {
             // Empty block shapes are valid, but a declared item model must render geometry.
             (Some(shape), _) if shape.shape.boxes().is_empty() => {
-                return Err(ContentError::invalid(
-                    file,
-                    "model.boxes",
-                    "expected at least one box",
-                ));
+                return Err(
+                    file.invalid("model.boxes", "expected at least one box")
+                );
             },
             (Some(shape), Some(textures)) => Some(Box::new(
                 ModelFile {
-                    pack,
                     file,
                     kind: ModelKind::Item,
                 }
                 .resolve(shape, &textures)?,
             )),
             (Some(_), None) => {
-                return Err(ContentError::invalid(
-                    file,
-                    "textures",
-                    "expected face textures for model",
-                ));
+                return Err(file
+                    .invalid("textures", "expected face textures for model"));
             },
             (None, Some(_)) => {
-                return Err(ContentError::invalid(
-                    file,
-                    "model",
-                    "expected a model for textures",
-                ));
+                return Err(
+                    file.invalid("model", "expected a model for textures")
+                );
             },
             (None, None) => None,
         };
         Ok(ItemDef::builder()
-            .code(format!("{}:{}", pack.id, self.code))
-            .texture(texture)
+            .code(file.code(&self.code))
+            .texture(file.texture("texture", &self.texture)?)
             .model(model)
             .grip(self.grip)
             .tags(items.intern_tags(file, &self.tags)?)
             .max_stack(max_stack)
             .tool(self.tool)
             .fuel_hours(self.fuel_hours.map(|hours| hours.0))
+            .places(
+                self.places
+                    .map(|name| file.block("places", &name, blocks))
+                    .transpose()?,
+            )
             .build())
     }
 }

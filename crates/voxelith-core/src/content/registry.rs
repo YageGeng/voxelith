@@ -120,9 +120,6 @@ pub struct BlockDef {
     /// The only lower half that can support this upper half.
     #[builder(default)]
     pub lower: Option<BlockId>,
-    /// Preserve the upper role when a partial registry omits its lower half.
-    #[builder(default, setter(skip))]
-    pub(super) is_upper: bool,
     /// Store a chest of items and open it on a right click.
     #[builder(default)]
     pub container: bool,
@@ -165,8 +162,8 @@ pub struct BlockDef {
 impl BlockDef {
     /// Snow can bury ground-attached ground cover and lower halves.
     pub fn buriable(&self) -> bool {
-        // Bushes, mushrooms, lily pads and hanging plants stay exposed, and
-        // negotiation can omit a lower partner.
+        // Bushes, mushrooms, lily pads and hanging plants stay exposed. Only an
+        // upper half has no models, even if negotiation omits its lower half.
         matches!(
             self.shape,
             BlockShape::Plant {
@@ -178,7 +175,7 @@ impl BlockDef {
                 self.support,
                 Some(BlockSupport::Below | BlockSupport::BelowAny(_))
             )
-            && !self.is_upper
+            && !self.models.is_empty()
     }
 
     /// Both attachment directions require full coverage on the touching face.
@@ -186,9 +183,9 @@ impl BlockDef {
         self.solid && self.shape.covered_faces() & (1 << face as u8) != 0
     }
 
-    /// An upper half follows its lower partner even when declared as hanging.
+    /// Recognize a block that needs something above it.
     pub fn hangs(&self) -> bool {
-        !self.is_upper && matches!(self.support, Some(BlockSupport::Above))
+        matches!(self.support, Some(BlockSupport::Above))
     }
 
     /// Ordinary ground attachments also exclude fluids.
@@ -197,17 +194,10 @@ impl BlockDef {
     }
 }
 
-/// An upper half keeps its role even when negotiation omits its partner.
-#[derive(Debug)]
-enum Attachment {
-    Upper(Option<BlockId>),
-    Single(Option<BlockSupport>),
-}
-
 /// Share only ID-based attachment data with generators, independent of textures and drops.
 #[derive(Debug)]
 pub struct BlockAttachments {
-    rules: Box<[Attachment]>,
+    rules: Box<[Option<BlockSupport>]>,
     floors: Box<[bool]>,
     ceilings: Box<[bool]>,
 }
@@ -216,18 +206,8 @@ impl From<&BlockRegistry> for BlockAttachments {
     /// Compile the final ID order once, with one shared table for all hanging plants.
     fn from(registry: &BlockRegistry) -> Self {
         let defs = &registry.defs;
-        let rules = defs
-            .iter()
-            .map(|def| {
-                if def.is_upper {
-                    Attachment::Upper(def.lower)
-                } else {
-                    Attachment::Single(def.support.clone())
-                }
-            })
-            .collect();
         Self {
-            rules,
+            rules: defs.iter().map(|def| def.support.clone()).collect(),
             floors: defs.iter().map(BlockDef::supports).collect(),
             ceilings: defs
                 .iter()
@@ -249,24 +229,19 @@ impl BlockAttachments {
             return false;
         };
         match rule {
-            Attachment::Upper(lower) => {
-                lower.is_some_and(|lower| below.blocks().any(|id| id == lower))
-            },
-            Attachment::Single(None) => true,
-            Attachment::Single(Some(BlockSupport::Below)) => below
+            None => true,
+            Some(BlockSupport::Below) => below
                 .blocks()
                 .any(|id| self.floors.get(usize::from(id.0)) == Some(&true)),
             // A stem in water stands on the stem inside the cell below.
-            Attachment::Single(Some(BlockSupport::BelowAny(ids))) => {
+            Some(BlockSupport::BelowAny(ids)) => {
                 below.blocks().any(|id| ids.contains(&id))
             },
             // Each vine may hang from its own kind without a solid bottom face.
-            Attachment::Single(Some(BlockSupport::Above)) => {
-                above.is_some_and(|id| {
-                    id == block
-                        || self.ceilings.get(usize::from(id.0)) == Some(&true)
-                })
-            },
+            Some(BlockSupport::Above) => above.is_some_and(|id| {
+                id == block
+                    || self.ceilings.get(usize::from(id.0)) == Some(&true)
+            }),
         }
     }
 }
@@ -326,7 +301,10 @@ impl BlockRegistry {
                 ))
             })?;
             if ids.insert(def.code.clone(), BlockId(id)).is_some() {
-                return Err(ContentError::DuplicateCode(def.code.clone()));
+                return Err(ContentError::InvalidRegistry(format!(
+                    "duplicate block {}",
+                    def.code
+                )));
             }
         }
         Ok(Self::builder()
@@ -349,6 +327,13 @@ impl BlockRegistry {
     /// Resolve a runtime ID, rejecting out-of-range values.
     pub fn def(&self, id: BlockId) -> Option<&BlockDef> {
         self.defs.get(usize::from(id.0))
+    }
+
+    /// Finish a definition whose references had to wait for other IDs.
+    pub(super) fn def_mut(&mut self, id: BlockId) -> &mut BlockDef {
+        self.defs
+            .get_mut(usize::from(id.0))
+            .expect("registered block")
     }
 
     /// Expose the compact immutable lookup without keeping the full registry alive.

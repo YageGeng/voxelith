@@ -651,9 +651,9 @@ mod tests {
         assert_eq!(strip.height(), 32 * strip.width());
         assert_eq!(shore.atlas.terrain.tiles.len(), 1);
         let meshes = shore.mesh(false);
-        assert_eq!(meshes[RenderLayer::Translucent].face_count(), 0);
+        assert!(meshes[RenderLayer::Translucent].indices.is_empty());
         let water = &meshes[RenderLayer::Fluid];
-        assert_eq!(water.face_count(), 6);
+        assert_eq!(water.indices.len(), 6 * 6);
         assert!(water.light.iter().all(|l| 1 << l[3] == 32));
         assert!(water.uvs.iter().all(|&[u, v]| (0.25..=0.75).contains(&u)
             && (0.25 / 32.0..=0.75 / 32.0).contains(&v)));
@@ -732,7 +732,7 @@ mod tests {
             .build()
             .mesh_at(ChunkPos(Default::default()));
         let mesh = &meshes[RenderLayer::Cutout];
-        assert_eq!(mesh.face_count(), 36);
+        assert_eq!(mesh.indices.len(), 36 * 6);
         let (fire, frames) = block.parts[4].unwrap();
         assert_eq!(frames, 8);
         assert_ne!(fire, block.uvs[0]);
@@ -757,8 +757,8 @@ mod tests {
         let meshes = shore.mesh(true);
         let water = &meshes[RenderLayer::Fluid];
         let ice = &meshes[RenderLayer::Opaque];
-        assert_eq!(ice.face_count(), 6);
-        assert_eq!(water.face_count(), 6);
+        assert_eq!(ice.indices.len(), 6 * 6);
+        assert_eq!(water.indices.len(), 6 * 6);
         assert!(
             ice.positions
                 .as_chunks::<4>()

@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use std::sync::Arc;
 use voxelith_client::ClientChunks;
 use voxelith_core::{BlockId, ChunkCells, ChunkPos, ChunkStorage, LocalIndex};
-use voxelith_protocol::{BlockChanged, TerrainEvent};
+use voxelith_protocol::TerrainEvent;
 
 /// Draining the only snapshot reader must transfer the packed allocation intact.
 #[test]
@@ -34,10 +34,7 @@ fn edits_preserve_shared_snapshots() {
     let mirror = app.world().resource::<ClientChunks>().snapshot(pos);
     assert!(Arc::ptr_eq(&old.storage, &mirror.unwrap().storage));
     app.world_mut()
-        .write_message(TerrainEvent::Edit(BlockChanged {
-            pos: pos.origin(),
-            cell: BlockId(1).into(),
-        }));
+        .write_message(Harness::edit(pos.origin(), BlockId(1)));
     app.update();
     let cell = pos.origin().local();
     assert_eq!(old.get(cell), BlockId::AIR);

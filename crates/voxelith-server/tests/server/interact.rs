@@ -2,41 +2,19 @@ use bevy::prelude::*;
 use voxelith_core::{
     BlockId, BlockPos, FireState, GameMode,
     HeldSlot::{Hotbar, Offhand},
-    ItemStack,
 };
 use voxelith_protocol::{
     Hold, HoldUse, Interact, InventorySnapshot, MiningTarget, PlayerPose,
 };
-use voxelith_server::ChunkMap;
 
 use super::harness::Harness;
 
 impl Harness {
-    /// Put a fresh stack in the first hotbar slot without predicting a server edit.
-    pub(super) fn in_hand(
-        &mut self,
-        player: usize,
-        code: &str,
-        count: u16,
-    ) -> ItemStack {
-        let stack = ItemStack::fresh(
-            self.content.items.id(code).expect("fixture item"),
-            count,
-            &self.content,
-        )
-        .expect("fresh fixture stack");
-        self.player(player).inventory.hotbar[0] = Some(stack);
-        stack
-    }
-
     /// Seed a real placed pit before both clients submit actions in the same frame.
     fn shared_pit(hours: f32) -> (Self, BlockPos) {
         let mut h = Self::playing(2);
         let pos = BlockPos(Self::target(h.spawn).0 + IVec3::X * 2);
-        h.stamp(
-            BlockPos(pos.0 - IVec3::Y),
-            h.content.blocks.id("base:planks").expect("solid support"),
-        );
+        h.stamp(BlockPos(pos.0 - IVec3::Y), h.id("base:planks"));
         h.stamp(pos, BlockId::AIR);
         h.in_hand(0, "base:fire-pit", 1);
         h.place(0, pos, Hotbar(0));
@@ -44,18 +22,6 @@ impl Harness {
         assert_eq!(h.pit(pos), (0., None));
         h.set_pit(pos, h.raw_pit(hours));
         (h, pos)
-    }
-
-    /// Change the resident state without replacing the block or its simulation index.
-    fn set_pit(&mut self, pos: BlockPos, pit: FireState) {
-        self.server
-            .world_mut()
-            .resource_mut::<ChunkMap>()
-            .0
-            .get_mut(&pos.chunk())
-            .expect("loaded pit layer")
-            .fires
-            .insert(pos.local(), pit);
     }
 
     /// Start the targeted action on the first hotbar slot.
@@ -82,10 +48,7 @@ fn offhand_feeds_lights_and_ignites_the_pit() {
         ("base:torch", 1),
         ("base:bolete", 6),
     ]
-    .map(|(code, count)| {
-        ItemStack::fresh(h.content.items.id(code).unwrap(), count, &h.content)
-            .unwrap()
-    });
+    .map(|(code, count)| h.stack(code, count));
     let slot = Offhand;
     h.player(0).inventory.offhand = Some(log);
     h.interact(0, pos, slot);
@@ -105,19 +68,13 @@ fn offhand_feeds_lights_and_ignites_the_pit() {
     h.pump(1);
     h.player(0).inventory.offhand = Some(drill);
     h.pump(61);
-    assert_eq!(
-        h.layer(pos).get(pos.local()),
-        h.content.blocks.id("base:fire-pit").unwrap()
-    );
+    assert_eq!(h.block(pos), h.id("base:fire-pit"));
     assert_eq!(h.player(0).inventory.offhand, Some(drill));
     h.send(0, ignite);
     h.pump(30);
     h.player(0).inventory.selected = 1;
     h.pump(31);
-    assert_eq!(
-        h.layer(pos).get(pos.local()),
-        h.content.blocks.id("base:fire-pit-lit").unwrap()
-    );
+    assert_eq!(h.block(pos), h.id("base:fire-pit-lit"));
     assert_eq!(h.player(0).inventory.offhand.unwrap().durability, Some(9));
 
     h.player(0).inventory.selected = 0;
@@ -134,17 +91,19 @@ fn offhand_feeds_lights_and_ignites_the_pit() {
     assert_eq!(h.player(0).inventory.hotbar[0], Some(main));
 }
 
-/// Neither stale indices nor an empty off-hand can act on another hand's behalf.
+/// Only the selected slot and a filled off-hand count, whatever else a client names.
 #[test]
 fn forged_hand_is_rejected() {
     let (mut h, pos) = Harness::pit_scene(false, 1., true);
     let before = h.pit(pos);
     let log = h.in_hand(0, "base:log-oak", 1);
-    h.player(0).inventory.hotbar[1] = Some(log);
-    let drill = h.in_hand(0, "base:bow-drill", 1);
-    h.player(0).inventory.hotbar[2] = Some(drill);
-    let inventory = h.player(0).inventory.clone();
-    for slot in [Hotbar(1), Hotbar(u8::MAX), Offhand] {
+    let drill = h.stack("base:bow-drill", 1);
+    let mut player = h.player(0);
+    player.inventory.hotbar[1] = Some(log);
+    player.inventory.hotbar[2] = Some(drill);
+    player.inventory.selected = 3;
+    let inventory = player.inventory.clone();
+    for slot in [Hotbar(0), Hotbar(1), Hotbar(u8::MAX), Offhand] {
         h.interact(0, pos, slot);
     }
     for slot in [Hotbar(2), Hotbar(u8::MAX)] {
@@ -158,10 +117,7 @@ fn forged_hand_is_rejected() {
         h.pump(1 + Harness::ticks(FireState::IGNITE_DURATION));
     }
     assert_eq!(h.pit(pos), before);
-    assert_eq!(
-        h.layer(pos).get(pos.local()),
-        h.content.blocks.id("base:fire-pit").unwrap()
-    );
+    assert_eq!(h.block(pos), h.id("base:fire-pit"));
     assert_eq!(h.player(0).inventory, inventory);
 }
 
@@ -224,12 +180,7 @@ fn light_torch_from_lit_pit() {
         assert!(h.drops().is_empty());
 
         let (mut h, pos) = Harness::pit_scene(true, 1., false);
-        let torch = ItemStack::fresh(
-            h.content.items.id("base:torch").unwrap(),
-            1,
-            &h.content,
-        )
-        .unwrap();
+        let torch = h.stack("base:torch", 1);
         h.in_hand(0, code, 2);
         h.interact(0, pos, Hotbar(0));
         h.pump(2);
@@ -341,16 +292,10 @@ fn ignite_after_three_seconds() {
     h.pump(30);
     h.drill(pos);
     h.pump(29);
-    assert_eq!(
-        h.layer(pos).get(pos.local()),
-        h.content.blocks.id("base:fire-pit").unwrap()
-    );
+    assert_eq!(h.block(pos), h.id("base:fire-pit"));
     assert_eq!(h.player(0).inventory.hotbar[0], Some(drill));
     h.pump(2);
-    assert_eq!(
-        h.layer(pos).get(pos.local()),
-        h.content.blocks.id("base:fire-pit-lit").unwrap()
-    );
+    assert_eq!(h.block(pos), h.id("base:fire-pit-lit"));
     assert_eq!(h.pit(pos), pit);
     h.pump(60);
     assert_eq!(h.player(0).inventory.hotbar[0].unwrap().durability, Some(9));
@@ -418,9 +363,9 @@ fn ignite_interrupts() {
         let expected = if cause == "mined" {
             BlockId::AIR
         } else {
-            h.content.blocks.id("base:fire-pit").unwrap()
+            h.id("base:fire-pit")
         };
-        assert_eq!(h.layer(pos).get(pos.local()), expected, "{cause}");
+        assert_eq!(h.block(pos), expected, "{cause}");
         assert_eq!(h.player(0).inventory.hotbar[0], Some(drill), "{cause}");
     }
 }
@@ -433,10 +378,7 @@ fn creative_ignition_preserves_drill() {
     let drill = h.in_hand(0, "base:bow-drill", 1);
     h.drill(pos);
     h.pump(1 + Harness::ticks(FireState::IGNITE_DURATION));
-    assert_eq!(
-        h.layer(pos).get(pos.local()),
-        h.content.blocks.id("base:fire-pit-lit").unwrap()
-    );
+    assert_eq!(h.block(pos), h.id("base:fire-pit-lit"));
     assert_eq!(h.player(0).inventory.hotbar[0], Some(drill));
 }
 
@@ -448,10 +390,7 @@ fn bow_drill_last_use_breaks_after_lighting() {
     h.player(0).inventory.hotbar[0].as_mut().unwrap().durability = Some(1);
     h.drill(pos);
     h.pump(1 + Harness::ticks(FireState::IGNITE_DURATION));
-    assert_eq!(
-        h.layer(pos).get(pos.local()),
-        h.content.blocks.id("base:fire-pit-lit").unwrap()
-    );
+    assert_eq!(h.block(pos), h.id("base:fire-pit-lit"));
     assert!(h.player(0).inventory.hotbar[0].is_none());
 }
 
@@ -469,41 +408,15 @@ fn support_blocks_reject_fluid_and_partial_tops() {
             ("base:loose-stones", "core:air"),
             ("core:air", "core:air"),
         ] {
-            let current = h.content.blocks.id(cell).unwrap();
+            let current = h.id(cell);
             h.stamp(pos, current);
-            h.stamp(
-                BlockPos(pos.0 - IVec3::Y),
-                h.content.blocks.id(floor).unwrap(),
-            );
+            h.stamp(BlockPos(pos.0 - IVec3::Y), h.id(floor));
             h.place(0, pos, Hotbar(0));
             h.pump(2);
-            assert_eq!(
-                h.layer(pos).get(pos.local()),
-                current,
-                "{floor} / {cell}"
-            );
+            assert_eq!(h.block(pos), current, "{floor} / {cell}");
             assert_eq!(h.player(0).inventory.hotbar[0], Some(item));
         }
     }
-}
-
-/// An invalid or stale selection cannot be used to access the rack or spend fuel.
-#[test]
-fn interact_rejects_unselected_and_invalid_slots() {
-    let (mut h, pos) = Harness::pit_scene(false, 1., true);
-    let pit = h.pit(pos);
-    let plank = h.in_hand(0, "base:planks", 1);
-    for slot in [Hotbar(1), Hotbar(u8::MAX)] {
-        h.interact(0, pos, slot);
-    }
-    h.pump(2);
-    assert_eq!(h.pit(pos), pit);
-    assert_eq!(h.player(0).inventory.hotbar[0], Some(plank));
-    h.player(0).inventory.selected = 1;
-    h.interact(0, pos, Hotbar(0));
-    h.pump(2);
-    assert_eq!(h.pit(pos), pit);
-    assert_eq!(h.player(0).inventory.hotbar[0], Some(plank));
 }
 
 /// A simultaneous finish costs wear only to the player who lit the pit.
@@ -521,10 +434,7 @@ fn simultaneous_ignitions_spend_one_use() {
         );
     }
     h.pump(1 + Harness::ticks(FireState::IGNITE_DURATION));
-    assert_eq!(
-        h.layer(pos).get(pos.local()),
-        h.content.blocks.id("base:fire-pit-lit").unwrap()
-    );
+    assert_eq!(h.block(pos), h.id("base:fire-pit-lit"));
     let mut wear =
         [0, 1].map(|i| h.player(i).inventory.hotbar[0].unwrap().durability);
     wear.sort();

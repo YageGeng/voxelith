@@ -225,7 +225,7 @@ impl PlayerVitals {
         >,
     ) {
         for (state, mut replica) in &mut players {
-            replica.set_if_neq(ReplicatedVitals(state.vitals));
+            replica.set_if_neq(state.vitals.into());
         }
     }
 }

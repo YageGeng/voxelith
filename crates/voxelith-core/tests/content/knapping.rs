@@ -1,8 +1,8 @@
 //! Blanks, the patterns struck out of them, and the unfinished ones in saved chunks.
 use serde_json::{Value, json};
 use voxelith_core::{
-    Blank, BlockId, Chunk, CodecError, Content, ContentError, Ingredient,
-    ItemId, LocalIndex, Pattern, RecipeShape, Translations, VoxelLayer,
+    Blank, BlockId, Chunk, CodecError, Content, Ingredient, ItemId, LocalIndex,
+    Pattern, RecipeShape, Translations, VoxelLayer,
 };
 
 use super::Fixtures;
@@ -21,17 +21,9 @@ impl Fixtures {
             ("items/head", json!({"code": "head", "texture": "rock"})),
             ("knapping/head", Self::square()),
         ] {
-            Self::write(&dir, file, &body);
+            Self::write(&dir, file, body);
         }
         dir
-    }
-
-    /// Replace one file of the test pack.
-    fn write(dir: &tempfile::TempDir, file: &str, body: &Value) {
-        let path = dir.path().join(format!("test/{file}.json"));
-        let folder = path.parent().expect("file inside the pack");
-        std::fs::create_dir_all(folder).expect("pack directory");
-        std::fs::write(path, body.to_string()).expect("pack file");
     }
 
     /// The fields of a valid blank.
@@ -49,16 +41,6 @@ impl Fixtures {
             })
             .collect();
         json!({"blank": "blank", "pattern": rows, "output": "head"})
-    }
-
-    /// Name the path of the field that a pack fails on.
-    fn invalid_field(dir: &tempfile::TempDir) -> String {
-        match Self::error(dir.path()) {
-            ContentError::Invalid { path, .. }
-            | ContentError::Json { path, .. } => path,
-            // No field has the name of another kind of failure.
-            error => error.to_string(),
-        }
     }
 }
 
@@ -142,19 +124,16 @@ fn pattern_files_are_checked() {
         ("pattern", with(&[(3, "#.#.......")]), "pattern"),
         ("height", json!(2), "height"),
     ] {
-        let mut file = Fixtures::square();
-        file[field] = value;
-        Fixtures::write(&dir, "knapping/head", &file);
-        assert_eq!(Fixtures::invalid_field(&dir), expected, "{file}");
+        Fixtures::write(&dir, "knapping/head", Fixtures::square());
+        Fixtures::change(&dir, "knapping/head", field, value);
+        Fixtures::rejected(&dir, "knapping/head", expected, &[]);
     }
     // The finished piece names the pattern, so a blank can make it in one way only.
-    Fixtures::write(&dir, "knapping/head", &Fixtures::square());
-    Fixtures::write(&dir, "knapping/other", &Fixtures::square());
-    assert_eq!(Fixtures::invalid_field(&dir), "output");
+    Fixtures::write(&dir, "knapping/head", Fixtures::square());
+    Fixtures::write(&dir, "knapping/other", Fixtures::square());
+    Fixtures::rejected(&dir, "knapping/other", "output", &[]);
     Fixtures::write_block(&dir, "flint", Fixtures::blank());
-    let mut file = Fixtures::square();
-    file["blank"] = json!("test:flint");
-    Fixtures::write(&dir, "knapping/other", &file);
+    Fixtures::change(&dir, "knapping/other", "blank", "test:flint");
     let content = Content::load(dir.path()).unwrap();
     let flint = content.blocks.id("test:flint").unwrap();
     assert_eq!(content.patterns.of(flint).count(), 1);
@@ -172,29 +151,30 @@ fn blanks_and_placed_blocks_are_checked() {
         ("fluid", json!(true), "render"),
         ("water", json!("holds"), "water"),
     ] {
-        let mut block = Fixtures::blank();
-        block[field] = value;
-        Fixtures::write_block(&dir, "blank", block);
-        assert_eq!(Fixtures::invalid_field(&dir), expected);
+        Fixtures::write_block(&dir, "blank", Fixtures::blank());
+        Fixtures::change(&dir, "blocks/blank", field, value);
+        Fixtures::rejected(&dir, "blocks/blank", expected, &[]);
     }
     Fixtures::write_block(&dir, "blank", Fixtures::blank());
     // Omission alone selects the plate or the cube, for a blank and for any other block.
-    for (code, mut block) in [
+    for (code, block) in [
         ("blank", Fixtures::blank()),
         ("cube", json!({"solid": true, "textures": {"all": "rock"}})),
     ] {
-        let valid = block.clone();
-        block["shape"] = Value::Null;
+        let file = format!("blocks/{code}");
+        Fixtures::write_block(&dir, code, block.clone());
+        Fixtures::change(&dir, &file, "shape", Value::Null);
+        Fixtures::rejected(&dir, &file, "shape", &[]);
         Fixtures::write_block(&dir, code, block);
-        assert_eq!(Fixtures::invalid_field(&dir), "shape", "{code}");
-        Fixtures::write_block(&dir, code, valid);
     }
     let pebble =
         |places| json!({"code": "pebble", "texture": "rock", "places": places});
-    Fixtures::write(&dir, "items/pebble", &pebble("nothing"));
-    assert_eq!(Fixtures::invalid_field(&dir), "places");
+    for places in ["nothing", "core:air"] {
+        Fixtures::write(&dir, "items/pebble", pebble(places));
+        Fixtures::rejected(&dir, "items/pebble", "places", &[places]);
+    }
     // Any block of any pack can be laid down, also one with an item of its own.
-    Fixtures::write(&dir, "items/pebble", &pebble("test:andesite"));
+    Fixtures::write(&dir, "items/pebble", pebble("test:andesite"));
     let content = Content::load(dir.path()).unwrap();
     let id = content.items.id("test:pebble").unwrap();
     assert_eq!(

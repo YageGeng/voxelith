@@ -17,12 +17,16 @@ mod inventory;
 mod items;
 // Blanks share the terrain writes and the hand checks of other edits.
 mod knapping;
+// Merge saved, pinned and generated terrain off the main thread.
+mod loader;
 mod mining;
 mod movement;
 mod rules;
 // Expose the catalog and save types only through the crate root.
 mod save;
 mod session;
+// Food ages alike in every place that can hold it.
+mod spoilage;
 mod streaming;
 // Player edits, loading and seasonal updates share attachment handling.
 mod terrain;
@@ -40,6 +44,7 @@ pub use config::{ServerConfig, ServerError};
 // Hold state and death policy belong to the server simulation.
 use edits::Edits;
 use held_use::HeldUse;
+use loader::ColumnLoader;
 // Transport tests inject and observe full spawn messages, seed inventory and
 // mode, and advance age or velocity without exposing the simulation systems.
 pub use inventory::{DropSpawn, PlayerInventory};
@@ -47,13 +52,14 @@ pub use items::ItemBody;
 use mining::Mining;
 use movement::Movement;
 pub use rules::{DeathPenalty, WorldRules};
-pub use save::{Catalog, PlayerSave, WorldEntry, WorldSave, WorldSummary};
+pub use save::{
+    Catalog, OpenWorld, PlayerSave, WorldEntry, WorldSave, WorldSummary,
+};
 use session::Session;
 pub(crate) use streaming::Interest;
 pub use thread::ServerHandle;
 pub use vitals::PlayerVitals;
 pub use world::ChunkMap;
-pub(crate) use world::ColumnLoader;
 
 /// Freeze simulation and its periodic timer while networking and disk I/O continue.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -96,7 +102,7 @@ impl Plugin for ServerPlugin {
                         WorldClock::advance,
                         fire::Fires::tick,
                         fire::Fires::rain,
-                        items::Spoilage::hourly,
+                        spoilage::Spoilage::hourly,
                         // Apply lethal hits before any inventory or terrain request.
                         Movement::receive,
                         HeldUse::receive,
@@ -144,5 +150,58 @@ impl Plugin for ServerPlugin {
                     WorldClock::suspend.run_if(WorldClock::suspending),
                 ).chain(),
             );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::PathBuf};
+
+    use bevy::prelude::*;
+    use voxelith_core::{BlockRegistry, Chunk, ChunkPos};
+    use voxelith_protocol::LocalTransport;
+
+    use crate::{ServerConfig, WorldRules, world::Registry};
+
+    /// Own a server without players and its private world directory.
+    pub(crate) struct Harness {
+        pub app: App,
+        pub dir: PathBuf,
+    }
+
+    impl Harness {
+        /// Build the real server but leave every system to the test.
+        pub(crate) fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("voxelith-{name}-{}", std::process::id()));
+            fs::create_dir(&dir).expect("private test world");
+            let (server, _client) = LocalTransport::pair();
+            let app = ServerConfig::builder()
+                .creation(Some(WorldRules::for_directory(&dir, 0)))
+                .world_dir(dir.clone())
+                .content_root(BlockRegistry::BUNDLED_CONTENT.into())
+                .build()
+                .build_app(server)
+                .expect("headless server");
+            Self { app, dir }
+        }
+
+        /// Leave a layer on disk as an earlier session would.
+        pub(crate) fn write_chunk(&self, pos: ChunkPos, chunk: &Chunk) {
+            let [x, y, z] = pos.0.to_array();
+            let content = &self.app.world().resource::<Registry>().0;
+            fs::write(
+                self.dir.join(format!("chunks/{x}_{y}_{z}.bin")),
+                chunk.to_saved_bytes(content),
+            )
+            .expect("saved layer");
+        }
+    }
+
+    impl Drop for Harness {
+        /// Remove only the directory created by this test.
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.dir).expect("clean test world");
+        }
     }
 }

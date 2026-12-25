@@ -4,13 +4,13 @@ use bevy_replicon::prelude::*;
 use voxelith_core::{Blank, BlockPos, ItemId, Pattern};
 use voxelith_protocol::{Knap, KnapAction};
 
-use crate::{DropSpawn, Edits, Interest, PlayerInventory, session::Session};
+use crate::{DropSpawn, Edits, PlayerInventory, session::Session};
 
 impl Edits<'_, '_> {
     /// Take every step in the order of its arrival, so that players can share a blank.
     pub(crate) fn knap(
         mut edits: Edits<'_, '_>,
-        sessions: Query<'_, '_, &Session, With<Interest>>,
+        sessions: Query<'_, '_, &Session>,
         mut players: Query<'_, '_, &mut PlayerInventory>,
         mut requests: MessageReader<'_, '_, FromClient<Knap>>,
     ) {

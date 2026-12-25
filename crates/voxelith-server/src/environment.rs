@@ -18,10 +18,8 @@ use voxelith_worldgen::{
 };
 
 use crate::{
-    ChunkMap, Interest, WorldClock,
-    harvest::BlueberryBush,
-    terrain::TerrainWriter,
-    world::{LoadedLayer, LoadedLayers},
+    ChunkMap, Interest, WorldClock, harvest::BlueberryBush,
+    loader::LoadedLayers, terrain::TerrainWriter,
 };
 
 /// The loader and hourly workers share regional history and resolved block IDs.
@@ -55,7 +53,7 @@ impl Simulation {
         time: GameTime,
         changed: &mut Vec<BlockPos>,
     ) -> Option<Arc<ColumnEnvironment>> {
-        let snapshot = layers.each_ref().map(LoadedLayer::chunk);
+        let snapshot = layers.each_ref().map(|layer| layer.as_ref().ok());
         if snapshot.iter().any(Option::is_none) {
             return None;
         }
@@ -64,19 +62,17 @@ impl Simulation {
             snapshot.map(|chunk| chunk.expect("complete column")),
             time,
         );
-        for (i, (pos, layer)) in
-            ChunkPos::column_layers(column).zip(layers).enumerate()
+        for (i, (pos, chunk)) in ChunkPos::column_layers(column)
+            .zip(layers.iter_mut().flatten())
+            .enumerate()
         {
-            // A sibling snapshot contributes to the scan but cannot commit any changes.
-            if let LoadedLayer::Ready(chunk) = layer {
-                // Settle cross-layer attachments after publication, never on a partial snapshot.
-                changed.extend(
-                    update
-                        .apply(i, chunk)
-                        .into_iter()
-                        .map(|(index, _)| pos.block(index)),
-                );
-            }
+            // Settle cross-layer attachments after publication, never on a partial snapshot.
+            changed.extend(
+                update
+                    .apply(i, chunk)
+                    .into_iter()
+                    .map(|(index, _)| pos.block(index)),
+            );
         }
         Some(update.potentials)
     }
@@ -249,12 +245,10 @@ impl Environment {
 
     /// Cancel work that could otherwise target a later incarnation of a layer.
     pub fn retain(&mut self, chunks: &ChunkMap) {
-        self.running
-            .retain(|&column, _| chunks.column(column).is_some());
-        self.pending
-            .retain(|&column| chunks.column(column).is_some());
-        // Even one retained layer can still be mined by a subscriber.
-        self.cache.retain(|&column, _| chunks.has_layer(column));
+        let resident = |column| chunks.column(column).is_some();
+        self.running.retain(|&column, _| resident(column));
+        self.pending.retain(|&column| resident(column));
+        self.cache.retain(|&column, _| resident(column));
     }
 
     /// Record a removal against the last visible potential and return what it exposes.
@@ -437,7 +431,7 @@ mod tests {
                 generator,
                 &content,
                 CalendarConfig::default(),
-                GameTime::NEW_WORLD,
+                CalendarConfig::default().new_world(),
             )
             .unwrap();
             Self {
@@ -581,7 +575,7 @@ mod tests {
         let fresh = env.simulation.compute(
             column,
             layers.each_ref(),
-            GameTime::NEW_WORLD,
+            CalendarConfig::default().new_world(),
         );
         env.publish(column, fresh.potentials);
         assert!(env.pending.is_empty());

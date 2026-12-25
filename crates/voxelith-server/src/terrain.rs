@@ -1,7 +1,7 @@
 //! Commit terrain edits and settle attachments across vertical layer seams.
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
-use voxelith_core::{Blank, BlockDef, BlockId, BlockPos, CellState};
+use voxelith_core::{Blank, BlockId, BlockPos, CellState, Content};
 use voxelith_protocol::{BlankChanged, BlockChanged, TerrainEvent};
 
 use crate::{
@@ -182,9 +182,8 @@ impl TerrainWriter<'_, '_> {
     /// Release a block without support, or the inner block of snow and water.
     fn detach(&mut self, pos: BlockPos, cell: CellState) {
         // Passive removal pays the block's own table even if the miner is creative.
-        if let Some(def) = self.registry.0.blocks.def(cell.occupant()) {
-            self.drops.spill(pos, def, false);
-        }
+        self.drops
+            .spill(pos, cell.occupant(), &self.registry.0, false);
         if let Some(chunk) = self.chunks.0.get_mut(&pos.chunk()) {
             chunk.harvested.remove(&pos.local());
         }
@@ -206,11 +205,13 @@ impl BlockDrops<'_, '_> {
     pub(crate) fn spill(
         &mut self,
         pos: BlockPos,
-        def: &BlockDef,
+        block: BlockId,
+        content: &Content,
         scatter: bool,
     ) {
-        for entry in &def.drops {
-            if let Some(stack) = entry.roll(&mut self.rng) {
+        let def = content.blocks.def(block);
+        for entry in def.into_iter().flat_map(|def| &def.drops) {
+            if let Some(stack) = entry.roll(&mut self.rng, content) {
                 let mut drop = DropSpawn::at_block(pos, stack);
                 if scatter {
                     drop.velocity = Vec3::new(

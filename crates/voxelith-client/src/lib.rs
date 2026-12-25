@@ -8,6 +8,7 @@ mod blanks;
 mod boot;
 mod chunks;
 mod climate;
+mod fires;
 mod hud;
 // Menus and gameplay labels share one language preference.
 mod i18n;
@@ -33,7 +34,12 @@ mod weather;
 
 use std::path::PathBuf;
 
-use bevy::{ecs::schedule::SingleThreadedExecutor, log::LogPlugin, prelude::*};
+use bevy::{
+    ecs::schedule::SingleThreadedExecutor,
+    log::LogPlugin,
+    prelude::*,
+    render::{ExtractSchedule, Render, RenderApp},
+};
 use clap::Parser;
 use voxelith_core::BlockRegistry;
 
@@ -63,7 +69,9 @@ impl Plugin for ClientSchedule {
                     .run_if(not(Paused::is_paused)),
                 ClientSet::Present,
             )
-                .chain(),
+                .chain()
+                // Every phase works on the resources of a running session.
+                .run_if(in_state(ClientState::Playing)),
         );
     }
 }
@@ -121,6 +129,7 @@ impl Plugin for GameplayPlugin {
     /// Preserve the ordering of simulation, presentation, input and HUD plugins.
     fn build(&self, app: &mut App) {
         app.add_plugins((
+            interaction::InteractionState,
             // Reconcile in headless sessions and share slot visuals with both displays.
             inventory::ClientInventoryPlugin,
             ui::UiPlugin,
@@ -128,6 +137,7 @@ impl Plugin for GameplayPlugin {
             chunks::ChunkPlugin,
             render::RenderPlugin,
             items::ItemPlugin,
+            fires::FirePlugin,
             blanks::BlankPlugin,
             // Install climate and precipitation independently of mesh publication.
             climate::ClimatePlugin,
@@ -179,12 +189,21 @@ impl Cli {
             ));
         // These schedules hold hundreds of tiny systems, and waking workers for each costs more
         // than it saves. Parallel queries and mesh jobs still use the task pools.
-        app.edit_schedule(Update, |schedule| {
+        let alone = |schedule: &mut Schedule| {
             schedule.set_executor(SingleThreadedExecutor::new());
-        })
-        .edit_schedule(PostUpdate, |schedule| {
-            schedule.set_executor(SingleThreadedExecutor::new());
-        });
+        };
+        app.edit_schedule(Update, alone)
+            .edit_schedule(PostUpdate, alone);
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.edit_schedule(ExtractSchedule, |schedule| {
+                alone(schedule);
+                // Leave the commands to the render thread, as Bevy sets it for its own executor.
+                schedule.set_apply_final_deferred(false);
+            });
+            // Only the parallel executor creates surfaces on the main thread, as macOS demands.
+            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+            render.edit_schedule(Render, alone);
+        }
         app
     }
 }

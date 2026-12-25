@@ -6,12 +6,12 @@ pub struct Latitude {
 }
 
 impl Latitude {
-    /// Default pole-to-equator distance in blocks, half the repeating latitude period.
-    pub const POLAR_EQUATOR_DISTANCE: f64 = 50_000.0;
+    /// Distance from a pole to the equator in blocks, half of the repeating period.
+    const POLAR_DISTANCE: f64 = 50_000.0;
 
     /// Wrap world Z into a triangle wave with the origin in the temperate belt.
-    pub fn at(z: i32, polar_equator_distance: f64) -> Self {
-        let p = polar_equator_distance;
+    pub fn at(z: i32) -> Self {
+        let p = Self::POLAR_DISTANCE;
         let phase = (f64::from(z) + 0.6 * p).rem_euclid(2.0 * p);
         Self {
             t: (1.0 - (phase - p).abs() / p) as f32,
@@ -41,15 +41,15 @@ mod tests {
     /// The origin is in the northern temperate belt.
     #[test]
     fn temperate_at_origin() {
-        let lat = Latitude::at(0, 50_000.0);
+        let lat = Latitude::at(0);
         assert!((lat.t - 0.6).abs() < 1e-6 && lat.northern);
     }
 
     /// The two turning points also pin the baseline sea-level temperatures.
     #[test]
     fn pole_and_equator() {
-        let pole = Latitude::at(-30_000, 50_000.0);
-        let equator = Latitude::at(20_000, 50_000.0);
+        let pole = Latitude::at(-30_000);
+        let equator = Latitude::at(20_000);
         assert!(pole.t.abs() < 1e-6 && (equator.t - 1.0).abs() < 1e-6);
         assert!((pole.base_temperature() + 20.0).abs() < 1e-6);
         assert!((equator.base_temperature() - 30.0).abs() < 1e-6);
@@ -58,28 +58,25 @@ mod tests {
     /// The equator itself starts the southern half of each period.
     #[test]
     fn hemisphere_flips_at_equator() {
-        assert!(Latitude::at(19_999, 50_000.0).northern);
-        assert!(!Latitude::at(20_000, 50_000.0).northern);
-        assert!(!Latitude::at(20_001, 50_000.0).northern);
+        assert!(Latitude::at(19_999).northern);
+        assert!(!Latitude::at(20_000).northern);
+        assert!(!Latitude::at(20_001).northern);
     }
 
     /// Mirrored positions must have opposite signed latitudes.
     #[test]
     fn signed_latitude_changes_sign_across_equator() {
-        let north = Latitude::at(-5000, 50_000.0);
-        let south = Latitude::at(45_000, 50_000.0);
+        let north = Latitude::at(-5000);
+        let south = Latitude::at(45_000);
         assert!((north.signed() - 0.5).abs() < f32::EPSILON);
         assert!((south.signed() + 0.5).abs() < f32::EPSILON);
     }
 
-    /// Negative positions must wrap just like positive positions for any period.
+    /// Negative positions must wrap just like positive positions.
     #[test]
     fn periodic() {
         for z in [-29_000_000, -17_001, -1, 0, 27_654_321] {
-            assert_eq!(
-                Latitude::at(z, 8500.0),
-                Latitude::at(z + 17_000, 8500.0)
-            );
+            assert_eq!(Latitude::at(z), Latitude::at(z + 100_000));
         }
     }
 }

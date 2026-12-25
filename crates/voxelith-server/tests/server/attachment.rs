@@ -4,10 +4,8 @@ use bevy::math::{DVec3, IVec3, Vec3Swizzles};
 use serde_json::json;
 use voxelith_climate::CalendarConfig;
 use voxelith_core::{BlockId, BlockPos, Chunk, GameMode, LocalIndex};
-use voxelith_protocol::{
-    BlockBatch, BlockChanged, ChunkData, PROTOCOL_VERSION,
-};
-use voxelith_server::{ChunkMap, WorldRules, WorldSave};
+use voxelith_protocol::{BlockBatch, BlockChanged, ChunkData};
+use voxelith_server::{ChunkMap, WorldRules};
 
 use super::harness::{Harness, TestWorld};
 
@@ -82,23 +80,9 @@ impl Harness {
         let layer = anchor.chunk().0.y.cast_unsigned() as usize;
         let mut saved =
             Chunk::from(column.into_iter().nth(layer).expect("anchor layer"));
-        saved.set_edited(
-            anchor.local(),
-            h.content
-                .blocks
-                .id(replacement)
-                .expect("anchor replacement"),
-        );
-        h.server
-            .world()
-            .resource::<WorldSave>()
-            .save_chunk(anchor.chunk(), &saved, &h.content)
-            .expect("save only the anchor layer");
-        h.hello(0, PROTOCOL_VERSION);
-        h.pump_until(
-            |h| h.received::<ChunkData>(0).len() >= Self::chunks_for(1),
-            400,
-        );
+        saved.set_edited(anchor.local(), h.id(replacement));
+        h.save.write_chunk(anchor.chunk(), &saved, &h.content);
+        h.admit();
         h.move_player(plant.0.as_dvec3() + DVec3::new(0., 4., 2.));
         h.pump_until(
             |h| {
@@ -131,11 +115,10 @@ impl Harness {
         for y in 1..=4 {
             plot.push((LocalIndex::new(4, y, 0), "base:test-vine"));
         }
-        Self::at_lake(save.lake(
-            TestWorld::SUMMER,
-            Some(&plot),
-            Some(GameMode::Creative),
-        ))
+        Self::enter(
+            save.lake(TestWorld::SUMMER, Some(&plot), Some(GameMode::Creative)),
+            1,
+        )
     }
 }
 
@@ -146,20 +129,14 @@ fn mixed_seam_removes_lily_pad_over_saved_granite() {
     let below = BlockPos(pad.0 - IVec3::Y);
     let h = Harness::with_saved_anchor(2, pad, below, "base:granite");
     let raw = h.generator().generate_column(pad.chunk().0.xz());
-    assert_eq!(
-        raw[5].get(pad.local()),
-        h.content.blocks.id("base:lily-pad").unwrap()
-    );
+    assert_eq!(raw[5].get(pad.local()), h.id("base:lily-pad"));
     let snapshot = h
         .received::<ChunkData>(0)
         .iter()
         .find(|c| c.pos == pad.chunk())
         .unwrap();
     assert_eq!(snapshot.cells.get(pad.local()), BlockId::AIR);
-    assert_eq!(
-        h.layer(below).get(below.local()),
-        h.content.blocks.id("base:granite").unwrap()
-    );
+    assert_eq!(h.block(below), h.id("base:granite"));
 }
 
 /// Removing only a saved canopy must clear the generated chain below the seam.
@@ -176,10 +153,7 @@ fn mixed_seam_removes_vine_tail_below_saved_air() {
         .unwrap();
     for dy in 0..4 {
         let index = BlockPos(vine.0 - IVec3::Y * dy).local();
-        assert_eq!(
-            raw[5].get(index),
-            h.content.blocks.id("base:vine").unwrap()
-        );
+        assert_eq!(raw[5].get(index), h.id("base:vine"));
         assert_eq!(snapshot.cells.get(index), BlockId::AIR);
     }
 }
@@ -187,7 +161,6 @@ fn mixed_seam_removes_vine_tail_below_saved_air() {
 /// Keep saved things that yield items over regenerated air while removing an unsupported fern.
 #[test]
 fn mixed_seam_preserves_loaded_pit_and_container() {
-    use voxelith_climate::GameTime;
     use voxelith_core::{Blank, CHUNK_LAYERS, ChestSlots, FireState, Pattern};
 
     // The bundled chest is independent, but a pack can require a floor for it.
@@ -204,7 +177,7 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     // Seasonal ice returns below a blank or a shell only after the seam has been repaired.
     let [blank, shell] = [4, 5].map(|x| LocalIndex::new(x, 0, 1));
     let work = Blank {
-        output: h.content.items.id("base:stone-axe-head").unwrap(),
+        output: h.item("base:stone-axe-head"),
         voxels: Pattern::WHOLE,
     };
     let [pit_id, chest_id, fern_id, blank_id, shell_id] = [
@@ -214,7 +187,7 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
         "base:stone-blank",
         "base:seashell-conch",
     ]
-    .map(|code| h.content.blocks.id(code).unwrap());
+    .map(|code| h.id(code));
     let fire = h.raw_pit(3.);
     let FireState::Pit {
         rack: Some(rack), ..
@@ -233,16 +206,12 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     saved.set_edited(blank, blank_id);
     saved.blanks.insert(blank, work);
     saved.set_edited(shell, shell_id);
-    saved.saved_time = GameTime::NEW_WORLD.total_hours;
-    h.server
-        .world()
-        .resource::<WorldSave>()
-        .save_chunk(layer, &saved, &h.content)
-        .unwrap();
-    h.admit_fires();
+    saved.saved_time = CalendarConfig::default().new_world().total_hours;
+    h.save.write_chunk(layer, &saved, &h.content);
+    h.admit();
 
     let below = BlockPos(layer.block(pit).0 - IVec3::Y);
-    assert_eq!(h.layer(below).get(below.local()), BlockId::AIR);
+    assert_eq!(h.block(below), BlockId::AIR);
     let loaded = h.layer(layer.block(pit));
     assert_eq!(loaded.get(fern), BlockId::AIR);
     assert_eq!(loaded.get(pit), pit_id);
@@ -255,7 +224,7 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     assert!(h.drops().is_empty());
 
     // A slab still lacks a full top. The live edit must now spill the rack exactly once.
-    let slab = h.content.blocks.id("base:slab-planks").unwrap();
+    let slab = h.id("base:slab-planks");
     assert!(ChunkMap::set_block(h.server.world_mut(), below, slab));
     h.pump(2);
     assert_eq!(h.layer(layer.block(pit)).get(pit), BlockId::AIR);
@@ -269,7 +238,7 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
 #[test]
 fn stack_detaches_upward_when_base_removed() {
     let mut h = Harness::attachment_shore();
-    let stack = h.content.blocks.id("base:test-stack").unwrap();
+    let stack = h.id("base:test-stack");
     // The inset stack has no full top face. Its own ID must still support it.
     let bottom = TestWorld::SHORE.block(LocalIndex::new(3, 1, 0));
     assert!(ChunkMap::set_block(h.server.world_mut(), bottom, stack));
@@ -286,8 +255,8 @@ fn stack_detaches_upward_when_base_removed() {
 #[test]
 fn vine_chain_detaches_below_removed_leaves() {
     let mut h = Harness::attachment_shore();
-    let leaves = h.content.blocks.id("base:test-leaves").unwrap();
-    let vine = h.content.blocks.id("base:test-vine").unwrap();
+    let leaves = h.id("base:test-leaves");
+    let vine = h.id("base:test-vine");
     for y in 1..=4 {
         assert_eq!(h.shore().get(LocalIndex::new(4, y, 0)), vine);
     }
@@ -310,7 +279,7 @@ fn vine_chain_detaches_below_removed_leaves() {
 #[test]
 fn vine_chain_middle_removal_detaches_lower_part_only() {
     let mut h = Harness::attachment_shore();
-    let vine = h.content.blocks.id("base:test-vine").unwrap();
+    let vine = h.id("base:test-vine");
     h.shore_edit(LocalIndex::new(4, 3, 0), None);
     assert_eq!(h.shore().get(LocalIndex::new(4, 4, 0)), vine);
     for y in 1..=3 {
@@ -324,18 +293,19 @@ fn winter_load_freezes_water_under_lily_pad() {
     let lake = LocalIndex::new(0, 0, 0);
     let pad = LocalIndex::new(0, 1, 0);
     // The shore fixture saves liquid water, so only materialization can freeze it.
-    let h = Harness::at_lake(TestWorld::with_attachments().lake(
+    let world = TestWorld::with_attachments().lake(
         TestWorld::WINTER,
         Some(&[(pad, "base:test-pad")]),
         Some(GameMode::Creative),
-    ));
+    );
+    let h = Harness::enter(world, 1);
     let snapshot = h
         .received::<ChunkData>(0)
         .iter()
         .find(|data| data.pos == TestWorld::SHORE)
         .expect("first winter shore snapshot");
-    let ice = h.content.blocks.id("base:lake-ice").unwrap();
-    let lily = h.content.blocks.id("base:test-pad").unwrap();
+    let ice = h.id("base:lake-ice");
+    let lily = h.id("base:test-pad");
     assert_eq!(snapshot.cells.get(lake), ice);
     assert_eq!(snapshot.cells.get(pad), lily);
     assert_eq!(h.shore().get(lake), ice);
@@ -350,9 +320,9 @@ fn lily_pad_survives_freeze_and_thaw() {
     let mut h = Harness::attachment_shore();
     let lake = LocalIndex::new(0, 0, 0);
     let pad = LocalIndex::new(0, 1, 0);
-    let water = h.content.blocks.id("base:water-fresh").unwrap();
-    let ice = h.content.blocks.id("base:lake-ice").unwrap();
-    let lily = h.content.blocks.id("base:test-pad").unwrap();
+    let water = h.id("base:water-fresh");
+    let ice = h.id("base:lake-ice");
+    let lily = h.id("base:test-pad");
     assert_eq!(h.shore().get(lake), water);
     assert_eq!(h.shore().get(pad), lily);
     let winter = TestWorld::WINTER + CalendarConfig::default().hours_per_year();
@@ -382,18 +352,12 @@ fn thaw_detaches_vine_across_layer_seam() {
     h.advance_shore_to(
         TestWorld::WINTER + CalendarConfig::default().hours_per_year(),
     );
-    assert_eq!(
-        h.shore().get(lake.local()),
-        h.content.blocks.id("base:lake-ice").unwrap()
-    );
-    h.stamp(below, h.content.blocks.id("base:test-vine").unwrap());
+    assert_eq!(h.shore().get(lake.local()), h.id("base:lake-ice"));
+    h.stamp(below, h.id("base:test-vine"));
 
     h.advance_shore_to(TestWorld::THAW);
-    assert_eq!(
-        h.shore().get(lake.local()),
-        h.content.blocks.id("base:water-fresh").unwrap()
-    );
-    assert_eq!(h.layer(below).get(below.local()), BlockId::AIR);
+    assert_eq!(h.shore().get(lake.local()), h.id("base:water-fresh"));
+    assert_eq!(h.block(below), BlockId::AIR);
     assert!(h.received::<BlockChanged>(0).contains(&BlockChanged {
         pos: below,
         cell: BlockId::AIR.into(),
@@ -411,7 +375,7 @@ fn placement_requires_attachment() {
         ("base:test-pad", LocalIndex::new(1, 1, 0)),
         ("base:test-vine", LocalIndex::new(5, 4, 0)),
     ] {
-        let block = h.content.blocks.id(code).unwrap();
+        let block = h.id(code);
         // Reuse the same equipped hand after an unsupported placement is rejected.
         let slot = h.equip(0, block);
         let before = h.received::<BlockChanged>(0).len();

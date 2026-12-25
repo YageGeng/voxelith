@@ -64,6 +64,19 @@ impl LayerGate {
 }
 
 impl ColumnRules {
+    /// Name the ground of a place. A carved pool keeps the soil below the removed cells.
+    pub(crate) fn ground(&self, surface: &Surface, p: IVec2) -> BlockId {
+        let mut original = *surface;
+        original.y += i32::from(surface.pool_depth);
+        let mut soil =
+            [self.strata.base_rock; BlockLayers::MAX_SOIL_DEPTH as usize];
+        let cells = soil
+            .get_mut(..=usize::from(surface.pool_depth))
+            .expect("shallow pool");
+        self.cover(&original, p, cells);
+        soil[0]
+    }
+
     /// Replace the exposed rock by the layers of dry ground or by a bed below water.
     pub(crate) fn cover(&self, s: &Surface, p: IVec2, line: &mut [BlockId]) {
         let depth = s.flood_depth();

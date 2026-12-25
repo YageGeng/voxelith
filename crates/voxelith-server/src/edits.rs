@@ -8,8 +8,7 @@ use voxelith_protocol::{PlaceBlock, PlayerPose};
 
 use crate::{
     PlayerInventory, PlayerVitals, WorldClock, WorldRules,
-    environment::Environment, session::Session, streaming::Interest,
-    terrain::TerrainWriter,
+    environment::Environment, session::Session, terrain::TerrainWriter,
 };
 
 #[derive(SystemParam)]
@@ -218,11 +217,11 @@ impl Edits<'_, '_> {
             inventory.queue_snapshot();
             // Loose stones or shells come out instead of vanishing, also from below
             // snow. A solid block leaves them no room, so they appear on top of it.
-            let blocks = &self.terrain.registry.0.blocks;
-            let solid = blocks.def(block).is_some_and(|def| def.solid);
+            let content = &self.terrain.registry.0;
+            let solid = content.blocks.def(block).is_some_and(|def| def.solid);
             let above = BlockPos(pos.0 + IVec3::Y * i32::from(solid));
-            for def in old.blocks().filter_map(|id| blocks.def(id)) {
-                self.terrain.drops.spill(above, def, true);
+            for id in old.blocks() {
+                self.terrain.drops.spill(above, id, content, true);
             }
         }
         self.apply(pos, Some(cell));
@@ -232,7 +231,7 @@ impl Edits<'_, '_> {
     /// Reconcile placement predictions privately even when validation fails.
     pub fn receive(
         mut edits: Edits<'_, '_>,
-        sessions: Query<'_, '_, &Session, With<Interest>>,
+        sessions: Query<'_, '_, &Session>,
         mut inventories: Query<'_, '_, &mut PlayerInventory>,
         mut requests: MessageReader<'_, '_, FromClient<PlaceBlock>>,
     ) {

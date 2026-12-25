@@ -26,10 +26,9 @@ fn hello_gets_welcome() {
             // A first join receives the initial calendar before the first active tick.
             .pose(PlayerPose { position: h.spawn, yaw: 0., pitch: 0. })
             .calendar(default())
-            .time(voxelith_climate::GameTime::NEW_WORLD)
+            .time(voxelith_climate::CalendarConfig::default().new_world())
             .climate_seed(h.generator().climate_seed())
             // Terrain and weather share a fixed latitude scale.
-            .polar_equator_distance(voxelith_climate::Latitude::POLAR_EQUATOR_DISTANCE)
             .view_radius(1)
             .border(voxelith_core::WorldBorder::DEFAULT_RADIUS)
             .build()]
@@ -75,11 +74,11 @@ fn wrong_protocol_rejected() {
 /// A connected transport without an admitted player must not run the calendar.
 #[test]
 fn clock_advances_only_with_sessions() {
-    use voxelith_climate::GameTime;
+    use voxelith_climate::CalendarConfig;
 
     let mut h = Harness::connected(2);
     let now = |h: &Harness| h.server.world().resource::<WorldClock>().time();
-    assert_eq!(now(&h), GameTime::NEW_WORLD);
+    assert_eq!(now(&h), CalendarConfig::default().new_world());
     h.hello(1, PROTOCOL_VERSION);
     h.pump(2);
     let initial = now(&h);

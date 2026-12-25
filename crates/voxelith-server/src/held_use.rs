@@ -42,14 +42,9 @@ impl PlayerInventory {
             None if def.food.is_some() && state.vitals.can_eat(self.mode) => {
                 UseAction::Eat(stack.item)
             },
-            // A missing tool definition or durability cannot start ignition.
             Some(pos)
-                if def
-                    .tool
-                    .is_some_and(|tool| tool.kind == ToolKind::Firestarter)
-                    && stack
-                        .durability
-                        .is_some_and(|remaining| remaining > 0) =>
+                if stack.usable_tool(&content.items)
+                    == Some(ToolKind::Firestarter) =>
             {
                 UseAction::Ignite { pos, drill: *stack }
             },

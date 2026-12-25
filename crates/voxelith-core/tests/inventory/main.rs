@@ -9,20 +9,29 @@ use voxelith_core::{
     GameMode::{Creative, Survival},
     HeldSlot, Inventory,
     InventoryAction::{self, *},
-    ItemContext, ItemDef, ItemId, ItemStack, Outcome, Reject, RenderLayer,
-    SavedStack,
+    ItemDef, ItemId, ItemStack, RenderLayer, SavedStack,
     SlotRef::{self, *},
     ToolKind,
 };
 
 /// Keep plain inventory fixtures independent of chest setup.
 trait InventoryExt {
-    /// Apply an action with only the player's inventory open.
+    /// Apply a survival action and return what leaves the inventory.
     fn apply(
         &mut self,
         action: &InventoryAction,
-        ctx: &ItemContext<'_>,
-    ) -> Result<Outcome, Reject>;
+        content: &Content,
+    ) -> Result<Vec<ItemStack>, &'static str>;
+
+    /// Apply a legal action that has nothing to do.
+    fn idle(&mut self, action: &InventoryAction, content: &Content);
+
+    /// Pick an item in creative mode.
+    fn pick(
+        &mut self,
+        item: ItemId,
+        content: &Content,
+    ) -> Result<Vec<ItemStack>, &'static str>;
 }
 
 impl InventoryExt for Inventory {
@@ -30,14 +39,36 @@ impl InventoryExt for Inventory {
     fn apply(
         &mut self,
         action: &InventoryAction,
-        ctx: &ItemContext<'_>,
-    ) -> Result<Outcome, Reject> {
+        content: &Content,
+    ) -> Result<Vec<ItemStack>, &'static str> {
         ContainerMenu {
             inventory: self,
             chest: None,
-            ctx,
+            content,
         }
-        .apply(action)
+        .apply(action, Survival)
+    }
+
+    /// Neither the inventory nor the world may notice the action.
+    #[track_caller]
+    fn idle(&mut self, action: &InventoryAction, content: &Content) {
+        let before = self.clone();
+        assert_eq!(self.apply(action, content), Ok(vec![]), "{action:?}");
+        assert_eq!(*self, before, "{action:?}");
+    }
+
+    /// Only this action depends on the mode.
+    fn pick(
+        &mut self,
+        item: ItemId,
+        content: &Content,
+    ) -> Result<Vec<ItemStack>, &'static str> {
+        ContainerMenu {
+            inventory: self,
+            chest: None,
+            content,
+        }
+        .apply(&CreativePick(item), Creative)
     }
 }
 
@@ -51,14 +82,6 @@ impl Pack {
             Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
                 .expect("base content"),
         )
-    }
-
-    /// Use survival unless a test explicitly switches modes.
-    fn context(&self) -> ItemContext<'_> {
-        ItemContext {
-            content: &self.0,
-            mode: Survival,
-        }
     }
 
     /// Use gameplay initialization so fixtures also carry fresh food ages.
@@ -91,7 +114,7 @@ impl Pack {
         slot: SlotRef,
         button: ClickButton,
         shift: bool,
-    ) -> Outcome {
+    ) {
         let action = Click {
             slot,
             button,
@@ -101,7 +124,7 @@ impl Pack {
         let decoded: InventoryAction =
             postcard::from_bytes(&bytes).expect("decode click");
         assert_eq!(action, decoded);
-        inv.apply(&decoded, &self.context()).expect("valid click")
+        assert_eq!(inv.apply(&decoded, &self.0), Ok(vec![]));
     }
 }
 
@@ -124,10 +147,7 @@ fn stack_merge_and_split() {
     inv.backpack.fill(stone(64));
     inv.backpack[1] = stone(62);
     inv.hotbar[0] = None;
-    assert_eq!(
-        inv.insert(pack.stack("stone", 70), &pack.context()),
-        stone(4)
-    );
+    assert_eq!(inv.insert(pack.stack("stone", 70), &pack.0), stone(4));
     assert_eq!((inv.backpack[1], inv.hotbar[0]), (stone(64), stone(64)));
 }
 
@@ -135,7 +155,6 @@ fn stack_merge_and_split() {
 #[test]
 fn click_semantics_match_spec() {
     let pack = Pack::load();
-    let ctx = pack.context();
     let stone = |count| Some(pack.stack("stone", count));
     let stick = Some(pack.stack("stick", 1));
     let mut inv = Inventory::default();
@@ -160,39 +179,27 @@ fn click_semantics_match_spec() {
     pack.click(&mut inv, Craft(0), Left, false);
     pack.click(&mut inv, Backpack(0), Left, false);
     assert_eq!((inv.cursor, inv.backpack[0]), (stick, stone(5)));
-    assert_eq!(
-        pack.click(&mut inv, CraftOutput, Left, false),
-        Outcome::Unchanged
-    );
+    pack.click(&mut inv, CraftOutput, Left, false);
     assert_eq!(inv.cursor, stick);
 
-    assert_eq!(inv.apply(&Select(9), &ctx), Ok(Outcome::Changed));
+    assert_eq!(inv.apply(&Select(9), &pack.0), Ok(vec![]));
     // Resolve the hand captured by the selection before and after Q.
     let hand = HeldSlot::Hotbar(inv.selected);
     assert_eq!(inv.held(hand), stone(2).as_ref());
     let one = Drop { all: false };
     let all = Drop { all: true };
-    assert_eq!(
-        inv.apply(&one, &ctx),
-        Ok(Outcome::Thrown(vec![pack.stack("stone", 1)]))
-    );
+    assert_eq!(inv.apply(&one, &pack.0), Ok(vec![pack.stack("stone", 1)]));
     // Q ignores a dragged stack; an empty cursor must never fall back to the hotbar.
     assert_eq!(inv.cursor, stick);
     assert_eq!(
-        inv.apply(&DropCursor { all: true }, &ctx),
-        Ok(Outcome::Thrown(vec![pack.stack("stick", 1)]))
+        inv.apply(&DropCursor { all: true }, &pack.0),
+        Ok(vec![pack.stack("stick", 1)])
     );
-    assert_eq!(
-        inv.apply(&DropCursor { all: true }, &ctx),
-        Ok(Outcome::Unchanged)
-    );
+    inv.idle(&DropCursor { all: true }, &pack.0);
     assert_eq!(inv.held(hand), stone(1).as_ref());
     pack.click(&mut inv, Backpack(0), Left, true);
-    assert_eq!(
-        inv.apply(&all, &ctx),
-        Ok(Outcome::Thrown(vec![pack.stack("stone", 6)]))
-    );
-    assert_eq!(inv.apply(&one, &ctx), Ok(Outcome::Unchanged));
+    assert_eq!(inv.apply(&all, &pack.0), Ok(vec![pack.stack("stone", 6)]));
+    inv.idle(&one, &pack.0);
     for slot in [Hotbar(10), Backpack(30), Craft(9)] {
         inv.apply(
             &Click {
@@ -200,11 +207,12 @@ fn click_semantics_match_spec() {
                 button: Left,
                 shift: true,
             },
-            &ctx,
+            &pack.0,
         )
         .expect_err("invalid slot");
     }
-    inv.apply(&Select(10), &ctx).expect_err("invalid selection");
+    inv.apply(&Select(10), &pack.0)
+        .expect_err("invalid selection");
     assert_eq!(inv.selected, 9);
 }
 
@@ -246,14 +254,11 @@ fn craft_output_consumes_ingredients_and_tool_durability() {
     inv.craft[0] = Some(axe);
     inv.craft[8] = Some(pack.stack("log-oak", 2));
     let planks = |count| Some(pack.stack("planks", count));
-    assert_eq!(inv.craft_output(&pack.context()), planks(4));
+    assert_eq!(inv.craft_output(&pack.0), planks(4));
     for cursor in [Some(pack.stack("stick", 1)), planks(61)] {
         inv.cursor = cursor;
         let before = inv.clone();
-        assert_eq!(
-            pack.click(&mut inv, CraftOutput, Left, false),
-            Outcome::Unchanged
-        );
+        pack.click(&mut inv, CraftOutput, Left, false);
         assert_eq!(inv, before);
     }
     inv.cursor = None;
@@ -265,7 +270,7 @@ fn craft_output_consumes_ingredients_and_tool_durability() {
     );
     pack.click(&mut inv, CraftOutput, Left, false);
     assert_eq!((inv.cursor, inv.craft[8]), (planks(8), None));
-    assert_eq!(inv.craft_output(&pack.context()), None);
+    assert_eq!(inv.craft_output(&pack.0), None);
 }
 
 /// Each kind of log yields four matching planks while oak keeps its saved code.
@@ -286,7 +291,7 @@ fn each_log_crafts_its_own_planks() {
         ("log-mangrove", "base:planks-mangrove"),
     ] {
         inv.craft[1] = Some(pack.stack(log, 1));
-        let output = inv.craft_output(&pack.context()).expect("sawn planks");
+        let output = inv.craft_output(&pack.0).expect("sawn planks");
         let def = pack.0.items.def(output.item).expect("plank item");
         assert_eq!((def.code.as_str(), output.count), (planks, 4), "{log}");
     }
@@ -302,14 +307,8 @@ fn chest_accepts_mixed_planks() {
     let mut inv = Inventory::builder()
         .craft([oak, birch, oak, birch, None, pine, oak, birch, oak])
         .build();
-    assert_eq!(
-        inv.craft_output(&pack.context()),
-        Some(pack.stack("chest", 1))
-    );
-    assert_eq!(
-        pack.click(&mut inv, CraftOutput, Left, true),
-        Outcome::Changed
-    );
+    assert_eq!(inv.craft_output(&pack.0), Some(pack.stack("chest", 1)));
+    pack.click(&mut inv, CraftOutput, Left, true);
     assert_eq!(inv.hotbar[0], Some(pack.stack("chest", 3)));
     assert_eq!(inv.cursor, None);
     let oak = Some(pack.stack("planks", 2));
@@ -318,16 +317,13 @@ fn chest_accepts_mixed_planks() {
         inv.craft,
         [oak, birch, oak, birch, None, None, oak, birch, oak]
     );
-    assert_eq!(inv.craft_output(&pack.context()), None);
+    assert_eq!(inv.craft_output(&pack.0), None);
 
     // A ring made entirely of new plank species uses the same chest recipe.
     let s = Some(pack.stack("planks-spruce", 1));
     let j = Some(pack.stack("planks-jungle", 1));
     inv.craft = [s, j, s, j, None, j, s, j, s];
-    assert_eq!(
-        pack.click(&mut inv, CraftOutput, Left, false),
-        Outcome::Changed
-    );
+    pack.click(&mut inv, CraftOutput, Left, false);
     assert_eq!(inv.cursor, Some(pack.stack("chest", 1)));
     assert_eq!(inv.craft, [None; 9]);
 }
@@ -342,17 +338,14 @@ fn stick_and_slab_accept_any_planks() {
     for _ in 0..3 {
         let [a, b, c] = planks;
         inv.craft = [None, None, None, None, a, None, None, b, None];
-        assert_eq!(
-            inv.craft_output(&pack.context()),
-            Some(pack.stack("stick", 4))
-        );
+        assert_eq!(inv.craft_output(&pack.0), Some(pack.stack("stick", 4)));
         inv.craft = [None, None, None, None, None, None, a, b, c];
         assert_eq!(
-            inv.craft_output(&pack.context()),
+            inv.craft_output(&pack.0),
             Some(pack.stack("slab-planks", 6))
         );
         inv.craft[7] = Some(pack.stack("log-oak", 1));
-        assert_eq!(inv.craft_output(&pack.context()), None);
+        assert_eq!(inv.craft_output(&pack.0), None);
         planks.rotate_left(1);
     }
 }
@@ -369,19 +362,16 @@ fn shaped_recipe_translates_but_does_not_mirror() {
         inv.craft[origin] = blade;
         inv.craft[origin + 3] = t;
         assert_eq!(
-            inv.craft_output(&pack.context()),
+            inv.craft_output(&pack.0),
             Some(pack.stack("stone-knife", 1))
         );
         inv.craft.swap(origin, origin + 3);
-        assert_eq!(inv.craft_output(&pack.context()), None);
+        assert_eq!(inv.craft_output(&pack.0), None);
     }
     inv.craft = [None, None, t, None, t, None, t, None, None];
-    assert_eq!(inv.craft_output(&pack.context()), None);
+    assert_eq!(inv.craft_output(&pack.0), None);
     inv.craft = [t, None, None, None, t, None, None, None, t];
-    assert_eq!(
-        inv.craft_output(&pack.context()),
-        Some(pack.stack("bow-drill", 1))
-    );
+    assert_eq!(inv.craft_output(&pack.0), Some(pack.stack("bow-drill", 1)));
 }
 
 /// Reject stray cells in both a shaped and an unordered recipe.
@@ -393,11 +383,11 @@ fn recipe_rejects_extra_items() {
     let t = Some(pack.stack("stick", 1));
     inv.craft = [None, head, None, None, t, None, None, None, None];
     assert_eq!(
-        inv.craft_output(&pack.context()),
+        inv.craft_output(&pack.0),
         Some(pack.stack("stone-pickaxe", 1))
     );
     inv.craft[8] = t;
-    assert_eq!(inv.craft_output(&pack.context()), None);
+    assert_eq!(inv.craft_output(&pack.0), None);
     inv.craft = [
         Some(pack.stack("log-pine", 1)),
         Some(pack.stack("stone-axe", 1)),
@@ -409,7 +399,7 @@ fn recipe_rejects_extra_items() {
         None,
         None,
     ];
-    assert_eq!(inv.craft_output(&pack.context()), None);
+    assert_eq!(inv.craft_output(&pack.0), None);
 }
 
 /// Stop on the final tool use and never insert part of a batch.
@@ -427,10 +417,7 @@ fn shift_craft_stops_when_tool_breaks() {
     inv.hotbar.fill(planks(64));
     inv.backpack[0] = planks(61);
     let before = inv.clone();
-    assert_eq!(
-        pack.click(&mut inv, CraftOutput, Left, true),
-        Outcome::Unchanged
-    );
+    pack.click(&mut inv, CraftOutput, Left, true);
     assert_eq!(inv, before);
     inv.hotbar[0] = None;
     pack.click(&mut inv, CraftOutput, Left, true);
@@ -503,11 +490,11 @@ fn drops_table_counts_and_chance() {
     let mut sticks = 0;
     let mut counts = std::collections::BTreeSet::new();
     for _ in 0..1000 {
-        if let Some(stack) = leaf.roll(&mut rng) {
+        if let Some(stack) = leaf.roll(&mut rng, &pack.0) {
             assert_eq!(stack, pack.stack("stick", 1));
             sticks += stack.count;
         }
-        let stack = granite.roll(&mut rng).expect("guaranteed stone");
+        let stack = granite.roll(&mut rng, &pack.0).expect("guaranteed stone");
         assert_eq!(stack, pack.stack("stone", stack.count));
         counts.insert(stack.count);
     }
@@ -519,18 +506,12 @@ fn drops_table_counts_and_chance() {
 #[test]
 fn creative_pick_and_held_stack_costs() {
     let pack = Pack::load();
-    let ctx = pack.context();
-    let creative = ItemContext {
-        mode: Creative,
-        ..ctx
-    };
     let mut inv = Inventory::default();
     let blocks = pack.stack("planks", 64);
-    let pick = CreativePick(blocks.item);
-    inv.apply(&pick, &ctx).expect_err("survival pick");
-    inv.apply(&CreativePick(ItemId(0)), &creative)
-        .expect_err("air");
-    inv.apply(&pick, &creative).expect("creative pick");
+    inv.apply(&CreativePick(blocks.item), &pack.0)
+        .expect_err("survival pick");
+    inv.pick(ItemId(0), &pack.0).expect_err("air");
+    inv.pick(blocks.item, &pack.0).expect("creative pick");
     assert_eq!(inv.cursor, Some(blocks));
     pack.click(&mut inv, Hotbar(0), Left, false);
     // Placement decides whether to charge in the client and server. A hand
@@ -540,7 +521,7 @@ fn creative_pick_and_held_stack_costs() {
     assert_eq!(inv.take_held(hand), Some(pack.stack("planks", 1)));
     assert_eq!(inv.hotbar[0], Some(pack.stack("planks", 63)));
     let mut axe = pack.stack("stone-axe", 1);
-    inv.apply(&CreativePick(axe.item), &creative).expect("tool");
+    inv.pick(axe.item, &pack.0).expect("tool");
     assert_eq!(inv.cursor, Some(axe));
     let bytes = postcard::to_stdvec(&inv).expect("encode inventory");
     assert_eq!(
@@ -561,7 +542,6 @@ fn creative_pick_and_held_stack_costs() {
 #[test]
 fn close_overflow_returns_leftover() {
     let pack = Pack::load();
-    let ctx = pack.context();
     let stone = |count| Some(pack.stack("stone", count));
     let stick = pack.stack("stick", 5);
     let mut inv = Inventory::builder()
@@ -571,22 +551,19 @@ fn close_overflow_returns_leftover() {
         .build();
     inv.craft[8] = Some(stick);
     assert_eq!(
-        inv.apply(&Close, &ctx),
-        Ok(Outcome::Thrown(vec![pack.stack("stone", 7), stick]))
+        inv.apply(&Close, &pack.0),
+        Ok(vec![pack.stack("stone", 7), stick])
     );
     assert_eq!((inv.cursor, inv.craft), (None, [None; 9]));
-    assert_eq!(inv.apply(&Close, &ctx), Ok(Outcome::Unchanged));
+    inv.idle(&Close, &pack.0);
     inv.backpack[0] = stone(61);
     inv.cursor = stone(5);
-    assert_eq!(
-        inv.apply(&Close, &ctx),
-        Ok(Outcome::Thrown(vec![pack.stack("stone", 2)]))
-    );
+    assert_eq!(inv.apply(&Close, &pack.0), Ok(vec![pack.stack("stone", 2)]));
     assert_eq!(inv.backpack[0], stone(64));
     // The hotbar takes what the backpack cannot.
     inv.hotbar[3] = None;
     inv.cursor = stone(5);
-    assert_eq!(inv.apply(&Close, &ctx), Ok(Outcome::Changed));
+    assert_eq!(inv.apply(&Close, &pack.0), Ok(vec![]));
     assert_eq!(inv.hotbar[3], stone(5));
 }
 
@@ -604,14 +581,13 @@ fn spoil_rate_piecewise() {
 #[test]
 fn spoil_merge_weighted_average() {
     let pack = Pack::load();
-    let ctx = pack.context();
     let mut inv = Inventory::default();
     let mut berries = pack.stack("blueberry", 3);
     berries.age(600., &pack.0);
     inv.hotbar[0] = Some(berries);
     let fresh = pack.stack("blueberry", 1);
     assert_eq!(fresh.spoil, Some(0));
-    assert_eq!(inv.insert(fresh, &ctx), None);
+    assert_eq!(inv.insert(fresh, &pack.0), None);
     let merged = inv.hotbar[0].expect("merged berries");
     assert_eq!((merged.count, merged.spoil), (4, Some(450)));
     assert_eq!(
@@ -697,7 +673,7 @@ fn food_items_and_bush_blocks_load() {
         unreachable!()
     };
     let stack = drop
-        .roll(&mut fastrand::Rng::with_seed(0))
+        .roll(&mut fastrand::Rng::with_seed(0), &pack.0)
         .expect("guaranteed bolete");
     assert_eq!(stack, pack.stack("bolete", 1));
     assert_eq!(stack.spoil, Some(0));
@@ -707,14 +683,9 @@ fn food_items_and_bush_blocks_load() {
     saved.spoil = None;
     let pickup = saved.resolve(&pack.0).expect("registered food");
     assert_eq!(pickup, stack);
-    assert_eq!(inv.insert(pickup, &pack.context()), None);
+    assert_eq!(inv.insert(pickup, &pack.0), None);
     assert_eq!(inv.hotbar[0], Some(stack));
-    let ctx = ItemContext {
-        content: &pack.0,
-        mode: Creative,
-    };
-    inv.apply(&CreativePick(stack.item), &ctx)
-        .expect("creative pick");
+    inv.pick(stack.item, &pack.0).expect("creative pick");
     assert_eq!(inv.cursor.expect("picked food").spoil, Some(0));
 }
 

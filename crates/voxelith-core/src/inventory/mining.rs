@@ -1,6 +1,8 @@
 //! Shared block timing and independent drop-table rolls.
 use super::{GameMode, HeldSlot, Inventory, ItemStack};
-use crate::{BlockDef, DropEntry, ItemDef, ItemId, ItemRegistry, ToolDef};
+use crate::{
+    BlockDef, Content, DropEntry, ItemDef, ItemId, ItemRegistry, ToolDef,
+};
 
 /// Bind a mining attempt to one hotbar cell even when it is empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,16 +65,16 @@ impl BlockDef {
 
 impl DropEntry {
     /// Test this entry once and sample its inclusive count only on success.
-    pub fn roll(&self, rng: &mut fastrand::Rng) -> Option<ItemStack> {
+    pub fn roll(
+        &self,
+        rng: &mut fastrand::Rng,
+        content: &Content,
+    ) -> Option<ItemStack> {
+        if rng.f32() >= self.chance {
+            return None;
+        }
         // Food starts aging on the ground, before any pickup occurs.
-        (rng.f32() < self.chance).then(|| {
-            ItemStack::builder()
-                .item(self.item)
-                .count(rng.u16(self.count.clone()))
-                .durability(self.durability)
-                .spoil(self.perishable.then_some(0))
-                .build()
-        })
+        ItemStack::fresh(self.item, rng.u16(self.count.clone()), content)
     }
 }
 

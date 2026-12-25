@@ -46,15 +46,18 @@ impl FoodDef {
 
 impl ItemStack {
     /// Add temperature-adjusted minutes and replace expired food without changing the count.
+    ///
+    /// Returns false for anything that no longer changes.
     #[expect(
         clippy::cast_sign_loss,
         reason = "float-to-u32 casts saturate negative time at zero"
     )]
-    pub fn age(&mut self, minutes: f32, content: &Content) {
+    pub fn age(&mut self, minutes: f32, content: &Content) -> bool {
         let Some(food) = content.items.def(self.item).and_then(|def| def.food)
         else {
-            return;
+            return false;
         };
+        let before = *self;
         // Round once per update. Both the cast and addition saturate on long offline gaps.
         let elapsed = self
             .spoil
@@ -68,5 +71,6 @@ impl ItemStack {
         } else {
             self.spoil = Some(elapsed);
         }
+        *self != before
     }
 }

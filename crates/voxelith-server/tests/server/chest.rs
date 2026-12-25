@@ -22,7 +22,7 @@ impl Harness {
     /// Stamp a chest within reach and return its position.
     fn chest_at(&mut self, offset: i32) -> BlockPos {
         let pos = BlockPos(Self::target(self.spawn).0 + IVec3::Z * offset);
-        let block = self.content.blocks.id("base:chest").expect("chest");
+        let block = self.id("base:chest");
         self.stamp(pos, block);
         pos
     }
@@ -51,7 +51,7 @@ impl Harness {
 
     /// Build a stack of stone, which neither spoils nor wears.
     fn stone(&self, count: u16) -> Option<ItemStack> {
-        let item = self.content.items.id("base:stone").expect("stone");
+        let item = self.item("base:stone");
         ItemStack::fresh(item, count, &self.content)
     }
 }
@@ -283,7 +283,7 @@ fn racing_drip_keeps_both_stacks() {
         h.request(client, 1, None, InventoryAction::OpenChest(pos));
     }
     h.pump(2);
-    let item = h.content.items.id("base:stick").expect("stick");
+    let item = h.item("base:stick");
     let sticks = ItemStack::fresh(item, 5, &h.content);
     let stone = h.stone(9);
     h.player(0).inventory.hotbar[0] = sticks;

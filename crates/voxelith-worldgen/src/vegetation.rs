@@ -1,12 +1,12 @@
 //! Seed flower patches once, then decorate vacant surfaces in world space.
 use glam::IVec2;
-use voxelith_core::{BlockAttachments, BlockId};
+use voxelith_core::BlockAttachments;
 
 use crate::{
     Vegetation, WorldSeed,
     aquatic::AquaticPatch,
     climate::CellClimate,
-    column::{ColumnPass, Surface, SurfaceSite},
+    column::{ColumnCells, ColumnPass, Surface, SurfaceSite},
     config::{Community, Flower, Plant, Weight},
     seed::{NoisePatch, PositionSeed},
 };
@@ -55,7 +55,6 @@ impl Vegetation {
                     })
                     .collect();
                 Community::builder()
-                    .name(community.name)
                     .ground(community.ground)
                     .climate(community.climate)
                     .cover(community.cover)
@@ -145,8 +144,8 @@ impl Community<FlowerPatch> {
         );
         // Preserve the grassland sum and subtraction order, even for zero weights.
         weights.clear();
-        weights.extend(self.plants.iter().filter_map(|plant| {
-            let weight = plant.weight.at(fertility);
+        weights.extend(self.plants.iter().filter_map(|(plant, weight)| {
+            let weight = weight.at(fertility);
             (weight > 0.).then_some((plant, weight))
         }));
         WorldSeed::weighted_pick(unit, weights.iter().copied())
@@ -169,10 +168,10 @@ impl Plant {
         &self,
         attachments: &BlockAttachments,
         site: &SurfaceSite<'_>,
-        cells: &mut Vec<BlockId>,
+        cells: &mut ColumnCells,
         draw: &PositionSeed,
     ) {
-        let ground = *cells.get(site.ground).expect("in-world terrain");
+        let ground = cells.at(site.ground);
         if let Some(top) = self.upper {
             // Validate both halves before reserving the top so an unsupported
             // root cannot leave an orphan above the original surface.
@@ -187,7 +186,7 @@ impl Plant {
                 && attachments.is_attached(
                     short,
                     ground.into(),
-                    cells.get(site.above(2)).copied(),
+                    Some(cells.at(site.above(2))),
                 )
             {
                 site.place_above(cells, 1, short);
@@ -196,9 +195,9 @@ impl Plant {
         }
         let mut below = ground;
         for h in 1..=usize::from(self.height(draw)) {
-            let above = cells.get(site.above(h + 1)).copied();
+            let above = cells.at(site.above(h + 1));
             // Stop at the first blocked or unsupported level, even below the minimum.
-            if !attachments.is_attached(self.block, below.into(), above)
+            if !attachments.is_attached(self.block, below.into(), Some(above))
                 || !site.place_above(cells, h, self.block)
             {
                 break;
@@ -213,7 +212,7 @@ impl ColumnPass<'_> {
     pub(crate) fn vegetate(
         &self,
         surfaces: &[Surface],
-        cells: &mut Vec<BlockId>,
+        cells: &mut ColumnCells,
     ) {
         let rules = self.world.rules();
         let plants = &rules.vegetation;
@@ -228,17 +227,14 @@ impl ColumnPass<'_> {
             let Some(site) = site.filter(|site| site.vacant(cells)) else {
                 continue;
             };
-            // Ground beyond the world's wall can lie above the whole buffer.
-            let Some(ground) = cells.get(site.ground) else {
-                continue;
-            };
+            let ground = cells.at(site.ground);
             let p = self.position(i);
-            let draw = rules.seed.at(p.x.into(), surface.y.into(), p.y.into());
+            let draw = rules.seed.at(p, surface.y);
             // Rejected gates reuse this draw. A missed cover roll leaves bare
             // ground rather than retrying a broader community.
             let gate = draw.unit(WorldSeed::COMMUNITY_DRAW);
             if let Some(community) = plants.communities.iter().find(|c| {
-                c.ground.contains(ground)
+                c.ground.contains(&ground)
                     && c.climate.contains_faded(surface, gate)
             }) && let Some(plant) =
                 community.choose_plant(p, surface, &draw, &mut weights)
@@ -254,33 +250,16 @@ mod tests {
     use std::{cell::OnceCell, path::Path};
 
     use super::*;
-    use crate::{Generator, WorldGenConfig};
+    use crate::{Generator, WorldGenConfig, tests::Bundled};
     use voxelith_core::{
-        BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, Content, LocalIndex,
+        BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, Content, LocalIndex,
         WORLD_HEIGHT, WorldBorder,
     };
 
-    /// Resolve the configuration against the same IDs used to inspect generated cells.
-    struct Bundled {
-        registry: BlockRegistry,
-        config: WorldGenConfig,
-    }
-
     impl Bundled {
-        /// Load the bundled pack and its validated vegetation rules together.
-        fn load() -> Self {
-            let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-            let registry = Content::load(root).unwrap().blocks;
-            let config = WorldGenConfig::load(root, &registry).unwrap();
-            Self { registry, config }
-        }
-
-        /// Keep the original calibration and palette tests on the last, general rule.
+        /// The calibration and palette tests all use the last, most general rule.
         fn grassland(&mut self) -> &mut Community {
-            let fallback =
-                self.config.vegetation.communities.last_mut().unwrap();
-            assert_eq!(fallback.name, "grassland");
-            fallback
+            self.config.vegetation.communities.last_mut().unwrap()
         }
 
         /// Isolate the fern and grass draws from flowers and bare-ground rolls.
@@ -291,15 +270,6 @@ mod tests {
             plants.cover.rain = vec![(0., 1.)].try_into().unwrap();
             plants.cover.forest_penalty = 0.;
             bundled
-        }
-
-        /// Isolate each world's seeded fields while retaining the pack for assertions.
-        fn world(&self, seed: i64) -> Generator {
-            Generator::new(
-                seed,
-                WorldBorder::DEFAULT_RADIUS,
-                self.config.clone(),
-            )
         }
     }
 
@@ -352,8 +322,10 @@ mod tests {
 
         /// Use identical climate values at every site so only world-space draws vary.
         fn decorate(&self, cells: &mut Vec<BlockId>) {
+            let mut dense = ColumnCells::from(std::mem::take(cells));
             ColumnPass::new(&self.world, IVec2::new(-3, 1))
-                .vegetate(&[self.surface; COLUMN_CELLS], cells);
+                .vegetate(&[self.surface; COLUMN_CELLS], &mut dense);
+            *cells = dense.blocks().to_vec();
         }
     }
 
@@ -569,7 +541,7 @@ mod tests {
         meadow.plants = meadow
             .plants
             .iter()
-            .filter(|plant| plant.block == short)
+            .filter(|(plant, _)| plant.block == short)
             .cloned()
             .collect();
         let ferns = meadow.understory.as_mut().unwrap();
@@ -591,8 +563,7 @@ mod tests {
                 .build();
             for x in -256..256 {
                 let p = IVec2::new(x, -x);
-                let draw =
-                    rules.seed.at(x.into(), surface.y.into(), (-x).into());
+                let draw = rules.seed.at(IVec2::new(x, -x), surface.y);
                 // The bundled fern weights are 3:1, independent of forest density.
                 let expected = if draw.unit(WorldSeed::FERN_DRAW) >= share {
                     short
@@ -619,7 +590,7 @@ mod tests {
         let [short, tall] = ["base:grass-short", "base:grass-tall"]
             .map(|code| bundled.registry.id(code).unwrap());
         // Leave zero weights between and after the two active entries.
-        for plant in &mut bundled.grassland().plants {
+        for (plant, weight) in &mut bundled.grassland().plants {
             let points = if plant.block == short {
                 vec![(0., 4.), (1., 0.)]
             } else if plant.block == tall {
@@ -627,7 +598,7 @@ mod tests {
             } else {
                 vec![(0., 0.)]
             };
-            plant.weight = Weight::Fertility(points.try_into().unwrap());
+            *weight = Weight::Fertility(points.try_into().unwrap());
         }
         let world = bundled.world(7);
         let rules = world.rules();
@@ -648,7 +619,7 @@ mod tests {
                 .build();
             for x in -256..256 {
                 let p = IVec2::new(x, 0);
-                let draw = rules.seed.at(x.into(), surface.y.into(), 0);
+                let draw = rules.seed.at(IVec2::X * x, surface.y);
                 let expected =
                     if draw.unit(WorldSeed::VEGETATION_PICK) < 1. - fertility {
                         short
@@ -665,8 +636,8 @@ mod tests {
             }
         }
         // Reusing a populated scratch buffer must not resurrect an old choice.
-        for plant in &mut bundled.grassland().plants {
-            plant.weight = Weight::Constant(0.);
+        for (_, weight) in &mut bundled.grassland().plants {
+            *weight = Weight::Constant(0.);
         }
         let empty = bundled.world(7);
         let surface = Surface::builder()
@@ -676,7 +647,7 @@ mod tests {
             .forest(0.)
             .build();
         let meadow = empty.rules().vegetation.communities.last().unwrap();
-        let draw = empty.rules().seed.at(0, surface.y.into(), 0);
+        let draw = empty.rules().seed.at(IVec2::ZERO, surface.y);
         assert!(
             meadow
                 .choose_plant(IVec2::ZERO, &surface, &draw, &mut grass)
@@ -870,12 +841,9 @@ mod tests {
         let bundled = Bundled::load();
         let blocks = &bundled.config.vegetation.attachments;
         let rules = bundled.config.vegetation.communities.last().unwrap();
-        let draw = WorldSeed(7).at(0, 0, 0);
-        let grass = rules
-            .plants
-            .iter()
-            .find(|plant| plant.upper.is_some())
-            .unwrap();
+        let draw = WorldSeed(7).at(IVec2::ZERO, 0);
+        let mut grasses = rules.plants.iter().map(|(plant, _)| plant);
+        let grass = grasses.find(|plant| plant.upper.is_some()).unwrap();
         let flower = &rules
             .flowers
             .iter()
@@ -889,23 +857,23 @@ mod tests {
             .forest(0.)
             .build();
         let site = SurfaceSite::new(&surface, COLUMN_CELLS - 1).unwrap();
-        let mut cells =
-            vec![BlockId::AIR; WORLD_HEIGHT as usize * COLUMN_CELLS];
-        cells[site.ground] = rules.ground[0];
+        let last = WORLD_HEIGHT as usize * COLUMN_CELLS - 1;
+        let mut cells = ColumnCells::from(Vec::new());
+        cells.put(site.ground, rules.ground[0]);
         grass.place(blocks, &site, &mut cells, &draw);
-        assert_eq!(cells[site.ground + COLUMN_CELLS], grass.block);
-        assert_eq!(cells.last().copied(), grass.upper);
+        assert_eq!(cells.at(site.above(1)), grass.block);
+        assert_eq!(Some(cells.at(last)), grass.upper);
 
         // Move the support up once. An impossible top must never grow a sky chunk.
         surface.y += 1;
         let site = SurfaceSite::new(&surface, COLUMN_CELLS - 1).unwrap();
-        cells[site.ground] = rules.ground[0];
-        *cells.last_mut().unwrap() = BlockId::AIR;
+        cells.put(site.ground, rules.ground[0]);
+        cells.put(last, BlockId::AIR);
         flower.place(blocks, &site, &mut cells, &draw);
-        assert_eq!(cells.last(), Some(&BlockId::AIR));
+        assert_eq!(cells.at(last), BlockId::AIR);
         grass.place(blocks, &site, &mut cells, &draw);
-        assert_eq!(cells.last().copied(), grass.fallback);
-        assert_eq!(cells.len(), WORLD_HEIGHT as usize * COLUMN_CELLS);
+        assert_eq!(Some(cells.at(last)), grass.fallback);
+        assert_eq!(cells.blocks().len(), last + 1);
     }
 
     /// Place pairs across a layer seam and preserve both earlier decorations and overhangs.
@@ -926,8 +894,8 @@ mod tests {
             .forest(0.5)
             .build();
         let site = SurfaceSite::new(&surface, 0).unwrap();
-        let start = site.ground;
-        let draw = WorldSeed(7).at(0, y.into(), 0);
+        let [below, above] = [1, 2].map(|height| site.above(height));
+        let draw = WorldSeed(7).at(IVec2::ZERO, y);
         // Exercise pairs from every community, including the new wetland species.
         let plants = bundled
             .config
@@ -940,24 +908,23 @@ mod tests {
             let Some(upper) = registry.def(plant.block).unwrap().upper else {
                 continue;
             };
-            let mut cells = vec![BlockId::AIR; voxelith_core::CELL_COUNT];
-            cells[start] = ground;
-            plant.place(blocks, &site, &mut cells, &draw);
-            assert_eq!(cells[start + COLUMN_CELLS], plant.block);
-            assert_eq!(cells[start + 2 * COLUMN_CELLS], upper);
-            cells[start + COLUMN_CELLS] = BlockId::AIR;
-            cells[start + 2 * COLUMN_CELLS] = obstacle;
+            let mut cells = ColumnCells::from(Vec::new());
+            cells.put(site.ground, ground);
             plant.place(blocks, &site, &mut cells, &draw);
             assert_eq!(
-                cells[start + COLUMN_CELLS],
-                plant.fallback.unwrap_or(BlockId::AIR)
+                [below, above].map(|c| cells.at(c)),
+                [plant.block, upper]
             );
-            assert_eq!(cells[start + 2 * COLUMN_CELLS], obstacle);
+            cells.put(below, BlockId::AIR);
+            cells.put(above, obstacle);
+            plant.place(blocks, &site, &mut cells, &draw);
+            let short = plant.fallback.unwrap_or(BlockId::AIR);
+            assert_eq!([below, above].map(|c| cells.at(c)), [short, obstacle]);
             replaced |= plant.fallback.is_some();
             skipped |= plant.fallback.is_none();
-            cells[start + COLUMN_CELLS] = obstacle;
+            cells.put(below, obstacle);
             pass.vegetate(&[surface], &mut cells);
-            assert_eq!(cells[start + COLUMN_CELLS], obstacle);
+            assert_eq!(cells.at(below), obstacle);
         }
         assert!(
             replaced && skipped,

@@ -15,8 +15,8 @@ use crate::{
 #[derive(SystemParam)]
 pub(crate) struct HandActions<'w, 's> {
     player: Res<'w, ClientInventory>,
-    mining: Option<Res<'w, MiningProgress>>,
-    using: Option<Res<'w, UseProgress>>,
+    mining: Res<'w, MiningProgress>,
+    using: Res<'w, UseProgress>,
     placed: MessageReader<'w, 's, PlaceBlock>,
     interacted: MessageReader<'w, 's, Interact>,
     holds: MessageReader<'w, 's, HoldUse>,
@@ -96,15 +96,12 @@ impl HandActions<'_, '_> {
             }
         });
         // Mining repeats only on the main hand and stops as soon as the target is lost.
-        if let Some(mine) = &self.mining
-            && mine.previous.is_some()
-        {
+        if self.mining.previous.is_some() {
             Side::Right.select(hands.each_mut()).swing =
-                (mine.elapsed / Swing::STROKE).fract();
+                (self.mining.elapsed / Swing::STROKE).fract();
         }
         // Only the wrist performing the bite should override its swing pose.
-        if let Some(UseProgress::Running(press, elapsed)) =
-            self.using.as_deref()
+        if let UseProgress::Running(press, elapsed) = *self.using
             && matches!(press.action, UseAction::Eat(_))
         {
             Side::from(press.slot).select(hands.each_mut()).eating =
@@ -121,7 +118,8 @@ mod tests {
         mining::MiningInput,
     };
     use super::*;
-    use crate::ClientContent;
+    use crate::{ClientContent, tests::Harness};
+    use bevy::ecs::system::SystemState;
     use voxelith_core::{
         BlockId, BlockPos, HeldSlot::Hotbar, Inventory, ItemId, ItemStack,
     };
@@ -227,8 +225,6 @@ mod tests {
     /// Each strike is one stroke of the right arm, while a choice needs none.
     #[test]
     fn strikes_swing_the_right_hand() {
-        use crate::tests::Harness;
-        use bevy::ecs::system::SystemState;
         let mut session = Harness::click_scene();
         let world = session.0.world_mut();
         let mut state = SystemState::<HandActions<'_, '_>>::new(world);
@@ -251,8 +247,7 @@ mod tests {
     /// Route one-shot actions and a sustained bite to the left wrist and its own HUD ring.
     #[test]
     fn offhand_actions_move_only_the_left_hand() {
-        use crate::tests::Harness;
-        use bevy::ecs::system::{RunSystemOnce, SystemState};
+        use bevy::ecs::system::RunSystemOnce;
         use voxelith_core::HeldSlot::Offhand;
         let mut session = Harness::click_scene();
         let world = session.0.world_mut();

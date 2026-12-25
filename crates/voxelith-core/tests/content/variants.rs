@@ -1,0 +1,173 @@
+//! Templates that describe a whole series of blocks.
+use serde_json::json;
+use voxelith_core::Content;
+
+use super::Fixtures;
+
+/// Expand nested strings before resolving block items, tags and explicit drops.
+#[test]
+fn variants_expand_every_string() {
+    let dir = Fixtures::pack();
+    let textures = dir.path().join("test/textures");
+    std::fs::create_dir(&textures).unwrap();
+    for name in ["wool_red.png", "wool_sky.png"] {
+        std::fs::write(textures.join(name), []).unwrap();
+    }
+    // Two drops distinguish the explicit table from the default self drop.
+    Fixtures::write(
+        &dir,
+        "blocks/wool",
+        r#"{"variants":["red","sky"],"code":"wool-{variant}","solid":true,
+            "textures":{"all":"wool_{variant}"},"tags":["{variant}-{variant}"],
+            "drops":[{"item":"wool-{variant}","count":[2,2],"chance":1}]}"#,
+    );
+
+    let content = Content::load(dir.path()).unwrap();
+    assert_eq!(
+        content.blocks.codes(),
+        ["core:air", "test:wool-red", "test:wool-sky"]
+    );
+    assert_eq!(content.items.codes(), ["test:wool-red", "test:wool-sky"]);
+    for (code, texture, tag) in [
+        ("test:wool-red", "wool_red.png", "red-red"),
+        ("test:wool-sky", "wool_sky.png", "sky-sky"),
+    ] {
+        let id = content.blocks.id(code).unwrap();
+        let block = content.blocks.def(id).unwrap();
+        let item = content.items.id(code).unwrap();
+        let def = content.items.def(item).unwrap();
+        assert_eq!(def.block, Some(id));
+        assert_eq!(&*def.tags, &[content.items.tag(tag).unwrap()]);
+        assert_eq!(block.drops.len(), 1);
+        assert_eq!(block.drops[0].item, item);
+        assert_eq!(block.drops[0].count, 2..=2);
+        assert!(
+            block
+                .textures
+                .iter()
+                .all(|face| face.path().ends_with(texture))
+        );
+    }
+}
+
+/// Reject invalid templates at the original file and the exact offending field.
+#[test]
+fn variant_errors_name_their_field() {
+    let dir = Fixtures::crafting();
+    let template = "wool-{variant}";
+    // Wrong types are rejected by Serde, names and placeholders by the loader.
+    for (variants, code, expected) in [
+        (json!([]), template, "variants"),
+        (json!(null), template, "variants"),
+        (json!(["red", "red"]), template, "variants[1]"),
+        (json!(["Red"]), template, "variants[0]"),
+        (json!([""]), template, "variants[0]"),
+        (json!(["red", 1]), template, "variants[1]"),
+        (json!(["red"]), "wool", "code"),
+    ] {
+        let block = json!({
+            "variants": variants, "code": code, "solid": true,
+            "textures": {"all": "rock"}
+        });
+        Fixtures::write(&dir, "blocks/wool", &block);
+        Fixtures::rejected(&dir, "blocks/wool", expected, &[]);
+    }
+}
+
+/// Never register a literal placeholder as an ordinary block ID.
+#[test]
+fn variant_placeholder_requires_names() {
+    let dir = Fixtures::crafting();
+    Fixtures::write(
+        &dir,
+        "blocks/wool",
+        r#"{"code":"wool-{variant}","solid":true,"textures":{"all":"rock"}}"#,
+    );
+    Fixtures::rejected(&dir, "blocks/wool", "code", &[]);
+}
+
+/// Duplicate keys must fail before a map can silently discard the first value.
+#[test]
+fn variant_templates_reject_duplicate_fields() {
+    let dir = Fixtures::crafting();
+    for (key, fields) in [
+        ("solid", r#""solid":false,"textures":{"all":"rock"}"#),
+        (
+            "variants",
+            r#""variants":["blue"],"textures":{"all":"rock"}"#,
+        ),
+        ("all", r#""textures":{"all":"missing","all":"rock"}"#),
+    ] {
+        // Raw text keeps duplicate keys intact until the public loader reads them.
+        let block = format!(
+            r#"{{"variants":["red"],"code":"wool-{{variant}}","solid":true,
+            {fields}}}"#
+        );
+        Fixtures::write(&dir, "blocks/wool", block);
+        let error = Content::load(dir.path()).unwrap_err().to_string();
+        let reason = format!("duplicate field `{key}` at line 2");
+        assert!(
+            error.contains("blocks/wool.json") && error.contains(&reason),
+            "{error}"
+        );
+    }
+}
+
+/// A broken template must point to the malformed value or trailing input.
+#[test]
+fn variant_json_errors_keep_source_positions() {
+    let dir = Fixtures::crafting();
+    for (tail, expected) in [
+        (r#""textures":{"all":"rock"}} !"#, "."),
+        (r#""textures":{"all":}}"#, "textures.all"),
+    ] {
+        let block = format!(
+            r#"{{"variants":["red"],"code":"wool-{{variant}}","solid":true,
+{tail}"#
+        );
+        Fixtures::write(&dir, "blocks/wool", block);
+        Fixtures::rejected(
+            &dir,
+            "blocks/wool",
+            expected,
+            &["at line 2 column"],
+        );
+    }
+}
+
+/// Identify the second expansion when only its texture is missing.
+#[test]
+fn variant_error_names_the_variant() {
+    let dir = Fixtures::crafting();
+    let red = dir.path().join("test/textures/wool_red.png");
+    std::fs::write(red, []).unwrap();
+    Fixtures::write(
+        &dir,
+        "blocks/wool",
+        r#"{"variants":["red","sky"],"code":"wool-{variant}","solid":true,
+            "textures":{"all":"wool_{variant}"}}"#,
+    );
+    let error = Content::load(dir.path()).unwrap_err().to_string();
+    let place = "blocks/wool.json#sky at textures.all: ";
+    assert!(error.contains(place), "{error}");
+}
+
+/// Let the shared item registry reject a collision with a plain block.
+#[test]
+fn variant_code_collision_is_rejected() {
+    let dir = Fixtures::crafting();
+    Fixtures::write(
+        &dir,
+        "blocks/plain",
+        r#"{"code":"wool-red","solid":true,"textures":{"all":"rock"}}"#,
+    );
+    Fixtures::write(
+        &dir,
+        "blocks/wool",
+        r#"{"variants":["red"],"code":"wool-{variant}","solid":true,
+            "textures":{"all":"rock"}}"#,
+    );
+    let error = Content::load(dir.path()).unwrap_err().to_string();
+    let words = ["blocks/wool.json#red at code: ", "test:wool-red"];
+    assert!(words.iter().all(|word| error.contains(word)), "{error}");
+}

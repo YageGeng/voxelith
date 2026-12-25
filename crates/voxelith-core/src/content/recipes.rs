@@ -1,6 +1,6 @@
 //! Validate and normalize recipe data before any gameplay code sees it.
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::{
     Deserialize, Deserializer,
@@ -8,7 +8,8 @@ use serde::{
 };
 
 use super::{
-    ContentError, ItemDef, ItemId, ItemRegistry, PackLoader, TagId, ToolKind,
+    ContentError, ItemDef, ItemId, ItemRegistry, TagId, ToolKind,
+    pack::{PackFile, PackLoader},
 };
 use crate::ItemStack;
 
@@ -119,11 +120,10 @@ struct RecipeFile {
     temporary: bool,
 }
 
-/// Borrow the originating pack and path for every nested reference.
+/// Resolve every nested reference of one file against the items.
 struct RecipeLoader<'a> {
-    file: &'a Path,
+    file: &'a PackFile<'a>,
     items: &'a ItemRegistry,
-    namespace: &'a str,
 }
 
 impl RecipeBook {
@@ -170,13 +170,8 @@ impl RecipeBook {
     ) -> Result<Self, ContentError> {
         let mut recipes: Vec<(Recipe, PathBuf)> = Vec::new();
         for pack in packs {
-            for file in pack.json_files("recipes", true)? {
-                let loader = RecipeLoader {
-                    file: &file,
-                    items,
-                    namespace: &pack.id,
-                };
-                let recipe = loader.load()?;
+            for file in pack.json_files("recipes")? {
+                let recipe = RecipeLoader { file: &file, items }.load()?;
                 if let Some((_, source)) = recipes.iter().find(|(other, _)| {
                     recipe.shape.overlaps(&other.shape, items)
                 }) {
@@ -184,8 +179,7 @@ impl RecipeBook {
                         RecipeShape::Shaped { .. } => "shape",
                         RecipeShape::Shapeless(_) => "ingredients",
                     };
-                    return Err(ContentError::invalid(
-                        &file,
+                    return Err(file.invalid(
                         key,
                         format!(
                             "ambiguous recipe, also matches {}",
@@ -193,7 +187,7 @@ impl RecipeBook {
                         ),
                     ));
                 }
-                recipes.push((recipe, file));
+                recipes.push((recipe, file.path));
             }
         }
         Ok(Self(
@@ -205,13 +199,10 @@ impl RecipeBook {
 impl RecipeLoader<'_> {
     /// Resolve the output and require exactly one input representation.
     fn load(&self) -> Result<Recipe, ContentError> {
-        let raw: RecipeFile = PackLoader::read_json(self.file)?;
-        let item = self.items.resolve(
-            self.file,
-            "output.item",
-            self.namespace,
-            &raw.output.item,
-        )?;
+        let raw: RecipeFile = self.file.read()?;
+        let item =
+            self.file
+                .item("output.item", &raw.output.item, self.items)?;
         let count = raw.output.count;
         if count == 0
             || self
@@ -219,8 +210,7 @@ impl RecipeLoader<'_> {
                 .def(item)
                 .is_some_and(|def| count > def.max_stack)
         {
-            return Err(ContentError::invalid(
-                self.file,
+            return Err(self.file.invalid(
                 "output.count",
                 "output must fit one nonempty stack",
             ));
@@ -229,11 +219,9 @@ impl RecipeLoader<'_> {
             (Some(rows), Some(keys), None) => self.shaped(rows, keys)?,
             (None, None, Some(inputs)) => {
                 if !(1..=9).contains(&inputs.len()) {
-                    return Err(ContentError::invalid(
-                        self.file,
-                        "ingredients",
-                        "expected 1..=9 ingredients",
-                    ));
+                    return Err(self
+                        .file
+                        .invalid("ingredients", "expected 1..=9 ingredients"));
                 }
                 let cells = inputs
                     .into_iter()
@@ -245,8 +233,7 @@ impl RecipeLoader<'_> {
                 RecipeShape::Shapeless(cells)
             },
             _ => {
-                return Err(ContentError::invalid(
-                    self.file,
+                return Err(self.file.invalid(
                     "shape/keys/ingredients",
                     "expected shape and keys or ingredients",
                 ));
@@ -267,13 +254,12 @@ impl RecipeLoader<'_> {
     ) -> Result<Ingredient, ContentError> {
         match input {
             IngredientFile::Item(name) => self
-                .items
-                .resolve(self.file, path, self.namespace, &name)
+                .file
+                .item(path, &name, self.items)
                 .map(Ingredient::Item),
             IngredientFile::Tag(name) => {
                 self.items.tag(&name).map(Ingredient::Tag).ok_or_else(|| {
-                    ContentError::invalid(
-                        self.file,
+                    self.file.invalid(
                         format!("{path}.tag"),
                         format!("unknown tag {name}"),
                     )
@@ -290,17 +276,12 @@ impl RecipeLoader<'_> {
         keys: BTreeMap<char, IngredientFile>,
     ) -> Result<RecipeShape, ContentError> {
         if !(1..=3).contains(&rows.len()) {
-            return Err(ContentError::invalid(
-                self.file,
-                "shape",
-                "expected 1..=3 rows",
-            ));
+            return Err(self.file.invalid("shape", "expected 1..=3 rows"));
         }
         let mut symbols = BTreeMap::new();
         for (key, input) in keys {
             if key == ' ' || !rows.iter().any(|row| row.contains(key)) {
-                return Err(ContentError::invalid(
-                    self.file,
+                return Err(self.file.invalid(
                     format!("keys.{key}"),
                     "reserved or unused shape key",
                 ));
@@ -312,8 +293,7 @@ impl RecipeLoader<'_> {
         let width = rows.first().expect("nonempty shape").chars().count();
         for (y, (row, line)) in rows.iter().zip(&mut grid).enumerate() {
             if !(1..=3).contains(&width) || row.chars().count() != width {
-                return Err(ContentError::invalid(
-                    self.file,
+                return Err(self.file.invalid(
                     format!("shape[{y}]"),
                     "expected equal widths in 1..=3",
                 ));
@@ -323,8 +303,7 @@ impl RecipeLoader<'_> {
                     continue;
                 }
                 let input = symbols.get(&key).ok_or_else(|| {
-                    ContentError::invalid(
-                        self.file,
+                    self.file.invalid(
                         format!("shape[{y}][{x}]"),
                         format!("unknown key {key}"),
                     )
@@ -337,11 +316,7 @@ impl RecipeLoader<'_> {
             }
         }
         if bottom == 0 {
-            return Err(ContentError::invalid(
-                self.file,
-                "shape",
-                "empty recipe",
-            ));
+            return Err(self.file.invalid("shape", "empty recipe"));
         }
         let cells: Vec<_> = grid
             .into_iter()
@@ -371,11 +346,12 @@ impl Ingredient {
     /// Only tool predicates charge wear and therefore require a usable tool.
     fn accepts(self, stack: ItemStack, items: &ItemRegistry) -> bool {
         stack.count > 0
-            && (!matches!(self, Self::Tool(_))
-                || stack.durability.is_some_and(|uses| uses > 0))
-            && items
-                .def(stack.item)
-                .is_some_and(|def| self.matches(stack.item, def))
+            && match self {
+                Self::Tool(kind) => stack.usable_tool(items) == Some(kind),
+                _ => items
+                    .def(stack.item)
+                    .is_some_and(|def| self.matches(stack.item, def)),
+            }
     }
 
     /// Distinct tags can intersect each other or a tool kind through a common item.

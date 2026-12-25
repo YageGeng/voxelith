@@ -239,16 +239,14 @@ impl Reef<NoisePatch> {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, path::Path};
+    use std::collections::BTreeSet;
 
     use super::*;
-    use crate::{Generator, WorldGenConfig};
-    use voxelith_core::{BlockRegistry, Content, WorldBorder};
+    use crate::tests::Bundled;
 
     /// The floor of the bundled sea, tried at any depth, warmth and distance.
     struct Floor {
-        registry: BlockRegistry,
-        config: WorldGenConfig,
+        pack: Bundled,
         bed: SeaBed<NoisePatch>,
     }
 
@@ -261,20 +259,14 @@ mod tests {
 
         /// Load the bundled pack with one change to its floor of the sea.
         fn with(change: impl FnOnce(&mut SeaBed)) -> Self {
-            let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-            let registry = Content::load(root).unwrap().blocks;
-            let mut config = WorldGenConfig::load(root, &registry).unwrap();
-            change(&mut config.seabed);
+            let mut pack = Bundled::load();
+            // Without any land, its worlds are all sea.
+            pack.config.land_cover = 0.;
+            change(&mut pack.config.seabed);
             Self {
-                bed: config.seabed.clone().seeded(WorldSeed(7)),
-                registry,
-                config,
+                bed: pack.config.seabed.clone().seeded(WorldSeed(7)),
+                pack,
             }
-        }
-
-        /// Look up a block of the bundled pack.
-        fn id(&self, code: &str) -> BlockId {
-            self.registry.id(&format!("base:{code}")).unwrap()
         }
 
         /// Shape one place of an even floor below so many cells of water.
@@ -326,9 +318,9 @@ mod tests {
     #[test]
     fn rocks_rise_from_the_shelf() {
         let floor = Floor::with(|_| {});
-        let height = floor.config.seabed.rocks.as_ref().unwrap().height;
+        let height = floor.pack.config.seabed.rocks.as_ref().unwrap().height;
         let covers = [("gravel", 2), ("andesite", 4)]
-            .map(|(code, layers)| Some((floor.id(code), layers)));
+            .map(|(code, layers)| Some((floor.pack.id(code), layers)));
         let mut highest = 0;
         for p in Floor::places() {
             let [shelf, shore, edge, land] = [0.8, 0.3, 0.201, 0.2]
@@ -352,11 +344,7 @@ mod tests {
     fn rocks_lift_the_ground() {
         let rocky = Floor::with(|_| {});
         let bare = Floor::with(|bed| (bed.rocks, bed.reef) = (None, None));
-        let worlds = [&rocky, &bare].map(|floor| {
-            let mut config = floor.config.clone();
-            config.land_cover = 0.;
-            Generator::new(7, WorldBorder::DEFAULT_RADIUS, config)
-        });
+        let worlds = [&rocky, &bare].map(|floor| floor.pack.world(7));
         let mut highest = 0;
         for i in 0..64 * 64 {
             let p = IVec2::new(i % 64, i / 64) * 3;
@@ -378,9 +366,9 @@ mod tests {
     #[test]
     fn reefs_stop_below_the_surface() {
         let floor = Floor::with(|_| {});
-        let reef = floor.config.seabed.reef.as_ref().unwrap();
+        let reef = floor.pack.config.seabed.reef.as_ref().unwrap();
         let (height, crest) = (i32::from(reef.height), i32::from(reef.crest));
-        let sand = floor.id("sand-coral");
+        let sand = floor.pack.id("sand-coral");
         for depth in 0..=20 {
             let places: Vec<_> =
                 floor.everywhere(Floor::REEFS, depth).collect();
@@ -431,7 +419,7 @@ mod tests {
     #[test]
     fn grooves_cut_through_reefs() {
         let floor = Floor::with(|_| {});
-        let sand = floor.id("sand-coral");
+        let sand = floor.pack.id("sand-coral");
         let share = floor.share(Floor::REEFS, 10, |id| id == sand);
         // The ring around the patches alone makes less than half of that.
         assert!((0.13..0.20).contains(&share), "{share}");
@@ -455,8 +443,8 @@ mod tests {
     #[test]
     fn reefs_crowd_along_the_shelf() {
         let floor = Floor::with(|_| {});
-        let cover = floor.config.seabed.reef.as_ref().unwrap().patch.cover;
-        let sand = floor.id("sand-coral");
+        let cover = floor.pack.config.seabed.reef.as_ref().unwrap().patch.cover;
+        let sand = floor.pack.id("sand-coral");
         let share =
             |offshore| floor.share([26., offshore], 10, |id| id != sand);
         // The grooves take their part of the patches.
@@ -483,7 +471,7 @@ mod tests {
     #[test]
     fn rocks_and_reefs_meet_flat() {
         let floor = Floor::with(|_| {});
-        let stone = [floor.id("andesite"), floor.id("gravel")];
+        let stone = [floor.pack.id("andesite"), floor.pack.id("gravel")];
         let highest = |temperature| {
             let mut kinds = BTreeSet::new();
             let mut highest = 0;
@@ -521,7 +509,7 @@ mod tests {
     fn reefs_change_their_colour() {
         let floor = Floor::with(|_| {});
         let share = |code| {
-            let rock = floor.id(code);
+            let rock = floor.pack.id(code);
             floor.share(Floor::REEFS, 10, |id| id == rock)
         };
         for code in ["reef-rock-gray", "reef-rock-rose", "reef-rock-olive"] {

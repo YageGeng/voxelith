@@ -175,11 +175,11 @@ impl Interaction<'_, '_> {
 mod tests {
     use super::super::{Interaction, MiningProgress};
     use super::*;
-    use crate::{ClientContent, ClientInventory, input::Input};
-    use bevy::{math::DVec3, prelude::*};
+    use crate::{ClientContent, ClientInventory, input::Input, tests::Harness};
+    use bevy::{ecs::system::SystemState, math::DVec3, prelude::*};
     use voxelith_core::{
-        BlockId, FireState, GameMode, HeldSlot::Hotbar, Inventory, ItemStack,
-        Vitals,
+        BlockId, Face, FireState, GameMode, HeldSlot::Hotbar, Inventory,
+        ItemStack, Vitals,
     };
     use voxelith_protocol::{FirePit, Hold, HoldUse, InventoryRequest};
 
@@ -205,8 +205,6 @@ mod tests {
         ) -> Vec<ClickEffect> {
             use crate::vitals::LocalVitals;
             use ClickEffect::*;
-            use bevy::ecs::system::SystemState;
-            use voxelith_core::Face;
             let world = self.0.world_mut();
             let mut state = SystemState::<(
                 Interaction<'_, '_>,
@@ -516,7 +514,6 @@ mod tests {
     #[test]
     fn offhand_prediction_matches_the_server() {
         use crate::{ClientChunks, tests::Harness};
-        use bevy::ecs::system::SystemState;
         use voxelith_core::{Face, HeldSlot::Offhand};
         use voxelith_server::{ChunkMap, PlayerInventory, WorldSave};
         let dir = tempfile::tempdir().unwrap();
@@ -635,9 +632,6 @@ mod tests {
     /// Route a single press once, then cancel food on slot changes and releases.
     #[test]
     fn right_click_priority() {
-        use crate::tests::Harness;
-        use bevy::ecs::system::SystemState;
-        use voxelith_core::Face;
         let mut session = Harness::click_scene();
         let world = session.0.world_mut();
         let mut state =
@@ -755,7 +749,6 @@ mod tests {
     /// Tie the request to the slot charged even if the player immediately switches away.
     #[test]
     fn placement_uses_predicted_slot() {
-        use crate::tests::Harness;
         use bevy::ecs::system::RunSystemOnce;
         use voxelith_core::{ChunkPos, Face};
         let mut session = Harness::new();

@@ -1,7 +1,7 @@
 use super::harness::TestWorld;
 use std::{collections::HashSet, fs};
-use voxelith_core::{Content, GameMode};
-use voxelith_server::{Catalog, WorldRules, WorldSave};
+use voxelith_core::GameMode;
+use voxelith_server::{Catalog, WorldRules};
 
 /// Unsafe names and collisions must produce distinct, portable direct children.
 #[test]
@@ -41,8 +41,7 @@ fn catalog_lists_sorts_and_marks_unreadable() {
     let root = TestWorld::new();
     let catalog = Catalog::new(root.0.world_dir.clone());
     let fixture = TestWorld::new();
-    let registry = Content::load(&fixture.0.content_root).unwrap().blocks;
-    WorldSave::open_or_create(&fixture.0, &registry).unwrap();
+    fixture.files().unwrap();
     let mut meta = fixture.metadata();
     for time in [3, 1, 2] {
         let name =
@@ -92,8 +91,7 @@ fn catalog_rename_and_delete() {
     let catalog = Catalog::new(saves.clone());
     let mut config = root.0.clone();
     config.world_dir = catalog.new_folder("first");
-    let registry = Content::load(&config.content_root).unwrap().blocks;
-    WorldSave::open_or_create(&config, &registry).unwrap();
+    TestWorld::create(&config).unwrap();
     let dir = &config.world_dir;
     let read = || {
         serde_json::from_slice::<serde_json::Value>(

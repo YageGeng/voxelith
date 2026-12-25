@@ -764,8 +764,7 @@ mod tests {
                 session.0.update();
                 let world = session.0.world();
                 let h = size.as_vec2().y / scale;
-                let half_bar =
-                    (10. * (Slot::SIZE + Slot::GAP) - Slot::GAP) / 2.;
+                let half_bar = Slot::span(10) / 2.;
                 let offhand = Hud::OFFHAND_LEFT - half_bar;
                 let focal = h * 0.5 / 35_f32.to_radians().tan();
                 for layer in layers {

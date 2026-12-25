@@ -119,7 +119,7 @@ impl FromWorld for SaveQueue {
     /// Bind all queued writes and reconnects to the same validated world.
     fn from_world(world: &mut World) -> Self {
         Self::builder()
-            // The clock starts at the instant already persisted by open_or_create.
+            // The clock starts at the instant already persisted with the world.
             .saved_time(world.resource::<WorldClock>().time())
             .save(world.resource::<WorldSave>().clone())
             .rules(world.resource::<WorldRules>().clone())
@@ -407,10 +407,9 @@ impl SaveQueue {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path};
-    use voxelith_core::BlockRegistry;
+    use std::fs;
 
-    use crate::{DropSpawn, ItemBody, save::OpenWorld};
+    use crate::{DropSpawn, ItemBody, tests::Harness};
     use bevy::ecs::system::RunSystemOnce;
     use voxelith_core::{BlockId, ItemStack, SavedItem};
 
@@ -428,65 +427,7 @@ mod tests {
         }
     }
 
-    /// Own an isolated queue and its private save directory for each writer test.
-    struct Harness {
-        app: App,
-        dir: PathBuf,
-    }
-
     impl Harness {
-        /// Load the queue from the same initial instant as the paused clock.
-        fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir()
-                .join(format!("voxelith-{name}-{}", std::process::id()));
-            fs::create_dir(&dir).expect("private test world");
-
-            let registry = Arc::new(
-                // Use the same validated block codes as the save writer.
-                Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
-                    .unwrap(),
-            );
-            // Use production pack validation for the saved generator.
-            let config = crate::ServerConfig::builder()
-                .world_dir(dir.clone())
-                .content_root(BlockRegistry::BUNDLED_CONTENT.into())
-                .creation(Some(
-                    WorldRules::builder().name(name.into()).border(32).build(),
-                ))
-                .build();
-            // Build the clock and writer from the same rules as the real server.
-            let (save, rules, time) =
-                OpenWorld::load(&config, &registry.blocks)
-                    .unwrap()
-                    .commit()
-                    .unwrap();
-            let mut app = App::new();
-            app.add_plugins(MinimalPlugins)
-                .insert_resource(
-                    WorldClock::builder()
-                        .calendar(rules.calendar)
-                        .time(time)
-                        .build(),
-                )
-                // Shutdown uses live weather to reconcile previously unloaded drops.
-                .insert_resource(
-                    Environment::new(
-                        Arc::clone(&save.generator),
-                        &registry,
-                        rules.calendar,
-                        time,
-                    ).unwrap(),
-                )
-                .insert_resource(rules)
-                .insert_resource(save)
-                // Flush reconciles suspended fires as well as ground items.
-                .insert_resource(Fires::try_from(registry.as_ref()).unwrap())
-                .insert_resource(Registry(registry))
-                .init_resource::<SaveQueue>()
-                .init_resource::<ChunkMap>();
-            Self { app, dir }
-        }
-
         /// Start a real write and leave its acknowledgement under the test's control.
         fn capture_edit(&mut self) -> ChunkPos {
             let world = self.app.world_mut();
@@ -512,13 +453,6 @@ mod tests {
                 .load_chunk(pos, &queue.registry)
                 .unwrap()
                 .unwrap()
-        }
-    }
-
-    impl Drop for Harness {
-        /// Remove only the directory created by this test.
-        fn drop(&mut self) {
-            fs::remove_dir_all(&self.dir).expect("clean test world");
         }
     }
 
@@ -580,7 +514,6 @@ mod tests {
             .resource_mut::<ChunkMap>()
             .0
             .insert(pos, Chunk::uniform(BlockId::AIR));
-        world.init_resource::<Messages<DropSpawn>>();
         world.write_message(
             DropSpawn::builder()
                 .pos(pos.origin().0.as_dvec3())
@@ -631,11 +564,8 @@ mod tests {
                 .age(10.)
                 .build(),
         );
-        world
-            .resource::<WorldSave>()
-            .save_chunk(saved, &chunk, &registry)
-            .unwrap();
-        world.init_resource::<Messages<DropSpawn>>();
+        h.write_chunk(saved, &chunk);
+        let world = h.app.world_mut();
         for pos in [saved, fresh] {
             world.write_message(
                 DropSpawn::builder()
@@ -713,7 +643,7 @@ mod tests {
         let mut h = Harness::new("time");
         let world = h.app.world_mut();
         let calendar = world.resource::<WorldClock>().calendar();
-        let time = GameTime::NEW_WORLD.advanced(120., &calendar);
+        let time = calendar.new_world().advanced(120., &calendar);
         world.insert_resource(
             WorldClock::builder().calendar(calendar).time(time).build(),
         );
@@ -740,14 +670,14 @@ mod tests {
         fs::create_dir(&blocked).expect("block metadata replacement");
         let world = h.app.world_mut();
         let calendar = world.resource::<WorldClock>().calendar();
-        let time = GameTime::NEW_WORLD.advanced(120., &calendar);
+        let time = calendar.new_world().advanced(120., &calendar);
         world.insert_resource(
             WorldClock::builder().calendar(calendar).time(time).build(),
         );
         assert!(world.run_system_once(SaveQueue::flush).unwrap().is_err());
         assert_eq!(
             world.resource::<SaveQueue>().saved_time,
-            GameTime::NEW_WORLD
+            calendar.new_world()
         );
         fs::remove_dir(blocked).expect("restore writes");
         world.run_system_once(SaveQueue::autosave).unwrap();

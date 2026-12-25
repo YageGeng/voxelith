@@ -144,11 +144,7 @@ impl<'a> ChunkMesher<'a> {
         for (&local, &id) in self.input.inner.into_iter().flatten() {
             let (x, y, z) = local.xyz();
             let pos = BlockPos(IVec3::new(x.into(), y.into(), z.into()));
-            // The light volume has one padding cell on each side of every axis.
-            let index = (usize::from(y) + 1) * Volume::PLANE
-                + (usize::from(z) + 1) * Volume::SIDE
-                + usize::from(x)
-                + 1;
+            let index = Volume::index(pos.0.to_array());
             let (Some(block), Some(outer)) =
                 (self.input.block(id), self.block_at(index))
             else {

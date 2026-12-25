@@ -4,7 +4,6 @@ use bevy::{
     ecs::system::SystemParam, platform::collections::HashSet, prelude::*,
 };
 use bevy_replicon::prelude::*;
-use voxelith_climate::Latitude;
 use voxelith_protocol::{
     Hello, PROTOCOL_VERSION, PlayerName, PlayerPose, Rejected,
     ReplicatedVitals, Welcome,
@@ -14,8 +13,8 @@ use crate::{
     PlayerInventory, PlayerSave, PlayerVitals, ServerConfig, WorldClock,
     WorldRules, WorldSave,
     environment::Environment,
-    items::Spoilage,
     save::{ModeOverride, SaveQueue, SavedPlayer},
+    spoilage::Spoilage,
     streaming::Interest,
     world::Registry,
 };
@@ -133,28 +132,29 @@ impl Session {
             // Send the initial inventory privately, keeping the replicated pose public.
             let mode = saved.game_mode.unwrap_or(admission.rules.game_mode);
             let pose = saved.pose;
-            // Defer the initial private state until all same-tick inputs have run.
-            let mut inventory = PlayerInventory::builder()
-                .inventory(saved.inventory.resolve(&admission.registry.0))
-                .mode(mode)
-                .build();
-            // Resolve saved item codes before aging and flush only the final inventory.
-            let time = admission.clock.time();
-            Spoilage::new(&admission.environment, time, &admission.registry.0)
-                .inventory(
-                    &mut inventory,
-                    pose.position,
-                    time.whole_hours().saturating_sub(saved.last_spoil_hour),
-                );
+            // Resolve saved item codes before aging the food for the time away.
+            let mut inventory = saved.inventory.resolve(&admission.registry.0);
+            if let Some(decay) = Spoilage::since(
+                saved.last_spoil_hour,
+                admission.clock.time(),
+                &admission.environment,
+                &admission.registry.0,
+            ) {
+                decay.age(pose.position, inventory.slots_mut().flatten());
+            }
             let player = commands
                 .spawn((
                     Replicated,
                     PlayerName(hello.player_name.clone()),
                     pose,
-                    inventory,
+                    // Defer the initial private state until all same-tick inputs have run.
+                    PlayerInventory::builder()
+                        .inventory(inventory)
+                        .mode(mode)
+                        .build(),
                     // Replicate meters immediately, without publishing the fall peak.
                     PlayerVitals::from(saved.vitals),
-                    ReplicatedVitals(saved.vitals),
+                    ReplicatedVitals::from(saved.vitals),
                 ))
                 .id();
             if saved.game_mode.is_some() {
@@ -183,8 +183,6 @@ impl Session {
                     .calendar(admission.rules.calendar)
                     .time(admission.clock.time())
                     .climate_seed(admission.save.climate_seed())
-                    // Terrain and weather share a fixed latitude scale.
-                    .polar_equator_distance(Latitude::POLAR_EQUATOR_DISTANCE)
                     .view_radius(view_radius)
                     .border(admission.rules.border)
                     .build(),

@@ -6,7 +6,7 @@ use voxelith_core::{
     LocalIndex,
 };
 use voxelith_protocol::{BlockChanged, Correction, MiningTarget, PlayerPose};
-use voxelith_server::{ChunkMap, WorldSave};
+use voxelith_server::ChunkMap;
 
 use super::harness::{Harness, TestWorld};
 
@@ -35,42 +35,13 @@ impl Harness {
         middle
     }
 
-    /// Look up a block of the pack under test.
-    pub(super) fn id(&self, code: &str) -> BlockId {
-        self.content.blocks.id(code).expect(code)
-    }
-
-    /// Name a cell by the codes of its block and of the thing inside.
-    pub(super) fn holding(
-        &self,
-        block: &str,
-        inner: Option<&str>,
-    ) -> CellState {
-        CellState {
-            block: self.id(block),
-            inner: inner.map(|code| self.id(code)),
-        }
-    }
-
-    /// Read the authoritative cell.
-    pub(super) fn at(&self, pos: BlockPos) -> CellState {
-        let chunks = self.server.world().resource::<ChunkMap>();
-        chunks.cell(pos).expect("resident cell")
-    }
-
-    /// Edit a cell with all consequences and let the clients hear of it.
-    fn set(&mut self, pos: BlockPos, cell: CellState) {
-        assert!(ChunkMap::set_block(self.server.world_mut(), pos, cell));
-        self.pump(2);
-    }
-
     /// Place a block by hand and return the cell that results.
     fn put(&mut self, pos: BlockPos, code: &str) -> CellState {
         let block = self.id(code);
         let slot = self.equip(0, block);
         self.place(0, pos, slot);
         self.pump(2);
-        self.at(pos)
+        self.cell(pos)
     }
 
     /// Break a block at once and return the cell that remains.
@@ -80,7 +51,7 @@ impl Harness {
         self.pump(3);
         self.send(0, MiningTarget(None));
         self.pump(1);
-        self.at(pos)
+        self.cell(pos)
     }
 }
 
@@ -143,12 +114,12 @@ fn occupied_water_accepts_only_replacements() {
     h.set(top, h.holding("base:water-fresh", Some("base:reed-lower")));
     let tip = BlockPos(top.0 + IVec3::Y);
     h.set(tip, h.id("base:reed-upper").into());
-    assert_eq!(h.at(tip), h.id("base:reed-upper").into());
+    assert_eq!(h.cell(tip), h.id("base:reed-upper").into());
     assert_eq!(
         h.put(top, "base:slab-planks"),
         h.holding("base:water-fresh", Some("base:slab-planks"))
     );
-    assert_eq!(h.at(tip), BlockId::AIR.into());
+    assert_eq!(h.cell(tip), BlockId::AIR.into());
 }
 
 /// A slab in the water in which a player stands would trap that player.
@@ -185,7 +156,7 @@ fn breaking_in_water_leaves_the_water() {
         );
     }
     h.set(top, h.holding("base:water-fresh", Some("base:chest")));
-    let granite = h.content.items.id("base:granite").expect("granite item");
+    let granite = h.item("base:granite");
     let stack = ItemStack::fresh(granite, 7, &h.content).expect("stones");
     let mut slots = ChestSlots::default();
     slots.0[4] = Some(stack);
@@ -213,19 +184,19 @@ fn support_loss_empties_the_water() {
     let stem = h.holding("base:water-fresh", Some("base:milfoil"));
     for pos in [bed, top] {
         h.set(pos, stem);
-        assert_eq!(h.at(pos), stem);
+        assert_eq!(h.cell(pos), stem);
     }
     // The upper link goes alone, and the lower one takes the upper with it.
     assert_eq!(h.dig(top), water);
-    assert_eq!(h.at(bed), stem);
+    assert_eq!(h.cell(bed), stem);
     h.set(top, stem);
     assert_eq!(h.dig(bed), water);
-    assert_eq!(h.at(top), water);
+    assert_eq!(h.cell(top), water);
     h.set(bed, stem);
     h.set(top, stem);
     // Water closes the gap in the floor and carries nothing.
     assert_eq!(h.dig(floor), water);
-    assert_eq!((h.at(bed), h.at(top)), (water, water));
+    assert_eq!((h.cell(bed), h.cell(top)), (water, water));
 
     h.basin("base:water-fresh");
     h.set(
@@ -234,7 +205,7 @@ fn support_loss_empties_the_water() {
     );
     let before = h.drops().len();
     h.dig(floor);
-    assert_eq!(h.at(bed), water);
+    assert_eq!(h.cell(bed), water);
     assert_eq!(h.drops().len(), before + 1, "the stones drop");
 }
 
@@ -262,7 +233,7 @@ fn corals_fall_with_their_pedestal() {
         let before = h.drops().len();
         // Water closes the gap, and both storeys come down as items.
         assert_eq!(h.dig(floor), water);
-        assert_eq!((h.at(bed), h.at(top)), (water, water));
+        assert_eq!((h.cell(bed), h.cell(top)), (water, water));
         let mut fallen = h.spilled().split_off(before);
         fallen.sort_unstable();
         assert_eq!(
@@ -353,7 +324,7 @@ fn ice_surrounds_what_stands_in_the_lake() {
         Some(&ponds),
         Some(GameMode::Creative),
     );
-    let mut h = Harness::at_lake(world);
+    let mut h = Harness::enter(world, 1);
     let at = |x, y| TestWorld::SHORE.block(LocalIndex::new(x, y, 0));
     let inner = [
         None,
@@ -375,29 +346,25 @@ fn ice_surrounds_what_stands_in_the_lake() {
             "base:lake-ice"
         };
         assert_eq!(
-            h.at(at(x, 1)),
+            h.cell(at(x, 1)),
             h.holding(medium, code),
             "{code:?} in winter"
         );
     }
-    assert_eq!(h.at(at(2, 2)), h.id("base:reed-upper").into());
+    assert_eq!(h.cell(at(2, 2)), h.id("base:reed-upper").into());
     // Mining the ice frees the stones, which stay where they are.
     assert_eq!(h.dig(at(3, 1)), h.holding("base:water-fresh", inner[2]));
 
-    h.server
-        .world()
-        .resource::<WorldSave>()
-        .save_chunk(TestWorld::SHORE, h.shore(), &h.content)
-        .expect("save frozen shore");
+    h.save.write_chunk(TestWorld::SHORE, h.shore(), &h.content);
     let h = h.reopen_at(TestWorld::SUMMER + year);
     for (x, code) in (1..).zip(inner) {
         assert_eq!(
-            h.at(at(x, 1)),
+            h.cell(at(x, 1)),
             h.holding("base:water-fresh", code),
             "{code:?} after the thaw"
         );
     }
-    assert_eq!(h.at(at(2, 2)), h.id("base:reed-upper").into());
+    assert_eq!(h.cell(at(2, 2)), h.id("base:reed-upper").into());
 }
 
 /// A body rests on a slab below the surface, like on any other slab.

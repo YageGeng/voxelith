@@ -129,7 +129,7 @@ impl Generator {
 
     /// Derive a stable weather seed without sending the terrain seed to clients.
     pub fn climate_seed(&self) -> u64 {
-        self.rules.seed.hash(0, 0, 0, WorldSeed::CLIMATE)
+        self.rules.seed.at(IVec2::ZERO, 0).hash(WorldSeed::CLIMATE)
     }
 
     /// Sample all annual fields with a single region cache lookup per column.
@@ -238,35 +238,131 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        column::Surface,
+        trees::{IRect, TreeRoot},
+    };
     use std::path::Path;
-    use voxelith_core::{BlockRegistry, Content, LocalIndex, WORLD_HEIGHT};
+    use voxelith_core::{
+        BlockRegistry, Content, LocalIndex, WORLD_HEIGHT, WorldBorder,
+    };
 
-    // Only in-crate tests may mutate validated pack rules for synthetic terrain.
-    struct Terrain(WorldGenConfig);
+    /// The bundled blocks beside the terrain rules that refer to them.
+    pub(crate) struct Bundled {
+        pub registry: BlockRegistry,
+        pub config: WorldGenConfig,
+    }
 
-    impl Terrain {
-        /// Resolve the bundled materials before isolating individual rules.
-        fn load() -> Self {
+    impl Bundled {
+        /// Resolve the pack as the server does. Only tests may change its validated rules.
+        pub(crate) fn load() -> Self {
             let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-            // Match the block IDs assigned by the game loader.
             let registry = Content::load(root).unwrap().blocks;
-            Self(WorldGenConfig::load(root, &registry).unwrap())
+            let config = WorldGenConfig::load(root, &registry).unwrap();
+            Self { registry, config }
         }
 
+        /// Look up a block of the base pack by its short name.
+        pub(crate) fn id(&self, name: &str) -> BlockId {
+            self.registry.id(&format!("base:{name}")).expect(name)
+        }
+
+        /// Seed a world without walls in reach, with its own caches.
+        pub(crate) fn world(&self, seed: i64) -> Generator {
+            Generator::new(
+                seed,
+                WorldBorder::DEFAULT_RADIUS,
+                self.config.clone(),
+            )
+        }
+    }
+
+    /// Flat ground of one climate around the origin, instead of a landscape.
+    pub(crate) struct Grove {
+        pub pack: Bundled,
+        pub surface: Surface,
+        /// The only place with a forest, if the rest has none.
+        pub lone_root: Option<IVec2>,
+    }
+
+    impl Grove {
+        const BORDER: i32 = CHUNK_SIZE - 1;
+
+        /// Control surface climate independently of the world seed and the ocean mask.
+        pub(crate) fn load() -> Self {
+            Self {
+                pack: Bundled::load(),
+                lone_root: None,
+                surface: Surface::builder()
+                    .y(voxelith_core::SEA_LEVEL + 6)
+                    .temperature(6.0)
+                    .rainfall(0.8)
+                    .forest(1.0)
+                    .build(),
+            }
+        }
+
+        /// Leave only a trunk of three logs, for tests that add their own leaves.
+        pub(crate) fn shrink(tree: &mut TreeSpecies) {
+            let growth = &mut tree.growth;
+            growth.height = (3, 3);
+            growth.lean = 0.;
+            growth.flare = 0;
+            growth.tip = 0.;
+            growth.spire = 0;
+            growth.stilts = None;
+            growth.limbs.from = 1.;
+            growth.limbs.length = [0.; 3];
+            growth.pads.radius = (0.5, 0.5);
+        }
+
+        /// Preload four flat columns sharing the origin, with a clipped outer rim.
+        pub(crate) fn world(&self, seed: i64) -> Generator {
+            let world =
+                Generator::new(seed, Self::BORDER, self.pack.config.clone());
+            for z in -1..=0 {
+                for x in -1..=0 {
+                    let column = IVec2::new(x, z);
+                    world.cached_column(column, || {
+                        let mut surfaces = vec![self.surface; COLUMN_CELLS];
+                        if let Some(root) = self.lone_root {
+                            let local = root - column * CHUNK_SIZE;
+                            if local.min_element() >= 0
+                                && local.max_element() < CHUNK_SIZE
+                            {
+                                surfaces[LocalIndex::column_index(
+                                    local.x.cast_unsigned() as u8,
+                                    local.y.cast_unsigned() as u8,
+                                )]
+                                .forest = 1.0;
+                            }
+                        }
+                        ColumnTerrain::new(surfaces, Vec::new())
+                    });
+                }
+            }
+            world
+        }
+
+        /// Request one joint reference area spanning both sides of each seam.
+        pub(crate) fn roots(&self, world: &Generator) -> Vec<TreeRoot> {
+            ColumnPass::new(world, IVec2::ZERO).roots_near(IRect {
+                min: IVec2::splat(-Self::BORDER),
+                max: IVec2::splat(Self::BORDER - 1),
+            })
+        }
+    }
+
+    impl Bundled {
         /// Keep the lake profile fixed while independently varying the ocean mask.
-        fn lake(&self, cover: f32) -> Generator {
-            let mut config = self.0.clone();
-            config.landforms.retain(|f| f.code == "lakeland");
+        fn lake(&mut self, cover: f32) -> Generator {
+            self.config.landforms.retain(|f| f.code == "lakeland");
             // Keep the lakebed below the ice regardless of the sampled noise channel.
-            for lake in &mut config.landforms {
+            for lake in &mut self.config.landforms {
                 lake.thresholds.fill(1.);
             }
-            config.land_cover = cover;
-            Generator::new(
-                42,
-                voxelith_core::WorldBorder::DEFAULT_RADIUS,
-                config,
-            )
+            self.config.land_cover = cover;
+            self.world(42)
         }
     }
 
@@ -285,12 +381,14 @@ mod tests {
     /// Force both extremes of the ocean map and check every submerged surface.
     #[test]
     fn salt_vs_fresh() {
-        let terrain = Terrain::load();
-        let layers = &terrain.0.layers;
-        for (cover, water) in
-            [(0.0, layers.salt_water), (1.0, layers.fresh_water)]
-        {
-            let world = terrain.lake(cover);
+        let mut pack = Bundled::load();
+        let BlockLayers {
+            salt_water,
+            fresh_water,
+            ..
+        } = pack.config.layers;
+        for (cover, water) in [(0.0, salt_water), (1.0, fresh_water)] {
+            let world = pack.lake(cover);
             let col = Column(world.generate_column(IVec2::ZERO));
             let mut count = 0;
             for x in 0..32 {
@@ -309,14 +407,18 @@ mod tests {
     /// Polar lakes freeze exactly one layer while neighbouring salt water stays liquid.
     #[test]
     fn cold_fresh_water_freezes() {
-        let terrain = Terrain::load();
-        let layers = &terrain.0.layers;
+        let mut pack = Bundled::load();
+        let BlockLayers {
+            salt_water,
+            fresh_water,
+            ice,
+            ..
+        } = pack.config.layers;
         let pole = IVec2::new(0, (-30_000_i32).div_euclid(32));
-        for (cover, top, below) in [
-            (1.0, layers.ice, layers.fresh_water),
-            (0.0, layers.salt_water, layers.salt_water),
-        ] {
-            let world = terrain.lake(cover);
+        for (cover, top, below) in
+            [(1.0, ice, fresh_water), (0.0, salt_water, salt_water)]
+        {
+            let world = pack.lake(cover);
             let col = Column(world.generate_column(pole));
             let y = voxelith_core::SEA_LEVEL - 1;
             let mut checked = 0;
@@ -335,7 +437,8 @@ mod tests {
     /// A sub-lattice overhang must survive height caching, even over a flooded gap.
     #[test]
     fn density_preserves_undercuts_and_ocean_shift() {
-        let mut config = Terrain::load().0;
+        let mut pack = Bundled::load();
+        let config = &mut pack.config;
         // Isolate the density gap from trunks growing on the upper ledge.
         config.trees.species.clear();
         // The air above the ledge measures density before ground cover is added.
@@ -362,12 +465,8 @@ mod tests {
             (1.0, 0, config.layers.fresh_water),
             (0.0, 62, config.layers.salt_water),
         ] {
-            config.land_cover = cover;
-            let world = Generator::new(
-                42,
-                voxelith_core::WorldBorder::DEFAULT_RADIUS,
-                config.clone(),
-            );
+            pack.config.land_cover = cover;
+            let world = pack.world(42);
             let col = Column(world.generate_column(IVec2::ZERO));
             for x in 0..32 {
                 let top = 162 - shift;
@@ -390,21 +489,16 @@ mod tests {
     /// Isolate the shipped plains curve from coastal sinking and neighbouring hills.
     #[test]
     fn inland_flatlands_stay_close_to_sea_level() {
-        let mut config = Terrain::load().0;
-        config.land_cover = 1.0;
-        config.landforms.retain(|f| f.code == "flatlands");
-        assert_eq!(config.landforms.len(), 1);
+        let mut pack = Bundled::load();
+        pack.config.land_cover = 1.0;
+        pack.config.landforms.retain(|f| f.code == "flatlands");
+        assert_eq!(pack.config.landforms.len(), 1);
         for seed in 1..=4 {
-            let world = Generator::new(
-                seed,
-                voxelith_core::WorldBorder::DEFAULT_RADIUS,
-                config.clone(),
-            );
+            let world = pack.world(seed);
             for i in 0..16 {
-                let [x, z] = [0, 1].map(|axis| {
-                    ((WorldSeed(seed).hash(i, 0, 0, axis) % 128) as i32 - 64)
-                        * 32
-                });
+                let draw = WorldSeed(seed).at(IVec2::X * i, 0);
+                let [x, z] = [0, 1]
+                    .map(|axis| ((draw.hash(axis) % 128) as i32 - 64) * 32);
                 for dz in 0..32 {
                     for dx in 0..32 {
                         let height = world.surface_height(x + dx, z + dz);

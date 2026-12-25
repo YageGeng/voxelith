@@ -15,7 +15,10 @@ pub(crate) use aquatic::{Aquatic, Depth};
 pub(crate) use beds::{Bed, BedPatch, Reef, Rocks, SeaBed};
 pub(crate) use landforms::{ClimateRange, Landform};
 pub(crate) use layers::{BlockLayers, LayerBlock, LayerGate, Shells};
-use serde::de::DeserializeOwned;
+use serde::{
+    Deserialize, Deserializer,
+    de::{DeserializeOwned, Error},
+};
 pub(crate) use strata::{GenDirection, RockGroup, RockStrata, Stratum};
 use thiserror::Error;
 // A species now controls its entire form, including roots and hanging blocks.
@@ -200,12 +203,17 @@ impl ConfigFile<'_> {
             .map_err(|reason| self.invalid(format!("{path}.{reason}")))
     }
 
-    /// Refuse a zero in a field that counts blocks.
-    fn positive(&self, path: &str, value: u8) -> Result<u8, WorldGenError> {
-        if value == 0 {
-            return Err(self.invalid(format!("{path} must be positive")));
+    /// Read a chance or a share of the whole while Serde still knows its path.
+    fn share<'de, D: Deserializer<'de>, T>(de: D) -> Result<T, D::Error>
+    where
+        T: Deserialize<'de> + Copy + Into<f64>,
+    {
+        let share = T::deserialize(de)?;
+        if (0.0..=1.0).contains(&share.into()) {
+            Ok(share)
+        } else {
+            Err(D::Error::custom("expected a share in 0..=1"))
         }
-        Ok(value)
     }
 
     /// Attach this file to an invariant violation detected after deserialization.
@@ -227,8 +235,8 @@ mod tests {
         /// Walk every palette when checking resolved references in fixtures.
         pub(crate) fn entries(&self) -> impl Iterator<Item = &Plant> {
             let understory = self.understory.iter().flat_map(|f| &f.blocks);
-            self.plants
-                .iter()
+            let plants = self.plants.iter().map(|(plant, _)| plant);
+            plants
                 .chain(understory.map(|(plant, _)| plant))
                 .chain(self.flowers.iter().map(|flower| &flower.plant))
         }

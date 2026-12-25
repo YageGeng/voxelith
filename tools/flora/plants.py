@@ -292,9 +292,8 @@ def paint_flower_strip_atlas(seed, stems_spec, leaf_pal, head_fn):
     return img
 
 
-def make_flower_textures():
-    """Paint the sprays, heads and leaves of every flower."""
-    # Daisy
+def paint_daisy():
+    """Paint a spray of daisies and two open heads."""
     daisy_stems = [
         (3, 3, 14, 2.3),
         (7, 6, 7, 2.4),
@@ -362,6 +361,9 @@ def make_flower_textures():
     clear_border(dc, left=True, right=True, top=True, bottom=True)
     save_tex(dc, "daisy_cap")
 
+
+def paint_dandelion():
+    """Paint dandelions, a toothed leaf and a blowball."""
     # Dandelion, with a toothed leaf and a blowball on the second sheet
     dand_stems = [
         (4, 3, 13, 2.4),
@@ -442,7 +444,9 @@ def make_flower_textures():
     clear_border(dcap, left=True, right=True, top=True, bottom=False)
     save_tex(dcap, "dandelion_cap")
 
-    # Cornflower
+
+def paint_cornflower():
+    """Paint a spray of cornflowers."""
     corn_stems = [
         (3, 3, 13, 2.2),
         (8, 7, 6, 2.4),
@@ -474,7 +478,9 @@ def make_flower_textures():
         "cornflower",
     )
 
-    # Poppy
+
+def paint_poppy():
+    """Paint a spray of poppies."""
     poppy_stems = [
         (4, 3, 12, 2.4),
         (10, 9, 6, 2.6),
@@ -504,7 +510,9 @@ def make_flower_textures():
         "poppy",
     )
 
-    # Heather
+
+def paint_heather():
+    """Paint woody stems with small mauve bells."""
     rng = random.Random(251)
     h = new_canvas()
     mauve = ((126, 78, 122), (162, 108, 152), (196, 144, 184))
@@ -522,7 +530,9 @@ def make_flower_textures():
     clear_border(h, top=True)
     save_tex(h, "heather")
 
-    # Orchid
+
+def paint_orchid():
+    """Paint orchids with a few blossoms on each stem."""
     rng = random.Random(263)
     o = new_canvas()
     pink = ((160, 72, 118), (202, 106, 156), (230, 152, 190))
@@ -548,6 +558,9 @@ def make_flower_textures():
     clear_border(o, top=True)
     save_tex(o, "orchid")
 
+
+def paint_lupine():
+    """Paint the leaves and the spire of a lupine on separate sheets."""
     # Lupine, with its leaves and its spire on separate sheets
     rng = random.Random(277)
     leaf = new_canvas()
@@ -578,6 +591,9 @@ def make_flower_textures():
     clear_border(sp, left=True, right=True, top=True)
     save_tex(sp, "lupine_spire")
 
+
+def paint_cottongrass():
+    """Paint the blades and the tufts of cottongrass on separate sheets."""
     # Cottongrass, with its blades and its tufts on separate sheets
     save_tex(
         paint_scattered_blades(289, 13, 14, 26, seedheads=0, droop=0.8),
@@ -603,13 +619,25 @@ def make_flower_textures():
     save_tex(ct, "cottongrass_tuft")
 
 
+def make_flower_textures():
+    """Paint the sprays, heads and leaves of every flower."""
+    paint_daisy()
+    paint_dandelion()
+    paint_cornflower()
+    paint_poppy()
+    paint_heather()
+    paint_orchid()
+    paint_lupine()
+    paint_cottongrass()
+
+
 # ---------------------------------------------------------------------------
 # Reeds, cattails, shrubs, lichen, berries and the cactus
 # ---------------------------------------------------------------------------
 
 
-def make_wetland_and_shrub_textures():
-    """Paint reeds, bushes, water plants and lichen."""
+def paint_wetland_blades():
+    """Paint the blades of reeds and cattails."""
     save_tex(
         paint_scattered_blades(373, 13, 19, 31, seedheads=0, droop=0.9), "reed_blade"
     )
@@ -617,7 +645,9 @@ def make_wetland_and_shrub_textures():
         paint_scattered_blades(389, 13, 20, 31, seedheads=0, droop=0.7), "cattail_blade"
     )
 
-    # Reed plumes
+
+def paint_reed_plume():
+    """Paint the plumes of reeds."""
     rp = new_canvas()
     for bx, tx, ty in [(7, 6, 4), (16, 17, 2), (25, 26, 6)]:
         for i, t, x, y in climb(bx, tx, ty):
@@ -630,6 +660,9 @@ def make_wetland_and_shrub_textures():
     clear_border(rp, top=True)
     save_tex(rp, "reed_plume")
 
+
+def paint_cattail_head():
+    """Paint the brown heads of cattails below their pale spikes."""
     # Cattail heads below their pale spikes
     h = new_canvas()
     stem = ((88, 112, 48), (116, 142, 60), (142, 168, 76))
@@ -665,7 +698,9 @@ def make_wetland_and_shrub_textures():
     h[0, :, :] = 0
     save_tex(h, "cattail_head")
 
-    # Lichen
+
+def paint_lichen():
+    """Paint overlapping patches of lichen from above."""
     rng = random.Random(307)
     li = new_canvas()
     pal = ((126, 138, 108), (158, 170, 138), (190, 198, 168))
@@ -686,7 +721,9 @@ def make_wetland_and_shrub_textures():
     clear_border(li, left=True, right=True, top=True, bottom=True)
     save_tex(li, "lichen")
 
-    # Sagebrush
+
+def paint_sagebrush():
+    """Paint crooked stems with silvery leaves."""
     rng = random.Random(317)
     sb = new_canvas()
     for bx in (5, 10, 16, 22, 27):
@@ -711,7 +748,9 @@ def make_wetland_and_shrub_textures():
     clear_border(sb, top=True)
     save_tex(sb, "sagebrush")
 
-    # Dwarf shrub
+
+def paint_dwarf_shrub():
+    """Paint a low shrub in neutral tones."""
     rng = random.Random(331)
     sd = new_canvas()
     for bx in (5, 10, 16, 22, 27):
@@ -740,8 +779,9 @@ def make_wetland_and_shrub_textures():
     clear_border(sd, top=True)
     save_tex(sd, "shrub_dwarf")
 
-    # Dead bush
-    rng = random.Random(347)
+
+def paint_dead_bush():
+    """Paint bare forked twigs."""
     db = new_canvas()
 
     def draw_twig(x0, y0, x1, y1, c0, c1):
@@ -767,6 +807,9 @@ def make_wetland_and_shrub_textures():
     clear_border(db, top=True)
     save_tex(db, "dead_bush")
 
+
+def paint_cactus_spines():
+    """Paint a fringe of spines along both edges."""
     # A fringe of cactus spines along both edges
     sp = new_canvas()
     sc = ((172, 156, 118), (212, 198, 160), (242, 234, 204))
@@ -786,6 +829,9 @@ def make_wetland_and_shrub_textures():
         px(sp, 17, ay + 1, sc[2])
     save_tex(sp, "cactus_spine")
 
+
+def paint_lily_pad():
+    """Paint a pad from above and its bud."""
     # Lily pad and its bud
     lp = new_canvas()
     for y in range(1, 31):
@@ -827,7 +873,9 @@ def make_wetland_and_shrub_textures():
     clear_border(lb, left=True, right=True, top=True, bottom=True)
     save_tex(lb, "lily_bud")
 
-    # Blueberry bush
+
+def paint_blueberry():
+    """Paint the leaves of a blueberry bush, with and without berries."""
     rng = random.Random(401)
     bl = new_canvas()
     for bx, tx, ty in [(7, 5, 11), (13, 12, 6), (19, 20, 6), (25, 27, 11)]:
@@ -867,6 +915,20 @@ def make_wetland_and_shrub_textures():
             px(bl_ripe, x + 1, y - 1, bh)
     clear_border(bl_ripe, top=True)
     save_tex(bl_ripe, "blueberry_leaf_ripe")
+
+
+def make_wetland_and_shrub_textures():
+    """Paint reeds, bushes, water plants and lichen."""
+    paint_wetland_blades()
+    paint_reed_plume()
+    paint_cattail_head()
+    paint_lichen()
+    paint_sagebrush()
+    paint_dwarf_shrub()
+    paint_dead_bush()
+    paint_cactus_spines()
+    paint_lily_pad()
+    paint_blueberry()
 
 
 # ---------------------------------------------------------------------------

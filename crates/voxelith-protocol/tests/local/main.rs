@@ -96,7 +96,7 @@ fn client_message_reaches_server() {
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
     // Both endpoints must agree on the ordered inventory snapshot layout.
-    assert_eq!(hello.protocol_version, 16);
+    assert_eq!(hello.protocol_version, 17);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -238,11 +238,8 @@ fn server_message_reaches_client() {
             .game_mode(voxelith_core::GameMode::Creative)
             .pose(pose)
             .calendar(default())
-            .time(voxelith_climate::GameTime::NEW_WORLD)
+            .time(voxelith_climate::CalendarConfig::default().new_world())
             .climate_seed(u64::MAX)
-            .polar_equator_distance(
-                voxelith_climate::Latitude::POLAR_EQUATOR_DISTANCE,
-            )
             .view_radius(8)
             .border(29_000_100)
             .build(),
@@ -257,7 +254,10 @@ fn server_message_reaches_client() {
     assert_eq!(welcome.game_mode, voxelith_core::GameMode::Creative);
     assert_eq!(welcome.pose, pose);
     assert_eq!(welcome.climate_seed, u64::MAX);
-    assert_eq!(welcome.time, voxelith_climate::GameTime::NEW_WORLD);
+    assert_eq!(
+        welcome.time,
+        voxelith_climate::CalendarConfig::default().new_world()
+    );
     assert_eq!(welcome.view_radius, 8);
     // A non-default limit must survive the transport alongside the spawn.
     assert_eq!(welcome.border, 29_000_100);

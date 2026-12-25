@@ -1,5 +1,5 @@
 use bevy::{math::DVec3, prelude::*};
-use voxelith_climate::{ClimateClock, GameTime};
+use voxelith_climate::{CalendarConfig, ClimateClock};
 use voxelith_core::{
     BlockPos, DamageCause, FoodDef, GameMode, HeldSlot, InventoryAction,
     ItemStack, LocalIndex, SlotRef, Vitals,
@@ -22,11 +22,7 @@ impl Harness {
     fn berries(spoil: u32) -> Self {
         let mut h = Self::playing(1);
         h.survival().vitals.satiety = 500.;
-        let item = h
-            .content
-            .items
-            .id("base:blueberry")
-            .expect("berry definition");
+        let item = h.item("base:blueberry");
         h.player(0).inventory.hotbar[0] = Some(
             ItemStack::builder()
                 .item(item)
@@ -41,10 +37,7 @@ impl Harness {
     fn offline(mut self, hours: f64) -> Self {
         let time = self.server.world().resource::<WorldClock>().time();
         self.clients.clear();
-        self.pump_until(
-            |h| h.save.0.world_dir.join("players/Player0.json").is_file(),
-            300,
-        );
+        self.pump_until(|h| h.save.player_path("Player0").is_file(), 300);
         let saved = self
             .server
             .world()
@@ -227,11 +220,7 @@ fn offhand_food_spoils() {
     inv.offhand = inv.hotbar[0].take();
     let h = h.offline(2.);
     let inv = &h.received::<InventorySnapshot>(0)[0].inventory;
-    let rot = ItemStack::fresh(
-        h.content.items.id("base:rot").unwrap(),
-        2,
-        &h.content,
-    );
+    let rot = ItemStack::fresh(h.item("base:rot"), 2, &h.content);
     assert_eq!(inv.offhand, rot);
     assert_eq!(inv.hotbar[0], None);
 }
@@ -293,7 +282,7 @@ fn eating_cancelled_when_slot_changes() {
     // Replacing the food in place must not transfer progress.
     h.send(0, Harness::eat(1));
     h.pump(20);
-    let bolete = h.content.items.id("base:bolete").unwrap();
+    let bolete = h.item("base:bolete");
     h.player(0).inventory.hotbar[1].as_mut().unwrap().item = bolete;
     h.pump(20);
     assert_eq!(h.player(0).inventory.hotbar[1].unwrap().count, 2);
@@ -329,15 +318,6 @@ fn eating_clamps_to_max() {
     assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 1);
 }
 
-/// Halfway through the decay period a berry restores only fifty points.
-#[test]
-fn stale_food_gives_reduced_satiety() {
-    let mut h = Harness::berries((72 + 24) * 60);
-    h.send(0, Harness::eat(0));
-    h.pump(31);
-    assert!((h.survival().vitals.satiety - (550. - 31. * 0.025)).abs() < 0.001);
-}
-
 /// Admission includes every storage area in the very first private snapshot.
 #[test]
 fn offline_inventory_spoils_on_rejoin() {
@@ -356,11 +336,7 @@ fn offline_inventory_spoils_on_rejoin() {
     let berry = inv.hotbar[0].unwrap();
     // Independently sample the saved pose using the weather inputs from admission.
     let welcome = &h.received::<Welcome>(0)[0];
-    let clock = ClimateClock::new(
-        welcome.climate_seed,
-        welcome.calendar,
-        welcome.polar_equator_distance,
-    );
+    let clock = ClimateClock::new(welcome.climate_seed, welcome.calendar);
     let pos = BlockPos(welcome.pose.position.floor().as_ivec3());
     let grid = h.generator().column_climate(pos.chunk().0.xz());
     let (x, _, z) = pos.local().xyz();
@@ -368,7 +344,7 @@ fn offline_inventory_spoils_on_rejoin() {
     let temperature = clock.instant(&welcome.time).temperature(
         ClimateClock::mean_at(grid.temperature[index], pos.0.y),
         grid.rainfall[index],
-        &clock.latitude(pos.0.z),
+        &voxelith_climate::Latitude::at(pos.0.z),
     );
     assert_eq!(
         berry.spoil.unwrap() as i32 - 7,
@@ -399,7 +375,7 @@ fn unloaded_drops_spoil_on_load() {
     h.pump_until(
         |h| {
             h.save.chunk_path(layer).is_file()
-                && h.save.0.world_dir.join("players/Player0.json").is_file()
+                && h.save.player_path("Player0").is_file()
         },
         300,
     );
@@ -413,9 +389,10 @@ fn unloaded_drops_spoil_on_load() {
     // Fractional save time must not advance food before the next hour.
     assert_eq!(
         chunk.saved_time.floor() as i64,
-        GameTime::NEW_WORLD.whole_hours()
+        CalendarConfig::default().new_world().whole_hours()
     );
-    let mut h = h.reopen_at(GameTime::NEW_WORLD.total_hours + 3.);
+    let mut h =
+        h.reopen_at(CalendarConfig::default().new_world().total_hours + 3.);
     let world = h.server.world_mut();
     let drop = world.query::<&DroppedItem>().single(world).unwrap();
     assert_eq!(drop.stack.spoil, Some(11 + 3 * 6));
@@ -427,7 +404,7 @@ fn unloaded_drops_spoil_on_load() {
 fn long_offline_spoils_to_rot_without_overflow() {
     let mut h = Harness::berries(5).offline(f64::from(u32::MAX) + 1.);
     let stack = h.player(0).inventory.hotbar[0].unwrap();
-    assert_eq!(stack.item, h.content.items.id("base:rot").unwrap());
+    assert_eq!(stack.item, h.item("base:rot"));
     assert_eq!((stack.count, stack.spoil), (2, None));
 }
 
@@ -436,15 +413,14 @@ fn long_offline_spoils_to_rot_without_overflow() {
 fn cold_column_spoils_slower() {
     // Use fifty fixed ticks per hour so two boundaries fit before any autosave.
     let initial = Harness::connected(1);
-    let mut metadata = initial.save.metadata();
-    metadata["rules"]["calendar"]["minutes_per_day"] = 1.0.into();
-    initial.save.write_metadata(&metadata);
+    let day = "/rules/calendar/minutes_per_day";
+    initial.save.set_metadata(day, 1.);
     drop(initial.server);
     let mut h = Harness::open(initial.save, 1);
     h.hello(0, PROTOCOL_VERSION);
     h.pump(3);
     let stack = ItemStack::builder()
-        .item(h.content.items.id("base:blueberry").unwrap())
+        .item(h.item("base:blueberry"))
         .count(2)
         .spoil(Some(0))
         .build();
@@ -474,7 +450,7 @@ fn cold_column_spoils_slower() {
         .unwrap();
     assert_eq!(cold, 6);
     assert!(warm > cold);
-    let rot = h.content.items.id("base:rot").unwrap();
+    let rot = h.item("base:rot");
     assert_eq!(h.player(0).inventory.cursor.unwrap().item, rot);
     assert_eq!(
         h.received::<InventorySnapshot>(0)[1]

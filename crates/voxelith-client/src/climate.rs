@@ -7,7 +7,7 @@ use bevy::{
 use std::sync::Arc;
 use typed_builder::TypedBuilder;
 pub use voxelith_climate::WeatherSample;
-use voxelith_climate::{ClimateClock, GameTime};
+use voxelith_climate::{ClimateClock, GameTime, Latitude};
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, ChunkPos,
     Colormap, ColormapId, SeasonTint, TintSample,
@@ -15,7 +15,7 @@ use voxelith_core::{
 use voxelith_mesh::{ColumnTints, PackedTint};
 use voxelith_protocol::{ColumnClimate, TimeSync, Welcome};
 
-use crate::{ClientSet, ClientState, player::Motion};
+use crate::{ClientSet, player::Motion};
 
 pub struct ClimatePlugin;
 
@@ -31,8 +31,7 @@ impl Plugin for ClimatePlugin {
                 (
                     ClientClock::update.in_set(ClientSet::Mirror),
                     LocalWeather::update.in_set(ClientSet::Climate),
-                )
-                    .run_if(in_state(ClientState::Playing)),
+                ),
             );
     }
 }
@@ -155,7 +154,6 @@ impl From<&Welcome> for ClientClimate {
             .fields(Arc::new(ClimateClock::new(
                 welcome.climate_seed,
                 welcome.calendar,
-                welcome.polar_equator_distance,
             )))
             .build()
     }
@@ -173,7 +171,7 @@ impl ClientClimate {
         );
     }
 
-    /// Evict the grid together with the last layer of its column.
+    /// Evict the grid of a column that leaves the view.
     pub fn remove(&mut self, column: IVec2) {
         self.columns.remove(&column);
     }
@@ -208,7 +206,7 @@ impl ClientClimate {
             used.shrink_to_fit();
             self.layers.insert(pos, used);
         }
-        // Drop obsolete grids immediately, including on a partial column unload.
+        // The colors of the column lack the new maps.
         if let Some(entry) = self.columns.get_mut(&pos.0.xz()) {
             entry.tints = None;
         }
@@ -264,7 +262,7 @@ impl ClientClimate {
         // All maps share the sea-level climate and the same latitude row offsets.
         let instant = self.fields.instant(&bucket_time);
         let rows: [_; CHUNK_SIZE as usize] = std::array::from_fn(|z| {
-            let lat = self.fields.latitude(column.y * CHUNK_SIZE + z as i32);
+            let lat = Latitude::at(column.y * CHUNK_SIZE + z as i32);
             (lat.northern, instant.seasonal_offset(&lat))
         });
         let colors = used
@@ -304,25 +302,6 @@ impl ClientClimate {
     }
 }
 
-/// Precipitation and HUD labels share a single phase boundary.
-#[derive(Default, Debug, PartialEq, Eq, Clone, Copy)]
-pub enum Form {
-    #[default]
-    Rain,
-    Snow,
-}
-
-impl From<WeatherSample> for Form {
-    /// Convert the shared phase decision to the particle type used for rendering.
-    fn from(sample: WeatherSample) -> Self {
-        if sample.is_snow() {
-            Self::Snow
-        } else {
-            Self::Rain
-        }
-    }
-}
-
 /// Share the synchronized time, calendar and cached reading with presentation.
 #[derive(SystemParam)]
 pub struct ClimateView<'w> {
@@ -358,10 +337,10 @@ mod tests {
     use super::*;
     use crate::{ClientContent, tests::Harness};
     use std::path::Path;
-    use voxelith_climate::{CalendarConfig, Latitude};
+    use voxelith_climate::CalendarConfig;
     use voxelith_core::Content;
     use voxelith_core::{ChunkStorage, LocalIndex};
-    use voxelith_protocol::{BlockChanged, TerrainEvent};
+    use voxelith_protocol::TerrainEvent;
 
     /// A meadow beneath snow needs one grass grid regardless of plant count.
     #[test]
@@ -373,7 +352,7 @@ mod tests {
         let grass = registry.id("base:grass-medium").unwrap();
         let snow = registry.id("base:snow-layer-1").unwrap();
         let mut climate = ClientClimate::builder()
-            .fields(Arc::new(ClimateClock::new(17, default(), 40.)))
+            .fields(Arc::new(ClimateClock::new(17, default())))
             .build();
         let pos = ChunkPos(IVec3::ZERO);
         let ids = std::iter::once(&snow)
@@ -387,7 +366,7 @@ mod tests {
         assert_eq!(maps.capacity(), maps.len());
     }
 
-    /// Compare every cell across an equator with the unoptimized public sampler.
+    /// Compare every cell around a pole with the unoptimized public sampler.
     #[test]
     fn column_tints_cached_per_bucket() {
         // Sampling the private cache requires no ECS schedule or presentation assets.
@@ -404,12 +383,12 @@ mod tests {
             minutes_per_day: 24.,
             ..default()
         };
-        // A short period places the equator inside this column, not on its edge.
         let mut climate = ClientClimate::builder()
-            .fields(Arc::new(ClimateClock::new(17, cfg, 40.)))
+            .fields(Arc::new(ClimateClock::new(17, cfg)))
             .build();
-        let column = IVec2::ZERO;
-        let pos = ChunkPos(IVec3::ZERO);
+        // The hemispheres, and with them the seasons, meet in the middle of this column.
+        let column = IVec2::new(0, -938);
+        let pos = ChunkPos(IVec3::new(0, 0, -938));
         let grid = ColumnClimate::builder()
             .column(column)
             .temperature(Box::new(std::array::from_fn(|i| {
@@ -458,9 +437,12 @@ mod tests {
             for block in [oak, birch, water] {
                 let id = registry.def(block).unwrap().tint.unwrap().colormap;
                 let map = &registry.colormaps()[usize::from(id.0)];
+                let mut grids = colors.colors.iter();
+                let (_, tints) = grids.find(|(used, _)| *used == id).unwrap();
                 for cell in 0..COLUMN_CELLS {
                     let (x, _, z) = LocalIndex(cell as u16).xyz();
-                    let lat = climate.fields.latitude(i32::from(z));
+                    let lat =
+                        Latitude::at(column.y * CHUNK_SIZE + i32::from(z));
                     let mean = grid.temperature_at(x, z);
                     let sample = TintSample::builder()
                         .mean_temperature(mean)
@@ -474,10 +456,7 @@ mod tests {
                         )
                         .build();
                     let expected = PackedTint::sampled(map, sample);
-                    assert_eq!(
-                        colors.sample(id, cell),
-                        <[f32; 3]>::from(expected)
-                    );
+                    assert_eq!(tints[cell], expected);
                 }
             }
         }
@@ -520,33 +499,13 @@ mod tests {
         assert_eq!(count(&mut app), 0);
         for (layer, block) in [(pos, oak), (upper, oak), (pos, BlockId::AIR)] {
             app.world_mut()
-                .write_message(TerrainEvent::Edit(BlockChanged {
-                    pos: layer.origin(),
-                    cell: block.into(),
-                }));
+                .write_message(Harness::edit(layer.origin(), block));
             assert_eq!(count(&mut app), 1);
         }
         app.world_mut().write_message(TerrainEvent::Unload(
-            voxelith_protocol::ChunkUnload { pos: upper },
-        ));
-        assert_eq!(count(&mut app), 1);
-        app.world_mut().write_message(TerrainEvent::Unload(
-            voxelith_protocol::ChunkUnload { pos },
+            voxelith_protocol::ColumnUnload(IVec2::ZERO),
         ));
         assert_eq!(count(&mut app), 0);
         assert!(app.world().resource::<ClientClimate>().layers.is_empty());
-    }
-
-    /// Both particle and HUD labels must use the strict climate threshold.
-    #[test]
-    fn snow_only_below_threshold() {
-        let mut local = WeatherSample {
-            latitude: Latitude::at(0, Latitude::POLAR_EQUATOR_DISTANCE),
-            temperature: ClimateClock::SNOW_BELOW,
-            precipitation: 1.,
-        };
-        assert_eq!(Form::from(local), Form::Rain);
-        local.temperature = ClimateClock::SNOW_BELOW.next_down();
-        assert_eq!(Form::from(local), Form::Snow);
     }
 }

@@ -156,7 +156,7 @@ mod tests {
     };
     use bevy::{ecs::system::RunSystemOnce, math::DVec3};
     use std::{path::Path, time::Duration};
-    use voxelith_climate::{GameTime, SunPosition};
+    use voxelith_climate::{CalendarConfig, SunPosition};
     use voxelith_core::{
         BlockId, BlockRegistry, ChunkStorage, Content, TintSample, WorldBorder,
     };
@@ -181,7 +181,7 @@ mod tests {
             welcome.pose.position = DVec3::new(-0.5, 2., 0.5);
             welcome.view_radius = 6;
             welcome.border = 100;
-            welcome.time = GameTime::NEW_WORLD;
+            welcome.time = CalendarConfig::default().new_world();
             let mut session = Self::base();
             let app = &mut session.0;
             // Match VisibilityPlugin's required component without a renderer.

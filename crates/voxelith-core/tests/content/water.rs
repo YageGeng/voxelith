@@ -2,9 +2,10 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use glam::IVec3;
+use serde_json::{Value, json};
 use voxelith_core::{
-    BlockPos, CellState, ChestSlots, Chunk, CodecError, Content, LocalIndex,
-    WaterUse,
+    BlockPos, CellState, ChestSlots, Chunk, CodecError, Content, Face,
+    LocalIndex, TextureRef, WaterUse,
 };
 
 use super::Fixtures;
@@ -13,26 +14,24 @@ impl Fixtures {
     /// Add water, a slab, a stem and a reed pair to the pack of stone, plants and snow.
     fn waters() -> tempfile::TempDir {
         let dir = Self::plants();
-        let pack = dir.path().join("test");
-        std::fs::write(pack.join("models/tip.json"), Self::card().to_string())
-            .expect("write tip model");
+        Self::write(&dir, "models/tip", Self::card());
         for (code, block) in [
             (
                 "water",
-                serde_json::json!({
+                json!({
                     "solid": false, "fluid": true, "textures": {"all": "rock"}
                 }),
             ),
             (
                 "slab",
-                serde_json::json!({
+                json!({
                     "solid": true, "water": "holds", "textures": {"all": "rock"},
                     "shape": {"boxes": [[0, 0, 0, 16, 8, 16]]}
                 }),
             ),
             (
                 "stem",
-                serde_json::json!({
+                json!({
                     "solid": false, "water": "needs", "replaceable": true,
                     "support": {"below": ["test:andesite", "test:stem"]},
                     "shape": {"plant": [2, 0, 2, 14, 16, 14]},
@@ -41,7 +40,7 @@ impl Fixtures {
             ),
             (
                 "reed",
-                serde_json::json!({
+                json!({
                     "solid": false, "water": "holds", "replaceable": true,
                     "support": "below", "shape": {"plant": [2, 0, 2, 14, 16, 14]},
                     "models": ["leaf"]
@@ -80,21 +79,21 @@ fn water_fields_are_checked() {
         let fields = (def.water, def.tips.len(), def.sways);
         assert_eq!(fields, (water, tips, sways), "{code}");
     }
-    let cube = serde_json::json!({"solid": true, "textures": {"all": "rock"}});
-    let stem: serde_json::Value = serde_json::from_slice(
+    let cube = json!({"solid": true, "textures": {"all": "rock"}});
+    let stem: Value = serde_json::from_slice(
         &std::fs::read(dir.path().join("test/blocks/stem.json")).unwrap(),
     )
     .unwrap();
-    let with = |base: &serde_json::Value, key: &str, value| {
+    let with = |base: &Value, key: &str, value| {
         let mut block = base.clone();
         block[key] = value;
         block
     };
     // A coral lives in water without following the current.
-    let single = with(&stem, "tips", serde_json::json!([]));
+    let single = with(&stem, "tips", json!([]));
     Fixtures::write_block(&dir, "coral", with(&single, "sways", false.into()));
     let coral = Content::load(dir.path()).unwrap().blocks;
-    let coral = coral.def(coral.id("test:coral").unwrap()).unwrap();
+    let coral = Fixtures::block(&coral, "test:coral");
     assert_eq!((coral.water, coral.sways), (WaterUse::Needs, false));
     std::fs::remove_file(dir.path().join("test/blocks/coral.json")).unwrap();
     for (block, key) in [
@@ -108,29 +107,18 @@ fn water_fields_are_checked() {
             with(&with(&cube, "fluid", true.into()), "water", "needs".into()),
             "water",
         ),
-        (
-            with(&stem, "tips", serde_json::json!(["tip", "tip"])),
-            "tips",
-        ),
-        (with(&stem, "tips", serde_json::json!(["none"])), "tips[0]"),
+        (with(&stem, "tips", json!(["tip", "tip"])), "tips"),
+        (with(&stem, "tips", json!(["none"])), "tips[0]"),
         // Nothing can grow on top of a plant that does not carry itself.
         (with(&stem, "support", "below".into()), "tips"),
         // Vines hang in the air only.
         (
-            with(
-                &with(&stem, "support", "above".into()),
-                "tips",
-                serde_json::json!([]),
-            ),
+            with(&with(&stem, "support", "above".into()), "tips", json!([])),
             "water",
         ),
     ] {
         Fixtures::write_block(&dir, "stem", block);
-        let error = Fixtures::error(dir.path());
-        assert!(
-            error.to_string().contains(&format!(" at {key}: ")),
-            "{key}: {error}"
-        );
+        Fixtures::rejected(&dir, "blocks/stem", key, &[]);
     }
 }
 
@@ -211,10 +199,10 @@ fn placement_respects_the_waterline() {
 fn inner_blocks_are_floors() {
     let dir = Fixtures::waters();
     for (code, boxes) in [
-        ("table", serde_json::json!([[0, 14, 0, 16, 16, 16]])),
-        ("low", serde_json::json!([[0, 0, 0, 16, 12, 16]])),
+        ("table", json!([[0, 14, 0, 16, 16, 16]])),
+        ("low", json!([[0, 0, 0, 16, 12, 16]])),
     ] {
-        let block = serde_json::json!({
+        let block = json!({
             "solid": true, "water": "holds", "textures": {"all": "rock"},
             "shape": {"boxes": boxes}
         });
@@ -354,4 +342,62 @@ fn loading_drops_what_water_cannot_hold() {
         Chunk::from_saved_bytes(&broken, &content),
         Err(CodecError::Corrupt(_))
     ));
+}
+
+/// Only a fluid names a haze, and only one that exists.
+#[test]
+fn fog_belongs_to_fluids() {
+    let base = Fixtures::base();
+    let [fresh, salt, sand] =
+        ["base:water-fresh", "base:water-salt", "base:sand"]
+            .map(|code| Fixtures::block(&base, code).fog);
+    assert!(fresh.is_some() && fresh == salt && sand.is_none());
+    let dir = Fixtures::crafting();
+    for (fluid, name, reason) in [
+        (false, "base:water-fog", "only a fluid"),
+        (true, "missing", "unknown colormap test:missing"),
+    ] {
+        let block = json!({
+            "code": "rock", "solid": false, "fluid": fluid, "fog": name,
+            "textures": {"all": "rock"}
+        });
+        Fixtures::write(&dir, "blocks/rock", &block);
+        Fixtures::rejected(&dir, "blocks/rock", "fog", &[reason]);
+    }
+}
+
+/// A pack may override a single fluid face with an independent strip.
+#[test]
+fn fluids_accept_independent_strips() {
+    let registry = Fixtures::base();
+    for (_, fluid) in registry.iter().filter(|(_, def)| def.fluid) {
+        for texture in &fluid.textures {
+            assert!(matches!(texture, TextureRef::Strip { frames: 32, .. }));
+            assert!(texture.path().ends_with("block/water_still.png"));
+        }
+    }
+    let dir = Fixtures::crafting();
+    let pack = dir.path().join("test");
+    for (name, height) in [("a", 32), ("b", 64)] {
+        image::RgbaImage::new(16, height)
+            .save(pack.join(format!("textures/{name}.png")))
+            .unwrap();
+    }
+    let block = json!({
+        "code": "water", "solid": false, "fluid": true,
+        "textures": {"all": {"strip":"a"}, "west": {"strip":"b"}}
+    });
+    Fixtures::write(&dir, "blocks/water", &block);
+    let blocks = Content::load(dir.path()).unwrap().blocks;
+    let water = Fixtures::block(&blocks, "test:water");
+    assert!(
+        water.textures[Face::West as usize]
+            .path()
+            .ends_with("b.png")
+    );
+    assert!(
+        water.textures[Face::East as usize]
+            .path()
+            .ends_with("a.png")
+    );
 }

@@ -50,7 +50,6 @@ pub struct Welcome {
     pub calendar: CalendarConfig,
     pub time: GameTime,
     pub climate_seed: u64,
-    pub polar_equator_distance: f64,
 }
 
 #[derive(Message, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -1,5 +1,7 @@
+//! Climate, season and sea in the colors of the maps.
 use glam::Vec3;
-use voxelith_core::{Face, TintSample};
+use serde_json::{Value, json};
+use voxelith_core::{Content, Face, TintSample};
 
 use super::Fixtures;
 
@@ -101,9 +103,9 @@ fn temperate_season_weight() {
 #[test]
 fn tint_faces_default_all() {
     let registry = Fixtures::load("layers").unwrap();
-    let leaves = registry.def(registry.id("test:leaves").unwrap()).unwrap();
+    let leaves = Fixtures::block(&registry, "test:leaves");
     assert_eq!(leaves.tint.unwrap().faces, [true; 6]);
-    let water = registry.def(registry.id("test:water").unwrap()).unwrap();
+    let water = Fixtures::block(&registry, "test:water");
     assert!(water.tint.is_none());
 }
 
@@ -115,7 +117,7 @@ fn cross_pack_tint_survives_reordering() {
     codes[1..].reverse();
     let reordered = registry.reordered(&codes).unwrap();
     assert_eq!(reordered.colormaps().len(), 2);
-    let rock = reordered.def(reordered.id("test:rock").unwrap()).unwrap();
+    let rock = Fixtures::block(&reordered, "test:rock");
     let tint = rock.tint.unwrap();
     assert_eq!(tint.faces, Face::ALL.map(|face| face == Face::Up));
     // Verify the resolved map through its public frost behavior.
@@ -136,58 +138,94 @@ fn cross_pack_tint_survives_reordering() {
     assert!(frost.abs_diff_eq(Vec3::ONE, 1e-6));
 }
 
-/// Retain the unresolved reference and its originating field.
+/// Every mistake in a map or in its use must name the file and the exact field.
 #[test]
-fn unknown_colormap_rejected() {
-    let error = Fixtures::error("unknown_colormap").to_string();
-    assert!(
-        error.contains("rock.json")
-            && error.contains("tint.colormap")
-            && error.contains("missing"),
-        "{error}"
-    );
+fn mistakes_name_their_field() {
+    for (pack, file, field, word) in [
+        ("unknown_colormap", "rock", "tint.colormap", "missing"),
+        ("unknown_tint_face", "rock", "tint.faces[1]", "top"),
+        // The loader never sorts user data silently.
+        ("unsorted_season_keys", "grass", "season[1].at", "season"),
+        ("bad_colour", "grass", "climate.hot_wet", "climate"),
+        ("unknown_season_field", "grass", "season[0].weigth", "color"),
+    ] {
+        Fixtures::rejected(pack, file, field, &[word]);
+    }
 }
 
-/// Identify the offending element inside the face list.
+/// Water clamps and interpolates in linear RGB independently of weather and season.
 #[test]
-fn unknown_tint_face_rejected() {
-    let error = Fixtures::error("unknown_tint_face").to_string();
-    assert!(
-        error.contains("rock.json")
-            && error.contains("tint.faces[1]")
-            && error.contains("top"),
-        "{error}"
-    );
+fn temperature_stops_colormap() {
+    let registry = Fixtures::base();
+    let [fresh, salt] = ["base:water-fresh", "base:water-salt"]
+        .map(|code| Fixtures::block(&registry, code).tint.unwrap());
+    assert_eq!(fresh, salt);
+    assert_eq!(fresh.faces, [true; 6]);
+    let map = &registry.colormaps()[usize::from(fresh.colormap.0)];
+    // All four reference colors are above the linear segment of the sRGB curve.
+    let linear = |rgb: [u8; 3]| {
+        Vec3::from(
+            rgb.map(|v| ((f32::from(v) / 255. + 0.055) / 1.055).powf(2.4)),
+        )
+    };
+    for (mean, expected) in [
+        (-10., linear([0x3f, 0x62, 0x6a])),
+        (40., linear([0x4f, 0xae, 0x9a])),
+        (
+            17.,
+            (linear([0x3c, 0x7a, 0x74]) + linear([0x42, 0x92, 0x84])) * 0.5,
+        ),
+    ] {
+        let mut sample = TintSample::builder()
+            .mean_temperature(mean)
+            .rainfall(0.)
+            .season(map.season_at(0.))
+            .seasonal_temperature(-20.)
+            .build();
+        let winter = map.sample_with(sample);
+        assert!(Vec3::from(winter).abs_diff_eq(expected, 1e-6));
+        sample.season = map.season_at(0.5);
+        sample.rainfall = 1.;
+        sample.seasonal_temperature = 25.;
+        assert_eq!(map.sample_with(sample), winter);
+    }
+    // Out at sea the second list takes over, and half way both have their share.
+    let [lake, coast, ocean] = [0., 0.5, 1.].map(|sea| {
+        let sample = TintSample::builder()
+            .mean_temperature(-10.)
+            .rainfall(0.)
+            .sea(sea)
+            .build();
+        Vec3::from(map.sample_with(sample))
+    });
+    assert!(lake.abs_diff_eq(linear([0x3f, 0x62, 0x6a]), 1e-6));
+    assert!(ocean.abs_diff_eq(linear([0x35, 0x56, 0x6e]), 1e-6));
+    assert!(coast.abs_diff_eq((lake + ocean) * 0.5, 1e-6));
 }
 
-/// Reject decreasing times instead of silently sorting user data.
+/// Reject incomplete or unordered interpolation intervals at the source file.
 #[test]
-fn unsorted_season_keys_rejected() {
-    let error = Fixtures::error("unsorted_season_keys").to_string();
-    assert!(
-        error.contains("grass.json") && error.contains("season[1].at"),
-        "{error}"
-    );
-}
-
-/// A malformed hex string must retain the exact corner path.
-#[test]
-fn bad_colour_rejected() {
-    let error = Fixtures::error("bad_colour").to_string();
-    assert!(
-        error.contains("grass.json") && error.contains("climate.hot_wet"),
-        "{error}"
-    );
-}
-
-/// Reject unrecognized fields in a nested keyframe.
-#[test]
-fn unknown_season_field_rejected() {
-    let error = Fixtures::error("unknown_season_field").to_string();
-    assert!(
-        error.contains("grass.json")
-            && error.contains("season[0]")
-            && error.contains("weigth"),
-        "{error}"
-    );
+fn temperature_stops_validation() {
+    let dir = Fixtures::pack();
+    let rejected = |map: Value, field: &str| {
+        Fixtures::write(&dir, "colormaps/bad", map);
+        Fixtures::rejected(&dir, "colormaps/bad", field, &[]);
+    };
+    let good = [(5, "#112233"), (12, "#112233")];
+    for (temps, at) in [
+        (vec![12, 5], "[1][0]"),
+        (vec![12, 12], "[1][0]"),
+        (vec![12], ""),
+        (vec![], ""),
+    ] {
+        let stops: Vec<_> = temps.iter().map(|t| (t, "#112233")).collect();
+        let land = json!({"temperature_stops": stops});
+        rejected(land, &format!("temperature_stops{at}"));
+        let sea = json!({"temperature_stops": good, "sea_stops": stops});
+        rejected(sea, &format!("sea_stops{at}"));
+    }
+    rejected(json!({"sea_stops": good}), "sea_stops");
+    let both = json!({"temperature_stops": good, "sea_stops": good});
+    Fixtures::write(&dir, "colormaps/bad", both);
+    Content::load(dir.path()).unwrap();
 }

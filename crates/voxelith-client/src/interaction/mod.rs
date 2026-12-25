@@ -29,10 +29,23 @@ pub(crate) use held_use::{ActiveUse, UseProgress};
 use knapping::Strikes;
 pub(crate) use mining::Cracks;
 use mining::MiningProgress;
-pub(crate) use targeting::{Aim, ClientFire, RipeBush};
+pub(crate) use targeting::{Aim, RipeBush};
 use targeting::{Outline, Targeting};
 
 pub(crate) struct InteractionPlugin;
+
+/// What the pointer aims at, mines and uses, for the hands, the HUD and predictions.
+pub(crate) struct InteractionState;
+
+impl Plugin for InteractionState {
+    /// A new world must never inherit a target, and a client without a pointer has none.
+    fn build(&self, app: &mut App) {
+        app.session_cleanup::<RipeBush>()
+            .session_resource::<Aim>()
+            .session_resource::<MiningProgress>()
+            .session_resource::<UseProgress>();
+    }
+}
 
 impl Plugin for InteractionPlugin {
     /// Resolve the eye ray after hotbar and off-hand input so clicks use the updated hands.
@@ -43,12 +56,7 @@ impl Plugin for InteractionPlugin {
             .run_if(not(crate::Paused::is_paused))
             .after(ClientSet::Input)
             .before(ClientSet::Present);
-        // Interaction owns the ray result even in clients without a HUD.
-        // A new world must never inherit a previous mining or use target.
-        app.session_resource::<Aim>()
-            .session_resource::<MiningProgress>()
-            .session_resource::<UseProgress>()
-            .add_systems(OnEnter(ClientState::Playing), Cracks::spawn)
+        app.add_systems(OnEnter(ClientState::Playing), Cracks::spawn)
             // Gameplay input is gated on pause, so release both channels at the transition.
             .add_systems(
                 OnEnter(crate::MenuScreen::Pause),
@@ -56,8 +64,10 @@ impl Plugin for InteractionPlugin {
             )
             .add_systems(
                 Update,
-                (interact, (Cracks::show, UseProgress::show).in_set(ClientSet::Present))
-                    .run_if(in_state(ClientState::Playing)),
+                (
+                    interact.run_if(in_state(ClientState::Playing)),
+                    (Cracks::show, UseProgress::show).in_set(ClientSet::Present),
+                ),
             )
             // A failed session no longer has gameplay systems to release the cursor.
             .add_systems(OnExit(ClientState::Playing), Pointer::release);

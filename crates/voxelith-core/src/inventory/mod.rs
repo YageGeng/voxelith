@@ -9,7 +9,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
-use crate::{BlockPos, Content, FireState, FoodDef, ItemId};
+use crate::{
+    BlockPos, Content, FireState, FoodDef, ItemId, ItemRegistry, ToolKind,
+};
 
 pub use menu::ContainerMenu;
 pub use mining::MiningTool;
@@ -283,40 +285,6 @@ impl SavedInventory {
     }
 }
 
-pub struct ItemContext<'a> {
-    pub content: &'a Content,
-    pub mode: GameMode,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Outcome {
-    Changed,
-    Thrown(Vec<ItemStack>),
-    Unchanged,
-}
-
-impl From<bool> for Outcome {
-    /// Distinguish a legal no-op from a change to the menu state.
-    fn from(changed: bool) -> Self {
-        if changed {
-            Self::Changed
-        } else {
-            Self::Unchanged
-        }
-    }
-}
-
-impl From<Slot> for Outcome {
-    /// A stack taken out of the inventory always enters the world.
-    fn from(stack: Slot) -> Self {
-        stack.map_or(Self::Unchanged, |stack| Self::Thrown(vec![stack]))
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct Reject(pub &'static str);
-
 impl ItemStack {
     /// Initialize harvests, crafted items and creative picks with full wear and zero food age.
     pub fn fresh(item: ItemId, count: u16, content: &Content) -> Slot {
@@ -329,6 +297,12 @@ impl ItemStack {
                 .spoil(def.food.map(|_| 0))
                 .build(),
         )
+    }
+
+    /// Name the kind of tool in this stack unless it is worn out.
+    pub fn usable_tool(&self, items: &ItemRegistry) -> Option<ToolKind> {
+        self.durability.filter(|&uses| uses > 0)?;
+        Some(items.def(self.item)?.tool?.kind)
     }
 
     /// Only stacks with identical remaining wear can share a slot.
@@ -395,18 +369,18 @@ impl ItemStack {
     }
 }
 
-impl ItemContext<'_> {
+impl ItemStack {
     /// Merge across all destinations before opening any new stacks.
     fn store<const N: usize>(
-        &self,
-        mut stack: ItemStack,
+        mut self,
         mut groups: [&mut [Slot]; N],
+        content: &Content,
     ) -> Slot {
-        if stack.count == 0 {
+        if self.count == 0 {
             return None;
         }
-        let Some(def) = self.content.items.def(stack.item) else {
-            return Some(stack);
+        let Some(def) = content.items.def(self.item) else {
+            return Some(self);
         };
         // Producers initialize food age, so storage only transfers or merges it.
         for empty in [false, true] {
@@ -414,13 +388,13 @@ impl ItemContext<'_> {
                 if slot.is_none() != empty {
                     continue;
                 }
-                stack.count -= stack.put(slot, def.max_stack);
-                if stack.count == 0 {
+                self.count -= self.put(slot, def.max_stack);
+                if self.count == 0 {
                     return None;
                 }
             }
         }
-        Some(stack)
+        Some(self)
     }
 }
 
@@ -435,8 +409,8 @@ impl Inventory {
     }
 
     /// Pickups may fill or merge into storage, never the explicitly equipped off-hand.
-    pub fn insert(&mut self, stack: ItemStack, ctx: &ItemContext<'_>) -> Slot {
-        ctx.store(stack, [&mut self.hotbar, &mut self.backpack])
+    pub fn insert(&mut self, stack: ItemStack, content: &Content) -> Slot {
+        stack.store([&mut self.hotbar, &mut self.backpack], content)
     }
 
     /// Capture the selected cell without changing the identity of earlier requests.

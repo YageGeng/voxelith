@@ -13,6 +13,8 @@ mod environment;
 // Exercise live fires, offline replay and support loss through the transport.
 mod fire;
 mod harness;
+// Pick bushes once a year, also as two players and after a restart.
+mod harvest;
 // Drive both v7 actions through the same ordered channels as the game.
 mod interact;
 mod support;

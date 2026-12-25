@@ -34,9 +34,8 @@ impl Fixtures {
         let Content { blocks, items, .. } = content;
         let block = blocks.id(&format!("base:{code}")).expect(code);
         let item = items.id(&format!("base:{item}")).expect(item);
-        let drop = DropEntry::builder().item(item).count(1..=1).chance(1.);
         let drops = &blocks.def(block).expect("registered").drops;
-        assert_eq!(*drops, [drop.build()], "{code}");
+        assert_eq!(*drops, [DropEntry::one(item)], "{code}");
     }
 }
 

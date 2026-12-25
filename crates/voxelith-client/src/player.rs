@@ -11,7 +11,7 @@ use voxelith_core::{Aabb, BlockPos, ChunkPos, ShapeBox};
 use voxelith_protocol::{Correction, PlayerMove, PlayerPose};
 
 use crate::{
-    ClientState, Settings,
+    ClientSet, ClientState, Settings,
     chunks::TerrainQuery,
     input::{Action, Input},
     view::{Perspective, WorldCamera},
@@ -34,9 +34,11 @@ impl Plugin for PlayerPlugin {
             .add_systems(OnEnter(ClientState::Playing), WorldCamera::spawn)
             .add_systems(
                 Update,
-                Perspective::toggle
-                    .in_set(crate::ClientSet::Input)
-                    .run_if(in_state(ClientState::Playing)),
+                (
+                    Perspective::toggle.in_set(ClientSet::Input),
+                    // Follow the origin established during mirroring.
+                    WorldCamera::follow.in_set(ClientSet::Present),
+                ),
             )
             .add_systems(
                 RunFixedMainLoop,
@@ -53,13 +55,6 @@ impl Plugin for PlayerPlugin {
                     .run_if(in_state(ClientState::Playing))
                     .run_if(LocalVitals::alive)
                     .run_if(not(crate::Paused::is_paused)),
-            )
-            .add_systems(
-                Update,
-                WorldCamera::follow
-                    // Follow the origin established during mirroring.
-                    .in_set(crate::ClientSet::Present)
-                    .run_if(in_state(ClientState::Playing)),
             );
     }
 }
@@ -93,7 +88,7 @@ struct Controls<'w, 's> {
     settings: Res<'w, Settings>,
     cursor: Single<'w, 's, &'static CursorOptions>,
     vitals: Res<'w, LocalVitals>,
-    paused: Option<Res<'w, crate::Paused>>,
+    paused: Res<'w, crate::Paused>,
 }
 
 /// Local simulation is independent of the server's replicated pose.
@@ -335,7 +330,7 @@ impl Motion {
         }
         // Pause and death stop simulation while the fixed clock's overstep still wraps.
         // Retire the last step once so the camera, avatar and held light stay still.
-        let frozen = paused.is_some_and(|p| p.0) || vitals.dead().is_some();
+        let frozen = paused.0 || vitals.dead().is_some();
         if frozen && motion.previous.is_some() {
             motion.previous = None;
         }

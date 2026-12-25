@@ -89,12 +89,7 @@ impl Plugin for AvatarPlugin {
             Avatar::spawn.run_if(resource_exists::<AvatarSkin>),
         )
         // Light follows the predicted inventory even if no traveller skin is installed.
-        .add_systems(
-            Update,
-            HeldLight::update
-                .in_set(ClientSet::Present)
-                .run_if(in_state(ClientState::Playing)),
-        )
+        .add_systems(Update, HeldLight::update.in_set(ClientSet::Present))
         .add_systems(OnExit(ClientState::Playing), HeldLight::clear)
         .add_systems(
             Update,
@@ -105,7 +100,6 @@ impl Plugin for AvatarPlugin {
                 .after(WorldCamera::follow)
                 .after(ClientLight::update)
                 .in_set(ClientSet::Present)
-                .run_if(in_state(ClientState::Playing))
                 .run_if(resource_exists::<AvatarSkin>),
         );
     }

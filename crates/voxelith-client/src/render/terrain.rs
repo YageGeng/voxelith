@@ -455,6 +455,7 @@ mod tests {
     use super::*;
     use crate::{atlas::Atlas, tests::Harness};
     use bevy::mesh::VertexAttributeValues::Uint32x4;
+    use bevy::render::render_resource::{DepthStencilState, TextureFormat};
     use std::path::Path;
     use voxelith_core::{BlockRegistry, Content};
     use voxelith_mesh::{ChunkMeshes, ColumnTints, PackedTint};
@@ -691,7 +692,6 @@ mod tests {
     /// Coplanar shaft and hand pixels must show the item in either bind-group order.
     #[test]
     fn held_items_win_depth_ties_with_the_sleeve() {
-        use bevy::render::render_resource::{DepthStencilState, TextureFormat};
         let Harness(mut app, _peer) = Harness::bundled(None);
         let skin = Terrain::cutout(&mut app, Image::default());
         let world = app.world();
@@ -804,9 +804,8 @@ mod tests {
     /// Glass must sort last without pulling its fragments in front of the frame.
     #[test]
     fn glass_sort_bias_stays_out_of_depth_testing() {
-        use bevy::render::render_resource::{
-            CompareFunction, DepthBiasState, DepthStencilState, TextureFormat,
-        };
+        use bevy::render::render_resource::CompareFunction;
+        use bevy::render::render_resource::DepthBiasState;
 
         let glass =
             Terrain::material(&Handle::default(), RenderLayer::Translucent);

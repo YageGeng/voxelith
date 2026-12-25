@@ -139,9 +139,6 @@ pub struct GameTime {
 }
 
 impl GameTime {
-    /// The start of a world with the default calendar.
-    pub const NEW_WORLD: Self = Self { total_hours: 870.0 };
-
     /// Count completed hours for nonnegative simulation and replay timestamps.
     pub fn whole_hours(&self) -> i64 {
         self.total_hours.max(0.) as i64
@@ -264,11 +261,10 @@ mod tests {
     fn new_world_is_may_first_six() {
         let cfg = CalendarConfig::default();
         assert_eq!(cfg.days_per_year(), 108);
-        let t = GameTime::NEW_WORLD;
+        let t = cfg.new_world();
         let d = t.date(&cfg);
         assert_eq!((d.year, d.month, d.day, d.hour, d.minute), (1, 5, 1, 6, 0));
         assert_eq!(t.advanced(120.0, &cfg).date(&cfg).hour, 7);
-        assert_eq!(cfg.new_world(), t);
         for days_per_month in [1, 3, 30, 255] {
             let cfg = CalendarConfig {
                 days_per_month,

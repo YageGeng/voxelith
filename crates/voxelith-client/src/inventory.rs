@@ -4,12 +4,12 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockPos, ContainerMenu, Content, GameMode, HeldSlot, Inventory,
-    InventoryAction, ItemContext, ItemStack, SlotRef,
+    InventoryAction, ItemStack, SlotRef,
 };
 use voxelith_protocol::{ChestView, InventoryRequest, InventorySnapshot};
 
 use crate::{
-    ClientSet, ClientState,
+    ClientSet,
     input::{Action, Fact, Input},
     interaction::ActiveUse,
 };
@@ -45,8 +45,7 @@ impl Plugin for ClientInventoryPlugin {
                 (
                     ClientInventory::reconcile.in_set(ClientSet::Mirror),
                     ClientInventory::hotkeys.in_set(ClientSet::Input),
-                )
-                    .run_if(in_state(ClientState::Playing)),
+                ),
             );
     }
 }
@@ -57,8 +56,7 @@ pub(crate) struct Actions<'w> {
     pub(crate) content: Res<'w, ClientContent>,
     pub(crate) player: ResMut<'w, ClientInventory>,
     requests: MessageWriter<'w, InventoryRequest>,
-    // Headless inventory clients need no world pointer or ongoing hold.
-    active: Option<ActiveUse<'w>>,
+    active: ActiveUse<'w>,
 }
 
 impl Actions<'_> {
@@ -67,9 +65,7 @@ impl Actions<'_> {
         self.requests
             .write(self.player.act(action, &self.content.0));
         // Do not let a later prediction in the same frame undo a cancellation.
-        if let Some(active) = &mut self.active {
-            active.check_hand(&self.player.inventory);
-        }
+        self.active.check_hand(&self.player.inventory);
     }
 
     /// Select a hotbar slot unless it already is.
@@ -81,14 +77,6 @@ impl Actions<'_> {
 }
 
 impl ClientInventory {
-    /// Resolve crafting and prediction against the last authoritative game mode.
-    pub(crate) fn context<'a>(&self, content: &'a Content) -> ItemContext<'a> {
-        ItemContext {
-            content,
-            mode: self.mode,
-        }
-    }
-
     /// Read a cell from the current prediction, including the recipe preview.
     pub(crate) fn stack(
         &self,
@@ -110,9 +98,7 @@ impl ClientInventory {
             SlotRef::Chest(i) => {
                 *self.chest.as_ref()?.slots.0.get(usize::from(i))?
             },
-            SlotRef::CraftOutput => {
-                self.inventory.craft_output(&self.context(content))
-            },
+            SlotRef::CraftOutput => self.inventory.craft_output(content),
         }
     }
 
@@ -140,14 +126,13 @@ impl ClientInventory {
 
     /// Run one action on the inventory and the open chest together.
     fn predict(&mut self, action: &InventoryAction, content: &Content) {
-        let ctx = self.context(content);
         // The server owns side effects, and its snapshot corrects local rejections.
         let _ = ContainerMenu {
             inventory: &mut self.inventory,
             chest: self.chest.as_mut().map(|chest| &mut chest.slots),
-            ctx: &ctx,
+            content,
         }
-        .apply(action);
+        .apply(action, self.mode);
         if *action == InventoryAction::Close {
             self.chest = None;
         }
@@ -207,7 +192,7 @@ impl ClientInventory {
         mut player: ResMut<'_, Self>,
         content: Res<'_, ClientContent>,
         mut snapshots: MessageReader<'_, '_, InventorySnapshot>,
-        mut active: Option<ActiveUse<'_>>,
+        mut active: ActiveUse<'_>,
     ) {
         for snapshot in snapshots.read() {
             let player = &mut *player;
@@ -232,9 +217,7 @@ impl ClientInventory {
             player.pending = pending;
             // Check each corrected prediction, not the pre-replay snapshot or just
             // the last reply in a frame. A later refill cannot restart a stopped bite.
-            if let Some(active) = &mut active {
-                active.check_hand(&player.inventory);
-            }
+            active.check_hand(&player.inventory);
         }
     }
 
@@ -273,9 +256,7 @@ impl ClientInventory {
                 _ => {},
             }
             // Changing away and back before the final selection still ends a main-hand hold.
-            if let Some(active) = &mut actions.active {
-                active.check_selection(selected as u8);
-            }
+            actions.active.check_selection(selected as u8);
         }
         actions.select(selected);
     }

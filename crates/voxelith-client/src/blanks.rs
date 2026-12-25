@@ -210,9 +210,7 @@ mod tests {
     use super::*;
     use crate::tests::Harness;
     use voxelith_core::{ChunkStorage, ItemId};
-    use voxelith_protocol::{
-        BlockChanged, ChunkData, ChunkUnload, TerrainEvent,
-    };
+    use voxelith_protocol::{ChunkData, ColumnUnload, TerrainEvent};
 
     impl LiveBlank {
         /// The shipped blank on its way to the head of an axe, whole or without a corner.
@@ -277,10 +275,7 @@ mod tests {
 
         /// Put another block into a cell of the layer.
         fn put(&mut self, index: LocalIndex, block: BlockId) {
-            self.send(TerrainEvent::Edit(BlockChanged {
-                pos: Self::CHUNK.block(index),
-                cell: block.into(),
-            }));
+            self.send(Harness::edit(Self::CHUNK.block(index), block));
         }
 
         /// Read the mirror in the order of the cells.
@@ -364,7 +359,7 @@ mod tests {
         yard.send(snapshot);
         assert!(yard.blanks().is_empty());
         yard.put(Yard::FIRST, yard.block);
-        yard.send(TerrainEvent::Unload(ChunkUnload { pos: Yard::CHUNK }));
+        yard.send(TerrainEvent::Unload(ColumnUnload(Yard::CHUNK.0.xz())));
         assert!(yard.blanks().is_empty());
     }
 
@@ -407,7 +402,7 @@ mod tests {
         yard.put(Yard::FIRST, BlockId::AIR);
         assert!(yard.model(Yard::FIRST).is_none());
         assert_eq!(yard.model(Yard::LAST).unwrap().0, last);
-        yard.send(TerrainEvent::Unload(ChunkUnload { pos: Yard::CHUNK }));
+        yard.send(TerrainEvent::Unload(ColumnUnload(Yard::CHUNK.0.xz())));
         assert!(yard.model(Yard::LAST).is_none());
     }
 

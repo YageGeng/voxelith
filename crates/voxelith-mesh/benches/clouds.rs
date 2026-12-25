@@ -2,7 +2,7 @@ use std::{hint::black_box, path::Path};
 
 use criterion::Criterion;
 use glam::Vec2;
-use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
+use voxelith_climate::{CalendarConfig, ClimateClock};
 use voxelith_core::BlockRegistry;
 use voxelith_mesh::clouds::{CloudDensity, CloudMesher, RainGrid};
 
@@ -18,12 +18,8 @@ fn main() {
             .try_into()
             .expect("256 square"),
     );
-    let clock = ClimateClock::new(
-        17,
-        CalendarConfig::default(),
-        voxelith_climate::Latitude::POLAR_EQUATOR_DISTANCE,
-    );
-    let time = GameTime::NEW_WORLD;
+    let clock = ClimateClock::new(17, CalendarConfig::default());
+    let time = CalendarConfig::default().new_world();
     let center = Vec2::ZERO;
     let sample = || {
         let instant = clock.instant(&time);

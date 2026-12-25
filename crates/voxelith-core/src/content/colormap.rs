@@ -1,11 +1,14 @@
 //! Climate and seasonal colors are decoded once and sampled in linear RGB.
-use std::path::Path;
+use std::collections::HashMap;
 
 use glam::Vec3;
 use serde::{Deserialize, Deserializer, de::Error};
 use typed_builder::TypedBuilder;
 
-use super::{ContentError, ContentLoader, PackLoader};
+use super::{
+    ContentError,
+    pack::{PackFile, PackLoader},
+};
 use crate::smoothstep;
 
 /// Index into the local registry's colormaps, independent of server block IDs.
@@ -191,26 +194,21 @@ impl Colormap {
     }
 
     /// Validate key intervals once so sampling never divides by a zero span.
-    fn load(file: &Path) -> Result<Self, ContentError> {
-        let data: ColormapFile = PackLoader::read_json(file)?;
-        let invalid = |path: &str, reason: &str| ContentError::Invalid {
-            file: file.to_owned(),
-            path: path.into(),
-            reason: reason.into(),
-        };
+    fn load(file: &PackFile<'_>) -> Result<Self, ContentError> {
+        let data: ColormapFile = file.read()?;
         if let Some(stops) = data.temperature_stops {
             if data.climate.is_some()
                 || data.season.is_some()
                 || data.frost.is_some()
             {
-                return Err(invalid(
+                return Err(file.invalid(
                     "temperature_stops",
                     "cannot combine temperature stops with climate, season or frost",
                 ));
             }
             let load = |field, stops| {
                 Stops::load(field, stops)
-                    .map_err(|(path, reason)| invalid(&path, reason))
+                    .map_err(|(key, reason)| file.invalid(key, reason))
             };
             return Ok(Self(MapKind::Temperature {
                 stops: load("temperature_stops", stops)?,
@@ -221,36 +219,33 @@ impl Colormap {
             }));
         }
         if data.sea_stops.is_some() {
-            return Err(invalid(
+            return Err(file.invalid(
                 "sea_stops",
                 "expected temperature_stops beside them",
             ));
         }
         let climate = data.climate.ok_or_else(|| {
-            invalid("climate", "missing climate or temperature_stops")
+            file.invalid("climate", "missing climate or temperature_stops")
         })?;
         let season = data
             .season
-            .ok_or_else(|| invalid("season", "missing season"))?;
+            .ok_or_else(|| file.invalid("season", "missing season"))?;
         let Color(frost) = data
             .frost
-            .ok_or_else(|| invalid("frost", "missing frost"))?;
+            .ok_or_else(|| file.invalid("frost", "missing frost"))?;
         let mut previous = -1.0;
         for (index, key) in season.iter().enumerate() {
             if !(0.0..1.0).contains(&key.at) || key.at <= previous {
-                return Err(ContentError::Invalid {
-                    file: file.to_owned(),
-                    path: format!("season[{index}].at"),
-                    reason: "expected strictly increasing times in [0, 1)"
-                        .into(),
-                });
+                return Err(file.invalid(
+                    format!("season[{index}].at"),
+                    "expected strictly increasing times in [0, 1)",
+                ));
             }
             if !(0.0..=1.0).contains(&key.weight) {
-                return Err(ContentError::Invalid {
-                    file: file.to_owned(),
-                    path: format!("season[{index}].weight"),
-                    reason: "expected a weight in [0, 1]".into(),
-                });
+                return Err(file.invalid(
+                    format!("season[{index}].weight"),
+                    "expected a weight in [0, 1]",
+                ));
             }
             previous = key.at;
         }
@@ -351,39 +346,55 @@ impl Colormap {
     }
 }
 
-impl ContentLoader {
-    /// Assign dense IDs before any block can refer to another pack.
-    pub(super) fn load_colormaps(
-        &mut self,
-        pack: &PackLoader,
-    ) -> Result<(), ContentError> {
-        for file in pack.json_files("colormaps", true)? {
-            // Map identity comes from the file itself, outside its JSON fields.
-            let invalid = |reason| ContentError::Invalid {
-                file: file.clone(),
-                path: ".".into(),
-                reason,
-            };
-            let stem = file
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .ok_or_else(|| invalid("invalid colormap filename".into()))?;
-            let code = format!("{}:{stem}", pack.id);
-            let id = u16::try_from(self.colormaps.len()).map_err(|source| {
-                invalid(format!(
-                    "colormap ID for {code} exceeds u16 capacity: {source}"
-                ))
-            })?;
-            if self
-                .colormap_ids
-                .insert(code.clone(), ColormapId(id))
-                .is_some()
-            {
-                return Err(invalid(format!("duplicate colormap {code}")));
+/// The maps of all packs in the order of their IDs, with their names.
+#[derive(Default)]
+pub(super) struct Colormaps {
+    ids: HashMap<String, ColormapId>,
+    pub(super) maps: Vec<Colormap>,
+}
+
+impl Colormaps {
+    /// Assign every ID before any block can refer to another pack.
+    pub(super) fn load(packs: &[PackLoader]) -> Result<Self, ContentError> {
+        let mut colormaps = Self::default();
+        for pack in packs {
+            for file in pack.json_files("colormaps")? {
+                // The name comes from the file itself, outside its JSON fields.
+                let stem = file
+                    .path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .ok_or_else(|| {
+                        file.invalid(".", "invalid colormap filename")
+                    })?;
+                let code = file.code(stem);
+                let id =
+                    u16::try_from(colormaps.maps.len()).map_err(|error| {
+                        file.invalid(".", format!("ID of {code}: {error}"))
+                    })?;
+                colormaps.maps.push(Colormap::load(&file)?);
+                if colormaps.ids.insert(code.clone(), ColormapId(id)).is_some()
+                {
+                    return Err(
+                        file.invalid(".", format!("duplicate colormap {code}"))
+                    );
+                }
             }
-            self.colormaps.push(Colormap::load(&file)?);
         }
-        Ok(())
+        Ok(colormaps)
+    }
+
+    /// Find the map that a key refers to, in the pack of the file or a named one.
+    pub(super) fn id(
+        &self,
+        file: &PackFile<'_>,
+        key: &str,
+        name: &str,
+    ) -> Result<ColormapId, ContentError> {
+        let code = file.qualified(name);
+        self.ids.get(&code).copied().ok_or_else(|| {
+            file.invalid(key, format!("unknown colormap {code}"))
+        })
     }
 }
 
@@ -431,20 +442,18 @@ mod tests {
     /// A repeated map code must identify the second file at the JSON root.
     #[test]
     fn duplicate_colormap_reports_its_source() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/content/fixtures/layers");
-        let mut content = ContentLoader::builder().build();
         // Give two existing packs the same namespace to force a name collision.
-        let pack = |name: &str| PackLoader {
+        let packs = ["test", "zextra"].map(|name| PackLoader {
             root: root.join(name),
             id: "test".into(),
-        };
-        content.load_colormaps(&pack("test")).expect("first map");
-        let error = content
-            .load_colormaps(&pack("zextra"))
-            .expect_err("duplicate map");
-        assert!(matches!(error, ContentError::Invalid { file, path, reason }
+        });
+        let error = Colormaps::load(&packs).err();
+        assert!(
+            matches!(error, Some(ContentError::Invalid { file, path, reason })
             if file == root.join("zextra/colormaps/grass.json")
-                && path == "." && reason.contains("test:grass")));
+                && path == "." && reason.contains("test:grass"))
+        );
     }
 }

@@ -6,7 +6,7 @@ use voxelith_core::{
     Vitals,
 };
 use voxelith_protocol::*;
-use voxelith_server::{ItemBody, PlayerVitals, ServerPlugin};
+use voxelith_server::{ItemBody, ServerPlugin};
 
 use super::harness::Harness;
 
@@ -14,18 +14,8 @@ impl Harness {
     /// Start on an isolated floor, with a clear shaft for validated falls.
     fn shaft() -> Self {
         let mut h = Self::playing(1);
-        h.movement_fixture();
+        h.bare_ground();
         h
-    }
-
-    /// Inspect the actual authoritative simulation, independent of replication delay.
-    // Eating tests also inspect the authoritative meters before replication.
-    pub(super) fn survival(&mut self) -> Mut<'_, PlayerVitals> {
-        let world = self.server.world_mut();
-        world
-            .query::<&mut PlayerVitals>()
-            .single_mut(world)
-            .expect("one survival player")
     }
 
     /// Climb in accepted increments and land at the shaft floor.
@@ -39,7 +29,7 @@ impl Harness {
 
     /// Give every storage area a distinct count, including the equipped off-hand.
     fn fill_slots(&mut self) -> Inventory {
-        let item = self.content.items.id("base:stick").expect("stick");
+        let item = self.item("base:stick");
         let stack =
             |count| Some(ItemStack::builder().item(item).count(count).build());
         let mut inv = Inventory::default();
@@ -57,7 +47,7 @@ impl Harness {
 #[test]
 fn fall_from_height_damages_once() {
     let mut h = Harness::playing(2);
-    h.movement_fixture();
+    h.bare_ground();
     h.move_to(h.spawn + DVec3::Y * 100.);
     assert_eq!(h.received::<Correction>(0).len(), 1);
     for y in [1., 2., 3., 4., 5., 6., 0., 0.] {
@@ -78,8 +68,24 @@ fn fall_from_height_damages_once() {
             .iter(world)
             .find(|(name, _)| name.0 == "Player0")
             .unwrap();
-        assert!((12.5..12.6).contains(&vitals.0.health));
+        assert!((12.5..=12.6).contains(&vitals.0.health));
     }
+}
+
+/// Hunger drains on every tick, but peers only hear about whole points.
+#[test]
+fn idle_meters_replicate_rarely() {
+    let mut h = Harness::shaft();
+    let mut meters = h.server.world_mut().query::<Ref<'_, ReplicatedVitals>>();
+    let mut changes = std::collections::HashSet::new();
+    for _ in 0..Harness::ticks(Duration::from_secs(4)) {
+        h.pump(1);
+        let meter = meters.single(h.server.world()).unwrap();
+        changes.insert(meter.last_changed().get());
+    }
+    // Two points in four seconds after the state at the start.
+    assert_eq!(changes.len(), 3);
+    assert!(h.survival().vitals.satiety < Vitals::MAX_SATIETY - 2.);
 }
 
 /// A nonlethal landing and lethal hunger tick must both reach the owner in order.
@@ -118,7 +124,7 @@ fn landing_and_starvation_resolve_together() {
 #[test]
 fn landing_in_water_no_damage() {
     let mut h = Harness::shaft();
-    let water = h.content.blocks.id("base:water-fresh").unwrap();
+    let water = h.id("base:water-fresh");
     let feet = BlockPos(h.spawn.floor().as_ivec3());
     h.stamp(feet, water);
     h.fall(8);
@@ -138,7 +144,7 @@ fn landing_in_water_no_damage() {
 #[test]
 fn drowning_after_air_runs_out() {
     let mut h = Harness::shaft();
-    let water = h.content.blocks.id("base:water-fresh").unwrap();
+    let water = h.id("base:water-fresh");
     let eye = (h.spawn + DVec3::Y * PlayerPose::EYE_HEIGHT)
         .floor()
         .as_ivec3();
@@ -176,7 +182,10 @@ fn death_drops_inventory_when_configured() {
         }]
     );
     assert_eq!(h.player(0).inventory, Inventory::default());
-    assert_eq!(h.drops().len(), 5);
+    // Every storage area spills once, including the cursor and the crafting grid.
+    let mut counts: Vec<_> = h.drops().iter().map(|d| d.stack.count).collect();
+    counts.sort_unstable();
+    assert_eq!(counts, [1, 2, 3, 4, 5]);
     assert!(h.drops().iter().all(|d| d.pos == h.spawn));
     let world = h.server.world_mut();
     assert_eq!(
@@ -189,12 +198,7 @@ fn death_drops_inventory_when_configured() {
 #[test]
 fn death_drops_the_offhand() {
     let mut h = Harness::shaft();
-    let mut tool = ItemStack::fresh(
-        h.content.items.id("base:stone-axe").unwrap(),
-        1,
-        &h.content,
-    )
-    .unwrap();
+    let mut tool = h.stack("base:stone-axe", 1);
     tool.durability = Some(3);
     h.player(0).inventory.offhand = Some(tool);
     h.fall(20);
@@ -212,17 +216,10 @@ fn death_drops_the_offhand() {
 #[test]
 fn death_keeps_inventory_when_keep() {
     let h = Harness::connected(1);
-    let mut meta = h.save.metadata();
-    meta["rules"]["death_penalty"] = "keep".into();
-    h.save.write_metadata(&meta);
+    h.save.set_metadata("/rules/death_penalty", "keep");
     drop(h.server);
-    let mut h = Harness::open(h.save, 1);
-    h.hello(0, PROTOCOL_VERSION);
-    h.pump_until(
-        |h| h.received::<ChunkData>(0).len() == Harness::chunks_for(1),
-        300,
-    );
-    h.movement_fixture();
+    let mut h = Harness::enter(h.save, 1);
+    h.bare_ground();
     let inv = h.fill_slots();
     h.fall(20);
     h.send(
@@ -268,19 +265,6 @@ fn death_drops_do_not_merge_and_last_1800_s() {
     assert_eq!(query.iter(h.server.world()).count(), 5);
     h.pump(1);
     assert_eq!(query.iter(h.server.world()).count(), 0);
-}
-
-/// The open inventory's transient slots must be drained exactly once.
-#[test]
-fn death_drops_cursor_and_craft_grid() {
-    let mut h = Harness::shaft();
-    h.fill_slots();
-    h.fall(20);
-    let mut counts: Vec<_> = h.drops().iter().map(|d| d.stack.count).collect();
-    counts.sort_unstable();
-    assert_eq!(counts, [1, 2, 3, 4, 5]);
-    let inv = &h.player(0).inventory;
-    assert!(inv.cursor.is_none() && inv.craft.iter().all(Option::is_none));
 }
 
 /// The respawn tick must publish the exact initial meters and one snap.
@@ -399,7 +383,7 @@ fn creative_mode_no_damage_no_hunger() {
     h.player(0).mode = GameMode::Creative;
     h.survival().vitals = Vitals::fresh();
     h.fall(20);
-    let water = h.content.blocks.id("base:water-fresh").unwrap();
+    let water = h.id("base:water-fresh");
     h.stamp(BlockPos(h.spawn.floor().as_ivec3() + IVec3::Y), water);
     h.pump(430);
     assert_eq!(h.survival().vitals, Vitals::fresh());

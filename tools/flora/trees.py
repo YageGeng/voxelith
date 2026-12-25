@@ -146,6 +146,24 @@ def spread_centers_for_sheet(rng, count, margin=3):
     return pts
 
 
+def fill_core(px, rng, leaves, layers, contrast, turns=(0, 1, 2, 3)):
+    """Cover the core of a crown with turned leaves, layer by layer from dark to light."""
+    for tone, count in layers:
+        for _ in range(count):
+            leaf = rot_sprite(rng.choice(leaves), rng.choice(turns))
+            x, y = rng.randrange(N), rng.randrange(N)
+            stamp_sprite(px, x, y, leaf, tone, rng, True, *contrast)
+
+
+def fill_card(px, rng, leaves, layers, contrast, middle):
+    """Scatter turned leaves over a card in the same way. `middle` is the centre of a leaf."""
+    for tone, count in layers:
+        for x, y in spread_centers_for_sheet(rng, count):
+            leaf = rot_sprite(rng.choice(leaves), rng.randrange(4))
+            at = x - middle[0], y - middle[1]
+            stamp_sprite(px, *at, leaf, tone, rng, False, *contrast)
+
+
 # Leaf textures
 
 OAK_LOBE_A = [
@@ -264,31 +282,14 @@ WILLOW_BLADE_C = [
 def gen_oak():
     """Lobed oak leaves in overlapping clusters."""
     rng, cube, px = canvas(101, 68, 6)
-    for tone, n in zip((88, 112, 136, 158), (44, 42, 26, 10)):
-        for _ in range(n):
-            sp = rot_sprite(
-                rng.choice((OAK_LOBE_A, OAK_LOBE_B, OAK_SMALL)), rng.randrange(4)
-            )
-            stamp_sprite(
-                px,
-                rng.randrange(N),
-                rng.randrange(N),
-                sp,
-                tone,
-                rng,
-                wrap=True,
-                tip_boost=16,
-                dark_drop=24,
-            )
+    leaves = (OAK_LOBE_A, OAK_LOBE_B, OAK_SMALL)
+    layers = ((88, 44), (112, 42), (136, 26), (158, 10))
+    fill_core(px, rng, leaves, layers, (16, 24))
 
     rng, sheet, px = canvas(102)
-    for tone, n in zip((118, 152, 186, 218), (36, 36, 26, 12)):
-        for cx, cy in spread_centers_for_sheet(rng, n):
-            sp = rot_sprite(
-                rng.choice((OAK_LOBE_A, OAK_LOBE_A, OAK_LOBE_B, OAK_SMALL)),
-                rng.randrange(4),
-            )
-            stamp_sprite(px, cx - 2, cy - 2, sp, tone, rng, tip_boost=18, dark_drop=26)
+    leaves = (OAK_LOBE_A, OAK_LOBE_A, OAK_LOBE_B, OAK_SMALL)
+    layers = ((118, 36), (152, 36), (186, 26), (218, 12))
+    fill_card(px, rng, leaves, layers, (18, 26), (2, 2))
 
     rng, spray, px = canvas(103)
     branches = [
@@ -346,22 +347,9 @@ def gen_birch():
             lambda _: grey(72),
             wrap=True,
         )
-    for tone, n in zip((98, 124, 150, 174), (48, 44, 30, 12)):
-        for _ in range(n):
-            sp = rot_sprite(
-                rng.choice((BIRCH_LEAF_A, BIRCH_LEAF_B, BIRCH_TINY)), rng.randrange(4)
-            )
-            stamp_sprite(
-                px,
-                rng.randrange(N),
-                rng.randrange(N),
-                sp,
-                tone,
-                rng,
-                wrap=True,
-                tip_boost=16,
-                dark_drop=20,
-            )
+    leaves = (BIRCH_LEAF_A, BIRCH_LEAF_B, BIRCH_TINY)
+    layers = ((98, 48), (124, 44), (150, 30), (174, 12))
+    fill_core(px, rng, leaves, layers, (16, 20))
 
     rng, sheet, px = canvas(202)
     for x0, y0, x1, y1 in (
@@ -372,12 +360,9 @@ def gen_birch():
         (16, 16, 16, 3),
     ):
         draw_line(px, x0, y0, x1, y1, lambda t: grey(102 + 18 * t))
-    for tone, n in zip((134, 166, 200, 228), (40, 40, 32, 16)):
-        for cx, cy in spread_centers_for_sheet(rng, n):
-            sp = rot_sprite(
-                rng.choice((BIRCH_LEAF_A, BIRCH_LEAF_B, BIRCH_TINY)), rng.randrange(4)
-            )
-            stamp_sprite(px, cx - 1, cy - 1, sp, tone, rng, tip_boost=18, dark_drop=22)
+    leaves = (BIRCH_LEAF_A, BIRCH_LEAF_B, BIRCH_TINY)
+    layers = ((134, 40), (166, 40), (200, 32), (228, 16))
+    fill_card(px, rng, leaves, layers, (18, 22), (1, 1))
 
     rng, spray, px = canvas(203)
     twigs = [
@@ -653,34 +638,14 @@ def gen_acacia():
 def gen_jungle():
     """Broad pointed tropical leaves."""
     rng, cube, px = canvas(601, 66, 6)
-    for tone, n in zip((88, 114, 140, 164), (30, 28, 20, 10)):
-        for _ in range(n):
-            sp = rot_sprite(
-                rng.choice((JUNGLE_LEAF_L, JUNGLE_LEAF_M, JUNGLE_LEAF_S)),
-                rng.randrange(4),
-            )
-            stamp_sprite(
-                px,
-                rng.randrange(N),
-                rng.randrange(N),
-                sp,
-                tone,
-                rng,
-                wrap=True,
-                tip_boost=18,
-                dark_drop=22,
-            )
+    leaves = (JUNGLE_LEAF_L, JUNGLE_LEAF_M, JUNGLE_LEAF_S)
+    layers = ((88, 30), (114, 28), (140, 20), (164, 10))
+    fill_core(px, rng, leaves, layers, (18, 22))
 
     rng, sheet, px = canvas(602)
-    for tone, n in zip((118, 152, 186, 218), (28, 28, 22, 12)):
-        for cx, cy in spread_centers_for_sheet(rng, n):
-            sp = rot_sprite(
-                rng.choice(
-                    (JUNGLE_LEAF_L, JUNGLE_LEAF_M, JUNGLE_LEAF_M, JUNGLE_LEAF_S)
-                ),
-                rng.randrange(4),
-            )
-            stamp_sprite(px, cx - 2, cy - 3, sp, tone, rng, tip_boost=20, dark_drop=24)
+    leaves = (JUNGLE_LEAF_L, JUNGLE_LEAF_M, JUNGLE_LEAF_M, JUNGLE_LEAF_S)
+    layers = ((118, 28), (152, 28), (186, 22), (218, 12))
+    fill_card(px, rng, leaves, layers, (20, 24), (2, 3))
 
     rng, spray, px = canvas(603)
     draw_line(px, 16, 30, 15, 10, lambda t: grey(94 + 18 * t))
@@ -737,23 +702,9 @@ def draw_curved_willow_shoot(px, x0, y0, length, curve_amp, tone, rng):
 def gen_willow():
     """Curtains of curving willow whips with tapering leaves."""
     rng, cube, px = canvas(701, 74, 6)
-    for tone, n in zip((96, 118, 142, 164), (24, 26, 20, 10)):
-        for _ in range(n):
-            sp = rot_sprite(
-                rng.choice((WILLOW_BLADE_A, WILLOW_BLADE_B, WILLOW_BLADE_C)),
-                rng.choice((0, 0, 0, 1, 3)),
-            )
-            stamp_sprite(
-                px,
-                rng.randrange(N),
-                rng.randrange(N),
-                sp,
-                tone,
-                rng,
-                wrap=True,
-                tip_boost=16,
-                dark_drop=20,
-            )
+    leaves = (WILLOW_BLADE_A, WILLOW_BLADE_B, WILLOW_BLADE_C)
+    layers = ((96, 24), (118, 26), (142, 20), (164, 10))
+    fill_core(px, rng, leaves, layers, (16, 20), (0, 0, 0, 1, 3))
 
     rng, sheet, px = canvas(702)
     for x, y0, L, tone in (
@@ -786,32 +737,14 @@ def gen_willow():
 def gen_mangrove():
     """Thick oval mangrove leaves."""
     rng, cube, px = canvas(801, 64, 5)
-    for tone, n in zip((86, 110, 136, 160), (36, 36, 26, 10)):
-        for _ in range(n):
-            sp = rot_sprite(
-                rng.choice((MANGROVE_OVAL_A, MANGROVE_OVAL_B, MANGROVE_SMALL)),
-                rng.randrange(4),
-            )
-            stamp_sprite(
-                px,
-                rng.randrange(N),
-                rng.randrange(N),
-                sp,
-                tone,
-                rng,
-                wrap=True,
-                tip_boost=22,
-                dark_drop=24,
-            )
+    leaves = (MANGROVE_OVAL_A, MANGROVE_OVAL_B, MANGROVE_SMALL)
+    layers = ((86, 36), (110, 36), (136, 26), (160, 10))
+    fill_core(px, rng, leaves, layers, (22, 24))
 
     rng, sheet, px = canvas(802)
-    for tone, n in zip((118, 152, 186, 218), (30, 32, 24, 12)):
-        for cx, cy in spread_centers_for_sheet(rng, n):
-            sp = rot_sprite(
-                rng.choice((MANGROVE_OVAL_A, MANGROVE_OVAL_B, MANGROVE_SMALL)),
-                rng.randrange(4),
-            )
-            stamp_sprite(px, cx - 2, cy - 2, sp, tone, rng, tip_boost=24, dark_drop=24)
+    leaves = (MANGROVE_OVAL_A, MANGROVE_OVAL_B, MANGROVE_SMALL)
+    layers = ((118, 30), (152, 32), (186, 24), (218, 12))
+    fill_card(px, rng, leaves, layers, (24, 24), (2, 2))
 
     rng, spray, px = canvas(803)
     for x0, y0, x1, y1 in (

@@ -17,6 +17,7 @@ use crate::{
     avatar::AvatarPart,
     chunks::WorldBounds,
     climate::{ClientClimate, ClientClock},
+    fires::ClientFire,
     i18n::Lang,
     interaction::Cracks,
     items::ItemVisuals,
@@ -224,10 +225,11 @@ impl ClientSession {
 impl Handshake {
     /// Register Replicon and its message readers only once across reconnects.
     pub(crate) fn install(app: &mut App) {
-        app.session_cleanup::<Self>()
-            .session_cleanup::<crate::interaction::ClientFire>()
-            .session_cleanup::<crate::interaction::RipeBush>()
-            .add_plugins((RepliconPlugins, ProtocolPlugin, LocalClientPlugin));
+        app.session_cleanup::<Self>().add_plugins((
+            RepliconPlugins,
+            ProtocolPlugin,
+            LocalClientPlugin,
+        ));
         app.add_systems(OnEnter(ConnectionState::Connected), Self::greet)
             .add_systems(
                 Update,
@@ -264,14 +266,12 @@ impl Handshake {
         // Preserve the saved view before the first movement packet.
         let motion = Motion::from(welcome.pose);
         // Resolve required IDs before publishing any partially usable gameplay state.
-        let fire = voxelith_core::FireContent::try_from(&content)
-            .map_err(|e| e.to_string())?;
-        commands.insert_resource(crate::interaction::ClientFire(fire));
+        let fire = ClientFire::try_from(&content).map_err(|e| e.to_string())?;
+        commands.insert_resource(fire);
         // Bind both prediction and drop geometry to the same negotiated IDs.
         let tables = Arc::new(assets.atlas.tables(&content.blocks));
         commands.insert_resource(ItemVisuals::new(
             &content,
-            fire.pit,
             &assets.atlas,
             &tables,
         ));

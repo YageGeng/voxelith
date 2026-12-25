@@ -333,13 +333,19 @@ impl MeshQueue {
     fn apply_changes(
         &mut self,
         changes: &mut ChunkChanges,
+        chunks: &ClientChunks,
         commands: &mut Commands<'_, '_>,
     ) {
         for column in changes.retint.drain() {
             self.refresh_column(column);
         }
         for pos in changes.dirty.drain() {
-            self.invalidate(pos);
+            // Half of every view is empty sky, which has nothing to mesh.
+            if chunks.is_air(pos) {
+                self.retire(pos, commands);
+            } else {
+                self.invalidate(pos);
+            }
         }
         for pos in changes.retired.drain() {
             self.retire(pos, commands);
@@ -355,7 +361,11 @@ impl MeshQueue {
         mut scene: MeshScene<'_>,
         mut publisher: MeshPublisher<'_, '_>,
     ) {
-        queue.apply_changes(&mut changes, &mut publisher.commands);
+        queue.apply_changes(
+            &mut changes,
+            &scene.chunks,
+            &mut publisher.commands,
+        );
         let midpoint = scene.midpoint();
         queue.retint_bucket(
             midpoint.season_bucket(scene.climate.fields.calendar()),
@@ -420,8 +430,8 @@ impl MeshQueue {
             .entry(column)
             .or_insert_with(|| scene.light.column_ready(&scene.chunks, column));
         if !*ready {
-            // Keep the request in case a waiting neighbour loses a layer
-            // before lighting and therefore never emits LightChanges.
+            // Keep the request in case a waiting neighbour leaves before it is lit
+            // and therefore never emits LightChanges.
             job.task = None;
             return;
         }
@@ -458,7 +468,8 @@ impl MeshQueue {
             && self.pending.is_empty()
             && scene.light.idle()
             && bounds
-                .columns(self.center.0.xz())
+                .border
+                .columns(self.center.0.xz(), bounds.view_radius)
                 .all(|column| scene.chunks.started(column))
         {
             tracing::info!(
@@ -479,7 +490,7 @@ mod tests {
     use std::time::{Duration, Instant};
     use voxelith_core::{BlockId, ChunkStorage, LocalIndex};
     use voxelith_protocol::{
-        BlockChanged, ChunkUnload, TerrainEvent, TimeSync,
+        BlockChanged, ColumnUnload, TerrainEvent, TimeSync,
     };
 
     // Keep assertions about worker state and layer slots inside the library.
@@ -593,7 +604,7 @@ mod tests {
         mirror
             .0
             .world_mut()
-            .write_message(TerrainEvent::Unload(ChunkUnload { pos: retired }));
+            .write_message(TerrainEvent::Unload(ColumnUnload(retired.0.xz())));
         mirror.settle();
         mirror.change_bucket();
         let queue = mirror.0.world().resource::<MeshQueue>();
@@ -799,14 +810,10 @@ mod tests {
             glass_texture
         );
         assert_ne!(glass_texture, atlas.unwrap());
-        mirror
-            .0
-            .world_mut()
-            .write_message(TerrainEvent::Edit(BlockChanged {
-                // Grow the opaque layer while removing the only cutout.
-                pos: pos.block(cell(2)),
-                cell: BlockId(1).into(),
-            }));
+        mirror.0.world_mut().write_message(
+            // Grow the opaque layer while removing the only cutout.
+            Harness::edit(pos.block(cell(2)), BlockId(1)),
+        );
         mirror.settle();
         let world = mirror.0.world();
         assert!(world.get_entity(leaves).is_err());
@@ -838,7 +845,7 @@ mod tests {
         mirror
             .0
             .world_mut()
-            .write_message(TerrainEvent::Unload(ChunkUnload { pos }));
+            .write_message(TerrainEvent::Unload(ColumnUnload(pos.0.xz())));
         mirror.0.update();
         let world = mirror.0.world();
         assert!(world.get_entity(rock).is_err());
@@ -865,12 +872,10 @@ mod tests {
         mirror.send_layer(east, ChunkStorage::Uniform(BlockId::AIR));
         mirror.fill_air_except(east);
         assert_eq!(faces(&mut mirror), 6);
-        for pos in ChunkPos::column_layers(east.0.xz()) {
-            mirror
-                .0
-                .world_mut()
-                .write_message(TerrainEvent::Unload(ChunkUnload { pos }));
-        }
+        mirror
+            .0
+            .world_mut()
+            .write_message(TerrainEvent::Unload(ColumnUnload(IVec2::X)));
         mirror.0.update();
         assert!(mirror.0.world().resource::<MeshQueue>().idle());
         assert_eq!(faces(&mut mirror), 6);
@@ -961,10 +966,7 @@ mod tests {
         mirror
             .0
             .world_mut()
-            .write_message(TerrainEvent::Edit(BlockChanged {
-                pos: pos.origin(),
-                cell: BlockId(1).into(),
-            }));
+            .write_message(Harness::edit(pos.origin(), BlockId(1)));
         mirror.settle();
         // A single opaque block must not allocate any transparent layer.
         let queue = mirror.0.world().resource::<MeshQueue>();
@@ -977,10 +979,9 @@ mod tests {
         mirror
             .0
             .world_mut()
-            .write_message(TerrainEvent::Unload(ChunkUnload { pos }));
+            .write_message(TerrainEvent::Unload(ColumnUnload(pos.0.xz())));
         mirror.0.update();
         assert!(mirror.0.world().get_entity(entity).is_err());
-        // A partial unload retires this entity but keeps the other air layers.
         assert!(
             !mirror
                 .0

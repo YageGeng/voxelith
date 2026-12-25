@@ -6,7 +6,7 @@ use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockPos, ContainerMenu, Content, GameMode, Inventory, InventoryAction,
-    ItemContext, ItemId, ItemStack, Outcome,
+    ItemId, ItemStack,
 };
 use voxelith_protocol::{
     ChestView, InventoryRequest, InventorySnapshot, PlayerPose,
@@ -54,10 +54,9 @@ impl PlayerInventory {
         item: ItemId,
         content: &Content,
     ) -> Option<ItemStack> {
-        let mode = self.mode;
         let stack = ItemStack::fresh(item, 1, content).expect("known item");
         self.queue_snapshot();
-        self.inventory.insert(stack, &ItemContext { content, mode })
+        self.inventory.insert(stack, content)
     }
 
     /// Publish one final state per owner, including unchanged rejection corrections.
@@ -202,17 +201,12 @@ impl PlayerInventory {
         }
         let before = self.chest.map(|pos| edits.terrain.chunks.chest(pos));
         let mut slots = before;
-        let ctx = ItemContext {
-            content: edits.content(),
-            mode: self.mode,
-        };
-        let outcome = ContainerMenu {
+        let thrown = ContainerMenu {
             inventory: &mut self.inventory,
             chest: slots.as_mut(),
-            ctx: &ctx,
+            content: edits.content(),
         }
-        .apply(action)
-        .map_err(|reject| reject.0)?;
+        .apply(action, self.mode)?;
         let edited = self.chest.filter(|_| slots != before);
         if let Some((pos, slots)) = edited.zip(slots) {
             edits.terrain.chunks.set_chest(pos, slots);
@@ -220,14 +214,12 @@ impl PlayerInventory {
         if *action == InventoryAction::Close {
             self.chest = None;
         }
-        if let Outcome::Thrown(stacks) = outcome {
-            for stack in stacks {
-                edits
-                    .terrain
-                    .drops
-                    .writer
-                    .write(DropSpawn::thrown(pose, action, stack));
-            }
+        for stack in thrown {
+            edits
+                .terrain
+                .drops
+                .writer
+                .write(DropSpawn::thrown(pose, action, stack));
         }
         Ok(edited)
     }

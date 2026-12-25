@@ -1,0 +1,144 @@
+//! What the players hold, do and leave behind.
+use bevy::{math::DVec3, prelude::*};
+use voxelith_core::{BlockId, BlockPos, HeldSlot, ItemId, ItemStack};
+use voxelith_protocol::{
+    Interact, PlaceBlock, PlayerMove, PlayerName, PlayerPose,
+};
+use voxelith_server::{DropSpawn, PlayerInventory, PlayerVitals};
+
+use super::{Harness, Inbox};
+
+impl Harness {
+    /// Resolve a test client by name so entity ordering never picks another owner.
+    pub fn player(&mut self, client: usize) -> Mut<'_, PlayerInventory> {
+        let world = self.server.world_mut();
+        let name = format!("Player{client}");
+        world
+            .query::<(&PlayerName, &mut PlayerInventory)>()
+            .iter_mut(world)
+            .find(|(player, _)| player.0 == name)
+            .expect("admitted player")
+            .1
+    }
+
+    /// Reach the live meters of the only player, before any replication.
+    pub fn survival(&mut self) -> Mut<'_, PlayerVitals> {
+        let world = self.server.world_mut();
+        world
+            .query::<&mut PlayerVitals>()
+            .single_mut(world)
+            .expect("one survival player")
+    }
+
+    /// Look up an item of the pack under test.
+    pub fn item(&self, code: &str) -> ItemId {
+        self.content.items.id(code).expect(code)
+    }
+
+    /// Make a stack of new items.
+    pub fn stack(&self, code: &str, count: u16) -> ItemStack {
+        ItemStack::fresh(self.item(code), count, &self.content).expect(code)
+    }
+
+    /// Return the hand populated by this fixture so placement names the same cell.
+    pub fn equip(&mut self, client: usize, block: BlockId) -> HeldSlot {
+        // A state-only block shifts the IDs of all later block items.
+        // Preserve deliberately invalid IDs for the rejection tests.
+        let item = match self.content.blocks.def(block) {
+            Some(def) if !def.no_item => self
+                .content
+                .items
+                .id(&def.code)
+                .expect("placeable block item"),
+            Some(_) => ItemId(0),
+            None => ItemId(block.0),
+        };
+        self.player(client).inventory.hotbar[0] =
+            Some(ItemStack::builder().item(item).count(1).build());
+        HeldSlot::Hotbar(0)
+    }
+
+    /// Put a fresh stack in the first hotbar slot without predicting a server edit.
+    pub fn in_hand(
+        &mut self,
+        player: usize,
+        code: &str,
+        count: u16,
+    ) -> ItemStack {
+        let stack = self.stack(code, count);
+        self.player(player).inventory.hotbar[0] = Some(stack);
+        stack
+    }
+
+    /// Capture the item at send time so a later inventory edit cannot change this placement.
+    pub fn place(
+        &mut self,
+        client: usize,
+        pos: BlockPos,
+        slot: HeldSlot,
+    ) -> PlaceBlock {
+        let expected_item =
+            self.player(client).inventory.held(slot).map(|s| s.item);
+        let request = PlaceBlock {
+            pos,
+            slot,
+            expected_item,
+        };
+        self.send(client, request);
+        request
+    }
+
+    /// Record the current item, including empty-hand clicks on a rack or a bush.
+    pub fn interact(&mut self, client: usize, pos: BlockPos, slot: HeldSlot) {
+        let expected_item =
+            self.player(client).inventory.held(slot).map(|s| s.item);
+        self.send(
+            client,
+            Interact {
+                pos,
+                slot,
+                expected_item,
+            },
+        );
+    }
+
+    /// Move through the normal unreliable channel and await the server tick.
+    pub fn move_to(&mut self, position: DVec3) {
+        self.send(
+            0,
+            PlayerMove(PlayerPose {
+                position,
+                yaw: 0.25,
+                pitch: -0.5,
+            }),
+        );
+        self.pump(2);
+    }
+
+    /// Place the only player without walking there or checking collisions.
+    pub fn move_player(&mut self, position: DVec3) {
+        let world = self.server.world_mut();
+        world
+            .query::<&mut PlayerPose>()
+            .single_mut(world)
+            .expect("single active player")
+            .position = position;
+    }
+
+    /// Read all server-side spawn requests across the simulated ticks.
+    pub fn drops(&self) -> &[DropSpawn] {
+        &self.server.world().resource::<Inbox<DropSpawn>>().0
+    }
+
+    /// List the code and count of everything that fell out so far.
+    pub fn spilled(&self) -> Vec<(&str, u16)> {
+        self.drops()
+            .iter()
+            .map(|drop| {
+                let def = self.content.items.def(drop.stack.item);
+                let code = def.expect("dropped item").code.as_str();
+                (code, drop.stack.count)
+            })
+            .collect()
+    }
+}

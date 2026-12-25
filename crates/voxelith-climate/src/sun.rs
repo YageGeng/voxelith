@@ -40,7 +40,7 @@ mod tests {
         let time = GameTime {
             total_hours: 22.5 * CalendarConfig::HOURS_PER_DAY,
         };
-        let lat = Latitude::at(20_000, 50_000.0);
+        let lat = Latitude::at(20_000);
         let sun = SunPosition::at(&lat, &time, &CalendarConfig::default());
         assert!(sun.elevation.to_degrees() > 85.0);
     }
@@ -49,7 +49,7 @@ mod tests {
     #[test]
     fn summer_days_longer_at_mid_latitude() {
         let cfg = CalendarConfig::default();
-        let lat = Latitude::at(-5000, 50_000.0);
+        let lat = Latitude::at(-5000);
         let hours = CalendarConfig::HOURS_PER_DAY as i32;
         let [summer, winter] = [51, 105].map(|day| {
             (0..hours)

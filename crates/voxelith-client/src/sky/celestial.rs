@@ -186,7 +186,7 @@ impl Celestial {
     fn orient(&mut self, clock: &ClientClock, view: &SkyView<'_>) -> Quat {
         let time = clock.now();
         // Sample latitude in the same absolute cell as the fog.
-        let latitude = view.climate.fields.latitude(view.eye.cell.z);
+        let latitude = Latitude::at(view.eye.cell.z);
         let hour = TAU * (time.day_rel() as f32 - 0.5);
         let rotation = Quat::from_rotation_x(latitude.signed() * FRAC_PI_2)
             * Quat::from_rotation_z(hour);

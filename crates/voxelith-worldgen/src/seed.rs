@@ -120,35 +120,23 @@ impl WorldSeed {
         selected
     }
 
-    /// Mix the four common words once for all vegetation decisions at this site.
-    pub(crate) fn at(&self, x: i64, y: i64, z: i64) -> PositionSeed {
+    /// Mix a place and a height once for every channel that draws there.
+    ///
+    /// Grids without a height pass zero.
+    pub(crate) fn at(&self, p: IVec2, y: i32) -> PositionSeed {
         // Mix the seed separately so equal changes to seed and X cannot cancel.
         let mut state = 0_u64;
-        for word in [
-            self.0.cast_unsigned(),
-            x.cast_unsigned(),
-            y.cast_unsigned(),
-            z.cast_unsigned(),
-        ] {
+        for word in [self.0, p.x.into(), y.into(), p.y.into()] {
             // Terrain feeds back the mixed output, unlike sequential weather draws.
-            state = voxelith_core::SplitMix64(state ^ word).draw();
+            state =
+                voxelith_core::SplitMix64(state ^ word.cast_unsigned()).draw();
         }
         PositionSeed(state)
     }
 
-    /// Keep single-channel callers on the same mixing path as repeated draws.
-    pub(crate) fn hash(&self, x: i64, y: i64, z: i64, channel: u32) -> u64 {
-        self.at(x, y, z).hash(channel)
-    }
-
-    /// Draw a unit value for callers that only need one channel at this position.
-    pub(crate) fn unit(&self, x: i64, y: i64, z: i64, channel: u32) -> f64 {
-        self.at(x, y, z).unit(channel)
-    }
-
     /// Derive a fixed OpenSimplex seed independent of sampling coordinates.
     fn noise_seed(&self, channel: u32) -> u32 {
-        self.hash(0, 0, 0, channel) as u32
+        self.at(IVec2::ZERO, 0).hash(channel) as u32
     }
 }
 
@@ -291,9 +279,9 @@ mod tests {
     fn position_draws_preserve_the_original_sequence() {
         for seed in [i64::MIN, -1, 0, 7, i64::MAX] {
             let world = WorldSeed(seed);
-            for [x, y, z] in [[-1, 168, 0], [0, 0, 0], [i64::MAX, 7, i64::MIN]]
+            for [x, y, z] in [[-1, 168, 0], [0, 0, 0], [i32::MAX, 7, i32::MIN]]
             {
-                let position = world.at(x, y, z);
+                let position = world.at(IVec2::new(x, z), y);
                 for channel in [
                     0,
                     WorldSeed::FLOWER_DRAW,
@@ -301,14 +289,16 @@ mod tests {
                     u32::MAX,
                 ] {
                     let mut state = 0;
-                    for word in [seed, x, y, z, i64::from(channel)] {
+                    for word in
+                        [seed, x.into(), y.into(), z.into(), channel.into()]
+                    {
                         state = voxelith_core::SplitMix64(
                             state ^ word.cast_unsigned(),
                         )
                         .draw();
                     }
                     let unit = (state >> 11) as f64 / (1_u64 << 53) as f64;
-                    assert_eq!(world.hash(x, y, z, channel), state);
+                    assert_eq!(position.hash(channel), state);
                     assert_eq!(
                         position.unit(channel).to_bits(),
                         unit.to_bits()
@@ -413,21 +403,22 @@ mod tests {
     #[test]
     fn hash_is_pure_and_channel_sensitive() {
         let seed = WorldSeed(i64::MIN);
-        let [x, z] = WorldSeed::CLIMATE_JITTER;
-        let first = seed.hash(-12, 8, i64::MAX, x);
-        assert_ne!(first, seed.hash(-12, 8, i64::MAX, z));
-        assert_ne!(first, seed.hash(-11, 8, i64::MAX, x));
-        assert_ne!(first, seed.hash(-12, -8, i64::MAX, x));
-        assert_ne!(first, seed.hash(-12, 8, i64::MIN, x));
-        assert_ne!(first, WorldSeed(1).hash(-12, 8, i64::MAX, x));
-        assert_eq!(first, seed.hash(-12, 8, i64::MAX, x));
+        let [a, b] = WorldSeed::CLIMATE_JITTER;
+        let p = IVec2::new(-12, i32::MAX);
+        let first = seed.at(p, 8).hash(a);
+        assert_ne!(first, seed.at(p, 8).hash(b));
+        assert_ne!(first, seed.at(p + IVec2::X, 8).hash(a));
+        assert_ne!(first, seed.at(p, -8).hash(a));
+        assert_ne!(first, seed.at(p.with_y(i32::MIN), 8).hash(a));
+        assert_ne!(first, WorldSeed(1).at(p, 8).hash(a));
+        assert_eq!(first, seed.at(p, 8).hash(a));
         assert_ne!(
             seed.noise_seed(WorldSeed::TEMPERATURE),
             seed.noise_seed(WorldSeed::RAINFALL)
         );
         assert_ne!(
-            WorldSeed(0).hash(0, 0, 0, WorldSeed::SPECIES),
-            WorldSeed(1).hash(1, 0, 0, WorldSeed::SPECIES)
+            WorldSeed(0).at(IVec2::ZERO, 0).hash(WorldSeed::SPECIES),
+            WorldSeed(1).at(IVec2::X, 0).hash(WorldSeed::SPECIES)
         );
     }
 
@@ -436,12 +427,8 @@ mod tests {
     fn unit_in_range() {
         let seed = WorldSeed(-1);
         for x in -5000..5000 {
-            assert!((0.0..1.0).contains(&seed.unit(
-                x,
-                5,
-                -x,
-                WorldSeed::TREE_DENSITY
-            )));
+            let draw = seed.at(IVec2::new(x, -x), 5);
+            assert!((0.0..1.0).contains(&draw.unit(WorldSeed::TREE_DENSITY)));
         }
     }
 

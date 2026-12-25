@@ -35,8 +35,7 @@ impl Plugin for CloudPlugin {
                 Update,
                 CloudLayer::update
                     .in_set(ClientSet::Present)
-                    .after(WorldCamera::follow)
-                    .run_if(in_state(ClientState::Playing)),
+                    .after(WorldCamera::follow),
             );
     }
 }

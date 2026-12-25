@@ -1,7 +1,8 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use typed_builder::TypedBuilder;
 
 use super::packed::RawPalette;
 use super::{
@@ -9,8 +10,8 @@ use super::{
     SavedItem,
 };
 use crate::{
-    Blank, BlockId, BlockRegistry, ChestSlots, Content, FireState, Rack,
-    SavedStack, VoxelLayer,
+    Blank, BlockId, BlockRegistry, ChestSlots, Content, FireState, SavedStack,
+    VoxelLayer,
 };
 
 #[derive(Debug, Error)]
@@ -23,11 +24,84 @@ pub enum CodecError {
     Corrupt(String),
 }
 
+/// A table of a saved chunk. Pairs keep repeated cells visible, which a map would hide.
+type SavedCells<T> = Vec<(LocalIndex, T)>;
+
+/// The layout of a file. Runtime IDs stay in memory, so only codes reach the disk.
+///
+/// Every table is present even when it is empty, so that a truncated file cannot
+/// pass for one without edits.
+#[derive(Serialize, Deserialize, TypedBuilder)]
+struct SavedChunk<'a> {
+    #[serde(borrow)]
+    storage: SavedStorage<'a>,
+    env_offsets: SavedCells<EnvOffset>,
+    items: Vec<SavedItem<SavedStack>>,
+    harvested: SavedCells<u16>,
+    fires: SavedCells<FireState<SavedStack>>,
+    saved_time: f64,
+    chests: SavedCells<[Option<SavedStack>; ChestSlots::LEN]>,
+    inner: SavedInner<'a>,
+    // The finished piece names the pattern of a blank.
+    blanks: SavedCells<(&'a str, VoxelLayer)>,
+}
+
+impl SavedChunk<'_> {
+    /// Collect a table and refuse a second entry for the same cell.
+    fn unique<T>(
+        table: &str,
+        cells: impl IntoIterator<Item = (LocalIndex, T)>,
+    ) -> Result<BTreeMap<LocalIndex, T>, CodecError> {
+        let mut unique = BTreeMap::new();
+        for (index, value) in cells {
+            if unique.insert(index, value).is_some() {
+                return Err(CodecError::Corrupt(format!(
+                    "duplicate {table} cell"
+                )));
+            }
+        }
+        Ok(unique)
+    }
+}
+
 /// Store stable codes directly alongside the original words, without an identity palette.
 #[derive(Serialize, Deserialize)]
-enum SavedStorage<C, W> {
-    Uniform(C),
-    Paletted { palette: Vec<C>, bits: u8, words: W },
+enum SavedStorage<'a> {
+    Uniform(&'a str),
+    Paletted {
+        #[serde(borrow)]
+        palette: Vec<&'a str>,
+        bits: u8,
+        words: Cow<'a, [u64]>,
+    },
+}
+
+impl SavedStorage<'_> {
+    /// Resolve every code once and validate the packed indices against the palette.
+    fn restore(
+        self,
+        resolve: impl Fn(&str) -> Result<BlockId, CodecError>,
+    ) -> Result<ChunkStorage, CodecError> {
+        Ok(match self {
+            Self::Uniform(code) => ChunkStorage::Uniform(resolve(code)?),
+            Self::Paletted {
+                palette,
+                bits,
+                words,
+            } => {
+                let palette = palette
+                    .into_iter()
+                    .map(resolve)
+                    .collect::<Result<_, _>>()?;
+                let raw = RawPalette {
+                    palette,
+                    bits,
+                    words: words.into_owned(),
+                };
+                ChunkStorage::Paletted(raw.try_into()?)
+            },
+        })
+    }
 }
 
 /// The inner blocks of a chunk. A lake repeats a few codes in thousands of cells.
@@ -36,7 +110,7 @@ struct SavedInner<'a> {
     #[serde(borrow)]
     codes: Vec<&'a str>,
     // The second value counts from the start of `codes`.
-    cells: Vec<(LocalIndex, u16)>,
+    cells: SavedCells<u16>,
 }
 
 impl<'a> SavedInner<'a> {
@@ -76,15 +150,12 @@ impl<'a> SavedInner<'a> {
             .into_iter()
             .map(resolve)
             .collect::<Result<_, _>>()?;
-        let mut inner = BTreeMap::new();
-        for (index, slot) in self.cells {
-            let Some(&id) = codes.get(usize::from(slot)) else {
-                return Err(CodecError::Corrupt("unknown inner block".into()));
-            };
-            if inner.insert(index, id).is_some() {
-                return Err(CodecError::Corrupt("duplicate inner cell".into()));
-            }
-        }
+        let cells = SavedChunk::unique("inner", self.cells)?;
+        let mut inner = cells
+            .into_iter()
+            .map(|(index, slot)| Some((index, *codes.get(usize::from(slot))?)))
+            .collect::<Option<BTreeMap<_, _>>>()
+            .ok_or_else(|| CodecError::Corrupt("unknown inner block".into()))?;
         // A new pack can keep a code but change what snow and water may hold.
         let saved_count = inner.len();
         inner.retain(|&index, &mut id| {
@@ -115,198 +186,112 @@ impl Chunk {
     /// accept or reject the entire world before loading individual chunks.
     pub const SAVE_FORMAT: u32 = 15;
 
-    /// Borrow both registry strings and packed words for the duration of encoding.
+    /// Freeze the chunk against the registries that issued its IDs.
     pub fn to_saved_bytes(&self, content: &Content) -> Vec<u8> {
         let code = |id| {
-            content
-                .blocks
-                .def(id)
-                .expect("runtime block must be registered")
-                .code
-                .as_str()
+            let def = content.blocks.def(id);
+            def.expect("runtime block must be registered").code.as_str()
         };
+        let stack = |stack| SavedStack::from((stack, content));
         let storage = match self.cells.storage.as_ref() {
             ChunkStorage::Uniform(id) => SavedStorage::Uniform(code(*id)),
             ChunkStorage::Paletted(data) => SavedStorage::Paletted {
                 palette: data.palette.iter().copied().map(code).collect(),
                 bits: data.bits,
-                words: data.words.as_slice(),
+                words: data.words.as_slice().into(),
             },
         };
-        // Postcard maps encode the same count and key-value pairs as a pair sequence.
-        // Runtime IDs stay in the in-memory snapshot; only codes reach disk.
-        let items: Vec<_> = self
-            .items
-            .iter()
-            .map(|item| {
-                SavedItem::builder()
-                .pos(item.pos)
-                .stack(SavedStack::from((item.stack, content)))
-                .age(item.age)
-                // Store the lifetime class independently of the item code.
-                .keep_separate(item.keep_separate)
-                .build()
-            })
-            .collect();
-        // Racks follow the same stable item-code policy as ground drops.
-        let fires: Vec<_> = self
-            .fires
-            .iter()
-            .map(|(&index, &fire)| {
-                // Only the item identity changes representation on disk.
-                let saved =
-                    fire.map_stack(|stack| SavedStack::from((stack, content)));
-                (index, saved)
-            })
-            .collect();
-        let chests: Vec<_> = self
-            .chests
-            .iter()
-            .map(|(&index, chest)| {
-                let slots = chest.0.map(|slot| {
-                    slot.map(|stack| SavedStack::from((stack, content)))
-                });
-                (index, slots)
-            })
-            .collect();
-        let inner = SavedInner::new(&self.cells.inner, code);
-        // The finished piece names the pattern on disk too.
-        let blanks: Vec<_> = self
-            .blanks
-            .iter()
-            .map(|(&index, blank)| {
-                let def = content.items.def(blank.output);
-                let output = def.expect("registered output").code.as_str();
-                (index, output, blank.voxels)
-            })
-            .collect();
-        postcard::to_allocvec(&(
-            storage,
-            self.env_offsets.as_ref(),
-            items,
-            &self.harvested,
-            fires,
-            self.saved_time,
-            chests,
-            inner,
-            blanks,
-        ))
-        .expect("chunk serialization into a vector")
+        let blanks = self.blanks.iter().map(|(&index, blank)| {
+            let def = content.items.def(blank.output);
+            let output = def.expect("registered output").code.as_str();
+            (index, (output, blank.voxels))
+        });
+        let saved = SavedChunk::builder()
+            .storage(storage)
+            .env_offsets(
+                self.env_offsets.iter().map(|(&i, &o)| (i, o)).collect(),
+            )
+            .items(
+                self.items
+                    .iter()
+                    .filter_map(|item| item.map_stack(|s| Some(stack(s))))
+                    .collect(),
+            )
+            .harvested(
+                self.harvested.iter().map(|(&i, &year)| (i, year)).collect(),
+            )
+            .fires(
+                self.fires
+                    .iter()
+                    .map(|(&i, fire)| (i, fire.map_stack(|s| Some(stack(s)))))
+                    .collect(),
+            )
+            .saved_time(self.saved_time)
+            .chests(
+                self.chests
+                    .iter()
+                    .map(|(&i, chest)| (i, chest.0.map(|slot| slot.map(stack))))
+                    .collect(),
+            )
+            .inner(SavedInner::new(&self.cells.inner, code))
+            .blanks(blanks.collect())
+            .build();
+        postcard::to_allocvec(&saved)
+            .expect("chunk serialization into a vector")
     }
 
-    /// Resolve every code once and validate packed indices against that same palette.
+    /// Resolve every code against the current registries and validate each table.
     pub fn from_saved_bytes(
         bytes: &[u8],
         content: &Content,
     ) -> Result<Self, CodecError> {
-        // Require every table, even when empty, so truncation cannot hide an edit.
-        let (record, rest) = postcard::take_from_bytes::<(
-            SavedStorage<&str, Vec<u64>>,
-            Vec<(LocalIndex, EnvOffset)>,
-            Vec<SavedItem<SavedStack>>,
-            Vec<(LocalIndex, u16)>,
-            Vec<(LocalIndex, FireState<SavedStack>)>,
-            f64,
-            Vec<(LocalIndex, [Option<SavedStack>; ChestSlots::LEN])>,
-            SavedInner<'_>,
-            Vec<(LocalIndex, &str, VoxelLayer)>,
-        )>(bytes)?;
+        let (saved, rest) = postcard::take_from_bytes::<SavedChunk<'_>>(bytes)?;
         if !rest.is_empty() {
             return Err(CodecError::Corrupt(
                 "trailing bytes after the blanks".into(),
             ));
         }
-        let (
-            saved,
-            env_offsets,
-            items,
-            harvested,
-            fires,
-            saved_time,
-            chests,
-            inner,
-            blanks,
-        ) = record;
         let resolve = |code: &str| {
             content
                 .blocks
                 .id(code)
                 .ok_or_else(|| CodecError::UnknownCode(code.into()))
         };
-        let storage = match saved {
-            SavedStorage::Uniform(code) => {
-                ChunkStorage::Uniform(resolve(code)?)
-            },
-            SavedStorage::Paletted {
-                palette,
-                bits,
-                words,
-            } => ChunkStorage::Paletted(
-                RawPalette {
-                    palette: palette
-                        .into_iter()
-                        .map(resolve)
-                        .collect::<Result<_, _>>()?,
-                    bits,
-                    words,
-                }
-                .try_into()?,
-            ),
-        };
-        let mut chunk = Self::from(ChunkCells::from(storage));
+        let mut chunk =
+            Self::from(ChunkCells::from(saved.storage.restore(resolve)?));
         // Keep the original time until publication, even for delayed worker results.
-        if !saved_time.is_finite() {
+        if !saved.saved_time.is_finite() {
             return Err(CodecError::Corrupt("invalid save time".into()));
         }
-        chunk.saved_time = saved_time;
-        // Decode pairs before insertion so repeated keys cannot hide corrupt fires.
-        for (index, saved) in fires {
-            let fire = saved.resolve(content)?;
-            if chunk.fires.insert(index, fire).is_some() {
-                return Err(CodecError::Corrupt("duplicate fire cell".into()));
-            }
+        chunk.saved_time = saved.saved_time;
+        for (index, fire) in SavedChunk::unique("fire", saved.fires)? {
+            chunk.fires.insert(index, fire.resolve(content)?);
         }
-        for (index, slots) in chests {
+        for (index, slots) in SavedChunk::unique("chest", saved.chests)? {
             if slots.iter().flatten().any(|stack| stack.count == 0) {
                 return Err(CodecError::Corrupt("empty chest stack".into()));
             }
             // An item missing from the pack leaves the rest of the chest intact.
-            let slots = ChestSlots(
-                slots.map(|slot| slot.and_then(|s| s.resolve(content))),
-            );
-            if chunk.chests.insert(index, slots).is_some() {
-                return Err(CodecError::Corrupt("duplicate chest cell".into()));
-            }
+            let slots = slots.map(|slot| slot?.resolve(content));
+            chunk.chests.insert(index, ChestSlots(slots));
         }
         // Chests come first, because one of them can lose its place in the water.
-        inner.restore(&mut chunk, &content.blocks, resolve)?;
-        chunk.restore_blanks(blanks, content)?;
-        // Reject invalid indices and non-finite potentials before worker access.
-        let offsets = Arc::make_mut(&mut chunk.env_offsets);
-        for (index, offset) in env_offsets {
-            let EnvOffset { snow, ice, year } = offset;
-            if year == 0
-                || !snow.is_finite()
-                || snow < 0.
-                || !ice.is_finite()
-                || ice < 0.
-                || offsets.insert(index, offset).is_some()
-            {
-                return Err(CodecError::Corrupt(
-                    "invalid environment offset".into(),
-                ));
-            }
+        saved.inner.restore(&mut chunk, &content.blocks, resolve)?;
+        chunk.restore_blanks(saved.blanks, content)?;
+        let offsets = SavedChunk::unique("offset", saved.env_offsets)?;
+        // Reject non-finite potentials before worker access.
+        let valid = |potential: f32| potential.is_finite() && potential >= 0.;
+        if !offsets.values().all(|&EnvOffset { snow, ice, year }| {
+            year != 0 && valid(snow) && valid(ice)
+        }) {
+            return Err(CodecError::Corrupt(
+                "invalid environment offset".into(),
+            ));
         }
-        // Decode pairs first so duplicate harvest records cannot silently win.
-        for (index, year) in harvested {
-            if chunk.harvested.insert(index, year).is_some() {
-                return Err(CodecError::Corrupt(
-                    "duplicate harvest cell".into(),
-                ));
-            }
-        }
+        chunk.env_offsets = Arc::new(offsets);
+        chunk.harvested = SavedChunk::unique("harvest", saved.harvested)?;
         // Never publish corrupt positions or timers to the physics loop.
-        if items.iter().any(|item| {
+        if saved.items.iter().any(|item| {
             !item.pos.is_finite()
                 || !item.age.is_finite()
                 || item.age < 0.
@@ -315,19 +300,10 @@ impl Chunk {
             return Err(CodecError::Corrupt("invalid dropped item".into()));
         }
         // A removed item must not prevent loading terrain or the remaining drops.
-        chunk.items = items
+        chunk.items = saved
+            .items
             .into_iter()
-            .filter_map(|item| {
-                Some(
-                    SavedItem::builder()
-                    .pos(item.pos)
-                    .stack(item.stack.resolve(content)?)
-                    .age(item.age)
-                    // A restored death drop must still be excluded from merges.
-                    .keep_separate(item.keep_separate)
-                    .build(),
-                )
-            })
+            .filter_map(|item| item.map_stack(|stack| stack.resolve(content)))
             .collect();
         Ok(chunk)
     }
@@ -335,10 +311,10 @@ impl Chunk {
     /// Take up the work on blanks again. One that nobody can finish any more turns whole.
     fn restore_blanks(
         &mut self,
-        saved: Vec<(LocalIndex, &str, VoxelLayer)>,
+        saved: SavedCells<(&str, VoxelLayer)>,
         content: &Content,
     ) -> Result<(), CodecError> {
-        for (index, code, voxels) in saved {
+        for (index, (code, voxels)) in SavedChunk::unique("blank", saved)? {
             let blank = content
                 .items
                 .id(code)
@@ -347,14 +323,12 @@ impl Chunk {
                     pattern.is_some_and(|pattern| pattern.fits(&voxels))
                 })
                 .map(|output| Blank { output, voxels });
-            let Some(blank) = blank else {
+            if let Some(blank) = blank {
+                self.blanks.insert(index, blank);
+            } else {
                 tracing::warn!(
                     "restored a whole blank at {index:?}: the work on {code} no longer fits its pattern"
                 );
-                continue;
-            };
-            if self.blanks.insert(index, blank).is_some() {
-                return Err(CodecError::Corrupt("duplicate blank cell".into()));
             }
         }
         Ok(())
@@ -364,36 +338,26 @@ impl Chunk {
 impl FireState<SavedStack> {
     /// Reject invalid timers and discard only the rack if its item disappeared.
     fn resolve(self, content: &Content) -> Result<FireState, CodecError> {
-        match self {
-            Self::Torch { hours_left }
-                if hours_left > 0. && hours_left <= FireState::TORCH_HOURS =>
-            {
-                Ok(FireState::Torch { hours_left })
+        let valid = match &self {
+            Self::Torch { hours_left } => {
+                *hours_left > 0. && *hours_left <= FireState::TORCH_HOURS
             },
-            Self::Pit { fuel_hours, rack }
-                if (0. ..=FireState::MAX_FUEL_HOURS).contains(&fuel_hours) =>
-            {
-                if rack.as_ref().is_some_and(|rack| {
-                    // A full interval would already have been cooked.
-                    !(0. ..FireState::COOK_HOURS).contains(&rack.cooked_hours)
-                        || !(1..=FireState::RACK_MAX)
-                            .contains(&rack.stack.count)
-                }) {
-                    return Err(CodecError::Corrupt(
-                        "invalid fire rack".into(),
-                    ));
-                }
-                Ok(FireState::Pit {
-                    fuel_hours,
-                    rack: rack.and_then(|rack| {
-                        Some(Rack {
-                            stack: rack.stack.resolve(content)?,
-                            cooked_hours: rack.cooked_hours,
-                        })
-                    }),
-                })
+            Self::Pit { fuel_hours, .. } => {
+                (0. ..=FireState::MAX_FUEL_HOURS).contains(fuel_hours)
             },
-            _ => Err(CodecError::Corrupt("invalid fire duration".into())),
+        };
+        if !valid {
+            return Err(CodecError::Corrupt("invalid fire duration".into()));
         }
+        if let Self::Pit {
+            rack: Some(rack), ..
+        } = &self
+            // A full interval would already have been cooked.
+            && (!(0. ..FireState::COOK_HOURS).contains(&rack.cooked_hours)
+                || !(1..=FireState::RACK_MAX).contains(&rack.stack.count))
+        {
+            return Err(CodecError::Corrupt("invalid fire rack".into()));
+        }
+        Ok(self.map_stack(|stack| stack.resolve(content)))
     }
 }

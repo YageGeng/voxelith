@@ -14,7 +14,7 @@ pub(crate) struct Growth {
     #[serde(default)]
     pub thick: bool,
     /// Largest sideways drift of the trunk per block of height.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "ConfigFile::share")]
     pub lean: f32,
     /// Tallest buttress against the foot of the trunk.
     #[serde(default)]
@@ -35,6 +35,7 @@ pub(crate) struct Growth {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Limbs {
     /// Height of the lowest whorl as a fraction of the trunk.
+    #[serde(deserialize_with = "ConfigFile::share")]
     pub from: f32,
     /// Blocks between two whorls.
     pub every: f32,
@@ -48,6 +49,7 @@ pub(crate) struct Limbs {
     /// Length at the bottom, in the middle and at the top of the crown.
     pub length: [f32; 3],
     /// Fraction of a limb that is made of wood.
+    #[serde(deserialize_with = "ConfigFile::share")]
     pub wood: f32,
 }
 
@@ -59,6 +61,7 @@ pub(crate) struct Pads {
     /// Height of a pad relative to its width.
     pub flat: f32,
     /// Fraction of a limb that stays without leaves.
+    #[serde(deserialize_with = "ConfigFile::share")]
     pub bare: f32,
     /// Blocks between two pads.
     pub every: f32,
@@ -78,15 +81,12 @@ impl Growth {
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
         let ordered = |(low, high): (u8, u8)| 0 < low && low <= high;
         let positive = |value: f32| value.is_finite() && value > 0.;
-        let share = |value: f32| (0.0..=1.0).contains(&value);
         // Bound every length so one pack cannot make each column scan the world.
         let length = |value: f32| (0.0..=24.0).contains(&value);
         let Self { limbs, pads, .. } = self;
         let checks = [
             (ordered(self.height), "height must be positive and ordered"),
-            ((0.0..=1.0).contains(&self.lean), "lean must be in 0..=1"),
             (length(self.tip), "tip must be in 0..=24"),
-            (share(limbs.from), "limbs.from must be in 0..=1"),
             (positive(limbs.every), "limbs.every must be positive"),
             (
                 ordered(limbs.count),
@@ -102,7 +102,6 @@ impl Growth {
                 limbs.length.into_iter().all(length),
                 "limbs.length must be in 0..=24",
             ),
-            (share(limbs.wood), "limbs.wood must be in 0..=1"),
             (
                 positive(pads.radius.0)
                     && pads.radius.0 <= pads.radius.1
@@ -110,7 +109,6 @@ impl Growth {
                 "pads.radius must be positive, ordered and at most 24",
             ),
             (positive(pads.flat), "pads.flat must be positive"),
-            (share(pads.bare), "pads.bare must be in 0..=1"),
             (positive(pads.every), "pads.every must be positive"),
             (
                 self.stilts.as_ref().is_none_or(|stilts| {
@@ -131,6 +129,7 @@ impl Growth {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Strands<B = BlockId> {
     pub block: B,
+    #[serde(deserialize_with = "ConfigFile::share")]
     pub chance: f32,
     pub length: (u8, u8),
 }
@@ -186,9 +185,9 @@ struct SpeciesRule {
     #[serde(default)]
     min_rain: f32,
     max_rain: Option<f32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "ConfigFile::share")]
     min_forest: f32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "ConfigFile::share")]
     base_chance: f32,
     #[serde(default)]
     ground: Vec<String>,
@@ -241,7 +240,7 @@ impl SpeciesRule {
         if !self.weight.is_finite() || self.weight <= 0.0 {
             return Err(invalid("weight must be positive and finite"));
         }
-        if !climate.is_valid() || !(0.0..=1.0).contains(&self.min_forest) {
+        if !climate.is_valid() {
             // Keep field-specific diagnostics for a rejected explicit upper limit.
             if (0.0..=1.0).contains(&self.min_rain)
                 && !(self.min_rain..=1.0).contains(&climate.max_rain)
@@ -249,11 +248,8 @@ impl SpeciesRule {
                 return Err(invalid("max_rain must be in min_rain..=1"));
             }
             return Err(invalid(
-                "min_temp/max_temp must be ordered and min_rain/min_forest in 0..=1",
+                "min_temp/max_temp must be ordered and min_rain in 0..=1",
             ));
-        }
-        if !(0.0..=1.0).contains(&self.base_chance) {
-            return Err(invalid("base_chance must be in 0..=1"));
         }
         self.growth
             .validate()
@@ -291,9 +287,6 @@ impl Strands<String> {
         leaves: BlockId,
     ) -> Result<Strands, WorldGenError> {
         let path = format!("{species}.strands");
-        if !(0.0..=1.0).contains(&self.chance) {
-            return Err(file.invalid(format!("{path}.chance must be in 0..=1")));
-        }
         if self.length.0 == 0 || self.length.0 > self.length.1 {
             return Err(file.invalid(format!(
                 "{path}.length must be positive and ordered"

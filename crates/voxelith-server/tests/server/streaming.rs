@@ -1,48 +1,58 @@
 use std::collections::HashSet;
 
 use bevy::{math::DVec3, prelude::*};
-use voxelith_core::{BlockId, BlockPos, CHUNK_SIZE, ChunkPos, WORLD_HEIGHT};
+use voxelith_core::{
+    BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, ChunkPos, ChunkStorage,
+    WORLD_HEIGHT,
+};
 use voxelith_protocol::*;
 use voxelith_server::{ChunkMap, WorldClock};
 
 use super::harness::{Harness, TestWorld};
 
-/// Generation completion order must not bypass priority or the tick budget.
+/// Whole columns arrive nearest first, whatever finishes first and whatever the tick budget.
 #[test]
-fn streams_nearby_chunks() {
-    // A radius of one fits inside a single batch with the larger budget.
+fn streams_nearby_columns() {
     let mut save = TestWorld::new();
-    save.0.view_radius = 2;
+    save.0.view_radius = 4;
     let mut h = Harness::open(save, 1);
     h.hello(0, PROTOCOL_VERSION);
     let expected = Harness::chunks_for(h.save.0.view_radius);
+    let layers = CHUNK_LAYERS as usize;
     let mut before = 0;
     h.pump_until(
         |h| {
-            let count = h.received::<ChunkData>(0).len();
-            // Assert the observable wire budget independently of the internal queue.
-            assert!(count - before <= 128);
-            before = count;
-            count >= expected
+            let data = h.received::<ChunkData>(0);
+            // A layer of a single block is free. The last column may exceed the budget.
+            let heavy = data[before..]
+                .iter()
+                .filter(|chunk| {
+                    !matches!(*chunk.cells.storage, ChunkStorage::Uniform(_))
+                })
+                .count();
+            assert!(heavy < 128 + layers);
+            assert_eq!(data.len() % layers, 0);
+            before = data.len();
+            before >= expected
         },
         500,
     );
     h.pump(3);
     let data = h.received::<ChunkData>(0);
     assert_eq!(data.len(), expected);
-    // Sort relative to the actual spawn chunk, including its vertical layer.
-    let center = BlockPos(h.spawn.floor().as_ivec3()).chunk().0;
+    let center = BlockPos(h.spawn.floor().as_ivec3()).chunk().0.xz();
     let mut seen = HashSet::new();
-    let mut last = (0, 0);
-    for chunk in data {
-        let p = chunk.pos.0;
-        assert!(seen.insert(p));
+    let mut last = 0;
+    for column in data.chunks(layers) {
+        let own = column[0].pos.0.xz();
+        assert!(seen.insert(own));
         assert!(
-            (p - center).xz().abs().max_element() <= 2 && chunk.pos.in_world()
+            column
+                .iter()
+                .map(|chunk| chunk.pos)
+                .eq(ChunkPos::column_layers(own))
         );
-        // Complete nearer columns before trading vertical proximity across columns.
-        let delta = p - center;
-        let distance = (delta.xz().length_squared(), delta.y.abs());
+        let distance = own.distance_squared(center);
         assert!(distance >= last);
         last = distance;
     }
@@ -108,7 +118,7 @@ impl Harness {
     }
 }
 
-/// Crossing a vertical boundary reprioritizes demand without scanning for evictions.
+/// Columns have no height, so a vertical move changes no demand and evicts nothing.
 #[test]
 fn vertical_motion_keeps_subscriptions() {
     let mut h = Harness::playing(1);
@@ -119,7 +129,7 @@ fn vertical_motion_keeps_subscriptions() {
         h.server.world().resource_ref::<ChunkMap>().last_changed(),
         changed
     );
-    assert!(h.received::<ChunkUnload>(0).is_empty());
+    assert!(h.received::<ColumnUnload>(0).is_empty());
     assert_eq!(h.received::<ChunkData>(0).len(), Harness::chunks_for(1));
 }
 
@@ -128,6 +138,7 @@ fn vertical_motion_keeps_subscriptions() {
 fn moving_away_unloads() {
     let mut h = Harness::playing(2);
     let old = Harness::target(h.spawn).chunk();
+    let unload = ColumnUnload(old.0.xz());
     let start = h.above_terrain("Player0");
     let distance = (old.0.x + 3) * CHUNK_SIZE - start.x.floor() as i32;
     for step in (1..=distance).step_by(2) {
@@ -142,11 +153,11 @@ fn moving_away_unloads() {
         );
         h.pump(1);
     }
-    assert!(!h.received::<ChunkUnload>(0).iter().any(|u| u.pos == old));
+    assert!(!h.received::<ColumnUnload>(0).contains(&unload));
     assert!(h.server.world().resource::<ChunkMap>().0.contains_key(&old));
     h.pump(2);
     assert!(h.received::<Correction>(0).is_empty());
-    assert!(h.received::<ChunkUnload>(0).iter().any(|u| u.pos == old));
+    assert!(h.received::<ColumnUnload>(0).contains(&unload));
     // The stationary client still owns the old column. Deltas go only there.
     let pos = Harness::target(h.spawn);
     h.stamp(pos, BlockId::AIR);
@@ -252,15 +263,16 @@ fn view_radius_clamped() {
     assert_eq!(h.server.world().resource::<ChunkMap>().0.len(), narrow);
     // The narrower client's buffer must end at two columns despite the cap of two.
     let old = ChunkPos(Harness::target(h.spawn).chunk().0 - IVec3::X);
+    let unload = ColumnUnload(old.0.xz());
     // The remaining client changed vector slots but kept its original name.
     let start = h.above_terrain("Player1");
     let distance = (old.0.x + 3) * CHUNK_SIZE - start.x.floor() as i32;
     for step in (2..distance).step_by(2) {
         h.move_to(start + DVec3::X * f64::from(step));
     }
-    assert!(!h.received::<ChunkUnload>(0).iter().any(|u| u.pos == old));
+    assert!(!h.received::<ColumnUnload>(0).contains(&unload));
     h.move_to(start + DVec3::X * f64::from(distance));
-    assert!(h.received::<ChunkUnload>(0).iter().any(|u| u.pos == old));
+    assert!(h.received::<ColumnUnload>(0).contains(&unload));
     assert!(!h.server.world().resource::<ChunkMap>().0.contains_key(&old));
 }
 
@@ -350,13 +362,15 @@ fn view_distance_clamps_and_streams() {
     );
     let sent = h.received::<ChunkData>(0);
     let removed: HashSet<_> =
-        h.received::<ChunkUnload>(0).iter().map(|c| c.pos).collect();
-    assert_eq!(sent.len() - removed.len(), Harness::chunks_for(1));
+        h.received::<ColumnUnload>(0).iter().map(|c| c.0).collect();
+    let layers = CHUNK_LAYERS as usize;
+    assert_eq!(sent.len() - removed.len() * layers, Harness::chunks_for(1));
     let center = BlockPos(h.spawn.floor().as_ivec3()).chunk().0.xz();
-    assert!(sent.iter().all(|c| removed.contains(&c.pos)
-        == ((c.pos.0.xz() - center).abs().max_element() > 1)));
+    assert!(sent.iter().map(|c| c.pos.0.xz()).all(|column| {
+        removed.contains(&column) == (column.chebyshev_distance(center) > 1)
+    }));
     h.send(0, ViewDistance(2));
-    let expected = removed.len() + Harness::chunks_for(2);
+    let expected = removed.len() * layers + Harness::chunks_for(2);
     h.pump_until(|h| h.received::<ChunkData>(0).len() == expected, 500);
 }
 
@@ -407,13 +421,13 @@ fn view_distance_latest_request_wins() {
         sent.iter().map(|c| c.pos).collect::<HashSet<_>>().len(),
         sent.len()
     );
-    assert!(h.received::<ChunkUnload>(0).is_empty());
+    assert!(h.received::<ColumnUnload>(0).is_empty());
     // Both the wire subscription and the resident map shrink before resuming.
     h.send(0, ViewDistance(1));
     h.pump(3);
     assert_eq!(
-        h.received::<ChunkUnload>(0).len(),
-        Harness::chunks_for(2) - Harness::chunks_for(1)
+        h.received::<ColumnUnload>(0).len(),
+        5_usize.pow(2) - 3_usize.pow(2)
     );
     assert_eq!(
         h.server.world().resource::<ChunkMap>().0.len(),

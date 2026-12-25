@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::{ContentError, PackLoader};
+use super::{ContentError, pack::PackFile};
 use crate::{
     BlockShape, Face,
     shape::{ModelKind, ShapeFile},
@@ -79,8 +79,7 @@ pub struct ItemModel {
 
 /// Resolve both block shapes and item models against their declaring pack.
 pub(super) struct ModelFile<'a> {
-    pub(super) pack: &'a PackLoader,
-    pub(super) file: &'a Path,
+    pub(super) file: &'a PackFile<'a>,
     pub(super) kind: ModelKind,
 }
 
@@ -92,22 +91,15 @@ impl ModelFile<'_> {
         names: &Textures,
     ) -> Result<ItemModel, ContentError> {
         let textures = self.textures(names)?;
+        let field = self.kind.field();
         let part_textures = geometry
             .textures
             .iter()
             .enumerate()
             .map(|(index, part)| {
+                let key = format!("{field}.boxes[{index}].texture");
                 part.as_ref()
-                    .map(|texture| {
-                        self.texture(
-                            texture,
-                            &format!(
-                                "{}.boxes[{index}].texture",
-                                self.kind.field()
-                            ),
-                            None,
-                        )
-                    })
+                    .map(|name| self.texture(&key, name))
                     .transpose()
             })
             .collect::<Result<_, _>>()?;
@@ -118,126 +110,66 @@ impl ModelFile<'_> {
         })
     }
 
-    /// Resolve each strip independently, including overrides on individual boxes.
+    /// Find one texture and check the frames of a strip.
     fn texture(
         &self,
-        texture: &TextureName,
         key: &str,
-        face: Option<Face>,
+        texture: &TextureName,
     ) -> Result<TextureRef, ContentError> {
-        let name = match texture {
-            TextureName::Static(name) | TextureName::Strip { strip: name } => {
-                name
-            },
-        };
-        let path =
-            self.pack
-                .texture(name)
-                .ok_or_else(|| match (self.kind, face) {
-                    // Only missing block faces use the legacy error. Overrides need an indexed path.
-                    (ModelKind::Block, Some(face)) => {
-                        ContentError::MissingTexture {
-                            file: self.file.to_owned(),
-                            face,
-                            texture: Some(name.to_string()),
-                        }
-                    },
-                    _ => ContentError::invalid(
-                        self.file,
-                        key,
-                        format!("missing texture {name}"),
-                    ),
-                })?;
+        let (TextureName::Static(name) | TextureName::Strip { strip: name }) =
+            texture;
+        let path = self.file.texture(key, name)?;
         if matches!(texture, TextureName::Static(_)) {
             return Ok(TextureRef::Static(path));
         }
+        let invalid = |reason: String| self.file.invalid(key, reason);
         // Read the PNG header without decoding the frames on headless servers.
-        let (width, height) =
-            image::image_dimensions(&path).map_err(|error| {
-                ContentError::invalid(
-                    self.file,
-                    key,
-                    format!("{name}: {error}"),
-                )
-            })?;
+        let (width, height) = image::image_dimensions(&path)
+            .map_err(|error| invalid(format!("{name}: {error}")))?;
         if !width.is_power_of_two()
             || height == 0
             || !height.is_multiple_of(width)
         {
-            return Err(ContentError::invalid(
-                self.file,
-                key,
-                format!(
-                    "expected square power-of-two frames in {name}, got {width}x{height}"
-                ),
-            ));
+            return Err(invalid(format!(
+                "expected square power-of-two frames in {name}, got {width}x{height}"
+            )));
         }
         // Vertices store the binary logarithm of the frame count in three bits.
         let frames = u8::try_from(height / width)
             .ok()
             .filter(|frames| frames.is_power_of_two())
             .ok_or_else(|| {
-                ContentError::invalid(
-                    self.file,
-                    key,
-                    format!(
-                        "expected a power of two up to 128 frames in {name}"
-                    ),
-                )
+                invalid(format!(
+                    "expected a power of two up to 128 frames in {name}"
+                ))
             })?;
         Ok(TextureRef::Strip { path, frames })
     }
 
-    /// Resolve explicit faces first, reading each selected fallback strip only once.
+    /// Give every face its own texture, or else that of its group.
     fn textures(
         &self,
         names: &Textures,
     ) -> Result<[TextureRef; 6], ContentError> {
         let mut textures: [TextureRef; 6] = Default::default();
-        let mut all = None;
-        let mut sides = None;
         for (face, slot) in Face::ALL.into_iter().zip(&mut textures) {
-            let (key, explicit) = match face {
-                Face::Up => ("textures.up", &names.up),
-                Face::Down => ("textures.down", &names.down),
-                Face::North => ("textures.north", &names.north),
-                Face::South => ("textures.south", &names.south),
-                Face::East => ("textures.east", &names.east),
-                Face::West => ("textures.west", &names.west),
+            let (key, own, sides) = match face {
+                Face::Up => ("textures.up", &names.up, &None),
+                Face::Down => ("textures.down", &names.down, &None),
+                Face::North => ("textures.north", &names.north, &names.sides),
+                Face::South => ("textures.south", &names.south, &names.sides),
+                Face::East => ("textures.east", &names.east, &names.sides),
+                Face::West => ("textures.west", &names.west, &names.sides),
             };
-            if let Some(name) = explicit {
-                *slot = self.texture(name, key, Some(face))?;
-                continue;
-            }
-            // Keep unused defaults lazy so a fully overridden name needs no PNG.
-            let (key, name, cached) = match (&names.sides, face) {
-                (
-                    Some(name),
-                    Face::North | Face::South | Face::East | Face::West,
-                ) => ("textures.sides", name, &mut sides),
-                _ => {
-                    let name =
-                        names.all.as_ref().ok_or_else(|| match self.kind {
-                            ModelKind::Item => ContentError::invalid(
-                                self.file,
-                                key,
-                                format!("missing texture for {face:?}"),
-                            ),
-                            ModelKind::Block => ContentError::MissingTexture {
-                                file: self.file.to_owned(),
-                                face,
-                                texture: None,
-                            },
-                        })?;
-                    ("textures.all", name, &mut all)
-                },
-            };
-            *slot = match cached {
-                Some(existing) => TextureRef::clone(existing),
-                None => {
-                    cached.insert(self.texture(name, key, Some(face))?).clone()
-                },
-            };
+            let (key, name) = [
+                (key, own),
+                ("textures.sides", sides),
+                ("textures.all", &names.all),
+            ]
+            .into_iter()
+            .find_map(|(key, name)| Some((key, name.as_ref()?)))
+            .ok_or_else(|| self.file.invalid(key, "missing texture"))?;
+            *slot = self.texture(key, name)?;
         }
         Ok(textures)
     }

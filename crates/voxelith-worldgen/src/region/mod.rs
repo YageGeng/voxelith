@@ -77,7 +77,7 @@ impl RegionFields {
 
     /// Sample both climate pixels and landform cell centers in world space.
     fn climate_pixel(&self, p: IVec2) -> [f32; 3] {
-        let lat = Latitude::at(p.y, Latitude::POLAR_EQUATOR_DISTANCE);
+        let lat = Latitude::at(p.y);
         // Stretch the low-amplitude simplex output across the unit interval.
         let unit = |field: &Field2, wavelength: f64| {
             let q = p.as_dvec2() / wavelength;
@@ -199,10 +199,11 @@ impl RegionMaps {
 
     /// Jitter climate reads only, keeping terrain geometry smooth across columns.
     pub fn climate(&self, x: i32, z: i32) -> CellClimate {
-        let local = IVec2::new(x, z) - self.origin;
-        let jitter = WorldSeed::CLIMATE_JITTER.map(|channel| {
-            (self.seed.hash(x.into(), 0, z.into(), channel) % 9) as i32 - 4
-        });
+        let p = IVec2::new(x, z);
+        let local = p - self.origin;
+        let draw = self.seed.at(p, 0);
+        let jitter = WorldSeed::CLIMATE_JITTER
+            .map(|channel| (draw.hash(channel) % 9) as i32 - 4);
         let mut climate = [0.0; 3];
         for (pixel, weight) in
             self.climate.corners(local + IVec2::from_array(jitter))
@@ -268,9 +269,11 @@ mod tests {
         );
         let mut shelf = 0;
         for i in 0..8 {
-            let column = IVec2::from_array([0, 1].map(|axis| {
-                (seed.hash(i, 0, 0, axis) % 1_800_000) as i32 - 900_000
-            }));
+            let draw = seed.at(IVec2::X * i, 0);
+            let column =
+                IVec2::from_array([0, 1].map(|axis| {
+                    (draw.hash(axis) % 1_800_000) as i32 - 900_000
+                }));
             let data = world.column_climate(column);
             let side = voxelith_core::CHUNK_SIZE;
             let origin = column * side;
@@ -301,20 +304,20 @@ mod tests {
         let world = Fixture::load().generator();
         let random = WorldSeed(11);
         for i in 0..100 {
-            let origin = IVec2::from_array([0, 1].map(|axis| {
-                (random.hash(i, 0, 0, axis) % 116_000) as i32 - 58_000
-            })) * 512;
+            let draw = random.at(IVec2::X * i, 0);
+            let origin = IVec2::from_array(
+                [0, 1].map(|axis| (draw.hash(axis) % 116_000) as i32 - 58_000),
+            ) * 512;
             for j in 0..100 {
-                let p =
-                    origin
-                        + IVec2::from_array([2, 3].map(|axis| {
-                            (random.hash(i, j, 0, axis) % 512) as i32
-                        }));
+                let draw = random.at(IVec2::X * i, j);
+                let p = origin
+                    + IVec2::from_array(
+                        [2, 3].map(|axis| (draw.hash(axis) % 512) as i32),
+                    );
                 let climate = world.region((p.x, p.y).into()).climate(p.x, p.y);
                 assert!((-28.0..=33.5).contains(&climate.temperature));
                 // The interpolated temperature stays close to the local latitude band.
-                let base = Latitude::at(p.y, Latitude::POLAR_EQUATOR_DISTANCE)
-                    .base_temperature();
+                let base = Latitude::at(p.y).base_temperature();
                 assert!((-8.1..=3.6).contains(&(climate.temperature - base)));
             }
         }
@@ -430,8 +433,8 @@ mod tests {
         let world = Fixture::load().generator();
         let random = WorldSeed(23);
         for i in 0..1000 {
-            let z = (random.hash(i, 0, 0, WorldSeed::SITE[0]) % 58_000_000)
-                as i32
+            let draw = random.at(IVec2::X * i, 0);
+            let z = (draw.hash(WorldSeed::SITE[0]) % 58_000_000) as i32
                 - 29_000_000;
             let left = world.region((511, z).into());
             let right = world.region((512, z).into());

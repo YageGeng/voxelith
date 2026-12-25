@@ -146,9 +146,7 @@ impl UseProgress {
         };
         // Anchor the ring to the hand that began the hold, independent of selection.
         let left = px(match press.slot {
-            HeldSlot::Hotbar(index) => {
-                f32::from(index) * (Slot::SIZE + Slot::GAP)
-            },
+            HeldSlot::Hotbar(index) => f32::from(index) * Slot::PITCH,
             HeldSlot::Offhand => crate::hud::Hud::OFFHAND_LEFT,
         });
         if ring.display != Display::Flex || ring.left != left {
@@ -219,12 +217,14 @@ mod tests {
         ClientContent,
         chunks::TerrainQuery,
         input::{Action, Input},
+        tests::Harness,
     };
+    use bevy::ecs::system::{RunSystemOnce, SystemState};
     use voxelith_core::{
-        BlockPos, FireState, FoodDef, GameMode, HeldSlot::Hotbar, ItemId,
+        BlockPos, Face, FireState, FoodDef, GameMode, HeldSlot::Hotbar, ItemId,
         ItemStack, RayHit, Vitals,
     };
-    use voxelith_protocol::InventoryRequest;
+    use voxelith_protocol::{InventoryRequest, InventorySnapshot};
 
     impl crate::tests::Harness {
         /// Deliver two selections and a held press before a single server tick.
@@ -370,8 +370,6 @@ mod tests {
     /// A new selection affects only a main-hand hold, even if both hands can now act.
     #[test]
     fn hold_follows_its_own_hand() {
-        use crate::tests::Harness;
-        use bevy::ecs::system::SystemState;
         use voxelith_core::{Face, HeldSlot::Offhand};
         let mut session = Harness::click_scene();
         let world = session.0.world_mut();
@@ -456,10 +454,7 @@ mod tests {
     /// A hold immediately after X must start once, against the stack the server will see.
     #[test]
     fn hold_waits_for_the_equipping_swap() {
-        use crate::tests::Harness;
-        use bevy::ecs::system::{RunSystemOnce, SystemState};
         use voxelith_core::{Face, HeldSlot::Offhand};
-        use voxelith_protocol::InventorySnapshot;
         let pit = BlockPos(IVec3::new(4, 4, 5));
         for (slot, target, release, reject) in [
             (Offhand, None, false, false),
@@ -608,7 +603,6 @@ mod tests {
     #[test]
     fn another_use_binding_cannot_take_over_the_hold() {
         use crate::{input::Keymap, tests::Harness};
-        use bevy::ecs::system::RunSystemOnce;
         let mut session = Harness::aiming_with("base:blueberry");
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("keymap.json");
@@ -653,9 +647,6 @@ mod tests {
     /// Two authoritative replies in a slow frame cannot conceal the removal of the food.
     #[test]
     fn an_intermediate_snapshot_ends_the_offhand_hold() {
-        use crate::tests::Harness;
-        use bevy::ecs::system::RunSystemOnce;
-        use voxelith_protocol::InventorySnapshot;
         let mut session = Harness::aiming_with("base:blueberry");
         let inventory = &mut session
             .0
@@ -702,8 +693,6 @@ mod tests {
     /// Intermediate changes during one input frame must end a bite even after restoration.
     #[test]
     fn two_swaps_in_one_frame_interrupt_the_hold() {
-        use crate::tests::Harness;
-        use bevy::ecs::system::RunSystemOnce;
         for keys in [[KeyCode::KeyX; 2], [KeyCode::Digit2, KeyCode::Digit1]] {
             let mut session = Harness::aiming_with("base:blueberry");
             session.0.update();
@@ -736,9 +725,6 @@ mod tests {
     /// A delayed block update must neither wrap the ignition ring nor resend the start.
     #[test]
     fn ignite_hold_sends_once() {
-        use crate::tests::Harness;
-        use bevy::ecs::system::SystemState;
-        use voxelith_core::Face;
         let mut session = Harness::click_scene();
         let world = session.0.world_mut();
         world
@@ -792,9 +778,6 @@ mod tests {
     /// Stop the hold once when the ray, drill, fuel or server block changes.
     #[test]
     fn ignition_cancels_without_a_release() {
-        use crate::tests::Harness;
-        use bevy::ecs::system::SystemState;
-        use voxelith_core::Face;
         let mut session = Harness::click_scene();
         let world = session.0.world_mut();
         let mut state =
@@ -878,8 +861,6 @@ mod tests {
     /// Repeated bites advance only the local ring until a single release stops the server.
     #[test]
     fn continuous_eating_sends_only_edges() {
-        use crate::tests::Harness;
-        use bevy::ecs::system::SystemState;
         let mut session = Harness::bundled(None);
         session.0.update();
         let world = session.0.world_mut();
@@ -934,7 +915,6 @@ mod tests {
     /// Advancing a bite should repaint the gradient without invalidating slot layout.
     #[test]
     fn eating_animation_keeps_layout_clean() {
-        use bevy::ecs::system::RunSystemOnce;
         let mut world = World::new();
         let ring = world
             .spawn((UseRing, Node::default(), UseProgress::gradient()))

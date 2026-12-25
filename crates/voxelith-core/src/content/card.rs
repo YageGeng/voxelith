@@ -3,14 +3,14 @@ use std::{
     cmp::Ordering::{Equal, Less},
     collections::HashMap,
     ops::RangeInclusive,
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use glam::{EulerRot, Quat, Vec3};
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
-use super::{ContentError, PackLoader};
+use super::{ContentError, pack::PackFile};
 
 /// One card in block units, already turned about its pivot and visible from both sides.
 #[derive(Clone, Debug, PartialEq, TypedBuilder)]
@@ -150,29 +150,20 @@ impl BlockModel {
     const MAX_CARDS: usize = 32;
 
     /// Compile one file against the textures of its pack.
-    pub(super) fn load(
-        pack: &PackLoader,
-        file: &Path,
-    ) -> Result<Self, ContentError> {
-        let model: BlockModelFile = PackLoader::read_json(file)?;
+    pub(super) fn load(file: &PackFile<'_>) -> Result<Self, ContentError> {
+        let model: BlockModelFile = file.read()?;
         if !(1..=Self::MAX_CARDS).contains(&model.cards.len()) {
-            return Err(ContentError::invalid(
-                file,
-                "cards",
-                format!("expected 1 to {} cards", Self::MAX_CARDS),
-            ));
+            let reason = format!("expected 1 to {} cards", Self::MAX_CARDS);
+            return Err(file.invalid("cards", reason));
         }
         let mut sheets = HashMap::with_capacity(model.textures.len());
         for (name, texture) in model.textures {
-            let invalid = |reason: String| {
-                ContentError::invalid(file, format!("textures.{name}"), reason)
-            };
-            let path = pack
-                .texture(&texture)
-                .ok_or_else(|| invalid(format!("missing texture {texture}")))?;
+            let key = format!("textures.{name}");
+            let path = file.texture(&key, &texture)?;
             // The header is enough, so headless servers decode no pixels.
-            let size = image::image_dimensions(&path)
-                .map_err(|error| invalid(format!("{texture}: {error}")))?;
+            let size = image::image_dimensions(&path).map_err(|error| {
+                file.invalid(&key, format!("{texture}: {error}"))
+            })?;
             sheets.insert(
                 name,
                 Sheet {
@@ -187,11 +178,7 @@ impl BlockModel {
             .enumerate()
             .map(|(index, card)| {
                 card.compile(&sheets).map_err(|(field, reason)| {
-                    ContentError::invalid(
-                        file,
-                        format!("cards[{index}].{field}"),
-                        reason,
-                    )
+                    file.invalid(format!("cards[{index}].{field}"), reason)
                 })
             })
             .collect::<Result<_, _>>()

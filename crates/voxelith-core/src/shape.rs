@@ -143,6 +143,50 @@ pub struct ValidatedBoxes {
     full: bool,
 }
 
+impl ValidatedBoxes {
+    /// Find the faces that checked parts seal together.
+    ///
+    /// Parts without collision cannot seal a face or fill a gap in the solid union.
+    fn new(parts: Vec<ShapeBox>, no_collision: u8) -> Self {
+        const FULL: u16 = u16::MAX;
+        // One occupancy grid resolves both complete unions and all six boundary masks.
+        let mut rows = [[0_u16; 16]; 16];
+        for (i, part) in parts.iter().enumerate() {
+            if no_collision & (1 << i) != 0 {
+                continue;
+            }
+            let [x, y, z] = part.min.map(usize::from);
+            let [end_x, end_y, end_z] = part.max.map(usize::from);
+            let mask = (FULL << x) & (FULL >> (16 - end_x));
+            for layer in rows.iter_mut().take(end_y).skip(y) {
+                for row in layer.iter_mut().take(end_z).skip(z) {
+                    *row |= mask;
+                }
+            }
+        }
+        let mut covered = 0;
+        for face in Face::ALL {
+            let sealed = match face {
+                Face::Up => rows[15] == [FULL; 16],
+                Face::Down => rows[0] == [FULL; 16],
+                Face::North => rows.iter().all(|row| row[0] == FULL),
+                Face::South => rows.iter().all(|row| row[15] == FULL),
+                Face::East => {
+                    rows.iter().flatten().all(|row| row & 0x8000 != 0)
+                },
+                Face::West => rows.iter().flatten().all(|row| row & 1 != 0),
+            };
+            covered |= u8::from(sealed) << face as u8;
+        }
+        Self::builder()
+            .parts(parts)
+            .covered(covered)
+            .no_collision(no_collision)
+            .full(rows == [[FULL; 16]; 16])
+            .build()
+    }
+}
+
 impl TryFrom<ShapeData> for ShapeFile {
     type Error = String;
 
@@ -234,52 +278,16 @@ impl ShapeFile {
                 .map_err(|reason| format!("{field}.boxes[{i}] {reason}"))?;
             parts.push(part);
         }
-        // One occupancy grid resolves both complete unions and all six boundary masks.
-        let mut rows = [[0_u16; 16]; 16];
-        for (i, part) in parts.iter().enumerate() {
-            // Render-only parts cannot seal a face or fill a gap in the solid union.
-            if no_collision & (1 << i) != 0 {
-                continue;
-            }
-            let [x, y, z] = part.min.map(usize::from);
-            let [end_x, end_y, end_z] = part.max.map(usize::from);
-            let mask = (u16::MAX << x) & (u16::MAX >> (16 - end_x));
-            for layer in rows.iter_mut().take(end_y).skip(y) {
-                for row in layer.iter_mut().take(end_z).skip(z) {
-                    *row |= mask;
-                }
-            }
-        }
+        let boxes = ValidatedBoxes::new(parts, no_collision);
         // Canonicalizing a textured union would lose its box-to-texture mapping.
-        let full = rows == [[u16::MAX; 16]; 16];
-        if full && no_collision == 0 && textures.iter().all(Option::is_none) {
+        if boxes.full
+            && no_collision == 0
+            && textures.iter().all(Option::is_none)
+        {
             return Ok(Self::default());
         }
-        let mut covered = 0;
-        for face in Face::ALL {
-            let full = match face {
-                Face::Up => rows[15] == [u16::MAX; 16],
-                Face::Down => rows[0] == [u16::MAX; 16],
-                Face::North => rows.iter().all(|row| row[0] == u16::MAX),
-                Face::South => rows.iter().all(|row| row[15] == u16::MAX),
-                Face::East => {
-                    rows.iter().flatten().all(|row| row & 0x8000 != 0)
-                },
-                Face::West => rows.iter().flatten().all(|row| row & 1 != 0),
-            };
-            if full {
-                covered |= 1 << face as u8;
-            }
-        }
         Ok(Self {
-            shape: BlockShape::Boxes(
-                ValidatedBoxes::builder()
-                    .parts(parts)
-                    .covered(covered)
-                    .no_collision(no_collision)
-                    .full(full)
-                    .build(),
-            ),
+            shape: BlockShape::Boxes(boxes),
             textures: textures.into_boxed_slice(),
         })
     }

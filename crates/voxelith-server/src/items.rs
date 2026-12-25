@@ -7,193 +7,15 @@ use bevy::{
 };
 use bevy_replicon::prelude::Replicated;
 use typed_builder::TypedBuilder;
-use voxelith_climate::GameTime;
 use voxelith_core::{
-    Aabb, BlockPos, CellState, ChestSlots, Chunk, ChunkPos, Content, FireState,
-    FoodDef, ItemContext, SavedItem, WORLD_HEIGHT,
+    Aabb, BlockPos, CellState, Chunk, ChunkPos, SavedItem, WORLD_HEIGHT,
 };
 use voxelith_protocol::{DroppedItem, ItemPosition, PlayerPose};
-use voxelith_worldgen::EnvironmentModel;
 
 use crate::{
-    ChunkMap, DropSpawn, PlayerInventory, PlayerVitals, WorldClock,
-    environment::Environment, fire::Fires, movement::Movement,
-    session::Session, world::Registry,
+    DropSpawn, PlayerInventory, PlayerVitals, movement::Movement,
+    session::Session,
 };
-
-/// Track live decay independently of the asynchronous overlay scheduler.
-#[derive(Resource)]
-pub(crate) struct SpoilageHour(pub i64);
-
-/// Apply the current weather to a single interval of live or suspended game time.
-pub(crate) struct Spoilage<'a> {
-    model: &'a EnvironmentModel,
-    time: GameTime,
-    content: &'a Content,
-}
-
-impl<'a> Spoilage<'a> {
-    const MINUTES_PER_HOUR: f32 = 60.;
-
-    /// Borrow the weather model and item definitions shared with the running world.
-    pub(crate) fn new(
-        environment: &'a Environment,
-        time: GameTime,
-        content: &'a Content,
-    ) -> Self {
-        Self {
-            model: &environment.simulation.model,
-            time,
-            // Aging applies equally in both modes, including to unowned drops.
-            content,
-        }
-    }
-
-    /// Convert complete hours at this position to fresh-equivalent minutes.
-    fn minutes(&self, pos: DVec3, hours: i64) -> f32 {
-        let cell = BlockPos(pos.floor().as_ivec3());
-        let temperature = self.model.temperature(cell, self.time);
-        // Multiply in floating point before ItemStack::age saturates to u32.
-        hours as f32 * Self::MINUTES_PER_HOUR * FoodDef::rate(temperature)
-    }
-
-    /// Sample once per owner, including transient slots that may be open at logout.
-    pub(crate) fn inventory(
-        &self,
-        player: &mut PlayerInventory,
-        pos: DVec3,
-        hours: i64,
-    ) {
-        if hours <= 0 {
-            return;
-        }
-        let inv = &mut player.inventory;
-        let mut minutes = None;
-        let mut changed = false;
-        for stack in inv
-            .slots_mut()
-            .flatten()
-            .filter(|stack| stack.spoil.is_some())
-        {
-            let before = *stack;
-            stack.age(
-                *minutes.get_or_insert_with(|| self.minutes(pos, hours)),
-                self.content,
-            );
-            // A saturated custom food timer may already be at its maximum.
-            changed |= *stack != before;
-        }
-        if changed {
-            player.queue_snapshot();
-        }
-    }
-
-    /// Report whether a resident or suspended rack changed after food aging.
-    fn rack(&self, pos: BlockPos, fire: &mut FireState, hours: i64) -> bool {
-        let FireState::Pit {
-            rack: Some(rack), ..
-        } = fire
-        else {
-            return false;
-        };
-        if rack.stack.spoil.is_none() {
-            return false;
-        }
-        let before = rack.stack;
-        rack.stack
-            .age(self.minutes(pos.0.as_dvec3(), hours), self.content);
-        before != rack.stack
-    }
-
-    /// Report whether any stack in a resident or suspended chest changed.
-    fn chest(&self, pos: BlockPos, chest: &mut ChestSlots, hours: i64) -> bool {
-        let before = *chest;
-        let mut minutes = None;
-        for stack in chest.0.iter_mut().flatten() {
-            if stack.spoil.is_some() {
-                stack.age(
-                    *minutes.get_or_insert_with(|| {
-                        self.minutes(pos.0.as_dvec3(), hours)
-                    }),
-                    self.content,
-                );
-            }
-        }
-        *chest != before
-    }
-
-    /// Age suspended food before restoring or appending live entities.
-    pub(crate) fn chunk(&self, pos: ChunkPos, chunk: &mut Chunk, hours: i64) {
-        // Loaded snapshots are not yet indexed, so visit their own sparse fire map.
-        for (&index, fire) in &mut chunk.fires {
-            chunk.dirty |= self.rack(pos.block(index), fire, hours);
-        }
-        let Chunk { chests, dirty, .. } = chunk;
-        for (&index, chest) in chests {
-            *dirty |= self.chest(pos.block(index), chest, hours);
-        }
-        for item in &mut chunk.items {
-            if item.stack.spoil.is_some() {
-                let before = item.stack;
-                item.stack.age(self.minutes(item.pos, hours), self.content);
-                chunk.dirty |= item.stack != before;
-            }
-        }
-    }
-
-    /// Settle the previous hour before the loader publishes any caught-up stacks.
-    pub(crate) fn hourly(
-        environment: Res<'_, Environment>,
-        (clock, mut settled): (Res<'_, WorldClock>, ResMut<'_, SpoilageHour>),
-        // Pair the resident index with the chunks it addresses.
-        (mut chunks, fires): (ResMut<'_, ChunkMap>, Res<'_, Fires>),
-        registry: Res<'_, Registry>,
-        mut players: Query<'_, '_, (&PlayerPose, &mut PlayerInventory)>,
-        mut drops: Query<'_, '_, (&ItemPosition, &mut DroppedItem)>,
-    ) {
-        let hour = clock.time().whole_hours();
-        if hour == settled.0 {
-            return;
-        }
-        // A clock rewind starts a new interval without reversing any decay.
-        let hours = hour.saturating_sub(settled.0);
-        settled.0 = hour;
-        if hours <= 0 {
-            return;
-        }
-        let decay = Spoilage::new(&environment, clock.time(), &registry.0);
-        // Only resident racks participate here. The loader settles new ones separately.
-        for pos in fires.pits() {
-            if let Some((fire, dirty)) = chunks.fire_mut(pos) {
-                *dirty |= decay.rack(pos, fire, hours);
-            }
-        }
-        let mut spoiled = Vec::new();
-        for (&layer, chunk) in &mut chunks.0 {
-            for (&index, chest) in &mut chunk.chests {
-                let pos = layer.block(index);
-                if decay.chest(pos, chest, hours) {
-                    chunk.dirty = true;
-                    spoiled.push(pos);
-                }
-            }
-        }
-        for (pose, mut player) in &mut players {
-            if player.chest.is_some_and(|pos| spoiled.contains(&pos)) {
-                player.queue_snapshot();
-            }
-            decay.inventory(&mut player, pose.position, hours);
-        }
-        for (pos, mut drop) in &mut drops {
-            // Avoid dirtying replicated non-food components.
-            if drop.stack.spoil.is_some() {
-                let mut aged = *drop;
-                aged.stack.age(decay.minutes(pos.0, hours), decay.content);
-                drop.set_if_neq(aged);
-            }
-        }
-    }
-}
 
 /// Motion and timers are server-only. Pickup delay is measured from birth.
 #[derive(Component, TypedBuilder)]
@@ -404,11 +226,7 @@ impl ItemBody {
                 {
                     continue;
                 }
-                let ctx = ItemContext {
-                    content: world.content(),
-                    mode: player.mode,
-                };
-                let left = player.inventory.insert(item.stack, &ctx);
+                let left = player.inventory.insert(item.stack, world.content());
                 if left.is_some_and(|stack| stack.count == item.stack.count) {
                     continue;
                 }

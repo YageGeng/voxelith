@@ -65,9 +65,11 @@ pub(super) struct AquaticRule {
     min_temp: f32,
     max_temp: f32,
     stack: Option<(u8, u8)>,
+    #[serde(deserialize_with = "ConfigFile::share")]
     range: f64,
     patch: f64,
     cover: f64,
+    #[serde(deserialize_with = "ConfigFile::share")]
     density: f64,
 }
 
@@ -118,12 +120,6 @@ impl AquaticRule {
         let temperature = self.min_temp..=self.max_temp;
         if temperature.is_empty() {
             return Err(invalid("min_temp/max_temp must be ordered"));
-        }
-        for (field, share) in [("range", self.range), ("density", self.density)]
-        {
-            if !(0.0..=1.0).contains(&share) {
-                return Err(invalid(&format!("{field} must be in 0..=1")));
-            }
         }
         let patch = file.patch(path, (self.patch, self.cover))?;
         Ok(Aquatic::builder()

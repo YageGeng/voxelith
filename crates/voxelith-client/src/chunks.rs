@@ -7,7 +7,7 @@ use bevy::{
 use bevy_replicon::prelude::ClientState as ConnectionState;
 use voxelith_core::{
     Aabb, BlockId, BlockPos, CELL_COUNT, CellState, ChunkCells, ChunkPos,
-    Colormap, LocalIndex, ShapeBox,
+    ChunkStorage, Colormap, LocalIndex, ShapeBox,
 };
 use voxelith_protocol::{
     ChunkData, TerrainEvent, ViewDistance, ViewDistanceConfirmed,
@@ -36,8 +36,7 @@ impl Plugin for ChunkPlugin {
             .add_systems(
                 Update,
                 (RequestedView::send, WorldBounds::confirm)
-                    .in_set(crate::ClientSet::Mirror)
-                    .run_if(in_state(ClientState::Playing))
+                    .in_set(ClientSet::Mirror)
                     .run_if(in_state(ConnectionState::Connected)),
             )
             .add_systems(OnEnter(ClientState::Playing), ClientLight::install)
@@ -47,8 +46,7 @@ impl Plugin for ChunkPlugin {
                     ChunkMessages::apply_messages.in_set(ClientSet::Mirror),
                     // The mirror can advance independently of a transport or menu.
                     ClientLight::update.in_set(ClientSet::Present),
-                )
-                    .run_if(in_state(ClientState::Playing)),
+                ),
             );
     }
 }
@@ -99,14 +97,6 @@ pub struct WorldBounds {
 }
 
 impl WorldBounds {
-    /// List the columns that the server streams around a center, as it clips them.
-    pub(crate) fn columns(&self, center: IVec2) -> impl Iterator<Item = IVec2> {
-        let extent = |axis| self.border.interest_extent(axis, self.view_radius);
-        let rows = extent(center.y);
-        extent(center.x)
-            .flat_map(move |x| rows.clone().map(move |z| IVec2::new(x, z)))
-    }
-
     /// Apply only the latest ordered confirmation before fog and mesh presentation.
     fn confirm(
         mut bounds: ResMut<'_, Self>,
@@ -237,6 +227,13 @@ impl ClientChunks {
         self.0.get(&pos)
     }
 
+    /// Recognize a loaded layer of nothing but air.
+    pub(crate) fn is_air(&self, pos: ChunkPos) -> bool {
+        self.snapshot(pos).is_some_and(|cells| {
+            matches!(*cells.storage, ChunkStorage::Uniform(BlockId::AIR))
+        })
+    }
+
     /// Include loaded diagonal neighbours without requeuing the owner per cell.
     pub(crate) fn remesh_neighbours(
         &self,
@@ -285,7 +282,7 @@ impl ChunkMessages<'_, '_> {
                 TerrainEvent::Blank(change) => {
                     messages.blanks.update(change, &messages.content.0);
                 },
-                TerrainEvent::Unload(unload) => messages.unload(unload.pos),
+                TerrainEvent::Unload(unload) => messages.unload(unload.0),
             }
         }
         messages.refresh_tint_layers();
@@ -417,22 +414,20 @@ impl ChunkMessages<'_, '_> {
         );
     }
 
-    /// Withdraw light before removing the first layer from a complete column.
-    fn unload(&mut self, pos: ChunkPos) {
-        let column = pos.0.xz();
-        // Only the first departing layer breaks a complete column.
-        if self.chunks.0.contains_key(&pos) && self.chunks.complete(column) {
+    /// Forget a column with everything derived from it.
+    fn unload(&mut self, column: IVec2) {
+        if self.chunks.complete(column) {
             self.light.unload_column(column);
         }
-        self.chunks.0.remove(&pos);
-        self.blanks.unload(pos);
-        self.tint_layers.insert(pos);
-        self.heights.unload(column);
-        self.updates.retired.insert(pos);
-        // A column that returns brings its own grid with the first layer.
-        if !self.chunks.started(column) {
-            self.climate.remove(column);
+        for pos in ChunkPos::column_layers(column) {
+            self.chunks.0.remove(&pos);
+            self.blanks.unload(pos);
+            self.tint_layers.insert(pos);
+            self.updates.retired.insert(pos);
         }
+        self.heights.unload(column);
+        // A column that returns brings its own grid.
+        self.climate.remove(column);
     }
 }
 
@@ -440,10 +435,10 @@ impl ChunkMessages<'_, '_> {
 mod tests {
     use super::*;
     use crate::{render::MeshQueue, tests::Harness};
-    use bevy::math::DVec3;
+    use bevy::{ecs::system::SystemState, math::DVec3};
     use std::{collections::BTreeMap, sync::Arc};
     use voxelith_core::{ChunkStorage, RenderLayer};
-    use voxelith_protocol::{BlockBatch, BlockChanged};
+    use voxelith_protocol::{BlockBatch, ColumnUnload};
 
     impl Harness {
         /// Include an upper half without its partner to exercise partial registries.
@@ -563,8 +558,7 @@ mod tests {
             &world.resource::<ClientChunks>().0[&chunk].inner
         ));
         // The visible tips do not add another target above the thin snow layer.
-        let mut state =
-            bevy::ecs::system::SystemState::<TerrainQuery<'_>>::new(world);
+        let mut state = SystemState::<TerrainQuery<'_>>::new(world);
         let terrain = state.get(world).unwrap();
         let mut boxes = Vec::new();
         terrain.selection_boxes(pos, &mut boxes);
@@ -577,10 +571,7 @@ mod tests {
             .to_aabb(pos)]
         );
 
-        world.write_message(TerrainEvent::Edit(BlockChanged {
-            pos,
-            cell: snow.into(),
-        }));
+        world.write_message(Harness::edit(pos, snow));
         mirror.0.update();
         assert_eq!(
             mirror.0.world().resource::<MeshQueue>().job(chunk),
@@ -601,7 +592,6 @@ mod tests {
     /// Placement clears one buried plant. Unloading drops the rest.
     #[test]
     fn placement_and_unload_retire_client_buried() {
-        use voxelith_protocol::ChunkUnload;
         let Harness(mut app, _peer) = Harness::vegetation();
         let chunk = ChunkPos(IVec3::ZERO);
         let (first, other) = (LocalIndex(1), LocalIndex(2));
@@ -621,10 +611,7 @@ mod tests {
             .write_message(Harness::layer(chunk, ChunkStorage::Uniform(grass)));
         // One batch changes both visible blocks, then placement clears the first plant.
         world.write_message(bury());
-        world.write_message(TerrainEvent::Edit(BlockChanged {
-            pos: chunk.block(first),
-            cell: BlockId(3).into(),
-        }));
+        world.write_message(Harness::edit(chunk.block(first), BlockId(3)));
         app.update();
         let cells = &app.world().resource::<ClientChunks>().0[&chunk];
         assert_eq!(
@@ -633,7 +620,7 @@ mod tests {
         );
 
         app.world_mut()
-            .write_message(TerrainEvent::Unload(ChunkUnload { pos: chunk }));
+            .write_message(TerrainEvent::Unload(ColumnUnload(IVec2::ZERO)));
         // A late write cannot recreate a layer that has already left the mirror.
         app.world_mut().write_message(bury());
         app.update();
@@ -693,10 +680,7 @@ mod tests {
         mirror
             .0
             .world_mut()
-            .write_message(TerrainEvent::Edit(BlockChanged {
-                pos: pad,
-                cell: BlockId(3).into(),
-            }));
+            .write_message(Harness::edit(pad, BlockId(3)));
         for (support, bottom) in [(1, -0.125), (2, 0.), (1, -0.125)] {
             // Only the water layer changes after the first frame.
             mirror.0.world_mut().write_message(TerrainEvent::Batch(
@@ -714,8 +698,7 @@ mod tests {
             assert!((bottom..bottom + 1. / 16.).contains(&lowest), "{lowest}");
 
             let world = mirror.0.world_mut();
-            let mut state =
-                bevy::ecs::system::SystemState::<TerrainQuery<'_>>::new(world);
+            let mut state = SystemState::<TerrainQuery<'_>>::new(world);
             let terrain = state.get(world).unwrap();
             let mut boxes = Vec::new();
             terrain.selection_boxes(pad, &mut boxes);
@@ -757,14 +740,10 @@ mod tests {
         mirror
             .0
             .world_mut()
-            .write_message(TerrainEvent::Edit(BlockChanged {
-                pos: behind,
-                cell: BlockId(3).into(),
-            }));
+            .write_message(Harness::edit(behind, BlockId(3)));
         mirror.0.update();
         let world = mirror.0.world_mut();
-        let mut state =
-            bevy::ecs::system::SystemState::<TerrainQuery<'_>>::new(world);
+        let mut state = SystemState::<TerrainQuery<'_>>::new(world);
         let terrain = state.get(world).unwrap();
         // The unclipped selection box reaches x = 1.025 and z = 1.125.
         // Starting inside that overhang must still hit the owner on entry.
@@ -845,7 +824,6 @@ mod tests {
     /// A client that is several server ticks behind must still end in the same state.
     #[test]
     fn late_events_apply_in_server_order() {
-        use voxelith_protocol::ChunkUnload;
         let Harness(mut app, _peer) = Harness::new();
         app.update();
         let column = IVec2::new(1, 0);
@@ -857,16 +835,8 @@ mod tests {
                 Harness::layer(pos, ChunkStorage::Uniform(block))
             })
         };
-        let unload = || {
-            ChunkPos::column_layers(column)
-                .map(|pos| TerrainEvent::Unload(ChunkUnload { pos }))
-        };
-        let edit = |block| {
-            TerrainEvent::Edit(BlockChanged {
-                pos: cell,
-                cell: BlockId(block).into(),
-            })
-        };
+        let unload = || TerrainEvent::Unload(ColumnUnload(column));
+        let edit = |block| Harness::edit(cell, BlockId(block));
         let batch = |block| {
             TerrainEvent::Batch(BlockBatch {
                 chunk: cell.chunk(),
@@ -903,12 +873,11 @@ mod tests {
         // An old edit must not survive in a newer snapshot.
         let mut events = resent();
         events.push(edit(1));
-        events.extend(unload());
+        events.push(unload());
         events.extend(resent());
         check(events, Some(0), Some(-1));
         // A chunk that left and returned must stay, with its later edits.
-        let mut events: Vec<_> = unload().collect();
-        events.push(grid());
+        let mut events = vec![unload(), grid()];
         events.extend(data(BlockId(1)));
         events.push(edit(0));
         check(events, Some(0), Some(top));
@@ -916,7 +885,7 @@ mod tests {
         check(vec![edit(1), batch(0)], Some(0), Some(top));
         check(vec![batch(0), edit(1)], Some(1), Some(top));
         let mut events = resent();
-        events.extend(unload());
+        events.push(unload());
         check(events, None, None);
     }
 
@@ -960,7 +929,7 @@ mod tests {
         assert!(changes.dirty.contains(&pos));
 
         mirror.0.world_mut().write_message(TerrainEvent::Unload(
-            voxelith_protocol::ChunkUnload { pos },
+            voxelith_protocol::ColumnUnload(IVec2::ZERO),
         ));
         mirror.0.update();
         let world = mirror.0.world();
@@ -1012,8 +981,7 @@ mod tests {
             session.block(ChunkPos(IVec3::ZERO), BlockId(1));
             session.0.update();
             let world = session.0.world_mut();
-            let mut state =
-                bevy::ecs::system::SystemState::<TerrainQuery<'_>>::new(world);
+            let mut state = SystemState::<TerrainQuery<'_>>::new(world);
             let terrain = state.get(world).unwrap();
             let pos = BlockPos(IVec3::new(3, 4, 5));
             let mut boxes = Vec::new();
@@ -1064,10 +1032,7 @@ mod tests {
             (Some(water), Some(reed), true, 0),
         ] {
             let world = session.0.world_mut();
-            world.write_message(TerrainEvent::Edit(BlockChanged {
-                pos,
-                cell: around(sent),
-            }));
+            world.write_message(Harness::edit(pos, around(sent)));
             session.0.update();
             let world = session.0.world_mut();
             let mut state = SystemState::<TerrainQuery<'_>>::new(world);
@@ -1121,8 +1086,7 @@ mod tests {
             session.block(ChunkPos(IVec3::ZERO), id);
             session.0.update();
             let world = session.0.world_mut();
-            let mut state =
-                bevy::ecs::system::SystemState::<TerrainQuery<'_>>::new(world);
+            let mut state = SystemState::<TerrainQuery<'_>>::new(world);
             let terrain = state.get(world).unwrap();
             let mut boxes = Vec::new();
             terrain.selection_boxes(pos, &mut boxes);
@@ -1144,8 +1108,7 @@ mod tests {
         session.block(ChunkPos(IVec3::ZERO), BlockId(1));
         session.0.update();
         let world = session.0.world_mut();
-        let mut state =
-            bevy::ecs::system::SystemState::<TerrainQuery<'_>>::new(world);
+        let mut state = SystemState::<TerrainQuery<'_>>::new(world);
         let terrain = state.get(world).unwrap();
         let pos = BlockPos(IVec3::new(3, 4, 5));
         for (height, expected) in [(0.75, None), (0.375, Some(pos))] {
@@ -1168,8 +1131,7 @@ mod tests {
             border: voxelith_core::WorldBorder(10),
         });
         let world = app.world_mut();
-        let mut state =
-            bevy::ecs::system::SystemState::<TerrainQuery<'_>>::new(world);
+        let mut state = SystemState::<TerrainQuery<'_>>::new(world);
         let terrain = state.get(world).unwrap();
         for (dir, cell) in [(DVec3::X, 10), (DVec3::NEG_Z, 11)] {
             let ray = voxelith_core::Ray {
@@ -1286,14 +1248,11 @@ mod tests {
             pos,
             ChunkStorage::Uniform(BlockId(999)),
         ));
-        world.write_message(TerrainEvent::Edit(BlockChanged {
-            pos: pos.origin(),
-            cell: BlockId(999).into(),
-        }));
-        world.write_message(TerrainEvent::Edit(BlockChanged {
-            pos: ChunkPos(IVec3::X).origin(),
-            cell: BlockId(1).into(),
-        }));
+        world.write_message(Harness::edit(pos.origin(), BlockId(999)));
+        world.write_message(Harness::edit(
+            ChunkPos(IVec3::X).origin(),
+            BlockId(1),
+        ));
         app.update();
         let chunks = app.world().resource::<ClientChunks>();
         assert_eq!(chunks.0.len(), 1);

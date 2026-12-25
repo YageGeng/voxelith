@@ -1,8 +1,8 @@
 //! Ray selection, wireframe geometry and the current interaction target.
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, BlockRegistry, Content, FireContent, ItemStack,
-    PitAction, RayHit, VoxelLayer,
+    Aabb, BlockId, BlockPos, BlockRegistry, Content, ItemStack, PitAction,
+    RayHit, VoxelLayer,
 };
 use voxelith_protocol::{FirePit, PlayerPose};
 
@@ -11,7 +11,7 @@ use crate::{
     ClientContent,
     blanks::{Blanks, LiveBlank},
     chunks::TerrainQuery,
-    items::PitIndex,
+    fires::{ClientFire, PitIndex},
     render::RenderOrigin,
 };
 
@@ -82,10 +82,6 @@ pub(crate) enum Aim {
     },
 }
 
-/// Cache fire IDs only after the Welcome tables have been applied.
-#[derive(Resource)]
-pub(crate) struct ClientFire(pub(crate) FireContent);
-
 /// Cache the negotiated harvest target, absent in packs without blueberries.
 #[derive(Resource)]
 pub(crate) struct RipeBush(Option<BlockId>);
@@ -142,7 +138,7 @@ impl Targeting<'_, '_> {
             if let Some(live) = self.blanks.get(pos) {
                 return Some(Aim::Blank { pos, live });
             }
-            let lit = self.fire.0.pit_lit(id)?;
+            let lit = self.fire.content.pit_lit(id)?;
             // Terrain and entity replication can arrive in different frames.
             let replica = self
                 .index
@@ -163,7 +159,7 @@ impl Targeting<'_, '_> {
         let Aim::Pit { pos, lit, replica } = *self.aim else {
             return None;
         };
-        let action = self.fire.0.choose(
+        let action = self.fire.content.choose(
             lit,
             replica.map_or(0., |pit| f32::from(pit.fuel_minutes) / 60.),
             replica

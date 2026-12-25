@@ -1,6 +1,11 @@
 use std::{path::PathBuf, sync::Arc};
 
-use bevy::{app::ScheduleRunnerPlugin, prelude::*, state::app::StatesPlugin};
+use bevy::{
+    app::ScheduleRunnerPlugin,
+    ecs::schedule::{Schedules, SingleThreadedExecutor},
+    prelude::*,
+    state::app::StatesPlugin,
+};
 use bevy_replicon::prelude::RepliconPlugins;
 use thiserror::Error;
 use typed_builder::TypedBuilder;
@@ -10,7 +15,7 @@ use voxelith_worldgen::WorldGenError;
 
 use crate::{
     ServerPlugin, WorldClock, WorldRules, environment::Environment,
-    fire::Fires, items::SpoilageHour, save::OpenWorld, world::Registry,
+    fire::Fires, save::OpenWorld, spoilage::SpoilageHour, world::Registry,
 };
 
 #[derive(Resource, TypedBuilder, Clone)]
@@ -90,6 +95,12 @@ impl ServerConfig {
             LocalServerPlugin(transport),
             ServerPlugin,
         ));
+        // The systems of a tick form a single chain, so workers would only cost
+        // the time to wake them. Column jobs still use the task pools.
+        let mut schedules = app.world_mut().resource_mut::<Schedules>();
+        for (_, schedule) in schedules.iter_mut() {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        }
         Ok(app)
     }
 }

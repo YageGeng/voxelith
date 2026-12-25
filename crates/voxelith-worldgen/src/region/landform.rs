@@ -92,17 +92,11 @@ impl RegionFields {
         for dz in -1..=1 {
             for dx in -1..=1 {
                 let cell = centre + IVec2::new(dx, dz);
+                let draw = self.seed.at(cell, 0);
                 // Keeping sites in [0.2,0.8] bounds the local distance by
                 // sqrt(2)*0.8 < 1.2, the closest any site outside 3x3 can be.
-                let offset = WorldSeed::SITE.map(|channel| {
-                    0.2 + 0.6
-                        * self.seed.unit(
-                            cell.x.into(),
-                            0,
-                            cell.y.into(),
-                            channel,
-                        )
-                });
+                let offset = WorldSeed::SITE
+                    .map(|channel| 0.2 + 0.6 * draw.unit(channel));
                 let d = q.distance_squared(
                     cell.as_dvec2() + DVec2::from_array(offset),
                 );
@@ -125,12 +119,7 @@ impl RegionFields {
             .enumerate()
             .filter(|(_, form)| form.climate.contains(temp, rain))
             .map(|(i, form)| (i, form.weight));
-        let draw = self.seed.unit(
-            cell.x.into(),
-            0,
-            cell.y.into(),
-            WorldSeed::LANDFORM,
-        );
+        let draw = self.seed.at(cell, 0).unit(WorldSeed::LANDFORM);
         // A pack may leave an entire climate uncovered.
         WorldSeed::weighted_pick(draw, choices).unwrap_or(0)
     }

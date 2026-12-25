@@ -304,6 +304,23 @@ pub struct SavedItem<S = ItemStack> {
     pub keep_separate: bool,
 }
 
+impl<S> SavedItem<S> {
+    /// Convert the stack, which may be unknown, and keep everything else.
+    fn map_stack<T>(
+        self,
+        convert: impl FnOnce(S) -> Option<T>,
+    ) -> Option<SavedItem<T>> {
+        Some(
+            SavedItem::builder()
+                .pos(self.pos)
+                .stack(convert(self.stack)?)
+                .age(self.age)
+                .keep_separate(self.keep_separate)
+                .build(),
+        )
+    }
+}
+
 /// A chunk tracks player edits separately from its generated cells.
 #[derive(Clone, Debug, TypedBuilder)]
 pub struct Chunk {

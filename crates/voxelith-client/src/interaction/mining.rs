@@ -174,14 +174,14 @@ impl Interaction<'_, '_> {
 mod tests {
     use super::super::{Aim, UseProgress};
     use super::*;
-    use voxelith_core::ItemStack;
+    use crate::tests::Harness;
+    use bevy::ecs::system::SystemState;
+    use voxelith_core::{ChunkPos, ItemStack};
 
     /// Exercise real hold transitions as well as the boundaries of the displayed stage.
     #[test]
     fn crack_stage_follows_local_formula() {
-        use crate::tests::Harness;
-        use bevy::ecs::system::SystemState;
-        use voxelith_core::{ChunkPos, GameMode};
+        use voxelith_core::GameMode;
         let mut session = Harness::bundled(Some(vec![
             "core:air".into(),
             "base:granite".into(),
@@ -241,9 +241,6 @@ mod tests {
     /// A replicated pickup changes count without resetting the clock or resending a target.
     #[test]
     fn pickup_into_held_stack_keeps_mining() {
-        use crate::tests::Harness;
-        use bevy::ecs::system::SystemState;
-        use voxelith_core::ChunkPos;
         let mut session = Harness::bundled(Some(vec![
             "core:air".into(),
             "base:planks".into(),
@@ -275,9 +272,7 @@ mod tests {
     /// Render the real crack component against slab and snow selection boxes.
     #[test]
     fn crack_matches_partial_shape() {
-        use crate::tests::Harness;
         use bevy::ecs::system::RunSystemOnce;
-        use voxelith_core::ChunkPos;
         let mut session = Harness::bundled(Some(vec![
             "core:air".into(),
             "base:slab-planks".into(),

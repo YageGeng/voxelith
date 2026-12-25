@@ -42,3 +42,8 @@ harness = false
 [[bench]]
 name = "environment"
 harness = false
+
+# The preview has tests of its own, which Cargo skips in examples by default.
+[[example]]
+name = "map"
+test = true

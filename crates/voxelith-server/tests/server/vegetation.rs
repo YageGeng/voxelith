@@ -1,75 +1,39 @@
-use std::{fs, time::Duration};
+use std::fs;
 
 use bevy::prelude::*;
 use voxelith_core::{
     BlockId, BlockPos, CellState, GameMode, LocalIndex, SEA_LEVEL,
 };
 use voxelith_protocol::{
-    BlockBatch, BlockChanged, ChunkData, DroppedItem, MiningTarget,
-    PROTOCOL_VERSION, Pause, TerrainEvent, TimeSync,
+    BlockBatch, BlockChanged, ChunkData, DroppedItem, MiningTarget, Pause,
+    TerrainEvent, TimeSync,
 };
-use voxelith_server::{ChunkMap, ServerConfig, WorldClock, WorldSave};
+use voxelith_server::{ChunkMap, ServerConfig, WorldSave};
 
 use super::harness::{Harness, TestWorld};
 
 impl Harness {
-    /// Keep each plot within reach but clear of the player's body.
-    pub(super) fn plot(&self) -> BlockPos {
-        BlockPos(Self::target(self.spawn).0 + 2 * IVec3::X)
-    }
-
     /// Give a single plant or a lower half a known supporting soil block.
     fn plant(&mut self, pos: BlockPos, code: &str) {
-        let soil = self
-            .content
-            .blocks
-            .id("base:soil-medium-grass")
-            .expect("plot soil");
+        let soil = self.id("base:soil-medium-grass");
         self.stamp(BlockPos(pos.0 - IVec3::Y), soil);
-        self.stamp(pos, self.content.blocks.id(code).expect("plot plant"));
+        self.stamp(pos, self.id(code));
     }
 
     /// Seed a supported pair at a chosen height independently of worldgen.
     fn double_grass(&mut self, lower: BlockPos) -> BlockPos {
         self.plant(lower, "base:grass-double-lower");
         let upper = BlockPos(lower.0 + IVec3::Y);
-        self.stamp(
-            upper,
-            self.content
-                .blocks
-                .id("base:grass-double-upper")
-                .expect("upper half"),
-        );
+        self.stamp(upper, self.id("base:grass-double-upper"));
         upper
-    }
-
-    /// Check both the authoritative cells and the edits sent for this break.
-    fn mine_grass_pair(&mut self, lower: BlockPos, target: BlockPos) {
-        let upper = self.double_grass(lower);
-        let before = self.received::<BlockChanged>(0).len();
-        self.send(0, MiningTarget(Some(target)));
-        self.pump(2);
-        let edits = self
-            .received::<BlockChanged>(0)
-            .get(before..)
-            .expect("retained edit history");
-        for pos in [lower, upper] {
-            assert_eq!(self.layer(pos).get(pos.local()), BlockId::AIR);
-            assert!(edits.contains(&BlockChanged {
-                pos,
-                cell: BlockId::AIR.into(),
-            }));
-        }
-        assert!(self.drops().is_empty());
     }
 
     /// Cross the first snowfall through the live worker after a summer admission.
     fn snowy_plot() -> Self {
-        let mut h = Self::at_lake(TestWorld::planted_shore());
-        let blocks = &h.content.blocks;
-        let tall = blocks.id("base:grass-tall").expect("tall grass");
-        let lower = blocks.id("base:grass-double-lower").expect("lower half");
-        let upper = blocks.id("base:grass-double-upper").expect("upper half");
+        let mut h = Self::enter(TestWorld::planted_shore(), 1);
+        let tall = h.id("base:grass-tall");
+        let lower = h.id("base:grass-double-lower");
+        let upper = h.id("base:grass-double-upper");
         assert_eq!(h.shore().cell(TestWorld::TALL), tall.into());
         assert_eq!(h.shore().cell(TestWorld::LOWER), lower.into());
         assert_eq!(h.shore().cell(TestWorld::UPPER), upper.into());
@@ -97,59 +61,32 @@ impl Harness {
         assert!(depth > 0);
         depth
     }
+}
 
-    /// Drive both snow burial and lake freezing through the live hourly worker.
-    pub(super) fn advance_shore_to(&mut self, hour: f64) {
-        let before = self.received::<BlockBatch>(0).len();
-        let world = self.server.world_mut();
-        let clock = world.resource::<WorldClock>();
-        // Land inside the target hour to avoid rounding back across its boundary.
-        let seconds = (hour + 0.25 - clock.time().total_hours)
-            / clock.calendar().game_hours_per_real_second();
-        world
-            .resource_mut::<Time<Fixed>>()
-            .advance_by(Duration::from_secs_f64(seconds));
-        world.run_schedule(FixedUpdate);
-        self.pump_until(
-            |h| {
-                h.received::<BlockBatch>(0)
-                    .iter()
-                    .skip(before)
-                    .any(|batch| batch.chunk == TestWorld::SHORE)
-            },
-            300,
-        );
+/// Mining either half takes the other one along, also across the seam between two chunks.
+#[test]
+fn both_halves_break_together() {
+    let mut h = Harness::playing(1);
+    let mut seam = Harness::target(h.spawn);
+    seam.0.y = SEA_LEVEL - 1;
+    for lower in [h.plot(), seam] {
+        let upper = BlockPos(lower.0 + IVec3::Y);
+        assert_eq!(lower.chunk() == upper.chunk(), lower != seam);
+        h.move_player((lower.0 - 2 * IVec3::X).as_dvec3());
+        for target in [lower, upper] {
+            h.double_grass(lower);
+            let before = h.received::<BlockChanged>(0).len();
+            h.send(0, MiningTarget(Some(target)));
+            h.pump(2);
+            for pos in [lower, upper] {
+                assert_eq!(h.block(pos), BlockId::AIR);
+                let cell = BlockId::AIR.into();
+                let edits = &h.received::<BlockChanged>(0)[before..];
+                assert!(edits.contains(&BlockChanged { pos, cell }));
+            }
+        }
     }
-}
-
-/// Losing the lower half detaches the upper half immediately.
-#[test]
-fn breaking_lower_removes_upper() {
-    let mut h = Harness::playing(1);
-    let lower = h.plot();
-    h.mine_grass_pair(lower, lower);
-}
-
-/// Mining the upper half also removes its otherwise supported partner.
-#[test]
-fn breaking_upper_removes_lower() {
-    let mut h = Harness::playing(1);
-    let lower = h.plot();
-    h.mine_grass_pair(lower, BlockPos(lower.0 + IVec3::Y));
-}
-
-/// Both edit directions must find the partner in the adjacent chunk.
-#[test]
-fn pair_breaks_across_layer_seam() {
-    let mut h = Harness::playing(1);
-    let mut lower = Harness::target(h.spawn);
-    lower.0.y = SEA_LEVEL - 1;
-    let upper = BlockPos(lower.0 + IVec3::Y);
-    assert_ne!(lower.chunk(), upper.chunk());
-    h.move_player((lower.0 - 2 * IVec3::X).as_dvec3());
-    for target in [lower, upper] {
-        h.mine_grass_pair(lower, target);
-    }
+    assert!(h.drops().is_empty());
 }
 
 /// Breaking either half must spill the detached partner's own drop exactly once.
@@ -168,12 +105,7 @@ fn detaching_either_half_spills_its_drop() {
             serde_json::json!([{"item": item, "count": [1, 1], "chance": 1.0}]);
         fs::write(path, block.to_string()).unwrap();
     }
-    let mut h = Harness::open(save, 1);
-    h.hello(0, PROTOCOL_VERSION);
-    h.pump_until(
-        |h| h.received::<ChunkData>(0).len() == Harness::chunks_for(1),
-        300,
-    );
+    let mut h = Harness::enter(save, 1);
     // Creative mining suppresses the targeted half's own reward.
     h.player(0).mode = GameMode::Creative;
     let lower = h.plot();
@@ -187,11 +119,11 @@ fn detaching_either_half_spills_its_drop() {
         h.pump(2);
         let drops = &h.drops()[before..];
         assert_eq!(drops.len(), 1, "detached {detached:?}");
-        assert_eq!(drops[0].stack.item, h.content.items.id(item).unwrap());
+        assert_eq!(drops[0].stack.item, h.item(item));
         // The passive drop belongs to the partner's cell and must not scatter.
         assert_eq!(drops[0].pos.floor().as_ivec3(), detached.0);
         assert_eq!(drops[0].velocity, Vec3::Y);
-        assert_eq!(h.layer(detached).get(detached.local()), BlockId::AIR);
+        assert_eq!(h.block(detached), BlockId::AIR);
     }
 }
 
@@ -206,8 +138,8 @@ fn digging_soil_removes_plant() {
     h.player(0).mode = GameMode::Creative;
     h.send(0, MiningTarget(Some(soil)));
     h.pump(2);
-    assert_eq!(h.layer(soil).get(soil.local()), BlockId::AIR);
-    assert_eq!(h.layer(pos).get(pos.local()), BlockId::AIR);
+    assert_eq!(h.block(soil), BlockId::AIR);
+    assert_eq!(h.block(pos), BlockId::AIR);
     assert!(h.drops().is_empty());
     let world = h.server.world_mut();
     assert!(world.query::<&DroppedItem>().iter(world).next().is_none());
@@ -218,13 +150,13 @@ fn digging_soil_removes_plant() {
 fn placing_block_replaces_plant() {
     let mut h = Harness::playing(1);
     let pos = h.plot();
-    let planks = h.content.blocks.id("base:planks").unwrap();
+    let planks = h.id("base:planks");
     h.plant(pos, "base:grass-tall");
     // Name the equipped hand explicitly when replacing the plant.
     let slot = h.equip(0, planks);
     h.place(0, pos, slot);
     h.pump(2);
-    assert_eq!(h.layer(pos).get(pos.local()), planks);
+    assert_eq!(h.block(pos), planks);
 }
 
 /// A solid top cannot substitute for the upper half's specific partner.
@@ -233,12 +165,12 @@ fn replacing_lower_with_planks_removes_only_upper() {
     let mut h = Harness::playing(1);
     let lower = h.plot();
     let upper = h.double_grass(lower);
-    let planks = h.content.blocks.id("base:planks").unwrap();
+    let planks = h.id("base:planks");
     let slot = h.equip(0, planks);
     h.place(0, lower, slot);
     h.pump(2);
-    assert_eq!(h.layer(lower).get(lower.local()), planks);
-    assert_eq!(h.layer(upper).get(upper.local()), BlockId::AIR);
+    assert_eq!(h.block(lower), planks);
+    assert_eq!(h.block(upper), BlockId::AIR);
 }
 
 /// Rewriting a live half must preserve the still-matching pair.
@@ -247,12 +179,12 @@ fn rewriting_either_half_keeps_the_pair() {
     let mut h = Harness::playing(1);
     let lower = h.plot();
     let upper = h.double_grass(lower);
-    let bottom = h.content.blocks.id("base:grass-double-lower").unwrap();
-    let top = h.content.blocks.id("base:grass-double-upper").unwrap();
+    let bottom = h.id("base:grass-double-lower");
+    let top = h.id("base:grass-double-upper");
     for (pos, block) in [(lower, bottom), (upper, top)] {
         assert!(ChunkMap::set_block(h.server.world_mut(), pos, block));
-        assert_eq!(h.layer(lower).get(lower.local()), bottom);
-        assert_eq!(h.layer(upper).get(upper.local()), top);
+        assert_eq!(h.block(lower), bottom);
+        assert_eq!(h.block(upper), top);
     }
 }
 
@@ -262,17 +194,17 @@ fn breaking_upper_preserves_snow_but_clears_buried_half() {
     let mut h = Harness::playing(1);
     let lower = h.plot();
     let upper = h.double_grass(lower);
-    let snow = h.content.blocks.id("base:snow-layer-1").unwrap();
+    let snow = h.id("base:snow-layer-1");
     // Seed a buried plant without depending on seasonal simulation.
     let buried = CellState {
         block: snow,
-        inner: Some(h.layer(lower).get(lower.local())),
+        inner: Some(h.block(lower)),
     };
     h.stamp(lower, buried);
     h.send(0, MiningTarget(Some(upper)));
     h.pump(2);
-    assert_eq!(h.layer(upper).get(upper.local()), BlockId::AIR);
-    assert_eq!(h.layer(lower).cell(lower.local()), CellState::from(snow));
+    assert_eq!(h.block(upper), BlockId::AIR);
+    assert_eq!(h.cell(lower), CellState::from(snow));
     assert!(h.received::<BlockChanged>(0).contains(&BlockChanged {
         pos: lower,
         cell: snow.into(),
@@ -283,9 +215,9 @@ fn breaking_upper_preserves_snow_but_clears_buried_half() {
 #[test]
 fn seasonal_cycle_buries_and_restores_plants() {
     let mut h = Harness::snowy_plot();
-    let tall = h.content.blocks.id("base:grass-tall").unwrap();
-    let lower = h.content.blocks.id("base:grass-double-lower").unwrap();
-    let upper = h.content.blocks.id("base:grass-double-upper").unwrap();
+    let tall = h.id("base:grass-tall");
+    let lower = h.id("base:grass-double-lower");
+    let upper = h.id("base:grass-double-upper");
     let plants = [(TestWorld::TALL, tall), (TestWorld::LOWER, lower)];
     let light = plants.map(|(index, plant)| h.buried_depth(index, plant));
     assert_eq!(h.shore().cell(TestWorld::UPPER), upper.into());
@@ -346,7 +278,7 @@ fn digging_soil_clears_buried_plant() {
 #[test]
 fn mining_snow_reveals_buried_plant() {
     let mut h = Harness::snowy_plot();
-    let plant = h.content.blocks.id("base:grass-tall").unwrap();
+    let plant = h.id("base:grass-tall");
     h.shore_edit(TestWorld::TALL, None);
     assert_eq!(h.shore().cell(TestWorld::TALL), plant.into());
     let offset = &h.shore().env_offsets[&TestWorld::TALL];
@@ -362,7 +294,7 @@ fn mining_snow_reveals_buried_plant() {
 #[test]
 fn placing_into_snow_clears_buried_plant() {
     let mut h = Harness::snowy_plot();
-    let planks = h.content.blocks.id("base:planks").unwrap();
+    let planks = h.id("base:planks");
     h.shore_edit(TestWorld::TALL, Some(planks));
     assert_eq!(h.shore().cell(TestWorld::TALL), planks.into());
     assert!(h.received::<BlockChanged>(0).contains(&BlockChanged {
@@ -379,7 +311,7 @@ fn buried_plant_survives_save_and_melts() {
     let mut h = Harness::snowy_plot();
     let buried = h.shore().cell(TestWorld::TALL);
     let other = LocalIndex::new(4, 1, 0);
-    let planks = h.content.blocks.id("base:planks").unwrap();
+    let planks = h.id("base:planks");
     assert!(!h.shore().dirty);
     h.shore_edit(other, Some(planks));
     h.unload_shore();
@@ -396,7 +328,7 @@ fn buried_plant_survives_save_and_melts() {
     let mut h = h.reopen_at(TestWorld::LIGHT_SNOW);
     assert_eq!(h.shore().cell(TestWorld::TALL), buried);
     h.advance_shore_to(TestWorld::THAW);
-    let plant = h.content.blocks.id("base:grass-tall").unwrap();
+    let plant = h.id("base:grass-tall");
     assert_eq!(h.shore().cell(TestWorld::TALL), plant.into());
     assert_eq!(h.shore().get(other), planks);
 }
@@ -407,7 +339,7 @@ fn replacing_snow_during_save_does_not_resurrect_grass() {
     let mut h = Harness::snowy_plot();
     let pos = TestWorld::SHORE.block(TestWorld::TALL);
     let snow = h.shore().get(TestWorld::TALL);
-    let planks = h.content.blocks.id("base:planks").unwrap();
+    let planks = h.id("base:planks");
     let marker = LocalIndex::new(4, 1, 0);
     h.shore_edit(marker, Some(planks));
     h.server.world_mut().resource_mut::<ServerConfig>().pausable = true;
@@ -421,7 +353,7 @@ fn replacing_snow_during_save_does_not_resurrect_grass() {
     assert!(h.received::<TimeSync>(0).last().unwrap().paused);
     assert!(h.shore().cell(TestWorld::TALL).inner.is_some());
     // The shore file already exists, so identify the pause snapshot by its contents.
-    let journal = h.save.0.world_dir.join("journal.bin");
+    let journal = h.save.journal();
     h.pump_until(
         |h| {
             h.server
@@ -447,13 +379,10 @@ fn replacing_snow_during_save_does_not_resurrect_grass() {
 /// Publishing the snow before its side effects keeps the wire order authoritative.
 #[test]
 fn snow_batch_precedes_detachment_of_unsupported_upper() {
-    let mut h = Harness::at_lake(TestWorld::planted_shore());
+    let mut h = Harness::enter(TestWorld::planted_shore(), 1);
     // Force a mismatched upper above single grass without an intervening player edit.
     let above = TestWorld::SHORE.block(LocalIndex::new(2, 2, 0));
-    h.stamp(
-        above,
-        h.content.blocks.id("base:grass-double-upper").unwrap(),
-    );
+    h.stamp(above, h.id("base:grass-double-upper"));
     h.advance_shore_to(TestWorld::LIGHT_SNOW);
     let events = h.received::<TerrainEvent>(0);
     let batch = events.iter().position(|event| matches!(event,
@@ -471,7 +400,7 @@ fn snow_batch_precedes_detachment_of_unsupported_upper() {
 #[test]
 fn batch_carries_buried() {
     let h = Harness::snowy_plot();
-    let plant = h.content.blocks.id("base:grass-tall").unwrap();
+    let plant = h.id("base:grass-tall");
     let snow = h.shore().get(TestWorld::TALL);
     let buried = CellState {
         block: snow,

@@ -115,7 +115,7 @@ mod tests {
         ItemStack, LocalIndex, Pattern, VoxelLayer,
     };
     use voxelith_protocol::{
-        BlockChanged, ChunkData, MiningTarget, PlayerPose, TerrainEvent,
+        ChunkData, MiningTarget, PlayerPose, TerrainEvent,
     };
 
     /// What the crosshair rests on during a hold.
@@ -456,10 +456,7 @@ mod tests {
                 assert_eq!(input.strikable(&pose.ray(dir)), None);
             }
             // The aim falls through as soon as somebody finishes or mines the blank.
-            world.write_message(TerrainEvent::Edit(BlockChanged {
-                pos,
-                cell: BlockId::AIR.into(),
-            }));
+            world.write_message(Harness::edit(pos, BlockId::AIR));
             session.0.update();
             let world = session.0.world_mut();
             let eye = pos.0.as_dvec3() + DVec3::new(0.5, 2., 0.5);

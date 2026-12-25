@@ -20,8 +20,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 16 adds blanks to the terrain stream and the strikes that shape them.
-pub const PROTOCOL_VERSION: u32 = 16;
+/// Version 17 unloads whole columns and drops the polar distance from the welcome.
+pub const PROTOCOL_VERSION: u32 = 17;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

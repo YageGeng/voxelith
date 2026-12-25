@@ -1,27 +1,32 @@
-use std::{
-    cell::OnceCell,
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
-};
+//! The server with its clients over the local transport, one tick at a time.
+mod cells;
+mod disk;
+mod player;
+mod shore;
+
+use std::{cell::OnceCell, time::Duration};
 
 use bevy::{
-    ecs::system::SystemParam, math::DVec3, prelude::*,
-    state::app::StatesPlugin, time::TimeUpdateStrategy,
+    ecs::{
+        schedule::{Schedules, SingleThreadedExecutor},
+        system::SystemParam,
+    },
+    math::DVec3,
+    prelude::*,
+    state::app::StatesPlugin,
+    time::TimeUpdateStrategy,
 };
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
-use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, CellState,
-    ChunkPos, Content, HeldSlot, ItemId, ItemStack, WorldBorder,
-};
+use voxelith_core::{CHUNK_LAYERS, CHUNK_SIZE, Content, WorldBorder};
 use voxelith_protocol::*;
 use voxelith_server::{
-    ChunkMap, DropSpawn, PlayerInventory, ServerConfig, ServerPlugin,
-    WorldRules, WorldSave,
+    ChunkMap, DropSpawn, ServerConfig, ServerPlugin, WorldClock, WorldRules,
+    WorldSave,
 };
 use voxelith_worldgen::{Generator, WorldGenConfig};
+
+pub use disk::TestWorld;
 
 /// Retain the complete message history across Bevy's message cleanup.
 #[derive(Resource)]
@@ -48,7 +53,7 @@ impl<T: Message + Clone> Inbox<T> {
 struct TerrainInboxes<'w> {
     climates: ResMut<'w, Inbox<ColumnClimate>>,
     data: ResMut<'w, Inbox<ChunkData>>,
-    unloads: ResMut<'w, Inbox<ChunkUnload>>,
+    unloads: ResMut<'w, Inbox<ColumnUnload>>,
     batches: ResMut<'w, Inbox<BlockBatch>>,
     edits: ResMut<'w, Inbox<BlockChanged>>,
     blanks: ResMut<'w, Inbox<BlankChanged>>,
@@ -60,7 +65,7 @@ impl TerrainInboxes<'_> {
         Inbox::<TerrainEvent>::install(app);
         app.insert_resource(Inbox::<ColumnClimate>(Vec::new()))
             .insert_resource(Inbox::<ChunkData>(Vec::new()))
-            .insert_resource(Inbox::<ChunkUnload>(Vec::new()))
+            .insert_resource(Inbox::<ColumnUnload>(Vec::new()))
             .insert_resource(Inbox::<BlockBatch>(Vec::new()))
             .insert_resource(Inbox::<BlockChanged>(Vec::new()))
             .insert_resource(Inbox::<BlankChanged>(Vec::new()))
@@ -82,93 +87,6 @@ impl TerrainInboxes<'_> {
                 TerrainEvent::Blank(m) => inboxes.blanks.0.push(m),
             }
         }
-    }
-}
-
-/// Own the temporary directory across restarts and clean it after the apps.
-pub struct TestWorld(pub ServerConfig);
-
-impl TestWorld {
-    /// After the app drops, wait for any writer still holding this world's lock.
-    pub(super) fn wait_for_writer(&self) {
-        let path = self.0.world_dir.join("session.lock");
-        // Some fixtures create only a directory and never open a world.
-        if path.exists() {
-            fs::File::open(path)
-                .and_then(|lock| lock.lock())
-                .expect("released world");
-        }
-    }
-
-    /// Read the actual on-disk metadata after a save boundary.
-    pub fn metadata(&self) -> serde_json::Value {
-        let bytes =
-            fs::read(self.0.world_dir.join("world.json")).expect("metadata");
-        serde_json::from_slice(&bytes).expect("world JSON")
-    }
-
-    /// Install a metadata fixture before the server opens the world.
-    pub fn write_metadata(&self, metadata: &serde_json::Value) {
-        fs::write(self.0.world_dir.join("world.json"), metadata.to_string())
-            .expect("metadata fixture");
-    }
-
-    /// Locate files from actual chunk coordinates, including negative columns.
-    pub fn chunk_path(&self, pos: ChunkPos) -> PathBuf {
-        let [x, y, z] = pos.0.to_array();
-        self.0.world_dir.join(format!("chunks/{x}_{y}_{z}.bin"))
-    }
-
-    /// Copy the bundled pack before a test changes definitions on disk.
-    pub(super) fn with_private_content() -> Self {
-        let mut save = Self::new();
-        let root = save.0.world_dir.join("content");
-        // Keep world generation intact and all fixture writes in the private save.
-        let mut dirs =
-            vec![(save.0.content_root.join("base"), root.join("base"))];
-        while let Some((source, target)) = dirs.pop() {
-            fs::create_dir_all(&target).expect("fixture directory");
-            for entry in fs::read_dir(source).expect("base pack") {
-                let entry = entry.expect("pack entry");
-                let dest = target.join(entry.file_name());
-                if entry.path().is_dir() {
-                    dirs.push((entry.path(), dest));
-                } else {
-                    fs::copy(entry.path(), dest).expect("copy pack file");
-                }
-            }
-        }
-        save.0.content_root = root;
-        save
-    }
-
-    /// Allocate a private directory so cleanup can never remove a preexisting save.
-    pub fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "voxelith-server-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let root = PathBuf::from(BlockRegistry::BUNDLED_CONTENT);
-        std::fs::create_dir(&dir).expect("private world directory");
-        Self(
-            ServerConfig::builder()
-                .creation(Some(WorldRules::for_directory(&dir, 0)))
-                .world_dir(dir)
-                .content_root(root)
-                .view_radius(1)
-                .build(),
-        )
-    }
-}
-
-impl Drop for TestWorld {
-    /// Remove only the private world created for this test.
-    fn drop(&mut self) {
-        // A background rename during removal can leave a partially deleted world.
-        self.wait_for_writer();
-        std::fs::remove_dir_all(&self.0.world_dir).expect("clean test world");
     }
 }
 
@@ -222,88 +140,6 @@ impl Harness {
         })
     }
 
-    /// Pick the first reachable cell above the players' bodies for both transports.
-    pub fn target(spawn: DVec3) -> BlockPos {
-        BlockPos(spawn.floor().as_ivec3() + 2 * IVec3::Y)
-    }
-
-    /// Set a known starting cell without registering a player edit or dirtying the chunk.
-    ///
-    /// Use `ChunkMap::set_block` once the simulation tracks the cell.
-    pub fn stamp(&mut self, pos: BlockPos, cell: impl Into<CellState>) {
-        let mut chunks = self.server.world_mut().resource_mut::<ChunkMap>();
-        let chunk = chunks.0.get_mut(&pos.chunk()).expect("loaded chunk");
-        assert!(!chunk.fires.contains_key(&pos.local()), "burning {pos:?}");
-        chunk.set_environment(pos.local(), cell);
-    }
-
-    /// Resolve a test client by name so entity ordering never picks another owner.
-    pub fn player(&mut self, client: usize) -> Mut<'_, PlayerInventory> {
-        let world = self.server.world_mut();
-        let name = format!("Player{client}");
-        world
-            .query::<(&PlayerName, &mut PlayerInventory)>()
-            .iter_mut(world)
-            .find(|(player, _)| player.0 == name)
-            .expect("admitted player")
-            .1
-    }
-
-    /// Return the hand populated by this fixture so placement names the same cell.
-    pub fn equip(&mut self, client: usize, block: BlockId) -> HeldSlot {
-        // A state-only block shifts the IDs of all later block items.
-        // Preserve deliberately invalid IDs for the rejection tests.
-        let item = match self.content.blocks.def(block) {
-            Some(def) if !def.no_item => self
-                .content
-                .items
-                .id(&def.code)
-                .expect("placeable block item"),
-            Some(_) => ItemId(0),
-            None => ItemId(block.0),
-        };
-        self.player(client).inventory.hotbar[0] =
-            Some(ItemStack::builder().item(item).count(1).build());
-        HeldSlot::Hotbar(0)
-    }
-
-    /// Capture the item at send time so a later inventory edit cannot change this placement.
-    pub fn place(
-        &mut self,
-        client: usize,
-        pos: BlockPos,
-        slot: HeldSlot,
-    ) -> PlaceBlock {
-        let expected_item =
-            self.player(client).inventory.held(slot).map(|s| s.item);
-        let request = PlaceBlock {
-            pos,
-            slot,
-            expected_item,
-        };
-        self.send(client, request);
-        request
-    }
-
-    /// Record the current item, including empty-hand clicks on a rack or a bush.
-    pub fn interact(&mut self, client: usize, pos: BlockPos, slot: HeldSlot) {
-        let expected_item =
-            self.player(client).inventory.held(slot).map(|s| s.item);
-        self.send(
-            client,
-            Interact {
-                pos,
-                slot,
-                expected_item,
-            },
-        );
-    }
-
-    /// Read all server-side spawn requests across the simulated ticks.
-    pub fn drops(&self) -> &[DropSpawn] {
-        &self.server.world().resource::<Inbox<DropSpawn>>().0
-    }
-
     /// Use a small world so the spawn is within walking distance of a wall.
     pub fn bounded(border: i32) -> Self {
         let mut world = TestWorld::new();
@@ -349,6 +185,11 @@ impl Harness {
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             ServerPlugin::TICK,
         ));
+        // Thousands of nearly empty ticks finish sooner without waking workers.
+        let mut schedules = app.world_mut().resource_mut::<Schedules>();
+        for (_, schedule) in schedules.iter_mut() {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        }
         app.finish();
         app.cleanup();
         app
@@ -388,20 +229,33 @@ impl Harness {
         harness
     }
 
-    /// Wait for the entire spawn volume before testing edits or movement.
+    /// Join a new world with the entire spawn volume loaded.
     pub fn playing(count: usize) -> Self {
-        let mut h = Self::connected(count);
-        for i in 0..count {
-            h.hello(i, PROTOCOL_VERSION);
-        }
-        let expected = Self::chunks_for(h.save.0.view_radius);
-        h.pump_until(
-            |h| {
-                (0..count).all(|i| h.received::<ChunkData>(i).len() >= expected)
-            },
-            200,
-        );
+        Self::enter(TestWorld::new(), count)
+    }
+
+    /// Open a prepared world and let every client in.
+    pub fn enter(save: TestWorld, count: usize) -> Self {
+        let mut h = Self::open(save, count);
+        h.admit();
         h
+    }
+
+    /// Let every client in and wait until each has its whole view.
+    ///
+    /// Later changes then arrive as edits, not as late snapshots.
+    pub fn admit(&mut self) {
+        for client in 0..self.clients.len() {
+            self.hello(client, PROTOCOL_VERSION);
+        }
+        let expected = Self::chunks_for(self.save.0.view_radius);
+        self.pump_until(
+            |h| {
+                (0..h.clients.len())
+                    .all(|i| h.received::<ChunkData>(i).len() == expected)
+            },
+            300,
+        );
     }
 
     /// Initiate a game session independently of transport authentication.
@@ -423,29 +277,6 @@ impl Harness {
             .expect("client")
             .world_mut()
             .write_message(message);
-    }
-
-    /// Move through the normal unreliable channel and await the server tick.
-    pub fn move_to(&mut self, position: DVec3) {
-        self.send(
-            0,
-            PlayerMove(PlayerPose {
-                position,
-                yaw: 0.25,
-                pitch: -0.5,
-            }),
-        );
-        self.pump(2);
-    }
-
-    /// Place the only player without walking there or checking collisions.
-    pub fn move_player(&mut self, position: DVec3) {
-        let world = self.server.world_mut();
-        world
-            .query::<&mut PlayerPose>()
-            .single_mut(world)
-            .expect("single active player")
-            .position = position;
     }
 
     /// Move the authoritative pose beyond the retention ring, then return to reload.
@@ -517,5 +348,49 @@ impl Harness {
             std::thread::sleep(Duration::from_millis(delay));
         }
         assert!(done(self), "condition not reached after {max} ticks");
+    }
+
+    /// Disconnect the last player, discard memory and join the same world.
+    pub fn restart(mut self) -> Self {
+        let edited = !self.received::<BlockChanged>(0).is_empty();
+        self.clients.clear();
+        // The manual harness has no ServerHandle to join the departure batch.
+        let player = self.save.player_path("Player0");
+        let chunk = self.save.chunk_path(Self::target(self.spawn).chunk());
+        let journal = self.save.journal();
+        self.pump_until(
+            |_| {
+                player.is_file()
+                    && (!edited || chunk.is_file())
+                    && !journal.exists()
+            },
+            300,
+        );
+        drop(self.server);
+        // The writer can outlive the server for a moment and still own the lock.
+        self.save.wait_for_writer();
+        Self::enter(self.save, 1)
+    }
+
+    /// Reload saved cells at an exact season without advancing through intermediate years.
+    pub fn reopen_at(self, hour: f64) -> Self {
+        drop(self.server);
+        // The writer can still replace world.json after the player file appears.
+        self.save.wait_for_writer();
+        self.save.set_hour(hour);
+        Self::enter(self.save, 1)
+    }
+
+    /// Skip ahead on the running clock, into the given hour.
+    pub fn jump_to(&mut self, hour: f64) {
+        let world = self.server.world_mut();
+        let clock = world.resource::<WorldClock>();
+        // Stay clear of the boundary, where rounding could fall back into the hour before.
+        let seconds = (hour + 0.25 - clock.time().total_hours)
+            / clock.calendar().game_hours_per_real_second();
+        world
+            .resource_mut::<Time<Fixed>>()
+            .advance_by(Duration::from_secs_f64(seconds));
+        world.run_schedule(FixedUpdate);
     }
 }

@@ -159,10 +159,7 @@ impl FireContent {
         }
         if !lit
             && fuel > 0.
-            && stack.durability.is_some_and(|d| d > 0)
-            && def
-                .tool
-                .is_some_and(|tool| tool.kind == ToolKind::Firestarter)
+            && stack.usable_tool(items) == Some(ToolKind::Firestarter)
         {
             return Some(PitAction::Ignite(*stack));
         }
@@ -215,15 +212,20 @@ impl<S> FireState<S> {
         }
     }
 
-    /// Convert only the rack payload, preserving exact burn and cooking timers.
-    pub fn map_stack<T>(self, f: impl FnOnce(S) -> T) -> FireState<T> {
+    /// Convert the food, which may be unknown, and keep the exact burn and cooking timers.
+    pub(crate) fn map_stack<T>(
+        self,
+        convert: impl FnOnce(S) -> Option<T>,
+    ) -> FireState<T> {
         match self {
             Self::Torch { hours_left } => FireState::Torch { hours_left },
             Self::Pit { fuel_hours, rack } => FireState::Pit {
                 fuel_hours,
-                rack: rack.map(|rack| Rack {
-                    stack: f(rack.stack),
-                    cooked_hours: rack.cooked_hours,
+                rack: rack.and_then(|rack| {
+                    Some(Rack {
+                        stack: convert(rack.stack)?,
+                        cooked_hours: rack.cooked_hours,
+                    })
                 }),
             },
         }
@@ -236,6 +238,14 @@ impl FireState {
     pub const TORCH_HOURS: f32 = 48.;
     pub const RACK_MAX: u16 = 4;
     pub const IGNITE_DURATION: Duration = Duration::from_secs(3);
+
+    /// Borrow the food on the rack of a pit.
+    pub fn rack_mut(&mut self) -> Option<&mut ItemStack> {
+        match self {
+            Self::Pit { rack, .. } => Some(&mut rack.as_mut()?.stack),
+            Self::Torch { .. } => None,
+        }
+    }
 
     /// Advance a burning fire, limiting heat exposure to the fuel actually spent.
     pub fn burn(&mut self, hours: f32, content: &Content) -> FireEvents {

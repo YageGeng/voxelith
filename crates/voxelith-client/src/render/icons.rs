@@ -527,7 +527,8 @@ mod tests {
             .unwrap();
         let icon = icons.cell(&block.code);
         let tints = ColumnTints::neutral(content.blocks.colormaps());
-        let tint = tints.sample(block.tint.unwrap().colormap, 0);
+        let map = usize::from(block.tint.unwrap().colormap.0);
+        let tint = tints.colors[map].1[0].into();
         let top = block.textures[Face::Up as usize].path();
         let side = block.textures[Face::South as usize].path();
         let grass = &block.overlay.as_ref().unwrap().texture;
@@ -591,7 +592,8 @@ mod tests {
             .into_rgba8();
         let sample = LinearRgba::from(Srgba::from_u8_array(tile[(16, 16)].0));
         let tints = ColumnTints::neutral(content.blocks.colormaps());
-        let [r, g, b] = tints.sample(block.tint.unwrap().colormap, 0);
+        let map = usize::from(block.tint.unwrap().colormap.0);
+        let [r, g, b] = tints.colors[map].1[0].into();
         let mut expected =
             LinearRgba::from_vec3(sample.to_vec3() * Vec3::new(r, g, b));
         expected.alpha = sample.alpha;

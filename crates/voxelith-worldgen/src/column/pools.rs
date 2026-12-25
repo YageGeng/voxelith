@@ -3,11 +3,13 @@
 use std::{cell::OnceCell, sync::Arc};
 
 use glam::IVec2;
-use voxelith_core::{BlockId, CHUNK_SIZE, COLUMN_CELLS, LocalIndex, SEA_LEVEL};
+use voxelith_core::{CHUNK_SIZE, LocalIndex, SEA_LEVEL};
 
-use super::{ColumnPass, ColumnSites, ColumnTerrain, Surface};
+use super::{
+    ColumnCells, ColumnPass, ColumnSites, ColumnTerrain, Surface, SurfaceSite,
+};
 use crate::{
-    BlockLayers, Field2, Generator, Landform, WorldSeed,
+    Field2, Generator, Landform, WorldSeed,
     seed::{NoisePatch, PatchSize},
 };
 
@@ -149,36 +151,24 @@ impl ColumnPass<'_> {
         }
         pools
     }
-}
 
-impl BlockLayers {
-    /// Replace the original top cells, preserving the mud or peat below them.
+    /// Flood the carved cells and thaw a bed that a deep glacier still covers.
     pub(super) fn fill_pools(
         &self,
         sites: &ColumnSites,
-        cells: &mut [BlockId],
+        cells: &mut ColumnCells,
     ) {
-        for &index in &sites.pools {
-            let i = usize::from(index);
-            let site = sites.surfaces.get(i).expect("carved site");
-            let bed = site.y.cast_unsigned() as usize * COLUMN_CELLS + i;
-            // A three-block glacier can be deeper than the excavation. Replay
-            // the pack's layers without its crust, leaving adjacent ice intact.
-            let ground = cells.get_mut(bed).expect("allocated pool bed");
-            if *ground == self.ice {
-                let mut original = *site;
-                original.y += i32::from(site.pool_depth);
-                let mut profile = [self.ice; Self::MAX_SOIL_DEPTH as usize];
-                let layers = profile
-                    .get_mut(..=usize::from(site.pool_depth))
-                    .expect("shallow pool");
-                self.cover(&original, layers);
-                *ground = profile[0];
+        let rules = self.world.rules();
+        for i in sites.pools.iter().map(|&index| usize::from(index)) {
+            let surface = sites.surfaces.get(i).expect("carved site");
+            let site = SurfaceSite::new(surface, i).expect("pool in the world");
+            // Adjacent ice stays intact.
+            if cells.at(site.ground) == rules.layers.ice {
+                let ground = rules.ground(surface, self.position(i));
+                cells.put(site.ground, ground);
             }
-            for dy in 1..=site.pool_depth {
-                *cells
-                    .get_mut(bed + usize::from(dy) * COLUMN_CELLS)
-                    .expect("allocated pool surface") = self.fresh_water;
+            for height in 1..=usize::from(surface.pool_depth) {
+                cells.put(site.above(height), rules.layers.fresh_water);
             }
         }
     }
@@ -186,19 +176,12 @@ impl BlockLayers {
 
 #[cfg(test)]
 mod tests {
-    use std::{path::Path, sync::OnceLock};
+    use std::sync::OnceLock;
 
-    use glam::IVec2;
-    use voxelith_core::{
-        BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, Content, LocalIndex,
-        SEA_LEVEL, WorldBorder,
-    };
+    use voxelith_core::{BlockId, COLUMN_CELLS};
 
-    use super::super::{ColumnPass, Gap, Surface};
-    use crate::{
-        Generator, WorldGenConfig, WorldSeed,
-        seed::{NoisePatch, PatchSize},
-    };
+    use super::{super::Gap, *};
+    use crate::tests::Bundled;
 
     impl NoisePatch {
         /// Force a patch to span an entire fixture, leaving only the other rules.
@@ -220,27 +203,21 @@ mod tests {
         fn sample() -> &'static Self {
             static SAMPLE: OnceLock<Survey> = OnceLock::new();
             SAMPLE.get_or_init(|| {
-                let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-                let registry = Content::load(root).unwrap().blocks;
-                let mut config = WorldGenConfig::load(root, &registry).unwrap();
-                config.land_cover = 1.;
-                let wetland = config
-                    .landforms
+                let mut pack = Bundled::load();
+                pack.config.land_cover = 1.;
+                let forms = &pack.config.landforms;
+                let wetland = forms
                     .iter()
                     .position(|form| form.code == "wetland")
                     .expect("bundled wetland");
                 // The landform picker applies rainfall at the climate cell centre.
-                let gate = config.landforms[wetland].climate;
+                let gate = forms[wetland].climate;
                 assert!(gate.contains(5., 0.55));
                 assert!(!gate.contains(5., 0.55_f32.next_down()));
-                let water = registry.id("base:water-fresh").unwrap();
+                let water = pack.id("water-fresh");
                 let mut survey = Self::default();
                 for seed in 1..=4 {
-                    let world = Generator::new(
-                        seed,
-                        WorldBorder::DEFAULT_RADIUS,
-                        config.clone(),
-                    );
+                    let world = pack.world(seed);
                     for z in (-64..64).step_by(4) {
                         for x in (-64..64).step_by(4) {
                             let pass =
@@ -292,9 +269,7 @@ mod tests {
     /// A pinned wetland must use its own banks even after eviction from the cache.
     #[test]
     fn pinned_pool_banks_survive_eviction() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = Content::load(root).unwrap().blocks;
-        let mut config = WorldGenConfig::load(root, &registry).unwrap();
+        let mut config = Bundled::load().config;
         config.trees.species.clear();
         let mut world = Generator::new(7, 64, config);
         let fields = world.rules.pools.as_mut().unwrap();
@@ -306,13 +281,12 @@ mod tests {
             .rainfall(0.7)
             .forest(0.)
             .build();
-        let pass = ColumnPass::new(&world, IVec2::ZERO);
         // The replacement cache entry has a different height to expose a second fetch.
-        let pinned = pass.terrain_from(vec![wet; COLUMN_CELLS], Vec::new());
+        let pinned = ColumnTerrain::new(vec![wet; COLUMN_CELLS], Vec::new());
         let mut low = wet;
         low.y -= 10;
         world.cached_column(IVec2::ZERO, || {
-            pass.terrain_from(vec![low; COLUMN_CELLS], Vec::new())
+            ColumnTerrain::new(vec![low; COLUMN_CELLS], Vec::new())
         });
         let sites = pinned.sites(&world, IVec2::ZERO);
         assert!(sites.height(IVec2::splat(16)) < wet.y);
@@ -321,11 +295,10 @@ mod tests {
     /// A high ledge with air underneath cannot retain a pool across the -1/0 seam.
     #[test]
     fn pools_stop_at_undercuts_and_clipped_walls() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let registry = Content::load(root).unwrap().blocks;
-        let mut config = WorldGenConfig::load(root, &registry).unwrap();
-        config.trees.species.clear();
-        let mut world = Generator::new(7, 12, config);
+        let mut pack = Bundled::load();
+        let [water, mud] = ["water-fresh", "mud"].map(|name| pack.id(name));
+        pack.config.trees.species.clear();
+        let mut world = Generator::new(7, 12, pack.config);
         let fields = world.rules.pools.as_mut().unwrap();
         fields.patch = NoisePatch::everywhere();
         let wet = Surface::builder()
@@ -348,7 +321,7 @@ mod tests {
                         end: (wet.y + 1).cast_unsigned() as u16,
                     });
                 }
-                ColumnPass::new(&world, column).terrain_from(surfaces, gaps)
+                ColumnTerrain::new(surfaces, gaps)
             });
         }
         // Both sides can discover the seam concurrently. Replaying the
@@ -361,8 +334,6 @@ mod tests {
         assert!(right == world.generate_column(IVec2::ZERO));
         assert!(left == world.generate_column(IVec2::NEG_X));
         let at = |x: u8, z: u8| left[5].get(LocalIndex::new(x, 1, z));
-        let water = registry.id("base:water-fresh").unwrap();
-        let mud = registry.id("base:mud").unwrap();
         assert_eq!(right[5].get(LocalIndex::new(0, 1, 4)), BlockId::AIR);
         assert_eq!(at(31, 4), mud, "the ledge has an open side");
         assert_eq!(at(31, 5), water, "an intact seam must not block water");

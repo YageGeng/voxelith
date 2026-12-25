@@ -3,8 +3,8 @@ use bevy::prelude::*;
 use std::time::Duration;
 use voxelith_client::{ClientClock, LocalWeather, Motion, SkyState};
 use voxelith_climate::{CalendarConfig, ClimateClock, GameTime, Latitude};
-use voxelith_core::{BlockId, BlockPos, CHUNK_SIZE, ChunkPos, ChunkStorage};
-use voxelith_protocol::{ChunkUnload, TerrainEvent, TimeSync};
+use voxelith_core::{BlockPos, CHUNK_SIZE};
+use voxelith_protocol::{ColumnUnload, TerrainEvent, TimeSync};
 
 impl Harness {
     /// Open the debug panel on the first gameplay frame for clock and weather checks.
@@ -48,14 +48,20 @@ fn extrapolates_between_syncs() {
     let mut session = Harness::climate();
     assert!((session.advance(30) - 12.5).abs() < 0.01);
     session.0.world_mut().write_message(TimeSync {
-        time: GameTime::NEW_WORLD,
+        time: CalendarConfig::default().new_world(),
         paused: false,
     });
     assert!(
-        (session.advance(10) - GameTime::NEW_WORLD.total_hours).abs() < 0.01
+        (session.advance(10)
+            - CalendarConfig::default().new_world().total_hours)
+            .abs()
+            < 0.01
     );
     assert!(
-        (session.advance(45) - GameTime::NEW_WORLD.total_hours - 0.75).abs()
+        (session.advance(45)
+            - CalendarConfig::default().new_world().total_hours
+            - 0.75)
+            .abs()
             < 0.01
     );
 }
@@ -100,11 +106,13 @@ fn clock_sync_never_jumps_backward() {
 fn paused_clock_does_not_advance() {
     let mut session = Harness::climate();
     session.0.world_mut().write_message(TimeSync {
-        time: GameTime::NEW_WORLD,
+        time: CalendarConfig::default().new_world(),
         paused: true,
     });
     assert!(
-        (session.advance(30) - GameTime::NEW_WORLD.total_hours).abs()
+        (session.advance(30)
+            - CalendarConfig::default().new_world().total_hours)
+            .abs()
             < f64::EPSILON
     );
     let sky = *session.0.world().resource::<SkyState>();
@@ -113,7 +121,9 @@ fn paused_clock_does_not_advance() {
     let weather = session.weather();
     assert_eq!(weather, "第1年 05-01 06:00  —  —  —");
     assert!(
-        (session.advance(360) - GameTime::NEW_WORLD.total_hours).abs()
+        (session.advance(360)
+            - CalendarConfig::default().new_world().total_hours)
+            .abs()
             < f64::EPSILON
     );
     assert_eq!(*session.0.world().resource::<SkyState>(), sky);
@@ -123,12 +133,15 @@ fn paused_clock_does_not_advance() {
         last_change
     );
     session.0.world_mut().write_message(TimeSync {
-        time: GameTime::NEW_WORLD,
+        time: CalendarConfig::default().new_world(),
         paused: false,
     });
     session.advance(1);
     assert!(
-        (session.advance(30) - GameTime::NEW_WORLD.total_hours - 0.5).abs()
+        (session.advance(30)
+            - CalendarConfig::default().new_world().total_hours
+            - 0.5)
+            .abs()
             < 0.01
     );
     assert!(session.weather().contains("06:30"));
@@ -147,28 +160,19 @@ fn climate_query_none_without_column() {
     assert!(sky.rain.abs() < f32::EPSILON);
 }
 
-/// A negative X cell keeps its readings until the last subscribed layer leaves.
+/// A negative X cell reads its own grid until the column leaves.
 #[test]
-fn climate_survives_partial_unload() {
+fn climate_leaves_with_its_column() {
     let Harness(mut app, _peer) = Harness::climate();
     let pos = BlockPos(Harness::POSE.position.floor().as_ivec3());
-    let lower = ChunkPos(pos.chunk().0 - IVec3::Y);
-    let mut data = Harness::climate_of(IVec2::new(-1, 1), 0, 0, 0);
+    let column = IVec2::new(-1, 1);
+    let mut data = Harness::climate_of(column, 0, 0, 0);
     data.temperature[3 * CHUNK_SIZE as usize - 1] = 40;
     data.rainfall[3 * CHUNK_SIZE as usize - 1] = 204;
     app.world_mut().write_message(TerrainEvent::Climate(data));
-    for layer in [lower, pos.chunk()] {
-        app.world_mut().write_message(Harness::layer(
-            layer,
-            ChunkStorage::Uniform(BlockId::AIR),
-        ));
-    }
-    app.update();
-    app.world_mut()
-        .write_message(TerrainEvent::Unload(ChunkUnload { pos: lower }));
     app.update();
     let world = app.world_mut();
-    let lat = Latitude::at(34, 80.);
+    let lat = Latitude::at(34);
     let local = world.resource::<LocalWeather>().0.unwrap();
     assert_eq!(local.latitude, lat);
     let clock = ClimateClock::new(
@@ -177,7 +181,6 @@ fn climate_survives_partial_unload() {
             minutes_per_day: 24.,
             ..default()
         },
-        80.,
     );
     let time = GameTime { total_hours: 12. };
     let expected = clock.instant(&time).temperature(
@@ -202,7 +205,7 @@ fn climate_survives_partial_unload() {
             .abs()
             < f32::EPSILON
     );
-    world.write_message(TerrainEvent::Unload(ChunkUnload { pos: pos.chunk() }));
+    world.write_message(TerrainEvent::Unload(ColumnUnload(column)));
     app.update();
     assert!(app.world().resource::<LocalWeather>().0.is_none());
 }

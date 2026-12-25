@@ -5,7 +5,7 @@ Plants, leaves and bark come from `tools/flora`."""
 import random
 import struct
 import zlib
-from functools import cache
+from functools import cache, partial
 from math import atan2, cos, hypot, pi, sin, tau
 from pathlib import Path
 
@@ -322,23 +322,28 @@ def celestial(name):
     return rows
 
 
-def clouds():
-    """Blend periodic noise grids into a continuous 256-square density tile."""
-    rng = random.Random("clouds")
-    field = [[0.0] * 256 for _ in range(256)]
-    # Wrap each lattice independently so the map tiles across world boundaries.
-    for step, weight in [(16, 1), (8, 0.65), (4, 0.4), (2, 0.25)]:
-        n = 256 // step
+def _wrapped_lattice(rng, size, octaves):
+    """Add up octaves `(step, weight)` of noise, each on a grid that wraps at the edges."""
+    field = [[0.0] * size for _ in range(size)]
+    for step, weight in octaves:
+        n = size // step
         grid = [[rng.uniform(-1, 1) for _ in range(n)] for _ in range(n)]
         for y, row in enumerate(field):
             j, dy = divmod(y, step)
             top, bottom = grid[j], grid[(j + 1) % n]
-            for x in range(256):
+            for x in range(size):
                 i, dx = divmod(x, step)
                 k = (i + 1) % n
                 a = top[i] * (step - dx) + top[k] * dx
                 b = bottom[i] * (step - dx) + bottom[k] * dx
                 row[x] += weight * (a * (step - dy) + b * dy) / step**2
+    return field
+
+
+def clouds():
+    """Blend periodic noise grids into a continuous 256-square density tile."""
+    rng = random.Random("clouds")
+    field = _wrapped_lattice(rng, 256, [(16, 1), (8, 0.65), (4, 0.4), (2, 0.25)])
     # Put the clear-weather threshold at the 70th percentile, retaining
     # continuous values below it so rain can gradually fill the gaps.
     ordered = sorted(value for row in field for value in row)
@@ -478,23 +483,11 @@ def loose_stones_top(name, rng):
 
 def mushroom_bolete(name, rng):
     """Mottle the entire stepped cap in chestnut tones without horizontal bands."""
-    coarse = [
-        [rng.randint(-12, 12) for _ in range(SIZE // 4)] for _ in range(SIZE // 4)
-    ]
-    patches = [[rng.randint(-7, 7) for _ in range(SIZE // 2)] for _ in range(SIZE // 2)]
+    field = _soft_field(rng, coarse_amp=12, fine_amp=7)
     rows = blank_canvas()
-    # Both axes interpolate between coarse patch centres, clamped at the tile edges.
-    samples = []
-    for i in range(SIZE):
-        position = max(0.0, min(len(coarse) - 1, (i + 0.5) / 4 - 0.5))
-        start = min(len(coarse) - 2, int(position))
-        samples.append((start, position - start))
-    for y, (iy, fy) in enumerate(samples):
-        for x, (ix, fx) in enumerate(samples):
-            top = coarse[iy][ix] * (1 - fx) + coarse[iy][ix + 1] * fx
-            bottom = coarse[iy + 1][ix] * (1 - fx) + coarse[iy + 1][ix + 1] * fx
-            shade = round(top * (1 - fy) + bottom * fy)
-            shade += patches[y // 2][x // 2] + rng.randint(-5, 5)
+    for y in range(SIZE):
+        for x in range(SIZE):
+            shade = field[y][x] + rng.randint(-5, 5)
             roll = rng.random()
             speck = -15 if roll < 0.05 else 12 if roll < 0.09 else 0
             paint_pixel(rows, x, y, shift((154, 78, 36), shade + speck))
@@ -1525,24 +1518,10 @@ def paint_wrap_y(rows, x, y, color):
 
 def periodic_field(rng, octaves=((8, 1.0), (4, 0.55), (2, 0.25))):
     """Build a smoothly wrapping 32x32 noise field normalized approximately to [-1, 1]."""
-    field = [[0.0] * SIZE for _ in range(SIZE)]
-    total_weight = sum(weight for _, weight in octaves) or 1.0
-    for step, weight in octaves:
-        n = SIZE // step
-        grid = [[rng.uniform(-1.0, 1.0) for _ in range(n)] for _ in range(n)]
-        for y in range(SIZE):
-            j, dy = divmod(y, step)
-            top, bottom = grid[j], grid[(j + 1) % n]
-            for x in range(SIZE):
-                i, dx = divmod(x, step)
-                k = (i + 1) % n
-                a = top[i] * (step - dx) + top[k] * dx
-                b = bottom[i] * (step - dx) + bottom[k] * dx
-                field[y][x] += weight * (a * (step - dy) + b * dy) / (step * step)
-    for y in range(SIZE):
-        for x in range(SIZE):
-            field[y][x] /= total_weight
-    return field
+    total = sum(weight for _, weight in octaves)
+    return [
+        [value / total for value in row] for row in _wrapped_lattice(rng, SIZE, octaves)
+    ]
 
 
 def wood_planks(name, rng):
@@ -1735,25 +1714,28 @@ def peat(name, rng):
     return rows
 
 
+# The visible face spans x=2..29 (28px = 4 ribs x 7px).
+CACTUS_RIBS = (
+    (34, 78, 34),
+    (52, 110, 48),
+    (74, 140, 60),
+    (96, 162, 74),
+    (70, 134, 56),
+    (48, 102, 44),
+    (34, 78, 34),
+)
+
+
 def cactus_side(name, rng):
     """Draw four fluted cactus ribs and pale spines aligned to the 1/16 inset side face."""
     # The visible face on box [1,0,1,15,16,15] spans x=2..29 (28px = 4 ribs x 7px).
-    rib_profile = (
-        (34, 78, 34),
-        (52, 110, 48),
-        (74, 140, 60),
-        (96, 162, 74),
-        (70, 134, 56),
-        (48, 102, 44),
-        (34, 78, 34),
-    )
     rows = []
     for y in range(SIZE):
         row = []
         for x in range(SIZE):
             if 2 <= x < 30:
                 u = (x - 2) % 7
-                base = rib_profile[u]
+                base = CACTUS_RIBS[u]
             else:
                 # Outer 2px border outside the inset box stays clean dark cactus rind.
                 base = (42, 92, 40)
@@ -1788,15 +1770,6 @@ def cactus_side(name, rng):
 def cactus_top(name, rng):
     """Draw a star-ribbed cactus crown aligned to the 1/16 inset top face."""
     # Match the side's 7px rib cadence along all four edges of [2..30) x [2..30).
-    rib_profile = (
-        (34, 78, 34),
-        (52, 110, 48),
-        (74, 140, 60),
-        (96, 162, 74),
-        (70, 134, 56),
-        (48, 102, 44),
-        (34, 78, 34),
-    )
     rows = []
     for y in range(SIZE):
         row = []
@@ -1810,7 +1783,7 @@ def cactus_top(name, rng):
             if edge_dist < 3:
                 # Outer rim aligns directly with the four vertical ribs on each side face.
                 coord = (x - 2) if min(y - 2, 29 - y) <= min(x - 2, 29 - x) else (y - 2)
-                base = rib_profile[coord % 7]
+                base = CACTUS_RIBS[coord % 7]
                 tone = -10 if edge_dist == 0 else 4
             elif dist < 4.2:
                 # Recessed woolly pale cream-green growing apex at the crown centre.
@@ -2366,6 +2339,22 @@ class SkinCanvas:
         rx, ry, _, _ = skin_face_rect(part, layer, side)
         return self.rows[ry + ly][rx + lx]
 
+    def rim(self, part, end, lx, ly):
+        """Continue the vertical faces of a part onto the rim of its cap, or return None inside."""
+        _, _, w, h = skin_face_rect(part, "inner", end)
+        # Count from the back edge of the cap to its front edge, seen from above as well as below.
+        down = ly if end == "top" else h - 1 - ly
+        row = 0 if end == "top" else skin_face_rect(part, "inner", "front")[3] - 1
+        for touches, side, x in (
+            (down == h - 1, "front", lx),
+            (down == 0, "back", w - 1 - lx),
+            (lx == 0, "right", down),
+            (lx == w - 1, "left", h - 1 - down),
+        ):
+            if touches:
+                return self.get(part, "inner", side, x, row)[:3]
+        return None
+
     def fill_face(self, part, layer, side, fn):
         """Fill every pixel of one face using fn(lx, ly, rw, rh) -> RGB or None."""
         _, _, rw, rh = skin_face_rect(part, layer, side)
@@ -2447,76 +2436,19 @@ def _paint_traveler_head(canvas):
 
     # Continuous hairline depth y along the 64-texel ring: right(0..15), front(16..31),
     # left(32..47), back(48..63). Neighbouring corners share identical depths.
-    hairline = (
-        # right: back-right(0) -> behind ear(0..5) -> arch over ear(6..10) -> sideburn(11..15)
-        13,
-        13,
-        12,
-        11,
-        10,
-        8,
-        6,
-        5,
-        5,
-        6,
-        6,
-        7,
-        8,
-        7,
-        6,
-        5,
-        # front: right temple(16) -> off-center part(20..22) -> swept left bangs(25..31)
-        5,
-        4,
-        4,
-        3,
-        2,
-        2,
-        3,
-        3,
-        4,
-        4,
-        5,
-        5,
-        4,
-        4,
-        5,
-        5,
-        # left: front-left temple(32) -> sideburn(33..36) -> arch over ear(37..41) -> nape(42..47)
-        5,
-        6,
-        7,
-        8,
-        7,
-        6,
-        6,
-        5,
-        5,
-        6,
-        8,
-        10,
-        11,
-        12,
-        13,
-        13,
-        # back: tapered tousled nape(48..63) exposing warm neck skin on bottom rows
-        13,
-        13,
-        14,
-        14,
-        13,
-        14,
-        14,
-        14,
-        14,
-        14,
-        13,
-        14,
-        14,
-        13,
-        13,
-        13,
-    )
+    hairline = [
+        int(depth, 16)
+        for depth in (
+            # right: back-right(0) -> behind ear(0..5) -> arch over ear(6..10) -> sideburn(11..15)
+            "ddcba86556678765"
+            # front: right temple(16) -> off-center part(20..22) -> swept left bangs(25..31)
+            "5443223344554455"
+            # left: front-left temple(32) -> sideburn(33..36) -> arch over ear(37..41) -> nape(42..47)
+            "56787665568abcdd"
+            # back: tapered tousled nape(48..63) exposing warm neck skin on bottom rows
+            "ddeedeeeeedeeddd"
+        )
+    ]
 
     def head_ring_inner(p, ly, perimeter, side, lx, rw, rh):
         """Fill the inner head ring with seamless hair above the hairline and shaded skin below."""
@@ -2586,200 +2518,80 @@ def _paint_traveler_head(canvas):
                 canvas.set("head", "inner", side, ear_x + dx, 7 + dy, col)
 
     # Paint readable, plain friendly facial features on the 16x16 front face.
+    face = partial(canvas.set, "head", "inner", "front")
     for lx in range(3, 13):
         if canvas.get("head", "inner", "front", lx, 5)[0] > 140:
-            canvas.set(
-                "head",
-                "inner",
-                "front",
-                lx,
-                5,
-                blend_rgb(pal["skin_mid"], pal["skin_lit"], 0.7),
-            )
+            face(lx, 5, blend_rgb(pal["skin_mid"], pal["skin_lit"], 0.7))
     # Gentle warm cheek tint below outer eyes.
     for cx in (2, 3, 12, 13):
-        canvas.set(
-            "head",
-            "inner",
-            "front",
-            cx,
-            10,
-            blend_rgb(pal["skin_mid"], pal["skin_warm"], 0.55),
-        )
-        canvas.set(
-            "head",
-            "inner",
-            "front",
-            cx,
-            11,
-            blend_rgb(pal["skin_mid"], pal["skin_warm"], 0.30),
-        )
+        face(cx, 10, blend_rgb(pal["skin_mid"], pal["skin_warm"], 0.55))
+        face(cx, 11, blend_rgb(pal["skin_mid"], pal["skin_warm"], 0.30))
 
     # Expressive arched eyebrows at row 6 (3 texels wide directly above each eye).
     for bx in (3, 4, 5, 10, 11, 12):
         edge = bx in (3, 12)
         col = blend_rgb(pal["brow"], pal["skin_shade"], 0.25) if edge else pal["brow"]
-        canvas.set("head", "inner", "front", bx, 6, col)
+        face(bx, 6, col)
 
     # Soft upper-eyelid shadow at row 7 for eye depth without harsh outlines.
     for ex in (3, 4, 5, 10, 11, 12):
-        canvas.set(
-            "head",
-            "inner",
-            "front",
-            ex,
-            7,
-            blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.75),
-        )
+        face(ex, 7, blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.75))
 
     # Symmetric forward-looking eyes (3x2 at y=8..9): outer sclera, centered dark pupil, inner hazel iris.
     # Centering the pupil in each 3-texel eye keeps the gaze calm and straight ahead from any distance.
     # Right eye (viewer's left, x=3..5):
-    canvas.set("head", "inner", "front", 3, 8, pal["sclera_shade"])
-    canvas.set("head", "inner", "front", 3, 9, pal["sclera"])
-    canvas.set("head", "inner", "front", 4, 8, pal["pupil"])
-    canvas.set("head", "inner", "front", 4, 9, pal["pupil"])
-    canvas.set("head", "inner", "front", 5, 8, pal["iris_hi"])
-    canvas.set("head", "inner", "front", 5, 9, pal["iris"])
+    face(3, 8, pal["sclera_shade"])
+    face(3, 9, pal["sclera"])
+    face(4, 8, pal["pupil"])
+    face(4, 9, pal["pupil"])
+    face(5, 8, pal["iris_hi"])
+    face(5, 9, pal["iris"])
     # Left eye (viewer's right, x=10..12), symmetrically mirrored:
-    canvas.set("head", "inner", "front", 10, 8, pal["iris_hi"])
-    canvas.set("head", "inner", "front", 10, 9, pal["iris"])
-    canvas.set("head", "inner", "front", 11, 8, pal["pupil"])
-    canvas.set("head", "inner", "front", 11, 9, pal["pupil"])
-    canvas.set("head", "inner", "front", 12, 8, pal["sclera_shade"])
-    canvas.set("head", "inner", "front", 12, 9, pal["sclera"])
+    face(10, 8, pal["iris_hi"])
+    face(10, 9, pal["iris"])
+    face(11, 8, pal["pupil"])
+    face(11, 9, pal["pupil"])
+    face(12, 8, pal["sclera_shade"])
+    face(12, 9, pal["sclera"])
 
     # Gentle sculpted nose hint at y=9..10 leaving clean skin above the mouth at y=11.
-    canvas.set("head", "inner", "front", 7, 9, pal["skin_lit"])
-    canvas.set(
-        "head", "inner", "front", 8, 9, blend_rgb(pal["skin_mid"], pal["skin_lit"], 0.5)
-    )
-    canvas.set(
-        "head",
-        "inner",
-        "front",
-        7,
-        10,
-        blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.55),
-    )
-    canvas.set(
-        "head",
-        "inner",
-        "front",
-        8,
-        10,
-        blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.75),
-    )
+    face(7, 9, pal["skin_lit"])
+    face(8, 9, blend_rgb(pal["skin_mid"], pal["skin_lit"], 0.5))
+    face(7, 10, blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.55))
+    face(8, 10, blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.75))
 
     # Plain friendly closed smile at row 12 with subtle lower-lip shadow at row 13.
-    canvas.set("head", "inner", "front", 6, 12, pal["mouth_soft"])
-    canvas.set("head", "inner", "front", 7, 12, pal["mouth"])
-    canvas.set("head", "inner", "front", 8, 12, pal["mouth"])
-    canvas.set("head", "inner", "front", 9, 12, pal["mouth_soft"])
-    canvas.set(
-        "head",
-        "inner",
-        "front",
-        7,
-        13,
-        blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.40),
-    )
-    canvas.set(
-        "head",
-        "inner",
-        "front",
-        8,
-        13,
-        blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.40),
-    )
+    face(6, 12, pal["mouth_soft"])
+    face(7, 12, pal["mouth"])
+    face(8, 12, pal["mouth"])
+    face(9, 12, pal["mouth_soft"])
+    face(7, 13, blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.40))
+    face(8, 13, blend_rgb(pal["skin_mid"], pal["skin_shade"], 0.40))
 
     # Head bottom: shaded under-jaw/neck skin matching row 15 of front, sides and back.
     def head_bottom_inner(lx, ly, rw, rh):
         """Shade the head underside continuously with the jaw and neck perimeter."""
-        if ly == 0:
-            return canvas.get("head", "inner", "front", lx, 15)[:3]
-        if ly == rh - 1:
-            return canvas.get("head", "inner", "back", rw - 1 - lx, 15)[:3]
-        if lx == 0:
-            return canvas.get("head", "inner", "right", rh - 1 - ly, 15)[:3]
-        if lx == rw - 1:
-            return canvas.get("head", "inner", "left", ly, 15)[:3]
+        if edge := canvas.rim("head", "bottom", lx, ly):
+            return edge
         d_center = hypot(lx - 7.5, ly - 7.5)
         return blend_rgb(pal["skin_deep"], pal["skin_shade"], min(1.0, d_center / 8.0))
 
     canvas.fill_face("head", "inner", "bottom", head_bottom_inner)
 
     # Outer head layer: tousled hair volume (crown tufts, overhanging bangs, temple locks, shaggy nape).
-    outer_drop = (
-        # right: shaggy back hair -> arches high over ear -> temple wisp at front corner
-        12,
-        12,
-        11,
-        10,
-        8,
-        6,
-        4,
-        3,
-        3,
-        4,
-        4,
-        5,
-        6,
-        5,
-        4,
-        5,
-        # front: asymmetric tousled fringe overhanging the forehead cleanly above brows
-        5,
-        4,
-        3,
-        2,
-        1,
-        2,
-        3,
-        4,
-        4,
-        5,
-        5,
-        4,
-        3,
-        4,
-        5,
-        5,
-        # left: temple wisp -> arches over ear -> shaggy back hair
-        5,
-        4,
-        5,
-        6,
-        5,
-        4,
-        4,
-        3,
-        3,
-        4,
-        6,
-        8,
-        10,
-        11,
-        12,
-        12,
-        # back: layered tousled locks with slight natural length variation
-        12,
-        13,
-        12,
-        13,
-        13,
-        12,
-        13,
-        14,
-        13,
-        12,
-        13,
-        13,
-        12,
-        13,
-        12,
-        12,
-    )
+    outer_drop = [
+        int(depth, 16)
+        for depth in (
+            # right: shaggy back hair -> arches high over ear -> temple wisp at front corner
+            "ccba864334456545"
+            # front: asymmetric tousled fringe overhanging the forehead cleanly above brows
+            "5432123445543455"
+            # left: temple wisp -> arches over ear -> shaggy back hair
+            "545654433468abcc"
+            # back: layered tousled locks with slight natural length variation
+            "cdcddcdedcddcdcc"
+        )
+    ]
 
     def head_ring_outer(p, ly, perimeter, side, lx, rw, rh):
         """Sculpt tousled outer hair locks with binary alpha and soft sunlit tips."""
@@ -2905,14 +2717,8 @@ def _paint_traveler_body(canvas):
     # Body top: shoulders match row 0 of front/back/right/left, with neck opening at center.
     def body_top_inner(lx, ly, rw, rh):
         """Fill torso top shoulders and centered neck collar seamlessly with row 0."""
-        if ly == rh - 1:
-            return canvas.get("body", "inner", "front", lx, 0)[:3]
-        if ly == 0:
-            return canvas.get("body", "inner", "back", rw - 1 - lx, 0)[:3]
-        if lx == 0:
-            return canvas.get("body", "inner", "right", ly, 0)[:3]
-        if lx == rw - 1:
-            return canvas.get("body", "inner", "left", rh - 1 - ly, 0)[:3]
+        if edge := canvas.rim("body", "top", lx, ly):
+            return edge
         if 5 <= lx <= 10 and 2 <= ly <= 5:
             return pal["skin_shade"]
         if 4 <= lx <= 11 and 1 <= ly <= 6:
@@ -2924,14 +2730,8 @@ def _paint_traveler_body(canvas):
     # Body bottom: trousers matching row 23 of all four sides.
     def body_bottom_inner(lx, ly, rw, rh):
         """Fill torso underside seamlessly with trouser top colour."""
-        if ly == 0:
-            return canvas.get("body", "inner", "front", lx, 23)[:3]
-        if ly == rh - 1:
-            return canvas.get("body", "inner", "back", rw - 1 - lx, 23)[:3]
-        if lx == 0:
-            return canvas.get("body", "inner", "right", rh - 1 - ly, 23)[:3]
-        if lx == rw - 1:
-            return canvas.get("body", "inner", "left", ly, 23)[:3]
+        if edge := canvas.rim("body", "bottom", lx, ly):
+            return edge
         return pal["pants_low"]
 
     canvas.fill_face("body", "inner", "bottom", body_bottom_inner)
@@ -3065,14 +2865,8 @@ def _paint_traveler_arm(canvas, part):
     # Arm top: sunlit wool shoulder cap matching row 0 of all four vertical faces.
     def arm_top_inner(lx, ly, rw, rh):
         """Fill shoulder top cap seamlessly with the sleeve top perimeter."""
-        if ly == rh - 1:
-            return canvas.get(part, "inner", "front", lx, 0)[:3]
-        if ly == 0:
-            return canvas.get(part, "inner", "back", rw - 1 - lx, 0)[:3]
-        if lx == 0:
-            return canvas.get(part, "inner", "right", ly, 0)[:3]
-        if lx == rw - 1:
-            return canvas.get(part, "inner", "left", rh - 1 - ly, 0)[:3]
+        if edge := canvas.rim(part, "top", lx, ly):
+            return edge
         return shift(pal["tunic_hi"], _weave_delta(lx, ly, 16, amp=3))
 
     canvas.fill_face(part, "inner", "top", arm_top_inner)
@@ -3157,14 +2951,8 @@ def _paint_traveler_leg(canvas, part):
     # Leg top: trousers matching row 0 perimeter.
     def leg_top_inner(lx, ly, rw, rh):
         """Fill leg top hip cap seamlessly with trouser colour."""
-        if ly == rh - 1:
-            return canvas.get(part, "inner", "front", lx, 0)[:3]
-        if ly == 0:
-            return canvas.get(part, "inner", "back", rw - 1 - lx, 0)[:3]
-        if lx == 0:
-            return canvas.get(part, "inner", "right", ly, 0)[:3]
-        if lx == rw - 1:
-            return canvas.get(part, "inner", "left", rh - 1 - ly, 0)[:3]
+        if edge := canvas.rim(part, "top", lx, ly):
+            return edge
         return pal["pants_mid"]
 
     canvas.fill_face(part, "inner", "top", leg_top_inner)
@@ -3172,14 +2960,8 @@ def _paint_traveler_leg(canvas, part):
     # Leg bottom: worn leather boot sole with recessed arch and perimeter matching row 23.
     def leg_bottom_inner(lx, ly, rw, rh):
         """Fill boot sole underside seamlessly with row 23 and subtle tread relief."""
-        if ly == 0:
-            return canvas.get(part, "inner", "front", lx, 23)[:3]
-        if ly == rh - 1:
-            return canvas.get(part, "inner", "back", rw - 1 - lx, 23)[:3]
-        if lx == 0:
-            return canvas.get(part, "inner", "right", rh - 1 - ly, 23)[:3]
-        if lx == rw - 1:
-            return canvas.get(part, "inner", "left", ly, 23)[:3]
+        if edge := canvas.rim(part, "bottom", lx, ly):
+            return edge
         if ly == 4:
             return shift(pal["leather_dark"], -6)
         return (

@@ -186,6 +186,12 @@ impl Volume<'_> {
     pub const SIDE: usize = Self::N + 2;
     pub const PLANE: usize = Self::SIDE * Self::SIDE;
 
+    /// Locate a cell of the chunk, which starts behind one padding cell on every axis.
+    pub fn index(cell: [i32; 3]) -> usize {
+        let [x, y, z] = cell.map(|axis| (axis + 1).cast_unsigned() as usize);
+        y * Self::PLANE + z * Self::SIDE + x
+    }
+
     /// Check that only its own block touches a run of cells along X.
     ///
     /// A fluid drops next to air, so it also shows below a neighbour's open surface.

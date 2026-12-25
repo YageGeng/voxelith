@@ -30,7 +30,7 @@ impl Harness {
     fn lay(&mut self, player: usize, pos: BlockPos) {
         self.place(player, pos, Hotbar(0));
         self.pump(2);
-        assert_eq!(self.cell(pos), self.blank());
+        assert_eq!(self.block(pos), self.blank());
     }
 
     /// Send one step of the work without waiting for it.
@@ -45,7 +45,7 @@ impl Harness {
 
     /// Find a shipped pattern by its finished piece.
     fn pattern(&self, piece: &str) -> Pattern {
-        let output = self.content.items.id(piece).expect("piece");
+        let output = self.item(piece);
         let pattern = self.content.patterns.get(self.blank(), output);
         *pattern.expect("shape of the blank")
     }
@@ -74,7 +74,7 @@ impl Harness {
 
     /// Count the items of one kind over the whole inventory of a player.
     fn owned(&mut self, player: usize, code: &str) -> u16 {
-        let item = self.content.items.id(code).expect("item");
+        let item = self.item(code);
         let inventory = &self.player(player).inventory;
         inventory
             .hotbar
@@ -84,18 +84,6 @@ impl Harness {
             .filter(|stack| stack.item == item)
             .map(|stack| stack.count)
             .sum()
-    }
-
-    /// List the code and count of everything that fell out so far.
-    pub(super) fn spilled(&self) -> Vec<(&str, u16)> {
-        self.drops()
-            .iter()
-            .map(|drop| {
-                let def = self.content.items.def(drop.stack.item);
-                let code = def.expect("dropped item").code.as_str();
-                (code, drop.stack.count)
-            })
-            .collect()
     }
 }
 
@@ -132,7 +120,7 @@ fn a_stone_becomes_the_head_of_an_axe() {
     let snapshots = h.received::<InventorySnapshot>(0).len();
     h.knap(0, pos, Strike(last.0, last.1));
     h.pump(2);
-    assert_eq!(h.cell(pos), BlockId::AIR);
+    assert_eq!(h.block(pos), BlockId::AIR);
     assert_eq!(h.work(pos), None);
     assert_eq!(h.owned(0, "base:stone-axe-head"), 1);
     assert_eq!(h.received::<InventorySnapshot>(0).len(), snapshots + 1);
@@ -171,7 +159,7 @@ fn invalid_steps_change_nothing() {
     let choose = Choose(pattern.output);
     let floor = BlockPos(pos.0 - IVec3::Y);
     let far = BlockPos(pos.0 + IVec3::X * 20);
-    let axe = h.content.items.id("base:stone-axe").unwrap();
+    let axe = h.item("base:stone-axe");
     for (at, action) in [
         // No shape has been chosen yet, or there is no such shape.
         (pos, Strike(3, 3)),
@@ -258,7 +246,7 @@ fn two_players_share_a_blank() {
     h.knap(0, pos, Strike(last.0, last.1));
     h.pump(2);
     assert_eq!([h.owned(0, &code), h.owned(1, &code)], [0, 1]);
-    assert_eq!(h.cell(pos), BlockId::AIR);
+    assert_eq!(h.block(pos), BlockId::AIR);
     assert!(h.drops().is_empty());
 }
 
@@ -280,7 +268,7 @@ fn mining_and_striking_yield_one_thing() {
         h.pump(if finished { 5 } else { 14 });
         h.knap(0, pos, Strike(last.0, last.1));
         h.pump(12);
-        assert_eq!(h.cell(pos), BlockId::AIR);
+        assert_eq!(h.block(pos), BlockId::AIR);
         let heads = h.owned(0, "base:stone-knife-blade");
         assert_eq!(heads, u16::from(finished));
         let stones: &[_] = if finished { &[] } else { &[("base:stone", 1)] };
@@ -301,7 +289,7 @@ fn the_head_reaches_every_kind_of_player() {
         let pattern = h.pattern("base:stone-shovel-head");
         h.knap(0, pos, Choose(pattern.output));
         if !creative {
-            let item = h.content.items.id("base:stick").unwrap();
+            let item = h.item("base:stick");
             let sticks = ItemStack::fresh(item, 64, &h.content);
             let mut player = h.player(0);
             player.inventory.hotbar[1..].fill(sticks);
@@ -311,7 +299,7 @@ fn the_head_reaches_every_kind_of_player() {
             h.knap(0, pos, Strike(x, z));
         }
         h.pump(2);
-        assert_eq!(h.cell(pos), BlockId::AIR);
+        assert_eq!(h.block(pos), BlockId::AIR);
         let heads = h.owned(0, "base:stone-shovel-head");
         assert_eq!(heads, u16::from(creative));
         if creative {
@@ -344,9 +332,9 @@ fn a_removed_blank_returns_its_stone() {
         h.send(0, MiningTarget(Some(target)));
         // Half a second by hand, nothing at all for a creative player.
         h.pump(if creative || ground { 2 } else { 9 });
-        assert_eq!(h.cell(pos) == h.blank(), !creative && !ground);
+        assert_eq!(h.block(pos) == h.blank(), !creative && !ground);
         h.pump(5);
-        assert_eq!(h.cell(pos), BlockId::AIR);
+        assert_eq!(h.block(pos), BlockId::AIR);
         assert_eq!(h.work(pos), None);
         let stones: &[_] = if creative { &[] } else { &[("base:stone", 1)] };
         assert_eq!(h.spilled(), stones, "creative {creative} ground {ground}");
@@ -379,7 +367,7 @@ fn blanks_need_dry_firm_ground() {
         let snapshots = h.received::<InventorySnapshot>(0).len();
         h.place(0, pos, Hotbar(0));
         h.pump(2);
-        assert_eq!(h.at(pos), CellState::from(cell));
+        assert_eq!(h.cell(pos), CellState::from(cell));
         assert_eq!(h.owned(0, "base:stone"), 5);
         // The client predicted the loss and needs the correction.
         assert_eq!(h.received::<InventorySnapshot>(0).len(), snapshots + 1);
@@ -422,7 +410,7 @@ fn placing_releases_what_the_cell_held() {
             let before = h.drops().len();
             h.place(0, pos, Hotbar(0));
             h.pump(2);
-            assert_ne!(h.at(pos), old, "{held} on {old:?}");
+            assert_ne!(h.cell(pos), old, "{held} on {old:?}");
             let spilled = h.spilled().split_off(before);
             let expected = item.filter(|_| mode == GameMode::Survival);
             assert_eq!(spilled.len(), usize::from(expected.is_some()));

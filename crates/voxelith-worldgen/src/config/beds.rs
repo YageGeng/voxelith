@@ -1,5 +1,7 @@
 //! What lies below water: the beds of lakes, the common floor of the sea, the rocks of
 //! cold water and the reefs of warm water.
+use std::num::NonZeroU8;
+
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
 use voxelith_core::BlockId;
@@ -73,14 +75,14 @@ pub(crate) struct Reef<N = PatchSize> {
 
 impl Reef {
     /// So deep a reef reaches into the common bed.
-    const ROOT: u8 = 3;
+    const ROOT: NonZeroU8 = NonZeroU8::new(3).expect("positive depth");
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BedRule {
     block: String,
-    thickness: u8,
+    thickness: NonZeroU8,
     #[serde(default)]
     patches: Vec<BedPatchRule>,
 }
@@ -98,7 +100,7 @@ struct BedPatchRule {
 #[serde(deny_unknown_fields)]
 pub(super) struct SeaBedRule {
     block: String,
-    thickness: u8,
+    thickness: NonZeroU8,
     rocks: Option<RocksRule>,
     reef: Option<ReefRule>,
 }
@@ -110,7 +112,7 @@ struct RocksRule {
     rim: String,
     patch: f64,
     cover: f64,
-    height: u8,
+    height: NonZeroU8,
 }
 
 #[derive(Deserialize)]
@@ -119,8 +121,8 @@ struct ReefRule {
     min_temp: f32,
     patch: f64,
     cover: f64,
-    height: u8,
-    crest: u8,
+    height: NonZeroU8,
+    crest: NonZeroU8,
     rim: String,
     block: String,
     #[serde(default)]
@@ -150,8 +152,7 @@ impl ConfigFile<'_> {
             .collect::<Result<_, WorldGenError>>()?;
         Ok(Bed {
             block: self.block(&rule.block, &format!("{path}.block"))?,
-            thickness: self
-                .positive(&format!("{path}.thickness"), rule.thickness)?,
+            thickness: rule.thickness.get(),
             patches,
         })
     }
@@ -163,7 +164,7 @@ impl ConfigFile<'_> {
     ) -> Result<SeaBed, WorldGenError> {
         Ok(SeaBed::builder()
             .block(self.block(&rule.block, "oceanbed.block")?)
-            .thickness(self.positive("oceanbed.thickness", rule.thickness)?)
+            .thickness(rule.thickness.get())
             .rocks(rule.rocks.map(|rule| self.rocks(rule)).transpose()?)
             .reef(rule.reef.map(|rule| self.reef(rule)).transpose()?)
             .build())
@@ -174,7 +175,7 @@ impl ConfigFile<'_> {
         Ok(Rocks::builder()
             .block(self.block(&rule.block, "oceanbed.rocks.block")?)
             .rim(self.block(&rule.rim, "oceanbed.rocks.rim")?)
-            .height(self.positive("oceanbed.rocks.height", rule.height)?)
+            .height(rule.height.get())
             .patch(self.patch("oceanbed.rocks", (rule.patch, rule.cover))?)
             .detail(SeaBed::STEPS)
             .build())
@@ -192,8 +193,8 @@ impl ConfigFile<'_> {
         };
         Ok(Reef::builder()
             .min_temp(rule.min_temp)
-            .height(self.positive("oceanbed.reef.height", rule.height)?)
-            .crest(self.positive("oceanbed.reef.crest", rule.crest)?)
+            .height(rule.height.get())
+            .crest(rule.crest.get())
             .rim(self.block(&rule.rim, "oceanbed.reef.rim")?)
             .rock(self.bed("oceanbed.reef", rock)?)
             .patch(self.patch("oceanbed.reef", (rule.patch, rule.cover))?)

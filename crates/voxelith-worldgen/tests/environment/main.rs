@@ -221,11 +221,7 @@ fn corner_matches_previous_year_replay() {
         calendar,
     )
     .expect("environment blocks");
-    let clock = ClimateClock::new(
-        world.generator.climate_seed(),
-        calendar,
-        voxelith_climate::Latitude::POLAR_EQUATOR_DISTANCE,
-    );
+    let clock = ClimateClock::new(world.generator.climate_seed(), calendar);
     let year = calendar.hours_per_year() as i32;
     let end = 3 * year + 12;
     // The first column cell is exactly the shared region corner.
@@ -241,7 +237,7 @@ fn corner_matches_previous_year_replay() {
             instant.temperature(
                 ClimateClock::mean_at(climate.temperature[0], y),
                 climate.rainfall[0],
-                &clock.latitude(0),
+                &voxelith_climate::Latitude::at(0),
             )
         };
         let t = temperature(WORLD_HEIGHT - 1);

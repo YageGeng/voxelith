@@ -183,7 +183,7 @@ mod tests {
             (Leg(Side::Left), [(16, 48), (0, 48)], 4, 12, 4),
         ] {
             let mesh = part.mesh(0x7b);
-            assert_eq!(mesh.face_count(), 12);
+            assert_eq!(mesh.indices.len(), 12 * 6);
             for ((x, y), layer) in
                 origins.into_iter().zip(mesh.indices.as_chunks::<36>().0)
             {

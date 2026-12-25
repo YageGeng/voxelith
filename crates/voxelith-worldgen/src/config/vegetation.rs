@@ -1,7 +1,7 @@
 //! Ground vegetation rules and block resolution for the last column pass.
 use std::{collections::BTreeMap, sync::Arc};
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error};
 use typed_builder::TypedBuilder;
 use voxelith_core::{BlockAttachments, BlockId, BlockSupport};
 
@@ -35,6 +35,15 @@ impl TryFrom<Vec<(f32, f32)>> for Curve {
 }
 
 impl Curve {
+    /// Read a curve whose values are shares of the whole.
+    fn shares<'de, D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let curve = Self::deserialize(de)?;
+        if curve.0.iter().any(|&(_, share)| share > 1.) {
+            return Err(D::Error::custom("expected values in 0..=1"));
+        }
+        Ok(curve)
+    }
+
     /// Interpolate the enclosing segment, clamping beyond either end of the table.
     pub(crate) fn at(&self, x: f32) -> f32 {
         Self::follow(&self.0, x)
@@ -55,16 +64,19 @@ impl Curve {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Cover {
+    #[serde(deserialize_with = "Curve::shares")]
     pub rain: Curve,
     // A community without a forest adjustment keeps its full cover.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "ConfigFile::share")]
     pub forest_penalty: f32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Ferns<B = (Plant, f64)> {
+    #[serde(deserialize_with = "ConfigFile::share")]
     pub min_forest: f32,
+    #[serde(deserialize_with = "Curve::shares")]
     pub share: Curve,
     // Resolved entries hold the exclusive upper end of each draw interval.
     pub blocks: Vec<B>,
@@ -88,9 +100,6 @@ pub(crate) struct Plant {
     pub fallback: Option<BlockId>,
     #[builder(default = (1, 1))]
     pub stack: (u8, u8),
-    // Flowers use their own patch density and understory draws are pre-summed.
-    #[builder(default = Weight::Constant(1.))]
-    pub weight: Weight,
 }
 
 #[derive(Debug, Clone, TypedBuilder)]
@@ -187,11 +196,11 @@ impl ClimateGate {
 
 #[derive(Debug, Clone, TypedBuilder)]
 pub(crate) struct Community<F = Flower> {
-    pub name: String,
     pub ground: Box<[BlockId]>,
     pub climate: ClimateGate,
     pub cover: Cover,
-    pub plants: Box<[Plant]>,
+    // Flowers have a patch density instead, and the weights of ferns are pre-summed.
+    pub plants: Box<[(Plant, Weight)]>,
     #[builder(default)]
     pub understory: Option<Ferns>,
     pub flowers: Box<[F]>,
@@ -245,9 +254,11 @@ struct FlowerRule {
     fallback: Option<String>,
     min_temp: f32,
     max_temp: f32,
+    #[serde(deserialize_with = "ConfigFile::share")]
     min_rain: f32,
     patch: f64,
     cover: f64,
+    #[serde(deserialize_with = "ConfigFile::share")]
     density: f64,
 }
 
@@ -259,17 +270,10 @@ impl FlowerRule {
             .max_temp(self.max_temp)
             .min_rain(self.min_rain)
             .build();
-        // Keep rain errors on their own field instead of blaming temperature.
         if climate.min_temp > climate.max_temp {
             return Err("min_temp/max_temp must be ordered");
         }
-        if !(0.0..=1.0).contains(&climate.min_rain) {
-            return Err("min_rain must be in 0..=1");
-        }
         let patch = PatchSize::try_from((self.patch, self.cover))?;
-        if !(0.0..=1.0).contains(&self.density) {
-            return Err("density must be in 0..=1");
-        }
         Ok(Flower::builder()
             .plant(plant)
             .climate(climate)
@@ -389,12 +393,6 @@ impl CommunityRule {
         self.climate.validate().map_err(|field| {
             invalid(&format!("climate.{field} is out of range or inverted"))
         })?;
-        if self.cover.rain.0.iter().any(|&(_, y)| y > 1.) {
-            return Err(invalid("cover.rain values must be in 0..=1"));
-        }
-        if !(0.0..=1.0).contains(&self.cover.forest_penalty) {
-            return Err(invalid("cover.forest_penalty must be in 0..=1"));
-        }
         let mut ground = Vec::with_capacity(self.ground.len());
         for (i, code) in self.ground.iter().enumerate() {
             let field = format!("{path}.ground[{i}]");
@@ -411,7 +409,7 @@ impl CommunityRule {
         let mut plants = Vec::with_capacity(self.plants.len());
         for (i, rule) in self.plants.into_iter().enumerate() {
             let field = format!("{path}.plants[{i}]");
-            let mut plant = file.plant(
+            let plant = file.plant(
                 &rule.block,
                 rule.fallback.as_deref(),
                 rule.stack,
@@ -424,8 +422,7 @@ impl CommunityRule {
                     "{field}.weight must be finite and nonnegative"
                 )));
             }
-            plant.weight = rule.weight;
-            plants.push(plant);
+            plants.push((plant, rule.weight));
         }
         let understory = self
             .understory
@@ -447,7 +444,6 @@ impl CommunityRule {
             );
         }
         Ok(Community::builder()
-            .name(self.name)
             .ground(ground.into_boxed_slice())
             .climate(self.climate)
             .cover(self.cover)
@@ -465,16 +461,6 @@ impl Ferns<WeightedBlock<f32>> {
         file: &ConfigFile<'_>,
         path: &str,
     ) -> Result<Ferns, WorldGenError> {
-        if !(0.0..=1.0).contains(&self.min_forest) {
-            return Err(file.invalid(format!(
-                "{path}.understory.min_forest must be in 0..=1"
-            )));
-        }
-        if self.share.0.iter().any(|&(_, y)| y > 1.) {
-            return Err(file.invalid(format!(
-                "{path}.understory.share values must be in 0..=1"
-            )));
-        }
         let mut blocks = Vec::with_capacity(self.blocks.len());
         let mut cumulative = 0.;
         for (i, rule) in self.blocks.into_iter().enumerate() {

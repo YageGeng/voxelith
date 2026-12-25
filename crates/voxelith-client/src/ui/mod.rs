@@ -80,7 +80,7 @@ pub(crate) struct UiPlugin;
 impl Plugin for UiPlugin {
     /// Share icon loading and slot presentation even when only the HUD is visible.
     fn build(&self, app: &mut App) {
-        self.register_vitals(app);
+        Self::register_vitals(app);
         app.session_cleanup::<ItemIcons>()
             .init_resource::<UiFont>()
             .add_systems(OnEnter(ClientState::Playing), ItemIcons::load)
@@ -92,12 +92,7 @@ impl Plugin for UiPlugin {
             )
             // Paint the prompt on its first frame and menus even outside a session.
             .add_systems(Update, Style::paint.after(DeathScreen::sync))
-            .add_systems(
-                Update,
-                Slot::refresh
-                    .in_set(ClientSet::Present)
-                    .run_if(in_state(ClientState::Playing)),
-            );
+            .add_systems(Update, Slot::refresh.in_set(ClientSet::Present));
     }
 }
 
@@ -118,6 +113,13 @@ pub(crate) struct Displayed(pub(crate) Option<ItemStack>);
 impl Slot {
     pub const SIZE: f32 = 40.;
     pub(crate) const GAP: f32 = 4.;
+    /// The distance from one slot to the next.
+    pub(crate) const PITCH: f32 = Self::SIZE + Self::GAP;
+
+    /// Measure a row of slots, which has no gap after the last one.
+    pub(crate) fn span(count: u8) -> f32 {
+        f32::from(count) * Self::PITCH - Self::GAP
+    }
 
     /// Give every slot a fixed footprint even when it has no children.
     pub fn spawn<'a>(

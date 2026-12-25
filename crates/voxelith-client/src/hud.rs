@@ -4,11 +4,11 @@ use bevy::{
     prelude::*,
 };
 use voxelith_climate::{CalendarConfig, GameTime, Season};
-use voxelith_core::{BlockId, ItemId};
+use voxelith_core::ItemId;
 use voxelith_protocol::FirePit;
 
 use crate::{
-    ClientContent, ClientInventory, ClientSet, ClientState,
+    ClientInventory, ClientSet, ClientState,
     blanks::LiveBlank,
     chunks::{ClientChunks, WorldBounds},
     climate::{ClimateView, WeatherSample},
@@ -42,8 +42,7 @@ impl Plugin for HudPlugin {
                     SelectionPanel::update,
                     Crosshair::update,
                 )
-                    .in_set(ClientSet::Present)
-                    .run_if(in_state(ClientState::Playing)),
+                    .in_set(ClientSet::Present),
             );
     }
 }
@@ -92,121 +91,74 @@ struct SelectionPanel {
     timer: Timer,
     // A slot may change item without a digit or wheel event.
     last: Option<(u8, ItemId)>,
-    // Count, spoilage and position do not affect the text.
-    aimed: Option<AimLabel>,
 }
 
-/// Cache only the inputs that affect the persistent label of an aimed pit or blank.
-#[derive(Clone, Copy, PartialEq)]
-enum AimLabel {
-    Cooking {
-        minutes: u16,
-        percent: Option<u8>,
-    },
-    Cooked,
-    /// A blank that has no shape yet.
-    Blank(BlockId),
-    /// The piece to come, the voxels to strike off, and whether the main hand can do that.
-    Shaping {
-        output: ItemId,
-        waste: u32,
-        hammer: bool,
-    },
-}
-
-impl AimLabel {
-    /// Choose the label of the aimed block, if it has any.
-    fn targeted(
-        aim: &Aim,
-        content: &ClientContent,
+impl Aim {
+    /// Describe an aimed pit or blank for as long as the crosshair stays on it.
+    fn label(
+        &self,
+        names: &ItemNames<'_>,
         player: &ClientInventory,
-    ) -> Option<Self> {
-        match *aim {
-            Aim::Pit { replica, .. } => Self::pit(replica, content),
-            Aim::Blank { live, .. } => Some(Self::blank(live, content, player)),
-            _ => None,
-        }
+    ) -> Option<String> {
+        let parts = match *self {
+            Self::Pit { replica, .. } => Self::pit(replica, names)?,
+            Self::Blank { live, .. } => Self::blank(live, names, player)?,
+            _ => return None,
+        };
+        Some(parts.join(" · "))
     }
 
-    /// Count what is left to do, and look for a hammerstone in the main hand.
+    /// Show the fuel and the food on the rack. Finished food replaces both.
+    fn pit(
+        replica: Option<FirePit>,
+        ItemNames { content, locale }: &ItemNames<'_>,
+    ) -> Option<Vec<String>> {
+        let mut parts = vec![locale.text("block.base.fire-pit").to_owned()];
+        // The title stays bare until the replica arrives.
+        let Some(FirePit {
+            fuel_minutes, rack, ..
+        }) = replica
+        else {
+            return Some(parts);
+        };
+        if let Some((stack, _)) = rack
+            && content.0.items.def(stack.item)?.cooks_into.is_none()
+        {
+            parts.push(locale.text("pit.cooked").to_owned());
+            return Some(parts);
+        }
+        if fuel_minutes > 0 {
+            let hours = format!("{:.1}", f32::from(fuel_minutes) / 60.);
+            parts.push(locale.format("pit.fuel", &[("hours", hours)]));
+        }
+        if let Some((_, percent)) = rack {
+            let percent = [("percent", percent.to_string())];
+            parts.push(locale.format("pit.cooking", &percent));
+        }
+        Some(parts)
+    }
+
+    /// Count the voxels to strike off, and ask for a hammerstone in the main hand.
     fn blank(
         LiveBlank { block, work }: LiveBlank,
-        content: &ClientContent,
+        ItemNames { content, locale }: &ItemNames<'_>,
         player: &ClientInventory,
-    ) -> Self {
+    ) -> Option<Vec<String>> {
         let Some(blank) = work else {
-            return Self::Blank(block);
+            let name = locale.block(content.0.blocks.def(block)?);
+            let choose = locale.text("knapping.choose");
+            return Some(vec![name.to_owned(), choose.to_owned()]);
         };
-        let pattern = content.0.patterns.get(block, blank.output);
-        Self::Shaping {
-            output: blank.output,
-            waste: pattern.map_or(0, |p| p.waste(&blank.voxels)),
-            hammer: player.inventory.holds_hammer(&content.0),
+        let pattern = content.0.patterns.get(block, blank.output)?;
+        let count = pattern.waste(&blank.voxels).to_string();
+        let mut parts = vec![
+            locale.item(content.0.items.def(blank.output)?).to_owned(),
+            locale.format("knapping.left", &[("count", count)]),
+        ];
+        if !player.inventory.holds_hammer(&content.0) {
+            parts.push(locale.text("knapping.hammer").to_owned());
         }
-    }
-
-    /// Keep a bare title until the replica arrives and ignore further fuel changes once cooked.
-    fn pit(replica: Option<FirePit>, content: &ClientContent) -> Option<Self> {
-        let percent =
-            if let Some((stack, percent)) = replica.and_then(|pit| pit.rack) {
-                if content.0.items.def(stack.item)?.cooks_into.is_none() {
-                    return Some(Self::Cooked);
-                }
-                Some(percent)
-            } else {
-                None
-            };
-        Some(Self::Cooking {
-            minutes: replica.map_or(0, |pit| pit.fuel_minutes),
-            percent,
-        })
-    }
-
-    /// Omit empty sections and replace the details with a single completion notice.
-    fn text(self, ItemNames { content, locale }: &ItemNames<'_>) -> String {
-        let text = |key: &str| locale.text(key).to_owned();
-        let parts = match self {
-            Self::Blank(block) => {
-                let def = content.0.blocks.def(block).expect("aimed blank");
-                vec![locale.block(def).to_owned(), text("knapping.choose")]
-            },
-            Self::Shaping {
-                output,
-                waste,
-                hammer,
-            } => {
-                let def = content.0.items.def(output).expect("chosen shape");
-                let count = [("count", waste.to_string())];
-                let mut parts = vec![
-                    locale.item(def).to_owned(),
-                    locale.format("knapping.left", &count),
-                ];
-                if !hammer {
-                    parts.push(text("knapping.hammer"));
-                }
-                parts
-            },
-            Self::Cooked => {
-                vec![text("block.base.fire-pit"), text("pit.cooked")]
-            },
-            Self::Cooking { minutes, percent } => {
-                let mut parts = vec![text("block.base.fire-pit")];
-                if minutes > 0 {
-                    let hours = format!("{:.1}", f32::from(minutes) / 60.);
-                    parts.push(locale.format("pit.fuel", &[("hours", hours)]));
-                }
-                if let Some(p) = percent {
-                    parts.push(
-                        locale.format(
-                            "pit.cooking",
-                            &[("percent", p.to_string())],
-                        ),
-                    );
-                }
-                parts
-            },
-        };
-        parts.join(" · ")
+        Some(parts)
     }
 }
 
@@ -263,53 +215,38 @@ impl SelectionPanel {
     fn update(
         time: Res<'_, Time>,
         player: Res<'_, ClientInventory>,
-        // Headless sessions can present slot labels without pointer interaction.
-        aim: Option<Res<'_, Aim>>,
+        aim: Res<'_, Aim>,
         names: ItemNames<'_>,
         mut text: Single<'_, '_, &mut Text, With<SelectionText>>,
-        mut panel: Single<'_, '_, (&mut Self, &mut Visibility)>,
+        panel: Single<'_, '_, (&mut Self, &mut Visibility)>,
     ) {
-        let ItemNames { content, locale } = &names;
+        let (mut panel, mut visibility) = panel.into_inner();
         let bar = &player.inventory;
         // The transient selection label still follows the active hotbar slot.
         let selected = bar
             .held(bar.main_hand())
             .map(|stack| (bar.selected, stack.item));
-        let changed = panel.0.last != selected;
-        if changed {
-            panel.0.last = selected;
-            panel.0.timer.reset();
-        } else if !panel.0.timer.is_finished() {
-            panel.0.timer.tick(time.delta());
+        if panel.last != selected {
+            panel.last = selected;
+            panel.timer.reset();
+        } else if !panel.timer.is_finished() {
+            panel.timer.tick(time.delta());
         }
-        let aimed = aim
-            .as_deref()
-            .and_then(|aim| AimLabel::targeted(aim, content, &player));
-        let visible = aimed.is_some()
-            || (selected.is_some() && !panel.0.timer.is_finished());
-        if aimed != panel.0.aimed
-            || locale.is_changed()
-            || (aimed.is_none() && changed)
-        {
-            panel.0.aimed = aimed;
-            if let Some(label) = aimed {
-                text.set_if_neq(Text(label.text(&names)));
-            } else if visible
-                && let Some((slot, item)) = selected
-                && let Some(def) = content.0.items.def(item)
-            {
-                text.set_if_neq(Text(format!(
-                    "[{}]  {}",
-                    (slot + 1) % 10,
-                    locale.item(def)
-                )));
-            }
-        }
-        panel.1.set_if_neq(if visible {
+        let label = aim.label(&names, &player).or_else(|| {
+            let (slot, item) =
+                selected.filter(|_| !panel.timer.is_finished())?;
+            let def = names.content.0.items.def(item)?;
+            let name = names.locale.item(def);
+            Some(format!("[{}]  {name}", (slot + 1) % 10))
+        });
+        visibility.set_if_neq(if label.is_some() {
             Visibility::Visible
         } else {
             Visibility::Hidden
         });
+        if let Some(label) = label {
+            text.set_if_neq(Text(label));
+        }
     }
 }
 
@@ -317,7 +254,7 @@ impl Hud {
     // Share the hotbar anchor with the survival tracks above it.
     pub(crate) const HOTBAR_BOTTOM: f32 = 16.;
     // Leave one full cell between the off-hand and the centered hotbar, including the use ring.
-    pub(crate) const OFFHAND_LEFT: f32 = -2. * (Slot::SIZE + Slot::GAP);
+    pub(crate) const OFFHAND_LEFT: f32 = -2. * Slot::PITCH;
 
     /// Center the reticle independently of the sizes of both text panels.
     fn spawn(
@@ -360,7 +297,6 @@ impl Hud {
                     (
                         SelectionPanel {
                             last: None,
-                            aimed: None,
                             timer: Timer::from_seconds(
                                 SelectionPanel::VISIBLE_SECONDS,
                                 TimerMode::Once,
@@ -550,10 +486,11 @@ impl DebugText {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::Harness;
-    use bevy::ecs::system::RunSystemOnce;
+    use crate::{ClientContent, tests::Harness};
+    use bevy::{ecs::system::RunSystemOnce, ui::RelativeCursorPosition};
     use std::{path::Path, time::Duration};
-    use voxelith_core::{BlockRegistry, Content};
+    use voxelith_climate::Latitude;
+    use voxelith_core::{BlockRegistry, Content, ItemStack, SlotRef};
 
     /// Format dates, local seasons, precipitation phase and unavailable readings.
     #[test]
@@ -565,10 +502,9 @@ mod tests {
         let time = GameTime {
             total_hours: (5. * 30. + 13.) * 24. + 13.4,
         };
-        use voxelith_climate::Latitude;
         let local = |z, temperature, precipitation| {
             Some(WeatherSample {
-                latitude: Latitude::at(z, Latitude::POLAR_EQUATOR_DISTANCE),
+                latitude: Latitude::at(z),
                 temperature,
                 precipitation,
             })
@@ -606,7 +542,7 @@ mod tests {
             for (slot, code) in [(0, "base:granite"), (9, "base:bricks")] {
                 // Use stack defaults so non-food fixtures carry no spoilage.
                 player.inventory.hotbar[slot] = Some(
-                    voxelith_core::ItemStack::builder()
+                    ItemStack::builder()
                         .item(content.items.id(code).unwrap())
                         .count(1)
                         .build(),
@@ -626,16 +562,18 @@ mod tests {
             .insert_resource(crate::i18n::Lang::bundled())
             .init_resource::<Time>()
             .init_resource::<Aim>()
-                .insert_resource(player)
-                .insert_resource(ClientContent(content))
-                .add_message::<voxelith_protocol::InventoryRequest>()
-                // System family selection needs no asset store.
-                .init_resource::<crate::ui::UiFont>()
-                .add_systems(Startup, Hud::spawn)
-                .add_systems(
-                    Update,
-                    (ClientInventory::hotkeys, SelectionPanel::update).chain(),
-                );
+            .init_resource::<crate::interaction::UseProgress>()
+            .insert_resource(player)
+            .insert_resource(ClientContent(content))
+            .add_message::<voxelith_protocol::HoldUse>()
+            .add_message::<voxelith_protocol::InventoryRequest>()
+            // System family selection needs no asset store.
+            .init_resource::<crate::ui::UiFont>()
+            .add_systems(Startup, Hud::spawn)
+            .add_systems(
+                Update,
+                (ClientInventory::hotkeys, SelectionPanel::update).chain(),
+            );
             app
         }
     }
@@ -643,8 +581,7 @@ mod tests {
     /// Check real selection text, including the slot timeout and unchanged-frame writes.
     #[test]
     fn pit_label_text() {
-        use voxelith_core::{BlockPos, ItemStack};
-        use voxelith_protocol::FirePit;
+        use voxelith_core::BlockPos;
         let mut app = SelectionPanel::selection_app();
         app.update();
         let world = app.world_mut();
@@ -706,7 +643,7 @@ mod tests {
     /// A blank asks for a shape, then counts down and names a missing hammerstone.
     #[test]
     fn blank_label_text() {
-        use voxelith_core::{BlockPos, ItemStack, Pattern};
+        use voxelith_core::{BlockPos, Pattern};
         let mut app = SelectionPanel::selection_app();
         app.update();
         let content = app.world().resource::<ClientContent>().0.clone();
@@ -846,5 +783,136 @@ mod tests {
             .advance_by(Duration::from_millis(200));
         app.update();
         assert_eq!(*panel.single(app.world()).unwrap(), Visibility::Hidden);
+    }
+
+    /// Check layout and decorations on the real HUD, separately from the interactive slot.
+    #[test]
+    fn hud_shows_the_offhand_only_when_filled() {
+        let (mut session, _, _) = Harness::with_catalog();
+        session.tap(KeyCode::KeyE);
+        let world = session.0.world_mut();
+        let mut slots = world.query_filtered::<(
+            &Slot,
+            Ref<'_, Node>,
+            &ComputedNode,
+            &UiGlobalTransform,
+            Option<&Children>,
+        ), Without<RelativeCursorPosition>>();
+        let food = session.stack("base:bolete", 6);
+        let mut tool = session.stack("base:stone-pickaxe", 1).unwrap();
+        tool.durability = Some(25);
+        let mut first = None;
+        let mut previous = None;
+        for stack in [None, food, Some(tool), Some(tool), None, None] {
+            session.player().inventory.offhand = stack;
+            session.0.update();
+            let world = session.0.world();
+            let mut slot = |cell| {
+                slots
+                    .iter(world)
+                    .find(|(source, ..)| **source == Slot::Cell(cell))
+                    .unwrap()
+            };
+            let (_, _, main, hotbar, _) = slot(SlotRef::Hotbar(0));
+            assert_eq!(
+                *first.get_or_insert(hotbar.translation),
+                hotbar.translation
+            );
+            let (_, node, hand, at, children) = slot(SlotRef::Offhand);
+            // Even a different stack must not invalidate layout while the cell stays filled.
+            if let Some((filled, tick)) = previous
+                && filled == stack.is_some()
+            {
+                assert_eq!(node.last_changed(), tick);
+            }
+            previous = Some((stack.is_some(), node.last_changed()));
+            if stack.is_none() {
+                assert_eq!(hand.size(), Vec2::ZERO);
+                assert!(children.is_none());
+                continue;
+            }
+            assert_eq!(hand.size(), main.size());
+            let delta = hotbar.translation - at.translation;
+            assert!(delta.x > hand.size().x + Slot::GAP && delta.y.abs() < 1.);
+            let children = children.unwrap();
+            assert!(
+                children
+                    .iter()
+                    .any(|child| world.get::<ImageNode>(child).is_some())
+            );
+            let label =
+                children.iter().find_map(|child| world.get::<Text>(child));
+            let fill = children
+                .iter()
+                .find_map(|child| world.get::<Children>(child))
+                .unwrap()[0];
+            let width = world.get::<Node>(fill).unwrap().width;
+            if stack == food {
+                assert_eq!(label.unwrap().0, "6");
+                assert_eq!(width, percent(100));
+            } else {
+                assert!(label.is_none());
+                assert_eq!(width, percent(25));
+            }
+        }
+    }
+
+    /// Inspect the real HUD children so counts, images, selection and wear all reach Bevy UI.
+    #[test]
+    fn hotbar_shows_count_and_durability() {
+        let mut session = Harness::bundled(None);
+        session.0.update();
+        let world = session.0.world_mut();
+        let items = &world.resource::<ClientContent>().0.items;
+        let stone = items.id("base:stone").unwrap();
+        let pick = items.id("base:stone-pickaxe").unwrap();
+        let mut player = world.resource_mut::<ClientInventory>();
+        player.inventory.hotbar[0] =
+            Some(ItemStack::builder().item(stone).count(17).build());
+        player.inventory.hotbar[1] = Some(
+            ItemStack::builder()
+                .item(pick)
+                .count(1)
+                .durability(Some(25))
+                .build(),
+        );
+        session.0.update();
+        let world = session.0.world_mut();
+        let mut bar = world.query_filtered::<(&Slot, &Node, &BorderColor, Option<&Children>), Without<RelativeCursorPosition>>();
+        let mut count = 0;
+        for (source, node, border, children) in bar.iter(world) {
+            let Slot::Cell(SlotRef::Hotbar(i)) = *source else {
+                continue;
+            };
+            count += 1;
+            assert_eq!((node.width, node.height), (px(40), px(40)));
+            assert_eq!(*border == BorderColor::all(palette::GOLD), i == 0);
+            if i >= 2 {
+                assert!(children.is_none());
+                continue;
+            }
+            let children = children.unwrap();
+            assert!(
+                children
+                    .iter()
+                    .any(|child| world.get::<ImageNode>(child).is_some())
+            );
+            let label =
+                children.iter().find_map(|child| world.get::<Text>(child));
+            if i == 0 {
+                assert_eq!(label.unwrap().0, "17");
+            } else {
+                assert!(label.is_none());
+                let fill = children
+                    .iter()
+                    .find_map(|child| world.get::<Children>(child))
+                    .unwrap()
+                    .iter()
+                    .next()
+                    .unwrap();
+                assert_eq!(world.get::<Node>(fill).unwrap().width, percent(25));
+            }
+        }
+        assert_eq!(count, 10);
     }
 }

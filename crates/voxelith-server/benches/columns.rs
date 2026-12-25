@@ -15,9 +15,7 @@ use voxelith_protocol::{
     Hello, LocalClient, LocalClientPlugin, LocalTransport, PROTOCOL_VERSION,
     ProtocolPlugin,
 };
-use voxelith_server::{
-    ChunkMap, ServerConfig, ServerPlugin, WorldRules, WorldSave,
-};
+use voxelith_server::{ChunkMap, ServerConfig, ServerPlugin, WorldRules};
 
 /// Own one private world directory across all sessions of a benchmark.
 struct Bench {
@@ -92,10 +90,11 @@ impl Bench {
     fn save_view(&self, content: &Content) {
         let (mut server, _client) = self.join();
         Self::load(&mut server);
-        let world = server.world();
-        let save = world.resource::<WorldSave>();
-        for (&pos, chunk) in &world.resource::<ChunkMap>().0 {
-            save.save_chunk(pos, chunk, content).expect("saved layer");
+        let dir = self.config.world_dir.join("chunks");
+        for (pos, chunk) in &server.world().resource::<ChunkMap>().0 {
+            let [x, y, z] = pos.0.to_array();
+            let path = dir.join(format!("{x}_{y}_{z}.bin"));
+            fs::write(path, chunk.to_saved_bytes(content)).expect("layer file");
         }
     }
 

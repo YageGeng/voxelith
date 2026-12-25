@@ -1,0 +1,648 @@
+//! Load whole columns on workers and publish them on the fixed tick.
+use std::sync::Arc;
+
+use bevy::{
+    ecs::system::SystemParam,
+    platform::collections::{HashMap, HashSet, hash_map::Entry},
+    prelude::*,
+    tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
+};
+use typed_builder::TypedBuilder;
+use voxelith_climate::GameTime;
+use voxelith_core::{
+    BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
+    Chunk, ChunkPos, Content, LocalIndex,
+};
+use voxelith_protocol::ColumnClimate;
+use voxelith_worldgen::ColumnEnvironment;
+
+use crate::{
+    Interest, ItemBody, ServerError, WorldClock, WorldSave,
+    environment::{Environment, Simulation},
+    save::SaveQueue,
+    terrain::TerrainWriter,
+    world::{ChunkCatchUp, Registry},
+};
+
+/// A corrupt file fails only its own layer.
+pub(crate) type LoadedLayer = Result<Chunk, ServerError>;
+
+/// All layers of one column from bottom to top.
+pub(crate) type LoadedLayers = [LoadedLayer; CHUNK_LAYERS as usize];
+
+/// Reconcile only attachments affected by mixing saved and generated terrain.
+struct SeamRepair<'a> {
+    layers: &'a mut [LoadedLayer],
+    blocks: &'a BlockRegistry,
+}
+
+impl SeamRepair<'_> {
+    /// Check both sides of the seam, following removals through any further ready layers.
+    fn repair(&mut self, upper_layer: usize) {
+        let top = upper_layer * CHUNK_SIZE as usize;
+        let mut pending = Vec::new();
+        for column in 0..COLUMN_CELLS {
+            // Each pair is (dependent, anchor). An unchanged cell ends that branch.
+            pending.extend([(top, top - 1), (top - 1, top)]);
+            while let Some((y, anchor)) = pending.pop() {
+                if self.detach_unsupported(column, y, anchor) {
+                    // Deleting a lower half can release an upper, and vice versa.
+                    if y > 0 {
+                        pending.push((y - 1, y));
+                    }
+                    pending.push((y + 1, y));
+                }
+            }
+        }
+    }
+
+    /// Remove only the plant or block that depends on this particular neighbour.
+    fn detach_unsupported(
+        &mut self,
+        column: usize,
+        y: usize,
+        anchor: usize,
+    ) -> bool {
+        let size = CHUNK_SIZE as usize;
+        let index =
+            |h: usize| LocalIndex::from_column(column, (h % size) as u8);
+        // Nobody knows what a damaged layer held, so its neighbours stay.
+        let Some(Ok(source)) = self.layers.get(anchor / size) else {
+            return false;
+        };
+        let support = source.cell(index(anchor));
+        let Some(Ok(chunk)) = self.layers.get_mut(y / size) else {
+            return false;
+        };
+        let local = index(y);
+        let cell = chunk.cell(local);
+        let block = cell.occupant();
+        let Some(def) = self.blocks.def(block) else {
+            return false;
+        };
+        let detached = if anchor < y {
+            def.support.is_some()
+                && !def.hangs()
+                && !self.blocks.is_attached(block, support, None)
+        } else {
+            // A lower half also requires its matching upper, independent of its floor.
+            def.upper.is_some_and(|upper| upper != support.block)
+                || (def.hangs()
+                    && !self.blocks.is_attached(
+                        block,
+                        BlockId::AIR.into(),
+                        Some(support.block),
+                    ))
+        };
+        if detached {
+            // Only live edits can spill anything, also from racks and containers. Seasonal
+            // ice may even come back below these blocks right after this repair.
+            if !def.drops.is_empty()
+                || chunk.fires.contains_key(&local)
+                || chunk.chests.contains_key(&local)
+            {
+                return false;
+            }
+            chunk.harvested.remove(&local);
+            chunk.set_edited(local, cell.vacated());
+        }
+        detached
+    }
+}
+
+/// A finished job owns the layers and grids that belong together.
+#[derive(TypedBuilder)]
+struct LoadedColumn {
+    layers: LoadedLayers,
+    // The main thread checks support only after installing all new siblings.
+    changed: Vec<BlockPos>,
+    climate: ColumnClimate,
+    // A damaged column cannot take part in seasonal changes.
+    #[builder(default)]
+    potentials: Option<Arc<ColumnEnvironment>>,
+}
+
+/// Own only the inputs needed after the fixed tick releases its resource borrows.
+#[derive(TypedBuilder)]
+struct ColumnJob {
+    column: IVec2,
+    // Snapshots that are newer than the file of their layer.
+    pinned: [Option<Arc<Chunk>>; CHUNK_LAYERS as usize],
+    registry: Arc<Content>,
+    save: WorldSave,
+    simulation: Arc<Simulation>,
+    time: GameTime,
+}
+
+impl ColumnJob {
+    /// Merge generated, saved and pinned layers before applying seasonal overlays.
+    fn run(self) -> LoadedColumn {
+        let Self {
+            column,
+            pinned,
+            registry,
+            save,
+            simulation,
+            time,
+        } = self;
+        let generator = &save.generator;
+        let mut positions = ChunkPos::column_layers(column);
+        // Only a missing file leaves a gap for generated terrain.
+        let saved = pinned.map(|pinned| {
+            let pos = positions.next().expect("one position per layer");
+            match pinned {
+                // The queue keeps the clean snapshot for retries during loading.
+                Some(chunk) => Some(Ok(Arc::unwrap_or_clone(chunk))),
+                None => save.load_chunk(pos, &registry).transpose(),
+            }
+        });
+        // Layers generate together, but a fully saved column needs none of them.
+        // Preserve provenance until pairs spanning old and new terrain are checked.
+        let generated = saved.each_ref().map(Option::is_none);
+        let mut terrain = generated
+            .contains(&true)
+            .then(|| generator.generate_column(column))
+            .into_iter()
+            .flatten();
+        let mut layers = saved.map(|layer| {
+            let generated = terrain.next();
+            layer.unwrap_or_else(|| {
+                Ok(generated.expect("generated layer").into())
+            })
+        });
+        // Only mixed seams can start a repair. Finish every cascade before overlay scans.
+        let mut repair = SeamRepair {
+            layers: &mut layers,
+            blocks: &registry.blocks,
+        };
+        for (i, [lower, upper]) in generated.array_windows().enumerate() {
+            if lower != upper {
+                repair.repair(i + 1);
+            }
+        }
+        let mut changed = Vec::new();
+        let potentials =
+            simulation.materialize(&mut layers, column, time, &mut changed);
+        LoadedColumn::builder()
+            .layers(layers)
+            .changed(changed)
+            .climate((column, &generator.column_climate(column)).into())
+            .potentials(potentials)
+            .build()
+    }
+}
+
+/// Share bounded jobs and their publication state across all clients.
+#[derive(Resource, Default)]
+pub(crate) struct ColumnLoader {
+    tasks: HashMap<IVec2, Task<LoadedColumn>>,
+    // Every resident column has a grid, even if all of its layers are damaged.
+    climates: HashMap<IVec2, ColumnClimate>,
+    failed: HashSet<ChunkPos>,
+}
+
+impl ColumnLoader {
+    /// A column takes less than a millisecond, and new jobs start only once per tick.
+    const JOBS_PER_THREAD: usize = 16;
+
+    /// Forget the jobs, grids and failures of columns that nobody watches.
+    pub(crate) fn retain(&mut self, clients: &Query<'_, '_, &Interest>) {
+        // The outer ring only holds what was sent before, never a new job.
+        self.tasks.retain(|&column, _| {
+            clients.iter().any(|interest| interest.wants(column))
+        });
+        let watched = |column| clients.iter().any(|i| i.covers(column));
+        self.climates.retain(|&column, _| watched(column));
+        self.failed.retain(|pos| watched(pos.0.xz()));
+    }
+
+    /// Find the grid of a resident column, which every published column has.
+    pub(crate) fn climate(&self, column: IVec2) -> Option<&ColumnClimate> {
+        self.climates.get(&column)
+    }
+
+    /// Publish finished columns and report damaged layers.
+    pub(crate) fn poll(
+        mut jobs: ResMut<'_, Self>,
+        mut terrain: TerrainWriter<'_, '_>,
+        mut environment: ResMut<'_, Environment>,
+        clock: Res<'_, WorldClock>,
+    ) {
+        let Self {
+            tasks,
+            climates,
+            failed,
+        } = &mut *jobs;
+        tasks.retain(|&column, task| {
+            let Some(LoadedColumn {
+                layers,
+                mut changed,
+                climate,
+                potentials,
+            }) = check_ready(task)
+            else {
+                return true;
+            };
+            climates.insert(column, climate);
+            // Crossing an hour only invalidates overlays, never terrain or climate.
+            if let Some(potentials) = potentials {
+                environment.publish(column, potentials);
+            }
+            // Sample at publication because the worker may have crossed an hour.
+            let catch_up = ChunkCatchUp {
+                environment: &environment,
+                content: &terrain.registry.0,
+                blocks: terrain.fires.blocks,
+            };
+            for (pos, layer) in ChunkPos::column_layers(column).zip(layers) {
+                match layer {
+                    // Pinned and disk snapshots share a single publication path.
+                    Ok(mut chunk) => {
+                        // Remember even torches that expire before the first snapshot.
+                        changed.extend(
+                            chunk.fires.keys().map(|&index| pos.block(index)),
+                        );
+                        catch_up.apply(pos, &mut chunk, clock.time());
+                        for item in &chunk.items {
+                            ItemBody::restore(&mut terrain.commands, item);
+                        }
+                        terrain.chunks.0.insert(pos, chunk);
+                    },
+                    Err(err) => {
+                        tracing::error!("cannot load chunk {pos:?}: {err}");
+                        failed.insert(pos);
+                    },
+                }
+            }
+            // Use the final block, since an earlier settlement may have removed it.
+            for pos in changed {
+                if let Some(block) = terrain.block(pos) {
+                    // New layers have no previous index entries.
+                    terrain.after_write(pos, BlockId::AIR, block);
+                }
+            }
+            false
+        });
+    }
+}
+
+/// Freeze the authoritative state before any background I/O can race a save.
+#[derive(SystemParam)]
+pub(crate) struct ColumnRequests<'w> {
+    loader: ResMut<'w, ColumnLoader>,
+    queue: Res<'w, SaveQueue>,
+    environment: Res<'w, Environment>,
+    clock: Res<'w, WorldClock>,
+    // Only column jobs need access to the backing files and generator.
+    save: Res<'w, WorldSave>,
+    registry: Res<'w, Registry>,
+}
+
+impl ColumnRequests<'_> {
+    /// Stop scanning subscriber queues as soon as all worker slots are taken.
+    pub(crate) fn full(&self) -> bool {
+        self.loader.tasks.len()
+            >= AsyncComputeTaskPool::get().thread_num()
+                * ColumnLoader::JOBS_PER_THREAD
+    }
+
+    /// Report a damaged layer, which stays a gap until its column reloads.
+    pub(crate) fn is_failed(&self, pos: ChunkPos) -> bool {
+        self.loader.failed.contains(&pos)
+    }
+
+    /// Start loading a column, unless it is resident or on its way already.
+    pub(crate) fn request(&mut self, column: IVec2) -> bool {
+        let loader = &mut *self.loader;
+        if loader.climates.contains_key(&column) {
+            return false;
+        }
+        let Entry::Vacant(entry) = loader.tasks.entry(column) else {
+            return false;
+        };
+        let mut positions = ChunkPos::column_layers(column);
+        let job = ColumnJob::builder()
+            .column(column)
+            .pinned(std::array::from_fn(|_| {
+                let pos = positions.next().expect("one position per layer");
+                self.queue.pinned(pos)
+            }))
+            .registry(Arc::clone(&self.registry.0))
+            .save(self.save.reader())
+            .simulation(Arc::clone(&self.environment.simulation))
+            .time(self.clock.time())
+            .build();
+        entry.insert(
+            AsyncComputeTaskPool::get().spawn(async move { job.run() }),
+        );
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::{ecs::system::RunSystemOnce, tasks::block_on};
+    use voxelith_core::CellState;
+
+    use super::*;
+    use crate::{ChunkMap, tests::Harness};
+
+    impl Harness {
+        /// Load a column and join its job instead of publishing it.
+        fn load(&mut self, column: IVec2) -> LoadedColumn {
+            let world = self.app.world_mut();
+            world
+                .run_system_once(move |mut requests: ColumnRequests<'_>| {
+                    assert!(requests.request(column));
+                })
+                .unwrap();
+            let mut loader = world.resource_mut::<ColumnLoader>();
+            block_on(loader.tasks.remove(&column).unwrap())
+        }
+    }
+
+    /// A valid lower half may be visible or under snow, but never another species.
+    #[test]
+    fn plant_seam_respects_buried_partners_and_rejects_mismatches() {
+        let blocks =
+            Content::load(std::path::Path::new(BlockRegistry::BUNDLED_CONTENT))
+                .unwrap()
+                .blocks;
+        let lower = blocks.id("base:grass-double-lower").unwrap();
+        let upper = blocks.id("base:grass-double-upper").unwrap();
+        let other = blocks.id("base:fern-large-upper").unwrap();
+        let snow = blocks.id("base:snow-layer-2").unwrap();
+        let mut below = Chunk::uniform(BlockId::AIR);
+        let mut above = Chunk::uniform(BlockId::AIR);
+        let hidden = CellState {
+            block: snow,
+            inner: Some(lower),
+        };
+        for (x, base) in [(0, lower.into()), (1, hidden)] {
+            below.set_environment(LocalIndex::new(x, 31, 0), base);
+            above.set_environment(LocalIndex::new(x, 0, 0), upper);
+        }
+        // Keep both layers in a single view, as on the loader worker.
+        let mut layers = [Ok(below.clone()), Ok(above.clone())];
+        SeamRepair {
+            layers: &mut layers,
+            blocks: &blocks,
+        }
+        .repair(1);
+        for (layer, original) in layers.iter().zip([&below, &above]) {
+            let chunk = layer.as_ref().unwrap();
+            assert!(!chunk.dirty);
+            assert!(Arc::ptr_eq(&chunk.cells.storage, &original.cells.storage));
+            assert!(Arc::ptr_eq(&chunk.cells.inner, &original.cells.inner));
+        }
+        // A different upper is not a substitute. Remove both halves but keep snow.
+        above.set_environment(LocalIndex(1), other);
+        layers[1] = Ok(above);
+        SeamRepair {
+            layers: &mut layers,
+            blocks: &blocks,
+        }
+        .repair(1);
+        let [low, high] = layers.each_ref().map(|l| l.as_ref().unwrap());
+        assert!(low.dirty && high.dirty);
+        assert_eq!(low.cell(LocalIndex::new(1, 31, 0)), snow.into());
+        assert_eq!(high.get(LocalIndex(1)), BlockId::AIR);
+        assert_eq!(high.get(LocalIndex(0)), upper);
+    }
+
+    /// A missing floor releases both a stack and a buried plant, but not its snow.
+    #[test]
+    fn mixed_seam_settles_stacks_and_buried_plants() {
+        let registry =
+            Content::load(std::path::Path::new(BlockRegistry::BUNDLED_CONTENT))
+                .unwrap()
+                .blocks;
+        let cactus = registry.id("base:cactus").unwrap();
+        let snow = registry.id("base:snow-layer-2").unwrap();
+        let grass = registry.id("base:grass-double-lower").unwrap();
+        let tip = registry.def(grass).unwrap().upper.unwrap();
+        let mut top = Chunk::uniform(BlockId::AIR);
+        for y in 0..3 {
+            top.set_environment(LocalIndex::new(0, y, 0), cactus);
+        }
+        top.set_environment(
+            LocalIndex::new(1, 0, 0),
+            CellState {
+                block: snow,
+                inner: Some(grass),
+            },
+        );
+        top.set_environment(LocalIndex::new(1, 1, 0), tip);
+        let mut layers = [Ok(Chunk::uniform(BlockId::AIR)), Ok(top)];
+        SeamRepair {
+            layers: &mut layers,
+            blocks: &registry,
+        }
+        .repair(1);
+        let [below, layer] = layers.each_ref().map(|l| l.as_ref().unwrap());
+        for y in 0..3 {
+            assert_eq!(layer.get(LocalIndex::new(0, y, 0)), BlockId::AIR);
+        }
+        assert_eq!(layer.cell(LocalIndex::new(1, 0, 0)), snow.into());
+        assert_eq!(layer.get(LocalIndex::new(1, 1, 0)), BlockId::AIR);
+        assert!(layer.dirty);
+        assert!(!below.dirty);
+    }
+
+    /// Follow a chain past its initial layer, but only through known terrain.
+    #[test]
+    fn mixed_seam_cascade_stops_at_a_damaged_layer() {
+        let blocks =
+            Content::load(std::path::Path::new(BlockRegistry::BUNDLED_CONTENT))
+                .unwrap()
+                .blocks;
+        let cactus = blocks.id("base:cactus").unwrap();
+        let fern = blocks.id("base:fern").unwrap();
+        let mut stack = Chunk::uniform(BlockId::AIR);
+        for y in 0..CHUNK_SIZE as u8 {
+            stack.set_environment(LocalIndex::new(0, y, 0), cactus);
+        }
+        let mut first = stack.clone();
+        first.set_environment(LocalIndex::new(1, 0, 0), fern);
+        let mut layers = [
+            Ok(Chunk::uniform(BlockId::AIR)),
+            Ok(first),
+            Ok(stack.clone()),
+            Err(ServerError::World("damaged".into())),
+            Ok(stack),
+        ];
+        // Only the bottom seam starts a check. The second stack must fall with it.
+        SeamRepair {
+            layers: &mut layers,
+            blocks: &blocks,
+        }
+        .repair(1);
+        let [_, first, second, _, above] = &layers;
+        assert!(!above.as_ref().unwrap().dirty);
+        for layer in [first, second] {
+            let chunk = layer.as_ref().unwrap();
+            assert!(chunk.dirty);
+            assert!(
+                chunk
+                    .cells
+                    .storage
+                    .to_cells()
+                    .iter()
+                    .all(|&id| id == BlockId::AIR)
+            );
+        }
+    }
+
+    /// Pin one old layer between two newly generated layers of empty sky.
+    #[test]
+    fn mixed_column_repairs_only_cross_seam_dependencies() {
+        let mut h = Harness::new("plant-seams");
+        let world = h.app.world_mut();
+        let blocks = &world.resource::<Registry>().0.blocks;
+        let lower = blocks.id("base:grass-double-lower").unwrap();
+        let upper = blocks.id("base:grass-double-upper").unwrap();
+        let snow = blocks.id("base:snow-layer-2").unwrap();
+        let single = blocks.id("base:fern").unwrap();
+        let bottom = LocalIndex::new(1, 0, 3);
+        let top = LocalIndex::new(2, 31, 3);
+        let buried = LocalIndex::new(3, 31, 3);
+        let fern = LocalIndex::new(4, 31, 3);
+        let interior = LocalIndex::new(5, 4, 3);
+        let mut old = Chunk::uniform(BlockId::AIR);
+        old.set_edited(bottom, upper);
+        old.set_edited(top, lower);
+        old.set_environment(
+            buried,
+            CellState {
+                block: snow,
+                inner: Some(lower),
+            },
+        );
+        old.set_edited(fern, single);
+        // An interior half is outside the mixed seam, even if it too lacks a partner.
+        old.set_edited(interior, lower);
+        let time = world.resource::<WorldClock>().time();
+        world.resource_mut::<SaveQueue>().enqueue(
+            ChunkPos(IVec3::Y * 9),
+            &mut old,
+            time,
+        );
+        let layers = h.load(IVec2::ZERO).layers.map(Result::unwrap);
+        let repaired = &layers[9];
+        assert_eq!(repaired.cell(bottom), BlockId::AIR.into());
+        assert_eq!(repaired.cell(top), BlockId::AIR.into());
+        assert_eq!(repaired.cell(buried), snow.into());
+        assert_eq!(repaired.cell(fern), single.into());
+        assert_eq!(repaired.cell(interior), lower.into());
+        // Repair must mark its own edit even when the source is a clean pin.
+        assert!(repaired.dirty);
+        assert!(!layers[8].dirty && !layers[10].dirty);
+        assert_eq!(old.cell(buried).inner, Some(lower));
+    }
+
+    /// With just one slot freed per tick, both disjoint head columns must start first.
+    #[test]
+    fn two_clients_both_make_progress() {
+        use crate::session::Session;
+        use voxelith_protocol::PlayerPose;
+
+        let mut h = Harness::new("fair");
+        let world = h.app.world_mut();
+        let centers = [IVec2::ZERO, IVec2::new(16, 0)];
+        for column in centers {
+            let player = world
+                .spawn(PlayerPose {
+                    position: (column * CHUNK_SIZE).as_dvec2().extend(0.).xzy(),
+                    yaw: 0.,
+                    pitch: 0.,
+                })
+                .id();
+            world.spawn((
+                Session {
+                    player,
+                    last_move: None,
+                    // No validated samples yet.
+                    horizontal_motion: None,
+                },
+                Interest::builder().radius(3).build(),
+            ));
+        }
+        // Reserve the rest of the pool independently of the host CPU count.
+        let pool = AsyncComputeTaskPool::get();
+        for i in 1..pool.thread_num() * ColumnLoader::JOBS_PER_THREAD {
+            world.resource_mut::<ColumnLoader>().tasks.insert(
+                IVec2::new(-100, i as i32),
+                pool.spawn(std::future::pending()),
+            );
+        }
+        let plan = world.register_system(Interest::plan);
+        world.run_system(plan).unwrap();
+        let mut loader = world.resource_mut::<ColumnLoader>();
+        drop(loader.tasks.remove(&IVec2::new(-100, 1)).unwrap());
+        world.run_system(plan).unwrap();
+        let tasks = &world.resource::<ColumnLoader>().tasks;
+        assert!(centers.iter().all(|column| tasks.contains_key(column)));
+    }
+
+    /// Publish terrain and climate even when a load was sampled before this hour.
+    #[test]
+    fn previous_hour_load_is_published_without_retry() {
+        let mut h = Harness::new("late-column");
+        let world = h.app.world_mut();
+        let column = IVec2::ZERO;
+        // Queue at the current hour and cross the boundary before polling.
+        world
+            .run_system_once(move |mut requests: ColumnRequests<'_>| {
+                assert!(requests.request(column));
+                // The running job keeps the slot of its column.
+                assert!(!requests.request(column));
+            })
+            .unwrap();
+        let clock = world.resource::<WorldClock>();
+        let time = GameTime {
+            total_hours: clock.time().total_hours + 1.,
+        };
+        world.insert_resource(
+            WorldClock::builder()
+                .calendar(clock.calendar())
+                .time(time)
+                .build(),
+        );
+        // Poll only the original job. No interest system can submit a replacement.
+        let started = std::time::Instant::now();
+        while world.resource::<ColumnLoader>().tasks.contains_key(&column) {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10));
+            world.run_system_once(ColumnLoader::poll).unwrap();
+            std::thread::yield_now();
+        }
+        assert!(world.resource::<ChunkMap>().column(column).is_some());
+        assert!(world.resource::<ColumnLoader>().climate(column).is_some());
+    }
+
+    /// An unsaved edit beats its file, and a damaged file spoils only its own layer.
+    #[test]
+    fn column_job_prefers_pins_over_files() {
+        let mut h = Harness::new("column");
+        let [damaged, pinned, disk] = [0, 1, 2].map(|y| ChunkPos(IVec3::Y * y));
+        // Give the pinned layer a readable file so an unwanted fallback is visible.
+        let saved = Chunk::uniform(BlockId(1));
+        for pos in [damaged, pinned, disk] {
+            h.write_chunk(pos, &saved);
+        }
+        std::fs::write(h.dir.join("chunks/0_0_0.bin"), b"damaged").unwrap();
+        let mut edit = Chunk::uniform(BlockId::AIR);
+        edit.set_edited(pinned.origin().local(), BlockId(2));
+        let world = h.app.world_mut();
+        let time = world.resource::<WorldClock>().time();
+        world
+            .resource_mut::<SaveQueue>()
+            .enqueue(pinned, &mut edit, time);
+        let column = h.load(IVec2::ZERO);
+        let [damaged, pinned, disk, ..] = &column.layers;
+        assert!(damaged.is_err());
+        assert_eq!(pinned.as_ref().unwrap().cells, edit.cells);
+        assert_eq!(disk.as_ref().unwrap().cells, saved.cells);
+        // Unknown terrain has no surface for snow or ice.
+        assert!(column.potentials.is_none());
+    }
+}

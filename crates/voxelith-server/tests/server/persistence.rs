@@ -35,32 +35,6 @@ impl Harness {
         );
     }
 
-    /// Disconnect the last player, discard memory and join the same world.
-    pub(super) fn restart(mut self) -> Self {
-        let edited = !self.received::<BlockChanged>(0).is_empty();
-        self.clients.clear();
-        // The manual harness has no ServerHandle to join the departure batch.
-        let player = self.save.0.world_dir.join("players/Player0.json");
-        let chunk = self.save.chunk_path(Self::target(self.spawn).chunk());
-        let journal = self.save.0.world_dir.join("journal.bin");
-        self.pump_until(
-            |_| {
-                player.is_file()
-                    && (!edited || chunk.is_file())
-                    && !journal.exists()
-            },
-            300,
-        );
-        drop(self.server);
-        // The writer can outlive the server for a moment and still own the lock.
-        self.save.wait_for_writer();
-        let mut h = Self::open(self.save, 1);
-        h.hello(0, PROTOCOL_VERSION);
-        let expected = Self::chunks_for(h.save.0.view_radius);
-        h.pump_until(|h| h.received::<ChunkData>(0).len() == expected, 300);
-        h
-    }
-
     /// Drive a real client while the server ticks independently of this test.
     pub(super) fn threaded_edit(
         save: &TestWorld,
@@ -68,32 +42,28 @@ impl Harness {
         let (server, client) = LocalTransport::pair();
         // Seed the threaded player through the same v6 file used at admission.
         let content = Content::load(&save.0.content_root).expect("base pack");
-        let registry = &content.blocks;
-        let (disk, time) = WorldSave::open_or_create(&save.0, registry)
-            .expect("threaded world");
+        let spawn = save.files().expect("threaded world").spawn();
         let mut inventory = Inventory::default();
         // Use stack defaults so non-food fixtures carry no spoilage.
         inventory.hotbar[0] =
             Some(ItemStack::builder().item(ItemId(1)).count(1).build());
         let player = PlayerSave::builder()
             .pose(PlayerPose {
-                position: disk.spawn(),
+                position: spawn,
                 yaw: 0.,
                 pitch: 0.,
             })
-            // Save the seed inventory at the actual world hour.
-            .last_spoil_hour(time.whole_hours())
+            // The stack is as old as the new world.
+            .last_spoil_hour(CalendarConfig::default().new_world().whole_hours())
             .game_mode(Some(GameMode::Creative))
             .inventory((&inventory, &content).into())
             .build();
-        let player_path = save.0.world_dir.join("players/Ada.json");
+        let player_path = save.player_path("Ada");
         fs::write(
             &player_path,
             serde_json::to_vec(&player).expect("encode player"),
         )
         .expect("seed player");
-        // The server takes over the world lock.
-        drop(disk);
         let handle =
             ServerHandle::spawn(save.0.clone(), server).expect("spawn");
         let mut client = Self::client(client);
@@ -130,7 +100,8 @@ impl Harness {
                     // The threaded app owns its map, so choose a valid edit from its snapshot.
                     let current = chunk.cells.get(pos.local());
                     if current == BlockId::AIR
-                        || registry
+                        || content
+                            .blocks
                             .def(current)
                             .expect("registered block")
                             .fluid
@@ -161,9 +132,9 @@ impl Harness {
     }
 }
 
-/// A cleanly unloaded edit must replace generated air in the next snapshot.
+/// A restart brings back the edited layer from the only file, and generates the others.
 #[test]
-fn edit_persists_across_restart() {
+fn restart_restores_only_the_edit() {
     let mut h = Harness::playing(1);
     h.edit_spawn();
     let h = h.restart();
@@ -174,26 +145,12 @@ fn edit_persists_across_restart() {
         .find(|c| c.pos == pos.chunk())
         .expect("spawn");
     assert_eq!(data.cells.get(pos.local()), BlockId(1));
-    assert!(!h.server.world().resource::<ChunkMap>().0[&pos.chunk()].dirty);
-}
-
-/// Neither generation nor loading may leave extra chunk files behind.
-#[test]
-fn unedited_chunks_not_written() {
-    let mut h = Harness::playing(1);
-    h.edit_spawn();
-    let h = h.restart();
+    assert!(!h.layer(pos).dirty);
     let files: Vec<_> = fs::read_dir(h.save.0.world_dir.join("chunks"))
         .expect("chunks")
-        .map(|entry| entry.expect("file").file_name())
+        .map(|entry| entry.expect("file").path())
         .collect();
-    assert_eq!(
-        files,
-        [h.save
-            .chunk_path(Harness::target(h.spawn).chunk())
-            .file_name()
-            .unwrap()]
-    );
+    assert_eq!(files, [h.save.chunk_path(pos.chunk())]);
 }
 
 /// Disconnect must persist the whole pose and update the next welcome.
@@ -245,18 +202,13 @@ fn new_world_metadata_records_current_format() {
 #[test]
 fn player_save_round_trips_offhand() {
     let mut h = Harness::playing(1);
-    let mut drill = ItemStack::fresh(
-        h.content.items.id("base:bow-drill").unwrap(),
-        1,
-        &h.content,
-    )
-    .unwrap();
+    let mut drill = h.stack("base:bow-drill", 1);
     drill.durability = Some(4);
     h.player(0).inventory.offhand = Some(drill);
     let h = h.restart();
     assert_eq!(h.save.metadata()["format_version"], Chunk::SAVE_FORMAT);
     let json: serde_json::Value = serde_json::from_slice(
-        &fs::read(h.save.0.world_dir.join("players/Player0.json")).unwrap(),
+        &fs::read(h.save.player_path("Player0")).unwrap(),
     )
     .unwrap();
     assert_eq!(json["inventory"]["offhand"]["item"], "base:bow-drill");
@@ -276,12 +228,12 @@ fn incompatible_world_files_remain_untouched() {
     // A complete header alone cannot guarantee that all chunk tables are present.
     let chunk = h.save.chunk_path(ChunkPos(IVec3::ZERO));
     fs::write(&chunk, b"untouched chunk").unwrap();
-    for version in [11, 12, Chunk::SAVE_FORMAT + 1] {
+    for version in [Chunk::SAVE_FORMAT - 1, Chunk::SAVE_FORMAT + 1] {
         meta["format_version"] = version.into();
         h.save.write_metadata(&meta);
         let expected = format!("unsupported format_version {version}");
         assert!(
-            matches!(WorldSave::open_or_create(&h.save.0, &h.content.blocks),
+            matches!(h.save.files(),
                 Err(ServerError::World(msg)) if msg.ends_with(&expected)),
             "expected {expected}"
         );
@@ -296,7 +248,7 @@ fn total_hours_persist_across_restart() {
     let h = Harness::playing(1);
     let time = h.server.world().resource::<WorldClock>().time();
     assert!(
-        time.total_hours > voxelith_climate::GameTime::NEW_WORLD.total_hours
+        time.total_hours > CalendarConfig::default().new_world().total_hours
     );
     let h = h.restart();
     Harness::assert_hours(
@@ -342,18 +294,16 @@ fn saved_calendar_controls_clock_and_welcome() {
 #[test]
 fn existing_world_keeps_border_and_seed() {
     let mut dir = TestWorld::new();
-    // Open without creation defaults to exercise the saved identity.
-    let mut initial = dir.0.clone();
-    initial.creation = Some(
+    dir.0.creation = Some(
         WorldRules::builder()
             .name("original".into())
             .border(90)
             .seed(-42)
             .build(),
     );
+    dir.files().expect("create");
+    // Open without creation defaults to exercise the saved identity.
     dir.0.creation = None;
-    let registry = Content::load(&initial.content_root).unwrap().blocks;
-    WorldSave::open_or_create(&initial, &registry).expect("create");
     let h = Harness::open(dir, 1);
     let world = h.server.world();
     let rules = world.resource::<WorldRules>();
@@ -371,8 +321,7 @@ fn existing_world_keeps_border_and_seed() {
 #[test]
 fn missing_world_header_is_open_only() {
     let mut save = TestWorld::new();
-    let registry = Content::load(&save.0.content_root).unwrap().blocks;
-    WorldSave::open_or_create(&save.0, &registry).unwrap();
+    save.files().unwrap();
     let dir = &save.0.world_dir;
     fs::remove_file(dir.join("world.json")).unwrap();
     fs::remove_dir(dir.join("players")).unwrap();
@@ -404,30 +353,13 @@ fn bad_world_json_errors() {
 #[test]
 fn format_version_mismatch_errors() {
     let dir = TestWorld::new();
-    let registry = Content::load(&dir.0.content_root).unwrap().blocks;
-    for metadata in [
-        serde_json::json!({"format_version":1,"generator":{"kind":"flat","version":1},"seed":0}),
-        serde_json::json!({"format_version":2,"border":32,"seed":0}),
-        serde_json::json!({"format_version":3,"border":32,"seed":0}),
-        serde_json::json!({"format_version":4,"border":32,"seed":0}),
-        // Pre-harvest saves cannot supply a per-cell year.
-        serde_json::json!({"format_version":5,"border":32,"seed":0}),
-        // Integer-hour saves have no sparse fire state.
-        serde_json::json!({"format_version":6,"border":32,"seed":0}),
-        // Version seven has no catalog fields and must never be migrated.
-        serde_json::json!({"format_version":7,"border":32,"seed":0}),
-        serde_json::json!({"format_version":8,"border":32,"seed":0}),
-        serde_json::json!({"format_version":9,"border":32,"seed":0}),
-        serde_json::json!({"format_version":10,"border":32,"seed":0}),
-        serde_json::json!({"format_version":11,"border":32,"seed":0}),
-        // Flat world headers must fail the version check before decoding rules.
-        serde_json::json!({"format_version":12,"border":32,"seed":0}),
-    ] {
-        dir.write_metadata(&metadata);
-        let version = &metadata["format_version"];
+    for version in 1..Chunk::SAVE_FORMAT {
+        dir.write_metadata(&serde_json::json!({
+            "format_version": version, "border": 32, "seed": 0
+        }));
         let expected = format!("unsupported format_version {version}");
         assert!(
-            matches!(WorldSave::open_or_create(&dir.0, &registry),
+            matches!(dir.files(),
                 Err(ServerError::World(msg)) if msg.ends_with(&expected)),
             "expected {expected}"
         );
@@ -441,14 +373,17 @@ fn unknown_block_code_in_save_errors() {
     let spawn = BlockPos(h.spawn.floor().as_ivec3()).chunk();
     let pos = ChunkPos(spawn.0 + IVec3::X);
     let path = h.save.chunk_path(pos);
-    // Include every empty table so only the block code is invalid.
-    let mut bytes = b"\x00\x06x:gone\x00\x00\x00\x00".to_vec();
-    bytes.extend_from_slice(&0f64.to_le_bytes());
-    bytes.extend_from_slice(&[0, 0, 0, 0]);
+    // Only the name of the block is wrong.
+    let (known, gone) = (b"base:granite", b"base:missing");
+    let granite = Chunk::uniform(h.id("base:granite"));
+    let mut bytes = granite.to_saved_bytes(&h.content);
+    let name = bytes.windows(known.len()).position(|part| part == known);
+    let start = name.expect("saved name");
+    bytes[start..start + known.len()].copy_from_slice(gone);
     fs::write(&path, &bytes).expect("fixture");
     let save = h.server.world().resource::<WorldSave>();
     assert!(
-        matches!(save.load_chunk(pos, &h.content), Err(ServerError::World(msg)) if msg.contains("x:gone"))
+        matches!(save.load_chunk(pos, &h.content), Err(ServerError::World(msg)) if msg.contains("base:missing"))
     );
     h.hello(0, PROTOCOL_VERSION);
     let expected = Harness::chunks_for(h.save.0.view_radius) - 1;
@@ -464,8 +399,8 @@ fn unknown_block_code_in_save_errors() {
     assert_eq!(rejected.len(), 1);
     assert!(h.clients[0].world().get_resource::<LocalClient>().is_none());
     // The forced disconnect saves the player before the test directory can be removed.
-    let player = h.save.0.world_dir.join("players/Player0.json");
-    let journal = h.save.0.world_dir.join("journal.bin");
+    let player = h.save.player_path("Player0");
+    let journal = h.save.journal();
     h.pump_until(|_| player.is_file() && !journal.exists(), 300);
     assert_eq!(fs::read(path).expect("unchanged"), bytes);
 }
@@ -521,12 +456,12 @@ fn shutdown_saves_and_returns() {
     server.request_stop();
     server.join().expect("final save");
     assert!(path.is_file());
-    assert!(dir.0.world_dir.join("players/Ada.json").is_file());
+    assert!(dir.player_path("Ada").is_file());
     // No autosave has run yet, so only the final flush can advance the file.
     let metadata = dir.metadata();
     assert!(
         metadata["total_hours"].as_f64().unwrap()
-            > voxelith_climate::GameTime::NEW_WORLD.total_hours
+            > CalendarConfig::default().new_world().total_hours
     );
 }
 
@@ -542,8 +477,8 @@ fn shutdown_reports_save_failure() {
         matches!(server.join(), Err(ServerError::World(msg)) if msg.contains(&path.display().to_string()))
     );
     // The player file comes later, so the disk still holds two instants.
-    let player = dir.0.world_dir.join("players/Ada.json");
-    let journal = dir.0.world_dir.join("journal.bin");
+    let player = dir.player_path("Ada");
+    let journal = dir.journal();
     assert!(!player.exists() && journal.is_file());
     fs::remove_dir(path.with_added_extension("tmp")).expect("restore writes");
     // Renaming first must not let the journal bring back the old name.
@@ -551,8 +486,7 @@ fn shutdown_reports_save_failure() {
         .rename(&dir.0.world_dir, "renamed")
         .unwrap();
     assert!(path.is_file() && player.is_file() && !journal.exists());
-    let registry = Content::load(&dir.0.content_root).unwrap().blocks;
-    WorldSave::open_or_create(&dir.0, &registry).unwrap();
+    dir.files().unwrap();
     assert_eq!(dir.metadata()["rules"]["name"], "renamed");
 }
 
@@ -560,10 +494,9 @@ fn shutdown_reports_save_failure() {
 #[test]
 fn incompatible_journal_is_not_replayed() {
     let dir = TestWorld::new();
-    let registry = Content::load(&dir.0.content_root).unwrap().blocks;
-    drop(WorldSave::open_or_create(&dir.0, &registry).unwrap());
+    dir.files().unwrap();
     let original = dir.metadata();
-    let journal = dir.0.world_dir.join("journal.bin");
+    let journal = dir.journal();
     for (field, value, error) in [
         ("/format_version", 12, "unsupported format_version 12"),
         ("/rules/border", -1, "negative world border"),
@@ -578,7 +511,7 @@ fn incompatible_journal_is_not_replayed() {
         ];
         let bytes = postcard::to_stdvec(files.as_slice()).unwrap();
         fs::write(&journal, &bytes).unwrap();
-        let result = WorldSave::open_or_create(&dir.0, &registry);
+        let result = dir.files();
         assert!(matches!(result, Err(ServerError::World(msg))
             if msg.ends_with(error)));
         assert!(!dir.0.world_dir.join(files[0].0).exists());
@@ -591,13 +524,12 @@ fn incompatible_journal_is_not_replayed() {
 #[test]
 fn open_replays_a_committed_journal() {
     let dir = TestWorld::new();
-    let registry = Content::load(&dir.0.content_root).unwrap().blocks;
-    drop(WorldSave::open_or_create(&dir.0, &registry).unwrap());
+    dir.files().unwrap();
     let mut metadata = dir.metadata();
     metadata["total_hours"] = 1234.5.into();
     // The running session must adopt the journal's identity before it starts.
     metadata["rules"]["name"] = "recovered".into();
-    let journal = dir.0.world_dir.join("journal.bin");
+    let journal = dir.journal();
     let files = [
         ("chunks/0_0_0.bin", b"chunk".to_vec()),
         ("world.json", serde_json::to_vec(&metadata).unwrap()),
@@ -623,8 +555,7 @@ fn open_replays_a_committed_journal() {
 #[test]
 fn invalid_journal_refuses_to_open() {
     let dir = TestWorld::new();
-    let registry = Content::load(&dir.0.content_root).unwrap().blocks;
-    drop(WorldSave::open_or_create(&dir.0, &registry).unwrap());
+    dir.files().unwrap();
     let before = dir.metadata();
     let absolute = dir.0.world_dir.join("chunks/x").display().to_string();
     let mut journals = vec![b"\xff\xff".to_vec()];
@@ -641,11 +572,11 @@ fn invalid_journal_refuses_to_open() {
         let files = [("world.json", b"{}".to_vec()), (path, b"evil".to_vec())];
         journals.push(postcard::to_stdvec(files.as_slice()).unwrap());
     }
-    let journal = dir.0.world_dir.join("journal.bin");
+    let journal = dir.journal();
     for bytes in journals {
         fs::write(&journal, &bytes).unwrap();
         assert!(matches!(
-            WorldSave::open_or_create(&dir.0, &registry),
+            dir.files(),
             Err(ServerError::World(msg)) if msg.contains("save journal")
         ));
         assert_eq!(fs::read(&journal).unwrap(), bytes);
@@ -679,10 +610,7 @@ fn player_name_sanitized() {
         .vitals;
     h.clients.clear();
     // Wait for the background rename before reading the sanitized path.
-    h.pump_until(
-        |h| h.save.0.world_dir.join("players/evil.json").is_file(),
-        300,
-    );
+    h.pump_until(|h| h.save.player_path("evil").is_file(), 300);
     let dir = &h.save.0.world_dir;
     assert!(!dir.join("evil.json").exists());
     let data = fs::read(dir.join("players/evil.json")).expect("safe name");
@@ -736,9 +664,9 @@ fn autosave_after_sixty_seconds() {
     // Check the saved instant against the snapshot tick, not the later acknowledgement.
     let time = h.server.world().resource::<WorldClock>().time();
     // The chunk is replaced before the player and metadata in the same journal.
-    let journal = h.save.0.world_dir.join("journal.bin");
+    let journal = h.save.journal();
     h.pump_until(|_| path.is_file() && !journal.exists(), 300);
-    assert!(h.save.0.world_dir.join("players/Player0.json").is_file());
+    assert!(h.save.player_path("Player0").is_file());
     let metadata = h.save.metadata();
     Harness::assert_hours(
         metadata["total_hours"].as_f64().unwrap(),
@@ -753,7 +681,7 @@ fn autosave_retries_failed_departure() {
     h.edit_spawn();
     let position = h.spawn + DVec3::X * 0.1;
     h.move_to(position);
-    let player = h.save.0.world_dir.join("players/Player0.json");
+    let player = h.save.player_path("Player0");
     let chunk = h.save.chunk_path(Harness::target(h.spawn).chunk());
     for path in [&player, &chunk] {
         fs::create_dir(path.with_added_extension("tmp")).expect("block writes");
@@ -795,7 +723,7 @@ fn reload_during_pending_save_keeps_edit() {
     let blocked = path.with_added_extension("tmp");
     fs::create_dir(&blocked).expect("hold the edit in memory");
     h.round_trip();
-    let reloaded = &h.server.world().resource::<ChunkMap>().0[&target.chunk()];
+    let reloaded = h.layer(target);
     assert_eq!(reloaded.get(target.local()), BlockId(1));
     assert!(!path.exists());
     fs::remove_dir(blocked).expect("restore writes");
@@ -818,11 +746,7 @@ fn reload_during_pending_save_keeps_edit() {
         .unwrap()
         .expect("saved replacement");
     assert_eq!(saved.get(target.local()), BlockId::AIR);
-    assert_eq!(
-        h.server.world().resource::<ChunkMap>().0[&target.chunk()]
-            .get(target.local()),
-        BlockId::AIR
-    );
+    assert_eq!(h.block(target), BlockId::AIR);
 }
 
 /// A failed eviction must be retried even when no player or live chunk remains.
@@ -835,11 +759,11 @@ fn failed_async_save_is_retried() {
     fs::create_dir(&blocked).expect("force rename failure");
     h.clients.clear();
     // The committed journal proves that the writer reached the blocked chunk.
-    let journal = h.save.0.world_dir.join("journal.bin");
+    let journal = h.save.journal();
     h.pump_until(|_| journal.is_file(), 300);
     // Another batch can start only after the first one has failed.
     h.pump(Harness::ticks(ServerPlugin::AUTOSAVE));
-    assert!(!h.save.0.world_dir.join("players/Player0.json").exists());
+    assert!(!h.save.player_path("Player0").exists());
     assert!(!path.exists());
     assert!(h.server.world().resource::<ChunkMap>().0.is_empty());
     fs::remove_dir(blocked).expect("restore writes");
@@ -873,7 +797,7 @@ fn request_stop_retains_worker_until_final_save() {
     }
     server.join().unwrap();
     assert!(path.is_file());
-    assert!(dir.0.world_dir.join("players/Ada.json").is_file());
+    assert!(dir.player_path("Ada").is_file());
 }
 
 /// An edited layer overrides generation while its clean siblings regenerate.
@@ -921,7 +845,7 @@ fn player_inventory_survives_content_reorder() {
     items[prefix..].reverse();
     let previous = h.content.reordered(&blocks, &items).unwrap();
     let old_id = previous.items.id("base:stone-pickaxe").unwrap();
-    let current_id = h.content.items.id("base:stone-pickaxe").unwrap();
+    let current_id = h.item("base:stone-pickaxe");
     assert_ne!(old_id, current_id);
 
     let mut inventory = Inventory::builder().selected(3).build();
@@ -953,11 +877,7 @@ fn player_inventory_survives_content_reorder() {
     assert_eq!(json["inventory"]["hotbar"][3]["item"], "base:stone-pickaxe");
     // A removed cursor item must not displace or invalidate the held tool.
     json["inventory"]["cursor"]["item"] = "old:removed".into();
-    fs::write(
-        h.save.0.world_dir.join("players/Player0.json"),
-        json.to_string(),
-    )
-    .unwrap();
+    fs::write(h.save.player_path("Player0"), json.to_string()).unwrap();
     h.hello(0, PROTOCOL_VERSION);
     h.pump(3);
     // Reordering changes only the runtime ID, preserving all stack metadata.
@@ -976,7 +896,7 @@ fn inventory_persists_in_player_save() {
     let mut inventory = Inventory::builder().selected(2).build();
     let stack = Some(
         ItemStack::builder()
-            .item(h.content.items.id("base:stone-pickaxe").unwrap())
+            .item(h.item("base:stone-pickaxe"))
             .count(1)
             .durability(Some(27))
             .build(),
@@ -1002,10 +922,8 @@ fn inventory_persists_in_player_save() {
 
     // An explicit survival override must survive a creative world default.
     drop(h.server);
-    let mut meta = h.save.metadata();
-    meta["rules"]["game_mode"] = "creative".into();
-    h.save.write_metadata(&meta);
-    let path = h.save.0.world_dir.join("players/Player0.json");
+    h.save.set_metadata("/rules/game_mode", "creative");
+    let path = h.save.player_path("Player0");
     // Reuse the complete v6 snapshot when changing only the override.
     let mut player = saved;
     player.game_mode = Some(GameMode::Survival);
@@ -1024,7 +942,7 @@ fn inventory_persists_in_player_save() {
     // Wait for the departure batch and check both explicit and inherited modes.
     fs::remove_file(&path).unwrap();
     h.clients.clear();
-    let inherited = h.save.0.world_dir.join("players/Player1.json");
+    let inherited = h.save.player_path("Player1");
     h.pump_until(|_| path.exists() && inherited.exists(), 300);
     let disk = h.server.world().resource::<WorldSave>();
     // The survival override drains satiety while the creative default does not.
@@ -1039,177 +957,10 @@ fn inventory_persists_in_player_save() {
     assert_eq!(h.save.metadata()["rules"]["game_mode"], "creative");
 }
 
-impl Harness {
-    /// Publish a saved green bush in July of year two with all clients in reach.
-    fn berry_patch(count: usize) -> (Self, BlockPos) {
-        let world = TestWorld::new();
-        let content = Content::load(&world.0.content_root).expect("base pack");
-        let (save, _) = WorldSave::open_or_create(&world.0, &content.blocks)
-            .expect("summer world");
-        let mut meta = world.metadata();
-        // A non-default calendar catches hard-coded nine-day months.
-        *meta.pointer_mut("/rules/calendar").expect("world calendar") =
-            serde_json::json!({"minutes_per_day": 1., "days_per_month": 4});
-        *meta.get_mut("total_hours").expect("world time") =
-            (18 * 4 * 24).into();
-        world.write_metadata(&meta);
-        let pos = Self::target(save.spawn());
-        let mut chunk = voxelith_core::Chunk::uniform(BlockId::AIR);
-        chunk.set_environment(
-            pos.local(),
-            content
-                .blocks
-                .id("base:berry-bush-blueberry")
-                .expect("green bush"),
-        );
-        save.save_chunk(pos.chunk(), &chunk, &content)
-            .expect("save green bush");
-        drop(save);
-        let mut h = Self::open(world, count);
-        for client in 0..count {
-            h.hello(client, PROTOCOL_VERSION);
-        }
-        h.pump_until(
-            |h| {
-                (0..count).all(|client| {
-                    h.received::<ChunkData>(client).len() == Self::chunks_for(1)
-                })
-            },
-            300,
-        );
-        let chunk = h
-            .server
-            .world()
-            .resource::<ChunkMap>()
-            .0
-            .get(&pos.chunk())
-            .expect("published bush layer");
-        assert_eq!(
-            chunk.get(pos.local()),
-            h.content
-                .blocks
-                .id("base:berry-bush-blueberry-ripe")
-                .expect("ripe bush")
-        );
-        assert!(!chunk.dirty);
-        (h, pos)
-    }
-}
-
-/// The first interaction row broadcasts one edit and pays only for a reachable ripe target.
-#[test]
-fn interact_harvests_ripe_bush() {
-    let (mut h, pos) = Harness::berry_patch(1);
-    let far = BlockPos(pos.0 + IVec3::X * 12);
-    h.stamp(
-        far,
-        h.content
-            .blocks
-            .id("base:berry-bush-blueberry-ripe")
-            .unwrap(),
-    );
-    h.interact(0, far, Hotbar(0));
-    h.interact(0, pos, Hotbar(0));
-    h.pump(2);
-    let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
-    let block = h.content.blocks.id("base:berry-bush-blueberry").unwrap();
-    assert_eq!(chunk.get(pos.local()), block);
-    assert_eq!(chunk.harvested.get(&pos.local()), Some(&2));
-    assert!(chunk.dirty);
-    assert_eq!(
-        h.received::<BlockChanged>(0),
-        [BlockChanged {
-            pos,
-            cell: block.into()
-        }]
-    );
-    assert_eq!(h.drops().len(), 1);
-    let stack = h.drops()[0].stack;
-    assert_eq!(stack.item, h.content.items.id("base:blueberry").unwrap());
-    assert!((2..=4).contains(&stack.count));
-    assert_eq!(stack.spoil, Some(0));
-}
-
-/// A removed bush must not leave a harvest restriction on its former cell.
-#[test]
-fn mining_a_picked_bush_clears_its_year() {
-    let (mut h, pos) = Harness::berry_patch(1);
-    h.interact(0, pos, Hotbar(0));
-    h.pump(2);
-    let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
-    assert!(chunk.harvested.contains_key(&pos.local()));
-    // Instant mining isolates the edit from automatic berry pickup changing the held item.
-    h.player(0).mode = GameMode::Creative;
-    h.send(0, MiningTarget(Some(pos)));
-    h.pump(2);
-    let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
-    assert_eq!(chunk.get(pos.local()), BlockId::AIR);
-    assert!(!chunk.harvested.contains_key(&pos.local()));
-}
-
-/// Both clients flush before the next server tick, so only the first can win.
-#[test]
-fn two_players_harvest_same_bush_once() {
-    let (mut h, pos) = Harness::berry_patch(2);
-    h.interact(0, pos, Hotbar(0));
-    h.interact(1, pos, Hotbar(0));
-    h.pump(2);
-    assert_eq!(h.drops().len(), 1);
-    for client in 0..2 {
-        assert_eq!(h.received::<BlockChanged>(client).len(), 1);
-    }
-}
-
-/// Reloading from disk during the same season must not regenerate the berries.
-#[test]
-fn harvested_map_persists() {
-    let (mut h, pos) = Harness::berry_patch(1);
-    h.interact(0, pos, Hotbar(0));
-    h.pump(2);
-    let h = h.restart();
-    let chunk = &h.server.world().resource::<ChunkMap>().0[&pos.chunk()];
-    assert_eq!(chunk.harvested.get(&pos.local()), Some(&2));
-    assert_eq!(
-        chunk.get(pos.local()),
-        h.content.blocks.id("base:berry-bush-blueberry").unwrap()
-    );
-    assert!(!chunk.dirty);
-}
-
-/// Hourly jobs publish a batch for a new bush while leaving a picked one green.
-#[test]
-fn hourly_bush_refresh_respects_harvest() {
-    let (mut h, pos) = Harness::berry_patch(1);
-    h.interact(0, pos, Hotbar(0));
-    h.pump(2);
-    let other = BlockPos(pos.0 + IVec3::X);
-    let green = h.content.blocks.id("base:berry-bush-blueberry").unwrap();
-    let ripe = h
-        .content
-        .blocks
-        .id("base:berry-bush-blueberry-ripe")
-        .unwrap();
-    h.stamp(other, green);
-    h.pump_until(
-        |h| {
-            h.received::<BlockBatch>(0).iter().any(|batch| {
-                batch.chunk == other.chunk()
-                    // A ripe bush has no buried plant in its cell.
-                    && batch.changes.contains(&(other.local(), ripe.into()))
-            })
-        },
-        200,
-    );
-    let chunks = &h.server.world().resource::<ChunkMap>().0;
-    assert_eq!(chunks[&pos.chunk()].get(pos.local()), green);
-    assert_eq!(chunks[&other.chunk()].get(other.local()), ripe);
-}
-
 /// Both slider endpoints are valid, but invalid creation inputs must leave no files.
 #[test]
 fn creation_validates_calendar_and_border_before_writing() {
     let mut save = TestWorld::new();
-    let registry = Content::load(&save.0.content_root).unwrap().blocks;
     for (minutes_per_day, days_per_month, border, valid) in [
         (10., 3, 0, true),
         (120., 30, 1, true),
@@ -1228,7 +979,7 @@ fn creation_validates_calendar_and_border_before_writing() {
         creation.border = border;
         assert_eq!(creation.validate().is_ok(), valid);
         if !valid {
-            assert!(WorldSave::open_or_create(&save.0, &registry).is_err());
+            assert!(save.files().is_err());
             assert_eq!(fs::read_dir(&save.0.world_dir).unwrap().count(), 0);
         }
     }
@@ -1277,8 +1028,7 @@ fn create_world_writes_name_and_options() {
 #[test]
 fn existing_world_ignores_creation() {
     let mut save = TestWorld::new();
-    let registry = Content::load(&save.0.content_root).unwrap().blocks;
-    WorldSave::open_or_create(&save.0, &registry).unwrap();
+    save.files().unwrap();
     let original = save.metadata();
     save.0.creation = Some(
         WorldRules::builder()
@@ -1309,8 +1059,7 @@ fn existing_world_ignores_creation() {
 #[test]
 fn last_played_updates_on_save() {
     let save = TestWorld::new();
-    let registry = Content::load(&save.0.content_root).unwrap().blocks;
-    WorldSave::open_or_create(&save.0, &registry).unwrap();
+    save.files().unwrap();
     let mut meta = save.metadata();
     meta["last_played"] = 1.into();
     // The final write must retain the loaded rules, even with different creation defaults.

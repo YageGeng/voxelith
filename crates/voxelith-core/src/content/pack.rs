@@ -1,23 +1,38 @@
+//! Find the files of content packs and name the place of every error in them.
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, de::DeserializeOwned};
 
-use super::ContentError;
+use super::{BlockRegistry, ContentError, ItemId, ItemRegistry};
+use crate::BlockId;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Pack {
+struct PackInfo {
     id: String,
 }
 
-/// Retain pack identity across colormap discovery and block resolution.
+/// The directory of one pack and the namespace of everything in it.
 pub(super) struct PackLoader {
     pub(super) root: PathBuf,
     pub(super) id: String,
 }
 
 impl PackLoader {
+    /// The directories that give a pack a purpose. Textures only serve the others.
+    const CONTENT: [&str; 8] = [
+        "blocks",
+        "colormaps",
+        "items",
+        "knapping",
+        "lang",
+        "models",
+        "recipes",
+        "worldgen",
+    ];
+
     /// Identify every pack in directory order, shared by definitions and translations.
     pub(super) fn discover(
         content_root: &Path,
@@ -33,95 +48,44 @@ impl PackLoader {
             .into_iter()
             .filter(|path| path.is_dir())
             .map(|root| {
-                let pack: Pack = Self::read_json(&root.join("pack.json"))?;
-                Ok(Self { root, id: pack.id })
+                let mut pack = Self {
+                    root,
+                    id: String::new(),
+                };
+                let file = PackFile {
+                    path: pack.root.join("pack.json"),
+                    pack: &pack,
+                };
+                let info: PackInfo = file.read()?;
+                // A misspelled directory would otherwise vanish without a word.
+                let filled = |name: &&str| pack.root.join(name).is_dir();
+                if !Self::CONTENT.iter().any(filled) {
+                    return Err(file.invalid(".", "the pack has no content"));
+                }
+                pack.id = info.id;
+                Ok(pack)
             })
             .collect()
     }
 
-    /// Complete a name that leaves out the pack it lives in.
-    pub(super) fn qualified(pack: &str, name: &str) -> String {
-        if name.contains(':') {
-            name.to_owned()
-        } else {
-            format!("{pack}:{name}")
-        }
-    }
-
-    /// Apply the same relative path restrictions to item, overlay and base artwork.
-    pub(super) fn texture(&self, name: &str) -> Option<PathBuf> {
-        self.asset("textures", name, "png")
-    }
-
-    /// Find a file by its pack-relative name without leaving its directory.
-    pub(super) fn asset(
-        &self,
-        directory: &str,
-        name: &str,
-        extension: &str,
-    ) -> Option<PathBuf> {
-        let path = self
-            .root
-            .join(directory)
-            .join(format!("{name}.{extension}"));
-        (Path::new(name)
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)))
-            && path.is_file())
-        .then_some(path)
-    }
-
-    /// Allow block-only and colormap-only packs while preserving read errors.
+    /// List the JSON files in one directory, which most packs do without.
     pub(super) fn json_files(
         &self,
         directory: &str,
-        optional: bool,
-    ) -> Result<Vec<PathBuf>, ContentError> {
-        let mut files = match Self::entries(&self.root.join(directory)) {
+    ) -> Result<Vec<PackFile<'_>>, ContentError> {
+        let files = match Self::entries(&self.root.join(directory)) {
             Err(ContentError::Io { source, .. })
-                if source.kind() == std::io::ErrorKind::NotFound
-                    && optional =>
+                if source.kind() == ErrorKind::NotFound =>
             {
                 return Ok(Vec::new());
             },
-            other => other?,
+            files => files?,
         };
-        files.retain(|file| file.extension().is_some_and(|ext| ext == "json"));
-        Ok(files)
-    }
-
-    /// Attach the source file and nested key path to schema errors.
-    pub(super) fn read_json<T: DeserializeOwned>(
-        file: &Path,
-    ) -> Result<T, ContentError> {
-        let bytes = fs::read(file).map_err(|source| ContentError::Io {
-            file: file.to_owned(),
-            source,
-        })?;
-        Self::parse_json(file, &bytes)
-    }
-
-    /// Parse original and expanded sources with identical field and position checks.
-    pub(super) fn parse_json<T: DeserializeOwned>(
-        file: &Path,
-        bytes: &[u8],
-    ) -> Result<T, ContentError> {
-        let mut json = serde_json::Deserializer::from_slice(bytes);
-        let data =
-            serde_path_to_error::deserialize(&mut json).map_err(|error| {
-                ContentError::Json {
-                    file: file.to_owned(),
-                    path: error.path().to_string(),
-                    source: error.into_inner(),
-                }
-            })?;
-        // A streaming deserializer alone would silently accept trailing data.
-        json.end().map_err(|source| ContentError::Json {
-            file: file.to_owned(),
-            path: ".".into(),
-            source,
-        })?;
-        Ok(data)
+        Ok(files
+            .into_iter()
+            .filter(|file| file.extension().is_some_and(|ext| ext == "json"))
+            .map(|path| PackFile { pack: self, path })
+            .collect())
     }
 
     /// Propagate directory iteration failures so incomplete packs cannot load.
@@ -137,5 +101,145 @@ impl PackLoader {
             .collect::<Result<Vec<_>, _>>()?;
         entries.sort_unstable();
         Ok(entries)
+    }
+}
+
+/// One JSON file with the pack that resolves its references.
+#[derive(Clone)]
+pub(super) struct PackFile<'a> {
+    pub(super) pack: &'a PackLoader,
+    /// Errors show this path, which also names the variant of a template.
+    pub(super) path: PathBuf,
+}
+
+impl PackFile<'_> {
+    /// Read the original text, so that a template can be expanded in it.
+    pub(super) fn text(&self) -> Result<String, ContentError> {
+        fs::read_to_string(&self.path).map_err(|source| ContentError::Io {
+            file: self.path.clone(),
+            source,
+        })
+    }
+
+    /// Read a file without variants.
+    pub(super) fn read<T: DeserializeOwned>(&self) -> Result<T, ContentError> {
+        self.parse(&self.text()?)
+    }
+
+    /// Attach the source file and nested key path to schema errors.
+    pub(super) fn parse<T: DeserializeOwned>(
+        &self,
+        text: &str,
+    ) -> Result<T, ContentError> {
+        let error = |path: String, source| ContentError::Json {
+            file: self.path.clone(),
+            path,
+            source,
+        };
+        let mut json = serde_json::Deserializer::from_str(text);
+        let data = serde_path_to_error::deserialize(&mut json)
+            .map_err(|e| error(e.path().to_string(), e.into_inner()))?;
+        // A streaming deserializer alone would silently accept trailing data.
+        json.end().map_err(|source| error(".".into(), source))?;
+        Ok(data)
+    }
+
+    /// Preserve the JSON key when a reference or value fails semantic validation.
+    pub(super) fn invalid(
+        &self,
+        key: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> ContentError {
+        ContentError::Invalid {
+            file: self.path.clone(),
+            path: key.into(),
+            reason: reason.into(),
+        }
+    }
+
+    /// Name a definition of this file in the namespace of its pack.
+    pub(super) fn code(&self, name: &str) -> String {
+        format!("{}:{name}", self.pack.id)
+    }
+
+    /// Complete a reference that leaves out the pack it lives in.
+    pub(super) fn qualified(&self, name: &str) -> String {
+        if name.contains(':') {
+            name.to_owned()
+        } else {
+            self.code(name)
+        }
+    }
+
+    /// Find the item that a key refers to, in this pack or a named one.
+    pub(super) fn item(
+        &self,
+        key: impl Into<String>,
+        name: &str,
+        items: &ItemRegistry,
+    ) -> Result<ItemId, ContentError> {
+        let code = self.qualified(name);
+        items
+            .id(&code)
+            .ok_or_else(|| self.invalid(key, format!("unknown item {code}")))
+    }
+
+    /// Find the block that a key refers to, in this pack or a named one.
+    pub(super) fn block(
+        &self,
+        key: impl Into<String>,
+        name: &str,
+        blocks: &BlockRegistry,
+    ) -> Result<BlockId, ContentError> {
+        let code = self.qualified(name);
+        blocks
+            .id(&code)
+            // Air is what remains without a block, not something to refer to.
+            .filter(|&id| id != BlockId::AIR)
+            .ok_or_else(|| self.invalid(key, format!("unknown block {code}")))
+    }
+
+    /// Find the picture that a key refers to, always in this pack.
+    pub(super) fn texture(
+        &self,
+        key: impl Into<String>,
+        name: &str,
+    ) -> Result<PathBuf, ContentError> {
+        self.asset("textures", name, "png")
+            .ok_or_else(|| self.invalid(key, format!("missing texture {name}")))
+    }
+
+    /// Find the model that a key refers to, always in this pack.
+    pub(super) fn model(
+        &self,
+        key: impl Into<String>,
+        name: &str,
+    ) -> Result<Self, ContentError> {
+        let path = self.asset("models", name, "json").ok_or_else(|| {
+            self.invalid(key, format!("missing model {name}"))
+        })?;
+        Ok(Self {
+            pack: self.pack,
+            path,
+        })
+    }
+
+    /// Find a file by its pack-relative name without leaving its directory.
+    fn asset(
+        &self,
+        directory: &str,
+        name: &str,
+        extension: &str,
+    ) -> Option<PathBuf> {
+        let path = self
+            .pack
+            .root
+            .join(directory)
+            .join(format!("{name}.{extension}"));
+        (Path::new(name)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+            && path.is_file())
+        .then_some(path)
     }
 }
