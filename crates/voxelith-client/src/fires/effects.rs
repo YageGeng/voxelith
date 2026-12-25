@@ -18,6 +18,8 @@ use bevy_hanabi::{
 use image::{Rgba, RgbaImage, imageops};
 use voxelith_core::{BlockRegistry, Particles};
 
+use crate::atlas::TileFilter;
+
 /// The pictures of all particles in one image.
 ///
 /// Effects with equal properties share the image of whichever comes first in the
@@ -35,33 +37,30 @@ impl TryFrom<&BlockRegistry> for ParticleSheet {
 
     /// Cut every picture into its frames and lay all of them out in rows.
     fn try_from(blocks: &BlockRegistry) -> Result<Self, Self::Error> {
-        let mut frames = Vec::new();
+        let mut pictures = Vec::new();
         let mut places = HashMap::new();
+        let mut count = 0_u32;
         for kind in blocks.iter().flat_map(|(_, def)| &def.particles) {
             let path = kind.picture.path();
             if places.contains_key(path) {
                 continue;
             }
-            places.insert(path.to_owned(), frames.len() as i32);
             let picture = image::open(path)
                 .map_err(|error| format!("{}: {error}", path.display()))?
                 .into_rgba8();
-            let side = picture.width();
-            frames.extend((0..picture.height() / side).map(|row| {
-                imageops::crop_imm(&picture, 0, row * side, side, side)
-                    .to_image()
-            }));
+            places.insert(path.to_owned(), count.cast_signed());
+            count += picture.height() / picture.width();
+            pictures.push(picture);
         }
         // Even a pack without fires needs a valid texture size for the upload.
-        let count = (frames.len() as u32).max(1);
+        let count = count.max(1);
         let columns = (count - 1).isqrt() + 1;
         let grid = UVec2::new(columns, count.div_ceil(columns));
-        let side = frames.iter().map(RgbaImage::width).max().unwrap_or(1);
+        // The loader admits only sizes that are multiples of each other.
+        let side = pictures.iter().map(RgbaImage::width).max().unwrap_or(1);
         let mut sheet = RgbaImage::new(grid.x * side, grid.y * side);
-        for (index, frame) in (0..).zip(&frames) {
-            // The loader admits only sizes that are multiples of each other.
-            let nearest = imageops::FilterType::Nearest;
-            let frame = imageops::resize(frame, side, side, nearest);
+        let frames = pictures.iter().flat_map(|picture| picture.frames(side));
+        for (index, frame) in (0..).zip(frames) {
             let corner = UVec2::new(index % columns, index / columns) * side;
             imageops::replace(
                 &mut sheet,
@@ -118,8 +117,9 @@ impl<I> ParticleSheet<I> {
         let light = w.add_property(ParticleSheet::LIGHT, Vec4::ONE.into());
         let [x0, y0, z0, x1, y1, z1] = kind.space.map(|corner| corner / 16.);
         let [low, high] = [Vec3::new(x0, y0, z0), Vec3::new(x1, y1, z1)];
+        let center = (low + high) / 2.;
         let place = SetPositionBoxModifier {
-            center: w.lit((low + high) / 2.).expr(),
+            center: w.lit(center).expr(),
             extent: w.lit(high - low).expr(),
             dimension: ShapeDimension::Volume,
         };
@@ -131,7 +131,7 @@ impl<I> ParticleSheet<I> {
         let [slowest, fastest] = kind.speed.map(|speed| w.lit(speed));
         let speed = slowest.uniform(fastest).expr();
         let speed = SetAttributeModifier::new(Attribute::VELOCITY, speed);
-        let age = between(Attribute::AGE, [0.; 2]);
+        let age = SetAttributeModifier::new(Attribute::AGE, w.lit(0.).expr());
         let life = between(Attribute::LIFETIME, kind.life);
         // The library shows pictures upside down, so turn them by half a circle.
         let angle = [-kind.turn, kind.turn].map(|turn| PI + turn.to_radians());
@@ -144,8 +144,7 @@ impl<I> ParticleSheet<I> {
         };
         let wind = (wave(4.1, 0.) + wave(11.3, 1.) * w.lit(0.6))
             .vec3(w.lit(0.), wave(3.3, 2.) + wave(12.7, 4.) * w.lit(0.6));
-        let middle = (low + high) / 2. * Vec3::new(1., 0., 1.);
-        let pull = (w.attr(Attribute::POSITION) - w.lit(middle))
+        let pull = (w.attr(Attribute::POSITION) - w.lit(center))
             * w.lit(Vec3::new(kind.gather, 0., kind.gather));
         let push = w.lit(kind.accel) + wind * w.lit(kind.sway) - pull;
         let push = AccelModifier::new(push.expr());

@@ -9,7 +9,7 @@ use typed_builder::TypedBuilder;
 
 use super::{
     BlockModel, BlockRegistry, ContentError, ItemModel,
-    blocks::{BlockLinks, FuelHours},
+    blocks::{BlockLinks, Hours},
     model::{ModelFile, Textures},
     pack::{PackFile, PackLoader},
 };
@@ -186,7 +186,7 @@ struct ItemFile {
     max_stack: Option<u16>,
     tool: Option<ToolDef>,
     food: Option<FoodFile>,
-    fuel_hours: Option<FuelHours>,
+    fuel_hours: Option<Hours>,
     cooks_into: Option<String>,
     places: Option<String>,
 }

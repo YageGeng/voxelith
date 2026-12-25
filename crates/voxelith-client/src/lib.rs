@@ -176,14 +176,6 @@ impl Cli {
                     ..default()
                 },
             ))
-            // The frame of a block often lies in one plane with the walls beside it.
-            .insert_gizmo_config(
-                DefaultGizmoConfigGroup,
-                GizmoConfig {
-                    depth_bias: -0.002,
-                    ..default()
-                },
-            )
             .add_plugins((
                 ClientSchedule,
                 // Apply preferences before sky and terrain allocate their shared tables.

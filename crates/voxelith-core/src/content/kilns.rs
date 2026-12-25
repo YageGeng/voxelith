@@ -3,7 +3,7 @@ use serde::Deserialize;
 
 use super::{
     BlockRegistry, ContentError, Ingredient, ItemRegistry,
-    blocks::FuelHours,
+    blocks::Hours,
     pack::{PackFile, PackLoader},
 };
 use crate::{BlockId, ItemDef, ItemId, Kiln, KilnStage};
@@ -14,7 +14,7 @@ use crate::{BlockId, ItemDef, ItemId, Kiln, KilnStage};
 struct KilnFile {
     stages: Vec<StageFile>,
     lit: String,
-    hours: FuelHours,
+    hours: Hours,
 }
 
 /// One material, either a single item or any one of a group.
@@ -81,21 +81,26 @@ impl KilnLoader<'_> {
                 );
             },
         };
-        let all = |fits: &dyn Fn(&ItemDef) -> bool| {
-            let items = self.items.iter();
-            let mut found = items.filter(|&(id, def)| item.matches(id, def));
-            found.all(|(_, def)| fits(def))
-        };
+        let found: Vec<_> = self
+            .items
+            .iter()
+            .filter(|&(id, def)| item.matches(id, def))
+            .map(|(_, def)| def)
+            .collect();
         // Only the last stage remembers its stack. The others give back a new one.
         let plain = matches!(item, Ingredient::Item(_))
-            && all(&|def| def.tool.is_none() && def.food.is_none());
+            && found
+                .iter()
+                .all(|def| def.tool.is_none() && def.food.is_none());
         if !last && !plain {
             return Err(file.invalid(
                 key,
                 "only the last stage may take a tag, a tool or food",
             ));
         }
-        if stage.count == 0 || !all(&|def| stage.count <= def.max_stack) {
+        if stage.count == 0
+            || found.iter().any(|def| stage.count > def.max_stack)
+        {
             return Err(file.invalid(
                 format!("{key}.count"),
                 "expected a count that fits one nonempty stack",
@@ -169,11 +174,7 @@ impl Kiln {
             .map(|stage| {
                 Some(KilnStage {
                     block: block(stage.block)?,
-                    item: match stage.item {
-                        Ingredient::Item(id) => Ingredient::Item(item(id)?),
-                        // Tags keep their local IDs through every negotiation.
-                        group => group,
-                    },
+                    item: stage.item.remapped(&item)?,
                     count: stage.count,
                 })
             })

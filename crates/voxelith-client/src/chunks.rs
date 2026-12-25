@@ -7,7 +7,7 @@ use bevy::{
 use bevy_replicon::prelude::ClientState as ConnectionState;
 use voxelith_core::{
     Aabb, BlockId, BlockPos, CELL_COUNT, CellState, ChunkCells, ChunkPos,
-    ChunkStorage, Colormap, Face, LocalIndex, ShapeBox, VoxelFace,
+    ChunkStorage, Colormap, LocalIndex, ShapeBox, VoxelFace,
 };
 use voxelith_protocol::{
     ChunkData, TerrainEvent, ViewDistance, ViewDistanceConfirmed,
@@ -162,9 +162,10 @@ impl TerrainQuery<'_> {
             return pos;
         }
         // Clay grows out of the shape that its block has in the content pack.
-        if let Some(bounds) = self.blanks.get(pos).and_then(|live| live.bounds)
+        if let Some(live) = self.blanks.get(pos)
+            && let Some((blank, pattern)) = live.pattern(&self.content.0)
         {
-            out.push(bounds.to_aabb(pos));
+            out.push(pattern.bounds(&blank).to_aabb(pos));
             return pos;
         }
         let definition = |at| {
@@ -204,7 +205,7 @@ impl TerrainQuery<'_> {
     pub(crate) fn sides(&self, pos: BlockPos) -> Vec<VoxelFace> {
         let content = &self.content.0;
         if let Some(live) = self.blanks.get(pos)
-            && live.work.is_some()
+            && live.progress.is_some()
         {
             return live.sides(content);
         }
@@ -219,10 +220,7 @@ impl TerrainQuery<'_> {
         if boxes.len() == 1 {
             return Vec::new();
         }
-        let sides = boxes.into_iter().flat_map(|&bounds| {
-            Face::ALL.map(|face| VoxelFace { face, bounds })
-        });
-        sides.collect()
+        boxes.into_iter().flat_map(ShapeBox::faces).collect()
     }
 
     /// Movement still collides only with solids and the world border.

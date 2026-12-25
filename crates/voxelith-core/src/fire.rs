@@ -6,7 +6,7 @@ use typed_builder::TypedBuilder;
 
 use crate::{
     BlockId, BlockRegistry, CellState, Chunk, Content, ContentError, ItemId,
-    ItemRegistry, ItemStack, Kiln, LocalIndex, ToolKind,
+    ItemRegistry, ItemStack, LocalIndex, ToolKind,
 };
 
 /// Runtime IDs are valid only for the registry order that resolved them.
@@ -30,17 +30,6 @@ pub struct KilnFire {
     pub ready: BlockId,
     pub lit: BlockId,
     pub hours: f32,
-}
-
-impl From<&Kiln> for KilnFire {
-    /// Only the last stage can burn.
-    fn from(kiln: &Kiln) -> Self {
-        Self {
-            ready: kiln.stages.last().expect("checked stages").block,
-            lit: kiln.lit,
-            hours: kiln.hours,
-        }
-    }
 }
 
 impl TryFrom<&Content> for FireContent {
@@ -73,12 +62,19 @@ impl TryFrom<&Content> for FireContent {
     }
 }
 
+/// What a hand can light a pit or a kiln with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lighter {
+    /// A burning torch works at once and stays in the hand.
+    Torch,
+    /// Rubbing takes time and wears the drill.
+    Drill(ItemStack),
+}
+
 /// A click selects exactly one action. Only the server performs transfers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PitAction {
-    Ignite(ItemStack),
-    /// A burning torch lights the fuel at once and stays in the hand.
-    Light,
+    Light(Lighter),
     AddFuel(f32),
     LightTorch,
     PutRack(ItemStack),
@@ -88,7 +84,7 @@ pub enum PitAction {
 impl FireContent {
     const PIT: &str = "base:fire-pit";
     const LIT: &str = "base:fire-pit-lit";
-    pub(crate) const TORCH: &str = "base:torch";
+    const TORCH: &str = "base:torch";
     const SPENT: &str = "base:torch-out";
     const STICK: &str = "base:stick";
 
@@ -101,6 +97,25 @@ impl FireContent {
     pub fn kiln_lit(&self, block: BlockId) -> Option<bool> {
         let kiln = self.kiln?;
         (block == kiln.ready || block == kiln.lit).then_some(block == kiln.lit)
+    }
+
+    /// Tell whether a pit or a kiln burns. No other block shows its time to the players.
+    pub fn is_lit(&self, block: BlockId) -> Option<bool> {
+        self.pit_lit(block).or_else(|| self.kiln_lit(block))
+    }
+
+    /// Find out how a stack would light a fire.
+    pub fn lighter(
+        &self,
+        stack: &ItemStack,
+        items: &ItemRegistry,
+    ) -> Option<Lighter> {
+        if stack.item == self.torch_item {
+            Some(Lighter::Torch)
+        } else {
+            (stack.usable_tool(items) == Some(ToolKind::Firestarter))
+                .then_some(Lighter::Drill(*stack))
+        }
     }
 
     /// Return the burning form of a pit or a kiln that waits for its fire.
@@ -228,13 +243,11 @@ impl FireContent {
         if stack.count == 0 {
             return None;
         }
-        if !lit && fuel > 0. {
-            if stack.usable_tool(items) == Some(ToolKind::Firestarter) {
-                return Some(PitAction::Ignite(*stack));
-            }
-            if stack.item == self.torch_item {
-                return Some(PitAction::Light);
-            }
+        if !lit
+            && fuel > 0.
+            && let Some(lighter) = self.lighter(stack, items)
+        {
+            return Some(PitAction::Light(lighter));
         }
         if let Some(hours) = def.fuel_hours {
             return Some(PitAction::AddFuel(hours));

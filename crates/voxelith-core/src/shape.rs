@@ -1,13 +1,10 @@
 //! Cell-local geometry shared by content, collision and picking.
 use std::sync::Arc;
 
-use glam::DVec3;
+use glam::{DVec3, U8Vec3};
 use serde::Deserialize;
 
-use crate::{
-    Aabb, BlockPos, Face, SplitMix64, VoxelFace, VoxelLayer,
-    content::TextureName,
-};
+use crate::{Aabb, BlockPos, Face, SplitMix64, content::TextureName};
 
 /// Integer sixteenths keep shared faces exact even near the world border.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,14 +33,18 @@ impl ShapeBox {
 
     /// Enclose this box together with another one.
     pub(crate) fn union(self, other: Self) -> Self {
-        let [x0, y0, z0] = other.min;
-        let [x1, y1, z1] = other.max;
-        let [a0, b0, c0] = self.min;
-        let [a1, b1, c1] = self.max;
         Self {
-            min: [a0.min(x0), b0.min(y0), c0.min(z0)],
-            max: [a1.max(x1), b1.max(y1), c1.max(z1)],
+            min: U8Vec3::from(self.min).min(other.min.into()).into(),
+            max: U8Vec3::from(self.max).max(other.max.into()).into(),
         }
+    }
+
+    /// List all six sides, each with the whole box behind it.
+    pub fn faces(&self) -> [VoxelFace; 6] {
+        Face::ALL.map(|face| VoxelFace {
+            face,
+            bounds: *self,
+        })
     }
 
     /// Translate a local box directly into double-precision world coordinates.
@@ -81,6 +82,14 @@ impl TryFrom<[u8; 6]> for ShapeBox {
             Err("requires 0 <= min < max <= 16 on every axis")
         }
     }
+}
+
+/// A rectangle on the outside of a box or of a shape made of voxels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VoxelFace {
+    pub face: Face,
+    /// The voxels behind the rectangle.
+    pub bounds: ShapeBox,
 }
 
 /// Geometry syntax is shared, but each source has its own paths and texture errors.
@@ -333,14 +342,6 @@ impl ShapeFile {
             parts.push(part);
         }
         let boxes = ValidatedBoxes::new(parts, no_collision);
-        // Canonicalizing a textured union would lose its box-to-texture mapping.
-        if pattern.is_none()
-            && boxes.full
-            && no_collision == 0
-            && textures.iter().all(Option::is_none)
-        {
-            return Ok(Self::default());
-        }
         let shape = if pattern.is_some() {
             // Only the block loader knows the pattern, so it completes this shape.
             BlockShape::Pattern {
@@ -348,6 +349,12 @@ impl ShapeFile {
                 faces: Arc::new([]),
                 extra: boxes,
             }
+        } else if boxes.full
+            && no_collision == 0
+            // Canonicalizing a textured union would lose its box-to-texture mapping.
+            && textures.iter().all(Option::is_none)
+        {
+            return Ok(Self::default());
         } else {
             BlockShape::Boxes(boxes)
         };
@@ -364,10 +371,9 @@ impl BlockShape {
     /// Exposed fluid geometry and eye immersion share this height.
     pub const FLUID_SURFACE: f32 = 14.0 / 16.0;
 
-    /// Give a shape with a pattern the form of its layers.
-    pub(crate) fn mold(&mut self, layers: &[VoxelLayer]) {
+    /// Give a shape with a pattern the outside of its layers.
+    pub(crate) fn mold(&mut self, outside: Vec<VoxelFace>) {
         if let Self::Pattern { bounds, faces, .. } = self {
-            let outside = VoxelLayer::faces(layers);
             *bounds = outside
                 .iter()
                 .map(|face| face.bounds)

@@ -87,10 +87,13 @@ impl ItemVisuals {
             .iter()
             .map(|(id, def)| {
                 // A flat UI override must never replace a world model, including the torch.
-                let (mut model, shape) = if let Some(model) = &def.model {
+                // Icons, plants and the cards of a model would vanish when seen from
+                // the side, so each case also names their depth.
+                let (mut model, shape, depth) = if let Some(model) = &def.model
+                {
                     let mesh =
                         ChunkMeshes::of_item(model, |path| atlas.uv(path));
-                    (mesh, Some(&model.shape))
+                    (mesh, Some(&model.shape), Some(Self::STALK))
                 } else if let Some(block) = def.block {
                     let mesh =
                         ChunkMeshes::of_block(block, &tables.blocks, &tints);
@@ -98,18 +101,13 @@ impl ItemVisuals {
                         .blocks
                         .def(block)
                         .expect("registered block item");
-                    (mesh, Some(&def.shape))
+                    // The spines of a cactus stay flat, as in the world.
+                    let depth = def.shape.is_plant().then_some(Self::PICTURE);
+                    (mesh, Some(&def.shape), depth)
                 } else {
                     let mut mesh = ChunkMeshes::default();
                     mesh[RenderLayer::Foliage] = atlas.uv(&def.texture).into();
-                    (mesh, None)
-                };
-                // Icons, plants and the cards of a model would vanish when seen from
-                // the side. Only the spines of a cactus stay flat, as in the world.
-                let depth = if shape.is_none_or(BlockShape::is_plant) {
-                    Some(Self::PICTURE)
-                } else {
-                    def.model.is_some().then_some(Self::STALK)
+                    (mesh, None, Some(Self::PICTURE))
                 };
                 if let Some(depth) = depth {
                     let pictures = mem::take(&mut model[RenderLayer::Foliage]);

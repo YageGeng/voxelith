@@ -3,7 +3,7 @@ use glam::IVec3;
 
 use crate::{
     BlockId, BlockPos, BlockRegistry, CellState, Content, FireContent,
-    FireState, Ingredient, ItemStack, ToolKind,
+    FireState, Ingredient, ItemRegistry, ItemStack, KilnFire, Lighter,
 };
 
 /// One material to lay over the raw piece, and the block that shows the result.
@@ -23,6 +23,17 @@ pub struct Kiln {
     pub hours: f32,
 }
 
+impl From<&Kiln> for KilnFire {
+    /// Only the last stage can burn.
+    fn from(kiln: &Kiln) -> Self {
+        Self {
+            ready: kiln.stages.last().expect("checked stages").block,
+            lit: kiln.lit,
+            hours: kiln.hours,
+        }
+    }
+}
+
 /// What a raw piece or its kiln needs next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KilnStep {
@@ -40,10 +51,7 @@ pub enum KilnAction {
     Cover(KilnStage),
     /// The right material, but not enough of it. The click ends without any effect.
     TooFew,
-    /// A burning torch lights the kiln at once and stays in the hand.
-    Light,
-    /// Rubbing takes time and wears the drill.
-    Ignite(ItemStack),
+    Light(Lighter),
 }
 
 impl Kiln {
@@ -123,10 +131,10 @@ impl KilnStep {
     pub fn choose(
         self,
         held: Option<&ItemStack>,
-        content: &Content,
+        fires: &FireContent,
+        items: &ItemRegistry,
     ) -> Option<KilnAction> {
         let stack = held.filter(|stack| stack.count > 0)?;
-        let items = &content.items;
         match self {
             // Without this answer too few logs would end up as a block on the pit.
             Self::Cover(stage) if stage.item.accepts(*stack, items) => {
@@ -136,14 +144,7 @@ impl KilnStep {
                     KilnAction::Cover(stage)
                 })
             },
-            Self::Fire if items.id(FireContent::TORCH) == Some(stack.item) => {
-                Some(KilnAction::Light)
-            },
-            Self::Fire
-                if stack.usable_tool(items) == Some(ToolKind::Firestarter) =>
-            {
-                Some(KilnAction::Ignite(*stack))
-            },
+            Self::Fire => fires.lighter(stack, items).map(KilnAction::Light),
             _ => None,
         }
     }

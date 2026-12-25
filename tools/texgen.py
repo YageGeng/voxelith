@@ -903,14 +903,14 @@ ITEM_SPRITES = {
 }
 
 
-def item_icon(name):
+def item_icon(name, sprites=ITEM_SPRITES, palette=ITEM_PALETTE):
     """Outline each sprite after adding a diagonal handle to stone tools."""
     pixels = {}
     if name in ("stone_pickaxe", "stone_axe", "stone_shovel", "stone_knife"):
         for x in range(2, 12 if name != "stone_knife" else 7):
             pixels[x, 15 - x] = "w"
             pixels[x, 16 - x] = "b"
-    left, top, rows = ITEM_SPRITES[name]
+    left, top, rows = sprites[name]
     for y, row in enumerate(rows, top):
         for x, key in enumerate(row, left):
             if key != " ":
@@ -920,7 +920,7 @@ def item_icon(name):
         for x in range(SIZE):
             point = (x // 2, y // 2)
             if point in pixels:
-                tile[y][x] = (*ITEM_PALETTE[pixels[point]], OPAQUE)
+                tile[y][x] = (*palette[pixels[point]], OPAQUE)
             elif any(
                 (point[0] + dx, point[1] + dy) in pixels
                 for dx, dy in ((0, 1), (0, -1), (1, 0), (-1, 0))

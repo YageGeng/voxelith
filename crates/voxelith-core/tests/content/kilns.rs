@@ -5,8 +5,8 @@ use glam::IVec3;
 use serde_json::{Value, json};
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, BlockSupport, CellState, Chunk, Content,
-    DropEntry, FireState, Ingredient, ItemStack, Kiln, KilnAction, KilnStage,
-    KilnStep, LocalIndex, Translations,
+    DropEntry, FireContent, FireState, Ingredient, ItemStack, Kiln, KilnAction,
+    KilnStage, KilnStep, Lighter, LocalIndex, Translations,
 };
 
 use super::Fixtures;
@@ -43,15 +43,6 @@ impl Fixtures {
             "lit": "lit",
             "hours": 4,
         })
-    }
-
-    /// Put a raw piece into one of the blocks that cover it.
-    fn covered(content: &Content, outer: &str, raw: &str) -> CellState {
-        let block = |code| content.blocks.id(code).expect(code);
-        CellState {
-            block: block(outer),
-            inner: Some(block(raw)),
-        }
     }
 
     /// Take an unworn stack of one item.
@@ -169,14 +160,16 @@ fn kiln_follows_negotiated_ids() {
         assert_eq!(straw, expected);
         assert_eq!((wood.block, wood.count), (block("test:wood"), 3));
         assert_eq!((kiln.lit, kiln.hours), (block("test:lit"), 4.));
+        let Ingredient::Tag(logs) = wood.item else {
+            panic!("any log");
+        };
         for (code, fits) in [
             ("test:oak", true),
             ("test:pine", true),
             ("test:clay", false),
         ] {
-            let held = Fixtures::stack(content, code, 3);
-            let action = KilnStep::Cover(wood).choose(Some(&held), content);
-            assert_eq!(action, fits.then_some(KilnAction::Cover(wood)));
+            let item = Fixtures::item(&content.items, code);
+            assert_eq!(item.tags.contains(&logs), fits, "{code}");
         }
         let raw = Fixtures::block(&content.blocks, "test:pot");
         assert_eq!(raw.fires_into, Some(block("test:fired")));
@@ -215,7 +208,7 @@ fn kilns_hold_raw_pieces_only() {
         ] {
             let [outer, inner] =
                 [outer, inner].map(|code| format!("base:{code}"));
-            let cell = Fixtures::covered(&content, &outer, &inner);
+            let cell = Fixtures::cell(&content, &outer, Some(&inner));
             assert_eq!(blocks.encloses(cell), fits, "{inner} in {outer}");
             assert_eq!(blocks.standing(cell), cell.block);
             assert_eq!(blocks.target(cell), cell.block);
@@ -223,10 +216,11 @@ fn kilns_hold_raw_pieces_only() {
     }
     let raw = "base:flowerpot-raw";
     for outer in ["base:cobblestone", "base:snow", "base:snow-layer-4"] {
-        assert!(!blocks.encloses(Fixtures::covered(&content, outer, raw)));
+        let cell = Fixtures::cell(&content, outer, Some(raw));
+        assert!(!blocks.encloses(cell));
     }
     // Everything else still hangs on the thing inside.
-    let grass = Fixtures::covered(&content, "base:snow", "base:grass-short");
+    let grass = Fixtures::cell(&content, "base:snow", Some("base:grass-short"));
     assert_eq!(Some(blocks.standing(grass)), grass.inner);
     let raw = blocks.id(raw).unwrap();
     assert_eq!(blocks.standing(raw.into()), raw);
@@ -299,6 +293,7 @@ fn firing_starts_in_a_pit() {
 #[test]
 fn the_held_stack_decides_the_click() {
     let content = Fixtures::bundled();
+    let fires = FireContent::try_from(&content).unwrap();
     let kiln = content.kiln.as_ref().unwrap();
     let [grass, sticks, logs] =
         [0, 1, 2].map(|index| KilnStep::Cover(kiln.stages[index]));
@@ -312,6 +307,7 @@ fn the_held_stack_decides_the_click() {
     };
     let covers = |index: usize| Some(KilnAction::Cover(kiln.stages[index]));
     let few = Some(KilnAction::TooFew);
+    let lights = |lighter| Some(KilnAction::Light(lighter));
     for (step, held, expected) in [
         (grass, stack("dry-grass", 8), covers(0)),
         (grass, stack("dry-grass", 64), covers(0)),
@@ -328,9 +324,10 @@ fn the_held_stack_decides_the_click() {
         (logs, stack("log-birch", 3), few),
         (logs, stack("planks", 4), None),
         (logs, stack("torch", 1), None),
-        (KilnStep::Fire, stack("torch", 1), Some(KilnAction::Light)),
-        (KilnStep::Fire, drill, Some(KilnAction::Ignite(drill))),
+        (KilnStep::Fire, stack("torch", 1), lights(Lighter::Torch)),
+        (KilnStep::Fire, drill, lights(Lighter::Drill(drill))),
         (KilnStep::Fire, worn, None),
+        (KilnStep::Fire, stack("stone-axe", 1), None),
         (KilnStep::Fire, stack("torch-out", 1), None),
         (KilnStep::Fire, stack("log-oak", 4), None),
         (KilnStep::Pit, stack("dry-grass", 8), None),
@@ -338,7 +335,7 @@ fn the_held_stack_decides_the_click() {
         (KilnStep::Wait, stack("torch", 1), None),
         (KilnStep::Wait, drill, None),
     ] {
-        let action = step.choose(Some(&held), &content);
+        let action = step.choose(Some(&held), &fires, &content.items);
         assert_eq!(action, expected, "{held:?} for {step:?}");
     }
     let none = ItemStack {
@@ -346,8 +343,9 @@ fn the_held_stack_decides_the_click() {
         ..stack("torch", 1)
     };
     for step in [grass, KilnStep::Fire] {
-        assert_eq!(step.choose(None, &content), None);
-        assert_eq!(step.choose(Some(&none), &content), None);
+        for held in [None, Some(&none)] {
+            assert_eq!(step.choose(held, &fires, &content.items), None);
+        }
     }
 }
 
@@ -379,7 +377,7 @@ fn kilns_return_what_has_not_burnt() {
         ("base:kiln-logs", fire(None), vec![]),
         ("base:kiln-lit", fire(None), vec![]),
     ] {
-        let cell = Fixtures::covered(&content, outer, raw);
+        let cell = Fixtures::cell(&content, outer, Some(raw));
         let materials = kiln.materials(cell, fire.as_ref(), &content);
         assert_eq!(materials, expected, "{outer}");
     }
@@ -391,6 +389,7 @@ fn kilns_return_what_has_not_burnt() {
 #[test]
 fn shipped_kiln_is_complete() {
     let content = Fixtures::bundled();
+    let fires = FireContent::try_from(&content).unwrap();
     let Content { blocks, items, .. } = &content;
     let Kiln { stages, lit, hours } = content.kiln.as_ref().unwrap();
     assert_eq!((blocks.id("base:kiln-lit"), *hours), (Some(*lit), 8.));
@@ -401,7 +400,7 @@ fn shipped_kiln_is_complete() {
             // Name everything that the stage takes.
             let accepted = |code: &&str| {
                 let held = Fixtures::stack(&content, code, stage.count);
-                KilnStep::Cover(*stage).choose(Some(&held), &content)
+                KilnStep::Cover(*stage).choose(Some(&held), &fires, items)
                     == Some(KilnAction::Cover(*stage))
             };
             let codes = items.iter().map(|(_, def)| def.code.as_str());
@@ -489,7 +488,7 @@ fn kilns_round_trip() {
             // Rain left the rest of the time.
             ("test:wood", Some((0.125, None))),
         ]) {
-            let cell = Fixtures::covered(content, outer, "test:pot");
+            let cell = Fixtures::cell(content, outer, Some("test:pot"));
             chunk.set_edited(index, cell);
             if let Some((hours_left, logs)) = fire {
                 chunk
@@ -517,7 +516,7 @@ fn kiln_timers_are_checked() {
     let index = LocalIndex(5);
     let load = |hours_left: f32, count: Option<u16>| {
         let mut chunk = Chunk::uniform(BlockId::AIR);
-        let cell = Fixtures::covered(&content, "test:wood", "test:pot");
+        let cell = Fixtures::cell(&content, "test:wood", Some("test:pot"));
         chunk.set_edited(index, cell);
         let logs =
             count.map(|count| Fixtures::stack(&content, "test:oak", count));
@@ -568,7 +567,7 @@ fn raw_pieces_outlive_their_kiln() {
     for (index, outer) in
         [(0, "test:straw"), (77, "test:wood"), (32767, "test:lit")]
     {
-        let cell = Fixtures::covered(&content, outer, "test:pot");
+        let cell = Fixtures::cell(&content, outer, Some("test:pot"));
         chunk.set_edited(LocalIndex(index), cell);
     }
     let fire = FireState::Kiln {

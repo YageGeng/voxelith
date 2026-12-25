@@ -14,7 +14,7 @@ use super::{
     patterns::PatternLinks,
 };
 use crate::{
-    BlockId, BlockShape, Face, Pattern, Work,
+    BlockId, BlockShape, Face, Pattern, VoxelLayer, Work,
     shape::{ModelKind, ShapeFile},
 };
 
@@ -58,7 +58,7 @@ pub(super) struct Block {
     fires_into: Option<String>,
     #[serde(default)]
     light_emission: LightLevel,
-    fuel_hours: Option<FuelHours>,
+    fuel_hours: Option<Hours>,
     #[serde(default)]
     replaceable: bool,
     #[serde(default)]
@@ -168,12 +168,12 @@ struct Tint {
     faces: Option<Vec<FaceSelector>>,
 }
 
-/// Validate fuel at the JSON boundary for both blocks and standalone items.
+/// Validate the time that something burns at the JSON boundary, for fuel and for kilns.
 #[derive(Clone, Copy, Deserialize)]
 #[serde(try_from = "f32")]
-pub(super) struct FuelHours(pub(super) f32);
+pub(super) struct Hours(pub(super) f32);
 
-impl TryFrom<f32> for FuelHours {
+impl TryFrom<f32> for Hours {
     type Error = &'static str;
 
     /// Reject invalid durations before they can enter the burn clock.
@@ -181,7 +181,7 @@ impl TryFrom<f32> for FuelHours {
         if hours.is_finite() && hours > 0. {
             Ok(Self(hours))
         } else {
-            Err("expected positive finite fuel hours")
+            Err("expected a positive finite number of hours")
         }
     }
 }
@@ -224,7 +224,7 @@ impl Block {
         let shape = self.shape.as_ref().map(|file| &file.shape);
         let plant = shape.is_some_and(BlockShape::is_plant);
         let stone = self.work == Some(Work::Knapping);
-        let full = !stone && shape.is_none_or(BlockShape::is_full);
+        let full = shape.is_none_or(BlockShape::is_full);
         let hangs =
             matches!(self.support, Some(SupportFile::Side(SupportSide::Above)));
         [
@@ -343,7 +343,7 @@ impl<'a> BlockFile<'a, '_> {
         };
         if let Some(name) = &shape.pattern {
             let form = PatternLinks::form(self.patterns, &self.file, name)?;
-            shape.shape.mold(&form);
+            shape.shape.mold(VoxelLayer::faces(&form));
         }
         let plant = shape.shape.is_plant();
         let full = shape.shape.is_full();
@@ -521,7 +521,7 @@ pub(super) struct BlockLinks<'a> {
     // Only the inventory form of the block has these.
     pub(super) tags: Vec<String>,
     #[builder(default)]
-    pub(super) fuel_hours: Option<FuelHours>,
+    pub(super) fuel_hours: Option<Hours>,
 }
 
 impl BlockLinks<'_> {

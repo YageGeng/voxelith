@@ -17,6 +17,43 @@ pub(crate) enum TextureName {
     Strip { strip: String },
 }
 
+impl TextureName {
+    /// Find the texture and check the frames of a strip.
+    pub(super) fn resolve(
+        &self,
+        key: &str,
+        file: &PackFile<'_>,
+    ) -> Result<TextureRef, ContentError> {
+        let (Self::Static(name) | Self::Strip { strip: name }) = self;
+        let path = file.texture(key, name)?;
+        if matches!(self, Self::Static(_)) {
+            return Ok(TextureRef::Static(path));
+        }
+        let invalid = |reason: String| file.invalid(key, reason);
+        // Read the PNG header without decoding the frames on headless servers.
+        let (width, height) = image::image_dimensions(&path)
+            .map_err(|error| invalid(format!("{name}: {error}")))?;
+        if !width.is_power_of_two()
+            || height == 0
+            || !height.is_multiple_of(width)
+        {
+            return Err(invalid(format!(
+                "expected square power-of-two frames in {name}, got {width}x{height}"
+            )));
+        }
+        // Vertices store the binary logarithm of the frame count in three bits.
+        let frames = u8::try_from(height / width)
+            .ok()
+            .filter(|frames| frames.is_power_of_two())
+            .ok_or_else(|| {
+                invalid(format!(
+                    "expected a power of two up to 128 frames in {name}"
+                ))
+            })?;
+        Ok(TextureRef::Strip { path, frames })
+    }
+}
+
 /// A resolved PNG and its validated animation layout.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TextureRef {
@@ -103,7 +140,7 @@ impl ModelFile<'_> {
             .map(|(index, part)| {
                 let key = format!("{field}.boxes[{index}].texture");
                 part.as_ref()
-                    .map(|name| self.texture(&key, name))
+                    .map(|name| name.resolve(&key, self.file))
                     .transpose()
             })
             .collect::<Result<_, _>>()?;
@@ -112,42 +149,6 @@ impl ModelFile<'_> {
             .textures(textures)
             .part_textures(part_textures)
             .build())
-    }
-
-    /// Find one texture and check the frames of a strip.
-    pub(super) fn texture(
-        &self,
-        key: &str,
-        texture: &TextureName,
-    ) -> Result<TextureRef, ContentError> {
-        let (TextureName::Static(name) | TextureName::Strip { strip: name }) =
-            texture;
-        let path = self.file.texture(key, name)?;
-        if matches!(texture, TextureName::Static(_)) {
-            return Ok(TextureRef::Static(path));
-        }
-        let invalid = |reason: String| self.file.invalid(key, reason);
-        // Read the PNG header without decoding the frames on headless servers.
-        let (width, height) = image::image_dimensions(&path)
-            .map_err(|error| invalid(format!("{name}: {error}")))?;
-        if !width.is_power_of_two()
-            || height == 0
-            || !height.is_multiple_of(width)
-        {
-            return Err(invalid(format!(
-                "expected square power-of-two frames in {name}, got {width}x{height}"
-            )));
-        }
-        // Vertices store the binary logarithm of the frame count in three bits.
-        let frames = u8::try_from(height / width)
-            .ok()
-            .filter(|frames| frames.is_power_of_two())
-            .ok_or_else(|| {
-                invalid(format!(
-                    "expected a power of two up to 128 frames in {name}"
-                ))
-            })?;
-        Ok(TextureRef::Strip { path, frames })
     }
 
     /// Give every face its own texture, or else that of its group.
@@ -173,7 +174,7 @@ impl ModelFile<'_> {
             .into_iter()
             .find_map(|(key, name)| Some((key, name.as_ref()?)))
             .ok_or_else(|| self.file.invalid(key, "missing texture"))?;
-            *slot = self.texture(key, name)?;
+            *slot = name.resolve(key, self.file)?;
         }
         Ok(textures)
     }

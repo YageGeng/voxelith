@@ -105,6 +105,7 @@ impl Edits<'_, '_> {
             let drop = DropSpawn::at_block(pos, stack);
             self.terrain.drops.writer.write(drop);
         }
-        self.apply(pos, None);
+        let left = self.uncover(pos);
+        self.apply(pos, left);
     }
 }

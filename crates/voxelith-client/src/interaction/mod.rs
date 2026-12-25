@@ -56,7 +56,13 @@ impl Plugin for InteractionPlugin {
             .run_if(not(crate::Paused::is_paused))
             .after(ClientSet::Input)
             .before(ClientSet::Present);
-        app.add_systems(OnEnter(ClientState::Playing), Cracks::spawn)
+        // The frame of a block often lies in one plane with the walls beside it.
+        let config = GizmoConfig {
+            depth_bias: -0.002,
+            ..default()
+        };
+        app.insert_gizmo_config(DefaultGizmoConfigGroup, config)
+            .add_systems(OnEnter(ClientState::Playing), Cracks::spawn)
             // Gameplay input is gated on pause, so release both channels at the transition.
             .add_systems(
                 OnEnter(crate::MenuScreen::Pause),
@@ -318,7 +324,7 @@ mod tests {
             for (x, live) in blanks {
                 world.write_message(TerrainEvent::Blank(BlankChanged {
                     pos: BlockPos(IVec3::new(x, 4, 5)),
-                    blank: live.work.unwrap(),
+                    blank: live.progress.unwrap(),
                 }));
             }
             for (x, fuel_minutes, stack) in racks {

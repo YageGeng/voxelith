@@ -28,8 +28,9 @@ impl InventoryScreen {
     pub(super) fn track_blank(
         mut view: InventoryView<'_, '_>,
         mut requests: MessageReader<'_, '_, ChooseShape>,
-        (blanks, motion, time): (
+        (blanks, content, motion, time): (
             Res<'_, Blanks>,
+            Res<'_, ClientContent>,
             Res<'_, Motion>,
             Res<'_, Time>,
         ),
@@ -42,7 +43,7 @@ impl InventoryScreen {
         // Somebody may have shaped, mined or finished it, and the player may have been moved.
         let has_choice = |pos| {
             motion.pose.can_reach(pos)
-                && blanks.get(pos).is_some_and(|blank| blank.open)
+                && blanks.get(pos).is_some_and(|live| live.is_open(&content.0))
         };
         let next = match (*view.screen, wanted.take()) {
             (Self::Shapes(pos), _) if !has_choice(pos) => Self::JustClosed,
@@ -154,7 +155,7 @@ mod tests {
                 Work::Knapping => LiveBlank::axe(content, touched),
                 Work::Clay => LiveBlank::pot(content, 0, dabs),
             }
-            .work
+            .progress
             .unwrap();
             world.write_message(TerrainEvent::Blank(BlankChanged {
                 pos: Self::BLANK,

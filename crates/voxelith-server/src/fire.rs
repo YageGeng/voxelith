@@ -3,12 +3,13 @@ use bevy::{platform::collections::HashMap, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
     BlockId, BlockPos, CHUNK_SIZE, CellState, Chunk, ChunkPos, Content,
-    ContentError, FireContent, FireState, LocalIndex,
+    ContentError, FireContent, FireState, ItemStack, KilnAction, Lighter,
+    LocalIndex, PitAction,
 };
 use voxelith_protocol::FirePit;
 
 use crate::{
-    ChunkMap, ColumnLoader, WorldClock, environment::Environment,
+    ChunkMap, ColumnLoader, Edits, WorldClock, environment::Environment,
     terrain::TerrainWriter, world::Registry,
 };
 
@@ -51,8 +52,7 @@ impl Fires {
     ) {
         let blocks = self.blocks;
         let burns = |id: BlockId| blocks.extinguished(id.into()).is_some();
-        let shown =
-            |id| blocks.pit_lit(id).or_else(|| blocks.kiln_lit(id)).is_some();
+        let shown = |id| blocks.is_lit(id).is_some();
         if burns(block) {
             self.active.entry(pos).or_default();
         } else if burns(old) {
@@ -209,6 +209,41 @@ impl Fires {
     }
 }
 
+impl Edits<'_, '_> {
+    /// Check whether a drill would light the target at this moment.
+    pub(crate) fn can_ignite(
+        &self,
+        player: Entity,
+        pos: BlockPos,
+        drill: &ItemStack,
+    ) -> bool {
+        let Ok(block) = self.target(player, pos) else {
+            return false;
+        };
+        let blocks = self.terrain.fires.blocks;
+        if let Some(lit) = blocks.pit_lit(block) {
+            let fire = self.terrain.chunks.fire(pos);
+            let fuel = fire.map_or(0., FireState::hours_left);
+            // The hold channel must still win the shared priority rule at completion.
+            let items = &self.content().items;
+            let action = blocks.choose(lit, fuel, None, Some(drill), items);
+            return matches!(action, Some(PitAction::Light(Lighter::Drill(_))));
+        }
+        let action = self.kiln_action(pos, Some(drill));
+        matches!(action, Some(KilnAction::Light(Lighter::Drill(_))))
+    }
+
+    /// Light a pit or a kiln, whose fuel and stage the caller has checked.
+    pub(crate) fn light(&mut self, player: Entity, pos: BlockPos) {
+        let blocks = self.terrain.fires.blocks;
+        let cell = self.terrain.cell(pos);
+        if let Some(lit) = cell.and_then(|cell| blocks.kindled(cell)) {
+            tracing::debug!("{player} lit the fire at {pos:?}");
+            self.apply(pos, lit);
+        }
+    }
+}
+
 impl TerrainWriter<'_, '_> {
     /// Resolve the extinguished cell only if every layer proves exposure.
     fn rain_target(&self, pos: BlockPos) -> Option<CellState> {
@@ -257,7 +292,7 @@ impl TerrainWriter<'_, '_> {
 mod tests {
     use super::*;
     use std::path::Path;
-    use voxelith_core::{BlockRegistry, ItemStack, Rack};
+    use voxelith_core::{BlockRegistry, Rack};
 
     /// Relighting and extinguishing keep the same rack and fuel.
     #[test]

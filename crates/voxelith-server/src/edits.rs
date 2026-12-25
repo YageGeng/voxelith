@@ -79,13 +79,8 @@ impl Edits<'_, '_> {
             .ok_or("not a container")
     }
 
-    /// Publish a validated edit: fill a cell, or take away what stands in it.
-    pub(crate) fn apply(
-        &mut self,
-        pos: BlockPos,
-        placement: Option<CellState>,
-    ) {
-        let cell = placement.unwrap_or_else(|| self.uncover(pos));
+    /// Publish a validated edit.
+    pub(crate) fn apply(&mut self, pos: BlockPos, cell: CellState) {
         self.terrain.commit(&mut self.environment, pos, cell);
     }
 
@@ -100,11 +95,11 @@ impl Edits<'_, '_> {
         if mode == GameMode::Survival {
             self.terrain.spill(pos, left, pos, tool, true);
         }
-        self.terrain.commit(&mut self.environment, pos, left);
+        self.apply(pos, left);
     }
 
     /// Mine a cell through the snow and ice rules, and close the gap with water.
-    fn uncover(&mut self, pos: BlockPos) -> CellState {
+    pub(crate) fn uncover(&mut self, pos: BlockPos) -> CellState {
         // A kiln comes apart around its raw piece, which stays in the pit.
         if let Some(CellState { block, inner }) = self.terrain.cell(pos)
             && let Some(raw) = inner
@@ -189,7 +184,7 @@ impl Edits<'_, '_> {
         if !bush.pick(chunk, pos, date) {
             return None;
         }
-        self.apply(pos, Some(bush.green.into()));
+        self.apply(pos, bush.green.into());
         Some(bush.fruit)
     }
 
@@ -255,7 +250,7 @@ impl Edits<'_, '_> {
             let left = cell.vacated().into();
             self.terrain.spill(pos, left, above, None, true);
         }
-        self.apply(pos, Some(cell));
+        self.apply(pos, cell);
         Ok(())
     }
 

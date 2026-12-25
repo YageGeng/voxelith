@@ -142,19 +142,17 @@ impl<'a> PatternLinks<'a> {
         let mut layers = Vec::new();
         for (index, LayerFile { rows, repeat }) in raw.layers.iter().enumerate()
         {
-            let key = format!("layers[{index}]");
+            let key = format!("layers[{index}].rows");
             // Only an even picture has its middle in the middle of the cell.
             let size = 2..=usize::from(VoxelLayer::SIZE);
             if !size.contains(&rows.len()) || !rows.len().is_multiple_of(2) {
-                return Err(file.invalid(
-                    format!("{key}.rows"),
-                    "expected an even number of 2 to 16 rows",
-                ));
+                return Err(file
+                    .invalid(key, "expected an even number of 2 to 16 rows"));
             }
-            let layer = file.picture(&format!("{key}.rows"), rows)?;
-            Work::Clay.check(layer, layers.last().copied()).map_err(
-                |reason| file.invalid(format!("{key}.rows"), reason),
-            )?;
+            let layer = file.picture(&key, rows)?;
+            Work::Clay
+                .check(layer, layers.last().copied())
+                .map_err(|reason| file.invalid(key, reason))?;
             let count = repeat.map_or(1, NonZeroU8::get);
             layers.extend(std::iter::repeat_n(layer, count.into()));
         }

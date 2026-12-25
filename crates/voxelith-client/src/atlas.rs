@@ -10,7 +10,10 @@ use bevy::{
     image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     prelude::{Image, UVec2, Vec3},
 };
-use image::{Rgba, RgbaImage};
+use image::{
+    Rgba, RgbaImage,
+    imageops::{self, FilterType},
+};
 use voxelith_core::{BlockRegistry, Content, RenderLayer, TextureRef};
 use voxelith_mesh::{ChunkMeshData, MeshBlock, UvRect};
 
@@ -138,13 +141,16 @@ struct TileSlot {
     cutout: bool,
 }
 
-/// Terrain and icons filter individual RGBA tiles before packing their sheets.
-pub(crate) trait TileFilter {
+/// Terrain, icons and particles prepare individual RGBA tiles before packing their sheets.
+pub(crate) trait TileFilter: Sized {
     /// Share the transfer table between filtering and face shading.
     fn linear_channels() -> &'static [f32; 256];
 
     /// Halve a square tile, weighting its colors by alpha.
     fn downsample(&self) -> Self;
+
+    /// Cut a strip into its square frames, each enlarged to the given size.
+    fn frames(&self, size: u32) -> impl Iterator<Item = Self>;
 }
 
 impl TileFilter for RgbaImage {
@@ -192,6 +198,15 @@ impl TileFilter for RgbaImage {
             let mut color = LinearRgba::from_vec3(rgb / alpha);
             color.alpha = alpha * 0.25;
             Rgba(Srgba::from(color).to_u8_array())
+        })
+    }
+
+    /// Keep the pixels of smaller artwork sharp with nearest sampling.
+    fn frames(&self, size: u32) -> impl Iterator<Item = Self> {
+        let side = self.width();
+        (0..self.height() / side).map(move |row| {
+            let frame = imageops::crop_imm(self, 0, row * side, side, side);
+            imageops::resize(&*frame, size, size, FilterType::Nearest)
         })
     }
 }
@@ -331,33 +346,10 @@ impl Sources {
                 cutout: source.cutout,
             };
             tiles.insert(path, slot);
-            let width = pixels.width();
-            for i in 0..u32::from(count) {
-                // Upscale smaller artwork with nearest sampling before building isolated mips.
-                let frame = image::imageops::crop_imm(
-                    &pixels,
-                    0,
-                    i * width,
-                    width,
-                    width,
-                );
-                let tile = if width == tile_size {
-                    frame.to_image()
-                } else {
-                    image::imageops::resize(
-                        &*frame,
-                        tile_size,
-                        tile_size,
-                        image::imageops::FilterType::Nearest,
-                    )
-                };
-                frames.push((
-                    TileSlot {
-                        index: index + i * columns,
-                        ..slot
-                    },
-                    tile,
-                ));
+            // Bring all artwork to one size before building isolated mips.
+            for (row, tile) in (0..).zip(pixels.frames(tile_size)) {
+                let index = index + row * columns;
+                frames.push((TileSlot { index, ..slot }, tile));
             }
         }
         let grid = TileGrid {

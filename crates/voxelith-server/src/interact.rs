@@ -2,7 +2,7 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockPos, Content, FireState, HeldSlot, ItemStack, PitAction, Rack,
+    BlockPos, Content, FireState, HeldSlot, ItemStack, Lighter, PitAction, Rack,
 };
 use voxelith_protocol::{Interact, PlayerPose};
 
@@ -152,9 +152,11 @@ impl Interactions<'_, '_> {
                     return;
                 }
             },
-            Some(PitAction::Light) => return self.edits.light(id, pos),
+            Some(PitAction::Light(Lighter::Torch)) => {
+                return self.edits.light(id, pos);
+            },
             // Ignition requires a timed HoldUse, never a single Interact.
-            Some(PitAction::Ignite(_)) | None => return,
+            Some(PitAction::Light(Lighter::Drill(_))) | None => return,
         }
         // The replica is published from this same chunk after all requests settle.
         *dirty = true;

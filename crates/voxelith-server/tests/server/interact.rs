@@ -201,24 +201,29 @@ fn light_torch_from_lit_pit() {
     }
 }
 
-/// A torch in either hand sets a fueled pit on fire at once, and is not used up.
+/// A torch in either hand sets a fueled pit on fire at once, and is not used up. A drill
+/// takes rubbing, whatever a client sends.
 #[test]
-fn torches_light_a_fueled_pit() {
-    for (fuel, block) in [(0., "base:fire-pit"), (1., "base:fire-pit-lit")] {
+fn one_click_of_a_torch_lights_a_fueled_pit() {
+    for (code, count, fuel, block) in [
+        ("base:torch", 2, 0., "base:fire-pit"),
+        ("base:torch", 2, 1., "base:fire-pit-lit"),
+        ("base:bow-drill", 1, 1., "base:fire-pit"),
+    ] {
         for slot in [Hotbar(0), Offhand] {
             let (mut h, pos) = Harness::pit_scene(false, fuel, true);
-            let torch = h.stack("base:torch", 2);
+            let held = h.stack(code, count);
             let mut player = h.player(0);
             match slot {
-                Hotbar(_) => player.inventory.hotbar[0] = Some(torch),
-                Offhand => player.inventory.offhand = Some(torch),
+                Hotbar(_) => player.inventory.hotbar[0] = Some(held),
+                Offhand => player.inventory.offhand = Some(held),
             }
             let inventory = player.inventory.clone();
             // The second click finds the pit burning and changes nothing.
             for _ in 0..2 {
                 h.interact(0, pos, slot);
                 h.pump(2);
-                assert_eq!(h.block(pos), h.id(block), "{fuel} from {slot:?}");
+                assert_eq!(h.block(pos), h.id(block), "{code} in {slot:?}");
             }
             let (left, rack) = h.pit(pos);
             assert!(left <= fuel && left > fuel - 0.01, "{left}");

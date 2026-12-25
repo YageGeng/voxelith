@@ -4,11 +4,7 @@ use std::ops::RangeInclusive;
 use glam::Vec3;
 use serde::Deserialize;
 
-use super::{
-    Colormap, ContentError, TextureName, TextureRef, model::ModelFile,
-    pack::PackFile,
-};
-use crate::shape::ModelKind;
+use super::{Colormap, ContentError, TextureName, TextureRef, pack::PackFile};
 
 /// A color of the screen with its opacity, written as `#rrggbbaa`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -178,8 +174,7 @@ impl Particles {
         key: &str,
         file: &PackFile<'_>,
     ) -> Result<TextureRef, ContentError> {
-        let kind = ModelKind::Block;
-        let picture = ModelFile { file, kind }.texture(key, &self.texture)?;
+        let picture = self.texture.resolve(key, file)?;
         let (width, height) = image::image_dimensions(&picture)
             .map_err(|error| file.invalid(key, error.to_string()))?;
         if !matches!(width, 16 | 32 | 64)

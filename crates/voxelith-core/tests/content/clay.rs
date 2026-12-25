@@ -4,7 +4,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use voxelith_core::{
     Blank, BlockId, BlockRegistry, BlockShape, BlockSupport, Chunk, Content,
-    DropEntry, ItemId, LocalIndex, Pattern, ShapeBox, ToolKind, Translations,
+    DropEntry, LocalIndex, Pattern, ShapeBox, ToolKind, Translations,
     VoxelFace, VoxelLayer, Work,
 };
 
@@ -497,28 +497,16 @@ fn unusable_clay_restores_an_untouched_lump() {
     let pot = content.items.id("test:pot").unwrap();
     let pattern = content.patterns.get(lump, pot).unwrap();
     let rock = content.blocks.id("test:andesite").unwrap();
-    let index = LocalIndex(77);
-    let save = |block: BlockId, output: ItemId, layer, voxels: VoxelLayer| {
-        let mut chunk = Chunk::uniform(BlockId::AIR);
-        chunk.set_edited(index, block);
-        let work = Blank {
-            output,
-            layer,
-            voxels,
-        };
-        chunk.blanks.insert(index, work);
-        chunk.to_saved_bytes(&content)
-    };
-    let load = |bytes: &[u8], content: &Content| {
-        let chunk = Chunk::from_saved_bytes(bytes, content).unwrap();
-        assert!(!chunk.dirty);
-        (chunk.get(index), chunk.blanks.get(&index).copied())
-    };
     // One voxel in the first layer of the wall.
     let started: VoxelLayer = [(5, 7)].into_iter().collect();
-    let good = save(lump, pot, 1, started);
-    let blank = load(&good, &content).1.expect("the work goes on");
-    assert_eq!((blank.layer, blank.voxels), (1, started));
+    let work = Blank {
+        output: pot,
+        layer: 1,
+        voxels: started,
+    };
+    let good = Fixtures::save_work(&content, lump, work);
+    let load = |content: &Content| Fixtures::load_work(content, &good);
+    assert_eq!(load(&content), (lump, Some(work)));
     let clay = content.items.id("test:clay").unwrap();
     let hollow: VoxelLayer = [(7, 7)].into_iter().collect();
     for (block, output, layer, voxels) in [
@@ -531,18 +519,22 @@ fn unusable_clay_restores_an_untouched_lump() {
         (lump, pot, 1, hollow),
         (lump, pot, 1, pattern.layers[1]),
     ] {
-        let bytes = save(block, output, layer, voxels);
-        assert_eq!(load(&bytes, &content), (block, None));
+        let work = Blank {
+            output,
+            layer,
+            voxels,
+        };
+        let bytes = Fixtures::save_work(&content, block, work);
+        assert_eq!(Fixtures::load_work(&content, &bytes), (block, None));
     }
     // The next version of the pack makes the pot smaller, then drops it altogether.
     let mut file = Fixtures::cup();
     file["layers"] = json!([{"rows": vec!["####"; 4], "repeat": 3}]);
     Fixtures::write(&dir, "clayforming/pot", &file);
-    let changed = Content::load(dir.path()).unwrap();
-    assert_eq!(load(&good, &changed), (lump, None));
+    assert_eq!(load(&Content::load(dir.path()).unwrap()), (lump, None));
     std::fs::remove_file(dir.path().join("test/blocks/pot.json")).unwrap();
     std::fs::remove_dir_all(dir.path().join("test/clayforming")).unwrap();
     let without = Content::load(dir.path()).unwrap();
     let lump = without.blocks.id("test:lump").unwrap();
-    assert_eq!(load(&good, &without), (lump, None));
+    assert_eq!(load(&without), (lump, None));
 }

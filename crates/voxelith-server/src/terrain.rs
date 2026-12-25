@@ -195,10 +195,12 @@ impl TerrainWriter<'_, '_> {
         tool: Option<ToolKind>,
         scatter: bool,
     ) {
+        let Some(cell) = self.chunks.cell(pos) else {
+            return;
+        };
         let content = &self.registry.0;
         let blank = self.chunks.blank(pos);
-        let cell = self.chunks.cell(pos);
-        for block in cell.into_iter().flat_map(CellState::blocks) {
+        for block in cell.blocks() {
             if left.blocks().any(|kept| kept == block) {
                 continue;
             }
@@ -208,12 +210,11 @@ impl TerrainWriter<'_, '_> {
                 pattern.map_or(1, |pattern| pattern.material(&blank))
             });
             for _ in 0..rolls {
-                self.drops.spill(at, block, content, tool, scatter);
+                self.drops.roll(at, block, content, tool, scatter);
             }
         }
         // A kiln has no drops of its own, only the materials that it is made of.
-        if let Some(cell) = cell
-            && cell.block != left.block
+        if cell.block != left.block
             && let Some(kiln) = &content.kiln
         {
             let fire = self.chunks.fire(pos);
@@ -250,8 +251,8 @@ pub(crate) struct BlockDrops<'w, 's> {
 impl BlockDrops<'_, '_> {
     const HALF_SPREAD: f32 = 0.5;
 
-    /// Scatter mined rewards while leaving detached blocks directly above their cell.
-    pub(crate) fn spill(
+    /// Roll the table of one block, whose rewards scatter when somebody mined it.
+    fn roll(
         &mut self,
         pos: BlockPos,
         block: BlockId,

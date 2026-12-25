@@ -1,5 +1,5 @@
 pub mod aabb;
-// Share the voxels of a blank between the rules, saves and its mesh.
+// Share the work on a blank between the server, saves and the prediction of a client.
 pub mod blank;
 pub mod block;
 pub mod chunk;
@@ -16,9 +16,11 @@ pub mod raycast;
 pub mod shape;
 // Keep survival rules independent of the server's simulation clock.
 pub mod vitals;
+// Share the layers of a cell between blanks, saves and their meshes.
+pub mod voxels;
 
 pub use aabb::Aabb;
-pub use blank::{Blank, Pattern, VoxelFace, VoxelLayer, Work};
+pub use blank::{Blank, Pattern, Work};
 pub use block::{BlockId, Face};
 // Share cell state and saved drops without coupling core storage to Bevy.
 pub use chunk::{
@@ -39,7 +41,9 @@ pub use coords::{
     ChunkPos, LocalIndex, SEA_LEVEL, WORLD_HEIGHT, WorldBorder,
 };
 // Share the same negotiated fire IDs and click priorities on both peers.
-pub use fire::{FireContent, FireEvents, FireState, KilnFire, PitAction, Rack};
+pub use fire::{
+    FireContent, FireEvents, FireState, KilnFire, Lighter, PitAction, Rack,
+};
 // Use the same hand identity in gameplay, requests and prediction.
 pub use inventory::{
     ChestSlots, ClickButton, ContainerMenu, GameMode, HeldSlot, Inventory,
@@ -50,9 +54,10 @@ pub use kiln::{Kiln, KilnAction, KilnStage, KilnStep};
 // Export the bounded ray alongside its hit so callers can reuse a query.
 pub use raycast::{Ray, RayHit};
 // Share the same cell geometry with physics and rendering.
-pub use shape::{BlockShape, ShapeBox};
+pub use shape::{BlockShape, ShapeBox, VoxelFace};
 // Expose the same vitals types to simulation, saves and replication.
 pub use vitals::{DamageCause, FallTracker, Vitals, VitalsInput};
+pub use voxels::VoxelLayer;
 
 /// Clamp and ease a unit fraction. This owner-less cubic is pure math shared
 /// by terrain and tinting (f32) and the clock and sun (f64).

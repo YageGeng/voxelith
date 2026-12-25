@@ -1,7 +1,7 @@
 use super::Surface;
 use crate::{
-    BlockLayers, ColumnRules, Deposit, LayerBlock, LayerGate, WorldSeed,
-    climate::CellClimate, seed::NoisePatch,
+    BlockLayers, ColumnRules, Deposit, LayerBlock, LayerGate,
+    climate::CellClimate,
 };
 use glam::IVec2;
 use voxelith_core::{BlockId, SEA_LEVEL};
@@ -65,31 +65,11 @@ impl LayerGate {
 }
 
 impl Deposit {
-    /// Bind the patches to the noise field of one channel.
-    pub(crate) fn seeded(
-        self,
-        seed: WorldSeed,
-        channel: u32,
-    ) -> Deposit<NoisePatch> {
-        Deposit::builder()
-            .top(self.top)
-            .block(self.block)
-            .thickness(self.thickness)
-            .max_rise(self.max_rise)
-            .min_temp(self.min_temp)
-            .min_rain(self.min_rain)
-            .noise(NoisePatch::new(seed, channel, self.noise))
-            .build()
-    }
-}
-
-impl Deposit<NoisePatch> {
-    /// Check the height and the climate before any noise.
-    fn covers(&self, s: &Surface, p: IVec2) -> bool {
+    /// Check the height and the climate, which cost less than the noise of the patches.
+    fn suits(&self, s: &Surface) -> bool {
         -s.flood_depth() <= self.max_rise.into()
             && s.temperature >= self.min_temp
             && s.rainfall >= self.min_rain
-            && self.noise.covers(p)
     }
 }
 
@@ -110,9 +90,7 @@ impl ColumnRules {
     /// Replace the exposed rock by the layers of dry ground or by a bed below water.
     pub(crate) fn cover(&self, s: &Surface, p: IVec2, line: &mut [BlockId]) {
         let depth = s.flood_depth();
-        if depth <= 0 {
-            self.layers.cover(s, line);
-        }
+        let grown = depth <= 0 && self.layers.cover(s, line);
         let mut solids = line
             .iter_mut()
             .take((s.y + 1).cast_unsigned() as usize)
@@ -120,10 +98,12 @@ impl ColumnRules {
             .take_while(|id| **id != BlockId::AIR);
         let (block, thickness) = if depth <= 0 {
             // Only grass gives way, so beaches, bogs and tundra stay as they are.
-            if let Some(top) = solids.next()
-                && self.layers.grass.values().any(|turf| turf == top)
-                && let Some(deposit) =
-                    self.deposits.iter().find(|deposit| deposit.covers(s, p))
+            if grown
+                && let Some((deposit, _)) =
+                    self.deposits.iter().find(|(deposit, patch)| {
+                        deposit.suits(s) && patch.covers(p)
+                    })
+                && let Some(top) = solids.next()
             {
                 *top = deposit.top;
                 (deposit.block, deposit.thickness - 1)
@@ -157,13 +137,16 @@ impl BlockLayers {
     pub(crate) const MAX_SOIL_DEPTH: i32 = 4;
     const SOIL_HEIGHT_STEP: i32 = 40;
 
-    /// Cover dry ground in file order without bridging gaps below a ledge.
-    pub(super) fn cover(&self, s: &Surface, line: &mut [BlockId]) {
+    /// Cover dry ground in file order without bridging gaps below a ledge, and tell
+    /// whether grass grows on it.
+    fn cover(&self, s: &Surface, line: &mut [BlockId]) -> bool {
         let mut solids = line
             .iter_mut()
             .take((s.y + 1).cast_unsigned() as usize)
             .rev();
-        let Some(top) = solids.next() else { return };
+        let Some(top) = solids.next() else {
+            return false;
+        };
         let fertility = CellClimate::fertility(s.temperature, s.rainfall, s.y);
         let depth = (Self::MAX_SOIL_DEPTH
             - (s.y - SEA_LEVEL) / Self::SOIL_HEIGHT_STEP)
@@ -202,9 +185,13 @@ impl BlockLayers {
         }
         if s.is_beach() {
             *top = self.beach;
-        } else if let Some(&grass) = self.grass.get(top) {
-            *top = grass;
+            return false;
         }
+        let Some(&grass) = self.grass.get(top) else {
+            return false;
+        };
+        *top = grass;
+        true
     }
 
     /// Name the water that fills this place up to the sea level.
@@ -241,7 +228,10 @@ impl BlockLayers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Generator, WorldGenConfig, seed::PatchSize};
+    use crate::{
+        Generator, WorldGenConfig, WorldSeed,
+        seed::{NoisePatch, PatchSize},
+    };
     use std::path::Path;
     use voxelith_core::{BlockRegistry, Content, WorldBorder};
 
@@ -476,10 +466,10 @@ mod tests {
             wavelength: 1.,
             cover: 1.,
         };
-        let [deposit] = f.world.rules.deposits.as_mut() else {
+        let [(_, patch)] = f.world.rules.deposits.as_mut() else {
             panic!("clay is the only deposit");
         };
-        deposit.noise = NoisePatch::new(WorldSeed(7), 0, everywhere);
+        *patch = NoisePatch::new(WorldSeed(7), 0, everywhere);
         let [turf, clay, soil, rock] =
             ["clay-soil-grass", "clay-soil", "soil-medium", "granite"]
                 .map(|code| f.id(code));
@@ -510,7 +500,7 @@ mod tests {
             assert_eq!(f.profile()[0], f.id(top), "{case}");
         }
         // Tundra hides the coldest limit of the pack, so try a milder one.
-        f.world.rules.deposits[0].min_temp = 8.;
+        f.world.rules.deposits[0].0.min_temp = 8.;
         for (temperature, top) in
             [(8., "clay-soil-grass"), (7.99, "soil-low-grass")]
         {
@@ -519,7 +509,7 @@ mod tests {
             assert_eq!(f.profile()[0], f.id(top), "{temperature}");
         }
         // Everything without grass keeps its own material.
-        f.world.rules.deposits[0].min_temp = -100.;
+        f.world.rules.deposits[0].0.min_temp = -100.;
         f.surface.y = SEA_LEVEL + 1;
         for (temperature, forest, landform, seaside, top) in [
             (4., 0.5, 0, false, "podzol"),

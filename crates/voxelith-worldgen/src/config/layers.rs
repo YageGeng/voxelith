@@ -58,7 +58,7 @@ pub(crate) struct Shallows<T> {
 
 /// Another ground that takes the place of the grass in patches of low land.
 #[derive(Debug, Clone, TypedBuilder)]
-pub(crate) struct Deposit<N = PatchSize> {
+pub(crate) struct Deposit {
     /// Lies on top, above the block itself.
     pub top: BlockId,
     pub block: BlockId,
@@ -68,7 +68,7 @@ pub(crate) struct Deposit<N = PatchSize> {
     pub max_rise: u8,
     pub min_temp: f32,
     pub min_rain: f32,
-    pub noise: N,
+    pub patch: PatchSize,
 }
 
 #[derive(Debug, Clone, TypedBuilder)]
@@ -381,7 +381,7 @@ impl ConfigFile<'_> {
             .max_rise(rule.max_rise)
             .min_temp(rule.min_temp)
             .min_rain(rule.min_rain)
-            .noise(self.patch(path, (rule.patch, rule.cover))?)
+            .patch(self.patch(path, (rule.patch, rule.cover))?)
             .build())
     }
 

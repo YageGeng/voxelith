@@ -2,7 +2,7 @@ use std::path::Path;
 
 use voxelith_core::{
     BlockId, BlockRegistry, CellState, Chunk, Content, FireContent, FireState,
-    ItemStack, LocalIndex, PitAction, Rack,
+    ItemStack, Lighter, LocalIndex, PitAction, Rack,
 };
 
 /// Build racks from the same item definitions used in live simulation.
@@ -193,6 +193,11 @@ fn kiln_blocks_follow_the_fire() {
     ] {
         assert_eq!(fires.kiln_lit(cell.block), burning);
         assert_eq!(fires.pit_lit(cell.block), None);
+        assert_eq!(fires.is_lit(cell.block), burning);
+    }
+    for (pit, burning) in [(fires.pit, false), (fires.lit, true)] {
+        assert_eq!(fires.kiln_lit(pit), None);
+        assert_eq!(fires.is_lit(pit), Some(burning));
     }
 }
 
@@ -244,7 +249,8 @@ fn torches_light_fueled_pits() {
     let choose = |lit, fuel, held: ItemStack| {
         fires.choose(lit, fuel, None, Some(&held), &content.items)
     };
-    assert_eq!(choose(false, 0.5, torch), Some(PitAction::Light));
+    let lit = PitAction::Light(Lighter::Torch);
+    assert_eq!(choose(false, 0.5, torch), Some(lit));
     // Without fuel, and next to a fire, the torch goes on the ground as before.
     assert_eq!(choose(false, 0., torch), None);
     assert_eq!(choose(true, 0.5, torch), None);

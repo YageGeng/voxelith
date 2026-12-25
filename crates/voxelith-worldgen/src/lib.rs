@@ -72,7 +72,7 @@ struct ColumnRules {
     #[builder(default)]
     pools: Option<PoolFields>,
     layers: BlockLayers,
-    deposits: Box<[Deposit<NoisePatch>]>,
+    deposits: Box<[(Deposit, NoisePatch)]>,
     lakebed: Bed<NoisePatch>,
     seabed: SeaBed<NoisePatch>,
     trees: Trees,
@@ -109,7 +109,10 @@ impl Generator {
             .deposits(
                 (WorldSeed::DEPOSIT_PATCH..)
                     .zip(config.deposits)
-                    .map(|(channel, deposit)| deposit.seeded(seed, channel))
+                    .map(|(channel, deposit)| {
+                        let size = deposit.patch;
+                        (deposit, NoisePatch::new(seed, channel, size))
+                    })
                     .collect(),
             )
             .lakebed(config.lakebed.seeded(seed, WorldSeed::BED_PATCH))

@@ -46,8 +46,7 @@ impl Interaction<'_, '_> {
             return None;
         };
         let content = &self.target.content.0;
-        let blank = live.work?;
-        let pattern = content.patterns.get(live.block, blank.output)?;
+        let (blank, pattern) = live.pattern(content)?;
         if !self.player.inventory.can_work(content, pattern.work) {
             return None;
         }
@@ -101,7 +100,7 @@ impl Interaction<'_, '_> {
                 },
             };
         };
-        if live.work.is_none() {
+        if live.progress.is_none() {
             if pressed {
                 self.choices.write(ChooseShape(pos));
             }
@@ -215,13 +214,10 @@ mod tests {
             world
                 .resource_mut::<Time>()
                 .advance_by(Duration::from_millis(millis));
-            let live = LiveBlank {
-                work: self
-                    .blank
-                    .work
-                    .filter(|_| !matches!(under, Under::Whole)),
-                ..self.blank
-            };
+            let mut live = self.blank;
+            if matches!(under, Under::Whole) {
+                live.progress = None;
+            }
             let beside = i32::from(matches!(under, Under::Next));
             let pos = BlockPos(Self::POS.0 + IVec3::X * beside);
             let stroke = match under {
@@ -510,16 +506,15 @@ mod tests {
             world.resource_mut::<crate::chunks::WorldBounds>().border =
                 voxelith_core::WorldBorder(29_000_000);
             let content = &world.resource::<ClientContent>().0;
-            let LiveBlank { block, work, .. } = live(content);
-            let blank = work.unwrap();
-            let pattern = content.patterns.get(block, blank.output);
-            let pattern = pattern.unwrap().clone();
+            let live = live(content);
+            let (blank, pattern) = live.pattern(content).unwrap();
+            let pattern = pattern.clone();
             let chunk = ChunkPos(chunk);
             let pos = chunk.block(index);
             // The mesh queue sorts its work by the distance from the player.
             world.resource_mut::<Motion>().pose.position = pos.0.as_dvec3();
             let mut cells = ChunkStorage::Uniform(BlockId::AIR);
-            cells.set(index, block);
+            cells.set(index, live.block);
             world.write_message(TerrainEvent::Data(ChunkData {
                 pos: chunk,
                 cells: cells.into(),
@@ -570,7 +565,7 @@ mod tests {
             let Aim::Blank { pos, live } = aim else {
                 panic!("no blank under the crosshair");
             };
-            assert_eq!((pos, live.work), (self.pos, Some(self.blank)));
+            assert_eq!((pos, live.progress), (self.pos, Some(self.blank)));
         }
     }
 
@@ -749,12 +744,12 @@ mod tests {
             assert_eq!(screen(&app), InventoryScreen::Closed);
 
             let live = |app: &App| app.world().resource::<Blanks>().get(pos);
-            assert_eq!(live(&app).unwrap().work, Some(pattern.start()));
+            assert_eq!(live(&app).unwrap().progress, Some(pattern.start()));
             let mut frames = 0;
             let mut done = 0;
             Input::mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
             while let Some(blank) = live(&app) {
-                let work = blank.work.unwrap();
+                let work = blank.progress.unwrap();
                 let todo = pattern.todo(&work);
                 let next = match pattern.work {
                     // Any waste beside the shape will do, and the rest falls with it.

@@ -1,13 +1,16 @@
 //! Blanks, the patterns struck out of them, and the unfinished ones in saved chunks.
 use serde_json::{Value, json};
 use voxelith_core::{
-    Blank, BlockId, Chunk, CodecError, Content, Ingredient, ItemId, LocalIndex,
+    Blank, BlockId, Chunk, CodecError, Content, Ingredient, LocalIndex,
     Pattern, RecipeShape, Translations, VoxelLayer, Work,
 };
 
 use super::Fixtures;
 
 impl Fixtures {
+    /// Where the only work of a saved chunk lies.
+    const WORK: LocalIndex = LocalIndex(77);
+
     /// Add a blank, a hammerstone that places it, a head and its pattern to the pack of stone.
     pub(super) fn workshop() -> tempfile::TempDir {
         let dir = Self::crafting();
@@ -41,6 +44,30 @@ impl Fixtures {
             })
             .collect();
         json!({"blank": "blank", "pattern": rows, "output": "head"})
+    }
+
+    /// Save a chunk that holds nothing but the work on one block.
+    pub(super) fn save_work(
+        content: &Content,
+        block: BlockId,
+        work: Blank,
+    ) -> Vec<u8> {
+        let mut chunk = Chunk::uniform(BlockId::AIR);
+        chunk.set_edited(Self::WORK, block);
+        chunk.blanks.insert(Self::WORK, work);
+        chunk.to_saved_bytes(content)
+    }
+
+    /// Load it again, which must not call for another save.
+    pub(super) fn load_work(
+        content: &Content,
+        bytes: &[u8],
+    ) -> (BlockId, Option<Blank>) {
+        let chunk =
+            Chunk::from_saved_bytes(bytes, content).expect("readable chunk");
+        assert!(!chunk.dirty);
+        let blank = chunk.blanks.get(&Self::WORK).copied();
+        (chunk.get(Self::WORK), blank)
     }
 }
 
@@ -375,39 +402,28 @@ fn unusable_work_restores_a_whole_blank() {
     let head = content.items.id("test:head").unwrap();
     let pattern = content.patterns.get(blank, head).unwrap();
     let rock = content.blocks.id("test:andesite").unwrap();
-    let index = LocalIndex(77);
-    let save = |block: BlockId, output: ItemId, voxels: VoxelLayer| {
-        let mut chunk = Chunk::uniform(BlockId::AIR);
-        chunk.set_edited(index, block);
+    let started = pattern.shape(pattern.start(), (3, 3)).unwrap();
+    let shape: VoxelLayer =
+        [(7, 7), (8, 7), (7, 8), (8, 8)].into_iter().collect();
+    assert_eq!(shape, Pattern::WHOLE - pattern.todo(&pattern.start()));
+    let good = Fixtures::save_work(&content, blank, started);
+    let load = |content: &Content| Fixtures::load_work(content, &good);
+    assert_eq!(load(&content), (blank, Some(started)));
+    let axe = content.items.id("test:axe").unwrap();
+    for (block, output, voxels) in [
+        // Another block, no such pattern, nothing left to do, and a missing part.
+        (rock, head, started.voxels),
+        (blank, axe, started.voxels),
+        (blank, head, shape),
+        (blank, head, VoxelLayer::default()),
+    ] {
         let work = Blank {
             output,
             layer: 0,
             voxels,
         };
-        chunk.blanks.insert(index, work);
-        chunk.to_saved_bytes(&content)
-    };
-    let started = pattern.shape(pattern.start(), (3, 3)).unwrap().voxels;
-    let shape: VoxelLayer =
-        [(7, 7), (8, 7), (7, 8), (8, 8)].into_iter().collect();
-    assert_eq!(shape, Pattern::WHOLE - pattern.todo(&pattern.start()));
-    let good = save(blank, head, started);
-    let load = |bytes: &[u8], content: &Content| {
-        let chunk = Chunk::from_saved_bytes(bytes, content).unwrap();
-        assert!(!chunk.dirty);
-        (chunk.get(index), chunk.blanks.get(&index).copied())
-    };
-    assert_eq!(load(&good, &content).1.unwrap().voxels, started);
-    let axe = content.items.id("test:axe").unwrap();
-    for (block, output, voxels) in [
-        // Another block, no such pattern, nothing left to do, and a missing part.
-        (rock, head, started),
-        (blank, axe, started),
-        (blank, head, shape),
-        (blank, head, VoxelLayer::default()),
-    ] {
-        let bytes = save(block, output, voxels);
-        assert_eq!(load(&bytes, &content), (block, None));
+        let bytes = Fixtures::save_work(&content, block, work);
+        assert_eq!(Fixtures::load_work(&content, &bytes), (block, None));
     }
     // The next version of the pack changes the shape, then drops the head altogether.
     let mut file = Fixtures::square();
@@ -416,19 +432,12 @@ fn unusable_work_restores_a_whole_blank() {
         file["pattern"][row] = json!("....#.....");
     }
     Fixtures::write(&dir, "knapping/head", &file);
-    let changed = Content::load(dir.path()).unwrap();
-    assert_eq!(load(&good, &changed), (blank, None));
+    assert_eq!(load(&Content::load(dir.path()).unwrap()), (blank, None));
     std::fs::remove_file(dir.path().join("test/knapping/head.json")).unwrap();
-    assert_eq!(
-        load(&good, &Content::load(dir.path()).unwrap()),
-        (blank, None)
-    );
+    assert_eq!(load(&Content::load(dir.path()).unwrap()), (blank, None));
     std::fs::remove_file(dir.path().join("test/items/head.json")).unwrap();
     std::fs::remove_dir(dir.path().join("test/knapping")).unwrap();
-    assert_eq!(
-        load(&good, &Content::load(dir.path()).unwrap()),
-        (blank, None)
-    );
+    assert_eq!(load(&Content::load(dir.path()).unwrap()), (blank, None));
 }
 
 /// Two entries for one cell mean a damaged file, like in every other table.

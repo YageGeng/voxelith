@@ -198,18 +198,18 @@ impl Interaction<'_, '_> {
                 tool: self.player.inventory.mining_tool(),
             })
         });
-        let content = &self.target.content.0;
         if self.progress.previous == input {
             if let Some(input) = input {
                 self.progress.elapsed += self.time.delta_secs();
                 // Somebody else may go on with the work while the player takes it apart.
-                if content.blocks.work(input.block).is_some() {
+                if self.target.blanks.is_changed() {
                     self.progress.sides = terrain.sides(input.pos);
                 }
             }
             return;
         }
         self.targets.write(MiningTarget(target));
+        let content = &self.target.content.0;
         self.progress.elapsed = 0.;
         self.progress.required = input.as_ref().and_then(|input| {
             let block = content.blocks.def(input.block)?;
@@ -380,7 +380,7 @@ mod tests {
         // The scene has a started pot there.
         let pos = BlockPos(IVec3::new(14, 4, 5));
         for layer in 1..4 {
-            let blank = LiveBlank::pot(&content, layer, &[]).work.unwrap();
+            let blank = LiveBlank::pot(&content, layer, &[]).progress.unwrap();
             let change = BlankChanged { pos, blank };
             world.resource_mut::<Blanks>().update(change, &content);
             let (mut input, terrain) = state.get_mut(world).unwrap();

@@ -7,9 +7,8 @@ use voxelith_core::{
 use voxelith_protocol::{
     BlankChanged, BlockChanged, ChunkData, Craft,
     CraftAction::{self, Choose, Shape},
-    InventorySnapshot, MiningTarget, PROTOCOL_VERSION, TerrainEvent,
+    InventorySnapshot, MiningTarget, PROTOCOL_VERSION,
 };
-use voxelith_server::{ChunkMap, PlayerVitals};
 
 use super::harness::Harness;
 
@@ -24,6 +23,39 @@ impl Harness {
             h.in_hand(player, "base:stone", 5);
         }
         (h, pos)
+    }
+
+    /// Prepare a cell for one player, while a second one has not joined yet.
+    pub(super) fn early_workplace() -> (Self, BlockPos) {
+        let mut h = Self::connected(2);
+        h.join(0);
+        let pos = Self::target(h.spawn);
+        // Use real edits, because only these reach the save.
+        h.set(BlockPos(pos.0 - IVec3::Y), h.id("base:planks").into());
+        h.set(pos, BlockId::AIR.into());
+        (h, pos)
+    }
+
+    /// Let one player in and wait until the whole view has arrived.
+    pub(super) fn join(&mut self, client: usize) {
+        self.hello(client, PROTOCOL_VERSION);
+        let chunks = Self::chunks_for(self.save.0.view_radius);
+        self.pump_until(
+            |h| h.received::<ChunkData>(client).len() == chunks,
+            200,
+        );
+    }
+
+    /// Find the only work on a blank in all the chunks that a client has got.
+    pub(super) fn sent_work(&self, client: usize) -> (BlockPos, Blank) {
+        let chunks = self.received::<ChunkData>(client).iter();
+        let mut blanks = chunks.flat_map(|data| {
+            let blanks = data.blanks.iter();
+            blanks.map(|(&index, &work)| (data.pos.block(index), work))
+        });
+        let sent = blanks.next().expect("work in a chunk");
+        assert!(blanks.next().is_none(), "a second blank");
+        sent
     }
 
     /// Lay a stone or clay down through the ordinary placement of blocks.
@@ -211,9 +243,7 @@ fn invalid_steps_change_nothing() {
     }
     h.player(0).inventory.hotbar[0] = stone;
     // The dead rest.
-    let world = h.server.world_mut();
-    let mut vitals = world.query::<&mut PlayerVitals>();
-    vitals.single_mut(world).unwrap().vitals.dead = Some(DamageCause::Fall);
+    h.survival().vitals.dead = Some(DamageCause::Fall);
     h.craft(0, pos, Shape(3, 3));
     h.pump(2);
     assert_eq!(h.work(pos), work);
@@ -453,18 +483,7 @@ fn a_block_cannot_replace_itself() {
 /// The work is part of the chunk for later players, only for those who see it, and after a restart.
 #[test]
 fn progress_reaches_late_players_and_saves() {
-    let mut h = Harness::connected(2);
-    h.hello(0, PROTOCOL_VERSION);
-    let chunks = Harness::chunks_for(h.save.0.view_radius);
-    h.pump_until(|h| h.received::<ChunkData>(0).len() == chunks, 200);
-    let pos = Harness::target(h.spawn);
-    let planks = h.id("base:planks");
-    // Use real edits, because only these reach the save.
-    for (cell, block) in
-        [(BlockPos(pos.0 - IVec3::Y), planks), (pos, BlockId::AIR)]
-    {
-        assert!(ChunkMap::set_block(h.server.world_mut(), cell, block));
-    }
+    let (mut h, pos) = Harness::early_workplace();
     h.in_hand(0, "base:stone", 5);
     h.lay(0, pos);
     let pattern = h.pattern("base:stone-pickaxe-head");
@@ -474,30 +493,13 @@ fn progress_reaches_late_players_and_saves() {
     let work = h.work(pos).unwrap();
     assert_eq!(work.voxels.count(), 99);
     // The second player joins after these changes and gets them with the chunk only.
-    let events = |h: &Harness, client: usize| {
-        h.received::<TerrainEvent>(client)
-            .iter()
-            .filter(|event| matches!(event, TerrainEvent::Blank(_)))
-            .count()
-    };
-    assert_eq!([events(&h, 0), events(&h, 1)], [2, 0]);
-    h.hello(1, PROTOCOL_VERSION);
-    h.pump_until(|h| h.received::<ChunkData>(1).len() == chunks, 200);
-    let sent = |h: &Harness, client: usize| {
-        let data = h.received::<ChunkData>(client);
-        let mut with_blanks =
-            data.iter().filter(|data| !data.blanks.is_empty());
-        let chunk = with_blanks.next().expect("chunk with a blank");
-        assert_eq!(chunk.pos, pos.chunk());
-        assert!(with_blanks.next().is_none());
-        assert_eq!(chunk.blanks.len(), 1);
-        chunk.blanks[&pos.local()]
-    };
-    assert_eq!(sent(&h, 1), work);
-    assert_eq!(events(&h, 1), 0);
+    h.join(1);
+    assert_eq!(h.sent_work(1), (pos, work));
+    assert_eq!(h.received::<BlankChanged>(0).len(), 2);
+    assert_eq!(h.received::<BlankChanged>(1), []);
     let mut h = h.restart();
     assert_eq!(h.work(pos), Some(work));
-    assert_eq!(sent(&h, 0), work);
+    assert_eq!(h.sent_work(0), (pos, work));
     assert!(!h.layer(pos).dirty);
     h.in_hand(0, "base:stone", 1);
     h.craft(0, pos, Shape(4, 3));

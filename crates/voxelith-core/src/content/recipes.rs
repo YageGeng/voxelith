@@ -139,13 +139,10 @@ impl RecipeBook {
             };
             recipe.output.0 = output;
             let remap = |ingredient: &mut Ingredient| {
-                // Tag IDs and tool kinds are local predicates, independent of wire order.
-                if let Ingredient::Item(id) = ingredient {
-                    let Some(mapped) = resolve(*id) else {
-                        return false;
-                    };
-                    *id = mapped;
-                }
+                let Some(mapped) = ingredient.remapped(&resolve) else {
+                    return false;
+                };
+                *ingredient = mapped;
                 true
             };
             match &mut recipe.shape {
@@ -330,6 +327,18 @@ impl RecipeLoader<'_> {
 }
 
 impl Ingredient {
+    /// Translate an item to the server's IDs, unless the server does not know it.
+    pub(super) fn remapped(
+        self,
+        item: impl Fn(ItemId) -> Option<ItemId>,
+    ) -> Option<Self> {
+        match self {
+            Self::Item(id) => item(id).map(Self::Item),
+            // Tag IDs and tool kinds are local predicates, independent of wire order.
+            Self::Tag(_) | Self::Tool(_) => Some(self),
+        }
+    }
+
     /// Share the same membership rules between recipe validation and live crafting.
     pub(super) fn matches(self, id: ItemId, def: &ItemDef) -> bool {
         match self {

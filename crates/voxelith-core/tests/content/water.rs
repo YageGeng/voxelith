@@ -53,7 +53,11 @@ impl Fixtures {
     }
 
     /// Put one block into the cell of another.
-    fn cell(content: &Content, block: &str, inner: Option<&str>) -> CellState {
+    pub(super) fn cell(
+        content: &Content,
+        block: &str,
+        inner: Option<&str>,
+    ) -> CellState {
         let id = |code: &str| content.blocks.id(code).expect(code);
         CellState {
             block: id(block),

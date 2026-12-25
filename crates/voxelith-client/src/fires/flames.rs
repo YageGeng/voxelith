@@ -92,22 +92,16 @@ impl Flames {
         fires: Query<'_, '_, (Entity, &FirePit, Option<&Alight>)>,
     ) {
         for (fire, pit, shown) in &fires {
-            let block =
-                terrain
-                    .cell(pit.pos)
-                    .map(|cell| cell.block)
-                    .filter(|block| {
-                        let away =
-                            camera.eye().distance(Emitter::middle(pit.pos));
-                        away < f64::from(Self::RANGE)
-                            && flames.0.contains_key(block)
-                    });
-            if block == shown.map(|shown| shown.0) {
+            let away = camera.eye().distance(Emitter::middle(pit.pos));
+            let near = away < f64::from(Self::RANGE);
+            let burning = near
+                .then(|| terrain.cell(pit.pos))
+                .flatten()
+                .and_then(|cell| flames.0.get_key_value(&cell.block));
+            if burning.map(|(block, _)| block) == shown.map(|shown| &shown.0) {
                 continue;
             }
-            let Some((block, kinds)) =
-                block.and_then(|block| Some((block, flames.0.get(&block)?)))
-            else {
+            let Some((&block, kinds)) = burning else {
                 commands.entity(fire).remove::<Alight>();
                 continue;
             };

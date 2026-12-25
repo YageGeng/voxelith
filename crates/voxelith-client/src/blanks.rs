@@ -7,11 +7,10 @@ use bevy::{
     platform::collections::{HashMap, HashSet},
     prelude::*,
 };
-use typed_builder::TypedBuilder;
 use voxelith_core::{
     Blank, BlockDef, BlockId, BlockPos, CELL_COUNT, ChunkCells, ChunkPos,
-    Content, Face, LocalIndex, Pattern, RenderLayer, ShapeBox, VoxelFace,
-    VoxelLayer, Work,
+    Content, LocalIndex, Pattern, RenderLayer, ShapeBox, VoxelFace, VoxelLayer,
+    Work,
 };
 use voxelith_mesh::{ChunkMeshData, PackedTint};
 use voxelith_protocol::BlankChanged;
@@ -37,42 +36,38 @@ impl Plugin for BlankPlugin {
     }
 }
 
-/// A blank with the work on it. Without any work it has no shape yet.
-#[derive(Clone, Copy, Debug, PartialEq, TypedBuilder)]
+/// A blank, for which a player first chooses a shape and then works on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LiveBlank {
     pub block: BlockId,
-    #[builder(default)]
-    pub work: Option<Blank>,
-    /// The first stroke settles the shape.
-    pub open: bool,
-    /// What the crosshair rests on, as soon as the work has a form of its own.
-    #[builder(default)]
-    pub bounds: Option<ShapeBox>,
-}
-
-impl From<BlockId> for LiveBlank {
-    /// Lay down a blank that nobody has worked on.
-    fn from(block: BlockId) -> Self {
-        Self::builder().block(block).open(true).build()
-    }
+    /// Nothing before the choice of a shape.
+    pub progress: Option<Blank>,
 }
 
 impl LiveBlank {
-    /// Take over the work so far. A pack without its pattern cannot offer another shape.
-    fn follow(&mut self, blank: Blank, content: &Content) {
-        let pattern = content.patterns.get(self.block, blank.output);
-        self.work = Some(blank);
-        self.open = pattern.is_some_and(|p| p.is_untouched(&blank));
-        self.bounds = pattern.map(|p| p.bounds(&blank));
+    /// Look up the chosen shape for the work so far. A pack can lack the pattern.
+    pub(crate) fn pattern(
+        self,
+        content: &Content,
+    ) -> Option<(Blank, &Pattern)> {
+        let blank = self.progress?;
+        Some((blank, content.patterns.get(self.block, blank.output)?))
     }
 
-    /// List the sides of the work so far. A pack without its pattern cannot tell them.
-    pub(crate) fn sides(&self, content: &Content) -> Vec<VoxelFace> {
-        let shaped = self.work.and_then(|blank| {
-            let pattern = content.patterns.get(self.block, blank.output)?;
-            Some(pattern.built(&blank))
-        });
-        shaped.map_or_else(Vec::new, |built| VoxelLayer::faces(&built))
+    /// Check whether a player can still choose, which ends with the first stroke.
+    pub(crate) fn is_open(self, content: &Content) -> bool {
+        self.progress.is_none()
+            || self
+                .pattern(content)
+                .is_some_and(|(blank, pattern)| pattern.is_untouched(&blank))
+    }
+
+    /// List the sides of the work so far.
+    pub(crate) fn sides(self, content: &Content) -> Vec<VoxelFace> {
+        self.pattern(content)
+            .map_or_else(Vec::new, |(blank, pattern)| {
+                VoxelLayer::faces(&pattern.built(&blank))
+            })
     }
 }
 
@@ -109,7 +104,8 @@ impl Blanks {
             let block = cells.get(index);
             if blocks.work(block).is_some() {
                 let pos = chunk.block(index);
-                self.0.insert(pos, block.into());
+                let progress = None;
+                self.0.insert(pos, LiveBlank { block, progress });
                 if let Some(&blank) = started.get(&index) {
                     self.update(BlankChanged { pos, blank }, content);
                 }
@@ -125,7 +121,8 @@ impl Blanks {
         def: &BlockDef,
     ) {
         if def.work.is_some() {
-            self.0.insert(pos, block.into());
+            let progress = None;
+            self.0.insert(pos, LiveBlank { block, progress });
         } else {
             self.0.remove(&pos);
         }
@@ -139,7 +136,7 @@ impl Blanks {
     ) {
         match self.0.get_mut(&pos) {
             Some(live) if content.items.def(blank.output).is_some() => {
-                live.follow(blank, content);
+                live.progress = Some(blank);
             },
             _ => tracing::debug!("ignored {blank:?} at {pos:?}"),
         }
@@ -180,36 +177,28 @@ impl BlankMesher<'_> {
         (live, level): (LiveBlank, u8),
     ) -> (Handle<Mesh>, Handle<GizmoAsset>) {
         let content = &self.content.0;
-        let LiveBlank { block, work, .. } = live;
-        let def = content.blocks.def(block).expect("registered blank");
+        let def = content.blocks.def(live.block).expect("registered blank");
         let uvs = def
             .textures
             .each_ref()
             .map(|t| self.assets.atlas.uv(t.path()));
-        let pattern =
-            work.and_then(|blank| content.patterns.get(block, blank.output));
-        let shaped = work.zip(pattern);
+        let shaped = live.pattern(content);
         let mut frames = Handle::default();
         let data = if def.work == Some(Work::Clay) {
-            let sides = match shaped {
-                Some((blank, pattern)) => {
-                    let todo = pattern.todo(&blank);
-                    frames = self.frames.add(Self::frames(blank.layer, &todo));
-                    VoxelLayer::faces(&pattern.built(&blank))
-                },
+            let sides = if let Some((blank, pattern)) = shaped {
+                let todo = pattern.todo(&blank);
+                frames = self.frames.add(Self::frames(blank.layer, &todo));
+                live.sides(content)
+            } else {
                 // Until somebody chooses a shape, the clay is the lump of its block.
-                None => {
-                    let sides = |&bounds| {
-                        Face::ALL.map(|face| VoxelFace { face, bounds })
-                    };
-                    def.shape.boxes().iter().flat_map(sides).collect()
-                },
+                def.shape.boxes().iter().flat_map(ShapeBox::faces).collect()
             };
             let sides = sides.into_iter().map(|side| (side, PackedTint::WHITE));
             ChunkMeshData::of_faces(sides, &uvs, level)
         } else {
             let todo = shaped.map(|(blank, pattern)| pattern.todo(&blank));
-            let voxels = work.map_or(Pattern::WHOLE, |blank| blank.voxels);
+            let voxels =
+                live.progress.map_or(Pattern::WHOLE, |blank| blank.voxels);
             ChunkMeshData::of_layer(&voxels, &uvs, level, |x, z| {
                 let waste = todo.is_some_and(|todo| todo.has(x, z));
                 let tones = if waste { Self::WASTE } else { Self::KEPT };
@@ -352,9 +341,8 @@ mod tests {
             for &stroke in strokes {
                 blank = pattern.shape(blank, stroke).unwrap();
             }
-            let mut live = Self::from(block);
-            live.follow(blank, content);
-            live
+            let progress = Some(blank);
+            Self { block, progress }
         }
 
         /// The shipped blank on its way to the head of an axe, whole or without a corner.
@@ -398,8 +386,8 @@ mod tests {
             let mut session = Harness::bundled(None);
             let world = session.0.world_mut();
             let content = &world.resource::<ClientContent>().0;
-            let LiveBlank { block, work, .. } = live(content);
-            let work = work.unwrap();
+            let LiveBlank { block, progress } = live(content);
+            let work = progress.unwrap();
             let mut cells = ChunkStorage::Uniform(BlockId::AIR);
             for index in [Self::FIRST, Self::LAST] {
                 cells.set(index, block);
@@ -440,7 +428,7 @@ mod tests {
                 .map(|(pos, live)| {
                     assert_eq!(pos.chunk(), Self::CHUNK);
                     assert_eq!(live.block, self.block);
-                    (pos.local(), live.work)
+                    (pos.local(), live.progress)
                 })
                 .collect();
             list.sort_by_key(|(index, _)| *index);
@@ -504,13 +492,15 @@ mod tests {
             yard.blanks(),
             [(Yard::FIRST, None), (Yard::LAST, Some(work))]
         );
-        let live = |yard: &Yard, index| {
-            let pos = Yard::CHUNK.block(index);
-            yard.session.0.world().resource::<Blanks>().get(pos)
+        let is_open = |yard: &Yard, index| {
+            let world = yard.session.0.world();
+            let live =
+                world.resource::<Blanks>().get(Yard::CHUNK.block(index))?;
+            Some(live.is_open(&world.resource::<ClientContent>().0))
         };
-        assert!(live(&yard, Yard::FIRST).unwrap().open);
-        assert!(!live(&yard, Yard::LAST).unwrap().open);
-        assert_eq!(live(&yard, LocalIndex(77)), None);
+        assert_eq!(is_open(&yard, Yard::FIRST), Some(true));
+        assert_eq!(is_open(&yard, Yard::LAST), Some(false));
+        assert_eq!(is_open(&yard, LocalIndex(77)), None);
         // A choice alone does not touch the voxels.
         let chosen = Blank {
             voxels: Pattern::WHOLE,
@@ -520,7 +510,7 @@ mod tests {
             let pos = Yard::CHUNK.block(index);
             yard.send(TerrainEvent::Blank(BlankChanged { pos, blank: chosen }));
         }
-        assert!(live(&yard, Yard::FIRST).unwrap().open);
+        assert_eq!(is_open(&yard, Yard::FIRST), Some(true));
         assert_eq!(
             yard.blanks(),
             [(Yard::FIRST, Some(chosen)), (Yard::LAST, Some(work))]
@@ -602,23 +592,24 @@ mod tests {
         let (_, mut shown, corners, _) = yard.model(Yard::FIRST).unwrap();
         assert_eq!(corners, 4 * 6 * def.shape.boxes().len());
         assert!(yard.frames(Yard::FIRST).is_empty());
-        assert_eq!(live(&yard), Some(yard.block.into()));
+        assert_eq!(live(&yard).unwrap().progress, None);
         for (layers, dabs) in [
             (0, &[][..]),
             (0, &[(7, 7)]),
             (2, &[]),
             (6, &[(4, 7), (8, 4)]),
         ] {
-            let work = LiveBlank::pot(&content, layers, dabs);
-            let blank = work.work.unwrap();
+            let next = LiveBlank::pot(&content, layers, dabs);
+            let blank = next.progress.unwrap();
             yard.send(TerrainEvent::Blank(BlankChanged { pos, blank }));
-            assert_eq!(live(&yard), Some(work));
-            assert_eq!(work.open, layers == 0 && dabs.is_empty());
-            assert_eq!(work.bounds, Some(pattern.bounds(&blank)));
+            assert_eq!(live(&yard), Some(next));
+            assert_eq!(next.pattern(&content), Some((blank, pattern)));
+            let is_open = next.is_open(&content);
+            assert_eq!(is_open, layers == 0 && dabs.is_empty());
             // The choice alone removes the lump and shows nothing but frames.
             let (_, mesh, corners, _) = yard.model(Yard::FIRST).unwrap();
             assert_ne!(mesh, shown);
-            assert_eq!(corners == 0, work.open);
+            assert_eq!(corners == 0, is_open);
             let built = VoxelLayer::faces(&pattern.built(&blank)).len();
             assert_eq!(corners, 4 * built);
             // Each missing voxel has a frame on top and one on every free side.
@@ -735,7 +726,7 @@ mod tests {
             assert_eq!(yard.model(Yard::FIRST).unwrap().2, 4 * corners);
             let live = yard.session.0.world().resource::<Blanks>().get(pos);
             let known = (corners == 139).then_some(blank);
-            assert_eq!(live.unwrap().work, known);
+            assert_eq!(live.unwrap().progress, known);
         }
     }
 

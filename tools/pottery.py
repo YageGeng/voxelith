@@ -19,6 +19,7 @@ from texgen import (
     blank_canvas,
     blend_rgb,
     encode,
+    item_icon,
     paint_pixel,
     paint_wrap,
     periodic_field,
@@ -33,8 +34,6 @@ Grid = list[list[RGBA]]
 
 DEFAULT_OUTPUT = Path(__file__).resolve().parents[1] / "assets/content/base/textures"
 
-# Dark warm espresso outline shared by all 16x16 inventory icons.
-ICON_OUTLINE: RGB = (46, 37, 35)
 # Mean luminance for biome-tinted grass overlay pixels.
 TURF_OVERLAY_LUMINANCE = 205
 # Number of square 32x32 frames in animated ember and coal-bed strips (power of 2, 10 fps).
@@ -88,6 +87,9 @@ VESSEL_SLIP_ROWS = (18, 19, 20, 21)
 # Flowerpot has 7 layers (y = 0..6 -> pixel rows 18..31): collar overhang at y = 5..6.
 POT_COLLAR_ROWS = (18, 19, 20, 21)
 POT_UNDER_RIM_ROWS = (22, 23)
+
+# Pixel columns of the four logs that lie side by side in a kiln.
+LOG_SPANS = ((0, 6), (8, 16), (18, 24), (26, 32))
 
 ITEM_ICON_PALETTE: dict[str, RGB] = {
     # Richer damp blue-slate river clay so icons separate instantly from pale grey stone.
@@ -143,28 +145,6 @@ ITEM_ICON_SPRITES: dict[str, tuple[int, int, list[str]]] = {
         ],
     ),
 }
-
-
-def render_icon(name: str) -> Grid:
-    """Render a 16x16 logical sprite doubled to 32x32 with the pack's espresso outline."""
-    left, top, rows = ITEM_ICON_SPRITES[name]
-    pixels: dict[tuple[int, int], str] = {}
-    for dy, line in enumerate(rows):
-        for dx, key in enumerate(line):
-            if key != " ":
-                pixels[left + dx, top + dy] = key
-    tile = blank_canvas()
-    for y in range(SIZE):
-        for x in range(SIZE):
-            point = (x // 2, y // 2)
-            if point in pixels:
-                tile[y][x] = (*ITEM_ICON_PALETTE[pixels[point]], OPAQUE)
-            elif any(
-                (point[0] + dx, point[1] + dy) in pixels
-                for dx, dy in ((0, 1), (0, -1), (1, 0), (-1, 0))
-            ):
-                tile[y][x] = (*ICON_OUTLINE, OPAQUE)
-    return tile
 
 
 def clay_raw(rng: random.Random) -> Grid:
@@ -234,18 +214,11 @@ def storage_vessel_fired(rng: random.Random) -> Grid:
             elif y in VESSEL_SLIP_ROWS:
                 if y in (VESSEL_SLIP_ROWS[0], VESSEL_SLIP_ROWS[3]):
                     col = blend_rgb(SLIP_BAND_DARK, col, 0.28)
-                elif y == VESSEL_SLIP_ROWS[1]:
-                    col = (
-                        shift(SLIP_BAND_LIGHT, rng.randint(-5, 5))
-                        if (x % 4 in (0, 1))
-                        else shift(SLIP_BAND_DARK, rng.randint(-4, 4))
-                    )
+                # The lower row of the chevrons is shifted by half a repeat.
+                elif (x if y == VESSEL_SLIP_ROWS[1] else x + 2) % 4 < 2:
+                    col = shift(SLIP_BAND_LIGHT, rng.randint(-5, 5))
                 else:
-                    col = (
-                        shift(SLIP_BAND_LIGHT, rng.randint(-5, 5))
-                        if ((x + 2) % 4 in (0, 1))
-                        else shift(SLIP_BAND_DARK, rng.randint(-4, 4))
-                    )
+                    col = shift(SLIP_BAND_DARK, rng.randint(-4, 4))
             # Subtle incised shoulder groove right under the ear-lug top bridge.
             elif y == 13:
                 col = blend_rgb(col, SLIP_BAND_DARK, 0.35)
@@ -468,11 +441,10 @@ def kiln_logs(rng: random.Random) -> Grid:
     """Paint warm split firewood bark aligned to the four kiln log columns."""
     field = periodic_field(rng, ((8, 0.7), (4, 0.5), (2, 0.25)))
     rows = blank_canvas()
-    log_spans = ((0, 6), (8, 16), (18, 24), (26, 32))
     for y in range(SIZE):
         for x in range(SIZE):
             crown = 0
-            for x0, x1 in log_spans:
+            for x0, x1 in LOG_SPANS:
                 if x0 <= x < x1:
                     center = (x0 + x1 - 1) / 2.0
                     half = max(1.0, (x1 - x0) / 2.0)
@@ -495,7 +467,6 @@ def kiln_embers(rng: random.Random) -> Grid:
     crack_noise = periodic_field(rng, ((4, 0.9), (2, 0.85)))
     pocket_noise = periodic_field(rng, ((8, 0.9), (4, 0.5)))
     char_jitter = [[rng.randint(-4, 4) for _ in range(SIZE)] for _ in range(SIZE)]
-    log_spans = ((0, 6), (8, 16), (18, 24), (26, 32))
     frames: Grid = []
     for frame in range(EMBER_FRAMES):
         phase = math.tau * frame / EMBER_FRAMES
@@ -503,7 +474,7 @@ def kiln_embers(rng: random.Random) -> Grid:
         for y in range(SIZE):
             for x in range(SIZE):
                 edge_factor = 0.0
-                for x0, x1 in log_spans:
+                for x0, x1 in LOG_SPANS:
                     if x0 <= x < x1:
                         dist_edge = min(x - x0, x1 - 1 - x)
                         edge_factor = (
@@ -858,7 +829,8 @@ def generate_all(output_dir: Path) -> None:
     icon_dir = output_dir / "item"
     icon_dir.mkdir(parents=True, exist_ok=True)
     for name in ITEM_ICON_SPRITES:
-        (icon_dir / f"{name}.png").write_bytes(encode(render_icon(name)))
+        icon = item_icon(name, ITEM_ICON_SPRITES, ITEM_ICON_PALETTE)
+        (icon_dir / f"{name}.png").write_bytes(encode(icon))
 
 
 def main() -> None:

@@ -2,7 +2,7 @@
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
     Aabb, BlockId, BlockPos, BlockRegistry, Content, ItemStack, KilnAction,
-    KilnStep, PitAction, RayHit, ShapeBox,
+    KilnStep, Lighter, PitAction, RayHit, ShapeBox,
 };
 use voxelith_protocol::{FirePit, PlayerPose};
 
@@ -200,15 +200,19 @@ impl Targeting<'_, '_> {
         let Aim::Kiln { pos, step, .. } = *self.aim else {
             return None;
         };
-        Some((pos, step.choose(stack, &self.content.0)?))
+        let items = &self.content.0.items;
+        Some((pos, step.choose(stack, &self.fire.content, items)?))
     }
 
     /// Tell whether a drill can still light the pit or the kiln it was put to.
     pub(super) fn can_ignite(&self, pos: BlockPos, drill: &ItemStack) -> bool {
-        let pit = self.pit_action(Some(drill));
-        let kiln = self.kiln_action(Some(drill));
-        matches!(pit, Some((at, PitAction::Ignite(_))) if at == pos)
-            || matches!(kiln, Some((at, KilnAction::Ignite(_))) if at == pos)
+        let held = Some(drill);
+        matches!(
+            (self.pit_action(held), self.kiln_action(held)),
+            (Some((at, PitAction::Light(Lighter::Drill(_)))), _)
+            | (_, Some((at, KilnAction::Light(Lighter::Drill(_)))))
+                if at == pos
+        )
     }
 }
 

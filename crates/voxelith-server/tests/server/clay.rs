@@ -5,11 +5,10 @@ use voxelith_core::{
     ItemStack, Pattern, VoxelLayer,
 };
 use voxelith_protocol::{
-    BlankChanged, ChunkData,
+    BlankChanged,
     CraftAction::{Choose, Shape},
-    InventorySnapshot, MiningTarget, PROTOCOL_VERSION, TerrainEvent,
+    InventorySnapshot, MiningTarget,
 };
-use voxelith_server::{ChunkMap, PlayerVitals};
 
 use super::harness::Harness;
 
@@ -165,9 +164,7 @@ fn invalid_dabs_change_nothing() {
     }
     h.player(0).inventory.offhand = None;
     h.player(0).inventory.hotbar[0] = clay;
-    let world = h.server.world_mut();
-    let mut vitals = world.query::<&mut PlayerVitals>();
-    vitals.single_mut(world).unwrap().vitals.dead = Some(DamageCause::Fall);
+    h.survival().vitals.dead = Some(DamageCause::Fall);
     h.craft(0, pos, Shape(7, 7));
     h.pump(2);
     assert_eq!(h.work(pos), work);
@@ -427,17 +424,7 @@ fn clay_soil_gives_clay() {
 /// The layer in work reaches later players with the chunk, and survives a restart.
 #[test]
 fn layers_reach_late_players_and_saves() {
-    let mut h = Harness::connected(2);
-    h.hello(0, PROTOCOL_VERSION);
-    let chunks = Harness::chunks_for(h.save.0.view_radius);
-    h.pump_until(|h| h.received::<ChunkData>(0).len() == chunks, 200);
-    let pos = Harness::target(h.spawn);
-    let planks = h.id("base:planks");
-    for (cell, block) in
-        [(BlockPos(pos.0 - IVec3::Y), planks), (pos, BlockId::AIR)]
-    {
-        assert!(ChunkMap::set_block(h.server.world_mut(), cell, block));
-    }
+    let (mut h, pos) = Harness::early_workplace();
     h.in_hand(0, "base:clay", 30);
     let pattern = h.begin(pos, "base:storage-vessel-raw");
     let work = h.dab(0, pos, &pattern, |blank| {
@@ -447,27 +434,16 @@ fn layers_reach_late_players_and_saves() {
     let used = pattern.material(&work);
     let left = h.owned(0, "base:clay");
     assert_eq!(left + used, 30);
-    h.hello(1, PROTOCOL_VERSION);
-    h.pump_until(|h| h.received::<ChunkData>(1).len() == chunks, 200);
-    let sent = |h: &Harness, client: usize| {
-        let data = h.received::<ChunkData>(client).iter();
-        let mut blanks = data.flat_map(|data| &data.blanks);
-        let (_, &blank) = blanks.next().expect("clay in a chunk");
-        assert!(blanks.next().is_none());
-        blank
-    };
-    assert_eq!(sent(&h, 1), work);
+    h.join(1);
+    assert_eq!(h.sent_work(1), (pos, work));
     // The late player has seen no change on its own, and helps to finish the layer.
-    let events = h.received::<TerrainEvent>(1).iter();
-    let changes =
-        events.filter(|event| matches!(event, TerrainEvent::Blank(_)));
-    assert_eq!(changes.count(), 0);
+    assert_eq!(h.received::<BlankChanged>(1), []);
     h.in_hand(1, "base:clay", 9);
     let work = h.dab(1, pos, &pattern, |blank| blank.layer == 4);
     assert_eq!(h.work(pos), Some(work));
     let mut h = h.restart();
     assert_eq!(h.work(pos), Some(work));
-    assert_eq!(sent(&h, 0), work);
+    assert_eq!(h.sent_work(0), (pos, work));
     assert_eq!(h.owned(0, "base:clay"), left);
     let further = h.dab(0, pos, &pattern, |blank| blank.layer == 5);
     assert_eq!(h.work(pos), Some(further));

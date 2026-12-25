@@ -1,7 +1,7 @@
 //! Choose one hand and dispatch one action for each right click.
 use voxelith_core::{
-    BlockPos, HeldSlot, InventoryAction, ItemId, KilnAction, PitAction, RayHit,
-    UseAction,
+    BlockPos, HeldSlot, InventoryAction, ItemId, KilnAction, Lighter,
+    PitAction, RayHit, UseAction,
 };
 use voxelith_protocol::{Interact, PlaceBlock, PlayerPose};
 
@@ -53,7 +53,9 @@ impl Interaction<'_, '_> {
             },
             // A blank keeps the click to itself even when its shape is settled.
             Aim::Blank { pos, live } if using != Action::UseItem => {
-                return live.open.then_some(RightClick::ChooseShape(pos));
+                return live
+                    .is_open(&self.target.content.0)
+                    .then_some(RightClick::ChooseShape(pos));
             },
             _ => {},
         }
@@ -89,14 +91,16 @@ impl Interaction<'_, '_> {
         };
         if let Some((pos, action)) = self.target.pit_action(stack) {
             return Some(match action {
-                PitAction::Ignite(drill) => ignite(pos, drill),
+                PitAction::Light(Lighter::Drill(drill)) => ignite(pos, drill),
                 _ => interact(pos),
             });
         }
         if let Some((pos, action)) = self.target.kiln_action(stack) {
             return Some(match action {
-                KilnAction::Ignite(drill) => ignite(pos, drill),
-                KilnAction::Cover(_) | KilnAction::Light => interact(pos),
+                KilnAction::Light(Lighter::Drill(drill)) => ignite(pos, drill),
+                KilnAction::Cover(_) | KilnAction::Light(Lighter::Torch) => {
+                    interact(pos)
+                },
                 // Three logs must not land on the kiln as a block.
                 KilnAction::TooFew => RightClick::Ignore,
             });
