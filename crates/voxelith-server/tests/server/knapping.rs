@@ -96,7 +96,7 @@ impl Harness {
     }
 
     /// List the fewest strikes for a pattern: everything that touches the shape.
-    fn rim(pattern: &Pattern) -> Vec<(u8, u8)> {
+    pub(super) fn rim(pattern: &Pattern) -> Vec<(u8, u8)> {
         let waste = pattern.todo(&pattern.start());
         let shape = Pattern::WHOLE - waste;
         waste

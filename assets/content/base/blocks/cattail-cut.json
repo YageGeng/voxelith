@@ -1,0 +1,17 @@
+{
+  "code": "cattail-cut",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "water": "holds",
+  "replaceable": true,
+  "support": "below",
+  "regrows": {"into": "cattail-lower", "days": [2, 3]},
+  "light_opacity": 0,
+  "solid": false,
+  "shape": {
+    "plant": [2, 0, 2, 14, 6, 14]
+  },
+  "models": ["cattail-cut-1", "cattail-cut-2"],
+  "tint": {"colormap": "grass"}
+}

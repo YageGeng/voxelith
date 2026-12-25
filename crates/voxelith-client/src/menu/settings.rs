@@ -34,6 +34,9 @@ impl MenuScreen {
                 font.section(panel, "settings.controls");
                 controls.slider(panel, SliderKind::Sensitivity);
                 controls.toggle(panel, Toggle::Invert);
+                font.section(panel, "settings.hints");
+                controls.toggle(panel, Toggle::Hints);
+                controls.reset_hints(panel);
                 font.button(panel, "menu.done", MenuAction::Done, true);
             },
         );
@@ -44,9 +47,6 @@ impl MenuScreen {
         settings: Res<'_, Settings>,
         data: Res<'_, DataDir>,
     ) {
-        let path = data.settings();
-        if let Err(err) = settings.save(&path) {
-            tracing::warn!("cannot save {}: {err}", path.display());
-        }
+        settings.store(&data);
     }
 }

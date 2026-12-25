@@ -145,7 +145,7 @@ pub enum DamageCause { Fall, Drowning, Starvation }
   - 服务端校验距离（`REACH`）和方块后执行：
     - 生成 2–4 个 `blueberry`；
     - 把方块换成未成熟形态；
-    - 在区块的 `harvested: BTreeMap<LocalIndex, u16>` 里记下当前日历年份，挖掉蓝莓丛或替换成其他方块时清除该格记录；
+    - 在区块的 `harvested: BTreeMap<LocalIndex, u32>` 里记下当前日历年份，挖掉蓝莓丛或替换成其他方块时清除该格记录。割过的芦苇也记在这张表里，记的是世界小时数，见[第一天成立第 2 节](2026-12-25-first-day-design.md#2-芦苇b1)；
     - 把区块标记为 dirty。
 - **世界生成**：
   - 在温带（年均温 5–20°C）森林边缘生成，即森林覆盖率在 0.2–0.6 之间的草地。

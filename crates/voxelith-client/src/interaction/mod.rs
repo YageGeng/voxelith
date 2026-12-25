@@ -11,6 +11,7 @@ use bevy::{
     prelude::*,
     window::{CursorGrabMode, CursorOptions},
 };
+use voxelith_core::HeldSlot;
 use voxelith_protocol::{
     Craft, Interact, InventoryRequest, MiningTarget, PlaceBlock,
 };
@@ -226,6 +227,13 @@ impl Pointer<'_, '_> {
                 action,
                 input.key_down(key).then_some(key),
             );
+        }
+        if captured
+            && input.just_pressed(Action::PlaceBasket)
+            && let Some(hit) = hit
+        {
+            let slot = HeldSlot::Basket;
+            interaction.place(hit, slot, &motion.pose, &terrain);
         }
         // A tap can begin and end within one frame.
         let struck = captured && input.just_pressed(Action::Attack);

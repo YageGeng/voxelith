@@ -1,6 +1,8 @@
 //! End-to-end checks over the same local transport as single-player.
 // Exercise upward and downward attachment chains and seasonal changes.
 mod attachment;
+// Carry a basket around, put it down and take it back with everything in it.
+mod basket;
 // Exercise timed use and climate aging through the real transport.
 mod eating;
 // Exercise directory confinement and live controls against real saves.
@@ -32,6 +34,10 @@ mod kiln;
 mod knapping;
 mod movement;
 mod persistence;
+// Read the notes on play that the server leaves in the world folder.
+mod playlog;
+// Cut reeds with a knife, and wait for them to grow back.
+mod reeds;
 mod session;
 mod streaming;
 // Exercise plant support and paired edits through the local transport.

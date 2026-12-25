@@ -1,0 +1,310 @@
+//! Choose the place where a world begins.
+mod survey;
+
+use std::{collections::HashMap, time::Instant};
+
+use glam::{DVec3, IVec2, IVec3};
+use voxelith_core::{SEA_LEVEL, WORLD_HEIGHT};
+
+use crate::Generator;
+use survey::{Provisions, Survey};
+
+impl Generator {
+    /// The distance between two candidates for the spawn.
+    const SPAWN_STEP: i32 = 16;
+    /// How far the search goes.
+    const SPAWN_RADIUS: i32 = 2048;
+
+    /// Share the first deterministic search across concurrent joins and respawns.
+    pub fn spawn_point(&self) -> DVec3 {
+        *self.spawn.get_or_init(|| {
+            let start = Instant::now();
+            let mut survey = Survey::new(self);
+            let Some((ground, provisions)) = self.choose_spawn(&mut survey)
+            else {
+                // Without land in reach, players start on the open water.
+                let y = self.surface_height(0, 0).max(SEA_LEVEL - 1);
+                tracing::warn!("found no land to begin on, using the origin");
+                return DVec3::new(0.5, f64::from(y + 1), 0.5);
+            };
+            if provisions.met() < Provisions::ALL {
+                tracing::warn!(
+                    "no place meets every need of the first day, {ground} has {provisions:?}"
+                );
+            }
+            tracing::info!(
+                "chose the spawn {ground} in {:.0?}",
+                start.elapsed()
+            );
+            ground.as_dvec3() + DVec3::new(0.5, 1.0, 0.5)
+        })
+    }
+
+    /// Take the nearest place with everything for the first day, or else with the most.
+    fn choose_spawn(
+        &self,
+        survey: &mut Survey<'_>,
+    ) -> Option<(IVec3, Provisions)> {
+        let border = self.rules().border.0;
+        let rings = border.min(Self::SPAWN_RADIUS) / Self::SPAWN_STEP;
+        let mut known = HashMap::new();
+        for goal in (0..=survey.limit.met()).rev() {
+            for ring in 0..=rings {
+                let sites: Vec<_> = Self::spawn_sites(ring).collect();
+                survey.scout(&sites);
+                for p in sites {
+                    // The bare terrain rules out nearly every place at a small price.
+                    if survey.promise(p) < goal {
+                        continue;
+                    }
+                    let y = self.surface_height(p.x, p.y);
+                    if y <= SEA_LEVEL || y + 2 >= WORLD_HEIGHT {
+                        continue;
+                    }
+                    let ground = IVec3::new(p.x, y, p.y);
+                    let provisions = *known
+                        .entry(p)
+                        .or_insert_with(|| survey.provisions(ground));
+                    if let Some(provisions) = provisions
+                        && provisions.met() >= goal
+                    {
+                        return Some((ground, provisions));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// List the candidates at one distance from the origin.
+    fn spawn_sites(ring: i32) -> impl Iterator<Item = IVec2> {
+        let radius = Self::SPAWN_RADIUS;
+        Self::ring(ring)
+            .map(|cell| cell * Self::SPAWN_STEP)
+            .filter(move |p| p.length_squared() <= radius * radius)
+    }
+
+    /// Visit every cell at this Chebyshev distance from the origin exactly once.
+    fn ring(radius: i32) -> impl Iterator<Item = IVec2> {
+        // Each side starts on one corner and leaves the next to its successor.
+        let sides = [IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y, IVec2::X];
+        let corners = [(1, -1), (1, 1), (-1, 1), (-1, -1)];
+        let center = (radius == 0).then_some(IVec2::ZERO);
+        center
+            .into_iter()
+            .chain(corners.into_iter().zip(sides).flat_map(
+                move |((x, y), side)| {
+                    (0..2 * radius).map(move |step| {
+                        IVec2::new(x, y) * radius + side * step
+                    })
+                },
+            ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{Bundled, Grove};
+    use glam::Vec3Swizzles;
+    use std::collections::HashSet;
+    use voxelith_core::{Aabb, BlockId, BlockPos, WorldBorder};
+
+    /// Loose items share air's clearance while forage, solid blocks and liquids do not.
+    #[test]
+    fn spawn_clearance_uses_the_resolved_palette() {
+        let Bundled { registry, config } = Bundled::load();
+        for (code, allowed) in [
+            ("core:air", true),
+            ("base:loose-stones", true),
+            ("base:loose-sticks", true),
+            ("base:mushroom-bolete", false),
+            ("base:leaves-oak", false),
+            ("base:water-fresh", false),
+            ("base:water-salt", false),
+        ] {
+            let id = registry.id(code).unwrap();
+            assert_eq!(
+                config.layers.spawn_passable[usize::from(id.0)],
+                allowed,
+                "{code}"
+            );
+        }
+    }
+
+    /// Check the actual candidate so the origin fallback cannot hide a rejected pair.
+    #[test]
+    fn spawn_accepts_grass_at_feet_and_head() {
+        let mut config = Bundled::load().config;
+        // Isolate the fallback grassland so no specific community can win first.
+        let mut meadow = config.vegetation.communities.last().unwrap().clone();
+        meadow.flowers = Box::default();
+        meadow.cover.rain = vec![(0., 1.)].try_into().unwrap();
+        meadow.cover.forest_penalty = 0.;
+        meadow.understory = None;
+        let mut grasses = meadow.plants.into_iter().map(|(plant, _)| plant);
+        let grass = grasses.find(|plant| plant.upper.is_some()).unwrap();
+        let pair = [grass.block, grass.upper.unwrap()];
+        meadow.plants =
+            Box::new([(grass, crate::config::Weight::Constant(1.))]);
+        config.vegetation.communities = Box::new([meadow]);
+        let world = Generator::new(7, WorldBorder::DEFAULT_RADIUS, config);
+        let ground = IVec3::Y * world.surface_height(0, 0);
+        let origin = world.generate_column(IVec2::ZERO);
+        let body = [1, 2].map(|dy| {
+            let pos = BlockPos(ground + IVec3::Y * dy);
+            origin[pos.chunk().0.y.cast_unsigned() as usize].get(pos.local())
+        });
+        assert_eq!(body, pair);
+        assert!(Survey::new(&world).provisions(ground).is_some());
+    }
+
+    /// Together the rings cover a full square without gaps or repeats.
+    #[test]
+    fn rings_cover_the_square_once() {
+        let mut seen = HashSet::new();
+        for radius in 0..6 {
+            for cell in Generator::ring(radius) {
+                assert_eq!(cell.abs().max_element(), radius);
+                assert!(seen.insert(cell), "repeated {cell}");
+            }
+        }
+        assert_eq!(seen.len(), 11 * 11);
+    }
+
+    /// A trunk or a leaf touching only the head must disqualify the origin.
+    #[test]
+    fn spawn_body_is_clear() {
+        let mut grove = Grove::load();
+        // Keep the foot cell empty so the leaf alone must reject the head-only case.
+        grove.pack.config.vegetation.communities = Box::default();
+        grove.pack.config.trees.spacing = 1;
+        grove.surface.forest = 0.0;
+        let trees = &mut grove.pack.config.trees.species;
+        trees.truncate(1);
+        // The leaves around the tip start one block above the ground.
+        Grove::shrink(&mut trees[0]);
+        trees[0].growth.tip = 2.7;
+        trees[0].growth.pads.flat = 1.;
+        let (log, leaf) = (trees[0].log, trees[0].leaves);
+        for (root, expected) in
+            [(IVec2::ZERO, [log, log]), (IVec2::X, [BlockId::AIR, leaf])]
+        {
+            grove.lone_root = Some(root);
+            let world = grove.world(1);
+            let origin = world.generate_column(IVec2::ZERO);
+            let occupied = [1, 2].map(|dy| {
+                let p = BlockPos(IVec3::Y * (grove.surface.y + dy));
+                origin[p.chunk().0.y.cast_unsigned() as usize].get(p.local())
+            });
+            assert_eq!(occupied, expected);
+            let feet = world.spawn_point();
+            let pos = feet.floor().as_ivec3();
+            assert_ne!(pos.xz(), IVec2::ZERO);
+            let chunks = world.generate_column(BlockPos(pos).chunk().0.xz());
+            let body = Aabb {
+                min: feet - DVec3::new(0.3, 0.0, 0.3),
+                max: feet + DVec3::new(0.3, 1.8, 0.3),
+            };
+            // Preserve the fixture's full-cell occupancy check with the box API.
+            assert!(!body.intersects(|p, boxes| {
+                let id = chunks[p.chunk().0.y.cast_unsigned() as usize]
+                    .get(p.local());
+                if id != BlockId::AIR {
+                    boxes.push(voxelith_core::ShapeBox::FULL.to_aabb(p));
+                }
+            }));
+        }
+    }
+
+    /// Where something is missing for good, the search still takes what comes closest.
+    #[test]
+    fn spawn_falls_back_to_the_most_provisions() {
+        let mut grove = Grove::load();
+        // Dense woods without a drop of water, and only one shell of terrain.
+        grove.pack.config.vegetation.communities = Box::default();
+        let world = grove.world(3);
+        let mut survey = Survey::new(&world);
+        let (ground, found) = world.choose_spawn(&mut survey).unwrap();
+        assert!(!found.water);
+        for candidate in (0..2).flat_map(Generator::spawn_sites) {
+            let ground = candidate.extend(0).xzy().with_y(grove.surface.y);
+            let other = survey.provisions(ground);
+            assert!(other.is_none_or(|other| other.met() <= found.met()));
+        }
+        let feet = ground.as_dvec3() + DVec3::new(0.5, 1., 0.5);
+        assert_eq!(world.spawn_point(), feet);
+    }
+
+    /// Nobody looks for what the pack does not have, however far the search could go.
+    #[test]
+    fn spawn_searches_only_for_what_exists() {
+        type Change = fn(&mut crate::WorldGenConfig);
+        let cases: [(&str, u32, Change); 5] = [
+            ("no plants or loose items", 1, |config| {
+                config.layers.forage = None;
+                config.layers.scatter = None;
+            }),
+            ("no ground for loose items", 2, |config| {
+                let scatter = config.layers.scatter.as_mut();
+                scatter.unwrap().ground = Box::default();
+            }),
+            ("no trees", 3, |config| config.trees.species.clear()),
+            ("no soil", 3, |config| config.layers.layers.clear()),
+            // The loader takes the grass for each of these lists that is empty.
+            ("no ground for plants", 3, |config| {
+                config.layers.grass.clear();
+                config.trees.ground = Box::default();
+                let forage = config.layers.forage.as_mut();
+                forage.unwrap().ground = Box::default();
+            }),
+        ];
+        for (name, needs, change) in cases {
+            let mut config = Bundled::load().config;
+            change(&mut config);
+            let world = Generator::new(0, WorldBorder::DEFAULT_RADIUS, config);
+            let mut survey = Survey::new(&world);
+            let (ground, found) = world.choose_spawn(&mut survey).unwrap();
+            assert_eq!(found, survey.limit, "{name}");
+            assert_eq!(found.met(), needs, "{name}");
+            // The search ends at the first place with all of it, not at its last ring.
+            assert!(ground.xz().abs().max_element() < 512, "{name}: {ground}");
+            let studied = survey.studied();
+            assert!(studied < 1_000, "{name}: {studied} columns");
+        }
+    }
+
+    /// A pack needs both some shade and some ground for its boletes.
+    #[test]
+    fn boletes_need_trees_and_ground() {
+        let mut config = Bundled::load().config;
+        // A single species with ground of its own is enough of a forest.
+        config.trees.ground = Box::default();
+        let has_boletes = |config: &crate::WorldGenConfig| {
+            let border = WorldBorder::DEFAULT_RADIUS;
+            let world = Generator::new(0, border, config.clone());
+            world.rules().has_boletes()
+        };
+        assert!(has_boletes(&config));
+        config.trees.species.retain(|tree| tree.ground.is_empty());
+        assert!(!config.trees.species.is_empty() && !has_boletes(&config));
+        config.trees.ground = Box::new([config.layers.beach]);
+        assert!(has_boletes(&config));
+        // Bare rock serves as well where a pack wants it so.
+        config.layers.layers.clear();
+        assert!(!has_boletes(&config));
+        let rock = config.strata.beds[0].block;
+        config.layers.forage.as_mut().unwrap().ground = Box::new([rock]);
+        assert!(has_boletes(&config));
+    }
+
+    /// A world without land starts at the origin, on the water instead of below it.
+    #[test]
+    fn spawn_falls_back_to_origin() {
+        let mut grove = Grove::load();
+        grove.surface.y = voxelith_core::SEA_LEVEL - 5;
+        let world = grove.world(1);
+        let water = f64::from(voxelith_core::SEA_LEVEL);
+        assert_eq!(world.spawn_point(), DVec3::new(0.5, water, 0.5));
+    }
+}

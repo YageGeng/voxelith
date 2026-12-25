@@ -143,15 +143,22 @@ fn breaking_in_water_leaves_the_water() {
     let mut h = Harness::playing(1);
     let top = h.basin("base:water-fresh");
     let water = h.holding("base:water-fresh", None);
-    for code in ["base:slab-planks", "base:loose-stones", "base:reed-lower"] {
+    for (code, left) in [
+        ("base:slab-planks", None),
+        ("base:loose-stones", None),
+        // The stub of a reed keeps the water as well.
+        ("base:reed-lower", Some("base:reed-cut")),
+        ("base:reed-cut", None),
+    ] {
+        let left = h.holding("base:water-fresh", left);
         h.stamp(top, h.holding("base:water-fresh", Some(code)));
-        assert_eq!(h.dig(top), water, "{code}");
+        assert_eq!(h.dig(top), left, "{code}");
         let edits = h.received::<BlockChanged>(0);
         assert_eq!(
             edits.last(),
             Some(&BlockChanged {
                 pos: top,
-                cell: water
+                cell: left
             })
         );
     }

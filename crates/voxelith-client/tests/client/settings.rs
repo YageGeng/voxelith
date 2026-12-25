@@ -26,6 +26,8 @@ fn settings_roundtrip() {
         .sensitivity(1.7)
         .invert_y(true)
         .language("zh_cn")
+        .hints(false)
+        .learned(["hint.knap".into()].into())
         .build();
     settings.save(&data.settings()).unwrap();
     assert_eq!(Settings::load(&data.settings()), settings);

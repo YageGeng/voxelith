@@ -91,14 +91,14 @@ struct DebugText;
 
 /// Marker and visibility timer for the bottom block-name label.
 #[derive(Component)]
-struct SelectionPanel {
+pub(crate) struct SelectionPanel {
     timer: Timer,
     // A slot may change item without a digit or wheel event.
     last: Option<(u8, ItemId)>,
 }
 
 #[derive(Component)]
-struct SelectionText;
+pub(crate) struct SelectionText;
 
 impl Crosshair {
     /// Hide only the reticle when the player faces the camera.
@@ -197,6 +197,8 @@ impl Hud {
         font: Res<'_, crate::ui::UiFont>,
         player: Res<'_, ClientInventory>,
     ) {
+        // Bind each frame to its negotiated inventory index, including digit zero.
+        let count = player.inventory.hotbar.len() as u8;
         commands
             .spawn((
                 Self,
@@ -244,6 +246,8 @@ impl Hud {
                                 + VitalBar::HEIGHT
                                 + 6.),
                             padding: UiRect::axes(px(16), px(9)),
+                            // Break long instructions before they reach a hint in the corner.
+                            max_width: px(Slot::span(count) + 24.),
                             ..default()
                         },
                         BackgroundColor(palette::HUD.with_alpha(0.8)),
@@ -252,14 +256,13 @@ impl Hud {
                             SelectionText,
                             Text::default(),
                             // The same label now displays Chinese pit details.
-                            font.at(20.)
+                            font.at(20.),
+                            TextLayout::justify(Justify::Center)
                         )]
                     ),
                 ],
             ))
             .with_children(|root| {
-                // Bind each frame to its negotiated inventory index, including digit zero.
-                let count = player.inventory.hotbar.len() as u8;
                 VitalBar::spawn(root, count);
                 root.spawn((
                     Node {

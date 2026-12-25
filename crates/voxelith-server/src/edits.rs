@@ -1,14 +1,17 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockId, BlockPos, CellState, Container, Content, GameMode, HeldSlot,
-    ItemDef, ItemId, ToolKind, WorldBorder,
+    BlockId, BlockPos, CellState, ChestSlots, Container, Content, GameMode,
+    HeldSlot, ItemDef, ItemId, ItemStack, ToolKind, WorldBorder,
 };
 use voxelith_protocol::{PlaceBlock, PlayerPose};
 
 use crate::{
-    PlayerInventory, PlayerVitals, WorldClock, WorldRules,
-    environment::Environment, session::Session, terrain::TerrainWriter,
+    DropSpawn, PlayerInventory, PlayerVitals, WorldClock, WorldRules,
+    environment::Environment,
+    playlog::{News, Note},
+    session::Session,
+    terrain::TerrainWriter,
 };
 
 #[derive(SystemParam)]
@@ -22,6 +25,7 @@ pub(crate) struct Edits<'w, 's> {
     // Share every committed write with fire and attachment handling.
     pub(crate) terrain: TerrainWriter<'w, 's>,
     players: Query<'w, 's, (&'static PlayerPose, &'static PlayerVitals)>,
+    notes: MessageWriter<'w, Note>,
 }
 
 impl Edits<'_, '_> {
@@ -57,6 +61,33 @@ impl Edits<'_, '_> {
         Ok(self.content().blocks.target(cell))
     }
 
+    /// Tell the playlog about something that only the caller sees.
+    pub(crate) fn note(&mut self, player: Entity, news: News) {
+        self.notes.write(Note { player, news });
+    }
+
+    /// Report an action that the rules forbid. Only the log tells the place.
+    pub(crate) fn refuse(
+        &mut self,
+        player: Entity,
+        action: &'static str,
+        pos: Option<BlockPos>,
+        reason: &'static str,
+    ) {
+        let place = pos.map(|pos| format!(" at {pos:?}")).unwrap_or_default();
+        tracing::debug!(
+            "rejected {action}{place} of player {player}: {reason}"
+        );
+        self.note(player, News::Refused(action, reason));
+    }
+
+    /// Drop what a player had no room for. It counts once, however long it lies there.
+    pub(crate) fn overflow(&mut self, player: Entity, mut drop: DropSpawn) {
+        drop.overflow = true;
+        self.terrain.drops.writer.write(drop);
+        self.note(player, News::Full);
+    }
+
     /// Report a death that must block every request from this player.
     pub(crate) fn is_dead(&self, player: Entity) -> bool {
         self.players
@@ -83,18 +114,59 @@ impl Edits<'_, '_> {
         self.terrain.commit(&mut self.environment, pos, cell);
     }
 
-    /// Take away what a player mined. Only survival players get anything out of it.
+    /// Take away what a player mined. Only survival players get anything out of it, except
+    /// for a basket, which anybody can put on.
     pub(crate) fn mine(
         &mut self,
         pos: BlockPos,
-        mode: GameMode,
+        player: &mut PlayerInventory,
         tool: Option<ToolKind>,
     ) {
-        let left = self.uncover(pos);
-        if mode == GameMode::Survival {
+        let basket = self.basket(pos);
+        let lifted =
+            basket.is_some_and(|basket| self.lift(pos, basket, player));
+        let stub = self.stub(pos);
+        let (pos, left) = stub.unwrap_or_else(|| (pos, self.uncover(pos)));
+        let pays = player.mode == GameMode::Survival || basket.is_some();
+        if pays && !lifted {
             self.terrain.spill(pos, left, pos, tool, true);
         }
         self.apply(pos, left);
+        if stub.is_some()
+            && let Some(chunk) = self.terrain.chunks.0.get_mut(&pos.chunk())
+        {
+            let hour = self.clock.time().whole_hours();
+            tracing::debug!("cut the plant at {pos:?} in hour {hour}");
+            let hour = u32::try_from(hour).unwrap_or(u32::MAX);
+            chunk.harvested.insert(pos.local(), hour);
+        }
+    }
+
+    /// Find the basket in a cell, as the item that goes on the back.
+    fn basket(&self, pos: BlockPos) -> Option<ItemStack> {
+        let content = self.content();
+        let block = content.blocks.target(self.terrain.cell(pos)?);
+        let def = content.blocks.def(block).filter(|def| def.carried)?;
+        ItemStack::fresh(content.items.id(&def.code)?, 1, content)
+    }
+
+    /// Take a basket onto the player's back with its contents, before it leaves the cell.
+    fn lift(
+        &mut self,
+        pos: BlockPos,
+        basket: ItemStack,
+        player: &mut PlayerInventory,
+    ) -> bool {
+        let content = &self.terrain.registry.0;
+        let contents = self.terrain.chunks.chest(pos);
+        let lifted = player.inventory.load(basket, &contents, content);
+        if lifted {
+            tracing::debug!("lifted the basket at {pos:?} with its contents");
+            // Nothing is left to spill when the block goes.
+            self.terrain.chunks.set_chest(pos, ChestSlots::default());
+            player.queue_snapshot();
+        }
+        lifted
     }
 
     /// Mine a cell through the snow and ice rules, and close the gap with water.
@@ -241,19 +313,32 @@ impl Edits<'_, '_> {
         if self.overlaps_player(pos, block) {
             return Err("player overlap");
         }
-        if inventory.mode == GameMode::Survival {
+        // Even creative players have only one of these, or they would copy its contents.
+        let contents = match slot {
+            HeldSlot::Basket => inventory.inventory.unload(),
+            HeldSlot::Hotbar(_) | HeldSlot::Offhand => None,
+        };
+        if contents.is_some() {
+            tracing::debug!("{player} put a basket down at {pos:?}");
+            inventory.queue_snapshot();
+        } else if inventory.mode == GameMode::Survival {
             // No inventory mutation occurs between validation and this withdrawal.
             inventory
                 .inventory
                 .take_held(slot)
                 .ok_or("empty placement hand")?;
             inventory.queue_snapshot();
+        }
+        if inventory.mode == GameMode::Survival {
             // Loose stones or shells come out instead of vanishing, also from below
             // snow.
             let left = cell.vacated().into();
             self.terrain.displace(pos, cell, left, true);
         }
         self.apply(pos, cell);
+        if let Some(contents) = contents {
+            self.terrain.chunks.set_chest(pos, contents);
+        }
         Ok(())
     }
 
@@ -273,16 +358,13 @@ impl Edits<'_, '_> {
             let def = content.items.def(stack.item)?;
             Some((def, content.blocks.planted(pot, def.block?)?))
         }) else {
-            tracing::debug!(
-                "{player} cannot plant into the pot at {pos:?}: it is taken or the hand holds nothing for it"
-            );
+            let reason = "it is taken or the hand holds nothing for it";
+            self.refuse(player, "planting", Some(pos), reason);
             return;
         };
         if inventory.mode == GameMode::Survival {
             if inventory.inventory.take_held(slot).is_none() {
-                tracing::debug!(
-                    "{player} cannot plant into the pot at {pos:?}: empty hand"
-                );
+                self.refuse(player, "planting", Some(pos), "empty hand");
                 return;
             }
             inventory.queue_snapshot();
@@ -313,10 +395,8 @@ impl Edits<'_, '_> {
             {
                 // Rejected placement predictions need a correction even without a sequence.
                 inventory.queue_snapshot();
-                tracing::debug!(
-                    "rejected placement at {:?} from client {client}: {reason}",
-                    request.pos
-                );
+                let pos = Some(request.pos);
+                edits.refuse(session.player, "placement", pos, reason);
             }
         }
     }

@@ -32,7 +32,7 @@ impl Fixtures {
     const GRASS: Option<&'static str> = Some("base:soil-medium-grass");
 
     /// Few biome plants have items. Green ones share the climate colours of a block.
-    pub(super) const BIOME_PLANTS: [(&'static str, Option<&'static str>); 32] = [
+    pub(super) const BIOME_PLANTS: [(&'static str, Option<&'static str>); 34] = [
         ("base:shrub-dwarf", Self::GRASS),
         ("base:cottongrass", Self::GRASS),
         ("base:lichen", None),
@@ -46,8 +46,10 @@ impl Fixtures {
         ("base:flower-orchid", None),
         ("base:reed-lower", Self::GRASS),
         ("base:reed-upper", None),
+        ("base:reed-cut", Self::GRASS),
         ("base:cattail-lower", Self::GRASS),
         ("base:cattail-upper", None),
+        ("base:cattail-cut", Self::GRASS),
         ("base:cactus", None),
         ("base:lily-pad", Self::GRASS),
         // Plants in and on the water keep their painted colors all year.
@@ -170,9 +172,8 @@ impl Fixtures {
             "base:stonewort" | "base:tape-grass" | "base:eelgrass"
             | "base:turtle-grass" => (WaterUse::Needs, 0),
             _ if Self::SEAWEED.contains(&code) => (WaterUse::Needs, 0),
-            "base:reed-lower" | "base:cattail-lower" | "base:papyrus-lower" => {
-                (WaterUse::Holds, 0)
-            },
+            "base:reed-lower" | "base:cattail-lower" | "base:papyrus-lower"
+            | "base:reed-cut" | "base:cattail-cut" => (WaterUse::Holds, 0),
             _ => (WaterUse::Displaces, 0),
         };
         assert_eq!((plant.water, plant.tips.len()), (water, tips), "{code}");
@@ -292,6 +293,7 @@ fn only_rooted_blocks_need_support() {
                 "base:stone-blank",
                 "base:clay-lump",
                 "base:storage-vessel",
+                "base:basket",
                 "base:flowerpot",
                 "base:kiln-",
                 "base:berry-bush-",

@@ -88,6 +88,14 @@ impl Catalog {
                     align_content: AlignContent::Start,
                     height: px(Self::HEIGHT),
                     overflow: Overflow::scroll_y(),
+                    // A narrow window leaves fewer columns beside a basket.
+                    grid_template_columns: RepeatedGridTrack::px(
+                        GridTrackRepetition::AutoFill,
+                        Slot::SIZE,
+                    ),
+                    // A hair more keeps fractional scales from losing the last column.
+                    width: px(Slot::span(Self::COLUMNS) + 0.5),
+                    min_width: px(0),
                     ..InventoryScreen::grid_style(Self::COLUMNS)
                 },
             ))

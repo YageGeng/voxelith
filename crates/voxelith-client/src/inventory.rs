@@ -87,12 +87,15 @@ impl ClientInventory {
             hotbar,
             backpack,
             craft,
+            bag,
             ..
         } = &self.inventory;
         match slot {
             SlotRef::Hotbar(i) => *hotbar.get(usize::from(i))?,
             // The snapshot includes the equipped slot even on chest screens.
             SlotRef::Offhand => self.inventory.offhand,
+            SlotRef::Basket => self.inventory.basket,
+            SlotRef::BasketCell(i) => *bag.get(usize::from(i))?,
             SlotRef::Backpack(i) => *backpack.get(usize::from(i))?,
             SlotRef::Craft(i) => *craft.get(usize::from(i))?,
             SlotRef::Chest(i) => {
@@ -183,6 +186,8 @@ impl ClientInventory {
     }
 
     /// Charge the same hand as the placement request, leaving creative stacks intact.
+    ///
+    /// A basket leaves the back with its contents in every mode.
     pub fn predict_place(&mut self, slot: HeldSlot, content: &Content) -> bool {
         // Selection can change independently of the placement channel.
         if !self.inventory.held(slot).is_some_and(|stack| {
@@ -193,6 +198,9 @@ impl ClientInventory {
                     .is_some_and(|def| def.placed().is_some())
         }) {
             return false;
+        }
+        if slot == HeldSlot::Basket {
+            return self.inventory.unload().is_some();
         }
         self.mode == GameMode::Creative
             || self.inventory.take_held(slot).is_some()

@@ -185,7 +185,7 @@ fn new_world_metadata_records_current_format() {
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 16,
+            "format_version": 17,
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "total_hours": 870.0,
             "rules": {

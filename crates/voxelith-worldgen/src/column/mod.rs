@@ -114,6 +114,11 @@ impl ColumnTerrain {
 }
 
 impl ColumnSites {
+    /// List the finished surface of every vertical line, below any water.
+    pub(super) fn surfaces(&self) -> &[Surface] {
+        &self.surfaces
+    }
+
     /// Include frozen lake ice in height queries while preserving the lakebed.
     pub(super) fn height(&self, local: IVec2) -> i32 {
         let index = LocalIndex::column_index(

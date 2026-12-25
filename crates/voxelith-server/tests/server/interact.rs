@@ -216,7 +216,7 @@ fn one_click_of_a_torch_lights_a_fueled_pit() {
             let mut player = h.player(0);
             match slot {
                 Hotbar(_) => player.inventory.hotbar[0] = Some(held),
-                Offhand => player.inventory.offhand = Some(held),
+                _ => player.inventory.offhand = Some(held),
             }
             let inventory = player.inventory.clone();
             // The second click finds the pit burning and changes nothing.

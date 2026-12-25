@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use serde::{
     Deserialize, Deserializer,
-    de::{Error, MapAccess, Visitor},
+    de::{MapAccess, Visitor, value::MapAccessDeserializer},
 };
 
 use super::{
@@ -16,9 +16,23 @@ use crate::ItemStack;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ingredient {
     Item(ItemId),
-    /// Consume one item from any stack in the declared group.
+    /// Accept any stack of the declared group. `RecipeInput` tells how much it costs.
     Tag(TagId),
     Tool(ToolKind),
+}
+
+/// What one cell of a recipe takes from its stack in every batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecipeInput {
+    pub item: Ingredient,
+    pub count: u16,
+}
+
+impl From<Ingredient> for RecipeInput {
+    /// Take a single item, or use a tool once.
+    fn from(item: Ingredient) -> Self {
+        Self { item, count: 1 }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,11 +40,11 @@ pub enum RecipeShape {
     Shaped {
         width: u8,
         height: u8,
-        cells: Vec<Option<Ingredient>>,
+        cells: Vec<Option<RecipeInput>>,
         // Reject extra grid items without rescanning the recipe on every preview.
         occupied_count: usize,
     },
-    Shapeless(Vec<Ingredient>),
+    Shapeless(Vec<RecipeInput>),
 }
 
 #[derive(Debug, Clone)]
@@ -43,62 +57,52 @@ pub struct Recipe {
 #[derive(Debug, Clone)]
 pub struct RecipeBook(Vec<Recipe>);
 
-enum IngredientFile {
-    Item(String),
-    Tag(String),
-    Tool(ToolKind),
-}
-
-// Read one key explicitly to preserve nested serde errors and reject mixed predicates.
-#[derive(Deserialize)]
-#[serde(field_identifier, rename_all = "lowercase")]
-enum IngredientKey {
-    Tag,
-    Tool,
+/// One input: an item code alone, or an object that names an item, a group or a tool.
+// The derived function reads only the object. The trait below accepts the code as well.
+#[derive(Default, Deserialize)]
+#[serde(remote = "Self", default, deny_unknown_fields)]
+struct InputFile {
+    item: Option<String>,
+    tag: Option<String>,
+    tool: Option<ToolKind>,
+    count: Option<u16>,
 }
 
 // An untagged enum discards nested errors, including the offending tool key.
-struct IngredientVisitor;
+struct InputVisitor;
 
-impl<'de> Visitor<'de> for IngredientVisitor {
-    type Value = IngredientFile;
+impl<'de> Visitor<'de> for InputVisitor {
+    type Value = InputFile;
 
-    /// List the supported ingredient forms for invalid JSON values.
+    /// List the supported forms for invalid JSON values.
     fn expecting(
         &self,
         formatter: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
-        formatter.write_str("an item code, a tag object or a tool object")
+        formatter.write_str("an item code or an object")
     }
 
     /// Defer code resolution until the originating pack is available.
     fn visit_str<E>(self, code: &str) -> Result<Self::Value, E> {
-        Ok(IngredientFile::Item(code.to_owned()))
+        Ok(InputFile {
+            item: Some(code.to_owned()),
+            ..Default::default()
+        })
     }
 
     /// Decode directly from the tracked map to preserve nested error paths.
     fn visit_map<A: MapAccess<'de>>(
         self,
-        mut map: A,
+        map: A,
     ) -> Result<Self::Value, A::Error> {
-        let input = match map.next_key()? {
-            Some(IngredientKey::Tag) => IngredientFile::Tag(map.next_value()?),
-            Some(IngredientKey::Tool) => {
-                IngredientFile::Tool(map.next_value()?)
-            },
-            None => return Err(A::Error::custom("expected a tag or tool")),
-        };
-        if map.next_key::<IngredientKey>()?.is_some() {
-            return Err(A::Error::custom("expected exactly one tag or tool"));
-        }
-        Ok(input)
+        InputFile::deserialize(MapAccessDeserializer::new(map))
     }
 }
 
-impl<'de> Deserialize<'de> for IngredientFile {
+impl<'de> Deserialize<'de> for InputFile {
     /// Dispatch by JSON type without trying and discarding failed schemas.
     fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        de.deserialize_any(IngredientVisitor)
+        de.deserialize_any(InputVisitor)
     }
 }
 
@@ -113,8 +117,8 @@ struct OutputFile {
 #[serde(deny_unknown_fields)]
 struct RecipeFile {
     shape: Option<Vec<String>>,
-    keys: Option<BTreeMap<char, IngredientFile>>,
-    ingredients: Option<Vec<IngredientFile>>,
+    keys: Option<BTreeMap<char, InputFile>>,
+    ingredients: Option<Vec<InputFile>>,
     output: OutputFile,
     #[serde(default)]
     temporary: bool,
@@ -138,11 +142,11 @@ impl RecipeBook {
                 return false;
             };
             recipe.output.0 = output;
-            let remap = |ingredient: &mut Ingredient| {
-                let Some(mapped) = ingredient.remapped(&resolve) else {
+            let remap = |input: &mut RecipeInput| {
+                let Some(mapped) = input.item.remapped(&resolve) else {
                     return false;
                 };
-                *ingredient = mapped;
+                input.item = mapped;
                 true
             };
             match &mut recipe.shape {
@@ -224,7 +228,7 @@ impl RecipeLoader<'_> {
                     .into_iter()
                     .enumerate()
                     .map(|(index, input)| {
-                        self.ingredient(input, format!("ingredients[{index}]"))
+                        self.input(input, &format!("ingredients[{index}]"))
                     })
                     .collect::<Result<_, _>>()?;
                 RecipeShape::Shapeless(cells)
@@ -244,29 +248,42 @@ impl RecipeLoader<'_> {
     }
 
     /// Resolve item and tag names while retaining tier-independent tool predicates.
-    fn ingredient(
+    fn input(
         &self,
-        input: IngredientFile,
-        path: String,
-    ) -> Result<Ingredient, ContentError> {
-        match input {
-            IngredientFile::Item(name) => self
-                .file
-                .item(path, &name, self.items)
-                .map(Ingredient::Item),
-            IngredientFile::Tag(name) => self
-                .file
-                .tag(format!("{path}.tag"), &name, self.items)
-                .map(Ingredient::Tag),
-            IngredientFile::Tool(tool) => Ok(Ingredient::Tool(tool)),
+        input: InputFile,
+        path: &str,
+    ) -> Result<RecipeInput, ContentError> {
+        let item = match (input.item, input.tag, input.tool) {
+            (Some(name), None, None) => {
+                Ingredient::Item(self.file.item(path, &name, self.items)?)
+            },
+            (None, Some(name), None) => Ingredient::Tag(self.file.tag(
+                format!("{path}.tag"),
+                &name,
+                self.items,
+            )?),
+            (None, None, Some(tool)) => Ingredient::Tool(tool),
+            _ => {
+                return Err(self
+                    .file
+                    .invalid(path, "expected exactly one item, tag or tool"));
+            },
+        };
+        let count = input.count.unwrap_or(1);
+        if !item.stacks(count, self.items) {
+            return Err(self.file.invalid(
+                format!("{path}.count"),
+                "expected a count that fits one nonempty stack",
+            ));
         }
+        Ok(RecipeInput { item, count })
     }
 
     /// Bound the original rectangle first, then trim only empty outer rows and columns.
     fn shaped(
         &self,
         rows: Vec<String>,
-        keys: BTreeMap<char, IngredientFile>,
+        keys: BTreeMap<char, InputFile>,
     ) -> Result<RecipeShape, ContentError> {
         if !(1..=3).contains(&rows.len()) {
             return Err(self.file.invalid("shape", "expected 1..=3 rows"));
@@ -279,7 +296,7 @@ impl RecipeLoader<'_> {
                     "reserved or unused shape key",
                 ));
             }
-            symbols.insert(key, self.ingredient(input, format!("keys.{key}"))?);
+            symbols.insert(key, self.input(input, &format!("keys.{key}"))?);
         }
         let mut grid = [[None; 3]; 3];
         let (mut left, mut top, mut right, mut bottom) = (3, 3, 0, 0);
@@ -348,12 +365,17 @@ impl Ingredient {
         }
     }
 
+    /// Check that every matching stack can hold this many items.
+    pub(super) fn stacks(self, count: u16, items: &ItemRegistry) -> bool {
+        count > 0
+            && items
+                .iter()
+                .filter(|&(id, def)| self.matches(id, def))
+                .all(|(_, def)| count <= def.max_stack)
+    }
+
     /// Only tool predicates charge wear and therefore require a usable tool.
-    pub(crate) fn accepts(
-        self,
-        stack: ItemStack,
-        items: &ItemRegistry,
-    ) -> bool {
+    pub fn accepts(self, stack: ItemStack, items: &ItemRegistry) -> bool {
         stack.count > 0
             && match self {
                 Self::Tool(kind) => stack.usable_tool(items) == Some(kind),
@@ -374,6 +396,17 @@ impl Ingredient {
                 self.matches(id, def) && other.matches(id, def)
             }),
         }
+    }
+}
+
+impl RecipeInput {
+    /// Require a whole batch from this stack.
+    pub(crate) fn accepts(
+        self,
+        stack: ItemStack,
+        items: &ItemRegistry,
+    ) -> bool {
+        stack.count >= self.count && self.item.accepts(stack, items)
     }
 
     /// Find a distinct target for this input, moving earlier matches if necessary.
@@ -432,12 +465,21 @@ impl<'a> RecipeGrid<'a> {
 }
 
 impl RecipeShape {
+    /// List what goes into the grid, one entry for each occupied cell.
+    pub fn inputs(&self) -> impl Iterator<Item = RecipeInput> {
+        let (cells, loose): (&[Option<_>], &[_]) = match self {
+            Self::Shaped { cells, .. } => (cells, &[]),
+            Self::Shapeless(inputs) => (&[], inputs),
+        };
+        cells.iter().flatten().chain(loose).copied()
+    }
+
     /// Assign each occupied slot its exact consumption or tool-wear cost.
     pub(crate) fn costs(
         &self,
         items: &ItemRegistry,
         grid: &RecipeGrid<'_>,
-    ) -> Option<[Option<Ingredient>; 9]> {
+    ) -> Option<[Option<RecipeInput>; 9]> {
         let occupied = grid
             .slots
             .iter()
@@ -478,11 +520,12 @@ impl RecipeShape {
                 }
                 // Later matches can displace earlier ones. Assign tools first
                 // so materials retain first choice when both can use a slot.
-                let tools =
-                    inputs.iter().filter(|i| matches!(i, Ingredient::Tool(_)));
-                let materials =
-                    inputs.iter().filter(|i| !matches!(i, Ingredient::Tool(_)));
-                let accepts = |input: Ingredient, slot: &Option<ItemStack>| {
+                let tool = |input: &&RecipeInput| {
+                    matches!(input.item, Ingredient::Tool(_))
+                };
+                let tools = inputs.iter().filter(tool);
+                let materials = inputs.iter().filter(|input| !tool(input));
+                let accepts = |input: RecipeInput, slot: &Option<ItemStack>| {
                     slot.is_some_and(|stack| input.accepts(stack, items))
                 };
                 for input in tools.chain(materials) {
@@ -496,6 +539,8 @@ impl RecipeShape {
     }
 
     /// Compare translated rectangles positionally, or multisets if either ignores positions.
+    ///
+    /// Counts make no difference, because a large stack satisfies every smaller one.
     fn overlaps(&self, other: &Self, items: &ItemRegistry) -> bool {
         if let (
             Self::Shaped {
@@ -515,7 +560,7 @@ impl RecipeShape {
             return width == w
                 && height == h
                 && cells.iter().zip(rhs).all(|(a, b)| match (a, b) {
-                    (Some(a), Some(b)) => a.overlaps(*b, items),
+                    (Some(a), Some(b)) => a.item.overlaps(b.item, items),
                     _ => a == b,
                 });
         }
@@ -534,7 +579,7 @@ impl RecipeShape {
         let mut matched = [None; 9];
         left.into_iter().all(|input| {
             input.assign(&right, &mut matched, &mut 0, &|a, b| {
-                a.overlaps(*b, items)
+                a.item.overlaps(b.item, items)
             })
         })
     }

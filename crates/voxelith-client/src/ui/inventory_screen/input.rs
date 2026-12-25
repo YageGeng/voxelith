@@ -11,7 +11,7 @@ use voxelith_core::{
 };
 
 use super::{
-    Catalog, Panel, Slot, SpreadPreview,
+    Catalog, Frame, Slot, SpreadPreview,
     gesture::{Cells, MenuMouse, Pointed},
 };
 use crate::{
@@ -36,11 +36,11 @@ pub(super) struct ScreenInput<'w, 's> {
     paused: Res<'w, Paused>,
     // Double clicks follow the wall clock even while the game time is scaled.
     time: Res<'w, Time<Real>>,
-    panel: Single<
+    panels: Query<
         'w,
         's,
         (&'static ComputedNode, &'static UiGlobalTransform),
-        With<Panel>,
+        With<Frame>,
     >,
     scrollbar: Single<
         'w,
@@ -123,7 +123,11 @@ impl ScreenInput<'_, '_> {
             Some((&Slot::Cell(slot), ..)) => Pointed::Cell(slot),
             Some((&Slot::Creative(item), ..)) => Pointed::Creative(item),
             Some((&Slot::Shape(item), ..)) => Pointed::Shape(item),
-            _ if self.panel.0.contains_point(*self.panel.1, point) => {
+            _ if self
+                .panels
+                .iter()
+                .any(|(node, at)| node.contains_point(*at, point)) =>
+            {
                 Pointed::Frame
             },
             _ => Pointed::Outside,

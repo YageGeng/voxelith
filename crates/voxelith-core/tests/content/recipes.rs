@@ -211,6 +211,24 @@ fn ambiguous_recipes_rejected_at_load() {
             r#""ingredients":[{"tool":"axe","tag":"stone"}]"#,
             "ingredients[0]",
         ),
+        (r#""ingredients":[{"count":2}]"#, "ingredients[0]"),
+        // A tool works once per batch, and a stack has to hold the whole amount.
+        (
+            r#""ingredients":[{"tool":"axe","count":2}]"#,
+            "ingredients[0].count",
+        ),
+        (
+            r#""ingredients":[{"item":"andesite","count":0}]"#,
+            "ingredients[0].count",
+        ),
+        (
+            r#""shape":["A"],"keys":{"A":{"item":"andesite","count":65}}"#,
+            "keys.A.count",
+        ),
+        (
+            r#""ingredients":[{"item":"andesite","count":-1}]"#,
+            "ingredients[0].count",
+        ),
     ] {
         Fixtures::recipe(&dir, "first", bad);
         Fixtures::rejected(&dir, "recipes/first", key, &[]);
@@ -249,10 +267,10 @@ fn base_recipes_load() {
             .chars()
             .filter(|c| *c != '/')
             .map(|c| match c {
-                'S' => Some(Ingredient::Item(id("stone"))),
-                'T' => Some(Ingredient::Item(id("stick"))),
-                'C' => Some(Ingredient::Item(id("cobblestone"))),
-                'P' => Some(Ingredient::Tag(planks)),
+                'S' => Some(Ingredient::Item(id("stone")).into()),
+                'T' => Some(Ingredient::Item(id("stick")).into()),
+                'C' => Some(Ingredient::Item(id("cobblestone")).into()),
+                'P' => Some(Ingredient::Tag(planks).into()),
                 _ => None,
             })
             .collect();
@@ -297,8 +315,8 @@ fn every_log_has_planks_recipe() {
             "{code}"
         );
         let shape = RecipeShape::Shapeless(vec![
-            Ingredient::Item(log),
-            Ingredient::Tool(ToolKind::Axe),
+            Ingredient::Item(log).into(),
+            Ingredient::Tool(ToolKind::Axe).into(),
         ]);
         assert!(
             recipes.iter().any(|r| r.output == (output, 4)
@@ -307,4 +325,94 @@ fn every_log_has_planks_recipe() {
             "missing axe recipe for {wood}"
         );
     }
+}
+
+/// A cell can ask for several items. Whole batches take them and leave the rest.
+#[test]
+fn counted_cells_take_whole_batches() {
+    let dir = Fixtures::crafting();
+    Fixtures::write(
+        &dir,
+        "items/pebble",
+        r#"{"code":"pebble","texture":"rock"}"#,
+    );
+    for inputs in [
+        r#""shape":["PP"," R"],"keys":{"P":{"item":"pebble","count":2},"R":"andesite"}"#,
+        r#""ingredients":["andesite",{"item":"pebble","count":2},{"count":2,"item":"pebble"}]"#,
+    ] {
+        Fixtures::recipe(&dir, "sorted", inputs);
+        let content = Content::load(dir.path()).unwrap();
+        let [pebble, rock] = ["pebble", "andesite"]
+            .map(|code| content.items.id(&format!("test:{code}")).unwrap());
+        let stack = |item, count| ItemStack::fresh(item, count, &content);
+        let mut inv = Inventory::default();
+        inv.craft[0] = stack(pebble, 1);
+        inv.craft[1] = stack(pebble, 9);
+        inv.craft[4] = stack(rock, 5);
+        assert_eq!(inv.craft_output(&content), None, "{inputs}");
+        inv.craft[0] = stack(pebble, 7);
+        assert_eq!(inv.craft_output(&content), stack(rock, 1), "{inputs}");
+        // The second click stops when the first cell runs short.
+        for (shift, made, left) in [(false, 1, [5, 7, 4]), (true, 2, [1, 3, 2])]
+        {
+            ContainerMenu {
+                inventory: &mut inv,
+                chest: None,
+                content: &content,
+            }
+            .apply(
+                &InventoryAction::Click {
+                    slot: SlotRef::CraftOutput,
+                    button: ClickButton::Left,
+                    shift,
+                },
+                GameMode::Survival,
+            )
+            .unwrap();
+            let output = if shift { inv.hotbar[0] } else { inv.cursor };
+            assert_eq!(output, stack(rock, made));
+            let rest = [0, 1, 4].map(|i| inv.craft[i].unwrap().count);
+            assert_eq!(rest, left, "{inputs}");
+        }
+    }
+}
+
+/// Different amounts of the same items would leave it open what a large stack makes.
+#[test]
+fn counts_do_not_tell_recipes_apart() {
+    let dir = Fixtures::crafting();
+    for (name, count) in [("first", 2), ("second", 3)] {
+        let inputs =
+            format!(r#""ingredients":[{{"item":"andesite","count":{count}}}]"#);
+        Fixtures::recipe(&dir, name, &inputs);
+    }
+    Fixtures::rejected(&dir, "recipes/second", "ingredients", &["first.json"]);
+}
+
+/// The second batch can need the same inputs in the other order.
+#[test]
+fn batches_pair_loose_inputs_anew() {
+    let dir = Fixtures::crafting();
+    let inputs = r#""ingredients":[{"item":"andesite","count":2},"andesite"]"#;
+    Fixtures::recipe(&dir, "pair", inputs);
+    let content = Content::load(dir.path()).unwrap();
+    let item = content.items.id("test:andesite").unwrap();
+    let mut inventory = Inventory::default();
+    inventory.craft[0] = ItemStack::fresh(item, 4, &content);
+    inventory.craft[1] = ItemStack::fresh(item, 3, &content);
+    let take = InventoryAction::Click {
+        slot: SlotRef::CraftOutput,
+        button: ClickButton::Left,
+        shift: true,
+    };
+    ContainerMenu {
+        inventory: &mut inventory,
+        chest: None,
+        content: &content,
+    }
+    .apply(&take, GameMode::Survival)
+    .unwrap();
+    assert_eq!(inventory.hotbar[0], ItemStack::fresh(item, 2, &content));
+    let left = [0, 1].map(|i| inventory.craft[i].map(|stack| stack.count));
+    assert_eq!(left, [Some(1), None]);
 }

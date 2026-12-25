@@ -1,13 +1,17 @@
-//! Resolve seasonal bush forms for simulation and instant interactions.
+//! Bushes that ripen once a year, and stubs that grow back a few days after a cut.
 use std::ops::RangeInclusive;
 
-use voxelith_climate::{CalendarDate, Latitude};
+use bevy::math::{IVec2, IVec3};
+use voxelith_climate::{CalendarDate, GameTime, Latitude};
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, Chunk, Content,
-    ContentError, ItemId, LocalIndex,
+    BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
+    CellState, Chunk, ChunkPos, Content, ContentError, ItemId, LocalIndex,
 };
 
-use crate::environment::CellChange;
+use crate::{
+    Edits,
+    environment::{CellChange, Simulation},
+};
 
 /// Workers and player edits use the same negotiated IDs.
 #[derive(Clone, Copy)]
@@ -45,19 +49,18 @@ impl BlueberryBush {
     // The interaction router rolls the reward only after the edit succeeds.
     pub(crate) const YIELD: RangeInclusive<u16> = 2..=4;
 
-    /// Keep harvest history only while the cell contains either bush form.
+    /// Recognize either form of the bush.
     pub(crate) fn contains(&self, block: BlockId) -> bool {
         block == self.green || block == self.ripe
     }
 
     /// Return the stored harvest year only when the local season permits picking.
-    fn ripe_year(date: CalendarDate, z: i32, last: Option<u16>) -> Option<u16> {
+    fn ripe_year(date: CalendarDate, z: i32, last: Option<u32>) -> Option<u32> {
         let latitude = Latitude::at(z);
-        // Both worker replay and live picks compare the same compact world year.
-        let year = date.year as u16;
+        // Both worker replay and live picks compare the same world year.
         (Self::RIPE_MONTHS.contains(&date.local_month(latitude.northern))
-            && last != Some(year))
-        .then_some(year)
+            && last != Some(date.year))
+        .then_some(date.year)
     }
 
     /// Recheck a visible ripe bush against the live clock before recording the pick.
@@ -113,13 +116,97 @@ impl BlueberryBush {
                 };
                 if old != new {
                     // Neither bush form carries a plant under snow.
-                    changes.push(CellChange {
-                        index,
-                        expected: old.into(),
-                        new: new.into(),
-                    });
+                    changes.push(
+                        CellChange::builder()
+                            .index(index)
+                            .expected(old.into())
+                            .new(new.into())
+                            .build(),
+                    );
                 }
             }
         }
+    }
+}
+
+impl Simulation {
+    /// Let the stubs of a column grow back once they are due and have room above.
+    ///
+    /// Every stub has a harvest record, so no cell needs a scan.
+    pub(crate) fn regrow(
+        &self,
+        column: IVec2,
+        layers: [&Chunk; CHUNK_LAYERS as usize],
+        time: GameTime,
+        changes: &mut [Vec<CellChange>; CHUNK_LAYERS as usize],
+    ) {
+        let blocks = &self.content.blocks;
+        let layer = |pos: BlockPos| usize::try_from(pos.chunk().0.y).ok();
+        let stubs = ChunkPos::column_layers(column).zip(layers).flat_map(
+            |(pos, chunk)| {
+                chunk.harvested.iter().map(move |(&index, &cut)| {
+                    (pos.block(index), chunk.cell(index), cut)
+                })
+            },
+        );
+        for (pos, stub, cut) in stubs {
+            let Some(growth) = blocks
+                .def(stub.occupant())
+                .and_then(|def| def.regrows)
+                .filter(|growth| time.total_hours >= growth.due(pos, cut))
+            else {
+                continue;
+            };
+            let grown = (pos, stub, stub.with_occupant(growth.into));
+            let upper = blocks.def(growth.into).and_then(|def| def.upper);
+            let upper = upper.map(|upper| {
+                let above = BlockPos(pos.0 + IVec3::Y);
+                (above, BlockId::AIR.into(), upper.into())
+            });
+            let halves = || std::iter::once(grown).chain(upper);
+            // Both halves appear together, or neither does. Snow or ice that changes the
+            // cell in this very hour goes first, and the plant follows an hour later.
+            let free = halves().all(|(pos, expected, _): (_, CellState, _)| {
+                let index = pos.local();
+                layer(pos).is_some_and(|layer| {
+                    layers
+                        .get(layer)
+                        .is_some_and(|chunk| chunk.cell(index) == expected)
+                        && changes.get(layer).is_some_and(|changes| {
+                            changes.iter().all(|change| change.index != index)
+                        })
+                })
+            });
+            if !free {
+                continue;
+            }
+            for (pos, expected, new) in halves() {
+                let layer = layer(pos).and_then(|layer| changes.get_mut(layer));
+                layer.expect("checked layer").push(
+                    CellChange::builder()
+                        .index(pos.local())
+                        .expected(expected)
+                        .new(new)
+                        .grown(true)
+                        .build(),
+                );
+            }
+        }
+    }
+}
+
+impl Edits<'_, '_> {
+    /// Find the plant of which a cut leaves a stub, whichever half a player hit.
+    ///
+    /// The water, snow or ice around the lower half stays.
+    pub(crate) fn stub(&self, pos: BlockPos) -> Option<(BlockPos, CellState)> {
+        let blocks = &self.content().blocks;
+        let hit = blocks.target(self.terrain.cell(pos)?);
+        let lower = blocks.def(hit)?.lower;
+        let root = BlockPos(pos.0 - IVec3::Y * i32::from(lower.is_some()));
+        let cell = self.terrain.cell(root)?;
+        let plant = lower.unwrap_or(hit);
+        let stub = blocks.def(plant)?.cut_into?;
+        (cell.occupant() == plant).then(|| (root, cell.with_occupant(stub)))
     }
 }

@@ -63,8 +63,12 @@ impl Interactions<'_, '_> {
             player.queue_snapshot();
             return;
         }
-        let Ok(block) = self.edits.target(id, pos) else {
-            return;
+        let block = match self.edits.target(id, pos) {
+            Ok(block) => block,
+            Err(reason) => {
+                self.edits.refuse(id, "click", Some(pos), reason);
+                return;
+            },
         };
         // Harvest is always a main-hand action, independent of its contents.
         if matches!(slot, HeldSlot::Hotbar(_))
@@ -130,6 +134,8 @@ impl Interactions<'_, '_> {
             Some(PitAction::AddFuel(hours)) => {
                 // Reserve the click at the cap without consuming a partial unit.
                 if *fuel_hours + hours > FireState::MAX_FUEL_HOURS {
+                    let reason = "the fire pit is full";
+                    self.edits.refuse(id, "fuel", Some(pos), reason);
                     return;
                 }
                 *fuel_hours += hours;
@@ -139,13 +145,7 @@ impl Interactions<'_, '_> {
                 // Spend the named input first, then store the torch outside the off-hand.
                 player.inventory.take_held(slot);
                 if let Some(stack) = player.give(blocks.torch_item, content) {
-                    terrain.drops.writer.write(
-                        DropSpawn::builder()
-                            .pos(pose.position)
-                            .stack(stack)
-                            .velocity(Vec3::ZERO)
-                            .build(),
-                    );
+                    self.edits.overflow(id, DropSpawn::at_feet(pose, stack));
                 }
                 return;
             },

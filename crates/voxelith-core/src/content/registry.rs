@@ -4,6 +4,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use glam::Vec3Swizzles;
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
@@ -11,7 +12,10 @@ use super::{
     BlockModel, BlockTint, Colormap, ColormapId, ContentError, DropEntry,
     ItemGrip, Particles, TextureRef, ToolKind,
 };
-use crate::{Aabb, BlockId, BlockPos, BlockShape, CellState, Face, Work};
+use crate::{
+    Aabb, BlockId, BlockPos, BlockShape, CHUNK_SIZE, CellState, ChunkCells,
+    ChunkPos, Face, LocalIndex, SplitMix64, Work,
+};
 
 /// Separate face visibility from collision and fluid behavior.
 #[derive(Deserialize, Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -59,7 +63,7 @@ pub enum WaterUse {
     Needs,
 }
 
-/// What a block stores, in rows of a multiple of three slots.
+/// What a block stores, in full rows of slots.
 #[derive(Deserialize, Copy, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Container {
@@ -70,9 +74,56 @@ pub struct Container {
 }
 
 impl Container {
+    /// The most slots that a block may have to be carried on the back.
+    pub const CARRIED_SLOTS: usize = 12;
+    /// The longest row that fits on the screen.
+    const COLUMNS: u8 = 9;
+
     /// Spoil food as fast as in a bag.
     fn default_spoilage() -> f32 {
         1.
+    }
+
+    /// Lay the slots out in three rows, or in two if three do not come out even.
+    pub fn rows(self) -> u8 {
+        if self.slots.is_multiple_of(3) { 3 } else { 2 }
+    }
+
+    /// Count the slots in each of these rows.
+    pub fn columns(self) -> u8 {
+        self.slots / self.rows()
+    }
+
+    /// Check for full rows that fit on the screen.
+    pub(super) fn has_full_rows(self) -> bool {
+        self.slots.is_multiple_of(self.rows())
+            && (1..=Self::COLUMNS).contains(&self.columns())
+    }
+}
+
+/// How the stub of a cut plant turns into the plant again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Regrowth {
+    pub into: BlockId,
+    /// The shortest and the longest time that it takes.
+    pub days: [f32; 2],
+}
+
+impl Regrowth {
+    /// Settle the time of one stub by where and when it was cut, in world hours.
+    ///
+    /// Neighbours that were cut together therefore come back one after another.
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "only the bits of a position enter its hash"
+    )]
+    pub fn due(&self, pos: BlockPos, cut: u32) -> f64 {
+        let [x, y, z] = pos.0.to_array().map(|axis| u64::from(axis as u32));
+        let place = SplitMix64(x | z << 32).draw();
+        let draw = SplitMix64(place ^ (y | u64::from(cut) << 32)).draw();
+        let fraction = f64::from((draw >> 32) as u32) / f64::from(u32::MAX);
+        let [min, max] = self.days.map(f64::from);
+        f64::from(cut) + (min + (max - min) * fraction) * 24.
     }
 }
 
@@ -137,9 +188,18 @@ pub struct BlockDef {
     /// The only lower half that can support this upper half.
     #[builder(default)]
     pub lower: Option<BlockId>,
+    /// The stub that stays when a player breaks either half of this plant.
+    #[builder(default)]
+    pub cut_into: Option<BlockId>,
+    /// What this stub becomes after a few days with room above it.
+    #[builder(default)]
+    pub regrows: Option<Regrowth>,
     /// Store items and show them on a right click.
     #[builder(default)]
     pub container: Option<Container>,
+    /// A player can take this container onto the back with everything in it.
+    #[builder(default)]
+    pub carried: bool,
     /// The height in pixels of the soil in which a plant may stand.
     #[builder(default)]
     pub soil: Option<u8>,
@@ -394,6 +454,30 @@ impl BlockRegistry {
         self.def(id).is_some_and(|def| def.fluid)
     }
 
+    /// Check whether anything above a cell keeps the rain off it.
+    ///
+    /// A layer that is not loaded counts as a roof, so nothing gets wet unseen.
+    pub fn is_sheltered<'a>(
+        &self,
+        pos: BlockPos,
+        layer: impl Fn(ChunkPos) -> Option<&'a ChunkCells>,
+    ) -> bool {
+        let base = pos.chunk();
+        let (x, y, z) = pos.local().xyz();
+        ChunkPos::column_layers(base.0.xz())
+            .filter(|chunk| chunk.0.y >= base.0.y)
+            .any(|chunk| {
+                let Some(cells) = layer(chunk) else {
+                    return true;
+                };
+                let start = if chunk == base { y + 1 } else { 0 };
+                (start..CHUNK_SIZE as u8).any(|height| {
+                    self.def(cells.get(LocalIndex::new(x, height, z)))
+                        .is_none_or(|def| def.solid || def.light_opacity != 0)
+                })
+            })
+    }
+
     /// Tell how a player works on a blank. Every other block has no craft.
     pub fn work(&self, id: BlockId) -> Option<Work> {
         self.def(id)?.work
@@ -526,6 +610,11 @@ impl BlockRegistry {
             def.upper = def.upper.and_then(remap);
             def.lower = def.lower.and_then(remap);
             def.fires_into = def.fires_into.and_then(remap);
+            def.cut_into = def.cut_into.and_then(remap);
+            def.regrows = def.regrows.and_then(|growth| {
+                let into = remap(growth.into)?;
+                Some(Regrowth { into, ..growth })
+            });
             if let Some(BlockSupport::BelowAny(ids)) = &mut def.support {
                 // An empty negotiated list allows nothing, unlike absent support.
                 *ids = ids.iter().copied().filter_map(remap).collect();

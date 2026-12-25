@@ -40,12 +40,20 @@ pub struct DropSpawn {
     // Ordinary throws and mining rewards can still merge.
     #[builder(default)]
     pub keep_separate: bool,
+    /// Whether it fell because its owner had no room, which counts only once.
+    #[builder(default)]
+    pub(crate) overflow: bool,
 }
 
 impl PlayerInventory {
     /// Coalesce mutations and rejected predictions into one reply at the end of the tick.
     pub(crate) fn queue_snapshot(&mut self) {
         self.pending = true;
+    }
+
+    /// Tell whether anything may have changed since the last reply.
+    pub(crate) fn has_news(&self) -> bool {
+        self.pending
     }
 
     /// Hand over one fresh item, or return it when there is no room.
@@ -120,9 +128,11 @@ impl PlayerInventory {
             }
             let InventoryRequest { action, chest, .. } = &request.message;
             if action.uses_container() && *chest != player.chest {
-                tracing::debug!(
-                    "rejected inventory action from client {client}: aimed at {chest:?} instead of {:?}",
-                    player.chest
+                edits.refuse(
+                    session.player,
+                    "container action",
+                    *chest,
+                    "the container is closed",
                 );
                 continue;
             }
@@ -133,20 +143,15 @@ impl PlayerInventory {
                     session.player
                 );
             }
-            let edited = match player.act(
-                session.player,
-                pose,
-                action,
-                &mut edits,
-            ) {
-                Ok(edited) => edited,
-                Err(reason) => {
-                    tracing::debug!(
-                        "rejected inventory action from client {client}: {reason}"
-                    );
-                    continue;
-                },
-            };
+            let edited =
+                match player.act(session.player, pose, action, &mut edits) {
+                    Ok(edited) => edited,
+                    Err(reason) => {
+                        let action = "inventory action";
+                        edits.refuse(session.player, action, None, reason);
+                        continue;
+                    },
+                };
             // Check every transition so swapping away and back within one tick
             // cannot restore a bite or ignition that has already been interrupted.
             if hold.is_some_and(|hold| !hold.still_held(&player.inventory)) {
@@ -230,11 +235,17 @@ impl PlayerInventory {
             self.chest = None;
         }
         for stack in thrown {
-            edits
-                .terrain
-                .drops
-                .writer
-                .write(DropSpawn::thrown(pose, action, stack));
+            if matches!(
+                action,
+                InventoryAction::Drop { .. }
+                    | InventoryAction::DropCursor { .. }
+                    | InventoryAction::Throw { .. }
+            ) {
+                let drop = DropSpawn::thrown(pose, stack);
+                edits.terrain.drops.writer.write(drop);
+            } else {
+                edits.overflow(id, DropSpawn::at_feet(pose, stack));
+            }
         }
         Ok(edited)
     }
@@ -257,28 +268,24 @@ impl DropSpawn {
             .build()
     }
 
-    /// Throw from the eye on Q or release overflow at the feet on close.
-    fn thrown(
-        pose: &PlayerPose,
-        action: &InventoryAction,
-        stack: ItemStack,
-    ) -> Self {
-        let spawn = Self::builder().stack(stack);
-        if matches!(
-            action,
-            InventoryAction::Drop { .. }
-                | InventoryAction::DropCursor { .. }
-                | InventoryAction::Throw { .. }
-        ) {
-            // Narrow the shared eye direction to the item simulation's velocity precision.
-            let look = pose.look().as_vec3();
-            spawn
-                .pos(pose.eye())
-                .velocity(look * Self::THROW_SPEED + Vec3::Y * Self::THROW_LIFT)
-                .pickup_delay(Self::THROW_DELAY)
-                .build()
-        } else {
-            spawn.pos(pose.position).velocity(Vec3::ZERO).build()
-        }
+    /// Throw a stack from the eye, where the player looks.
+    fn thrown(pose: &PlayerPose, stack: ItemStack) -> Self {
+        // Narrow the shared eye direction to the item simulation's velocity precision.
+        let look = pose.look().as_vec3();
+        Self::builder()
+            .pos(pose.eye())
+            .stack(stack)
+            .velocity(look * Self::THROW_SPEED + Vec3::Y * Self::THROW_LIFT)
+            .pickup_delay(Self::THROW_DELAY)
+            .build()
+    }
+
+    /// Let a stack fall right where the player stands.
+    pub(crate) fn at_feet(pose: &PlayerPose, stack: ItemStack) -> Self {
+        Self::builder()
+            .pos(pose.position)
+            .stack(stack)
+            .velocity(Vec3::ZERO)
+            .build()
     }
 }

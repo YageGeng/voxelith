@@ -1,5 +1,6 @@
 {
   "code": "stone-knife",
+  "tags": ["milestone"],
   "texture": "item/stone_knife",
   "grip": "handle",
   "model": {"boxes": [

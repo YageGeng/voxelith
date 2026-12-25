@@ -32,6 +32,8 @@ pub(crate) enum Action {
     Use,
     /// Use the held item without opening the chest it points at.
     UseItem,
+    /// Put the basket from the back down where the crosshair points.
+    PlaceBasket,
     /// Select this slot, or exchange it with the hovered cell. Written `hotbar_1` to `hotbar_10`.
     #[serde(skip)]
     Hotbar(u8),

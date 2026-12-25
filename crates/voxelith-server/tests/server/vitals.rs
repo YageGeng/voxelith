@@ -12,14 +12,14 @@ use super::harness::Harness;
 
 impl Harness {
     /// Start on an isolated floor, with a clear shaft for validated falls.
-    fn shaft() -> Self {
+    pub(super) fn shaft() -> Self {
         let mut h = Self::playing(1);
         h.bare_ground();
         h
     }
 
     /// Climb in accepted increments and land at the shaft floor.
-    fn fall(&mut self, height: i32) {
+    pub(super) fn fall(&mut self, height: i32) {
         for y in 1..=height {
             self.move_to(self.spawn + DVec3::Y * f64::from(y));
         }
@@ -27,7 +27,7 @@ impl Harness {
         assert!(self.received::<Correction>(0).is_empty());
     }
 
-    /// Give every storage area a distinct count, including the equipped off-hand.
+    /// Give every storage area a distinct count, including the off-hand and the basket.
     fn fill_slots(&mut self) -> Inventory {
         let item = self.item("base:stick");
         let stack =
@@ -38,6 +38,8 @@ impl Harness {
         inv.craft[8] = stack(3);
         inv.cursor = stack(4);
         inv.offhand = stack(5);
+        inv.bag[11] = stack(6);
+        inv.basket = Some(self.stack("base:basket", 1));
         self.player(0).inventory = inv.clone();
         inv
     }
@@ -117,7 +119,7 @@ fn landing_and_starvation_resolve_together() {
             },
         ]
     );
-    assert_eq!(h.drops().len(), 5);
+    assert_eq!(h.drops().len(), 7);
 }
 
 /// Fluid cancels both a wet landing and a peak above a later dry landing.
@@ -185,7 +187,7 @@ fn death_drops_inventory_when_configured() {
     // Every storage area spills once, including the cursor and the crafting grid.
     let mut counts: Vec<_> = h.drops().iter().map(|d| d.stack.count).collect();
     counts.sort_unstable();
-    assert_eq!(counts, [1, 2, 3, 4, 5]);
+    assert_eq!(counts, [1, 1, 2, 3, 4, 5, 6]);
     assert!(h.drops().iter().all(|d| d.pos == h.spawn));
     let world = h.server.world_mut();
     assert_eq!(
@@ -253,7 +255,7 @@ fn death_drops_do_not_merge_and_last_1800_s() {
     let world = h.server.world_mut();
     let mut query = world.query_filtered::<&mut ItemBody, With<DroppedItem>>();
     // The off-hand drop has the same extended lifetime as every other stack.
-    assert_eq!(query.iter(world).count(), 5);
+    assert_eq!(query.iter(world).count(), 7);
     for mut body in query.iter_mut(world) {
         // The server restores the merge policy from the chunk snapshot.
         assert!(body.keep_separate);
@@ -262,7 +264,7 @@ fn death_drops_do_not_merge_and_last_1800_s() {
         body.age = body.lifetime().checked_sub(ServerPlugin::TICK * 2).unwrap();
     }
     h.pump(1);
-    assert_eq!(query.iter(h.server.world()).count(), 5);
+    assert_eq!(query.iter(h.server.world()).count(), 7);
     h.pump(1);
     assert_eq!(query.iter(h.server.world()).count(), 0);
 }

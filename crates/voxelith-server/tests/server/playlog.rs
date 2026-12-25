@@ -1,0 +1,611 @@
+//! Notes on survival play: what they say, and that they never get in the way.
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+
+use bevy::{math::DVec3, prelude::*};
+use voxelith_core::{
+    BlockPos, DamageCause, GameMode, HeldSlot, InventoryAction, SlotRef, Vitals,
+};
+use voxelith_protocol::{
+    Correction, CraftAction, Hello, Hold, HoldUse, Hurt, InventoryRequest,
+    InventorySnapshot, LocalTransport, MiningTarget, PROTOCOL_VERSION, Pause,
+    Respawn, Welcome,
+};
+use voxelith_server::{
+    ChunkMap, DropSpawn, ServerConfig, ServerHandle, ServerPlugin, WorldClock,
+};
+
+use super::harness::{Harness, Inbox, TestWorld};
+
+/// Four cells of every row: the event, its detail, its value and where it was.
+struct Notes(Vec<[String; 4]>);
+
+impl Notes {
+    /// Split a whole file as every reader of CSV does. An open quote swallows lines.
+    fn records(text: &str) -> Vec<Vec<&str>> {
+        let cut = |text, end| -> Vec<&str> {
+            let mut quoted = false;
+            let ends = |c| {
+                quoted ^= c == '"';
+                c == end && !quoted
+            };
+            str::split(text, ends).collect()
+        };
+        let lines = cut(text, '\n').into_iter();
+        let lines = lines.filter(|line| !line.is_empty());
+        lines.map(|line| cut(line, ',')).collect()
+    }
+
+    /// Pick the rows about one event, as pairs of detail and value.
+    fn about(&self, event: &str) -> Vec<(&str, &str)> {
+        self.0
+            .iter()
+            .filter(|[name, ..]| name == event)
+            .map(|[_, detail, value, _]| (detail.as_str(), value.as_str()))
+            .collect()
+    }
+
+    /// Read one sum of the only day that has ended.
+    fn sum(&self, name: &str) -> f64 {
+        let days = self.about("day");
+        let mut sums = days.iter().filter(|(detail, _)| *detail == name);
+        let (_, sum) = sums.next().expect("row of the day");
+        assert!(sums.next().is_none(), "a second day");
+        sum.parse().expect("number")
+    }
+}
+
+impl TestWorld {
+    /// Read the notes on a player without the header, and check every other cell.
+    fn notes(&self, name: &str) -> Notes {
+        let path = self.0.world_dir.join(format!("playlog/{name}.csv"));
+        let text = fs::read_to_string(path).expect("playlog");
+        let mut lines = text.lines();
+        assert_eq!(
+            lines.next(),
+            Some("time,online_seconds,game_date,event,detail,x,y,z,value")
+        );
+        let mut before = 0;
+        let rows = lines
+            .map(|line| {
+                // Only a reason can contain a comma, and it is quoted.
+                let mut parts = line.split('"');
+                let head = parts.next().unwrap_or_default();
+                let quoted = parts.next();
+                let tail = parts.next().unwrap_or_default();
+                let cells: Vec<_> =
+                    head.split(',').chain(tail.split(',').skip(1)).collect();
+                let [time, seconds, date, event, detail, x, y, z, value] =
+                    cells[..]
+                else {
+                    unreachable!("unexpected cells in {line}");
+                };
+                assert!(time.starts_with("20") && time.ends_with('Z'));
+                let seconds: u32 = seconds.parse().expect(line);
+                assert!(seconds >= before, "{line}");
+                before = seconds;
+                let (date, hour) = date.split_once(' ').expect(line);
+                assert_eq!((date.split('-').count(), hour.len()), (3, 5));
+                for axis in [x, y, z] {
+                    assert!(axis.parse::<f64>().is_ok(), "{line}");
+                }
+                let place = [x, y, z].join(" ");
+                [event, quoted.unwrap_or(detail), value, &place]
+                    .map(str::to_owned)
+            })
+            .collect();
+        Notes(rows)
+    }
+}
+
+impl Harness {
+    /// Write everything out by pausing for a moment.
+    fn notes(&mut self) -> Notes {
+        self.server
+            .world_mut()
+            .resource_mut::<ServerConfig>()
+            .pausable = true;
+        self.send(0, Pause(true));
+        self.pump(3);
+        self.send(0, Pause(false));
+        self.pump(3);
+        self.save.notes("Player0")
+    }
+
+    /// Make the server look at an inventory that a test has changed behind its back.
+    fn refresh(&mut self) {
+        self.act(InventoryAction::Select(0));
+    }
+
+    /// Send one inventory action and wait for it.
+    fn act(&mut self, action: InventoryAction) {
+        let seq = 1;
+        let chest = None;
+        self.send(0, InventoryRequest { seq, action, chest });
+        self.pump(2);
+    }
+
+    /// Let a long time pass in a single tick.
+    fn skip(&mut self, seconds: f64) {
+        let clock = self.server.world().resource::<WorldClock>();
+        let hours = seconds * clock.calendar().game_hours_per_real_second();
+        // The jump aims a quarter of an hour behind the hour that it gets.
+        let hour = clock.time().total_hours + hours - 0.25;
+        self.jump_to(hour);
+    }
+
+    /// Go on to the first tick of the next day.
+    fn turn_the_day(&mut self) {
+        let time = self.server.world().resource::<WorldClock>().time();
+        self.jump_to((time.total_days().floor() + 1.) * 24.);
+    }
+}
+
+/// Every milestone has one row for all sessions, and online time adds up.
+#[test]
+fn milestones_count_once_across_sessions() {
+    let mut h = Harness::playing(1);
+    h.in_hand(0, "base:stone-knife", 1);
+    h.refresh();
+    let axe = h.stack("base:stone-axe", 1);
+    h.player(0).inventory.hotbar[1] = Some(axe);
+    // Sticks are new, but no milestone.
+    let sticks = h.stack("base:stick", 3);
+    h.player(0).inventory.hotbar[2] = Some(sticks);
+    h.refresh();
+    let knife = h.stack("base:stone-knife", 1);
+    h.player(0).inventory.hotbar[3] = Some(knife);
+    h.refresh();
+    let firsts = [("base:stone-knife", ""), ("base:stone-axe", "")];
+    assert_eq!(h.notes().about("first"), firsts);
+
+    let mut h = h.restart();
+    h.player(0).inventory.hotbar = default();
+    h.refresh();
+    h.in_hand(0, "base:stone-knife", 1);
+    let vessel = h.stack("base:storage-vessel", 1);
+    h.player(0).inventory.hotbar[1] = Some(vessel);
+    let meal = h.stack("base:roasted-bolete", 1);
+    h.player(0).inventory.hotbar[2] = Some(meal);
+    h.player(0).inventory.basket = Some(h.stack("base:basket", 1));
+    h.refresh();
+    let notes = h.notes();
+    let mut found = notes.about("first");
+    assert_eq!(found[..2], firsts);
+    found.drain(..2);
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        ["base:basket", "base:roasted-bolete", "base:storage-vessel"]
+            .map(|code| (code, ""))
+    );
+    assert_eq!(notes.about("join").len(), 2);
+    assert_eq!(notes.about("leave").len(), 1);
+}
+
+/// A row that a crash has cut short spoils neither the next one nor the memory.
+#[test]
+fn torn_rows_stay_alone() {
+    let start = "time,online_seconds,game_date,event,detail,x,y,z,value\n\
+        2026-12-25T00:00:00Z,900,1-05-01 09:00,first,base:stone-knife,0,0,0,\n\
+        2026-12-25T00:00:01Z,890,1-05-01 09:00,stuck,\"idle, refused\",0,0,0,5\n";
+    for torn in [
+        "2026-12-25T00:00:01Z,9",
+        "2026-12-25T00:00:01Z,901,1-05-01 09:00,first,base:stone-axe",
+        "2026-12-25T00:00:01Z,901,1-05-01 09:00,stuck,\"idle, a, b, c, d",
+    ] {
+        let old = format!("{start}{torn}");
+        let world = TestWorld::new();
+        let dir = world.0.world_dir.join("playlog");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("Player0.csv");
+        fs::write(&path, &old).unwrap();
+        let mut h = Harness::enter(world, 1);
+        h.in_hand(0, "base:stone-knife", 1);
+        let axe = h.stack("base:stone-axe", 1);
+        h.player(0).inventory.hotbar[1] = Some(axe);
+        h.refresh();
+        h.server.world_mut().resource_mut::<ServerConfig>().pausable = true;
+        h.send(0, Pause(true));
+        h.pump(3);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with(&old));
+        // The knife has its row already, the axe has only half of one, and the seconds
+        // never go back.
+        let records = Notes::records(&text);
+        let [_, _, _, _, join, axe] = &records[..] else {
+            panic!("{text}");
+        };
+        assert_eq!((join.len(), axe.len()), (9, 9));
+        assert_eq!((join[1], join[3]), ("900", "join"), "{torn}");
+        assert_eq!(axe[1], "900");
+        assert_eq!(axe[3..5], ["first", "base:stone-axe"]);
+    }
+}
+
+/// The day adds up what came and went, whatever moves around in between.
+#[test]
+fn days_sum_up_the_flow() {
+    let mut h = Harness::playing(1);
+    let logs = h.in_hand(0, "base:log-willow", 6);
+    let mut axe = h.stack("base:stone-axe", 1);
+    let uses = axe.durability.unwrap();
+    h.player(0).inventory.hotbar[1] = Some(axe);
+    let berries = h.stack("base:blueberry", 5);
+    h.player(0).inventory.backpack[0] = Some(berries);
+    h.refresh();
+    // Moving a stack is neither a gain nor a loss.
+    let mut player = h.player(0);
+    player.inventory.backpack[5] = player.inventory.hotbar[0].take();
+    h.refresh();
+    let left = h.stack("base:log-willow", 2);
+    h.player(0).inventory.backpack[5] = Some(left);
+    axe.durability = Some(uses - 7);
+    h.player(0).inventory.hotbar[1] = Some(axe);
+    let left = h.stack("base:blueberry", 3);
+    h.player(0).inventory.backpack[0] = Some(left);
+    h.refresh();
+
+    let items = &h.content.items;
+    let fuel = items.def(logs.item).unwrap().fuel_hours.unwrap();
+    h.turn_the_day();
+    let notes = h.notes();
+    let days = notes.about("day");
+    let sums: Vec<(&str, f64)> = days
+        .iter()
+        .map(|(name, sum)| (*name, sum.parse().unwrap()))
+        .collect();
+    let round = |sum: f32| (f64::from(sum) * 100.).round() / 100.;
+    // Food in the bags is not eaten yet.
+    assert_eq!(sums[0], ("satiety_in", 0.));
+    assert_eq!(sums[1].0, "satiety_out");
+    assert_eq!(
+        sums[2..],
+        [
+            ("fuel_hours_in", round(fuel * 6.)),
+            ("fuel_hours_out", round(fuel * 4.)),
+            ("durability_in", f64::from(uses)),
+            ("durability_out", 7.),
+            ("no_room", 0.),
+        ]
+    );
+    // The next day starts from nothing.
+    h.turn_the_day();
+    let notes = h.notes();
+    let days = notes.about("day");
+    assert_eq!(days.len(), 14);
+}
+
+/// Every item without room counts once, however long it lies there.
+#[test]
+fn a_full_inventory_counts_each_drop_once() {
+    let mut h = Harness::playing(1);
+    let stone = h.stack("base:stone", 1);
+    let limit = h.content.items.def(stone.item).unwrap().max_stack;
+    let full = Some(h.stack("base:stone", limit));
+    let mut player = h.player(0);
+    player.inventory.hotbar.fill(full);
+    player.inventory.backpack.fill(full);
+    h.refresh();
+    let pos = h.spawn;
+    let drop = |code: &str, h: &Harness| {
+        DropSpawn::builder()
+            .pos(pos)
+            .stack(h.stack(code, 1))
+            .velocity(Vec3::ZERO)
+            .build()
+    };
+    let stick = drop("base:stick", &h);
+    h.server.world_mut().write_message(stick);
+    h.pump(40);
+    // This one falls out of the cursor, and still has no room afterwards.
+    h.player(0).inventory.cursor = Some(h.stack("base:clay", 1));
+    h.act(InventoryAction::Close);
+    h.pump(40);
+    // Throwing something away on purpose is no lack of room.
+    h.act(InventoryAction::Drop { all: true });
+    h.turn_the_day();
+    let notes = h.notes();
+    assert!(
+        notes.about("day").contains(&("no_room", "2")),
+        "{:?}",
+        notes.0
+    );
+}
+
+/// Five minutes without a find are worth a row, with the last refusal.
+#[test]
+fn long_searches_are_noted_when_they_end() {
+    let mut h = Harness::playing(1);
+    h.skip(200.);
+    h.in_hand(0, "base:stick", 1);
+    h.refresh();
+    // The stick has started the time again.
+    h.skip(200.);
+    let pos = Harness::target(h.spawn);
+    h.stamp(pos, h.id("base:granite"));
+    let slot = h.equip(0, h.id("base:granite"));
+    h.place(0, pos, slot);
+    h.pump(2);
+    // The granite in the hand is new as well.
+    h.refresh();
+    h.place(0, pos, slot);
+    h.pump(2);
+    h.skip(310.);
+    assert_eq!(h.notes().about("stuck"), []);
+    let start = h.spawn;
+    h.move_player(start + DVec3::X * 2.);
+    h.skip(20.);
+    h.in_hand(0, "base:stone-knife", 1);
+    h.refresh();
+    let notes = h.notes();
+    let stuck = notes.about("stuck");
+    assert_eq!(stuck.len(), 1, "{:?}", notes.0);
+    assert_eq!(stuck[0].0, "idle, refused placement: occupied cell");
+    let seconds: f64 = stuck[0].1.parse().unwrap();
+    assert!((330. ..335.).contains(&seconds), "{seconds}");
+}
+
+/// A fire is a first only once.
+#[test]
+fn the_first_fire_is_noted() {
+    let (mut h, pit) = Harness::pit_scene(false, 5., false);
+    h.in_hand(0, "base:torch", 1);
+    for _ in 0..2 {
+        h.interact(0, pit, HeldSlot::Hotbar(0));
+        h.pump(2);
+        let lit = h.id("base:fire-pit-lit");
+        assert_eq!(h.block(pit), lit);
+        // Put it out again without rain.
+        h.set(pit, h.id("base:fire-pit").into());
+        h.pump(2);
+    }
+    assert_eq!(h.notes().about("first"), [("fire", "")]);
+}
+
+/// Each death has one row with its cause and its place, whatever happens next.
+#[test]
+fn deaths_are_noted_where_they_happen() {
+    let mut h = Harness::shaft();
+    let edge = h.spawn + DVec3::X * 2.;
+    let ground = BlockPos((edge - DVec3::Y).floor().as_ivec3());
+    h.stamp(ground, h.id("base:granite"));
+    h.move_player(edge);
+    for y in 1..=6 {
+        h.move_to(edge + DVec3::Y * f64::from(y));
+    }
+    h.survival().vitals.health = 1.;
+    // The respawn takes the body away in the very tick of the landing.
+    h.send(0, Respawn);
+    h.move_to(edge);
+    assert_eq!(h.survival().vitals.dead, None);
+    assert_eq!(h.received::<Correction>(0).len(), 1);
+    h.survival().vitals =
+        Vitals::builder().health(0.5).satiety(0.).air(1.).build();
+    h.pump_until(|h| h.received::<Hurt>(0).len() == 2, 110);
+    assert_eq!(h.survival().vitals.dead, Some(DamageCause::Starvation));
+    // Whoever comes back dead has not died again.
+    let mut h = h.restart();
+    assert_eq!(h.survival().vitals.dead, Some(DamageCause::Starvation));
+    let notes = h.notes();
+    let causes = notes.about("death");
+    assert_eq!(causes, [("fall", ""), ("starvation", "")]);
+    let places = notes.0.iter().filter(|[name, ..]| name == "death");
+    let places: Vec<_> = places.map(|[.., place]| place.as_str()).collect();
+    let place = |pos: DVec3| format!("{:.1} {:.1} {:.1}", pos.x, pos.y, pos.z);
+    assert_eq!(places, [place(edge), place(h.spawn)]);
+}
+
+/// Satiety comes from meals and goes with activity. A new life is no meal.
+#[test]
+fn satiety_is_that_of_the_player() {
+    let mut h = Harness::shaft();
+    let meals = h.in_hand(0, "base:roasted-bolete", 2);
+    let food = h.content.items.def(meals.item).unwrap().food.unwrap();
+    let start = Vitals::MAX_SATIETY - 5.;
+    assert!(food.satiety > 10.);
+    h.survival().vitals.satiety = start;
+    let hold = Hold {
+        slot: HeldSlot::Hotbar(0),
+        target: None,
+    };
+    h.send(0, HoldUse(Some(hold)));
+    let left = |h: &mut Harness| h.player(0).inventory.hotbar[0];
+    while left(&mut h).unwrap().count == 2 {
+        h.pump(1);
+    }
+    h.send(0, HoldUse(None));
+    h.pump(20);
+    let end = h.survival().vitals.satiety;
+    h.fall(12);
+    h.send(0, Respawn);
+    h.pump(3);
+    assert_eq!(h.survival().vitals.dead, None);
+    h.turn_the_day();
+    let notes = h.notes();
+    let [eaten, used] = ["satiety_in", "satiety_out"].map(|sum| notes.sum(sum));
+    // Most of the meal is more than anybody can eat.
+    assert!((5. ..6.).contains(&eaten), "{eaten}");
+    // The ticks before the meal and around the fall take a little more.
+    let lost = f64::from(start - end) + eaten;
+    assert!(
+        (lost..lost + 3.).contains(&(used + 0.01)),
+        "{used} of {lost}"
+    );
+}
+
+/// What finds no room on the first tick of a day belongs to that day.
+#[test]
+fn midnight_comes_before_the_notes_of_the_day() {
+    let mut h = Harness::playing(1);
+    let stone = Some(h.stack("base:stone", 64));
+    h.player(0).inventory.hotbar.fill(stone);
+    h.player(0).inventory.backpack.fill(stone);
+    // Nothing lies around for a whole day, so begin shortly before midnight.
+    let time = h.server.world().resource::<WorldClock>().time();
+    h.jump_to((time.total_days().floor() + 1.) * 24. - 1.);
+    let drop = DropSpawn::builder()
+        .pos(h.spawn)
+        .stack(h.stack("base:stick", 1))
+        .velocity(Vec3::ZERO)
+        .pickup_delay(Duration::from_secs(1))
+        .build();
+    h.server.world_mut().write_message(drop);
+    h.pump(3);
+    // The stick can be picked up from the tick on in which the day changes.
+    h.turn_the_day();
+    h.turn_the_day();
+    let notes = h.notes();
+    let mut full = notes.about("day");
+    full.retain(|(name, _)| *name == "no_room");
+    assert_eq!(full, [("no_room", "0"), ("no_room", "1")]);
+}
+
+/// A finished piece without room counts even if nobody comes close enough to pick it up.
+#[test]
+fn pieces_without_room_count_from_afar() {
+    let (mut h, pos) = Harness::workplace(1);
+    let far = h.spawn - DVec3::X;
+    h.move_player(far);
+    h.lay(0, pos);
+    let pattern = h.pattern("base:stone-shovel-head");
+    h.craft(0, pos, CraftAction::Choose(pattern.output));
+    let sticks = Some(h.stack("base:stick", 64));
+    let mut player = h.player(0);
+    player.inventory.hotbar[1..].fill(sticks);
+    player.inventory.backpack.fill(sticks);
+    for (x, z) in Harness::rim(&pattern) {
+        h.craft(0, pos, CraftAction::Shape(x, z));
+    }
+    h.pump(40);
+    assert_eq!(h.spilled(), [("base:stone-shovel-head", 1)]);
+    h.turn_the_day();
+    assert!((h.notes().sum("no_room") - 1.).abs() < 1e-9);
+}
+
+/// The last refusal names what the player tried, and mining counts as well.
+#[test]
+fn refused_mining_is_noted() {
+    let mut h = Harness::playing(1);
+    let near = Harness::target(h.spawn);
+    h.stamp(near, h.id("base:granite"));
+    let far = BlockPos(near.0 + 20 * IVec3::X);
+    let finds = ["base:stick", "base:stone-knife"];
+    for (pos, find) in [near, far].into_iter().zip(finds) {
+        h.send(0, MiningTarget(Some(pos)));
+        h.pump(2);
+        h.send(0, MiningTarget(None));
+        h.pump(2);
+        h.skip(310.);
+        h.in_hand(0, find, 1);
+        h.refresh();
+    }
+    let notes = h.notes();
+    let stuck = notes.about("stuck");
+    let details: Vec<_> = stuck.iter().map(|(detail, _)| *detail).collect();
+    assert_eq!(
+        details,
+        [
+            "idle, refused mining: the held tool is too weak",
+            "idle, refused mining: out of reach",
+        ]
+    );
+}
+
+/// A request that comes too late for its container is refused like any other.
+#[test]
+fn late_container_requests_are_noted() {
+    let mut h = Harness::playing(1);
+    let pos = Harness::target(h.spawn);
+    h.stamp(pos, h.id("base:chest"));
+    h.act(InventoryAction::OpenChest(pos));
+    let snapshots = h.received::<InventorySnapshot>(0);
+    let view = snapshots.last().unwrap().chest;
+    assert_eq!(view.map(|view| view.pos), Some(pos));
+    let air = h.id("core:air");
+    assert!(ChunkMap::set_block(h.server.world_mut(), pos, air));
+    // The screen on the other side has not closed yet.
+    let request = InventoryRequest {
+        seq: 2,
+        action: InventoryAction::Gather(SlotRef::Chest(0)),
+        chest: Some(pos),
+    };
+    h.send(0, request);
+    h.pump(2);
+    h.skip(310.);
+    h.in_hand(0, "base:stick", 1);
+    h.refresh();
+    let refused = "idle, refused container action: the container is closed";
+    let notes = h.notes();
+    let stuck = notes.about("stuck");
+    assert_eq!(stuck.len(), 1);
+    assert_eq!(stuck[0].0, refused);
+}
+
+/// Creative players leave no notes, and neither does the server for them.
+#[test]
+fn creative_worlds_have_no_notes() {
+    let mut world = TestWorld::new();
+    world.0.creation.as_mut().unwrap().game_mode = GameMode::Creative;
+    let mut h = Harness::enter(world, 1);
+    h.in_hand(0, "base:stone-knife", 1);
+    h.refresh();
+    let h = h.restart();
+    assert!(!h.save.0.world_dir.join("playlog").exists());
+}
+
+/// A broken folder costs no play, and nothing is lost once it works again.
+#[test]
+fn failed_writes_wait_for_the_next_save() {
+    let world = TestWorld::new();
+    let path = world.0.world_dir.join("playlog");
+    fs::write(&path, "in the way").unwrap();
+    let mut h = Harness::enter(world, 1);
+    h.server.world_mut().resource_mut::<ServerConfig>().pausable = true;
+    h.send(0, Pause(true));
+    h.pump(3);
+    h.send(0, Pause(false));
+    h.pump(3);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "in the way");
+    fs::remove_file(&path).unwrap();
+    h.in_hand(0, "base:stone-knife", 1);
+    h.refresh();
+    let notes = h.notes();
+    assert_eq!(notes.about("join").len(), 1);
+    assert_eq!(notes.about("first"), [("base:stone-knife", "")]);
+}
+
+/// Stopping the server ends the notes of everybody who is still there.
+#[test]
+fn stopping_the_server_says_goodbye() {
+    let world = TestWorld::new();
+    let (server, client) = LocalTransport::pair();
+    let handle = ServerHandle::spawn(world.0.clone(), server).unwrap();
+    let mut client = Harness::client(client);
+    client.update();
+    client.world_mut().write_message(Hello {
+        protocol_version: PROTOCOL_VERSION,
+        player_name: "Ada".into(),
+        view_radius: 1,
+    });
+    let start = Instant::now();
+    while client.world().resource::<Inbox<Welcome>>().0.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(15), "no welcome");
+        std::thread::sleep(ServerPlugin::TICK / 10);
+        client.update();
+    }
+    handle.request_stop();
+    handle.join().unwrap();
+    let notes = world.notes("Ada");
+    let events: Vec<_> = notes.0.iter().map(|[name, ..]| name).collect();
+    // The day has not ended, but nobody else keeps what it has cost so far.
+    assert_eq!(events[0], "join");
+    assert_eq!(events[events.len() - 1], "leave");
+    assert!(
+        events[1..events.len() - 1]
+            .iter()
+            .all(|name| *name == "day")
+    );
+}

@@ -1,11 +1,11 @@
-//! Match once per action and retain the exact cost of each occupied cell.
+//! Match a recipe for each batch and retain the exact cost of each occupied cell.
 use super::{Inventory, ItemStack, Slot};
-use crate::{Content, Ingredient, content::RecipeGrid};
+use crate::{Content, Ingredient, RecipeInput, content::RecipeGrid};
 
 /// One batch of the recipe that fits the grid.
 struct Craft {
     output: ItemStack,
-    costs: [Option<Ingredient>; 9],
+    costs: [Option<RecipeInput>; 9],
 }
 
 impl Craft {
@@ -22,19 +22,31 @@ impl Craft {
         })
     }
 
-    /// Stage exactly the destination groups so a partial batch cannot leak items.
-    fn store<const A: usize, const B: usize>(
+    /// Store one batch on the cursor or in the inventory, or leave everything as it is.
+    fn store(
         &self,
-        first: &mut [Slot; A],
-        second: &mut [Slot; B],
+        inventory: &mut Inventory,
+        shift: bool,
         content: &Content,
     ) -> bool {
-        let (mut a, mut b) = (*first, *second);
-        if self.output.store([&mut a, &mut b], content).is_some() {
-            return false;
+        if shift {
+            // A partial batch must not leak items.
+            let mut staged = inventory.clone();
+            let stored = staged.insert(self.output, content).is_none();
+            if stored {
+                *inventory = staged;
+            }
+            return stored;
         }
-        (*first, *second) = (a, b);
-        true
+        let item = self.output.item;
+        let limit = content.items.def(item).map_or(0, |def| def.max_stack);
+        let mut cursor = inventory.cursor;
+        let stored = !inventory.overloads(item, content)
+            && self.output.put(&mut cursor, limit) == self.output.count;
+        if stored {
+            inventory.cursor = cursor;
+        }
+        stored
     }
 }
 
@@ -44,39 +56,33 @@ impl Inventory {
         Some(Craft::find(&self.craft, content)?.output)
     }
 
-    /// Commit only whole batches and stop when any original input is exhausted.
+    /// Commit only whole batches and stop when the grid makes something else.
     pub(super) fn craft_batches(&mut self, content: &Content, shift: bool) {
-        let Some(craft) = Craft::find(&self.craft, content) else {
+        let Some(mut craft) = Craft::find(&self.craft, content) else {
             return;
         };
-        loop {
-            // A normal click stages a single cursor slot and no storage slots.
-            let stored = if shift {
-                craft.store(&mut self.hotbar, &mut self.backpack, content)
-            } else {
-                let cursor = std::array::from_mut(&mut self.cursor);
-                craft.store(cursor, &mut [], content)
-            };
-            if !stored {
-                break;
-            }
+        while craft.store(self, shift, content) {
             let mut exhausted = false;
             for (slot, cost) in self.craft.iter_mut().zip(craft.costs) {
-                match cost {
-                    Some(Ingredient::Tool(_)) => {
-                        slot.take_if(ItemStack::damage);
-                    },
-                    // A tag still consumes one item per occupied cell.
-                    Some(Ingredient::Item(_) | Ingredient::Tag(_)) => {
-                        ItemStack::take(slot, 1);
-                    },
-                    None => continue,
+                let Some(cost) = cost else { continue };
+                if matches!(cost.item, Ingredient::Tool(_)) {
+                    slot.take_if(ItemStack::damage);
+                } else {
+                    ItemStack::take(slot, cost.count);
                 }
                 // Finish charging this batch even if an earlier tool broke.
-                exhausted |= slot.is_none();
+                exhausted |= slot
+                    .is_none_or(|stack| !cost.accepts(stack, &content.items));
             }
-            if !shift || exhausted {
+            if !shift {
                 break;
+            }
+            if exhausted {
+                // Loose inputs may still pair up in another way.
+                match Craft::find(&self.craft, content) {
+                    Some(next) if next.output == craft.output => craft = next,
+                    _ => break,
+                }
             }
         }
     }

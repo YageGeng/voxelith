@@ -387,6 +387,8 @@ mod tests {
             ("x", &[Inventory], None),
             ("x", &[Menu], None),
             ("f", &[World], Some(ToggleFly)),
+            ("b", &[World], Some(PlaceBasket)),
+            ("b", &[Inventory, Slot], None),
             ("f5", &[World], Some(TogglePerspective)),
             ("5", &[World][..], Some(Hotbar(4))),
             ("5", &[Inventory], None),

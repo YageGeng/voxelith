@@ -314,8 +314,8 @@ impl WorldSave {
             .transpose()
     }
 
-    /// Apply the same single-component whitelist on reads and writes.
-    fn player_path(&self, name: &str) -> Result<PathBuf, ServerError> {
+    /// Apply the same single-component whitelist to every file of a player.
+    fn file_name(name: &str) -> Result<String, ServerError> {
         let safe: String = name
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
@@ -325,7 +325,22 @@ impl WorldSave {
                 "empty sanitized player name".into(),
             ));
         }
-        Ok(self.dir.join("players").join(format!("{safe}.json")))
+        Ok(safe)
+    }
+
+    /// Locate the snapshot of a player.
+    fn player_path(&self, name: &str) -> Result<PathBuf, ServerError> {
+        let name = Self::file_name(name)?;
+        Ok(self.dir.join("players").join(format!("{name}.json")))
+    }
+
+    /// Locate the notes on a player, which are no part of the save format.
+    pub(crate) fn playlog_path(
+        &self,
+        name: &str,
+    ) -> Result<PathBuf, ServerError> {
+        let name = Self::file_name(name)?;
+        Ok(self.dir.join("playlog").join(format!("{name}.csv")))
     }
 
     /// Restore the full player snapshot, distinguishing new players from unreadable saves.

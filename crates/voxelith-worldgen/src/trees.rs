@@ -203,6 +203,13 @@ impl Trees {
         self.species.iter().any(|tree| tree.leaves == id)
     }
 
+    /// Tell whether any species has ground to stand on, its own or that of the pack.
+    pub(crate) fn may_grow(&self) -> bool {
+        self.species
+            .iter()
+            .any(|tree| !(tree.ground.is_empty() && self.ground.is_empty()))
+    }
+
     /// Filter before weighting so incompatible species never absorb a valid site's draw.
     fn choose(
         &self,

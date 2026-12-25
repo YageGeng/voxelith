@@ -33,6 +33,17 @@ impl CellState {
         self.inner.map_or(BlockId::AIR, |_| self.block)
     }
 
+    /// Exchange the thing inside, or the block itself when it surrounds nothing.
+    pub fn with_occupant(self, id: BlockId) -> Self {
+        match self.inner {
+            Some(_) => Self {
+                inner: Some(id),
+                ..self
+            },
+            None => id.into(),
+        }
+    }
+
     /// List the block and the thing inside, for rules that either of them can meet.
     pub fn blocks(self) -> impl Iterator<Item = BlockId> {
         std::iter::once(self.block).chain(self.inner)
@@ -333,9 +344,10 @@ pub struct Chunk {
     /// Player removal offsets are server-side state, separate from wire storage.
     #[builder(default)]
     pub env_offsets: Arc<BTreeMap<LocalIndex, EnvOffset>>,
-    /// Calendar year of the last harvest at each bush, kept off the wire.
+    /// When each bush or stub was last harvested, kept off the wire. A bush counts
+    /// calendar years, a stub whole world hours.
     #[builder(default)]
-    pub harvested: BTreeMap<LocalIndex, u16>,
+    pub harvested: BTreeMap<LocalIndex, u32>,
     /// Last save snapshot; live entities remain authoritative between saves.
     #[builder(default)]
     pub items: Vec<SavedItem>,

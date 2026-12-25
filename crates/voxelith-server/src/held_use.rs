@@ -9,7 +9,10 @@ use voxelith_core::{
 use voxelith_protocol::{Hold, HoldUse};
 
 use crate::{
-    Edits, PlayerInventory, PlayerVitals, session::Session, world::Registry,
+    Edits, PlayerInventory, PlayerVitals,
+    playlog::{News, Note},
+    session::Session,
+    world::Registry,
 };
 
 /// Both actions bind the same hand and timer, even while the other hand changes.
@@ -152,6 +155,7 @@ impl HeldUse {
             '_,
             (Entity, &mut Self, &mut PlayerInventory, &mut PlayerVitals),
         >,
+        mut notes: MessageWriter<'_, Note>,
     ) {
         for (id, mut action, mut player, mut state) in &mut players {
             // Ignition reads vitals through Edits, so only this system borrows them mutably.
@@ -170,11 +174,16 @@ impl HeldUse {
                 }
                 if let Some(stack) = player.inventory.take_held(action.slot) {
                     if player.mode == GameMode::Survival {
+                        let before = state.vitals.satiety;
                         state.vitals.eat(
                             food.satiety
                                 * food
                                     .freshness(stack.spoil.unwrap_or_default()),
                         );
+                        // A full stomach wastes the rest of the food.
+                        let change = state.vitals.satiety - before;
+                        let news = News::Satiety(change.into());
+                        notes.write(Note { player: id, news });
                     }
                     player.queue_snapshot();
                     // Taking one item can only leave the original food or an empty slot.

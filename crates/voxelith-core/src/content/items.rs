@@ -421,6 +421,8 @@ impl ItemRegistry {
                     .grip(def.grip)
                     .tags(tags)
                     .fuel_hours(links.fuel_hours.map(|hours| hours.0))
+                    // There is only one place for it on the back.
+                    .max_stack(if def.carried { 1 } else { 64 })
                     .block(id)
                     .build(),
             )?;
@@ -459,7 +461,7 @@ impl ItemRegistry {
         }
         // Only now does every product tell whether it is food itself.
         for (id, links) in &links {
-            links.finish(*id, &mut items)?;
+            links.finish(*id, blocks, &mut items)?;
         }
         Ok(items)
     }
@@ -470,6 +472,7 @@ impl ItemLinks<'_> {
     fn finish(
         &self,
         id: ItemId,
+        blocks: &BlockRegistry,
         items: &mut ItemRegistry,
     ) -> Result<(), ContentError> {
         let source = items.def(id).expect("registered item");
@@ -479,6 +482,14 @@ impl ItemLinks<'_> {
             let conflict = [
                 (product.tool.is_some(), "rot product cannot be a tool"),
                 (product.food.is_some(), "rot product cannot be food"),
+                (
+                    // Food rots wherever it is, also in a basket.
+                    product
+                        .block
+                        .and_then(|block| blocks.def(block))
+                        .is_some_and(|def| def.carried),
+                    "rot product cannot go on the back",
+                ),
                 (
                     product.max_stack < source.max_stack,
                     "rot product must hold a full stack of the source food",

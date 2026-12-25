@@ -89,9 +89,14 @@ impl TerrainWriter<'_, '_> {
         pos: BlockPos,
         cell: CellState,
     ) {
-        // A later bush here must not inherit the removed plant's harvest.
-        if !environment.simulation.bush.contains(cell.block)
-            && let Some(chunk) = self.chunks.0.get_mut(&pos.chunk())
+        // A later bush or stub here must not inherit the harvest of the removed plant. A
+        // picked bush only changes its form.
+        let bush = environment.simulation.bush;
+        let new = cell.occupant();
+        if let Some(chunk) = self.chunks.0.get_mut(&pos.chunk())
+            && let old = chunk.cell(pos.local()).occupant()
+            && old != new
+            && !(bush.contains(old) && bush.contains(new))
         {
             chunk.harvested.remove(&pos.local());
         }

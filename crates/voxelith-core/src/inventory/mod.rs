@@ -35,6 +35,8 @@ pub struct ItemStack {
 pub enum HeldSlot {
     Hotbar(u8),
     Offhand,
+    /// The basket on the back can only be put down, together with its contents.
+    Basket,
 }
 
 /// A bite follows an item type, while an ignition binds a specific drill and target.
@@ -64,6 +66,10 @@ pub enum SlotRef {
     Chest(u8),
     /// Always accessible, including when a chest covers the crafting grid.
     Offhand,
+    /// The only cell that holds a basket.
+    Basket,
+    /// A cell inside the basket on the back.
+    BasketCell(u8),
 }
 
 impl From<HeldSlot> for SlotRef {
@@ -72,6 +78,7 @@ impl From<HeldSlot> for SlotRef {
         match hand {
             HeldSlot::Hotbar(index) => Self::Hotbar(index),
             HeldSlot::Offhand => Self::Offhand,
+            HeldSlot::Basket => Self::Basket,
         }
     }
 }
@@ -172,8 +179,15 @@ impl ChestSlots {
         &mut self,
         container: Option<Container>,
     ) -> &mut [Option<ItemStack>] {
+        Container::lend(container, &mut self.0)
+    }
+}
+
+impl Container {
+    /// Cut a list of slots down to those that a container offers.
+    fn lend(container: Option<Self>, slots: &mut [Slot]) -> &mut [Slot] {
         let count = container.map_or(0, |container| container.slots);
-        self.0.split_at_mut(usize::from(count).min(Self::LEN)).0
+        slots.split_at_mut(usize::from(count).min(slots.len())).0
     }
 }
 
@@ -251,6 +265,11 @@ pub struct InventoryData<S> {
     pub selected: u8,
     #[builder(default)]
     pub offhand: Option<S>,
+    /// The basket on the back, and the slots that it adds.
+    #[builder(default)]
+    pub basket: Option<S>,
+    #[builder(default)]
+    pub bag: [Option<S>; Container::CARRIED_SLOTS],
 }
 
 impl<S> Default for InventoryData<S> {
@@ -274,6 +293,8 @@ impl<S> InventoryData<S> {
             .cursor(map(self.cursor))
             // Save and resolve the off-hand by code just like the selected stack.
             .offhand(map(self.offhand))
+            .basket(map(self.basket))
+            .bag(self.bag.map(map))
             .selected(self.selected)
             .build()
     }
@@ -389,7 +410,12 @@ impl ItemStack {
         if self.count == 0 {
             return None;
         }
-        let Some(def) = content.items.def(self.item) else {
+        // Baskets never go into storage, only onto the back.
+        let Some(def) = content
+            .items
+            .def(self.item)
+            .filter(|_| content.carrier(self.item).is_none())
+        else {
             return Some(self);
         };
         // Producers initialize food age, so storage only transfers or merges it.
@@ -415,12 +441,96 @@ impl Inventory {
             .iter_mut()
             .chain(&mut self.backpack)
             .chain(&mut self.craft)
-            .chain([&mut self.cursor, &mut self.offhand])
+            .chain([&mut self.cursor, &mut self.offhand, &mut self.basket])
+            .chain(&mut self.bag)
+    }
+
+    /// Look at every stack a player carries, in the same order.
+    pub fn stacks(&self) -> impl Iterator<Item = &ItemStack> {
+        self.hotbar
+            .iter()
+            .chain(&self.backpack)
+            .chain(&self.craft)
+            .chain([&self.cursor, &self.offhand, &self.basket])
+            .chain(&self.bag)
+            .flatten()
     }
 
     /// Pickups may fill or merge into storage, never the explicitly equipped off-hand.
+    ///
+    /// A basket goes onto the back instead, and its slots are the last to fill.
     pub fn insert(&mut self, stack: ItemStack, content: &Content) -> Slot {
-        stack.store([&mut self.hotbar, &mut self.backpack], content)
+        if content.carrier(stack.item).is_some() {
+            return self.wear(stack, content);
+        }
+        let bag = Container::lend(self.bag_layout(content), &mut self.bag);
+        stack.store([&mut self.hotbar, &mut self.backpack, bag], content)
+    }
+
+    /// Tell how many slots the basket on the back adds, if there is one.
+    pub fn bag_layout(&self, content: &Content) -> Option<Container> {
+        content.carrier(self.basket?.item)
+    }
+
+    /// Report whether an item is one basket too many.
+    ///
+    /// A player carries one at the most, either on the back or in the hand.
+    fn overloads(&self, item: ItemId, content: &Content) -> bool {
+        let basket = |item| content.carrier(item).is_some();
+        let carried = [self.basket, self.cursor].into_iter().flatten();
+        basket(item) && carried.into_iter().any(|stack| basket(stack.item))
+    }
+
+    /// Check for an empty back and for no other basket in the hand.
+    fn can_wear(&self, item: ItemId, content: &Content) -> bool {
+        self.basket.is_none() && !self.overloads(item, content)
+    }
+
+    /// Put one basket onto the back, and return all that are too many.
+    fn wear(&mut self, baskets: ItemStack, content: &Content) -> Slot {
+        let mut rest = Some(baskets);
+        if self.can_wear(baskets.item, content) {
+            self.basket = ItemStack::take(&mut rest, 1);
+        }
+        rest
+    }
+
+    /// Take a basket onto the back with everything in it, or leave all as it is.
+    ///
+    /// There may be a basket already, or more in this one than it has slots for, or
+    /// another basket among it.
+    pub fn load(
+        &mut self,
+        basket: ItemStack,
+        contents: &ChestSlots,
+        content: &Content,
+    ) -> bool {
+        let slots = content.carrier(basket.item).map_or(0, |bag| bag.slots);
+        let beyond = contents.0.iter().skip(slots.into());
+        let nested = |stack: &ItemStack| content.carrier(stack.item).is_some();
+        // A changed pack can leave contents behind without their basket, or turn some of
+        // them into baskets.
+        if self.bag.iter().chain(beyond).any(Option::is_some)
+            || contents.0.iter().flatten().any(nested)
+            || !self.can_wear(basket.item, content)
+        {
+            return false;
+        }
+        self.basket = Some(basket);
+        for (slot, stack) in self.bag.iter_mut().zip(contents.0) {
+            *slot = stack;
+        }
+        true
+    }
+
+    /// Take the basket off the back with everything in it, to put both down as a block.
+    pub fn unload(&mut self) -> Option<ChestSlots> {
+        self.basket.take()?;
+        let mut contents = ChestSlots::default();
+        for (slot, stack) in contents.0.iter_mut().zip(&mut self.bag) {
+            *slot = stack.take();
+        }
+        Some(contents)
     }
 
     /// Capture the selected cell without changing the identity of earlier requests.
@@ -435,6 +545,7 @@ impl Inventory {
                 i == self.selected && usize::from(i) < self.hotbar.len()
             },
             HeldSlot::Offhand => true,
+            HeldSlot::Basket => false,
         }
     }
 
@@ -453,14 +564,18 @@ impl Inventory {
         match slot {
             HeldSlot::Hotbar(i) => self.hotbar.get(usize::from(i))?.as_ref(),
             HeldSlot::Offhand => self.offhand.as_ref(),
+            HeldSlot::Basket => self.basket.as_ref(),
         }
     }
 
     /// Distinguish invalid hotbar indices from valid empty cells for all hand mutations.
+    ///
+    /// The basket leaves the back only as a whole, through `unload`.
     fn held_cell_mut(&mut self, slot: HeldSlot) -> Option<&mut Slot> {
         match slot {
             HeldSlot::Hotbar(i) => self.hotbar.get_mut(usize::from(i)),
             HeldSlot::Offhand => Some(&mut self.offhand),
+            HeldSlot::Basket => None,
         }
     }
 

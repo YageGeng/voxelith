@@ -81,6 +81,17 @@ impl Blanks {
         self.0.get(&pos).copied()
     }
 
+    /// Look up a blank that is struck, unlike clay.
+    pub(crate) fn stone(
+        &self,
+        pos: BlockPos,
+        content: &Content,
+    ) -> Option<LiveBlank> {
+        self.get(pos).filter(|live| {
+            content.blocks.work(live.block) == Some(Work::Knapping)
+        })
+    }
+
     /// Find the blanks of a new layer, whose snapshot lists only the ones with a shape.
     pub(crate) fn load(
         &mut self,

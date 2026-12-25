@@ -113,9 +113,12 @@ fn snow_depth_change_shares_buried_plants() {
 #[test]
 fn buried_plants_and_chest_round_trip() {
     let dir = Fixtures::plants();
-    let (content, chunk) = Fixtures::chest_and_plants(dir.path());
+    let (content, mut chunk) = Fixtures::chest_and_plants(dir.path());
+    // An old world counts more hours than sixteen bits can hold.
+    chunk.harvested.insert(LocalIndex(13), 70_000);
     let bytes = chunk.to_saved_bytes(&content);
     let restored = Chunk::from_saved_bytes(&bytes, &content).unwrap();
+    assert_eq!(restored.harvested, chunk.harvested);
     assert_eq!(restored.cells.inner.len(), 2);
     assert_eq!(restored.cells, chunk.cells);
     assert_eq!(restored.chests, chunk.chests);

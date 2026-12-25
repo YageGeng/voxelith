@@ -9,6 +9,8 @@ mod boot;
 mod chunks;
 mod climate;
 mod fires;
+// Each hint keeps its text, occasion and lesson in one table.
+mod hints;
 mod hud;
 // Menus and gameplay labels share one language preference.
 mod i18n;
@@ -147,7 +149,7 @@ impl Plugin for GameplayPlugin {
             player::PlayerPlugin,
             // Publish local motion as independent avatar inputs.
             avatar::AvatarPlugin,
-            hud::HudPlugin,
+            (hud::HudPlugin, hints::HintPlugin),
             // Install inventory input in the same schedule as the HUD.
             ui::InventoryPlugin,
         ));

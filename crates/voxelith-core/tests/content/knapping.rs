@@ -337,8 +337,8 @@ fn shipped_heads_match_their_patterns_and_make_tools() {
                 width: 1,
                 height: 2,
                 cells: vec![
-                    Some(Ingredient::Item(output)),
-                    Some(Ingredient::Item(id("stick"))),
+                    Some(Ingredient::Item(output).into()),
+                    Some(Ingredient::Item(id("stick")).into()),
                 ],
                 occupied_count: 2,
             }

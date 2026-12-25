@@ -53,35 +53,40 @@ fn tool_drops_roll_with_full_durability() {
     assert_eq!(stack.durability, Some(5));
 }
 
-/// Everything falls out for any tool, except for the grass that takes a knife.
+/// Everything falls out for any tool, except for the grass and reeds that take a knife.
 #[test]
-fn only_a_knife_cuts_dry_grass() {
+fn only_a_knife_cuts_grass_and_reeds() {
     let content = Fixtures::bundled();
-    let dry = content.items.id("base:dry-grass").unwrap();
+    let [dry, reed] = ["base:dry-grass", "base:reed"]
+        .map(|code| content.items.id(code).unwrap());
     let mut cut = BTreeMap::new();
     for (_, block) in content.blocks.iter() {
         for drop in &block.drops {
-            if drop.item == dry {
+            if [dry, reed].contains(&drop.item) {
                 assert_eq!(drop.tool, Some(ToolKind::Knife));
                 assert_eq!(drop.chance, 1.);
-                let earlier = cut.insert(block.code.as_str(), &drop.count);
+                let earlier =
+                    cut.insert(block.code.as_str(), (drop.item, &drop.count));
                 assert!(earlier.is_none(), "{}", block.code);
             } else {
                 assert_eq!(drop.tool, None, "{}", block.code);
             }
         }
     }
-    let (single, double) = (1..=1, 2..=2);
+    let (single, double, some) =
+        ((dry, &(1..=1)), (dry, &(2..=2)), (reed, &(1..=2)));
     assert_eq!(
         cut,
         BTreeMap::from([
-            ("base:bunchgrass", &single),
-            ("base:grass-double-lower", &double),
-            ("base:grass-double-upper", &double),
-            ("base:grass-medium", &single),
-            ("base:grass-savanna-lower", &double),
-            ("base:grass-savanna-upper", &double),
-            ("base:grass-tall", &single),
+            ("base:bunchgrass", single),
+            ("base:cattail-lower", some),
+            ("base:grass-double-lower", double),
+            ("base:grass-double-upper", double),
+            ("base:grass-medium", single),
+            ("base:grass-savanna-lower", double),
+            ("base:grass-savanna-upper", double),
+            ("base:grass-tall", single),
+            ("base:reed-lower", some),
         ])
     );
 }
@@ -138,8 +143,12 @@ fn rejects_invalid_rot_products() {
         ("axe", 1, "tool"),
         ("pear", 64, "food"),
         ("compost", 64, "full stack"),
+        ("pannier", 1, "on the back"),
     ] {
         let dir = Fixtures::crafting();
+        let pannier = json!({"solid": true, "textures": {"all": "rock"},
+                             "carried": true, "container": {"slots": 12}});
+        Fixtures::write_block(&dir, "pannier", pannier);
         // Pear follows apple in registry order and itself has a valid product.
         Fixtures::write(
             &dir,

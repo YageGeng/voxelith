@@ -1,0 +1,20 @@
+{
+  "shape": [
+    "R R",
+    "R R",
+    "DDD"
+  ],
+  "keys": {
+    "R": {
+      "item": "reed"
+    },
+    "D": {
+      "item": "reed",
+      "count": 2
+    }
+  },
+  "output": {
+    "item": "basket",
+    "count": 1
+  }
+}

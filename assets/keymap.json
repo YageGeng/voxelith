@@ -38,6 +38,7 @@
       "mouse_left": "attack",
       "mouse_right": "use",
       "shift-mouse_right": "use_item",
+      "b": "place_basket",
       "wheel_up": "hotbar_previous",
       "wheel_down": "hotbar_next",
       "e": "toggle_inventory"

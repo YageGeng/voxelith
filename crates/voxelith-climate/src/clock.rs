@@ -124,6 +124,11 @@ pub struct WeatherSample {
 }
 
 impl WeatherSample {
+    /// Check for water from the sky, which puts out open fires.
+    pub fn is_rain(&self) -> bool {
+        self.precipitation > 0. && !self.is_snow()
+    }
+
     /// Exactly the threshold temperature still produces rain.
     pub fn is_snow(&self) -> bool {
         self.temperature < ClimateClock::SNOW_BELOW

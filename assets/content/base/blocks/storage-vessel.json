@@ -1,5 +1,6 @@
 {
   "code": "storage-vessel",
+  "tags": ["milestone"],
   "hardness": 1.0,
   "support": "below",
   "container": {"slots": 12, "spoilage": 0.5},

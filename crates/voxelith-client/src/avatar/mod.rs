@@ -36,7 +36,8 @@ impl From<HeldSlot> for Side {
     /// A delayed action still animates the hand named by its request.
     fn from(slot: HeldSlot) -> Self {
         match slot {
-            HeldSlot::Hotbar(_) => Self::Right,
+            // The basket comes off the back into the main hand.
+            HeldSlot::Hotbar(_) | HeldSlot::Basket => Self::Right,
             HeldSlot::Offhand => Self::Left,
         }
     }

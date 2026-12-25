@@ -1,5 +1,6 @@
 {
   "code": "stone-axe",
+  "tags": ["milestone"],
   "texture": "item/stone_axe",
   "grip": "handle",
   "model": {"boxes": [

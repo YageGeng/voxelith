@@ -6,7 +6,7 @@ use typed_builder::TypedBuilder;
 use super::{
     BlockDef, BlockModel, BlockOverlay, BlockRegistry, BlockSupport, BlockTint,
     Container, ContentError, DropEntry, ItemGrip, ItemModel, ItemRegistry,
-    Particles, RenderLayer, ToolKind, WaterUse,
+    Particles, Regrowth, RenderLayer, ToolKind, WaterUse,
     colormap::Colormaps,
     items::DropFile,
     model::{ModelFile, Textures},
@@ -14,7 +14,7 @@ use super::{
     patterns::PatternLinks,
 };
 use crate::{
-    BlockId, BlockShape, ChestSlots, Face, Pattern, VoxelLayer, Work,
+    BlockId, BlockShape, Face, Pattern, VoxelLayer, Work,
     shape::{ModelKind, ShapeFile},
 };
 
@@ -51,7 +51,13 @@ pub(super) struct Block {
     support: Option<SupportFile>,
     // Only the lower half declares the pack-local code of its partner.
     upper: Option<String>,
+    // The stub that a cut leaves, which names this block in turn.
+    cut_into: Option<String>,
+    regrows: Option<RegrowthFile>,
     container: Option<Container>,
+    // A container that goes on the back of a player with everything in it.
+    #[serde(default)]
+    carried: bool,
     // Only a pot has soil. Without it, no plant can stand inside the block.
     soil: Option<u8>,
     // Only snow and ice close over what stands in their cell.
@@ -104,6 +110,14 @@ pub(super) struct Block {
 enum SupportFile {
     Side(SupportSide),
     BelowAny { below: Vec<String> },
+}
+
+/// The plant that comes back, and the shortest and longest time in days.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RegrowthFile {
+    into: String,
+    days: [f32; 2],
 }
 
 /// The neighbour that holds a block, whatever it is made of.
@@ -288,6 +302,14 @@ impl Block {
                 "tips",
                 "expected one top for each model",
             ),
+            (
+                self.regrows.as_ref().is_some_and(|growth| {
+                    let [min, max] = growth.days;
+                    !(0. < min && min <= max && max.is_finite())
+                }),
+                "regrows.days",
+                "expected two positive finite numbers, the smaller one first",
+            ),
             // Ignition tools must never become valid mining tools.
             (
                 self.tool == Some(ToolKind::Firestarter),
@@ -311,12 +333,10 @@ impl Block {
                 "only a fluid can surround the eyes",
             ),
             (
-                self.container.is_some_and(|Container { slots, .. }| {
-                    !(1..=ChestSlots::LEN).contains(&slots.into())
-                        || slots % 3 != 0
-                }),
+                self.container
+                    .is_some_and(|container| !container.has_full_rows()),
                 "container.slots",
-                "expected a multiple of 3 in 3..=27",
+                "expected a multiple of 3 up to 27 or of 2 up to 18",
             ),
             (
                 self.container.is_some_and(|Container { spoilage, .. }| {
@@ -324,6 +344,19 @@ impl Block {
                 }),
                 "container.spoilage",
                 "expected a finite nonnegative value",
+            ),
+            (
+                self.carried
+                    && self.container.is_none_or(|container| {
+                        usize::from(container.slots) > Container::CARRIED_SLOTS
+                    }),
+                "carried",
+                "expected a container of at most 12 slots",
+            ),
+            (
+                self.carried && self.no_item,
+                "no_item",
+                "a player can only carry an item",
             ),
             // Thaw and snowfall replace these blocks without looking for contents.
             (
@@ -460,6 +493,7 @@ impl<'a> BlockFile<'a, '_> {
             .light_emission(block.light_emission.0)
             .support(support)
             .container(block.container)
+            .carried(block.carried)
             .soil(block.soil)
             .buries(block.buries)
             .potted(potted)
@@ -491,6 +525,8 @@ impl<'a> BlockFile<'a, '_> {
         let links = BlockLinks::builder()
             .below(below)
             .upper(block.upper)
+            .cut_into(block.cut_into)
+            .regrows(block.regrows)
             .fires_into(block.fires_into)
             .drops(block.drops)
             .tags(block.tags)
@@ -576,6 +612,10 @@ pub(super) struct BlockLinks<'a> {
     below: Option<Vec<String>>,
     #[builder(default)]
     upper: Option<String>,
+    #[builder(default)]
+    cut_into: Option<String>,
+    #[builder(default)]
+    regrows: Option<RegrowthFile>,
     #[builder(default)]
     fires_into: Option<String>,
     #[builder(default)]
@@ -675,6 +715,53 @@ impl BlockLinks<'_> {
         Ok(())
     }
 
+    /// Resolve a plant and its stub, which can come in either order.
+    fn link_stub(
+        &self,
+        id: BlockId,
+        blocks: &mut BlockRegistry,
+    ) -> Result<(), ContentError> {
+        if let Some(name) = &self.cut_into {
+            let stub = self.file.block("cut_into", name, blocks)?;
+            blocks.def_mut(id).cut_into = Some(stub);
+        }
+        if let Some(RegrowthFile { into, days }) = &self.regrows {
+            let into = self.file.block("regrows.into", into, blocks)?;
+            blocks.def_mut(id).regrows = Some(Regrowth { into, days: *days });
+        }
+        Ok(())
+    }
+
+    /// Require that a plant and its stub name each other and suit the same places.
+    fn check_stub(
+        &self,
+        id: BlockId,
+        def: &BlockDef,
+        blocks: &BlockRegistry,
+    ) -> Result<(), ContentError> {
+        let linked = |other| blocks.def(other).expect("linked block");
+        if let Some(stub) = def.cut_into.map(linked)
+            && (stub.regrows.map(|growth| growth.into) != Some(id)
+                || !stub.shape.is_plant()
+                || stub.water != def.water
+                || stub.support != def.support)
+        {
+            return Err(self.file.invalid(
+                "cut_into",
+                "expected a plant for the same places that regrows into this block",
+            ));
+        }
+        if let Some(plant) = def.regrows.map(|growth| linked(growth.into))
+            && plant.cut_into != Some(id)
+        {
+            return Err(self.file.invalid(
+                "regrows.into",
+                "expected a plant that is cut into this block",
+            ));
+        }
+        Ok(())
+    }
+
     /// Resolve explicit drops or let the block drop itself.
     pub(super) fn drops(
         &self,
@@ -753,12 +840,14 @@ impl BlockRegistry {
         }
         for (id, links) in ids() {
             links.link_upper(id, &mut registry)?;
+            links.link_stub(id, &mut registry)?;
             if let Some(name) = &links.fires_into {
                 let fired = links.file.block("fires_into", name, &registry)?;
                 registry.def_mut(id).fires_into = Some(fired);
             }
         }
-        for ((_, def), links) in registry.iter().skip(1).zip(&links) {
+        for ((id, def), links) in registry.iter().skip(1).zip(&links) {
+            links.check_stub(id, def, &registry)?;
             if def.shape.is_plant()
                 && def.models.is_empty()
                 && def.lower.is_none()

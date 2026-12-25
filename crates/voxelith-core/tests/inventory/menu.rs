@@ -7,7 +7,7 @@ use voxelith_core::{
 
 impl Pack {
     /// Apply one action with a chest open, as the server and the prediction do.
-    fn act(
+    pub(super) fn act(
         &self,
         inventory: &mut Inventory,
         chest: &mut ChestSlots,
@@ -271,9 +271,9 @@ fn pickup_never_enters_the_offhand() {
     }
 }
 
-/// Exactly one off-hand cell is available in addition to the visible grid.
+/// The off-hand and the basket are two more cells beside the visible grids.
 #[test]
-fn spread_limit_counts_the_offhand() {
+fn spread_limit_counts_the_worn_cells() {
     let pack = Pack::load();
     for open in [false, true] {
         let mut inv = Inventory::builder()
@@ -287,7 +287,7 @@ fn spread_limit_counts_the_offhand() {
             chest: open.then_some(&mut chest.0[..]),
             content: &pack.0,
         };
-        let mut cells = vec![Offhand];
+        let mut cells = vec![Offhand, Basket];
         cells.extend((0..10).map(Hotbar));
         cells.extend((0..30).map(Backpack));
         if open {
@@ -327,8 +327,8 @@ fn spread_divides_evenly() {
         vec![CraftOutput],
         vec![Hotbar(10)],
         vec![Chest(0)],
-        // Reject the first cell beyond the off-hand-inclusive screen.
-        vec![Hotbar(0); 10 + 30 + 9 + 1 + 1],
+        // Reject the first cell beyond the whole screen.
+        vec![Hotbar(0); 10 + 30 + 9 + 2 + 1],
     ] {
         inv.apply(&Spread(invalid), &pack.0)
             .expect_err("invalid spread");
@@ -497,8 +497,8 @@ fn chest_screen_bounds_every_request() {
             slot: Craft(0),
             item,
         },
-        // Chest screens also expose the off-hand.
-        Spread(vec![Chest(1); 10 + 30 + ChestSlots::LEN + 1 + 1]),
+        // Chest screens also expose the off-hand and the basket.
+        Spread(vec![Chest(1); 10 + 30 + ChestSlots::LEN + 2 + 1]),
         Gather(CraftOutput),
         Swap {
             slot: CraftOutput,
@@ -572,15 +572,11 @@ fn small_containers_hide_their_other_slots() {
                     slot,
                     with: HeldSlot::Offhand,
                 },
+                Gather(slot),
+                Spread(vec![Chest(0), slot]),
             ] {
                 act(&mut inv, &mut chest, action.clone())
                     .expect_err(&format!("{action:?}"));
-                assert_eq!((&inv, chest), (&before, hidden), "{action:?}");
-            }
-            // These two look at the slot only with something in hand.
-            for action in [Gather(slot), Spread(vec![Chest(0), slot])] {
-                let refused = act(&mut inv, &mut chest, action.clone());
-                assert_eq!(refused.is_err(), cursor.is_some(), "{action:?}");
                 assert_eq!((&inv, chest), (&before, hidden), "{action:?}");
             }
         }
@@ -626,7 +622,7 @@ fn small_containers_hide_their_other_slots() {
     act(&mut inv, &mut chest, all(Chest(0))).unwrap();
     assert_eq!((inv.hotbar[0], chest), (stone(6), hidden));
     // A drag may cover the whole screen, but not one cell more.
-    let mut cells = vec![Offhand];
+    let mut cells = vec![Offhand, Basket];
     cells.extend((0..10).map(Hotbar));
     cells.extend((0..30).map(Backpack));
     cells.extend((0..12).map(Chest));
@@ -647,6 +643,8 @@ fn containers_lend_their_slots() {
     for (code, count) in [
         ("base:chest", 27),
         ("base:storage-vessel", 12),
+        ("base:basket", 12),
+        ("base:reed-chest", 8),
         ("base:granite", 0),
     ] {
         assert_eq!(chest.offered(container(code)).len(), count, "{code}");

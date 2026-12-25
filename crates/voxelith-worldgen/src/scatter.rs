@@ -5,7 +5,7 @@ use glam::IVec2;
 use voxelith_core::{BlockId, CHUNK_SIZE, LocalIndex};
 
 use crate::{
-    BlockLayers, WorldSeed,
+    BlockLayers, ColumnRules, LayerBlock, WorldSeed,
     column::{ColumnCells, ColumnPass, Surface, SurfaceSite},
     config::Shells,
 };
@@ -15,6 +15,47 @@ impl Shells<BlockId> {
     fn pick(&self, draw: u64) -> BlockId {
         let index = draw % self.blocks.len() as u64;
         *self.blocks.get(index as usize).expect("listed shell")
+    }
+}
+
+impl Surface {
+    /// Boletes need the shade of a dense forest.
+    pub(crate) fn may_grow_boletes(&self) -> bool {
+        self.forest >= ColumnPass::BOLETE_MIN_FOREST
+    }
+}
+
+impl BlockLayers {
+    /// Check the soil of a bolete, which can also be the bare variant of a grassy one.
+    fn feeds_boletes(&self, ground: BlockId) -> bool {
+        self.forage.as_ref().is_some_and(|forage| {
+            forage.ground.contains(&ground)
+                || self
+                    .grass
+                    .get(&ground)
+                    .is_some_and(|id| forage.ground.contains(id))
+        })
+    }
+}
+
+impl ColumnRules {
+    /// Tell whether this pack has a tree and some dry ground for boletes at all.
+    pub(crate) fn has_boletes(&self) -> bool {
+        let layers = &self.layers;
+        let feeds = |id| layers.feeds_boletes(id);
+        let soil = layers.layers.iter().any(|layer| match &layer.block {
+            LayerBlock::Single(id) => feeds(*id),
+            LayerBlock::ByFertility(choices) => {
+                choices.iter().any(|&(_, id)| feeds(id))
+            },
+        });
+        // The rock lies open wherever no layer covers it.
+        let rocks = self.strata.beds.iter().map(|(bed, _)| bed.block);
+        let mut others = [self.strata.base_rock, layers.beach]
+            .into_iter()
+            .chain(rocks)
+            .chain(self.deposits.iter().map(|(deposit, _)| deposit.top));
+        self.trees.may_grow() && (soil || others.any(feeds))
     }
 }
 
@@ -136,19 +177,11 @@ impl ColumnPass<'_> {
         ) {
             if roll >= Self::BOLETE_CHANCE
                 || !site.vacant(cells)
-                || site.surface.forest < Self::BOLETE_MIN_FOREST
+                || !site.surface.may_grow_boletes()
             {
                 continue;
             }
-            let ground = cells.at(site.ground);
-            // A bolete can also grow on the bare variant of an eligible grassy soil.
-            if !forage.ground.contains(&ground)
-                && !rules
-                    .layers
-                    .grass
-                    .get(&ground)
-                    .is_some_and(|id| forage.ground.contains(id))
-            {
+            if !rules.layers.feeds_boletes(cells.at(site.ground)) {
                 continue;
             }
             // Look for leaves directly above the mushroom, including overhanging trees.

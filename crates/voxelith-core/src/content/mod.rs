@@ -30,10 +30,10 @@ pub use particles::{ParticleColor, Particles};
 pub use patterns::PatternBook;
 use patterns::PatternLinks;
 pub(crate) use recipes::RecipeGrid;
-pub use recipes::{Ingredient, Recipe, RecipeBook, RecipeShape};
+pub use recipes::{Ingredient, Recipe, RecipeBook, RecipeInput, RecipeShape};
 pub use registry::{
     BlockAttachments, BlockDef, BlockOverlay, BlockRegistry, BlockSupport,
-    Container, RenderLayer, WaterUse,
+    Container, Regrowth, RenderLayer, WaterUse,
 };
 use thiserror::Error;
 
@@ -100,6 +100,12 @@ impl Content {
             patterns,
             kiln,
         })
+    }
+
+    /// Tell what a player can store in an item that goes on the back, and nowhere else.
+    pub fn carrier(&self, item: ItemId) -> Option<Container> {
+        let block = self.blocks.def(self.items.def(item)?.block?)?;
+        block.container.filter(|_| block.carried)
     }
 
     /// Tell what can be made of an item that becomes a blank when it is laid down.

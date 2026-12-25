@@ -25,7 +25,7 @@ impl Mining {
     /// Collapse a tick's targets before validating even an instant break.
     pub(crate) fn receive(
         mut commands: Commands<'_, '_>,
-        edits: Edits<'_, '_>,
+        mut edits: Edits<'_, '_>,
         sessions: Query<'_, '_, &Session>,
         players: Query<'_, '_, &PlayerInventory>,
         mut targets: MessageReader<'_, '_, FromClient<MiningTarget>>,
@@ -48,8 +48,12 @@ impl Mining {
             let Some(pos) = pos else {
                 continue;
             };
-            let Ok(block) = edits.target(id, pos) else {
-                continue;
+            let block = match edits.target(id, pos) {
+                Ok(block) => block,
+                Err(reason) => {
+                    edits.refuse(id, "mining", Some(pos), reason);
+                    continue;
+                },
             };
             let Some(def) = edits.content().blocks.def(block) else {
                 continue;
@@ -68,6 +72,9 @@ impl Mining {
                         .tool(tool)
                         .build(),
                 );
+            } else {
+                let reason = "the held tool is too weak";
+                edits.refuse(id, "mining", Some(pos), reason);
             }
         }
     }
@@ -100,7 +107,7 @@ impl Mining {
             }
             let held = mining.tool.def(&edits.content().items);
             let tool = held.and_then(|item| item.tool).map(|tool| tool.kind);
-            edits.mine(mining.pos, player.mode, tool);
+            edits.mine(mining.pos, &mut player, tool);
             mining.complete(edits.content(), &mut player);
         }
     }

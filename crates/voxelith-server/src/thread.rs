@@ -7,7 +7,9 @@ use std::{
 use bevy::ecs::system::RunSystemOnce;
 use voxelith_protocol::LocalEndpoint;
 
-use crate::{ServerConfig, ServerError, ServerPlugin, save::SaveQueue};
+use crate::{
+    ServerConfig, ServerError, ServerPlugin, playlog::Playlog, save::SaveQueue,
+};
 
 /// Own the single-player worker without moving Bevy's non-Send App across threads.
 pub struct ServerHandle {
@@ -42,6 +44,12 @@ impl ServerHandle {
                         Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
                         Err(RecvTimeoutError::Timeout) => {},
                     }
+                }
+                // The notes end with the session, whatever becomes of the save.
+                if let Err(err) =
+                    app.world_mut().run_system_once(Playlog::finish)
+                {
+                    tracing::warn!("cannot finish the playlogs: {err}");
                 }
                 // Join background writes before committing the final authoritative state.
                 let result =

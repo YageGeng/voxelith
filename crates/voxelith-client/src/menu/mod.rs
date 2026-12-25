@@ -86,6 +86,7 @@ pub enum MenuAction {
     SaveAndQuit,
     ConfirmDelete,
     ConfirmRename,
+    ResetHints,
 }
 
 /// Read session state consistently for pointer and keyboard navigation.
@@ -233,6 +234,19 @@ impl MenuAction {
             },
             Self::Enter => {
                 saves.worlds.enter(&mut nav);
+                return;
+            },
+            Self::ResetHints => {
+                // The form reads the same settings for its language.
+                nav.commands.queue(|world: &mut World| {
+                    let mut settings = world.resource_mut::<Settings>();
+                    tracing::info!("forgot {} hints", settings.learned.len());
+                    settings.learned.clear();
+                });
+                // Leaving the page saves the change. The gray button confirms it at once.
+                nav.commands
+                    .entity(event.entity)
+                    .insert((InteractionDisabled, Style::Disabled));
                 return;
             },
             Self::Create => {
@@ -780,6 +794,31 @@ mod tests {
         let saved = Settings::load(&path);
         assert!(saved.invert_y);
         assert_eq!(saved.fov as i32, 95);
+    }
+
+    /// Players can bring back the hints that they have used up, or turn all of them off.
+    #[test]
+    fn hints_reset_once_and_switch_off() {
+        let mut ui = Menus::new();
+        ui.0.update();
+        ui.click(MenuAction::Settings);
+        let disabled = |ui: &mut Menus| {
+            let button = ui.find(MenuAction::ResetHints);
+            ui.0.world().get::<InteractionDisabled>(button).is_some()
+        };
+        // There is nothing to forget yet.
+        assert!(disabled(&mut ui));
+        ui.click(MenuAction::Done);
+        let mut settings = ui.0.world_mut().resource_mut::<Settings>();
+        settings.learned.insert("hint.knap".into());
+        ui.click(MenuAction::Settings);
+        assert!(!disabled(&mut ui));
+        ui.click(MenuAction::ResetHints);
+        assert!(disabled(&mut ui));
+        ui.change(Toggle::Hints, false, true);
+        ui.click(MenuAction::Done);
+        let saved = Settings::load(&ui.1.path().join("settings.json"));
+        assert!(!saved.hints && saved.learned.is_empty());
     }
 
     /// Each click steps the language, relabels the open page and is saved on exit.

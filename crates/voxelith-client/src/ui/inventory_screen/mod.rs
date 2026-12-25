@@ -6,13 +6,16 @@ mod shapes;
 mod tooltip;
 
 use bevy::{
+    asset::RenderAssetUsages,
     camera::visibility::VisibilitySystems,
     ecs::system::SystemParam,
+    image::ImageSampler,
     prelude::*,
     ui::{RelativeCursorPosition, ui_layout_system},
 };
 use voxelith_core::{
-    BlockId, BlockPos, ChestSlots, Inventory, InventoryAction, SlotRef,
+    BlockId, BlockPos, ChestSlots, Container, Content, Inventory,
+    InventoryAction, SlotRef,
 };
 use voxelith_protocol::{Craft, CraftAction};
 
@@ -130,13 +133,50 @@ impl Section {
 #[derive(Component)]
 struct Panel;
 
-/// The slots of a container, arranged for this block. A new grid has room for a chest.
-#[derive(Component, Default)]
-struct ChestGrid(Option<BlockId>);
-
-/// The heading above them, which is the name of the block.
+/// A surface that keeps clicks between its slots from throwing the carried stack.
 #[derive(Component)]
-struct ChestTitle;
+struct Frame;
+
+/// The panel beside the main one with the cells of the basket on the back.
+#[derive(Component)]
+struct Bag;
+
+/// The outline in the slot of the basket, which waits for one.
+#[derive(Component)]
+struct BasketOutline;
+
+/// Which container a grid shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Chest,
+    Basket,
+}
+
+impl Source {
+    /// Look up the block that lays the slots out, while there is one.
+    fn block(
+        self,
+        player: &ClientInventory,
+        content: &Content,
+    ) -> Option<BlockId> {
+        match self {
+            Self::Chest => player.chest.map(|chest| chest.block),
+            Self::Basket => {
+                let basket = player.inventory.basket?;
+                content.items.def(basket.item)?.block
+            },
+        }
+    }
+}
+
+/// The slots of a container below its name. A new grid has room for all of them.
+#[derive(Component)]
+struct ContainerGrid {
+    source: Source,
+    title: Entity,
+    /// The block that the slots are arranged for.
+    arranged: Option<BlockId>,
+}
 
 impl Slot {
     /// Keep the slots of a list in the UI tree only while there is something to list.
@@ -206,48 +246,82 @@ impl InventoryScreen {
         view.show(next, &mut pointer);
     }
 
-    /// Lay the slots of the open container out in three rows below its name.
-    fn show_chest(
+    /// Lay the slots of the open chest and of the basket out in rows below their names.
+    fn show_containers(
         player: Res<'_, ClientInventory>,
         names: ItemNames<'_>,
-        grid: Single<'_, '_, (&mut ChestGrid, &mut Node, &Children)>,
-        mut cells: Query<'_, '_, &mut Node, (With<Slot>, Without<ChestGrid>)>,
-        mut title: Single<'_, '_, &mut Text, With<ChestTitle>>,
+        grids: Query<'_, '_, (&mut ContainerGrid, &mut Node, &Children)>,
+        mut cells: Query<
+            '_,
+            '_,
+            &mut Node,
+            (With<Slot>, Without<ContainerGrid>),
+        >,
+        mut titles: Query<'_, '_, &mut Text>,
     ) {
-        let (mut arranged, mut node, slots) = grid.into_inner();
-        // The name can also change while no container is open.
-        if names.locale.is_changed() {
-            arranged.0 = None;
-        }
-        // The last arrangement stays while the panel hides it.
-        let Some(block) = player.chest.map(|chest| chest.block) else {
-            return;
-        };
-        if arranged.0 == Some(block) {
-            return;
-        }
-        let Some(def) = names.content.0.blocks.def(block) else {
-            return;
-        };
-        let Some(count) = def.container.map(|container| container.slots) else {
-            return;
-        };
-        arranged.0 = Some(block);
-        title.0 = names.locale.block(def).to_uppercase();
-        *node = Self::grid_style(count / 3);
-        // A full chest leaves just enough room for the off-hand beside it.
-        if usize::from(count) < ChestSlots::LEN {
-            node.align_self = AlignSelf::Center;
-        }
-        for (index, &slot) in (0..).zip(slots) {
-            if let Ok(mut cell) = cells.get_mut(slot) {
-                cell.display = if index < count {
-                    Display::Flex
-                } else {
-                    Display::None
-                };
+        for (mut grid, mut node, slots) in grids {
+            // The name can also change while no container is open.
+            if names.locale.is_changed() {
+                grid.arranged = None;
+            }
+            // The last arrangement stays while the panel hides it.
+            let block = grid.source.block(&player, &names.content.0);
+            if block.is_none() || grid.arranged == block {
+                continue;
+            }
+            let def = block.and_then(|block| names.content.0.blocks.def(block));
+            let Some((def, container)) = def.zip(def.and_then(|d| d.container))
+            else {
+                continue;
+            };
+            let count = container.slots;
+            grid.arranged = block;
+            if let Ok(mut title) = titles.get_mut(grid.title) {
+                title.0 = names.locale.block(def).to_uppercase();
+            }
+            *node = Node {
+                // Two rows leave the hands beside them as much room as three.
+                min_height: px(Slot::span(3)),
+                align_content: AlignContent::Center,
+                ..Self::grid_style(container.columns())
+            };
+            // A full chest leaves just enough room for the off-hand beside it.
+            if usize::from(count) < ChestSlots::LEN {
+                node.align_self = AlignSelf::Center;
+            }
+            for (index, &slot) in (0..).zip(slots) {
+                if let Ok(mut cell) = cells.get_mut(slot) {
+                    cell.display = if index < count {
+                        Display::Flex
+                    } else {
+                        Display::None
+                    };
+                }
             }
         }
+    }
+
+    /// Swap the outline in the slot for a panel of cells while a basket is on the back.
+    fn show_bag(
+        player: Res<'_, ClientInventory>,
+        screen: Res<'_, Self>,
+        mut bag: Single<'_, '_, &mut Node, With<Bag>>,
+        mut outline: Single<'_, '_, &mut Visibility, With<BasketOutline>>,
+    ) {
+        let worn = player.inventory.basket.is_some();
+        let display = if worn && Section::Storage.belongs_to(*screen) {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if bag.display != display {
+            bag.display = display;
+        }
+        outline.set_if_neq(if worn {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
     }
 
     /// Feed this frame's input to the open container, and drop its gesture at any other time.
@@ -322,28 +396,106 @@ impl InventoryScreen {
         grid.id()
     }
 
+    /// Keep section headings consistent with the hover tooltip's typeface.
+    fn heading_style(font: &UiFont) -> impl Bundle {
+        (
+            // Let the off-hand title extend into the heading margin on both sides.
+            TextLayout::no_wrap(),
+            font.at(14.),
+            TextColor(palette::GOLD),
+            Node {
+                margin: UiRect::bottom(px(6)),
+                ..default()
+            },
+        )
+    }
+
+    /// Put a grid that follows a container below the name of its block.
+    fn container(
+        parent: &mut ChildSpawnerCommands<'_>,
+        font: &UiFont,
+        source: Source,
+        count: u8,
+        region: fn(u8) -> SlotRef,
+    ) {
+        // No fixed text can name the blocks of all packs.
+        let title = parent.spawn((Text::default(), Self::heading_style(font)));
+        let title = title.id();
+        let grid = Self::grid(parent, count / 3, count, region);
+        parent.commands_mut().entity(grid).insert(ContainerGrid {
+            source,
+            title,
+            arranged: None,
+        });
+    }
+
+    /// Build the slot below the off-hand, whose outline tells what belongs there.
+    fn basket_slot(
+        parent: &mut ChildSpawnerCommands<'_>,
+        outline: Handle<Image>,
+    ) {
+        const SIZE: f32 = 24.;
+        parent.spawn(Node::default()).with_children(|place| {
+            Slot::Cell(SlotRef::Basket)
+                .spawn(place)
+                .insert(RelativeCursorPosition::default());
+            // The slot rebuilds its own children with every stack.
+            place.spawn((
+                BasketOutline,
+                ImageNode::new(outline)
+                    .with_color(palette::MUTED.with_alpha(0.26)),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px((Slot::SIZE - SIZE) / 2.),
+                    top: px((Slot::SIZE - SIZE) / 2.),
+                    width: px(SIZE),
+                    height: px(SIZE),
+                    ..default()
+                },
+            ));
+        });
+    }
+
+    /// Build the panel for the cells of a basket, which stands on the floor of the main one.
+    fn bag(parent: &mut ChildSpawnerCommands<'_>, font: &UiFont) {
+        parent
+            .spawn((
+                Bag,
+                Frame,
+                Node {
+                    display: Display::None,
+                    flex_direction: FlexDirection::Column,
+                    margin: UiRect::right(px(12)),
+                    padding: UiRect::all(px(16)),
+                    border: UiRect::all(px(2)),
+                    ..default()
+                },
+                BorderColor::all(palette::EDGE),
+                BackgroundColor(palette::PANEL.with_alpha(0.95)),
+            ))
+            .with_children(|bag| {
+                let count = Container::CARRIED_SLOTS as u8;
+                Self::container(
+                    bag,
+                    font,
+                    Source::Basket,
+                    count,
+                    SlotRef::BasketCell,
+                );
+            });
+    }
+
     /// Build the three regions once and retain the same slots across open/close cycles.
     fn sections(
         parent: &mut ChildSpawnerCommands<'_>,
         layout: &Inventory,
         font: &UiFont,
+        outline: Handle<Image>,
     ) {
-        // Keep section headings consistent with the hover tooltip's typeface.
-        let style = || {
-            (
-                // Let the off-hand title extend into the heading margin on both sides.
-                TextLayout::no_wrap(),
-                font.at(14.),
-                TextColor(palette::GOLD),
-                Node {
-                    margin: UiRect::bottom(px(6)),
-                    ..default()
-                },
-            )
-        };
         let heading = |parent: &mut ChildSpawnerCommands<'_>,
                        label: &'static str| {
-            parent.spawn((LocalizedText::from(label), style())).id()
+            let style = Self::heading_style(font);
+            parent.spawn((LocalizedText::from(label), style)).id()
         };
         // Match the fixed arrays in core even when the negotiated inventory is empty.
         let columns = layout.hotbar.len() as u8;
@@ -359,14 +511,14 @@ impl InventoryScreen {
                 },
             ))
             .with_children(|chest| {
-                // No fixed text can name the blocks of all packs.
-                chest.spawn((ChestTitle, Text::default(), style()));
-                let cells = ChestSlots::LEN as u8;
-                let grid = Self::grid(chest, cells / 3, cells, SlotRef::Chest);
-                chest
-                    .commands_mut()
-                    .entity(grid)
-                    .insert(ChestGrid::default());
+                let count = ChestSlots::LEN as u8;
+                Self::container(
+                    chest,
+                    font,
+                    Source::Chest,
+                    count,
+                    SlotRef::Chest,
+                );
             });
         parent
             .spawn((
@@ -437,14 +589,16 @@ impl InventoryScreen {
                 heading(hand, "inventory.offhand");
                 // Match the middle row of both three-row grids without measuring the font.
                 hand.spawn(Node {
-                    height: px(Slot::span(3)),
-                    align_items: AlignItems::Center,
+                    flex_direction: FlexDirection::Column,
+                    padding: UiRect::top(px(Slot::PITCH)),
+                    row_gap: px(10),
                     ..default()
                 })
-                .with_children(|row| {
+                .with_children(|column| {
                     Slot::Cell(SlotRef::Offhand)
-                        .spawn(row)
+                        .spawn(column)
                         .insert(RelativeCursorPosition::default());
+                    Self::basket_slot(column, outline);
                 });
             });
         parent
@@ -478,9 +632,28 @@ impl InventoryScreen {
         player: Res<'_, ClientInventory>,
         mut screen: ResMut<'_, Self>,
         font: Res<'_, UiFont>,
+        mut images: ResMut<'_, Assets<Image>>,
     ) {
         // Creating the hidden overlay must leave the first frame of world input intact.
         *screen = Self::Closed;
+        let outline =
+            include_bytes!("../../../../../assets/ui/basket_slot.png");
+        let outline = image::load_from_memory(outline)
+            .expect("the embedded outline is a valid image");
+        let mut outline =
+            Image::from_dynamic(outline, true, RenderAssetUsages::RENDER_WORLD);
+        outline.sampler = ImageSampler::nearest();
+        let outline = images.add(outline);
+        let columns = vec![
+            // Both sides take what is left, so the panel stays in the middle while there
+            // is room. A basket on the left side always gets its full width.
+            GridTrack::fr(1.),
+            GridTrack::minmax(
+                MinTrackSizingFunction::Px(0.),
+                MaxTrackSizingFunction::Auto,
+            ),
+            GridTrack::flex(1.),
+        ];
         commands
             .spawn((
                 Overlay,
@@ -497,28 +670,52 @@ impl InventoryScreen {
                 BackgroundColor(palette::OVERLAY.with_alpha(0.48)),
             ))
             .with_children(|root| {
-                root.spawn((
-                    Panel,
-                    RelativeCursorPosition::default(),
-                    Node {
-                        padding: UiRect::all(px(22)),
-                        column_gap: px(20),
-                        border: UiRect::all(px(2)),
+                root.spawn(Node {
+                    display: Display::Grid,
+                    grid_template_columns: columns,
+                    width: percent(100),
+                    padding: UiRect::horizontal(px(12)),
+                    align_items: AlignItems::End,
+                    ..default()
+                })
+                .with_children(|row| {
+                    row.spawn(Node {
+                        justify_content: JustifyContent::End,
                         ..default()
-                    },
-                    BorderColor::all(palette::EDGE),
-                    BackgroundColor(palette::PANEL.with_alpha(0.98)),
-                ))
-                .with_children(|panel| {
-                    panel
-                        .spawn(Node {
-                            flex_direction: FlexDirection::Column,
+                    })
+                    .with_children(|left| Self::bag(left, &font));
+                    row.spawn((
+                        Panel,
+                        Frame,
+                        RelativeCursorPosition::default(),
+                        Node {
+                            // The catalog gives way to a basket in a narrow window.
+                            min_width: px(0),
+                            padding: UiRect::all(px(22)),
+                            column_gap: px(20),
+                            border: UiRect::all(px(2)),
                             ..default()
-                        })
-                        .with_children(|parent| {
-                            Self::sections(parent, &player.inventory, &font)
-                        });
-                    Catalog::spawn(panel);
+                        },
+                        BorderColor::all(palette::EDGE),
+                        BackgroundColor(palette::PANEL.with_alpha(0.98)),
+                    ))
+                    .with_children(|panel| {
+                        panel
+                            .spawn(Node {
+                                flex_direction: FlexDirection::Column,
+                                flex_shrink: 0.,
+                                ..default()
+                            })
+                            .with_children(|parent| {
+                                Self::sections(
+                                    parent,
+                                    &player.inventory,
+                                    &font,
+                                    outline,
+                                )
+                            });
+                        Catalog::spawn(panel);
+                    });
                 });
                 Tooltip::spawn(root, &font);
             });
@@ -558,7 +755,8 @@ impl Plugin for InventoryPlugin {
                     // Apply slot spawns before painting icons on the opening frame.
                     (
                         Catalog::show,
-                        InventoryScreen::show_chest,
+                        InventoryScreen::show_containers,
+                        InventoryScreen::show_bag,
                         InventoryScreen::show_shapes,
                     )
                         .in_set(ClientSet::Present)
@@ -635,6 +833,8 @@ mod tests {
                 Slot::Cell(SlotRef::CraftOutput) => (4, 0),
                 // Keep synthetic coordinates distinct for every protocol slot.
                 Slot::Cell(SlotRef::Offhand) => (4, 1),
+                Slot::Cell(SlotRef::Basket) => (4, 2),
+                Slot::Cell(SlotRef::BasketCell(i)) => (8, u16::from(i)),
                 Slot::Creative(item) => (5, item.0),
                 Slot::Shape(item) => (6, item.0),
                 Slot::Cursor => (7, 0),
@@ -1066,14 +1266,19 @@ mod tests {
         }
     }
 
-    /// Every container has three rows. A small one stands in the middle of the panel,
+    /// Slots stand in three rows, or in two around the same middle. A small container stands in the middle of the panel,
     /// and a chest that opens after it looks as if nothing had happened.
     #[test]
     fn containers_arrange_their_own_slots() {
         let (mut session, _, _) = Harness::with_catalog();
         let world = session.0.world_mut();
         let mut cells = world.query_filtered::<(&Slot, &ComputedNode, &UiGlobalTransform), With<RelativeCursorPosition>>();
-        let mut titles = world.query_filtered::<&Text, With<ChestTitle>>();
+        let title = world
+            .query::<&ContainerGrid>()
+            .iter(world)
+            .find(|grid| grid.source == Source::Chest)
+            .unwrap()
+            .title;
         let mut rects = |session: &Harness, area: fn(u8) -> SlotRef, count| {
             (0..count)
                 .map(|index| {
@@ -1087,21 +1292,22 @@ mod tests {
         };
         let mut first = None;
         // Chests also open in place of a vessel, and the other way round.
-        for (code, columns, names) in [
-            ("base:chest", 9, ["箱子", "CHEST"]),
-            ("base:storage-vessel", 4, ["储物罐", "STORAGE VESSEL"]),
-            ("base:chest", 9, ["箱子", "CHEST"]),
+        for (code, rows, columns, names) in [
+            ("base:chest", 3, 9, ["箱子", "CHEST"]),
+            ("base:storage-vessel", 3, 4, ["储物罐", "STORAGE VESSEL"]),
+            ("base:reed-chest", 2, 4, ["芦苇箱", "REED CHEST"]),
+            ("base:chest", 3, 9, ["箱子", "CHEST"]),
         ] {
             session.player().chest = session.chest_view(code, 1);
             for (language, name) in ["zh_cn", "en_us"].into_iter().zip(names) {
                 session.0.world_mut().resource_mut::<Settings>().language =
                     language.into();
                 session.0.update();
-                let title = titles.single(session.0.world()).unwrap();
-                assert_eq!(title.0, name);
+                let shown = session.0.world().get::<Text>(title).unwrap();
+                assert_eq!(shown.0, name);
             }
             let slots = rects(&session, SlotRef::Chest, 27);
-            let (shown, hidden) = slots.split_at(3 * columns);
+            let (shown, hidden) = slots.split_at(rows * columns);
             assert!(hidden.iter().all(|slot| slot.size() == Vec2::ZERO));
             for (index, slot) in shown.iter().enumerate() {
                 assert_eq!(slot.size(), Vec2::splat(Slot::SIZE), "{index}");
@@ -1114,8 +1320,9 @@ mod tests {
             }
             let hotbar = rects(&session, SlotRef::Hotbar, 10);
             let hand = rects(&session, |_| SlotRef::Offhand, 1)[0];
-            let middle = (hand.center().y - shown[columns].center().y).abs();
-            assert!(middle <= 1.);
+            let last = shown[shown.len() - 1];
+            let middle = (shown[0].min.y + last.max.y) * 0.5;
+            assert!((hand.center().y - middle).abs() <= 1.);
             if columns == 9 {
                 assert!((shown[0].min.x - hotbar[0].min.x).abs() < 0.1);
                 assert_eq!(*first.get_or_insert(slots.clone()), slots);
@@ -1132,14 +1339,13 @@ mod tests {
             for _ in 0..2 {
                 world.clear_trackers();
                 world
-                    .run_system_cached(InventoryScreen::show_chest)
+                    .run_system_cached(InventoryScreen::show_containers)
                     .unwrap();
             }
             let mut nodes = world.query::<Ref<'_, Node>>();
             assert!(nodes.iter(world).all(|node| !node.is_changed()));
-            let mut texts =
-                world.query_filtered::<Ref<'_, Text>, With<ChestTitle>>();
-            assert!(!texts.single(world).unwrap().is_changed());
+            let shown = world.entity(title).get_ref::<Text>().unwrap();
+            assert!(!shown.is_changed());
         }
         // Another language counts for the same container, even if chosen while it was shut.
         let chest = session.player().chest.take();
@@ -1150,7 +1356,207 @@ mod tests {
         session.0.update();
         session.player().chest = chest;
         session.0.update();
-        assert_eq!(titles.single(session.0.world()).unwrap().0, "箱子");
+        let shown = session.0.world().get::<Text>(title).unwrap();
+        assert_eq!(shown.0, "箱子");
+    }
+
+    impl Harness {
+        /// Measure one shown node in physical pixels.
+        pub(crate) fn rect(
+            node: &ComputedNode,
+            at: &UiGlobalTransform,
+        ) -> Rect {
+            Rect::from_center_size(at.translation, node.size())
+        }
+
+        /// Measure the only node with this marker.
+        pub(crate) fn area<T: Component>(&mut self) -> Rect {
+            let world = self.0.world_mut();
+            let mut nodes = world
+                .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<T>>(
+                );
+            let (node, at) = nodes.single(world).unwrap();
+            Self::rect(node, at)
+        }
+
+        /// Measure every cell that the open screen shows.
+        fn cells(&mut self) -> Vec<(SlotRef, Rect)> {
+            let world = self.0.world_mut();
+            world
+                .query_filtered::<(&Slot, &ComputedNode, &UiGlobalTransform), With<RelativeCursorPosition>>()
+                .iter(world)
+                .filter_map(|(slot, node, at)| match slot {
+                    Slot::Cell(slot) if node.size().min_element() > 0. => {
+                        Some((*slot, Self::rect(node, at)))
+                    },
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    /// The basket stands beside every kind of panel without covering or moving anything.
+    #[test]
+    fn baskets_fit_beside_every_panel() {
+        let (mut session, _, _) = Harness::with_catalog();
+        let basket = session.stack("base:basket", 1);
+        // Two hundredths of a pixel are rounding, not an overlap.
+        let apart = |a: Rect, b: Rect| a.intersect(b).inflate(-0.02).is_empty();
+        for (width, height, ui_scale) in [
+            (1280, 720, 1.),
+            (1280, 720, 2.),
+            (1920, 1080, 0.75),
+            (1920, 1080, 1.),
+            (1920, 1080, 2.),
+            (880, 480, 1.),
+            (1024, 576, 1.75),
+        ] {
+            session.0.world_mut().resource_mut::<Settings>().ui_scale =
+                ui_scale;
+            session.resize(width, height);
+            let scale = session.0.world().resource::<UiScale>().0;
+            let window = UVec2::new(width, height).as_vec2();
+            let window = Rect::from_corners(Vec2::ZERO, window);
+            for (mode, chest) in [
+                (GameMode::Survival, None),
+                (GameMode::Creative, None),
+                (GameMode::Survival, Some("base:chest")),
+                (GameMode::Creative, Some("base:chest")),
+                (GameMode::Survival, Some("base:reed-chest")),
+            ] {
+                let context = format!("{width}x{height} {scale} {mode:?}");
+                let context = format!("{context} {chest:?}");
+                let chest = chest.and_then(|code| session.chest_view(code, 1));
+                let mut player = session.player();
+                player.mode = mode;
+                player.chest = chest;
+                player.inventory.basket = None;
+                session.0.update();
+                session.0.update();
+                if !session.0.world().resource::<InventoryScreen>().is_open() {
+                    session.0.update();
+                    session.tap(KeyCode::KeyE);
+                }
+                let bare = session.area::<Panel>();
+                assert_eq!(session.area::<Bag>().size(), Vec2::ZERO);
+                let middle = bare.center() - window.center();
+                assert!(middle.abs().max_element() <= 1., "{context}");
+
+                session.player().inventory.basket = basket;
+                session.0.update();
+                session.0.update();
+                let [panel, bag] =
+                    [session.area::<Panel>(), session.area::<Bag>()];
+                for area in [panel, bag] {
+                    let shown = window.intersect(area).size();
+                    assert!(
+                        shown.abs_diff_eq(area.size(), 0.1),
+                        "{context}: {area:?}"
+                    );
+                }
+                assert!((panel.min.x - bag.max.x - 12. * scale).abs() <= 1.);
+                assert!((panel.max.y - bag.max.y).abs() <= 1., "{context}");
+                // It moves aside only as far as it has to.
+                if mode == GameMode::Survival && scale <= 1. && width >= 1024 {
+                    assert!((panel.min - bare.min).abs().max_element() <= 1.);
+                }
+                let cells = session.cells();
+                let inside = |area: Rect, cell: Rect| {
+                    area.contains(cell.min) && area.contains(cell.max)
+                };
+                let mut packed = 0;
+                for (index, &(slot, cell)) in cells.iter().enumerate() {
+                    let own = matches!(slot, SlotRef::BasketCell(_));
+                    packed += u32::from(own);
+                    assert!(
+                        inside(if own { bag } else { panel }, cell),
+                        "{context}: {slot:?}"
+                    );
+                    for &(other, rect) in &cells[..index] {
+                        assert!(apart(cell, rect), "{slot:?} {other:?}");
+                    }
+                }
+                assert_eq!(packed, 12);
+                let at = |slot| {
+                    cells.iter().find(|(other, _)| *other == slot).unwrap().1
+                };
+                let [hand, back] = [SlotRef::Offhand, SlotRef::Basket].map(at);
+                assert!((hand.center().x - back.center().x).abs() <= 1.);
+                assert!((back.min.y - hand.max.y - 10. * scale).abs() <= 1.);
+                // Three rows of four, with the last cell in the far corner.
+                let step = at(SlotRef::BasketCell(11)).min
+                    - at(SlotRef::BasketCell(0)).min;
+                let far = Vec2::new(3., 2.) * Slot::PITCH * scale;
+                assert!(step.abs_diff_eq(far, 1.), "{context}: {step}");
+                let catalog = session.area::<Catalog>();
+                assert_eq!(
+                    catalog.width() > Slot::span(3) * scale - 1.,
+                    mode == GameMode::Creative,
+                    "{context}: {catalog:?}"
+                );
+                for &(slot, cell) in &cells {
+                    assert!(apart(catalog, cell), "{context}: {slot:?}");
+                }
+                let world = session.0.world_mut();
+                let mut labels =
+                    world.query::<(&Text, &ComputedNode, &UiGlobalTransform)>();
+                let titles: Vec<_> = labels
+                    .iter(world)
+                    .filter(|(text, node, _)| {
+                        !text.0.is_empty() && node.size().min_element() > 0.
+                    })
+                    .map(|(text, node, at)| {
+                        (text.0.clone(), Harness::rect(node, at))
+                    })
+                    .collect();
+                assert!(titles.iter().any(|(text, _)| text == "手提篮"));
+                for (text, title) in &titles {
+                    for &(slot, cell) in &cells {
+                        assert!(
+                            apart(*title, cell),
+                            "{context}: {text} {slot:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The outline waits in the empty slot, and the panel between its cells takes no throws.
+    #[test]
+    fn the_basket_slot_shows_what_belongs_there() {
+        let (mut session, _, _) = Harness::with_catalog();
+        let basket = session.stack("base:basket", 1);
+        let world = session.0.world_mut();
+        let mut outline =
+            world.query_filtered::<&Visibility, With<BasketOutline>>();
+        for worn in [None, basket] {
+            session.player().inventory.basket = worn;
+            session.0.update();
+            session.0.update();
+            let shown = outline.single(session.0.world()).unwrap();
+            assert_eq!(*shown == Visibility::Hidden, worn.is_some());
+        }
+        let [bag, slot] =
+            [session.area::<Bag>(), session.area::<BasketOutline>()];
+        assert_eq!(slot.size(), Vec2::splat(24.));
+        session.player().inventory.cursor = session.stack("base:stone", 2);
+        session.press(MouseButton::Left, bag.min + 5.);
+        session.release(MouseButton::Left);
+        assert!(session.actions().is_empty());
+        // Knapping has no use for any of it.
+        session
+            .0
+            .world_mut()
+            .insert_resource(InventoryScreen::Shapes(BlockPos(IVec3::ZERO)));
+        session
+            .0
+            .world_mut()
+            .run_system_cached(InventoryScreen::show_bag)
+            .unwrap();
+        let world = session.0.world_mut();
+        let mut bags = world.query_filtered::<&Node, With<Bag>>();
+        assert_eq!(bags.single(world).unwrap().display, Display::None);
     }
 
     /// Include measured headings and the entire panel border in the scale budget.

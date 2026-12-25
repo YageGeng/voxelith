@@ -47,6 +47,7 @@ pub(super) enum Toggle {
     Fullscreen,
     Vsync,
     Invert,
+    Hints,
 }
 #[derive(Component, Clone, Copy, PartialEq)]
 pub(super) enum SliderKind {
@@ -360,6 +361,14 @@ impl Controls<'_> {
         );
     }
 
+    /// Offer to start over with the hints, once there is one to bring back.
+    pub(super) fn reset_hints(&self, parent: &mut ChildSpawnerCommands<'_>) {
+        let learned = !self.settings.learned.is_empty();
+        let action = MenuAction::ResetHints;
+        self.font
+            .button(parent, "settings.reset_hints", action, learned);
+    }
+
     /// Use integer ticks, including quarter units for interface scaling.
     pub(super) fn slider(
         &self,
@@ -494,6 +503,7 @@ impl Toggle {
             Self::Fullscreen => ("settings.fullscreen", switch),
             Self::Vsync => ("settings.vsync", switch),
             Self::Invert => ("settings.invert_y", switch),
+            Self::Hints => ("settings.show_hints", switch),
         }
     }
 
@@ -505,6 +515,7 @@ impl Toggle {
             Self::Fullscreen => settings.fullscreen,
             Self::Vsync => settings.vsync,
             Self::Invert => settings.invert_y,
+            Self::Hints => settings.hints,
         }
     }
 
@@ -514,6 +525,7 @@ impl Toggle {
             Self::Fullscreen => settings.fullscreen = on,
             Self::Vsync => settings.vsync = on,
             Self::Invert => settings.invert_y = on,
+            Self::Hints => settings.hints = on,
             Self::Creative | Self::Keep => {},
         }
     }

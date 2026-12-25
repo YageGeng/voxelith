@@ -171,6 +171,11 @@ mod tests {
         pub(crate) fn resolves(&self, lang: &Lang) -> bool {
             lang.0.get(Translations::FALLBACK, self.key).is_some()
         }
+
+        /// Name the text apart from its language.
+        pub(crate) fn key(&self) -> &'static str {
+            self.key
+        }
     }
 
     /// Values are inserted verbatim and an unknown placeholder stays visible.

@@ -22,10 +22,12 @@ impl Edits<'_, '_> {
                     edits.shape(session.player, request.message, &mut inventory)
             {
                 // Nobody predicts a step, so a refusal needs no correction.
-                tracing::debug!(
-                    "ignored {:?} from client {client}: {reason}",
-                    request.message
-                );
+                let Craft { pos, action } = request.message;
+                let action = match action {
+                    CraftAction::Choose(_) => "choice of a shape",
+                    CraftAction::Shape(..) => "stroke",
+                };
+                edits.refuse(session.player, action, Some(pos), reason);
             }
         }
     }
@@ -84,7 +86,7 @@ impl Edits<'_, '_> {
                         .expect("known item")
                         .code;
                     tracing::debug!("{player} finished {code} at {pos:?}");
-                    self.finish(pos, next.output, inventory);
+                    self.finish(player, pos, next.output, inventory);
                     return Ok(());
                 }
                 next
@@ -97,13 +99,13 @@ impl Edits<'_, '_> {
     /// Clear the cell and hand the piece to whoever did the last stroke.
     fn finish(
         &mut self,
+        player: Entity,
         pos: BlockPos,
         output: ItemId,
         inventory: &mut PlayerInventory,
     ) {
         if let Some(stack) = inventory.give(output, self.content()) {
-            let drop = DropSpawn::at_block(pos, stack);
-            self.terrain.drops.writer.write(drop);
+            self.overflow(player, DropSpawn::at_block(pos, stack));
         }
         let left = self.uncover(pos);
         self.apply(pos, left);

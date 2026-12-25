@@ -13,7 +13,9 @@ use voxelith_core::{
 use voxelith_protocol::{DroppedItem, ItemPosition, PlayerPose};
 
 use crate::{
-    DropSpawn, PlayerInventory, PlayerVitals, movement::Movement,
+    DropSpawn, PlayerInventory, PlayerVitals,
+    movement::Movement,
+    playlog::{News, Note},
     session::Session,
 };
 
@@ -26,6 +28,9 @@ pub struct ItemBody {
     // Only the server needs the merge policy and its associated recovery window.
     pub keep_separate: bool,
     pickup_delay: Duration,
+    /// Whether somebody already had no room for it.
+    #[builder(default)]
+    overflow: bool,
     // Retain the actual supporting face, including off-centre slab contacts.
     #[builder(default, setter(skip))]
     resting: Option<(BlockPos, CellState)>,
@@ -80,6 +85,7 @@ impl ItemBody {
                     .velocity(drop.velocity)
                     .keep_separate(drop.keep_separate)
                     .pickup_delay(drop.pickup_delay)
+                    .overflow(drop.overflow)
                     .build(),
             ));
         }
@@ -199,7 +205,7 @@ impl ItemBody {
         mut items: Query<
             '_,
             '_,
-            (Entity, &ItemPosition, &mut DroppedItem, &Self),
+            (Entity, &ItemPosition, &mut DroppedItem, &mut Self),
         >,
         sessions: Query<'_, '_, &Session>,
         mut players: Query<
@@ -207,8 +213,9 @@ impl ItemBody {
             '_,
             (&PlayerPose, &mut PlayerInventory, &PlayerVitals),
         >,
+        mut notes: MessageWriter<'_, Note>,
     ) {
-        for (entity, pos, mut item, body) in &mut items {
+        for (entity, pos, mut item, mut body) in &mut items {
             if body.age < body.pickup_delay {
                 continue;
             }
@@ -227,6 +234,13 @@ impl ItemBody {
                     continue;
                 }
                 let left = player.inventory.insert(item.stack, world.content());
+                if left.is_some() && !body.overflow {
+                    body.overflow = true;
+                    notes.write(Note {
+                        player: session.player,
+                        news: News::Full,
+                    });
+                }
                 if left.is_some_and(|stack| stack.count == item.stack.count) {
                     continue;
                 }

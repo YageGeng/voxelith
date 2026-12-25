@@ -147,7 +147,10 @@ impl UseProgress {
         // Anchor the ring to the hand that began the hold, independent of selection.
         let left = px(match press.slot {
             HeldSlot::Hotbar(index) => f32::from(index) * Slot::PITCH,
-            HeldSlot::Offhand => crate::hud::Hud::OFFHAND_LEFT,
+            // Nobody can hold on to the basket on the back.
+            HeldSlot::Offhand | HeldSlot::Basket => {
+                crate::hud::Hud::OFFHAND_LEFT
+            },
         });
         if ring.display != Display::Flex || ring.left != left {
             ring.display = Display::Flex;

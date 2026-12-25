@@ -21,7 +21,7 @@ pub use session::*;
 pub use terrain::*;
 
 /// Version 18 shapes blanks of stone and of clay by the same messages, layer by layer.
-pub const PROTOCOL_VERSION: u32 = 18;
+pub const PROTOCOL_VERSION: u32 = 19;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

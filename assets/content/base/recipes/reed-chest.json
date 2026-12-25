@@ -1,0 +1,17 @@
+{
+  "shape": [
+    "RRR",
+    "R R",
+    "RRR"
+  ],
+  "keys": {
+    "R": {
+      "item": "reed",
+      "count": 3
+    }
+  },
+  "output": {
+    "item": "reed-chest",
+    "count": 1
+  }
+}

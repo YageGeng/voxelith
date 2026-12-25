@@ -25,6 +25,7 @@ serde_path_to_error = { workspace = true }
 
 # Infrastructure
 thiserror = { workspace = true }
+tracing = { workspace = true }
 typed-builder = { workspace = true }
 
 [dev-dependencies]

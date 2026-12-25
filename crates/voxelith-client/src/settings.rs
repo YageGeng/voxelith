@@ -1,6 +1,7 @@
 //! Persistent preferences shared by the window, menus and gameplay sessions.
 
 use std::{
+    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -108,6 +109,12 @@ pub struct Settings {
     /// Locale code such as `zh_cn`. Empty or unavailable codes follow the system.
     #[builder(default, setter(into))]
     pub language: String,
+    /// Show short hints during the first days.
+    #[builder(default = true)]
+    pub hints: bool,
+    /// Hints that the player no longer needs in any world.
+    #[builder(default)]
+    pub learned: BTreeSet<String>,
 }
 
 impl Default for Settings {
@@ -179,6 +186,8 @@ impl Settings {
         read!(sensitivity);
         read!(invert_y);
         read!(language);
+        read!(hints);
+        read!(learned);
         let clamped = settings.clone().clamped();
         if !invalid.is_empty() || clamped != settings {
             tracing::warn!(
@@ -196,6 +205,14 @@ impl Settings {
             fs::create_dir_all(parent)?;
         }
         fs::write(path, serde_json::to_vec_pretty(&self.clone().clamped())?)
+    }
+
+    /// Write to the data directory. A failure costs only the preferences of this session.
+    pub(crate) fn store(&self, data: &DataDir) {
+        let path = data.settings();
+        if let Err(err) = self.save(&path) {
+            tracing::warn!("cannot save {}: {err}", path.display());
+        }
     }
 
     /// Bound numeric preferences and snap interface scaling to quarter steps.
@@ -257,10 +274,7 @@ impl Settings {
     ) {
         if input.just_pressed(Action::ToggleFullscreen) {
             settings.fullscreen = !settings.fullscreen;
-            let path = data.settings();
-            if let Err(err) = settings.save(&path) {
-                tracing::warn!("cannot save {}: {err}", path.display());
-            }
+            settings.store(&data);
         }
     }
 

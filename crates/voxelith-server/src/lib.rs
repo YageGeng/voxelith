@@ -23,6 +23,8 @@ mod kilns;
 mod loader;
 mod mining;
 mod movement;
+// Notes on play for balancing, which the simulation never reads.
+mod playlog;
 mod rules;
 // Expose the catalog and save types only through the crate root.
 mod save;
@@ -53,6 +55,7 @@ pub use inventory::{DropSpawn, PlayerInventory};
 pub use items::ItemBody;
 use mining::Mining;
 use movement::Movement;
+use playlog::Playlog;
 pub use rules::{DeathPenalty, WorldRules};
 pub use save::{
     Catalog, OpenWorld, PlayerSave, WorldEntry, WorldSave, WorldSummary,
@@ -87,7 +90,9 @@ impl Plugin for ServerPlugin {
             .init_resource::<ColumnLoader>()
             .init_resource::<save::SaveQueue>()
             .add_message::<DropSpawn>()
+            .add_message::<playlog::Note>()
             .add_observer(Session::disconnect)
+            .add_observer(Playlog::leave)
             // Process controls before evaluating the gate, including on the resume tick.
             .add_systems(
                 FixedUpdate,
@@ -144,6 +149,14 @@ impl Plugin for ServerPlugin {
                         // Consume stale actions while still dead, then snap and publish once.
                         PlayerVitals::respawn,
                         PlayerVitals::publish,
+                        // Every change of the tick is in, and none has been sent.
+                        (
+                            Playlog::join,
+                            Playlog::turn_day,
+                            Playlog::listen,
+                            Playlog::watch,
+                        )
+                            .chain(),
                         PlayerInventory::flush,
                     )
                         .chain()
@@ -152,7 +165,7 @@ impl Plugin for ServerPlugin {
                     fire::Fires::publish,
                     Interest::send,
                     // Tick the timer only during gameplay and coalesce coincident saves.
-                    save::SaveQueue::autosave.run_if(
+                    (save::SaveQueue::autosave, Playlog::save).run_if(
                         WorldClock::running.and_then(
                             on_timer(Self::AUTOSAVE)
                                 .or_else(WorldClock::suspending)

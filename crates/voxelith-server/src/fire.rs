@@ -2,15 +2,14 @@
 use bevy::{platform::collections::HashMap, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockId, BlockPos, CHUNK_SIZE, CellState, Chunk, ChunkPos, Content,
-    ContentError, FireContent, FireState, ItemStack, KilnAction, Lighter,
-    LocalIndex, PitAction,
+    BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, ContentError,
+    FireContent, FireState, ItemStack, KilnAction, Lighter, PitAction,
 };
 use voxelith_protocol::FirePit;
 
 use crate::{
     ChunkMap, ColumnLoader, Edits, WorldClock, environment::Environment,
-    terrain::TerrainWriter, world::Registry,
+    playlog::News, terrain::TerrainWriter, world::Registry,
 };
 
 /// Carry the rounding remainder per active cell so a 48-hour torch lasts its full duration.
@@ -148,8 +147,7 @@ impl Fires {
                 continue;
             };
             let weather = grid.weather_at(pos, &instant);
-            if weather.precipitation > 0.
-                && !weather.is_snow()
+            if weather.is_rain()
                 && let Some(out) = terrain.rain_target(pos)
             {
                 tracing::debug!("rain put out the fire at {pos:?}");
@@ -239,38 +237,20 @@ impl Edits<'_, '_> {
         let cell = self.terrain.cell(pos);
         if let Some(lit) = cell.and_then(|cell| blocks.kindled(cell)) {
             tracing::debug!("{player} lit the fire at {pos:?}");
+            self.note(player, News::Lit);
             self.apply(pos, lit);
         }
     }
 }
 
 impl TerrainWriter<'_, '_> {
-    /// Resolve the extinguished cell only if every layer proves exposure.
+    /// Resolve what the rain leaves of a fire under the open sky.
     fn rain_target(&self, pos: BlockPos) -> Option<CellState> {
-        let base = pos.chunk();
-        let (x, y, z) = pos.local().xyz();
-        let mut target = None;
-        for layer in ChunkPos::column_layers(base.0.xz())
-            .filter(|layer| layer.0.y >= base.0.y)
-        {
-            // Reuse the fire's layer for the first roof segment. Missing layers shelter it.
-            let chunk = self.chunks.0.get(&layer)?;
-            let start = if layer == base {
-                let cell = chunk.cell(pos.local());
-                target = self.fires.blocks.extinguished(cell);
-                y + 1
-            } else {
-                0
-            };
-            for height in start..CHUNK_SIZE as u8 {
-                let id = chunk.get(LocalIndex::new(x, height, z));
-                let def = self.registry.0.blocks.def(id)?;
-                if def.solid || def.light_opacity != 0 {
-                    return None;
-                }
-            }
+        let layer = |chunk| Some(&self.chunks.0.get(&chunk)?.cells);
+        if self.registry.0.blocks.is_sheltered(pos, layer) {
+            return None;
         }
-        target
+        self.fires.blocks.extinguished(self.cell(pos)?)
     }
 
     /// Commit completed burns and rain only if a prior support loss left the cell intact.
@@ -292,7 +272,7 @@ impl TerrainWriter<'_, '_> {
 mod tests {
     use super::*;
     use std::path::Path;
-    use voxelith_core::{BlockRegistry, Rack};
+    use voxelith_core::{BlockRegistry, LocalIndex, Rack};
 
     /// Relighting and extinguishing keep the same rack and fuel.
     #[test]

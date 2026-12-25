@@ -25,6 +25,7 @@ Choose **Singleplayer** to create or open a world. To skip the menu, append `-- 
 | F3 / F11 | Toggle debug information / borderless fullscreen |
 | F5 | Cycle through first person, third person from behind, and third person from the front |
 | 1–9, 0 / mouse wheel | Select a hotbar slot (0 selects the tenth) or cycle through the hotbar |
+| B | Put down the basket on your back with everything in it |
 | X | Swap the selected stack with the off-hand |
 | Left mouse button | Hold to mine. With a stone in your main hand, [strike a stone blank](#making-stone-tools). With clay, [mold a clay lump](#molding-pottery) |
 | Right mouse button | Interact or place a block. Hold to eat or to light a fire pit or a kiln with a bow drill |
@@ -33,7 +34,7 @@ Choose **Singleplayer** to create or open a world. To skip the menu, append `-- 
 | Esc | Close the current screen, pause, or resume |
 | Q / Ctrl+Q | Drop one item or the whole selected stack while in the world |
 
-To rebind **F5** or **X**, use `toggle_perspective` or `swap_offhand` in `keymap.json` in the data directory, then restart the game. See the [default bindings](assets/keymap.json).
+To rebind **F5**, **X**, or **B**, use `toggle_perspective`, `swap_offhand`, or `place_basket` in `keymap.json` in the data directory, then restart the game. See the [default bindings](assets/keymap.json).
 
 Each world session starts in first person. Each arm ends in a simple block-shaped hand without individual fingers. Your main hand appears at the lower right. The left hand appears only when it holds something. The hands keep a 70° vertical field of view even if you change the world camera's field of view. In third person the camera moves up to four blocks from your eyes. Walls and low ceilings pull it closer. If your head would fill the view, the character temporarily disappears.
 
@@ -43,7 +44,7 @@ In first person and from behind, selection, mining, and placement follow your ch
 
 Any item can go in the off-hand. The slot sits to the right of the crafting output and stays in place when you open a chest. It appears to the left of the hotbar only while equipped. With an empty cursor, hover over a slot and press **X** to swap it with the off-hand or a number key to swap it with that hotbar slot. Crafting output requires an empty destination.
 
-The off-hand slot supports clicking, dragging, double-click collection, and scrolling. Shift-click it to top up matching stacks before using empty slots. Both steps check your backpack before the hotbar. With a chest open, Shift-click sends the items only to the chest. Shift-clicking other slots and picking up drops never fill or top up the off-hand.
+The off-hand slot supports clicking, dragging, double-click collection, and scrolling. Shift-click it to top up matching stacks before using empty slots. Both steps check your backpack first, then the hotbar, then your [basket](#weaving-baskets-and-reed-chests). With a chest open, Shift-click sends the items only to the chest. Shift-clicking other slots and picking up drops never fill or top up the off-hand.
 
 With an empty cursor, Q or Ctrl+Q drops one item or the whole stack from the slot under the pointer. Over the crafting output, either key combination crafts and drops one batch. Food spoils in the off-hand as usual. The off-hand follows the world's death penalty, so its contents drop on death by default.
 
@@ -101,6 +102,37 @@ Right-click a storage vessel to open its 12 slots, which work like those of a ch
 Pick dandelions, poppies, cornflowers, daisies, heather, orchids, and ferns by hand. Each gives itself back, ready to go into the ground again or into a pot. Flowers of two blocks and large ferns cannot be picked. Right-click an empty flowerpot with one of the seven plants in either hand to put it in. A pot holds a single plant, so dig the pot up to change it.
 
 You can dig up both by hand, and they fall when the block below them goes. Either way, everything inside comes out with them.
+
+## Weaving baskets and reed chests
+
+Cut reeds or cattails with a stone knife in your main hand to get one or two **reeds** from each plant, whichever half you hit. Without a knife nothing drops. The cut leaves a stub that grows back in two to three days of game time, once there is room above it. Hit the stub as well and the plant is gone.
+
+`R` takes one reed, `2` and `3` need at least that many in the cell, and `.` stays empty:
+
+```text
+Basket (10 reeds)    Reed chest (24 reeds)
+R . R                3 3 3
+R . R                3 . 3
+2 2 2                3 3 3
+```
+
+A **basket** goes into the slot below the off-hand and adds 12 slots to the left of the panel. Items first join stacks of their kind, then take empty slots in the hotbar, the backpack, and last the basket. You can carry only one, and it does not fit into the backpack, a chest, or another basket.
+
+- Press **B** to put it down with everything in it. Right-click opens it.
+- Dig it up by hand to take it back along with its contents. If you already carry one, the contents and the empty basket drop separately. The same happens when the block below goes.
+- Lift an empty basket out of its slot with the mouse to throw it away. A loaded one stays put.
+
+A **reed chest** works like a chest:
+
+| Container | Made of | Slots | Food spoils |
+| --- | --- | --- | --- |
+| Chest | 8 planks | 27 | as fast as in your bag |
+| Reed chest | 24 reeds | 8 | as fast as in your bag |
+| Storage vessel | 24 clay, fired | 12 | half as fast |
+
+## Hints
+
+In survival mode, a small card in the lower right corner suggests what to do next, one at a time: lay down and strike a stone, weave a basket, light a fire before dark, build a roof over it, and keep food in a vessel. Each hint disappears for good once you have done it, in every world. Turn hints off or reset them in the settings.
 
 ## Building in creative mode
 
@@ -176,7 +208,7 @@ A finished block takes its form from the pattern with `"shape": {"pattern": "flo
 
 ## Containers and flowerpots in content packs
 
-`"container": {"slots": 12, "spoilage": 0.5}` turns a block into a container, like the [storage vessel](assets/content/base/blocks/storage-vessel.json). `slots` is a multiple of 3 up to 27. The screen always shows three rows below the name of the block. `spoilage` multiplies the speed at which food inside spoils. It is 1 by default, and 0 keeps food forever.
+`"container": {"slots": 12, "spoilage": 0.5}` turns a block into a container, like the [storage vessel](assets/content/base/blocks/storage-vessel.json). `slots` is a multiple of 3 up to 27, shown in three rows, or a multiple of 2 up to 18, shown in two. The block gives the screen its title. `spoilage` multiplies the speed at which food inside spoils. It is 1 by default, and 0 keeps food forever. With `"carried": true`, players can take the block on their back with everything in it, like the [basket](assets/content/base/blocks/basket.json). It then has at most 12 slots and needs an item.
 
 `"soil": 6` makes a block a flowerpot with soil at that height in pixels, like the [flowerpot](assets/content/base/blocks/flowerpot.json). It takes every plant with the tag `potted`, such as the [fern](assets/content/base/blocks/fern.json). Such a plant must be a single block that grows on land, with a 3D model, an item, and no light of its own. In a pot, in the hand, and on the ground it shrinks to a small bunch.
 
@@ -215,6 +247,6 @@ The [colormap of water](assets/content/base/colormaps/water.json) lists the colo
 
 On Linux, worlds live under `~/.local/share/voxelith/saves/` by default. Use `--data-dir` to change the data directory.
 
-**Only saves in format 16 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, and `death_penalty`. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`.
+**Only saves in format 17 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, and `death_penalty`. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
 
-The client and built-in server must both use **protocol v18**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot or the off-hand. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`.
+The client and built-in server must both use **protocol v19**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`.

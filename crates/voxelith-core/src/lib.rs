@@ -33,8 +33,9 @@ pub use content::{
     BlockTint, Colormap, ColormapId, Container, Content, ContentError,
     DropEntry, FoodCategory, FoodDef, Ingredient, ItemDef, ItemGrip, ItemId,
     ItemModel, ItemRegistry, ModelCard, ParticleColor, Particles, PatternBook,
-    Recipe, RecipeBook, RecipeShape, RenderLayer, SeasonTint, TagId,
-    TextureRef, TintSample, ToolDef, ToolKind, Translations, WaterUse,
+    Recipe, RecipeBook, RecipeInput, RecipeShape, Regrowth, RenderLayer,
+    SeasonTint, TagId, TextureRef, TintSample, ToolDef, ToolKind, Translations,
+    WaterUse,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,

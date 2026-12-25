@@ -1,3 +1,4 @@
+mod basket;
 mod menu;
 
 use std::path::Path;

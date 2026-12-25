@@ -1,7 +1,9 @@
 //! Survey the terrain that the bundled pack generates.
 mod clay;
 mod coast;
+mod reeds;
 mod reefs;
+mod spawn;
 // Water plants are judged by the raw rules of the pack.
 mod waters;
 
@@ -380,6 +382,8 @@ fn vegetation_only_on_ground_blocks() {
         "base:soil-low-grass",
         "base:soil-medium-grass",
         "base:soil-high-grass",
+        // Cold forests have a floor of their own.
+        "base:podzol",
     ]
     .map(|code| survey.registry.id(code).unwrap());
     assert!(!survey.cells.is_empty());

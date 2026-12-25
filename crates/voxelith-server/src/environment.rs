@@ -23,19 +23,27 @@ use crate::{
 };
 
 /// The loader and hourly workers share regional history and resolved block IDs.
+#[derive(TypedBuilder)]
 pub(crate) struct Simulation {
     // Food uses the same weather fields as seasonal replay.
     pub(crate) model: EnvironmentModel,
     // Fruit ripeness uses the same calendar as the snow and ice replay.
     calendar: CalendarConfig,
     pub bush: BlueberryBush,
+    // Stubs find the plants that they become in here.
+    pub(crate) content: Arc<Content>,
 }
 
 /// Compare the complete cell before publishing a worker's change.
+#[derive(TypedBuilder)]
 pub(crate) struct CellChange {
     pub index: LocalIndex,
     pub expected: CellState,
     pub new: CellState,
+    /// A plant that has grown back stays, unlike snow, ice and ripe berries, which every
+    /// reload works out again. Its halves can lie in two layers with files of their own.
+    #[builder(default)]
+    grown: bool,
 }
 
 /// Keep each layer's checked changes with the potentials that produced them.
@@ -128,11 +136,13 @@ impl Simulation {
                     blocks.lake_cell(old, frozen)
                 };
                 if let Some(new) = new.filter(|&new| new != old) {
-                    changes[layer].push(CellChange {
-                        index,
-                        expected: old,
-                        new,
-                    });
+                    changes[layer].push(
+                        CellChange::builder()
+                            .index(index)
+                            .expected(old)
+                            .new(new)
+                            .build(),
+                    );
                 }
             }
         }
@@ -146,6 +156,7 @@ impl Simulation {
                 changes,
             );
         }
+        self.regrow(column, layers, time, &mut changes);
         ColumnUpdate {
             potentials: Arc::new(potentials),
             changes,
@@ -182,7 +193,12 @@ impl ColumnUpdate {
         for change in &self.changes[layer] {
             // A same-block edit can remove an inner block while the job runs.
             if chunk.cell(change.index) == change.expected {
-                chunk.set_environment(change.index, change.new);
+                if change.grown {
+                    chunk.harvested.remove(&change.index);
+                    chunk.set_edited(change.index, change.new);
+                } else {
+                    chunk.set_environment(change.index, change.new);
+                }
                 applied.push((change.index, change.new));
             }
         }
@@ -210,21 +226,24 @@ impl Environment {
     /// Validate overlay definitions before any worker can use the world.
     pub fn new(
         generator: Arc<Generator>,
-        content: &Content,
+        content: &Arc<Content>,
         calendar: CalendarConfig,
         time: GameTime,
     ) -> Result<Self, ContentError> {
         Ok(Self::builder()
-            .simulation(Arc::new(Simulation {
-                // Replay must use the same calendar as the server clock.
-                model: EnvironmentModel::new(
-                    generator,
-                    &content.blocks,
-                    calendar,
-                )?,
-                calendar,
-                bush: content.try_into()?,
-            }))
+            .simulation(Arc::new(
+                Simulation::builder()
+                    // Replay must use the same calendar as the server clock.
+                    .model(EnvironmentModel::new(
+                        generator,
+                        &content.blocks,
+                        calendar,
+                    )?)
+                    .calendar(calendar)
+                    .bush(content.as_ref().try_into()?)
+                    .content(Arc::clone(content))
+                    .build(),
+            ))
             .last_hour(time.whole_hours())
             .build())
     }
@@ -408,7 +427,7 @@ mod tests {
     struct Harness {
         env: Environment,
         layers: [Chunk; CHUNK_LAYERS as usize],
-        registry: BlockRegistry,
+        content: Arc<Content>,
     }
 
     impl Harness {
@@ -416,7 +435,7 @@ mod tests {
         fn new() -> Self {
             let path = Path::new(BlockRegistry::BUNDLED_CONTENT);
             // Resolve the test palette through the server startup loader.
-            let content = Content::load(path).unwrap();
+            let content = Arc::new(Content::load(path).unwrap());
             let registry = &content.blocks;
             let config = WorldGenConfig::load(path, registry).unwrap();
             let generator = Arc::new(Generator::new(
@@ -437,7 +456,7 @@ mod tests {
             Self {
                 env,
                 layers,
-                registry: content.blocks,
+                content,
             }
         }
     }
@@ -446,11 +465,15 @@ mod tests {
     #[test]
     fn bush_ripens_in_local_summer_only() {
         let mut h = Harness::new();
-        let green = h.registry.id("base:berry-bush-blueberry").unwrap();
-        let ripe = h.registry.id("base:berry-bush-blueberry-ripe").unwrap();
+        let green = h.content.blocks.id("base:berry-bush-blueberry").unwrap();
+        let ripe = h
+            .content
+            .blocks
+            .id("base:berry-bush-blueberry-ripe")
+            .unwrap();
         let bush = LocalIndex::new(4, 1, 7);
         let roof = LocalIndex::new(4, 4, 7);
-        let stone = h.registry.id("base:granite").unwrap();
+        let stone = h.content.blocks.id("base:granite").unwrap();
         h.layers[5].set_environment(roof, stone);
         for (z, month, old, expected) in [
             (0, 7, green, ripe),
@@ -480,8 +503,12 @@ mod tests {
     #[test]
     fn harvested_bush_stays_unripe_until_next_year() {
         let mut h = Harness::new();
-        let green = h.registry.id("base:berry-bush-blueberry").unwrap();
-        let ripe = h.registry.id("base:berry-bush-blueberry-ripe").unwrap();
+        let green = h.content.blocks.id("base:berry-bush-blueberry").unwrap();
+        let ripe = h
+            .content
+            .blocks
+            .id("base:berry-bush-blueberry-ripe")
+            .unwrap();
         let bush = LocalIndex(0);
         h.layers[5].harvested.insert(bush, 1);
         h.layers[5].set_environment(bush, green);
@@ -659,7 +686,9 @@ mod tests {
             buried,
             CellState {
                 block: snow,
-                inner: Some(h.registry.id("base:grass-double-lower").unwrap()),
+                inner: Some(
+                    h.content.blocks.id("base:grass-double-lower").unwrap(),
+                ),
             },
         );
         h.layers[5].set_environment(b, worker.model.blocks.snow[1]);
@@ -674,7 +703,7 @@ mod tests {
                 update.changes[5].iter().any(|change| change.index == index)
             );
         }
-        let planks = h.registry.id("base:planks").unwrap();
+        let planks = h.content.blocks.id("base:planks").unwrap();
         let chunk = &mut h.layers[5];
         chunk.set_edited(a, planks);
         chunk.set_edited(b, BlockId::AIR);

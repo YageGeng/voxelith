@@ -208,11 +208,19 @@ impl Interaction<'_, '_> {
             }
             return;
         }
-        self.targets.write(MiningTarget(target));
         let content = &self.target.content.0;
+        let block = input
+            .as_ref()
+            .and_then(|input| content.blocks.def(input.block));
+        // The press that cut a plant would take its stub in the next moment, so a stub
+        // waits for a new press.
+        let spared = self.progress.previous.is_some()
+            && block.is_some_and(|block| block.regrows.is_some());
+        let target = target.filter(|_| !spared);
+        self.targets.write(MiningTarget(target));
         self.progress.elapsed = 0.;
         self.progress.required = input.as_ref().and_then(|input| {
-            let block = content.blocks.def(input.block)?;
+            let block = block.filter(|_| !spared)?;
             let held = input.tool.def(&content.items);
             block.mining_seconds(held, self.player.mode)
         });
@@ -324,6 +332,39 @@ mod tests {
         input.mine(target, &terrain);
         assert_eq!(input.progress.stage(), Some(Cracks::STAGES / 2));
         assert_eq!(world.resource::<Messages<MiningTarget>>().len(), 1);
+    }
+
+    /// Holding the button cuts a reed but leaves its stub, which takes a second press.
+    #[test]
+    fn a_stub_waits_for_a_new_press() {
+        let mut session = Harness::bundled(Some(vec![
+            "core:air".into(),
+            "base:reed-lower".into(),
+            "base:reed-cut".into(),
+        ]));
+        let pos = Some(BlockPos(IVec3::new(3, 4, 5)));
+        let mut mine = |block: u16, target: Option<BlockPos>| {
+            session.block(ChunkPos(IVec3::ZERO), BlockId(block));
+            session.0.update();
+            let world = session.0.world_mut();
+            world.init_resource::<Aim>();
+            world.init_resource::<MiningProgress>();
+            world.init_resource::<UseProgress>();
+            let mut state = SystemState::<(
+                Interaction<'_, '_>,
+                TerrainQuery<'_>,
+            )>::new(world);
+            let (mut input, terrain) = state.get_mut(world).unwrap();
+            input.mine(target, &terrain);
+            state.apply(world);
+            let mut sent = world.resource_mut::<Messages<MiningTarget>>();
+            sent.drain().collect::<Vec<_>>()
+        };
+        assert_eq!(mine(1, pos), [MiningTarget(pos)]);
+        assert_eq!(mine(2, pos), [MiningTarget(None)]);
+        assert_eq!(mine(2, pos), []);
+        assert_eq!(mine(2, None), [MiningTarget(None)]);
+        assert_eq!(mine(2, pos), [MiningTarget(pos)]);
     }
 
     /// Render the real crack component against slab and snow selection boxes.

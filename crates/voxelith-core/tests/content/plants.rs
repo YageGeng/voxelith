@@ -1,9 +1,11 @@
 //! Plants: where they stand, what holds them and how two halves belong together.
+use std::collections::HashSet;
+
 use glam::{DVec3, ivec3};
 use serde_json::{Value, json};
 use voxelith_core::{
     Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, BlockSupport,
-    CellState, Face, Ray, RayHit, RenderLayer, ShapeBox,
+    CellState, Face, Ray, RayHit, Regrowth, RenderLayer, ShapeBox,
 };
 
 use super::Fixtures;
@@ -439,4 +441,94 @@ fn solid_plant_rejected() {
     let dir = Fixtures::plants();
     Fixtures::change(&dir, "blocks/plant", "solid", true);
     Fixtures::rejected(&dir, "blocks/plant", "solid", &["plant"]);
+}
+
+impl Fixtures {
+    /// Let the tall plant of the test pack leave a stub.
+    fn stubs() -> tempfile::TempDir {
+        let dir = Self::plants();
+        let stub = json!({
+            "shape": {"plant": [2, 0, 2, 14, 4, 14]}, "solid": false,
+            "replaceable": true, "support": "below", "no_item": true,
+            "models": ["leaf"],
+            "regrows": {"into": "plant-lower", "days": [2, 3]}
+        });
+        Self::write_block(&dir, "plant-cut", stub);
+        Self::change(&dir, "blocks/plant-lower", "cut_into", "plant-cut");
+        dir
+    }
+}
+
+/// A plant and its stub name each other and suit the same places.
+#[test]
+fn stubs_and_plants_name_each_other() {
+    let blocks = Fixtures::load(Fixtures::stubs().path()).expect("stubs");
+    let id = |code| blocks.id(code).expect(code);
+    let growth = Regrowth {
+        into: id("test:plant-lower"),
+        days: [2., 3.],
+    };
+    let stub = Fixtures::block(&blocks, "test:plant-cut");
+    assert_eq!(stub.regrows, Some(growth));
+    let plant = Fixtures::block(&blocks, "test:plant-lower");
+    assert_eq!(plant.cut_into, Some(id("test:plant-cut")));
+
+    let days = |days: Value| json!({"into": "plant-lower", "days": days});
+    let (stub, plant) = ("blocks/plant-cut", "blocks/plant-lower");
+    for (file, field, value, place) in [
+        (stub, "regrows", days(json!([3, 2])), "regrows.days"),
+        (stub, "regrows", days(json!([0, 2])), "regrows.days"),
+        (stub, "regrows", days(json!([-1, 2])), "regrows.days"),
+        (stub, "regrows", Value::Null, "cut_into"),
+        (stub, "support", "above".into(), "cut_into"),
+        (stub, "water", "holds".into(), "cut_into"),
+        (
+            stub,
+            "regrows",
+            json!({"into": "plant", "days": [2, 3]}),
+            "regrows.into",
+        ),
+        (plant, "cut_into", Value::Null, "regrows.into"),
+        (plant, "cut_into", "plant".into(), "regrows.into"),
+        (plant, "cut_into", "missing".into(), "cut_into"),
+    ] {
+        let dir = Fixtures::stubs();
+        Fixtures::change(&dir, file, field, value.clone());
+        let error = Fixtures::load(dir.path()).expect_err("invalid stub");
+        let error = error.to_string();
+        assert!(
+            error.contains(&format!("at {place}: ")),
+            "{file} {field} {value}: {error}"
+        );
+    }
+}
+
+/// Every stub takes between the shortest and the longest time, and rarely the same.
+#[test]
+fn stubs_come_back_one_after_another() {
+    let growth = Regrowth {
+        into: BlockId(1),
+        days: [2., 3.],
+    };
+    let cut = 870_u32;
+    let mut hours = HashSet::new();
+    let mut quarters = [0; 4];
+    for x in -16..16 {
+        for z in -16..16 {
+            let pos = BlockPos(ivec3(x, 95, z));
+            let due = growth.due(pos, cut);
+            assert_eq!(due, growth.due(pos, cut));
+            let days = (due - f64::from(cut)) / 24.;
+            assert!((2. ..=3.).contains(&days), "{days}");
+            let past = [2.25, 2.5, 2.75].iter().filter(|&&at| days >= at);
+            quarters[past.count()] += 1;
+            hours.insert(due.to_bits());
+        }
+    }
+    assert!(hours.len() > 1000, "{} different times", hours.len());
+    assert!(quarters.iter().all(|&count| count > 200), "{quarters:?}");
+    // The same place takes another time after the next cut.
+    let pos = BlockPos(ivec3(1, 95, 1));
+    let wait = |cut| growth.due(pos, cut) - f64::from(cut);
+    assert_ne!(wait(cut), wait(cut + 72));
 }

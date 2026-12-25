@@ -10,7 +10,11 @@ use voxelith_protocol::{
 
 use crate::{
     DeathPenalty, DropSpawn, PlayerInventory, WorldClock, WorldRules,
-    WorldSave, fire::Fires, movement::Movement, session::Session,
+    WorldSave,
+    fire::Fires,
+    movement::Movement,
+    playlog::{News, Note},
+    session::Session,
 };
 
 /// Keep validated fall history private while exposing the core meters to gameplay.
@@ -40,6 +44,7 @@ pub(crate) struct DamageEffects<'w> {
     rules: Res<'w, WorldRules>,
     hurts: MessageWriter<'w, ToClients<Hurt>>,
     drops: MessageWriter<'w, DropSpawn>,
+    notes: MessageWriter<'w, Note>,
 }
 
 impl DamageEffects<'_> {
@@ -63,6 +68,9 @@ impl DamageEffects<'_> {
         };
         // Mining revalidates the dead player through Edits::target before advancing.
         tracing::info!("player {player} died from {cause:?}");
+        // A respawn in this very tick moves the body and forgets the cause.
+        let news = News::Died(cause, pose.position);
+        self.notes.write(Note { player, news });
         if self.rules.death_penalty == DeathPenalty::Keep {
             return;
         }
@@ -135,6 +143,7 @@ impl PlayerVitals {
             // A lethal landing skips passive changes but still needs its effects this tick.
             if state.vitals.dead.is_none() {
                 let underwater = pose.eye_underwater(|pos| world.is_fluid(pos));
+                let before = state.vitals.satiety;
                 let hits = state.vitals.tick(
                     &VitalsInput::builder()
                         .dt(time.delta_secs())
@@ -144,6 +153,12 @@ impl PlayerVitals {
                         .build(),
                 );
                 state.pending_hits.extend(hits);
+                effects.notes.write(Note {
+                    player: session.player,
+                    news: News::Satiety(
+                        f64::from(state.vitals.satiety) - f64::from(before),
+                    ),
+                });
                 // Flames occupy the whole cell for damage, independent of collision geometry.
                 let blocks = fires.blocks;
                 if PlayerPose::bounds_at(pose.position).intersects(

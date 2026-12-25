@@ -1,6 +1,6 @@
 //! Choose one hand and dispatch one action for each right click.
 use voxelith_core::{
-    BlockPos, Content, HeldSlot, InventoryAction, ItemId, KilnAction, Lighter,
+    BlockPos, Content, HeldSlot, InventoryAction, KilnAction, Lighter,
     PitAction, RayHit, UseAction,
 };
 use voxelith_protocol::{Interact, PlaceBlock, PlayerPose};
@@ -18,11 +18,9 @@ enum RightClick {
     // Ignition and eating continue until the button or the stack changes.
     Hold(HeldSlot, UseAction),
     // Resolve the adjacent cell only after committing to a hand.
-    // Remember the item before prediction can spend the last unit.
     Place {
         hit: RayHit,
         slot: HeldSlot,
-        item: ItemId,
     },
     OpenChest(BlockPos),
     ChooseShape(BlockPos),
@@ -123,11 +121,7 @@ impl Interaction<'_, '_> {
         if let Some(hit) = hit
             && def.placed().is_some()
         {
-            return Some(RightClick::Place {
-                hit,
-                slot,
-                item: stack.item,
-            });
+            return Some(RightClick::Place { hit, slot });
         }
         (def.food.is_some() && self.can_eat())
             .then_some(RightClick::Hold(slot, UseAction::Eat(stack.item)))
@@ -169,36 +163,47 @@ impl Interaction<'_, '_> {
                     self.active.start_when_ready(&self.player);
                 }
             },
-            RightClick::Place { hit, slot, item } => {
-                // A failed reach, support or occupancy check never retries with the other hand.
-                let pos = if terrain.replaceable(hit.pos) {
-                    hit.pos
-                } else if let Some(adjacent) =
-                    hit.pos.0.checked_add(hit.face.normal())
-                {
-                    BlockPos(adjacent)
-                } else {
-                    return;
-                };
-                if pose.can_reach(pos)
-                    && self.player.predict_place(slot, &self.target.content.0)
-                {
-                    // Send the pre-debit identity even when prediction emptied the slot.
-                    self.edits.write(PlaceBlock {
-                        pos,
-                        slot,
-                        expected_item: Some(item),
-                    });
-                    let content = &self.target.content.0;
-                    let def = content.items.def(item);
-                    // A click beside a blank can name its cell. That one is no news.
-                    if def.and_then(|def| content.becomes_blank(def)).is_some()
-                        && self.target.blanks.get(pos).is_none()
-                    {
-                        self.choices.write(ChooseShape(pos));
-                    }
-                }
+            RightClick::Place { hit, slot } => {
+                self.place(hit, slot, pose, terrain);
             },
+        }
+    }
+
+    /// Put down what this slot holds, on the aimed cell or beside it.
+    ///
+    /// A failed reach, support or occupancy check never retries with another slot.
+    pub(super) fn place(
+        &mut self,
+        hit: RayHit,
+        slot: HeldSlot,
+        pose: &PlayerPose,
+        terrain: &TerrainQuery<'_>,
+    ) {
+        let pos = if terrain.replaceable(hit.pos) {
+            Some(hit.pos)
+        } else {
+            hit.pos.0.checked_add(hit.face.normal()).map(BlockPos)
+        };
+        // Remember the item before prediction can spend the last unit.
+        let item = self.player.inventory.held(slot).map(|stack| stack.item);
+        let Some((pos, item)) = pos.zip(item) else {
+            return;
+        };
+        let content = &self.target.content.0;
+        if !pose.can_reach(pos) || !self.player.predict_place(slot, content) {
+            return;
+        }
+        self.edits.write(PlaceBlock {
+            pos,
+            slot,
+            expected_item: Some(item),
+        });
+        let def = content.items.def(item);
+        // A click beside a blank can name its cell. That one is no news.
+        if def.and_then(|def| content.becomes_blank(def)).is_some()
+            && self.target.blanks.get(pos).is_none()
+        {
+            self.choices.write(ChooseShape(pos));
         }
     }
 }
@@ -211,7 +216,7 @@ mod tests {
     use bevy::{ecs::system::SystemState, math::DVec3, prelude::*};
     use voxelith_core::{
         BlockId, Face, FireState, GameMode, HeldSlot::Hotbar, Inventory,
-        ItemStack, Vitals,
+        ItemId, ItemStack, Vitals,
     };
     use voxelith_protocol::{FirePit, Hold, HoldUse, InventoryRequest};
 
@@ -560,6 +565,10 @@ mod tests {
                 assert!(ChunkMap::set_block(server.world_mut(), wall, granite));
             }
             assert!(ChunkMap::set_block(server.world_mut(), pos, raw));
+            // The new world starts in the rain, which a roof far above keeps off.
+            let roof = BlockPos(pos.0 + IVec3::Y * 9);
+            let granite = block("base:granite");
+            assert!(ChunkMap::set_block(server.world_mut(), roof, granite));
             let mut inventory = Inventory::default();
             for (slot, (code, count)) in [
                 ("base:dry-grass", 8),
@@ -655,6 +664,59 @@ mod tests {
                 }
             ));
         }
+    }
+
+    /// The key puts the basket down in one press, and only where it can stand.
+    #[test]
+    fn baskets_go_down_with_their_own_key() {
+        use voxelith_server::{ChunkMap, PlayerInventory};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut server, pos) =
+            Harness::action_scene(dir.path(), None);
+        let content = app.world().resource::<ClientContent>().0.clone();
+        let stack = |code: &str| {
+            let item = content.items.id(code).unwrap();
+            ItemStack::fresh(item, 1, &content)
+        };
+        let mut packed =
+            Inventory::builder().basket(stack("base:basket")).build();
+        packed.hotbar[0] = stack("base:planks");
+        packed.bag[3] = stack("base:stone");
+        let mut players = server.world_mut().query::<&mut PlayerInventory>();
+        let mut owner = players.single_mut(server.world_mut()).unwrap();
+        owner.mode = GameMode::Survival;
+        owner.inventory = packed.clone();
+        let mut local = app.world_mut().resource_mut::<ClientInventory>();
+        local.mode = GameMode::Survival;
+        local.inventory = packed;
+        Harness::press_key(&mut app, KeyCode::KeyB);
+        app.update();
+        // The contents leave with the key, and the hand keeps what it holds.
+        let mut left = Inventory::default();
+        left.hotbar[0] = stack("base:planks");
+        let local = app.world().resource::<ClientInventory>();
+        assert_eq!(local.inventory, left);
+        for _ in 0..3 {
+            server.update();
+            app.update();
+        }
+        let owner = players.single(server.world()).unwrap();
+        assert_eq!(owner.inventory, left);
+        assert_eq!(app.world().resource::<ClientInventory>().inventory, left);
+        let chunks = server.world().resource::<ChunkMap>();
+        let basket = content.blocks.id("base:basket").unwrap();
+        assert_eq!(chunks.cell(pos), Some(basket.into()));
+        let chest = chunks.0[&pos.chunk()].chests[&pos.local()];
+        assert_eq!(chest.0[3], stack("base:stone"));
+        // Without a basket the key does nothing.
+        Harness::release_key(&mut app, KeyCode::KeyB);
+        app.update();
+        app.world_mut()
+            .resource_mut::<Messages<PlaceBlock>>()
+            .clear();
+        Harness::press_key(&mut app, KeyCode::KeyB);
+        app.update();
+        assert!(app.world().resource::<Messages<PlaceBlock>>().is_empty());
     }
 
     impl crate::tests::Harness {

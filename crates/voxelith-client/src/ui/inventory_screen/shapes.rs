@@ -22,7 +22,7 @@ pub(super) struct ShapeTitle;
 
 impl InventoryScreen {
     /// Seconds to wait for a new blank, longer than any answer of a playable server.
-    const PATIENCE: f32 = 1.;
+    pub(crate) const PATIENCE: f32 = 1.;
 
     /// Open the shapes of a blank on request, and close them once there is no choice left.
     pub(super) fn track_blank(

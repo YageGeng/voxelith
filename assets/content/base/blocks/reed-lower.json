@@ -1,13 +1,16 @@
 {
   "code": "reed-lower",
   "hardness": 0.0,
-  "drops": [],
+  "drops": [
+    {"item": "reed", "count": [1, 2], "chance": 1.0, "tool": "knife"}
+  ],
   "no_item": true,
   "solid": false,
   "water": "holds",
   "replaceable": true,
   "support": "below",
   "upper": "reed-upper",
+  "cut_into": "reed-cut",
   "light_opacity": 0,
   "shape": {"plant": [2, 0, 2, 14, 16, 14]},
   "models": ["reed-1", "reed-2"],

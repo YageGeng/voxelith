@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 use voxelith_core::{
     BlockId, BlockRegistry, CellState, Chunk, Container, Content, Face,
-    LocalIndex, ShapeBox,
+    Inventory, ItemStack, LocalIndex, ShapeBox,
 };
 
 use super::Fixtures;
@@ -42,7 +42,11 @@ fn container_files_are_checked() {
     };
     for (container, field) in [
         (json!({"slots": 0}), "container.slots"),
-        (json!({"slots": 10}), "container.slots"),
+        (json!({"slots": 1}), "container.slots"),
+        (json!({"slots": 7}), "container.slots"),
+        (json!({"slots": 20}), "container.slots"),
+        (json!({"slots": 22}), "container.slots"),
+        (json!({"slots": 26}), "container.slots"),
         (json!({"slots": 28}), "container.slots"),
         (json!({"slots": 30}), "container.slots"),
         (json!({"slots": 256}), "container.slots"),
@@ -60,14 +64,18 @@ fn container_files_are_checked() {
         jar(container);
         Fixtures::rejected(&dir, "blocks/jar", field, &[]);
     }
-    for (container, slots, spoilage) in [
-        (json!({"slots": 27}), 27, 1.),
-        (json!({"slots": 3, "spoilage": 0}), 3, 0.),
-        (json!({"slots": 12, "spoilage": 2.5}), 12, 2.5),
+    for (container, slots, spoilage, rows) in [
+        (json!({"slots": 27}), 27, 1., 3),
+        (json!({"slots": 3, "spoilage": 0}), 3, 0., 3),
+        (json!({"slots": 12, "spoilage": 2.5}), 12, 2.5, 3),
+        (json!({"slots": 8}), 8, 1., 2),
+        (json!({"slots": 16}), 16, 1., 2),
+        (json!({"slots": 18}), 18, 1., 3),
     ] {
         jar(container);
         let blocks = Fixtures::load(dir.path()).unwrap();
         let expected = Container { slots, spoilage };
+        assert_eq!(expected.rows(), rows);
         assert_eq!(
             Fixtures::block(&blocks, "test:jar").container,
             Some(expected)
@@ -274,4 +282,57 @@ fn planted_pots_round_trip() {
         let restored = Chunk::from_saved_bytes(&bytes, &changed).unwrap();
         assert_eq!(restored.cell(at), pot.into(), "{file}");
     }
+}
+
+/// Only an item with at most twelve slots goes on the back, one at a time.
+#[test]
+fn carried_blocks_are_checked() {
+    let dir = Fixtures::crafting();
+    let pannier = json!({"solid": true, "textures": {"all": "rock"},
+                         "carried": true, "container": {"slots": 12}});
+    let load = || Content::load(dir.path());
+    for (field, value, place) in [
+        ("container", Value::Null, "carried"),
+        ("container", json!({"slots": 15}), "carried"),
+        ("no_item", json!(true), "no_item"),
+        ("carried", json!("yes"), "carried"),
+    ] {
+        Fixtures::write_block(&dir, "pannier", pannier.clone());
+        load().expect("valid pannier");
+        Fixtures::change(&dir, "blocks/pannier", field, value);
+        Fixtures::rejected(&dir, "blocks/pannier", place, &[]);
+    }
+    Fixtures::write_block(&dir, "pannier", pannier);
+    let content = load().unwrap();
+    let id = |code| content.items.id(code).unwrap();
+    let slots = content.carrier(id("test:pannier")).map(|bag| bag.slots);
+    assert_eq!(slots, Some(12));
+    assert_eq!(content.carrier(id("test:andesite")), None);
+    let item = Fixtures::item(&content.items, "test:pannier");
+    assert_eq!(item.max_stack, 1);
+    // The shipped pack has exactly one of them, and chests stay on the ground.
+    let content = Fixtures::bundled();
+    let carried = content.items.iter().filter_map(|(id, item)| {
+        content
+            .carrier(id)
+            .map(|bag| (item.code.as_str(), bag.slots))
+    });
+    assert!(carried.eq([("base:basket", 12)]));
+}
+
+/// A drop table can hand out two baskets at once, and one of them stays behind.
+#[test]
+fn stacked_baskets_go_on_the_back_one_by_one() {
+    let dir = Fixtures::crafting();
+    let pannier = json!({"solid": true, "textures": {"all": "rock"},
+                         "carried": true, "container": {"slots": 12}});
+    Fixtures::write_block(&dir, "pannier", pannier);
+    let content = Content::load(dir.path()).unwrap();
+    let item = content.items.id("test:pannier").unwrap();
+    let one = ItemStack::fresh(item, 1, &content);
+    let two = ItemStack::fresh(item, 2, &content);
+    let mut inventory = Inventory::default();
+    assert_eq!(inventory.insert(two.unwrap(), &content), one);
+    assert_eq!(inventory.basket, one);
+    assert_eq!(inventory.insert(two.unwrap(), &content), two);
 }

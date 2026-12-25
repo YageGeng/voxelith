@@ -1,0 +1,21 @@
+{
+  "code": "reed-chest",
+  "container": {"slots": 8},
+  "hardness": 1.0,
+  "water": "holds",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [3, 0, 4, 13, 7, 12],
+      [2, 7, 3, 14, 9, 13],
+      [3, 9, 4, 13, 10, 12],
+      {"box": [7, 5, 12, 9, 7, 13], "texture": "block/reed_chest_clasp"},
+      {"box": [7, 7, 13, 9, 8, 14], "texture": "block/reed_chest_clasp"}
+    ]
+  },
+  "textures": {
+    "all": "block/reed_chest_side",
+    "up": "block/reed_chest_top",
+    "down": "block/reed_chest_top"
+  }
+}

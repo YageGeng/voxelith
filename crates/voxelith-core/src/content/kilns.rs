@@ -98,9 +98,7 @@ impl KilnLoader<'_> {
                 "only the last stage may take a tag, a tool or food",
             ));
         }
-        if stage.count == 0
-            || found.iter().any(|def| stage.count > def.max_stack)
-        {
+        if !item.stacks(stage.count, self.items) {
             return Err(file.invalid(
                 format!("{key}.count"),
                 "expected a count that fits one nonempty stack",

@@ -500,6 +500,9 @@ fn containers_set_the_pace_of_spoilage() {
             (h.holding("base:chest", None), chest),
             (h.holding("base:water-fresh", Some("base:chest")), chest),
             (h.holding("base:storage-vessel", None), vessel),
+            // Reeds keep food like planks, however fast the changed chest is.
+            (h.holding("base:reed-chest", None), 6.),
+            (h.holding("base:basket", None), 6.),
         ];
         let food = ItemStack::builder()
             .item(h.item("base:blueberry"))
@@ -515,7 +518,7 @@ fn containers_set_the_pace_of_spoilage() {
             h.layer_mut(pos).chests.insert(pos.local(), slots);
         }
         let ages = |h: &Harness| {
-            [0, 1, 2].map(|x| {
+            [0, 1, 2, 3, 4].map(|x| {
                 let pos = BlockPos(high.0 + IVec3::X * 2 * x);
                 let slots = h.layer(pos).chests[&pos.local()];
                 slots.0[7].unwrap().spoil.unwrap()
