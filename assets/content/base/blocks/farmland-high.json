@@ -1,0 +1,15 @@
+{
+  "code": "farmland-high",
+  "tags": ["soil", "creative"],
+  "hardness": 1.0,
+  "tool": "shovel",
+  "tier": 0,
+  "drops": [{"item": "soil-high", "count": [1, 1], "chance": 1.0}],
+  "solid": true,
+  "worked": {"hammer": "rammed-earth"},
+  "textures": {
+    "up": "block/farmland_high",
+    "down": "block/soil_high",
+    "sides": "block/soil_high"
+  }
+}

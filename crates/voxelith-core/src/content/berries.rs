@@ -5,7 +5,7 @@ use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockRegistry, ContentError, ItemId, ItemRegistry, pack::PackFile,
+    BlockDef, BlockRegistry, ContentError, ItemId, ItemRegistry, pack::PackFile,
 };
 use crate::BlockId;
 
@@ -57,6 +57,37 @@ pub struct Berry {
     /// and July that of a southern one.
     pub months: RangeInclusive<u32>,
     pub habitat: Habitat,
+}
+
+impl BlockRegistry {
+    /// Tell how much every plant feeds, once its fruit, its drops and its stub are linked.
+    pub(super) fn link_food(&mut self, items: &ItemRegistry) {
+        let satiety = |item, count: &RangeInclusive<u16>| {
+            let food = items.def(item).and_then(|def| def.food);
+            let mean =
+                f32::midpoint((*count.start()).into(), (*count.end()).into());
+            food.map_or(0., |food| food.satiety * mean)
+        };
+        let drops = |def: &BlockDef| -> f32 {
+            let drops = def.drops.iter();
+            drops
+                .map(|drop| satiety(drop.item, &drop.count) * drop.chance)
+                .sum()
+        };
+        let foods: Vec<_> = self
+            .iter()
+            .map(|(_, def)| {
+                let stub = def.cut_into.and_then(|stub| self.def(stub));
+                let berry = def.berry.as_ref();
+                drops(def)
+                    + stub.map_or(0., drops)
+                    + berry.map_or(0., |it| satiety(it.fruit, &it.count))
+            })
+            .collect();
+        for (def, food) in self.defs.iter_mut().zip(foods) {
+            def.food = food;
+        }
+    }
 }
 
 /// What the file of a green bush says about its fruit.

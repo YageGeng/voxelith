@@ -6,7 +6,7 @@ use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockPos, ContainerMenu, Content, Feat, GameMode, HeldSlot, Inventory,
-    InventoryAction, ItemId, ItemStack, Wear,
+    InventoryAction, ItemId, ItemStack, WeaponDef, Wear,
 };
 use voxelith_protocol::{
     ChestView, InventoryRequest, InventorySnapshot, PlayerPose,
@@ -46,6 +46,9 @@ pub struct DropSpawn {
     /// Whether it fell because its owner had no room, which counts only once.
     #[builder(default)]
     pub(crate) overflow: bool,
+    /// Who threw it as a weapon, which hits others and sticks where it lands.
+    #[builder(default, setter(strip_option))]
+    pub(crate) thrower: Option<Entity>,
 }
 
 impl PlayerInventory {
@@ -68,6 +71,30 @@ impl PlayerInventory {
         self.inventory.damage_held(slot);
         let after = self.inventory.held(slot).copied();
         self.note_wear(before, after, content);
+        self.queue_snapshot();
+    }
+
+    /// Take a weapon out of this hand to throw it, which costs a survival player one use.
+    ///
+    /// The last use still counts, so the weapon breaks only where it lands.
+    pub(crate) fn launch(
+        &mut self,
+        slot: HeldSlot,
+        content: &Content,
+    ) -> Option<ItemStack> {
+        let before = self.inventory.take_held(slot)?;
+        let mut stack = before;
+        if self.mode == GameMode::Survival {
+            stack.damage();
+            self.note_wear(Some(before), Some(stack), content);
+        }
+        self.queue_snapshot();
+        Some(stack)
+    }
+
+    /// Tell the owner that a tool broke away from the hand.
+    pub(crate) fn broke(&mut self, item: ItemId) {
+        self.worn = Some(Wear::Broken(item));
         self.queue_snapshot();
     }
 
@@ -326,6 +353,22 @@ impl DropSpawn {
             .stack(stack)
             .velocity(look * Self::THROW_SPEED + Vec3::Y * Self::THROW_LIFT)
             .pickup_delay(Self::THROW_DELAY)
+            .build()
+    }
+
+    /// Throw a weapon from the eye exactly where the player looks.
+    pub(crate) fn launched(
+        pose: &PlayerPose,
+        stack: ItemStack,
+        thrower: Entity,
+    ) -> Self {
+        Self::builder()
+            .pos(pose.eye())
+            .stack(stack)
+            .velocity(pose.look().as_vec3() * WeaponDef::THROW_SPEED)
+            // Its owner needs time to walk there.
+            .keep_separate(true)
+            .thrower(thrower)
             .build()
     }
 

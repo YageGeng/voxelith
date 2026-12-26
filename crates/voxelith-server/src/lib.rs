@@ -2,6 +2,8 @@
 // Blanks share the terrain writes and the hand checks of other edits.
 mod blanks;
 mod clock;
+// Stabs share the damage of thrown weapons.
+mod combat;
 mod config;
 // First times count for the goals of a player and for the playlog.
 mod deeds;
@@ -31,6 +33,7 @@ mod rules;
 // Expose the catalog and save types only through the crate root.
 mod save;
 mod session;
+mod signs;
 mod sleep;
 // Food ages alike in every place that can hold it.
 mod spoilage;
@@ -136,11 +139,16 @@ impl Plugin for ServerPlugin {
                         PlayerInventory::receive,
                         HeldUse::eat,
                         HeldUse::ignite,
+                        HeldUse::throw,
                         Edits::receive,
                         interact::Interactions::receive,
+                        combat::Combat::receive,
+                        // The dead leave their things before a screen can close.
+                        PlayerVitals::settle,
                         // The clicks have decided who lies in bed.
                         sleep::Asleep::disturb,
                         Edits::craft,
+                        Edits::write_sign,
                         Mining::receive,
                         Mining::tick,
                         // Overflow has to become saved drops in this tick, before any shutdown.
@@ -154,6 +162,9 @@ impl Plugin for ServerPlugin {
                         Step::Items.run(),
                         // The whole tick has run, so nobody who has just got up sleeps on.
                         Step::skip_night,
+                        // A thrown weapon kills after the drops of the tick. What its
+                        // victim had must be in the world before anything is saved.
+                        Step::Drops.run(),
                         WorldClock::publish,
                         PlayerVitals::note,
                         // Consume stale actions while still dead, then snap and publish once.

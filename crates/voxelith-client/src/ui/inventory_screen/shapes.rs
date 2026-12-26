@@ -1,16 +1,9 @@
 //! Offer the shapes that a blank on the ground can still take.
 use bevy::prelude::*;
-use voxelith_core::{BlockId, BlockPos, Work};
+use voxelith_core::{BlockId, Work};
 
-use super::{InventoryScreen, InventoryView, Slot};
-use crate::{
-    ClientContent, Motion, blanks::Blanks, i18n::LocalizedText,
-    interaction::Pointer,
-};
-
-/// Ask for the shapes of a blank, which can still be on its way to the ground.
-#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ChooseShape(pub(crate) BlockPos);
+use super::{InventoryScreen, Slot};
+use crate::{ClientContent, blanks::Blanks, i18n::LocalizedText};
 
 /// The row that lists the shapes of the open blank.
 #[derive(Component)]
@@ -21,47 +14,6 @@ pub(super) struct ShapeRow;
 pub(super) struct ShapeTitle;
 
 impl InventoryScreen {
-    /// Seconds to wait for a new blank, longer than any answer of a playable server.
-    pub(crate) const PATIENCE: f32 = 1.;
-
-    /// Open the shapes of a blank on request, and close them once there is no choice left.
-    pub(super) fn track_blank(
-        mut view: InventoryView<'_, '_>,
-        mut requests: MessageReader<'_, '_, ChooseShape>,
-        (blanks, content, motion, time): (
-            Res<'_, Blanks>,
-            Res<'_, ClientContent>,
-            Res<'_, Motion>,
-            Res<'_, Time>,
-        ),
-        mut pointer: Pointer<'_, '_>,
-        mut wanted: Local<'_, Option<(BlockPos, f32)>>,
-    ) {
-        if let Some(&ChooseShape(pos)) = requests.read().last() {
-            *wanted = Some((pos, Self::PATIENCE));
-        }
-        // Somebody may have shaped, mined or finished it, and the player may have been moved.
-        let has_choice = |pos| {
-            motion.pose.can_reach(pos)
-                && blanks.get(pos).is_some_and(|live| live.is_open(&content.0))
-        };
-        let next = match (*view.screen, wanted.take()) {
-            (Self::Shapes(pos), _) if !has_choice(pos) => Self::JustClosed,
-            (Self::Closed, Some((pos, _))) if has_choice(pos) => {
-                Self::Shapes(pos)
-            },
-            // It has not arrived yet, or the server refused it.
-            (Self::Closed, Some((pos, patience)))
-                if patience > 0. && blanks.get(pos).is_none() =>
-            {
-                *wanted = Some((pos, patience - time.delta_secs()));
-                return;
-            },
-            _ => return,
-        };
-        view.show(next, &mut pointer);
-    }
-
     /// List the shapes of the open blank, which depend on its kind.
     pub(super) fn show_shapes(
         mut commands: Commands<'_, '_>,
@@ -100,10 +52,10 @@ impl InventoryScreen {
 #[cfg(test)]
 mod tests {
     use super::{
-        super::{Section, Tooltip},
+        super::{OpenScreen, Panel, Section, Tooltip},
         *,
     };
-    use crate::{blanks::LiveBlank, tests::Harness, ui::Displayed};
+    use crate::{Motion, blanks::LiveBlank, tests::Harness, ui::Displayed};
     use bevy::{
         input::ButtonState,
         time::TimeUpdateStrategy,
@@ -111,7 +63,7 @@ mod tests {
         window::{CursorGrabMode, CursorOptions},
     };
     use std::time::Duration;
-    use voxelith_core::{ChunkStorage, GameMode, ItemId};
+    use voxelith_core::{BlockPos, ChunkStorage, GameMode, ItemId};
     use voxelith_protocol::{
         BlankChanged, BlockChanged, Craft, CraftAction, TerrainEvent,
     };
@@ -126,12 +78,17 @@ mod tests {
                 .0
                 .world_mut()
                 .insert_resource(crate::i18n::Lang::bundled());
-            session.focus();
-            let chunk = Self::BLANK.chunk();
-            session.send_layer(chunk, ChunkStorage::Uniform(BlockId::AIR));
-            session.put(Self::BLANK, "base:stone-blank");
-            assert_eq!(session.screen(), InventoryScreen::Closed);
+            session.lay_a_blank();
             session
+        }
+
+        /// Focus the player and stream a whole blank within reach.
+        fn lay_a_blank(&mut self) {
+            self.focus();
+            let chunk = Self::BLANK.chunk();
+            self.send_layer(chunk, ChunkStorage::Uniform(BlockId::AIR));
+            self.put(Self::BLANK, "base:stone-blank");
+            assert_eq!(self.screen(), InventoryScreen::Closed);
         }
 
         /// Change one block of the streamed layer.
@@ -166,7 +123,7 @@ mod tests {
 
         /// Ask for the shapes of a blank, as either mouse button does.
         fn ask(&mut self, pos: BlockPos) {
-            self.0.world_mut().write_message(ChooseShape(pos));
+            self.0.world_mut().write_message(OpenScreen(pos));
             self.0.update();
         }
 
@@ -219,9 +176,12 @@ mod tests {
             ["选择要打的形状", "Choose a shape"],
             &[
                 "base:stone-axe-head",
+                "base:stone-hammer-head",
+                "base:stone-hoe-head",
                 "base:stone-knife-blade",
                 "base:stone-pickaxe-head",
                 "base:stone-shovel-head",
+                "base:stone-spear-head",
             ][..],
         );
         for (block, titles, shapes) in [clay, stone, clay] {
@@ -258,7 +218,7 @@ mod tests {
         let mut session = Harness::beside_a_blank();
         session.ask(Harness::BLANK);
         session.0.update();
-        assert_eq!(session.shapes().len(), 4);
+        assert_eq!(session.shapes().len(), 7);
         session.put(Harness::BLANK, "base:clay-lump");
         for _ in 0..2 {
             session.0.update();
@@ -282,9 +242,12 @@ mod tests {
         let content = &session.0.world().resource::<ClientContent>().0;
         let expected = [
             "base:stone-axe-head",
+            "base:stone-hammer-head",
+            "base:stone-hoe-head",
             "base:stone-knife-blade",
             "base:stone-pickaxe-head",
             "base:stone-shovel-head",
+            "base:stone-spear-head",
         ]
         .map(|code| content.items.id(code).unwrap());
         assert_eq!(session.shapes(), expected);
@@ -299,7 +262,7 @@ mod tests {
         // Hovering a shape names it, like any other slot.
         let mut slots = world.query::<(&Slot, &mut RelativeCursorPosition)>();
         for (slot, mut position) in slots.iter_mut(world) {
-            position.cursor_over = *slot == Slot::Shape(expected[1]);
+            position.cursor_over = *slot == Slot::Shape(expected[3]);
         }
         let mut window = world.query::<&mut Window>().single_mut(world);
         window
@@ -321,6 +284,55 @@ mod tests {
         for (section, node) in world.query::<(&Section, &Node)>().iter(world) {
             let shown = matches!(section, Section::Craft | Section::Storage);
             assert_eq!(node.display == Display::Flex, shown);
+        }
+    }
+
+    /// All seven shapes and the title lie inside the panel, and the panel inside the window.
+    #[test]
+    fn seven_shapes_fit_the_panel() {
+        let mut session = Harness::with_ui(Harness::stores());
+        session.lay_a_blank();
+        session.ask(Harness::BLANK);
+        session.0.update();
+        assert_eq!(session.shapes().len(), 7);
+        for language in ["zh_cn", "en_us"] {
+            let mut settings =
+                session.0.world_mut().resource_mut::<crate::Settings>();
+            settings.language = language.into();
+            for (width, height) in [(1280, 720), (1920, 1080)] {
+                session.resize(width, height);
+                session.0.update();
+                let window = Vec2::new(width as f32, height as f32);
+                let window = Rect::from_corners(Vec2::ZERO, window);
+                let panel = session.area::<Panel>();
+                let row = session.area::<ShapeRow>();
+                let title = session.area::<ShapeTitle>();
+                let context = format!("{language} {width}x{height}");
+                for (outer, inner) in
+                    [(window, panel), (panel, row), (panel, title)]
+                {
+                    let context = format!("{context} {outer:?} {inner:?}");
+                    assert!(inner.size().min_element() > 0., "{context}");
+                    assert_eq!(outer.intersect(inner), inner, "{context}");
+                }
+                assert!(title.max.y <= row.min.y, "{context}");
+                // Nothing in the row sticks out of it or wraps.
+                let world = session.0.world_mut();
+                let mut slots =
+                    world.query::<(&Slot, &ComputedNode, &UiGlobalTransform)>();
+                let mut last = row.min.x;
+                for (_, node, at) in slots
+                    .iter(world)
+                    .filter(|(slot, ..)| matches!(slot, Slot::Shape(_)))
+                {
+                    let slot =
+                        Rect::from_center_size(at.translation, node.size());
+                    assert!(slot.min.x >= last - 0.1, "{context}");
+                    assert!(row.contains(slot.center()), "{context}");
+                    assert!(slot.max.x <= row.max.x + 0.1, "{context}");
+                    last = slot.max.x;
+                }
+            }
         }
     }
 

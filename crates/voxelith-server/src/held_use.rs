@@ -1,21 +1,21 @@
-//! Server-timed holds bind each bite or ignition to the original hand and target.
+//! Server-timed holds bind each bite, ignition or throw to the original hand and target.
 use std::time::Duration;
 
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    Content, GameMode, HeldSlot, Inventory, ToolKind, UseAction,
+    BlockPos, Content, GameMode, HeldSlot, Inventory, ToolKind, UseAction,
 };
-use voxelith_protocol::{Hold, HoldUse};
+use voxelith_protocol::{Hold, HoldUse, PlayerPose};
 
 use crate::{
-    Edits, PlayerInventory, PlayerVitals,
+    DropSpawn, Edits, PlayerInventory, PlayerVitals,
     playlog::{News, Note},
     session::Session,
     world::Registry,
 };
 
-/// Both actions bind the same hand and timer, even while the other hand changes.
+/// All actions bind the same hand and timer, even while the other hand changes.
 #[derive(Component)]
 pub(crate) struct HeldUse {
     slot: HeldSlot,
@@ -32,7 +32,7 @@ impl PlayerInventory {
         content: &Content,
     ) -> Option<HeldUse> {
         let Hold { slot, target } = hold;
-        // Selection travels separately and applies later this tick. Both actions
+        // Selection travels separately and applies later this tick. All actions
         // must pass still_held against that selection before gaining any time.
         if state.vitals.dead.is_some() {
             return None;
@@ -43,6 +43,9 @@ impl PlayerInventory {
         let action = match target {
             None if def.food.is_some() && state.vitals.can_eat(self.mode) => {
                 UseAction::Eat(stack.item)
+            },
+            None if stack.usable_weapon(&content.items).is_some() => {
+                UseAction::Throw(*stack)
             },
             Some(pos)
                 if stack.usable_tool(&content.items)
@@ -137,6 +140,42 @@ impl HeldUse {
                 edits.light(id, pos);
                 // As with mining, creative tools never pay for a successful use.
                 player.wear(action.slot, edits.content());
+            }
+            commands.entity(id).remove::<Self>();
+        }
+    }
+
+    /// Let go of a weapon along the present sight once its owner has aimed long enough.
+    pub(crate) fn throw(
+        mut commands: Commands<'_, '_>,
+        time: Res<'_, Time<Fixed>>,
+        mut edits: Edits<'_, '_>,
+        mut players: Query<
+            '_,
+            '_,
+            (Entity, &PlayerPose, &mut Self, &mut PlayerInventory),
+        >,
+    ) {
+        for (id, pose, mut action, mut player) in &mut players {
+            if !matches!(action.action, UseAction::Throw(_)) {
+                continue;
+            }
+            if action.still_held(&player.inventory) && !edits.is_dead(id) {
+                action.elapsed += time.delta();
+                if action.elapsed < action.action.duration() {
+                    continue;
+                }
+                let eye = BlockPos(pose.eye().floor().as_ivec3());
+                if edits.terrain.cell(eye).is_none() {
+                    let reason = "chunk not loaded";
+                    edits.refuse(id, "throw", Some(eye), reason);
+                } else if let Some(stack) =
+                    player.launch(action.slot, edits.content())
+                {
+                    tracing::debug!("{id} threw {stack:?} from {eye:?}");
+                    let drop = DropSpawn::launched(pose, stack, id);
+                    edits.terrain.drops.writer.write(drop);
+                }
             }
             commands.entity(id).remove::<Self>();
         }

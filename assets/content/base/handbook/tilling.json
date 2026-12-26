@@ -1,0 +1,8 @@
+{
+  "code": "tilling",
+  "order": 35,
+  "icon": "stone-hoe",
+  "about": [
+    "stone-hoe", "stone-hammer", "stone-spear", "farmland-low", "farmland-medium", "farmland-high"
+  ]
+}

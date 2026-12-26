@@ -126,7 +126,7 @@ fn paused_clock_does_not_advance() {
     let last_change =
         session.0.world().resource_ref::<SkyState>().last_changed();
     let weather = session.weather();
-    assert_eq!(weather, "第1年 05-01 06:00  —  —  —");
+    assert_eq!(weather, "第1年 08-01 06:00  —  —  —");
     assert!(
         (session.advance(360)
             - CalendarConfig::default().new_world().total_hours)

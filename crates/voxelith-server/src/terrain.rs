@@ -3,16 +3,17 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
     Blank, BlockDef, BlockId, BlockPos, CellState, ChunkPos, Content, Face,
-    Facing, ItemStack, LocalIndex, ToolKind,
+    Facing, ItemStack, LocalIndex, SignText, ToolKind,
 };
 use voxelith_protocol::{
-    BlankChanged, BlockChanged, PlantTended, TerrainEvent,
+    BlankChanged, BlockChanged, PlantTended, SignChanged, TerrainEvent,
 };
 
 use crate::{
     ChunkMap, DropSpawn, Interest,
     environment::Environment,
     fire::Fires,
+    save::SaveQueue,
     world::{Half, Registry},
 };
 
@@ -28,6 +29,8 @@ pub(crate) struct TerrainWriter<'w, 's> {
     pub(crate) drops: BlockDrops<'w, 's>,
     pub(crate) lost: ResMut<'w, LostContainers>,
     pub(crate) filled: MessageWriter<'w, CellFilled>,
+    // Half a door can fall while only the saves know about the other half.
+    queue: ResMut<'w, SaveQueue>,
 }
 
 /// This cell got a solid form that it did not have before, which can enclose dropped items.
@@ -211,6 +214,23 @@ impl TerrainWriter<'_, '_> {
         );
     }
 
+    /// Publish what a sign says, whose block stays the same.
+    pub(crate) fn set_sign(&mut self, pos: BlockPos, text: SignText) {
+        let chunk = self.chunks.0.get_mut(&pos.chunk()).expect("resident sign");
+        if text == SignText::default() {
+            chunk.signs.remove(&pos.local());
+        } else {
+            chunk.signs.insert(pos.local(), text.clone());
+        }
+        chunk.dirty = true;
+        Interest::broadcast(
+            &self.clients,
+            &mut self.events,
+            pos.chunk(),
+            TerrainEvent::Sign(SignChanged { pos, text }),
+        );
+    }
+
     /// Keep the hour of a harvest or a planting. Clients tell only the time left for a cutting.
     pub(crate) fn tend(&mut self, pos: BlockPos, hour: u32) {
         let chunk =
@@ -254,13 +274,14 @@ impl TerrainWriter<'_, '_> {
         self.chunks.half(pos, block, &self.registry.0.blocks)
     }
 
-    /// Clear every half on the rim of a new layer whose other half did not come along.
+    /// Clear every half on the rim of a new layer whose other half did not come along, and
+    /// let those pairs fall that had to wait for each other.
     ///
     /// A neighbor may have been out of sight, or on a damaged disk, when one of them fell.
-    /// Nothing drops. The other half may have dropped the item already, and one lost door
-    /// does less harm than two doors for one.
+    /// Nothing drops for a lone half, because the one that fell first has paid for both. See
+    /// [`Self::detach`].
     pub(crate) fn clear_lone_halves(&mut self, pos: ChunkPos) {
-        let mut lone = Vec::new();
+        let mut fallen = Vec::new();
         for side in Face::ALL {
             let next = ChunkPos(pos.0 + side.normal());
             let sides = [(pos, side), (next, side.opposite())];
@@ -278,19 +299,33 @@ impl TerrainWriter<'_, '_> {
                 {
                     continue;
                 }
-                lone.extend(LocalIndex::rim(side).filter_map(|index| {
+                fallen.extend(LocalIndex::rim(side).filter_map(|index| {
                     let at = layer.block(index);
                     let cell = chunk.cell(index);
-                    (reaches(&cell.occupant())
-                        && self.half(at, cell.occupant())
-                            == Some(Half::Missing))
-                    .then_some((at, cell))
+                    let block = cell.occupant();
+                    if !reaches(&block) {
+                        return None;
+                    }
+                    let lone = self.half(at, block)? == Half::Missing;
+                    (lone || self.is_attached(at, block) == Some(false))
+                        .then_some((at, cell, lone))
                 }));
             }
         }
-        for (at, cell) in lone {
-            tracing::warn!("removed {cell:?} at {at:?} without its other half");
-            self.write(at, cell.vacated());
+        for (at, cell, lone) in fallen {
+            // One half has taken the other one along.
+            if self.cell(at) != Some(cell) {
+                continue;
+            }
+            if lone {
+                tracing::warn!(
+                    "removed {cell:?} at {at:?} without its other half"
+                );
+                self.write(at, cell.vacated());
+            } else {
+                tracing::debug!("{cell:?} at {at:?} lost its support unseen");
+                self.detach(at, cell);
+            }
         }
     }
 
@@ -408,14 +443,41 @@ impl TerrainWriter<'_, '_> {
 
     /// Release what has lost its support: a whole cell, or only the inner block of snow
     /// and water.
+    ///
+    /// While the other half of a pair is out of memory, the first half to fall pays for
+    /// both. The second one goes without a drop, by [`Self::clear_lone_halves`] or here.
+    /// If nobody can tell which one this is, it stays until a later change asks again.
     fn detach(&mut self, pos: BlockPos, cell: CellState) {
-        let left = if self.registry.0.blocks.standing(cell) == cell.block {
+        let standing = self.registry.0.blocks.standing(cell);
+        let left = if standing == cell.block {
             BlockId::AIR
         } else {
             cell.block
         };
+        let unseen = match self.half(pos, standing) {
+            Some(Half::Unloaded(at, half)) => {
+                let Some(found) = self.queue.glimpse(at) else {
+                    tracing::error!(
+                        "left half a block without support at {pos:?}: nobody can read whether the other half has paid"
+                    );
+                    return;
+                };
+                Some((half, found.occupant() == half))
+            },
+            _ => None,
+        };
         // Passive removal pays the block's own table even if the miner is creative.
-        self.spill(pos, left.into(), pos, None, false);
+        if unseen.is_none_or(|(_, stands)| stands) {
+            self.spill(pos, left.into(), pos, None, false);
+        }
+        if let Some((half, stands)) = unseen {
+            tracing::debug!(
+                "half a block fell at {pos:?} and pays for both: {stands}"
+            );
+            if stands {
+                self.drops.roll(pos, half, &self.registry.0, None, false);
+            }
+        }
         if let Some(chunk) = self.chunks.0.get_mut(&pos.chunk()) {
             chunk.tended.remove(&pos.local());
         }

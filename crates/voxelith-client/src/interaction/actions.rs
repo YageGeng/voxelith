@@ -2,7 +2,7 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use voxelith_core::{InventoryAction, UseAction, Work};
 use voxelith_protocol::{
-    Craft, CraftAction, HoldUse, Interact, InventoryRequest, PlaceBlock,
+    Craft, CraftAction, HoldUse, Interact, InventoryRequest, PlaceBlock, Stab,
 };
 
 use super::{MiningProgress, UseProgress};
@@ -22,6 +22,7 @@ pub(crate) struct HandActions<'w, 's> {
     holds: MessageReader<'w, 's, HoldUse>,
     inventory: MessageReader<'w, 's, InventoryRequest>,
     crafts: MessageReader<'w, 's, Craft>,
+    stabs: MessageReader<'w, 's, Stab>,
     content: Res<'w, ClientContent>,
 }
 
@@ -72,6 +73,9 @@ impl HandActions<'_, '_> {
             {
                 swing.start(Side::Right);
             }
+        }
+        if self.stabs.read().count() > 0 {
+            swing.start(Side::Right);
         }
         // Only a throw from the hovered off-hand cell overrides the normal Q hand.
         for request in self.inventory.read() {
@@ -246,6 +250,21 @@ mod tests {
             actions.sample(&mut swing, 0.15);
             let hands = actions.sample(&mut swing, 0.15);
             assert_eq!(hands.map(|h| h.swing), expected, "{action:?}");
+        }
+    }
+
+    /// A stab moves the arm of the weapon just once.
+    #[test]
+    fn stabs_swing_the_right_hand() {
+        let mut session = Harness::click_scene();
+        let world = session.0.world_mut();
+        let mut state = SystemState::<HandActions<'_, '_>>::new(world);
+        let mut swing = Swing::default();
+        world.write_message(Stab);
+        for expected in [[0., 0.], [0.5, 0.], [0., 0.]] {
+            let mut actions = state.get_mut(world).unwrap();
+            let hands = actions.sample(&mut swing, 0.15);
+            assert_eq!(hands.map(|hand| hand.swing), expected);
         }
     }
 

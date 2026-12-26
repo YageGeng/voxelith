@@ -323,7 +323,7 @@ fn eating_clamps_to_max() {
 /// Food thrown away in the tick that ends an hour ages like the rest of its stack.
 #[test]
 fn food_thrown_at_the_full_hour_ages_once() {
-    let mut h = Harness::evening(1, 883.);
+    let mut h = Harness::evening(1, Harness::START + 13.);
     let mut berries = h.stack("base:blueberry", 2);
     // One more hour turns them to rot.
     berries.spoil = Some(120 * 60 - 1);

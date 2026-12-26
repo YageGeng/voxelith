@@ -49,6 +49,9 @@ impl Scribe<'_> {
             ToolKind::Shovel => "handbook.shovel",
             ToolKind::Knife => "handbook.knife",
             ToolKind::Firestarter => "handbook.firestarter",
+            ToolKind::Hoe => "handbook.hoe",
+            ToolKind::Hammer => "handbook.hammer",
+            ToolKind::Spear => "handbook.spear",
         })
     }
 
@@ -208,6 +211,7 @@ impl Scribe<'_> {
             Step::BurnOut { hours: time } => {
                 self.format("handbook.burn_out", &hours(*time))
             },
+            Step::Change => self.format("handbook.change", &[blocks()]),
             Step::Rot => self.text("handbook.rot").to_owned(),
         };
         Caption { action, details }
@@ -291,14 +295,22 @@ impl Scribe<'_> {
     }
 
     /// Say what an item without any use in the rules is still good for.
-    pub(super) fn idle(&self, id: ItemId) -> &str {
+    pub(super) fn idle(&self, id: ItemId) -> String {
         let def = self.content.items.def(id);
+        if let Some(weapon) = def.and_then(|def| def.weapon) {
+            let args = [
+                ("stab", weapon.stab.to_string()),
+                ("throw", weapon.thrown.to_string()),
+            ];
+            return self.format("handbook.weapon", &args);
+        }
         let places = def.is_some_and(|def| def.placed().is_some());
-        self.text(if places {
+        let key = if places {
             "handbook.places"
         } else {
             "handbook.useless"
-        })
+        };
+        self.text(key).to_owned()
     }
 
     /// Collect the names of all blocks and ingredients of a way, for the search.

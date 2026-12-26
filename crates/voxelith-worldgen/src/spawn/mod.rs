@@ -59,22 +59,51 @@ impl Generator {
         })
     }
 
-    /// Take the nearest place with everything for the first day and a camp not far away,
-    /// or else with the most. The first day counts more than the camp.
+    /// Begin in the north of the temperate zone, whatever other places have to offer, and
+    /// elsewhere only in a world without any land there.
     fn choose_spawn(&self, survey: &mut Survey<'_>) -> Option<Spawn> {
-        let border = self.rules().border.0;
-        let rings = border.min(Self::SPAWN_RADIUS) / Self::SPAWN_STEP;
+        let reach = self.rules().border.0.min(Self::SPAWN_RADIUS);
+        let grid: Vec<Vec<_>> = (0..=reach / Self::SPAWN_STEP)
+            .map(|ring| Self::spawn_sites(ring).collect())
+            .collect();
+        if let Some(spawn) = self.search_spawn(survey, &grid, true) {
+            return Some(spawn);
+        }
+        // In a small world, a strip of temperate land fits between the candidates.
+        let rest = [survey.temperate_places(reach)];
+        tracing::debug!(
+            "no candidate is temperate, looking at {} more places",
+            rest[0].len()
+        );
+        self.search_spawn(survey, &rest, true).or_else(|| {
+            tracing::warn!(
+                "found no temperate land to begin on, looking at other climates"
+            );
+            self.search_spawn(survey, &grid, false)
+        })
+    }
+
+    /// Take the nearest place with everything for the first day and a camp not far away,
+    /// or else with the most. The first day counts more than the camp. The candidates come
+    /// in rings, the nearest first.
+    fn search_spawn(
+        &self,
+        survey: &mut Survey<'_>,
+        rings: &[Vec<IVec2>],
+        temperate: bool,
+    ) -> Option<Spawn> {
         let mut known = HashMap::new();
         let goals = (0..=survey.limit.met()).rev().flat_map(|goal| {
             (0..=survey.camp_goal).rev().map(move |camp| (goal, camp))
         });
         for (goal, camp_goal) in goals.collect::<Vec<_>>() {
-            for ring in 0..=rings {
-                let sites: Vec<_> = Self::spawn_sites(ring).collect();
-                survey.scout(&sites);
-                for p in sites {
+            for sites in rings {
+                survey.scout(sites);
+                for &p in sites {
                     // The bare terrain rules out nearly every place at a small price.
-                    if survey.promise(p) < goal {
+                    if temperate && !survey.is_temperate(p)
+                        || survey.promise(p) < goal
+                    {
                         continue;
                     }
                     let y = self.surface_height(p.x, p.y);
@@ -139,6 +168,7 @@ mod tests {
     use crate::tests::{Bundled, Grove};
     use glam::Vec3Swizzles;
     use std::collections::HashSet;
+    use voxelith_climate::StartSeason;
     use voxelith_core::{Aabb, BlockId, BlockPos, WorldBorder};
 
     /// Loose items share air's clearance while forage, solid blocks and liquids do not.
@@ -317,35 +347,44 @@ mod tests {
     /// Only bushes that bear fruit in the first month feed somebody on the first day.
     #[test]
     fn berries_need_their_season_and_ground() {
-        let mut config = Bundled::load().config;
-        let has_berries = |config: &crate::WorldGenConfig| {
-            let border = WorldBorder::DEFAULT_RADIUS;
-            let world = Generator::new(0, border, config.clone());
-            world.rules().has_berries()
-        };
-        assert!(has_berries(&config));
-        let forage = config.layers.forage.as_mut().unwrap();
-        let ripe: Vec<_> =
-            forage.first_berries(0).map(|berry| berry.green).collect();
-        let all = forage.berries.clone();
-        // In May it is November south of the equator.
-        let south = voxelith_climate::Latitude::at(60_000);
-        assert!(!south.northern);
-        assert!(
-            forage
-                .first_berries(60_000)
-                .all(|berry| berry.months.contains(&11))
-        );
-        forage.berries = all
-            .iter()
-            .filter(|berry| !ripe.contains(&berry.green))
-            .cloned()
-            .collect();
-        assert!(!forage.berries.is_empty() && !has_berries(&config));
-        let forage = config.layers.forage.as_mut().unwrap();
-        forage.berries = all;
-        forage.ground = Box::default();
-        assert!(!has_berries(&config));
+        let Bundled { registry, config } = Bundled::load();
+        let bush = |name: &str| registry.id(&format!("base:berry-bush-{name}"));
+        for (start, ripe, green) in [
+            (StartSeason::LateSummer, "blueberry", "strawberry"),
+            (StartSeason::LateSummer, "lingonberry", "strawberry"),
+            (StartSeason::Spring, "strawberry", "blueberry"),
+        ] {
+            let mut config = config.clone();
+            let world = |config: &crate::WorldGenConfig| {
+                let border = WorldBorder::DEFAULT_RADIUS;
+                Generator::new(0, border, config.clone()).starting_in(start)
+            };
+            let first = world(&config);
+            let berries = |z| -> Vec<_> {
+                let berries = first.rules().first_berries(z);
+                berries.map(|berry| Some(berry.green)).collect()
+            };
+            let north = berries(0);
+            assert!(north.contains(&bush(ripe)), "{start:?}");
+            assert!(!north.contains(&bush(green)), "{start:?}");
+            // It is winter or late autumn south of the equator.
+            assert!(!voxelith_climate::Latitude::at(60_000).northern);
+            assert_eq!(berries(60_000), []);
+            assert!(first.rules().has_berries());
+            let forage = config.layers.forage.as_mut().unwrap();
+            let all = forage.berries.clone();
+            forage.berries = all
+                .iter()
+                .filter(|berry| !north.contains(&Some(berry.green)))
+                .cloned()
+                .collect();
+            assert!(!forage.berries.is_empty());
+            assert!(!world(&config).rules().has_berries());
+            let forage = config.layers.forage.as_mut().unwrap();
+            forage.berries = all;
+            forage.ground = Box::default();
+            assert!(!world(&config).rules().has_berries());
+        }
     }
 
     /// Measure how many worlds begin elsewhere because of the camp, and what that costs.

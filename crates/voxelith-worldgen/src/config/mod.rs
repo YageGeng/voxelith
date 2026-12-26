@@ -14,9 +14,7 @@ use std::path::{Path, PathBuf};
 pub(crate) use aquatic::{Aquatic, Depth};
 pub(crate) use beds::{Bed, BedPatch, Reef, Rocks, SeaBed};
 pub(crate) use landforms::{ClimateRange, Landform};
-pub(crate) use layers::{
-    BlockLayers, Deposit, Forage, LayerBlock, LayerGate, Shells,
-};
+pub(crate) use layers::{BlockLayers, Deposit, LayerBlock, LayerGate, Shells};
 use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, Error},

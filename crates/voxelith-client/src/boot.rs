@@ -14,6 +14,7 @@ use voxelith_protocol::{
     Hello, LocalClient, LocalClientPlugin, LocalEndpoint, PROTOCOL_VERSION,
     ProtocolPlugin, Rejected, Welcome,
 };
+use voxelith_server::WorldRules;
 
 use crate::{
     AppState, Cli, ClientContent, ClientInventory, ClientState, Failure,
@@ -185,7 +186,9 @@ impl Plugin for BootPlugin {
         if let Some(dir) = self.0.world.clone() {
             // Existing directories are open-only, even if their header disappears before startup.
             let creation = matches!(dir.try_exists(), Ok(false)).then(|| {
-                voxelith_server::WorldRules::for_directory(&dir, self.0.seed)
+                let mut rules = WorldRules::for_directory(&dir, self.0.seed);
+                rules.start_season = self.0.season;
+                rules
             });
             app.insert_resource(SessionRequest { dir, creation });
         }
@@ -367,6 +370,7 @@ impl Handshake {
 mod tests {
     use super::*;
     use crate::{DataDir, tests::Harness};
+    use voxelith_climate::StartSeason;
 
     /// Reject missing, wrongly sized and invalid-alpha skins before opening a save.
     #[test]
@@ -483,6 +487,31 @@ mod tests {
         settings.save(&path).unwrap();
         let normal = Cli::parse_from(["voxelith"]);
         assert_eq!(normal.hello(&Settings::load(&path)).view_radius, 6);
+    }
+
+    /// A world from the command line begins in the season that the player asks for.
+    #[test]
+    fn cli_season_reaches_a_new_world() {
+        use clap::Parser;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("new");
+        for (args, expected) in [
+            (vec![], StartSeason::LateSummer),
+            (vec!["--season", "late-summer"], StartSeason::LateSummer),
+            (vec!["--season", "spring"], StartSeason::Spring),
+        ] {
+            let world = ["voxelith", "--world", dir.to_str().unwrap()];
+            let mut cli = Cli::parse_from(world.into_iter().chain(args));
+            // Without a pack the session never starts, and the request stays.
+            cli.content = root.path().join("missing");
+            let mut app = Harness::stores();
+            app.add_plugins(BootPlugin(cli));
+            let request = app.world().resource::<SessionRequest>();
+            let rules = request.creation.as_ref().unwrap();
+            assert_eq!(rules.start_season, expected);
+        }
+        let wrong = ["voxelith", "--season", "winter"];
+        assert!(Cli::try_parse_from(wrong).is_err());
     }
 
     /// Show the missing codes and prevent any mesh work with mismatched IDs.

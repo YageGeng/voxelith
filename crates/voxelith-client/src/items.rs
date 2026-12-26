@@ -2,12 +2,13 @@
 use std::{collections::HashMap, f32::consts::TAU, mem};
 
 use crate::session::SessionResources;
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockPos, BlockShape, Content, ItemGrip, ItemId, RenderLayer,
+    BlockPos, BlockShape, Content, ItemGrip, ItemId, RenderLayer, WeaponDef,
 };
 use voxelith_mesh::{ChunkMeshData, ChunkMeshes, ColumnTints};
-use voxelith_protocol::{DroppedItem, ItemPosition};
+use voxelith_protocol::{DroppedItem, ItemHeading, ItemPosition};
+use voxelith_server::ServerPlugin;
 
 use crate::{
     ClientLight, ClientSet, ClientState,
@@ -64,6 +65,44 @@ type ItemSource = AnyOf<(&'static DroppedItem, &'static RestingItem)>;
 /// An item that lies still in the world, such as the food on a rack, for nobody to pick up.
 #[derive(Component, PartialEq)]
 pub(crate) struct RestingItem(pub ItemId);
+
+// Everything that decides where an item in the world appears.
+type ShownItem = (
+    Entity,
+    &'static ItemPosition,
+    Has<RestingItem>,
+    Option<&'static ItemHeading>,
+    Option<&'static mut Trail>,
+    &'static mut Transform,
+);
+
+/// Where a thrown weapon appears, which follows the server without its steps of a tick.
+#[derive(Component)]
+struct Trail(DVec3);
+
+impl Trail {
+    // A weapon has the size of a block, like in the hand of whoever threw it.
+    const SCALE: f32 = 4.;
+    // Its tip goes this far into the surface that its small collision box touches.
+    const DEPTH: f32 = 0.1;
+
+    /// Catch up with the server within a tick, but never faster than needed.
+    fn follow(&mut self, pos: DVec3, dt: f32) {
+        let tick = ServerPlugin::TICK.as_secs_f64();
+        let speed =
+            f64::from(WeaponDef::THROW_SPEED).max(self.0.distance(pos) / tick);
+        self.0 = self.0.move_towards(pos, speed * f64::from(dt));
+    }
+
+    /// Lay the shaft along its flight, with the tip just inside whatever stopped it.
+    fn place(&self, heading: Vec3, origin: &RenderOrigin) -> Transform {
+        let back = 0.5 - ItemShape::HALF - Self::DEPTH;
+        let center = origin.relative(self.0) - heading * back;
+        Transform::from_translation(center)
+            .with_rotation(Quat::from_rotation_arc(Vec3::Y, heading))
+            .with_scale(Vec3::splat(Self::SCALE))
+    }
+}
 
 impl ItemVisuals {
     // Seconds per full pickup turn and per bob cycle; both divide Bevy's
@@ -135,23 +174,34 @@ impl ItemVisuals {
         }
     }
 
-    /// Let pickups spin and bob, while resting items only follow the render origin.
+    /// Let pickups spin and bob, while resting items only follow the render origin and
+    /// thrown weapons point where they fly.
     fn animate(
+        mut commands: Commands<'_, '_>,
         time: Res<'_, Time>,
         origin: Res<'_, RenderOrigin>,
-        mut items: Query<
-            '_,
-            '_,
-            (&ItemPosition, Has<RestingItem>, &mut Transform),
-            With<ItemMesh>,
-        >,
+        mut items: Query<'_, '_, ShownItem, With<ItemMesh>>,
     ) {
         let elapsed = time.elapsed_secs_wrapped();
         let spin = Quat::from_rotation_y(elapsed / Self::SPIN_PERIOD * TAU);
         // Keep the bottom of a resting cube above the terrain throughout the bob.
         let phase = elapsed / Self::BOB_PERIOD * TAU;
         let bob = Vec3::Y * (0.04 * (1. + phase.sin()));
-        for (position, resting, mut transform) in &mut items {
+        for (id, position, resting, heading, trail, mut transform) in &mut items
+        {
+            if let Some(heading) = heading {
+                let mut first = Trail(position.0);
+                let trail = if let Some(trail) = trail {
+                    let trail = trail.into_inner();
+                    trail.follow(position.0, time.delta_secs());
+                    trail
+                } else {
+                    commands.entity(id).insert(Trail(position.0));
+                    &mut first
+                };
+                transform.set_if_neq(trail.place(heading.0, &origin));
+                continue;
+            }
             let mut next =
                 Transform::from_translation(origin.relative(position.0));
             if !resting {
@@ -415,6 +465,40 @@ mod tests {
                 Some(Vec3::from(max) / 64.),
                 "{code}"
             );
+        }
+    }
+
+    /// A thrown spear glides along its flight in full size and stops with its tip in the wall.
+    #[test]
+    fn thrown_weapons_point_where_they_fly() {
+        use bevy::time::TimeUpdateStrategy;
+        let mut session = Harness::bundled(None);
+        let half = ServerPlugin::TICK / 2;
+        session
+            .0
+            .insert_resource(TimeUpdateStrategy::ManualDuration(half));
+        let (drop, _) = session.spawn_drop::<1>("base:stone-spear");
+        let start = DVec3::new(3.5, 5.125, 5.5);
+        let step = DVec3::X * 1.1;
+        let world = session.0.world_mut();
+        world.entity_mut(drop).insert(ItemHeading(Vec3::X));
+        session.0.update();
+        let world = session.0.world_mut();
+        world.entity_mut(drop).insert(ItemPosition(start + step));
+        let tips = [0, 1, 2].map(|_| {
+            session.0.update();
+            let shown = session.0.world().get::<Transform>(drop).unwrap();
+            let shaft = shown.transform_point(Vec3::Y * ItemShape::HALF)
+                - shown.transform_point(Vec3::NEG_Y * ItemShape::HALF);
+            // As long as a block, and without any spin or bob.
+            assert!(shaft.abs_diff_eq(Vec3::X, 1e-5), "{shaft}");
+            shown.transform_point(Vec3::Y * ItemShape::HALF)
+        });
+        // The box of the item touches the wall an eighth of a block before its centre.
+        let depth = ItemShape::HALF + Trail::DEPTH;
+        for (tip, done) in tips.into_iter().zip([0.5, 1., 1.]) {
+            let at = (start + step * done).as_vec3() + Vec3::X * depth;
+            assert!(tip.abs_diff_eq(at, 1e-3), "{tip} instead of {at}");
         }
     }
 

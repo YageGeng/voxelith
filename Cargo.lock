@@ -5156,6 +5156,7 @@ dependencies = [
 name = "voxelith-core"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "fastrand",
  "glam",
  "image",

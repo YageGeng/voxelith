@@ -107,6 +107,8 @@ pub(crate) struct BlockLayers {
     pub salt_water: BlockId,
     // The generator does not retain the registry. Classify both body cells at load.
     pub spawn_passable: Box<[bool]>,
+    /// How much each block feeds somebody who gathers it raw and in season.
+    pub foods: Box<[f32]>,
 }
 
 #[derive(Debug, Clone)]
@@ -370,6 +372,7 @@ impl ConfigFile<'_> {
             .collect();
         let layers = BlockLayers::builder()
             .spawn_passable(spawn_passable)
+            .foods(self.registry.iter().map(|(_, def)| def.food).collect())
             .forage(forage)
             .camp(camp)
             .scatter(scatter)

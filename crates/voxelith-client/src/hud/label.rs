@@ -27,6 +27,16 @@ impl Aim {
                 climate,
                 days,
             } => Self::cutting(block, climate, days, names)?,
+            Self::Column(block) | Self::Sign { block, .. } => {
+                let def = names.content.0.blocks.def(block)?;
+                let name = names.locale.block(def).to_owned();
+                let key = if matches!(self, Self::Sign { .. }) {
+                    "sign.use"
+                } else {
+                    "column.use"
+                };
+                vec![name, names.locale.text(key).to_owned()]
+            },
             _ => return None,
         };
         Some(parts.join(" · "))
@@ -227,6 +237,54 @@ mod tests {
             *visibility.single(app.world()).unwrap(),
             Visibility::Hidden
         );
+    }
+
+    /// Any part of a scaffold tells how to extend the column and how to get it back.
+    #[test]
+    fn column_label_text() {
+        let mut app = SelectionPanel::selection_app();
+        app.update();
+        let content = app.world().resource::<ClientContent>().0.clone();
+        let scaffold = content.blocks.id("base:scaffold").unwrap();
+        app.insert_resource(Aim::Column(scaffold));
+        let world = app.world_mut();
+        let mut label = world.query_filtered::<&Text, With<SelectionText>>();
+        for (language, expected) in [
+            ("zh_cn", "脚手架 · 右键加高，拆最底段整列收回"),
+            (
+                "en_us",
+                "Scaffold · Right click to build higher, break the lowest to \
+                 reclaim all",
+            ),
+        ] {
+            let world = app.world_mut();
+            world.resource_mut::<crate::Settings>().language = language.into();
+            app.update();
+            assert_eq!(label.single(app.world()).unwrap().0, expected);
+        }
+    }
+
+    /// A sign tells which button writes on it.
+    #[test]
+    fn sign_label_text() {
+        let mut app = SelectionPanel::selection_app();
+        app.update();
+        let content = app.world().resource::<ClientContent>().0.clone();
+        let block = content.blocks.id("base:sign-west").unwrap();
+        let pos = BlockPos(IVec3::ZERO);
+        app.insert_resource(Aim::Sign { pos, block });
+        for (language, expected) in [
+            ("zh_cn", "告示牌 · 右键写字"),
+            ("en_us", "Sign · Right click to write"),
+        ] {
+            let world = app.world_mut();
+            world.resource_mut::<crate::Settings>().language = language.into();
+            app.update();
+            let world = app.world_mut();
+            let mut label =
+                world.query_filtered::<&Text, With<SelectionText>>();
+            assert_eq!(label.single(world).unwrap().0, expected);
+        }
     }
 
     /// A blank asks for a shape, then counts down and names a missing hammerstone.

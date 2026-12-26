@@ -52,6 +52,18 @@ impl Ray {
         Some(self.origin + self.dir * distance)
     }
 
+    /// Measure how far away these bounds are, which is nothing from inside them.
+    ///
+    /// The direction needs unit length.
+    pub fn distance(&self, bounds: &Aabb) -> Option<f64> {
+        let inside = self.origin.cmpge(bounds.min).all()
+            && self.origin.cmplt(bounds.max).all();
+        if inside {
+            return Some(0.);
+        }
+        self.entry(bounds).map(|(distance, _)| distance)
+    }
+
     /// Hit the first surface along the ray. The callback returns the block
     /// owning its geometry, which can differ from the cell being visited.
     pub fn cast(

@@ -77,6 +77,14 @@ impl WorldBorder {
             && body.max.z <= b
     }
 
+    /// Shorten a motion so that the body ends at a wall. A body beyond one may only return.
+    pub fn confine(self, body: &Aabb, motion: DVec3) -> DVec3 {
+        let wall = DVec3::splat(f64::from(self.0));
+        let least = (-wall - body.min).min(DVec3::ZERO);
+        let most = (wall - body.max).max(DVec3::ZERO);
+        motion.clamp(least, most).with_y(motion.y)
+    }
+
     /// Return signed horizontal clearance, negative beyond the nearest wall.
     pub fn distance(self, position: DVec3) -> f64 {
         f64::from(self.0) - position.x.abs().max(position.z.abs())
@@ -333,6 +341,30 @@ mod tests {
             assert!(found.contains(&ChunkPos(pos)));
         }
         assert!(own.sampling(LocalIndex::new(1, 30, 2)).eq([own]));
+    }
+
+    /// Motions end at the walls on both sides, and never lead farther out.
+    #[test]
+    fn bodies_stop_at_the_border() {
+        let border = WorldBorder(32);
+        for (x, wanted, allowed) in [
+            (30., 1., 1.),
+            (30., 5., 1.5),
+            (-30., -5., -1.5),
+            (31.5, 1., 0.),
+            (40., 1., 0.),
+            (40., -1., -1.),
+        ] {
+            for axis in [DVec3::X, DVec3::Z] {
+                let center = axis * x;
+                let body = Aabb {
+                    min: center - 0.5,
+                    max: center + 0.5,
+                };
+                let motion = border.confine(&body, axis * wanted - DVec3::Y);
+                assert_eq!(motion, axis * allowed - DVec3::Y, "{x} {wanted}");
+            }
+        }
     }
 
     /// Block and chunk bounds must agree at both ends of the world.

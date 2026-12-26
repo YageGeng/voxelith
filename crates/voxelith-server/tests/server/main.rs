@@ -7,6 +7,8 @@ mod basket;
 mod eating;
 // Put doors and beds down, open them and break them up again.
 mod doors;
+// Leave one half of a door or a bed behind, and count the items.
+mod halves;
 // First times, for the goals of the handbook.
 mod deeds;
 // Exercise directory confinement and live controls against real saves.
@@ -20,6 +22,8 @@ mod pause;
 mod environment;
 // Exercise live fires, offline replay and support loss through the transport.
 mod fire;
+// Send what no client would, and what two clients want at once.
+mod forged;
 // Line up fences and gates, also across the borders of chunks.
 mod fences;
 // Put flowers into pots, and get both back.
@@ -44,10 +48,17 @@ mod persistence;
 mod playlog;
 // Cut reeds with a knife, and wait for them to grow back.
 mod reeds;
+// Build scaffolds, climb them and take them down.
+mod scaffold;
 mod session;
 // Sleep through the night, and return to the bed after death.
+mod signs;
 mod sleep;
+// Throw spears, stab with them and get them back.
+mod spear;
 mod streaming;
+// Till and ram the soil with a click.
+mod tools;
 // Exercise plant support and paired edits through the local transport.
 mod vegetation;
 // Exercise survival over the real local transport.

@@ -20,8 +20,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 20 opens doors by a click and adds beds to sleep in and to return to.
-pub const PROTOCOL_VERSION: u32 = 20;
+/// Version 21 adds spears to stab with and to throw, and text on signs.
+pub const PROTOCOL_VERSION: u32 = 21;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -44,6 +44,8 @@ impl Plugin for ProtocolPlugin {
             // Resolve instant actions against authoritative terrain and inventory.
             .add_client_message::<Interact>(Channel::Ordered)
             .add_client_message::<Craft>(Channel::Ordered)
+            .add_client_message::<WriteSign>(Channel::Ordered)
+            .add_client_message::<Stab>(Channel::Ordered)
             // Survival requests and private feedback share the registration order.
             .add_client_message::<Respawn>(Channel::Ordered)
             .add_client_message::<Rise>(Channel::Ordered)
@@ -67,6 +69,7 @@ impl Plugin for ProtocolPlugin {
             // Both peers must register the same public drop components.
             .replicate::<DroppedItem>()
             .replicate::<ItemPosition>()
+            .replicate::<ItemHeading>()
             // Pits have their own lifetime, independent of moving drops.
             .replicate::<FirePit>();
     }

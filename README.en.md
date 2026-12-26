@@ -12,7 +12,20 @@ With stable Rust, a graphical desktop, and a working graphics driver, run this c
 cargo run --release -p voxelith-client
 ```
 
-Choose **Singleplayer** to create or open a world. To skip the menu, append `-- --world saves/demo --seed 1`. The seed only applies when creating a world. Press F3 in game to see your coordinates, the date, and local weather.
+Choose **Singleplayer** to create or open a world. To skip the menu, append `-- --world saves/demo --seed 1`. The seed only applies when creating a world, and so does `--season spring` or `--season late-summer`. Press F3 in game to see your coordinates, the date, and local weather.
+
+## Starting season
+
+You choose the season when you create a world and cannot change it later.
+
+| Season | First day | Ripe berries | Winter comes in |
+| --- | --- | --- | --- |
+| Late summer (default) | August 1 | Blueberries, and lingonberries in colder places | 4 months |
+| Spring | May 1 | Wild strawberries. Blueberries follow in July | 7 months |
+
+Both start at 6:00, and a month has 9 days by default. Boletes and cattail roots are there in either season, but no berries ripen in winter.
+
+Worlds begin in the temperate north, where the yearly mean is 4 to 18 °C. Within 50 blocks there are loose stones and sticks, fresh water that you can walk to, and wild food in season worth at least 800 points of satiety when eaten raw. If no place near the origin has it all, the game takes the best temperate one, and leaves that climate only if there is no temperate land at all. The same seed can have another spawn in the other season.
 
 ## Controls and camera
 
@@ -20,26 +33,27 @@ Choose **Singleplayer** to create or open a world. To skip the menu, append `-- 
 | --- | --- |
 | Mouse | Look around. The first click captures the pointer |
 | W, A, S, D | Move forward, left, back, or right. Hold Ctrl to sprint |
-| Space | Jump, swim up, or ascend in flight |
-| F / Shift | Toggle flight / descend in flight |
+| Space | Jump, swim up, climb up a scaffold, or ascend in flight |
+| F / Shift | Toggle flight / descend in flight or on a scaffold |
 | F3 / F11 | Toggle debug information / borderless fullscreen |
+| F4 | Outline the room around you. Red marks the opening of a draft, yellow each window that lets sunlight in |
 | F5 | Cycle through first person, third person from behind, and third person from the front |
 | 1–9, 0 / mouse wheel | Select a hotbar slot (0 selects the tenth) or cycle through the hotbar |
 | B | Put down the basket on your back with everything in it |
 | X | Swap the selected stack with the off-hand |
-| Left mouse button | Hold to mine. With a stone in your main hand, [strike a stone blank](#making-stone-tools). With clay, [mold a clay lump](#molding-pottery) |
-| Right mouse button | Interact or place a block. Hold to eat or to light a fire pit or a kiln with a bow drill |
-| Shift + right-click | Skip chests, storage vessels, doors, beds, stone blanks, and clay lumps and try the usual hand actions |
+| Left mouse button | Hold to mine. With a stone in your main hand, [strike a stone blank](#making-stone-tools). With clay, [mold a clay lump](#molding-pottery). With a spear and no block in the way, [stab](#working-soil-and-throwing-spears) |
+| Right mouse button | Interact or place a block. Hold to eat, to throw a spear, or to light a fire pit or a kiln with a bow drill |
+| Shift + right-click | Skip chests, storage vessels, doors, beds, signs, stone blanks, and clay lumps and try the usual hand actions |
 | E | Toggle the inventory or close a chest or storage vessel |
 | H | Open or close the [handbook](#handbook) at whatever you point at |
 | Esc | Close the current screen, pause, or resume |
 | Q / Ctrl+Q | Drop one item or the whole selected stack while in the world |
 
-To rebind **F5**, **X**, or **B**, use `toggle_perspective`, `swap_offhand`, or `place_basket` in `keymap.json` in the data directory, then restart the game. See the [default bindings](assets/keymap.json).
+To rebind **F4**, **F5**, **X**, or **B**, use `toggle_rooms`, `toggle_perspective`, `swap_offhand`, or `place_basket` in `keymap.json` in the data directory, then restart the game. See the [default bindings](assets/keymap.json).
 
 Each world session starts in first person. Each arm ends in a simple block-shaped hand without individual fingers. Your main hand appears at the lower right. The left hand appears only when it holds something. The hands keep a 70° vertical field of view even if you change the world camera's field of view. In third person the camera moves up to four blocks from your eyes. Walls and low ceilings pull it closer. If your head would fill the view, the character temporarily disappears.
 
-In first person and from behind, selection, mining, and placement follow your character's line of sight from eye level. In front view you can still move and look around. The crosshair and selection outline disappear, and attack and use actions are disabled in the world. Switching to front view cancels mining, eating, and ignition.
+In first person and from behind, selection, mining, and placement follow your character's line of sight from eye level. In front view you can still move and look around. The crosshair and selection outline disappear, and attack and use actions are disabled in the world. Switching to front view cancels mining, eating, ignition, and the aim of a spear.
 
 ## Using the off-hand
 
@@ -49,9 +63,9 @@ The off-hand slot supports clicking, dragging, double-click collection, and scro
 
 With an empty cursor, Q or Ctrl+Q drops one item or the whole stack from the slot under the pointer. Over the crafting output, either key combination crafts and drops one batch. Food spoils in the off-hand as usual. The off-hand follows the world's death penalty, so its contents drop on death by default.
 
-Right-clicking a ripe berry bush, a chest, a storage vessel, a door, a gate, a bed, a stone blank, or a clay lump takes priority. Shift + right-click skips all of these except the bush. The main hand then tries fire pit and kiln actions, planting into a flowerpot, placement, and eating in that order. If none applies, the equipped off-hand gets the same choices. With an axe in your main hand you can place a torch from your off-hand. With planks selected, a failed placement still uses up that click. Only an empty main hand can take food from the rack.
+Right-clicking a ripe berry bush, a chest, a storage vessel, a door, a gate, a bed, a sign, a stone blank, or a clay lump takes priority. Shift + right-click skips all of these except the bush. The main hand then tries fire pit and kiln actions, planting into a flowerpot, working soil, placement, eating, and throwing a spear in that order. If none applies, the equipped off-hand gets the same choices. With an axe in your main hand you can place a torch from your off-hand. With planks selected, a failed placement still uses up that click. Only an empty main hand can take food from the rack.
 
-Hold right-click for 1.5 seconds to eat or 3 seconds to light a fueled fire pit with a bow drill. A lit torch lights a pit with a single click and is not used up. After a hotbar change, a main-hand action waits for the server to confirm the selection. The off-hand can start immediately. Releasing the initiating button while waiting cancels the request. The progress ring appears on the slot in use. Releasing that button or replacing the item interrupts the action. Other bindings for the same action cannot take over or cancel the hold. Switching hotbar slots interrupts a main-hand action but leaves an off-hand action running. Mining and dropping items with Q in the world use only the main hand. Mining wears down the main-hand tool. Ignition wears down the bow drill in the hand that used it.
+Hold right-click for 1.5 seconds to eat or 3 seconds to light a fueled fire pit with a bow drill. A lit torch lights a pit with a single click and is not used up. After a hotbar change, a main-hand action waits for the server to confirm the selection. The off-hand can start immediately. Releasing the initiating button while waiting cancels the request. The progress ring appears on the slot in use. Releasing that button or replacing the item interrupts the action. Other bindings for the same action cannot take over or cancel the hold. Switching hotbar slots interrupts a main-hand action but leaves an off-hand action running. Mining, stabbing, and dropping items with Q in the world use only the main hand. Mining wears down the main-hand tool. Ignition wears down the bow drill in the hand that used it.
 
 **A lit torch in either hand lights your surroundings without using up its burn time.** The brighter hand determines the light level. Two torches do not stack. A spent torch or a torch in your backpack gives no light. Held light is a client-side effect that can pass through walls and leaves chunk lighting unchanged.
 
@@ -59,17 +73,34 @@ Hold right-click for 1.5 seconds to eat or 3 seconds to light a fueled fire pit 
 
 Stone tools are struck by hand. The first one takes at least two stones and a stick.
 
-1. Hold a stone and right-click flat ground to lay it down as a blank. A panel with the shapes opens at once. Pick the head of an axe, a pickaxe, or a shovel, or the blade of a knife.
+1. Hold a stone and right-click flat ground to lay it down as a blank. A panel with the shapes opens at once. Pick the head of an axe, a pickaxe, a shovel, a hoe, a hammer, or a spear, or the blade of a knife.
 2. Hold another stone in your main hand and left-click the orange cells to strike them off. Keep the button down to strike every 0.3 seconds. The stone in your hand never wears out.
-3. The gray cells stay and cannot be struck off. Whatever loses contact with them falls off in one piece, so the quickest way is once around the outline, 20 to 25 strikes.
+3. The gray cells stay and cannot be struck off. Whatever loses contact with them falls off in one piece, so the quickest way is once around the outline, 20 to 28 strikes.
 4. When no orange cell is left, the head goes to whoever struck last. It drops on the spot if their inventory is full.
 5. Craft the head above a stick to get the tool.
 
-Knives and shovels last for 80 uses, axes and pickaxes for 100. Below 15 percent the bar turns red and pulses, and a message tells you once.
+Knives, shovels, hoes, and spears last for 80 uses, axes, pickaxes, and hammers for 100. Below 15 percent the bar turns red and pulses, and a message tells you once.
 
 Aim at a blank to see how many cells are left. Until the first strike, right-click it to choose another shape. You can leave at any time and come back later, even after closing the world, and other players can help. Hold left-click with anything but a stone for half a second to take the blank apart and get the whole stone back. A blank needs a block with a full top face below it and cannot lie in water.
 
 Placing a block on loose stones, sticks, or shells pushes them out as items. A block cannot replace another one of its own kind.
+
+## Working soil and throwing spears
+
+Hoes, hammers, and spears are [struck from a stone](#making-stone-tools) like the other tools. As mining tools they are no better than your hand.
+
+A **hoe** turns poor, common, and rich soil into farmland with one right-click, with or without grass on it. The soil keeps its quality. Farmland takes cuttings, flowers, and ferns like any other soil, but **there are no crops yet**. It never turns back by itself, and digging it up gives you the soil. Podzol, tundra soil, and clay soil cannot be tilled.
+
+A **hammer** rams soil, farmland, podzol, and tundra soil into rammed earth on the spot. One block of soil makes one block, twice as much as crafting. It does not work on clay soil or below a cutting.
+
+Both work from either hand and lose one use per block. Grass and loose stones on the soil are no obstacle.
+
+A **spear** can be thrown or used to stab:
+
+- **Throw**: hold right-click for 0.6 seconds with the spear in either hand. Release early to cancel. If you aim at something to use, such as a chest, a door, a bed, or a sign, the click goes there instead. The spear flies along your line of sight and sticks where it lands. It takes 4 points of health from a player it hits.
+- **Stab**: left-click with the spear in your main hand. It reaches 3.5 blocks, works every 0.8 seconds, and takes 2 points. If you aim at a block with nobody in front of it, you mine instead.
+
+Walk up to a spear to take it back. With a full inventory it stays where it is and disappears after 30 minutes in a loaded chunk. Every throw costs one use, a stab only if it hurts somebody. A spear thrown with its last use breaks where it lands. There are no animals yet, so spears only hurt other players, never yourself, and a singleplayer world has no targets. Turn off "Player combat" when you create a world, and spears stop at other players without hurting them.
 
 ## Molding pottery
 
@@ -156,7 +187,7 @@ These blocks need little or no wood, and you can take all of them back by hand:
 | --- | --- | --- | --- |
 | Thatch | 4 dry grass | 2 | 0.25 hours |
 | Straw bale | 9 dry grass, and back again | 1 | 0.75 hours |
-| Rammed earth | 4 soil, with a shovel | 2 | – |
+| Rammed earth | 4 soil, with a shovel, or on the spot with a [hammer](#working-soil-and-throwing-spears) | 2 | – |
 | Mud bricks | 2 soil, 2 dry grass | 2 | – |
 | Wattle and daub | 4 sticks, 2 clay or mud | 4 | – |
 
@@ -171,17 +202,30 @@ P P
 
 A **door** is two blocks high and stands on your side of the cell. Right-click it to open or close it, whatever you hold. Closed, it keeps out rain and light. It never moves into anyone who stands in its way, and items in the cell slide aside. Breaking either half gives you the whole door.
 
-**Fences** join their neighbors, gates, and full blocks. They stop everyone who walks but not a jump. Rain falls through them, so they make no roof. You cannot place one if a new rail would end up inside somebody. While the other half of a door or a bed has yet to load, you can neither break nor use it, nor dig away or replace the ground below it.
+**Fences** join their neighbors, gates, and full blocks. They stop everyone who walks but not a jump. Rain falls through them, so they make no roof. You cannot place one if a new rail would end up inside somebody. While the other half of a door or a bed has yet to load, you can neither break nor use it, nor dig away or replace the ground below it. If the ground goes by itself, such as melting ice, the first half to fall gives you the whole item, and the other one vanishes once it loads. If the save file of the other half cannot be read, this half stays where it is.
 
 A **hay bed** takes two blocks along your line of sight and needs level ground. Right-click it to return there after death. If the bed is gone, incomplete, or blocked, you return to the world spawn and read why. From 19:00 to 5:00 you also lie down: the screen turns dark and the morning comes at 6:00. Moving, getting hurt, opening your inventory, losing the bed, another click, or anything else you do gets you up, and the clock stays where it is.
 
 A night in bed costs as much as a night awake. You get hungry, about 620 points, food spoils, fires burn down, and rain puts them out. You cannot starve in your sleep, though.
 
+```text
+Sign (2)    Scaffold (4)
+P           S . S
+P           S . S
+S           S . S
+```
+
+A **sign** marks clay, berries, or your camp. It needs a full top face below it and shows its front to you. People, air, and rain pass it. The editor opens as soon as you put the sign down, unless you hold Shift, and again with a right-click. A text has up to 48 characters in 4 lines, and each line break counts as one. Enter starts a new line, Ctrl+Enter or **Done** keeps the text, and Esc or **Cancel** forgets your changes. You can read a sign from up to 24 blocks away. Breaking it or the block below gives you an empty sign, and the text is gone.
+
+A **scaffold** takes you up and comes back complete. Its first part needs a full top face below it. Right-click any part with another one to add it on top of the column. If the top is out of reach, climb up first. If a block is in the way, nothing happens. Inside, Space goes up and Shift goes down at 3 blocks per second, and you stay where you are without either. You can stand on the top. Climbing never hurts, but grabbing a scaffold in a fall hurts as much as the ground. Break a part by hand and everything above it falls, one item for each, so the lowest part brings the whole column back. A scaffold keeps out neither rain nor light.
+
+A **room** is closed on all sides and at most 14 blocks long, wide, and high. Full blocks, glass, closed doors, and the bottom of slabs close it. Fences, open doors, signs, and scaffolds do not. A room of up to 7 blocks each way without sunlight from a window is a cellar. F3 describes the space around you, and F4 outlines it. For now this is only for show and changes neither temperature nor spoilage.
+
 ## Handbook
 
 Press **H** to open the handbook. It opens the page about the block you aim at or the item under the mouse, or else the goals of the first day. A guide about things that the server does not have stays hidden. H, E, or Esc closes it. A singleplayer world pauses while you read.
 
-- 13 **guides** lead from the first day to storage vessels and a house. The first two list five goals each. They are ticked off by themselves, without a deadline or a reward.
+- 14 **guides** lead from the first day to storage vessels, a house, and tilled soil. The first one compares the two starting seasons. The first two list five goals each. They are ticked off by themselves, without a deadline or a reward.
 - **Item pages** come from the game data. They show how to get an item, what it is for, and which guides mention it. Click an item in a recipe to open its page.
 - The search field looks through titles and texts. Everything is open from the start.
 
@@ -273,11 +317,29 @@ Every look of a door or a fence is a block of its own. The loader makes them fro
 | `partner` | The other half as `block`, placed `at` the top (`up`) or ahead (`front`). Both come and go together |
 | `toggles` | The block that a right-click turns it into. That one names the way back |
 | `connects`, `arms` | Blocks of one group join each other and full sides. `arms` is the part that reaches north. Without it, a block only lets others join |
-| `"porous": true` | Air and rain get through, so it is no roof |
+| `"porous": true` | Air and rain get through, so it is no roof and closes no room |
 | `"bed": true` | Players sleep here and return after death |
-| `insulation` | How well it keeps the warmth in, 0 to 1. Nothing uses it yet |
+| `insulation` | How well it keeps the warmth in, 0 to 1. F3 shows the mean of the room, but it has no effect yet |
 
 Only the look that faces north or joins nothing can have an item.
+
+## Tools, signs, scaffolds, and weapons in content packs
+
+The first four fields belong to blocks, like [poor soil](assets/content/base/blocks/soil-low.json), the [sign](assets/content/base/blocks/sign.json), and the [scaffold](assets/content/base/blocks/scaffold.json). The last one belongs to items, like the [spear](assets/content/base/items/stone-spear.json).
+
+| Field | Meaning |
+| --- | --- |
+| `worked` | What a right-click with each kind of tool makes of the block, such as `{"hoe": "farmland-low", "hammer": "rammed-earth"}`. It costs the tool one use |
+| `"sign": true` | Players can write on it. It also needs `"facing": true` |
+| `"climbable": true` | Players inside do not fall, climb up and down, and stand on the top. It also needs `"solid": false` |
+| `"support": "stack"` | It rests on a full top face or on its own kind. A right-click with the same block adds to the top of the column. Without support, everything above falls |
+| `weapon` | The damage, such as `{"stab": 2.0, "throw": 4.0}`. Both numbers are required and must be positive. The item also needs `tool`, because weapons wear down |
+
+`worked` uses the names of `tool.kind`. The block and its result must be two different solid, full blocks without a facing, a partner, `toggles`, `support`, a container, or the `soil` of a flowerpot, and neither can be a blank. The work is refused if whatever stands on top could not stay there, unless a new block could replace it anyway, like grass.
+
+Text always appears in the same place: on the south side of the look that faces north, from X 1 to 15 and Y 6.5 to 14.5 in sixteenths of a block, right in front of Z = 9. The loader does not check this, so put the board of your own sign there.
+
+`tool.kind` also accepts `hoe`, `hammer`, and `spear`. These kinds mine nothing, so a block cannot name them as its `tool`.
 
 ## Berries in content packs
 
@@ -341,6 +403,6 @@ The [colormap of water](assets/content/base/colormaps/water.json) lists the colo
 
 On Linux, worlds live under `~/.local/share/voxelith/saves/` by default. Use `--data-dir` to change the data directory.
 
-**Only saves in format 18 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, and `death_penalty`. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
+**Only saves in format 19 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, `death_penalty`, `pvp`, and `start_season`. With `pvp` set to `false`, players cannot hurt each other. `start_season` is `late-summer` or `spring`. It sets the first day and the spawn of a new world, so leave it alone afterwards. Chunk files also keep the text on signs. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
 
-The client and built-in server must both use **protocol v20**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. Doors and beds use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed.
+The client and built-in server must both use **protocol v21**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. The text on signs travels in `ChunkData.signs` and `SignChanged`, and players send it with `WriteSign`. `HoldUse` also throws a spear, `Stab` stabs with it, and `ItemHeading` tells where a thrown one points. Doors, beds, and work on soil use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed.

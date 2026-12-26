@@ -11,7 +11,7 @@ use super::harness::Harness;
 
 impl Harness {
     /// Put a basket with worn tools and old food in it onto a player's back.
-    fn pack_basket(&mut self, client: usize) -> Inventory {
+    pub(super) fn pack_basket(&mut self, client: usize) -> Inventory {
         let mut axe = self.stack("base:stone-axe", 1);
         axe.durability = Some(3);
         let mut food = self.stack("base:bolete", 4);

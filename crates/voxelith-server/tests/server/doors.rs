@@ -47,7 +47,12 @@ impl Harness {
     /// Put one block down in front of the first player, who looks in this direction.
     ///
     /// Returns whether it arrived, and checks that the item was charged only then.
-    fn put_down(&mut self, code: &str, pos: BlockPos, facing: Facing) -> bool {
+    pub(super) fn put_down(
+        &mut self,
+        code: &str,
+        pos: BlockPos,
+        facing: Facing,
+    ) -> bool {
         let back = Face::from(facing).normal() * -2;
         let feet = pos.0.with_y(self.spawn.floor().as_ivec3().y) + back;
         let position = feet.as_dvec3() + DVec3::new(0.5, 0., 0.5);
@@ -86,7 +91,7 @@ impl Harness {
     }
 
     /// Count the items of one kind that lie on the ground.
-    fn lying(&mut self, code: &str) -> u16 {
+    pub(super) fn lying(&mut self, code: &str) -> u16 {
         let item = self.item(code);
         self.ground_items()
             .iter()

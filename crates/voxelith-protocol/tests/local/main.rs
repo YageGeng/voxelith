@@ -96,7 +96,7 @@ fn client_message_reaches_server() {
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
     // Both endpoints must agree on the ordered inventory snapshot layout.
-    assert_eq!(hello.protocol_version, 20);
+    assert_eq!(hello.protocol_version, 21);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -516,8 +516,23 @@ fn invalid_wire_values_fail_deserialization() {
 
     use voxelith_climate::CalendarConfig;
     use voxelith_core::{
-        BlockId, CELL_COUNT, ChunkCells, ChunkPos, ChunkStorage, LocalIndex,
+        BlockId, BlockPos, CELL_COUNT, ChunkCells, ChunkPos, ChunkStorage,
+        LocalIndex,
     };
+    // No client can smuggle a text past the rule of the signs.
+    let pos = BlockPos(IVec3::ZERO);
+    for (text, valid) in [
+        ("营".repeat(48), true),
+        ("a".repeat(49), false),
+        ("\n".repeat(4), false),
+        ("a\tb".into(), false),
+    ] {
+        let write = postcard::to_allocvec(&(pos, &text)).unwrap();
+        let sent = postcard::from_bytes::<WriteSign>(&write);
+        assert_eq!(sent.is_ok(), valid, "{text:?}");
+        let change = postcard::from_bytes::<SignChanged>(&write);
+        assert_eq!(change.is_ok(), valid, "{text:?}");
+    }
     for calendar in [
         CalendarConfig {
             days_per_month: 0,
@@ -551,6 +566,7 @@ fn invalid_wire_values_fail_deserialization() {
             pos: batch.chunk,
             cells,
             blanks: BTreeMap::new(),
+            signs: BTreeMap::new(),
             tended: BTreeMap::from([(LocalIndex(7), 870)]),
         };
         let bytes = postcard::to_allocvec(&chunk).unwrap();

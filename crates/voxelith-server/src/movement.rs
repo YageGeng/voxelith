@@ -32,6 +32,11 @@ impl Movement<'_> {
         &self.registry.0
     }
 
+    /// Share the rules of the world with whatever moves in it.
+    pub(crate) fn rules(&self) -> &WorldRules {
+        &self.rules
+    }
+
     /// Freeze drops over unknown terrain, including at vertical layer boundaries.
     pub(crate) fn resident(&self, pos: DVec3) -> bool {
         let cell = pos.floor().as_ivec3();
@@ -51,6 +56,13 @@ impl Movement<'_> {
         self.chunks
             .block(pos)
             .is_some_and(|id| self.content().blocks.is_fluid(id))
+    }
+
+    /// Look for something to climb. Unknown terrain offers nothing.
+    fn is_climbable(&self, pos: BlockPos) -> bool {
+        self.chunks
+            .block(pos)
+            .is_some_and(|id| self.content().blocks.is_climbable(id))
     }
 
     /// Check the endpoint against the authoritative world and the elapsed budget.
@@ -87,6 +99,29 @@ impl Movement<'_> {
         if let Some(cell) = self.cell(pos) {
             self.content().blocks.collision_boxes(cell, pos, out);
         }
+    }
+
+    /// Find what a player aims at in a loaded cell, by the rule of the crosshair.
+    pub(crate) fn selection_boxes(
+        &self,
+        pos: BlockPos,
+        out: &mut Vec<Aabb>,
+    ) -> BlockPos {
+        let blank = self.chunks.blank(pos);
+        let cell = |at| self.cell(at);
+        self.content().selection_boxes(pos, blank, cell, out)
+    }
+
+    /// Shorten the motion of a body that would leave the world.
+    pub(crate) fn confine(&self, body: &Aabb, motion: DVec3) -> DVec3 {
+        WorldBorder(self.rules.border).confine(body, motion)
+    }
+
+    /// Tell whether the terrain of a cell inside the world is not there yet.
+    pub(crate) fn is_missing(&self, pos: BlockPos) -> bool {
+        pos.in_world()
+            && WorldBorder(self.rules.border).contains_block(pos)
+            && self.cell(pos).is_none()
     }
 
     /// Reset elapsed time even on rejection. Each sample gets at least one tick.
@@ -141,8 +176,11 @@ impl Movement<'_> {
                 session.horizontal_motion.get_or_insert((0., elapsed, 0));
             *distance += previous.xz().distance(next.position.xz());
             *samples += 1;
-            // Probe the same partial collision boxes used to validate the move.
-            let grounded = PlayerPose::bounds_at(next.position)
+            // Probe the same partial collision boxes used to validate the move. Grabbing
+            // a scaffold ends a fall like the ground, so it saves nobody from the damage.
+            let grounded = PlayerPose::is_held(next.position, |pos| {
+                world.is_climbable(pos)
+            }) || PlayerPose::bounds_at(next.position)
                 .sweep(DVec3::NEG_Y * PlayerPose::GROUND_PROBE, |cell, out| {
                     world.collision_boxes(cell, out)
                 })

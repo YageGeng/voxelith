@@ -1,0 +1,13 @@
+{
+  "code": "stone-spear-head",
+  "texture": "item/stone_spear_head",
+  "model": {"boxes": [
+    [7, 0, 7, 9, 2, 9],
+    [7, 2, 7, 9, 7, 9],
+    {"box": [6, 2, 7, 7, 8, 8], "texture": "item3d/tool_stone_edge"},
+    {"box": [9, 2, 7, 10, 7, 8], "texture": "item3d/tool_stone_edge"},
+    {"box": [7, 7, 7, 9, 9, 8], "texture": "item3d/tool_stone_edge"},
+    {"box": [7, 9, 7, 8, 10, 8], "texture": "item3d/tool_stone_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_stone"}
+}

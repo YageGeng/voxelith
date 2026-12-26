@@ -92,6 +92,13 @@ pub(crate) enum Aim {
     Chest(BlockPos),
     /// Either half of something that opens and closes, or of a bed.
     Fixture(BlockPos),
+    /// Something to write on.
+    Sign {
+        pos: BlockPos,
+        block: BlockId,
+    },
+    /// Any part of a column that grows at the top and falls from the bottom.
+    Column(BlockId),
     /// A pot with whatever stands in it.
     Pot {
         pos: BlockPos,
@@ -100,6 +107,12 @@ pub(crate) enum Aim {
     Blank {
         pos: BlockPos,
         live: LiveBlank,
+    },
+    /// A block that some tool turns into another, and what stands on it.
+    Workable {
+        pos: BlockPos,
+        block: BlockId,
+        above: CellState,
     },
 }
 
@@ -156,9 +169,20 @@ impl Targeting<'_, '_> {
             if def.toggles.is_some() || def.bed {
                 return Some(Aim::Fixture(pos));
             }
+            if def.sign {
+                return Some(Aim::Sign { pos, block: id });
+            }
+            if def.stacks() {
+                return Some(Aim::Column(id));
+            }
             if def.soil.is_some() {
                 let cell = terrain.cell(pos)?;
                 return Some(Aim::Pot { pos, cell });
+            }
+            if !def.worked.is_empty() {
+                let above = CellState::above(pos, |at| terrain.cell(at))?;
+                let block = id;
+                return Some(Aim::Workable { pos, block, above });
             }
             if let Some(live) = self.blanks.get(pos) {
                 return Some(Aim::Blank { pos, live });
@@ -432,6 +456,30 @@ mod tests {
             // A layer without any cutting takes up no room.
             assert_eq!(tended.0.is_empty(), !kept, "{cell:?}");
         }
+    }
+
+    /// The highest soil of the world takes a tool, with nothing but air above it.
+    #[test]
+    fn the_highest_soil_can_be_worked() {
+        use crate::tests::Harness;
+        use bevy::ecs::system::SystemState;
+        use voxelith_core::{CellState, Face, WORLD_HEIGHT};
+        let mut session = Harness::click_scene();
+        let content = session.0.world().resource::<ClientContent>().0.clone();
+        let block = content.blocks.id("base:soil-low").unwrap();
+        let pos = BlockPos(IVec3::new(7, WORLD_HEIGHT - 1, 9));
+        session.block(pos.chunk(), BlockId::AIR);
+        let world = session.0.world_mut();
+        world.write_message(Harness::edit(pos, CellState::from(block)));
+        session.0.update();
+        let world = session.0.world_mut();
+        let mut state =
+            SystemState::<(Targeting<'_, '_>, TerrainQuery<'_>)>::new(world);
+        let (mut target, terrain) = state.get_mut(world).unwrap();
+        let face = Face::Up;
+        target.update(Some(RayHit { pos, face }), &terrain);
+        let above = BlockId::AIR.into();
+        assert!(*target.aim == Aim::Workable { pos, block, above });
     }
 
     /// Every ripe bush can be picked, whatever its berries are.

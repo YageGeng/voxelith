@@ -3,6 +3,7 @@ mod catalog;
 mod gesture;
 mod input;
 mod shapes;
+mod sign;
 mod tooltip;
 
 use bevy::{ecs::system::SystemParam, prelude::*, ui::RelativeCursorPosition};
@@ -12,16 +13,18 @@ use voxelith_core::{
 };
 use voxelith_protocol::{Craft, CraftAction};
 
-pub(crate) use self::shapes::ChooseShape;
 use self::{
     catalog::Catalog,
     input::{Ending, ScreenInput},
     shapes::{ShapeRow, ShapeTitle},
+    sign::SignEditor,
     tooltip::Tooltip,
 };
 use super::{Embedded, Slot, UiFont, palette};
 use crate::{
-    ClientInventory, Paused,
+    ClientContent, ClientInventory, Motion, Paused,
+    blanks::Blanks,
+    chunks::TerrainQuery,
     hud::Hud,
     i18n::{ItemNames, LocalizedText},
     input::{Action, Fact, Input},
@@ -43,7 +46,13 @@ pub(crate) enum InventoryScreen {
     Chest,
     /// Only the shapes that the blank in this cell can take.
     Shapes(BlockPos),
+    /// The editor for the text of the sign in this cell, apart from the panel.
+    Sign(BlockPos),
 }
+
+/// Ask for the screen of a blank or a sign, which can still be on its way to the ground.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OpenScreen(pub(crate) BlockPos);
 
 /// The split a held drag would make, drawn in place of the live inventory.
 #[derive(Resource, Default)]
@@ -85,7 +94,8 @@ impl InventoryView<'_, '_> {
         } else {
             Display::None
         };
-        self.overlay.display = if alive && open {
+        let panel = open && !matches!(*self.screen, InventoryScreen::Sign(_));
+        self.overlay.display = if alive && panel {
             Display::Flex
         } else {
             Display::None
@@ -198,6 +208,9 @@ impl Slot {
 }
 
 impl InventoryScreen {
+    /// Seconds to wait for a new block, longer than any answer of a playable server.
+    pub(crate) const PATIENCE: f32 = 1.;
+
     /// Every visible overlay owns the pointer.
     pub(crate) fn is_open(&self) -> bool {
         !matches!(self, Self::Closed | Self::JustClosed)
@@ -234,6 +247,57 @@ impl InventoryScreen {
         let next = match player.chest {
             Some(_) if *view.screen != Self::Chest => Self::Chest,
             None if *view.screen == Self::Chest => Self::JustClosed,
+            _ => return,
+        };
+        view.show(next, &mut pointer);
+    }
+
+    /// Open the screen of a blank or a sign on request, and close it once there is nothing
+    /// left to choose or to write on.
+    fn track_block(
+        mut view: InventoryView<'_, '_>,
+        mut requests: MessageReader<'_, '_, OpenScreen>,
+        terrain: TerrainQuery<'_>,
+        (blanks, content, motion, time): (
+            Res<'_, Blanks>,
+            Res<'_, ClientContent>,
+            Res<'_, Motion>,
+            Res<'_, Time>,
+        ),
+        mut pointer: Pointer<'_, '_>,
+        mut wanted: Local<'_, Option<(BlockPos, f32)>>,
+    ) {
+        if let Some(&OpenScreen(pos)) = requests.read().last() {
+            *wanted = Some((pos, Self::PATIENCE));
+        }
+        // Somebody may have shaped, mined or finished it, and the player may have been moved.
+        let offered = |pos| {
+            if !motion.pose.can_reach(pos) {
+                return None;
+            }
+            if let Some(live) = blanks.get(pos) {
+                return live.is_open(&content.0).then_some(Self::Shapes(pos));
+            }
+            let def = content.0.blocks.def(terrain.target(pos)?)?;
+            def.sign.then_some(Self::Sign(pos))
+        };
+        let next = match (*view.screen, wanted.take()) {
+            (open @ (Self::Shapes(pos) | Self::Sign(pos)), _)
+                if offered(pos) != Some(open) =>
+            {
+                Self::JustClosed
+            },
+            (Self::Closed, Some((pos, patience))) => {
+                if let Some(screen) = offered(pos) {
+                    screen
+                } else {
+                    // It has not arrived yet, or the server refused it.
+                    if patience > 0. && blanks.get(pos).is_none() {
+                        *wanted = Some((pos, patience - time.delta_secs()));
+                    }
+                    return;
+                }
+            },
             _ => return,
         };
         view.show(next, &mut pointer);
@@ -719,7 +783,7 @@ impl Plugin for InventoryPlugin {
         // The session initializes the panel before play begins.
         app.session_resource::<InventoryScreen>()
             .session_resource::<SpreadPreview>()
-            .add_message::<ChooseShape>()
+            .add_message::<OpenScreen>()
             .add_systems(OnEnter(ClientState::Playing), InventoryScreen::spawn)
             .add_systems(
                 Update,
@@ -727,7 +791,8 @@ impl Plugin for InventoryPlugin {
                     (
                         InventoryScreen::settle.in_set(ClientSet::Input),
                         InventoryScreen::track_chest.in_set(ClientSet::Input),
-                        InventoryScreen::track_blank.in_set(ClientSet::Input),
+                        InventoryScreen::track_block.in_set(ClientSet::Input),
+                        SignEditor::keys.in_set(ClientSet::Input),
                         InventoryScreen::interact
                             .run_if(in_state(ClientState::Playing)),
                         InventoryScreen::open.in_set(ClientSet::Input),
@@ -740,6 +805,7 @@ impl Plugin for InventoryPlugin {
                         InventoryScreen::show_containers,
                         InventoryScreen::show_bag,
                         InventoryScreen::show_shapes,
+                        SignEditor::show,
                     )
                         .in_set(ClientSet::Present)
                         .before(Slot::refresh),
@@ -763,12 +829,20 @@ mod tests {
     use bevy::{
         input::{
             ButtonState,
+            keyboard::{Key, KeyboardInput},
             mouse::{AccumulatedMouseMotion, MouseButtonInput},
+        },
+        input_focus::{
+            InputDispatchPlugin, InputFocusPlugin,
+            pointer_focus::PointerFocusPlugin,
         },
         math::Affine2,
         mesh::skinning::SkinnedMeshInverseBindposes,
         ui::UiGlobalTransform,
-        window::{CursorGrabMode, CursorMoved, CursorOptions, WindowEvent},
+        ui_widgets::{ScrollAreaPlugin, TextInputPlugin},
+        window::{
+            CursorGrabMode, CursorMoved, CursorOptions, Ime, WindowEvent,
+        },
     };
     use voxelith_core::{GameMode, ItemId, ItemStack};
     use voxelith_protocol::{ChestView, InventoryRequest};
@@ -871,6 +945,42 @@ mod tests {
             world.insert_resource(crate::i18n::Lang::bundled());
             world.entity_mut(window).insert(bevy::window::PrimaryWindow);
             session
+        }
+
+        /// Run a session whose fields and scroll areas follow a real keyboard and mouse.
+        pub(crate) fn with_keyboard() -> Self {
+            let mut app = Self::stores();
+            // The window plugin adds this message in the game.
+            app.add_message::<Ime>().add_plugins((
+                InputFocusPlugin,
+                InputDispatchPlugin,
+                PointerFocusPlugin,
+                TextInputPlugin,
+                ScrollAreaPlugin,
+            ));
+            let mut session = Self::with_ui(app);
+            let window = session.window();
+            let world = session.0.world_mut();
+            world.get_mut::<Window>(window).unwrap().focused = true;
+            session.resize(1280, 720);
+            session
+        }
+
+        /// Report a key with its letters, as the window does while someone writes.
+        pub(crate) fn write(&mut self, key_code: KeyCode, text: &str) {
+            let window = self.window();
+            let input = KeyboardInput {
+                key_code,
+                logical_key: Key::Character(text.into()),
+                state: ButtonState::Pressed,
+                text: Some(text.into()),
+                repeat: false,
+                window,
+            };
+            let world = self.0.world_mut();
+            world.write_message(input.clone());
+            self.event(WindowEvent::from(input));
+            self.0.update();
         }
 
         /// Lay out the real catalog headlessly and collect the expected registry order.

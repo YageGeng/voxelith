@@ -155,7 +155,7 @@ fn catalog_rename_and_delete() {
     };
     let mut expected = read();
     // A rename must not discard unknown rules or supply missing ones.
-    for field in ["game_mode", "death_penalty", "unknown"] {
+    for field in ["game_mode", "death_penalty", "pvp", "unknown"] {
         let mut invalid = expected.clone();
         if field == "unknown" {
             invalid["rules"][field] = true.into();

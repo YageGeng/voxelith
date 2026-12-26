@@ -41,7 +41,7 @@ use trees::TreeRoot;
 use typed_builder::TypedBuilder;
 use vegetation::FlowerPatch;
 // Shared climate types are exposed by their owning crate.
-use voxelith_climate::ClimateGrid;
+use voxelith_climate::{ClimateGrid, StartSeason};
 use voxelith_core::{
     BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, ChunkCells,
     ChunkStorage, LocalIndex, WorldBorder,
@@ -67,6 +67,9 @@ pub struct Generator {
 struct ColumnRules {
     border: WorldBorder,
     seed: WorldSeed,
+    /// Decides what is ripe around the spawn, but never changes the terrain.
+    #[builder(default)]
+    start: StartSeason,
     landforms: Vec<Landform>,
     // Custom packs without a wetland never need pool fields or calibration.
     #[builder(default)]
@@ -128,6 +131,13 @@ impl Generator {
             .regions(LruCache::new(Self::REGION_CAPACITY))
             .trees(LruCache::new(Self::TREE_CAPACITY))
             .build()
+    }
+
+    /// Look for a spawn with enough to eat in the season in which this world begins.
+    pub fn starting_in(mut self, start: StartSeason) -> Self {
+        self.rules.start = start;
+        self.spawn = OnceLock::new();
+        self
     }
 
     /// Let a terrain pass keep its region without locking for each block.

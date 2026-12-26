@@ -12,12 +12,14 @@ use voxelith_core::{
     ChunkStorage, Colormap, LocalIndex, ShapeBox, VoxelFace,
 };
 use voxelith_protocol::{
-    ChunkData, PlantTended, TerrainEvent, ViewDistance, ViewDistanceConfirmed,
+    ChunkData, PlantTended, SignChanged, TerrainEvent, ViewDistance,
+    ViewDistanceConfirmed,
 };
 
 use crate::{
     ClientContent, ClientSet, ClientState, Settings, blanks::Blanks,
-    climate::ClientClimate, light::ClientLight, weather::RainHeightmap,
+    climate::ClientClimate, light::ClientLight, rooms::ClientRooms,
+    signs::Signs, weather::RainHeightmap,
 };
 
 /// Own the simulation mirror independently of GPU assets and mesh scheduling.
@@ -30,9 +32,11 @@ impl Plugin for ChunkPlugin {
         // Negotiate view changes alongside incoming column updates.
         app.session_resource::<ClientChunks>()
             .session_resource::<Blanks>()
+            .session_resource::<Signs>()
             .session_resource::<Tended>()
             .session_resource::<ChunkChanges>()
             .session_resource::<RainHeightmap>()
+            .session_resource::<ClientRooms>()
             .session_resource::<RequestedView>()
             .session_cleanup::<ClientLight>()
             .session_cleanup::<WorldBounds>()
@@ -179,6 +183,13 @@ impl TerrainQuery<'_> {
         })
     }
 
+    /// Tell whether a body can climb in this cell.
+    pub(crate) fn climbable(&self, pos: BlockPos) -> bool {
+        self.chunks.snapshot(pos.chunk()).is_some_and(|cells| {
+            self.content.0.blocks.is_climbable(cells.get(pos.local()))
+        })
+    }
+
     /// Return the owner of the visible selection boxes in the visited cell.
     pub(crate) fn selection_boxes(
         &self,
@@ -189,42 +200,9 @@ impl TerrainQuery<'_> {
             out.push(ShapeBox::FULL.to_aabb(pos));
             return pos;
         }
-        // Clay grows out of the shape that its block has in the content pack.
-        if let Some(live) = self.blanks.get(pos)
-            && let Some((blank, pattern)) = live.pattern(&self.content.0)
-        {
-            out.push(pattern.bounds(&blank).to_aabb(pos));
-            return pos;
-        }
-        let definition = |at| {
-            let id = self.target(at)?;
-            self.content.0.blocks.def(id).filter(|_| id != BlockId::AIR)
-        };
-        let Some(def) = definition(pos) else {
-            return pos;
-        };
-        // A horizontal ray can enter the pad without visiting its storage cell.
-        // Only a floating shape may be selected through the liquid beneath it.
-        let (owner, shape, offset) = if def.fluid {
-            let above = BlockPos(pos.0 + IVec3::Y);
-            let Some(plant) = definition(above) else {
-                return pos;
-            };
-            let offset = plant.shape.fluid_offset(|| true);
-            if offset == 0. {
-                return pos;
-            }
-            (above, &plant.shape, offset)
-        } else {
-            let offset = def
-                .shape
-                .fluid_offset(|| self.fluid(BlockPos(pos.0 - IVec3::Y)));
-            (pos, &def.shape, offset)
-        };
-        // Clip horizontal plant offsets before applying the vertical waterline shift.
-        let shift = bevy::math::DVec3::Y * f64::from(offset);
-        out.extend(shape.selection_aabbs(owner).map(|b| b.translated(shift)));
-        owner
+        let blank = self.blanks.get(pos).and_then(|live| live.progress);
+        let content = &self.content.0;
+        content.selection_boxes(pos, blank, |at| self.cell(at), out)
     }
 
     /// List the sides of a target that leaves a part of its bounds empty.
@@ -266,10 +244,12 @@ impl TerrainQuery<'_> {
 struct ChunkMessages<'w, 's> {
     chunks: ResMut<'w, ClientChunks>,
     blanks: ResMut<'w, Blanks>,
+    signs: ResMut<'w, Signs>,
     tended: ResMut<'w, Tended>,
     // Borrow the same negotiated registry used for item prediction.
     content: Res<'w, ClientContent>,
     heights: ResMut<'w, RainHeightmap>,
+    rooms: ResMut<'w, ClientRooms>,
     light: ResMut<'w, ClientLight>,
     updates: ResMut<'w, ChunkChanges>,
     // Keep the set allocation across successive streaming frames.
@@ -343,6 +323,12 @@ impl ChunkMessages<'_, '_> {
                 TerrainEvent::Blank(change) => {
                     messages.blanks.update(change, &messages.content.0);
                 },
+                TerrainEvent::Sign(SignChanged { pos, text }) => {
+                    let blocks = &messages.content.0.blocks;
+                    let layer = messages.chunks.snapshot(pos.chunk());
+                    let cell = layer.map(|cells| cells.cell(pos.local()));
+                    Signs::write(&mut messages.signs, pos, text, cell, blocks);
+                },
                 TerrainEvent::Tended(PlantTended { pos, hour }) => {
                     // A late notice cannot bring an unloaded layer back.
                     if messages.chunks.0.contains_key(&pos.chunk()) {
@@ -378,6 +364,7 @@ impl ChunkMessages<'_, '_> {
             pos,
             cells,
             blanks,
+            signs,
             tended,
         } = data;
         let blocks = &self.content.0.blocks;
@@ -407,12 +394,14 @@ impl ChunkMessages<'_, '_> {
         // replacement snapshots. Partial arrivals need no eager remesh.
         let column = pos.0.xz();
         self.blanks.load(pos, &cells, &blanks, &self.content.0);
+        Signs::load(&mut self.signs, pos, &cells, signs, blocks);
         if tended.is_empty() {
             self.tended.0.remove(&pos);
         } else {
             self.tended.0.insert(pos, tended);
         }
         self.chunks.0.insert(pos, cells);
+        self.rooms.0.load(pos);
         self.tint_layers.insert(pos);
         self.columns.insert(column);
         if self.chunks.complete(column) {
@@ -460,6 +449,7 @@ impl ChunkMessages<'_, '_> {
             remesh |= old != cell;
             if old.occupant() != cell.occupant() {
                 self.tended.forget(chunk, index);
+                Signs::forget(&mut self.signs, chunk.block(index));
             }
             retint |= old.inner != cell.inner;
             if old.block != cell.block {
@@ -486,6 +476,8 @@ impl ChunkMessages<'_, '_> {
             &self.chunks,
             &mut self.updates.dirty,
         );
+        let edited = self.visible_edits.iter().map(|&(index, ..)| index);
+        self.rooms.0.edit(chunk, edited);
         // Keep each changed roof in wire order, including repeated indices.
         self.heights.edit_layer(
             chunk,
@@ -505,11 +497,13 @@ impl ChunkMessages<'_, '_> {
         for pos in ChunkPos::column_layers(column) {
             self.chunks.0.remove(&pos);
             self.blanks.unload(pos);
+            Signs::unload(&mut self.signs, pos);
             self.tended.0.remove(&pos);
             self.tint_layers.insert(pos);
             self.updates.retired.insert(pos);
         }
         self.heights.unload(column);
+        self.rooms.0.unload(column);
         // A column that returns brings its own grid.
         self.climate.remove(column);
     }
@@ -989,9 +983,11 @@ mod tests {
             // The isolated mirror bypasses normal session resource initialization.
             .init_resource::<ClientChunks>()
             .init_resource::<Blanks>()
+            .init_resource::<Signs>()
             .init_resource::<Tended>()
             .init_resource::<ChunkChanges>()
             .init_resource::<RainHeightmap>()
+            .init_resource::<ClientRooms>()
             .init_resource::<crate::LocalWeather>()
             .insert_state(ClientState::Playing)
             .insert_resource(crate::climate::ClientClock::from(&welcome))

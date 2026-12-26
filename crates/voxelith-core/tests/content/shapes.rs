@@ -1,7 +1,7 @@
 //! Boxes of a block: collision, coverage and decoration.
-use glam::{dvec3, ivec3};
+use glam::{DVec3, IVec3, dvec3, ivec3};
 use serde_json::json;
-use voxelith_core::{Aabb, BlockPos, BlockShape, Face, ShapeBox};
+use voxelith_core::{Aabb, BlockPos, BlockShape, Face, ShapeBox, Work};
 
 use super::Fixtures;
 
@@ -134,4 +134,55 @@ fn decorative_boxes_do_not_contribute_to_coverage() {
         assert_eq!(rock.shape.is_full(), full);
         assert_eq!(rock.supports(), full);
     }
+}
+
+/// Everything that a player can aim at has boxes, whether or not a body could pass.
+#[test]
+fn aims_stop_at_plants_and_blanks() {
+    let content = Fixtures::bundled();
+    let id = |code: &str| content.blocks.id(code).expect(code);
+    let pos = BlockPos(ivec3(3, 40, -5));
+    let below = BlockPos(pos.0 - IVec3::Y);
+    let boxes = |blank, cells: &[(BlockPos, &str)]| {
+        let cell = |at| {
+            let found = cells.iter().find(|(there, _)| *there == at);
+            found.map(|(_, code)| id(code).into())
+        };
+        let mut out = Vec::new();
+        let owner = content.selection_boxes(pos, blank, cell, &mut out);
+        (owner, out)
+    };
+    // Bodies pass through high grass, but neither the crosshair nor a stab does.
+    let grass = id("base:grass-tall");
+    assert!(!content.blocks.def(grass).unwrap().solid);
+    let (owner, parts) = boxes(None, &[(pos, "base:grass-tall")]);
+    assert_eq!((owner, parts.is_empty()), (pos, false));
+    for empty in ["core:air", "base:water-fresh"] {
+        assert_eq!(boxes(None, &[(pos, empty)]), (pos, vec![]), "{empty}");
+    }
+    assert_eq!(boxes(None, &[]), (pos, vec![]));
+    // The water below a pad shows the pad, exactly where its own cell does.
+    let above = BlockPos(pos.0 + IVec3::Y);
+    let (owner, seen) =
+        boxes(None, &[(pos, "base:water-fresh"), (above, "base:lily-pad")]);
+    assert_eq!(owner, above);
+    let (_, stored) =
+        boxes(None, &[(below, "base:water-fresh"), (pos, "base:lily-pad")]);
+    let raised: Vec<_> =
+        seen.iter().map(|part| part.translated(-DVec3::Y)).collect();
+    assert_eq!(raised, stored);
+    // A blank with a chosen piece shows the work so far instead of the raw block.
+    let (block, pattern) = content
+        .blocks
+        .iter()
+        .find_map(|(id, def)| {
+            let pattern = content.patterns.of(id).next()?;
+            (def.work == Some(Work::Clay)).then_some((def, pattern))
+        })
+        .expect("clay with a pattern");
+    let cells = [(pos, block.code.as_str())];
+    let blank = pattern.start();
+    let worked = pattern.bounds(&blank).to_aabb(pos);
+    assert_eq!(boxes(Some(blank), &cells), (pos, vec![worked]));
+    assert_ne!(boxes(None, &cells).1, [worked]);
 }

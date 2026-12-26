@@ -407,6 +407,7 @@ mod tests {
                 pos: Self::CHUNK,
                 cells: cells.into(),
                 // The second entry names a cell without any blank.
+                signs: default(),
                 tended: default(),
                 blanks: BTreeMap::from([
                     (Self::LAST, work),

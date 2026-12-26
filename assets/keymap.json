@@ -7,7 +7,8 @@
   {
     "context": "!menu",
     "bindings": {
-      "f3": "toggle_debug"
+      "f3": "toggle_debug",
+      "f4": "toggle_rooms"
     }
   },
   {
@@ -94,6 +95,14 @@
     "bindings": {
       "wheel_up": "slot_pull",
       "wheel_down": "slot_push"
+    }
+  },
+  {
+    "context": "sign && !composing",
+    "bindings": {
+      "escape": "toggle_inventory",
+      "ctrl-enter": "confirm",
+      "ctrl-numpad_enter": "confirm"
     }
   }
 ]

@@ -13,8 +13,8 @@ use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CellState, Feat, GameMode, Night,
 };
 use voxelith_protocol::{
-    BedNotice, Craft, HoldUse, Interact, InventoryRequest, MiningTarget,
-    PlaceBlock, PlayerPose, Rise,
+    BedNotice, Craft, HoldUse, InventoryRequest, MiningTarget, PlaceBlock,
+    PlayerPose, Rise, Stab, WriteSign,
 };
 
 use crate::{
@@ -59,13 +59,15 @@ impl ChunkMap {
     }
 }
 
-/// Everything that a player can ask for on purpose, except for moving.
+/// Everything that a player can ask for on purpose, except for moving. The clicks wake
+/// sleepers one by one, in [`Beds::stir`].
 #[derive(SystemParam)]
 pub(crate) struct Requests<'w, 's> {
     rises: MessageReader<'w, 's, FromClient<Rise>>,
     placed: MessageReader<'w, 's, FromClient<PlaceBlock>>,
-    clicks: MessageReader<'w, 's, FromClient<Interact>>,
     crafts: MessageReader<'w, 's, FromClient<Craft>>,
+    signs: MessageReader<'w, 's, FromClient<WriteSign>>,
+    stabs: MessageReader<'w, 's, FromClient<Stab>>,
     inventory: MessageReader<'w, 's, FromClient<InventoryRequest>>,
     targets: MessageReader<'w, 's, FromClient<MiningTarget>>,
     holds: MessageReader<'w, 's, FromClient<HoldUse>>,
@@ -79,18 +81,14 @@ impl Requests<'_, '_> {
             .collect()
     }
 
-    /// Name the last cell that each client clicked on.
-    fn clicks(&mut self) -> HashMap<ClientId, BlockPos> {
-        let clicks = self.clicks.read();
-        clicks.map(|sent| (sent.client_id, sent.pos)).collect()
-    }
-
     /// Name who sent what goes on after a click, such as a button that is still held.
     fn after_clicks(&mut self) -> HashSet<ClientId> {
         let mined = self.targets.read().filter(|sent| sent.message.0.is_some());
         let held = self.holds.read().filter(|sent| sent.message.0.is_some());
         (self.rises.read().map(|sent| sent.client_id))
             .chain(self.crafts.read().map(|sent| sent.client_id))
+            .chain(self.signs.read().map(|sent| sent.client_id))
+            .chain(self.stabs.read().map(|sent| sent.client_id))
             .chain(mined.map(|sent| sent.client_id))
             .chain(held.map(|sent| sent.client_id))
             .collect()
@@ -114,7 +112,6 @@ impl Asleep {
         mut requests: Requests<'_, '_>,
     ) {
         let before = requests.before_clicks();
-        let clicks = requests.clicks();
         let after = requests.after_clicks();
         for (client, session) in &sessions {
             let Ok(mut sleep) = sleepers.get_mut(session.player) else {
@@ -124,15 +121,10 @@ impl Asleep {
                 continue;
             };
             let client = ClientId::Client(client);
-            let click = clicks.get(&client);
             // Whoever lay down in this very tick had done all the rest before.
             let is_new = asleep.since == clock.elapsed;
-            let clicked = if is_new {
-                click != Some(&asleep.bed)
-            } else {
-                click.is_some() || before.contains(&client)
-            };
-            asleep.disturbed |= clicked || after.contains(&client);
+            asleep.disturbed |=
+                after.contains(&client) || !is_new && before.contains(&client);
             if is_new && !asleep.disturbed {
                 commands
                     .entity(session.player)
@@ -215,7 +207,16 @@ pub(crate) struct Beds<'w, 's> {
 }
 
 impl Beds<'_, '_> {
-    /// Use a bed that the caller has checked. The second click gets up again.
+    /// Get a player up who clicks on anything in bed, whatever else follows in this tick.
+    pub(crate) fn stir(&mut self, player: Entity) {
+        if let Ok((_, mut sleep)) = self.players.get_mut(player)
+            && let Some(asleep) = &mut sleep.0
+        {
+            asleep.disturbed = true;
+        }
+    }
+
+    /// Use a bed that the caller has checked. The second click only gets up again.
     pub(crate) fn lie_down(
         &mut self,
         client: ClientId,
@@ -226,8 +227,7 @@ impl Beds<'_, '_> {
         let Ok((mut respawn, mut sleep)) = self.players.get_mut(player) else {
             return;
         };
-        if let Some(asleep) = &mut sleep.0 {
-            asleep.disturbed = true;
+        if sleep.0.is_some() {
             return;
         }
         tracing::debug!("player {player} will return to the bed at {bed:?}");

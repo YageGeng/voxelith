@@ -4,6 +4,7 @@ mod blanks;
 mod click;
 mod held_use;
 mod mining;
+mod stab;
 mod targeting;
 
 use bevy::{
@@ -23,7 +24,7 @@ use crate::{
     player::Motion,
     session::SessionResources,
     sleep::Bed,
-    ui::ChooseShape,
+    ui::OpenScreen,
     view::Perspective,
 };
 pub(crate) use actions::{HandActions, Swing};
@@ -31,6 +32,7 @@ use blanks::Strokes;
 pub(crate) use held_use::{ActiveUse, UseProgress};
 pub(crate) use mining::Cracks;
 use mining::MiningProgress;
+use stab::Fight;
 pub(crate) use targeting::Aim;
 use targeting::{Outline, Targeting};
 
@@ -101,9 +103,10 @@ struct Interaction<'w, 's> {
     targets: MessageWriter<'w, MiningTarget>,
     strokes: Local<'s, Strokes>,
     crafts: MessageWriter<'w, Craft>,
-    choices: MessageWriter<'w, ChooseShape>,
+    choices: MessageWriter<'w, OpenScreen>,
     bed: Res<'w, Bed>,
     rises: MessageWriter<'w, Rise>,
+    fight: Fight<'w, 's>,
 }
 
 /// The primary window owns capture and consumes the initial click.
@@ -263,8 +266,11 @@ impl Pointer<'_, '_> {
         let struck = captured && input.just_pressed(Action::Attack);
         let attacking = captured && input.pressed(Action::Attack);
         let working = interaction.craft(stroke, struck || attacking, struck);
+        let fighting = !working
+            && attacking
+            && interaction.stab(&motion.pose, hit.is_some(), &terrain);
         let target = hit
-            .filter(|_| attacking && !working)
+            .filter(|_| attacking && !working && !fighting)
             .filter(|hit| terrain.bounds.border.contains_block(hit.pos))
             .map(|hit| hit.pos);
         interaction.mine(target, &terrain);
@@ -323,6 +329,10 @@ mod tests {
                 "flowerpot",
                 "door-east",
                 "hay-bed-head",
+                // Something grows on the second soil.
+                "soil-medium",
+                "soil-medium",
+                "sign",
             ];
             let pit = [(3, 5), (4, 4), (4, 6)].map(|(y, z)| (17, y, z));
             let row = (3..).zip(row).map(|(x, code)| ((x, 4, 5), code));
@@ -330,6 +340,7 @@ mod tests {
             let id = |code| content.blocks.id(&format!("base:{code}")).unwrap();
             let changes = row
                 .chain(pit)
+                .chain([((29, 5, 5), "strawberry-cutting")])
                 .map(|((x, y, z), code)| {
                     let inner = if code.starts_with("kiln-") {
                         Some("flowerpot-raw")

@@ -182,6 +182,8 @@ pub enum BlockSupport {
     BelowAny(Box<[BlockId]>),
     /// Hang from a solid bottom face or another block of the same kind.
     Above,
+    /// Rest on a complete top face or on another block of the same kind.
+    Stack,
 }
 
 #[derive(Debug, Clone, TypedBuilder)]
@@ -242,9 +244,15 @@ pub struct BlockDef {
     /// Whether air and rain get through, whatever the shape looks like.
     #[builder(default)]
     pub porous: bool,
+    /// Bodies inside this block hold on to it instead of falling.
+    #[builder(default)]
+    pub climbable: bool,
     /// Players can sleep on either half of this block and return to it after death.
     #[builder(default)]
     pub bed: bool,
+    /// Players can write on the front of this block, which always has a facing.
+    #[builder(default)]
+    pub sign: bool,
     /// How well the block keeps the warmth in, from zero to one.
     #[builder(default)]
     pub insulation: f32,
@@ -257,6 +265,10 @@ pub struct BlockDef {
     /// The fruit of this bush, whether it is ripe or not.
     #[builder(default)]
     pub berry: Option<Berry>,
+    /// The satiety of everything raw that this plant yields on average, with its fruit
+    /// in season and the root under its stub.
+    #[builder(default)]
+    pub food: f32,
     /// Store items and show them on a right click.
     #[builder(default)]
     pub container: Option<Container>,
@@ -278,6 +290,9 @@ pub struct BlockDef {
     /// What a kiln makes of this raw piece.
     #[builder(default)]
     pub fires_into: Option<BlockId>,
+    /// What a click with each kind of tool makes of this block.
+    #[builder(default)]
+    pub worked: Box<[(ToolKind, BlockId)]>,
     /// Covers a raw piece, which stays in the same cell until it is fired.
     #[builder(default)]
     pub kiln: bool,
@@ -323,6 +338,8 @@ pub struct BlockDef {
 impl BlockDef {
     /// The item tag of plants for pots.
     pub(super) const POTTED: &str = "potted";
+    /// The light opacity of a block that lets nothing through.
+    pub const OPAQUE: u8 = 15;
 
     /// Name the block whose item and text this one shares, which is usually itself.
     pub fn family(&self) -> &str {
@@ -335,9 +352,43 @@ impl BlockDef {
         Some(partner.block)
     }
 
+    /// Check for a full block that stays where it is and keeps nothing else with it.
+    pub(super) fn is_plain(&self) -> bool {
+        self.solid
+            && self.shape.is_full()
+            && self.support.is_none()
+            && self.partner.is_none()
+            && self.facing.is_none()
+            && self.toggles.is_none()
+            && self.container.is_none()
+            && self.soil.is_none()
+            && self.work.is_none()
+    }
+
     /// Check whether rain stops at this block instead of reaching the cell below.
     fn stops_rain(&self) -> bool {
         !self.porous && (self.solid || self.light_opacity != 0)
+    }
+
+    /// Check whether this block keeps the air from passing through one of its sides.
+    pub fn seals(&self, face: Face) -> bool {
+        self.fluid || !self.porous && self.solid_face(face)
+    }
+
+    /// List the sides that let no light through, as a mask in the order of [`Face::ALL`].
+    ///
+    /// Transmissive cubes, which include air, only weaken the light.
+    pub fn dark_faces(&self) -> u8 {
+        if self.shape.is_full() && self.light_opacity < Self::OPAQUE {
+            0
+        } else {
+            self.shape.covered_faces()
+        }
+    }
+
+    /// Check whether light passes one side of this block at full strength.
+    pub fn passes_light(&self, face: Face) -> bool {
+        self.light_opacity == 0 && self.dark_faces() & (1 << face as u8) == 0
     }
 
     /// Snow can bury ground-attached ground cover and lower halves.
@@ -371,6 +422,11 @@ impl BlockDef {
     /// Check whether this block falls once the ground below it is gone.
     pub fn stands(&self) -> bool {
         self.support.is_some() && !self.hangs()
+    }
+
+    /// Recognize a block that players pile up into columns.
+    pub fn stacks(&self) -> bool {
+        matches!(self.support, Some(BlockSupport::Stack))
     }
 
     /// Ordinary ground attachments also exclude fluids.
@@ -426,6 +482,9 @@ impl BlockAttachments {
             Some(BlockSupport::Above) => above.is_some_and(|id| {
                 id == block
                     || self.ceilings.get(usize::from(id.0)) == Some(&true)
+            }),
+            Some(BlockSupport::Stack) => below.blocks().any(|id| {
+                id == block || self.floors.get(usize::from(id.0)) == Some(&true)
             }),
         }
     }
@@ -547,6 +606,41 @@ impl BlockRegistry {
     /// Check for a liquid, which flows around the blocks made for it.
     pub fn is_fluid(&self, id: BlockId) -> bool {
         self.def(id).is_some_and(|def| def.fluid)
+    }
+
+    /// Check for a block that bodies can climb.
+    pub fn is_climbable(&self, id: BlockId) -> bool {
+        self.def(id).is_some_and(|def| def.climbable)
+    }
+
+    /// Check whether whatever a player aims at in a cell gives way to a new block.
+    pub fn makes_room(&self, cell: CellState) -> bool {
+        let current = self.target(cell);
+        current == BlockId::AIR
+            || self
+                .def(current)
+                .is_some_and(|def| def.fluid || def.replaceable)
+    }
+
+    /// Find the cell that a block goes into when a player puts it down in this one.
+    ///
+    /// A block that stacks goes on top of the whole column, whichever part of it the
+    /// player names. Nothing is returned if the column has no room above it.
+    pub fn landing(
+        &self,
+        block: BlockId,
+        pos: BlockPos,
+        cell: impl Fn(BlockPos) -> Option<CellState>,
+    ) -> Option<BlockPos> {
+        if !self.def(block)?.stacks() || self.target(cell(pos)?) != block {
+            return Some(pos);
+        }
+        let mut top = pos;
+        // No cell is loaded above the world, so the search ends there at the latest.
+        while self.target(cell(top)?) == block {
+            top.0.y += 1;
+        }
+        self.makes_room(cell(top)?).then_some(top)
     }
 
     /// Check whether rain stops at a block, for fires as well as for the drops on screen.
@@ -678,6 +772,24 @@ impl BlockRegistry {
         (pot.inner.is_none() && self.encloses(cell)).then_some(cell)
     }
 
+    /// Tell what a tool makes of a block, for the server and for the crosshair alike.
+    ///
+    /// Ground cover may fall off the new block. Anything else that could not stay on it
+    /// forbids the work.
+    pub fn worked(
+        &self,
+        block: BlockId,
+        tool: ToolKind,
+        above: CellState,
+    ) -> Option<BlockId> {
+        let worked = &self.def(block)?.worked;
+        let &(_, into) = worked.iter().find(|(kind, _)| *kind == tool)?;
+        let top = self.standing(above);
+        let def = self.def(top)?;
+        let stays = !def.stands() || self.is_attached(top, into.into(), None);
+        (stays || def.replaceable).then_some(into)
+    }
+
     /// Name what a player aims at: the thing in the water, or else the block itself.
     pub fn target(&self, cell: CellState) -> BlockId {
         if self.is_fluid(cell.block) {
@@ -760,6 +872,11 @@ impl BlockRegistry {
                 .collect::<Option<_>>()
                 .unwrap_or_default();
             def.fires_into = def.fires_into.and_then(remap);
+            def.worked = def
+                .worked
+                .iter()
+                .filter_map(|&(tool, into)| Some((tool, remap(into)?)))
+                .collect();
             def.cut_into = def.cut_into.and_then(remap);
             def.regrows = def.regrows.and_then(|growth| {
                 let into = remap(growth.into)?;

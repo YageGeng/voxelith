@@ -26,7 +26,9 @@ pub struct ItemId(pub u16);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TagId(pub u16);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum ToolKind {
     Pickaxe,
@@ -35,6 +37,17 @@ pub enum ToolKind {
     Knife,
     // Ignition consumes wear separately from mining.
     Firestarter,
+    // These two change the blocks that name them, and the last one is a weapon.
+    Hoe,
+    Hammer,
+    Spear,
+}
+
+impl ToolKind {
+    /// Tell whether a block may ask for this kind of tool to be mined.
+    pub(super) fn mines(self) -> bool {
+        matches!(self, Self::Pickaxe | Self::Axe | Self::Shovel | Self::Knife)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -53,6 +66,33 @@ impl ToolDef {
     /// Tell whether the owner should soon make another one.
     pub fn is_low(&self, uses: u16) -> bool {
         f32::from(uses) <= f32::from(self.durability) * Self::LOW
+    }
+}
+
+/// How much health a weapon takes, in the hand and in flight.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeaponDef {
+    pub stab: f32,
+    #[serde(rename = "throw")]
+    pub thrown: f32,
+}
+
+impl WeaponDef {
+    /// How far a stab reaches from the eye, in blocks.
+    pub const REACH: f64 = 3.5;
+    /// The shortest time between two stabs of one player.
+    pub const STAB_INTERVAL: Duration = Duration::from_millis(800);
+    /// How long a player aims before the weapon leaves the hand.
+    pub const AIM_DURATION: Duration = Duration::from_millis(600);
+    /// How fast a weapon leaves the hand, in blocks per second.
+    pub const THROW_SPEED: f32 = 22.;
+
+    /// Check that both ways to use the weapon hurt.
+    fn hurts(self) -> bool {
+        [self.stab, self.thrown]
+            .iter()
+            .all(|damage| damage.is_finite() && *damage > 0.)
     }
 }
 
@@ -152,6 +192,8 @@ pub struct ItemDef {
     #[builder(default)]
     pub tool: Option<ToolDef>,
     #[builder(default)]
+    pub weapon: Option<WeaponDef>,
+    #[builder(default)]
     pub food: Option<FoodDef>,
     #[builder(default)]
     pub fuel_hours: Option<f32>,
@@ -195,6 +237,7 @@ struct ItemFile {
     tags: Vec<String>,
     max_stack: Option<u16>,
     tool: Option<ToolDef>,
+    weapon: Option<WeaponDef>,
     food: Option<FoodFile>,
     fuel_hours: Option<Hours>,
     cooks_into: Option<String>,
@@ -587,6 +630,16 @@ impl ItemFile {
                 "tool.durability",
                 "expected positive durability",
             ),
+            (
+                self.weapon.is_some() && self.tool.is_none(),
+                "weapon",
+                "a weapon wears down, so it has to be a tool",
+            ),
+            (
+                self.weapon.is_some_and(|weapon| !weapon.hurts()),
+                "weapon",
+                "expected positive finite damage",
+            ),
         ];
         if let Some((_, key, reason)) =
             conflict.into_iter().find(|(broken, ..)| *broken)
@@ -632,6 +685,7 @@ impl ItemFile {
             .tags(items.intern_tags(file, &self.tags)?)
             .max_stack(max_stack)
             .tool(self.tool)
+            .weapon(self.weapon)
             .fuel_hours(self.fuel_hours.map(|hours| hours.0))
             .places(
                 self.places

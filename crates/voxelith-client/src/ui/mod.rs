@@ -9,7 +9,7 @@ mod widgets;
 
 use inventory_screen::SpreadPreview;
 pub(crate) use inventory_screen::{
-    ChooseShape, InventoryPlugin, InventoryScreen,
+    InventoryPlugin, InventoryScreen, OpenScreen,
 };
 
 pub(crate) use icons::ItemIcons;

@@ -6,7 +6,7 @@ use bevy::{
 use voxelith_climate::GameTime;
 use voxelith_core::{
     Blank, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CellState,
-    ChestSlots, Chunk, ChunkPos, Content, FireContent, FireState,
+    ChestSlots, Chunk, ChunkPos, Content, FireContent, FireState, SignText,
 };
 
 use crate::{
@@ -33,8 +33,8 @@ pub struct ChunkMap(pub HashMap<ChunkPos, Chunk>);
 /// What stands where the other half of a block belongs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Half {
-    /// Its chunk is not in memory, so nobody knows.
-    Unloaded,
+    /// The chunk is not in memory. This block belongs there, and only a save knows more.
+    Unloaded(BlockPos, BlockId),
     /// Something else is there, and this half is alone.
     Missing,
     Found(BlockPos, CellState),
@@ -102,7 +102,7 @@ impl ChunkMap {
         Some(match self.cell(other) {
             // No half ever reaches out of the world.
             None if !other.in_world() => Half::Missing,
-            None => Half::Unloaded,
+            None => Half::Unloaded(other, partner.block),
             Some(cell) if cell.occupant() == partner.block => {
                 Half::Found(other, cell)
             },
@@ -168,6 +168,11 @@ impl ChunkMap {
     /// Read the work on a blank. Without an entry nobody has chosen a shape yet.
     pub(crate) fn blank(&self, pos: BlockPos) -> Option<Blank> {
         self.0.get(&pos.chunk())?.blanks.get(&pos.local()).copied()
+    }
+
+    /// Read what a sign says. Without an entry it is empty.
+    pub(crate) fn sign(&self, pos: BlockPos) -> Option<&SignText> {
+        self.0.get(&pos.chunk())?.signs.get(&pos.local())
     }
 
     /// Borrow a bottom-up snapshot only if every layer is resident.

@@ -180,9 +180,13 @@ impl OpenWorld {
                 ServerError::at(&path, "missing world metadata")
             })?;
             creation.validate().map_err(|e| ServerError::at(&path, e))?;
-            (creation.clone(), creation.calendar.new_world())
+            (
+                creation.clone(),
+                creation.calendar.new_world_in(creation.start_season),
+            )
         };
-        let generator = Generator::new(rules.seed, rules.border, terrain);
+        let generator = Generator::new(rules.seed, rules.border, terrain)
+            .starting_in(rules.start_season);
         let save = WorldSave {
             dir: dir.to_owned(),
             generator: Arc::new(generator),
@@ -222,11 +226,12 @@ impl OpenWorld {
         }
         // Report the persisted identity only after the world is usable.
         tracing::info!(
-            "{action} world {} (seed={}, border={}, calendar={:?}, total_hours={})",
+            "{action} world {} (seed={}, border={}, calendar={:?}, start_season={:?}, total_hours={})",
             dir.display(),
             rules.seed,
             rules.border,
             rules.calendar,
+            rules.start_season,
             time.total_hours
         );
         Ok((save, rules, time))

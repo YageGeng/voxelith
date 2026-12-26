@@ -170,9 +170,9 @@ fn firing_a_kiln_is_no_first_fire() {
 /// A roof counts from the evening on, and only with a player below it.
 #[test]
 fn a_roof_counts_after_dark() {
-    let mut noon = Harness::evening(1, 24. * 40. + 12.);
+    let mut noon = Harness::evening(1, Harness::START + 6.);
     noon.roof();
-    let mut night = Harness::evening(1, 24. * 40. + 20.);
+    let mut night = Harness::evening(1, Harness::START + 14.);
     // Several game minutes, which take less than half a second each.
     noon.pump(40);
     night.pump(40);
@@ -186,7 +186,7 @@ fn a_roof_counts_after_dark() {
 /// The night has to be over. Getting up before that is only a nap.
 #[test]
 fn sleeping_until_the_morning_counts() {
-    let mut h = Harness::evening(1, 24. * 40. + 23.);
+    let mut h = Harness::evening(1, Harness::START + 17.);
     let bed = h.make_bed();
     h.lie_down(0, bed);
     h.lie_down(0, bed);

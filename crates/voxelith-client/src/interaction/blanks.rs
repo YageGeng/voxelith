@@ -3,7 +3,7 @@ use voxelith_core::{BlockPos, Ray, ShapeBox, Work};
 use voxelith_protocol::{Craft, CraftAction};
 
 use super::{Aim, Interaction, Swing};
-use crate::ui::ChooseShape;
+use crate::ui::OpenScreen;
 
 /// What the attack key does until its release, decided by its press.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -102,7 +102,7 @@ impl Interaction<'_, '_> {
         };
         if live.progress.is_none() {
             if pressed {
-                self.choices.write(ChooseShape(pos));
+                self.choices.write(OpenScreen(pos));
             }
         } else if let Some(Stroke { at: (x, z), .. }) = stroke
             && strokes.hold == Hold::Work
@@ -244,7 +244,7 @@ mod tests {
                 }
             });
             let offers: Vec<_> = world
-                .resource_mut::<Messages<ChooseShape>>()
+                .resource_mut::<Messages<OpenScreen>>()
                 .drain()
                 .collect();
             assert!(offers.iter().all(|offer| offer.0 == pos));
@@ -408,7 +408,7 @@ mod tests {
             session.0.update();
             let world = session.0.world_mut();
             world.run_system_cached(Pointer::interact).unwrap();
-            let mut offers = world.resource_mut::<Messages<ChooseShape>>();
+            let mut offers = world.resource_mut::<Messages<OpenScreen>>();
             let offers = offers.drain().count();
             let mut targets = world.resource_mut::<Messages<MiningTarget>>();
             (offers, targets.drain().find_map(|target| target.0))
@@ -464,9 +464,9 @@ mod tests {
             let mut placed = world.resource_mut::<Messages<PlaceBlock>>();
             let placed: Vec<_> = placed.drain().map(|p| p.pos).collect();
             assert_eq!(placed, [cell]);
-            let mut offers = world.resource_mut::<Messages<ChooseShape>>();
+            let mut offers = world.resource_mut::<Messages<OpenScreen>>();
             let offers: Vec<_> = offers.drain().collect();
-            let expected = [ChooseShape(cell)];
+            let expected = [OpenScreen(cell)];
             assert_eq!(offers, if offered { &expected[..] } else { &[] });
         }
     }
@@ -518,6 +518,7 @@ mod tests {
             world.write_message(TerrainEvent::Data(ChunkData {
                 pos: chunk,
                 cells: cells.into(),
+                signs: default(),
                 tended: default(),
                 blanks: [(index, blank)].into_iter().collect(),
             }));

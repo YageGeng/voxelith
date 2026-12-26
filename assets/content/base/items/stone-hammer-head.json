@@ -1,0 +1,10 @@
+{
+  "code": "stone-hammer-head",
+  "texture": "item/stone_hammer_head",
+  "model": {"boxes": [
+    [4, 0, 6, 7, 6, 10],
+    [9, 0, 6, 12, 6, 10],
+    [7, 1, 6, 9, 5, 10]
+  ]},
+  "textures": {"all": "item3d/tool_stone"}
+}

@@ -17,7 +17,11 @@ pub mod kiln;
 // Agree on the hours for beds and roofs.
 pub mod night;
 pub mod raycast;
+// Judge the same closed spaces on both ends.
+pub mod room;
 pub mod shape;
+// Check the text of a sign by the same rule in messages, saves and the editor.
+pub mod sign;
 // Keep survival rules independent of the server's simulation clock.
 pub mod vitals;
 // Share the layers of a cell between blanks, saves and their meshes.
@@ -40,7 +44,7 @@ pub use content::{
     ItemRegistry, ModelCard, Page, Paragraph, ParticleColor, Particles,
     Partner, PatternBook, Recipe, RecipeBook, RecipeInput, RecipeShape,
     Regrowth, RenderLayer, SeasonTint, Step, TagId, TextureRef, TintSample,
-    ToolDef, ToolKind, Translations, WaterUse, Way, Ways,
+    ToolDef, ToolKind, Translations, WaterUse, Way, Ways, WeaponDef,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
@@ -61,8 +65,10 @@ pub use kiln::{Kiln, KilnAction, KilnStage, KilnStep};
 // Export the bounded ray alongside its hit so callers can reuse a query.
 pub use night::Night;
 pub use raycast::{Ray, RayHit};
+pub use room::{AirSide, Draft, Room, Rooms, Space, Survey};
 // Share the same cell geometry with physics and rendering.
 pub use shape::{BlockShape, ShapeBox, VoxelFace};
+pub use sign::{SignText, SignTextError};
 // Expose the same vitals types to simulation, saves and replication.
 pub use vitals::{DamageCause, FallTracker, Vitals, VitalsInput};
 pub use voxels::VoxelLayer;

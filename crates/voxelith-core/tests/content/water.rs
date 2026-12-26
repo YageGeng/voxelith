@@ -12,7 +12,7 @@ use super::Fixtures;
 
 impl Fixtures {
     /// Add water, a slab, a stem and a reed pair to the pack of stone, plants and snow.
-    fn waters() -> tempfile::TempDir {
+    pub(super) fn waters() -> tempfile::TempDir {
         let dir = Self::plants();
         Self::write(&dir, "models/tip", Self::card());
         for (code, block) in [
@@ -345,10 +345,10 @@ fn loading_drops_what_water_cannot_hold() {
         restored.cells.inner.keys().copied().collect::<Vec<_>>(),
         [LocalIndex(3)]
     );
-    // An index beyond the code table cannot name any block. Only the empty table of
-    // blanks follows it.
+    // An index beyond the code table cannot name any block. Only the empty tables
+    // of blanks and signs follow it.
     let mut broken = bytes;
-    let last = broken.len() - 2;
+    let last = broken.len() - 3;
     broken[last] = 9;
     assert!(matches!(
         Chunk::from_saved_bytes(&broken, &content),

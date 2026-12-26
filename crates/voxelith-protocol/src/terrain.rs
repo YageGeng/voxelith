@@ -10,7 +10,7 @@ use voxelith_climate::{
 };
 use voxelith_core::{
     Blank, BlockPos, COLUMN_CELLS, CellState, ChunkCells, ChunkPos, ItemStack,
-    LocalIndex,
+    LocalIndex, SignText,
 };
 
 /// One X-fastest climate grid shared by all vertical layers.
@@ -148,6 +148,8 @@ pub struct ChunkData {
     pub cells: ChunkCells,
     /// Blanks with a chosen shape. The others are whole.
     pub blanks: BTreeMap<LocalIndex, Blank>,
+    /// Signs with something on them. The others are empty.
+    pub signs: BTreeMap<LocalIndex, SignText>,
     /// The world hours in which players planted the cuttings.
     pub tended: BTreeMap<LocalIndex, u32>,
 }
@@ -168,6 +170,13 @@ pub struct BlockChanged {
 pub struct BlankChanged {
     pub pos: BlockPos,
     pub blank: Blank,
+}
+
+/// Somebody wrote on a sign. Empty text clears it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignChanged {
+    pub pos: BlockPos,
+    pub text: SignText,
 }
 
 /// Somebody planted a cutting, which counts from this hour until the cell changes.
@@ -198,6 +207,7 @@ pub enum TerrainEvent {
     Batch(BlockBatch),
     Edit(BlockChanged),
     Blank(BlankChanged),
+    Sign(SignChanged),
     Tended(PlantTended),
 }
 
@@ -223,6 +233,10 @@ pub struct DroppedItem {
 /// World-space centre of the quarter-block pickup box.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ItemPosition(pub DVec3);
+
+/// Where a thrown weapon points, in flight and once it sticks in a block.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ItemHeading(pub Vec3);
 
 impl ItemPosition {
     /// Half the edge of the pickup box, shared by collision and rendering.

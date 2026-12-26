@@ -22,13 +22,14 @@ pub use berries::{Berry, Climate, Habitat};
 pub use card::{BlockModel, ModelCard};
 use colormap::Colormaps;
 pub use colormap::{BlockTint, Colormap, ColormapId, SeasonTint, TintSample};
+use glam::{DVec3, IVec3};
 pub use handbook::{
     Goal, Guide, GuideText, GuideWriter, Handbook, Page, Paragraph, Step, Way,
     Ways,
 };
 pub use items::{
     DropEntry, FoodCategory, FoodDef, ItemDef, ItemGrip, ItemId, ItemRegistry,
-    TagId, ToolDef, ToolKind,
+    TagId, ToolDef, ToolKind, WeaponDef,
 };
 pub use lang::Translations;
 pub(crate) use model::TextureName;
@@ -46,7 +47,7 @@ pub use registry::{
 use thiserror::Error;
 use typed_builder::TypedBuilder;
 
-use crate::{Kiln, Work};
+use crate::{Aabb, Blank, BlockId, BlockPos, CellState, Kiln, Work};
 
 #[derive(Debug, Error)]
 pub enum ContentError {
@@ -103,6 +104,7 @@ impl Content {
             def.drops = links.drops(def, &items)?;
         }
         blocks.link_berries(&links, &items)?;
+        blocks.link_food(&items);
         let recipes = RecipeBook::load(&packs, &items)?;
         let patterns = PatternBook::link(patterns, &blocks, &items)?;
         let kiln = Kiln::load(&packs, &mut blocks, &items)?;
@@ -115,6 +117,59 @@ impl Content {
             .kiln(kiln)
             .handbook(handbook)
             .build())
+    }
+
+    /// Append the boxes that a player can aim at in this cell, and name the block that owns
+    /// them. A stab stops at the same boxes, whether or not a body could pass.
+    ///
+    /// The shape of a blank depends on the work so far.
+    pub fn selection_boxes(
+        &self,
+        pos: BlockPos,
+        blank: Option<Blank>,
+        cell: impl Fn(BlockPos) -> Option<CellState>,
+        out: &mut Vec<Aabb>,
+    ) -> BlockPos {
+        let blocks = &self.blocks;
+        let target = |at| Some(blocks.target(cell(at)?));
+        // Clay grows out of the shape that its block has in the content pack.
+        if let Some(blank) = blank
+            && let Some(block) = target(pos)
+            && let Some(pattern) = self.patterns.get(block, blank.output)
+        {
+            out.push(pattern.bounds(&blank).to_aabb(pos));
+            return pos;
+        }
+        let definition = |at| {
+            let id = target(at).filter(|&id| id != BlockId::AIR)?;
+            blocks.def(id)
+        };
+        let Some(def) = definition(pos) else {
+            return pos;
+        };
+        // A horizontal ray can enter a pad without visiting the cell that stores it.
+        // Only a floating shape may be selected through the liquid beneath it.
+        let (owner, shape, offset) = if def.fluid {
+            let above = BlockPos(pos.0 + IVec3::Y);
+            let Some(plant) = definition(above) else {
+                return pos;
+            };
+            let offset = plant.shape.fluid_offset(|| true);
+            if offset == 0. {
+                return pos;
+            }
+            (above, &plant.shape, offset)
+        } else {
+            let offset = def.shape.fluid_offset(|| {
+                cell(BlockPos(pos.0 - IVec3::Y))
+                    .is_some_and(|below| blocks.is_fluid(below.block))
+            });
+            (pos, &def.shape, offset)
+        };
+        // Clip horizontal plant offsets before applying the vertical waterline shift.
+        let shift = DVec3::Y * f64::from(offset);
+        out.extend(shape.selection_aabbs(owner).map(|b| b.translated(shift)));
+        owner
     }
 
     /// Tell what a player can store in an item that goes on the back, and nowhere else.

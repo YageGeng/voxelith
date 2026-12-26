@@ -42,8 +42,18 @@ impl Base {
             .locale(locale)
             .hour_seconds(120.)
             .key(&key)
+            .start(&Self::start)
             .build()
             .write()
+    }
+
+    /// Stand in for the calendar, which belongs to a crate above this one.
+    fn start(season: &str) -> Option<[u32; 2]> {
+        match season {
+            "late-summer" => Some([8, 4]),
+            "spring" => Some([5, 7]),
+            _ => None,
+        }
     }
 
     /// Look up an item of the base pack.
@@ -140,7 +150,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 13);
+        assert_eq!(texts.len(), 14);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -361,6 +371,26 @@ fn ways_follow_the_rules() {
     let steps: Vec<_> = uses("log-oak").iter().map(|way| &way.step).collect();
     assert!(steps.contains(&&Step::Craft));
     assert!(steps.contains(&&Step::Fire { hours: 8. }));
+    // Both tools tell what they make of the ground.
+    for (tool, made) in [
+        (
+            "stone-hoe",
+            &["farmland-high", "farmland-low", "farmland-medium"][..],
+        ),
+        ("stone-hammer", &["rammed-earth"][..]),
+    ] {
+        let [way] = uses(tool)[..] else {
+            panic!("expected one use of {tool}");
+        };
+        assert_eq!(way.step, Step::Change);
+        let blocks = way.blocks.iter().map(|&id| {
+            let code = &base.content.blocks.def(id).unwrap().code;
+            code.trim_start_matches("base:")
+        });
+        let mut blocks: Vec<_> = blocks.collect();
+        blocks.sort_unstable();
+        assert_eq!(blocks, made);
+    }
 }
 
 /// Whoever does what the page of an item says gets that item.
@@ -452,6 +482,8 @@ fn sources_keep_their_word() {
                 },
                 // Plants name no item, because a bush is none.
                 Step::Plant { .. } => false,
+                // The new block stays in the world.
+                Step::Change => false,
                 Step::Rot => inputs.iter().all(|input| {
                     let Ingredient::Item(food) = input.item else {
                         return false;
@@ -485,6 +517,7 @@ fn guides_fail_one_by_one() {
         .locale("en_us")
         .hour_seconds(120.)
         .key(&key)
+        .start(&Base::start)
         .build();
     let left: Vec<_> = writer.each().collect();
     assert_eq!(left.len(), whole.len());

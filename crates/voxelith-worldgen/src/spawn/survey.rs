@@ -1,14 +1,16 @@
 //! Look around a place for everything that the first day needs.
 use std::{
     collections::{HashMap, HashSet},
+    ops::RangeInclusive,
     sync::Arc,
     thread,
 };
 
 use glam::{IVec2, IVec3, Vec3Swizzles};
+use voxelith_climate::Latitude;
 use voxelith_core::{
     BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, CellState,
-    ChunkCells, LocalIndex,
+    ChunkCells, LocalIndex, SEA_LEVEL,
 };
 
 use typed_builder::TypedBuilder;
@@ -46,12 +48,18 @@ pub(super) struct Supplies {
     reeds: Vec<IVec2>,
     #[builder(default)]
     trees: Vec<IVec2>,
+    /// Everything edible with its raw satiety. The food above leaves out the cattails,
+    /// whose roots cost a camp its reeds.
+    #[builder(default)]
+    meals: Vec<(IVec2, f32)>,
 }
 
 /// What the bare terrain of a column allows before anything is planted on it.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Promise {
     sticks: bool,
+    /// Some dry land in the column itself is temperate.
+    temperate: bool,
     /// Fresh water and food also serve the first day.
     pub(super) camp: Camp,
 }
@@ -84,7 +92,13 @@ impl Provisions {
 
     /// Count the needs that are met.
     pub(super) fn met(self) -> u32 {
-        [self.stones, self.sticks, self.water, self.food]
+        let Self {
+            stones,
+            sticks,
+            water,
+            food,
+        } = self;
+        [stones, sticks, water, food]
             .into_iter()
             .map(u32::from)
             .sum()
@@ -119,6 +133,12 @@ impl<'a> Survey<'a> {
     const RADIUS: i32 = 50;
     /// The fewest places with loose stones, and with loose sticks.
     const LOOSE: usize = 4;
+    /// The least raw satiety that has to grow nearby. A first day takes 800 to 1200, and
+    /// somebody who looks for it also comes to places farther away.
+    const FOOD: f32 = 800.;
+    /// The annual mean of a temperate place at its height: the taiga begins below it and
+    /// the subtropics above. Wild strawberries grow in the whole range.
+    const TEMPERATE: RangeInclusive<f32> = 4.0..=18.0;
     /// A walker climbs one block at a time and drops down three.
     const CLIMB: i32 = 1;
     const DROP: i32 = 3;
@@ -193,17 +213,64 @@ impl<'a> Survey<'a> {
     pub(super) fn promise(&self, center: IVec2) -> u32 {
         let near = Self::around(center, Self::RADIUS)
             .filter_map(|p| self.promises.get(&p));
-        let best = near.fold(Promise::default(), |best, near| Promise {
-            sticks: best.sticks | near.sticks,
-            camp: best.camp | near.camp,
-        });
+        let (sticks, camp) = near
+            .fold((false, Camp::default()), |(sticks, camp), near| {
+                (sticks | near.sticks, camp | near.camp)
+            });
         Provisions::builder()
             .stones(self.limit.stones)
-            .sticks(self.limit.sticks && best.sticks)
-            .water(best.camp.has(Camp::WATER))
-            .food(self.limit.food && best.camp.has(Camp::FOOD))
+            .sticks(self.limit.sticks && sticks)
+            .water(camp.has(Camp::WATER))
+            .food(
+                self.limit.food
+                    && (camp.has(Camp::FOOD) || camp.has(Camp::REEDS)),
+            )
             .build()
             .met()
+    }
+
+    /// Tell whether a scouted place lies in the north of the temperate zone, where the
+    /// first season is what it is called.
+    pub(super) fn is_temperate(&self, p: IVec2) -> bool {
+        let size = IVec2::splat(CHUNK_SIZE);
+        let column = p.div_euclid(size);
+        // Most columns lie on one side of the limit as a whole.
+        if self.promises.get(&column).is_some_and(|it| !it.temperate) {
+            return false;
+        }
+        let sites = self.world.terrain(column);
+        let [x, z] = p.rem_euclid(size).to_array();
+        let index = LocalIndex::column_index(
+            x.cast_unsigned() as u8,
+            z.cast_unsigned() as u8,
+        );
+        Latitude::at(p.y).northern
+            && sites.surfaces().get(index).is_some_and(|surface| {
+                Self::TEMPERATE.contains(&surface.temperature)
+            })
+    }
+
+    /// List all temperate places up to this distance in the columns scouted so far, the
+    /// nearest first.
+    pub(super) fn temperate_places(&self, reach: i32) -> Vec<IVec2> {
+        let columns = self.promises.iter().filter(|(_, it)| it.temperate);
+        let mut places: Vec<_> = columns
+            .flat_map(|(&column, _)| {
+                let cells = 0..CHUNK_SIZE * CHUNK_SIZE;
+                cells.map(move |i| {
+                    column * CHUNK_SIZE
+                        + IVec2::new(i % CHUNK_SIZE, i / CHUNK_SIZE)
+                })
+            })
+            .filter(|&p| {
+                (-reach..reach).contains(&p.x)
+                    && (-reach..reach).contains(&p.y)
+                    && p.length_squared() <= Generator::SPAWN_RADIUS.pow(2)
+                    && self.is_temperate(p)
+            })
+            .collect();
+        places.sort_unstable_by_key(|p| (p.length_squared(), p.to_array()));
+        places
     }
 
     /// Look at one vertical line of a generated column.
@@ -239,12 +306,18 @@ impl<'a> Survey<'a> {
                 .filter(|p| Self::is_near(center, **p, Self::RADIUS))
                 .count()
         };
+        let food: f32 = Self::around(center, Self::RADIUS)
+            .filter_map(|column| self.supplies.get(&column))
+            .flat_map(|column| &column.meals)
+            .filter(|(p, _)| Self::is_near(center, *p, Self::RADIUS))
+            .map(|(_, satiety)| satiety)
+            .sum();
         Some(
             Provisions::builder()
                 .stones(count(|column| &column.stones) >= Self::LOOSE)
                 .sticks(count(|column| &column.sticks) >= Self::LOOSE)
                 .water(self.walks_to_water(ground))
-                .food(count(|column| &column.food) > 0)
+                .food(food >= Self::FOOD)
                 .build(),
         )
     }
@@ -297,15 +370,17 @@ impl Promise {
         let rules = world.rules();
         let sites = world.terrain(column);
         let origin = column * CHUNK_SIZE;
-        let forage = rules.layers.forage.iter();
-        let berries: Vec<_> =
-            forage.flat_map(|it| it.first_berries(origin.y)).collect();
-        let mut sticks = false;
+        let berries: Vec<_> = rules.first_berries(origin.y).collect();
+        let northern = Latitude::at(origin.y).northern;
+        let [mut sticks, mut temperate] = [false; 2];
         let mut camp = Camp::TREES.when(!sites.roots.is_empty());
         for (i, surface) in sites.surfaces().iter().enumerate() {
             let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
             let p = origin + IVec2::new(x.into(), z.into());
             sticks |= surface.forest > 0.;
+            temperate |= northern
+                && surface.y > SEA_LEVEL
+                && Survey::TEMPERATE.contains(&surface.temperature);
             let food = surface.may_grow_boletes()
                 || berries.iter().any(|berry| surface.may_grow(berry));
             camp = camp
@@ -323,7 +398,11 @@ impl Promise {
                 }
             }
         }
-        Self { sticks, camp }
+        Self {
+            sticks,
+            temperate,
+            camp,
+        }
     }
 }
 
@@ -349,13 +428,10 @@ impl Supplies {
         let [mut stones, mut sticks, mut food] = [const { Vec::new() }; 3];
         let [mut water, mut clay, mut reeds] = [const { Vec::new() }; 3];
         // A green bush ripens as soon as somebody comes near.
-        let forage = layers.forage.iter();
-        let foods: Vec<_> = forage
-            .flat_map(|forage| {
-                let berries = forage.first_berries(origin.y);
-                berries.map(|berry| berry.green).chain([forage.bolete])
-            })
-            .collect();
+        let ripe = world.rules().first_berries(origin.y);
+        let ripe: Vec<_> = ripe.map(|berry| berry.green).collect();
+        let bolete = layers.forage.as_ref().map(|forage| forage.bolete);
+        let mut meals = Vec::new();
         for (i, surface) in sites.surfaces().iter().enumerate() {
             let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
             let p = origin + IVec2::new(x.into(), z.into());
@@ -368,11 +444,17 @@ impl Supplies {
                 stones.extend((above == scatter.stones).then_some(p));
                 sticks.extend((above == scatter.sticks).then_some(p));
             }
-            food.extend(foods.contains(&above).then_some(p));
+            // Cattails and reeds also stand in the water.
+            let plant = line.cell(1).occupant();
+            let wild = ripe.contains(&above) || bolete == Some(above);
+            food.extend(wild.then_some(p));
+            let satiety = layers.foods.get(usize::from(plant.0));
+            let satiety = satiety.copied().unwrap_or_default();
+            if satiety > 0. && (wild || !layers.is_bush(plant)) {
+                meals.push((p, satiety));
+            }
             if let Some(goods) = &layers.camp {
                 clay.extend(goods.clay.contains(&line.block(0)).then_some(p));
-                // Reeds also stand in the water.
-                let plant = line.cell(1).occupant();
                 reeds.extend(goods.reeds.contains(&plant).then_some(p));
             }
             let depth = surface.water_depth();
@@ -394,6 +476,7 @@ impl Supplies {
             .stones(stones)
             .sticks(sticks)
             .food(food)
+            .meals(meals)
             .build()
     }
 }
@@ -442,7 +525,7 @@ impl Line<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::Grove;
+    use crate::tests::{Bundled, Grove};
 
     impl Survey<'_> {
         /// Count the columns that this search has generated.
@@ -484,6 +567,154 @@ mod tests {
         Survey::study(&world, &mut known, [IVec2::ONE].into_iter(), |_, _| {
             unreachable!("known already")
         });
+    }
+
+    /// The taiga is too cold for the first day, and the south has the wrong season.
+    #[test]
+    fn worlds_begin_in_the_northern_temperate_zone() {
+        let mut grove = Grove::load();
+        for (temperature, temperate) in
+            [(3.9, false), (4., true), (18., true), (18.1, false)]
+        {
+            grove.surface.temperature = temperature;
+            let world = grove.world(1);
+            let survey = Survey::new(&world);
+            assert_eq!(survey.is_temperate(IVec2::ZERO), temperate);
+        }
+        // Both latitudes have the same climate on opposite sides of the equator.
+        let world = Bundled::load().world(0);
+        let survey = Survey::new(&world);
+        let any = |z| {
+            (0..32).any(|x| survey.is_temperate(IVec2::new(x * CHUNK_SIZE, z)))
+        };
+        assert!(any(0) && !any(40_000));
+    }
+
+    /// Poor land with the right seasons comes before rich land without them, which only
+    /// serves a world that has nothing else.
+    #[test]
+    fn temperate_land_comes_first() {
+        let grove = Grove::load();
+        for (west, found) in [(6., -16), (3.9, 0)] {
+            let world =
+                Generator::new(1, CHUNK_SIZE - 1, grove.pack.config.clone());
+            let mut survey = Survey::new(&world);
+            survey.camp_goal = 0;
+            for column in Survey::around(IVec2::ZERO, 16 + Survey::RADIUS) {
+                if (-1..=0).contains(&column.min_element())
+                    && column.max_element() <= 0
+                {
+                    let mut surface = grove.surface;
+                    surface.temperature = if column.x < 0 { west } else { 3.9 };
+                    world.cached_column(column, || {
+                        let surfaces = vec![surface; COLUMN_CELLS];
+                        crate::ColumnTerrain::new(surfaces, Vec::new())
+                    });
+                }
+                let promise = Promise {
+                    sticks: true,
+                    temperate: column.x < 0 && west > 4.,
+                    camp: Camp::FOOD,
+                };
+                survey.promises.insert(column, promise);
+                let floors = Floor::Dry(grove.surface.y + 1);
+                let floors = [floors; COLUMN_CELLS].into();
+                let supplies = Supplies::builder().floors(floors).build();
+                survey.supplies.insert(column, supplies);
+            }
+            // Only the east has something to eat.
+            let meal = (IVec2::X * 40, Survey::FOOD);
+            let east = survey.supplies.get_mut(&IVec2::X).unwrap();
+            east.meals.push(meal);
+            let spawn = world.choose_spawn(&mut survey).unwrap();
+            assert_eq!(spawn.ground.x, found);
+            assert_eq!(spawn.provisions.food, found == 0);
+        }
+    }
+
+    /// A strip of temperate land between the candidates still comes before a cold place.
+    #[test]
+    fn small_worlds_begin_on_their_temperate_strip() {
+        let pack = Bundled::load();
+        for (seed, border) in [(24, 15), (880, 31)] {
+            let world = Generator::new(seed, border, pack.config.clone());
+            let mut survey = Survey::new(&world);
+            let spawn = world.choose_spawn(&mut survey).unwrap();
+            assert!(survey.is_temperate(spawn.ground.xz()), "{seed}");
+            assert_ne!(spawn.ground.xz() % Generator::SPAWN_STEP, IVec2::ZERO);
+        }
+    }
+
+    /// The closer look goes no farther than the search before it, which covers a circle.
+    #[test]
+    fn temperate_places_stay_in_the_circle() {
+        let grove = Grove::load();
+        let world = grove.world(1);
+        let mut survey = Survey::new(&world);
+        // The circle cuts through this column on the diagonal.
+        let column = IVec2::splat(1448 / CHUNK_SIZE);
+        let surfaces = vec![grove.surface; COLUMN_CELLS];
+        world.cached_column(column, || {
+            crate::ColumnTerrain::new(surfaces, Vec::new())
+        });
+        let promise = Promise::of(&world, column);
+        assert!(promise.temperate);
+        survey.promises.insert(column, promise);
+        let places = survey.temperate_places(Generator::SPAWN_RADIUS);
+        let farthest = places.last().unwrap().as_vec2().length();
+        assert!((2047. ..=2048.).contains(&farthest), "{farthest}");
+        assert!(places.len() < COLUMN_CELLS);
+    }
+
+    /// Only enough food within reach carries somebody through the first day.
+    #[test]
+    fn a_first_day_needs_enough_to_eat() {
+        let world = Grove::load().world(1);
+        let near = IVec2::X * Survey::RADIUS;
+        for (meals, enough) in [
+            (vec![(IVec2::ZERO, 500.), (near, 300.)], true),
+            (vec![(IVec2::ZERO, 500.), (near, 299.)], false),
+            (vec![(IVec2::ZERO, 500.), (near + IVec2::X, 300.)], false),
+        ] {
+            let mut survey = Survey::new(&world);
+            for column in Survey::around(IVec2::ZERO, Survey::RADIUS) {
+                let floors = [Floor::Dry(10); COLUMN_CELLS].into();
+                let supplies = Supplies::builder().floors(floors);
+                survey.supplies.insert(column, supplies.build());
+            }
+            let own = survey.supplies.get_mut(&IVec2::ZERO).unwrap();
+            own.meals = meals;
+            let found = survey.provisions(IVec3::Y * 9).unwrap();
+            assert_eq!(found.food, enough);
+        }
+    }
+
+    /// A bush only counts in its season, and a root always does.
+    #[test]
+    fn meals_follow_the_first_season() {
+        use voxelith_climate::StartSeason;
+        let pack = Bundled::load();
+        let food = |name| pack.registry.def(pack.id(name)).unwrap().food;
+        let [strawberry, blueberry, root] = [
+            "berry-bush-strawberry",
+            "berry-bush-blueberry",
+            "cattail-lower",
+        ]
+        .map(food);
+        assert!((strawberry - blueberry).abs() > 1. && root > 0.);
+        for (start, ripe, green) in [
+            (StartSeason::LateSummer, blueberry, strawberry),
+            (StartSeason::Spring, strawberry, blueberry),
+        ] {
+            let world = pack.world(0).starting_in(start);
+            let meals: Vec<_> = (-6..6)
+                .flat_map(|z| (-6..6).map(move |x| IVec2::new(x, z)))
+                .flat_map(|column| Supplies::of(&world, column).meals)
+                .map(|(_, satiety)| satiety)
+                .collect();
+            assert!(meals.contains(&ripe) && meals.contains(&root));
+            assert!(!meals.contains(&green), "{start:?}");
+        }
     }
 
     /// A walker takes single steps up, drops of three blocks, and no swim.

@@ -297,9 +297,10 @@ fn only_rooted_blocks_need_support() {
         // Biome plants and the life of the reefs have tests for their own supports.
         let biome =
             Fixtures::BIOME_PLANTS.iter().any(|(name, _)| *name == code);
-        // So do the cuttings of berries.
+        // So do the cuttings of berries and the scaffold.
         let cutting = block.regrows.is_some_and(|g| g.withers_into.is_some());
-        if block.water == WaterUse::Needs || biome || cutting {
+        let apart = biome || cutting || block.stacks();
+        if block.water == WaterUse::Needs || apart {
             continue;
         }
         let rooted = Fixtures::VEGETATION.contains(&code)
@@ -318,6 +319,7 @@ fn only_rooted_blocks_need_support() {
                 "base:fire-pit",
                 "base:door",
                 "base:hay-bed",
+                "base:sign",
             ]
             .iter()
             .any(|prefix| code.starts_with(prefix));

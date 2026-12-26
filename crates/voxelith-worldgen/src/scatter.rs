@@ -8,7 +8,7 @@ use voxelith_core::{Berry, BlockId, CHUNK_SIZE, Climate, LocalIndex};
 use crate::{
     BlockLayers, ColumnRules, LayerBlock, WorldSeed,
     column::{ColumnCells, ColumnPass, Surface, SurfaceSite},
-    config::{Forage, Shells},
+    config::Shells,
 };
 
 impl Shells<BlockId> {
@@ -33,20 +33,14 @@ impl Surface {
     }
 }
 
-impl Forage<BlockId> {
-    /// List the berries that are ripe at this latitude when a new world begins.
-    pub(crate) fn first_berries(&self, z: i32) -> impl Iterator<Item = &Berry> {
-        let calendar = CalendarConfig::default();
-        // Every calendar starts a world in the same month.
-        let date = calendar.new_world().date(&calendar);
-        let month = date.local_month(Latitude::at(z).northern);
-        self.berries
-            .iter()
-            .filter(move |berry| berry.months.contains(&month))
-    }
-}
-
 impl BlockLayers {
+    /// Recognize the bushes, which feed nobody out of season.
+    pub(crate) fn is_bush(&self, plant: BlockId) -> bool {
+        let forage = self.forage.iter();
+        let mut berries = forage.flat_map(|forage| &forage.berries);
+        berries.any(|berry| berry.green == plant)
+    }
+
     /// Check the soil of forage, which can also be the bare variant of a grassy one.
     fn feeds_forage(&self, ground: BlockId) -> bool {
         self.forage.as_ref().is_some_and(|forage| {
@@ -60,6 +54,18 @@ impl BlockLayers {
 }
 
 impl ColumnRules {
+    /// List the berries that are ripe at this latitude when the world begins.
+    pub(crate) fn first_berries(&self, z: i32) -> impl Iterator<Item = &Berry> {
+        let calendar = CalendarConfig::default();
+        // The first month does not depend on the length of a month.
+        let date = calendar.new_world_in(self.start).date(&calendar);
+        let month = date.local_month(Latitude::at(z).northern);
+        let forage = self.layers.forage.iter();
+        forage
+            .flat_map(|forage| &forage.berries)
+            .filter(move |berry| berry.months.contains(&month))
+    }
+
     /// Tell whether this pack has a tree and some dry ground for boletes at all.
     pub(crate) fn has_boletes(&self) -> bool {
         self.trees.may_grow()
@@ -68,8 +74,7 @@ impl ColumnRules {
 
     /// Tell whether some berries are ripe near the origin on the first day.
     pub(crate) fn has_berries(&self) -> bool {
-        let forage = self.layers.forage.as_ref();
-        forage.is_some_and(|forage| forage.first_berries(0).next().is_some())
+        self.first_berries(0).next().is_some()
             && self.has_ground(|id| self.layers.feeds_forage(id))
     }
 

@@ -7,7 +7,7 @@ use super::Fixtures;
 
 impl Fixtures {
     /// Lay the named items out in the crafting grid and read what they make.
-    fn crafted(
+    pub(super) fn crafted(
         content: &Content,
         rows: [[&str; 3]; 3],
     ) -> Option<(String, u16)> {
@@ -60,6 +60,8 @@ fn camp_recipes_craft() {
             Some(("wattle-and-daub", 4)),
         ),
         ([[g, g, g], [p, q, p], [e, e, e]], Some(("hay-bed", 1))),
+        ([[e, p, e], [e, q, e], [e, s, e]], Some(("sign", 2))),
+        ([[e, s, e], [e, p, e], [e, q, e]], None),
     ] {
         let made = Fixtures::crafted(&content, rows);
         let output = output.map(|(code, count)| (code.to_owned(), count));

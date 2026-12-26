@@ -1,0 +1,11 @@
+{
+  "code": "stone-hoe-head",
+  "texture": "item/stone_hoe_head",
+  "model": {"boxes": [
+    {"box": [4, 0, 7, 12, 1, 8], "texture": "item3d/tool_stone_edge"},
+    {"box": [5, 1, 7, 6, 3, 8], "texture": "item3d/tool_stone_edge"},
+    {"box": [10, 1, 7, 11, 3, 8], "texture": "item3d/tool_stone_edge"},
+    [6, 1, 7, 10, 7, 9]
+  ]},
+  "textures": {"all": "item3d/tool_stone"}
+}

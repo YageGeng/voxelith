@@ -17,6 +17,8 @@ pub(crate) struct Interactions<'w, 's> {
     edits: Edits<'w, 's>,
     beds: Beds<'w, 's>,
     rng: Local<'s, fastrand::Rng>,
+    // What the tools have changed in this tick, where a second one comes too late.
+    worked: Local<'s, Vec<BlockPos>>,
 }
 
 impl Interactions<'_, '_> {
@@ -31,12 +33,15 @@ impl Interactions<'_, '_> {
         >,
         mut requests: MessageReader<'_, '_, FromClient<Interact>>,
     ) {
+        actions.worked.clear();
         for request in requests.read() {
             if let ClientId::Client(client) = request.client_id
                 && let Ok(session) = sessions.get(client)
                 && let Ok((pose, mut player, mut record)) =
                     players.get_mut(session.player)
             {
+                // Even a click that the rules forbid is one out of bed.
+                actions.beds.stir(session.player);
                 actions.interact(
                     request.client_id,
                     session.player,
@@ -51,7 +56,7 @@ impl Interactions<'_, '_> {
     }
 
     /// Pick ripe bushes before inspecting the hand, then handle only beds, doors,
-    /// fire pits, pots and kilns.
+    /// fire pits, pots, soil for a tool and kilns.
     fn interact(
         &mut self,
         client: ClientId,
@@ -105,6 +110,7 @@ impl Interactions<'_, '_> {
         let toggles = def.is_some_and(|def| def.toggles.is_some());
         let bed = def.is_some_and(|def| def.bed);
         let pot = def.is_some_and(|def| def.soil.is_some());
+        let workable = def.is_some_and(|def| !def.worked.is_empty());
         if bed {
             if self.edits.terrain.half(pos, block) == Some(Half::Missing) {
                 let reason = "the other half of the bed is missing";
@@ -120,6 +126,13 @@ impl Interactions<'_, '_> {
             self.pit(id, pos, player, pose, slot);
         } else if pot {
             self.edits.plant(id, pos, slot, player);
+        } else if workable {
+            if self.worked.contains(&pos) {
+                let reason = "another tool has just worked on it";
+                self.edits.refuse(id, "work", Some(pos), reason);
+            } else if self.edits.work(id, pos, slot, player) {
+                self.worked.push(pos);
+            }
         } else {
             self.edits.tend_kiln(id, pos, slot, player);
         }

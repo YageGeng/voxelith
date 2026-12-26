@@ -6,7 +6,7 @@ use typed_builder::TypedBuilder;
 use super::Guide;
 use crate::{
     Content, ContentError, FireState, FoodDef, Ingredient, Night, RecipeInput,
-    Translations, Vitals,
+    SignText, Translations, Vitals, WeaponDef,
 };
 
 /// One paragraph of a guide.
@@ -34,6 +34,8 @@ pub struct GuideText {
 /// - `{chest.slots}` and other fields: a property from the files of the pack
 /// - `{kiln.hours}`, `{fire.cook}`, `{night.from}`, `{player.satiety}`: rules of the game
 /// - `{hour.seconds}`, `{night.hunger}`: what depends on the length of a day in this world
+/// - `{start.spring}`, `{winter.spring}`: the month in which a world of this season begins,
+///   and how many months later the winter does
 /// - `{key.open_handbook}`: the key that the player has bound to an action
 #[derive(TypedBuilder)]
 pub struct GuideWriter<'a> {
@@ -44,6 +46,9 @@ pub struct GuideWriter<'a> {
     hour_seconds: f64,
     /// Label the key of an action, or nothing if there is no such action.
     key: &'a dyn Fn(&str) -> Option<String>,
+    /// Tell the first month of a season that a world can begin in, and the months from
+    /// then to the winter.
+    start: &'a dyn Fn(&str) -> Option<[u32; 2]>,
 }
 
 impl GuideWriter<'_> {
@@ -129,6 +134,8 @@ impl GuideWriter<'_> {
         };
         let number = match (subject, field) {
             ("key", action) => return (self.key)(action),
+            ("start", season) => return self.month((self.start)(season)?[0]),
+            ("winter", season) => (self.start)(season)?[1].into(),
             ("fire", "cook") => FireState::COOK_HOURS.into(),
             ("fire", "fuel") => FireState::MAX_FUEL_HOURS.into(),
             ("fire", "torch") => FireState::TORCH_HOURS.into(),
@@ -146,6 +153,10 @@ impl GuideWriter<'_> {
             ("hour", "seconds") => self.hour_seconds.round(),
             ("player", "satiety") => Vitals::MAX_SATIETY.into(),
             ("player", "bite") => FoodDef::BITE_DURATION.as_secs_f64(),
+            ("player", "aim") => WeaponDef::AIM_DURATION.as_secs_f64(),
+            ("player", "stab") => WeaponDef::REACH,
+            ("sign", "chars") => SignText::MAX_CHARS as f64,
+            ("sign", "lines") => SignText::MAX_LINES as f64,
             ("kiln", field) => return self.kiln(pack, field),
             _ => return self.property(pack, &Self::code(pack, subject), field),
         };
@@ -171,6 +182,12 @@ impl GuideWriter<'_> {
                 .block_name(self.locale, blocks.def(blocks.id(code)?)?),
         };
         Some(name.to_owned())
+    }
+
+    /// Name a month.
+    fn month(&self, month: u32) -> Option<String> {
+        let name = self.lang.get(self.locale, &format!("month.{month}"));
+        name.map(str::to_owned)
     }
 
     /// Tell how long a kiln burns, or how much of a material covers it.
@@ -199,15 +216,13 @@ impl GuideWriter<'_> {
         let block = blocks.id(code).and_then(|id| blocks.def(id));
         let food = || item?.food;
         let berry = || block?.berry.as_ref();
-        let month = |month: u32| {
-            let name = self.lang.get(self.locale, &format!("month.{month}"));
-            name.map(str::to_owned)
-        };
         match field {
             "satiety" => Some(food()?.satiety.to_string()),
             "fresh" => Some(food()?.fresh_hours.to_string()),
             "rot" => Some(food()?.rot_hours.to_string()),
             "uses" => Some(item?.tool?.durability.to_string()),
+            "stab" => Some(item?.weapon?.stab.to_string()),
+            "throw" => Some(item?.weapon?.thrown.to_string()),
             "fuel" => Some(item?.fuel_hours?.to_string()),
             "slots" => Some(block?.container?.slots.to_string()),
             "spoilage" => Some(block?.container?.spoilage.to_string()),
@@ -215,8 +230,8 @@ impl GuideWriter<'_> {
                 let [min, max] = block?.regrows?.days;
                 Some(Self::range(min..=max))
             },
-            "first" => month(*berry()?.months.start()),
-            "last" => month(*berry()?.months.end()),
+            "first" => self.month(*berry()?.months.start()),
+            "last" => self.month(*berry()?.months.end()),
             "coldest" => Some(berry()?.habitat.temperature[0].to_string()),
             "warmest" => Some(berry()?.habitat.temperature[1].to_string()),
             "rain" => Some((berry()?.habitat.min_rain * 100.).to_string()),

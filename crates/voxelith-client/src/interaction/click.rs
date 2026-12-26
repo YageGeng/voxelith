@@ -1,7 +1,7 @@
 //! Choose one hand and dispatch one action for each right click.
 use voxelith_core::{
-    BlockPos, Content, HeldSlot, InventoryAction, KilnAction, Lighter,
-    PitAction, RayHit, UseAction,
+    BlockDef, BlockId, BlockPos, Content, HeldSlot, InventoryAction, ItemDef,
+    KilnAction, Lighter, PitAction, RayHit, UseAction,
 };
 use voxelith_protocol::{Interact, PlaceBlock, PlayerPose};
 
@@ -9,13 +9,13 @@ use super::{Aim, Interaction, UseProgress, held_use::UsePress};
 use crate::{
     chunks::TerrainQuery,
     input::{Action, Key},
-    ui::ChooseShape,
+    ui::OpenScreen,
 };
 
 /// The one effect of a new right click, decided before anything is sent.
 enum RightClick {
     Interact(Interact),
-    // Ignition and eating continue until the button or the stack changes.
+    // Ignition, eating and aiming a throw continue until the button or the stack changes.
     Hold(HeldSlot, UseAction),
     // Resolve the adjacent cell only after committing to a hand.
     Place {
@@ -23,7 +23,8 @@ enum RightClick {
         slot: HeldSlot,
     },
     OpenChest(BlockPos),
-    ChooseShape(BlockPos),
+    /// Ask for the shapes of a blank or the text of a sign.
+    Open(BlockPos),
     /// End the click without any effect, also for the other hand.
     Ignore,
 }
@@ -43,18 +44,21 @@ impl Interaction<'_, '_> {
         };
         match *self.target.aim {
             Aim::Ripe(pos) => return interact(pos),
-            // Shift-use bypasses chests, doors and beds, not a harvest or a fire pit.
+            // Shift-use bypasses chests, doors, beds and signs, not a harvest or a fire pit.
             Aim::Fixture(pos) if using != Action::UseItem => {
                 return interact(pos);
             },
             Aim::Chest(pos) if using != Action::UseItem => {
                 return Some(RightClick::OpenChest(pos));
             },
+            Aim::Sign { pos, .. } if using != Action::UseItem => {
+                return Some(RightClick::Open(pos));
+            },
             // A blank keeps the click to itself even when its shape is settled.
             Aim::Blank { pos, live } if using != Action::UseItem => {
                 return live
                     .is_open(&self.target.content.0)
-                    .then_some(RightClick::ChooseShape(pos));
+                    .then_some(RightClick::Open(pos));
             },
             _ => {},
         }
@@ -66,7 +70,8 @@ impl Interaction<'_, '_> {
         None
     }
 
-    /// Apply pit, kiln, pot, placement and eating priority identically to either equipped stack.
+    /// Apply pit, kiln, pot, soil, placement, eating and throwing priority identically to
+    /// either equipped stack.
     fn use_hand(
         &self,
         slot: HeldSlot,
@@ -119,13 +124,24 @@ impl Interaction<'_, '_> {
                 RightClick::Ignore
             });
         }
+        if let Aim::Workable { pos, block, above } = *self.target.aim
+            && let Some(tool) = stack.usable_tool(items)
+            && blocks.worked(block, tool, above).is_some()
+        {
+            return Some(interact(pos));
+        }
         if let Some(hit) = hit
             && def.placed().is_some()
         {
             return Some(RightClick::Place { hit, slot });
         }
-        (def.food.is_some() && self.can_eat())
-            .then_some(RightClick::Hold(slot, UseAction::Eat(stack.item)))
+        let action = if def.food.is_some() && self.can_eat() {
+            UseAction::Eat(stack.item)
+        } else {
+            stack.usable_weapon(items)?;
+            UseAction::Throw(*stack)
+        };
+        Some(RightClick::Hold(slot, action))
     }
 
     /// Send the decision and predict only a reachable placement.
@@ -152,8 +168,8 @@ impl Interaction<'_, '_> {
                 );
                 self.requests.write(request);
             },
-            RightClick::ChooseShape(pos) => {
-                self.choices.write(ChooseShape(pos));
+            RightClick::Open(pos) => {
+                self.choices.write(OpenScreen(pos));
             },
             RightClick::Ignore => {},
             RightClick::Hold(slot, action) => {
@@ -165,34 +181,56 @@ impl Interaction<'_, '_> {
                 }
             },
             RightClick::Place { hit, slot } => {
-                self.place(hit, slot, pose, terrain);
+                let placed = self.place(hit, slot, pose, terrain);
+                let blocks = &self.target.content.0.blocks;
+                let is_sign = |id| blocks.def(id).is_some_and(|def| def.sign);
+                // Shift leaves a new sign empty. A click beside a sign can name its cell.
+                if using != Action::UseItem
+                    && let Some((pos, block)) = placed
+                    && is_sign(block)
+                    && !terrain.target(pos).is_some_and(is_sign)
+                {
+                    self.choices.write(OpenScreen(pos));
+                }
             },
         }
     }
 
     /// Put down what this slot holds, on the aimed cell or beside it.
     ///
-    /// A failed reach, support or occupancy check never retries with another slot.
+    /// A failed reach, support or occupancy check never retries with another slot. Returns
+    /// what the server was asked for.
     pub(super) fn place(
         &mut self,
         hit: RayHit,
         slot: HeldSlot,
         pose: &PlayerPose,
         terrain: &TerrainQuery<'_>,
-    ) {
-        let pos = if terrain.replaceable(hit.pos) {
+    ) -> Option<(BlockPos, BlockId)> {
+        let content = &self.target.content.0;
+        // Remember the item before prediction can spend the last unit.
+        let item = self.player.inventory.held(slot).map(|stack| stack.item);
+        let block = item
+            .and_then(|item| content.items.def(item))
+            .and_then(ItemDef::placed);
+        let (item, block) = item.zip(block)?;
+        let blocks = &content.blocks;
+        // A click on a column names the column, not the cell beside it.
+        let extends = terrain.target(hit.pos) == Some(block)
+            && blocks.def(block).is_some_and(BlockDef::stacks);
+        let pos = if extends || terrain.replaceable(hit.pos) {
             Some(hit.pos)
         } else {
             hit.pos.0.checked_add(hit.face.normal()).map(BlockPos)
         };
-        // Remember the item before prediction can spend the last unit.
-        let item = self.player.inventory.held(slot).map(|stack| stack.item);
-        let Some((pos, item)) = pos.zip(item) else {
-            return;
+        let pos = pos
+            .and_then(|pos| blocks.landing(block, pos, |at| terrain.cell(at)));
+        let Some(pos) = pos else {
+            tracing::debug!("no room for {block:?} at {:?}", hit.pos);
+            return None;
         };
-        let content = &self.target.content.0;
         if !pose.can_reach(pos) || !self.player.predict_place(slot, content) {
-            return;
+            return None;
         }
         self.edits.write(PlaceBlock {
             pos,
@@ -204,8 +242,9 @@ impl Interaction<'_, '_> {
         if def.and_then(|def| content.becomes_blank(def)).is_some()
             && self.target.blanks.get(pos).is_none()
         {
-            self.choices.write(ChooseShape(pos));
+            self.choices.write(OpenScreen(pos));
         }
+        Some((pos, block))
     }
 }
 
@@ -228,6 +267,7 @@ mod tests {
         Place(HeldSlot),
         Eat(HeldSlot),
         Ignite(HeldSlot),
+        Throw(HeldSlot),
         Open,
         Shape,
     }
@@ -286,6 +326,7 @@ mod tests {
                 action,
                 Some(MouseButton::Right.into()),
             );
+            let aimed = input.active.progress.press().map(|it| it.action);
 
             let mut effects = Vec::new();
             for request in world.resource_mut::<Messages<Interact>>().drain() {
@@ -299,9 +340,12 @@ mod tests {
             }
             for request in world.resource_mut::<Messages<HoldUse>>().drain() {
                 let hold = request.0.unwrap();
+                let throws = matches!(aimed, Some(UseAction::Throw(_)));
                 effects.push(if let Some(target) = hold.target {
                     assert_eq!(target, pos);
                     Ignite(hold.slot)
+                } else if throws {
+                    Throw(hold.slot)
                 } else {
                     Eat(hold.slot)
                 });
@@ -312,10 +356,10 @@ mod tests {
                 assert_eq!(request.action, InventoryAction::OpenChest(pos));
                 effects.push(Open);
             }
-            for offer in world.resource_mut::<Messages<ChooseShape>>().drain() {
+            for offer in world.resource_mut::<Messages<OpenScreen>>().drain() {
                 // A stone that was laid down in this very click has its offer as well.
                 if effects.is_empty() {
-                    assert_eq!(offer, ChooseShape(pos));
+                    assert_eq!(offer, OpenScreen(pos));
                     effects.push(Shape);
                 } else {
                     assert_eq!(offer.0, BlockPos(pos.0 + IVec3::Y));
@@ -387,6 +431,26 @@ mod tests {
             (26, "stone", Some(Instant(main))),
             // So does either half of a bed.
             (27, "planks", Some(Instant(main))),
+            // Tools work the soil as long as whatever grows on it can stay.
+            (28, "stone-hoe", Some(Instant(main))),
+            (28, "stone-hammer", Some(Instant(main))),
+            (28, "stone-shovel", None),
+            (28, "planks", Some(Place(main))),
+            (29, "stone-hoe", Some(Instant(main))),
+            (29, "stone-hammer", None),
+            (9, "stone-hoe", None),
+            // A spear flies unless the click opens something.
+            (0, "stone-spear", Some(Throw(main))),
+            (9, "stone-spear", Some(Throw(main))),
+            (28, "stone-spear", Some(Throw(main))),
+            (10, "stone-spear", Some(Open)),
+            (26, "stone-spear", Some(Instant(main))),
+            // A sign asks for its text.
+            (30, "", Some(Shape)),
+            (30, "planks", Some(Shape)),
+            (30, "sign", Some(Shape)),
+            (30, "stone-spear", Some(Shape)),
+            (30, "blueberry", Some(Shape)),
         ] {
             let effects =
                 session.click_effects(x, [code, ""], Action::Use, false);
@@ -446,6 +510,13 @@ mod tests {
             (26, "", "bolete", UseItem, false, Some(Eat(Offhand))),
             (26, "", "torch", Use, false, Some(Instant(main))),
             (9, "stone-axe", "stone", Use, false, Some(Place(Offhand))),
+            (28, "stick", "stone-hoe", Use, false, Some(Instant(Offhand))),
+            (0, "", "stone-spear", Use, false, Some(Throw(Offhand))),
+            (0, "stone-spear", "bolete", Use, false, Some(Throw(main))),
+            // Shift leaves the text of a sign alone.
+            (30, "planks", "", UseItem, false, Some(Place(main))),
+            (30, "", "", UseItem, false, None),
+            (30, "", "bolete", UseItem, false, Some(Eat(Offhand))),
             (0, "", "", Use, false, None),
         ] {
             let effects = session.click_effects(x, [right, left], action, full);
@@ -547,6 +618,101 @@ mod tests {
                 expected.as_slice(),
                 "{x} {right}/{left} {action:?}"
             );
+        }
+    }
+
+    /// A scaffold grows at its top, whichever part the player clicks, or not at all.
+    #[test]
+    fn right_click_builds_scaffolds_higher() {
+        let mut session = Harness::click_scene();
+        let content = session.0.world().resource::<ClientContent>().0.clone();
+        let at = |x, y| BlockPos(IVec3::new(x, y, 9));
+        let id = |code: &str| content.blocks.id(&format!("base:{code}"));
+        // The second column is under a roof, and the third one out of reach at the top.
+        let parts = [(3, 4..=6), (6, 4..=6), (9, 4..=16)];
+        for (x, heights) in parts {
+            for y in heights {
+                let part = id("scaffold").unwrap();
+                let edit = Harness::edit(at(x, y), part);
+                session.0.world_mut().write_message(edit);
+            }
+        }
+        let roof = id("granite").unwrap();
+        let roof = Harness::edit(at(6, 7), roof);
+        session.0.world_mut().write_message(roof);
+        session.0.update();
+        let world = session.0.world_mut();
+        world.resource_mut::<Messages<PlaceBlock>>().clear();
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
+        for (code, x, y, face, lands) in [
+            ("scaffold", 3, 4, Face::South, Some(at(3, 7))),
+            ("scaffold", 3, 6, Face::Up, Some(at(3, 7))),
+            // The cell beside this click belongs to the column as well.
+            ("scaffold", 2, 5, Face::East, Some(at(3, 7))),
+            ("scaffold", 6, 4, Face::South, None),
+            ("scaffold", 9, 4, Face::South, None),
+            // Other blocks go beside the part as usual.
+            ("granite", 3, 5, Face::West, Some(at(2, 5))),
+        ] {
+            let item = content.items.id(&format!("base:{code}")).unwrap();
+            let stack = ItemStack::fresh(item, 3, &content);
+            let (mut input, terrain) = state.get_mut(world).unwrap();
+            input.player.mode = GameMode::Survival;
+            input.player.inventory.hotbar[2] = stack;
+            let hit = RayHit {
+                pos: at(x, y),
+                face,
+            };
+            let pose = PlayerPose {
+                position: at(x, 4).0.as_dvec3() + DVec3::Z * 3.,
+                ..Harness::POSE
+            };
+            input.place(hit, Hotbar(2), &pose, &terrain);
+            let left = input.player.inventory.hotbar[2].unwrap().count;
+            let sent = world.resource_mut::<Messages<PlaceBlock>>();
+            let sent: Vec<_> =
+                sent.into_inner().drain().map(|sent| sent.pos).collect();
+            assert_eq!(sent, Vec::from_iter(lands), "{code} at {x} {y}");
+            assert_eq!(left, 3 - sent.len() as u16, "{code} at {x} {y}");
+        }
+    }
+
+    /// Whoever puts a sign down writes on it at once, unless they hold Shift.
+    #[test]
+    fn a_new_sign_asks_for_its_text() {
+        let mut session = Harness::click_scene();
+        let content = session.0.world().resource::<ClientContent>().0.clone();
+        let world = session.0.world_mut();
+        world.resource_mut::<ClientInventory>().mode = GameMode::Survival;
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
+        for (code, action, x, face, opens) in [
+            ("sign", Action::Use, 9, Face::Up, true),
+            ("sign", Action::UseItem, 9, Face::Up, false),
+            ("planks", Action::Use, 9, Face::Up, false),
+            // The next cell has a sign already, which nobody clicked.
+            ("sign", Action::Use, 29, Face::East, false),
+        ] {
+            let ground = BlockPos(IVec3::new(x, 4, 5));
+            let above = BlockPos(ground.0 + IVec3::Y);
+            let item = content.items.id(&format!("base:{code}")).unwrap();
+            let (mut input, terrain) = state.get_mut(world).unwrap();
+            let stack = ItemStack::fresh(item, 2, &content);
+            input.player.inventory.selected = 2;
+            input.player.inventory.hotbar[2] = stack;
+            let hit = Some(RayHit { pos: ground, face });
+            let pose = PlayerPose {
+                position: ground.0.as_dvec3() + DVec3::Z * 3.,
+                ..Harness::POSE
+            };
+            input.target.update(hit, &terrain);
+            let key = Some(MouseButton::Right.into());
+            input.right_click(hit, &pose, &terrain, action, key);
+            let opened = world.resource_mut::<Messages<OpenScreen>>();
+            let opened: Vec<_> = opened.into_inner().drain().collect();
+            let expected = opens.then_some(OpenScreen(above));
+            assert_eq!(opened, Vec::from_iter(expected), "{code} {action:?}");
         }
     }
 

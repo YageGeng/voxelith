@@ -1,0 +1,24 @@
+{
+  "code": "sign",
+  "facing": true,
+  "sign": true,
+  "porous": true,
+  "hardness": 1.0,
+  "tool": "axe",
+  "support": "below",
+  "item_texture": "item/sign",
+  "solid": false,
+  "shape": {"boxes": [
+    [0, 6, 7, 16, 15, 9],
+    {"box": [7, 0, 5, 9, 14, 7], "texture": "block/sign_post"},
+    {"box": [7, 5, 7, 9, 6, 8], "texture": "block/sign_post"}
+  ]},
+  "textures": {
+    "south": "block/sign_front",
+    "north": "block/sign_back",
+    "east": "block/sign_edge",
+    "west": "block/sign_edge",
+    "up": "block/sign_edge",
+    "down": "block/sign_edge"
+  }
+}

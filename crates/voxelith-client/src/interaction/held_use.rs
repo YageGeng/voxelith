@@ -1,4 +1,4 @@
-//! Bind a sustained bite or ignition to its original press, item and hand.
+//! Bind a sustained bite, ignition or throw to its original press, item and hand.
 use bevy::{ecs::system::SystemParam, prelude::*};
 use voxelith_core::{HeldSlot, Inventory, UseAction};
 use voxelith_protocol::{Hold, HoldUse};
@@ -21,7 +21,7 @@ impl From<UsePress> for Hold {
         Self {
             slot: press.slot,
             target: match press.action {
-                UseAction::Eat(_) => None,
+                UseAction::Eat(_) | UseAction::Throw(_) => None,
                 UseAction::Ignite { pos, .. } => Some(pos),
             },
         }
@@ -189,6 +189,7 @@ impl Interaction<'_, '_> {
         };
         let valid = match press.action {
             UseAction::Eat(_) => self.can_eat(),
+            UseAction::Throw(_) => true,
             UseAction::Ignite { pos, drill } => {
                 self.target.can_ignite(pos, &drill)
             },
@@ -201,7 +202,9 @@ impl Interaction<'_, '_> {
             // Ignition is a single action even if the server response is delayed.
             let elapsed = match press.action {
                 UseAction::Eat(_) => next % duration,
-                UseAction::Ignite { .. } => next.min(duration),
+                UseAction::Ignite { .. } | UseAction::Throw(_) => {
+                    next.min(duration)
+                },
             };
             *self.active.progress = UseProgress::Running(press, elapsed);
         } else {

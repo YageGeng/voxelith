@@ -1,14 +1,17 @@
 //! Check what a new game finds around the place where it begins.
 use std::{
     collections::{HashMap, HashSet},
+    ops::RangeInclusive,
+    path::Path,
     time::{Duration, Instant},
 };
 
 use glam::{IVec2, IVec3};
 use typed_builder::TypedBuilder;
-use voxelith_climate::CalendarConfig;
+use voxelith_climate::{ClimateClock, StartSeason};
 use voxelith_core::{
-    BlockId, CHUNK_SIZE, COLUMN_CELLS, LocalIndex, WORLD_HEIGHT, WorldBorder,
+    BlockId, BlockRegistry, CHUNK_SIZE, COLUMN_CELLS, Content, LocalIndex,
+    WORLD_HEIGHT, WorldBorder,
 };
 use voxelith_worldgen::Generator;
 
@@ -138,9 +141,12 @@ impl<'a> Goods<'a> {
     const FAR: i32 = 1500;
 
     /// Prepare to look around in this world.
-    fn new(terrain: &'a Terrain, world: &'a Generator) -> Self {
-        let calendar = CalendarConfig::default();
-        let month = u32::from(calendar.new_world().date(&calendar).month);
+    fn new(
+        terrain: &'a Terrain,
+        world: &'a Generator,
+        start: StartSeason,
+    ) -> Self {
+        let month = start.month();
         let bushes = terrain.registry.iter();
         let berries = bushes.filter_map(|(id, def)| {
             let berry = def.berry.as_ref()?;
@@ -274,7 +280,13 @@ impl<'a> Goods<'a> {
 
 impl Terrain {
     /// Require everything for the first day and a camp around the spawns of these seeds.
-    fn check_spawns(&self, seeds: &[i64], surroundings: bool) {
+    fn check_spawns(
+        &self,
+        seeds: &[i64],
+        start: StartSeason,
+        surroundings: bool,
+    ) {
+        let menu = Larder::menu(start);
         let id = |code: &str| self.registry.id(code).expect(code);
         let blocks = self.registry.iter();
         let solid = blocks
@@ -282,7 +294,7 @@ impl Terrain {
             .collect();
         let world = |seed| {
             let border = WorldBorder::DEFAULT_RADIUS;
-            Generator::new(seed, border, self.config.clone())
+            Generator::new(seed, border, self.config.clone()).starting_in(start)
         };
         // One search at a time has all threads to itself, as in the game.
         let spawns: Vec<_> = seeds
@@ -307,7 +319,7 @@ impl Terrain {
                 id("base:mushroom-bolete"),
             ]);
             let water = near.reaches(id("base:water-fresh"), &solid);
-            let mut goods = Goods::new(self, &second);
+            let mut goods = Goods::new(self, &second, start);
             let center = IVec2::new(feet.x, feet.z);
             let berries: usize = goods
                 .berries
@@ -322,10 +334,19 @@ impl Terrain {
                 |kind| surroundings.then(|| goods.nearest(center, kind));
             let [clay, berries_away] =
                 [1, 5].map(|kind| nearest(kind).flatten());
-            let food = boletes + berries;
+            let larder = Larder::new(&second, seed, &menu);
+            // The figures of the design, on purpose without those of the search.
+            let [_, [food, _], ..] = larder.food;
+            let temperate = (4.0..=18.).contains(&larder.temperature);
             Findings::builder()
                 .seed(seed)
-                .poor(stones < 4 || sticks < 4 || food < 1 || !water)
+                .poor(
+                    stones < 4
+                        || sticks < 4
+                        || !water
+                        || !temperate
+                        || food < 800.,
+                )
                 .camp(camp.map(|(way, _)| way))
                 .lacks(camp.map_or([true; 5], |(_, lacks)| lacks))
                 .clay(clay)
@@ -372,7 +393,11 @@ impl Terrain {
 /// A few worlds stand for the many below.
 #[test]
 fn spawns_provide_for_the_first_day() {
-    Terrain::load().check_spawns(&[0, 1, 5, 96], false);
+    let terrain = Terrain::load();
+    // The nearest place of seed 0 has too little to eat, and that of seed 37 is too cold.
+    for start in [StartSeason::LateSummer, StartSeason::Spring] {
+        terrain.check_spawns(&[0, 1, 5, 37, 96], start, false);
+    }
 }
 
 /// Measure the search and its results over a hundred worlds.
@@ -380,5 +405,169 @@ fn spawns_provide_for_the_first_day() {
 #[ignore = "takes a minute or two"]
 fn a_hundred_spawns_provide_for_the_first_day() {
     let seeds: Vec<_> = (0..100).collect();
-    Terrain::load().check_spawns(&seeds, true);
+    Terrain::load().check_spawns(&seeds, StartSeason::default(), true);
+}
+
+/// What one spawn has to eat within each distance, and how warm it is.
+#[derive(TypedBuilder)]
+struct Larder {
+    seed: i64,
+    spawn: IVec3,
+    time: Duration,
+    /// The annual mean at the height of the feet.
+    temperature: f32,
+    /// The satiety of the berries, the boletes and the roots, raw and roasted.
+    food: [[f32; 2]; Larder::RADII.len()],
+}
+
+impl Larder {
+    const RADII: [i32; 5] = [32, 50, 75, 100, 150];
+
+    /// List what grows wild with its raw and its roasted satiety in one season.
+    fn menu(start: StartSeason) -> HashMap<BlockId, [f32; 2]> {
+        let content = Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT))
+            .expect("bundled content");
+        let satiety = |item| {
+            let def = content.items.def(item).expect("an item");
+            let raw = def.food?.satiety;
+            let roasted =
+                def.cooks_into.and_then(|item| content.items.def(item));
+            let roasted = roasted.and_then(|def| def.food);
+            Some([raw, roasted.map_or(raw, |food| food.satiety)])
+        };
+        let mean = |count: &RangeInclusive<u16>| {
+            f32::midpoint((*count.start()).into(), (*count.end()).into())
+        };
+        let blocks = &content.blocks;
+        let mut menu = HashMap::new();
+        for (id, def) in blocks.iter() {
+            if let Some(berry) = &def.berry {
+                if berry.green == id && berry.months.contains(&start.month()) {
+                    let food = satiety(berry.fruit).expect("edible");
+                    menu.insert(id, food.map(|it| it * mean(&berry.count)));
+                }
+                continue;
+            }
+            let stub = def.cut_into.and_then(|stub| blocks.def(stub));
+            for drop in [Some(def), stub]
+                .into_iter()
+                .flatten()
+                .flat_map(|def| &def.drops)
+            {
+                if let Some(food) = satiety(drop.item) {
+                    let count = mean(&drop.count) * drop.chance;
+                    menu.insert(id, food.map(|it| it * count));
+                }
+            }
+        }
+        menu
+    }
+
+    /// Search for the spawn of one world and count what grows around it.
+    fn new(
+        world: &Generator,
+        seed: i64,
+        menu: &HashMap<BlockId, [f32; 2]>,
+    ) -> Self {
+        let start = Instant::now();
+        let spawn = world.spawn_point().floor().as_ivec3();
+        let time = start.elapsed();
+        let size = IVec2::splat(CHUNK_SIZE);
+        let center = IVec2::new(spawn.x, spawn.z);
+        let far = Self::RADII.into_iter().max().expect("a radius");
+        let far = IVec2::splat(far);
+        let [min, max] =
+            [center - far, center + far].map(|it| it.div_euclid(size));
+        let mut food = [[0.; 2]; Self::RADII.len()];
+        for z in min.y..=max.y {
+            for x in min.x..=max.x {
+                let pos = IVec2::new(x, z);
+                let column = Column(world.generate_column(pos));
+                for i in 0..COLUMN_CELLS {
+                    let (x, _, z) = LocalIndex::from_column(i, 0).xyz();
+                    let p = pos * CHUNK_SIZE + IVec2::new(x.into(), z.into());
+                    let y = world.surface_height(p.x, p.y);
+                    let Some(meal) =
+                        menu.get(&column.cell(x, y + 1, z).occupant())
+                    else {
+                        continue;
+                    };
+                    let away = p.distance_squared(center);
+                    for (sum, radius) in food.iter_mut().zip(Self::RADII) {
+                        if away <= radius * radius {
+                            sum[0] += meal[0];
+                            sum[1] += meal[1];
+                        }
+                    }
+                }
+            }
+        }
+        let grid = world.column_climate(center.div_euclid(size));
+        let local = center.rem_euclid(size);
+        let index = LocalIndex::column_index(
+            local.x.cast_unsigned() as u8,
+            local.y.cast_unsigned() as u8,
+        );
+        Self::builder()
+            .seed(seed)
+            .spawn(spawn)
+            .time(time)
+            .temperature(ClimateClock::mean_at(
+                *grid.temperature.get(index).expect("a cell"),
+                spawn.y - 1,
+            ))
+            .food(food)
+            .build()
+    }
+
+    /// Print the poorest place, the poorest tenth and the middle of some values.
+    fn print(name: &str, mut values: Vec<f32>) {
+        values.sort_by(f32::total_cmp);
+        let last = values.len() - 1;
+        let at = |part| values.get(last * part / 100).expect("a value");
+        eprintln!(
+            "{name}: least {:.1}, 5% {:.1}, 10% {:.1}, 25% {:.1}, median {:.1}, 90% {:.1}, most {:.1}",
+            at(0),
+            at(5),
+            at(10),
+            at(25),
+            at(50),
+            at(90),
+            at(100)
+        );
+    }
+}
+
+/// Measure what the first day has to offer in both seasons.
+#[test]
+#[ignore = "takes a minute or two"]
+fn wild_food_around_a_hundred_spawns() {
+    let terrain = Terrain::load();
+    for start in [StartSeason::LateSummer, StartSeason::Spring] {
+        let menu = Larder::menu(start);
+        let larders = Terrain::survey(100, |seed| {
+            let border = WorldBorder::DEFAULT_RADIUS;
+            let world =
+                Generator::new(seed.into(), border, terrain.config.clone())
+                    .starting_in(start);
+            Larder::new(&world, seed.into(), &menu)
+        });
+        eprintln!("== {start:?}");
+        Larder::print(
+            "annual mean",
+            larders.iter().map(|it| it.temperature).collect(),
+        );
+        for (i, radius) in Larder::RADII.into_iter().enumerate() {
+            for (j, name) in ["raw", "roasted"].into_iter().enumerate() {
+                let food = larders.iter().map(|it| it.food[i][j]).collect();
+                Larder::print(&format!("{name} food within {radius}"), food);
+            }
+        }
+        for it in &larders {
+            eprintln!(
+                "seed {}: {} {:.1} C, {:?}, {:.0?}",
+                it.seed, it.spawn, it.temperature, it.food, it.time
+            );
+        }
+    }
 }

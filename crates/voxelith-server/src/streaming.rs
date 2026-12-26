@@ -238,6 +238,7 @@ impl Interest {
                             // Share one immutable snapshot across subscribers until the next edit.
                             cells: chunk.cells.clone(),
                             blanks: chunk.blanks.clone(),
+                            signs: chunk.signs.clone(),
                             tended: chunk
                                 .tended
                                 .iter()

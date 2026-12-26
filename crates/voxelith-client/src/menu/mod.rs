@@ -23,7 +23,7 @@ use crate::{
     input::{Action, Input},
     ui::{Style, UiFont},
 };
-use widgets::{Field, LanguagePick, SliderKind, Toggle};
+use widgets::{Field, LanguagePick, SeasonPick, SliderKind, Toggle};
 use worlds::Worlds;
 
 pub struct MenuPlugin;
@@ -56,6 +56,7 @@ impl Plugin for MenuPlugin {
             .add_observer(SliderKind::change)
             .add_observer(Toggle::change)
             .add_observer(LanguagePick::change)
+            .add_observer(SeasonPick::change)
             .add_systems(
                 Update,
                 (
@@ -143,6 +144,13 @@ struct Form<'w, 's> {
     fields: Query<'w, 's, (&'static Field, &'static EditableText)>,
     toggles: Query<'w, 's, (&'static Toggle, Has<Checked>)>,
     sliders: Query<'w, 's, (&'static SliderKind, &'static SliderValue)>,
+    // The actions restyle their own buttons while the form is read.
+    seasons: Query<
+        'w,
+        's,
+        (&'static SeasonPick, &'static Style),
+        Without<MenuAction>,
+    >,
     /// A blank name falls back to the default in the current language.
     locale: Locale<'w>,
 }
@@ -277,6 +285,7 @@ mod tests {
     use bevy::ui_widgets::ValueChange;
     use std::fs;
     use tempfile::TempDir;
+    use voxelith_climate::StartSeason;
     use voxelith_core::GameMode;
     use voxelith_protocol::{Hello, LocalTransport, PROTOCOL_VERSION, Pause};
     use voxelith_server::{DeathPenalty, WorldRules};
@@ -351,6 +360,13 @@ mod tests {
                 .world_mut()
                 .entity_mut(entity)
                 .insert(EditableText::new(value));
+        }
+
+        /// Click on one of the seasons.
+        fn pick(&mut self, start: StartSeason) {
+            let entity = self.find(SeasonPick(start));
+            self.0.world_mut().trigger(Activate { entity });
+            self.0.update();
         }
 
         /// Inspect creation choices before the session consumes the request.
@@ -529,8 +545,10 @@ mod tests {
             }
             assert_eq!(c.name, expected);
             assert_eq!(c.calendar, default());
+            assert_eq!(c.start_season, StartSeason::LateSummer);
             assert_eq!(c.game_mode, GameMode::Survival);
             assert_eq!(c.death_penalty, DeathPenalty::Drop);
+            assert!(c.pvp);
         }
     }
 
@@ -724,20 +742,70 @@ mod tests {
         ui.type_in(Field::Seed, "-123");
         ui.change(Toggle::Creative, true, true);
         ui.change(Toggle::Keep, true, true);
+        ui.change(Toggle::Pvp, false, true);
         ui.change(SliderKind::Day, 120.0_f32, true);
         ui.change(SliderKind::Month, 3.0_f32, true);
+        ui.pick(StartSeason::Spring);
         let request = ui.create();
         assert_eq!(request.dir, ui.1.path().join("saves/春_天"));
         let c = request.creation.unwrap();
         assert_eq!((c.name.as_str(), c.seed), ("春/天", -123));
         assert_eq!(c.game_mode, GameMode::Creative);
         assert_eq!(c.death_penalty, DeathPenalty::Keep);
+        assert!(!c.pvp);
         assert_eq!(c.calendar.days_per_month, 3);
         assert_eq!(c.calendar.minutes_per_day as i32, 120);
+        assert_eq!(c.start_season, StartSeason::Spring);
         assert!(matches!(
             *ui.0.world().resource::<NextState<AppState>>(),
             NextState::Pending(AppState::Session)
         ));
+    }
+
+    /// The buttons and the line below them agree with the calendar in every language.
+    #[test]
+    fn seasons_tell_what_they_offer() {
+        for (language, months) in
+            [("zh_cn", ["8 月", "5 月"]), ("en_us", ["Aug", "May"])]
+        {
+            let mut ui = Menus::new();
+            ui.0.world_mut().resource_mut::<Settings>().language =
+                language.into();
+            ui.0.update();
+            ui.click(MenuAction::Singleplayer);
+            ui.click(MenuAction::New);
+            // The first choice is the default, and a second look at it changes nothing.
+            for (start, name) in [
+                (None, months[0]),
+                (Some(StartSeason::Spring), months[1]),
+                (Some(StartSeason::Spring), months[1]),
+                (Some(StartSeason::LateSummer), months[0]),
+            ] {
+                if let Some(start) = start {
+                    ui.pick(start);
+                }
+                let start = start.unwrap_or_default();
+                let world = ui.0.world_mut();
+                let mut picks = world.query::<(&SeasonPick, &Style)>();
+                let chosen: Vec<_> = picks
+                    .iter(world)
+                    .filter(|(_, style)| **style == Style::Selected)
+                    .map(|(pick, _)| pick.0)
+                    .collect();
+                assert_eq!(chosen, [start]);
+                let lang = &world.resource::<crate::i18n::Lang>().0;
+                let text = |key: &str| lang.get(language, key).expect("a text");
+                // A button may shorten the name of the month.
+                let month = text(&format!("month.{}", start.month()));
+                assert!(month.starts_with(name));
+                assert!(text(SeasonPick(start).label()).contains(name));
+                let mut notes =
+                    world.query_filtered::<&Text, With<widgets::SeasonNote>>();
+                let note = &notes.single(world).unwrap().0;
+                let winter = start.months_to_winter().to_string();
+                assert!(note.contains(&winter), "{note}");
+            }
+        }
     }
 
     /// Opening and cancelling the confirmation must leave the folder untouched.

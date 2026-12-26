@@ -3,7 +3,7 @@ use std::{ops::RangeInclusive, path::Path};
 use bevy::prelude::Resource;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
-use voxelith_climate::CalendarConfig;
+use voxelith_climate::{CalendarConfig, StartSeason};
 use voxelith_core::{GameMode, WorldBorder};
 
 /// Choose whether a death releases the entire inventory into the world.
@@ -32,12 +32,20 @@ pub struct WorldRules {
     pub game_mode: GameMode,
     #[builder(default)]
     pub death_penalty: DeathPenalty,
+    /// Players can hurt each other. Without it their weapons still stop at a body.
+    #[builder(default = WorldRules::DEFAULT_PVP)]
+    pub pvp: bool,
     #[builder(default)]
     pub calendar: CalendarConfig,
+    /// The first day of the world, which also decides where a good spawn is.
+    #[builder(default)]
+    pub start_season: StartSeason,
 }
 
 impl WorldRules {
     pub const DEFAULT_NAME: &str = "New World";
+    /// Players can hurt each other unless the creator of a world says otherwise.
+    pub const DEFAULT_PVP: bool = true;
     // Creation and every later reading of the save share the limits of the menu.
     pub const MINUTES_PER_DAY: RangeInclusive<f64> = 10.0..=120.0;
     pub const DAYS_PER_MONTH: RangeInclusive<u32> = 3..=30;

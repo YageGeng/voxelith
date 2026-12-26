@@ -5,7 +5,8 @@
   "about": [
     "stone", "loose-stones", "stick", "loose-sticks", "stone-blank", "stone-knife-blade",
     "stone-knife", "stone-axe-head", "stone-axe", "stone-pickaxe-head", "stone-pickaxe",
-    "stone-shovel-head", "stone-shovel", "andesite", "basalt", "granite", "limestone",
-    "sandstone", "slate"
+    "stone-shovel-head", "stone-shovel", "stone-hoe-head", "stone-hoe", "stone-hammer-head",
+    "stone-hammer", "stone-spear-head", "stone-spear", "andesite", "basalt", "granite",
+    "limestone", "sandstone", "slate"
   ]
 }

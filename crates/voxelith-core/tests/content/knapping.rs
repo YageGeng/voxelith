@@ -266,9 +266,12 @@ fn every_shipped_shape_can_be_finished() {
         names,
         [
             "base:stone-axe-head",
+            "base:stone-hammer-head",
+            "base:stone-hoe-head",
             "base:stone-knife-blade",
             "base:stone-pickaxe-head",
             "base:stone-shovel-head",
+            "base:stone-spear-head",
         ]
     );
 }
@@ -293,6 +296,9 @@ fn shipped_heads_match_their_patterns_and_make_tools() {
         ("stone-knife-blade", "stone-knife"),
         ("stone-pickaxe-head", "stone-pickaxe"),
         ("stone-shovel-head", "stone-shovel"),
+        ("stone-hoe-head", "stone-hoe"),
+        ("stone-hammer-head", "stone-hammer"),
+        ("stone-spear-head", "stone-spear"),
     ] {
         let output = id(head);
         let pattern = content.patterns.get(blank, output).unwrap();
@@ -454,6 +460,7 @@ fn duplicate_work_is_corrupt() {
         0f64,
         [0u8; 3],
         vec![work; 2],
+        0u8,
     ))
     .unwrap();
     assert!(matches!(

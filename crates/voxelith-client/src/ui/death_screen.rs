@@ -48,6 +48,7 @@ impl DeathScreen {
             DamageCause::Starvation => "death.starvation",
             // Display the same cause for every lethal burn.
             DamageCause::Fire => "death.fire",
+            DamageCause::Spear => "death.spear",
         };
         let mut prompt = commands.spawn((
             Self,

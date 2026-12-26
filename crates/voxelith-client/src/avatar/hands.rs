@@ -903,14 +903,17 @@ mod tests {
         let mut session = Harness::bundled(None);
         session.0.insert_resource(AvatarSkin::default());
         // Half-pixel handles must use their shaft centre, even on asymmetric heads.
-        for (code, x, shaft_top) in [
-            ("base:stone-axe", 7.5, 10.),
-            ("base:stone-knife", 7.5, 6.),
-            ("base:stone-pickaxe", 7.5, 11.),
-            ("base:stone-shovel", 8., 9.),
-            ("base:stick", 7.5, 7.),
-            ("base:torch", 8., 10.),
-            ("base:torch-out", 8., 10.),
+        for (code, [x, z], shaft_top) in [
+            ("base:stone-axe", [7.5, 8.], 10.),
+            ("base:stone-hammer", [8., 8.], 10.),
+            ("base:stone-hoe", [7.5, 8.], 12.),
+            ("base:stone-knife", [7.5, 8.], 6.),
+            ("base:stone-pickaxe", [7.5, 8.], 11.),
+            ("base:stone-shovel", [8., 8.], 9.),
+            ("base:stone-spear", [7.5, 7.5], 10.),
+            ("base:stick", [7.5, 8.], 7.),
+            ("base:torch", [8., 8.], 10.),
+            ("base:torch-out", [8., 8.], 10.),
         ] {
             session.equip(code);
             // Both wrists must be sampled by the normal local-player system.
@@ -933,7 +936,7 @@ mod tests {
                     let grip = world.get::<Transform>(child).unwrap();
                     let shaft = |y: f32| {
                         grip.transform_point(
-                            Vec3::new(side * (x - 8.), y - 8., 0.) / 64.,
+                            Vec3::new(side * (x - 8.), y - 8., z - 8.) / 64.,
                         )
                     };
                     let palm = Vec3::new(side, -8.5, 0.) * unit;
@@ -1010,6 +1013,9 @@ mod tests {
             "base:stone-axe",
             "base:stone-shovel",
             "base:stone-knife",
+            "base:stone-hoe",
+            "base:stone-hammer",
+            "base:stone-spear",
             "base:stick",
             "base:torch",
             "base:torch-out",

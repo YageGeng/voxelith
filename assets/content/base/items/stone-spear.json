@@ -1,0 +1,17 @@
+{
+  "code": "stone-spear",
+  "texture": "item/stone_spear",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 8, 10, 8], "texture": "item3d/tool_handle"},
+    {"box": [7, 10, 7, 8, 11, 8], "texture": "item3d/tool_binding"},
+    [7, 11, 7, 8, 13, 8],
+    {"box": [7, 11, 6, 8, 14, 7], "texture": "item3d/tool_stone_edge"},
+    {"box": [7, 12, 8, 8, 14, 9], "texture": "item3d/tool_stone_edge"},
+    {"box": [7, 13, 7, 8, 16, 8], "texture": "item3d/tool_stone_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_stone"},
+  "max_stack": 1,
+  "tool": {"kind": "spear", "tier": 1, "speed": 1.0, "durability": 80},
+  "weapon": {"stab": 2.0, "throw": 4.0}
+}

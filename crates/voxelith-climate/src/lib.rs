@@ -8,7 +8,7 @@ mod sun;
 use voxelith_core::COLUMN_CELLS;
 
 pub use calendar::{
-    CalendarConfig, CalendarDate, CalendarError, GameTime, Season,
+    CalendarConfig, CalendarDate, CalendarError, GameTime, Season, StartSeason,
 };
 pub use clock::{ClimateClock, WeatherInstant, WeatherSample};
 pub use latitude::Latitude;

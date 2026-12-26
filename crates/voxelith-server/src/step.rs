@@ -41,12 +41,20 @@ impl Plugin for StepPlugin {
             )
                 .chain(),
         )
-        .add_systems(Step::Bodies, PlayerVitals::tick)
+        .add_systems(
+            Step::Bodies,
+            (PlayerVitals::tick, PlayerVitals::settle).chain(),
+        )
         .add_systems(Step::Drops, ItemBody::spawn)
         .add_systems(
             Step::Items,
             // Flush spawns, expired items and merged donors before pickup.
-            (ItemSimulation::simulate, ItemBody::pickup).chain(),
+            (
+                ItemSimulation::simulate,
+                PlayerVitals::settle,
+                ItemBody::pickup,
+            )
+                .chain(),
         );
     }
 }

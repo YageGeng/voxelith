@@ -144,6 +144,27 @@ fn malformed_berries_rejected() {
     Fixtures::rejected(&dir, "blocks/red-cutting", key, &[]);
 }
 
+/// World generation reads how much every wild plant feeds, straight from the items.
+#[test]
+fn wild_plants_know_how_much_they_feed() {
+    let content = Fixtures::bundled();
+    for (name, food) in [
+        // Three berries on average, whatever the form of the bush.
+        ("berry-bush-blueberry", 300.),
+        ("berry-bush-blueberry-ripe", 300.),
+        ("berry-bush-strawberry", 240.),
+        ("mushroom-bolete", 120.),
+        // The root comes out with the stub.
+        ("cattail-lower", 80.),
+        ("cattail-cut", 80.),
+        ("reed-lower", 0.),
+        ("granite", 0.),
+    ] {
+        let block = Fixtures::block(&content.blocks, &format!("base:{name}"));
+        assert_eq!(block.food, food, "{name}");
+    }
+}
+
 /// The shipped berries have the numbers of the design.
 #[test]
 fn shipped_berries_follow_the_table() {
@@ -259,4 +280,20 @@ fn berries_survive_negotiation() {
     codes.retain(|code| code != ripe);
     item_codes.retain(|code| code != ripe);
     assert_eq!(berry(&negotiated(&codes, &item_codes)), None);
+}
+
+/// Any count that a pack may write feeds as much as its mean.
+#[test]
+fn large_counts_keep_their_mean() {
+    let dir = Fixtures::orchard();
+    let food = json!({
+        "category": "fruit", "satiety": 2, "fresh_hours": 1, "rot_hours": 1,
+        "rots_into": "blue"
+    });
+    Fixtures::change(&dir, "items/red", "food", food);
+    let max = u16::MAX;
+    Fixtures::change_berry(&dir, "count", json!([max - 1, max]));
+    let blocks = Fixtures::load(dir.path()).expect("legal counts");
+    let bush = Fixtures::block(&blocks, "test:red-bush");
+    assert!((bush.food - (2. * f32::from(max) - 1.)).abs() < 1.);
 }

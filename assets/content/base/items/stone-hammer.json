@@ -1,0 +1,16 @@
+{
+  "code": "stone-hammer",
+  "texture": "item/stone_hammer",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 9, 10, 9], "texture": "item3d/tool_handle"},
+    {"box": [6, 10, 7, 10, 14, 9], "texture": "item3d/tool_binding"},
+    [6, 10, 5, 10, 14, 7],
+    [6, 10, 9, 10, 14, 11],
+    {"box": [6, 10, 4, 10, 14, 5], "texture": "item3d/tool_stone_edge"},
+    {"box": [6, 10, 11, 10, 14, 12], "texture": "item3d/tool_stone_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_stone"},
+  "max_stack": 1,
+  "tool": {"kind": "hammer", "tier": 1, "speed": 1.0, "durability": 100}
+}

@@ -136,11 +136,7 @@ impl<B: Fn(BlockPos, &mut Vec<Aabb>), F: Fn(BlockPos) -> bool>
 
     /// Swimming uses whole fluid cells independently of collision shapes.
     fn wet(&self, body: Aabb) -> bool {
-        body.intersects(|pos, out| {
-            if (self.fluid)(pos) {
-                out.push(ShapeBox::FULL.to_aabb(pos));
-            }
-        })
+        body.enters(&self.fluid)
     }
 
     /// Prefer the ordinary slide unless a supported step travels farther horizontally.
@@ -200,14 +196,28 @@ impl Motion {
         dt: f64,
         boxes: impl Fn(BlockPos, &mut Vec<Aabb>),
         is_fluid: impl Fn(BlockPos) -> bool,
+        is_climbable: impl Fn(BlockPos) -> bool,
     ) {
         if input.toggle_fly {
             self.flying = !self.flying;
             self.vertical_speed = 0.;
         }
+        let body = PlayerPose::bounds_at(self.pose.position);
+        let climbing = !self.flying && body.enters(&is_climbable);
+        let descending = input.direction.y < 0.;
         let terrain = StepTerrain {
-            body: PlayerPose::bounds_at(self.pose.position),
-            boxes,
+            body,
+            boxes: |pos: BlockPos, out: &mut Vec<Aabb>| {
+                boxes(pos, out);
+                // Whatever is climbable carries a body from below, but lets it in from
+                // every other side, and from above as well on request.
+                if !descending
+                    && f64::from(pos.0.y + 1) <= body.min.y
+                    && is_climbable(pos)
+                {
+                    out.push(ShapeBox::FULL.to_aabb(pos));
+                }
+            },
             fluid: is_fluid,
         };
         // Rotate in simulation precision even though the input angle is f32.
@@ -227,11 +237,15 @@ impl Motion {
             if wet {
                 delta *= Self::WATER_SPEED;
             }
-            delta.y =
-                self.vertical_delta(&terrain, wet, direction.y > 0., delta, dt);
+            delta.y = if climbing {
+                self.vertical_speed = 0.;
+                input.direction.y * PlayerPose::CLIMB_SPEED * dt
+            } else {
+                self.vertical_delta(&terrain, wet, direction.y > 0., delta, dt)
+            };
             delta
         };
-        let (slide, blocked) = terrain.body.sweep(delta, &terrain.boxes);
+        let (slide, blocked) = terrain.body.sweep(delta, terrain.boxes);
         // Never step during flight or when rising through a jump.
         let step = if !self.flying && delta.y <= 0. && (blocked.x || blocked.z)
         {
@@ -242,7 +256,8 @@ impl Motion {
         let (feet, vertical_hit) =
             step.unwrap_or((self.pose.position + slide, blocked.y));
         // A ceiling contact also resets vertical speed but cannot start a walking pose.
-        self.grounded = !self.flying && vertical_hit && delta.y < 0.;
+        self.grounded =
+            climbing || !self.flying && vertical_hit && delta.y < 0.;
         self.pose.position = feet;
         if vertical_hit {
             self.vertical_speed = 0.;
@@ -388,6 +403,7 @@ impl Motion {
                 time.delta_secs_f64(),
                 |pos, out| terrain.collision_boxes(pos, out),
                 |pos| terrain.fluid(pos),
+                |pos| terrain.climbable(pos),
             );
             // Match the server's continuous AABB limit, including flight above terrain.
             let limit = (f64::from(terrain.bounds.border.0)
@@ -497,6 +513,7 @@ mod tests {
                     }
                 },
                 |_| false,
+                |_| false,
             );
             self.motion.pose.position
         }
@@ -538,6 +555,7 @@ mod tests {
                                 blocks.collision_boxes(block, pos, out);
                             }
                         },
+                        |_| false,
                         |_| false,
                     );
                 }
@@ -830,6 +848,7 @@ mod tests {
                     }
                 },
                 |p| p.0.x < 1 && p.0.y < 8,
+                |_| false,
             );
         }
         assert!(motion.pose.position.x > 1.);
@@ -879,7 +898,7 @@ mod tests {
             sprint: true,
             ..default()
         };
-        motion.step(input, 1., Motion::floor, |_| false);
+        motion.step(input, 1., Motion::floor, |_| false, |_| false);
         let expected = DVec3::Y
             + (DVec3::NEG_X + DVec3::NEG_Z).normalize()
                 * PlayerPose::SPRINT_SPEED;
@@ -903,6 +922,7 @@ mod tests {
                 1. / 60.,
                 Motion::floor,
                 |_| false,
+                |_| false,
             );
         }
         assert!(motion.pose.position.distance(DVec3::new(0., 1., -4.3)) < 0.05);
@@ -922,7 +942,7 @@ mod tests {
             ..default()
         };
         for _ in 0..60 {
-            motion.step(input, 1. / 60., Motion::floor, |_| false);
+            motion.step(input, 1. / 60., Motion::floor, |_| false, |_| false);
         }
         assert!(
             (motion.pose.position - start).abs_diff_eq(DVec3::X * 4.3, 0.01)
@@ -948,6 +968,7 @@ mod tests {
                 1. / 60.,
                 Motion::floor,
                 |_| false,
+                |_| false,
             );
             peak = peak.max(motion.pose.position.y - 1.);
         }
@@ -967,12 +988,111 @@ mod tests {
             toggle_fly: true,
             ..default()
         };
-        motion.step(default(), 0.1, |_, _| {}, |_| false);
+        motion.step(default(), 0.1, |_, _| {}, |_| false, |_| false);
         let start = motion.pose.position;
-        motion.step(toggle, 0.1, |_, _| {}, |_| false);
-        motion.step(default(), 0.1, |_, _| {}, |_| false);
+        motion.step(toggle, 0.1, |_, _| {}, |_| false, |_| false);
+        motion.step(default(), 0.1, |_, _| {}, |_| false, |_| false);
         assert_eq!(motion.pose.position, start);
-        motion.step(toggle, 0.1, |_, _| {}, |_| false);
+        motion.step(toggle, 0.1, |_, _| {}, |_| false, |_| false);
         assert!(motion.pose.position.y < start.y);
+    }
+
+    /// A column of four parts on the floor, with nothing else around it.
+    struct Climb(Motion);
+
+    impl Climb {
+        const TOP: f64 = 5.;
+
+        /// Put a player at this height into the middle of the column.
+        fn at(y: f64) -> Self {
+            Self(Motion::from(PlayerPose {
+                position: DVec3::new(0.5, y, 0.5),
+                yaw: 0.7,
+                pitch: 0.,
+            }))
+        }
+
+        /// Hold some keys for a while and return the height of the feet.
+        fn hold(&mut self, keys: DVec3, ticks: usize) -> f64 {
+            let input = MoveInput {
+                direction: keys,
+                ..default()
+            };
+            for _ in 0..ticks {
+                self.0.step(
+                    input,
+                    1. / 60.,
+                    Motion::floor,
+                    |_| false,
+                    |pos| {
+                        pos.0.xz() == IVec2::ZERO && (1..5).contains(&pos.0.y)
+                    },
+                );
+            }
+            self.0.pose.position.y
+        }
+
+        /// Hold some keys and compare the height of the feet with this one.
+        fn stays(&mut self, keys: DVec3, ticks: usize, y: f64) -> bool {
+            (self.hold(keys, ticks) - y).abs() < 1e-9
+        }
+    }
+
+    /// Jump and descend move at the climbing speed, and nobody falls in between.
+    #[test]
+    fn scaffolds_are_climbed_at_a_steady_speed() {
+        let mut climb = Climb::at(1.);
+        assert!((climb.hold(DVec3::Y, 60) - 4.).abs() < 1e-9);
+        let rest = climb.hold(DVec3::ZERO, 1);
+        assert!(climb.stays(DVec3::ZERO, 120, rest));
+        // Both keys together cancel each other.
+        assert!(climb.stays(DVec3::Y + DVec3::NEG_Y, 10, rest));
+        assert!((climb.hold(DVec3::NEG_Y, 40) - 2.).abs() < 1e-9);
+        // The floor stops the way down.
+        assert!(climb.stays(DVec3::NEG_Y, 60, 1.));
+        // Sideways it goes as fast as on the ground.
+        let x = climb.0.pose.position;
+        climb.hold(DVec3::Y, 30);
+        climb.hold(DVec3::X, 1);
+        let moved = climb.0.pose.position.xz().distance(x.xz());
+        assert!((moved - Motion::WALK / 60.).abs() < 1e-9);
+    }
+
+    /// The top carries a player without the slightest move, until descend lets go of it.
+    #[test]
+    fn scaffolds_carry_players_on_top() {
+        let mut climb = Climb::at(4.5);
+        climb.hold(DVec3::Y, 11);
+        climb.hold(DVec3::ZERO, 10);
+        for _ in 0..120 {
+            assert!(climb.stays(DVec3::ZERO, 1, Climb::TOP));
+            assert!(climb.0.grounded);
+        }
+        // It is a floor to jump from and to land on, however fast.
+        assert!(climb.hold(DVec3::Y, 1) > Climb::TOP);
+        assert!(climb.hold(DVec3::ZERO, 15) > Climb::TOP + 1.);
+        assert!(climb.stays(DVec3::ZERO, 60, Climb::TOP));
+        let mut climb = Climb::at(40.);
+        assert!(climb.stays(DVec3::ZERO, 180, Climb::TOP));
+        // The first moment is a fall into the column, and the rest a steady climb.
+        let below = climb.hold(DVec3::NEG_Y, 60);
+        assert!((below - 2.).abs() < 0.1, "{below}");
+    }
+
+    /// Whoever leaves the column falls, and flight ignores it.
+    #[test]
+    fn scaffolds_let_go_of_whoever_leaves() {
+        let mut climb = Climb::at(4.);
+        climb.0.pose.yaw = 0.;
+        climb.hold(DVec3::X, 30);
+        assert!(climb.0.pose.position.x > 1.3);
+        assert_eq!(climb.hold(DVec3::ZERO, 60), 1.);
+        // Next to the column a jump is only a jump.
+        let peak = (0..60).map(|_| climb.hold(DVec3::Y, 1)).fold(0., f64::max);
+        assert!((peak - 2.27).abs() < 0.05, "{peak}");
+        let mut climb = Climb::at(2.);
+        climb.0.flying = true;
+        let risen = climb.hold(DVec3::Y, 6);
+        assert!((risen - 3.).abs() < 1e-9, "{risen}");
     }
 }

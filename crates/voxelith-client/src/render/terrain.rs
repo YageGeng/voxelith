@@ -1,4 +1,4 @@
-use super::origin::{Anchor, RenderOrigin};
+use super::origin::RenderOrigin;
 use crate::{
     atlas::{AtlasLayout, PackedAtlas},
     avatar::{AvatarSkin, HeldLight},
@@ -243,6 +243,25 @@ impl Terrain {
         AvatarSkin { body, hand }
     }
 
+    /// Darken the surface right behind a face with a texture of its own.
+    ///
+    /// The product keeps the light and the fog of that surface.
+    pub(crate) fn decal(
+        &self,
+        materials: &mut Assets<TerrainMaterial>,
+        texture: Handle<Image>,
+    ) -> Handle<TerrainMaterial> {
+        let glass = self
+            .materials
+            .get(RenderLayer::Translucent as usize)
+            .and_then(|glass| materials.get(glass));
+        let mut decal = glass.expect("installed terrain").clone();
+        decal.base.base_color_texture = Some(texture);
+        // Glass in front of it comes later.
+        decal.base.depth_bias = 0.;
+        materials.add(decal)
+    }
+
     /// Convert the padded terrain or first fluid frame UVs into a UI pixel crop.
     pub(crate) fn tile(
         &self,
@@ -325,9 +344,8 @@ impl Terrain {
             // No scene geometry may survive a world switch.
             DespawnOnExit(crate::AppState::Session),
             mesh,
-            Anchor(pos),
             // A worker may have started before the last origin change.
-            Transform::from_translation(origin.relative(pos.0.as_dvec3())),
+            origin.pin(pos),
         ));
         self.bind(&mut entity, layer, false);
         entity.id()

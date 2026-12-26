@@ -18,7 +18,7 @@ use bevy::{
     },
 };
 use typed_builder::TypedBuilder;
-use voxelith_climate::CalendarConfig;
+use voxelith_climate::{CalendarConfig, StartSeason};
 use voxelith_core::{GameMode, Translations};
 use voxelith_server::{DeathPenalty, WorldRules};
 
@@ -38,10 +38,19 @@ pub(super) enum Field {
 #[derive(Component, PartialEq)]
 pub(super) struct LanguagePick;
 
+/// One of the seasons in which a new world can begin. The chosen one looks selected.
+#[derive(Component, Clone, Copy, PartialEq)]
+pub(super) struct SeasonPick(pub(super) StartSeason);
+
+/// Tells what the chosen season has to offer.
+#[derive(Component)]
+pub(super) struct SeasonNote;
+
 #[derive(Component, Clone, Copy, PartialEq)]
 pub(super) enum Toggle {
     Creative,
     Keep,
+    Pvp,
     Fullscreen,
     Vsync,
     Invert,
@@ -133,7 +142,7 @@ impl MenuScreen {
                 Node {
                     width: px(width),
                     max_width: percent(94),
-                    max_height: percent(92),
+                    max_height: percent(97),
                     overflow: Overflow::scroll_y(),
                     flex_direction: FlexDirection::Column,
                     padding: UiRect::all(px(20)),
@@ -337,6 +346,43 @@ impl Controls<'_> {
         }
     }
 
+    /// Put the seasons side by side, with a line about the chosen one below them.
+    pub(super) fn seasons(&self, parent: &mut ChildSpawnerCommands<'_>) {
+        self.font.row(parent, "create.season", |row| {
+            for pick in SeasonPick::ALL {
+                let node = Node {
+                    height: px(34),
+                    flex_grow: 1.,
+                    flex_basis: px(0),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    border: UiRect::all(px(1)),
+                    ..default()
+                };
+                Style::button(row, pick, true, node, |button| {
+                    button.spawn((
+                        LocalizedText::from(pick.label()),
+                        self.font.at(UiFont::BODY),
+                        Pickable::IGNORE,
+                    ));
+                })
+                .insert(pick.style(StartSeason::default()));
+            }
+        });
+        parent.spawn((
+            SeasonNote,
+            SeasonPick(StartSeason::default()).note(),
+            self.font.at(UiFont::DETAIL),
+            TextColor(palette::MUTED),
+            Node {
+                // Line up with the buttons, behind the column of the labels and close below.
+                margin: UiRect::left(px(153)).with_top(px(-6)),
+                flex_shrink: 0.,
+                ..default()
+            },
+        ));
+    }
+
     /// Show the current language under its own name, whichever language that is.
     pub(super) fn language(&self, parent: &mut ChildSpawnerCommands<'_>) {
         self.choice(
@@ -433,6 +479,55 @@ impl Controls<'_> {
     }
 }
 
+impl SeasonPick {
+    const ALL: [Self; 2] =
+        [Self(StartSeason::LateSummer), Self(StartSeason::Spring)];
+
+    /// Name the season with its first day.
+    pub(super) fn label(self) -> &'static str {
+        match self.0 {
+            StartSeason::LateSummer => "create.late_summer",
+            StartSeason::Spring => "create.spring",
+        }
+    }
+
+    /// Say what is ripe and how long the winter takes to come.
+    fn note(self) -> LocalizedText {
+        LocalizedText::from(match self.0 {
+            StartSeason::LateSummer => "create.late_summer_note",
+            StartSeason::Spring => "create.spring_note",
+        })
+        .with("winter", self.0.months_to_winter().to_string())
+    }
+
+    /// Set the chosen season apart from the others.
+    fn style(self, chosen: StartSeason) -> Style {
+        if self.0 == chosen {
+            Style::Selected
+        } else {
+            Style::Normal
+        }
+    }
+
+    /// Move the selection. Only the form knows about it until the player submits it.
+    pub(super) fn change(
+        event: On<'_, '_, Activate>,
+        mut commands: Commands<'_, '_>,
+        mut picks: Query<'_, '_, (&Self, &mut Style)>,
+        notes: Query<'_, '_, Entity, With<SeasonNote>>,
+    ) {
+        let Ok((&chosen, _)) = picks.get(event.entity) else {
+            return;
+        };
+        for (pick, mut style) in &mut picks {
+            style.set_if_neq(pick.style(chosen.0));
+        }
+        for note in &notes {
+            commands.entity(note).insert(chosen.note());
+        }
+    }
+}
+
 impl LanguagePick {
     /// The name key resolves in the new language, so it always names itself.
     fn label(settings: &Settings) -> LocalizedText {
@@ -486,6 +581,7 @@ impl Toggle {
                 "create.death_penalty",
                 if on { "create.keep" } else { "create.drop" },
             ),
+            Self::Pvp => ("create.pvp", switch),
             Self::Fullscreen => ("settings.fullscreen", switch),
             Self::Vsync => ("settings.vsync", switch),
             Self::Invert => ("settings.invert_y", switch),
@@ -498,6 +594,7 @@ impl Toggle {
         match self {
             Self::Creative => GameMode::default() == GameMode::Creative,
             Self::Keep => DeathPenalty::default() == DeathPenalty::Keep,
+            Self::Pvp => WorldRules::DEFAULT_PVP,
             Self::Fullscreen => settings.fullscreen,
             Self::Vsync => settings.vsync,
             Self::Invert => settings.invert_y,
@@ -512,7 +609,7 @@ impl Toggle {
             Self::Vsync => settings.vsync = on,
             Self::Invert => settings.invert_y = on,
             Self::Hints => settings.hints = on,
-            Self::Creative | Self::Keep => {},
+            Self::Creative | Self::Keep | Self::Pvp => {},
         }
     }
 

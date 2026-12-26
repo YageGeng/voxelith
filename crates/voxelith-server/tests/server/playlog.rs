@@ -11,10 +11,11 @@ use voxelith_core::{
 use voxelith_protocol::{
     Correction, CraftAction, Hello, Hold, HoldUse, Hurt, InventoryRequest,
     InventorySnapshot, LocalTransport, MiningTarget, PROTOCOL_VERSION, Pause,
-    Respawn, Welcome,
+    Respawn, Stab, Welcome,
 };
 use voxelith_server::{
-    ChunkMap, DropSpawn, ServerConfig, ServerHandle, ServerPlugin, WorldClock,
+    ChunkMap, DropSpawn, PlayerVitals, ServerConfig, ServerHandle,
+    ServerPlugin, WorldClock,
 };
 
 use super::harness::{Harness, Inbox, TestWorld};
@@ -399,6 +400,25 @@ fn deaths_are_noted_where_they_happen() {
     assert_eq!(places, [place(edge), place(h.spawn)]);
 }
 
+/// Whoever dies of a stab finds the spear in the notes.
+#[test]
+fn a_deadly_stab_is_noted() {
+    let mut h = Harness::playing(2);
+    h.bare_ground();
+    h.face(0, h.spawn - DVec3::Z * 2., 0.);
+    h.face(1, h.spawn, 0.);
+    h.in_hand(1, "base:stone-spear", 1);
+    let world = h.server.world_mut();
+    let mut players = world.query::<&mut PlayerVitals>();
+    for mut state in players.iter_mut(world) {
+        state.vitals.health = 1.;
+    }
+    h.send(1, Stab);
+    h.pump(3);
+    assert_eq!(h.received::<Hurt>(0).len(), 1);
+    assert_eq!(h.notes().about("death"), [("spear", "")]);
+}
+
 /// Satiety comes from meals and goes with activity. A new life is no meal.
 #[test]
 fn satiety_is_that_of_the_player() {
@@ -468,13 +488,13 @@ fn midnight_comes_before_the_notes_of_the_day() {
 #[test]
 fn an_evening_in_bed_belongs_to_the_old_day() {
     let [awake, slept] = [false, true].map(|sleeps| {
-        let mut h = Harness::evening(1, 870. + 14.);
+        let mut h = Harness::evening(1, Harness::START + 14.);
         let bed = h.make_bed();
         if sleeps {
             h.lie_down(0, bed);
             h.sleep_in(0);
         } else {
-            while h.hours() < 870. + 18.1 {
+            while h.hours() < Harness::START + 18.1 {
                 h.pump(20);
             }
         }

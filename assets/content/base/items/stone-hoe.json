@@ -1,0 +1,17 @@
+{
+  "code": "stone-hoe",
+  "texture": "item/stone_hoe",
+  "grip": "handle",
+  "model": {"boxes": [
+    {"box": [7, 0, 7, 8, 12, 9], "texture": "item3d/tool_handle"},
+    {"box": [6, 12, 7, 9, 14, 9], "texture": "item3d/tool_binding"},
+    [6, 12, 9, 9, 14, 10],
+    [6, 12, 5, 9, 14, 7],
+    [6, 10, 4, 9, 13, 5],
+    [5, 8, 4, 10, 10, 5],
+    {"box": [5, 7, 4, 10, 8, 5], "texture": "item3d/tool_stone_edge"}
+  ]},
+  "textures": {"all": "item3d/tool_stone"},
+  "max_stack": 1,
+  "tool": {"kind": "hoe", "tier": 1, "speed": 1.0, "durability": 80}
+}

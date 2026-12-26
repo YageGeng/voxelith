@@ -167,14 +167,25 @@ fn torch_drops_when_supporting_ice_melts() {
             now,
         );
         h.seed_cell(BlockPos(pos.0 + 3 * IVec3::Y), "base:planks", None, now);
+        // A scaffold beside the torch loses the same ice.
+        let part = |y| BlockPos(pos.0 + IVec3::new(1, y, 0));
+        for y in 0..3 {
+            h.seed_cell(part(y), "base:scaffold", None, now);
+        }
         if offline {
-            h.seed_cell(floor, "base:lake-ice", None, now);
+            for floor in [floor, part(-1)] {
+                h.seed_cell(floor, "base:lake-ice", None, now);
+            }
             h.admit();
         } else {
             // The running worker must see the newly frozen floor, not the loader's fixture.
-            h.seed_cell(floor, "base:planks", None, now);
+            for floor in [floor, part(-1)] {
+                h.seed_cell(floor, "base:planks", None, now);
+            }
             h = h.reopen_at(now + 0.9);
-            h.stamp(floor, h.id("base:lake-ice"));
+            for floor in [floor, part(-1)] {
+                h.stamp(floor, h.id("base:lake-ice"));
+            }
             h.pump(245);
             h.pump_until(|h| h.block(pos) == BlockId::AIR, 300);
             assert!(
@@ -200,5 +211,9 @@ fn torch_drops_when_supporting_ice_melts() {
                 .count(),
             1
         );
+        let parts = h.spilled().into_iter();
+        let parts = parts.filter(|(code, _)| *code == "base:scaffold");
+        assert_eq!(parts.collect::<Vec<_>>(), [("base:scaffold", 1); 3]);
+        assert!((0..3).all(|y| h.block(part(y)) == BlockId::AIR));
     }
 }

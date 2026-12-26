@@ -1,12 +1,14 @@
 use std::{
+    collections::BTreeMap,
     fs, thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use bevy::{math::DVec3, prelude::*};
-use voxelith_climate::CalendarConfig;
+use voxelith_climate::{CalendarConfig, StartSeason};
 use voxelith_core::{
-    BlockId, BlockPos, Chunk, ChunkPos, Content, GameMode, HeldSlot::Hotbar,
+    BlockId, BlockPos, Chunk, ChunkPos, Content, GameMode,
+    HeldSlot::{self, Hotbar},
     Inventory, ItemStack, Vitals,
 };
 use voxelith_protocol::*;
@@ -156,6 +158,95 @@ fn restart_restores_only_the_edit() {
     assert_eq!(files, [h.save.chunk_path(pos.chunk())]);
 }
 
+/// Everything that a camp of this age consists of is still there after the world was closed.
+#[test]
+fn a_whole_camp_survives_a_restart() {
+    let (mut h, bed) = Harness::bed_on_seam();
+    let door = h.door_on_seam();
+    let home = h.spawn;
+    h.face(0, home, 0.);
+    let feet = home.floor().as_ivec3();
+    let near = |x, z| BlockPos(feet + IVec3::new(x, 0, z));
+
+    let (basket, sign, soil, scaffold) =
+        (near(3, 3), near(-3, 0), near(-3, 3), near(3, -3));
+    h.pack_basket(0);
+    h.place(0, basket, HeldSlot::Basket);
+    h.pump(2);
+    // A second one, with other contents, goes along on the back.
+    h.pack_basket(0);
+    h.player(0).inventory.bag[5] = Some(h.stack("base:stone", 7));
+    h.in_hand(0, "base:sign", 1);
+    h.place(0, sign, Hotbar(0));
+    h.pump(2);
+    h.write_on(0, sign, "营地 →\n别挖！");
+    h.stamp(soil, h.id("base:soil-medium"));
+    h.in_hand(0, "base:stone-hoe", 1);
+    h.interact(0, soil, Hotbar(0));
+    h.pump(2);
+    h.in_hand(0, "base:scaffold", 4);
+    for _ in 0..4 {
+        h.place(0, scaffold, Hotbar(0));
+    }
+    h.pump(2);
+    // Throw the spear into the ground, too far away to pick it up at once.
+    h.in_hand(0, "base:stone-spear", 1);
+    h.move_to(home);
+    let (slot, target) = (Hotbar(0), None);
+    h.send(0, HoldUse(Some(Hold { slot, target })));
+    h.pump(40);
+    h.in_hand(0, "base:planks", 9);
+
+    let mut cells: Vec<_> = bed.into_iter().chain(door).collect();
+    cells.extend([basket, sign, soil]);
+    cells.extend((0..5).map(|y| BlockPos(scaffold.0 + IVec3::Y * y)));
+    let camp = |h: &mut Harness| {
+        let looks: Vec<_> = cells.iter().map(|&at| h.cell(at)).collect();
+        let layer = h.layer(basket).chests.get(&basket.local()).copied();
+        let text = h.layer(sign).signs.get(&sign.local()).cloned();
+        let lying = h.ground_items().into_iter();
+        let lying: Vec<_> = lying.map(|(at, stack, _)| (at, stack)).collect();
+        (looks, layer, text, lying, h.player(0).inventory.clone())
+    };
+    let before = camp(&mut h);
+    // Nothing of it is missing from the start.
+    let codes: Vec<_> = cells.iter().map(|&at| h.code(at)).collect();
+    assert_eq!(
+        codes,
+        [
+            "hay-bed",
+            "hay-bed-head",
+            "door",
+            "door-upper",
+            "basket",
+            "sign",
+            "farmland-medium",
+            "scaffold",
+            "scaffold",
+            "scaffold",
+            "scaffold",
+            "air",
+        ]
+    );
+    let slots = before.1.expect("contents of the basket").0;
+    assert_eq!(slots.iter().flatten().count(), 2);
+    assert_eq!(before.4.bag.iter().flatten().count(), 3);
+    assert_eq!(before.2.as_ref().unwrap().as_str(), "营地 →\n别挖！");
+    let [(_, spear)] = before.3[..] else {
+        panic!("one spear on the ground, not {:?}", before.3);
+    };
+    assert_eq!(
+        (spear.item, spear.durability),
+        (h.item("base:stone-spear"), Some(79))
+    );
+
+    let mut h = h.restart();
+    assert_eq!(camp(&mut h), before);
+    assert_eq!(h.drops().len(), 0);
+    let top = bed[0].0.as_dvec3() + DVec3::new(0.5, 5. / 16., 0.5);
+    assert_eq!(h.die(), top);
+}
+
 /// Disconnect must persist the whole pose and update the next welcome.
 #[test]
 fn welcome_carries_saved_orientation() {
@@ -186,16 +277,18 @@ fn new_world_metadata_records_current_format() {
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 18,
+            "format_version": 19,
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
-            "total_hours": 870.0,
+            "total_hours": 1518.0,
             "rules": {
                 "name": h.save.0.world_dir.file_name().unwrap().to_string_lossy(),
                 "game_mode": "survival",
                 "death_penalty": "drop",
+                "pvp": true,
                 "seed": 0,
                 "border": voxelith_core::WorldBorder::DEFAULT_RADIUS,
-                "calendar": {"minutes_per_day": 48.0, "days_per_month": 9}
+                "calendar": {"minutes_per_day": 48.0, "days_per_month": 9},
+                "start_season": "late-summer"
             }
         })
     );
@@ -222,26 +315,53 @@ fn player_save_round_trips_offhand() {
     );
 }
 
-/// Reject well-formed mixed-layout and future worlds without changing their files.
+/// Worlds of the format before and of a later one stay as they are to the last byte, even
+/// after a crash of their own version, and the list says what is wrong with them.
 #[test]
 fn incompatible_world_files_remain_untouched() {
-    let h = Harness::connected(1);
-    let mut meta = h.save.metadata();
+    let h = Harness::playing(1).restart();
+    let save = h.save;
     drop(h.server);
+    save.wait_for_writer();
     // A complete header alone cannot guarantee that all chunk tables are present.
-    let chunk = h.save.chunk_path(ChunkPos(IVec3::ZERO));
-    fs::write(&chunk, b"untouched chunk").unwrap();
-    for version in [Chunk::SAVE_FORMAT - 1, Chunk::SAVE_FORMAT + 1] {
+    fs::write(save.chunk_path(ChunkPos(IVec3::ZERO)), b"old chunk").unwrap();
+    assert_eq!(Chunk::SAVE_FORMAT, 19);
+    let dir = &save.0.world_dir;
+    let files = || -> BTreeMap<_, _> {
+        let dirs = [dir.clone(), dir.join("chunks"), dir.join("players")];
+        dirs.iter()
+            .flat_map(|dir| fs::read_dir(dir).unwrap())
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file())
+            .map(|path| (path.clone(), fs::read(path).unwrap()))
+            .collect()
+    };
+    let mut meta = save.metadata();
+    for version in [18, 20] {
         meta["format_version"] = version.into();
-        h.save.write_metadata(&meta);
-        let expected = format!("unsupported format_version {version}");
-        assert!(
-            matches!(h.save.files(),
-                Err(ServerError::World(msg)) if msg.ends_with(&expected)),
-            "expected {expected}"
-        );
-        assert_eq!(h.save.metadata(), meta);
-        assert_eq!(fs::read(&chunk).unwrap(), b"untouched chunk");
+        save.write_metadata(&meta);
+        for crashed in [false, true] {
+            if crashed {
+                let header = serde_json::to_vec(&meta).unwrap();
+                let batch = [
+                    ("chunks/0_0_0.bin", b"newer chunk".to_vec()),
+                    ("world.json", header),
+                ];
+                let batch = postcard::to_stdvec(batch.as_slice()).unwrap();
+                fs::write(save.journal(), batch).unwrap();
+            }
+            let before = files();
+            assert!(before.len() >= 4, "{:?}", before.keys());
+            let reason = format!("unsupported format_version {version}");
+            assert!(matches!(save.files(),
+                Err(ServerError::World(msg)) if msg.ends_with(&reason)));
+            let list = Catalog::new(dir.parent().unwrap().to_owned()).list();
+            let entry = list.into_iter().find(|entry| entry.dir == *dir);
+            let shown = entry.expect("still in the list").summary.unwrap_err();
+            assert!(shown.ends_with(&reason), "{shown}");
+            assert!(files() == before, "{version}, crashed: {crashed}");
+        }
+        fs::remove_file(save.journal()).unwrap();
     }
 }
 
@@ -277,7 +397,9 @@ fn saved_calendar_controls_clock_and_welcome() {
         "total_hours": time.total_hours,
         "rules": {
             "name": "custom", "seed": 0, "border": voxelith_core::WorldBorder::DEFAULT_RADIUS,
-            "game_mode": "survival", "death_penalty": "drop", "calendar": calendar
+            "game_mode": "survival", "death_penalty": "drop", "pvp": true,
+            "calendar": calendar,
+            "start_season": "spring"
         }
     });
     save.write_metadata(&metadata);
@@ -318,6 +440,73 @@ fn existing_world_keeps_border_and_seed() {
         world.resource::<WorldSave>().spawn(),
         h.generator().spawn_point()
     );
+}
+
+/// Both seasons survive a restart with their date and their spawn, and nothing changes them.
+#[test]
+fn worlds_keep_the_season_they_began_in() {
+    use StartSeason::{LateSummer, Spring};
+    let mut spawns = Vec::new();
+    for (start, other, name, month) in [
+        (LateSummer, Spring, "late-summer", 8),
+        (Spring, LateSummer, "spring", 5),
+    ] {
+        let mut save = TestWorld::new();
+        // This seed has too little to eat in May where a world of August begins.
+        save.0.creation.as_mut().unwrap().seed = 84;
+        // The request for the other season comes too late for the second visit.
+        let mut visits = Vec::new();
+        for asked in [start, other] {
+            save.0.creation.as_mut().unwrap().start_season = asked;
+            let h = Harness::open(save, 1);
+            assert_eq!(h.save.metadata()["rules"]["start_season"], name);
+            let world = h.server.world();
+            assert_eq!(world.resource::<WorldRules>().start_season, start);
+            let time = world.resource::<WorldClock>().time();
+            let date = time.date(&CalendarConfig::default());
+            assert_eq!((date.month, date.day, date.hour), (month, 1, 6));
+            assert_eq!(h.spawn, h.generator().spawn_point());
+            visits.push(h.spawn);
+            drop(h.server);
+            save = h.save;
+            save.wait_for_writer();
+        }
+        assert_eq!(visits[0], visits[1]);
+        spawns.push(visits[0]);
+    }
+    // The search looks for what is ripe on the first day of this world.
+    assert_ne!(spawns[0], spawns[1]);
+}
+
+/// A world stays without combat between players when it is opened again.
+#[test]
+fn peace_lasts() {
+    let mut save = TestWorld::new();
+    save.0.creation.as_mut().unwrap().pvp = false;
+    let mut h = Harness::enter(save, 1);
+    // What is asked for on the second visit comes too late.
+    h.save.0.creation.as_mut().unwrap().pvp = true;
+    let h = h.restart();
+    assert_eq!(h.save.metadata()["rules"]["pvp"], false);
+    assert!(!h.server.world().resource::<WorldRules>().pvp);
+}
+
+/// A season that nobody knows makes a world unreadable, and so does none at all.
+#[test]
+fn unknown_seasons_are_rejected() {
+    let save = TestWorld::new();
+    save.files().unwrap();
+    let mut meta = save.metadata();
+    meta["rules"]["start_season"] = "winter".into();
+    save.write_metadata(&meta);
+    assert!(save.files().is_err());
+    meta["rules"]
+        .as_object_mut()
+        .unwrap()
+        .remove("start_season");
+    save.write_metadata(&meta);
+    assert!(save.files().is_err());
+    assert_eq!(save.metadata(), meta);
 }
 
 /// A world selected from the catalog must never be regenerated after losing its header.

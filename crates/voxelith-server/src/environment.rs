@@ -856,30 +856,21 @@ mod tests {
                 .0
                 .extend(ChunkPos::column_layers(column).zip(layers.clone()));
         }
-        let content =
-            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
-        let mut app = App::new();
-        app.insert_resource(crate::fire::Fires::try_from(&content).unwrap())
-            .insert_resource(crate::world::Registry(Arc::new(content)));
-        app.add_plugins(MinimalPlugins)
-            // Hourly commits now use the same resources as live edits.
-            .add_message::<bevy_replicon::prelude::ToClients<TerrainEvent>>()
-            .add_message::<crate::DropSpawn>()
-            .add_message::<crate::terrain::CellFilled>()
-            .init_resource::<crate::terrain::LostContainers>()
-            .insert_resource(chunks)
-            .insert_resource(env)
-            .insert_resource(
-                WorldClock::builder()
-                    .time(GameTime { total_hours: 2700. })
-                    .calendar(default())
-                    .build(),
-            )
-            .add_systems(Update, Environment::hourly);
+        // Hourly commits use the same resources as live edits.
+        let mut server = crate::tests::Harness::new("column-budget");
+        let world = server.app.world_mut();
+        world.insert_resource(chunks);
+        world.insert_resource(env);
+        world.insert_resource(
+            WorldClock::builder()
+                .time(GameTime { total_hours: 2700. })
+                .calendar(default())
+                .build(),
+        );
         let mut remaining = 33;
         for _ in 0..300 {
-            app.update();
-            let env = app.world().resource::<Environment>();
+            world.run_system_cached(Environment::hourly).unwrap();
+            let env = world.resource::<Environment>();
             let next = env.pending.len() + env.running.len();
             assert!(remaining - next <= 32);
             remaining = next;
@@ -890,7 +881,7 @@ mod tests {
         }
         assert_eq!(remaining, 0);
         assert!(
-            app.world()
+            world
                 .resource::<Environment>()
                 .cache
                 .values()

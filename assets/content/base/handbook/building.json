@@ -4,7 +4,7 @@
   "icon": "planks",
   "about": [
     "dry-grass", "thatch", "straw-bale", {"tag": "logs"}, {"tag": "planks"}, "slab-planks",
-    "stick", {"tag": "soil"}, "mud", "rammed-earth", "mud-bricks", "wattle-and-daub",
-    "cobblestone", "slab-cobblestone"
+    "stick", {"tag": "soil"}, "stone-hammer", "mud", "rammed-earth", "mud-bricks",
+    "wattle-and-daub", "cobblestone", "slab-cobblestone", "scaffold"
   ]
 }

@@ -1,6 +1,6 @@
 use glam::{BVec3, DVec3, IVec3};
 
-use crate::{BlockPos, WORLD_HEIGHT};
+use crate::{BlockPos, ShapeBox, WORLD_HEIGHT};
 
 /// Double precision preserves sub-block offsets even near the world border.
 /// The interior is half-open, so contact alone is not overlap.
@@ -63,6 +63,15 @@ impl Aabb {
     pub fn intersects(&self, boxes: impl Fn(BlockPos, &mut Vec<Aabb>)) -> bool {
         CellBounds::from(self).any(&boxes, &mut Vec::new(), |other| {
             self.min.cmplt(other.max).all() && self.max.cmpgt(other.min).all()
+        })
+    }
+
+    /// Check whether any part of the body is inside a cell of this kind, whatever its shape.
+    pub fn enters(&self, matches: impl Fn(BlockPos) -> bool) -> bool {
+        self.intersects(|pos, out| {
+            if matches(pos) {
+                out.push(ShapeBox::FULL.to_aabb(pos));
+            }
         })
     }
 
@@ -139,7 +148,6 @@ impl Aabb {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ShapeBox;
     use glam::{IVec3, dvec3};
 
     impl ShapeBox {

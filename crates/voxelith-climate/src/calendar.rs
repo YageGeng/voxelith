@@ -1,4 +1,9 @@
-use serde::{Deserialize, Serialize};
+use std::str::FromStr;
+
+use serde::{
+    Deserialize, Serialize,
+    de::{IntoDeserializer, value},
+};
 use thiserror::Error;
 use typed_builder::TypedBuilder;
 
@@ -87,9 +92,14 @@ impl CalendarConfig {
         Self::HOURS_PER_DAY / (self.minutes_per_day * 60.0)
     }
 
-    /// Start new worlds at 06:00 on May 1, whatever the length of a month.
+    /// Start a new world in the default season.
     pub fn new_world(&self) -> GameTime {
-        let days = 4 * self.days_per_month;
+        self.new_world_in(StartSeason::default())
+    }
+
+    /// Start new worlds at 06:00 on the first of the month, whatever its length.
+    pub fn new_world_in(&self, start: StartSeason) -> GameTime {
+        let days = (start.month() - 1) * self.days_per_month;
         GameTime {
             total_hours: f64::from(days) * Self::HOURS_PER_DAY + 6.,
         }
@@ -139,6 +149,55 @@ pub enum Season {
     Summer,
     Autumn,
     Winter,
+}
+
+impl Season {
+    /// Divide the local months, which start with the January of a northern year.
+    fn of(local_month: u32) -> Self {
+        match local_month {
+            3..=5 => Self::Spring,
+            6..=8 => Self::Summer,
+            9..=11 => Self::Autumn,
+            _ => Self::Winter,
+        }
+    }
+}
+
+/// When a new world begins, in the seasons of the northern half where all worlds begin.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum StartSeason {
+    #[default]
+    LateSummer,
+    Spring,
+}
+
+impl StartSeason {
+    /// The month whose first morning is the first of the world.
+    pub fn month(self) -> u32 {
+        match self {
+            Self::LateSummer => 8,
+            Self::Spring => 5,
+        }
+    }
+
+    /// Count the months that are left until the first winter.
+    pub fn months_to_winter(self) -> u32 {
+        (self.month()..)
+            .take_while(|&month| Season::of(month) != Season::Winter)
+            .count() as u32
+    }
+}
+
+impl FromStr for StartSeason {
+    type Err = value::Error;
+
+    /// Accept the names that saves use, for the command line and the handbook.
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::deserialize(name.into_deserializer())
+    }
 }
 
 /// Elapsed game hours since midnight on January 1 of year one.
@@ -206,12 +265,7 @@ impl GameTime {
     /// Shift the northern month bands by six months south of the equator.
     pub fn season(&self, cfg: &CalendarConfig, northern: bool) -> Season {
         // Keep season bands and fruiting months on the same hemisphere boundary.
-        match self.date(cfg).local_month(northern) {
-            3..=5 => Season::Spring,
-            6..=8 => Season::Summer,
-            9..=11 => Season::Autumn,
-            _ => Season::Winter,
-        }
+        Season::of(self.date(cfg).local_month(northern))
     }
 
     /// Lead the calendar by one month when sampling seasonal colours.
@@ -274,23 +328,44 @@ mod tests {
         assert_eq!(cfg.validate(), Err(CalendarError::NonFiniteRate));
     }
 
-    /// Pin the initial save timestamp and the default real-time conversion.
+    /// Pin the first morning of both presets and the default real-time conversion.
     #[test]
-    fn new_world_is_may_first_six() {
-        let cfg = CalendarConfig::default();
-        assert_eq!(cfg.days_per_year(), 108);
-        let t = cfg.new_world();
-        let d = t.date(&cfg);
-        assert_eq!((d.year, d.month, d.day, d.hour, d.minute), (1, 5, 1, 6, 0));
-        assert_eq!(t.advanced(120.0, &cfg).date(&cfg).hour, 7);
-        for days_per_month in [1, 3, 30, 255] {
-            let cfg = CalendarConfig {
-                days_per_month,
-                ..cfg
-            };
-            let d = cfg.new_world().date(&cfg);
-            assert_eq!((d.year, d.month, d.day, d.hour), (1, 5, 1, 6));
+    fn new_worlds_begin_on_the_first_at_six() {
+        assert_eq!(StartSeason::default(), StartSeason::LateSummer);
+        for (start, month, season, winter) in [
+            (StartSeason::LateSummer, 8, Season::Summer, 4),
+            (StartSeason::Spring, 5, Season::Spring, 7),
+        ] {
+            assert_eq!(start.months_to_winter(), winter);
+            for days_per_month in [1, 3, 9, 30, 255] {
+                let cfg = CalendarConfig {
+                    days_per_month,
+                    ..Default::default()
+                };
+                let t = cfg.new_world_in(start);
+                let d = t.date(&cfg);
+                assert_eq!(
+                    (d.year, d.month, d.day, d.hour, d.minute),
+                    (1, month, 1, 6, 0)
+                );
+                assert_eq!(t.season(&cfg, true), season);
+                assert_eq!(t.advanced(120., &cfg).date(&cfg).hour, 7);
+            }
         }
+        assert_eq!(CalendarConfig::default().days_per_year(), 108);
+    }
+
+    /// The command line and the save share the names of the presets.
+    #[test]
+    fn start_seasons_have_names() {
+        for (name, start) in [
+            ("late-summer", StartSeason::LateSummer),
+            ("spring", StartSeason::Spring),
+        ] {
+            assert_eq!(name.parse(), Ok(start));
+        }
+        let error = "winter".parse::<StartSeason>().unwrap_err().to_string();
+        assert!(error.contains("late-summer"), "{error}");
     }
 
     /// A minute before midnight and midnight must fall in different months.

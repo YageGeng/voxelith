@@ -12,7 +12,7 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
-use voxelith_core::{Chunk, ChunkPos, Content};
+use voxelith_core::{BlockId, BlockPos, CellState, Chunk, ChunkPos, Content};
 use voxelith_protocol::{PlayerName, PlayerPose};
 
 use super::{Journal, Metadata, PlayerSave, WorldSave};
@@ -117,6 +117,10 @@ pub(crate) struct SaveQueue {
     writer: Option<Task<Option<Snapshots>>>,
     #[builder(default, setter(skip))]
     requested: bool,
+    // Layers outside memory that this tick has read for single cells, so that a row of
+    // beds needs each file only once. Nothing stands for a file that is damaged.
+    #[builder(default, setter(skip))]
+    glimpses: HashMap<ChunkPos, Option<Chunk>>,
 }
 
 impl FromWorld for SaveQueue {
@@ -290,6 +294,8 @@ impl SaveQueue {
 
     /// Poll once per tick and dispatch any replacements after the prior batch.
     pub fn update(mut queue: ResMut<'_, Self>) {
+        // The files can change from here on.
+        queue.glimpses.clear();
         if let Some(writer) = &mut queue.writer {
             let Some(saved) = check_ready(writer) else {
                 return;
@@ -314,6 +320,32 @@ impl SaveQueue {
                 .is_ok()
                 .then_some(batch)
         }));
+    }
+
+    /// Look into one cell outside memory, or return nothing if its file cannot be read.
+    ///
+    /// The game thread waits for the disk, but only when a pair falls apart at the edge of
+    /// the loaded area.
+    pub(crate) fn glimpse(&mut self, pos: BlockPos) -> Option<CellState> {
+        let layer = pos.chunk();
+        if let Some(chunk) = self.latest.chunks.get(&layer) {
+            return Some(chunk.cell(pos.local()));
+        }
+        let chunk = self.glimpses.entry(layer).or_insert_with(|| {
+            tracing::debug!("reading {layer:?} for the cell at {pos:?}");
+            match self.save.load_chunk(layer, &self.registry) {
+                // Without a file the layer is as generated. Such terrain has no pair
+                // across columns, so air tells the same as generating all of it.
+                Ok(chunk) => {
+                    Some(chunk.unwrap_or_else(|| Chunk::uniform(BlockId::AIR)))
+                },
+                Err(err) => {
+                    tracing::error!("cannot look into {layer:?}: {err}");
+                    None
+                },
+            }
+        });
+        Some(chunk.as_ref()?.cell(pos.local()))
     }
 
     /// Read a layer outside memory, with everything that still waits for the disk.
@@ -420,7 +452,7 @@ mod tests {
 
     use crate::{DropSpawn, ItemBody, tests::Harness};
     use bevy::ecs::system::RunSystemOnce;
-    use voxelith_core::{BlockId, ItemStack, SavedItem};
+    use voxelith_core::{ItemStack, SavedItem};
 
     use super::*;
 
@@ -609,6 +641,36 @@ mod tests {
             assert_eq!(added.stack, stack);
             assert_eq!(added.pos, (pos.origin().0 + IVec3::ONE).as_dvec3());
         }
+    }
+
+    /// A tick reads each file once, prefers what still waits for the disk and does not
+    /// take a damaged file for an empty layer.
+    #[test]
+    fn glimpses_read_each_layer_once_per_tick() {
+        let mut h = Harness::new("glimpses");
+        let [saved, fresh, waiting] = [0, 1, 2].map(|y| ChunkPos(IVec3::Y * y));
+        let stone = CellState::from(BlockId(1));
+        h.write_chunk(saved, &Chunk::uniform(stone.block));
+        h.write_chunk(waiting, &Chunk::uniform(stone.block));
+        let file = h.dir.join("chunks/0_0_0.bin");
+        let world = h.app.world_mut();
+        let time = world.resource::<WorldClock>().time();
+        let mut queue = world.resource_mut::<SaveQueue>();
+        let mut edited = Chunk::uniform(BlockId(2));
+        edited.dirty = true;
+        queue.enqueue(waiting, &mut edited, time);
+        let air = CellState::from(BlockId::AIR);
+        assert_eq!(queue.glimpse(saved.origin()), Some(stone));
+        assert_eq!(queue.glimpse(fresh.origin()), Some(air));
+        assert_eq!(queue.glimpse(waiting.origin()), Some(BlockId(2).into()));
+        fs::write(&file, b"scratched").unwrap();
+        // Another cell of the same layer needs no second look at the disk.
+        let other = BlockPos(saved.origin().0 + IVec3::ONE);
+        assert_eq!(queue.glimpse(other), Some(stone));
+        world.run_system_once(SaveQueue::update).unwrap();
+        let mut queue = world.resource_mut::<SaveQueue>();
+        assert_eq!(queue.glimpse(other), None);
+        assert_eq!(queue.glimpse(fresh.origin()), Some(air));
     }
 
     /// Passive burn can replay from disk without scheduling another chunk write.

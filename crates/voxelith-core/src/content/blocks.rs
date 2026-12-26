@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Deserializer, de::IntoDeserializer};
 use typed_builder::TypedBuilder;
@@ -64,10 +64,15 @@ pub(super) struct Block {
     toggles: Option<String>,
     #[serde(default)]
     porous: bool,
+    // Players move up and down inside the block instead of falling.
+    #[serde(default)]
+    climbable: bool,
     // Declared by the foot, which passes it on to the other half.
     #[serde(default)]
     bed: bool,
-    // shortcut: only checked and stored, until the game knows about rooms.
+    #[serde(default)]
+    sign: bool,
+    // Rooms report the mean over their walls.
     #[serde(default)]
     insulation: f32,
     // The stub that a cut leaves, which names this block in turn.
@@ -88,6 +93,9 @@ pub(super) struct Block {
     work: Option<Work>,
     // The block that comes out of the kiln.
     fires_into: Option<String>,
+    // What a click with each kind of tool makes of the block.
+    #[serde(default)]
+    worked: BTreeMap<ToolKind, String>,
     #[serde(default)]
     light_emission: LightLevel,
     fuel_hours: Option<Hours>,
@@ -127,7 +135,7 @@ pub(super) struct Block {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "below, above, or an object with a below list of block codes or a below_tag"
+    expecting = "below, above, stack, or an object with a below list of block codes or a below_tag"
 )]
 enum SupportFile {
     Side(SupportSide),
@@ -175,6 +183,8 @@ pub(super) struct RegrowthFile {
 enum SupportSide {
     Below,
     Above,
+    // Like below, but the block also carries its own kind.
+    Stack,
 }
 
 /// A cutout layer with a pack-relative texture name and Face::ALL mask.
@@ -337,6 +347,11 @@ impl Block {
             // The box of a plant is only for picking.
             (self.solid && plant, "solid", "a plant cannot be solid"),
             (
+                self.climbable && self.solid,
+                "climbable",
+                "nobody can get into a solid block",
+            ),
+            (
                 self.sways == Some(true) && !plant,
                 "sways",
                 "only a plant can move",
@@ -393,6 +408,11 @@ impl Block {
                 "a bed needs its head in front of it",
             ),
             (
+                self.sign && !self.facing,
+                "sign",
+                "only a block with a facing has a front to write on",
+            ),
+            (
                 self.arms.as_ref().is_some_and(|arms| {
                     let boxes = |shape: &BlockShape| match shape {
                         BlockShape::Boxes(_) => Some(shape.boxes().len()),
@@ -415,11 +435,11 @@ impl Block {
                 "insulation",
                 "expected 0 to 1",
             ),
-            // Ignition tools must never become valid mining tools.
+            // Ignition tools and weapons must never become valid mining tools.
             (
-                self.tool == Some(ToolKind::Firestarter),
+                self.tool.is_some_and(|tool| !tool.mines()),
                 "tool",
-                "firestarter cannot mine blocks",
+                "this kind of tool cannot mine blocks",
             ),
             // A required tier must identify the tool that unlocks this block.
             (
@@ -552,7 +572,7 @@ impl<'a> BlockFile<'a, '_> {
         // Only omitted attenuation follows the shape and layer defaults.
         let light_opacity = match block.light_opacity {
             Some(level) => level.0,
-            None if full && render == RenderLayer::Opaque => 15,
+            None if full && render == RenderLayer::Opaque => BlockDef::OPAQUE,
             None => 0,
         };
         let potted = block.potted();
@@ -563,6 +583,9 @@ impl<'a> BlockFile<'a, '_> {
             },
             Some(SupportFile::Side(SupportSide::Above)) => {
                 (Some(BlockSupport::Above), None)
+            },
+            Some(SupportFile::Side(SupportSide::Stack)) => {
+                (Some(BlockSupport::Stack), None)
             },
             Some(SupportFile::BelowAny { below }) => {
                 (None, Some(Ground::Codes(below)))
@@ -606,7 +629,9 @@ impl<'a> BlockFile<'a, '_> {
             .facing(block.facing.then_some(Facing::North))
             .connects(block.connects.map(Into::into))
             .porous(block.porous)
+            .climbable(block.climbable)
             .bed(block.bed)
+            .sign(block.sign)
             .insulation(block.insulation)
             .container(block.container)
             .carried(block.carried)
@@ -647,6 +672,7 @@ impl<'a> BlockFile<'a, '_> {
             .berry(block.berry)
             .picked_into(block.picked_into)
             .fires_into(block.fires_into)
+            .worked(block.worked)
             .drops(block.drops)
             .tags(block.tags)
             .fuel_hours(block.fuel_hours)
@@ -749,6 +775,8 @@ pub(super) struct BlockLinks<'a> {
     picked_into: Option<String>,
     #[builder(default)]
     fires_into: Option<String>,
+    #[builder(default)]
+    worked: BTreeMap<ToolKind, String>,
     #[builder(default)]
     drops: Option<Vec<DropFile>>,
     // Only the inventory form of the block has these.
@@ -954,6 +982,28 @@ impl BlockLinks<'_> {
         Ok(())
     }
 
+    /// Resolve what tools make of a block, which has to be as plain as the result.
+    fn link_work(
+        &self,
+        id: BlockId,
+        blocks: &mut BlockRegistry,
+    ) -> Result<(), ContentError> {
+        let plain = |id| blocks.def(id).is_some_and(BlockDef::is_plain);
+        let worked = self.worked.iter().map(|(&tool, name)| {
+            let into = self.file.block("worked", name, blocks)?;
+            if into == id || !plain(id) || !plain(into) {
+                let reason = format!(
+                    "{name}: expected two different full blocks without contents"
+                );
+                return Err(self.file.invalid("worked", reason));
+            }
+            Ok((tool, into))
+        });
+        let worked = worked.collect::<Result<_, _>>()?;
+        blocks.def_mut(id).worked = worked;
+        Ok(())
+    }
+
     /// Resolve explicit drops or let the block drop itself.
     pub(super) fn drops(
         &self,
@@ -1052,6 +1102,9 @@ impl BlockRegistry {
         // Both halves of a block toggle together, so all pairs come first.
         for (id, links) in ids() {
             links.link_toggle(id, &mut registry)?;
+        }
+        for (id, links) in ids() {
+            links.link_work(id, &mut registry)?;
         }
         for ((id, def), links) in registry.iter().skip(1).zip(&links) {
             links.check_stub(id, def, &registry)?;

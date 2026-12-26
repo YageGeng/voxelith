@@ -11,7 +11,7 @@ use typed_builder::TypedBuilder;
 
 use crate::{
     BlockPos, Container, Content, FireState, FoodDef, ItemId, ItemRegistry,
-    ToolKind,
+    ToolKind, WeaponDef,
 };
 
 pub use menu::ContainerMenu;
@@ -39,19 +39,25 @@ pub enum HeldSlot {
     Basket,
 }
 
-/// A bite follows an item type, while an ignition binds a specific drill and target.
+/// A bite follows an item type, while the others bind one specific tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UseAction {
     Eat(ItemId),
-    Ignite { pos: BlockPos, drill: ItemStack },
+    Ignite {
+        pos: BlockPos,
+        drill: ItemStack,
+    },
+    /// Aim with this weapon, which then leaves the hand.
+    Throw(ItemStack),
 }
 
 impl UseAction {
-    /// Time one bite or ignition identically for prediction and completion.
+    /// Time every hold identically for prediction and completion.
     pub fn duration(self) -> Duration {
         match self {
             Self::Eat(_) => FoodDef::BITE_DURATION,
             Self::Ignite { .. } => FireState::IGNITE_DURATION,
+            Self::Throw(_) => WeaponDef::AIM_DURATION,
         }
     }
 }
@@ -381,6 +387,12 @@ impl ItemStack {
         Some(items.def(self.item)?.tool?.kind)
     }
 
+    /// Find the weapon in this stack unless it is worn out.
+    pub fn usable_weapon(&self, items: &ItemRegistry) -> Option<WeaponDef> {
+        self.usable_tool(items)?;
+        items.def(self.item)?.weapon
+    }
+
     /// Only stacks with identical remaining wear can share a slot.
     pub fn compatible(&self, other: &Self) -> bool {
         self.item == other.item && self.durability == other.durability
@@ -435,8 +447,8 @@ impl ItemStack {
         Some(taken)
     }
 
-    /// Spend one use and tell the slot whether the tool broke.
-    fn damage(&mut self) -> bool {
+    /// Spend one use and tell whether the tool broke.
+    pub fn damage(&mut self) -> bool {
         let Some(uses) = &mut self.durability else {
             return false;
         };
@@ -600,7 +612,8 @@ impl Inventory {
             && self.held(slot).is_some_and(|stack| match action {
                 // Pickups and spoilage can change the count and age between bites.
                 UseAction::Eat(item) => stack.item == item && stack.count > 0,
-                UseAction::Ignite { drill, .. } => *stack == drill,
+                UseAction::Ignite { drill: tool, .. }
+                | UseAction::Throw(tool) => *stack == tool,
             })
     }
 

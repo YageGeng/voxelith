@@ -29,15 +29,7 @@ impl From<&BlockRegistry> for LightTables {
         let (opacity, faces, emission): (Vec<_>, Vec<_>, Vec<_>) = registry
             .iter()
             .map(|(_, def)| {
-                // Transmissive cubes (including air) attenuate without sealing faces.
-                let mask = if def.shape.is_full()
-                    && def.light_opacity < ChunkLight::MAX
-                {
-                    0
-                } else {
-                    def.shape.covered_faces()
-                };
-                (def.light_opacity, mask, def.light_emission)
+                (def.light_opacity, def.dark_faces(), def.light_emission)
             })
             .collect();
         Self {

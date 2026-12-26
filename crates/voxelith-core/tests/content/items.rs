@@ -24,6 +24,9 @@ fn tool_items_require_stack_one() {
         ("base:stone-axe", ToolKind::Axe, 3., 100),
         ("base:stone-shovel", ToolKind::Shovel, 3., 80),
         ("base:stone-knife", ToolKind::Knife, 2., 80),
+        ("base:stone-hoe", ToolKind::Hoe, 1., 80),
+        ("base:stone-hammer", ToolKind::Hammer, 1., 100),
+        ("base:stone-spear", ToolKind::Spear, 1., 80),
     ] {
         let item = Fixtures::item(&items, code);
         let tool = item.tool.unwrap();
@@ -265,7 +268,8 @@ fn bundled_item_models_and_grips() {
         }
         let expected = match item.code.as_str() {
             "base:stone-axe" | "base:stone-knife" | "base:stone-shovel"
-            | "base:stone-pickaxe" | "base:stick" | "base:torch"
+            | "base:stone-pickaxe" | "base:stone-hoe" | "base:stone-hammer"
+            | "base:stone-spear" | "base:stick" | "base:torch"
             | "base:torch-out" => ItemGrip::Handle,
             _ => ItemGrip::Palm,
         };

@@ -345,6 +345,7 @@ fn impossible_looks_rejected() {
         ("bed", "partner", half("gate", "front"), "partner"),
         ("door", "bed", json!(true), "bed"),
         ("rock", "bed", json!(true), "bed"),
+        ("rock", "sign", json!(true), "sign"),
         ("door", "toggles", json!("door"), "toggles"),
         ("door", "toggles", json!("gate"), "toggles"),
         ("door", "toggles", json!("missing"), "toggles"),

@@ -11,11 +11,13 @@ pub enum DamageCause {
     Starvation,
     // Burns use an independent damage window.
     Fire,
+    /// Stabbed by somebody, or hit by a spear in flight.
+    Spear,
 }
 
 impl DamageCause {
     // Contiguous discriminants index one independent cooldown per cause.
-    const COUNT: usize = Self::Fire as usize + 1;
+    const COUNT: usize = Self::Spear as usize + 1;
 }
 
 // Tick inputs are transient and never cross a save or network boundary.

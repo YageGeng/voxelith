@@ -1,7 +1,7 @@
 //! Chunk cell state and the trailing tables in saved chunks.
 use std::{path::Path, sync::Arc};
 
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 use voxelith_core::{
     BlockId, CELL_COUNT, CellState, ChestSlots, Chunk, ChunkCells,
     ChunkStorage, CodecError, Content, ContentError, EnvOffset, ItemStack,
@@ -347,6 +347,8 @@ fn saved_items_survive_content_reorder() {
                 )
                 .age(4.)
                 .keep_separate(spoil.is_some())
+                // A stuck weapon remembers which way it points.
+                .stuck(durability.map(|_| Vec3::NEG_Z))
                 .build(),
         );
     }

@@ -69,7 +69,8 @@ impl Edits<'_, '_> {
         let mut at = pos;
         let mut next = Some(self.cell(pos)?.occupant());
         while let Some(block) = next {
-            if self.terrain.half(at, block) == Some(Half::Unloaded) {
+            if matches!(self.terrain.half(at, block), Some(Half::Unloaded(..)))
+            {
                 return Err("the other half is not loaded");
             }
             at.0 += IVec3::Y;
@@ -372,12 +373,7 @@ impl Edits<'_, '_> {
         let old = self.cell(pos)?;
         self.unhidden(pos)?;
         let blocks = &self.content().blocks;
-        let current = blocks.target(old);
-        if current != BlockId::AIR
-            && !blocks
-                .def(current)
-                .is_some_and(|def| def.fluid || def.replaceable)
-        {
+        if !blocks.makes_room(old) {
             return Err("occupied cell");
         }
         // A fence must not reach into a player beside it either.
@@ -407,7 +403,6 @@ impl Edits<'_, '_> {
             slot,
             expected_item,
         } = request;
-        self.target(player, pos)?;
         let blocks = &self.content().blocks;
         // Unlike a hold, a placement may arrive after another selection.
         // A swap can also arrive first. Match only the clicked item, not its count or age.
@@ -425,6 +420,11 @@ impl Edits<'_, '_> {
         let block = blocks
             .faced(block, Facing::from_yaw(pose.yaw))
             .ok_or("the block lacks this direction")?;
+        // Somebody else may have built the column higher since the click.
+        let pos = blocks
+            .landing(block, pos, |at| self.terrain.cell(at))
+            .ok_or("no room on top of the column")?;
+        self.target(player, pos)?;
         // Verify every cell and its required neighbor before charging the slot.
         let mut cells = vec![(pos, self.fitted(pos, block)?)];
         if let Some(half) = blocks.def(block).and_then(|def| def.partner) {
@@ -510,6 +510,34 @@ impl Edits<'_, '_> {
         }
         tracing::debug!("{player} planted {} at {pos:?}", def.code);
         self.apply(pos, cell);
+    }
+
+    /// Turn the block that the caller has targeted into what the tool makes of it, and
+    /// tell whether that worked.
+    pub(crate) fn work(
+        &mut self,
+        player: Entity,
+        pos: BlockPos,
+        slot: HeldSlot,
+        inventory: &mut PlayerInventory,
+    ) -> bool {
+        let content = self.content();
+        let held = inventory.inventory.held(slot);
+        let tool = held.and_then(|stack| stack.usable_tool(&content.items));
+        let above = CellState::above(pos, |at| self.terrain.cell(at));
+        let worked = tool.zip(above).and_then(|(tool, above)| {
+            let block = self.terrain.block(pos)?;
+            content.blocks.worked(block, tool, above)
+        });
+        let Some(into) = worked else {
+            let reason = "the tool or whatever stands above does not allow it";
+            self.refuse(player, "work", Some(pos), reason);
+            return false;
+        };
+        tracing::debug!("{player} turned {pos:?} into {into:?} with a tool");
+        inventory.wear(slot, content);
+        self.apply(pos, into.into());
+        true
     }
 
     /// Reconcile placement predictions privately even when validation fails.

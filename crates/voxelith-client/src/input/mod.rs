@@ -57,6 +57,8 @@ pub(crate) enum Action {
     Back,
     Confirm,
     ToggleDebug,
+    /// Outline the room around the player, or mark where the wind gets in.
+    ToggleRooms,
     ToggleFullscreen,
 }
 

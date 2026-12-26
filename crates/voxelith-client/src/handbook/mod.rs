@@ -780,19 +780,7 @@ impl Library<'_> {
 mod tests {
     use super::*;
     use crate::{Settings, chunks::ClientChunks, tests::Harness, ui::Slot};
-    use bevy::{
-        input::{
-            ButtonState,
-            keyboard::{Key, KeyboardInput},
-        },
-        input_focus::{
-            InputDispatchPlugin, InputFocusPlugin,
-            pointer_focus::PointerFocusPlugin,
-        },
-        ui::UiGlobalTransform,
-        ui_widgets::{ScrollAreaPlugin, TextInputPlugin},
-        window::{Ime, WindowEvent},
-    };
+    use bevy::ui::UiGlobalTransform;
     use voxelith_core::{
         BlockId, BlockPos, BlockRegistry, ChunkPos, ChunkStorage, Content,
         Feat, GameMode, ItemId, SlotRef,
@@ -806,43 +794,12 @@ mod tests {
     impl Desk {
         /// Stand in an empty world with every menu closed.
         fn new() -> Self {
-            let mut app = Harness::stores();
-            // The window plugin adds this message in the game.
-            app.add_message::<Ime>().add_plugins((
-                InputFocusPlugin,
-                InputDispatchPlugin,
-                PointerFocusPlugin,
-                TextInputPlugin,
-                ScrollAreaPlugin,
-            ));
-            let mut desk = Self(Harness::with_ui(app));
-            let window = desk.0.window();
-            let world = desk.0.0.world_mut();
-            world.get_mut::<Window>(window).unwrap().focused = true;
-            desk.0.resize(1280, 720);
-            desk
+            Self(Harness::with_keyboard())
         }
 
         /// Open or close the handbook and draw its first page.
         fn tap(&mut self, key: KeyCode) {
             self.0.tap(key);
-            self.0.0.update();
-        }
-
-        /// Report a key with its letters, as the window does while someone writes.
-        fn write(&mut self, key_code: KeyCode, text: &str) {
-            let window = self.0.window();
-            let input = KeyboardInput {
-                key_code,
-                logical_key: Key::Character(text.into()),
-                state: ButtonState::Pressed,
-                text: Some(text.into()),
-                repeat: false,
-                window,
-            };
-            let world = self.0.0.world_mut();
-            world.write_message(input.clone());
-            self.0.event(WindowEvent::from(input));
             self.0.0.update();
         }
 
@@ -1146,8 +1103,8 @@ mod tests {
         let at = desk.0.area::<SearchBox>().center();
         desk.0.press(MouseButton::Left, at);
         desk.0.release(MouseButton::Left);
-        desk.write(KeyCode::KeyH, "h");
-        desk.write(KeyCode::KeyE, "e");
+        desk.0.write(KeyCode::KeyH, "h");
+        desk.0.write(KeyCode::KeyE, "e");
         assert_eq!(desk.page(), Some("base:first-day"));
         let world = desk.0.0.world_mut();
         let list = world.query::<&List>().single(world).unwrap();
@@ -1248,6 +1205,24 @@ mod tests {
                 desk.tap(KeyCode::KeyH);
             }
         }
+    }
+
+    /// A guide leads to the same other guides in both languages.
+    #[test]
+    fn guides_name_the_same_guides_in_both_languages() {
+        let [chinese, english] = ["zh_cn", "en_us"].map(|language| {
+            let mut desk = Desk::new();
+            desk.speak(language);
+            desk.tap(KeyCode::KeyH);
+            let book = desk.0.0.world().resource::<Reader>().book.as_ref();
+            let book = book.unwrap();
+            let texts = book.texts.iter();
+            texts
+                .map(|text| text.as_ref().map(|text| book.mentions(text)))
+                .collect::<Vec<_>>()
+        });
+        assert!(chinese.iter().flatten().any(|links| !links.is_empty()));
+        assert_eq!(chinese, english);
     }
 
     /// Links open pages, and the button returns through all of them.

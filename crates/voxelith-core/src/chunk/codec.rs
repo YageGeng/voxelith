@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     Blank, BlockId, BlockRegistry, ChestSlots, Content, FireState, SavedStack,
-    VoxelLayer,
+    SignText, VoxelLayer,
 };
 
 #[derive(Debug, Error)]
@@ -44,6 +44,8 @@ struct SavedChunk<'a> {
     inner: SavedInner<'a>,
     // The finished piece names the pattern of a blank. Layer and voxels tell the progress.
     blanks: SavedCells<(&'a str, u8, VoxelLayer)>,
+    // Reading a text checks it, so an invalid one makes the whole file corrupt.
+    signs: SavedCells<Cow<'a, SignText>>,
 }
 
 impl SavedChunk<'_> {
@@ -190,7 +192,7 @@ impl<'a> SavedInner<'a> {
 impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
-    pub const SAVE_FORMAT: u32 = 18;
+    pub const SAVE_FORMAT: u32 = 19;
 
     /// Freeze the chunk against the registries that issued its IDs.
     pub fn to_saved_bytes(&self, content: &Content) -> Vec<u8> {
@@ -239,6 +241,12 @@ impl Chunk {
             )
             .inner(SavedInner::new(&self.cells.inner, code))
             .blanks(blanks.collect())
+            .signs(
+                self.signs
+                    .iter()
+                    .map(|(&i, text)| (i, Cow::Borrowed(text)))
+                    .collect(),
+            )
             .build();
         postcard::to_allocvec(&saved)
             .expect("chunk serialization into a vector")
@@ -252,7 +260,7 @@ impl Chunk {
         let (saved, rest) = postcard::take_from_bytes::<SavedChunk<'_>>(bytes)?;
         if !rest.is_empty() {
             return Err(CodecError::Corrupt(
-                "trailing bytes after the blanks".into(),
+                "trailing bytes after the signs".into(),
             ));
         }
         let resolve = |code: &str| {
@@ -282,6 +290,17 @@ impl Chunk {
         // Chests come first, because one of them can lose its place in the water.
         saved.inner.restore(&mut chunk, &content.blocks, resolve)?;
         chunk.restore_blanks(saved.blanks, content)?;
+        for (index, text) in SavedChunk::unique("sign", saved.signs)? {
+            // The text belongs to the sign itself, also in water that has frozen since.
+            let block = chunk.cell(index).occupant();
+            if content.blocks.def(block).is_some_and(|def| def.sign) {
+                chunk.signs.insert(index, text.into_owned());
+            } else {
+                tracing::warn!(
+                    "dropped the text at {index:?}: its block is no longer a sign"
+                );
+            }
+        }
         let offsets = SavedChunk::unique("offset", saved.env_offsets)?;
         // Reject non-finite potentials before worker access.
         let valid = |potential: f32| potential.is_finite() && potential >= 0.;

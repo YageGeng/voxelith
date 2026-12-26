@@ -26,8 +26,11 @@ mod light;
 mod menu;
 mod player;
 mod render;
+// Tell rooms from drafty places on the mirrored terrain.
+mod rooms;
 mod session;
 mod settings;
+mod signs;
 mod sky;
 // A sleeper sees nothing but the dark until the server reports the morning.
 mod sleep;
@@ -48,6 +51,7 @@ use bevy::{
 };
 use bevy_hanabi::HanabiPlugin;
 use clap::Parser;
+use voxelith_climate::StartSeason;
 use voxelith_core::BlockRegistry;
 
 /// All presentation reads the final chunk mirror, clock, sky and render origin.
@@ -96,6 +100,9 @@ pub struct Cli {
     /// Seed used only for a new world.
     #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
     seed: i64,
+    /// Season used only for a new world, late-summer or spring.
+    #[arg(long, default_value = "late-summer")]
+    season: StartSeason,
     /// Player name used for the saved pose.
     #[arg(long, default_value = "Player")]
     name: String,
@@ -145,7 +152,7 @@ impl Plugin for GameplayPlugin {
             render::RenderPlugin,
             items::ItemPlugin,
             fires::FirePlugin,
-            blanks::BlankPlugin,
+            (blanks::BlankPlugin, signs::SignPlugin),
             // Install climate and precipitation independently of mesh publication.
             climate::ClimatePlugin,
             weather::WeatherPlugin,
@@ -153,7 +160,12 @@ impl Plugin for GameplayPlugin {
             player::PlayerPlugin,
             // Publish local motion as independent avatar inputs.
             avatar::AvatarPlugin,
-            (hud::HudPlugin, hints::HintPlugin, sleep::SleepPlugin),
+            (
+                hud::HudPlugin,
+                hints::HintPlugin,
+                sleep::SleepPlugin,
+                rooms::RoomPlugin,
+            ),
             // Install inventory input in the same schedule as the HUD.
             (ui::InventoryPlugin, handbook::HandbookPlugin),
         ));

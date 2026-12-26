@@ -15,7 +15,7 @@ use crate::{
 
 /// One state of the game that a binding can require or exclude.
 ///
-/// `World`, `Inventory` and `Menu` never hold together, so they name who owns the input.
+/// `World`, `Inventory`, `Sign` and `Menu` never hold together, so they name who owns the input.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Fact {
@@ -23,6 +23,8 @@ pub(crate) enum Fact {
     World,
     /// The inventory, a chest or the shapes of a blank are open.
     Inventory,
+    /// The player is writing on a sign.
+    Sign,
     /// A menu page is open, including the pause page.
     Menu,
     /// That page is the handbook.
@@ -187,10 +189,12 @@ impl From<Situation<'_, '_>> for Facts {
         let live = playing && !menu && !dead;
         // By this input sample, a JustClosed screen belongs to the preceding frame.
         let screen = now.screen.map_or(InventoryScreen::Closed, |s| *s);
+        let sign = matches!(screen, InventoryScreen::Sign(_));
         let mut facts = Self::default();
         for (fact, holds) in [
             (Fact::World, live && !screen.is_open()),
-            (Fact::Inventory, live && screen.is_open()),
+            (Fact::Inventory, live && screen.is_open() && !sign),
+            (Fact::Sign, live && sign),
             (Fact::Menu, menu),
             (Fact::Handbook, handbook),
             (Fact::Chest, screen == InventoryScreen::Chest),

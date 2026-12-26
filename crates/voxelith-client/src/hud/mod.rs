@@ -18,6 +18,7 @@ use crate::{
     input::{Action, Input},
     interaction::Aim,
     player::Motion,
+    rooms::RoomView,
     sleep::Bed,
     ui::{Displayed, Slot, UiFont, VitalBar, palette},
     view::Perspective,
@@ -397,6 +398,7 @@ impl DebugText {
         view: ClimateView<'_>,
         diagnostics: Res<'_, DiagnosticsStore>,
         locale: Locale<'_>,
+        mut rooms: RoomView<'_>,
         mut text: Single<'_, '_, &mut Text, With<Self>>,
     ) {
         let DebugPosition {
@@ -438,6 +440,8 @@ impl DebugText {
         );
         label.push('\n');
         label.push_str(&weather);
+        label.push('\n');
+        label.push_str(&rooms.line(&locale));
         if text.0 != label {
             text.0 = label;
         }

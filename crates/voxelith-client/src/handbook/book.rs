@@ -1,6 +1,6 @@
 //! The contents of the handbook in one language, with what the search looks through.
 use typed_builder::TypedBuilder;
-use voxelith_climate::CalendarConfig;
+use voxelith_climate::{CalendarConfig, StartSeason};
 use voxelith_core::{
     Content, GuideText, GuideWriter, ItemId, Page, Translations, Ways,
 };
@@ -64,6 +64,12 @@ impl Book {
     /// The guide for the first evening, which opens unless something is aimed at.
     const HOME: &str = "base:first-day";
 
+    /// Tell the guides when the worlds of a season begin, and how far off the winter is.
+    fn start(season: &str) -> Option<[u32; 2]> {
+        let start: StartSeason = season.parse().ok()?;
+        Some([start.month(), start.months_to_winter()])
+    }
+
     /// Check the texts of all languages at startup, and warn about whatever is missing.
     ///
     /// A pack with a wrong value in a guide does not start. One without guides does.
@@ -79,6 +85,7 @@ impl Book {
                 .locale(locale)
                 .hour_seconds(1.)
                 .key(&key)
+                .start(&Self::start)
                 .build();
             writer.write().map_err(|err| {
                 tracing::error!("cannot write the handbook in {locale}: {err}");
@@ -150,6 +157,7 @@ impl From<Press<'_>> for Book {
                 .locale(code)
                 .hour_seconds(hour)
                 .key(&key)
+                .start(&Self::start)
                 .build();
             writer.each().collect::<Vec<_>>()
         };

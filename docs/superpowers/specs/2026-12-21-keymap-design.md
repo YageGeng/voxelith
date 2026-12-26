@@ -4,6 +4,7 @@
 第 3.2 节的动作表新增 `toggle_perspective`（默认 F5）和 `swap_offhand`（默认 X），详见[人物模型与副手设计](2026-12-22-avatar-offhand-design.md)第 3、5 节。
 `inventory` 条件在打开石坯的图样面板时也成立，见[打制石器设计第 3 节](2026-12-24-knapping-design.md#3-界面)。
 第 3.2 节的动作表新增打开手册的 `open_handbook`，默认 H，见[营地设计第 9.1 节](2026-12-25-camp-design.md#91-怎么打开)。
+第 3.1 节的条件新增 `sign`，编辑告示牌时成立，见[时代 I 验收版设计第 2 节](2026-12-25-era-one-design.md#2-告示牌)。第 3.2 节的动作表新增 `toggle_rooms`，默认 F4，见[第 4.4 节](2026-12-25-era-one-design.md#44-调试显示)。
 前置：[容器与鼠标操作](2026-12-21-container-interaction-design.md)
 参考：Zed 的 GPUI 键位实现（`gpui-pre 0.3.14` 的 `keymap.rs`、`keymap/binding.rs`、`keymap/context.rs`）
 

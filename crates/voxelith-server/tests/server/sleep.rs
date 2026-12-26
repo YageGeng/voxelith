@@ -4,12 +4,13 @@ use typed_builder::TypedBuilder;
 use voxelith_climate::{ClimateClock, GameTime};
 use voxelith_core::{
     BlockId, BlockPos, CHUNK_SIZE, CellState, ChestSlots, DamageCause, Feat,
-    GameMode, HeldSlot, InventoryAction, ItemStack, SEA_LEVEL, Vitals,
+    GameMode, HeldSlot, InventoryAction, ItemStack, SEA_LEVEL, SignText,
+    Vitals,
 };
 use voxelith_protocol::{
     BedNotice, ColumnClimate, Correction, Craft, CraftAction, Hold, HoldUse,
     InventoryRequest, MiningTarget, Pause, PlayerMove, PlayerName, PlayerPose,
-    Progress, Respawn, Rise,
+    Progress, Respawn, Rise, Stab, WriteSign,
 };
 use voxelith_server::{
     ChunkMap, DropSpawn, PlayerVitals, ServerConfig, WorldClock,
@@ -32,6 +33,9 @@ struct Morning {
 }
 
 impl Harness {
+    /// The first hour of a new world, six in the morning on the first of August.
+    pub(super) const START: f64 = 1518.;
+
     /// Make days short enough to wait for a morning, and start in the given hour.
     pub(super) fn evening(players: usize, hour: f64) -> Self {
         Self::evening_of(10., players, hour)
@@ -72,7 +76,8 @@ impl Harness {
 
     /// Put a bed next to the spawn, with its head in the north.
     pub(super) fn make_bed(&mut self) -> BlockPos {
-        let bed = self.near(2, 0, 0);
+        // Spawns lie on a grid of 16, so both halves are in the chunk of the feet.
+        let bed = self.near(2, 0, 1);
         for (code, z) in [("base:hay-bed", 0), ("base:hay-bed-head", -1)] {
             let id = self.id(code);
             // Both halves are known edits, which a restart has to bring back.
@@ -121,7 +126,7 @@ impl Harness {
     }
 
     /// Kill the first player and send the body back at once.
-    fn die(&mut self) -> DVec3 {
+    pub(super) fn die(&mut self) -> DVec3 {
         let world = self.server.world_mut();
         let mut players = world.query::<&mut PlayerVitals>();
         let mut state = players.single_mut(world).expect("only player");
@@ -147,7 +152,7 @@ impl Harness {
                 grid.weather_at(pos, &instant).is_rain()
             })
         };
-        (40..2000)
+        (67..2000)
             .map(|day| f64::from(day * 24 + 20))
             .find(|&start| !rains(start, 0..90) && rains(start, 90..480))
             .expect("a night with rain")
@@ -232,7 +237,7 @@ impl Harness {
 fn a_night_in_bed_equals_a_night_awake() {
     let mut start = None;
     let [awake, slept] = [false, true].map(|sleeps| {
-        let mut h = Harness::evening(1, 870. + 14.);
+        let mut h = Harness::evening(1, Harness::START + 14.);
         let night = *start.get_or_insert_with(|| h.rainy_night(h.pits()[0]));
         h.modes(GameMode::Creative);
         h.jump_to(night);
@@ -294,7 +299,7 @@ fn a_night_in_bed_equals_a_night_awake() {
 /// The meter can reach zero in bed, but hunger bites only after the morning.
 #[test]
 fn nobody_starves_in_bed() {
-    let mut h = Harness::evening(1, 870. + 14.);
+    let mut h = Harness::evening(1, Harness::START + 14.);
     let bed = h.make_bed();
     h.survival().vitals = Vitals::builder()
         .health(3.)
@@ -317,7 +322,7 @@ fn nobody_starves_in_bed() {
 /// Whoever gets up before the morning has only spent the seconds in bed.
 #[test]
 fn a_sleeper_can_get_up() {
-    let mut h = Harness::evening(1, 870. + 14.);
+    let mut h = Harness::evening(1, Harness::START + 14.);
     let bed = h.make_bed();
     let ways: [fn(&mut Harness, BlockPos); 4] = [
         |h, _| h.send(0, Rise),
@@ -352,7 +357,7 @@ fn a_sleeper_can_get_up() {
 #[test]
 fn a_click_beats_the_morning() {
     for wait in 30.. {
-        let mut h = Harness::evening(1, 870. + 14.);
+        let mut h = Harness::evening(1, Harness::START + 14.);
         let bed = h.make_bed();
         let before = h.hours();
         h.lie_down(0, bed);
@@ -375,7 +380,7 @@ fn a_click_beats_the_morning() {
 #[test]
 fn every_request_wakes_the_sleeper() {
     use BedNotice::{Lying, Morning, Risen};
-    let requests: [fn(&mut Harness); 8] = [
+    let requests: [fn(&mut Harness); 10] = [
         |h| {
             let pos = h.near(0, 0, -2);
             h.place(0, pos, HAND);
@@ -392,6 +397,11 @@ fn every_request_wakes_the_sleeper() {
             let pos = h.near(0, -1, -2);
             let action = CraftAction::Choose(h.item("base:stone-axe"));
             h.send(0, Craft { pos, action });
+        },
+        |h| h.send(0, Stab),
+        |h| {
+            let (pos, text) = (h.near(0, -1, -2), SignText::default());
+            h.send(0, WriteSign { pos, text });
         },
         |h| {
             let (seq, action, chest) = (1, InventoryAction::Select(1), None);
@@ -414,7 +424,7 @@ fn every_request_wakes_the_sleeper() {
         },
     ];
     for (round, request) in requests.into_iter().enumerate() {
-        let mut h = Harness::evening(1, 870. + 14.);
+        let mut h = Harness::evening(1, Harness::START + 14.);
         let bed = h.make_bed();
         h.in_hand(0, "base:planks", 2);
         let before = h.hours();
@@ -427,7 +437,7 @@ fn every_request_wakes_the_sleeper() {
         assert_eq!(placed, round == 0, "round {round}");
     }
     // The client lets go of everything by itself as soon as the eyes are closed.
-    let mut h = Harness::evening(1, 870. + 14.);
+    let mut h = Harness::evening(1, Harness::START + 14.);
     let bed = h.make_bed();
     h.lie_down(0, bed);
     h.send(0, MiningTarget(None));
@@ -508,7 +518,7 @@ fn requests_after_lying_down_wake_at_once() {
         ),
     ];
     for (round, (way, risen)) in ways.into_iter().enumerate() {
-        let mut h = Harness::evening(1, 870. + 14.);
+        let mut h = Harness::evening(1, Harness::START + 14.);
         let bed = h.make_bed();
         let door = h.near(0, 0, -2);
         h.stamp(door, h.id("base:door"));
@@ -526,10 +536,88 @@ fn requests_after_lying_down_wake_at_once() {
     }
 }
 
+/// Food from the fire fills the hand, so the last click names a hand that is not there any
+/// more. The one before has already ended the night.
+#[test]
+fn a_stale_click_does_not_hide_the_one_before() {
+    let mut h = Harness::evening(1, Harness::START + 14.);
+    let bed = h.make_bed();
+    let pit = h.near(0, 0, -2);
+    h.set(pit, h.id("base:fire-pit").into());
+    h.set_pit(pit, h.raw_pit(0.));
+    let before = h.hours();
+    for pos in [bed, pit, bed] {
+        h.interact(0, pos, HAND);
+    }
+    h.pump(60);
+    let food = h.player(0).inventory.held(HAND).map(|stack| stack.count);
+    assert_eq!(food, Some(3), "the food came along");
+    let notices = h.received::<BedNotice>(0);
+    assert_eq!(notices, [BedNotice::Lying, BedNotice::Risen]);
+    assert!(h.hours() - before < 0.5);
+}
+
+/// The tools and weapons of this age get a sleeper up like everything else, and then do
+/// what they are for.
+#[test]
+fn work_and_weapons_wake_the_sleeper() {
+    type Way = fn(&mut Harness, BlockPos);
+    type Done = fn(&Harness, BlockPos) -> bool;
+    let ways: [(&str, &str, Way, Done); 4] = [
+        (
+            "base:sign",
+            "base:stick",
+            |h, pos| {
+                let text = SignText::try_from("up".to_owned()).unwrap();
+                h.send(0, WriteSign { pos, text });
+            },
+            |h, pos| h.layer(pos).signs.contains_key(&pos.local()),
+        ),
+        (
+            "base:soil-low",
+            "base:stone-hoe",
+            |h, pos| h.interact(0, pos, HAND),
+            |h, pos| h.code(pos) == "farmland-low",
+        ),
+        (
+            "base:scaffold",
+            "base:scaffold",
+            |h, pos| {
+                h.place(0, pos, HAND);
+            },
+            |h, pos| h.code(BlockPos(pos.0 + IVec3::Y)) == "scaffold",
+        ),
+        (
+            "base:granite",
+            "base:stone-spear",
+            |h, _| {
+                let target = None;
+                h.send(0, HoldUse(Some(Hold { slot: HAND, target })));
+            },
+            |h, _| h.spilled() == [("base:stone-spear", 1)],
+        ),
+    ];
+    for (block, item, way, done) in ways {
+        let mut h = Harness::evening(1, Harness::START + 14.);
+        let bed = h.make_bed();
+        let pos = h.near(0, 0, -2);
+        h.stamp(pos, h.id(block));
+        h.in_hand(0, item, 1);
+        let before = h.hours();
+        h.lie_down(0, bed);
+        way(&mut h, pos);
+        h.pump(60);
+        let notices = h.received::<BedNotice>(0);
+        assert_eq!(notices, [BedNotice::Lying, BedNotice::Risen], "{item}");
+        assert!(h.hours() - before < 0.5, "{item}");
+        assert!(done(&h, pos), "{item}");
+    }
+}
+
 /// Whatever the hands were doing ends in bed, even if no release ever arrives.
 #[test]
 fn hands_rest_in_bed() {
-    let mut h = Harness::evening(1, 870. + 14.);
+    let mut h = Harness::evening(1, Harness::START + 14.);
     let bed = h.make_bed();
     let planks = h.near(0, 0, -2);
     h.stamp(planks, h.id("base:planks"));
@@ -553,7 +641,7 @@ fn hands_rest_in_bed() {
 #[test]
 fn a_pause_stops_the_night() {
     let minutes = 120.;
-    let mut h = Harness::evening_of(minutes, 1, 870. + 14.);
+    let mut h = Harness::evening_of(minutes, 1, Harness::START + 14.);
     let world = h.server.world_mut();
     world.resource_mut::<ServerConfig>().pausable = true;
     let bed = h.make_bed();
@@ -580,15 +668,15 @@ fn a_pause_stops_the_night() {
 #[test]
 fn a_bed_by_day_is_only_a_respawn_point() {
     use BedNotice::{Lying, Risen, TooEarly};
-    let mut h = Harness::evening(1, 870. + 1.);
+    let mut h = Harness::evening(1, Harness::START + 1.);
     let bed = h.make_bed();
-    // Each jump ends a quarter past the hour, and 870 is six in the morning.
+    // Each jump ends a quarter past the hour, and a world starts at six in the morning.
     for (hour, answer) in [
-        (870. + 2., TooEarly),
-        (870. + 12., TooEarly),
-        (870. + 13., Lying),
-        (870. + 22., Lying),
-        (870. + 23., TooEarly),
+        (Harness::START + 2., TooEarly),
+        (Harness::START + 12., TooEarly),
+        (Harness::START + 13., Lying),
+        (Harness::START + 22., Lying),
+        (Harness::START + 23., TooEarly),
     ] {
         h.modes(GameMode::Creative);
         h.jump_to(hour);
@@ -611,7 +699,7 @@ fn a_bed_by_day_is_only_a_respawn_point() {
 /// A bed that is gone or walled up sends the body to the world spawn and says why.
 #[test]
 fn the_dead_need_a_bed_with_room() {
-    let mut h = Harness::evening(1, 870. + 2.);
+    let mut h = Harness::evening(1, Harness::START + 2.);
     let bed = h.make_bed();
     let head = BlockPos(bed.0 - IVec3::Z);
     let granite = h.id("base:granite");
@@ -644,7 +732,7 @@ fn the_dead_need_a_bed_with_room() {
 #[test]
 fn a_bed_far_away_is_loaded_first() {
     for exists in [true, false] {
-        let mut h = Harness::evening(1, 870. + 2.);
+        let mut h = Harness::evening(1, Harness::START + 2.);
         let bed = h.make_bed();
         h.lie_down(0, bed);
         if !exists {
@@ -670,7 +758,7 @@ fn a_bed_far_away_is_loaded_first() {
 /// A disk that fails for a moment costs one trip to the bed, not the bed itself.
 #[test]
 fn an_unreadable_chunk_does_not_forget_the_bed() {
-    let mut h = Harness::evening(1, 870. + 2.);
+    let mut h = Harness::evening(1, Harness::START + 2.);
     let bed = h.make_bed();
     h.lie_down(0, bed);
     // Only the file knows the bed after a restart and a long walk.
@@ -702,7 +790,7 @@ fn an_unreadable_chunk_does_not_forget_the_bed() {
 /// The respawn point is part of the player file.
 #[test]
 fn the_bed_survives_a_restart() {
-    let mut h = Harness::evening(1, 870. + 2.);
+    let mut h = Harness::evening(1, Harness::START + 2.);
     let bed = h.make_bed();
     h.lie_down(0, bed);
     let mut h = h.restart();
@@ -714,7 +802,7 @@ fn the_bed_survives_a_restart() {
 #[test]
 fn the_night_waits_for_everybody() {
     use BedNotice::{Lying, Morning, Risen};
-    let mut h = Harness::evening(2, 870. + 14.);
+    let mut h = Harness::evening(2, Harness::START + 14.);
     let bed = h.make_bed();
     let before = h.hours();
     h.lie_down(0, bed);
@@ -746,7 +834,7 @@ fn the_night_waits_for_everybody() {
 #[test]
 fn a_broken_bed_wakes_the_sleeper() {
     use BedNotice::{Lying, Risen};
-    let mut h = Harness::evening(2, 870. + 14.);
+    let mut h = Harness::evening(2, Harness::START + 14.);
     h.player(0).mode = GameMode::Creative;
     for round in 0..2 {
         let bed = h.make_bed();
@@ -773,7 +861,7 @@ fn a_broken_bed_wakes_the_sleeper() {
 /// Half a bed is good for nothing: neither to sleep in nor to return to.
 #[test]
 fn a_bed_needs_both_halves() {
-    let mut h = Harness::evening(1, 870. + 14.);
+    let mut h = Harness::evening(1, Harness::START + 14.);
     let bed = h.make_bed();
     let head = BlockPos(bed.0 - IVec3::Z);
     h.stamp(head, BlockId::AIR);
@@ -793,7 +881,7 @@ fn a_bed_needs_both_halves() {
 /// The second of two clicks takes back the first one, even if both arrive together.
 #[test]
 fn two_clicks_in_one_tick_change_nothing() {
-    let mut h = Harness::evening(1, 870. + 14.);
+    let mut h = Harness::evening(1, Harness::START + 14.);
     let bed = h.make_bed();
     let before = h.hours();
     for _ in 0..2 {
@@ -816,7 +904,7 @@ fn a_long_night_can_be_left_halfway() {
     rules.calendar.minutes_per_day = 120.;
     let mut h = Harness::yard_in(save, 1);
     h.modes(GameMode::Creative);
-    h.jump_to(870. + 13.);
+    h.jump_to(Harness::START + 13.);
     h.modes(GameMode::Survival);
     let bed = h.make_bed();
     for i in 0..100 {

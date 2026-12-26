@@ -8,7 +8,7 @@ pub struct RenderOrigin(pub IVec3);
 
 /// The exact world position of static geometry, even when the render frame moves.
 #[derive(Component)]
-pub(super) struct Anchor(pub(super) BlockPos);
+pub(super) struct Anchor(BlockPos);
 
 impl RenderOrigin {
     const RECENTER: f64 = 512.;
@@ -16,6 +16,12 @@ impl RenderOrigin {
     /// Subtract in simulation precision before narrowing the small offset.
     pub fn relative(&self, world: DVec3) -> Vec3 {
         (world - self.0.as_dvec3()).as_vec3()
+    }
+
+    /// Keep static geometry at this position, also when the origin moves later.
+    pub(crate) fn pin(&self, pos: BlockPos) -> impl Bundle + use<> {
+        let at = self.relative(pos.0.as_dvec3());
+        (Anchor(pos), Transform::from_translation(at))
     }
 
     /// Shift only transforms when the eye leaves the local precision radius.

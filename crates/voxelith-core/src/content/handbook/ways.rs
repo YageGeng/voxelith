@@ -1,6 +1,6 @@
 //! Every way to get an item or to use it, read off the rules that the game plays by.
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::RangeInclusive,
 };
 
@@ -43,6 +43,8 @@ pub enum Step {
     Plant {
         days: [f32; 2],
     },
+    /// Click on blocks with a tool, which turns them into these other ones.
+    Change,
     Rot,
 }
 
@@ -77,6 +79,7 @@ impl From<&Content> for Ways {
         ways.craft(content);
         ways.burn(content);
         ways.grow(content);
+        ways.change(content);
         ways.mine(content);
         ways.index(content);
         ways
@@ -251,6 +254,25 @@ impl Ways {
                     .build(),
             );
         }
+    }
+
+    /// Collect what each kind of tool makes of blocks in the world.
+    fn change(&mut self, content: &Content) {
+        let mut made: BTreeMap<_, Vec<BlockId>> = BTreeMap::new();
+        let defs = content.blocks.iter();
+        for &(tool, into) in defs.flat_map(|(_, def)| &def.worked) {
+            let blocks = made.entry(tool).or_default();
+            if !blocks.contains(&into) {
+                blocks.push(into);
+            }
+        }
+        self.all.extend(made.into_iter().map(|(tool, blocks)| {
+            Way::builder()
+                .step(Step::Change)
+                .blocks(blocks)
+                .inputs(vec![Some(Ingredient::Tool(tool).into())])
+                .build()
+        }));
     }
 
     /// Take over the drops of every block, one way for all blocks that work alike.

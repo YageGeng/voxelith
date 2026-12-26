@@ -9,9 +9,10 @@ use std::{collections::BTreeMap, sync::Arc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Blank, BlockId, CELL_COUNT, ChestSlots, FireState, ItemStack, LocalIndex,
+    Blank, BlockId, BlockPos, CELL_COUNT, ChestSlots, FireState, ItemStack,
+    LocalIndex, SignText, WORLD_HEIGHT,
 };
-use glam::DVec3;
+use glam::{DVec3, IVec3, Vec3};
 use typed_builder::TypedBuilder;
 
 /// A block together with the thing that it surrounds: a plant below snow, or
@@ -42,6 +43,19 @@ impl CellState {
             },
             None => id.into(),
         }
+    }
+
+    /// Read the cell above another one. Nothing but air lies above the world, while a layer
+    /// that is not loaded stays unknown.
+    pub fn above(
+        pos: BlockPos,
+        cell: impl Fn(BlockPos) -> Option<Self>,
+    ) -> Option<Self> {
+        let above = BlockPos(pos.0 + IVec3::Y);
+        if above.0.y >= WORLD_HEIGHT {
+            return Some(BlockId::AIR.into());
+        }
+        cell(above)
     }
 
     /// List the block and the thing inside, for rules that either of them can meet.
@@ -313,6 +327,9 @@ pub struct SavedItem<S = ItemStack> {
     // Preserve death-drop identity and its extended lifetime across eviction.
     #[builder(default)]
     pub keep_separate: bool,
+    /// Where a thrown weapon points that sticks in a block. Everything else just lies there.
+    #[builder(default)]
+    pub stuck: Option<Vec3>,
 }
 
 impl<S> SavedItem<S> {
@@ -327,6 +344,7 @@ impl<S> SavedItem<S> {
                 .stack(convert(self.stack)?)
                 .age(self.age)
                 .keep_separate(self.keep_separate)
+                .stuck(self.stuck)
                 .build(),
         )
     }
@@ -360,6 +378,9 @@ pub struct Chunk {
     /// Blanks with a chosen shape only. Nobody has worked on one without an entry.
     #[builder(default)]
     pub blanks: BTreeMap<LocalIndex, Blank>,
+    /// Signs with something on them only. A sign without an entry is empty.
+    #[builder(default)]
+    pub signs: BTreeMap<LocalIndex, SignText>,
     /// Fractional hours matter for fire catch-up even between spoilage ticks.
     #[builder(default)]
     pub saved_time: f64,
@@ -407,6 +428,7 @@ impl Chunk {
             self.fires.remove(&index);
             self.chests.remove(&index);
             self.blanks.remove(&index);
+            self.signs.remove(&index);
         }
     }
 

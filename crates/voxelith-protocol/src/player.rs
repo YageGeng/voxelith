@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     Aabb, BlockId, BlockPos, BlockShape, ChestSlots, Deeds, GameMode, HeldSlot,
-    Inventory, InventoryAction, ItemId, Ray, Vitals, Wear,
+    Inventory, InventoryAction, ItemId, Ray, SignText, Vitals, Wear,
 };
 
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +29,7 @@ impl PlayerPose {
     pub const WALK_SPEED: f64 = 4.3;
     pub const GROUND_PROBE: f64 = 0.001;
     pub const FLY_SPEED: f64 = 10.;
+    pub const CLIMB_SPEED: f64 = 3.;
     pub const MAX_SPEED: f64 = 2. * Self::FLY_SPEED;
     pub const MOVEMENT_SLACK: f64 = 1.;
 
@@ -69,6 +70,13 @@ impl PlayerPose {
             min: feet - extent,
             max: feet + extent + DVec3::Y * Self::HEIGHT,
         }
+    }
+
+    /// Check whether something climbable carries a body, from the inside or from below.
+    ///
+    /// Such a body is not falling, exactly as if it stood on the ground.
+    pub fn is_held(feet: DVec3, climbable: impl Fn(BlockPos) -> bool) -> bool {
+        Self::bounds_at(feet - DVec3::Y * Self::GROUND_PROBE).enters(climbable)
     }
 
     /// Apply the same exposed fluid surface to server breathing and client fog.
@@ -209,6 +217,19 @@ pub enum CraftAction {
     Shape(u8, u8),
 }
 
+/// Replace the text on a sign. Text beyond the limits does not even arrive.
+#[derive(Message, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteSign {
+    pub pos: BlockPos,
+    pub text: SignText,
+}
+
+/// Stab with the weapon in the main hand, along the sight that the server knows.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct Stab;
+
 /// The last target in a tick wins. None cancels the current attempt.
 #[derive(
     Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
@@ -221,10 +242,10 @@ pub struct MiningTarget(pub Option<BlockPos>);
 )]
 pub struct HoldUse(pub Option<Hold>);
 
-/// A targeted hold attempts ignition. Food use has no target.
+/// A targeted hold attempts ignition. Food and thrown weapons have no target.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hold {
-    /// A bite or ignition remains bound to this hand for the entire hold.
+    /// Every hold remains bound to this hand for the entire hold.
     pub slot: HeldSlot,
     pub target: Option<BlockPos>,
 }

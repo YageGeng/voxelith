@@ -22,9 +22,12 @@ mod particles;
 mod plants;
 mod recipes;
 mod reef;
+mod scaffold;
 mod shapes;
+mod signs;
 mod variants;
 mod water;
+mod worked;
 
 use std::path::Path;
 

@@ -57,6 +57,7 @@ struct TerrainInboxes<'w> {
     batches: ResMut<'w, Inbox<BlockBatch>>,
     edits: ResMut<'w, Inbox<BlockChanged>>,
     blanks: ResMut<'w, Inbox<BlankChanged>>,
+    signs: ResMut<'w, Inbox<SignChanged>>,
     tended: ResMut<'w, Inbox<PlantTended>>,
 }
 
@@ -70,6 +71,7 @@ impl TerrainInboxes<'_> {
             .insert_resource(Inbox::<BlockBatch>(Vec::new()))
             .insert_resource(Inbox::<BlockChanged>(Vec::new()))
             .insert_resource(Inbox::<BlankChanged>(Vec::new()))
+            .insert_resource(Inbox::<SignChanged>(Vec::new()))
             .insert_resource(Inbox::<PlantTended>(Vec::new()))
             .add_systems(Update, Self::sort);
     }
@@ -87,6 +89,7 @@ impl TerrainInboxes<'_> {
                 TerrainEvent::Batch(m) => inboxes.batches.0.push(m),
                 TerrainEvent::Edit(m) => inboxes.edits.0.push(m),
                 TerrainEvent::Blank(m) => inboxes.blanks.0.push(m),
+                TerrainEvent::Sign(m) => inboxes.signs.0.push(m),
                 TerrainEvent::Tended(m) => inboxes.tended.0.push(m),
             }
         }
@@ -140,6 +143,7 @@ impl Harness {
                 )
                 .expect("worldgen pack"),
             )
+            .starting_in(rules.start_season)
         })
     }
 
