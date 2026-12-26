@@ -637,6 +637,7 @@ fn the_offhand_takes_no_pot() {
     h.set_pit(
         pos,
         FireState::Pit {
+            ash: 0.,
             fuel_hours: 1.,
             top,
         },

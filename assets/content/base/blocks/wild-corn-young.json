@@ -1,0 +1,12 @@
+{
+  "code": "wild-corn-young",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "replaceable": true,
+  "support": "below",
+  "light_opacity": 0,
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 14, 15]},
+  "models": ["wild-corn-young-1", "wild-corn-young-2", "wild-corn-young-3"]
+}

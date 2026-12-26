@@ -1,0 +1,5 @@
+{
+  "station": "compost-bin-ready",
+  "outputs": [{"item": "compost", "count": 4}],
+  "becomes": "compost-bin"
+}

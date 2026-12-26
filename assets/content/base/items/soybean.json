@@ -1,0 +1,14 @@
+{
+  "code": "soybean",
+  "texture": "item/soybean",
+  "tags": ["seed-store"],
+  "places": "crop-soybean-1",
+  "food": {
+    "satiety": 0,
+    "stew": 140,
+    "cook_only": true,
+    "category": "protein",
+    "fresh_hours": 480,
+    "rot_hours": 120
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "station": "salt-pan",
+  "input": {"item": "cooking-pot-brine", "count": 1},
+  "outputs": [{"item": "cooking-pot", "count": 1}],
+  "becomes": "salt-pan-brine",
+  "seconds": 1
+}

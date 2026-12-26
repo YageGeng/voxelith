@@ -1064,8 +1064,10 @@ impl BlockLinks<'_> {
                 "expected a plant for the same places that regrows into this block",
             ));
         }
+        // A bin or a pan also turns into something else by itself, but nobody cuts it.
         if let Some(growth) = def.regrows()
             && growth.withers_into.is_none()
+            && def.shape.is_plant()
             && cut_into(linked(growth.into)) != Some(id)
         {
             return Err(self.file.invalid(
@@ -1166,6 +1168,7 @@ impl BlockLinks<'_> {
                     .chance(drop.chance)
                     .tool(drop.tool)
                     .unless(drop.unless)
+                    .seed(drop.seed)
                     .build())
             })
             .collect()

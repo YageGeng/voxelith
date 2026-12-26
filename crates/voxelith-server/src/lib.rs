@@ -30,6 +30,7 @@ mod mining;
 mod movement;
 // Notes on play for balancing, which the simulation never reads.
 mod playlog;
+mod processing;
 mod rooms;
 mod rules;
 // Expose the catalog and save types only through the crate root.
@@ -143,6 +144,7 @@ impl Plugin for ServerPlugin {
                         HeldUse::eat,
                         HeldUse::ignite,
                         HeldUse::throw,
+                        HeldUse::process,
                         Edits::receive,
                         interact::Interactions::receive,
                         combat::Combat::receive,

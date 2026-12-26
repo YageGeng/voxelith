@@ -266,6 +266,7 @@ fn main() {
     for chunk in server.world_mut().resource_mut::<ChunkMap>().0.values_mut() {
         chunk.fires.extend((0..CELL_COUNT).step_by(32).map(|cell| {
             let fire = FireState::Pit {
+                ash: 0.,
                 fuel_hours: 1.,
                 top: Some(PitTop::Rack(rack)),
             };

@@ -1,0 +1,17 @@
+{
+  "code": "wild-corn",
+  "hardness": 0.0,
+  "drops": [
+    {"item": "corn-seeds", "count": [1, 1], "chance": 1.0},
+    {"item": "corn-seeds", "count": [1, 1], "chance": 0.75},
+    {"item": "corn-seeds", "count": [1, 1], "chance": 0.75},
+    {"item": "corn", "count": [1, 1], "chance": 0.25}
+  ],
+  "no_item": true,
+  "replaceable": true,
+  "support": "below",
+  "light_opacity": 0,
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 16, 15]},
+  "models": ["wild-corn-1", "wild-corn-2", "wild-corn-3"]
+}

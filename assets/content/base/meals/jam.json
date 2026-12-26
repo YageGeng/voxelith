@@ -1,0 +1,7 @@
+{
+  "base": ["fruit", "fruit"],
+  "extras": ["fruit"],
+  "requires": "sugar",
+  "output": "meal-jam",
+  "preserve": "crock-jam"
+}

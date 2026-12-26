@@ -1,0 +1,9 @@
+{
+  "code": "rotation",
+  "order": 104,
+  "icon": "soybean",
+  "about": [
+    "soybean", "potato", "grain-seeds", "farmland-poor", "farmland-low", "farmland-medium",
+    "farmland-high"
+  ]
+}

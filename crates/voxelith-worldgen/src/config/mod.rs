@@ -281,7 +281,7 @@ mod tests {
         // Count the cactus and all plants on land and in water, with their uppers.
         assert_eq!(
             Fixture { root, registry }.check_references(8, 9, 10),
-            (141, [58, 7, 3])
+            (147, [64, 7, 3])
         );
     }
 

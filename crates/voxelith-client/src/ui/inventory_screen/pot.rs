@@ -74,15 +74,23 @@ impl PotCard {
         status: String,
     ) -> Option<Self> {
         let ItemNames { content, locale } = names;
-        let food = meal.nourishment(&content.0)?;
+        let food = meal.nourishment(&content.0);
         let args = [
             ("count", meal.count.to_string()),
-            ("satiety", format!("{:.0}", food.total())),
+            (
+                "satiety",
+                format!("{:.0}", food.as_ref().map_or(0., Nourishment::total)),
+            ),
         ];
+        // What boils down is no meal, so there are only pieces to count.
+        let (key, food) = food
+            .map_or(("pot.pieces", Nourishment::default()), |food| {
+                ("pot.portions", food)
+            });
         Some(
             Self::builder()
                 .title(locale.stack(meal, &content.0)?)
-                .values(locale.format("pot.portions", &args))
+                .values(locale.format(key, &args))
                 .food(food)
                 .progress(Some(progress))
                 .status(status)
@@ -120,6 +128,10 @@ impl PotState {
                 let serve = locale.text("pot.serve").to_owned();
                 return PotCard::meal(&meal, names, 1., serve);
             },
+            Some(PitTop::Pot(Pot::Dry(left))) => {
+                let take = locale.text("pot.take").to_owned();
+                return PotCard::meal(&left, names, 1., take);
+            },
             Some(PitTop::Pot(Pot::Empty)) => {
                 return Some(
                     PotCard::builder()
@@ -140,7 +152,7 @@ impl PotState {
         let cooked = if slots == Some(shown) { cooked } else { 0. };
         Some(match content.0.meals.mix(&shown, &content.0) {
             Ok(meal) => {
-                let hours = f64::from(Pot::hours(meal.count));
+                let hours = f64::from(Pot::time(&shown));
                 // Whole minutes keep the rounding of the hours out of the tenths.
                 let minutes = ((hours - cooked) * 60.).round();
                 let left = (minutes / 6.).ceil().max(1.) / 10.;
@@ -479,11 +491,11 @@ mod tests {
         let world = session.0.world_mut();
         world.insert_resource(crate::i18n::Lang::bundled());
         world.resource_mut::<crate::Settings>().language = "zh_cn".into();
-        let pit = FirePit {
-            pos,
-            fuel_minutes: 60,
-            top: Some(PitTop::Pot(Pot::WATER)),
-        };
+        let pit = FirePit::builder()
+            .pos(pos)
+            .fuel_minutes(60)
+            .top(Some(PitTop::Pot(Pot::WATER)))
+            .build();
         let pit = world.spawn(pit).id();
         let view = |slots: ChestSlots, open| {
             ChestView::builder()

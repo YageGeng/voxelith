@@ -2,8 +2,8 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockPos, Content, FireState, Furniture, HeldSlot, ItemStack, Lighter,
-    PitAction, PitTop, Pot, Rack,
+    BlockPos, Content, FireState, Furniture, HearthView, HeldSlot, ItemStack,
+    Lighter, PitAction, PitTop, Pot, Rack,
 };
 use voxelith_protocol::{Interact, PlayerPose};
 
@@ -118,8 +118,10 @@ impl Interactions<'_, '_> {
         {
             return;
         }
-        // Farmland is also there for the hammer, but never for a pot.
-        if self.edits.pour(id, pose, pos, slot, player) {
+        // Farmland is also there for the hammer, but never for a pot or for compost.
+        if self.edits.fertilize(id, pos, slot, player)
+            || self.edits.pour(id, pose, pos, slot, player)
+        {
             return;
         }
 
@@ -130,6 +132,8 @@ impl Interactions<'_, '_> {
             def.is_some_and(|def| def.furniture() == Some(Furniture::Bed));
         let pot = def.is_some_and(|def| def.soil().is_some());
         let workable = def.is_some_and(|def| !def.worked().is_empty());
+        let processing = &self.edits.content().processing;
+        let station = processing.at(block).next().is_some();
         if bed {
             if self.edits.terrain.half(pos, block) == Some(Half::Missing) {
                 let reason = "the other half of the bed is missing";
@@ -141,8 +145,15 @@ impl Interactions<'_, '_> {
             if let Err(reason) = self.edits.toggle(pos) {
                 self.edits.refuse(id, "toggle", Some(pos), reason);
             }
-        } else if blocks.pit_lit(block).is_some() {
-            self.pit(id, pos, player, pose, slot);
+        } else if blocks.hearth(block).is_some() {
+            self.hearth(id, pos, player, pose, slot);
+        } else if station {
+            // Work on something takes a timed HoldUse. A click only takes things out.
+            if matches!(slot, HeldSlot::Hotbar(_))
+                && player.inventory.held(slot).is_none()
+            {
+                self.edits.process(id, pose, pos, slot, player);
+            }
         } else if pot {
             self.edits.plant(id, pos, slot, player);
         } else if workable {
@@ -157,8 +168,9 @@ impl Interactions<'_, '_> {
         }
     }
 
-    /// Select one pit action from the live hand, preserving fuel priority even at the cap.
-    fn pit(
+    /// Select one action at a fire pit or an oven from the live hand, preserving fuel
+    /// priority even at the cap.
+    fn hearth(
         &mut self,
         id: Entity,
         pos: BlockPos,
@@ -168,28 +180,45 @@ impl Interactions<'_, '_> {
     ) {
         let terrain = &mut self.edits.terrain;
         let blocks = terrain.fires.blocks;
-        let lit = terrain.block(pos) == Some(blocks.lit);
-        let Some((FireState::Pit { fuel_hours, top }, dirty)) =
-            terrain.chunks.fire_mut(pos)
+        let hearth = terrain.block(pos).and_then(|id| blocks.hearth(id));
+        let Some(((kind, lit), (fire, dirty))) =
+            hearth.zip(terrain.chunks.fire_mut(pos))
+        else {
+            return;
+        };
+        let portions = fire.ash();
+        let (FireState::Pit {
+            fuel_hours,
+            top,
+            ash,
+        }
+        | FireState::Oven {
+            fuel_hours,
+            top,
+            ash,
+            ..
+        }) = fire
         else {
             return;
         };
         let content = &terrain.registry.0;
+        let view = HearthView::builder()
+            .kind(kind)
+            .lit(lit)
+            .fuel(*fuel_hours)
+            .top(top.as_ref())
+            .ash(portions)
+            .build();
         // Re-evaluate each click against the live pit, even within one server tick.
-        let action = blocks.choose(
-            lit,
-            *fuel_hours,
-            top.as_ref(),
-            player.inventory.held(slot),
-            &content.items,
-        );
+        let action =
+            blocks.choose(view, player.inventory.held(slot), &content.items);
         // Each hand-over ends with what found no room in the bags.
         let mut rest = Vec::new();
         match action {
             Some(PitAction::AddFuel(hours)) => {
                 // Reserve the click at the cap without consuming a partial unit.
                 if *fuel_hours + hours > FireState::MAX_FUEL_HOURS {
-                    let reason = "the fire pit is full";
+                    let reason = "there is no room for more fuel";
                     self.edits.refuse(id, "fuel", Some(pos), reason);
                     return;
                 }
@@ -205,14 +234,14 @@ impl Interactions<'_, '_> {
                 return;
             },
             Some(PitAction::PutRack(stack)) => {
-                if !player.fill_rack(slot, top, stack) {
+                if !player.fill_rack(slot, top, stack, kind.batch()) {
                     return;
                 }
             },
             // Only an empty main hand can take anything off a pit.
-            Some(PitAction::TakeRack | PitAction::TakePot)
-                if slot == HeldSlot::Offhand =>
-            {
+            Some(
+                PitAction::TakeRack | PitAction::TakePot | PitAction::TakeAsh,
+            ) if slot == HeldSlot::Offhand => {
                 let reason = "only the main hand takes things off a fire";
                 self.edits.refuse(id, "fire pit", Some(pos), reason);
                 return;
@@ -222,10 +251,21 @@ impl Interactions<'_, '_> {
                     return;
                 }
             },
-            Some(PitAction::PutPot) => {
-                tracing::debug!("{id} put a pot over the fire at {pos:?}");
+            Some(PitAction::PutPot(pot)) => {
+                tracing::debug!("{id} put {pot:?} over the fire at {pos:?}");
                 player.inventory.take_held_count(slot, 1);
-                *top = Some(PitTop::Pot(Pot::WATER));
+                *top = Some(PitTop::Pot(pot));
+            },
+            Some(PitAction::TakeAsh) => {
+                let Some(item) = blocks.ash else { return };
+                tracing::debug!("{id} took {portions} ash at {pos:?}");
+                *ash -= f64::from(portions);
+                // Less than a crumb can be missing after many short steps.
+                *ash = ash.max(0.);
+                let taken = ItemStack::fresh(item, portions.into(), content);
+                rest.extend(
+                    taken.and_then(|it| player.inventory.insert(it, content)),
+                );
             },
             Some(PitAction::TakePot) => {
                 let (Some(PitTop::Pot(pot)), Some(vessel)) =
@@ -233,22 +273,16 @@ impl Interactions<'_, '_> {
                 else {
                     return;
                 };
-                let raw = match pot {
-                    Pot::Raw { slots, .. } => *slots,
-                    Pot::Empty => Default::default(),
-                    Pot::Meal(_) => {
-                        let reason = "there is a meal in the pot";
-                        self.edits.refuse(id, "take pot", Some(pos), reason);
-                        return;
-                    },
-                };
-                tracing::debug!("{id} took the pot at {pos:?} with {raw:?}");
-                let vessel = vessel.vessel(pot);
+                if matches!(pot, Pot::Meal(_)) {
+                    let reason = "there is a meal in the pot";
+                    self.edits.refuse(id, "take pot", Some(pos), reason);
+                    return;
+                }
+                tracing::debug!("{id} took {pot:?} at {pos:?}");
+                let (vessel, loose) = (vessel.vessel(pot), pot.loose());
                 *top = None;
                 rest.extend(
-                    raw.into_iter()
-                        .flatten()
-                        .filter_map(|it| player.inventory.insert(it, content)),
+                    loose.filter_map(|it| player.inventory.insert(it, content)),
                 );
                 rest.extend(player.give(vessel, content));
                 // Nobody can look into it any more.
@@ -294,14 +328,13 @@ impl PlayerInventory {
         slot: HeldSlot,
         top: &mut Option<PitTop>,
         mut stack: ItemStack,
+        batch: u16,
     ) -> bool {
         let moved = match top {
-            Some(PitTop::Rack(batch)) => {
-                batch.stack.merge_from(stack, FireState::RACK_MAX)
-            },
+            Some(PitTop::Rack(rack)) => rack.stack.merge_from(stack, batch),
             Some(PitTop::Pot(_)) => 0,
             None => {
-                stack.count = stack.count.min(FireState::RACK_MAX);
+                stack.count = stack.count.min(batch);
                 *top = Some(PitTop::Rack(Rack {
                     stack,
                     cooked_hours: 0.,

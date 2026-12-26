@@ -1,0 +1,5 @@
+{
+  "code": "compost",
+  "texture": "item/compost",
+  "fertilizer": {"feed": [20, 20, 0]}
+}

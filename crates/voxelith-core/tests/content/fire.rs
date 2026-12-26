@@ -59,6 +59,7 @@ fn fire_content_loads() {
             block.light_emission,
             match code {
                 "base:torch" => 14,
+                "base:oven-lit" => 13,
                 "base:fire-pit-lit" | "base:kiln-lit" => 15,
                 _ => 0,
             }
@@ -200,6 +201,7 @@ fn chained_cooking_splits_heat_between_stages() {
         ItemStack::fresh(content.items.id(code).unwrap(), 1, &content).unwrap()
     };
     let fresh = FireState::Pit {
+        ash: 0.,
         fuel_hours: 1.,
         top: Some(PitTop::Rack(Rack {
             stack: stack("test:raw"),

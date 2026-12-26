@@ -1,0 +1,5 @@
+{
+  "ingredients": [{"item": "grain-ears", "count": 2}],
+  "output": {"item": "grain", "count": 2},
+  "byproduct": {"item": "straw", "count": 1}
+}

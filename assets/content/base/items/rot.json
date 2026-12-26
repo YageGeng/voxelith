@@ -1,6 +1,7 @@
 {
   "code": "rot",
   "texture": "item/rot",
+  "tags": ["compostable"],
   "model": {"boxes": [
     [4, 0, 5, 11, 1, 11],
     [11, 0, 6, 12, 1, 10],

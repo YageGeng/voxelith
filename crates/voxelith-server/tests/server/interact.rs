@@ -361,6 +361,7 @@ fn ignite_interrupts() {
             "fuel" => h.set_pit(
                 pos,
                 FireState::Pit {
+                    ash: 0.,
                     fuel_hours: 0.,
                     top: None,
                 },
@@ -386,6 +387,7 @@ fn ignite_interrupts() {
             h.set_pit(
                 pos,
                 FireState::Pit {
+                    ash: 0.,
                     fuel_hours: 1.,
                     top: None,
                 },

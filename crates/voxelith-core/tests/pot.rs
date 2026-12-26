@@ -5,7 +5,7 @@ use voxelith_core::{
     BlockId, BlockRegistry, ChestSlots, Chunk,
     ClickButton::{self, Left, Right},
     ContainerMenu, Content, FireContent, FireState, FoodCategory, GameMode,
-    HeldSlot, Inventory,
+    Hearth, HearthView, HeldSlot, Inventory,
     InventoryAction::{self, *},
     ItemStack, Lighter, LocalIndex, Meal, MixError, PitAction, PitTop, Pot,
     Rack, SavedStack,
@@ -52,6 +52,7 @@ impl Kitchen {
     /// Put a pot with these ingredients over a pit with this much fuel.
     fn pit(&self, fuel_hours: f32, slots: Slots) -> FireState {
         FireState::Pit {
+            ash: 0.,
             fuel_hours,
             top: Some(PitTop::Pot(Pot::Raw {
                 slots,
@@ -165,7 +166,8 @@ fn portions_scale() {
     }
 }
 
-/// Three slots give 360 to 450 and four 480 to 600, about half more than raw food.
+/// Three slots give 360 to 450 and four 480 to 600, about half more than raw food. Only a
+/// whole pumpkin and meat are worth more, because a field or a hunt yields few of them.
 #[test]
 fn stew_values_stay_in_their_range() {
     let kitchen = Kitchen::load();
@@ -175,7 +177,9 @@ fn stew_values_stay_in_their_range() {
     });
     let mut count = 0;
     for (code, food, stew) in foods {
-        assert!((120. ..=160.).contains(&stew), "{code}");
+        let large = ["pumpkin", "meat"].iter().any(|end| code.ends_with(end));
+        let most = if large { 220. } else { 160. };
+        assert!((120. ..=most).contains(&stew), "{code}");
         assert!(stew > food.satiety, "{code}");
         count += 1;
     }
@@ -270,9 +274,13 @@ fn exact_fuel_finishes_the_food() {
             let slots = kitchen.slots(["carrot", "carrot", "", ""], count);
             kitchen.pit(Pot::hours(count), slots)
         });
-        let fuel_hours = FireState::COOK_HOURS;
+        let fuel_hours = Hearth::Pit.cook_hours();
         let top = rack("bolete");
-        for mut pit in pots.chain([FireState::Pit { fuel_hours, top }]) {
+        for mut pit in pots.chain([FireState::Pit {
+            ash: 0.,
+            fuel_hours,
+            top,
+        }]) {
             // The server carries what the fuel could not represent over to the next step.
             let mut error = 0.;
             loop {
@@ -439,9 +447,14 @@ fn pots_survive_saves() {
         chunk.set_edited(index, block);
         let top = Some(PitTop::Pot(pot));
         let fuel_hours = 2.;
-        chunk
-            .fires
-            .insert(index, FireState::Pit { fuel_hours, top });
+        chunk.fires.insert(
+            index,
+            FireState::Pit {
+                ash: 0.,
+                fuel_hours,
+                top,
+            },
+        );
         chunk.to_saved_bytes(content)
     };
     let load = |bytes: &[u8], content: &Content| {
@@ -474,14 +487,16 @@ fn pots_survive_saves() {
     );
     let other = without("base:meal-porridge");
     assert_eq!(load(&save(Pot::Meal(meal)), &other).unwrap(), Pot::Empty);
-    assert!(other.meals.all().len() + 1 == content.meals.all().len());
+    assert!(other.meals.all().len() < content.meals.all().len());
     // Nobody can put that many or that few in, or cook for so long.
     let of = |count| Pot::Meal(ItemStack { count, ..meal });
     let long = Pot::Raw {
         slots: [None; Pot::SLOTS],
         cooked_hours: 1.5,
     };
-    for pot in [of(0), of(7), long] {
+    let dry = |count| Pot::Dry(kitchen.stack("sugar", count));
+    assert_eq!(load(&save(dry(24)), content).unwrap(), dry(24));
+    for pot in [of(0), of(7), long, dry(0), dry(25)] {
         assert!(load(&save(pot), content).is_err(), "{pot:?}");
     }
 }
@@ -512,7 +527,11 @@ fn mined_pits_give_the_pot_back() {
         assert!(fires.replace(&mut chunk, index, fires.pit).is_empty());
         let top = Some(PitTop::Pot(pot));
         let fuel_hours = 2.;
-        let pit = FireState::Pit { fuel_hours, top };
+        let pit = FireState::Pit {
+            ash: 0.,
+            fuel_hours,
+            top,
+        };
         chunk.fires.insert(index, pit);
         // Fire and rain leave the pot where it is.
         for block in [fires.lit, fires.pit] {
@@ -542,11 +561,18 @@ fn clicks_on_a_pot() {
     let choose = |lit, top: Option<PitTop>, held: Option<&str>| {
         let held = held.map(|code| kitchen.stack(code, 1));
         let items = &content.items;
-        fires.choose(lit, 1., top.as_ref(), held.as_ref(), items)
+        let view = HearthView::builder().kind(Hearth::Pit).lit(lit).fuel(1.);
+        fires.choose(view.top(top.as_ref()).build(), held.as_ref(), items)
     };
     let filled = Some("cooking-pot-water");
-    assert_eq!(choose(false, None, filled), Some(PitAction::PutPot));
-    assert_eq!(choose(true, None, filled), Some(PitAction::PutPot));
+    assert_eq!(
+        choose(false, None, filled),
+        Some(PitAction::PutPot(Pot::WATER))
+    );
+    assert_eq!(
+        choose(true, None, filled),
+        Some(PitAction::PutPot(Pot::WATER))
+    );
     assert_eq!(choose(true, None, Some("cooking-pot")), None);
     for top in [rack, water, ready, empty] {
         assert_eq!(choose(true, Some(top), filled), None);
@@ -708,4 +734,117 @@ fn eating_a_meal() {
     player.satiety = 0.;
     player.eat(&kitchen.stack("carrot", 1).nourishment(&kitchen.0).unwrap());
     assert_eq!(player.sated_hours, 0.);
+}
+
+/// Salt water and beets boil down to something dry, which needs no bowl.
+#[test]
+fn pots_boil_down() {
+    let kitchen = Kitchen::load();
+    let pit = |pot| FireState::Pit {
+        ash: 0.,
+        fuel_hours: 4.,
+        top: Some(PitTop::Pot(pot)),
+    };
+    let mut fire = pit(Pot::Brine { cooked_hours: 0. });
+    assert!(!fire.burn(0.9, &kitchen.0).cooked);
+    assert!(fire.burn(0.2, &kitchen.0).cooked);
+    let salt = Pot::Dry(kitchen.stack("salt", 2));
+    assert_eq!(fire.pot(), Some(&salt));
+    assert!(!fire.burn(1., &kitchen.0).cooked);
+
+    let beets = |codes| Pot::Raw {
+        slots: kitchen.slots(codes, 2),
+        cooked_hours: 0.,
+    };
+    let mut fire = pit(beets(["beet", "beet", "beet", "beet"]));
+    assert!(fire.burn(1.2, &kitchen.0).cooked);
+    let Some(Pot::Dry(sugar)) = fire.pot() else {
+        unreachable!("no sugar but {:?}", fire.pot());
+    };
+    assert_eq!(kitchen.code(*sugar), "sugar");
+    // Four slots make four times the sugar of one, but take no longer.
+    let slots = kitchen.slots(["beet", "beet", "beet", "beet"], 6);
+    assert_eq!(Pot::time(&slots), 1.5);
+    let mut fire = pit(Pot::Raw {
+        slots,
+        cooked_hours: 0.,
+    });
+    assert!(!fire.burn(1.45, &kitchen.0).cooked);
+    assert!(fire.burn(0.1, &kitchen.0).cooked);
+    let sugar = Pot::Dry(kitchen.stack("sugar", 24));
+    assert_eq!(fire.pot(), Some(&sugar));
+    // With something else in the pot it is a soup of beets.
+    let mut fire = pit(beets(["beet", "beet", "carrot", ""]));
+    assert!(fire.burn(1.2, &kitchen.0).cooked);
+    assert!(matches!(fire.pot(), Some(Pot::Meal(_))));
+}
+
+/// Players can put sugar and oil only into the slots for extras, by every way there is.
+#[test]
+fn seasonings_go_into_the_extras() {
+    let kitchen = Kitchen::load();
+    for code in ["sugar", "oil"] {
+        for (action, counts) in [
+            (Kitchen::click(Chest(0), Left, false), [0, 0, 0, 0]),
+            (Kitchen::click(Chest(1), Right, false), [0, 0, 0, 0]),
+            (Kitchen::click(Chest(2), Left, false), [0, 0, 6, 0]),
+            (Kitchen::click(Hotbar(0), Left, true), [0, 0, 6, 2]),
+        ] {
+            let mut inventory = Inventory::default();
+            let mut slots = [None; Pot::SLOTS];
+            let held = Some(kitchen.stack(code, 8));
+            inventory.cursor = held;
+            inventory.hotbar[0] = held;
+            kitchen.act(&mut inventory, &mut slots, &action);
+            let found = slots.map(|slot| slot.map_or(0, |it| it.count));
+            assert_eq!(found, counts, "{code} {action:?}");
+        }
+    }
+    // The whole way of jam: fruit, then sugar, then the fire.
+    let mut inventory = Inventory::default();
+    let mut slots = [None; Pot::SLOTS];
+    for (cell, code) in [(0, "blueberry"), (1, "blueberry"), (2, "sugar")] {
+        inventory.cursor = Some(kitchen.stack(code, 2));
+        let action = Kitchen::click(Chest(cell), Left, false);
+        kitchen.act(&mut inventory, &mut slots, &action);
+        assert_eq!(inventory.cursor, None, "{code}");
+    }
+    let mut fire = FireState::Pit {
+        ash: 0.,
+        fuel_hours: 4.,
+        top: Some(PitTop::Pot(Pot::Raw {
+            slots,
+            cooked_hours: 0.,
+        })),
+    };
+    assert!(fire.burn(1.2, &kitchen.0).cooked);
+    let Some(Pot::Meal(jam)) = fire.pot() else {
+        unreachable!("no jam but {:?}", fire.pot());
+    };
+    assert_eq!((kitchen.code(*jam), jam.count), ("meal-jam", 2));
+}
+
+/// Sugar turns fruit into jam, and a crock keeps it for more than a season.
+#[test]
+fn jam_keeps_in_a_crock() {
+    let kitchen = Kitchen::load();
+    let mut jam = kitchen
+        .mix(["blueberry", "blueberry", "sugar", ""])
+        .unwrap();
+    assert_eq!(kitchen.code(jam), "meal-jam");
+    let plain = kitchen.mix(["blueberry", "blueberry", "", ""]).unwrap();
+    assert_ne!(plain.item, jam.item);
+    // One sugar makes the jam, and a second one is no more than a wrong extra.
+    let sweeter = kitchen.mix(["blueberry", "blueberry", "sugar", "sugar"]);
+    assert_eq!(sweeter, Err(MixError::Extra));
+    jam.count = 5;
+    let mut pot = Pot::Meal(jam);
+    let crock = kitchen.stack("crock", 1).item;
+    let filled = pot.serve(crock, &kitchen.0).expect("a crock of jam");
+    assert_eq!(kitchen.code(filled), "crock-jam");
+    assert_eq!(filled.meal.unwrap().portions, 4);
+    assert!(matches!(pot, Pot::Meal(rest) if rest.count == 1));
+    let season = 27. * 24.;
+    let food = kitchen.0.items.def(filled.item).unwrap().food.unwrap();
+    assert!(food.remaining_hours(filled.spoil.unwrap()) > season);
 }

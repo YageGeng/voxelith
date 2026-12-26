@@ -1,4 +1,4 @@
-//! Every block for the taking, beside the inventory of a creative player.
+//! Everything for the taking, beside the inventory of a creative player.
 use bevy::{prelude::*, ui::RelativeCursorPosition};
 use voxelith_core::GameMode;
 
@@ -16,7 +16,7 @@ impl Catalog {
     const COLUMNS: u8 = 8;
     const HEIGHT: f32 = 392.;
 
-    /// Keep block slots in the UI tree only while the creative catalog is visible.
+    /// Keep these slots in the UI tree only while the creative catalog is visible.
     pub(super) fn show(
         mut commands: Commands<'_, '_>,
         screen: Res<'_, InventoryScreen>,
@@ -31,12 +31,8 @@ impl Catalog {
                 | InventoryScreen::Chest
                 | InventoryScreen::Pot
         ) && player.mode == GameMode::Creative;
-        let slots = visible.then(|| {
-            let items = content.0.items.iter();
-            items
-                .filter(|(_, def)| def.block.is_some())
-                .map(|(id, _)| Slot::Creative(id))
-        });
+        let slots =
+            visible.then(|| content.0.items.catalog().map(Slot::Creative));
         // Keep ScrollPosition on the container. Layout clamps only the computed offset.
         if Slot::fill(commands.entity(entity), filled, slots) {
             node.display = if visible {
@@ -104,6 +100,12 @@ mod tests {
         session.assert_catalog(false);
         session.tap(KeyCode::KeyE);
         session.assert_catalog(true);
+        // Meat comes from nowhere else yet.
+        let world = session.0.world_mut();
+        let content = &world.resource::<ClientContent>().0;
+        let meat = content.items.id("base:raw-meat").unwrap();
+        let mut slots = world.query::<&Slot>();
+        assert!(slots.iter(world).any(|it| *it == Slot::Creative(meat)));
         session.tap(KeyCode::KeyE);
         session.assert_catalog(false);
     }

@@ -27,6 +27,10 @@ pub enum Feat {
     Cellar,
     /// Put on clothes for the whole body.
     Dress,
+    /// Spread compost or ash on farmland.
+    Feed,
+    /// Sowed something on used soil that does not take what is missing there.
+    Rotate,
 }
 
 /// Everything that a player has done for the first time in survival mode.

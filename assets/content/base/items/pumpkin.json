@@ -1,0 +1,24 @@
+{
+  "code": "pumpkin",
+  "texture": "item/pumpkin",
+  "model": {
+    "boxes": [
+      [4, 0, 5, 12, 7, 11],
+      [5, 0, 4, 11, 7, 5],
+      [5, 0, 11, 11, 7, 12],
+      [5, 7, 5, 11, 8, 11],
+      {"box": [7, 8, 7, 9, 10, 9], "texture": "item3d/pumpkin_stem"},
+      {"box": [9, 9, 7, 10, 10, 8], "texture": "item3d/pumpkin_stem"}
+    ]
+  },
+  "textures": {"all": "item3d/pumpkin_side", "up": "item3d/pumpkin_top", "down": "item3d/pumpkin_top"},
+  "tags": ["pickling"],
+  "food": {
+    "satiety": 0,
+    "stew": 220,
+    "cook_only": true,
+    "category": "vegetable",
+    "fresh_hours": 480,
+    "rot_hours": 96
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "code": "wild-sunflower",
+  "hardness": 0.0,
+  "drops": [
+    {"item": "sunflower-seeds", "count": [1, 1], "chance": 1.0},
+    {"item": "sunflower-seeds", "count": [1, 1], "chance": 0.75},
+    {"item": "sunflower-seeds", "count": [1, 1], "chance": 0.75},
+    {"item": "sunflower-seeds", "count": [1, 1], "chance": 0.25}
+  ],
+  "no_item": true,
+  "replaceable": true,
+  "support": "below",
+  "light_opacity": 0,
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 16, 15]},
+  "models": ["wild-sunflower-1", "wild-sunflower-2", "wild-sunflower-3"]
+}

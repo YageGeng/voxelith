@@ -1,6 +1,7 @@
 {
   "code": "carrot",
   "texture": "item/carrot",
+  "tags": ["pickling"],
   "model": {"boxes": [
     [7, 0, 7, 9, 2, 9],
     [6, 2, 6, 10, 6, 10],

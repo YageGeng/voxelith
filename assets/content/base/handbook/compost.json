@@ -1,0 +1,8 @@
+{
+  "code": "compost",
+  "order": 105,
+  "icon": "compost",
+  "about": [
+    "compost-bin", "compost-bin-full", "compost-bin-ready", "compost", "ash", "rot", "oil-cake"
+  ]
+}

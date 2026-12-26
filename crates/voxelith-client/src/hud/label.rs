@@ -1,6 +1,7 @@
 //! Tell what the thing under the crosshair needs next.
 use voxelith_core::{
-    BlockId, BlockPos, Climate, Face, KilnStep, PitTop, Pot, Rack, Room, Work,
+    BlockId, BlockPos, Brine, Climate, Face, Hearth, Ingredient, ItemId,
+    KilnStep, PitTop, Pot, Rack, Room, Work,
 };
 use voxelith_protocol::FirePit;
 
@@ -21,7 +22,12 @@ impl Aim {
         player: &ClientInventory,
     ) -> Option<String> {
         let parts = match *self {
-            Self::Pit { lit, replica, .. } => Self::pit(lit, replica, names)?,
+            Self::Pit {
+                kind, lit, replica, ..
+            } => Self::hearth(kind, lit, replica, names)?,
+            Self::Station { block, days, .. } => {
+                Self::station(block, days, names, player)?
+            },
             Self::Kiln {
                 block,
                 step,
@@ -108,24 +114,39 @@ impl Aim {
     }
 
     /// Show the fuel and the food over the fire. Finished food replaces both.
-    fn pit(
+    fn hearth(
+        kind: Hearth,
         lit: bool,
         replica: Option<FirePit>,
         ItemNames { content, locale }: &ItemNames<'_>,
     ) -> Option<Vec<String>> {
-        let mut parts = vec![locale.text("block.base.fire-pit").to_owned()];
+        let title = match kind {
+            Hearth::Pit => "block.base.fire-pit",
+            Hearth::Oven => "block.base.oven",
+        };
+        let mut parts = vec![locale.text(title).to_owned()];
         // The title stays bare until the replica arrives.
         let Some(FirePit {
-            fuel_minutes, top, ..
+            fuel_minutes,
+            top,
+            ash,
+            heat,
+            ..
         }) = replica
         else {
             return Some(parts);
         };
         match top {
             Some(PitTop::Rack(Rack { stack, .. }))
-                if content.0.items.def(stack.item)?.cooks_into.is_none() =>
+                if kind.product(content.0.items.def(stack.item)?).is_none() =>
             {
-                parts.push(locale.text("pit.cooked").to_owned());
+                // Food can also rot in there, and then nobody should call it done.
+                let food = content.0.items.def(stack.item)?.food.is_some();
+                parts.push(if food {
+                    locale.text("pit.cooked").to_owned()
+                } else {
+                    locale.stack(&stack, &content.0)?
+                });
                 return Some(parts);
             },
             Some(PitTop::Pot(Pot::Meal(meal))) => {
@@ -133,6 +154,13 @@ impl Aim {
                 parts.push(locale.stack(&meal, &content.0)?);
                 parts.push(locale.format("pot.left", &count));
                 parts.push(locale.text("pot.serve").to_owned());
+                return Some(parts);
+            },
+            Some(PitTop::Pot(Pot::Dry(left))) => {
+                let count = left.count.to_string();
+                parts.push(locale.stack(&left, &content.0)?);
+                parts.push(locale.format("pot.pieces", &[("count", count)]));
+                parts.push(locale.text("pot.take").to_owned());
                 return Some(parts);
             },
             Some(PitTop::Pot(Pot::Empty)) => {
@@ -144,9 +172,29 @@ impl Aim {
         if fuel_minutes > 0 {
             parts.push(locale.format("pit.fuel", &Self::hours(fuel_minutes)));
         }
+        if let Some(heat) = heat.filter(|_| lit) {
+            let percent = [("percent", heat.to_string())];
+            parts.push(if heat < 100 {
+                locale.format("oven.heating", &percent)
+            } else {
+                locale.text("oven.hot").to_owned()
+            });
+        }
         match top {
+            Some(PitTop::Pot(Pot::Brine { cooked_hours })) => {
+                let done = cooked_hours / f64::from(Brine::HOURS) * 100.;
+                let percent = [("percent", format!("{done:.0}"))];
+                parts.push(locale.format("pot.reducing", &percent));
+                if !lit {
+                    parts.push(locale.text("pot.cold").to_owned());
+                }
+            },
+            None if !lit && ash > 0 => {
+                let count = [("count", ash.to_string())];
+                parts.push(locale.format("pit.ash", &count));
+            },
             Some(PitTop::Rack(rack)) => {
-                let percent = rack.percent(&content.0.items);
+                let percent = rack.percent(kind, &content.0.items);
                 let percent = [("percent", percent.to_string())];
                 parts.push(locale.format("pit.cooking", &percent));
             },
@@ -156,7 +204,7 @@ impl Aim {
             })) => match content.0.meals.mix(&slots, &content.0) {
                 Ok(meal) => {
                     parts.push(locale.stack(&meal, &content.0)?);
-                    let hours = f64::from(Pot::hours(meal.count));
+                    let hours = f64::from(Pot::time(&slots));
                     let done = (cooked_hours / hours * 100.).floor();
                     let percent = [("percent", format!("{done:.0}"))];
                     parts.push(locale.format("pot.cooking", &percent));
@@ -168,6 +216,77 @@ impl Aim {
             },
             _ => {},
         }
+        Some(parts)
+    }
+
+    /// Tell what a station waits for, or what it makes of the stack in the main hand.
+    fn station(
+        block: BlockId,
+        days: Option<u32>,
+        ItemNames { content, locale }: &ItemNames<'_>,
+        player: &ClientInventory,
+    ) -> Option<Vec<String>> {
+        let content = &content.0;
+        let mut parts =
+            vec![locale.block(content.blocks.def(block)?).to_owned()];
+        if let Some(days) = days {
+            let days = [("days", days.to_string())];
+            parts.push(locale.format("station.waits", &days));
+            return Some(parts);
+        }
+        let list = |items: &[(ItemId, u16)]| {
+            let names = items.iter().filter_map(|&(item, count)| {
+                let name = locale.item(content.items.def(item)?);
+                Some(format!("{name} ×{count}"))
+            });
+            names.collect::<Vec<_>>().join(" + ")
+        };
+        let taken = content.processing.find(block, None, &content.items);
+        if let Some(process) = taken {
+            let made = [("made", list(&process.outputs))];
+            parts.push(locale.format("station.take", &made));
+            return Some(parts);
+        }
+        let inventory = &player.inventory;
+        let held = inventory.held(inventory.main_hand());
+        let process = held.and_then(|held| {
+            let items = &content.items;
+            content.processing.find(block, Some(held), items)
+        });
+        if let Some((process, held)) = process.zip(held)
+            && let Some(input) = process.input
+        {
+            let args = [
+                ("input", list(&[(held.item, input.count)])),
+                ("made", list(&process.outputs)),
+            ];
+            // Filling a bin gives nothing yet.
+            parts.push(if process.outputs.is_empty() {
+                locale.format("station.fill", &args)
+            } else {
+                locale.format("station.make", &args)
+            });
+            return Some(parts);
+        }
+        let mut wanted: Vec<_> = content
+            .processing
+            .at(block)
+            .filter_map(|process| {
+                Some(match process.input?.item {
+                    Ingredient::Item(item) => {
+                        locale.item(content.items.def(item)?).to_owned()
+                    },
+                    Ingredient::Tag(tag) => {
+                        let tag = content.items.tag_name(tag)?;
+                        locale.text(&format!("tag.{tag}")).to_owned()
+                    },
+                    Ingredient::Tool(_) => return None,
+                })
+            })
+            .collect();
+        wanted.dedup();
+        let wanted = wanted.join(locale.text("handbook.comma"));
+        parts.push(locale.format("station.wants", &[("items", wanted)]));
         Some(parts)
     }
 
@@ -275,6 +394,14 @@ mod tests {
     use crate::{ClientContent, hud::SelectionText};
 
     impl SelectionPanel {
+        /// Read the label on the screen.
+        fn shown(app: &mut App) -> String {
+            let world = app.world_mut();
+            let mut label =
+                world.query_filtered::<&Text, With<SelectionText>>();
+            Self::words(label.single(world).expect("one label"))
+        }
+
         /// Read a label as one line, wherever it breaks.
         fn words(text: &Text) -> String {
             text.0.replace('\n', Self::SEPARATOR)
@@ -321,12 +448,15 @@ mod tests {
         ] {
             app.insert_resource(Aim::Pit {
                 pos,
+                kind: Hearth::Pit,
                 lit: true,
-                replica: Some(FirePit {
-                    pos,
-                    fuel_minutes,
-                    top,
-                }),
+                replica: Some(
+                    FirePit::builder()
+                        .pos(pos)
+                        .fuel_minutes(fuel_minutes)
+                        .top(top)
+                        .build(),
+                ),
             });
             app.world_mut()
                 .resource_mut::<Time>()
@@ -392,6 +522,17 @@ mod tests {
                 "Fire Pit · Blueberry and Carrot Porridge · Cooking 50% · \
                  The fire is out",
             ),
+            // Every jam has sugar in it, so nobody has to say so.
+            (
+                false,
+                0,
+                raw(
+                    [("blueberry", 1), ("blueberry", 1), ("sugar", 1), none],
+                    0.5,
+                ),
+                "火塘 · 蓝莓果酱 · 炖煮 50% · 火没有烧着",
+                "Fire Pit · Blueberry Jam · Cooking 50% · The fire is out",
+            ),
             (
                 true,
                 0,
@@ -424,12 +565,15 @@ mod tests {
         ] {
             app.insert_resource(Aim::Pit {
                 pos,
+                kind: Hearth::Pit,
                 lit,
-                replica: Some(FirePit {
-                    pos,
-                    fuel_minutes,
-                    top: Some(PitTop::Pot(pot)),
-                }),
+                replica: Some(
+                    FirePit::builder()
+                        .pos(pos)
+                        .fuel_minutes(fuel_minutes)
+                        .top(Some(PitTop::Pot(pot)))
+                        .build(),
+                ),
             });
             for (language, expected) in [("zh_cn", zh), ("en_us", en)] {
                 let world = app.world_mut();
@@ -443,6 +587,166 @@ mod tests {
                     SelectionPanel::words(label.single(world).unwrap()),
                     expected
                 );
+            }
+        }
+    }
+
+    /// An oven tells its heat, a cold pit its ash, and a pot what is left of its water.
+    #[test]
+    fn hearth_label_text() {
+        let mut app = SelectionPanel::selection_app();
+        app.update();
+        let content = app.world().resource::<ClientContent>().0.clone();
+        let stack = |code: &str, count| {
+            let item = content.items.id(&format!("base:{code}")).unwrap();
+            ItemStack::fresh(item, count, &content).unwrap()
+        };
+        let pos = BlockPos(IVec3::ZERO);
+        let loaf = Some(PitTop::Rack(Rack {
+            stack: stack("dough", 4),
+            cooked_hours: 0.25,
+        }));
+        let brine =
+            |cooked_hours| Some(PitTop::Pot(Pot::Brine { cooked_hours }));
+        let salt = Some(PitTop::Pot(Pot::Dry(stack("salt", 2))));
+        use Hearth::{Oven, Pit};
+        for (kind, lit, fuel_minutes, top, ash, heat, expected) in [
+            (
+                Oven,
+                true,
+                60,
+                None,
+                0,
+                Some(40),
+                "烤炉 · 燃料 1.0 小时 · 预热 40%",
+            ),
+            (
+                Oven,
+                true,
+                60,
+                loaf,
+                0,
+                Some(100),
+                "烤炉 · 燃料 1.0 小时 · 炉子热了 · 烤制 50%",
+            ),
+            (
+                Oven,
+                false,
+                0,
+                None,
+                3,
+                Some(20),
+                "烤炉 · 草木灰 3 份，空着手取",
+            ),
+            (Pit, false, 0, None, 1, None, "火塘 · 草木灰 1 份，空着手取"),
+            (Pit, true, 60, None, 1, None, "火塘 · 燃料 1.0 小时"),
+            (
+                Pit,
+                true,
+                60,
+                brine(0.5),
+                0,
+                None,
+                "火塘 · 燃料 1.0 小时 · 熬干 50%",
+            ),
+            (
+                Pit,
+                false,
+                0,
+                brine(0.5),
+                0,
+                None,
+                "火塘 · 熬干 50% · 火没有烧着",
+            ),
+            (
+                Pit,
+                false,
+                0,
+                salt,
+                0,
+                None,
+                "火塘 · 盐 · 2 份 · 空着手取走",
+            ),
+        ] {
+            app.insert_resource(Aim::Pit {
+                pos,
+                kind,
+                lit,
+                replica: Some(
+                    FirePit::builder()
+                        .pos(pos)
+                        .fuel_minutes(fuel_minutes)
+                        .top(top)
+                        .ash(ash)
+                        .heat(heat)
+                        .build(),
+                ),
+            });
+            let world = app.world_mut();
+            world.resource_mut::<crate::Settings>().language = "zh_cn".into();
+            app.update();
+            assert_eq!(SelectionPanel::shown(&mut app), expected);
+        }
+    }
+
+    /// A place to work at tells what it wants, what comes out, or how long it still takes.
+    #[test]
+    fn station_label_text() {
+        let mut app = SelectionPanel::selection_app();
+        app.update();
+        let content = app.world().resource::<ClientContent>().0.clone();
+        let pos = BlockPos(IVec3::ZERO);
+        for (block, held, days, zh, en) in [
+            (
+                "quern",
+                None,
+                None,
+                "石磨 · 手拿玉米、谷粒来用",
+                "Quern · Use it with Corn, Grain",
+            ),
+            (
+                "quern",
+                Some("grain"),
+                None,
+                "石磨 · 按住右键：谷粒 ×2 → 面粉 ×2",
+                "Quern · Hold the right mouse button: Grain ×2 → Flour ×2",
+            ),
+            (
+                "compost-bin",
+                Some("rot"),
+                None,
+                "堆肥箱 · 按住右键放入 腐烂物 ×8",
+                "Compost Bin · Hold the right mouse button to put in Rot ×8",
+            ),
+            (
+                "compost-bin-full",
+                None,
+                Some(4),
+                "发酵中的堆肥箱 · 还要 4 天",
+                "Fermenting Compost Bin · Ready in 4 days",
+            ),
+            (
+                "compost-bin-ready",
+                None,
+                None,
+                "发好的堆肥箱 · 空着手取出 堆肥 ×4",
+                "Finished Compost Bin · Take Compost ×4 with an empty hand",
+            ),
+        ] {
+            let id =
+                |code: &str| content.items.id(&format!("base:{code}")).unwrap();
+            let stack =
+                held.and_then(|code| ItemStack::fresh(id(code), 8, &content));
+            let block = content.blocks.id(&format!("base:{block}")).unwrap();
+            let world = app.world_mut();
+            world.resource_mut::<ClientInventory>().inventory.hotbar[0] = stack;
+            world.insert_resource(Aim::Station { pos, block, days });
+            for (language, expected) in [("zh_cn", zh), ("en_us", en)] {
+                let world = app.world_mut();
+                world.resource_mut::<crate::Settings>().language =
+                    language.into();
+                app.update();
+                assert_eq!(SelectionPanel::shown(&mut app), expected);
             }
         }
     }
@@ -550,12 +854,15 @@ mod tests {
             let top = None;
             Aim::Pit {
                 pos,
+                kind: Hearth::Pit,
                 lit: true,
-                replica: Some(FirePit {
-                    pos,
-                    fuel_minutes,
-                    top,
-                }),
+                replica: Some(
+                    FirePit::builder()
+                        .pos(pos)
+                        .fuel_minutes(fuel_minutes)
+                        .top(top)
+                        .build(),
+                ),
             }
         };
         let mut step = |change: &dyn Fn(&mut World)| {
@@ -829,10 +1136,11 @@ mod tests {
                     pos,
                     block: content.blocks.id(&code).unwrap(),
                     step,
-                    replica: minutes.map(|fuel_minutes| FirePit {
-                        pos,
-                        fuel_minutes,
-                        top: None,
+                    replica: minutes.map(|fuel_minutes| {
+                        FirePit::builder()
+                            .pos(pos)
+                            .fuel_minutes(fuel_minutes)
+                            .build()
                     }),
                 });
                 app.update();

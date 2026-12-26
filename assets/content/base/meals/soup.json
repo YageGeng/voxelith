@@ -1,5 +1,6 @@
 {
   "base": ["vegetable", "grain"],
   "extras": ["protein", "vegetable", "grain", "dairy"],
+  "seasonings": ["oil"],
   "output": "meal-soup"
 }

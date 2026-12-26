@@ -47,6 +47,15 @@ impl Tooltip {
             label.push('\n');
             label.push_str(&locale.format(key, &args));
         }
+        if let Some(satiety) = def.seasoning {
+            let args = [("satiety", satiety.to_string())];
+            label.push('\n');
+            label.push_str(&locale.format("handbook.seasoning", &args));
+        }
+        if def.fertilizer.is_some() {
+            label.push('\n');
+            label.push_str(locale.text("farm.spread"));
+        }
         // Estimate game hours at the current temperature, without forecasting weather.
         if let Some((food, age)) = def.food.zip(stack.spoil) {
             let status = Freshness::from((food, age));

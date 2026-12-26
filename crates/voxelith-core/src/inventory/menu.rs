@@ -54,8 +54,11 @@ impl CellRules<'_> {
                 GarmentSlot::ALL.get(index) == Some(&garment.slot)
             }),
             Area::Chest if self.pot => {
-                let stews = def.food.and_then(|food| food.stew).is_some();
-                return Ok(if stews && !basket {
+                let stews = def.food.and_then(|food| food.stew).is_some()
+                    || def.boils_into.is_some();
+                // Oil and sugar make no meal on their own.
+                let flavors = def.seasoning.is_some() && index >= Pot::BASE;
+                return Ok(if (stews || flavors) && !basket {
                     limit.min(Pot::PORTIONS)
                 } else {
                     0
@@ -474,11 +477,19 @@ impl<'c> ContainerMenu<'c> {
         {
             return Ok(());
         }
-        *self.cell(target)? = if crafts {
-            self.craft_one()?
+        if crafts {
+            let before = self.inventory.clone();
+            let made = self.craft_one()?;
+            // A by-product may lie there by now, and looks for another cell.
+            let rest = std::mem::replace(self.cell(target)?, made);
+            let rest = rest
+                .and_then(|stack| self.inventory.insert(stack, self.content));
+            if rest.is_some() {
+                *self.inventory = before;
+            }
         } else {
-            std::mem::replace(self.cell(slot)?, current)
-        };
+            *self.cell(target)? = std::mem::replace(self.cell(slot)?, current);
+        }
         Ok(())
     }
 

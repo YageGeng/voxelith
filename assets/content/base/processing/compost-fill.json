@@ -1,0 +1,6 @@
+{
+  "station": "compost-bin",
+  "input": {"tag": "compostable", "count": 8},
+  "becomes": "compost-bin-full",
+  "seconds": 1
+}

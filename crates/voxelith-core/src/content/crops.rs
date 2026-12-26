@@ -25,6 +25,10 @@ pub struct Crop {
     pub dead: BlockId,
     /// What players sow. The soil never changes how much of it comes back.
     pub seed: ItemId,
+    /// What one full harvest takes from medium soil, by the order of [`crate::Nutrient`].
+    /// A crop that takes less than nothing leaves the soil better than before.
+    #[builder(default)]
+    pub needs: [f32; 3],
     #[builder(default)]
     pub wild: Option<WildCrop>,
 }
@@ -94,6 +98,7 @@ impl Crop {
             code: _,
             days: _,
             temperature: _,
+            needs: _,
         } = &mut crop;
         for stage in stages {
             *stage = (ids.block)(*stage)?;
@@ -145,7 +150,25 @@ struct CropFile {
     stages: [String; Crop::STAGES],
     dead: String,
     seed: String,
+    #[serde(default)]
+    needs: NeedsFile,
     wild: Option<WildFile>,
+}
+
+/// Whatever a file leaves out does not change.
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct NeedsFile {
+    nitrogen: f32,
+    phosphorus: f32,
+    potassium: f32,
+}
+
+impl From<NeedsFile> for [f32; 3] {
+    /// Take the order of [`crate::Nutrient`].
+    fn from(needs: NeedsFile) -> Self {
+        [needs.nitrogen, needs.phosphorus, needs.potassium]
+    }
 }
 
 #[derive(Deserialize)]
@@ -195,6 +218,7 @@ impl CropLoader<'_> {
             .stages(stages)
             .dead(self.plant("dead", &raw.dead)?)
             .seed(seed)
+            .needs(raw.needs.into())
             .wild(wild.transpose()?)
             .build())
     }
@@ -219,6 +243,13 @@ impl CropLoader<'_> {
                 !(low.is_finite() && high.is_finite() && low <= high),
                 "temperature",
                 "expected two finite temperatures, the lower one first",
+            ),
+            (
+                <[f32; 3]>::from(raw.needs)
+                    .iter()
+                    .any(|need| !(-100. ..=100.).contains(need)),
+                "needs",
+                "expected finite numbers from -100 to 100",
             ),
             (
                 wild.is_some_and(|wild| !wild.days.into_iter().all(lasts)),

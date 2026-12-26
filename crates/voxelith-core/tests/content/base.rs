@@ -358,6 +358,11 @@ fn only_rooted_blocks_need_support() {
                 "base:hay-bed",
                 "base:sign",
                 "base:wild-",
+                "base:quern",
+                "base:oil-press",
+                "base:oven",
+                "base:compost-bin",
+                "base:salt-pan",
             ]
             .iter()
             .any(|prefix| code.starts_with(prefix));

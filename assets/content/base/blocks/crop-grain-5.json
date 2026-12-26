@@ -2,8 +2,8 @@
   "code": "crop-grain-5",
   "hardness": 0.0,
   "drops": [
-    {"item": "grain", "count": [1, 1], "chance": 1.0},
-    {"item": "grain-seeds", "count": [1, 1], "chance": 0.95}
+    {"item": "grain-ears", "count": [1, 1], "chance": 1.0},
+    {"item": "grain-seeds", "count": [1, 1], "seed": true, "chance": 0.95}
   ],
   "no_item": true,
   "solid": false,

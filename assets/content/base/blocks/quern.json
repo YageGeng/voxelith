@@ -1,0 +1,27 @@
+{
+  "code": "quern",
+  "hardness": 2.0,
+  "tool": "pickaxe",
+  "tier": 0,
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      {"box": [1, 0, 3, 15, 2, 13], "texture": "block/quern_trough"},
+      {"box": [3, 0, 1, 13, 2, 3], "texture": "block/quern_trough"},
+      {"box": [3, 0, 13, 13, 2, 15], "texture": "block/quern_trough"},
+      [2, 2, 4, 14, 6, 12],
+      [4, 2, 2, 12, 6, 4],
+      [4, 2, 12, 12, 6, 14],
+      [2, 6, 4, 7, 10, 12],
+      [9, 6, 4, 14, 10, 12],
+      [7, 6, 4, 9, 10, 7],
+      [7, 6, 9, 9, 10, 12],
+      [4, 6, 2, 12, 10, 4],
+      [4, 6, 12, 12, 10, 14],
+      {"box": [11, 10, 7, 12, 16, 8], "texture": "block/quern_handle"},
+      {"box": [7, 0, 15, 9, 2, 16], "texture": "block/quern_trough"}
+    ]
+  },
+  "textures": {"all": "block/quern_side", "up": "block/quern_top", "down": "block/andesite"}
+}

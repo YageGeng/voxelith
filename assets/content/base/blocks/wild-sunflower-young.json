@@ -1,0 +1,12 @@
+{
+  "code": "wild-sunflower-young",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "replaceable": true,
+  "support": "below",
+  "light_opacity": 0,
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 15, 15]},
+  "models": ["wild-sunflower-young-1", "wild-sunflower-young-2", "wild-sunflower-young-3"]
+}

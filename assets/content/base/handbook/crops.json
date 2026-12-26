@@ -1,0 +1,16 @@
+{
+  "code": "crops",
+  "order": 103,
+  "icon": "corn",
+  "about": [
+    "soybean", "potato", "roasted-potato", "beet", "beet-seeds", "sunflower-seeds", "corn",
+    "corn-seeds", "roasted-corn", "pumpkin", "pumpkin-seeds", "crop-soybean-1",
+    "crop-soybean-2", "crop-soybean-3", "crop-soybean-4", "crop-soybean-5", "crop-soybean-6",
+    "crop-pumpkin-1", "crop-pumpkin-2", "crop-pumpkin-3", "crop-pumpkin-4", "crop-pumpkin-5",
+    "crop-pumpkin-6", "crop-sunflower-1", "crop-sunflower-2", "crop-sunflower-3",
+    "crop-sunflower-4", "crop-sunflower-5", "crop-sunflower-6", "crop-beet-1", "crop-beet-2",
+    "crop-beet-3", "crop-beet-4", "crop-beet-5", "crop-beet-6", "crop-potato-1",
+    "crop-potato-2", "crop-potato-3", "crop-potato-4", "crop-potato-5", "crop-potato-6",
+    "crop-corn-1", "crop-corn-2", "crop-corn-3", "crop-corn-4", "crop-corn-5", "crop-corn-6"
+  ]
+}

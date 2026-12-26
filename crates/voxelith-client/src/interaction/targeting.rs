@@ -2,8 +2,8 @@
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
     Aabb, BlockId, BlockPos, CellState, Climate, Content, CookingPot,
-    Furniture, ItemStack, KilnAction, KilnStep, Lighter, PitAction, RayHit,
-    Regrowth, ShapeBox,
+    Furniture, Hearth, HearthView, ItemStack, KilnAction, KilnStep, Lighter,
+    PitAction, Process, RayHit, Regrowth, ShapeBox,
 };
 use voxelith_protocol::{FarmView, FirePit, PlayerPose};
 
@@ -78,10 +78,18 @@ pub(crate) enum Aim {
         climate: Climate,
         days: u32,
     },
+    /// A fire pit or an oven.
     Pit {
         pos: BlockPos,
+        kind: Hearth,
         lit: bool,
         replica: Option<FirePit>,
+    },
+    /// Something to work at, and the days until it is done with what is in there.
+    Station {
+        pos: BlockPos,
+        block: BlockId,
+        days: Option<u32>,
     },
     /// A raw piece of pottery or a kiln, and what it needs next.
     Kiln {
@@ -206,9 +214,19 @@ impl Targeting<'_, '_> {
                 return Some(aim);
             }
             if let Some(growth) = def.regrows()
-                && growth.is_cutting()
+                && self.content.0.blocks.is_timed(id)
             {
-                return self.cutting(pos, id, growth);
+                let days = self.days_left(pos, growth)?;
+                return if growth.is_cutting() {
+                    self.cutting(pos, id, growth, days)
+                } else {
+                    let (block, days) = (id, Some(days));
+                    Some(Aim::Station { pos, block, days })
+                };
+            }
+            if self.content.0.processing.at(id).next().is_some() {
+                let (block, days) = (id, None);
+                return Some(Aim::Station { pos, block, days });
             }
             if let Some(container) = def.container {
                 let keeping = self.larder.keeping(pos, container.spoilage);
@@ -247,9 +265,13 @@ impl Targeting<'_, '_> {
                 let entity = *self.index.0.get(&pos)?;
                 self.pits.get(entity).ok().copied()
             };
-            if let Some(lit) = self.fire.content.pit_lit(id) {
-                let replica = replica();
-                return Some(Aim::Pit { pos, lit, replica });
+            if let Some((kind, lit)) = self.fire.content.hearth(id) {
+                return Some(Aim::Pit {
+                    pos,
+                    kind,
+                    lit,
+                    replica: replica(),
+                });
             }
             let Content { kiln, blocks, .. } = &self.content.0;
             let step =
@@ -301,19 +323,25 @@ impl Targeting<'_, '_> {
         })
     }
 
+    /// Count the days until a plant or a filled bin is due.
+    fn days_left(&self, pos: BlockPos, growth: Regrowth) -> Option<u32> {
+        let planted = self.tended.at(pos)?;
+        let left = growth.due(pos, planted) - self.clock.now().total_hours;
+        // The server looks after plants once an hour, so the last day never ends early.
+        #[expect(clippy::cast_sign_loss, reason = "at least one day is left")]
+        let days = (left / 24.).ceil().max(1.) as u32;
+        Some(days)
+    }
+
     /// Foretell what becomes of a cutting by the rules of the server.
     fn cutting(
         &self,
         pos: BlockPos,
         block: BlockId,
         growth: Regrowth,
+        days: u32,
     ) -> Option<Aim> {
         let (mean, rain) = self.climate.annual_at(pos)?;
-        let planted = self.tended.at(pos)?;
-        let left = growth.due(pos, planted) - self.clock.now().total_hours;
-        // The server looks after plants once an hour, so the last day never ends early.
-        #[expect(clippy::cast_sign_loss, reason = "at least one day is left")]
-        let days = (left / 24.).ceil().max(1.) as u32;
         Some(Aim::Cutting {
             block,
             climate: growth.climate(&self.content.0.blocks, mean, rain),
@@ -331,19 +359,28 @@ impl Targeting<'_, '_> {
         &self,
         stack: Option<&ItemStack>,
     ) -> Option<(BlockPos, PitAction)> {
-        let Aim::Pit { pos, lit, replica } = *self.aim else {
+        let Aim::Pit {
+            pos,
+            kind,
+            lit,
+            replica,
+        } = *self.aim
+        else {
             return None;
         };
-        let action = self.fire.content.choose(
-            lit,
-            replica.map_or(0., |pit| f32::from(pit.fuel_minutes) / 60.),
-            replica.as_ref().and_then(|pit| pit.top.as_ref()),
-            stack,
-            &self.content.0.items,
-        )?;
+        let pit = replica.as_ref();
+        let view = HearthView::builder()
+            .kind(kind)
+            .lit(lit)
+            .fuel(pit.map_or(0., |pit| f32::from(pit.fuel_minutes) / 60.))
+            .top(pit.and_then(|pit| pit.top.as_ref()))
+            .ash(pit.map_or(0, |pit| pit.ash))
+            .build();
+        let items = &self.content.0.items;
+        let action = self.fire.content.choose(view, stack, items)?;
         // A missing replica cannot confirm space over the fire. Fuel and sticks need none.
         if replica.is_none()
-            && matches!(action, PitAction::PutRack(_) | PitAction::PutPot)
+            && matches!(action, PitAction::PutRack(_) | PitAction::PutPot(_))
         {
             return None;
         }
@@ -360,6 +397,28 @@ impl Targeting<'_, '_> {
         };
         let items = &self.content.0.items;
         Some((pos, step.choose(stack, &self.fire.content, items)?))
+    }
+
+    /// Find what a stack or an empty hand is good for at the aimed station.
+    pub(super) fn process(
+        &self,
+        stack: Option<&ItemStack>,
+    ) -> Option<(BlockPos, &Process)> {
+        let Aim::Station { pos, block, .. } = *self.aim else {
+            return None;
+        };
+        let Content {
+            processing, items, ..
+        } = &self.content.0;
+        Some((pos, processing.find(block, stack, items)?))
+    }
+
+    /// Tell whether the hand can go on with another batch at the station it works at.
+    pub(super) fn can_process(&self, pos: BlockPos, stack: &ItemStack) -> bool {
+        self.process(Some(stack)).is_some_and(|(at, process)| {
+            let input = process.input;
+            at == pos && input.is_some_and(|input| stack.count >= input.count)
+        })
     }
 
     /// Tell whether a drill can still light the pit or the kiln it was put to.
@@ -453,10 +512,11 @@ mod tests {
             let face = Face::Up;
             let (mut target, terrain) = state.get_mut(world).unwrap();
             target.update(Some(RayHit { pos, face }), &terrain);
-            let replica = minutes.map(|fuel_minutes| FirePit {
-                pos,
-                fuel_minutes,
-                top: None,
+            let replica = minutes.map(|fuel_minutes| {
+                FirePit::builder()
+                    .pos(pos)
+                    .fuel_minutes(fuel_minutes)
+                    .build()
             });
             let expected = Aim::Kiln {
                 pos,

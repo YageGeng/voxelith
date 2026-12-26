@@ -1,0 +1,5 @@
+{
+  "station": "salt-pan-salt",
+  "outputs": [{"item": "salt", "count": 2}],
+  "becomes": "salt-pan"
+}

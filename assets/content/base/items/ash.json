@@ -1,0 +1,5 @@
+{
+  "code": "ash",
+  "texture": "item/ash",
+  "fertilizer": {"ash": 5}
+}

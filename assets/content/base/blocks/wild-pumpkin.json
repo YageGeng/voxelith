@@ -1,0 +1,17 @@
+{
+  "code": "wild-pumpkin",
+  "hardness": 0.0,
+  "drops": [
+    {"item": "pumpkin-seeds", "count": [1, 1], "chance": 1.0},
+    {"item": "pumpkin-seeds", "count": [1, 1], "chance": 0.75},
+    {"item": "pumpkin-seeds", "count": [1, 1], "chance": 0.75},
+    {"item": "pumpkin", "count": [1, 1], "chance": 0.25}
+  ],
+  "no_item": true,
+  "replaceable": true,
+  "support": "below",
+  "light_opacity": 0,
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 9, 15]},
+  "models": ["wild-pumpkin-1", "wild-pumpkin-2", "wild-pumpkin-3"]
+}

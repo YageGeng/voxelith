@@ -1,0 +1,17 @@
+{
+  "code": "sunflower",
+  "days": 15,
+  "temperature": [5, 32],
+  "stages": [
+    "crop-sunflower-1",
+    "crop-sunflower-2",
+    "crop-sunflower-3",
+    "crop-sunflower-4",
+    "crop-sunflower-5",
+    "crop-sunflower-6"
+  ],
+  "dead": "crop-dead",
+  "seed": "sunflower-seeds",
+  "needs": {"phosphorus": 20},
+  "wild": {"ripe": "wild-sunflower", "young": "wild-sunflower-young", "days": [9, 6]}
+}

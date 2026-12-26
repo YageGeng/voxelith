@@ -1,0 +1,17 @@
+{
+  "code": "wild-soybean",
+  "hardness": 0.0,
+  "drops": [
+    {"item": "soybean", "count": [1, 1], "chance": 1.0},
+    {"item": "soybean", "count": [1, 1], "chance": 0.75},
+    {"item": "soybean", "count": [1, 1], "chance": 0.75},
+    {"item": "soybean", "count": [1, 1], "chance": 0.25}
+  ],
+  "no_item": true,
+  "replaceable": true,
+  "support": "below",
+  "light_opacity": 0,
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 12, 15]},
+  "models": ["wild-soybean-1", "wild-soybean-2", "wild-soybean-3"]
+}

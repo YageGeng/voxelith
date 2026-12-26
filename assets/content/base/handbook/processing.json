@@ -1,0 +1,19 @@
+{
+  "code": "processing",
+  "order": 28,
+  "icon": "bread",
+  "about": [
+    "quern", "oven", "oil-press", "compost-bin", "salt-pan", "flour", "bread", "oil", "sugar",
+    "salt"
+  ],
+  "goals": [
+    {"code": "flour", "obtain": ["flour"]},
+    {"code": "bread", "obtain": ["bread"]},
+    {"code": "oil", "obtain": ["oil"]},
+    {"code": "sugar", "obtain": ["sugar"]},
+    {"code": "salt", "obtain": ["salt"]},
+    {"code": "cure", "obtain": [{"tag": "cured"}]},
+    {"code": "feed", "feat": "feed"},
+    {"code": "rotate", "feat": "rotate"}
+  ]
+}

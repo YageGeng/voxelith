@@ -1,0 +1,7 @@
+{
+  "code": "oil-cake",
+  "texture": "item/oil_cake",
+  "model": {"boxes": [[4, 0, 5, 12, 2, 11], [5, 0, 4, 11, 2, 5], [5, 0, 11, 11, 2, 12]]},
+  "textures": {"all": "item3d/oil_cake"},
+  "tags": ["compostable"]
+}

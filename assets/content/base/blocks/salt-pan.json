@@ -1,0 +1,16 @@
+{
+  "code": "salt-pan",
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [0, 0, 0, 16, 1, 16],
+      [0, 1, 0, 16, 3, 1],
+      [0, 1, 15, 16, 3, 16],
+      [0, 1, 1, 1, 3, 15],
+      [15, 1, 1, 16, 3, 15]
+    ]
+  },
+  "textures": {"all": "block/salt_pan_clay"}
+}

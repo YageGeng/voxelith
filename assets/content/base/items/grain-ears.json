@@ -1,0 +1,6 @@
+{
+  "code": "grain-ears",
+  "texture": "item/grain_ears",
+  "tags": ["grain-store"],
+  "food": {"satiety": 0, "cook_only": true, "category": "grain", "fresh_hours": 480, "rot_hours": 120}
+}

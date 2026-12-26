@@ -1,0 +1,11 @@
+{
+  "code": "crop-pumpkin-4",
+  "hardness": 0.0,
+  "drops": [{"item": "pumpkin-seeds", "count": [1, 1], "seed": true, "chance": 0.7}],
+  "no_item": true,
+  "support": {"below_tag": "farmland"},
+  "light_opacity": 0,
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 8, 15]},
+  "models": ["crop-pumpkin-4-1", "crop-pumpkin-4-2", "crop-pumpkin-4-3"]
+}

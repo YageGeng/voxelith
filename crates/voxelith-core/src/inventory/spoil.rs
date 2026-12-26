@@ -2,7 +2,7 @@
 use std::ops::Range;
 
 use super::{ItemStack, Meal};
-use crate::{Content, FoodDef, Nourishment};
+use crate::{Content, FoodDef, ItemId, Nourishment};
 
 impl FoodDef {
     // Each knot pairs a temperature in Celsius with its aging multiplier.
@@ -104,11 +104,30 @@ impl FoodDef {
 }
 
 impl ItemStack {
+    /// Make something new, which is no fresher than the worst food that went into it.
+    pub fn made_of<'a>(
+        item: ItemId,
+        count: u16,
+        sources: impl Iterator<Item = &'a Self>,
+        content: &Content,
+    ) -> Option<Self> {
+        let food = |item| content.items.def(item)?.food;
+        let mut made = Self::fresh(item, count, content)?;
+        if let Some(own) = food(item) {
+            let ages = sources.filter_map(|it| {
+                Some(own.as_stale_as(&food(it.item)?, it.spoil?))
+            });
+            made.spoil = Some(ages.max().unwrap_or_default());
+        }
+        Some(made)
+    }
+
     /// Work out what one piece gives at its age, or nothing if nobody can eat it.
     pub fn nourishment(&self, content: &Content) -> Option<Nourishment> {
         let food = content.items.def(self.item)?.edible()?;
         let freshness = food.freshness(self.spoil.unwrap_or_default());
         let mut satiety = [0.; 5];
+        let mut plain = 0.;
         let mut add = |category, amount: f32| {
             *satiety
                 .get_mut(category as usize)
@@ -118,8 +137,10 @@ impl ItemStack {
             add(category, food.satiety);
         }
         for item in self.meal.iter().flat_map(|meal| meal.items).flatten() {
+            let def = content.items.def(item)?;
+            plain += def.seasoning.unwrap_or_default() * freshness;
             // A changed pack can take the use for a pot away.
-            if let Some(food) = content.items.def(item)?.food
+            if let Some(food) = def.food
                 && let Some((category, stew)) = food.category.zip(food.stew)
             {
                 add(category, stew);
@@ -127,6 +148,7 @@ impl ItemStack {
         }
         Some(Nourishment {
             satiety,
+            plain,
             meal: food.is_meal(),
         })
     }

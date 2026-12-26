@@ -194,6 +194,7 @@ impl Harness {
         Inbox::<Hurt>::install(&mut app);
         Inbox::<BodyWarmth>::install(&mut app);
         Inbox::<BedNotice>::install(&mut app);
+        Inbox::<WorkStopped>::install(&mut app);
         Inbox::<Progress>::install(&mut app);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             ServerPlugin::TICK,

@@ -43,7 +43,7 @@ impl Fixtures {
     }
 }
 
-/// Both fires of the base pack paint smoke first, then flames and sparks. A pot steams.
+/// All fires of the base pack paint smoke first, then flames and sparks. A pot steams.
 #[test]
 fn fires_give_off_smoke_flames_and_sparks() {
     let blocks = Fixtures::base();
@@ -59,13 +59,15 @@ fn fires_give_off_smoke_flames_and_sparks() {
             })
             .collect();
         let expected: &[_] = match block.code.as_str() {
-            "base:fire-pit-lit" | "base:kiln-lit" => &[
+            "base:fire-pit-lit" | "base:kiln-lit" | "base:oven-lit" => &[
                 ("smoke", 0, true),
                 ("flame_tongue", 8, false),
                 ("flame_core", 0, false),
                 ("spark", 0, false),
             ],
-            "base:cooking-pot-water" => &[("smoke", 0, true)],
+            "base:cooking-pot-water" | "base:cooking-pot-brine" => {
+                &[("smoke", 0, true)]
+            },
             _ => &[],
         };
         assert_eq!(kinds, expected, "{}", block.code);

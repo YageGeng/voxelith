@@ -15,6 +15,7 @@ use bevy::{
 use voxelith_core::{BlockId, HeldSlot};
 use voxelith_protocol::{
     Craft, Interact, InventoryRequest, MiningTarget, PlaceBlock, Rise,
+    WorkStopped,
 };
 
 use crate::{
@@ -98,6 +99,7 @@ struct Interaction<'w, 's> {
     // Food holds are independent of the mining target and can start on a miss.
     local: Res<'w, crate::vitals::LocalVitals>,
     active: ActiveUse<'w>,
+    stops: MessageReader<'w, 's, WorkStopped>,
     interactions: MessageWriter<'w, Interact>,
     requests: MessageWriter<'w, InventoryRequest>,
     // Starts and cancellations must share the same ordered channel.
@@ -338,6 +340,7 @@ mod tests {
                 "soil-medium",
                 "soil-medium",
                 "sign",
+                "quern",
             ];
             let pit = [(3, 5), (4, 4), (4, 6)].map(|(y, z)| (17, y, z));
             let row = (3..).zip(row).map(|(x, code)| ((x, 4, 5), code));
@@ -385,16 +388,18 @@ mod tests {
                 }));
             }
             for (x, fuel_minutes, stack) in racks {
-                world.spawn(FirePit {
-                    pos: BlockPos(IVec3::new(x, 4, 5)),
-                    fuel_minutes,
-                    top: stack.map(|stack| {
-                        PitTop::Rack(Rack {
-                            stack,
-                            cooked_hours: 0.15,
-                        })
-                    }),
-                });
+                world.spawn(
+                    FirePit::builder()
+                        .pos(BlockPos(IVec3::new(x, 4, 5)))
+                        .fuel_minutes(fuel_minutes)
+                        .top(stack.map(|stack| {
+                            PitTop::Rack(Rack {
+                                stack,
+                                cooked_hours: 0.15,
+                            })
+                        }))
+                        .build(),
+                );
             }
             session.0.update();
             session
@@ -733,6 +738,7 @@ mod tests {
                     .insert(
                         pos.local(),
                         FireState::Pit {
+                            ash: 0.,
                             fuel_hours,
                             top: None,
                         },

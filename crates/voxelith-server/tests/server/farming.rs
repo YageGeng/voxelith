@@ -218,7 +218,11 @@ fn both_buttons_harvest_a_ripe_crop() {
 
     let (mut h, soil) = Harness::field("medium", "base:crop-grain-6");
     h.break_down(BlockPos(soil.0 + IVec3::Y));
-    assert!(h.spilled().iter().any(|(code, _)| *code == "base:grain"));
+    assert!(
+        h.spilled()
+            .iter()
+            .any(|(code, _)| *code == "base:grain-ears")
+    );
     assert!(h.deeds().feats.contains(&Feat::Harvest));
 }
 
@@ -232,7 +236,7 @@ fn a_crop_falls_with_its_field() {
     assert_eq!([h.block(soil), h.block(above)], [BlockId::AIR; 2]);
     assert!(!h.layer(soil).farms.contains_key(&soil.local()));
     let spilled = h.spilled();
-    assert!(spilled.iter().any(|(code, _)| *code == "base:grain"));
+    assert!(spilled.iter().any(|(code, _)| *code == "base:grain-ears"));
     assert!(!spilled.iter().any(|(code, _)| code.contains("soil")));
 }
 
@@ -297,19 +301,23 @@ fn a_pot_waters_three_by_three() {
     }
 }
 
-/// Fresh water in reach fills the pot. Salt water and dry land do not.
+/// Fresh water in reach fills the pot. The sea fills it with brine, and dry land with nothing.
 #[test]
-fn only_fresh_water_fills_a_pot() {
+fn water_in_reach_fills_a_pot() {
     let mut h = Harness::shaft();
     let pos = h.plot();
     let fresh = h.id("base:water-fresh");
     let pot = h.in_hand(0, "base:cooking-pot", 1);
-    for code in ["base:water-salt", "base:granite"] {
+    for (code, left) in [
+        ("base:granite", "base:cooking-pot"),
+        ("base:water-salt", "base:cooking-pot-brine"),
+    ] {
         h.stamp(pos, h.id(code));
         h.interact(0, pos, Hotbar(0));
         h.pump(2);
-        assert_eq!(h.held().unwrap().0, "base:cooking-pot", "{code}");
+        assert_eq!(h.held().unwrap().0, left, "{code}");
     }
+    h.in_hand(0, "base:cooking-pot", 1);
     h.stamp(pos, fresh);
     let fill = move |h: &mut Harness| {
         h.send(

@@ -1,0 +1,6 @@
+{
+  "code": "beet-seeds",
+  "texture": "item/beet_seeds",
+  "tags": ["seed-store"],
+  "places": "crop-beet-1"
+}

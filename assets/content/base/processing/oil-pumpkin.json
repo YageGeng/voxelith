@@ -1,0 +1,6 @@
+{
+  "station": "oil-press",
+  "input": {"item": "pumpkin-seeds", "count": 4},
+  "outputs": [{"item": "oil", "count": 1}, {"item": "oil-cake", "count": 1}],
+  "seconds": 4
+}

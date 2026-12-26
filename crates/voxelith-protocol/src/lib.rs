@@ -20,8 +20,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 23 adds clothes, the warmth of players and food in portions.
-pub const PROTOCOL_VERSION: u32 = 23;
+/// Version 24 adds the nutrients of fields, ovens and work at stations.
+pub const PROTOCOL_VERSION: u32 = 24;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -50,6 +50,7 @@ impl Plugin for ProtocolPlugin {
             .add_client_message::<Respawn>(Channel::Ordered)
             .add_client_message::<Rise>(Channel::Ordered)
             .add_server_message::<BedNotice>(Channel::Ordered)
+            .add_server_message::<WorkStopped>(Channel::Ordered)
             .add_server_message::<Hurt>(Channel::Ordered)
             .add_server_message::<BodyWarmth>(Channel::Ordered)
             .add_server_message::<Progress>(Channel::Ordered)

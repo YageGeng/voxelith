@@ -46,9 +46,10 @@ pub use content::{
     Guide, GuideText, GuideWriter, Habitat, Handbook, Ingredient, ItemDef,
     ItemGrip, ItemId, ItemModel, ItemRegistry, MealBook, MealRecipe,
     MealVessel, MixError, ModelCard, Page, Paragraph, ParticleColor, Particles,
-    Partner, PatternBook, Recipe, RecipeBook, RecipeInput, RecipeShape,
-    Regrowth, RenderLayer, SeasonTint, Step, TagId, TextureRef, TintSample,
-    ToolDef, ToolKind, Translations, WaterUse, Way, Ways, WeaponDef, WildCrop,
+    Partner, PatternBook, Process, ProcessBook, Recipe, RecipeBook,
+    RecipeInput, RecipeShape, Regrowth, RenderLayer, SeasonTint, Step, TagId,
+    TextureRef, TintSample, ToolDef, ToolKind, Translations, WaterUse, Way,
+    Ways, WeaponDef, WildCrop,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
@@ -56,10 +57,13 @@ pub use coords::{
 };
 // Share the same negotiated fire IDs and click priorities on both peers.
 pub use deeds::{Deeds, Feat};
-pub use farm::{Farm, FarmStall, FarmWater, FarmWeather, Fertility};
+pub use farm::{
+    Farm, FarmStall, FarmWater, FarmWeather, Fertility, Fertilizer, Glut,
+    Nutrient,
+};
 pub use fire::{
-    CookingPot, FireContent, FireEvents, FireState, KilnFire, Lighter,
-    PitAction, PitTop, Pot, Rack,
+    Brine, CookingPot, FireContent, FireEvents, FireState, Hearth, HearthView,
+    KilnFire, Lighter, Oven, PitAction, PitTop, Pot, Rack,
 };
 // Use the same hand identity in gameplay, requests and prediction.
 pub use inventory::{

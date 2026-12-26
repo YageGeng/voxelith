@@ -1,0 +1,16 @@
+{
+  "code": "bread",
+  "texture": "item/bread",
+  "model": {
+    "boxes": [
+      [4, 0, 4, 12, 2, 12],
+      [3, 2, 5, 13, 4, 11],
+      [5, 2, 3, 11, 4, 5],
+      [5, 2, 11, 11, 4, 13],
+      [4, 4, 4, 12, 6, 12],
+      [6, 6, 6, 10, 7, 10]
+    ]
+  },
+  "textures": {"all": "item3d/bread_crust", "up": "item3d/bread_top"},
+  "food": {"satiety": 300, "category": "grain", "fresh_hours": 96, "rot_hours": 72}
+}

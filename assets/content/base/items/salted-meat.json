@@ -1,0 +1,8 @@
+{
+  "code": "salted-meat",
+  "texture": "item/salted_meat",
+  "model": {"boxes": [[4, 0, 5, 12, 2, 11], [5, 0, 4, 10, 2, 5], [5, 2, 6, 11, 3, 10]]},
+  "textures": {"all": "item3d/salted_meat"},
+  "tags": ["cured"],
+  "food": {"satiety": 160, "stew": 200, "category": "protein", "fresh_hours": 2592, "rot_hours": 240}
+}

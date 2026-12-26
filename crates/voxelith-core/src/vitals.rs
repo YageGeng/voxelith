@@ -125,6 +125,8 @@ impl Depletion {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Nourishment {
     pub satiety: [f32; 5],
+    /// Fills the stomach like the rest, but belongs to no group.
+    pub plain: f32,
     /// A meal fills the player for a while.
     pub meal: bool,
 }
@@ -139,7 +141,7 @@ impl Nourishment {
 
     /// Add up the satiety of all groups.
     pub fn total(&self) -> f32 {
-        self.satiety.iter().sum()
+        self.satiety.iter().sum::<f32>() + self.plain
     }
 }
 

@@ -5,9 +5,9 @@ use typed_builder::TypedBuilder;
 
 use super::{Guide, Store};
 use crate::{
-    Content, ContentError, Crop, Exposure, Farm, FarmWater, FireState, FoodDef,
-    Ingredient, ItemDef, Night, Nutrition, Pot, RecipeInput, Room, SignText,
-    Translations, Vitals, WeaponDef,
+    Brine, Content, ContentError, Crop, Exposure, Farm, FarmWater, FireState,
+    FoodDef, Hearth, Ingredient, ItemDef, Night, Nutrient, Nutrition, Pot,
+    RecipeInput, Room, SignText, Translations, Vitals, WeaponDef,
 };
 
 /// One paragraph of a guide.
@@ -41,6 +41,8 @@ impl GuideText {
 ///
 /// - `{chest}`: the name of an item or a block
 /// - `{chest.planks}`: how much of an item or a group goes into it, or comes out of a block
+/// - `{flour.makes}`, `{flour.seconds}`: how much one batch gives, and how long it takes
+/// - `{crop-grain-1.nitrogen}`: how much of a nutrient a crop or a fertilizer changes
 /// - `{chest.slots}` and other fields: a property from the files of the pack
 /// - `{kiln.hours}`, `{pot.hours}`, `{farm.reach}`, `{night.from}`, `{player.satiety}`: rules of
 ///   the game
@@ -131,22 +133,22 @@ impl GuideWriter<'_> {
         // What a meal gives depends on its ingredients, so all meals come last.
         foods.sort_by_key(|(_, food)| food.is_meal());
         let rows = foods.into_iter().map(|(def, food)| {
+            // Nothing to count for food that is good for neither the hand nor the pot.
             let satiety = if food.cook_only {
-                food.stew.unwrap_or_default()
+                food.stew
             } else {
-                food.satiety
+                (!food.is_meal()).then_some(food.satiety)
             };
             let need = Vitals::BASE_DRAIN * 24. * self.hour_seconds;
-            let days = f64::from(satiety) / need;
+            let days = satiety.map(|satiety| f64::from(satiety) / need);
             let mut row = vec![
                 self.lang.item_name(self.locale, def).to_owned(),
-                Self::rounded((!food.is_meal()).then_some(satiety.into())),
+                Self::rounded(satiety.map(f64::from)),
                 // Nobody lives on food that fills nobody.
-                Self::rounded((days > 0.).then_some(1. / days)),
                 Self::rounded(
-                    (!food.is_meal())
-                        .then_some(days * f64::from(def.max_stack)),
+                    days.filter(|days| *days > 0.).map(|days| 1. / days),
                 ),
+                Self::rounded(days.map(|days| days * f64::from(def.max_stack))),
             ];
             for store in &guide.table {
                 row.push(Self::rounded(self.keeps(store, def, &food)));
@@ -227,11 +229,18 @@ impl GuideWriter<'_> {
             ("key", action) => return (self.key)(action),
             ("start", season) => return self.month((self.start)(season)?[0]),
             ("winter", season) => (self.start)(season)?[1].into(),
-            ("fire", "cook") => FireState::COOK_HOURS.into(),
+            ("fire", "cook") => Hearth::Pit.cook_hours().into(),
             ("fire", "fuel") => FireState::MAX_FUEL_HOURS.into(),
             ("fire", "torch") => FireState::TORCH_HOURS.into(),
-            ("fire", "rack") => FireState::RACK_MAX.into(),
+            ("fire", "rack") => Hearth::Pit.batch().into(),
             ("fire", "drill") => FireState::IGNITE_DURATION.as_secs_f64(),
+            ("fire", "ash") => FireState::ASH_HOURS.into(),
+            ("fire", "ashes") => FireState::ASH_MAX,
+            ("oven", "rack") => Hearth::Oven.batch().into(),
+            ("oven", "cook") => Hearth::Oven.cook_hours().into(),
+            ("oven", "preheat") => Hearth::Oven.preheat_hours().into(),
+            ("brine", "hours") => Brine::HOURS.into(),
+            ("brine", "salt") => Brine::YIELD.into(),
             ("farm", field) => Self::farm(field)?,
             ("pot", "slots") => Pot::SLOTS as f64,
             ("pot", "portions") => Pot::PORTIONS.into(),
@@ -290,6 +299,12 @@ impl GuideWriter<'_> {
             "stages" => return Some(Crop::STAGES as f64),
             "killing" => return Some(Farm::KILLING.into()),
             "lethal" => return Some(Farm::LETHAL.into()),
+            "hungry" => return Some(Farm::HUNGRY.into()),
+            "warm" => return Some(Farm::WARM.into()),
+            "ash" => return Some(Farm::ASH_MAX.into()),
+            // Nutrients are shares of a hundred already.
+            "renewal" => Farm::RENEWAL * 24. / 100.,
+            "starved" => Farm::STARVED,
             "near" => beside(1),
             "middle" => beside(2),
             "far" => beside(3),
@@ -373,6 +388,7 @@ impl GuideWriter<'_> {
         match field {
             "satiety" => Some(food()?.satiety.to_string()),
             "stew" => Some(food()?.stew?.to_string()),
+            "seasoning" => Some(item?.seasoning?.to_string()),
             "fresh" => Some(food()?.fresh_hours.to_string()),
             "rot" => Some(food()?.rot_hours.to_string()),
             "uses" => Some(item?.tool?.durability.to_string()),
@@ -400,17 +416,41 @@ impl GuideWriter<'_> {
             "back" => Some(crop()?.wild?.days[1].to_string()),
             "speed" => Some(Self::percent(soil()?.speed()).to_string()),
             "output" => Some(Self::percent(soil()?.output()).to_string()),
+            "nutrients" => Some(soil()?.nutrients().to_string()),
+            "potash" => Some(item?.fertilizer?.ash.to_string()),
+            "seconds" => {
+                let output = items.id(code)?;
+                let mut all = self.content.processing.all().iter();
+                let made = all.find(|process| {
+                    process.outputs.iter().any(|(item, _)| *item == output)
+                });
+                Some(made?.duration.as_secs_f32().to_string())
+            },
             "rain" => Some((berry()?.habitat.min_rain * 100.).to_string()),
             "fruits" => Some(Self::range(berry()?.count.clone())),
             "makes" => {
                 let output = items.id(code)?;
                 let recipes = self.content.recipes.all().iter();
+                let processes = self.content.processing.all().iter();
                 recipes
-                    .map(|recipe| recipe.output)
+                    .flat_map(|it| [Some(it.output), it.byproduct])
+                    .flatten()
+                    .chain(processes.flat_map(|it| it.outputs.iter().copied()))
                     .find(|(item, _)| *item == output)
                     .map(|(_, count)| count.to_string())
             },
-            _ => self.amount(code, self.ingredient(pack, field)),
+            _ => {
+                let nutrient = Nutrient::ALL
+                    .iter()
+                    .position(|it| it.key().ends_with(&format!(".{field}")));
+                if let Some(index) = nutrient {
+                    let feeds = || Some(item?.fertilizer?.feed);
+                    let amounts = crop().map(|crop| crop.needs);
+                    let amount = *amounts.or_else(feeds)?.get(index)?;
+                    return Some(amount.abs().to_string());
+                }
+                self.amount(code, self.ingredient(pack, field))
+            },
         }
     }
 
@@ -427,13 +467,14 @@ impl GuideWriter<'_> {
             patterns,
             ..
         } = self.content;
+        let count = |inputs: &mut dyn Iterator<Item = RecipeInput>| {
+            let same =
+                inputs.filter(|input| wanted.contains(&Some(input.item)));
+            let sum: u16 = same.map(|input| input.count).sum();
+            (sum > 0).then(|| sum.to_string())
+        };
+        let processes = || self.content.processing.all().iter();
         if let Some(output) = items.id(code) {
-            let count = |inputs: &mut dyn Iterator<Item = RecipeInput>| {
-                let same =
-                    inputs.filter(|input| wanted.contains(&Some(input.item)));
-                let sum: u16 = same.map(|input| input.count).sum();
-                (sum > 0).then(|| sum.to_string())
-            };
             // Whatever mends a garment takes the garment itself.
             let own = Ingredient::Item(output);
             let crafted = recipes
@@ -451,11 +492,24 @@ impl GuideWriter<'_> {
                 let blank = items.def(material)?.placed()?;
                 Some(patterns.get(blank, output)?.cost().to_string())
             };
-            if let Some(amount) = crafted.or_else(worked) {
+            let processed = || {
+                processes()
+                    .filter(|it| it.outputs.iter().any(|it| it.0 == output))
+                    .find_map(|it| count(&mut it.input.into_iter()))
+            };
+            if let Some(amount) = crafted.or_else(processed).or_else(worked) {
                 return Some(amount);
             }
         }
-        let drops = &blocks.def(blocks.id(code)?)?.mining.drops;
+        let block = blocks.id(code)?;
+        // Whatever fills a station counts before what falls out of it again.
+        let filled = processes()
+            .filter(|it| it.becomes == Some(block))
+            .find_map(|it| count(&mut it.input.into_iter()));
+        if filled.is_some() {
+            return filled;
+        }
+        let drops = &blocks.def(block)?.mining.drops;
         let drop = drops.iter().find(|entry| {
             wanted.contains(&Some(Ingredient::Item(entry.item)))
         })?;

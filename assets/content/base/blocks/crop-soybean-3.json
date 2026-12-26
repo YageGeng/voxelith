@@ -1,0 +1,11 @@
+{
+  "code": "crop-soybean-3",
+  "hardness": 0.0,
+  "drops": [{"item": "soybean", "count": [1, 1], "seed": true, "chance": 0.7}],
+  "no_item": true,
+  "support": {"below_tag": "farmland"},
+  "light_opacity": 0,
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 8, 15]},
+  "models": ["crop-soybean-3-1", "crop-soybean-3-2", "crop-soybean-3-3"]
+}

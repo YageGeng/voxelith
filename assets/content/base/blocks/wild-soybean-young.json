@@ -1,0 +1,12 @@
+{
+  "code": "wild-soybean-young",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "replaceable": true,
+  "support": "below",
+  "light_opacity": 0,
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 7, 15]},
+  "models": ["wild-soybean-young-1", "wild-soybean-young-2", "wild-soybean-young-3"]
+}

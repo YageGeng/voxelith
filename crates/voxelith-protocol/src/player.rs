@@ -232,6 +232,17 @@ pub enum BedNotice {
     Unreadable,
 }
 
+/// Tell one player that the server has ended their work at a station.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct WorkStopped {
+    /// What the player held, because the hand may already do something else.
+    pub hold: Hold,
+    /// Somebody stands where the lid of the station would close.
+    pub crowded: bool,
+}
+
 /// Tell one player everything that they have achieved so far, whenever something is new.
 #[derive(
     Message, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize,

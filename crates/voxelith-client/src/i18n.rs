@@ -120,13 +120,15 @@ impl Locale<'_> {
         }) else {
             return Some(self.item(def).to_owned());
         };
-        // The base already gives the meal its name, so whatever was added comes first.
+        // The base already gives the meal its name, so whatever was added comes first. What
+        // no such meal goes without needs no word.
         let base = kind.base;
         let mut names: Vec<(bool, &str)> = Vec::new();
         for def in meal
             .items
             .into_iter()
             .flatten()
+            .filter(|&item| kind.requires != Some(item))
             .filter_map(|item| content.items.def(item))
         {
             let group = def.food.and_then(|food| food.category);

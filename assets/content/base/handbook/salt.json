@@ -1,0 +1,9 @@
+{
+  "code": "salt",
+  "order": 95,
+  "icon": "salt",
+  "about": [
+    "cooking-pot-brine", "salt-pan", "salt-pan-brine", "salt-pan-salt", "salt", "pickles",
+    "salted-meat", "raw-meat", "crock"
+  ]
+}

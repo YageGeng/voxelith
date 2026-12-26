@@ -1,0 +1,6 @@
+{
+  "station": "quern",
+  "input": {"item": "corn", "count": 2},
+  "outputs": [{"item": "flour", "count": 2}],
+  "seconds": 3
+}

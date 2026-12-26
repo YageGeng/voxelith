@@ -1,0 +1,27 @@
+{
+  "code": "cooking-pot-brine",
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "pattern": "cooking-pot",
+    "boxes": [{"box": [4, 6, 4, 12, 7, 12], "texture": "block/pot_brine"}]
+  },
+  "textures": {"all": "block/clay_fired", "sides": "block/cooking_pot_fired", "up": "block/cooking_pot_top"},
+  "particles": [
+    {
+      "rate": 7,
+      "box": [5.5, 7.5, 5.5, 10.5, 8.5, 10.5],
+      "life": [1.3, 2.0],
+      "speed": [[-0.05, 0.26, -0.05], [0.05, 0.44, 0.05]],
+      "size": [0.16, 0.28, 0.4, 0.5],
+      "colors": ["#EEF2F400", "#EEF2F458", "#EEF2F42C", "#EEF2F400"],
+      "accel": [0, 0.08, 0],
+      "drag": 0.5,
+      "sway": 0.35,
+      "lit": true,
+      "texture": "particle/smoke",
+      "turn": 180
+    }
+  ]
+}

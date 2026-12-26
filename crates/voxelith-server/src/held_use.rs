@@ -1,4 +1,5 @@
-//! Server-timed holds bind each bite, ignition or throw to the original hand and target.
+//! Server-timed holds bind each bite, ignition, throw or batch of work to the original hand
+//! and target.
 use std::time::Duration;
 
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
@@ -7,10 +8,10 @@ use voxelith_core::{
     BlockPos, Content, Feat, GameMode, HeldSlot, Inventory, ItemDef, ToolKind,
     UseAction,
 };
-use voxelith_protocol::{Hold, HoldUse, PlayerPose};
+use voxelith_protocol::{Hold, HoldUse, PlayerPose, WorkStopped};
 
 use crate::{
-    DropSpawn, Edits, PlayerInventory, PlayerVitals,
+    ChunkMap, DropSpawn, Edits, PlayerInventory, PlayerVitals,
     deeds::Did,
     playlog::{News, Note},
     session::Session,
@@ -32,6 +33,7 @@ impl PlayerInventory {
         hold: Hold,
         state: &PlayerVitals,
         content: &Content,
+        chunks: &ChunkMap,
     ) -> Option<HeldUse> {
         let Hold { slot, target } = hold;
         // Selection travels separately and applies later this tick. All actions
@@ -57,7 +59,18 @@ impl PlayerInventory {
             {
                 UseAction::Ignite { pos, drill: *stack }
             },
-            _ => return None,
+            Some(pos) => {
+                let station = content.blocks.target(chunks.cell(pos)?);
+                let processing = &content.processing;
+                let process =
+                    processing.find(station, Some(stack), &content.items)?;
+                UseAction::Process {
+                    pos,
+                    item: stack.item,
+                    duration: process.duration,
+                }
+            },
+            None => return None,
         };
         Some(HeldUse {
             slot,
@@ -71,7 +84,7 @@ impl HeldUse {
     /// Resolve the last use or release before this tick's passive satiety drain.
     pub(crate) fn receive(
         mut commands: Commands<'_, '_>,
-        registry: Res<'_, Registry>,
+        (registry, chunks): (Res<'_, Registry>, Res<'_, ChunkMap>),
         sessions: Query<'_, '_, &Session>,
         players: Query<
             '_,
@@ -101,8 +114,9 @@ impl HeldUse {
                 continue;
             };
             // Retransmissions preserve time only for the same hand, stack and target.
-            let start = input
-                .and_then(|hold| player.prepare_hold(hold, state, &registry.0));
+            let start = input.and_then(|hold| {
+                player.prepare_hold(hold, state, &registry.0, &chunks)
+            });
             if let Some(start) = start {
                 if interrupted
                     || current.is_none_or(|old| {
@@ -146,6 +160,69 @@ impl HeldUse {
                 player.wear(action.slot, edits.content());
             }
             commands.entity(id).remove::<Self>();
+        }
+    }
+
+    /// Check the station and the hand every tick, and hand over one batch after the other
+    /// for as long as the material lasts.
+    pub(crate) fn process(
+        mut commands: Commands<'_, '_>,
+        time: Res<'_, Time<Fixed>>,
+        mut edits: Edits<'_, '_>,
+        mut players: Query<
+            '_,
+            '_,
+            (Entity, &PlayerPose, &mut Self, &mut PlayerInventory),
+        >,
+        sessions: Query<'_, '_, (Entity, &Session)>,
+        mut stops: MessageWriter<'_, ToClients<WorkStopped>>,
+    ) {
+        for (id, pose, mut action, mut player) in &mut players {
+            let UseAction::Process { pos, duration, .. } = action.action else {
+                continue;
+            };
+            let slot = action.slot;
+            // A station that has changed may take longer, so it needs a new press.
+            let ready = |edits: &Edits<'_, '_>, player: &PlayerInventory| {
+                let process = edits.batch(id, pos, slot, player)?;
+                (process.duration == duration)
+                    .then_some(())
+                    .ok_or("the station has changed")
+            };
+            let mut crowded = false;
+            if let Err(reason) = ready(&edits, &player) {
+                edits.refuse(id, "process", Some(pos), reason);
+                crowded = reason == Edits::CROWDED;
+            } else if action.still_held(&player.inventory) {
+                action.elapsed += time.delta();
+                if action.elapsed < duration {
+                    continue;
+                }
+                edits.process(id, pose, pos, slot, &mut player);
+                // The hand goes on by itself for as long as the material lasts.
+                if action.still_held(&player.inventory)
+                    && ready(&edits, &player).is_ok()
+                {
+                    action.elapsed = Duration::ZERO;
+                    continue;
+                }
+            }
+            commands.entity(id).remove::<Self>();
+            // The client cannot always tell, such as when new material arrives just after
+            // the last batch, and would go on until the button is up.
+            let own = sessions.iter().find(|(_, it)| it.player == id);
+            if let Some((client, _)) = own {
+                stops.write(ToClients {
+                    targets: SendTargets::Single(client.into()),
+                    message: WorkStopped {
+                        hold: Hold {
+                            slot,
+                            target: Some(pos),
+                        },
+                        crowded,
+                    },
+                });
+            }
         }
     }
 
@@ -294,6 +371,7 @@ mod tests {
         inventory.hotbar[0] = ItemStack::fresh(stick, 1, &content);
         let mut app = App::new();
         app.insert_resource(Registry(Arc::new(content)))
+            .insert_resource(ChunkMap(Default::default()))
             .add_message::<FromClient<HoldUse>>()
             .add_systems(Update, HeldUse::receive);
         let player = app

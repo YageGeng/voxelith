@@ -1,0 +1,10 @@
+{
+  "code": "beet",
+  "days": 12,
+  "temperature": [2, 28],
+  "stages": ["crop-beet-1", "crop-beet-2", "crop-beet-3", "crop-beet-4", "crop-beet-5", "crop-beet-6"],
+  "dead": "crop-dead",
+  "seed": "beet-seeds",
+  "needs": {"potassium": 12},
+  "wild": {"ripe": "wild-beet", "young": "wild-beet-young", "days": [9, 6]}
+}

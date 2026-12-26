@@ -5,7 +5,8 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    DamageCause, Exposure, FallTracker, GameMode, ShapeBox, Vitals, VitalsInput,
+    DamageCause, Exposure, FallTracker, GameMode, Hearth, ShapeBox, Vitals,
+    VitalsInput,
 };
 use voxelith_protocol::{
     BodyWarmth, Correction, Hurt, PlayerPose, ReplicatedVitals, Respawn,
@@ -215,8 +216,15 @@ impl PlayerVitals {
                 if PlayerPose::bounds_at(pose.position).intersects(
                     |pos, out| {
                         let cell = world.cell(pos);
-                        let lit =
-                            cell.and_then(|cell| blocks.is_lit(cell.block));
+                        let lit = cell
+                            .filter(|cell| {
+                                // The walls of an oven keep its fire inside.
+                                !matches!(
+                                    blocks.hearth(cell.block),
+                                    Some((Hearth::Oven, _))
+                                )
+                            })
+                            .and_then(|cell| blocks.is_lit(cell.block));
                         if lit == Some(true) {
                             out.push(ShapeBox::FULL.to_aabb(pos));
                         }

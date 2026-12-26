@@ -111,11 +111,7 @@ fn a_raw_piece_becomes_pottery() {
         assert!(h.layer(pos).dirty);
         let (hours, logs) = h.kiln(pos);
         assert!(hours > 7.99 && logs.is_none(), "{hours}");
-        let shown = FirePit {
-            pos,
-            fuel_minutes: 480,
-            top: None,
-        };
+        let shown = FirePit::builder().pos(pos).fuel_minutes(480).build();
         assert_eq!(h.clocks(), [shown]);
         // A twentieth of an hour burns for six seconds.
         h.hurry(pos, 0.05);

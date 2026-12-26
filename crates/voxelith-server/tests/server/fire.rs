@@ -3,8 +3,8 @@ use std::time::Duration;
 use bevy::{math::DVec3, prelude::*};
 use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
 use voxelith_core::{
-    BlockId, BlockPos, Chunk, DamageCause, FireState, PitTop, SEA_LEVEL,
-    WORLD_HEIGHT,
+    BlockId, BlockPos, Chunk, DamageCause, FireState, Hearth, PitTop,
+    SEA_LEVEL, WORLD_HEIGHT,
 };
 use voxelith_protocol::{
     BlockChanged, ColumnClimate, FirePit, Hurt, MiningTarget, PlayerPose,
@@ -91,6 +91,7 @@ fn lit_pit_burns_fuel_then_goes_out() {
     let (mut h, pos) = Harness::pit_scene(true, 1., false);
     // Measure from now on, because loading the view takes any number of ticks.
     let fuel = FireState::Pit {
+        ash: 0.,
         fuel_hours: 0.05,
         top: None,
     };
@@ -132,7 +133,7 @@ fn rack_cooks_only_while_lit() {
             unreachable!("a rack in {replica:?}")
         };
         assert_eq!(shown.stack, rack.stack);
-        let percent = shown.percent(&h.content.items);
+        let percent = shown.percent(Hearth::Pit, &h.content.items);
         assert_eq!(percent, if lit { 100 } else { 0 });
     }
 }
@@ -365,12 +366,19 @@ fn fires_survive_save() {
     // Fractional fire timers must survive a save in the current world format.
     assert_eq!(h.save.metadata()["format_version"], Chunk::SAVE_FORMAT);
     Harness::assert_hours(disk.saved_time, at_save);
-    assert_eq!(
-        disk.fires[&pos.local()],
-        FireState::Pit {
-            fuel_hours: fuel,
-            top: rack.map(PitTop::Rack),
-        }
+    let FireState::Pit {
+        fuel_hours,
+        top,
+        ash,
+    } = disk.fires[&pos.local()]
+    else {
+        unreachable!("a pit")
+    };
+    assert_eq!((fuel_hours, top), (fuel, rack.map(PitTop::Rack)));
+    let burnt = 3. - fuel;
+    assert!(
+        (ash as f32 * FireState::ASH_HOURS - burnt).abs() < 1e-3,
+        "{ash}"
     );
     let h = h.reopen_at(at_save);
     let elapsed =

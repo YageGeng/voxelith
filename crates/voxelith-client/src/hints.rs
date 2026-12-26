@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use bevy::{ecs::system::SystemParam, prelude::*, text::LineHeight};
 use voxelith_climate::{SunPosition, WeatherSample};
 use voxelith_core::{
-    Blank, BlockId, BlockPos, Content, GameMode, ItemId, ItemStack, Work,
+    Blank, BlockId, BlockPos, Content, GameMode, Hearth, ItemId, ItemStack,
+    Work,
 };
 use voxelith_protocol::{Craft, CraftAction, FirePit, PlaceBlock};
 
@@ -275,8 +276,12 @@ impl Scene<'_, '_> {
             })
             .filter_map(|pit| {
                 let block = self.block(pit.pos)?;
-                // Kilns replicate their fuel the same way, but warm nobody.
-                let lit = self.fire.content.pit_lit(block)?;
+                // Kilns replicate their fuel the same way, but warm nobody. An oven warms
+                // like a pit, but needs no roof, so it teaches nothing about one.
+                let hearth = self.fire.content.hearth(block)?;
+                let (Hearth::Pit, lit) = hearth else {
+                    return None;
+                };
                 Some(NearFire {
                     pos: pit.pos,
                     lit,
@@ -580,11 +585,9 @@ mod tests {
             let world = self.0.0.world_mut();
             let mut pits = world.query::<(Entity, &FirePit)>();
             if pits.iter(world).next().is_none() {
-                world.spawn(FirePit {
-                    pos: Self::PIT,
-                    fuel_minutes: 60,
-                    top: None,
-                });
+                world.spawn(
+                    FirePit::builder().pos(Self::PIT).fuel_minutes(60).build(),
+                );
             }
         }
 

@@ -1152,8 +1152,7 @@ mod tests {
                 .resource::<ClientContent>()
                 .0
                 .items
-                .iter()
-                .filter_map(|(id, def)| def.block.is_some().then_some(id))
+                .catalog()
                 .collect();
             session.tap(KeyCode::KeyE);
             session.resize(1280, 720);
@@ -1180,14 +1179,9 @@ mod tests {
             assert_eq!(node.display, Display::Grid);
             let slots = children.unwrap();
             assert_eq!(count, slots.len());
-            let mut blocks = world
-                .resource::<ClientContent>()
-                .0
-                .items
-                .iter()
-                .filter_map(|(id, def)| def.block.is_some().then_some(id));
+            let mut items = world.resource::<ClientContent>().0.items.catalog();
             for &slot in slots {
-                let id = blocks.next().unwrap();
+                let id = items.next().unwrap();
                 assert!(world.get::<Slot>(slot) == Some(&Slot::Creative(id)));
                 let shown = world.get::<Displayed>(slot).unwrap();
                 assert_eq!(shown.0.unwrap().item, id);
@@ -1199,7 +1193,7 @@ mod tests {
                         .any(|child| world.get::<ImageNode>(child).is_some())
                 );
             }
-            assert_eq!(blocks.next(), None);
+            assert_eq!(items.next(), None);
         }
 
         /// Keep the headless camera's render target in sync with the logical test window.

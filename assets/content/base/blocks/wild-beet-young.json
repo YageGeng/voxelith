@@ -1,0 +1,12 @@
+{
+  "code": "wild-beet-young",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "replaceable": true,
+  "support": "below",
+  "light_opacity": 0,
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 7, 15]},
+  "models": ["wild-beet-young-1", "wild-beet-young-2", "wild-beet-young-3"]
+}

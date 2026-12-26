@@ -1,0 +1,391 @@
+//! Grind, ferment, evaporate, bake and fertilize over the real transport.
+use std::time::Duration;
+
+use bevy::prelude::*;
+use voxelith_climate::CalendarConfig;
+use voxelith_core::{
+    BlockPos, ChestSlots, Feat, FireState, GameMode, HeldSlot,
+    HeldSlot::Hotbar, PitTop, Rack,
+};
+use voxelith_protocol::{
+    FarmBatch, FarmView, Hold, HoldUse, InventorySnapshot, WorkStopped,
+};
+use voxelith_server::ChunkMap;
+
+use super::harness::{Harness, TestWorld};
+
+impl Harness {
+    /// Stand at a block to work at, with a stack in the first slot.
+    fn workshop(station: &str, code: &str, count: u16) -> (Self, BlockPos) {
+        let mut h = Self::shaft();
+        h.player(0).mode = GameMode::Survival;
+        let pos = h.plot();
+        h.set(BlockPos(pos.0 - IVec3::Y), h.id("base:granite").into());
+        h.set(pos, h.id(&format!("base:{station}")).into());
+        h.in_hand(0, &format!("base:{code}"), count);
+        (h, pos)
+    }
+
+    /// Tell for each time that the server ended work here whether somebody was in the way.
+    fn stops(&self, pos: BlockPos) -> Vec<bool> {
+        let hold = Hold {
+            slot: Hotbar(0),
+            target: Some(pos),
+        };
+        let news = self.received::<WorkStopped>(0).iter();
+        news.inspect(|it| assert_eq!(it.hold, hold))
+            .map(|it| it.crowded)
+            .collect()
+    }
+
+    /// Hold the button at a block for some batches of this many seconds.
+    fn toil(&mut self, pos: BlockPos, slot: HeldSlot, seconds: f32) {
+        let hold = Hold {
+            slot,
+            target: Some(pos),
+        };
+        self.send(0, HoldUse(Some(hold)));
+        self.pump(2 + Self::ticks(Duration::from_secs_f32(seconds)));
+    }
+}
+
+/// One press grinds for as long as the hand holds a whole batch, and not a moment faster.
+#[test]
+fn a_quern_grinds_batch_by_batch() {
+    let (mut h, pos) = Harness::workshop("quern", "grain", 5);
+    h.toil(pos, Hotbar(0), 2.8);
+    assert_eq!((h.owned(0, "base:grain"), h.owned(0, "base:flour")), (5, 0));
+    h.pump(Harness::ticks(Duration::from_secs_f32(0.3)));
+    assert_eq!((h.owned(0, "base:grain"), h.owned(0, "base:flour")), (3, 2));
+    h.pump(Harness::ticks(Duration::from_secs(10)));
+    assert_eq!((h.owned(0, "base:grain"), h.owned(0, "base:flour")), (1, 4));
+    let seen = h.received::<InventorySnapshot>(0).last().expect("news");
+    let left = seen.inventory.hotbar[0].expect("the last grain");
+    assert_eq!(left.count, 1);
+    // The client hears of the end, even if more grain came in just now.
+    assert_eq!(h.stops(pos), [false]);
+    // Letting go loses the batch that is not done yet, but no grain.
+    h.in_hand(0, "base:grain", 4);
+    h.toil(pos, Hotbar(0), 2.);
+    h.send(0, HoldUse(None));
+    h.pump(Harness::ticks(Duration::from_secs(2)));
+    assert_eq!((h.owned(0, "base:grain"), h.owned(0, "base:flour")), (4, 4));
+    assert!(h.drops().is_empty());
+}
+
+/// The server grinds nothing that a client only claims.
+#[test]
+fn a_quern_checks_the_hand_and_the_place() {
+    let (mut h, pos) = Harness::workshop("quern", "grain", 4);
+    let spawn = h.spawn;
+    let beside = BlockPos(pos.0 - IVec3::Y);
+    let nothing = |h: &mut Harness, case: &str| {
+        h.send(0, HoldUse(None));
+        h.pump(2);
+        assert_eq!(h.owned(0, "base:flour"), 0, "{case}");
+    };
+    h.toil(beside, Hotbar(0), 4.);
+    nothing(&mut h, "no quern");
+    h.toil(pos, Hotbar(1), 4.);
+    nothing(&mut h, "another slot");
+    h.move_player(spawn.with_x(spawn.x + 11.));
+    h.toil(pos, Hotbar(0), 4.);
+    nothing(&mut h, "out of reach");
+    h.move_player(spawn);
+    for (code, count) in [("grain", 1), ("rot", 8), ("flour", 0)] {
+        if count > 0 {
+            h.in_hand(0, &format!("base:{code}"), count);
+        } else {
+            h.player(0).inventory.hotbar[0] = None;
+        }
+        h.toil(pos, Hotbar(0), 4.);
+        nothing(&mut h, code);
+    }
+    // The quern can go away under the hands.
+    h.in_hand(0, "base:grain", 4);
+    h.toil(pos, Hotbar(0), 2.);
+    h.set(pos, h.id("base:granite").into());
+    h.pump(Harness::ticks(Duration::from_secs(3)));
+    nothing(&mut h, "no quern any more");
+    assert_eq!(h.owned(0, "base:grain"), 4);
+}
+
+/// What finds no room in full bags falls to the feet.
+#[test]
+fn full_bags_lose_no_product() {
+    let (mut h, pos) = Harness::workshop("oil-press", "soybean", 9);
+    let stone = h.stack("base:granite", 64);
+    let mut player = h.player(0);
+    let inventory = &mut player.inventory;
+    inventory.hotbar[1..].fill(Some(stone));
+    inventory.backpack.fill(Some(stone));
+    h.toil(pos, Hotbar(0), 4.);
+    assert_eq!(h.owned(0, "base:soybean"), 5);
+    assert_eq!(h.spilled(), [("base:oil", 1), ("base:oil-cake", 1)]);
+}
+
+/// Rot turns into compost while nobody works on it, and a broken bin gives the rot back.
+#[test]
+fn a_bin_makes_compost_in_days() {
+    let (mut h, pos) = Harness::workshop("compost-bin", "rot", 20);
+    h.toil(pos, Hotbar(0), 1.);
+    assert_eq!(h.code(pos), "compost-bin-full");
+    assert_eq!(h.owned(0, "base:rot"), 12);
+    // A full bin takes no more, and gives nothing yet.
+    h.toil(pos, Hotbar(0), 2.);
+    h.player(0).inventory.hotbar[0] = None;
+    h.interact(0, pos, Hotbar(0));
+    h.pump(2);
+    assert_eq!((h.owned(0, "base:rot"), h.owned(0, "base:compost")), (0, 0));
+    assert_eq!(h.code(pos), "compost-bin-full");
+    h.player(0).mode = GameMode::Creative;
+    let hour = *h.layer(pos).tended.get(&pos.local()).expect("its hour");
+    h.jump_to(f64::from(hour + 5 * 24 - 1));
+    h.pump(40);
+    assert_eq!(h.code(pos), "compost-bin-full");
+    let ready = h.id("base:compost-bin-ready");
+    h.jump_to(f64::from(hour + 6 * 24 + 1));
+    h.pump_until(|h| h.block(pos) == ready, 200);
+    h.player(0).mode = GameMode::Survival;
+    for _ in 0..2 {
+        h.interact(0, pos, Hotbar(0));
+        h.pump(2);
+        assert_eq!(h.owned(0, "base:compost"), 4);
+        assert_eq!(h.code(pos), "compost-bin");
+    }
+    h.in_hand(0, "base:rot", 8);
+    h.toil(pos, Hotbar(0), 1.);
+    h.break_down(pos);
+    let spilled = h.spilled();
+    assert!(spilled.contains(&("base:rot", 8)), "{spilled:?}");
+    assert!(spilled.contains(&("base:compost-bin", 1)), "{spilled:?}");
+}
+
+/// The lid of a full bin does not close on somebody who stands in it.
+#[test]
+fn a_bin_closes_on_nobody() {
+    let (mut h, pos) = Harness::workshop("compost-bin", "rot", 8);
+    let inside = pos.0.as_dvec3() + bevy::math::DVec3::new(0.5, 1. / 16., 0.5);
+    h.move_player(inside);
+    h.toil(pos, Hotbar(0), 1.);
+    assert_eq!(h.code(pos), "compost-bin");
+    assert_eq!(h.owned(0, "base:rot"), 8);
+    // The client hears why, once for each press.
+    assert_eq!(h.stops(pos), [true]);
+}
+
+/// The sun turns a pot of sea water into salt, and the pot comes back at once.
+#[test]
+fn a_pan_dries_salt_while_the_world_is_closed() {
+    let (mut h, pos) = Harness::workshop("salt-pan", "cooking-pot-brine", 1);
+    h.toil(pos, Hotbar(0), 1.);
+    assert_eq!(h.code(pos), "salt-pan-brine");
+    assert_eq!(
+        (h.owned(0, "base:cooking-pot"), h.owned(0, "base:salt")),
+        (1, 0)
+    );
+    let hour = *h.layer(pos).tended.get(&pos.local()).expect("its hour");
+    h.clients.clear();
+    h.pump_until(|h| h.save.player_path("Player0").is_file(), 300);
+    let mut h = h.reopen_at(f64::from(hour + 4 * 24 + 1));
+    assert_eq!(h.code(pos), "salt-pan-salt");
+    h.player(0).inventory.hotbar[0] = None;
+    h.interact(0, pos, Hotbar(0));
+    h.pump(2);
+    assert_eq!((h.owned(0, "base:salt"), h.code(pos)), (2, "salt-pan"));
+}
+
+/// Twelve loaves bake on little fuel, whether somebody waits for them or not. What the fire
+/// leaves is good for the field.
+#[test]
+fn an_oven_works_for_a_player() {
+    let start = CalendarConfig::default().new_world().total_hours;
+    let mut results = Vec::new();
+    for hours in [0., 0.5, 2.] {
+        let mut save = TestWorld::new();
+        let rules = save.0.creation.as_mut().expect("new world");
+        // An hour takes 25 seconds.
+        rules.calendar.minutes_per_day = 10.;
+        let h = Harness::open(save, 1);
+        let pos = h.plot();
+        let fire = FireState::Oven {
+            fuel_hours: 0.55,
+            top: Some(PitTop::Rack(Rack {
+                stack: h.stack("base:dough", 12),
+                cooked_hours: 0.,
+            })),
+            ash: 2.,
+            heat: 0.,
+        };
+        h.seed_cell(BlockPos(pos.0 - IVec3::Y), "base:planks", None, start);
+        h.seed_cell(pos, "base:oven-lit", Some(fire), start);
+        h.seed_cell(BlockPos(pos.0 + IVec3::Y * 3), "base:planks", None, start);
+        let mut h = h.reopen_at(start + hours);
+        h.player(0).mode = GameMode::Survival;
+        // The fuel of half an hour burns for a whole one.
+        let ticks = Harness::ticks(Duration::from_secs(30));
+        h.pump_until(|h| h.code(pos) == "oven", ticks);
+        for slot in 1..=2 {
+            h.interact(0, pos, Hotbar(0));
+            h.pump(2);
+            // The next one needs an empty hand.
+            h.player(0).inventory.hotbar.swap(0, slot);
+        }
+        results.push((h.owned(0, "base:bread"), h.owned(0, "base:ash")));
+    }
+    assert_eq!(results, [(12, 2); 3]);
+
+    // By hand: raw dough goes in, twelve at most, and nothing burns without fuel.
+    let (mut h, pos) = Harness::workshop("oven", "dough", 16);
+    h.interact(0, pos, Hotbar(0));
+    h.pump(2);
+    assert_eq!(h.owned(0, "base:dough"), 4);
+    h.in_hand(0, "base:torch", 1);
+    h.interact(0, pos, Hotbar(0));
+    h.pump(2);
+    assert_eq!(h.code(pos), "oven", "no fuel");
+    h.in_hand(0, "base:planks", 2);
+    h.interact(0, pos, Hotbar(0));
+    h.pump(2);
+    h.in_hand(0, "base:torch", 1);
+    h.interact(0, pos, Hotbar(0));
+    h.pump(2);
+    assert_eq!(h.code(pos), "oven-lit");
+    let fire = h.layer(pos).fires.get(&pos.local()).expect("a fire");
+    assert!(fire.heat_percent() < Some(5));
+}
+
+/// Fertilizer goes into the soil once, shows on the client, and is not wasted.
+#[test]
+fn a_field_takes_fertilizer() {
+    let mut h = Harness::shaft();
+    h.player(0).mode = GameMode::Survival;
+    let soil = h.plot();
+    h.set(soil, h.id("base:farmland-low").into());
+    let farm = |h: &Harness| h.layer(soil).farms[&soil.local()];
+    h.layer_mut(soil)
+        .farms
+        .get_mut(&soil.local())
+        .unwrap()
+        .nutrients = [10.; 3];
+    h.in_hand(0, "base:compost", 5);
+    for left in [4, 3, 3] {
+        h.interact(0, soil, Hotbar(0));
+        h.pump(2);
+        assert_eq!(h.owned(0, "base:compost"), left);
+    }
+    assert_eq!(farm(&h).feed, [40., 40., 0.]);
+    let sent = h.received::<FarmBatch>(0).last().expect("the field");
+    let (_, view) = sent.farms.last().unwrap();
+    assert_eq!(view.feed, [40, 40, 0]);
+    assert_eq!(*view, FarmView::from(&farm(&h)));
+    h.in_hand(0, "base:ash", 6);
+    for left in [5, 4, 3, 2, 2] {
+        h.interact(0, soil, Hotbar(0));
+        h.pump(2);
+        assert_eq!(h.owned(0, "base:ash"), left);
+    }
+    assert!((farm(&h).ash - 20.).abs() < 1e-3);
+    let hour = h.hour();
+    h.player(0).mode = GameMode::Creative;
+    h.jump_to(f64::from(hour + 48));
+    h.pump_until(|h| farm(h).settled >= hour + 48, 200);
+    let after = farm(&h);
+    assert!(after.nutrients[0] > 19., "{after:?}");
+    assert!(after.nutrients[2] < after.nutrients[0], "{after:?}");
+    // Grass is no field.
+    let grass = BlockPos(soil.0 + IVec3::X);
+    h.stamp(grass, h.id("base:soil-low"));
+    h.player(0).mode = GameMode::Survival;
+    h.in_hand(0, "base:compost", 1);
+    h.interact(0, grass, Hotbar(0));
+    h.pump(2);
+    assert_eq!(h.owned(0, "base:compost"), 1);
+    assert!(h.deeds().feats.contains(&Feat::Feed));
+}
+
+/// A crop that spares what the last one took is a rotation. The same one again is not.
+#[test]
+fn a_rotation_spares_what_is_missing() {
+    let shared = [
+        ("medium", [65., 65., 65.], 0., "soybean"),
+        // Ash makes room for more potassium, but nobody has used up any.
+        ("medium", [65., 65., 65.], 10., "grain-seeds"),
+        ("medium", [40., 65., 65.], 0., "grain-seeds"),
+        // This one spares the potassium, but starves for want of nitrogen.
+        ("medium", [15., 65., 5.], 0., "grain-seeds"),
+        // Flax takes as much of two nutrients, and a rotation has to spare both.
+        ("medium", [53., 53., 65.], 0., "grain-seeds"),
+        ("medium", [53., 53., 65.], 0., "sunflower-seeds"),
+        ("medium", [53., 52.999_9, 65.], 0., "grain-seeds"),
+        ("poor", [25., 25., 24.], 0., "soybean"),
+        // Fallow land after carrots, one hour too late.
+        ("medium", [65., 65., 57.075], 0., "soybean"),
+    ];
+    for good in [
+        ("medium", [40., 65., 65.], 0., "soybean"),
+        // So little is missing after a harvest of beets from thin soil.
+        ("poor", [25., 25., 20.2], 0., "soybean"),
+        // The hours of fallow land add up to a little more than 57.
+        ("medium", [65., 65., 57.000_13], 0., "soybean"),
+    ] {
+        let mut h = Harness::shaft();
+        h.player(0).mode = GameMode::Survival;
+        let soil = h.plot();
+        let above = BlockPos(soil.0 + IVec3::Y);
+        // Nobody forgets a deed, so the good one comes last.
+        for case in shared.into_iter().chain([good]) {
+            let (fertility, nutrients, ash, seed) = case;
+            h.set(above, voxelith_core::BlockId::AIR.into());
+            h.set(soil, h.id(&format!("base:farmland-{fertility}")).into());
+            let farms = &mut h.layer_mut(soil).farms;
+            let farm = farms.get_mut(&soil.local()).unwrap();
+            (farm.nutrients, farm.ash) = (nutrients, ash);
+            h.in_hand(0, &format!("base:{seed}"), 1);
+            h.place(0, above, Hotbar(0));
+            h.pump(3);
+            assert!(h.content.blocks.crop(h.block(above)).is_some(), "{seed}");
+            let done = h.deeds().feats.contains(&Feat::Rotate);
+            assert_eq!(done, case == good, "{case:?}");
+        }
+    }
+}
+
+/// Nothing fresh lasts from late summer to spring. Salted meat and pickles hardly age.
+#[test]
+fn salted_meat_outlasts_the_winter() {
+    let mut h = Harness::yard(1);
+    h.player(0).mode = GameMode::Creative;
+    let pos = BlockPos(h.spawn.floor().as_ivec3() + IVec3::new(0, 0, -5));
+    // A new world begins in August, and 1805 hours later it is April.
+    let start = h.hours();
+    let chest = h.id("base:chest");
+    assert!(ChunkMap::set_block(h.server.world_mut(), pos, chest));
+    let codes = [
+        "salted-meat",
+        "pickles",
+        "raw-meat",
+        "carrot",
+        "grain-ears",
+        "grain",
+        "flour",
+    ];
+    let mut slots = ChestSlots::default();
+    for (slot, code) in slots.0.iter_mut().zip(codes) {
+        *slot = Some(h.stack(&format!("base:{code}"), 4));
+    }
+    h.layer_mut(pos).chests.insert(pos.local(), slots);
+    h.layer_mut(pos).dirty = true;
+    h.pump(2);
+    h.clients.clear();
+    h.pump_until(|h| h.save.player_path("Player0").is_file(), 300);
+    let h = h.reopen_at(start + 1805.);
+    let slots = &h.layer(pos).chests[&pos.local()];
+    let left = slots.0.iter().flatten().map(|stack| {
+        let def = h.content.items.def(stack.item).expect("known item");
+        def.code.trim_start_matches("base:")
+    });
+    let left: Vec<_> = left.collect();
+    let rot = ["rot"; 5];
+    assert_eq!(left, [&["salted-meat", "pickles"][..], &rot].concat());
+}

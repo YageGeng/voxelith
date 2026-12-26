@@ -5,7 +5,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
     Blank, BlockDef, BlockId, BlockPos, CellState, ChunkPos, Content, Face,
-    Facing, Farm, ItemId, ItemStack, LocalIndex, SignText, ToolKind,
+    Facing, Farm, ItemStack, LocalIndex, SignText, ToolKind,
 };
 use voxelith_protocol::{
     BlankChanged, BlockChanged, PlantTended, SignChanged, TerrainEvent,
@@ -295,14 +295,15 @@ impl TerrainWriter<'_, '_> {
         );
     }
 
-    /// Keep the hour of a harvest or a planting. Clients tell only the time left for a cutting.
+    /// Keep the hour of a harvest or a planting. Clients hear of it only for what
+    /// shows its time left.
     pub(crate) fn tend(&mut self, pos: BlockPos, hour: u32) {
         let chunk =
             self.chunks.0.get_mut(&pos.chunk()).expect("resident plant");
         chunk.tended.insert(pos.local(), hour);
         chunk.dirty = true;
         let block = chunk.cell(pos.local()).occupant();
-        if !self.registry.0.blocks.is_cutting(block) {
+        if !self.registry.0.blocks.is_timed(block) {
             return;
         }
         Interest::broadcast(
@@ -492,7 +493,7 @@ impl TerrainWriter<'_, '_> {
             });
             let terms = LootTerms {
                 tool,
-                crop: self.chunks.yields(pos, block, &content.blocks),
+                share: self.chunks.yields(pos, block, &content.blocks),
                 scatter,
             };
             for _ in 0..rolls {
@@ -566,8 +567,8 @@ pub(crate) struct BlockDrops<'w, 's> {
 #[derive(Clone, Copy, Default)]
 struct LootTerms {
     tool: Option<ToolKind>,
-    /// The seed of a crop, and the share of everything else that its soil yields.
-    crop: Option<(ItemId, f32)>,
+    /// The share of its harvest that a crop gives on its soil, besides the seed.
+    share: Option<f32>,
     /// Somebody mined the block, so the rewards jump out of it.
     scatter: bool,
 }
@@ -592,9 +593,7 @@ impl BlockDrops<'_, '_> {
             let Some(mut stack) = entry.roll(&mut self.rng, content) else {
                 continue;
             };
-            if let Some((seed, share)) = terms.crop
-                && entry.item != seed
-            {
+            if let Some(share) = terms.share.filter(|_| !entry.seed) {
                 // Round by chance, so small harvests are fair on the average.
                 let amount = f32::from(stack.count) * share;
                 stack.count = (amount + self.rng.f32()).floor() as u16;

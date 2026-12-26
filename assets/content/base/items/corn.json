@@ -1,0 +1,24 @@
+{
+  "code": "corn",
+  "texture": "item/corn",
+  "model": {
+    "boxes": [
+      {"box": [6, 0, 6, 10, 4, 10], "texture": "item3d/corn_husk"},
+      {"box": [5, 2, 6, 6, 6, 10], "texture": "item3d/corn_husk"},
+      {"box": [10, 2, 6, 11, 5, 10], "texture": "item3d/corn_husk"},
+      [6, 4, 6, 10, 11, 10],
+      [7, 11, 7, 9, 12, 9]
+    ]
+  },
+  "textures": {"all": "item3d/corn_cob"},
+  "tags": ["grain-store"],
+  "cooks_into": "roasted-corn",
+  "food": {
+    "satiety": 0,
+    "stew": 130,
+    "cook_only": true,
+    "category": "grain",
+    "fresh_hours": 480,
+    "rot_hours": 120
+  }
+}

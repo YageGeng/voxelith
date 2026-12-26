@@ -4,6 +4,9 @@
   "icon": "carrot-seeds",
   "about": [
     "wild-carrot", "wild-carrot-young", "wild-grain", "wild-grain-young", "wild-flax",
-    "wild-flax-young", "carrot-seeds", "grain-seeds", "flax-seeds"
+    "wild-flax-young", "carrot-seeds", "grain-seeds", "flax-seeds",
+    "wild-soybean", "wild-soybean-young", "wild-pumpkin", "wild-pumpkin-young",
+    "wild-sunflower", "wild-sunflower-young", "wild-beet", "wild-beet-young", "wild-potato",
+    "wild-potato-young", "wild-corn", "wild-corn-young"
   ]
 }

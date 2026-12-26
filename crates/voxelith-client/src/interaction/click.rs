@@ -4,9 +4,9 @@ use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockDef, BlockId, BlockPos, Content, Face, Furniture, HeldSlot,
     InventoryAction, ItemDef, ItemId, KilnAction, Lighter, PitAction, PitTop,
-    RayHit, UseAction,
+    Pot, RayHit, UseAction,
 };
-use voxelith_protocol::{Interact, PlaceBlock, PlayerPose};
+use voxelith_protocol::{FirePit, Interact, PlaceBlock, PlayerPose};
 
 use super::{Aim, Interaction, Pointer, UseProgress, held_use::UsePress};
 use crate::{
@@ -30,8 +30,8 @@ enum RightClick {
     Open(BlockPos),
     /// End the click without any effect, also for the other hand.
     Ignore,
-    /// The same, but tell the player that the pot takes no salt water.
-    Salty,
+    /// The same, but tell the player that the hand holds too little for a batch.
+    TooLittle,
 }
 
 /// A button that has sown a seed and goes on doing so until it comes up.
@@ -53,7 +53,7 @@ impl Interaction<'_, '_> {
     fn decide(
         &self,
         hit: Option<RayHit>,
-        water: Option<(BlockPos, BlockId)>,
+        water: Option<BlockPos>,
         using: Action,
     ) -> Option<RightClick> {
         let main = self.player.inventory.main_hand();
@@ -97,16 +97,26 @@ impl Interaction<'_, '_> {
             // Fuel, fire and bowls go to the pit first. Anything else opens the pot.
             Aim::Pit {
                 pos,
-                replica: Some(pit),
+                replica:
+                    Some(FirePit {
+                        top: Some(PitTop::Pot(pot)),
+                        ..
+                    }),
                 ..
-            } if using != Action::UseItem
-                && matches!(pit.top, Some(PitTop::Pot(_))) =>
-            {
+            } if using != Action::UseItem => {
+                let empty = |slot| self.player.inventory.held(slot).is_none();
+                // There is nothing to arrange in what boils down or has done so.
+                let closed = matches!(pot, Pot::Brine { .. } | Pot::Dry(_));
+                let takes = matches!(pot, Pot::Dry(_)) && empty(main);
                 let hands = [main, HeldSlot::Offhand].into_iter();
                 return hands
-                    .filter(|&slot| self.player.inventory.held(slot).is_some())
+                    .filter(|&slot| !empty(slot) || takes && slot == main)
                     .find_map(|slot| self.use_pit(slot))
-                    .or(Some(RightClick::OpenChest(pos)));
+                    .or(Some(if closed {
+                        RightClick::Ignore
+                    } else {
+                        RightClick::OpenChest(pos)
+                    }));
             },
             // A blank keeps the click to itself even when its shape is settled.
             Aim::Blank { pos, live } if using != Action::UseItem => {
@@ -141,13 +151,13 @@ impl Interaction<'_, '_> {
         })
     }
 
-    /// Apply pit, kiln, water, pot, soil, placement, eating and throwing priority identically to
+    /// Apply pit, kiln, station, fertilizer, water, pot, soil, placement, eating and throwing priority identically to
     /// either equipped stack.
     fn use_hand(
         &self,
         slot: HeldSlot,
         hit: Option<RayHit>,
-        water: Option<(BlockPos, BlockId)>,
+        water: Option<BlockPos>,
     ) -> Option<RightClick> {
         let stack = self.player.inventory.held(slot);
         // Only an empty main hand may take food from a rack.
@@ -176,18 +186,35 @@ impl Interaction<'_, '_> {
                 KilnAction::TooFew => RightClick::Ignore,
             });
         }
+        if let Some((pos, process)) = self.target.process(stack) {
+            return Some(match stack {
+                None => interact(pos),
+                Some(stack) if self.target.can_process(pos, stack) => {
+                    let (item, duration) = (stack.item, process.duration);
+                    let action = UseAction::Process {
+                        pos,
+                        item,
+                        duration,
+                    };
+                    RightClick::Hold(slot, action)
+                },
+                Some(_) => RightClick::TooLittle,
+            });
+        }
         let stack = stack?;
         let Content { items, blocks, .. } = &self.target.content.0;
         let def = items.def(stack.item)?;
+        if def.fertilizer.is_some()
+            && let Aim::Field { pos, .. } = *self.target.aim
+        {
+            return Some(interact(pos));
+        }
         if let Some(pot) = self.target.pot() {
+            // The server tells fresh water from the sea.
             if stack.item == pot.empty
-                && let Some((pos, block)) = water
+                && let Some(pos) = water
             {
-                return Some(if block == pot.water {
-                    interact(pos)
-                } else {
-                    RightClick::Salty
-                });
+                return Some(interact(pos));
             }
             if stack.item == pot.filled
                 && let Aim::Field {
@@ -259,8 +286,7 @@ impl Interaction<'_, '_> {
             .filter_map(|slot| inventory.held(slot))
             .any(|stack| Some(stack.item) == pot)
             .then(|| Pointer::water(pose, terrain))
-            .flatten()
-            .and_then(|pos| Some((pos, terrain.cell(pos)?.block)));
+            .flatten();
         let Some(action) = self.decide(hit, water, using) else {
             return;
         };
@@ -280,7 +306,7 @@ impl Interaction<'_, '_> {
                 self.choices.write(OpenScreen(pos));
             },
             RightClick::Ignore => {},
-            RightClick::Salty => self.bed.remark("pot.salt_water"),
+            RightClick::TooLittle => self.bed.remark("station.too_little"),
             RightClick::Hold(slot, action) => {
                 // A tap released within this frame cannot become a click with the other hand.
                 if let Some(key) = held {
@@ -437,6 +463,7 @@ mod tests {
         Place(HeldSlot),
         Eat(HeldSlot),
         Ignite(HeldSlot),
+        Work(HeldSlot),
         Throw(HeldSlot),
         Open,
         Shape,
@@ -511,9 +538,14 @@ mod tests {
             for request in world.resource_mut::<Messages<HoldUse>>().drain() {
                 let hold = request.0.unwrap();
                 let throws = matches!(aimed, Some(UseAction::Throw(_)));
+                let works = matches!(aimed, Some(UseAction::Process { .. }));
                 effects.push(if let Some(target) = hold.target {
                     assert_eq!(target, pos);
-                    Ignite(hold.slot)
+                    if works {
+                        Work(hold.slot)
+                    } else {
+                        Ignite(hold.slot)
+                    }
                 } else if throws {
                     Throw(hold.slot)
                 } else {
@@ -551,6 +583,9 @@ mod tests {
             .item(content.items.id("base:meal-stew").unwrap())
             .count(2)
             .build();
+        let salt = content.items.id("base:salt").unwrap();
+        let salt = ItemStack::builder().item(salt).count(2).build();
+        let (brine, dry) = (Pot::Brine { cooked_hours: 1. }, Pot::Dry(salt));
         for (pot, hands, action, expected) in [
             (Pot::WATER, ["", ""], Action::Use, Some(Open)),
             (Pot::WATER, ["carrot", ""], Action::Use, Some(Open)),
@@ -580,6 +615,12 @@ mod tests {
             ),
             (Pot::Meal(meal), ["", ""], Action::Use, Some(Open)),
             (Pot::Empty, ["bowl", ""], Action::Use, Some(Open)),
+            // There is nothing to arrange while water boils down, or in what is left of it.
+            (brine, ["", ""], Action::Use, None),
+            (brine, ["carrot", ""], Action::Use, None),
+            (brine, ["planks", ""], Action::Use, Some(Instant(main))),
+            (dry, ["", ""], Action::Use, Some(Instant(main))),
+            (dry, ["carrot", ""], Action::Use, None),
             // Shift goes past the screen, to take the pot or to use the stack.
             (Pot::WATER, ["", ""], Action::UseItem, Some(Instant(main))),
             (
@@ -612,6 +653,8 @@ mod tests {
         use ClickEffect::*;
         let main = Hotbar(2);
         let mut session = crate::tests::Harness::click_scene();
+        // The notice stays on the screen for a while.
+        let mut told = false;
         // X coordinates index the adjacent targets in click_scene.
         for (x, code, expected) in [
             (3, "", Some(Instant(main))),
@@ -693,11 +736,50 @@ mod tests {
             (30, "sign", Some(Shape)),
             (30, "stone-spear", Some(Shape)),
             (30, "blueberry", Some(Shape)),
+            // A quern grinds whole batches and takes nothing else.
+            (31, "", None),
+            (31, "2 grain", Some(Work(main))),
+            (31, "grain", None),
+            (31, "planks", Some(Place(main))),
+            (31, "blueberry", Some(Eat(main))),
         ] {
             let effects =
                 session.click_effects(x, [code, ""], Action::Use, false);
             assert_eq!(effects, expected.as_slice(), "x={x}, hand={code}");
+            // Only a batch that is too small says why nothing happens.
+            let notice =
+                session.0.world().resource::<crate::sleep::Bed>().notice();
+            let small = (x, code) == (31, "grain");
+            assert_eq!(notice.is_some(), small || told, "x={x}, hand={code}");
+            told |= small;
         }
+    }
+
+    /// Work ends when the server says so, but only at the station that it means.
+    #[test]
+    fn the_server_ends_work_at_a_station() {
+        use voxelith_protocol::WorkStopped;
+        let mut session = crate::tests::Harness::click_scene();
+        let effects =
+            session.click_effects(31, ["2 grain", ""], Action::Use, false);
+        assert_eq!(effects, [ClickEffect::Work(Hotbar(2))]);
+        let world = session.0.world_mut();
+        let mut state = SystemState::<Interaction<'_, '_>>::new(world);
+        // News of another place or another hand comes too late to mean this press.
+        for (x, slot, crowded) in
+            [(30, 2, false), (31, 1, false), (31, 2, true)]
+        {
+            let hold = Hold {
+                slot: Hotbar(slot),
+                target: Some(BlockPos(IVec3::new(x, 4, 5))),
+            };
+            world.write_message(WorkStopped { hold, crowded });
+            state.get_mut(world).unwrap().hold(false);
+            let working = world.resource::<UseProgress>().press().is_some();
+            assert_eq!(working, !crowded, "x={x}, slot={slot}");
+        }
+        let notice = world.resource::<crate::sleep::Bed>().notice();
+        assert_eq!(notice, Some("station.crowded"));
     }
 
     /// Check the single outgoing action, including a miss, full hunger and shift-use.
@@ -1215,6 +1297,7 @@ mod tests {
                     assert_eq!(
                         chunks.0[&pos.chunk()].fires[&pos.local()],
                         FireState::Pit {
+                            ash: 0.,
                             fuel_hours: if separate { 3. } else { 0. },
                             top: None,
                         }
@@ -1670,7 +1753,8 @@ mod tests {
             ("stick", at(9, 5), None),
             ("stick", at(10, 4), None),
             ("cooking-pot", at(10, 4), Some(Use(at(10, 4)))),
-            ("cooking-pot", at(12, 4), None),
+            // Salt water is good for salt.
+            ("cooking-pot", at(12, 4), Some(Use(at(12, 4)))),
             // It is low enough to stand on the field below the player.
             ("cooking-pot", at(4, 4), Some(Put(at(4, 5)))),
             ("cooking-pot-water", at(10, 4), Some(Put(at(10, 4)))),
@@ -1683,15 +1767,15 @@ mod tests {
             // The hammer still takes farmland for ground.
             ("stone-hammer", at(4, 4), Some(Use(at(4, 4)))),
             ("stone-hammer", at(6, 5), None),
+            // Fertilizer goes onto the field, also past the crop, but nowhere else.
+            ("compost", at(4, 4), Some(Use(at(4, 4)))),
+            ("compost", at(6, 5), Some(Use(at(6, 5)))),
+            ("ash", at(4, 4), Some(Use(at(4, 4)))),
+            ("compost", at(9, 5), None),
         ] {
             let mut session = Harness::field_scene(item);
             let found = session.field_frame(Some(true), target);
             assert_eq!(found, Vec::from_iter(expected), "{item} at {target}");
-            // Only salt water says why nothing happens.
-            let salty = item == "cooking-pot" && target == at(12, 4);
-            let notice =
-                session.0.world().resource::<crate::sleep::Bed>().notice();
-            assert_eq!(notice, salty.then_some("pot.salt_water"));
         }
     }
 

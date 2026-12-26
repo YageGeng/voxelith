@@ -302,6 +302,6 @@ mod tests {
                 kinds += 1;
             }
         }
-        assert_eq!(kinds, 9);
+        assert_eq!(kinds, 14);
     }
 }

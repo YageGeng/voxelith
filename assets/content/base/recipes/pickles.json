@@ -1,0 +1,5 @@
+{
+  "ingredients": [{"tag": "pickling", "count": 4}, "salt", "crock"],
+  "output": {"item": "pickles", "count": 4},
+  "byproduct": {"item": "crock", "count": 1}
+}

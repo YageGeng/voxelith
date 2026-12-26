@@ -1,0 +1,17 @@
+{
+  "code": "wild-potato",
+  "hardness": 0.0,
+  "drops": [
+    {"item": "potato", "count": [1, 1], "chance": 1.0},
+    {"item": "potato", "count": [1, 1], "chance": 0.75},
+    {"item": "potato", "count": [1, 1], "chance": 0.75},
+    {"item": "potato", "count": [1, 1], "chance": 0.25}
+  ],
+  "no_item": true,
+  "replaceable": true,
+  "support": "below",
+  "light_opacity": 0,
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 10, 15]},
+  "models": ["wild-potato-1", "wild-potato-2", "wild-potato-3"]
+}

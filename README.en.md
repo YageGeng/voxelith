@@ -104,21 +104,27 @@ Walk up to a spear to take it back. With a full inventory it stays where it is a
 
 ## Growing crops
 
-**Wild crops** grow in patches in the grass: carrots where it is cool and moist, grain on steppes and drier meadows, and flax where it is mild and moist. Right-click a ripe plant for 1–3 seeds and sometimes a piece of the harvest. It turns into a young plant and is ripe again after 6 days. Digging it up gives you the same, but nothing grows back. Left alone, a plant is ripe for 9 days and young for 6, each at its own time.
+**Wild crops** grow in patches in the grass: carrots where it is cool and moist, grain and sunflowers on steppes and drier meadows, flax and soybeans where it is mild and moist, beets and potatoes where it is cool, and corn and pumpkins wherever it is not too cold. Right-click a ripe plant for 1–3 seeds and sometimes a piece of the harvest. It turns into a young plant and is ripe again after 6 days. Digging it up gives you the same, but nothing grows back. Left alone, a plant is ripe for 9 days and young for 6, each at its own time.
 
 1. Till soil near fresh water with a hoe.
 2. Hold seeds and right-click empty farmland, one seed for each block. Hold the button and sweep over the field to sow a row.
 3. Right-click a ripe crop to harvest it. You can also dig a crop up at any time. In stage 5 it gives about a third of the harvest, and before that at most its seed.
 
-While you aim at farmland or a crop, the bottom of the screen shows the fertility, the moisture, and the stage. If the crop does not grow, it tells you why.
+While you aim at farmland or a crop, the bottom of the screen shows the fertility, the moisture, the stage, and the three [nutrients](#rotating-crops). If the crop does not grow, it tells you why.
 
 | Crop | Days | Temperature | Harvest from each block |
 | --- | --- | --- | --- |
 | Carrots | 9 | 2–30 °C | 2–4 carrots |
-| Grain | 18 | 2–32 °C | 2–4 grain, 1–2 straw |
+| Grain | 18 | 2–32 °C | 2–4 ears of grain |
 | Flax | 18 | 2–30 °C | 2–4 flax fibers |
+| Soybeans | 12 | 5–32 °C | 2–3 soybeans, which are the seeds |
+| Potatoes | 12 | 2–28 °C | 2–4 potatoes, which are the seeds |
+| Beets | 12 | 2–28 °C | 2–3 beets |
+| Sunflowers | 15 | 5–32 °C | 3–5 seeds |
+| Pumpkins | 15 | 10–35 °C | 1–2 pumpkins |
+| Corn | 18 | 10–35 °C | 2–3 ears of corn |
 
-These numbers hold for good soil with enough water. A ripe plant also returns 1.35 seeds on average, on any soil. Carrots can be eaten raw, but grain and flax seeds need a [pot](#cooking-meals). Straw does the same jobs as dry grass. Flax fibers make a basket or a bow drill.
+These numbers hold for good soil with enough water. A ripe plant also returns seeds, and equally many on any soil. The average is 1.35 for grain, carrots and flax, 1.5 for beets, corn, soybeans and sunflowers, 2.35 for pumpkins, and one tuber for potatoes. Thresh grain in the crafting grid: 2 ears give 2 grain and 1 straw. Carrots and beets can be eaten raw. The rest needs a [pot](#cooking-meals), a fire, or a [machine](#milling-and-baking). Straw does the same jobs as dry grass. Flax fibers make a basket or a bow drill.
 
 | Fertility | Speed | Harvest |
 | --- | --- | --- |
@@ -128,11 +134,56 @@ These numbers hold for good soil with enough water. A ripe plant also returns 1.
 | Rich | 115% | 125% |
 
 - **Moisture**: farmland 1, 2, or 3 blocks from fresh water at the same height stays at 75, 50, or 25 percent. A frozen lake counts, too. Rain under the open sky and a pot of water bring it to 100 percent, and it loses 1.5 points per hour after that. Below 30 percent a crop grows at half the speed, and below 10 percent not at all.
-- **Watering**: hold a cooking pot and right-click fresh water to fill it. Salt water is refused with a message. Then right-click farmland or a crop to soak the 3×3 blocks around it, which empties the pot.
+- **Watering**: hold a cooking pot and right-click fresh water to fill it. Sea water is only good for [salt](#salt-sugar-and-preserves). Then right-click farmland or a crop to soak the 3×3 blocks around it, which empties the pot.
 - **Salt water**: within 3 blocks of it, a crop dies in an hour.
 - **Heat and cold**: outside its range a crop stops growing. More than 10 °C beyond the range it takes damage, which costs a part of the harvest and kills it after 48 hours in total. It does not grow under snow. A dead crop gives you one dry grass.
 
 Crops keep growing while you are away. When you return, the game works out the weather of up to one year.
+
+## Rotating crops
+
+Every block of farmland holds nitrogen, phosphorus, and potassium. The most it can hold depends on its fertility: 25 in poor soil, 50 in lean, 65 in common, and 80 in rich soil. New farmland is full.
+
+| Crop | One harvest takes |
+| --- | --- |
+| Grain, corn | 25 nitrogen |
+| Carrots, potatoes, pumpkins | 20 potassium |
+| Beets | 12 potassium |
+| Sunflowers | 20 phosphorus |
+| Flax | 12 nitrogen, 12 phosphorus |
+| Soybeans | nothing, and they give back 15 nitrogen |
+
+- Below 20, a crop that takes this nutrient grows more and more slowly, down to a tenth of its speed. It never dies of that, and the harvest stays the same.
+- Empty land gains 1.8 of each a day. Under a crop, what it takes does not come back, and the others do at half the speed. Below 10 °C this slows down, and it stops at 0 °C.
+- You can ignore all of it in the first year. Grain after grain on the same block slows down from the third harvest. Changing crops avoids that, such as grain, soybeans, potatoes, and a rest, each one field further every time.
+
+**Compost**: put 8 rot or oil cakes into a compost bin. It ferments for 5–6 days, and an empty hand takes out 4 compost. Right-click farmland to spread one. Over about four days it adds 20 nitrogen and 20 phosphorus. At the limit of the soil the rest waits, so nothing is wasted.
+
+**Wood ash**: a fire pit or an oven leaves one portion for every 4 hours of fuel, up to 8. Take it with an empty hand when the fire is out. Each portion raises the limit of potassium of one block by 5 for good, up to 20.
+
+## Milling and baking
+
+S is a stick, C a cobblestone, L any log, P any planks, Y a piece of clay, and B a bowl. A number tells how many go into the slot.
+
+```text
+quern    oil press    oven         compost bin    salt pan
+. S      P L P        4Y 4Y 4Y     2S .  2S       2Y 2Y 2Y
+C C      P . P        4Y .  4Y     2S .  2S
+C C      P B P        C  C  C      P  P  P
+```
+
+- **Quern**: hold right-click with grain or corn. Every 3 seconds, 2 of them become 2 flour, for as long as the hand has enough. Flour spoils faster than grain, so mill what you need.
+- **Oil press**: hold right-click with soybeans, sunflower seeds, or pumpkin seeds. Every 4 seconds, 4 of them become 1 oil and 1 oil cake. Oil in a pot adds 80 satiety to each portion. Oil cakes go into the compost.
+- **Dough**: 4 flour and a pot of fresh water make 2 dough and give the pot back.
+- **Oven**: feed, light, fill, and empty it like a fire pit. It heats up for half an hour of game time, and then bakes up to 12 pieces in half an hour. The same fuel burns twice as long. Rain does not put it out, but without fire it is cold at once. Dough only bakes in an oven, and each piece becomes a loaf of 300 satiety.
+
+## Salt, sugar, and preserves
+
+- **Boiling salt**: fill an empty pot with sea water and set it on a fire pit. After an hour of game time it leaves 2 salt.
+- **Drying salt**: pour a pot of sea water into a salt pan. After 2–4 days, an empty hand takes out 2 salt. This needs no fuel and works anywhere, but you have to carry the water.
+- **Sugar**: a pot of fresh water with nothing but beets boils down to one sugar for each beet. Take salt and sugar out with an empty hand.
+- **Curing**: 4 raw meat, 2 salt, and a crock make 4 salted meat. 4 vegetables of one kind, 1 salt, and a crock make 4 pickles. The crock comes back. Salted meat keeps for a year at 20 °C. There are no animals yet, so raw meat only exists in creative mode.
+- **Jam**: two fruits and one sugar. A crock holds 4 portions, which keep for 54 days.
 
 ## Molding pottery
 
@@ -181,14 +232,19 @@ Mold a cooking pot and bowls from clay and [fire them](#firing-pottery). Four bo
 
 | Meal | Base | Extras |
 | --- | --- | --- |
-| Stew | two vegetables | anything but fruit |
-| Soup | a vegetable and a grain | anything but fruit |
-| Porridge | two grains | anything |
+| Stew | two vegetables | anything but fruit and sugar |
+| Stew | a protein and a vegetable | anything but fruit and sugar |
+| Soup | a vegetable and a grain | anything but fruit and sugar |
+| Porridge | two grains | anything, also sugar |
+| Porridge | a protein and a grain | anything but fruit and sugar |
 | Compote | two fruits | fruit or grain |
+| Jam | two fruits | one sugar, and more fruit |
+
+Oil goes into all of them but compote and jam.
 
 With fuel or a lighter in your hand, a click still feeds or lights the fire. Shift + right-click with an empty hand takes the pot off. Raw ingredients go back into your inventory, and what does not fit falls down. A pot with a meal in it stays on the fire. Breaking the pit drops the pot and raw ingredients, but a finished meal is lost.
 
-A meal gives the sum of its ingredients, and each of them gives about half as much again as when eaten raw. Roasted food cannot go into the pot. Meals stack to 4 when they hold the same ingredients and are equally fresh. You get the bowl back after eating. For 30 minutes of game time after a meal, neither your satiety nor your nutrition goes down. A meal begins as stale as the worst of its ingredients. It stays fresh for 72 hours at 20 °C and goes bad within another 48, which leaves only the bowl.
+A meal gives the sum of its ingredients, and each of them gives about half as much again as when eaten raw. Roasted food cannot go into the pot. Meals stack to 4 when they hold the same ingredients and are equally fresh. You get the bowl back after eating. For 30 minutes of game time after a meal, neither your satiety nor your nutrition goes down. A meal begins as stale as the worst of its ingredients. It stays fresh for 72 hours at 20 °C, or 120 for jam, and goes bad within another 48, which leaves only the bowl.
 
 | Ingredient | Group | Eaten raw | Per portion of a meal |
 | --- | --- | --- | --- |
@@ -201,10 +257,20 @@ A meal gives the sum of its ingredients, and each of them gives about half as mu
 | Carrot | vegetable | 100 | 150 |
 | Grain | grain | only cooked | 120 |
 | Flax seeds | grain | only cooked | 120 |
+| Corn | grain | only cooked | 130 |
+| Flour | grain | only cooked | 120 |
+| Soybeans | protein | only cooked | 140 |
+| Potato | vegetable | only cooked | 140 |
+| Pumpkin | vegetable | only cooked | 220 |
+| Beet | vegetable | 60 | 130 |
+| Pickles | vegetable | 110 | 150 |
+| Salted meat | protein | 160 | 200 |
+
+A roasted potato gives 190, roasted corn 180, and a loaf of bread 300.
 
 ## Eating well
 
-Food belongs to five groups: protein, vegetables, grain, fruit, and dairy. For now, you can find vegetables, grain, and fruit. Every group has a level from 0 to 100, which begins at 0 and survives death.
+Food belongs to five groups: protein, vegetables, grain, fruit, and dairy. For now, you can find all but dairy. Every group has a level from 0 to 100, which begins at 0 and survives death.
 
 - Every 100 points of satiety raise the level of their group by 40. A meal counts for each of its ingredients. Only the satiety that you really gain counts, so eating with a full stomach is a waste.
 - Every level goes down by 5 a day.
@@ -235,7 +301,7 @@ A **crock** keeps meals through the winter. Mold it from 10 clay, fire it, and r
 
 ## Staying warm
 
-In survival mode you feel the air temperature plus the warmth of your clothes, 10 °C less when you are soaked, and up to 15 °C more beside a fire pit. The numbers show next to your health as soon as you get cool or wet.
+In survival mode you feel the air temperature plus the warmth of your clothes, 10 °C less when you are soaked, and up to 15 °C more beside a burning fire pit or oven. The numbers show next to your health as soon as you get cool or wet.
 
 - In a closed room of up to 14 blocks each way, the air counts as 5 °C at least, and a fire pit gives all of its 15 °C. Outdoors its warmth fades to nothing over 6 blocks.
 - Heavy rain soaks you in half an hour of game time and water within minutes. Snow does not. You dry in an hour, up to four times as fast by a fire.
@@ -341,7 +407,7 @@ A **room** is closed on all sides and at most 14 blocks long, wide, and high. Fu
 
 Press **H** to open the handbook. It opens the page about the block you aim at or the item under the mouse, or else the goals of the first day. A guide about things that the server does not have stays hidden. H, E, or Esc closes it. A singleplayer world pauses while you read.
 
-- 25 **guides** lead from the first day to farming, keeping food, and the winter. The first one compares the two starting seasons. The first four list goals. They are ticked off by themselves, without a deadline or a reward.
+- 32 **guides** lead from the first day to farming, keeping food, the winter, and the processing of crops. The first one compares the two starting seasons. The first five list goals. They are ticked off by themselves, without a deadline or a reward.
 - The guide "How Long Food Keeps" has a table with the days that each food lasts in a chest, a granary, a storage vessel, and a cellar.
 - **Item pages** come from the game data. They show how to get an item, what it is for, and which guides mention it. Click an item in a recipe to open its page.
 - The search field looks through titles and texts. Everything is open from the start.
@@ -490,9 +556,27 @@ Each file in `crops/*.json` describes one crop, like the [carrot](assets/content
 | `stages` | Six blocks from the seedling to the ripe plant. Farmland must be their only `support`, and each has its own `drops` |
 | `dead` | What is left of a crop that died |
 | `seed` | The item that sows it. It must have the first stage in `places`. Fertility never changes the number of seeds |
+| `needs` | Optional. What one harvest takes out of common soil, such as `{"nitrogen": 25}`, up to 100 each of `nitrogen`, `phosphorus`, and `potassium`. A negative number gives something back |
 | `wild` | Optional. `ripe` and `young` are the wild forms, and `days` tells how long each of them lasts |
 
 All of these blocks are plants without an item. No block belongs to two crops. The flower patches in [`worldgen/vegetation.json`](assets/content/base/worldgen/vegetation.json) decide where wild crops grow, with `max_rain` as an optional upper limit of the rainfall.
+
+An item with `fertilizer` can be spread on farmland, like [compost](assets/content/base/items/compost.json) and [wood ash](assets/content/base/items/ash.json). `feed` lists the nitrogen, phosphorus, and potassium that it slowly gives, and `ash` raises the limit of potassium.
+
+## Processing in content packs
+
+Each file in `processing/*.json` describes one thing to do at a block, like [milling](assets/content/base/processing/flour-grain.json) or [taking compost](assets/content/base/processing/compost-take.json).
+
+| Field | Meaning |
+| --- | --- |
+| `station` | The block to work at |
+| `input`, `seconds` | What one batch takes from the hand, and how long to hold the button, 0.1 to 60 seconds. Without both, an empty hand takes something out with one click |
+| `outputs` | What the player gets, if anything |
+| `becomes` | Optional. What the block turns into. An empty hand needs it |
+
+Two of them cannot take the same item at the same block. Steps that take days belong into `plant.regrows` of the block in between, like the [fermenting compost bin](assets/content/base/blocks/compost-bin-full.json).
+
+A recipe can have a `byproduct` that comes along with its output, like [threshing](assets/content/base/recipes/threshing.json). Food made of food is never fresher than the worst of its ingredients.
 
 ## Containers and flowerpots in content packs
 
@@ -510,18 +594,20 @@ An item with `food` can be eaten, like the [carrot](assets/content/base/items/ca
 | --- | --- |
 | `satiety` | What a fresh piece restores when eaten as it is |
 | `category` | `protein`, `vegetable`, `grain`, `fruit`, or `dairy`. Only meals leave it out |
-| `stew` | The satiety of each portion in a cooking pot. Without it, the food cannot go into one |
-| `cook_only` | `true` if it cannot be eaten as it is, which requires `stew` |
+| `stew` | The satiety of each portion in a cooking pot. Without it, the food is no ingredient of a meal, and only `boils_into` still lets it into a pot |
+| `cook_only` | `true` if it cannot be eaten as it is. It then needs `stew`, or something that a fire or a pot makes of it, unless its `satiety` is 0 |
 | `fresh_hours`, `rot_hours` | How long it stays fresh at 20 °C, and how long it then takes to rot, in hours of game time |
 | `rots_into` | What is left of it. A meal names its bowl here, which also comes back after eating |
 | `keeps` | How fast this very item spoils, 1 by default. It multiplies with its container, like the [sealed crock](assets/content/base/items/crock-sealed.json) |
 | `opens_into` | The meal that the first bite makes of it, which cannot be sealed itself and has to leave the same vessel. A meal with `keeps` below 1 needs this |
 
+Some fields stand beside `food` on the item. `cooks_into` is what a fire pit or an oven makes of it, `bakes_into` what only an oven makes, and `boils_into` what is left when nothing else is in the pot, like the [beet](assets/content/base/items/beet.json). `seasoning` adds satiety to each portion without a group, like [oil](assets/content/base/items/oil.json).
+
 What holds a meal says so with `holds`, such as `{"meal": "crock-meal", "portions": 4}` on the [crock](assets/content/base/items/crock.json).
 
 An item with `garment` can be worn, like the [flax shirt](assets/content/base/items/flax-shirt.json). `slot` is `upper` or `lower`, `warmth` the degrees that a new one adds, `hours` how long it lasts, and `texture` the picture over the skin of the player.
 
-Each file in `meals/` defines one meal, like the [porridge](assets/content/base/meals/porridge.json). `base` lists the groups for the first two slots in any order, `extras` the groups that the last two accept, and `output` the item that comes out. No two meals can have the same `base`. The ingredients decide what a meal restores. Its name is the text `meal.<pack>.<code>`, with `{items}` for the ingredients. `ingredient.<pack>.<code>` can give an ingredient a shorter name there.
+Each file in `meals/` defines one meal, like the [porridge](assets/content/base/meals/porridge.json). `base` lists the groups for the first two slots in any order, `extras` the groups that the last two accept, and `output` the item that comes out. `seasonings` lists the seasonings that the last two slots accept as well. A meal with `requires` needs that seasoning, like [jam](assets/content/base/meals/jam.json), and `preserve` names what a crock holds of it. Two meals with the same `base` must differ in `requires`. The ingredients decide what a meal restores. Its name is the text `meal.<pack>.<code>`, with `{items}` for the ingredients. `ingredient.<pack>.<code>` can give an ingredient a shorter name there.
 
 ## Handbook guides in content packs
 
@@ -532,7 +618,7 @@ The game writes the item pages by itself. Guides are files in `handbook/`, like 
 | `code`, `order` | The name of the guide and its place in the list |
 | `icon`, `image` | The item shown in the list, and an optional picture |
 | `about` | The items and blocks it explains. `{"tag": "roasted"}` stands for all items with that tag |
-| `goals` | Optional goals. `obtain` lists what the player must have had. `feat` is `fire` (light a fire pit, not a kiln), `roof` (be under a roof in the dark), `sleep` (sleep until morning), `preserve` (put food into a container that keeps it longer), `sow` (sow a seed), `harvest` (harvest a crop that somebody sowed), `meal` (eat a meal), `cellar` (put food into a container in a cellar), or `dress` (put on clothes) |
+| `goals` | Optional goals. `obtain` lists what the player must have had. `feat` is `fire` (light a fire pit or an oven, not a kiln), `roof` (be under a roof in the dark), `sleep` (sleep until morning), `preserve` (put food into a container that keeps it longer), `sow` (sow a seed), `harvest` (harvest a crop that somebody sowed), `meal` (eat a meal), `cellar` (put food into a container in a cellar), `dress` (put on clothes), `feed` (spread fertilizer), or `rotate` (sow a crop on used soil that spares what is missing) |
 | `table` | Optional. The stores to compare in a table that the game works out for all food, like [this one](assets/content/base/handbook/keeping.json) |
 
 The language files in `lang/` hold the texts under `guide.<pack>.<code>.title`, `.text`, and `.goal.<goal>`. Lines that start with `# ` are headings. Write numbers and keys as placeholders, such as `{bolete.satiety}`, `{kiln.hours}`, or `{key.use}`, and the game fills in the current values. [`GuideWriter`](crates/voxelith-core/src/content/handbook/text.rs) explains all of them.
@@ -541,7 +627,7 @@ In the base pack, a guide must mention every item, and survival players must be 
 
 ## Flames and smoke in content packs
 
-`particles` lists the flames, sparks, and smoke that rise from a block, as in the [burning kiln](assets/content/base/blocks/kiln-lit.json). A block can have up to 4 kinds and 200 particles at a time, counted as `rate` times the longest `life`. For now, only burning fire pits and kilns show them, along with a pot that cooks on a pit, whose steam is in the file of the [filled pot](assets/content/base/blocks/cooking-pot-water.json).
+`particles` lists the flames, sparks, and smoke that rise from a block, as in the [burning kiln](assets/content/base/blocks/kiln-lit.json). A block can have up to 4 kinds and 200 particles at a time, counted as `rate` times the longest `life`. For now, only burning fire pits, kilns, and ovens show them, along with a pot that cooks on a pit, whose steam is in the file of the [filled pot](assets/content/base/blocks/cooking-pot-water.json).
 
 | Field | Meaning |
 | --- | --- |
@@ -572,8 +658,8 @@ The [colormap of water](assets/content/base/colormaps/water.json) lists the colo
 
 On Linux, worlds live under `~/.local/share/voxelith/saves/` by default. Use `--data-dir` to change the data directory.
 
-**Only saves in format 21 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, `death_penalty`, `pvp`, and `start_season`. With `pvp` set to `false`, players cannot hurt each other. `start_season` is `late-summer` or `spring`. It sets the first day and the spawn of a new world, so leave it alone afterwards. Chunk files also keep the text on signs. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `inventory.garments` holds the clothes that are worn. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
+**Only saves in format 22 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, `death_penalty`, `pvp`, and `start_season`. With `pvp` set to `false`, players cannot hurt each other. `start_season` is `late-summer` or `spring`. It sets the first day and the spawn of a new world, so leave it alone afterwards. Chunk files also keep the text on signs. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `inventory.garments` holds the clothes that are worn. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
 
 The server records farmland when a player changes something in its column, when a crop reaches a new stage, and every 12 game hours. After a crash it works out the hours since that record again.
 
-The client and built-in server must both use **protocol v23**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. The text on signs travels in `ChunkData.signs` and `SignChanged`, and players send it with `WriteSign`. `HoldUse` also throws a spear, `Stab` stabs with it, and `ItemHeading` tells where a thrown one points. Doors, beds, and work on soil use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed.
+The client and built-in server must both use **protocol v24**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. The text on signs travels in `ChunkData.signs` and `SignChanged`, and players send it with `WriteSign`. `HoldUse` also throws a spear and works at a quern or a press, `Stab` stabs with it, and `ItemHeading` tells where a thrown one points. Doors, beds, and work on soil use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed.

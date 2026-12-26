@@ -58,6 +58,8 @@ struct Flames {
     kinds: HashMap<BlockId, Vec<Kind>>,
     /// The pot of water, whose particles rise while something cooks in it.
     pot: Option<BlockId>,
+    /// The same with salt water in it.
+    brine: Option<BlockId>,
 }
 
 impl Flames {
@@ -85,9 +87,11 @@ impl Flames {
             (id, kinds.collect())
         });
         let pot = fire.content.pot;
+        let block = |item| content.0.items.def(item)?.block;
         commands.insert_resource(Self {
             kinds: kinds.collect(),
-            pot: pot.and_then(|pot| content.0.items.def(pot.filled)?.block),
+            pot: pot.and_then(|pot| block(pot.filled)),
+            brine: pot.and_then(|pot| block(pot.brine?.pot)),
         });
     }
 
@@ -96,15 +100,17 @@ impl Flames {
     /// The flames would come out of the water in the pot above them, so only the embers in
     /// the picture of the pit glow on.
     fn active(&self, block: BlockId, pit: &FirePit, lit: BlockId) -> Alight {
-        // The time starts only once the pot holds the right things.
-        let cooks = block == lit
-            && matches!(
-                pit.top,
-                Some(PitTop::Pot(Pot::Raw { cooked_hours, .. }))
-                    if cooked_hours > 0.
-            );
+        let cooks = match pit.top {
+            _ if block != lit => None,
+            // The time starts only once the pot holds the right things.
+            Some(PitTop::Pot(Pot::Raw { cooked_hours, .. })) => {
+                self.pot.filter(|_| cooked_hours > 0.)
+            },
+            Some(PitTop::Pot(Pot::Brine { .. })) => self.brine,
+            _ => None,
+        };
         let covered = matches!(pit.top, Some(PitTop::Pot(_)));
-        let shown = [(!covered).then_some(block), self.pot.filter(|_| cooks)];
+        let shown = [(!covered).then_some(block), cooks];
         Alight(
             shown.map(|block| block.filter(|id| self.kinds.contains_key(id))),
         )
@@ -323,11 +329,7 @@ mod tests {
             let mut session = Self::bundled_in(app, None);
             let id = session.id(code);
             session.block(ChunkPos(PIT.chunk().0), id);
-            let pit = FirePit {
-                pos: PIT,
-                fuel_minutes: 60,
-                top: None,
-            };
+            let pit = FirePit::builder().pos(PIT).fuel_minutes(60).build();
             let fire = session.0.world_mut().spawn(pit).id();
             session.light(IVec2::new(0, 1));
             // Nothing sets the haze without the sky, so clear the view.
@@ -405,6 +407,33 @@ mod tests {
                 properties.get_stored(ParticleSheet::PHASE),
                 Some(phase)
             );
+        }
+    }
+
+    /// Steam rises from water that cooks, fresh or salt, and hides the fire below it.
+    #[test]
+    fn only_a_cooking_pot_steams() {
+        let raw = |cooked_hours| Pot::Raw {
+            slots: [None; Pot::SLOTS],
+            cooked_hours,
+        };
+        for (block, pot, steams) in [
+            ("base:fire-pit-lit", raw(0.5), true),
+            ("base:fire-pit-lit", raw(0.), false),
+            ("base:fire-pit-lit", Pot::Brine { cooked_hours: 0. }, true),
+            ("base:fire-pit", Pot::Brine { cooked_hours: 0.5 }, false),
+            ("base:fire-pit-lit", Pot::Empty, false),
+        ] {
+            let (mut session, fire) = Harness::fire(block);
+            let mut pits = session.0.world_mut().query::<&mut FirePit>();
+            let mut pit = pits.get_mut(session.0.world_mut(), fire).unwrap();
+            pit.top = Some(PitTop::Pot(pot));
+            session.0.update();
+            session.0.update();
+            let world = session.0.world();
+            let shown = world.get::<Alight>(fire).map(|alight| alight.0);
+            let steam = shown.is_some_and(|shown| shown[1].is_some());
+            assert_eq!(steam, steams, "{block} {pot:?}");
         }
     }
 

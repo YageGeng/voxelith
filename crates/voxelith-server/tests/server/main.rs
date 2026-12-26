@@ -50,6 +50,8 @@ mod kiln;
 mod knapping;
 mod movement;
 mod persistence;
+// Grind, press, ferment and bake, and feed the soil with what is left.
+mod processing;
 // Read the notes on play that the server leaves in the world folder.
 mod playlog;
 // Cut reeds with a knife, and wait for them to grow back.

@@ -55,6 +55,12 @@ impl ClientFire {
     /// of the pot and only the food shows.
     const FILLING: f64 = 4. / 16.;
 
+    /// How far whatever has boiled down lies above the middle of its pot, in full view.
+    const DREGS: f64 = 1. / 16.;
+
+    /// The middle of the food in an oven, on its glowing floor and in sight from both ends.
+    const BAKING: DVec3 = DVec3::new(0.5, 5. / 16., 0.5);
+
     /// Tell how far the block of a pot is moved from the corner of its pit.
     fn standing(&self) -> DVec3 {
         self.pot - 0.5
@@ -68,7 +74,9 @@ impl ClientFire {
         };
         match pit.top {
             Some(PitTop::Rack(rack)) => {
-                [Some(place(rack.stack.item, 1., self.rack)), None]
+                // Only an oven has a heat of its own.
+                let spot = pit.heat.map_or(self.rack, |_| Self::BAKING);
+                [Some(place(rack.stack.item, 1., spot)), None]
             },
             Some(PitTop::Pot(pot)) => {
                 let meal = match pot {
@@ -77,7 +85,12 @@ impl ClientFire {
                         RestingItem::FULL,
                         self.pot + DVec3::Y * Self::FILLING,
                     )),
-                    Pot::Raw { .. } | Pot::Empty => None,
+                    Pot::Dry(left) => Some(place(
+                        left.item,
+                        1.,
+                        self.pot + DVec3::Y * Self::DREGS,
+                    )),
+                    Pot::Raw { .. } | Pot::Brine { .. } | Pot::Empty => None,
                 };
                 let vessel = self.content.pot.map(|own| {
                     place(own.vessel(&pot), RestingItem::FULL, self.pot)
@@ -196,11 +209,10 @@ mod tests {
     fn pit_index_keeps_replacement() {
         let mut session = Harness::bundled(None);
         let world = session.0.world_mut();
-        let pit = FirePit {
-            pos: BlockPos(IVec3::ZERO),
-            fuel_minutes: 1,
-            top: None,
-        };
+        let pit = FirePit::builder()
+            .pos(BlockPos(IVec3::ZERO))
+            .fuel_minutes(1)
+            .build();
         let old = world.spawn(pit).id();
         let new = world.spawn(pit).id();
         world.despawn(old);
@@ -221,11 +233,10 @@ mod tests {
                 let item = content.items.id(code).unwrap();
                 ItemStack::fresh(item, 3, content).unwrap()
             });
-        let pit = FirePit {
-            pos: BlockPos(IVec3::new(3, 4, 5)),
-            fuel_minutes: 120,
-            top: None,
-        };
+        let pit = FirePit::builder()
+            .pos(BlockPos(IVec3::new(3, 4, 5)))
+            .fuel_minutes(120)
+            .build();
         let pit = world.spawn(pit).id();
         let mut items = world.query::<(Entity, &RestingItem, &Transform)>();
         session.block(ChunkPos(IVec3::ZERO), lit);
@@ -262,7 +273,11 @@ mod tests {
             Some((entity, cooked.item, place))
         );
         assert_eq!(show(&mut session, None), None);
-        let (entity, ..) = show(&mut session, Some(raw)).unwrap();
+        // In an oven it lies on the floor, clear of the walls.
+        let world = session.0.world_mut();
+        world.get_mut::<FirePit>(pit).unwrap().heat = Some(0);
+        let (entity, _, place) = show(&mut session, Some(raw)).unwrap();
+        assert_eq!(place.translation, Vec3::new(3.5, 4.3125, 5.5));
         session.0.world_mut().despawn(pit);
         // The relationship and index must clean up even without another playing frame.
         let world = session.0.world();
@@ -282,11 +297,10 @@ mod tests {
             .item(item("base:meal-stew"))
             .count(2)
             .build();
-        let pit = FirePit {
-            pos: BlockPos(IVec3::new(3, 4, 5)),
-            fuel_minutes: 120,
-            top: None,
-        };
+        let pit = FirePit::builder()
+            .pos(BlockPos(IVec3::new(3, 4, 5)))
+            .fuel_minutes(120)
+            .build();
         let pit = world.spawn(pit).id();
         let mut items = world.query::<(&RestingItem, &Transform)>();
         session.block(ChunkPos(IVec3::ZERO), lit);

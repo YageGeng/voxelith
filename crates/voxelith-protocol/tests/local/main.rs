@@ -96,7 +96,7 @@ fn client_message_reaches_server() {
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
     // Both endpoints must agree on the ordered inventory snapshot layout.
-    assert_eq!(hello.protocol_version, 23);
+    assert_eq!(hello.protocol_version, 24);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -577,10 +577,13 @@ fn invalid_wire_values_fail_deserialization() {
             tended: BTreeMap::from([(LocalIndex(7), 870)]),
             farms: BTreeMap::from([(
                 LocalIndex(9),
-                FarmView {
-                    moisture: 75,
-                    stall: Some(FarmStall::Cold),
-                },
+                FarmView::builder()
+                    .moisture(75)
+                    .nutrients([40, 65, 52])
+                    .ash(5)
+                    .feed([20, 20, 0])
+                    .stall(Some(FarmStall::Cold))
+                    .build(),
             )]),
         };
         let bytes = postcard::to_allocvec(&chunk).unwrap();

@@ -245,7 +245,7 @@ impl Interest {
                                 .map(|(&index, &hour)| (index, hour))
                                 .filter(|&(index, _)| {
                                     let cell = chunk.cell(index);
-                                    blocks.is_cutting(cell.occupant())
+                                    blocks.is_timed(cell.occupant())
                                 })
                                 .collect(),
                             farms: chunk

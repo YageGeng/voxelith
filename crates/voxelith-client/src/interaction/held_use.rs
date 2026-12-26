@@ -1,4 +1,4 @@
-//! Bind a sustained bite, ignition or throw to its original press, item and hand.
+//! Bind a sustained bite, ignition, throw or batch of work to its original press, item and hand.
 use bevy::{ecs::system::SystemParam, prelude::*};
 use voxelith_core::{HeldSlot, Inventory, UseAction};
 use voxelith_protocol::{Hold, HoldUse};
@@ -22,7 +22,8 @@ impl From<UsePress> for Hold {
             slot: press.slot,
             target: match press.action {
                 UseAction::Eat(_) | UseAction::Throw(_) => None,
-                UseAction::Ignite { pos, .. } => Some(pos),
+                UseAction::Ignite { pos, .. }
+                | UseAction::Process { pos, .. } => Some(pos),
             },
         }
     }
@@ -180,8 +181,20 @@ impl Interaction<'_, '_> {
             .is_none_or(|vitals| vitals.can_eat(self.player.mode))
     }
 
-    /// Stop on invalid input and cycle the ring only for repeated bites.
+    /// Stop on invalid input and cycle the ring only for repeated bites and batches.
     pub(super) fn hold(&mut self, released: bool) {
+        for stop in self.stops.read() {
+            if stop.crowded {
+                self.bed.remark("station.crowded");
+            }
+            // shortcut: a new press with the same hand at the same place ends as well, if it
+            // overtakes the news. Number the presses once servers are far away.
+            if let UseProgress::Running(press, _) = *self.active.progress
+                && Hold::from(press) == stop.hold
+            {
+                self.active.stop();
+            }
+        }
         // Revalidate the original slot on corrections as well as local predictions.
         self.active.check_hand(&self.player.inventory);
         let Some(press) = self.active.progress.press() else {
@@ -193,6 +206,10 @@ impl Interaction<'_, '_> {
             UseAction::Ignite { pos, drill } => {
                 self.target.can_ignite(pos, &drill)
             },
+            UseAction::Process { pos, .. } => {
+                let held = self.player.inventory.held(press.slot);
+                held.is_some_and(|held| self.target.can_process(pos, held))
+            },
         };
         if released || !valid {
             self.active.stop();
@@ -201,7 +218,9 @@ impl Interaction<'_, '_> {
             let duration = press.action.duration().as_secs_f32();
             // Ignition is a single action even if the server response is delayed.
             let elapsed = match press.action {
-                UseAction::Eat(_) => next % duration,
+                UseAction::Eat(_) | UseAction::Process { .. } => {
+                    next % duration
+                },
                 UseAction::Ignite { .. } | UseAction::Throw(_) => {
                     next.min(duration)
                 },
@@ -917,6 +936,60 @@ mod tests {
             let start = Hold {
                 slot: Hotbar(0),
                 target: at(21).map(|hit| hit.pos),
+            };
+            assert_eq!(
+                sent.drain().collect::<Vec<_>>(),
+                [HoldUse(Some(start)), HoldUse(None)]
+            );
+        }
+    }
+
+    /// Grinding goes on batch by batch, and stops once with the last whole batch or when
+    /// the crosshair leaves.
+    #[test]
+    fn work_ends_with_its_batches() {
+        let mut session = Harness::click_scene();
+        let world = session.0.world_mut();
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
+        let at = |x| {
+            Some(RayHit {
+                pos: BlockPos(IVec3::new(x, 4, 5)),
+                face: Face::Up,
+            })
+        };
+        for (next, left, stops) in
+            [(31, 4, false), (31, 2, false), (31, 1, true), (9, 4, true)]
+        {
+            let (mut input, terrain) = state.get_mut(world).unwrap();
+            let content = &input.target.content.0;
+            let grain = content.items.id("base:grain").unwrap();
+            let grain = |count| ItemStack::fresh(grain, count, content);
+            let (start, after) = (grain(4), grain(left));
+            input.player.inventory.hotbar[0] = start;
+            input.target.update(at(31), &terrain);
+            input.right_click(
+                at(31),
+                &Harness::POSE,
+                &terrain,
+                Action::Use,
+                Some(MouseButton::Right.into()),
+            );
+            input.hold(false);
+            input.player.inventory.hotbar[0] = after;
+            input.target.update(at(next), &terrain);
+            input.hold(false);
+            input.hold(false);
+            assert_eq!(
+                *input.active.progress == UseProgress::Idle,
+                stops,
+                "x={next}, left={left}"
+            );
+            input.active.stop();
+            let mut sent = world.resource_mut::<Messages<HoldUse>>();
+            let start = Hold {
+                slot: Hotbar(0),
+                target: at(31).map(|hit| hit.pos),
             };
             assert_eq!(
                 sent.drain().collect::<Vec<_>>(),

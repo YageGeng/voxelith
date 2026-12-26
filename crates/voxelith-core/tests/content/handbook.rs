@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use voxelith_core::{
     BlockId, BlockRegistry, Content, ContentError, Deeds, Feat, FireContent,
-    GuideText, GuideWriter, Ingredient, ItemId, Page, Step, ToolKind,
-    Translations, Ways,
+    GuideText, GuideWriter, Hearth, Ingredient, ItemId, Page, Step, ToolKind,
+    Translations, Way, Ways,
 };
 
 use crate::Fixtures;
@@ -150,7 +150,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 25);
+        assert_eq!(texts.len(), 32);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -376,17 +376,54 @@ fn ways_follow_the_rules() {
     assert_eq!(picked.step, Step::Pick { months: 5..=6 });
     assert_eq!(picked.output, Some((base.item("strawberry"), 2..=4)));
     assert!(sources("torch").iter().all(|way| way.step == Step::Light));
-    // A vegetable goes over the fire, or into the two meals that begin with one.
-    let [roast, meals @ ..] = &uses("bolete")[..] else {
-        panic!("expected the fire first");
+    // A vegetable goes over the fire, or into the three meals that begin with one.
+    let [roast, bake, meals @ ..] = &uses("bolete")[..] else {
+        panic!("expected both fires first");
     };
-    assert_eq!(roast.step, Step::Cook);
-    assert_eq!(meals.len(), 2);
+    assert_eq!(roast.step, Step::Cook(Hearth::Pit));
+    assert_eq!(bake.step, Step::Cook(Hearth::Oven));
+    assert_eq!(meals.len(), 3);
     assert!(
         meals
             .iter()
             .all(|way| matches!(way.step, Step::Stew { .. }))
     );
+    // Dough only bakes. A crock comes back from the pickles, which is no way to get one.
+    let steps = |ways: Vec<&Way>| -> Vec<Step> {
+        ways.iter().map(|way| way.step.clone()).collect()
+    };
+    let hearths = [Hearth::Pit, Hearth::Oven].map(Step::Cook);
+    assert_eq!(steps(sources("roasted-potato")), hearths);
+    assert_eq!(steps(sources("bread")), hearths[1..]);
+    assert!(!steps(sources("crock")).contains(&Step::Craft));
+    let pickles = base.item("pickles");
+    assert!(
+        uses("crock")
+            .iter()
+            .any(|way| way.outputs().any(|it| it == pickles))
+    );
+    // What stands in the world tells what it is there for.
+    for code in ["quern", "oil-press", "salt-pan", "compost-bin", "oven"] {
+        assert!(!uses(code).is_empty(), "{code}");
+    }
+    let burnt = |step: &Step| {
+        [
+            matches!(step, Step::Reduce { .. }),
+            matches!(step, Step::Stew { .. }),
+            matches!(step, Step::Light),
+            matches!(step, Step::Ash { .. }),
+        ]
+    };
+    for (code, expected) in [
+        ("fire-pit", [true; 4]),
+        ("oven", [false, false, true, true]),
+    ] {
+        let found = steps(uses(code))
+            .iter()
+            .map(burnt)
+            .fold([false; 4], |a, b| std::array::from_fn(|i| a[i] || b[i]));
+        assert_eq!(found, expected, "{code}");
+    }
     let days = [10., 14.];
     assert_eq!(uses("strawberry-cutting")[0].step, Step::Plant { days });
     // A block that only creative mode has still tells what comes out of it.
@@ -434,7 +471,7 @@ fn sources_keep_their_word() {
         for way in ways.sources(id) {
             let code = &item.code;
             let (output, count) = way.output.as_ref().expect(code);
-            assert_eq!(*output, id);
+            assert!(way.outputs().any(|made| made == id), "{code}: {way:?}");
             let inputs: Vec<_> = way.inputs.iter().flatten().collect();
             let block = |id: &BlockId| blocks.def(*id).expect(code);
             let input = || {
@@ -483,7 +520,8 @@ fn sources_keep_their_word() {
                         && berry.count == *count
                 }),
                 Step::Craft => content.recipes.all().iter().any(|recipe| {
-                    recipe.output == (id, *count.start())
+                    recipe.output == (*output, *count.start())
+                        && recipe.byproduct.as_slice() == way.also
                         && recipe
                             .shape
                             .inputs()
@@ -509,16 +547,70 @@ fn sources_keep_their_word() {
                         && kiln.hours.to_bits() == hours.to_bits()
                         && kiln.stages.len() + 1 == inputs.len()
                 },
-                Step::Cook => input().cooks_into == Some(id),
-                Step::Stew { base, extras } => {
-                    let mut meals = content.meals.all().iter();
-                    let meal = meals.find(|meal| meal.output == id);
-                    let meal = meal.expect(code);
-                    let bowl = item.food.map(|food| {
-                        Some(Ingredient::Item(food.rots_into).into())
+                Step::Cook(hearth) => hearth.product(input()) == Some(id),
+                Step::Process { seconds, days } => {
+                    let wanted = *inputs[0];
+                    let mut all = content.processing.all().iter();
+                    let process = all.find(|it| {
+                        it.station == way.blocks[0] && it.input == Some(wanted)
                     });
-                    (meal.base, &meal.extras) == (*base, extras)
-                        && way.inputs.last().copied() == bowl
+                    let process = process.expect(code);
+                    let then =
+                        process.becomes.and_then(|b| block(&b).regrows());
+                    let mut all = content.processing.all().iter();
+                    let taken = then.and_then(|then| {
+                        all.find(|it| it.station == then.into)
+                    });
+                    let last = taken.map_or(&[][..], |it| &it.outputs);
+                    let made = last.iter().chain(&process.outputs);
+                    process.duration.as_secs_f32().to_bits()
+                        == seconds.to_bits()
+                        && then.map(|then| then.days) == *days
+                        && made.copied().eq([(*output, *count.start())]
+                            .into_iter()
+                            .chain(way.also.iter().copied()))
+                },
+                Step::Fill | Step::Reduce { .. } => {
+                    let fire = FireContent::try_from(&content).expect(code);
+                    let pot = fire.pot.expect(code);
+                    let brine = pot.brine.expect(code);
+                    match way.step {
+                        Step::Fill => id == pot.filled || id == brine.pot,
+                        _ if inputs.len() == 1 => id == brine.salt,
+                        _ => {
+                            let Ingredient::Item(raw) = inputs[1].item else {
+                                panic!("{code}: {way:?}");
+                            };
+                            let raw = items.def(raw).expect(code);
+                            raw.boils_into == Some(id)
+                        },
+                    }
+                },
+                Step::Ash { .. } => {
+                    let fire = FireContent::try_from(&content).expect(code);
+                    fire.ash == Some(id)
+                },
+                Step::Stew {
+                    base,
+                    extras,
+                    seasonings,
+                } => {
+                    let bowl = item.food.map(|food| food.rots_into);
+                    let bowl = bowl.map(|bowl| Ingredient::Item(bowl).into());
+                    content.meals.all().iter().any(|meal| {
+                        let needs = meal
+                            .requires
+                            .map(|item| Ingredient::Item(item).into());
+                        meal.output == id
+                            && (meal.base, &meal.extras) == (*base, extras)
+                            && meal.seasonings == *seasonings
+                            && inputs
+                                .iter()
+                                .skip(1)
+                                .copied()
+                                .copied()
+                                .eq(needs.into_iter().chain(bowl))
+                    })
                 },
                 Step::Ladle { portions } => {
                     let vessel = way.inputs.last().copied().flatten();
@@ -528,8 +620,10 @@ fn sources_keep_their_word() {
                         panic!("{code}: expected a vessel in {way:?}");
                     };
                     let held = items.def(vessel).and_then(|def| def.holds);
+                    let mut meals = content.meals.all().iter();
+                    let kept = meals.any(|meal| meal.preserve == Some(id));
                     held.is_some_and(|held| {
-                        held.meal == id && held.portions == *portions
+                        (kept || held.meal == id) && held.portions == *portions
                     })
                 },
                 Step::Light | Step::BurnOut { .. } => {
@@ -679,6 +773,7 @@ fn food_is_compared_by_its_stores() {
     assert_eq!(row("Carrot"), "100 7.2 8.9 7 — 14 28 56");
     // Grain only counts from the pot, and is the only food here for a granary.
     assert_eq!(row("Grain"), "120 6 11 25 33 50 100 200");
+    assert!(row("Dough").starts_with("— — — "), "{}", row("Dough"));
     assert_eq!(row("Stew"), "— — — 5 — 10 20 40");
     // Neither a seal nor a cellar goes below the slowest rate.
     assert_eq!(row("Sealed Crock"), "— — — 50 — 100 100 100");

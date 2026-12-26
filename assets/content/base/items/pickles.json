@@ -1,0 +1,6 @@
+{
+  "code": "pickles",
+  "texture": "item/pickles",
+  "tags": ["cured"],
+  "food": {"satiety": 110, "stew": 150, "category": "vegetable", "fresh_hours": 1296, "rot_hours": 240}
+}

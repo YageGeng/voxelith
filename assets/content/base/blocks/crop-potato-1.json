@@ -1,0 +1,11 @@
+{
+  "code": "crop-potato-1",
+  "hardness": 0.0,
+  "drops": [{"item": "potato", "count": [1, 1], "seed": true, "chance": 0.7}],
+  "no_item": true,
+  "support": {"below_tag": "farmland"},
+  "light_opacity": 0,
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 4, 15]},
+  "models": ["crop-potato-1-1", "crop-potato-1-2", "crop-potato-1-3"]
+}

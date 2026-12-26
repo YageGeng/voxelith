@@ -1,0 +1,5 @@
+{
+  "ingredients": [{"item": "flour", "count": 4}, "cooking-pot-water"],
+  "output": {"item": "dough", "count": 2},
+  "byproduct": {"item": "cooking-pot", "count": 1}
+}

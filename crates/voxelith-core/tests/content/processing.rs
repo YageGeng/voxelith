@@ -1,0 +1,281 @@
+//! What people make at a block, and what one batch at a hearth turns out.
+use voxelith_core::{
+    ClickButton, ContainerMenu, Content, GameMode, HeldSlot, Inventory,
+    InventoryAction, ItemStack, SlotRef,
+};
+
+use super::Fixtures;
+
+impl Fixtures {
+    /// A mill that turns two stones into an axe, and the same mill with something in it.
+    fn mill() -> tempfile::TempDir {
+        let dir = Self::crafting();
+        for code in ["mill", "mill-full"] {
+            let body = format!(
+                r#"{{"code":"{code}","solid":true,"textures":{{"all":"rock"}}}}"#
+            );
+            Self::write(&dir, &format!("blocks/{code}"), body);
+        }
+        for (file, body) in [
+            (
+                "grind",
+                r#"{"station":"mill","input":{"item":"andesite","count":2},"seconds":2,
+                    "outputs":[{"item":"axe","count":1}],"becomes":"mill-full"}"#,
+            ),
+            (
+                "empty",
+                r#"{"station":"mill-full","outputs":[{"item":"andesite","count":1}],
+                    "becomes":"mill"}"#,
+            ),
+        ] {
+            Self::write(&dir, &format!("processing/{file}"), body);
+        }
+        dir
+    }
+}
+
+/// Only the right hand at the right block finds something to do, with any set of IDs.
+#[test]
+fn a_station_knows_its_hands() {
+    let dir = Fixtures::mill();
+    let local = Content::load(dir.path()).unwrap();
+    let blocks = ["core:air", "test:mill-full", "test:mill", "test:andesite"]
+        .map(String::from);
+    let items = ["test:mill-full", "test:mill", "test:andesite", "test:axe"]
+        .map(String::from);
+    let remote = local.reordered(&blocks, &items).unwrap();
+    for content in [&local, &remote] {
+        let block = |code: &str| content.blocks.id(&format!("test:{code}"));
+        let stack = |code: &str, count| {
+            let item = content.items.id(&format!("test:{code}")).unwrap();
+            ItemStack::fresh(item, count, content).unwrap()
+        };
+        let [mill, full] = ["mill", "mill-full"].map(|it| block(it).unwrap());
+        let find = |station, held: Option<&ItemStack>| {
+            content.processing.find(station, held, &content.items)
+        };
+        let (axe, stone) = (stack("axe", 1), stack("andesite", 1));
+        // Even one stone is right for the mill, although two make a batch.
+        let grind = find(mill, Some(&stone)).expect("grinding");
+        assert_eq!(grind.input.unwrap().count, 2);
+        assert_eq!(grind.becomes, Some(full));
+        assert_eq!(grind.duration.as_secs(), 2);
+        assert_eq!(grind.products(Some(&stone), content), [axe]);
+        assert!(find(mill, Some(&axe)).is_none());
+        assert!(find(mill, None).is_none());
+        assert!(find(full, Some(&stone)).is_none());
+        let empty = find(full, None).expect("emptying");
+        assert_eq!((empty.input, empty.becomes), (None, Some(mill)));
+        assert_eq!(content.processing.at(mill).count(), 1);
+    }
+    // A server without the full mill leaves nobody with half a rule.
+    let blocks = ["core:air", "test:mill", "test:andesite"].map(String::from);
+    let items = ["test:mill", "test:andesite", "test:axe"].map(String::from);
+    let remote = local.reordered(&blocks, &items).unwrap();
+    assert!(remote.processing.all().is_empty());
+}
+
+/// Each contradiction in a file names its field.
+#[test]
+fn contradictory_processes_are_rejected() {
+    let file = "processing/grind";
+    for (field, value, place, words) in [
+        ("seconds", serde_json::json!(0.05), "seconds", "0.1 to 60"),
+        ("seconds", serde_json::json!(61), "seconds", "0.1 to 60"),
+        ("seconds", serde_json::Value::Null, "seconds", "if and only"),
+        ("station", "nothing".into(), "station", "nothing"),
+        ("becomes", "nothing".into(), "becomes", "nothing"),
+        (
+            "outputs",
+            serde_json::json!([{"item": "nothing", "count": 1}]),
+            "outputs[0].item",
+            "nothing",
+        ),
+    ] {
+        let dir = Fixtures::mill();
+        Fixtures::change(&dir, file, field, value);
+        Fixtures::rejected(dir.path(), file, place, &[words]);
+    }
+    let dir = Fixtures::mill();
+    // An empty hand cannot take something out of a block that stays as it is.
+    Fixtures::write(
+        &dir,
+        "processing/empty",
+        r#"{"station":"mill-full","outputs":[{"item":"axe","count":1}]}"#,
+    );
+    Fixtures::rejected(dir.path(), "processing/empty", "becomes", &["empty"]);
+    // Nor out of one that is full again at once.
+    let dir = Fixtures::mill();
+    Fixtures::write(
+        &dir,
+        "processing/endless",
+        r#"{"station":"andesite","outputs":[{"item":"axe","count":1}],
+            "becomes":"andesite"}"#,
+    );
+    let words = &["never stop"];
+    Fixtures::rejected(dir.path(), "processing/endless", "becomes", words);
+    // Two blocks that turn into each other are no better.
+    let dir = Fixtures::mill();
+    Fixtures::write(
+        &dir,
+        "processing/refill",
+        r#"{"station":"mill","outputs":[{"item":"axe","count":1}],
+            "becomes":"mill-full"}"#,
+    );
+    Fixtures::rejected(dir.path(), "processing/refill", "becomes", words);
+    let dir = Fixtures::mill();
+    Fixtures::write(
+        &dir,
+        "processing/other",
+        r#"{"station":"mill","input":{"item":"andesite","count":1},"seconds":1,
+            "becomes":"mill-full"}"#,
+    );
+    Fixtures::rejected(dir.path(), "processing/other", "input", &["another"]);
+}
+
+/// What a batch leaves behind goes to the player with the product, and a product is never
+/// fresher than what it is made of.
+#[test]
+fn crafting_gives_back_the_rest() {
+    let content = Fixtures::bundled();
+    let stack = |code: &str, count| {
+        let item = content.items.id(&format!("base:{code}")).unwrap();
+        ItemStack::fresh(item, count, &content).unwrap()
+    };
+    let craft = |inventory: &mut Inventory, shift| {
+        ContainerMenu::builder()
+            .inventory(inventory)
+            .content(&content)
+            .build()
+            .apply(
+                &InventoryAction::Click {
+                    slot: SlotRef::CraftOutput,
+                    button: ClickButton::Left,
+                    shift,
+                },
+                GameMode::Survival,
+            )
+            .unwrap();
+    };
+    let count = |inventory: &Inventory, code: &str| -> u16 {
+        let item = content.items.id(&format!("base:{code}")).unwrap();
+        let bags = inventory.hotbar.iter().chain(&inventory.backpack);
+        let stacks = bags.chain([&inventory.cursor]).flatten();
+        stacks.filter(|it| it.item == item).map(|it| it.count).sum()
+    };
+    let ears = stack("grain-ears", 7);
+    for (shift, batches) in [(false, 1), (true, 3)] {
+        let mut inventory = Inventory::default();
+        inventory.craft[0] = Some(ears);
+        craft(&mut inventory, shift);
+        assert_eq!(count(&inventory, "grain"), 2 * batches, "{shift}");
+        assert_eq!(count(&inventory, "straw"), batches, "{shift}");
+        assert_eq!(inventory.craft[0].unwrap().count, 7 - 2 * batches);
+    }
+    // Flour that has lost half of its freshness makes dough that has done so, too.
+    let mut flour = stack("flour", 4);
+    flour.spoil = Some(120 * 60);
+    let mut inventory = Inventory::default();
+    let water = stack("cooking-pot-water", 1);
+    inventory.craft[..2].copy_from_slice(&[Some(flour), Some(water)]);
+    craft(&mut inventory, false);
+    let dough = inventory.cursor.unwrap();
+    assert_eq!((dough.item, dough.count), (stack("dough", 1).item, 2));
+    assert_eq!(dough.spoil, Some(12 * 60));
+    assert_eq!(count(&inventory, "cooking-pot"), 1);
+    // Pickling keeps the crock, and wears nothing else.
+    let mut inventory = Inventory::default();
+    inventory.craft[..3].copy_from_slice(&[
+        Some(stack("raw-meat", 4)),
+        Some(stack("salt", 2)),
+        Some(stack("crock", 1)),
+    ]);
+    craft(&mut inventory, false);
+    assert_eq!(inventory.cursor, Some(stack("salted-meat", 4)));
+    assert_eq!(count(&inventory, "crock"), 1);
+    assert_eq!(inventory.craft, Inventory::default().craft);
+}
+
+/// A number key takes the product into its slot and the rest into another one, or nothing.
+#[test]
+fn a_number_key_keeps_the_rest() {
+    let content = Fixtures::bundled();
+    let stack = |code: &str, count| {
+        let item = content.items.id(&format!("base:{code}")).unwrap();
+        ItemStack::fresh(item, count, &content).unwrap()
+    };
+    let swap = InventoryAction::Swap {
+        slot: SlotRef::CraftOutput,
+        with: HeldSlot::Hotbar(0),
+    };
+    let mut stone = stack("granite", 1);
+    stone.count = content.items.def(stone.item).unwrap().max_stack;
+    for (inputs, product, rest) in [
+        (
+            vec![("grain-ears", 2)],
+            stack("grain", 2),
+            stack("straw", 1),
+        ),
+        (
+            vec![("flour", 4), ("cooking-pot-water", 1)],
+            stack("dough", 2),
+            stack("cooking-pot", 1),
+        ),
+        (
+            vec![("raw-meat", 4), ("salt", 2), ("crock", 1)],
+            stack("salted-meat", 4),
+            stack("crock", 1),
+        ),
+    ] {
+        // With two free slots both fit. The only free slot is not enough.
+        for (room, crafts) in [(true, true), (false, false)] {
+            let mut inventory = Inventory::default();
+            inventory.hotbar[1..].fill(Some(stone));
+            inventory.backpack.fill(Some(stone));
+            if room {
+                inventory.backpack[3] = None;
+            }
+            for (cell, &(code, count)) in
+                inventory.craft.iter_mut().zip(&inputs)
+            {
+                *cell = Some(stack(code, count));
+            }
+            let before = inventory.clone();
+            ContainerMenu::builder()
+                .inventory(&mut inventory)
+                .content(&content)
+                .build()
+                .apply(&swap, GameMode::Survival)
+                .unwrap();
+            if crafts {
+                assert_eq!(inventory.hotbar[0], Some(product));
+                assert_eq!(inventory.backpack[3], Some(rest));
+                assert_eq!(inventory.craft, Inventory::default().craft);
+            } else {
+                assert_eq!(inventory, before);
+            }
+        }
+    }
+}
+
+/// Threshing late does not make old grain fresh.
+#[test]
+fn ears_age_like_grain() {
+    let content = Fixtures::bundled();
+    let def = |code: &str| {
+        let id = content.items.id(&format!("base:{code}")).unwrap();
+        (id, content.items.def(id).unwrap().food.unwrap())
+    };
+    let ((ears, old), (grain, new)) = (def("grain-ears"), def("grain"));
+    assert_eq!(
+        (old.fresh_hours, old.rot_hours),
+        (new.fresh_hours, new.rot_hours)
+    );
+    assert!(old.cook_only && old.stew.is_none());
+    let mut inventory = Inventory::default();
+    let mut stack = ItemStack::fresh(ears, 2, &content).unwrap();
+    stack.spoil = Some(400 * 60);
+    inventory.craft[0] = Some(stack);
+    let made = inventory.craft_output(&content).unwrap();
+    assert_eq!((made.item, made.spoil), (grain, Some(400 * 60)));
+}

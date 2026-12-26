@@ -52,6 +52,9 @@ pub enum RecipeShape {
 pub struct Recipe {
     pub shape: RecipeShape,
     pub output: (ItemId, u16),
+    /// What a batch leaves besides its output, such as the empty vessel.
+    #[builder(default)]
+    pub byproduct: Option<(ItemId, u16)>,
     /// The input that lives on in the output with its contents, its age and its wear.
     #[builder(default)]
     pub carries: Option<ItemId>,
@@ -65,7 +68,7 @@ pub struct RecipeBook(Vec<Recipe>);
 // The derived function reads only the object. The trait below accepts the code as well.
 #[derive(Default, Deserialize)]
 #[serde(remote = "Self", default, deny_unknown_fields)]
-struct InputFile {
+pub(super) struct InputFile {
     item: Option<String>,
     tag: Option<String>,
     tool: Option<ToolKind>,
@@ -112,7 +115,7 @@ impl<'de> Deserialize<'de> for InputFile {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OutputFile {
+pub(super) struct OutputFile {
     item: String,
     count: u16,
 }
@@ -124,15 +127,16 @@ struct RecipeFile {
     keys: Option<BTreeMap<char, InputFile>>,
     ingredients: Option<Vec<InputFile>>,
     output: OutputFile,
+    byproduct: Option<OutputFile>,
     carries: Option<String>,
     #[serde(default)]
     temporary: bool,
 }
 
 /// Resolve every nested reference of one file against the items.
-struct RecipeLoader<'a> {
-    file: &'a PackFile<'a>,
-    items: &'a ItemRegistry,
+pub(super) struct RecipeLoader<'a> {
+    pub(super) file: &'a PackFile<'a>,
+    pub(super) items: &'a ItemRegistry,
 }
 
 impl RecipeBook {
@@ -147,6 +151,12 @@ impl RecipeBook {
                 return false;
             };
             recipe.output.0 = output;
+            if let Some((byproduct, _)) = &mut recipe.byproduct {
+                let Some(known) = resolve(*byproduct) else {
+                    return false;
+                };
+                *byproduct = known;
+            }
             if let Some(carried) = recipe.carries {
                 let Some(carried) = resolve(carried) else {
                     return false;
@@ -212,21 +222,12 @@ impl RecipeLoader<'_> {
     /// Resolve the output and require exactly one input representation.
     fn load(&self) -> Result<Recipe, ContentError> {
         let raw: RecipeFile = self.file.read()?;
-        let item =
-            self.file
-                .item("output.item", &raw.output.item, self.items)?;
-        let count = raw.output.count;
-        if count == 0
-            || self
-                .items
-                .def(item)
-                .is_some_and(|def| count > def.max_stack)
-        {
-            return Err(self.file.invalid(
-                "output.count",
-                "output must fit one nonempty stack",
-            ));
-        }
+        let output = self.output(&raw.output, "output")?;
+        let (_, count) = output;
+        let byproduct = raw.byproduct.as_ref();
+        let byproduct = byproduct
+            .map(|it| self.output(it, "byproduct"))
+            .transpose()?;
         let shape = match (raw.shape, raw.keys, raw.ingredients) {
             (Some(rows), Some(keys), None) => self.shaped(rows, keys)?,
             (None, None, Some(inputs)) => {
@@ -271,14 +272,34 @@ impl RecipeLoader<'_> {
         }
         Ok(Recipe::builder()
             .shape(shape)
-            .output((item, count))
+            .output(output)
+            .byproduct(byproduct)
             .carries(carries)
             .temporary(raw.temporary)
             .build())
     }
 
+    /// Resolve something that a batch makes, which has to fit one stack.
+    pub(super) fn output(
+        &self,
+        output: &OutputFile,
+        path: &str,
+    ) -> Result<(ItemId, u16), ContentError> {
+        let OutputFile { item, count } = output;
+        let item = self.file.item(format!("{path}.item"), item, self.items)?;
+        let limit = self.items.def(item).map_or(0, |def| def.max_stack);
+        if (1..=limit).contains(count) {
+            Ok((item, *count))
+        } else {
+            Err(self.file.invalid(
+                format!("{path}.count"),
+                "output must fit one nonempty stack",
+            ))
+        }
+    }
+
     /// Resolve item and tag names while retaining tier-independent tool predicates.
-    fn input(
+    pub(super) fn input(
         &self,
         input: InputFile,
         path: &str,
@@ -416,7 +437,7 @@ impl Ingredient {
     }
 
     /// Distinct tags can intersect each other or a tool kind through a common item.
-    fn overlaps(self, other: Self, items: &ItemRegistry) -> bool {
+    pub(super) fn overlaps(self, other: Self, items: &ItemRegistry) -> bool {
         match (self, other) {
             (Self::Item(id), input) | (input, Self::Item(id)) => {
                 items.def(id).is_some_and(|def| input.matches(id, def))

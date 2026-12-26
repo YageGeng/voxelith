@@ -11,14 +11,23 @@ use super::{Column, Terrain};
 /// The wild crops within a walk from the first spawn of one world.
 struct Forage {
     seed: i64,
-    /// Plants of carrot, grain and flax.
-    plants: [usize; 3],
+    /// Plants in the order of [`Self::CROPS`].
+    plants: [usize; 9],
 }
 
 impl Forage {
     const WALK: i32 = 200;
-    const CROPS: [&str; 3] =
-        ["base:wild-carrot", "base:wild-grain", "base:wild-flax"];
+    const CROPS: [&str; 9] = [
+        "base:wild-carrot",
+        "base:wild-grain",
+        "base:wild-flax",
+        "base:wild-soybean",
+        "base:wild-potato",
+        "base:wild-beet",
+        "base:wild-sunflower",
+        "base:wild-corn",
+        "base:wild-pumpkin",
+    ];
     /// This many plants of one kind give enough seeds for a field.
     const FIELD: usize = 10;
 
@@ -31,7 +40,7 @@ impl Forage {
         let spawn = IVec2::new(spawn.x, spawn.z);
         let reach = Self::WALK / CHUNK_SIZE + 1;
         let center = spawn.div_euclid(IVec2::splat(CHUNK_SIZE));
-        let mut plants = [0; 3];
+        let mut plants = [0; 9];
         for z in -reach..=reach {
             for x in -reach..=reach {
                 let pos = center + IVec2::new(x, z);
@@ -81,23 +90,27 @@ impl Forage {
     }
 }
 
-/// Nearly every world offers the seeds of two crops within a walk of its spawn.
+/// Nearly every world offers the seeds of four crops within a walk of its spawn.
 #[test]
 #[ignore = "takes a minute or two"]
-fn two_wild_crops_grow_near_most_spawns() {
+fn wild_crops_grow_near_most_spawns() {
     let worlds = Terrain::survey(100, |seed| Forage::survey(seed.into()));
-    for poor in worlds.iter().filter(|world| world.kinds() < 2) {
+    for poor in worlds.iter().filter(|world| world.kinds() < 4) {
         eprintln!("seed {}: {:?}", poor.seed, poor.plants);
     }
     for (i, code) in Forage::CROPS.iter().enumerate() {
         let mut counts: Vec<_> = worlds.iter().map(|it| it.plants[i]).collect();
         counts.sort_unstable();
+        let missing = counts.iter().filter(|&&count| count == 0).count();
         eprintln!(
-            "{code}: tenth {}, median {}, ninetieth {}",
+            "{code}: tenth {}, median {}, ninetieth {}, missing in {missing}",
             counts[10], counts[50], counts[90]
         );
     }
-    let good = worlds.iter().filter(|world| world.kinds() >= 2).count();
-    eprintln!("{good} of {} worlds have two kinds", worlds.len());
+    let mut kinds: Vec<_> = worlds.iter().map(Forage::kinds).collect();
+    kinds.sort_unstable();
+    eprintln!("kinds: {kinds:?}");
+    let good = worlds.iter().filter(|world| world.kinds() >= 4).count();
+    eprintln!("{good} of {} worlds have four kinds", worlds.len());
     assert!(good >= 95, "{good} worlds");
 }

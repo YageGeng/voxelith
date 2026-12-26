@@ -90,7 +90,9 @@
         {"block": "base:grass-short", "weight": 1}
       ],
       "flowers": [
-        {"block": "base:wild-grain", "min_temp": 2, "max_temp": 22, "min_rain": 0.15, "patch": 16, "cover": 0.05, "density": 0.3}
+        {"block": "base:wild-grain", "min_temp": 2, "max_temp": 22, "min_rain": 0.15, "patch": 16, "cover": 0.05, "density": 0.3},
+        {"block": "base:wild-sunflower", "min_temp": 6, "max_temp": 22, "min_rain": 0.15, "patch": 16, "cover": 0.04, "density": 0.3},
+        {"block": "base:wild-beet", "min_temp": 2, "max_temp": 14, "min_rain": 0.15, "patch": 16, "cover": 0.03, "density": 0.3}
       ]
     },
     {
@@ -125,7 +127,13 @@
         {"block": "base:flower-lupine-lower", "min_temp": 4, "max_temp": 18, "min_rain": 0.45, "patch": 24, "cover": 0.03, "density": 0.3},
         {"block": "base:wild-carrot", "min_temp": 0,  "max_temp": 14, "min_rain": 0.35, "patch": 16, "cover": 0.025, "density": 0.3},
         {"block": "base:wild-flax",   "min_temp": 4,  "max_temp": 24, "min_rain": 0.35, "patch": 16, "cover": 0.025, "density": 0.3},
-        {"block": "base:wild-grain",  "min_temp": 2,  "max_temp": 26, "min_rain": 0.2, "max_rain": 0.5, "patch": 16, "cover": 0.03, "density": 0.3}
+        {"block": "base:wild-grain",  "min_temp": 2,  "max_temp": 26, "min_rain": 0.2, "max_rain": 0.5, "patch": 16, "cover": 0.03, "density": 0.3},
+        {"block": "base:wild-potato", "min_temp": 0, "max_temp": 14, "min_rain": 0.35, "patch": 16, "cover": 0.025, "density": 0.3},
+        {"block": "base:wild-beet", "min_temp": 0, "max_temp": 16, "min_rain": 0.3, "patch": 16, "cover": 0.025, "density": 0.3},
+        {"block": "base:wild-soybean", "min_temp": 6, "max_temp": 26, "min_rain": 0.35, "patch": 16, "cover": 0.025, "density": 0.3},
+        {"block": "base:wild-sunflower", "min_temp": 6, "max_temp": 28, "min_rain": 0.2, "max_rain": 0.6, "patch": 16, "cover": 0.025, "density": 0.3},
+        {"block": "base:wild-corn", "min_temp": 6, "max_temp": 30, "min_rain": 0.3, "patch": 16, "cover": 0.025, "density": 0.3},
+        {"block": "base:wild-pumpkin", "min_temp": 6, "max_temp": 30, "min_rain": 0.35, "patch": 16, "cover": 0.025, "density": 0.3}
       ]
     }
   ],

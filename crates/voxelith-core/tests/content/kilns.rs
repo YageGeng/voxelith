@@ -580,6 +580,7 @@ fn kiln_timers_are_checked() {
     // Saves of earlier versions know the first two kinds by these numbers.
     for (number, fire) in [
         FireState::<ItemStack>::Pit {
+            ash: 0.,
             fuel_hours: 1.,
             top: None,
         },

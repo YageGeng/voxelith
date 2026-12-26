@@ -1,6 +1,6 @@
 //! The files of meals and the fields of food that belong to them.
 use serde_json::{Value, json};
-use voxelith_core::{FoodCategory, ItemDef};
+use voxelith_core::{FoodCategory, ItemDef, ItemStack};
 
 use super::Fixtures;
 
@@ -132,7 +132,7 @@ fn food_for_pots_is_checked() {
 /// Every food of the shipped pack belongs to the group that players expect.
 #[test]
 fn shipped_foods_have_their_groups() {
-    use FoodCategory::{Fruit, Grain, Vegetable};
+    use FoodCategory::{Fruit, Grain, Protein, Vegetable};
     let content = Fixtures::bundled();
     let mut foods: Vec<_> = content
         .items
@@ -148,22 +148,74 @@ fn shipped_foods_have_their_groups() {
         foods,
         [
             ("acerola", Some(Fruit), true, false),
+            ("beet", Some(Vegetable), true, false),
             ("blueberry", Some(Fruit), true, false),
             ("bolete", Some(Vegetable), true, false),
+            ("bread", Some(Grain), false, false),
             ("carrot", Some(Vegetable), true, false),
             ("cattail-root", Some(Vegetable), true, false),
+            ("corn", Some(Grain), true, true),
+            ("crock-jam", None, false, false),
             ("crock-meal", None, false, false),
             ("crock-sealed", None, false, false),
+            ("dough", Some(Grain), false, true),
             ("flax-seeds", Some(Grain), true, true),
+            ("flour", Some(Grain), true, true),
             ("grain", Some(Grain), true, true),
+            ("grain-ears", Some(Grain), false, true),
             ("lingonberry", Some(Fruit), true, false),
             ("meal-compote", None, false, false),
+            ("meal-jam", None, false, false),
             ("meal-porridge", None, false, false),
             ("meal-soup", None, false, false),
             ("meal-stew", None, false, false),
+            ("pickles", Some(Vegetable), true, false),
+            ("potato", Some(Vegetable), true, true),
+            ("pumpkin", Some(Vegetable), true, true),
+            ("raw-meat", Some(Protein), true, true),
             ("roasted-bolete", Some(Vegetable), false, false),
             ("roasted-cattail-root", Some(Vegetable), false, false),
+            ("roasted-corn", Some(Grain), false, false),
+            ("roasted-potato", Some(Vegetable), false, false),
+            ("salted-meat", Some(Protein), true, false),
+            ("soybean", Some(Protein), true, true),
             ("strawberry", Some(Fruit), true, false),
         ]
     );
+}
+
+/// Of the meals with one base, the one that takes every seasoning is cooked, whichever
+/// file comes first.
+#[test]
+fn the_order_of_files_picks_no_meal() {
+    for [plain, rich] in [["a", "b"], ["b", "a"]] {
+        let dir = Fixtures::kitchen();
+        for code in ["salt", "oil"] {
+            let item = json!({"code": code, "texture": "rock", "seasoning": 5});
+            Fixtures::write(&dir, &format!("items/{code}"), item);
+        }
+        for (file, requires, seasonings, output) in [
+            (plain, "salt", json!([]), "mash"),
+            (rich, "oil", json!(["salt"]), "feast"),
+        ] {
+            let food = json!({"satiety": 0, "fresh_hours": 1, "rot_hours": 1,
+                              "rots_into": "bowl"});
+            let item = json!({"code": output, "texture": "rock", "food": food});
+            Fixtures::write(&dir, &format!("items/{output}"), item);
+            let meal = json!({"base": ["protein", "protein"], "extras": [], "output": output,
+                              "requires": requires, "seasonings": seasonings});
+            Fixtures::write(&dir, &format!("meals/{file}"), meal);
+        }
+        let content = voxelith_core::Content::load(dir.path()).unwrap();
+        let slots = ["bean", "bean", "salt", "oil"].map(|code| {
+            let id = content.items.id(&format!("test:{code}")).unwrap();
+            Some(ItemStack::fresh(id, 1, &content).unwrap())
+        });
+        let cooked = content.meals.mix(&slots, &content).unwrap();
+        let def = content.items.def(cooked.item).unwrap();
+        assert_eq!(def.code, "test:feast");
+        // The name of a cooked meal comes from the same recipe.
+        let kind = content.meals.kind(&cooked.meal.unwrap(), &content.items);
+        assert_eq!(kind.unwrap().output, cooked.item);
+    }
 }

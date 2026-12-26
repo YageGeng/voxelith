@@ -1,0 +1,28 @@
+{
+  "code": "oil-press",
+  "hardness": 2.0,
+  "tool": "axe",
+  "tier": 0,
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [1, 0, 2, 15, 2, 14],
+      {"box": [6, 2, 6, 10, 3, 10], "texture": "block/clay_fired"},
+      {"box": [5, 3, 5, 11, 4, 11], "texture": "block/oil_bowl_top"},
+      [2, 2, 6, 4, 13, 10],
+      [12, 2, 6, 14, 13, 10],
+      [1, 2, 7, 2, 6, 9],
+      [14, 2, 7, 15, 6, 9],
+      [4, 4, 6, 5, 5, 10],
+      [11, 4, 6, 12, 5, 10],
+      [4, 5, 4, 12, 6, 12],
+      {"box": [5, 6, 5, 11, 9, 11], "texture": "block/oil_press_barrel"},
+      [4, 9, 5, 12, 10, 11],
+      {"box": [7, 10, 7, 9, 13, 9], "texture": "block/oil_press_screw"},
+      [1, 13, 6, 15, 15, 10],
+      [7, 15, 2, 9, 16, 14]
+    ]
+  },
+  "textures": {"all": "block/oil_press_wood"}
+}

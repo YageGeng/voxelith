@@ -1,0 +1,7 @@
+{
+  "code": "sugar",
+  "texture": "item/sugar",
+  "model": {"boxes": [[4, 0, 4, 12, 1, 12], [5, 1, 5, 11, 2, 11], [6, 2, 6, 10, 3, 10]]},
+  "textures": {"all": "item3d/sugar_pile"},
+  "seasoning": 60
+}

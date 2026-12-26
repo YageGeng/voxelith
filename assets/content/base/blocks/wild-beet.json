@@ -1,0 +1,17 @@
+{
+  "code": "wild-beet",
+  "hardness": 0.0,
+  "drops": [
+    {"item": "beet-seeds", "count": [1, 1], "chance": 1.0},
+    {"item": "beet-seeds", "count": [1, 1], "chance": 0.75},
+    {"item": "beet-seeds", "count": [1, 1], "chance": 0.75},
+    {"item": "beet", "count": [1, 1], "chance": 0.25}
+  ],
+  "no_item": true,
+  "replaceable": true,
+  "support": "below",
+  "light_opacity": 0,
+  "solid": false,
+  "shape": {"plant": [1, 0, 1, 15, 11, 15]},
+  "models": ["wild-beet-1", "wild-beet-2", "wild-beet-3"]
+}

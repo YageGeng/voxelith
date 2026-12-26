@@ -271,6 +271,7 @@ mod tests {
                 Self::new(HeldUse::eat, HANDS),
                 Self::new(HeldUse::ignite, HANDS),
                 Self::new(HeldUse::throw, HANDS),
+                Self::new(HeldUse::process, HANDS),
                 Self::new(Edits::receive, REQUEST),
                 Self::new(Interactions::receive, REQUEST),
                 Self::new(Combat::receive, REQUEST),

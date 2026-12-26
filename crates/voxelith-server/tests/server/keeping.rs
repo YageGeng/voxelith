@@ -530,6 +530,7 @@ fn a_fire_at_home_beats_a_winter_night() {
     let pit = BlockPos(head.0 + IVec3::new(2, -1, 2));
     h.erect(pit, "base:fire-pit-lit");
     let fuel = FireState::Pit {
+        ash: 0.,
         fuel_hours: 4.,
         top: None,
     };

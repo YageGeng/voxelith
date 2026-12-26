@@ -1386,9 +1386,12 @@ mod tests {
             let farms = mirror.0.world().resource::<Farms>();
             (farms.at(pos), farms.0.len())
         };
-        let view = |moisture| FarmView {
-            moisture,
-            stall: Some(FarmStall::Dry),
+        let view = |moisture| {
+            FarmView::builder()
+                .moisture(moisture)
+                .stall(Some(FarmStall::Dry))
+                .nutrients([50; 3])
+                .build()
         };
         let report = |moisture| {
             TerrainEvent::Farms(FarmBatch {

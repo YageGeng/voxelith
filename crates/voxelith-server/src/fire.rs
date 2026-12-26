@@ -6,7 +6,8 @@ use bevy::{
 use bevy_replicon::prelude::*;
 use voxelith_core::{
     BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, ContentError, Feat,
-    FireContent, FireState, ItemStack, KilnAction, Lighter, PitAction,
+    FireContent, FireState, HearthView, ItemStack, KilnAction, Lighter,
+    PitAction,
 };
 use voxelith_protocol::FirePit;
 
@@ -117,7 +118,7 @@ impl Fires {
             let events = fire.burn(due as f32, &terrain.registry.0);
             *error = due - f64::from(before - fire.hours_left());
             if events.cooked && fire.pot().is_some() {
-                tracing::debug!("the meal at {pos:?} is ready");
+                tracing::debug!("the pot at {pos:?} is ready");
                 cooked.insert(pos);
             }
             if events.went_out {
@@ -189,12 +190,15 @@ impl Fires {
             let Some(fire) = chunks.fire(pos) else {
                 continue;
             };
-            let pit = FirePit {
-                pos,
+            let top = fire.top().zip(fire.hearth());
+            let pit = FirePit::builder()
+                .pos(pos)
                 // Any positive remainder is enough to start a new ignition.
-                fuel_minutes: (fire.hours_left() * 60.).ceil() as u16,
-                top: fire.top().map(|top| top.rounded()),
-            };
+                .fuel_minutes((fire.hours_left() * 60.).ceil() as u16)
+                .top(top.map(|(top, kind)| top.rounded(kind)))
+                .ash(fire.ash())
+                .heat(fire.heat_percent())
+                .build();
             if let Ok(mut replica) = replicas.get_mut(entity) {
                 replica.set_if_neq(pit);
             } else {
@@ -219,12 +223,14 @@ impl Edits<'_, '_> {
             return false;
         }
         let blocks = self.terrain.fires.blocks;
-        if let Some(lit) = blocks.pit_lit(block) {
+        if let Some((kind, lit)) = blocks.hearth(block) {
             let fire = self.terrain.chunks.fire(pos);
             let fuel = fire.map_or(0., FireState::hours_left);
+            let view =
+                HearthView::builder().kind(kind).lit(lit).fuel(fuel).build();
             // The hold channel must still win the shared priority rule at completion.
             let items = &self.content().items;
-            let action = blocks.choose(lit, fuel, None, Some(drill), items);
+            let action = blocks.choose(view, Some(drill), items);
             return matches!(action, Some(PitAction::Light(Lighter::Drill(_))));
         }
         let action = self.kiln_action(pos, Some(drill));
@@ -238,7 +244,7 @@ impl Edits<'_, '_> {
         if let Some(lit) = cell.and_then(|cell| blocks.kindled(cell)) {
             tracing::debug!("{player} lit the fire at {pos:?}");
             // A kiln needs a flame that somebody has made before.
-            if blocks.pit_lit(lit.block).is_some() {
+            if blocks.hearth(lit.block).is_some() {
                 self.did(player, Feat::Fire);
             }
             self.apply(pos, lit);
@@ -249,11 +255,11 @@ impl Edits<'_, '_> {
 impl TerrainWriter<'_, '_> {
     /// Resolve what the rain leaves of a fire under the open sky.
     fn rain_target(&self, pos: BlockPos) -> Option<CellState> {
+        // An oven never gets wet, so nobody has to look for a roof above it.
+        let out = self.fires.blocks.doused(self.cell(pos)?)?;
         let layer = |chunk| Some(&self.chunks.0.get(&chunk)?.cells);
-        if self.registry.0.blocks.is_sheltered(pos, layer) {
-            return None;
-        }
-        self.fires.blocks.extinguished(self.cell(pos)?)
+        let blocks = &self.registry.0.blocks;
+        (!blocks.is_sheltered(pos, layer)).then_some(out)
     }
 
     /// Commit completed burns and rain only if a prior support loss left the cell intact.
@@ -288,6 +294,7 @@ mod tests {
         let index = LocalIndex(0);
         blocks.replace(&mut chunk, index, blocks.pit);
         let batch = FireState::Pit {
+            ash: 0.,
             fuel_hours: 2.,
             top: Some(PitTop::Rack(Rack {
                 stack: ItemStack::fresh(

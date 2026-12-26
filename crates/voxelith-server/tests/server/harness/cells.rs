@@ -121,6 +121,7 @@ impl Harness {
         let mut stack = self.stack("base:bolete", 3);
         stack.spoil = Some(17);
         FireState::Pit {
+            ash: 0.,
             fuel_hours,
             top: Some(PitTop::Rack(Rack {
                 stack,
@@ -139,6 +140,7 @@ impl Harness {
             h.raw_pit(fuel)
         } else {
             FireState::Pit {
+                ash: 0.,
                 fuel_hours: fuel,
                 top: None,
             }
@@ -162,7 +164,10 @@ impl Harness {
     /// Read a loaded pit while checking that its state survived any variant swap.
     pub fn pit(&self, pos: BlockPos) -> (f32, Option<Rack>) {
         let fire = self.layer(pos).fires.get(&pos.local());
-        let Some(&FireState::Pit { fuel_hours, top }) = fire else {
+        let Some(&FireState::Pit {
+            fuel_hours, top, ..
+        }) = fire
+        else {
             unreachable!("no pit but {fire:?} at {pos:?}")
         };
         let rack = top.map(|top| match top {

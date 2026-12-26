@@ -1,0 +1,5 @@
+{
+  "shape": ["T T", "T T", "PPP"],
+  "keys": {"T": {"item": "stick", "count": 2}, "P": {"tag": "planks"}},
+  "output": {"item": "compost-bin", "count": 1}
+}

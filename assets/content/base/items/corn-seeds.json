@@ -1,0 +1,6 @@
+{
+  "code": "corn-seeds",
+  "texture": "item/corn_seeds",
+  "tags": ["seed-store"],
+  "places": "crop-corn-1"
+}

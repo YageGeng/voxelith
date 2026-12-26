@@ -1,0 +1,16 @@
+{
+  "code": "potato",
+  "texture": "item/potato",
+  "model": {"boxes": [[5, 0, 6, 11, 1, 10], [4, 1, 5, 12, 4, 11], [5, 4, 6, 11, 5, 10]]},
+  "textures": {"all": "item3d/potato_skin"},
+  "places": "crop-potato-1",
+  "cooks_into": "roasted-potato",
+  "food": {
+    "satiety": 0,
+    "stew": 140,
+    "cook_only": true,
+    "category": "vegetable",
+    "fresh_hours": 360,
+    "rot_hours": 96
+  }
+}

@@ -553,6 +553,7 @@ impl BlockMining {
                 chance: _,
                 tool: _,
                 unless: _,
+                seed: _,
             } = entry;
             (ids.item)(*item).map(|id| *item = id).is_some()
         });

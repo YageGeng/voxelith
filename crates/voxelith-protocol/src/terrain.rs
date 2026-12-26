@@ -190,25 +190,38 @@ pub struct PlantTended {
 }
 
 /// What players can tell about farmland. Its fertility and its crop are blocks already.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TypedBuilder,
+)]
 pub struct FarmView {
     /// In whole percent.
     pub moisture: u8,
     /// Why nothing grows here at the moment.
+    #[builder(default)]
     pub stall: Option<FarmStall>,
+    /// In whole points, by the order of [`voxelith_core::Nutrient`]. Rounded down, so none
+    /// looks better than it is for a crop.
+    pub nutrients: [u8; 3],
+    /// What ash has added to the limit of potassium.
+    #[builder(default)]
+    pub ash: u8,
+    /// The fertilizer that still goes over into the soil. Rounded up, so clients never
+    /// expect the server to take more.
+    #[builder(default)]
+    pub feed: [u8; 3],
 }
 
 impl From<&Farm> for FarmView {
-    /// Round the moisture, so a client hears only about changes that it can show.
-    #[expect(
-        clippy::cast_sign_loss,
-        reason = "moisture lies between zero and one"
-    )]
+    /// Round everything, so a client hears only about changes that it can show.
+    #[expect(clippy::cast_sign_loss, reason = "none of these are negative")]
     fn from(farm: &Farm) -> Self {
-        Self {
-            moisture: (farm.moisture * 100.).round() as u8,
-            stall: farm.stall,
-        }
+        Self::builder()
+            .moisture((farm.moisture * 100.).round() as u8)
+            .stall(farm.stall)
+            .nutrients(farm.nutrients.map(|level| Farm::points(level) as u8))
+            .ash(farm.ash.round() as u8)
+            .feed(farm.feed.map(|left| left.ceil() as u8))
+            .build()
     }
 }
 
@@ -247,13 +260,29 @@ pub enum TerrainEvent {
 
 /// Replicate whole fuel minutes and rounded cooking times, leaving precise timers on the
 /// server.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Component,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    TypedBuilder,
+)]
 pub struct FirePit {
     pub pos: BlockPos,
     /// Round up so zero means the server will reject ignition for lack of fuel.
     pub fuel_minutes: u16,
     /// The rack or the pot, whose contents tell the clients what cooks in it.
+    #[builder(default)]
     pub top: Option<PitTop>,
+    /// Whole portions of ash.
+    #[builder(default)]
+    pub ash: u8,
+    /// How hot an oven is, in percent. Nothing bakes below 100.
+    #[builder(default)]
+    pub heat: Option<u8>,
 }
 
 /// Only the stack and centre are public; motion and timers stay authoritative.

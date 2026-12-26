@@ -1,0 +1,29 @@
+{
+  "code": "oven",
+  "hardness": 2.0,
+  "tool": "pickaxe",
+  "tier": 0,
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "boxes": [
+      {"box": [1, 0, 1, 15, 2, 15], "texture": "block/oven_hearth"},
+      [1, 2, 2, 4, 9, 14],
+      [12, 2, 2, 15, 9, 14],
+      {"box": [4, 2, 3, 5, 7, 13], "texture": "block/oven_soot"},
+      {"box": [11, 2, 3, 12, 7, 13], "texture": "block/oven_soot"},
+      {"box": [4, 7, 2, 6, 9, 14], "texture": "block/oven_soot"},
+      {"box": [10, 7, 2, 12, 9, 14], "texture": "block/oven_soot"},
+      [2, 9, 2, 6, 12, 14],
+      [10, 9, 2, 14, 12, 14],
+      [6, 9, 2, 10, 12, 6],
+      [6, 9, 10, 10, 12, 14],
+      [5, 12, 5, 6, 15, 11],
+      [10, 12, 5, 11, 15, 11],
+      [6, 12, 5, 10, 15, 6],
+      [6, 12, 10, 10, 15, 11],
+      {"box": [5, 2, 3, 11, 3, 13], "texture": "block/oven_ash"}
+    ]
+  },
+  "textures": {"all": "block/oven_wall"}
+}

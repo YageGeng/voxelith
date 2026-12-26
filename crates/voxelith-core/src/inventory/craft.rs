@@ -5,6 +5,8 @@ use crate::{Content, Ingredient, RecipeInput, content::RecipeGrid};
 /// One batch of the recipe that fits the grid.
 struct Craft {
     output: ItemStack,
+    /// Goes straight into the bags, together with the output or not at all.
+    byproduct: Slot,
     costs: [Option<RecipeInput>; 9],
 }
 
@@ -37,13 +39,28 @@ impl Craft {
         content.recipes.all().iter().find_map(|recipe| {
             let costs = recipe.shape.costs(&content.items, &grid)?;
             let (item, count) = recipe.output;
-            let mut output = ItemStack::fresh(item, count, content)?;
+            let used = cells.iter().zip(&costs);
+            let used = used.filter_map(|(cell, cost)| {
+                cost.is_some().then_some(cell.as_ref()).flatten()
+            });
+            let made = |item, count| {
+                ItemStack::made_of(item, count, used.clone(), content)
+            };
+            let mut output = made(item, count)?;
+            let byproduct = match recipe.byproduct {
+                Some((item, count)) => Some(made(item, count)?),
+                None => None,
+            };
             if let Some(carried) = recipe.carries {
                 let source = Ingredient::Item(carried).into();
                 let at = costs.iter().position(|it| *it == Some(source))?;
                 output = output.inherited(cells.get(at)?.as_ref()?, content)?;
             }
-            Some(Self { output, costs })
+            Some(Self {
+                output,
+                byproduct,
+                costs,
+            })
         })
     }
 
@@ -54,22 +71,23 @@ impl Craft {
         shift: bool,
         content: &Content,
     ) -> bool {
-        if shift {
-            // A partial batch must not leak items.
-            let mut staged = inventory.clone();
-            let stored = staged.insert(self.output, content).is_none();
-            if stored {
-                *inventory = staged;
-            }
-            return stored;
-        }
-        let item = self.output.item;
-        let limit = content.items.def(item).map_or(0, |def| def.max_stack);
-        let mut cursor = inventory.cursor;
-        let stored = !inventory.overloads(item, content)
-            && self.output.put(&mut cursor, limit) == self.output.count;
+        // A partial batch must not leak items.
+        let mut staged = inventory.clone();
+        let stored = if shift {
+            staged.insert(self.output, content).is_none()
+        } else {
+            let item = self.output.item;
+            let limit = content.items.def(item).map_or(0, |def| def.max_stack);
+            !staged.overloads(item, content)
+                && self.output.put(&mut staged.cursor, limit)
+                    == self.output.count
+        };
+        let stored = stored
+            && self
+                .byproduct
+                .is_none_or(|it| staged.insert(it, content).is_none());
         if stored {
-            inventory.cursor = cursor;
+            *inventory = staged;
         }
         stored
     }
@@ -105,7 +123,10 @@ impl Inventory {
             if exhausted {
                 // Loose inputs may still pair up in another way.
                 match Craft::find(&self.craft, content) {
-                    Some(next) if next.output == craft.output => craft = next,
+                    // Another stack of the same food may be of another age.
+                    Some(next) if next.output.item == craft.output.item => {
+                        craft = next;
+                    },
                     _ => break,
                 }
             }

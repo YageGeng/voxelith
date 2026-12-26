@@ -2,8 +2,9 @@
 use std::{collections::BTreeSet, fmt::Display, ops::RangeInclusive};
 
 use voxelith_core::{
-    BlockDef, BlockId, Content, FireState, FoodCategory, FoodDef, Furniture,
-    GarmentSlot, Ingredient, ItemId, Step, ToolKind, Translations, Way, Work,
+    BlockDef, BlockId, Content, FoodCategory, FoodDef, Furniture, GarmentSlot,
+    Hearth, Ingredient, ItemId, Nutrient, Step, ToolKind, Translations, Way,
+    Work,
 };
 
 use crate::i18n::Lang;
@@ -197,6 +198,13 @@ impl Scribe<'_> {
                     ("warmest", warmest.to_string()),
                 ];
                 details.push(self.format("handbook.grows", &args));
+                let ripe = way.blocks.first();
+                let ripe = ripe.and_then(|&id| self.content.blocks.def(id));
+                let crop = ripe.and_then(BlockDef::crop);
+                let changes = crop.map(|crop| crop.needs.map(|need| -need));
+                details.extend(changes.and_then(|changes| {
+                    self.nutrients("handbook.nutrients", changes)
+                }));
                 let days = ("days", days.to_string());
                 self.format("handbook.sow", &[blocks(), days])
             },
@@ -216,16 +224,47 @@ impl Scribe<'_> {
                 details.push(self.inputs(way));
                 self.format("handbook.fire", &hours(*time))
             },
-            Step::Cook => {
-                self.format("handbook.cook", &hours(FireState::COOK_HOURS))
+            Step::Process { seconds, days } => {
+                details.push(self.inputs(way));
+                if let Some([min, max]) = days {
+                    let days = [("days", Self::range(&(*min..=*max)))];
+                    details.push(self.format("handbook.process_days", &days));
+                }
+                let seconds = ("seconds", seconds.to_string());
+                self.format("handbook.process", &[blocks(), seconds])
             },
-            Step::Stew { base, extras } => {
+            Step::Cook(hearth) => {
+                let key = match hearth {
+                    Hearth::Pit => "handbook.cook",
+                    Hearth::Oven => "handbook.bake",
+                };
+                self.format(key, &hours(hearth.cook_hours()))
+            },
+            Step::Fill => self.text("handbook.fill_pot").to_owned(),
+            Step::Reduce { hours: time } => {
+                self.format("handbook.reduce", &hours(*time))
+            },
+            Step::Ash { hours: time } => {
+                let time = ("hours", time.to_string());
+                self.format("handbook.ash", &[blocks(), time])
+            },
+            Step::Stew {
+                base,
+                extras,
+                seasonings,
+            } => {
                 let name = |group: &FoodCategory| self.text(group.key());
                 let mut extras: Vec<_> =
                     extras.iter().map(|it| name(it).to_owned()).collect();
                 extras.dedup();
                 let extras = [("extras", self.list(extras))];
                 details.push(self.format("handbook.extras", &extras));
+                if !seasonings.is_empty() {
+                    let names = seasonings.iter();
+                    let names = names.map(|&id| self.item(id).to_owned());
+                    let names = [("names", self.list(names.collect()))];
+                    details.push(self.format("handbook.seasonings", &names));
+                }
                 // Each of the two takes a slot of its own.
                 let base = base.chunk_by(PartialEq::eq).filter_map(|same| {
                     let name = name(same.first()?);
@@ -241,14 +280,33 @@ impl Scribe<'_> {
                 let args = [("portions", portions.to_string())];
                 self.format("handbook.ladle", &args)
             },
-            Step::Light => self.text("handbook.light").to_owned(),
+            Step::Light => self.format("handbook.light", &[blocks()]),
             Step::BurnOut { hours: time } => {
                 self.format("handbook.burn_out", &hours(*time))
             },
             Step::Change => self.format("handbook.change", &[blocks()]),
             Step::Rot => self.text("handbook.rot").to_owned(),
         };
+        if !way.also.is_empty() {
+            let names = way.also.iter().map(|&(id, count)| match count {
+                1 => self.item(id).to_owned(),
+                count => format!("{} ×{count}", self.item(id)),
+            });
+            let names = [("names", self.list(names.collect()))];
+            details.push(self.format("handbook.also", &names));
+        }
         Caption { action, details }
+    }
+
+    /// Name what goes into the soil or comes out of it, if there is anything.
+    fn nutrients(&self, key: &str, changes: [f32; 3]) -> Option<String> {
+        let changes = Nutrient::ALL.into_iter().zip(changes);
+        let names: Vec<_> = changes
+            .filter(|(_, change)| *change != 0.)
+            .map(|(it, change)| format!("{} {change:+}", self.text(it.key())))
+            .collect();
+        (!names.is_empty())
+            .then(|| self.format(key, &[("names", self.list(names))]))
     }
 
     /// Tell when a plant comes back after it was cut.
@@ -321,6 +379,18 @@ impl Scribe<'_> {
                 facts.push(self.format("handbook.stewed", &stew));
             }
         }
+        if let Some(satiety) = def.seasoning {
+            let args = [("satiety", satiety.to_string())];
+            facts.push(self.format("handbook.seasoning", &args));
+        }
+        if let Some(fertilizer) = &def.fertilizer {
+            let feed = fertilizer.feed;
+            facts.extend(self.nutrients("handbook.fertilizer", feed));
+            if fertilizer.ash > 0. {
+                let args = [("amount", fertilizer.ash.to_string())];
+                facts.push(self.format("handbook.potash", &args));
+            }
+        }
         if let Some(garment) = &def.garment {
             let args = [
                 ("warmth", garment.warmth.to_string()),
@@ -373,12 +443,22 @@ impl Scribe<'_> {
             ];
             return self.format("handbook.weapon", &args);
         }
-        let places = def.is_some_and(|def| def.placed().is_some());
-        let key = if places {
-            "handbook.places"
-        } else {
-            "handbook.useless"
-        };
+        let key = def.map_or("handbook.useless", |def| {
+            if def.edible().is_some() {
+                "handbook.eats"
+            } else if def.fertilizer.is_some() {
+                "handbook.fertilizes"
+            } else if def
+                .tool
+                .is_some_and(|it| it.kind == ToolKind::Firestarter)
+            {
+                "handbook.lights"
+            } else if def.placed().is_some() {
+                "handbook.places"
+            } else {
+                "handbook.useless"
+            }
+        });
         self.text(key).to_owned()
     }
 
@@ -389,7 +469,7 @@ impl Scribe<'_> {
         blocks
             .map(|def| self.lang.block_name(self.locale, def).to_owned())
             .chain(way.inputs.iter().flatten().map(|i| self.ingredient(i.item)))
-            .chain(way.output.iter().map(|(id, _)| self.item(*id).to_owned()))
+            .chain(way.outputs().map(|id| self.item(id).to_owned()))
             .collect()
     }
 }
@@ -439,6 +519,7 @@ mod tests {
             let step = Step::Stew {
                 base,
                 extras: extra,
+                seasonings: Vec::new(),
             };
             let caption = scribe.way(&Way::builder().step(step).build());
             assert_eq!(caption.action, action);
@@ -464,6 +545,35 @@ mod tests {
             let facts = scribe.facts(content.items.id(code).unwrap());
             let keeps = facts.iter().any(|fact| fact.contains(hours));
             assert!(keeps, "{code}: {facts:?}");
+        }
+    }
+
+    /// Things that no recipe takes still tell what they are good for.
+    #[test]
+    fn ends_of_a_chain_have_a_use() {
+        let content =
+            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+        let lang = Lang::bundled();
+        let scribe = Scribe {
+            content: &content,
+            lang: &lang.0,
+            locale: "zh_cn",
+        };
+        for (code, use_) in [
+            ("base:bread", "可以直接吃。"),
+            ("base:compost", "可以施在耕地上。"),
+            ("base:bow-drill", "可以点火。"),
+            ("base:fern", "可以放在地上。"),
+        ] {
+            let id = content.items.id(code).unwrap();
+            assert_eq!(scribe.idle(id), use_, "{code}");
+        }
+        // Nothing in the pack is without any use.
+        let ways = voxelith_core::Ways::from(&content);
+        for (id, def) in content.items.iter() {
+            let used = ways.uses(id).next().is_some();
+            let useless = scribe.idle(id) == scribe.text("handbook.useless");
+            assert!(used || !useless, "{}", def.code);
         }
     }
 }

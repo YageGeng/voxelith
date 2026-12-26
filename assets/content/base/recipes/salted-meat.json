@@ -1,0 +1,5 @@
+{
+  "ingredients": [{"item": "raw-meat", "count": 4}, {"item": "salt", "count": 2}, "crock"],
+  "output": {"item": "salted-meat", "count": 4},
+  "byproduct": {"item": "crock", "count": 1}
+}

@@ -15,6 +15,7 @@ mod model;
 mod pack;
 mod particles;
 mod patterns;
+mod processing;
 mod recipes;
 mod registry;
 mod variants;
@@ -48,6 +49,7 @@ use pack::PackLoader;
 pub use particles::{ParticleColor, Particles};
 pub use patterns::PatternBook;
 use patterns::PatternLinks;
+pub use processing::{Process, ProcessBook};
 pub(crate) use recipes::RecipeGrid;
 pub use recipes::{Ingredient, Recipe, RecipeBook, RecipeInput, RecipeShape};
 pub use registry::{BlockAttachments, BlockRegistry};
@@ -93,6 +95,9 @@ pub struct Content {
     /// What a pot on a fire pit makes. Packs can do without any.
     #[builder(default)]
     pub meals: MealBook,
+    /// What players do at querns, presses and bins. Packs can do without any.
+    #[builder(default)]
+    pub processing: ProcessBook,
     pub patterns: PatternBook,
     /// Packs can do without one, and then raw pottery stays raw.
     #[builder(default)]
@@ -121,6 +126,7 @@ impl Content {
         blocks.link_food(items.satiety());
         let recipes = RecipeBook::load(&packs, &items)?;
         let meals = MealBook::load(&packs, &items)?;
+        let processing = ProcessBook::load(&packs, &blocks, &items)?;
         let patterns = PatternBook::link(patterns, &blocks, &items)?;
         let kiln = Kiln::load(&packs, &mut blocks, &items)?;
         let handbook = Handbook::load(&packs, &blocks, &items)?;
@@ -129,6 +135,7 @@ impl Content {
             .items(items)
             .recipes(recipes)
             .meals(meals)
+            .processing(processing)
             .patterns(patterns)
             .kiln(kiln)
             .handbook(handbook)
@@ -213,6 +220,7 @@ impl Content {
         let resolve = |id| items.id(&self.items.def(id)?.code);
         let recipes = self.recipes.remapped(resolve);
         let meals = self.meals.remapped(resolve);
+        let processing = self.processing.remapped(resolve_block, resolve);
         let patterns = self.patterns.remapped(resolve_block, resolve);
         let kiln = self
             .kiln
@@ -224,6 +232,7 @@ impl Content {
             .items(items)
             .recipes(recipes)
             .meals(meals)
+            .processing(processing)
             .patterns(patterns)
             .kiln(kiln)
             .handbook(self.handbook.clone())

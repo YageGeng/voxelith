@@ -1,0 +1,17 @@
+{
+  "code": "pumpkin",
+  "days": 15,
+  "temperature": [10, 35],
+  "stages": [
+    "crop-pumpkin-1",
+    "crop-pumpkin-2",
+    "crop-pumpkin-3",
+    "crop-pumpkin-4",
+    "crop-pumpkin-5",
+    "crop-pumpkin-6"
+  ],
+  "dead": "crop-dead",
+  "seed": "pumpkin-seeds",
+  "needs": {"potassium": 20},
+  "wild": {"ripe": "wild-pumpkin", "young": "wild-pumpkin-young", "days": [9, 6]}
+}

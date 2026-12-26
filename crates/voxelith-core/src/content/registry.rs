@@ -166,10 +166,12 @@ impl BlockRegistry {
         self.def(id)?.berry()
     }
 
-    /// Recognize a cutting, whose time left the players want to know.
-    pub fn is_cutting(&self, id: BlockId) -> bool {
-        let growth = self.def(id).and_then(BlockDef::regrows);
-        growth.is_some_and(|growth| growth.is_cutting())
+    /// Recognize a cutting or a filled bin, whose time left the players want to know.
+    pub fn is_timed(&self, id: BlockId) -> bool {
+        self.def(id).is_some_and(|def| {
+            let growth = def.regrows();
+            growth.is_some_and(|it| it.is_cutting() || !def.shape.is_plant())
+        })
     }
 
     /// Expose the compact immutable lookup without keeping the full registry alive.

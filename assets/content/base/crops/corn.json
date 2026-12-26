@@ -1,0 +1,10 @@
+{
+  "code": "corn",
+  "days": 18,
+  "temperature": [10, 35],
+  "stages": ["crop-corn-1", "crop-corn-2", "crop-corn-3", "crop-corn-4", "crop-corn-5", "crop-corn-6"],
+  "dead": "crop-dead",
+  "seed": "corn-seeds",
+  "needs": {"nitrogen": 25},
+  "wild": {"ripe": "wild-corn", "young": "wild-corn-young", "days": [9, 6]}
+}

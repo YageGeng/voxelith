@@ -13,7 +13,7 @@ use voxelith_climate::{ClimateClock, GameTime, WeatherSample};
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, CellState,
     Chunk, ChunkPos, Crop, EnvOffset, Farm, FarmWater, FarmWeather, Feat,
-    Fertility, HeldSlot, ItemId, ItemStack, LocalIndex, SEA_LEVEL,
+    Fertility, Glut, HeldSlot, ItemStack, LocalIndex, SEA_LEVEL,
 };
 use voxelith_protocol::{
     ColumnClimate, FarmBatch, FarmView, PlayerPose, TerrainEvent,
@@ -232,13 +232,12 @@ impl ChunkMap {
         pos: BlockPos,
         block: BlockId,
         blocks: &BlockRegistry,
-    ) -> Option<(ItemId, f32)> {
-        let crop = blocks.crop(block)?;
-        crop.stage(block)?;
+    ) -> Option<f32> {
+        blocks.crop(block)?.stage(block)?;
         let below = BlockPos(pos.0 - IVec3::Y);
         let fertility = blocks.def(self.block(below)?)?.fertility()?;
         let farm = self.0.get(&below.chunk())?.farms.get(&below.local())?;
-        Some((crop.seed, farm.output(fertility)))
+        Some(farm.output(fertility))
     }
 }
 
@@ -485,6 +484,13 @@ impl FarmChange {
     }
 }
 
+impl ChunkMap {
+    /// Read the record of farmland in memory.
+    pub(crate) fn farm(&self, pos: BlockPos) -> Option<&Farm> {
+        self.0.get(&pos.chunk())?.farms.get(&pos.local())
+    }
+}
+
 impl TerrainWriter<'_, '_> {
     /// Tell everybody who can see them how some farmland of one layer looks now.
     pub(crate) fn show_farms(
@@ -577,6 +583,9 @@ impl Edits<'_, '_> {
         }
         tracing::debug!("{player} sowed {} at {pos:?}", crop.code);
         let soil = BlockPos(pos.0 - IVec3::Y);
+        if self.rotates(soil, crop) {
+            self.did(player, Feat::Rotate);
+        }
         let temperature = self.temperature(soil);
         self.terrain.edit_farms([soil], |farm, crop| {
             if let Some(crop) = crop {
@@ -584,6 +593,75 @@ impl Edits<'_, '_> {
             }
         });
         self.did(player, Feat::Sow);
+    }
+
+    /// Tell whether a crop leaves the scarcest nutrients of used soil alone, and finds
+    /// enough of the others.
+    fn rotates(&self, soil: BlockPos, crop: &Crop) -> bool {
+        /// Two thirds of what the most modest crop takes from medium soil. So much has to
+        /// be missing that somebody must have farmed here.
+        const USED: f32 = 8.;
+        let fertility = self
+            .terrain
+            .block(soil)
+            .and_then(|id| self.content().blocks.def(id)?.fertility());
+        let farm = self.terrain.chunks.farm(soil);
+        fertility.zip(farm).is_some_and(|(fertility, farm)| {
+            // New soil is full up to here, whatever ash adds to the limit.
+            let missing =
+                farm.nutrients.map(|level| fertility.nutrients() - level);
+            let most = missing.into_iter().fold(0., f32::max);
+            // Thin soil gives less, so crops take less out of it.
+            most + Farm::SLACK >= USED * fertility.output()
+                && missing
+                    .iter()
+                    .zip(crop.needs)
+                    .all(|(&gap, need)| gap + Farm::SLACK < most || need <= 0.)
+                && Farm::lacks(crop, farm.nutrients).is_none()
+        })
+    }
+
+    /// Spread the fertilizer in the hand on a field, and tell whether it was for that.
+    pub(crate) fn fertilize(
+        &mut self,
+        player: Entity,
+        pos: BlockPos,
+        slot: HeldSlot,
+        inventory: &mut PlayerInventory,
+    ) -> bool {
+        let content = self.content();
+        let held = inventory.inventory.held(slot);
+        let def = held.and_then(|stack| content.items.def(stack.item));
+        let Some((fertilizer, soil)) = def
+            .and_then(|def| def.fertilizer)
+            .zip(content.blocks.watered(pos, |at| self.terrain.cell(at)))
+        else {
+            return false;
+        };
+        let farm = self.terrain.chunks.farm(soil);
+        let glut = farm.map(|farm| fertilizer.glut(farm.feed, farm.ash));
+        let reason = match glut {
+            Some(None) => None,
+            Some(Some(Glut::Feed)) => {
+                Some("the last fertilizer still lies there")
+            },
+            Some(Some(Glut::Ash)) => Some("the soil takes no more ash"),
+            None => Some("no record of the farmland"),
+        };
+        if let Some(reason) = reason {
+            self.refuse(player, "fertilize", Some(pos), reason);
+            return true;
+        }
+        // A job in flight still holds the poorer soil.
+        self.environment.edited(soil.chunk().0.xz());
+        self.terrain.edit_farms([soil], |farm, _| {
+            farm.feed(&fertilizer);
+        });
+        inventory.inventory.take_held(slot);
+        inventory.queue_snapshot();
+        tracing::debug!("{player} spread {fertilizer:?} on {soil:?}");
+        self.did(player, Feat::Feed);
+        true
     }
 
     /// Read the weather that a crop feels at this moment.
@@ -642,12 +720,15 @@ impl Edits<'_, '_> {
             if !block.is_some_and(|id| content.blocks.is_fluid(id)) {
                 return false;
             }
-            if block != Some(pot.water) {
+            if block == Some(pot.water) {
+                pot.filled
+            } else if let Some(brine) = pot.brine {
+                brine.pot
+            } else {
                 let reason = "only fresh water goes into a pot";
                 self.refuse(player, "fill", Some(pos), reason);
                 return true;
             }
-            pot.filled
         } else if held == pot.filled {
             let cell = |at| self.terrain.cell(at);
             field = content.blocks.watered(pos, cell);
@@ -1295,8 +1376,7 @@ mod tests {
         ] {
             let field = Some((soil, damage));
             let grain = average(field, "crop-grain-6");
-            near(grain("grain"), 3. * share, soil);
-            near(grain("straw"), 1.5 * share, soil);
+            near(grain("grain-ears"), 3. * share, soil);
             // The seeds are worth the same on every soil.
             near(grain("grain-seeds"), 1.35, soil);
             let carrot = average(field, "crop-carrot-6");
@@ -1305,19 +1385,37 @@ mod tests {
             let flax = average(field, "crop-flax-6");
             near(flax("flax-fiber"), 3. * share, soil);
             near(flax("flax-seeds"), 1.35, soil);
-            // An early harvest gives a third, and no straw.
+            // These are their own seeds, which come on top of the harvest.
+            let potato = average(field, "crop-potato-6");
+            near(potato("potato"), 3. * share + 1., soil);
+            let soybean = average(field, "crop-soybean-6");
+            near(soybean("soybean"), 2.5 * share + 1.5, soil);
+            // An early harvest gives a third.
             let early = average(field, "crop-grain-5");
-            near(early("grain"), share, soil);
-            near(early("straw"), 0., soil);
+            near(early("grain-ears"), share, soil);
             near(early("grain-seeds"), 0.95, soil);
+            for (code, harvest, seed) in [
+                ("potato", 1., 0.95),
+                ("soybean", 0.85, 0.95),
+                ("sunflower", 1.35, 0.95),
+                ("pumpkin", 0.5, 0.),
+                ("corn", 1., 0.),
+            ] {
+                let early = average(field, &format!("crop-{code}-5"));
+                let item = match code {
+                    "sunflower" => "sunflower-seeds",
+                    code => code,
+                };
+                near(early(item), harvest * share + seed, code);
+            }
             let sprout = average(field, "crop-grain-2");
-            near(sprout("grain"), 0., soil);
+            near(sprout("grain-ears"), 0., soil);
             near(sprout("grain-seeds"), 0.7, soil);
         }
         // Ten wild plants are worth twenty-five seeds, on whatever ground they stand.
         for (crop, main) in [
             ("carrot", "carrot"),
-            ("grain", "grain"),
+            ("grain", "grain-ears"),
             ("flax", "flax-fiber"),
         ] {
             let wild = average(None, &format!("wild-{crop}"));

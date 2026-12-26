@@ -1,0 +1,12 @@
+{
+  "code": "flour",
+  "texture": "item/flour",
+  "food": {
+    "satiety": 0,
+    "stew": 120,
+    "cook_only": true,
+    "category": "grain",
+    "fresh_hours": 240,
+    "rot_hours": 96
+  }
+}

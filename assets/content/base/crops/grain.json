@@ -12,5 +12,6 @@
   ],
   "dead": "crop-dead",
   "seed": "grain-seeds",
+  "needs": {"nitrogen": 25},
   "wild": {"ripe": "wild-grain", "young": "wild-grain-young", "days": [9, 6]}
 }

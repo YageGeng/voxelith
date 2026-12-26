@@ -87,6 +87,12 @@ pub enum UseAction {
     },
     /// Aim with this weapon, which then leaves the hand.
     Throw(ItemStack),
+    /// Work on this kind of item at a station.
+    Process {
+        pos: BlockPos,
+        item: ItemId,
+        duration: Duration,
+    },
 }
 
 impl UseAction {
@@ -96,6 +102,7 @@ impl UseAction {
             Self::Eat(_) => FoodDef::BITE_DURATION,
             Self::Ignite { .. } => FireState::IGNITE_DURATION,
             Self::Throw(_) => WeaponDef::AIM_DURATION,
+            Self::Process { duration, .. } => duration,
         }
     }
 }
@@ -694,7 +701,9 @@ impl Inventory {
         self.wields(slot)
             && self.held(slot).is_some_and(|stack| match action {
                 // Pickups and spoilage can change the count and age between bites.
-                UseAction::Eat(item) => stack.item == item && stack.count > 0,
+                UseAction::Eat(item) | UseAction::Process { item, .. } => {
+                    stack.item == item && stack.count > 0
+                },
                 UseAction::Ignite { drill: tool, .. }
                 | UseAction::Throw(tool) => *stack == tool,
             })

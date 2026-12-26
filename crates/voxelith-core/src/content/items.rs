@@ -16,7 +16,7 @@ use super::{
     pack::{PackFile, PackLoader},
 };
 use crate::{
-    BlockId, Face, Pot,
+    BlockId, Face, Fertilizer, Pot,
     shape::{ModelKind, ShapeFile},
 };
 
@@ -200,7 +200,7 @@ pub struct FoodDef {
     /// How much one piece feeds as part of a meal. Nothing else goes into a pot.
     #[builder(default)]
     pub stew: Option<f32>,
-    /// Nobody can eat it before it has been in a pot.
+    /// Nobody can eat it before it has been in a pot or over a fire.
     #[builder(default)]
     pub cook_only: bool,
     pub fresh_hours: f32,
@@ -265,12 +265,6 @@ impl FoodFile {
             return Err(file.invalid(
                 "food.category",
                 "only a meal, which gets its value from its ingredients, has none",
-            ));
-        }
-        if self.cook_only && self.stew.is_none() {
-            return Err(file.invalid(
-                "food.stew",
-                "expected a value for food that has to be cooked",
             ));
         }
         let keeps = self.keeps.unwrap_or(1.);
@@ -340,8 +334,20 @@ pub struct ItemDef {
     pub garment: Option<Garment>,
     #[builder(default)]
     pub fuel_hours: Option<f32>,
+    /// What the rack of a fire pit or an oven makes of it.
     #[builder(default)]
     pub cooks_into: Option<ItemId>,
+    /// What only an oven makes of it.
+    #[builder(default)]
+    pub bakes_into: Option<ItemId>,
+    /// What a pot makes of it if nothing else is in there.
+    #[builder(default)]
+    pub boils_into: Option<ItemId>,
+    /// Flavors a meal, and feeds this much with each portion without nourishing.
+    #[builder(default)]
+    pub seasoning: Option<f32>,
+    #[builder(default)]
+    pub fertilizer: Option<Fertilizer>,
     /// What this empty vessel becomes when a pot fills it.
     #[builder(default)]
     pub holds: Option<MealVessel>,
@@ -408,6 +414,10 @@ struct ItemFile {
     garment: Option<GarmentFile>,
     fuel_hours: Option<Hours>,
     cooks_into: Option<String>,
+    bakes_into: Option<String>,
+    boils_into: Option<String>,
+    seasoning: Option<f32>,
+    fertilizer: Option<Fertilizer>,
     holds: Option<VesselFile>,
     places: Option<String>,
 }
@@ -424,6 +434,9 @@ pub struct DropEntry {
     /// Mining with this kind of tool yields other things instead.
     #[builder(default)]
     pub unless: Option<ToolKind>,
+    /// The seed that a harvest gives back, however rich the soil is.
+    #[builder(default)]
+    pub seed: bool,
 }
 
 impl DropEntry {
@@ -447,6 +460,8 @@ pub(super) struct DropFile {
     pub(super) chance: f32,
     pub(super) tool: Option<ToolKind>,
     pub(super) unless: Option<ToolKind>,
+    #[serde(default)]
+    pub(super) seed: bool,
 }
 
 /// What an item file says about other items, until all of them have IDs.
@@ -455,8 +470,9 @@ struct ItemLinks<'a> {
     file: PackFile<'a>,
     #[builder(default)]
     food: Option<FoodFile>,
+    /// By a fire pit, by an oven and by a pot.
     #[builder(default)]
-    cooks_into: Option<String>,
+    heated: [Option<String>; 3],
     #[builder(default)]
     holds: Option<VesselFile>,
 }
@@ -523,7 +539,7 @@ impl ItemRegistry {
                 "missing block items".into(),
             ));
         }
-        // Both products can appear after their source in the negotiated list.
+        // The products can appear after their source in the negotiated list.
         let remap =
             |id| {
                 let code = &self.def(id).expect("resolved product").code;
@@ -536,7 +552,13 @@ impl ItemRegistry {
                 food.rots_into = remap(food.rots_into)?;
                 food.opens_into = food.opens_into.map(remap).transpose()?;
             }
-            def.cooks_into = def.cooks_into.map(remap).transpose()?;
+            for product in [
+                &mut def.cooks_into,
+                &mut def.bakes_into,
+                &mut def.boils_into,
+            ] {
+                *product = product.map(remap).transpose()?;
+            }
             if let Some(vessel) = &mut def.holds {
                 vessel.meal = remap(vessel.meal)?;
             }
@@ -572,6 +594,14 @@ impl ItemRegistry {
         names
             .find(|(_, id)| **id == tag)
             .map(|(name, _)| name.as_str())
+    }
+
+    /// List what creative players can take: every block, and whatever comes from nowhere
+    /// else.
+    pub fn catalog(&self) -> impl Iterator<Item = ItemId> {
+        self.iter()
+            .filter(|(_, def)| def.block.is_some() || self.is_creative(def))
+            .map(|(id, _)| id)
     }
 
     /// Check whether players only ever get an item in creative mode.
@@ -698,8 +728,12 @@ impl ItemRegistry {
         for pack in packs {
             for file in pack.json_files("items")? {
                 let mut raw: ItemFile = file.read()?;
-                let (food, cooks_into, holds) =
-                    (raw.food.take(), raw.cooks_into.take(), raw.holds.take());
+                let (food, holds) = (raw.food.take(), raw.holds.take());
+                let heated = [
+                    raw.cooks_into.take(),
+                    raw.bakes_into.take(),
+                    raw.boils_into.take(),
+                ];
                 let def = raw.resolve(&file, blocks, &mut items)?;
                 // A state without an item still owns its code.
                 if blocks.id(&def.code).is_some() {
@@ -711,7 +745,7 @@ impl ItemRegistry {
                 let links = ItemLinks::builder()
                     .file(file)
                     .food(food)
-                    .cooks_into(cooks_into)
+                    .heated(heated)
                     .holds(holds)
                     .build();
                 standalone.push((def, links));
@@ -773,6 +807,20 @@ impl ItemLinks<'_> {
                 return Err(self.file.invalid("food.rots_into", reason));
             }
         }
+        let heated = self.heated.iter().any(Option::is_some);
+        if source.food.is_some_and(|food| {
+            food.cook_only
+                && food.satiety > 0.
+                && food.stew.is_none()
+                && !heated
+        }) {
+            let reason = "expected a value for food that has to be cooked";
+            return Err(self.file.invalid("food.stew", reason));
+        }
+        if source.food.is_some() && source.seasoning.is_some() {
+            let reason = "food goes into a pot as itself";
+            return Err(self.file.invalid("seasoning", reason));
+        }
         let is_meal = |id| {
             let food = items.def(id).and_then(|def| def.food);
             food.filter(FoodDef::is_meal)
@@ -804,14 +852,31 @@ impl ItemLinks<'_> {
             }
             items.def_mut(id).holds = Some(MealVessel { meal, portions });
         }
-        if let Some(name) = &self.cooks_into {
-            let product = self.file.item("cooks_into", name, items)?;
-            if items.def(product).is_none_or(|def| def.food.is_none()) {
-                return Err(self
-                    .file
-                    .invalid("cooks_into", "expected a food product"));
+        let [roast, bake, boil] = &self.heated;
+        type Product = fn(&mut ItemDef) -> &mut Option<ItemId>;
+        let heated: [(_, _, Product); 3] = [
+            ("cooks_into", roast, |def| &mut def.cooks_into),
+            ("bakes_into", bake, |def| &mut def.bakes_into),
+            ("boils_into", boil, |def| &mut def.boils_into),
+        ];
+        for (key, name, field) in heated {
+            let Some(name) = name else { continue };
+            let product = self.file.item(key, name, items)?;
+            let made = items.def(product).expect("linked product");
+            // Nothing but food comes off a rack, while a pot can boil down to anything.
+            if key != "boils_into" && made.food.is_none() {
+                return Err(self.file.invalid(key, "expected a food product"));
             }
-            items.def_mut(id).cooks_into = Some(product);
+            // It leaves the pot all at once.
+            if key == "boils_into"
+                && usize::from(made.max_stack)
+                    < Pot::SLOTS * usize::from(Pot::PORTIONS)
+            {
+                let reason =
+                    "expected a product of which a full pot is one stack";
+                return Err(self.file.invalid(key, reason));
+            }
+            *field(items.def_mut(id)) = Some(product);
         }
         Ok(())
     }
@@ -869,6 +934,16 @@ impl ItemFile {
                 self.tool.is_some_and(|tool| tool.durability == 0),
                 "tool.durability",
                 "expected positive durability",
+            ),
+            (
+                self.seasoning.is_some_and(|it| !it.is_finite() || it < 0.),
+                "seasoning",
+                "expected a finite nonnegative value",
+            ),
+            (
+                self.fertilizer.is_some_and(|it| !it.is_useful()),
+                "fertilizer",
+                "expected finite nonnegative values that fit on farmland",
             ),
             (
                 self.weapon.is_some() && self.tool.is_none(),
@@ -943,6 +1018,8 @@ impl ItemFile {
                     .transpose()?,
             )
             .fuel_hours(self.fuel_hours.map(|hours| hours.0))
+            .seasoning(self.seasoning)
+            .fertilizer(self.fertilizer)
             .places(
                 self.places
                     .map(|name| file.block("places", &name, blocks))

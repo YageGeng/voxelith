@@ -49,6 +49,71 @@ impl Fertility {
     }
 }
 
+/// What a crop takes out of the soil, by the order of all arrays of nutrients.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nutrient {
+    Nitrogen,
+    Phosphorus,
+    Potassium,
+}
+
+impl Nutrient {
+    /// In the order of the discriminants, which is also the order on the screen.
+    pub const ALL: [Self; 3] =
+        [Self::Nitrogen, Self::Phosphorus, Self::Potassium];
+
+    /// Point to the text that names the nutrient.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Nitrogen => "nutrient.nitrogen",
+            Self::Phosphorus => "nutrient.phosphorus",
+            Self::Potassium => "nutrient.potassium",
+        }
+    }
+}
+
+/// What a handful of something does for one cell of farmland.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Fertilizer {
+    /// Goes over into the soil within some days, by the order of [`Nutrient`].
+    pub feed: [f32; 3],
+    /// Raises the most potassium that the soil holds, for good.
+    pub ash: f32,
+}
+
+/// Why soil takes no more of a fertilizer for now, or ever.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glut {
+    /// The last ones have not gone over into the soil yet.
+    Feed,
+    /// Its limit cannot rise any further.
+    Ash,
+}
+
+impl Fertilizer {
+    /// Tell whether this much is too much on top of what still lies on the soil and the
+    /// ash that it has taken. Server and clients decide by the same rule.
+    pub fn glut(&self, feed: [f32; 3], ash: f32) -> Option<Glut> {
+        let mut feeds = feed.into_iter().zip(self.feed);
+        if feeds.any(|(old, more)| more > 0. && old + more > Farm::FEED_MAX) {
+            Some(Glut::Feed)
+        } else if self.ash > 0. && ash + self.ash > Farm::ASH_MAX {
+            Some(Glut::Ash)
+        } else {
+            None
+        }
+    }
+
+    /// Check that untouched farmland takes it and gains something.
+    pub(crate) fn is_useful(&self) -> bool {
+        let feed = self.feed.iter();
+        feed.clone().all(|it| (0.0..=Farm::FEED_MAX).contains(it))
+            && (0.0..=Farm::ASH_MAX).contains(&self.ash)
+            && (self.ash > 0. || feed.sum::<f32>() > 0.)
+    }
+}
+
 /// The water beside farmland, which decides how wet the soil stays by itself.
 #[derive(
     Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq,
@@ -107,8 +172,14 @@ pub struct Farm {
     pub damage: f32,
     /// The last whole hour that these values include.
     pub settled: u32,
-    /// Three nutrients at the limit of the soil. Nothing uses them up yet.
+    /// How much is left of each [`Nutrient`], up to the limit of the soil.
     pub nutrients: [f32; 3],
+    /// What lies on the soil and goes over into it bit by bit.
+    #[builder(default)]
+    pub feed: [f32; 3],
+    /// What wood ash has added to the most potassium that the soil holds.
+    #[builder(default)]
+    pub ash: f32,
     #[builder(default)]
     pub stall: Option<FarmStall>,
 }
@@ -126,6 +197,22 @@ impl Farm {
     pub const KILLING: f32 = 10.;
     /// The hours of damage that kill a crop.
     pub const LETHAL: f32 = 48.;
+    /// Below this level a nutrient slows down every crop that takes it.
+    pub const HUNGRY: f32 = 20.;
+    /// The speed of a crop without anything left of what it takes.
+    pub const STARVED: f32 = 0.1;
+    /// What each nutrient gains in one warm hour without a crop: 1.8 in a day.
+    pub const RENEWAL: f32 = 0.075;
+    /// A crop leaves this share of the renewal to the nutrients that it does not take.
+    const SHADED: f32 = 0.5;
+    /// From here on the soil recovers at its full speed, and not at all at 0 °C.
+    pub const WARM: f32 = 10.;
+    /// What goes over from the fertilizer into the soil in one hour, about 20 in four days.
+    pub const RELEASE: f32 = 0.2;
+    /// The most fertilizer of one kind that can lie on a cell.
+    const FEED_MAX: f32 = 40.;
+    /// The most that wood ash can add to the soil.
+    pub const ASH_MAX: f32 = 20.;
     /// The sum of many hourly shares can end just below a whole stage.
     const ROUNDING: f32 = 1e-4;
 
@@ -150,7 +237,12 @@ impl Farm {
         share(self.moisture)
             && share(self.growth)
             && (0.0..=Self::LETHAL).contains(&self.damage)
-            && self.nutrients.iter().all(|it| it.is_finite() && *it >= 0.)
+            && self.nutrients.iter().all(|it| (0.0..=100.).contains(it))
+            && self
+                .feed
+                .iter()
+                .all(|it| (0.0..=Self::FEED_MAX).contains(it))
+            && (0.0..=Self::ASH_MAX).contains(&self.ash)
             && match self.water {
                 FarmWater::Fresh(distance) => {
                     (1..=Self::WATER_REACH).contains(&distance)
@@ -170,6 +262,33 @@ impl Farm {
     pub fn soak(&mut self, crop: Option<&Crop>, temperature: f32) {
         self.moisture = 1.;
         self.stall = self.judge(crop, temperature);
+    }
+
+    /// Tell the most of each nutrient that this cell holds.
+    pub fn limits(&self, fertility: Fertility) -> [f32; 3] {
+        let most = fertility.nutrients();
+        [most, most, most + self.ash]
+    }
+
+    /// Lose the nutrients that this soil has no room for.
+    pub(crate) fn within(mut self, fertility: Fertility) -> Self {
+        let limits = self.limits(fertility);
+        for (level, limit) in self.nutrients.iter_mut().zip(limits) {
+            *level = level.min(limit);
+        }
+        self
+    }
+
+    /// Spread a handful of fertilizer, unless it is too much.
+    pub fn feed(&mut self, fertilizer: &Fertilizer) -> bool {
+        let fits = fertilizer.glut(self.feed, self.ash).is_none();
+        if fits {
+            for (feed, more) in self.feed.iter_mut().zip(fertilizer.feed) {
+                *feed += more;
+            }
+            self.ash += fertilizer.ash;
+        }
+        fits
     }
 
     /// Name the first thing that keeps a crop from growing, or what already awaits one.
@@ -195,7 +314,7 @@ impl Farm {
     /// Let one hour pass, and return the block that the crop has become.
     ///
     /// `plant` is what stands on the soil now. Anything but a living crop only lets the
-    /// soil dry.
+    /// soil dry and recover.
     pub fn advance(
         &mut self,
         fertility: Fertility,
@@ -213,32 +332,117 @@ impl Farm {
             plant.and_then(|(crop, block)| Some((crop, crop.stage(block)?)));
         let temperature = weather.temperature;
         self.stall = self.judge(plant.map(|(crop, _)| crop), temperature);
-        let (crop, stage) = plant?;
+        let Some((crop, stage)) = plant else {
+            self.renew(fertility, None, temperature);
+            return None;
+        };
+        let (next, grown) = self.grow(fertility, (crop, stage), weather);
+        self.renew(fertility, Some((crop, grown)), temperature);
+        next
+    }
+
+    /// Let a crop grow or suffer for one hour. Return the block that it has become, and
+    /// the share of a stage that it has grown.
+    fn grow(
+        &mut self,
+        fertility: Fertility,
+        (crop, stage): (&Crop, u8),
+        weather: FarmWeather,
+    ) -> (Option<BlockId>, f32) {
+        let temperature = weather.temperature;
         if crop.is_deadly(temperature) {
             self.damage += 1.;
         }
         if self.water == FarmWater::Salt || self.damage >= Self::LETHAL {
-            return Some(crop.dead);
+            return (Some(crop.dead), 0.);
         }
         if self.stall.is_some() || weather.buried {
-            return None;
+            return (None, 0.);
         }
         // The last stage has no next one, so a ripe crop just waits.
-        let next = *crop.stages.get(usize::from(stage) + 1)?;
+        let Some(&next) = crop.stages.get(usize::from(stage) + 1) else {
+            return (None, 0.);
+        };
         let thirst = if self.moisture < Self::THIRSTY {
             0.5
         } else {
             1.
         };
-        self.growth += crop.hourly()
+        let grown = crop.hourly()
             * fertility.speed()
             * thirst
+            * self.nourishment(crop)
             * crop.warmth(temperature);
+        self.growth += grown;
         if self.growth < 1. - Self::ROUNDING {
-            return None;
+            return (None, grown);
         }
-        self.growth = (self.growth - 1.).max(0.);
-        Some(next)
+        let rest = (self.growth - 1.).max(0.);
+        if crop.is_ripe(next) {
+            // Nothing grows any further, so nothing more is used up either.
+            self.growth = 0.;
+            return (Some(next), grown - rest);
+        }
+        self.growth = rest;
+        (Some(next), grown)
+    }
+
+    /// Hundreds of hourly shares can add up to a little less or more than they should.
+    pub const SLACK: f32 = 0.01;
+
+    /// Tell the whole points of a level, as the rules and the players see it.
+    pub fn points(level: f32) -> f32 {
+        (level + Self::SLACK).floor()
+    }
+
+    /// Name the nutrient that holds this crop back the most, if there is one.
+    pub fn lacks(crop: &Crop, nutrients: [f32; 3]) -> Option<(Nutrient, f32)> {
+        let taken = Nutrient::ALL.into_iter().zip(nutrients);
+        taken
+            .zip(crop.needs)
+            .filter(|((_, level), need)| {
+                *need > 0. && Self::points(*level) < Self::HUNGRY
+            })
+            .map(|(it, _)| it)
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+    }
+
+    /// Slow a crop down that finds too little of what it takes. It never dies of that.
+    fn nourishment(&self, crop: &Crop) -> f32 {
+        Self::lacks(crop, self.nutrients).map_or(1., |(_, level)| {
+            Self::STARVED + (1. - Self::STARVED) * level / Self::HUNGRY
+        })
+    }
+
+    /// Take what a crop has used in one hour, and give back what the soil and the
+    /// fertilizer yield.
+    ///
+    /// The crop comes with the share of a stage that it has just grown.
+    fn renew(
+        &mut self,
+        fertility: Fertility,
+        crop: Option<(&Crop, f32)>,
+        temperature: f32,
+    ) {
+        let limits = self.limits(fertility);
+        let renewal = Self::RENEWAL * (temperature / Self::WARM).clamp(0., 1.);
+        let (needs, grown) =
+            crop.map_or(([0.; 3], 0.), |(crop, grown)| (crop.needs, grown));
+        // A better soil feeds a larger harvest.
+        let used = grown / (Crop::STAGES - 1) as f32 * fertility.output();
+        let levels = self.nutrients.iter_mut().zip(&mut self.feed);
+        for (((level, feed), limit), need) in levels.zip(limits).zip(needs) {
+            let rest = match crop {
+                None => 1.,
+                Some(_) if need > 0. => 0.,
+                Some(_) => Self::SHADED,
+            };
+            let after =
+                (*level - need * used + renewal * rest).clamp(0., limit);
+            let released = feed.min(Self::RELEASE).min(limit - after);
+            *feed -= released;
+            *level = after + released;
+        }
     }
 
     /// Tell what share of its full harvest the crop on this soil still gives.
@@ -253,6 +457,28 @@ mod tests {
     use crate::ItemId;
 
     impl Farm {
+        /// Let one crop after the other grow in mild weather, and tell how long each took.
+        fn seasons(&mut self, crops: &[[f32; 3]]) -> Vec<u32> {
+            let mild = FarmWeather::MILD;
+            let soil = Fertility::Medium;
+            let grow = |&needs: &[f32; 3]| {
+                let mut crop = Self::crop();
+                crop.needs = needs;
+                self.sow(&crop, mild.temperature);
+                let mut block = crop.stages[0];
+                let start = self.settled;
+                while !crop.is_ripe(block) {
+                    let plant = Some((&crop, block));
+                    if let Some(next) = self.advance(soil, plant, mild) {
+                        block = next;
+                    }
+                    assert_ne!(block, crop.dead);
+                }
+                self.settled - start
+            };
+            crops.iter().map(grow).collect()
+        }
+
         /// Plant a crop that ripens in ten ideal days.
         fn crop() -> Crop {
             Crop::builder()
@@ -375,6 +601,146 @@ mod tests {
             assert_eq!((farm.growth, farm.damage), (0., 0.));
         }
         assert_eq!(farm.settled, 3);
+    }
+
+    /// One harvest costs what the crop file says. Hunger slows a crop down without
+    /// killing it, and beans bring the soil back.
+    #[test]
+    fn crops_use_up_and_restore_the_soil() {
+        const GRAIN: [f32; 3] = [25., 0., 0.];
+        const BEANS: [f32; 3] = [-15., 0., 0.];
+        let field = || Farm::tilled(Fertility::Medium, FarmWater::Fresh(1), 0);
+        let mut farm = field();
+        assert_eq!(farm.seasons(&[GRAIN]), [240]);
+        assert!((farm.nutrients[0] - 40.).abs() < 0.001, "{farm:?}");
+        // What the crop leaves alone was full and stays so.
+        assert_eq!(farm.nutrients[1..], [65., 65.]);
+        // Two harvests hardly notice. The later ones take longer and longer.
+        let hours = farm.seasons(&[GRAIN; 3]);
+        assert!((240..250).contains(&hours[0]), "{hours:?}");
+        assert!(2 * hours[0] < hours[1] && hours[1] < hours[2], "{hours:?}");
+        assert!(farm.nutrients[0] < 1.);
+        // Beans in between keep the pace.
+        let turns = [GRAIN, BEANS, GRAIN, BEANS, GRAIN];
+        let mut farm = field();
+        assert_eq!(farm.seasons(&turns), [240; 5]);
+        assert!(farm.nutrients[0] > 30., "{farm:?}");
+        // Thin soil needs more hours, whose rounding must not add up to a point.
+        let soil = Fertility::Low;
+        let mut farm = Farm::tilled(soil, FarmWater::Fresh(1), 0);
+        let mut crop = Farm::crop();
+        (crop.needs, crop.days) = (GRAIN, 18.);
+        for left in [35., 20.] {
+            farm.sow(&crop, 20.);
+            let mut block = crop.stages[0];
+            while !crop.is_ripe(block) {
+                let plant = Some((&crop, block));
+                let next = farm.advance(soil, plant, FarmWeather::MILD);
+                block = next.unwrap_or(block);
+            }
+            assert_eq!(Farm::points(farm.nutrients[0]), left);
+        }
+        assert_eq!(Farm::lacks(&crop, farm.nutrients), None);
+        // The same holds in the middle of a growth, and no more than for the rounding.
+        assert_eq!(Farm::lacks(&crop, [19.999_9, 50., 50.]), None);
+        assert!(Farm::lacks(&crop, [19.9, 50., 50.]).is_some());
+        // The last hour takes only what the crop still needs, however fast it grows.
+        let mut crop = Farm::crop();
+        crop.needs = [0., 0., 20.];
+        crop.days = 11.;
+        let soil = Fertility::High;
+        let mut farm = Farm::tilled(soil, FarmWater::Fresh(1), 0);
+        let mut block = crop.stages[0];
+        while !crop.is_ripe(block) {
+            let plant = Some((&crop, block));
+            let next = farm.advance(soil, plant, FarmWeather::MILD);
+            block = next.unwrap_or(block);
+        }
+        assert!((farm.nutrients[2] - 55.).abs() < 0.001, "{farm:?}");
+        assert_eq!(farm.growth, 0.);
+    }
+
+    /// Fallow land recovers, but not in the cold, below a crop only by half, and never
+    /// beyond its limit.
+    #[test]
+    fn soil_recovers() {
+        let mut crop = Farm::crop();
+        crop.needs = [25., 0., 0.];
+        // A ripe plant takes nothing more.
+        let ripe = Some((&crop, crop.stages[5]));
+        let dead = Some((&crop, crop.dead));
+        for (plant, temperature, gained) in [
+            (None, 15., [1.8, 1.8]),
+            (None, 5., [0.9, 0.9]),
+            (None, -3., [0., 0.]),
+            (ripe, 15., [0., 0.9]),
+            (dead, 15., [1.8, 1.8]),
+        ] {
+            let mut farm =
+                Farm::tilled(Fertility::Medium, FarmWater::Fresh(1), 0);
+            farm.nutrients = [10.; 3];
+            for _ in 0..24 {
+                let weather = FarmWeather {
+                    temperature,
+                    ..FarmWeather::MILD
+                };
+                farm.advance(Fertility::Medium, plant, weather);
+            }
+            for (level, gained) in farm.nutrients.iter().zip(gained) {
+                assert!(
+                    (level - 10. - gained).abs() < 1e-3,
+                    "{temperature}: {farm:?}"
+                );
+            }
+        }
+        let mut farm = Farm::tilled(Fertility::Low, FarmWater::Dry, 0);
+        farm.advance(Fertility::Low, None, FarmWeather::MILD);
+        assert_eq!(farm.nutrients, [50.; 3]);
+    }
+
+    /// Compost needs days, waits at the limit of the soil, and does not pile up. Ash
+    /// raises only the limit of potassium.
+    #[test]
+    fn fertilizer_goes_over_slowly() {
+        let compost = Fertilizer {
+            feed: [20., 20., 0.],
+            ash: 0.,
+        };
+        let pass = |farm: &mut Farm, hours| {
+            for _ in 0..hours {
+                let frost = FarmWeather {
+                    temperature: 0.,
+                    ..FarmWeather::MILD
+                };
+                farm.advance(Fertility::Medium, None, frost);
+            }
+        };
+        let mut farm = Farm::tilled(Fertility::Medium, FarmWater::Dry, 0);
+        farm.nutrients = [30., 60., 30.];
+        assert!(farm.feed(&compost));
+        assert_eq!(farm.nutrients, [30., 60., 30.]);
+        pass(&mut farm, 24);
+        assert!((farm.nutrients[0] - 34.8).abs() < 1e-3, "{farm:?}");
+        pass(&mut farm, 24 * 4);
+        assert!((farm.nutrients[0] - 50.).abs() < 1e-3, "{farm:?}");
+        // The rest of the phosphorus stays on the full soil.
+        assert_eq!(farm.nutrients[1], 65.);
+        assert!((farm.feed[1] - 15.).abs() < 1e-3, "{farm:?}");
+        assert!(farm.feed(&compost));
+        let full = farm;
+        assert!(!farm.feed(&compost), "35 of phosphorus wait already");
+        assert_eq!(farm, full);
+
+        let ash = Fertilizer {
+            feed: [0.; 3],
+            ash: 5.,
+        };
+        for _ in 0..4 {
+            assert!(farm.feed(&ash));
+        }
+        assert!(!farm.feed(&ash));
+        assert_eq!(farm.limits(Fertility::High), [80., 80., 100.]);
+        assert!(farm.is_valid());
     }
 
     /// Two days of killing frost end even a ripe crop. Salt water needs one hour.

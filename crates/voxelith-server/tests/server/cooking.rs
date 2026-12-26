@@ -32,7 +32,14 @@ impl Harness {
     /// Put a pot over the fuel of a pit, whatever stood there before.
     pub(super) fn cook(&mut self, pos: BlockPos, fuel_hours: f32, pot: Pot) {
         let top = Some(PitTop::Pot(pot));
-        self.set_pit(pos, FireState::Pit { fuel_hours, top });
+        self.set_pit(
+            pos,
+            FireState::Pit {
+                ash: 0.,
+                fuel_hours,
+                top,
+            },
+        );
     }
 
     /// Fill the slots of a pot in order, where an empty name leaves one free.
@@ -134,6 +141,19 @@ impl Harness {
         let found = stacks.into_iter().flatten();
         found.filter(|s| s.item == item).map(|s| s.count).sum()
     }
+}
+
+/// A pot of sea water boils dry, and one click takes the salt and the empty pot off the fire.
+#[test]
+fn a_dry_pot_comes_off_with_its_salt() {
+    let (mut h, pos) = Harness::pit_scene(true, 5., false);
+    h.cook(pos, 5., Pot::Brine { cooked_hours: 0.99 });
+    h.pump_until(|h| matches!(h.kettle(pos), Pot::Dry(_)), 200);
+    h.interact(0, pos, Hotbar(0));
+    h.pump(2);
+    assert_eq!(h.top(pos), None);
+    assert_eq!(h.owned(0, "base:salt"), 2);
+    assert_eq!(h.owned(0, "base:cooking-pot"), 1);
 }
 
 /// The way from a pot of water to an empty bowl, with nothing lost and nothing gained.
@@ -333,6 +353,7 @@ fn two_players_share_one_pot() {
     h.set_pit(
         pos,
         FireState::Pit {
+            ash: 0.,
             fuel_hours: 1.,
             top: None,
         },
@@ -390,6 +411,7 @@ fn clicks_on_a_pit_are_checked() {
         h.set_pit(
             pos,
             FireState::Pit {
+                ash: 0.,
                 fuel_hours: 1.,
                 top,
             },
@@ -439,6 +461,7 @@ fn pot_slots_are_checked() {
             "gone" => h.set_pit(
                 pos,
                 FireState::Pit {
+                    ash: 0.,
                     fuel_hours: 1.,
                     top: None,
                 },
@@ -630,6 +653,7 @@ fn a_pot_cooks_offline() {
         let pos = h.plot();
         let pot = h.raw([("carrot", 1), ("bolete", 1), ("", 0), ("", 0)], 0.25);
         let fire = FireState::Pit {
+            ash: 0.,
             fuel_hours: fuel,
             top: Some(PitTop::Pot(pot)),
         };
@@ -658,7 +682,7 @@ fn a_pot_cooks_offline() {
                 assert_eq!(meal.meal, h.stew(1).meal);
                 assert!(meal.spoil > h.stew(1).spoil, "{:?}", meal.spoil);
             },
-            Pot::Empty => unreachable!("an empty pot"),
+            pot => unreachable!("{pot:?}"),
         }
     }
 }
@@ -690,6 +714,7 @@ fn absence_equals_presence() {
                 slots[0].as_mut().expect("carrot").spoil = Some(rots - left);
             }
             let fire = FireState::Pit {
+                ash: 0.,
                 fuel_hours: 5.,
                 top: Some(PitTop::Pot(pot)),
             };
@@ -720,7 +745,7 @@ fn absence_equals_presence() {
                 cooked_hours,
             } => (slots, cooked_hours),
             Pot::Meal(meal) => ([Some(meal), None, None, None], 9.),
-            Pot::Empty => ([None; Pot::SLOTS], 9.),
+            _ => ([None; Pot::SLOTS], 9.),
         };
         let [here, away] = [true, false].map(|present| {
             let (pot, passed) = end(present);

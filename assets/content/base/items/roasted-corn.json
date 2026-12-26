@@ -1,0 +1,14 @@
+{
+  "code": "roasted-corn",
+  "texture": "item/roasted_corn",
+  "model": {
+    "boxes": [
+      {"box": [6, 0, 6, 10, 3, 10], "texture": "item3d/corn_husk"},
+      [6, 3, 6, 10, 11, 10],
+      [7, 11, 7, 9, 12, 9]
+    ]
+  },
+  "textures": {"all": "item3d/roasted_corn_cob"},
+  "tags": ["roasted"],
+  "food": {"satiety": 180, "category": "grain", "fresh_hours": 72, "rot_hours": 48}
+}

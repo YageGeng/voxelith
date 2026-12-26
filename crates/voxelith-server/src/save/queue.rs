@@ -698,6 +698,7 @@ mod tests {
         chunk.fires.insert(
             index,
             voxelith_core::FireState::Pit {
+                ash: 0.,
                 fuel_hours: 1.5,
                 top: None,
             },

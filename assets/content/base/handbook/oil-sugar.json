@@ -1,0 +1,9 @@
+{
+  "code": "oil-sugar",
+  "order": 109,
+  "icon": "oil",
+  "about": [
+    "oil-press", "oil", "oil-cake", "sunflower-seeds", "soybean", "pumpkin-seeds", "beet",
+    "sugar", "meal-jam", "crock-jam"
+  ]
+}

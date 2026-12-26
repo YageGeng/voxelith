@@ -22,6 +22,7 @@ mod models;
 mod packs;
 mod particles;
 mod plants;
+mod processing;
 mod recipes;
 mod reef;
 mod scaffold;

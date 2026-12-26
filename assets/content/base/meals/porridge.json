@@ -1,5 +1,6 @@
 {
   "base": ["grain", "grain"],
   "extras": ["protein", "vegetable", "grain", "fruit", "dairy"],
+  "seasonings": ["oil", "sugar"],
   "output": "meal-porridge"
 }

@@ -1,0 +1,5 @@
+{
+  "shape": ["PLP", "P P", "PBP"],
+  "keys": {"P": {"tag": "planks"}, "L": {"tag": "logs"}, "B": "bowl"},
+  "output": {"item": "oil-press", "count": 1}
+}
