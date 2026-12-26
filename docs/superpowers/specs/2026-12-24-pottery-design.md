@@ -1,6 +1,7 @@
 # 黏土和陶器设计
 
 状态：部分现行（2026-12-24），已通过。第 4.2 节的容器格数和 `carried`，第 5 节的协议 18 和存档格式 16，以[第一天设计](2026-12-25-first-day-design.md)为准。按[实施计划](../plans/2026-12-24-pottery.md)分三批做，每批单独验收。三批都已实现。旧存档作废，不迁移。
+方块 JSON 里 `work`、`fires_into`、`soil` 和 `carried` 的位置以[还债切片设计](2026-12-26-debt-design.md)第 2 节为准，含义不变。
 里程碑 M4“手工艺”的第二部分，第一部分是[打制石器](2026-12-24-knapping-design.md)。玩法参考复古物语的[黏土成型](https://wiki.vintagestory.at/Clay_forming)和[坑窑](https://wiki.vintagestory.at/Pit_kiln)。动笔前用现有客户端拼过效果图，罐子大小、提示颜色和坑窑的样子由此定下。黏土的分布在三个种子上实测过。
 黏土地的贴图改由 `tools/camp.py` 生成，更容易从远处认出来，分布不变，见[营地设计第 11 节](2026-12-25-camp-design.md#11-黏土识别g3)。
 

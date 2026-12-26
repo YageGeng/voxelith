@@ -1,8 +1,6 @@
 {
   "code": "fence-gate",
-  "facing": true,
-  "connects": "fence",
-  "toggles": "fence-gate-open",
+  "state": {"facing": true, "connects": "fence", "toggles": "fence-gate-open"},
   "porous": true,
   "hardness": 1.5,
   "tool": "axe",

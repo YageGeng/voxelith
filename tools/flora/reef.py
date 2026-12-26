@@ -1,4 +1,3 @@
-#!/usr/bin/env -S uv run python
 """Generate the textures and models of Voxelith's coral reefs and beaches.
 
 Blocks: reef rock in three tones and coral sand. Models: the shelves of the pedestals, fifteen
@@ -16,13 +15,15 @@ from functools import partial
 from typing import Any, NamedTuple
 
 import numpy as np
-from pack import (
+from common import Output
+from flora.pack import (
     SHEET,
     angles,
     around,
     blend,
     box,
     clear_border,
+    collect_into,
     draw_line,
     flat_card,
     make_card,
@@ -1457,8 +1458,9 @@ def build_starfish() -> None:
         write_model(f"starfish-{variant}", textures, cards)
 
 
-def main() -> None:
+def build(out: Output) -> None:
     """Paint every sheet and write every model of the reefs and beaches."""
+    collect_into(out)
     for name in REEF_ROCKS:
         paint_reef_rock(name)
     paint_coral_sand()
@@ -1481,7 +1483,3 @@ def main() -> None:
         build_shell(name)
     build_conches()
     build_starfish()
-
-
-if __name__ == "__main__":
-    main()

@@ -1,8 +1,7 @@
 {
   "code": "basket",
   "tags": ["milestone"],
-  "container": {"slots": 12},
-  "carried": true,
+  "container": {"slots": 12, "carried": true},
   "hardness": 0.4,
   "support": "below",
   "solid": true,

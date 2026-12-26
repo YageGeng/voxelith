@@ -2,7 +2,8 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockPos, Content, FireState, HeldSlot, ItemStack, Lighter, PitAction, Rack,
+    BlockPos, Content, FireState, Furniture, HeldSlot, ItemStack, Lighter,
+    PitAction, Rack,
 };
 use voxelith_protocol::{Interact, PlayerPose};
 
@@ -107,10 +108,11 @@ impl Interactions<'_, '_> {
 
         let blocks = self.edits.terrain.fires.blocks;
         let def = self.edits.content().blocks.def(block);
-        let toggles = def.is_some_and(|def| def.toggles.is_some());
-        let bed = def.is_some_and(|def| def.bed);
-        let pot = def.is_some_and(|def| def.soil.is_some());
-        let workable = def.is_some_and(|def| !def.worked.is_empty());
+        let toggles = def.is_some_and(|def| def.toggles().is_some());
+        let bed =
+            def.is_some_and(|def| def.furniture() == Some(Furniture::Bed));
+        let pot = def.is_some_and(|def| def.soil().is_some());
+        let workable = def.is_some_and(|def| !def.worked().is_empty());
         if bed {
             if self.edits.terrain.half(pos, block) == Some(Half::Missing) {
                 let reason = "the other half of the bed is missing";

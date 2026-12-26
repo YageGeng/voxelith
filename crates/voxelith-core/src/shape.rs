@@ -108,6 +108,8 @@ pub struct VoxelFace {
 #[derive(Clone, Copy)]
 pub(crate) enum ModelKind {
     Block,
+    /// The part of a block that reaches out to a neighbour.
+    Arms,
     Item,
 }
 
@@ -116,6 +118,7 @@ impl ModelKind {
     pub(crate) fn field(self) -> &'static str {
         match self {
             Self::Block => "shape",
+            Self::Arms => "state.arms",
             Self::Item => "model",
         }
     }

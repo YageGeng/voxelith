@@ -6,7 +6,7 @@
   "tier": 0,
   "drops": [{"item": "soil-medium", "count": [1, 1], "chance": 1.0}],
   "solid": true,
-  "worked": {"hammer": "rammed-earth"},
+  "craft": {"worked": {"hammer": "rammed-earth"}},
   "textures": {
     "up": "block/farmland_medium",
     "down": "block/soil_medium",

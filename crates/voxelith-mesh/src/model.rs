@@ -601,7 +601,7 @@ mod tests {
                 + Vec3::new(0.5, 0., 0.5);
             let quads: Vec<_> = plot.cards(&[]).quads().collect();
             // Exactly one model matches the mesh at a single common scale.
-            let matching = def.models.iter().position(|model| {
+            let matching = def.art.models.iter().position(|model| {
                 let ratios: Vec<_> = model
                     .0
                     .iter()
@@ -650,7 +650,8 @@ mod tests {
         cells[usize::from(LocalIndex::new(8, 7, 9).0)] = 0x36;
         let meshes = plot.mesh(&ChunkLight::Dense(cells), &[]);
         let mesh = &meshes[RenderLayer::Foliage];
-        let models = &plot.registry.def(plot.id("reed-lower")).unwrap().models;
+        let models =
+            &plot.registry.def(plot.id("reed-lower")).unwrap().art.models;
         // Its layer shows a card from both sides, so each is a single quad.
         assert_eq!(mesh.face_count(), models[0].0.len());
         let mut halves = [0; 2];
@@ -722,7 +723,7 @@ mod tests {
             let soil = Vec3::new(f32::from(x) + 0.5, 7.375, 9.5);
             // Only a turn about the middle of the pot separates it from one gathered model.
             let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
-            let shown = def.models.iter().any(|model| {
+            let shown = def.art.models.iter().any(|model| {
                 model.0.len() == quads.len()
                     && model.0.iter().zip(&quads).all(|(card, placed)| {
                         let [a, b, _, d] = card.corners;
@@ -999,7 +1000,7 @@ mod tests {
         let plot = Plot::new(&[]);
         let def = plot.registry.def(plot.id("leaves-oak")).unwrap();
         let block = MeshBlock::new(def, |_, _| UvRect::default());
-        let id = def.tint.unwrap().colormap;
+        let id = def.art.tint.unwrap().colormap;
         let map = &plot.registry.colormaps()[usize::from(id.0)];
         let [green, frost] = [20., -20.].map(|temperature| {
             let sample = TintSample::builder()
@@ -1028,7 +1029,7 @@ mod tests {
     fn distant_models_keep_their_cover() {
         for (_, def) in Plot::new(&[]).registry.iter() {
             let block = MeshBlock::new(def, |_, _| UvRect::default());
-            let share = if def.render == RenderLayer::Foliage {
+            let share = if def.art.render == RenderLayer::Foliage {
                 2
             } else {
                 1

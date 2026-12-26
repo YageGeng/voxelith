@@ -31,7 +31,7 @@ impl Fixtures {
 
     /// The fields of a valid blank.
     fn blank() -> Value {
-        json!({"solid": false, "work": "knapping", "no_item": true,
+        json!({"solid": false, "craft": {"work": "knapping"}, "no_item": true,
                "support": "below", "textures": {"all": "rock"}})
     }
 
@@ -92,7 +92,7 @@ fn patterns_follow_negotiated_ids() {
         assert_eq!(rock.placed(), rock.block);
         let Some(blank) = blank else { return };
         let def = content.blocks.def(blank).unwrap();
-        assert_eq!(def.work, Some(Work::Knapping));
+        assert_eq!(def.work(), Some(Work::Knapping));
         assert_eq!(def.shape.boxes(), [Pattern::PLATE]);
         let shapes: Vec<_> = content.patterns.of(blank).collect();
         assert_eq!(shapes.len(), usize::from(whole));

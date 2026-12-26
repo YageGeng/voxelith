@@ -1,7 +1,7 @@
 {
   "code": "berry-bush-lingonberry-ripe",
   "tags": ["creative"],
-  "picked_into": "berry-bush-lingonberry",
+  "plant": {"picked_into": "berry-bush-lingonberry"},
   "hardness": 0.5,
   "tool": "knife",
   "drops": [

@@ -1,4 +1,3 @@
-#!/usr/bin/env -S uv run python
 """Paint the leaves, bark and hanging plants of the base pack and build their models.
 
 Leaves at the surface of a crown are balls of clumps and sprays that face in all directions. The
@@ -10,7 +9,16 @@ import math
 import random
 
 import numpy as np
-from pack import PACK, angles, blend, make_card, value_noise, write_model
+from common import Output
+from flora.pack import (
+    angles,
+    blend,
+    collect_into,
+    make_card,
+    save_image,
+    value_noise,
+    write_model,
+)
 from PIL import Image
 
 N = 32
@@ -1291,16 +1299,14 @@ SPECIES = {
 }
 
 
-def main():
+def build(out: Output) -> None:
     """Rebuild every leaf, bark and hanging plant in place."""
-    textures = PACK / "textures"
-    for folder in ("leaves", "block", "plant"):
-        (textures / folder).mkdir(parents=True, exist_ok=True)
+    collect_into(out)
     for species, (paint, growth) in SPECIES.items():
         core, sheet, spray = paint()
         images = {"cube": core, "clump": cut_clump(sheet, species), "spray": spray}
         for kind, image in images.items():
-            image.save(textures / f"leaves/{species}_{kind}.png")
+            save_image(image, f"leaves/{species}_{kind}")
         sheets = {kind: f"leaves/{species}_{kind}" for kind in ("clump", "spray")}
         for variant in range(1, 5):
             write_model(
@@ -1312,17 +1318,13 @@ def main():
     bark |= {"birch": make_bark_birch(), "jungle": make_bark_jungle()}
     for species, images in bark.items():
         for face, image in zip(("side", "top"), images):
-            image.convert("RGB").save(textures / f"block/log_{species}_{face}.png")
+            save_image(image.convert("RGB"), f"block/log_{species}_{face}")
     for name, image, layouts, width, foot in (
         ("vine", paint_vines(), VINES, 5.5, 0.84),
         ("willow-strand", paint_willow_strands(), WILLOW_STRANDS, 5.0, 0.88),
     ):
         sheet = f"plant/{name.replace('-', '_')}"
-        image.save(textures / f"{sheet}.png")
+        save_image(image, sheet)
         for variant, layout in enumerate(layouts):
             cards = hanging_cards(variant, layout, width, foot)
             write_model(f"{name}-{variant + 1}", {"strip": sheet}, cards)
-
-
-if __name__ == "__main__":
-    main()

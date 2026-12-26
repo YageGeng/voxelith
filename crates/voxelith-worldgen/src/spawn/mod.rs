@@ -2,10 +2,10 @@
 mod camp;
 mod survey;
 
-use std::{collections::HashMap, time::Instant};
+use std::time::Instant;
 
 use glam::{DVec3, IVec2, IVec3};
-use voxelith_core::{SEA_LEVEL, WORLD_HEIGHT};
+use voxelith_core::SEA_LEVEL;
 
 use crate::Generator;
 use camp::Camp;
@@ -33,7 +33,12 @@ impl Generator {
             let Some(spawn) = self.choose_spawn(&mut survey) else {
                 // Without land in reach, players start on the open water.
                 let y = self.surface_height(0, 0).max(SEA_LEVEL - 1);
-                tracing::warn!("found no land to begin on, using the origin");
+                tracing::warn!(
+                    "found no land to begin on, using the origin after {} \
+                     in {:.0?}",
+                    survey.work(),
+                    start.elapsed()
+                );
                 return DVec3::new(0.5, f64::from(y + 1), 0.5);
             };
             let Spawn {
@@ -52,7 +57,9 @@ impl Generator {
                 );
             }
             tracing::info!(
-                "chose the spawn {ground} with the camp {camp:?} in {:.0?}",
+                "chose the spawn {ground} with the camp {camp:?} after {} \
+                 in {:.0?}",
+                survey.work(),
                 start.elapsed()
             );
             ground.as_dvec3() + DVec3::new(0.5, 1.0, 0.5)
@@ -66,7 +73,7 @@ impl Generator {
         let grid: Vec<Vec<_>> = (0..=reach / Self::SPAWN_STEP)
             .map(|ring| Self::spawn_sites(ring).collect())
             .collect();
-        if let Some(spawn) = self.search_spawn(survey, &grid, true) {
+        if let Some(spawn) = survey.search(&grid, true) {
             return Some(spawn);
         }
         // In a small world, a strip of temperate land fits between the candidates.
@@ -75,65 +82,12 @@ impl Generator {
             "no candidate is temperate, looking at {} more places",
             rest[0].len()
         );
-        self.search_spawn(survey, &rest, true).or_else(|| {
+        survey.search(&rest, true).or_else(|| {
             tracing::warn!(
                 "found no temperate land to begin on, looking at other climates"
             );
-            self.search_spawn(survey, &grid, false)
+            survey.search(&grid, false)
         })
-    }
-
-    /// Take the nearest place with everything for the first day and a camp not far away,
-    /// or else with the most. The first day counts more than the camp. The candidates come
-    /// in rings, the nearest first.
-    fn search_spawn(
-        &self,
-        survey: &mut Survey<'_>,
-        rings: &[Vec<IVec2>],
-        temperate: bool,
-    ) -> Option<Spawn> {
-        let mut known = HashMap::new();
-        let goals = (0..=survey.limit.met()).rev().flat_map(|goal| {
-            (0..=survey.camp_goal).rev().map(move |camp| (goal, camp))
-        });
-        for (goal, camp_goal) in goals.collect::<Vec<_>>() {
-            for sites in rings {
-                survey.scout(sites);
-                for &p in sites {
-                    // The bare terrain rules out nearly every place at a small price.
-                    if temperate && !survey.is_temperate(p)
-                        || survey.promise(p) < goal
-                    {
-                        continue;
-                    }
-                    let y = self.surface_height(p.x, p.y);
-                    if y <= SEA_LEVEL || y + 2 >= WORLD_HEIGHT {
-                        continue;
-                    }
-                    if !survey.may_have_camp(p, camp_goal) {
-                        continue;
-                    }
-                    let ground = IVec3::new(p.x, y, p.y);
-                    let provisions = *known
-                        .entry(p)
-                        .or_insert_with(|| survey.provisions(ground));
-                    let Some(provisions) =
-                        provisions.filter(|it| it.met() >= goal)
-                    else {
-                        continue;
-                    };
-                    let camp = survey.nearest_camp(p, camp_goal);
-                    if camp.is_some() || camp_goal == 0 {
-                        return Some(Spawn {
-                            ground,
-                            provisions,
-                            camp,
-                        });
-                    }
-                }
-            }
-        }
-        None
     }
 
     /// List the candidates at one distance from the origin.
@@ -162,6 +116,83 @@ impl Generator {
     }
 }
 
+impl Survey<'_> {
+    /// Take the nearest place with everything for the first day and a camp not far away,
+    /// or else with the most. The first day counts more than the camp. The candidates come
+    /// in rings, the nearest first.
+    fn search(
+        &mut self,
+        rings: &[Vec<IVec2>],
+        temperate: bool,
+    ) -> Option<Spawn> {
+        let camps = self.camp_goal;
+        // Every goal goes through the rings in the same order, so only the first one to get
+        // this far finds places that nobody has judged.
+        let mut judged = 0;
+        for goal in (0..=self.limit.met()).rev() {
+            for camp_goal in (0..=camps).rev() {
+                for (ring, places) in rings.iter().enumerate() {
+                    if ring == judged {
+                        self.judge(places);
+                        judged += 1;
+                    }
+                    let spawn = places.iter().find_map(|&p| {
+                        self.settle(p, temperate, goal, camp_goal)
+                    });
+                    if spawn.is_some() {
+                        return spawn;
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Begin at a judged place if it meets both goals. Otherwise remember how little it
+    /// has, so that no later goal has to look at its land again.
+    fn settle(
+        &mut self,
+        p: IVec2,
+        temperate: bool,
+        goal: u32,
+        camp_goal: u32,
+    ) -> Option<Spawn> {
+        // The bare terrain rules out nearly every place at a small price.
+        let mut site = self.sites.get(&p).copied().flatten()?;
+        if temperate && !site.temperate || site.needs < goal {
+            return None;
+        }
+        if camp_goal > 0 {
+            if site.camp.is_none() {
+                site.camp = Some(self.best_hope(p));
+                self.sites.insert(p, Some(site));
+            }
+            if site.camp < Some(camp_goal) {
+                return None;
+            }
+        }
+        if site.provisions.is_none() {
+            site.provisions = self.provisions(site.ground);
+            site.needs = site.provisions.map_or(0, Provisions::met);
+            // Nobody can stand on a place without any provisions, whatever the goal.
+            let stands = site.provisions.is_some();
+            self.sites.insert(p, stands.then_some(site));
+        }
+        let provisions = site.provisions.filter(|it| it.met() >= goal)?;
+        let camp = self.nearest_camp(p, camp_goal);
+        if camp.is_none() && camp_goal > 0 {
+            site.camp = Some(camp_goal - 1);
+            self.sites.insert(p, Some(site));
+            return None;
+        }
+        Some(Spawn {
+            ground: site.ground,
+            provisions,
+            camp,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,7 +200,9 @@ mod tests {
     use glam::Vec3Swizzles;
     use std::collections::HashSet;
     use voxelith_climate::StartSeason;
-    use voxelith_core::{Aabb, BlockId, BlockPos, WorldBorder};
+    use voxelith_core::{
+        Aabb, BlockId, BlockPos, CHUNK_SIZE, COLUMN_CELLS, WorldBorder,
+    };
 
     /// Loose items share air's clearance while forage, solid blocks and liquids do not.
     #[test]
@@ -339,9 +372,44 @@ mod tests {
             assert_eq!(found.met(), needs, "{name}");
             // The search ends at the first place with all of it, not at its last ring.
             assert!(ground.xz().abs().max_element() < 512, "{name}: {ground}");
-            let studied = survey.studied();
-            assert!(studied < 1_000, "{name}: {studied} columns");
+            let work = survey.work();
+            assert!(work.generated < 1_000, "{name}: {work}");
         }
+    }
+
+    /// A search that fails for every goal but the last still judges each place once.
+    #[test]
+    fn a_cold_and_barren_world_stays_within_its_budget() {
+        let mut cold = Grove::load().surface;
+        (cold.temperature, cold.rainfall, cold.forest) = (-10., 0., 0.);
+        // The terrain is flat, so only the search itself takes its time.
+        let border = 512;
+        let config = Bundled::load().config;
+        let world = Generator::new(1, border, config);
+        let edge = border / CHUNK_SIZE + 6;
+        for column in (-edge..edge)
+            .flat_map(|z| (-edge..edge).map(move |x| IVec2::new(x, z)))
+        {
+            world.cached_column(column, || {
+                let surfaces = vec![cold; COLUMN_CELLS];
+                crate::ColumnTerrain::new(surfaces, Vec::new())
+            });
+        }
+        let mut survey = Survey::new(&world);
+        let spawn = world.choose_spawn(&mut survey).unwrap();
+        // Not even stones lie here, which only shows once the land is finished.
+        assert_eq!(spawn.ground.xz(), IVec2::ZERO);
+        assert_eq!(spawn.provisions.met(), 0);
+        assert_eq!(survey.camp_goal, Camp::ENOUGH);
+        let work = survey.work();
+        // Rings of 16 blocks up to 512, whose last places touch the border.
+        assert_eq!(work.candidates, 65 * 65, "{work}");
+        // The columns that camps around the outermost candidates could reach.
+        assert!(work.scouted <= 44 * 44, "{work}");
+        // The columns around all candidates, each of them generated once.
+        assert!(work.generated <= 36 * 36, "{work}");
+        let once = work.candidates + work.scouted + work.generated;
+        assert!(work.looks <= once, "{work}");
     }
 
     /// Only bushes that bear fruit in the first month feed somebody on the first day.

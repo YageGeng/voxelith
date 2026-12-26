@@ -34,12 +34,12 @@ impl BlockDef {
     fn matching_tool(&self, held: Option<&ItemDef>) -> Option<ToolDef> {
         held.and_then(|item| item.tool)
             // The loader excludes ignition tools from block requirements.
-            .filter(|tool| Some(tool.kind) == self.tool)
+            .filter(|tool| Some(tool.kind) == self.mining.tool)
     }
 
     /// Only a matching tool spends durability on a completed, non-instant survival break.
     pub fn wears(&self, held: Option<&ItemDef>) -> bool {
-        self.hardness > 0. && self.matching_tool(held).is_some()
+        self.mining.hardness > 0. && self.matching_tool(held).is_some()
     }
 
     /// Return the required hold time, or None for an inaccessible block.
@@ -49,17 +49,19 @@ impl BlockDef {
         mode: GameMode,
     ) -> Option<f32> {
         // Negative hardness protects fluids even from instant creative mining.
-        if self.hardness < 0. {
+        if self.mining.hardness < 0. {
             return None;
         }
-        if mode == GameMode::Creative || self.hardness == 0. {
+        if mode == GameMode::Creative || self.mining.hardness == 0. {
             return Some(0.);
         }
         let matching = self.matching_tool(held);
-        if self.tier > 0 && matching.is_none_or(|tool| tool.tier < self.tier) {
+        if self.mining.tier > 0
+            && matching.is_none_or(|tool| tool.tier < self.mining.tier)
+        {
             return None;
         }
-        Some(self.hardness / matching.map_or(1., |tool| tool.speed))
+        Some(self.mining.hardness / matching.map_or(1., |tool| tool.speed))
     }
 }
 

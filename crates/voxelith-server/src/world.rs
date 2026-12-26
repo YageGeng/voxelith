@@ -97,7 +97,7 @@ impl ChunkMap {
         block: BlockId,
         blocks: &BlockRegistry,
     ) -> Option<Half> {
-        let partner = blocks.def(block)?.partner?;
+        let partner = blocks.def(block)?.partner()?;
         let other = BlockPos(pos.0 + partner.side.normal());
         Some(match self.cell(other) {
             // No half ever reaches out of the world.

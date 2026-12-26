@@ -7,7 +7,7 @@
   "water": "holds",
   "replaceable": true,
   "support": "below",
-  "partner": {"block": "papyrus-upper", "at": "up"},
+  "state": {"partner": {"block": "papyrus-upper", "at": "up"}},
   "light_opacity": 0,
   "shape": {"plant": [2, 0, 2, 14, 16, 14]},
   "models": ["papyrus-1", "papyrus-2", "papyrus-3"]

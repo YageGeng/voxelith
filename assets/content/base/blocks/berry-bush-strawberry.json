@@ -1,12 +1,14 @@
 {
   "code": "berry-bush-strawberry",
   "tags": ["creative"],
-  "berry": {
-    "ripe": "berry-bush-strawberry-ripe",
-    "fruit": "strawberry",
-    "count": [2, 4],
-    "months": [5, 6],
-    "habitat": {"temperature": [4, 18], "min_rain": 0.35}
+  "plant": {
+    "berry": {
+      "ripe": "berry-bush-strawberry-ripe",
+      "fruit": "strawberry",
+      "count": [2, 4],
+      "months": [5, 6],
+      "habitat": {"temperature": [4, 18], "min_rain": 0.35}
+    }
   },
   "hardness": 0.5,
   "tool": "knife",

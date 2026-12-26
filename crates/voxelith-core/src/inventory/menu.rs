@@ -1,6 +1,8 @@
 //! Slot rules of the inventory and chest screens, shared by prediction and validation.
 use super::{
-    ClickButton, HeldSlot, Inventory, InventoryAction, ItemStack, Slot, SlotRef,
+    ClickButton, HeldSlot, Inventory, InventoryAction, ItemStack, Slot,
+    SlotRef,
+    area::{Area, Cells},
 };
 use crate::{Container, Content, GameMode, ItemId};
 
@@ -48,7 +50,10 @@ impl ContainerMenu<'_> {
             InventoryAction::QuickMoveAll { slot, item } => {
                 // The first click may have emptied the cell, but it has to exist.
                 self.cell(slot)?;
-                for slot in self.area(slot) {
+                let (area, _) = slot.place();
+                let count = self.area(area).len() as u8;
+                let name = area.rule().slot;
+                for slot in (0..count).filter_map(|i| Some(name?(i))) {
                     if self.cell(slot)?.is_some_and(|s| s.item == item) {
                         self.quick_move(slot)?;
                     }
@@ -99,39 +104,35 @@ impl ContainerMenu<'_> {
         Ok(def.ok_or("unknown item")?.max_stack)
     }
 
-    /// List the cells that a double click empties together with this one.
-    ///
-    /// The off-hand, the basket and the crafting output each stand for themselves.
-    fn area(&self, slot: SlotRef) -> impl Iterator<Item = SlotRef> + use<> {
-        let Inventory {
-            hotbar,
-            backpack,
-            craft,
-            ..
-        } = &*self.inventory;
-        let bag = self.inventory.bag_layout(self.content);
-        let (at, count): (fn(u8) -> SlotRef, _) = match slot {
-            SlotRef::Hotbar(_) => (SlotRef::Hotbar, hotbar.len()),
-            SlotRef::Backpack(_) => (SlotRef::Backpack, backpack.len()),
-            SlotRef::Craft(_) => (SlotRef::Craft, craft.len()),
-            SlotRef::Chest(_) => {
-                (SlotRef::Chest, self.chest.as_deref().map_or(0, <[_]>::len))
-            },
-            SlotRef::Offhand => (|_| SlotRef::Offhand, 1),
-            SlotRef::Basket => (|_| SlotRef::Basket, 1),
-            SlotRef::BasketCell(_) => {
-                (SlotRef::BasketCell, bag.map_or(0, |bag| bag.slots.into()))
-            },
-            SlotRef::CraftOutput => (|_| SlotRef::CraftOutput, 1),
-        };
-        (0..count as u8).map(at)
+    /// Lend the cells that the open screen offers.
+    pub(super) fn cells(&mut self) -> Cells<'_, ItemStack> {
+        let covered = self.chest.is_some();
+        let layout = self.inventory.bag_layout(self.content);
+        let chest = self.chest.as_deref_mut().unwrap_or_default();
+        let mut cells = self.inventory.areas_mut(chest);
+        for (area, slots) in &mut cells {
+            if covered && area.rule().covered {
+                *slots = &mut [];
+            }
+            if *area == Area::BasketCell {
+                *slots = Container::lend(layout, std::mem::take(slots));
+            }
+        }
+        cells
+    }
+
+    /// Lend the cells of one area. Those that are out of reach do not exist.
+    pub(super) fn area(&mut self, wanted: Area) -> &mut [Slot] {
+        let mut cells = self.cells().into_iter();
+        let found = cells.find(|(area, _)| *area == wanted);
+        found.map(|(_, slots)| slots).unwrap_or_default()
     }
 
     /// Keep baskets out of every cell but their own, and everything else out of that one.
     fn fits(&self, slot: SlotRef, stack: Slot) -> bool {
         stack.is_none_or(|stack| {
             let basket = self.content.carrier(stack.item).is_some();
-            basket == (slot == SlotRef::Basket)
+            basket == slot.place().0.rule().baskets
         })
     }
 
@@ -139,68 +140,39 @@ impl ContainerMenu<'_> {
     ///
     /// The output is computed and has no cell of its own. A basket with something in it
     /// stays on the back.
-    fn cell(&mut self, slot: SlotRef) -> Result<&mut Slot, &'static str> {
-        let inventory = &mut *self.inventory;
-        match slot {
-            SlotRef::Hotbar(i) => inventory.hotbar.get_mut(usize::from(i)),
-            // Opening a chest hides only the crafting cells.
-            SlotRef::Offhand => Some(&mut inventory.offhand),
-            SlotRef::Basket => {
-                let packed = inventory.bag.iter().any(Option::is_some);
-                if inventory.basket.is_some() && packed {
-                    return Err("the basket is not empty");
-                }
-                Some(&mut inventory.basket)
-            },
-            SlotRef::BasketCell(i) => {
-                let layout = inventory.bag_layout(self.content);
-                Container::lend(layout, &mut inventory.bag)
-                    .get_mut(usize::from(i))
-            },
-            SlotRef::Backpack(i) => inventory.backpack.get_mut(usize::from(i)),
-            SlotRef::Craft(i) if self.chest.is_none() => {
-                inventory.craft.get_mut(usize::from(i))
-            },
-            SlotRef::Chest(i) => self
-                .chest
-                .as_deref_mut()
-                .and_then(|chest| chest.get_mut(usize::from(i))),
-            SlotRef::Craft(_) | SlotRef::CraftOutput => None,
+    pub(super) fn cell(
+        &mut self,
+        slot: SlotRef,
+    ) -> Result<&mut Slot, &'static str> {
+        let Inventory { basket, bag, .. } = &*self.inventory;
+        let packed = basket.is_some() && bag.iter().any(Option::is_some);
+        if slot == SlotRef::Basket && packed {
+            return Err("the basket is not empty");
         }
-        .ok_or("invalid inventory slot")
+        let (area, index) = slot.place();
+        let cell = self.area(area).get_mut(usize::from(index));
+        cell.ok_or("invalid inventory slot")
     }
 
-    /// Order the areas that receive stacks sent away from this slot.
-    fn destinations(&mut self, slot: SlotRef) -> [&mut [Slot]; 3] {
-        let layout = self.inventory.bag_layout(self.content);
-        let Inventory {
-            hotbar,
-            backpack,
-            bag,
-            ..
-        } = &mut *self.inventory;
-        let bag = Container::lend(layout, bag);
-        match (slot, self.chest.as_deref_mut()) {
-            // The off-hand can send items away but never receives automatic transfers.
-            (
-                SlotRef::Hotbar(_)
-                | SlotRef::Backpack(_)
-                | SlotRef::Offhand
-                | SlotRef::BasketCell(_),
-                Some(chest),
-            ) => [chest, &mut [], &mut []],
-            (SlotRef::Hotbar(_), None) => [backpack, bag, &mut []],
-            (SlotRef::Backpack(_), None) => [hotbar, &mut [], &mut []],
-            (SlotRef::BasketCell(_), None) => [backpack, hotbar, &mut []],
-            (SlotRef::Craft(_), _) | (SlotRef::Offhand, None) => {
-                [backpack, hotbar, bag]
-            },
-            (SlotRef::Chest(_) | SlotRef::CraftOutput, _) => {
-                [hotbar, backpack, bag]
-            },
-            // Nothing else can hold a basket.
-            (SlotRef::Basket, _) => [&mut [], &mut [], &mut []],
-        }
+    /// Order the areas that receive stacks sent away from this one, padded with empty ones.
+    pub(super) fn destinations(
+        &mut self,
+        from: Area,
+    ) -> [&mut [Slot]; Area::STORED] {
+        let rule = from.rule();
+        let to = if self.chest.is_some() {
+            rule.open
+        } else {
+            rule.closed
+        };
+        let mut cells = self.cells();
+        std::array::from_fn(|i| {
+            let wanted = to.get(i);
+            let next = wanted
+                .and_then(|to| cells.iter_mut().find(|(area, _)| area == to));
+            next.map(|(_, slots)| std::mem::take(slots))
+                .unwrap_or_default()
+        })
     }
 
     /// Pick up, put down or exchange stacks. The output is only ever taken from.
@@ -254,7 +226,8 @@ impl ContainerMenu<'_> {
         }
         if let Some(stack) = self.cell(slot)?.take() {
             let content = self.content;
-            let rest = stack.store(self.destinations(slot), content);
+            let mut to = self.destinations(slot.place().0);
+            let rest = stack.store(&mut to, content);
             *self.cell(slot)? = rest;
         }
         Ok(())
@@ -262,20 +235,9 @@ impl ContainerMenu<'_> {
 
     /// Split the carried stack evenly over distinct cells that can take it.
     fn spread(&mut self, slots: &[SlotRef]) -> Result<(), &'static str> {
-        let inventory = &*self.inventory;
-        let upper = self
-            .chest
-            .as_deref()
-            .map_or(inventory.craft.len(), <[_]>::len);
-        let bag = inventory.bag_layout(self.content);
-        // Both screens also show the off-hand and the basket.
-        if slots.len()
-            > upper
-                + inventory.backpack.len()
-                + inventory.hotbar.len()
-                + bag.map_or(0, |bag| usize::from(bag.slots))
-                + 2
-        {
+        let cells = self.cells();
+        let named = cells.iter().filter(|(area, _)| area.rule().slot.is_some());
+        if slots.len() > named.map(|(_, cells)| cells.len()).sum() {
             return Err("oversized spread");
         }
         // One bad number spoils the whole request, even for an empty hand. The basket has
@@ -316,20 +278,13 @@ impl ContainerMenu<'_> {
             return Ok(());
         };
         let limit = self.limit(held.item)?;
-        let layout = self.inventory.bag_layout(self.content);
-        let inventory = &mut *self.inventory;
-        let upper: &mut [Slot] = match self.chest.as_deref_mut() {
-            Some(chest) => chest,
-            None => &mut inventory.craft,
-        };
+        let mut cells = self.cells();
+        cells.sort_unstable_by_key(|(area, _)| *area);
         for full in [false, true] {
-            for slot in upper
+            for slot in cells
                 .iter_mut()
-                .chain(&mut inventory.backpack)
-                .chain(&mut inventory.hotbar)
-                .chain(Container::lend(layout, &mut inventory.bag))
-                // Explicit collection may draw from the off-hand on either screen.
-                .chain([&mut inventory.offhand])
+                .filter(|(area, _)| area.rule().collects)
+                .flat_map(|(_, slots)| slots.iter_mut())
             {
                 if let Some(stack) = *slot
                     && (stack.count >= limit) == full
@@ -338,7 +293,7 @@ impl ContainerMenu<'_> {
                 }
             }
         }
-        inventory.cursor = Some(held);
+        self.inventory.cursor = Some(held);
         Ok(())
     }
 
@@ -381,7 +336,8 @@ impl ContainerMenu<'_> {
     fn push(&mut self, slot: SlotRef, count: u16) -> Result<(), &'static str> {
         let content = self.content;
         if let Some(part) = ItemStack::take(self.cell(slot)?, count)
-            && let Some(rest) = part.store(self.destinations(slot), content)
+            && let Some(rest) =
+                part.store(&mut self.destinations(slot.place().0), content)
         {
             // The rest has the source's own age, so merging it back changes nothing.
             rest.put(self.cell(slot)?, u16::MAX);
@@ -400,7 +356,7 @@ impl ContainerMenu<'_> {
         };
         let limit = self.limit(stack.item)?;
         for from in self
-            .destinations(slot)
+            .destinations(slot.place().0)
             .into_iter()
             .rev()
             .flat_map(|area| area.iter_mut().rev())
@@ -476,20 +432,25 @@ impl ContainerMenu<'_> {
         let basket =
             cursor.take_if(|stack| content.carrier(stack.item).is_some());
         let basket = basket.and_then(|it| self.inventory.wear(it, content));
-        let layout = self.inventory.bag_layout(content);
-        let Inventory {
-            cursor,
-            craft,
-            backpack,
-            hotbar,
-            bag,
-            ..
-        } = &mut *self.inventory;
-        let bag = Container::lend(layout, bag);
-        std::iter::once(cursor)
-            .chain(craft)
-            .filter_map(Option::take)
-            .filter_map(|stack| stack.store([backpack, hotbar, bag], content))
+        // The grid gives its ingredients back even where a chest covered it.
+        let mut menu = ContainerMenu {
+            inventory: &mut *self.inventory,
+            chest: None,
+            content,
+        };
+        let mut left = Vec::new();
+        let mut cells = menu.cells();
+        cells.sort_unstable_by_key(|(area, _)| *area);
+        for (area, slots) in cells {
+            if area.rule().returns {
+                let stacks = slots.iter_mut().filter_map(Option::take);
+                left.extend(stacks.map(|stack| (area, stack)));
+            }
+        }
+        left.into_iter()
+            .filter_map(|(area, stack)| {
+                stack.store(&mut menu.destinations(area), content)
+            })
             .chain(basket)
             .collect()
     }

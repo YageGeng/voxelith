@@ -178,7 +178,7 @@ impl Edits<'_, '_> {
         for (_, cell) in &mut cells {
             let other = blocks
                 .def(cell.occupant())
-                .and_then(|def| def.toggles)
+                .and_then(|def| def.toggles())
                 .ok_or("the block neither opens nor closes")?;
             *cell = cell.with_occupant(other);
         }
@@ -237,7 +237,8 @@ impl Edits<'_, '_> {
     fn basket(&self, pos: BlockPos) -> Option<ItemStack> {
         let content = self.content();
         let block = content.blocks.target(self.terrain.cell(pos)?);
-        let def = content.blocks.def(block).filter(|def| def.carried)?;
+        let def = content.blocks.def(block)?;
+        def.container.filter(|container| container.carried)?;
         ItemStack::fresh(content.items.id(&def.code)?, 1, content)
     }
 
@@ -267,11 +268,11 @@ impl Edits<'_, '_> {
             && let Some(def) = self.content().blocks.def(block)
         {
             // A kiln comes apart around its raw piece, which stays in the pit.
-            if def.kiln {
+            if def.is_kiln() {
                 return inner.into();
             }
             // A plant cannot stay without the soil of its pot.
-            if def.soil.is_some() {
+            if def.soil().is_some() {
                 return self.refill(pos).into();
             }
         }
@@ -427,7 +428,7 @@ impl Edits<'_, '_> {
         self.target(player, pos)?;
         // Verify every cell and its required neighbor before charging the slot.
         let mut cells = vec![(pos, self.fitted(pos, block)?)];
-        if let Some(half) = blocks.def(block).and_then(|def| def.partner) {
+        if let Some(half) = blocks.def(block).and_then(|def| def.partner()) {
             let other = BlockPos(pos.0 + half.side.normal());
             cells.push((other, self.fitted(other, half.block)?));
         }
@@ -472,7 +473,7 @@ impl Edits<'_, '_> {
         }
         self.apply_all(&cells);
         let def = self.content().blocks.def(block);
-        if def.is_some_and(|def| def.regrows.is_some()) {
+        if def.is_some_and(|def| def.regrows().is_some()) {
             self.tend(pos);
         }
         if let Some(contents) = contents {

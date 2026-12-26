@@ -2,7 +2,7 @@ use std::{collections::HashMap, num::NonZeroU8};
 
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
-use voxelith_core::{Berry, BlockId, WaterUse};
+use voxelith_core::{Berry, BlockDef, BlockId, WaterUse};
 
 use super::{
     Bed, ConfigFile, Landform, SeaBed, WorldGenError,
@@ -347,8 +347,9 @@ impl ConfigFile<'_> {
                     .registry
                     .iter()
                     .filter_map(|(id, def)| {
-                        def.berry.clone().filter(|berry| berry.green == id)
+                        def.berry().filter(|berry| berry.green == id)
                     })
+                    .cloned()
                     .collect(),
             }),
             None => None,
@@ -370,9 +371,12 @@ impl ConfigFile<'_> {
                     || (!def.solid && def.replaceable && !def.fluid)
             })
             .collect();
+        let feeds = |def: &BlockDef| def.plant.as_ref().map(|it| it.food);
+        let foods = self.registry.iter();
+        let foods = foods.map(|(_, def)| feeds(def).unwrap_or_default());
         let layers = BlockLayers::builder()
             .spawn_passable(spawn_passable)
-            .foods(self.registry.iter().map(|(_, def)| def.food).collect())
+            .foods(foods.collect())
             .forage(forage)
             .camp(camp)
             .scatter(scatter)

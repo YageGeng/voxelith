@@ -1,4 +1,5 @@
 //! Shared inventory transitions for client prediction and server validation.
+mod area;
 mod craft;
 mod menu;
 mod mining;
@@ -14,6 +15,7 @@ use crate::{
     ToolKind, WeaponDef,
 };
 
+use area::Area;
 pub use menu::ContainerMenu;
 pub use mining::MiningTool;
 
@@ -333,21 +335,15 @@ impl<S> Default for InventoryData<S> {
 impl<S> InventoryData<S> {
     /// Preserve empty slots and selection while converting each occupied slot.
     fn map_stacks<T>(
-        self,
+        mut self,
         convert: impl Fn(S) -> Option<T>,
     ) -> InventoryData<T> {
-        let map = |slot: Option<S>| slot.and_then(&convert);
-        InventoryData::builder()
-            .hotbar(self.hotbar.map(map))
-            .backpack(self.backpack.map(map))
-            .craft(self.craft.map(map))
-            .cursor(map(self.cursor))
-            // Save and resolve the off-hand by code just like the selected stack.
-            .offhand(map(self.offhand))
-            .basket(map(self.basket))
-            .bag(self.bag.map(map))
-            .selected(self.selected)
-            .build()
+        let mut mapped =
+            InventoryData::builder().selected(self.selected).build();
+        for (from, to) in self.slots_mut().zip(mapped.slots_mut()) {
+            *to = from.take().and_then(&convert);
+        }
+        mapped
     }
 }
 
@@ -459,11 +455,7 @@ impl ItemStack {
 
 impl ItemStack {
     /// Merge across all destinations before opening any new stacks.
-    fn store<const N: usize>(
-        mut self,
-        mut groups: [&mut [Slot]; N],
-        content: &Content,
-    ) -> Slot {
+    fn store(mut self, groups: &mut [&mut [Slot]], content: &Content) -> Slot {
         if self.count == 0 {
             return None;
         }
@@ -492,27 +484,6 @@ impl ItemStack {
 }
 
 impl Inventory {
-    /// Age and drop every stack, including the off-hand and transient slots.
-    pub fn slots_mut(&mut self) -> impl Iterator<Item = &mut Slot> {
-        self.hotbar
-            .iter_mut()
-            .chain(&mut self.backpack)
-            .chain(&mut self.craft)
-            .chain([&mut self.cursor, &mut self.offhand, &mut self.basket])
-            .chain(&mut self.bag)
-    }
-
-    /// Look at every stack a player carries, in the same order.
-    pub fn stacks(&self) -> impl Iterator<Item = &ItemStack> {
-        self.hotbar
-            .iter()
-            .chain(&self.backpack)
-            .chain(&self.craft)
-            .chain([&self.cursor, &self.offhand, &self.basket])
-            .chain(&self.bag)
-            .flatten()
-    }
-
     /// Pickups may fill or merge into storage, never the explicitly equipped off-hand.
     ///
     /// A basket goes onto the back instead, and its slots are the last to fill.
@@ -520,8 +491,12 @@ impl Inventory {
         if content.carrier(stack.item).is_some() {
             return self.wear(stack, content);
         }
-        let bag = Container::lend(self.bag_layout(content), &mut self.bag);
-        stack.store([&mut self.hotbar, &mut self.backpack, bag], content)
+        let mut menu = ContainerMenu {
+            inventory: self,
+            chest: None,
+            content,
+        };
+        stack.store(&mut menu.destinations(Area::CraftOutput), content)
     }
 
     /// Tell how many slots the basket on the back adds, if there is one.

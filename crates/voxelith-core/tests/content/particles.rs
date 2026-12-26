@@ -49,6 +49,7 @@ fn fires_give_off_smoke_flames_and_sparks() {
     let blocks = Fixtures::base();
     for (_, block) in blocks.iter() {
         let kinds: Vec<_> = block
+            .art
             .particles
             .iter()
             .map(|kind| {
@@ -75,7 +76,8 @@ fn fires_give_off_smoke_flames_and_sparks() {
 fn particles_know_their_defaults() {
     let dir = Fixtures::burning();
     let blocks = Fixtures::load(dir.path()).unwrap();
-    let [flame] = &Fixtures::block(&blocks, "test:fire").particles[..] else {
+    let [flame] = &Fixtures::block(&blocks, "test:fire").art.particles[..]
+    else {
         panic!("one kind");
     };
     assert_eq!(flame.alive(), 20.);
@@ -163,7 +165,7 @@ fn particle_pictures_have_square_frames() {
         if let Some(frames) = frames {
             let content = Content::load(dir.path()).unwrap();
             let fire = Fixtures::block(&content.blocks, "test:fire");
-            assert_eq!(fire.particles[0].picture.frames(), frames);
+            assert_eq!(fire.art.particles[0].picture.frames(), frames);
         } else {
             let place = "particles[0].texture";
             Fixtures::rejected(&dir, "blocks/fire", place, &["frames"]);

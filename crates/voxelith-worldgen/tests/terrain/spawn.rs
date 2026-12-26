@@ -149,7 +149,7 @@ impl<'a> Goods<'a> {
         let month = start.month();
         let bushes = terrain.registry.iter();
         let berries = bushes.filter_map(|(id, def)| {
-            let berry = def.berry.as_ref()?;
+            let berry = def.berry()?;
             // All spawns lie on the northern half.
             (berry.green == id && berry.months.contains(&month)).then_some(id)
         });
@@ -441,18 +441,19 @@ impl Larder {
         let blocks = &content.blocks;
         let mut menu = HashMap::new();
         for (id, def) in blocks.iter() {
-            if let Some(berry) = &def.berry {
+            if let Some(berry) = def.berry() {
                 if berry.green == id && berry.months.contains(&start.month()) {
                     let food = satiety(berry.fruit).expect("edible");
                     menu.insert(id, food.map(|it| it * mean(&berry.count)));
                 }
                 continue;
             }
-            let stub = def.cut_into.and_then(|stub| blocks.def(stub));
+            let stub = def.plant.as_ref().and_then(|plant| plant.cut_into);
+            let stub = stub.and_then(|stub| blocks.def(stub));
             for drop in [Some(def), stub]
                 .into_iter()
                 .flatten()
-                .flat_map(|def| &def.drops)
+                .flat_map(|def| &def.mining.drops)
             {
                 if let Some(food) = satiety(drop.item) {
                     let count = mean(&drop.count) * drop.chance;

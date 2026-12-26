@@ -1,12 +1,14 @@
 {
   "code": "berry-bush-blueberry",
   "tags": ["creative"],
-  "berry": {
-    "ripe": "berry-bush-blueberry-ripe",
-    "fruit": "blueberry",
-    "count": [2, 4],
-    "months": [7, 8],
-    "habitat": {"temperature": [-12, 20], "min_rain": 0.3}
+  "plant": {
+    "berry": {
+      "ripe": "berry-bush-blueberry-ripe",
+      "fruit": "blueberry",
+      "count": [2, 4],
+      "months": [7, 8],
+      "habitat": {"temperature": [-12, 20], "min_rain": 0.3}
+    }
   },
   "hardness": 0.5,
   "tool": "knife",

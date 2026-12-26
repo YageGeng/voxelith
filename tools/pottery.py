@@ -1,7 +1,5 @@
-#!/usr/bin/env -S uv run python
 """Generate pottery, pit-kiln, glowing ember and item textures for Voxelith.
 
-Run from the repository root with `PYTHONPATH=tools uv run python tools/pottery.py [out_dir]`.
 Every texture is seeded independently by its own logical name so edits stay isolated and
 repeated runs produce byte-identical PNGs.
 """
@@ -10,27 +8,18 @@ from __future__ import annotations
 
 import math
 import random
-import sys
-from pathlib import Path
 
+from common import RGB, TEXTURES, Grid, Output
 from texgen import (
     OPAQUE,
     SIZE,
     blank_canvas,
     blend_rgb,
-    encode,
-    item_icon,
     paint_pixel,
     paint_wrap,
     periodic_field,
     shift,
 )
-
-RGB = tuple[int, int, int]
-RGBA = tuple[int, int, int, int]
-Grid = list[list[RGBA]]
-
-DEFAULT_OUTPUT = Path(__file__).resolve().parents[1] / "assets/content/base/textures"
 
 # Number of square 32x32 frames in animated ember and coal-bed strips (power of 2, 10 fps).
 EMBER_FRAMES = 16
@@ -722,31 +711,9 @@ PARTICLE_GENERATORS = {
 }
 
 
-def generate_all(output_dir: Path) -> None:
-    """Write every pottery block, item3d, particle and inventory icon PNG deterministically."""
-    for folder, table, prefix in (
-        ("block", BLOCK_GENERATORS, "block:"),
-        ("item3d", ITEM3D_GENERATORS, "item3d:"),
-        ("particle", PARTICLE_GENERATORS, "particle:"),
-    ):
-        target = output_dir / folder
-        target.mkdir(parents=True, exist_ok=True)
-        for name, generator in table.items():
-            rows = generator(random.Random(f"{prefix}{name}"))
-            (target / f"{name}.png").write_bytes(encode(rows))
-
-    icon_dir = output_dir / "item"
-    icon_dir.mkdir(parents=True, exist_ok=True)
-    for name in ITEM_ICON_SPRITES:
-        icon = item_icon(name, ITEM_ICON_SPRITES, ITEM_ICON_PALETTE)
-        (icon_dir / f"{name}.png").write_bytes(encode(icon))
-
-
-def main() -> None:
-    """Parse an optional output root directory and regenerate all pottery textures."""
-    output_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_OUTPUT
-    generate_all(output_dir)
-
-
-if __name__ == "__main__":
-    main()
+def build(out: Output) -> None:
+    """Collect every pottery block, item3d, particle and inventory icon PNG."""
+    out.paint(f"{TEXTURES}/block", "block", BLOCK_GENERATORS)
+    out.paint(f"{TEXTURES}/item3d", "item3d", ITEM3D_GENERATORS)
+    out.paint(f"{TEXTURES}/particle", "particle", PARTICLE_GENERATORS)
+    out.icons(ITEM_ICON_SPRITES, ITEM_ICON_PALETTE)

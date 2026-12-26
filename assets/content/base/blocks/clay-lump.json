@@ -1,6 +1,6 @@
 {
   "code": "clay-lump",
-  "work": "clay",
+  "craft": {"work": "clay"},
   "no_item": true,
   "solid": false,
   "support": "below",

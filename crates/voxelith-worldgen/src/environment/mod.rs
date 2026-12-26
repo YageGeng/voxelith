@@ -86,7 +86,7 @@ impl EnvironmentBlocks {
                 } else if snow.contains(&id) || !def.shape.is_full() {
                     SnowRole::Other
                 } else {
-                    match def.render {
+                    match def.art.render {
                         RenderLayer::Foliage | RenderLayer::Fluid => {
                             SnowRole::Shelter
                         },

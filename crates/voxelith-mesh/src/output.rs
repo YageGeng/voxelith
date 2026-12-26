@@ -249,8 +249,8 @@ mod tests {
         );
         let model = ItemModel::builder()
             .shape(def.shape.clone())
-            .textures(def.textures.clone())
-            .part_textures(def.part_textures.clone())
+            .textures(def.art.textures.clone())
+            .part_textures(def.art.part_textures.clone())
             .build();
         assert_eq!(ChunkMeshes::of_item(&model, uv), reference);
     }
@@ -330,7 +330,7 @@ mod tests {
         blocks[0] = None;
         let mut counts = [0; 2];
         for (id, def) in registry.iter() {
-            if !def.shape.is_plant() || def.models.is_empty() {
+            if !def.shape.is_plant() || def.art.models.is_empty() {
                 continue;
             }
             let model = ChunkMeshes::of_block(id, &blocks, &tints);
@@ -345,8 +345,9 @@ mod tests {
                 .tints(&tints)
                 .build()
                 .mesh_at(ChunkPos(Default::default()));
-            counts[usize::from(def.potted)] += 1;
-            if !def.potted {
+            let potted = def.is_potted();
+            counts[usize::from(potted)] += 1;
+            if !potted {
                 assert_eq!(model, wild, "{}", def.code);
                 continue;
             }
@@ -412,7 +413,7 @@ mod tests {
                 assert_eq!(layer.light.capacity(), vertices, "{code}");
                 assert_eq!(layer.indices.capacity(), indices, "{code}");
             }
-            let surface = &model[def.render];
+            let surface = &model[def.art.render];
             assert_eq!(surface.face_count(), 6, "{code}");
             assert!(
                 surface
@@ -434,7 +435,7 @@ mod tests {
                         (Some(0.), Some(0.5))
                     );
                 },
-                "base:sand" => assert!(def.random_rotation),
+                "base:sand" => assert!(def.art.random_rotation),
                 _ => {},
             }
         }

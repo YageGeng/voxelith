@@ -84,7 +84,9 @@ impl TerrainWriter<'_, '_> {
         // Like the contents of a chest, the plant in a pot outlives a replacement.
         let blocks = &terrain.registry.0.blocks;
         if let Some(old) = terrain.cell(pos)
-            && blocks.def(old.block).is_some_and(|def| def.soil.is_some())
+            && blocks
+                .def(old.block)
+                .is_some_and(|def| def.soil().is_some())
         {
             let left = CellState {
                 block: old.block,
@@ -505,7 +507,7 @@ impl BlockDrops<'_, '_> {
         scatter: bool,
     ) {
         let def = content.blocks.def(block);
-        for entry in def.into_iter().flat_map(|def| &def.drops) {
+        for entry in def.into_iter().flat_map(|def| &def.mining.drops) {
             if !entry.applies(tool) {
                 continue;
             }

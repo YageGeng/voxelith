@@ -149,7 +149,9 @@ impl FireContent {
         if self.kiln_lit(cell.block).is_none() {
             return Some(out);
         }
-        let fired = cell.inner.and_then(|raw| blocks.def(raw)?.fires_into);
+        let fired = cell
+            .inner
+            .and_then(|raw| blocks.def(raw)?.craft.as_ref()?.fires_into);
         Some(fired.unwrap_or(BlockId::AIR).into())
     }
 

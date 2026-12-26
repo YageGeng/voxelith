@@ -123,13 +123,13 @@ impl KilnLoader<'_> {
         let placed = |(_, item): (_, &ItemDef)| item.placed() == Some(id);
         let reason = if self.items.iter().any(placed) {
             "an item can place this block"
-        } else if def.soil.is_some() {
+        } else if def.soil().is_some() {
             // It would hold a plant and a raw piece in the same place.
             "a kiln cannot have soil"
-        } else if def.kiln {
+        } else if def.is_kiln() {
             "another stage already shows this block"
         } else {
-            def.kiln = true;
+            def.craft_mut().kiln = true;
             return Ok(id);
         };
         Err(self.file.invalid(key, reason))

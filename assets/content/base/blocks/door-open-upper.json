@@ -1,6 +1,6 @@
 {
   "code": "door-open-upper",
-  "facing": true,
+  "state": {"facing": true},
   "porous": true,
   "no_item": true,
   "hardness": 2.0,

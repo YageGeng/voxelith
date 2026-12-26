@@ -3,6 +3,7 @@ mod berries;
 mod blocks;
 mod card;
 mod colormap;
+mod def;
 mod handbook;
 mod items;
 mod kilns;
@@ -22,6 +23,11 @@ pub use berries::{Berry, Climate, Habitat};
 pub use card::{BlockModel, ModelCard};
 use colormap::Colormaps;
 pub use colormap::{BlockTint, Colormap, ColormapId, SeasonTint, TintSample};
+pub use def::{
+    BlockArt, BlockCraft, BlockDef, BlockMining, BlockOverlay, BlockPlant,
+    BlockState, BlockSupport, Container, Furniture, Partner, Regrowth,
+    RenderLayer, WaterUse,
+};
 use glam::{DVec3, IVec3};
 pub use handbook::{
     Goal, Guide, GuideText, GuideWriter, Handbook, Page, Paragraph, Step, Way,
@@ -40,10 +46,7 @@ pub use patterns::PatternBook;
 use patterns::PatternLinks;
 pub(crate) use recipes::RecipeGrid;
 pub use recipes::{Ingredient, Recipe, RecipeBook, RecipeInput, RecipeShape};
-pub use registry::{
-    BlockAttachments, BlockDef, BlockOverlay, BlockRegistry, BlockSupport,
-    Container, Partner, Regrowth, RenderLayer, WaterUse,
-};
+pub use registry::{BlockAttachments, BlockRegistry};
 use thiserror::Error;
 use typed_builder::TypedBuilder;
 
@@ -101,10 +104,10 @@ impl Content {
             BlockRegistry::load(&packs, colormaps, &patterns)?;
         let items = ItemRegistry::load(&packs, &blocks, &links)?;
         for (def, links) in blocks.defs.iter_mut().skip(1).zip(&links) {
-            def.drops = links.drops(def, &items)?;
+            def.mining.drops = links.drops(def, &items)?;
         }
         blocks.link_berries(&links, &items)?;
-        blocks.link_food(&items);
+        blocks.link_food(items.satiety());
         let recipes = RecipeBook::load(&packs, &items)?;
         let patterns = PatternBook::link(patterns, &blocks, &items)?;
         let kiln = Kiln::load(&packs, &mut blocks, &items)?;
@@ -175,7 +178,7 @@ impl Content {
     /// Tell what a player can store in an item that goes on the back, and nowhere else.
     pub fn carrier(&self, item: ItemId) -> Option<Container> {
         let block = self.blocks.def(self.items.def(item)?.block?)?;
-        block.container.filter(|_| block.carried)
+        block.container.filter(|container| container.carried)
     }
 
     /// Tell what can be made of an item that becomes a blank when it is laid down.
@@ -189,7 +192,9 @@ impl Content {
         block_codes: &[String],
         item_codes: &[String],
     ) -> Result<Self, ContentError> {
-        let mut blocks = self.blocks.reordered(block_codes)?;
+        // Blocks refer to items and items to blocks. Items only need the block IDs, so the
+        // blocks wait for them with their own references.
+        let mut blocks = self.blocks.select(block_codes)?;
         let resolve_block = |id| blocks.id(&self.blocks.def(id)?.code);
         let items = self.items.reordered(&blocks, resolve_block, item_codes)?;
         let resolve = |id| items.id(&self.items.def(id)?.code);
@@ -199,21 +204,7 @@ impl Content {
             .kiln
             .as_ref()
             .and_then(|kiln| kiln.remapped(resolve_block, resolve));
-        // Local packs may include rewards that the server does not advertise.
-        for block in &mut blocks.defs {
-            block.drops.retain_mut(|entry| {
-                let Some(id) = resolve(entry.item) else {
-                    return false;
-                };
-                entry.item = id;
-                true
-            });
-            // A bush without its fruit never ripens.
-            block.berry = block.berry.take().and_then(|mut berry| {
-                berry.fruit = resolve(berry.fruit)?;
-                Some(berry)
-            });
-        }
+        blocks.remap(&self.blocks, resolve, items.satiety());
         Ok(Self::builder()
             .blocks(blocks)
             .items(items)

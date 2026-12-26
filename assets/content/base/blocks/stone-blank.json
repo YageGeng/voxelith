@@ -1,6 +1,6 @@
 {
   "code": "stone-blank",
-  "work": "knapping",
+  "craft": {"work": "knapping"},
   "no_item": true,
   "solid": false,
   "support": "below",

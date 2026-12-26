@@ -10,7 +10,8 @@ use bevy::{
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, CellState, Feat, GameMode, Night,
+    BlockId, BlockPos, BlockRegistry, CellState, Feat, Furniture, GameMode,
+    Night,
 };
 use voxelith_protocol::{
     BedNotice, Craft, HoldUse, InventoryRequest, MiningTarget, PlaceBlock,
@@ -53,7 +54,9 @@ impl ChunkMap {
     fn has_bed(&self, pos: BlockPos, blocks: &BlockRegistry) -> bool {
         let block = self.cell(pos).map(CellState::occupant);
         block.is_none_or(|block| {
-            blocks.def(block).is_some_and(|def| def.bed)
+            blocks
+                .def(block)
+                .is_some_and(|def| def.furniture() == Some(Furniture::Bed))
                 && !matches!(self.half(pos, block, blocks), Some(Half::Missing))
         })
     }
@@ -313,10 +316,10 @@ impl BedSearch<'_> {
         };
         let def = blocks
             .def(cell(bed)?.occupant())
-            .filter(|def| def.bed)
+            .filter(|def| def.furniture() == Some(Furniture::Bed))
             .ok_or(BedNotice::Missing)?;
         let mut halves = vec![bed];
-        if let Some(partner) = def.partner {
+        if let Some(partner) = def.partner() {
             let other = BlockPos(bed.0 + partner.side.normal());
             // Half a bed is none, however it came to that.
             if cell(other)?.occupant() != partner.block {

@@ -1,7 +1,6 @@
 {
   "code": "door-open",
-  "facing": true,
-  "partner": {"block": "door-open-upper", "at": "up"},
+  "state": {"facing": true, "partner": {"block": "door-open-upper", "at": "up"}},
   "porous": true,
   "no_item": true,
   "hardness": 2.0,

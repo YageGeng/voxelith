@@ -1,30 +1,22 @@
-#!/usr/bin/env -S uv run python
 """Generate camp-forming textures, card models and UI icons for Voxelith.
 
-Run from the repository root with:
-    PYTHONPATH=tools uv run python tools/camp.py [content_pack_dir]
 Every texture is seeded independently by its own logical name so repeated runs stay
-byte-identical. Without an argument, output goes to assets/content/base.
+byte-identical.
 """
 
 from __future__ import annotations
 
-import json
 import math
 import random
-import sys
-from pathlib import Path
-from typing import Any
 
+from common import RGB, RGBA, TEXTURES, Card, Grid, Output
 from texgen import (
     OPAQUE,
     SIZE,
     blank_canvas,
     blend_rgb,
-    encode,
     flecks,
     grained,
-    item_icon,
     paint_pixel,
     paint_wrap,
     periodic_field,
@@ -32,13 +24,6 @@ from texgen import (
     stratified_points,
     tinted,
 )
-
-RGB = tuple[int, int, int]
-RGBA = tuple[int, int, int, int]
-Grid = list[list[RGBA]]
-
-DEFAULT_PACK = Path(__file__).resolve().parents[1] / "assets/content/base"
-DEFAULT_UI = Path(__file__).resolve().parents[1] / "assets/ui"
 
 # Mean luminance for biome-tinted clay turf overlay pixels (matches pottery.py).
 TURF_OVERLAY_LUMINANCE = 205
@@ -320,87 +305,6 @@ def _draw_berry_dot(
             if seeds and (dx, dy) in ((-1, 0), (1, 0), (0, 1), (-1, 2), (1, 2)):
                 col = STRAWBERRY_SEED
             paint_pixel(rows, cx + dx, cy + dy, col)
-
-
-def _tidy(value: Any) -> Any:
-    """Write whole floats without a trailing .0 in JSON model files."""
-    if isinstance(value, (list, tuple)):
-        return [_tidy(item) for item in value]
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
-    return value
-
-
-def _trim_card(card: dict[str, Any], sheet: Grid) -> dict[str, Any]:
-    """Shrink a card UV and bounds tightly to its opaque pixels."""
-    left, top, right, bottom = card["uv"]
-    opaque_cols = [
-        x
-        for x in range(left, right)
-        if any(sheet[y][x][3] > 0 for y in range(top, bottom))
-    ]
-    opaque_rows = [
-        y
-        for y in range(top, bottom)
-        if any(sheet[y][x][3] > 0 for x in range(left, right))
-    ]
-    if not opaque_cols or not opaque_rows:
-        return card
-    x0, x1 = (
-        (opaque_cols[0] - left) / (right - left),
-        (opaque_cols[-1] + 1 - left) / (right - left),
-    )
-    y0, y1 = (
-        1.0 - (opaque_rows[-1] + 1 - top) / (bottom - top),
-        1.0 - (opaque_rows[0] - top) / (bottom - top),
-    )
-    low, high = list(card["from"]), list(card["to"])
-    flat = next(axis for axis in range(3) if low[axis] == high[axis])
-    right_axis, up_axis = {
-        0: ((2, -1), (1, 1)),
-        1: ((0, 1), (2, -1)),
-        2: ((0, 1), (1, 1)),
-    }[flat]
-    for (axis, sign), (start, end) in ((right_axis, (x0, x1)), (up_axis, (y0, y1))):
-        origin, span = low[axis], high[axis] - low[axis]
-        if sign < 0:
-            start, end = 1.0 - end, 1.0 - start
-        low[axis], high[axis] = (
-            round(origin + span * edge, 3) for edge in (start, end)
-        )
-    foot, tip = card["shade"]
-    return card | {
-        "from": low,
-        "to": high,
-        "uv": [
-            opaque_cols[0],
-            opaque_rows[0],
-            opaque_cols[-1] + 1,
-            opaque_rows[-1] + 1,
-        ],
-        "shade": [round(foot + (tip - foot) * edge, 3) for edge in (y0, y1)],
-    }
-
-
-def _dump_model(
-    path: Path,
-    textures: dict[str, str],
-    cards: list[dict[str, Any]],
-    sheets: dict[str, Grid],
-) -> None:
-    """Write a card model JSON file with one compact card object per line."""
-    lines = []
-    for card in cards:
-        trimmed = _trim_card(card, sheets[card["texture"]])
-        fields = {key: _tidy(val) for key, val in trimmed.items() if val is not False}
-        lines.append("    " + json.dumps(fields))
-    text = (
-        f'{{\n  "textures": {json.dumps(textures)},\n  "cards": [\n'
-        + ",\n".join(lines)
-        + "\n  ]\n}\n"
-    )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -1215,12 +1119,14 @@ def _paint_cutting_sheet(species: str) -> Grid:
             (16, 24, -2.2),
         ):
             _draw_oval_leaf(rows, cx, cy, 4.4, 3.0, ang, LINGON_LEAF)
-    else:  # acerola
+    elif species == "acerola":
         _draw_line(rows, 15, 31, 17, 10, STICK_MID)
         _draw_line(rows, 16, 21, 11, 16, STICK_LIT)
         _draw_oval_leaf(rows, 17, 10, 6.8, 3.2, -1.1, ACEROLA_LEAF)
         _draw_oval_leaf(rows, 11, 16, 6.2, 2.9, -2.45, ACEROLA_LEAF)
         _draw_oval_leaf(rows, 17, 18, 5.8, 2.8, -0.25, ACEROLA_LEAF)
+    else:
+        raise ValueError(f"no cutting for species {species!r}")
     _clear_border(rows, top=True, left=True, right=True)
     return rows
 
@@ -1549,7 +1455,7 @@ def _upright_card(
     *,
     y: float = 0.0,
     shade: tuple[float, float] = (0.82, 1.0),
-) -> dict[str, Any]:
+) -> Card:
     """Create a vertical card standing on (x, y, z) pivoted at its bottom centre."""
     return {
         "texture": texture,
@@ -1571,7 +1477,7 @@ def _flat_card(
     rotate: tuple[float, float, float],
     *,
     shade: tuple[float, float] = (0.92, 1.0),
-) -> dict[str, Any]:
+) -> Card:
     """Create a horizontal canopy card centred on (x, y, z)."""
     half = span / 2.0
     return {
@@ -1585,10 +1491,10 @@ def _flat_card(
     }
 
 
-def _bush_cards(species: str, variant: int) -> list[dict[str, Any]]:
+def _bush_cards(species: str, variant: int) -> list[Card]:
     """Build deterministic card layouts tailored to each berry species silhouette."""
     rng = random.Random(f"bush:{species}:{variant}")
-    cards: list[dict[str, Any]] = []
+    cards: list[Card] = []
     if species == "strawberry":
         for i in range(6):
             yaw = i * 60.0 + rng.uniform(-16.0, 16.0)
@@ -1657,6 +1563,8 @@ def _bush_cards(species: str, variant: int) -> list[dict[str, Any]]:
             )
         )
         return cards
+    if species != "acerola":
+        raise ValueError(f"no bush for species {species!r}")
     # Acerola: tall loose warm-climate shrub (height 14..16).
     for i in range(8):
         yaw = i * 45.0 + rng.uniform(-18.0, 18.0)
@@ -1688,7 +1596,7 @@ def _bush_cards(species: str, variant: int) -> list[dict[str, Any]]:
     return cards
 
 
-def _cutting_cards(species: str, variant: int) -> list[dict[str, Any]]:
+def _cutting_cards(species: str, variant: int) -> list[Card]:
     """Build two slender crossed cards representing a newly planted cutting."""
     rng = random.Random(f"cutting:{species}:{variant}")
     height = {"blueberry": 7.0, "strawberry": 5.8, "lingonberry": 6.2, "acerola": 8.0}[
@@ -1712,10 +1620,10 @@ def _cutting_cards(species: str, variant: int) -> list[dict[str, Any]]:
     ]
 
 
-def _hay_bed_cards(*, head: bool) -> list[dict[str, Any]]:
+def _hay_bed_cards(*, head: bool) -> list[Card]:
     """Scatter 16 slender curved straw wisps loosely across top and edges of one bed half."""
     rng = random.Random(f"hay-bed-cards:{'head' if head else 'foot'}")
-    cards: list[dict[str, Any]] = []
+    cards: list[Card] = []
 
     def stem(
         x0: float,
@@ -1727,7 +1635,7 @@ def _hay_bed_cards(*, head: bool) -> list[dict[str, Any]]:
         band: int,
         flat: bool = False,
         shade: tuple[float, float] = (0.80, 0.98),
-    ) -> dict[str, Any]:
+    ) -> Card:
         # Each 3px-tall band spans 0.66 units (~0.22 units per pixel), making blades twice as
         # slender as a 0.5-unit single-row card while allowing a gentle natural curve.
         uv_y = (band % 10) * 3
@@ -1824,10 +1732,10 @@ def _hay_bed_cards(*, head: bool) -> list[dict[str, Any]]:
     return cards
 
 
-def _cattail_root_cards() -> list[dict[str, Any]]:
+def _cattail_root_cards() -> list[Card]:
     """Radiate 12 slender 1px rootlet cards of varied length flat across the ground around nodes."""
     rng = random.Random("cattail-root-cards")
-    cards: list[dict[str, Any]] = []
+    cards: list[Card] = []
     # Anchor points follow the bent segmented rhizome (X=2..13, Z=6.5..8.5).
     anchors = (
         (2.8, 7.4, 155.0),
@@ -1947,83 +1855,35 @@ PLANT_GENERATORS = {
 }
 
 
-def generate_all(pack_dir: Path) -> None:
-    """Write every camp-forming texture, card model and UI icon deterministically."""
-    tex_root = pack_dir / "textures"
-    generated_blocks: dict[str, Grid] = {}
-    generated_item3d: dict[str, Grid] = {}
-    generated_plants: dict[str, Grid] = {}
+GUI_GENERATORS = {
+    "goal_done": lambda _rng: goal_checkbox(done=True),
+    "goal_open": lambda _rng: goal_checkbox(done=False),
+}
 
-    for folder, table, prefix, cache in (
-        ("block", BLOCK_GENERATORS, "block:", generated_blocks),
-        ("item3d", ITEM3D_GENERATORS, "item3d:", generated_item3d),
-        ("plant", PLANT_GENERATORS, "plant:", generated_plants),
-    ):
-        target = tex_root / folder
-        target.mkdir(parents=True, exist_ok=True)
-        for name, generator in table.items():
-            rows = generator(random.Random(f"{prefix}{name}"))
-            cache[name] = rows
-            (target / f"{name}.png").write_bytes(encode(rows))
 
-    icon_dir = tex_root / "item"
-    icon_dir.mkdir(parents=True, exist_ok=True)
-    for name in ICON_SPRITES:
-        icon = item_icon(name, ICON_SPRITES, ICON_PALETTE)
-        (icon_dir / f"{name}.png").write_bytes(encode(icon))
+def build(out: Output) -> None:
+    """Collect every camp-forming texture, card model and UI icon."""
+    out.paint(f"{TEXTURES}/block", "block", BLOCK_GENERATORS)
+    out.paint(f"{TEXTURES}/item3d", "item3d", ITEM3D_GENERATORS)
+    out.paint(f"{TEXTURES}/plant", "plant", PLANT_GENERATORS)
+    out.paint("ui", "gui", GUI_GENERATORS)
+    out.icons(ICON_SPRITES, ICON_PALETTE)
 
-    ui_dir = DEFAULT_UI if pack_dir == DEFAULT_PACK else pack_dir / "ui"
-    ui_dir.mkdir(parents=True, exist_ok=True)
-    (ui_dir / "goal_done.png").write_bytes(encode(goal_checkbox(done=True)))
-    (ui_dir / "goal_open.png").write_bytes(encode(goal_checkbox(done=False)))
-
-    models_dir = pack_dir / "models"
     for name, head in (("hay-bed", False), ("hay-bed-head", True)):
-        _dump_model(
-            models_dir / f"{name}.json",
-            {"strands": "block/hay_bed_strands"},
-            _hay_bed_cards(head=head),
-            {"strands": generated_blocks["hay_bed_strands"]},
-        )
-
+        strands = {"strands": "block/hay_bed_strands"}
+        out.model(name, strands, _hay_bed_cards(head=head))
     for name in ("cattail-root", "roasted-cattail-root"):
-        tex_key = f"{name.replace('-', '_')}_fibers"
-        _dump_model(
-            models_dir / f"{name}.json",
-            {"fibers": f"item3d/{tex_key}"},
-            _cattail_root_cards(),
-            {"fibers": generated_item3d[tex_key]},
-        )
-
+        fibers = {"fibers": f"item3d/{name.replace('-', '_')}_fibers"}
+        out.model(name, fibers, _cattail_root_cards())
     for species in ("strawberry", "lingonberry", "acerola"):
         for variant in (1, 2, 3):
+            # Both states share their cards, so ripening moves no leaf.
             cards = _bush_cards(species, variant)
-            for suffix in ("", "-ripe"):
-                tex_name = f"{species}_leaf{'_ripe' if suffix else ''}"
-                _dump_model(
-                    models_dir / f"berry-bush-{species}{suffix}-{variant}.json",
-                    {"leaves": f"plant/{tex_name}"},
-                    cards,
-                    {"leaves": generated_plants[tex_name]},
-                )
-
+            for state, sheet in (("", "leaf"), ("-ripe", "leaf_ripe")):
+                leaves = {"leaves": f"plant/{species}_{sheet}"}
+                out.model(f"berry-bush-{species}{state}-{variant}", leaves, cards)
     for species in ("blueberry", "strawberry", "lingonberry", "acerola"):
-        tex_name = f"{species}_cutting"
         for variant in (1, 2):
-            _dump_model(
-                models_dir / f"{species}-cutting-{variant}.json",
-                {"cutting": f"plant/{tex_name}"},
-                _cutting_cards(species, variant),
-                {"cutting": generated_plants[tex_name]},
-            )
-
-
-def main() -> None:
-    """Parse an optional content pack directory and regenerate camp-forming art."""
-    # The UI icons go beside the shipped pack however somebody spells its path.
-    pack_dir = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else DEFAULT_PACK
-    generate_all(pack_dir)
-
-
-if __name__ == "__main__":
-    main()
+            cutting = {"cutting": f"plant/{species}_cutting"}
+            cards = _cutting_cards(species, variant)
+            out.model(f"{species}-cutting-{variant}", cutting, cards)

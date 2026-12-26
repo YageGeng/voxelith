@@ -1,6 +1,6 @@
 {
   "code": "hay-bed-head",
-  "facing": true,
+  "state": {"facing": true},
   "no_item": true,
   "hardness": 1.0,
   "tool": "axe",

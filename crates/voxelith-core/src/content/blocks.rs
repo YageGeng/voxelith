@@ -4,8 +4,9 @@ use serde::{Deserialize, Deserializer, de::IntoDeserializer};
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockDef, BlockModel, BlockOverlay, BlockRegistry, BlockSupport, BlockTint,
-    Container, ContentError, DropEntry, ItemGrip, ItemModel, ItemRegistry,
+    BlockArt, BlockCraft, BlockDef, BlockMining, BlockModel, BlockOverlay,
+    BlockPlant, BlockRegistry, BlockState, BlockSupport, BlockTint, Container,
+    ContentError, DropEntry, Furniture, ItemGrip, ItemModel, ItemRegistry,
     Particles, Partner, Regrowth, RenderLayer, ToolKind, WaterUse,
     berries::BerryFile,
     colormap::Colormaps,
@@ -43,7 +44,7 @@ pub(super) struct Block {
     no_item: bool,
     // These groups apply to the inventory form only.
     #[serde(default)]
-    tags: Vec<String>,
+    pub(super) tags: Vec<String>,
     // A flat inventory sprite can differ from every placed face.
     item_texture: Option<String>,
     // Forward the inventory grip separately from the block's icon choice.
@@ -51,54 +52,20 @@ pub(super) struct Block {
     grip: ItemGrip,
     // Only an explicit attachment constrains a block's neighbors.
     support: Option<SupportFile>,
-    // One of two halves declares the other one, by its code in this pack.
-    partner: Option<PartnerFile>,
-    // Players can put the block down in four directions. The file shows it facing north.
-    #[serde(default)]
-    facing: bool,
-    // Reach out to blocks of this group and to solid sides, with the arms if there are any.
-    connects: Option<String>,
-    // The boxes that lead to a neighbour in the north, in the syntax of a shape.
-    arms: Option<ShapeFile>,
-    // The other look, open or closed, by its code in this pack.
-    toggles: Option<String>,
     #[serde(default)]
     porous: bool,
     // Players move up and down inside the block instead of falling.
     #[serde(default)]
     climbable: bool,
-    // Declared by the foot, which passes it on to the other half.
-    #[serde(default)]
-    bed: bool,
-    #[serde(default)]
-    sign: bool,
     // Rooms report the mean over their walls.
     #[serde(default)]
     insulation: f32,
-    // The stub that a cut leaves, which names this block in turn.
-    cut_into: Option<String>,
-    regrows: Option<RegrowthFile>,
-    // A green bush tells everything about its fruit, and the ripe one names the green one.
-    berry: Option<BerryFile>,
-    picked_into: Option<String>,
-    container: Option<Container>,
-    // A container that goes on the back of a player with everything in it.
-    #[serde(default)]
-    carried: bool,
-    // Only a pot has soil. Without it, no plant can stand inside the block.
-    soil: Option<u8>,
     // Only snow and ice close over what stands in their cell.
     #[serde(default)]
     buries: bool,
-    work: Option<Work>,
-    // The block that comes out of the kiln.
-    fires_into: Option<String>,
-    // What a click with each kind of tool makes of the block.
-    #[serde(default)]
-    worked: BTreeMap<ToolKind, String>,
     #[serde(default)]
     light_emission: LightLevel,
-    fuel_hours: Option<Hours>,
+    pub(super) fuel_hours: Option<Hours>,
     #[serde(default)]
     replaceable: bool,
     #[serde(default)]
@@ -108,8 +75,6 @@ pub(super) struct Block {
     // Omission keeps the block out of water, or the water out of its cell.
     #[serde(default)]
     water: WaterUse,
-    // Only omission follows the use of water.
-    sways: Option<bool>,
     // Only omitted opacity follows the shape and render layer defaults.
     light_opacity: Option<LightLevel>,
     #[serde(default)]
@@ -120,14 +85,66 @@ pub(super) struct Block {
     // Pack-relative names of interchangeable models.
     #[serde(default)]
     models: Vec<String>,
-    // The matching tops of plants that grow on themselves.
-    #[serde(default)]
-    tips: Vec<String>,
     tint: Option<Tint>,
     // The colormap of the haze below the surface of a fluid.
     fog: Option<String>,
     #[serde(default)]
     particles: Vec<Particles>,
+    // Few blocks need these groups. Each of them checks what it can by itself.
+    plant: Option<PlantFile>,
+    container: Option<Container>,
+    state: Option<StateFile>,
+    craft: Option<CraftFile>,
+}
+
+/// How a plant grows, feeds and moves.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlantFile {
+    // The stub that a cut leaves, which names this block in turn.
+    cut_into: Option<String>,
+    regrows: Option<RegrowthFile>,
+    // A green bush tells everything about its fruit, and the ripe one names the green one.
+    berry: Option<BerryFile>,
+    picked_into: Option<String>,
+    // Only omission follows the use of water.
+    sways: Option<bool>,
+    // The matching tops of plants that grow on themselves.
+    #[serde(default)]
+    tips: Vec<String>,
+}
+
+/// The looks of a block, and the blocks that change along with it.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateFile {
+    // Players can put the block down in four directions. The file shows it facing north.
+    #[serde(default)]
+    facing: bool,
+    // One of two halves declares the other one, by its code in this pack.
+    partner: Option<PartnerFile>,
+    // The other look, open or closed, by its code in this pack.
+    toggles: Option<String>,
+    // Reach out to blocks of this group and to solid sides, with the arms if there are any.
+    connects: Option<String>,
+    // The boxes that lead to a neighbour in the north, in the syntax of a shape.
+    arms: Option<ShapeFile>,
+    // The foot of a bed passes it on to the other half.
+    furniture: Option<Furniture>,
+}
+
+/// What players make out of a block, or inside it.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CraftFile {
+    work: Option<Work>,
+    // The block that comes out of the kiln.
+    fires_into: Option<String>,
+    // What a click with each kind of tool makes of the block.
+    #[serde(default)]
+    worked: BTreeMap<ToolKind, String>,
+    // Only a pot has soil. Without it, no plant can stand inside the block.
+    soil: Option<u8>,
 }
 
 /// The pack may specify a direction or a set of fully qualified block codes.
@@ -143,18 +160,10 @@ enum SupportFile {
     BelowTag { below_tag: String },
 }
 
-/// The ground of a plant, until all blocks have IDs.
-#[derive(Clone)]
-pub(super) enum Ground {
-    Codes(Vec<String>),
-    /// Everything with this item tag.
-    Tag(String),
-}
-
 /// The other half of a block, and the side of this one on which it stands.
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct PartnerFile {
+struct PartnerFile {
     block: String,
     at: PartnerSide,
 }
@@ -168,9 +177,9 @@ enum PartnerSide {
 }
 
 /// The plant that comes back or grows up, and the shortest and longest time in days.
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct RegrowthFile {
+struct RegrowthFile {
     into: String,
     days: [f32; 2],
     // Only a cutting depends on the climate, which the file of its bush describes.
@@ -303,12 +312,21 @@ impl Block {
 
     /// Name the first field that contradicts another one, with the reason.
     fn conflict(&self, code: &str) -> Option<(&'static str, &'static str)> {
+        let groups = [
+            self.plant.as_ref().and_then(PlantFile::conflict),
+            self.container.and_then(Container::conflict),
+            self.state.as_ref().and_then(StateFile::conflict),
+            self.craft.as_ref().and_then(CraftFile::conflict),
+        ];
+        let found = groups.into_iter().flatten().next();
+        found
+            .or_else(|| self.flat_conflict())
+            .or_else(|| self.group_conflict(code))
+    }
+
+    /// Check the fields that every block has.
+    fn flat_conflict(&self) -> Option<(&'static str, &'static str)> {
         let shape = self.shape.as_ref().map(|file| &file.shape);
-        let plant = shape.is_some_and(BlockShape::is_plant);
-        let stone = self.work == Some(Work::Knapping);
-        let full = shape.is_none_or(BlockShape::is_full);
-        let hangs =
-            matches!(self.support, Some(SupportFile::Side(SupportSide::Above)));
         [
             // Undeclared variants and escaped markers survive the text substitution.
             (
@@ -316,119 +334,16 @@ impl Block {
                 "code",
                 "unexpanded {variant}: declare variants and write the placeholder literally",
             ),
-            (
-                stone && shape.is_some(),
-                "shape",
-                "a stone blank is always a flat plate",
-            ),
-            // They show the lump until a player chooses what to make of it.
-            (
-                self.work == Some(Work::Clay)
-                    && !shape.is_some_and(|shape| {
-                        matches!(shape, BlockShape::Boxes(_))
-                            && !shape.is_full()
-                            && shape.collision_boxes().next().is_some()
-                    }),
-                "shape",
-                "a clay blank needs boxes to aim at that do not fill its cell",
-            ),
-            // The client draws the voxels of a blank itself, in the world and opaque.
-            (
-                self.work.is_some() && !self.no_item,
-                "no_item",
-                "a blank cannot be an item",
-            ),
-            (
-                self.work.is_some()
-                    && (self.render != RenderLayer::Opaque || self.fluid),
-                "render",
-                "a blank is always opaque",
-            ),
             // The box of a plant is only for picking.
-            (self.solid && plant, "solid", "a plant cannot be solid"),
+            (
+                self.solid && shape.is_some_and(BlockShape::is_plant),
+                "solid",
+                "a plant cannot be solid",
+            ),
             (
                 self.climbable && self.solid,
                 "climbable",
                 "nobody can get into a solid block",
-            ),
-            (
-                self.sways == Some(true) && !plant,
-                "sways",
-                "only a plant can move",
-            ),
-            (
-                !self.tips.is_empty() && !self.stacks(code),
-                "tips",
-                "only a plant that supports itself has a top",
-            ),
-            (
-                !self.tips.is_empty() && self.tips.len() != self.models.len(),
-                "tips",
-                "expected one top for each model",
-            ),
-            (
-                self.regrows.as_ref().is_some_and(|growth| {
-                    let [min, max] = growth.days;
-                    !(0. < min && min <= max && max.is_finite())
-                }),
-                "regrows.days",
-                "expected two positive finite numbers, the smaller one first",
-            ),
-            // Nothing else about a block follows its direction.
-            (
-                self.facing
-                    && (shape.is_some_and(|shape| {
-                        !matches!(shape, BlockShape::Cube | BlockShape::Boxes(_))
-                    }) || self.arms.is_some()
-                        || self.random_rotation
-                        || self.overlay.is_some()
-                        || !self.particles.is_empty()
-                        || self.fluid
-                        || self.soil.is_some()
-                        || self.work.is_some()),
-                "facing",
-                "only plain boxes and models can turn",
-            ),
-            (
-                !self.facing
-                    && self
-                        .partner
-                        .as_ref()
-                        .is_some_and(|half| half.at == PartnerSide::Front),
-                "partner.at",
-                "only a block with a facing has a front",
-            ),
-            (
-                self.bed
-                    && self
-                        .partner
-                        .as_ref()
-                        .is_none_or(|half| half.at != PartnerSide::Front),
-                "bed",
-                "a bed needs its head in front of it",
-            ),
-            (
-                self.sign && !self.facing,
-                "sign",
-                "only a block with a facing has a front to write on",
-            ),
-            (
-                self.arms.as_ref().is_some_and(|arms| {
-                    let boxes = |shape: &BlockShape| match shape {
-                        BlockShape::Boxes(_) => Some(shape.boxes().len()),
-                        _ => None,
-                    };
-                    self.connects.is_none()
-                        || shape
-                            .and_then(boxes)
-                            .zip(boxes(&arms.shape))
-                            .is_none_or(|(post, arm)| {
-                                post + Facing::ALL.len() * arm
-                                    > BlockShape::MAX_BOXES
-                            })
-                }),
-                "arms",
-                "expected boxes for a block with connects, at most 16 with all four arms",
             ),
             (
                 !(0.0..=1.0).contains(&self.insulation),
@@ -457,29 +372,105 @@ impl Block {
                 "fog",
                 "only a fluid can surround the eyes",
             ),
+        ]
+        .into_iter()
+        .find_map(|(broken, key, reason)| broken.then_some((key, reason)))
+    }
+
+    /// Check the groups against each other and against the fields that every block has.
+    fn group_conflict(
+        &self,
+        code: &str,
+    ) -> Option<(&'static str, &'static str)> {
+        let absent = <(PlantFile, StateFile, CraftFile)>::default();
+        let growth = self.plant.as_ref().unwrap_or(&absent.0);
+        let state = self.state.as_ref().unwrap_or(&absent.1);
+        let craft = self.craft.as_ref().unwrap_or(&absent.2);
+        let shape = self.shape.as_ref().map(|file| &file.shape);
+        let plant = shape.is_some_and(BlockShape::is_plant);
+        let full = shape.is_none_or(BlockShape::is_full);
+        let blank = craft.work.is_some();
+        let hangs =
+            matches!(self.support, Some(SupportFile::Side(SupportSide::Above)));
+        [
             (
-                self.container
-                    .is_some_and(|container| !container.has_full_rows()),
-                "container.slots",
-                "expected a multiple of 3 up to 27 or of 2 up to 18",
+                craft.work == Some(Work::Knapping) && shape.is_some(),
+                "shape",
+                "a stone blank is always a flat plate",
             ),
+            // They show the lump until a player chooses what to make of it.
             (
-                self.container.is_some_and(|Container { spoilage, .. }| {
-                    !spoilage.is_finite() || spoilage < 0.
-                }),
-                "container.spoilage",
-                "expected a finite nonnegative value",
-            ),
-            (
-                self.carried
-                    && self.container.is_none_or(|container| {
-                        usize::from(container.slots) > Container::CARRIED_SLOTS
+                craft.work == Some(Work::Clay)
+                    && !shape.is_some_and(|shape| {
+                        matches!(shape, BlockShape::Boxes(_))
+                            && !shape.is_full()
+                            && shape.collision_boxes().next().is_some()
                     }),
-                "carried",
-                "expected a container of at most 12 slots",
+                "shape",
+                "a clay blank needs boxes to aim at that do not fill its cell",
+            ),
+            // The client draws the voxels of a blank itself, in the world and opaque.
+            (
+                blank && !self.no_item,
+                "no_item",
+                "a blank cannot be an item",
             ),
             (
-                self.carried && self.no_item,
+                blank && (self.render != RenderLayer::Opaque || self.fluid),
+                "render",
+                "a blank is always opaque",
+            ),
+            (
+                growth.sways == Some(true) && !plant,
+                "plant.sways",
+                "only a plant can move",
+            ),
+            (
+                !growth.tips.is_empty() && !self.stacks(code),
+                "plant.tips",
+                "only a plant that supports itself has a top",
+            ),
+            (
+                !growth.tips.is_empty()
+                    && growth.tips.len() != self.models.len(),
+                "plant.tips",
+                "expected one top for each model",
+            ),
+            // Nothing else about a block follows its direction.
+            (
+                state.facing
+                    && (shape.is_some_and(|shape| {
+                        !matches!(shape, BlockShape::Cube | BlockShape::Boxes(_))
+                    }) || state.arms.is_some()
+                        || self.random_rotation
+                        || self.overlay.is_some()
+                        || !self.particles.is_empty()
+                        || self.fluid
+                        || craft.soil.is_some()
+                        || blank),
+                "state.facing",
+                "only plain boxes and models can turn",
+            ),
+            (
+                state.arms.as_ref().is_some_and(|arms| {
+                    let boxes = |shape: &BlockShape| match shape {
+                        BlockShape::Boxes(_) => Some(shape.boxes().len()),
+                        _ => None,
+                    };
+                    state.connects.is_none()
+                        || shape
+                            .and_then(boxes)
+                            .zip(boxes(&arms.shape))
+                            .is_none_or(|(post, arm)| {
+                                post + Facing::ALL.len() * arm
+                                    > BlockShape::MAX_BOXES
+                            })
+                }),
+                "state.arms",
+                "expected boxes for a block with connects, at most 16 with all four arms",
+            ),
+            (
+                self.container.is_some_and(|it| it.carried) && self.no_item,
                 "no_item",
                 "a player can only carry an item",
             ),
@@ -491,25 +482,21 @@ impl Block {
             ),
             // The plant takes the second place in the cell, which water needs as well.
             (
-                self.soil.is_some_and(|height| {
-                    !(1..16).contains(&height)
-                        || plant
+                craft.soil.is_some()
+                    && (plant
                         || self.fluid
                         || self.water != WaterUse::Displaces
                         || self.container.is_some()
-                        || self.work.is_some()
-                        || self.fires_into.is_some()
-                        || self.buries
-                }),
-                "soil",
-                "expected a height in 1..=15 inside an ordinary block",
+                        || self.buries),
+                "craft.soil",
+                CraftFile::SOIL,
             ),
             // Nothing else fits on the soil, stays there or can be put there.
             (
                 self.potted()
                     && (!plant
                         || self.models.is_empty()
-                        || self.partner.is_some()
+                        || state.partner.is_some()
                         || self.no_item
                         || hangs
                         || self.water == WaterUse::Needs
@@ -525,13 +512,98 @@ impl Block {
                         || self.fluid
                         || hangs
                         || self.light_emission.0 > 0
-                        || self.work.is_some()),
+                        || blank),
                 "water",
                 "the block cannot share its cell with water",
             ),
         ]
         .into_iter()
         .find_map(|(broken, key, reason)| broken.then_some((key, reason)))
+    }
+}
+
+impl PlantFile {
+    /// Name the first field with an impossible value, with the reason.
+    ///
+    /// The fruit is checked along with its references in [`BerryFile::resolve`].
+    fn conflict(&self) -> Option<(&'static str, &'static str)> {
+        let [min, max] = self.regrows.as_ref()?.days;
+        (!(0. < min && min <= max && max.is_finite())).then_some((
+            "plant.regrows.days",
+            "expected two positive finite numbers, the smaller one first",
+        ))
+    }
+}
+
+impl StateFile {
+    /// Name the first field that contradicts another one, with the reason.
+    fn conflict(&self) -> Option<(&'static str, &'static str)> {
+        let ahead = self
+            .partner
+            .as_ref()
+            .is_some_and(|half| half.at == PartnerSide::Front);
+        [
+            (
+                ahead && !self.facing,
+                "state.partner.at",
+                "only a block with a facing has a front",
+            ),
+            (
+                self.furniture == Some(Furniture::Bed) && !ahead,
+                "state.furniture",
+                "a bed needs its head in front of it",
+            ),
+            (
+                self.furniture == Some(Furniture::Sign) && !self.facing,
+                "state.furniture",
+                "only a block with a facing has a front to write on",
+            ),
+        ]
+        .into_iter()
+        .find_map(|(broken, key, reason)| broken.then_some((key, reason)))
+    }
+}
+
+impl From<&StateFile> for BlockState {
+    /// Take over what needs no IDs. The file shows a block that turns facing north.
+    fn from(file: &StateFile) -> Self {
+        Self::builder()
+            .facing(file.facing.then_some(Facing::North))
+            .connects(file.connects.as_deref().map(Into::into))
+            .furniture(file.furniture)
+            .build()
+    }
+}
+
+impl CraftFile {
+    /// Why a block cannot have soil, whatever else it has instead.
+    const SOIL: &str = "expected a height in 1..=15 inside an ordinary block";
+
+    /// Name the first field that contradicts another one, with the reason.
+    fn conflict(&self) -> Option<(&'static str, &'static str)> {
+        let height = self.soil?;
+        (!(1..16).contains(&height)
+            || self.work.is_some()
+            || self.fires_into.is_some())
+        .then_some(("craft.soil", Self::SOIL))
+    }
+}
+
+impl From<&CraftFile> for BlockCraft {
+    /// Take over what needs no IDs.
+    fn from(file: &CraftFile) -> Self {
+        Self::builder().work(file.work).soil(file.soil).build()
+    }
+}
+
+impl From<SupportSide> for BlockSupport {
+    /// Take over a support that depends on no other block.
+    fn from(side: SupportSide) -> Self {
+        match side {
+            SupportSide::Below => Self::Below,
+            SupportSide::Above => Self::Above,
+            SupportSide::Stack => Self::Stack,
+        }
     }
 }
 
@@ -549,7 +621,8 @@ impl<'a> BlockFile<'a, '_> {
         if let Some((key, reason)) = block.conflict(&code) {
             return Err(self.file.invalid(key, reason));
         }
-        let mut shape = if block.work == Some(Work::Knapping) {
+        let work = block.craft.as_ref().and_then(|craft| craft.work);
+        let mut shape = if work == Some(Work::Knapping) {
             Pattern::PLATE.into()
         } else {
             block.shape.take().unwrap_or_default()
@@ -558,12 +631,11 @@ impl<'a> BlockFile<'a, '_> {
             let form = PatternLinks::form(self.patterns, &self.file, name)?;
             shape.shape.mold(VoxelLayer::faces(&form));
         }
-        let plant = shape.shape.is_plant();
         let full = shape.shape.is_full();
         // Keep fluid rendering independent of collision and light opacity.
         let render = if block.fluid {
             RenderLayer::Fluid
-        } else if plant || (full && !block.models.is_empty()) {
+        } else if shape.shape.is_plant() || (full && !block.models.is_empty()) {
             // A full block with models consists of leaves instead of faces.
             RenderLayer::Foliage
         } else {
@@ -575,122 +647,129 @@ impl<'a> BlockFile<'a, '_> {
             None if full && render == RenderLayer::Opaque => BlockDef::OPAQUE,
             None => 0,
         };
-        let potted = block.potted();
-        // Codes in a list wait for the IDs of all blocks.
-        let (support, below) = match block.support {
-            Some(SupportFile::Side(SupportSide::Below)) => {
-                (Some(BlockSupport::Below), None)
-            },
-            Some(SupportFile::Side(SupportSide::Above)) => {
-                (Some(BlockSupport::Above), None)
-            },
-            Some(SupportFile::Side(SupportSide::Stack)) => {
-                (Some(BlockSupport::Stack), None)
-            },
-            Some(SupportFile::BelowAny { below }) => {
-                (None, Some(Ground::Codes(below)))
-            },
-            Some(SupportFile::BelowTag { below_tag }) => {
-                (None, Some(Ground::Tag(below_tag)))
-            },
-            None => (None, None),
-        };
-        let arms = block
-            .arms
-            .map(|arms| self.faces(arms, block.textures.as_ref()))
+        let arms = block.state.as_mut().and_then(|state| state.arms.take());
+        let arms = arms
+            .map(|arms| self.faces(arms, ModelKind::Arms, &block))
             .transpose()?;
+        let plant = self.plant(&block, shape.shape.is_plant())?;
+        let (shape, art) = self.art(&mut block, shape, render)?;
+        let mining = BlockMining::builder()
+            .hardness(block.hardness)
+            .tool(block.tool)
+            .tier(block.tier);
+        let support = match &block.support {
+            Some(SupportFile::Side(side)) => Some((*side).into()),
+            // Codes in a list wait for the IDs of all blocks.
+            _ => None,
+        };
+        let def = BlockDef::builder()
+            .code(code)
+            .solid(block.solid)
+            .shape(shape)
+            .replaceable(block.replaceable)
+            .support(support)
+            .light_opacity(light_opacity)
+            .light_emission(block.light_emission.0)
+            .fluid(block.fluid)
+            .water(block.water)
+            .buries(block.buries)
+            .porous(block.porous)
+            .climbable(block.climbable)
+            .insulation(block.insulation)
+            .no_item(block.no_item)
+            .grip(block.grip)
+            .mining(mining.build())
+            .art(art)
+            .plant(plant)
+            .container(block.container)
+            .state(block.state.as_ref().map(Into::into))
+            .craft(block.craft.as_ref().map(Into::into))
+            .build();
+        let links = BlockLinks::builder()
+            .file(self.file)
+            .block(Arc::new(block))
+            .build();
+        Ok(Looks { def, links, arms })
+    }
+
+    /// Resolve all pictures and models, together with the shape that they cover.
+    fn art(
+        &self,
+        block: &mut Block,
+        shape: ShapeFile,
+        render: RenderLayer,
+    ) -> Result<(BlockShape, BlockArt), ContentError> {
         // Resolve semantic references before looking for face PNGs.
-        let tint = block.tint.map(|tint| self.tint(tint)).transpose()?;
+        let tint = block.tint.take().map(|tint| self.tint(tint)).transpose()?;
         // Share face fallback, strip validation and box overrides with item models.
         let ItemModel {
             shape,
             textures,
             part_textures,
             ..
-        } = self.faces(shape, block.textures.as_ref())?;
-        let def = BlockDef::builder()
-            .hardness(block.hardness)
-            .tool(block.tool)
-            .tier(block.tier)
-            .code(code)
-            .solid(block.solid)
-            .shape(shape)
-            .part_textures(part_textures)
-            .no_item(block.no_item)
-            .item_texture(
-                block
-                    .item_texture
-                    .map(|name| self.file.texture("item_texture", &name))
-                    .transpose()?,
-            )
-            .grip(block.grip)
-            .light_emission(block.light_emission.0)
-            .support(support)
-            .facing(block.facing.then_some(Facing::North))
-            .connects(block.connects.map(Into::into))
-            .porous(block.porous)
-            .climbable(block.climbable)
-            .bed(block.bed)
-            .sign(block.sign)
-            .insulation(block.insulation)
-            .container(block.container)
-            .carried(block.carried)
-            .soil(block.soil)
-            .buries(block.buries)
-            .potted(potted)
-            .work(block.work)
-            .replaceable(block.replaceable)
+        } = self.faces(shape, ModelKind::Block, block)?;
+        let icon = block.item_texture.as_ref();
+        let fog = block.fog.as_ref();
+        let art = BlockArt::builder()
             .render(render)
-            .fluid(block.fluid)
-            .water(block.water)
-            .sways(
-                block
-                    .sways
-                    .unwrap_or(plant && block.water == WaterUse::Needs),
-            )
-            .light_opacity(light_opacity)
-            .random_rotation(block.random_rotation)
-            .overlay(block.overlay.map(|o| self.overlay(o)).transpose()?)
             .textures(textures)
+            .part_textures(part_textures)
             .models(self.models("models", &block.models)?)
-            .tips(self.models("tips", &block.tips)?)
             .tint(tint)
+            .particles(Particles::resolve(
+                std::mem::take(&mut block.particles),
+                &self.file,
+            )?)
+            .random_rotation(block.random_rotation)
+            .overlay(block.overlay.take().map(|o| self.overlay(o)).transpose()?)
             .fog(
-                block
-                    .fog
-                    .map(|name| self.colormaps.id(&self.file, "fog", &name))
+                fog.map(|name| self.colormaps.id(&self.file, "fog", name))
                     .transpose()?,
             )
-            .particles(Particles::resolve(block.particles, &self.file)?)
+            .item_texture(
+                icon.map(|name| self.file.texture("item_texture", name))
+                    .transpose()?,
+            )
             .build();
-        let links = BlockLinks::builder()
-            .below(below)
-            .partner(block.partner)
-            .toggles(block.toggles)
-            .cut_into(block.cut_into)
-            .regrows(block.regrows)
-            .berry(block.berry)
-            .picked_into(block.picked_into)
-            .fires_into(block.fires_into)
-            .worked(block.worked)
-            .drops(block.drops)
-            .tags(block.tags)
-            .fuel_hours(block.fuel_hours)
-            .file(self.file)
-            .build();
-        Ok(Looks { def, links, arms })
+        Ok((shape, art))
+    }
+
+    /// Gather what is special about a plant, as far as it needs no IDs.
+    fn plant(
+        &self,
+        block: &Block,
+        is_plant: bool,
+    ) -> Result<Option<BlockPlant>, ContentError> {
+        let file = block.plant.as_ref();
+        let potted = block.potted();
+        // The plants of the sea move unless their file denies it.
+        let sways = file
+            .and_then(|file| file.sways)
+            .unwrap_or(is_plant && block.water == WaterUse::Needs);
+        if file.is_none() && !potted && !sways {
+            return Ok(None);
+        }
+        let tips = file.map_or(&[][..], |file| &file.tips);
+        Ok(Some(
+            BlockPlant::builder()
+                .potted(potted)
+                .sways(sways)
+                .tips(self.models("plant.tips", tips)?)
+                .build(),
+        ))
     }
 
     /// Resolve the faces of a box model. A plant has none, because it only shows its models.
     fn faces(
         &self,
         shape: ShapeFile,
-        textures: Option<&Textures>,
+        kind: ModelKind,
+        block: &Block,
     ) -> Result<ItemModel, ContentError> {
-        match (shape.shape.is_plant(), textures) {
+        match (shape.shape.is_plant(), &block.textures) {
             (false, Some(textures)) => ModelFile {
                 file: &self.file,
-                kind: ModelKind::Block,
+                kind,
             }
             .resolve(shape, textures),
             (true, None) => Ok(ItemModel::builder()
@@ -749,40 +828,18 @@ impl<'a> BlockFile<'a, '_> {
     }
 }
 
-/// What a block file says about other blocks and items, until all of them have IDs.
+/// A block file whose references to other blocks and items wait until all of them have IDs.
 #[derive(Clone, TypedBuilder)]
 pub(super) struct BlockLinks<'a> {
     pub(super) file: PackFile<'a>,
-    #[builder(default)]
-    below: Option<Ground>,
-    #[builder(default)]
-    partner: Option<PartnerFile>,
-    #[builder(default)]
-    toggles: Option<String>,
-    /// The codes of all looks from this file, in the order of [`BlockDef::looks`].
+    // All looks of a file share it.
+    pub(super) block: Arc<Block>,
+    /// The codes of all looks from this file, in the order of [`BlockState::looks`].
     #[builder(default, setter(skip))]
     pub(super) looks: Arc<[String]>,
     /// What this look adds to the code of its file.
     #[builder(default, setter(skip))]
     pub(super) suffix: String,
-    #[builder(default)]
-    cut_into: Option<String>,
-    #[builder(default)]
-    regrows: Option<RegrowthFile>,
-    #[builder(default)]
-    berry: Option<BerryFile>,
-    #[builder(default)]
-    picked_into: Option<String>,
-    #[builder(default)]
-    fires_into: Option<String>,
-    #[builder(default)]
-    worked: BTreeMap<ToolKind, String>,
-    #[builder(default)]
-    drops: Option<Vec<DropFile>>,
-    // Only the inventory form of the block has these.
-    pub(super) tags: Vec<String>,
-    #[builder(default)]
-    pub(super) fuel_hours: Option<Hours>,
 }
 
 impl BlockLinks<'_> {
@@ -793,11 +850,13 @@ impl BlockLinks<'_> {
         blocks: &mut BlockRegistry,
         tagged: impl Fn(&str) -> Box<[BlockId]>,
     ) -> Result<(), ContentError> {
-        let (key, ids) = match &self.below {
-            None => return Ok(()),
-            Some(Ground::Tag(tag)) => ("support.below_tag", tagged(tag)),
-            Some(Ground::Codes(codes)) => {
-                let ids = codes.iter().enumerate().map(|(index, code)| {
+        let (key, ids) = match &self.block.support {
+            None | Some(SupportFile::Side(_)) => return Ok(()),
+            Some(SupportFile::BelowTag { below_tag }) => {
+                ("support.below_tag", tagged(below_tag))
+            },
+            Some(SupportFile::BelowAny { below }) => {
+                let ids = below.iter().enumerate().map(|(index, code)| {
                     // Use the exact code so a missing namespace cannot silently bind
                     // locally.
                     blocks.id(code).ok_or_else(|| {
@@ -829,7 +888,10 @@ impl BlockLinks<'_> {
         id: BlockId,
         blocks: &mut BlockRegistry,
     ) -> Result<(), ContentError> {
-        let Some(PartnerFile { block: name, at }) = &self.partner else {
+        let state = self.block.state.as_ref();
+        let Some(PartnerFile { block: name, at }) =
+            state.and_then(|state| state.partner.as_ref())
+        else {
             return Ok(());
         };
         let code = self.look(name);
@@ -837,7 +899,7 @@ impl BlockLinks<'_> {
         // The name of a file can differ from the code of its block.
         let invalid = |reason: &str| {
             let reason = format!("{own} references {code}: {reason}");
-            self.file.invalid("partner", reason)
+            self.file.invalid("state.partner", reason)
         };
         let other_id =
             blocks.id(&code).ok_or_else(|| invalid("unknown block"))?;
@@ -849,7 +911,7 @@ impl BlockLinks<'_> {
                 invalid("a block cannot be its own other half")
             })?;
         if main.shape.is_plant()
-            && !(other.shape.is_plant() && other.models.is_empty())
+            && !(other.shape.is_plant() && other.art.models.is_empty())
         {
             return Err(invalid(
                 "the lower half of a plant already shows both blocks",
@@ -859,8 +921,14 @@ impl BlockLinks<'_> {
             return Err(invalid("the other half cannot be an item"));
         }
         // Whichever declaration comes second would give one block two partners.
-        if main.partner.is_some() || other.partner.is_some() {
+        if main.partner().is_some() || other.partner().is_some() {
             return Err(invalid("a block cannot belong to both of two pairs"));
+        }
+        let bed = main.furniture().filter(|it| *it == Furniture::Bed);
+        if bed.is_some() && other.furniture().is_some() {
+            return Err(invalid(
+                "the other half of a bed cannot have state.furniture of its own",
+            ));
         }
         let side = match at {
             PartnerSide::Up => {
@@ -868,17 +936,18 @@ impl BlockLinks<'_> {
                 other.support = Some(BlockSupport::BelowAny(Box::new([id])));
                 Face::Up
             },
-            PartnerSide::Front => main.facing.unwrap_or_default().into(),
+            PartnerSide::Front => main.facing().unwrap_or_default().into(),
         };
-        main.partner = Some(Partner {
+        main.state_mut().partner = Some(Partner {
             block: other_id,
             side,
         });
+        let other = other.state_mut();
         other.partner = Some(Partner {
             block: id,
             side: side.opposite(),
         });
-        other.bed = main.bed;
+        other.furniture = other.furniture.or(bed);
         Ok(())
     }
 
@@ -888,16 +957,18 @@ impl BlockLinks<'_> {
         id: BlockId,
         blocks: &mut BlockRegistry,
     ) -> Result<(), ContentError> {
-        let Some(name) = &self.toggles else {
+        let state = self.block.state.as_ref();
+        let Some(name) = state.and_then(|state| state.toggles.as_ref()) else {
             return Ok(());
         };
         let code = self.look(name);
         let invalid = |reason: &str| {
-            self.file.invalid("toggles", format!("{code}: {reason}"))
+            let reason = format!("{code}: {reason}");
+            self.file.invalid("state.toggles", reason)
         };
         let other = blocks.id(&code).ok_or_else(|| invalid("unknown block"))?;
         let halves =
-            [id, other].map(|id| blocks.def(id).and_then(|def| def.partner));
+            [id, other].map(|id| blocks.def(id).and_then(BlockDef::partner));
         let pairs = match halves {
             [None, None] => vec![(id, other)],
             [Some(a), Some(b)] if a.side == b.side => {
@@ -907,11 +978,11 @@ impl BlockLinks<'_> {
         };
         for (a, b) in pairs {
             for (from, into) in [(a, b), (b, a)] {
-                let def = blocks.def_mut(from);
-                if from == into || def.toggles.is_some() {
+                let state = blocks.def_mut(from).state_mut();
+                if from == into || state.toggles.is_some() {
                     return Err(invalid("expected one other look for each"));
                 }
-                def.toggles = Some(into);
+                state.toggles = Some(into);
             }
         }
         Ok(())
@@ -928,25 +999,31 @@ impl BlockLinks<'_> {
         id: BlockId,
         blocks: &mut BlockRegistry,
     ) -> Result<(), ContentError> {
-        if let Some(name) = &self.cut_into {
-            let stub = self.file.block("cut_into", name, blocks)?;
-            blocks.def_mut(id).cut_into = Some(stub);
+        let Some(file) = &self.block.plant else {
+            return Ok(());
+        };
+        if let Some(name) = &file.cut_into {
+            let stub = self.file.block("plant.cut_into", name, blocks)?;
+            let plant = blocks.def_mut(id).plant_mut();
+            plant.cut_into = Some(stub);
         }
         if let Some(RegrowthFile {
             into,
             days,
             withers_into,
-        }) = &self.regrows
+        }) = &file.regrows
         {
-            let into = self.file.block("regrows.into", into, blocks)?;
+            let into = self.file.block("plant.regrows.into", into, blocks)?;
             let dead = withers_into.as_ref().map(|dead| {
-                self.file.block("regrows.withers_into", dead, blocks)
+                self.file.block("plant.regrows.withers_into", dead, blocks)
             });
-            blocks.def_mut(id).regrows = Some(Regrowth {
+            let growth = Regrowth {
                 into,
                 days: *days,
                 withers_into: dead.transpose()?,
-            });
+            };
+            let plant = blocks.def_mut(id).plant_mut();
+            plant.regrows = Some(growth);
         }
         Ok(())
     }
@@ -959,23 +1036,24 @@ impl BlockLinks<'_> {
         blocks: &BlockRegistry,
     ) -> Result<(), ContentError> {
         let linked = |other| blocks.def(other).expect("linked block");
-        if let Some(stub) = def.cut_into.map(linked)
-            && (stub.regrows.map(|growth| growth.into) != Some(id)
+        let cut_into = |def: &BlockDef| def.plant.as_ref()?.cut_into;
+        if let Some(stub) = cut_into(def).map(linked)
+            && (stub.regrows().map(|growth| growth.into) != Some(id)
                 || !stub.shape.is_plant()
                 || stub.water != def.water
                 || stub.support != def.support)
         {
             return Err(self.file.invalid(
-                "cut_into",
+                "plant.cut_into",
                 "expected a plant for the same places that regrows into this block",
             ));
         }
-        if let Some(growth) = def.regrows
+        if let Some(growth) = def.regrows()
             && growth.withers_into.is_none()
-            && linked(growth.into).cut_into != Some(id)
+            && cut_into(linked(growth.into)) != Some(id)
         {
             return Err(self.file.invalid(
-                "regrows.into",
+                "plant.regrows.into",
                 "expected a plant that is cut into this block",
             ));
         }
@@ -988,19 +1066,22 @@ impl BlockLinks<'_> {
         id: BlockId,
         blocks: &mut BlockRegistry,
     ) -> Result<(), ContentError> {
+        let Some(craft) = &self.block.craft else {
+            return Ok(());
+        };
         let plain = |id| blocks.def(id).is_some_and(BlockDef::is_plain);
-        let worked = self.worked.iter().map(|(&tool, name)| {
-            let into = self.file.block("worked", name, blocks)?;
+        let worked = craft.worked.iter().map(|(&tool, name)| {
+            let into = self.file.block("craft.worked", name, blocks)?;
             if into == id || !plain(id) || !plain(into) {
                 let reason = format!(
                     "{name}: expected two different full blocks without contents"
                 );
-                return Err(self.file.invalid("worked", reason));
+                return Err(self.file.invalid("craft.worked", reason));
             }
             Ok((tool, into))
         });
         let worked = worked.collect::<Result<_, _>>()?;
-        blocks.def_mut(id).worked = worked;
+        blocks.def_mut(id).craft_mut().worked = worked;
         Ok(())
     }
 
@@ -1010,7 +1091,7 @@ impl BlockLinks<'_> {
         def: &BlockDef,
         items: &ItemRegistry,
     ) -> Result<Vec<DropEntry>, ContentError> {
-        let Some(drops) = &self.drops else {
+        let Some(drops) = &self.block.drops else {
             // A state without an inventory form has nothing to drop.
             let own = items.id(def.family()).map(DropEntry::one);
             return Ok(own.into_iter().collect());
@@ -1081,22 +1162,29 @@ impl BlockRegistry {
         for (id, links) in ids() {
             links.link_support(id, &mut registry, |tag| {
                 let soils = ids().filter(|(_, links)| {
-                    links.tags.iter().any(|own| own == tag)
+                    links.block.tags.iter().any(|own| own == tag)
                 });
                 soils.map(|(id, _)| id).collect()
             })?;
+            if links.looks.is_empty() {
+                continue;
+            }
             let looks = links
                 .looks
                 .iter()
-                .map(|code| registry.id(code).expect("expanded together"));
-            registry.def_mut(id).looks = looks.collect();
+                .map(|code| registry.id(code).expect("expanded together"))
+                .collect();
+            registry.def_mut(id).state_mut().looks = looks;
         }
         for (id, links) in ids() {
             links.link_partner(id, &mut registry)?;
             links.link_stub(id, &mut registry)?;
-            if let Some(name) = &links.fires_into {
-                let fired = links.file.block("fires_into", name, &registry)?;
-                registry.def_mut(id).fires_into = Some(fired);
+            let craft = links.block.craft.as_ref();
+            if let Some(name) = craft.and_then(|it| it.fires_into.as_ref()) {
+                let file = &links.file;
+                let fired = file.block("craft.fires_into", name, &registry)?;
+                let craft = registry.def_mut(id).craft_mut();
+                craft.fires_into = Some(fired);
             }
         }
         // Both halves of a block toggle together, so all pairs come first.
@@ -1109,8 +1197,8 @@ impl BlockRegistry {
         for ((id, def), links) in registry.iter().skip(1).zip(&links) {
             links.check_stub(id, def, &registry)?;
             if def.shape.is_plant()
-                && def.models.is_empty()
-                && def.partner.is_none()
+                && def.art.models.is_empty()
+                && def.partner().is_none()
             {
                 return Err(links.file.invalid(
                     "models",
@@ -1129,24 +1217,29 @@ impl BlockRegistry {
     ) -> Result<(), ContentError> {
         let ids = || (1..=u16::MAX).map(BlockId).zip(links);
         for (id, links) in ids() {
-            let Some(berry) = &links.berry else { continue };
+            let plant = links.block.plant.as_ref();
+            let Some(berry) = plant.and_then(|plant| plant.berry.as_ref())
+            else {
+                continue;
+            };
             let berry = berry.resolve(id, &links.file, self, items)?;
             // Whichever bush comes second would take over the ripe form of the first.
             for form in [berry.green, berry.ripe] {
                 if self.berry(form).is_some() {
                     return Err(links.file.invalid(
-                        "berry.ripe",
+                        "plant.berry.ripe",
                         "expected a block that is no bush of another berry",
                     ));
                 }
-                self.def_mut(form).berry = Some(berry.clone());
+                let plant = self.def_mut(form).plant_mut();
+                plant.berry = Some(berry.clone());
             }
         }
         for (id, links) in ids() {
-            let green = links
-                .picked_into
-                .as_ref()
-                .map(|name| links.file.block("picked_into", name, self));
+            let plant = links.block.plant.as_ref();
+            let green = plant
+                .and_then(|plant| plant.picked_into.as_ref())
+                .map(|name| links.file.block("plant.picked_into", name, self));
             let green = green.transpose()?;
             let ripe = self.berry(id).filter(|berry| berry.ripe == id);
             if ripe.map(|berry| berry.green) != green {
@@ -1160,15 +1253,15 @@ impl BlockRegistry {
                         )
                     },
                 );
-                return Err(links.file.invalid("picked_into", reason));
+                return Err(links.file.invalid("plant.picked_into", reason));
             }
-            let growth = self.def(id).and_then(|def| def.regrows);
+            let growth = self.def(id).and_then(BlockDef::regrows);
             if let Some(growth) = growth.filter(|g| g.withers_into.is_some())
                 && self.berry(growth.into).map(|berry| berry.green)
                     != Some(growth.into)
             {
                 return Err(links.file.invalid(
-                    "regrows.into",
+                    "plant.regrows.into",
                     "a cutting grows into a green berry bush",
                 ));
             }

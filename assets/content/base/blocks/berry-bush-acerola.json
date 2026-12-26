@@ -1,12 +1,14 @@
 {
   "code": "berry-bush-acerola",
   "tags": ["creative"],
-  "berry": {
-    "ripe": "berry-bush-acerola-ripe",
-    "fruit": "acerola",
-    "count": [2, 4],
-    "months": [4, 10],
-    "habitat": {"temperature": [17, 40], "min_rain": 0.3}
+  "plant": {
+    "berry": {
+      "ripe": "berry-bush-acerola-ripe",
+      "fruit": "acerola",
+      "count": [2, 4],
+      "months": [4, 10],
+      "habitat": {"temperature": [17, 40], "min_rain": 0.3}
+    }
   },
   "hardness": 0.5,
   "tool": "knife",

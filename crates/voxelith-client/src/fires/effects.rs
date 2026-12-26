@@ -40,7 +40,7 @@ impl TryFrom<&BlockRegistry> for ParticleSheet {
         let mut pictures = Vec::new();
         let mut places = HashMap::new();
         let mut count = 0_u32;
-        for kind in blocks.iter().flat_map(|(_, def)| &def.particles) {
+        for kind in blocks.iter().flat_map(|(_, def)| &def.art.particles) {
             let path = kind.picture.path();
             if places.contains_key(path) {
                 continue;
@@ -291,7 +291,7 @@ mod tests {
         let (content, sheet) = ParticleSheet::bundled();
         let mut kinds = 0;
         for (_, def) in content.blocks.iter() {
-            for kind in &def.particles {
+            for kind in &def.art.particles {
                 let effect = sheet.effect(kind);
                 let code = EffectShaderSources::generate(&effect, None, 0);
                 let flags = code.unwrap().layout_flags;

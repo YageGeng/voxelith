@@ -2,8 +2,7 @@
 use glam::IVec3;
 use serde_json::json;
 use voxelith_core::{
-    BlockId, BlockPos, CellState, Content, Regrowth, ToolKind, WORLD_HEIGHT,
-    WaterUse,
+    BlockId, BlockPos, CellState, Content, ToolKind, WORLD_HEIGHT, WaterUse,
 };
 
 use super::Fixtures;
@@ -99,7 +98,7 @@ fn nothing_but_ground_cover_loses_its_soil() {
             };
             assert_eq!(on(farmland), on(soil), "{}", def.code);
         }
-        if def.regrows.as_ref().is_some_and(Regrowth::is_cutting) {
+        if def.regrows().is_some_and(|growth| growth.is_cutting()) {
             assert!(!def.replaceable, "{}", def.code);
         }
     }
@@ -111,7 +110,12 @@ fn ground_cover_may_lose_its_ground() {
     let dir = Fixtures::crafting();
     let plain = json!({"solid": true, "textures": {"all": "rock"}});
     Fixtures::write_block(&dir, "tilled", plain);
-    Fixtures::change(&dir, "blocks/rock", "worked", json!({"hoe": "tilled"}));
+    Fixtures::change(
+        &dir,
+        "blocks/rock",
+        "craft.worked",
+        json!({"hoe": "tilled"}),
+    );
     for replaceable in [true, false] {
         let moss = json!({
             "solid": false,
@@ -134,21 +138,41 @@ fn worked_blocks_are_checked() {
     let dir = Fixtures::crafting();
     let plain = json!({"solid": true, "textures": {"all": "rock"}});
     Fixtures::write_block(&dir, "tilled", plain);
-    Fixtures::change(&dir, "blocks/rock", "worked", json!({"hoe": "tilled"}));
+    Fixtures::change(
+        &dir,
+        "blocks/rock",
+        "craft.worked",
+        json!({"hoe": "tilled"}),
+    );
     let blocks = Fixtures::load(dir.path()).expect("worked rock");
     let rock = Fixtures::block(&blocks, "test:andesite");
     assert_eq!(
-        *rock.worked,
+        *rock.worked(),
         [(ToolKind::Hoe, blocks.id("test:tilled").unwrap())]
     );
     for into in ["missing", "andesite"] {
-        Fixtures::change(&dir, "blocks/rock", "worked", json!({"hoe": into}));
-        Fixtures::rejected(&dir, "blocks/rock", "worked", &[into]);
+        Fixtures::change(
+            &dir,
+            "blocks/rock",
+            "craft.worked",
+            json!({"hoe": into}),
+        );
+        Fixtures::rejected(&dir, "blocks/rock", "craft.worked", &[into]);
     }
-    Fixtures::change(&dir, "blocks/rock", "worked", json!({"rake": "tilled"}));
-    Fixtures::rejected(&dir, "blocks/rock", "worked.?", &["rake"]);
+    Fixtures::change(
+        &dir,
+        "blocks/rock",
+        "craft.worked",
+        json!({"rake": "tilled"}),
+    );
+    Fixtures::rejected(&dir, "blocks/rock", "craft.worked.?", &["rake"]);
     // The contents of a chest and the other half of a door would be lost.
-    Fixtures::change(&dir, "blocks/rock", "worked", json!({"hoe": "tilled"}));
+    Fixtures::change(
+        &dir,
+        "blocks/rock",
+        "craft.worked",
+        json!({"hoe": "tilled"}),
+    );
     for (field, value) in [
         ("container", json!({"slots": 9})),
         ("solid", json!(false)),
@@ -160,10 +184,10 @@ fn worked_blocks_are_checked() {
             let plain = json!({"solid": true, "textures": {"all": "rock"}});
             Fixtures::write_block(&dir, "tilled", plain);
             let work = json!({"hoe": "tilled"});
-            Fixtures::change(&dir, "blocks/rock", "worked", work);
+            Fixtures::change(&dir, "blocks/rock", "craft.worked", work);
             let file = format!("blocks/{file}");
             Fixtures::change(&dir, &file, field, value.clone());
-            Fixtures::rejected(&dir, "blocks/rock", "worked", &["full"]);
+            Fixtures::rejected(&dir, "blocks/rock", "craft.worked", &["full"]);
         }
     }
 }

@@ -260,7 +260,7 @@ fn generated_pairs_stay_within_their_column() {
         let rules = std::fs::read_to_string(file.unwrap().path()).unwrap();
         // The generator only knows the blocks that its rules name in quotes.
         for id in rules.split('"').filter_map(|name| blocks.id(name)) {
-            if let Some(half) = blocks.def(id).and_then(|def| def.partner) {
+            if let Some(half) = blocks.def(id).and_then(|def| def.partner()) {
                 pairs += 1;
                 assert_eq!(half.side.normal().xz(), IVec2::ZERO, "{id:?}");
             }

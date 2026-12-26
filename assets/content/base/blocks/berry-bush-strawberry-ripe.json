@@ -1,7 +1,7 @@
 {
   "code": "berry-bush-strawberry-ripe",
   "tags": ["creative"],
-  "picked_into": "berry-bush-strawberry",
+  "plant": {"picked_into": "berry-bush-strawberry"},
   "hardness": 0.5,
   "tool": "knife",
   "drops": [

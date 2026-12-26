@@ -37,9 +37,10 @@ pub use chunk::{
 };
 // Share model geometry and grip metadata without exposing the pack parser.
 pub use content::{
-    Berry, BlockAttachments, BlockDef, BlockModel, BlockRegistry, BlockSupport,
-    BlockTint, Climate, Colormap, ColormapId, Container, Content, ContentError,
-    DropEntry, FoodCategory, FoodDef, Goal, Guide, GuideText, GuideWriter,
+    Berry, BlockArt, BlockAttachments, BlockCraft, BlockDef, BlockMining,
+    BlockModel, BlockPlant, BlockRegistry, BlockState, BlockSupport, BlockTint,
+    Climate, Colormap, ColormapId, Container, Content, ContentError, DropEntry,
+    FoodCategory, FoodDef, Furniture, Goal, Guide, GuideText, GuideWriter,
     Habitat, Handbook, Ingredient, ItemDef, ItemGrip, ItemId, ItemModel,
     ItemRegistry, ModelCard, Page, Paragraph, ParticleColor, Particles,
     Partner, PatternBook, Recipe, RecipeBook, RecipeInput, RecipeShape,

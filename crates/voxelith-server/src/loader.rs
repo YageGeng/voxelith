@@ -100,10 +100,10 @@ impl SeamRepair<'_> {
             // containers.
             // Seasonal ice may even come back below these blocks right after this repair.
             // What takes a tool to get is lost with every fall, and flowers are plentiful.
-            if def.kiln
-                || def.soil.is_some()
-                || !def.potted
-                    && def.drops.iter().any(|entry| entry.tool.is_none())
+            if def.is_kiln()
+                || def.soil().is_some()
+                || !def.is_potted()
+                    && def.mining.drops.iter().any(|entry| entry.tool.is_none())
                 || chunk.fires.contains_key(&local)
                 || chunk.chests.contains_key(&local)
             {

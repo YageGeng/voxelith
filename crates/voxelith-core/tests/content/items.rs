@@ -49,7 +49,7 @@ fn tool_drops_roll_with_full_durability() {
             "drops":[{"item":"axe","count":[1,1],"chance":1}]}"#,
     );
     let content = Content::load(dir.path()).unwrap();
-    let drop = &content.blocks.def(BlockId(1)).unwrap().drops[0];
+    let drop = &content.blocks.def(BlockId(1)).unwrap().mining.drops[0];
     let mut rng = fastrand::Rng::with_seed(0);
     let stack = drop.roll(&mut rng, &content).unwrap();
     assert_eq!(stack.item, content.items.id("test:axe").unwrap());
@@ -64,14 +64,14 @@ fn only_a_knife_cuts_grass_and_reeds() {
         .map(|code| content.items.id(code).unwrap());
     let mut cut = BTreeMap::new();
     for (_, block) in content.blocks.iter() {
-        for drop in &block.drops {
+        for drop in &block.mining.drops {
             if [dry, reed].contains(&drop.item) {
                 assert_eq!(drop.tool, Some(ToolKind::Knife));
                 assert_eq!(drop.chance, 1.);
                 let earlier =
                     cut.insert(block.code.as_str(), (drop.item, &drop.count));
                 assert!(earlier.is_none(), "{}", block.code);
-            } else if block.berry.is_none() {
+            } else if block.berry().is_none() {
                 // Berry bushes have a test for their own drops.
                 assert_eq!(drop.tool, None, "{}", block.code);
             }
@@ -108,7 +108,7 @@ fn drops_take_known_tools_only() {
         Fixtures::change(&dir, "blocks/rock", "drops", drops(tool));
         let blocks = Fixtures::load(dir.path()).expect("known tool");
         let rock = Fixtures::block(&blocks, "test:andesite");
-        assert_eq!(rock.drops[0].tool, kind);
+        assert_eq!(rock.mining.drops[0].tool, kind);
     }
     Fixtures::change(&dir, "blocks/rock", "drops", drops("scythe".into()));
     Fixtures::rejected(&dir, "blocks/rock", "drops[0].tool", &["scythe"]);
@@ -151,7 +151,7 @@ fn rejects_invalid_rot_products() {
     ] {
         let dir = Fixtures::crafting();
         let pannier = json!({"solid": true, "textures": {"all": "rock"},
-                             "carried": true, "container": {"slots": 12}});
+                             "container": {"slots": 12, "carried": true}});
         Fixtures::write_block(&dir, "pannier", pannier);
         // Pear follows apple in registry order and itself has a valid product.
         Fixtures::write(
@@ -208,8 +208,8 @@ fn item_model_uses_block_shape_and_texture_rules() {
     let axe = Fixtures::item(&content.items, "test:axe");
     let model = axe.model.as_ref().unwrap();
     assert_eq!(model.shape, block.shape);
-    assert_eq!(model.textures, block.textures);
-    assert_eq!(model.part_textures, block.part_textures);
+    assert_eq!(model.textures, block.art.textures);
+    assert_eq!(model.part_textures, block.art.part_textures);
     assert_eq!(model.textures[Face::Up as usize].frames(), 2);
     assert_eq!(model.part_textures[1].as_ref().unwrap().frames(), 2);
     assert_eq!(axe.grip, ItemGrip::Handle);

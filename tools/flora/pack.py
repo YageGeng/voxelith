@@ -1,25 +1,25 @@
 """Shared parts of the flora generators: 32x32 sheets, cards and the model files of the base pack."""
 
+import io
 import json
 import math
-from pathlib import Path
 
 import numpy as np
+from common import PACK, TEXTURES, Output
 from PIL import Image
-
-PACK = Path(__file__).resolve().parents[2] / "assets/content/base"
 
 # The window of a card that shows its whole sheet
 SHEET = (0, 0, 32, 32)
 
 
-def tidy(value):
-    """Write whole numbers without a decimal point."""
-    if isinstance(value, (list, tuple)):
-        return [tidy(item) for item in value]
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
-    return value
+# The painters below save their work from deep inside, so the running module sets its target here.
+_out = Output()
+
+
+def collect_into(out: Output) -> None:
+    """Gather the files of all following saves in this collection."""
+    global _out
+    _out = out
 
 
 def rotation_matrix(rx: float, ry: float, rz: float) -> np.ndarray:
@@ -88,62 +88,16 @@ def make_card(texture, low, high, uv, pivot, rotate, tint, shade):
     }
 
 
-def trim(card, sheet):
-    """Shrink a card to its visible pixels. Empty borders cost fill rate and enlarge the outline."""
-    left, top, right, bottom = card["uv"]
-    seen = np.asarray(sheet)[top:bottom, left:right, 3] > 0
-    columns, rows = np.flatnonzero(seen.any(axis=0)), np.flatnonzero(seen.any(axis=1))
-    # Fractions of the old card, counted from its left and lower edges
-    x = columns[0] / (right - left), (columns[-1] + 1) / (right - left)
-    y = 1 - (rows[-1] + 1) / (bottom - top), 1 - rows[0] / (bottom - top)
-    low, high = list(card["from"]), list(card["to"])
-    flat = next(axis for axis in range(3) if low[axis] == high[axis])
-    # The picture's right and up directions on the untouched card, with their sign
-    right_axis, up_axis = {
-        0: ((2, -1), (1, 1)),
-        1: ((0, 1), (2, -1)),
-        2: ((0, 1), (1, 1)),
-    }[flat]
-    for (axis, sign), (start, end) in ((right_axis, x), (up_axis, y)):
-        origin, size = low[axis], high[axis] - low[axis]
-        if sign < 0:
-            start, end = 1 - end, 1 - start
-        low[axis], high[axis] = (
-            round(origin + size * edge, 3) for edge in (start, end)
-        )
-    foot, tip = card["shade"]
-    return card | {
-        "from": low,
-        "to": high,
-        "uv": [
-            int(left + columns[0]),
-            int(top + rows[0]),
-            int(left + columns[-1] + 1),
-            int(top + rows[-1] + 1),
-        ],
-        "shade": [round(foot + (tip - foot) * edge, 3) for edge in y],
-    }
-
-
 def write_model(name, textures, cards):
-    """Save one model with a line per trimmed card, leaving out untinted flags."""
-    sheets = {
-        key: Image.open(PACK / f"textures/{file}.png").convert("RGBA")
-        for key, file in textures.items()
-    }
-    lines = []
-    for card in cards:
-        card = trim(card, sheets[card["texture"]])
-        fields = {key: tidy(value) for key, value in card.items() if value is not False}
-        lines.append("    " + json.dumps(fields))
-    text = (
-        f'{{\n  "textures": {json.dumps(textures)},\n  "cards": [\n'
-        + ",\n".join(lines)
-        + "\n  ]\n}\n"
-    )
-    path = PACK / f"models/{name}.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    """Collect one model, trimmed to the sheets that this run has painted."""
+    _out.model(name, textures, cards)
+
+
+def save_image(image: Image.Image, texture: str) -> None:
+    """Collect a finished picture under its name below the textures."""
+    data = io.BytesIO()
+    image.save(data, format="PNG")
+    _out.add(f"{TEXTURES}/{texture}.png", data.getvalue())
 
 
 def new_canvas(channels=4):
@@ -216,9 +170,7 @@ def save_tex(img, name, folder="plant"):
     assert img.shape == (32, 32, 4), f"{name}: bad shape {img.shape}"
     alphas = set(np.unique(img[..., 3]).tolist())
     assert alphas.issubset({0, 255}), f"{name}: non-binary alpha {alphas}"
-    path = PACK / f"textures/{folder}/{name}.png"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(img, mode="RGBA").save(path)
+    save_image(Image.fromarray(img, mode="RGBA"), f"{folder}/{name}")
 
 
 def clear_border(img, left=False, right=False, top=True, bottom=False):
@@ -388,17 +340,14 @@ def check_stem(name, most=8):
     """
     for v in range(1, 4):
         mid, tip = (
-            json.loads((PACK / f"models/{part}-{v}.json").read_text())
+            json.loads(_out.files[f"{PACK}/models/{part}-{v}.json"])
             for part in (name, f"{name}-tip")
         )
         # A tip repeats the strips of its link and may add more leaves after them.
         assert len(mid["cards"]) <= len(tip["cards"]), f"{name}-{v}: a strip has no tip"
         for part in (mid, tip):
             assert 1 <= len(part["cards"]) <= most, f"{name}-{v}: too many cards"
-        sheets = {
-            key: np.asarray(Image.open(PACK / f"textures/{file}.png").convert("RGBA"))
-            for key, file in mid["textures"].items()
-        }
+        sheets = {key: _out.sheet(file) for key, file in mid["textures"].items()}
         for card in tip["cards"]:
             assert card["to"][1] <= 14.5, f"{name}-tip-{v}: higher than its cell"
         for link, end in zip(mid["cards"], tip["cards"]):

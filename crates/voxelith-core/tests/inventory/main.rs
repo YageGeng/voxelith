@@ -461,7 +461,7 @@ fn mining_time_formula() {
 fn tier_too_low_cannot_mine() {
     let pack = Pack::load();
     let mut block = pack.block("granite").clone();
-    block.tier = 2;
+    block.mining.tier = 2;
     assert_eq!(
         block.mining_seconds(pack.held("stone-pickaxe"), Survival),
         None
@@ -486,8 +486,8 @@ fn hardness_zero_is_instant_negative_is_unbreakable() {
 fn drops_table_counts_and_chance() {
     let pack = Pack::load();
     let mut rng = fastrand::Rng::with_seed(42);
-    let leaf = &pack.block("leaves-oak").drops[0];
-    let granite = &pack.block("granite").drops[0];
+    let leaf = &pack.block("leaves-oak").mining.drops[0];
+    let granite = &pack.block("granite").mining.drops[0];
     let mut sticks = 0;
     let mut counts = std::collections::BTreeSet::new();
     for _ in 0..1000 {
@@ -712,14 +712,15 @@ fn food_items_and_bush_blocks_load() {
     for code in ["berry-bush-blueberry", "berry-bush-blueberry-ripe"] {
         let bush = pack.block(code);
         assert!(!bush.solid && !bush.replaceable);
-        assert_eq!(bush.render, RenderLayer::Foliage);
-        assert_eq!(bush.tool, Some(ToolKind::Knife));
+        assert_eq!(bush.art.render, RenderLayer::Foliage);
+        assert_eq!(bush.mining.tool, Some(ToolKind::Knife));
         // A knife takes cuttings instead.
-        let mut drops = bush.drops.iter().filter(|drop| drop.applies(None));
+        let mut drops =
+            bush.mining.drops.iter().filter(|drop| drop.applies(None));
         let (Some(drop), None) = (drops.next(), drops.next()) else {
             unreachable!()
         };
-        assert_eq!([bush.hardness, drop.chance], [0.5, 0.5]);
+        assert_eq!([bush.mining.hardness, drop.chance], [0.5, 0.5]);
         assert_eq!(
             (drop.item, drop.count.clone()),
             (pack.stack("stick", 1).item, 1..=1)
@@ -727,8 +728,8 @@ fn food_items_and_bush_blocks_load() {
     }
     let mushroom = pack.block("mushroom-bolete");
     assert!(!mushroom.solid && !mushroom.shape.is_full());
-    assert!(mushroom.hardness.abs() < f32::EPSILON);
-    let [drop] = mushroom.drops.as_slice() else {
+    assert!(mushroom.mining.hardness.abs() < f32::EPSILON);
+    let [drop] = mushroom.mining.drops.as_slice() else {
         unreachable!()
     };
     let stack = drop

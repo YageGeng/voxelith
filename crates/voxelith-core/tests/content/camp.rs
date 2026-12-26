@@ -1,6 +1,6 @@
 //! The shipped blocks of a lasting camp: doors, fences, building materials and the bed.
 use voxelith_core::{
-    BlockId, Content, Face, Facing, GameMode, Inventory, ItemStack,
+    BlockId, Content, Face, Facing, Furniture, GameMode, Inventory, ItemStack,
 };
 
 use super::Fixtures;
@@ -89,7 +89,7 @@ fn building_materials_are_cheap_cubes() {
         assert_eq!(time, Some(seconds), "{code}");
         let item = content.items.id(&code).unwrap();
         assert_eq!(content.items.def(item).unwrap().fuel_hours, fuel, "{code}");
-        let [drop] = &def.drops[..] else {
+        let [drop] = &def.mining.drops[..] else {
             panic!("{code} drops one thing");
         };
         let stack = drop.roll(&mut fastrand::Rng::with_seed(1), &content);
@@ -119,8 +119,8 @@ fn camp_blocks_open_and_pair_up() {
         for facing in Facing::ALL {
             let [closed, opened] = [closed, opened]
                 .map(|block| blocks.faced(block, facing).unwrap());
-            assert_eq!(def(closed).toggles, Some(opened));
-            assert_eq!(def(opened).toggles, Some(closed));
+            assert_eq!(def(closed).toggles(), Some(opened));
+            assert_eq!(def(opened).toggles(), Some(closed));
             assert_eq!(blocks.stops_rain(closed), stops_rain);
             assert!(!blocks.stops_rain(opened));
         }
@@ -130,7 +130,9 @@ fn camp_blocks_open_and_pair_up() {
         let foot = blocks.faced(foot, facing).unwrap();
         let head = blocks.faced(head, facing).unwrap();
         assert_eq!(def(foot).half(facing.into()), Some(head));
-        assert!(def(foot).bed && def(head).bed);
+        for half in [foot, head] {
+            assert_eq!(def(half).furniture(), Some(Furniture::Bed));
+        }
     }
     let camp = ["door", "fence", "hay-bed"];
     let shown: Vec<_> = content

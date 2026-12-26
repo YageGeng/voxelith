@@ -98,7 +98,7 @@ impl From<&BlockRegistry> for Atlas {
     fn from(registry: &BlockRegistry) -> Self {
         let mut atlas = Self::default();
         for (_, def) in registry.iter().skip(1) {
-            let sources = if def.render.uses_translucent_atlas() {
+            let sources = if def.art.render.uses_translucent_atlas() {
                 &mut atlas.translucent
             } else {
                 &mut atlas.terrain
@@ -107,18 +107,19 @@ impl From<&BlockRegistry> for Atlas {
             // Plants have no textures besides those of their models.
             if !def.shape.is_plant() {
                 sources.include(
-                    &def.textures,
-                    &def.part_textures,
-                    def.render == RenderLayer::Cutout,
+                    &def.art.textures,
+                    &def.art.part_textures,
+                    def.art.render == RenderLayer::Cutout,
                 );
             }
             // Overlays and cards always use the cutout atlas, including frames
             // on glass.
-            let models = def.models.iter().chain(def.tips.iter());
+            let tips = def.plant.iter().flat_map(|plant| plant.tips.iter());
+            let models = def.art.models.iter().chain(tips);
             let cards = models.flat_map(|model| &model.0);
-            let cutouts = cards
-                .map(|card| &card.texture)
-                .chain(def.overlay.as_ref().map(|overlay| &overlay.texture));
+            let cutouts = cards.map(|card| &card.texture).chain(
+                def.art.overlay.as_ref().map(|overlay| &overlay.texture),
+            );
             for texture in cutouts {
                 atlas.terrain.0.entry(texture.clone()).or_default().cutout =
                     true;
@@ -487,7 +488,7 @@ impl AtlasLayout {
         blocks.push(None);
         for (_, def) in registry.iter().skip(1) {
             // Blanks have models of their own, because their voxels change.
-            blocks.push(def.work.is_none().then(|| {
+            blocks.push(def.work().is_none().then(|| {
                 MeshBlock::new(def, |layer, path| self.tile(layer, path))
             }));
         }
@@ -964,7 +965,7 @@ mod tests {
         for (rect, path) in soil
             .uvs
             .iter()
-            .zip(&registry.def(BlockId(1)).unwrap().textures)
+            .zip(&registry.def(BlockId(1)).unwrap().art.textures)
         {
             let top_left =
                 (Vec2::from(rect.min) * image.size().as_vec2()).as_uvec2();

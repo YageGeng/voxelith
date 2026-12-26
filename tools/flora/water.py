@@ -1,4 +1,3 @@
-#!/usr/bin/env -S uv run python
 """Generate pixel-art textures and card models for Voxelith's seven freshwater plants.
 
 Plants generated into assets/content/base/:
@@ -17,10 +16,12 @@ to read as round stalks.
 import math
 import random
 
-from pack import (
+from common import Output
+from flora.pack import (
     check_stem,
     clear_border,
     close_joints,
+    collect_into,
     draw_line,
     draw_stem,
     flat_card,
@@ -1152,8 +1153,9 @@ def build_papyrus_models():
         write_model(f"papyrus-{variant}", sheets, cards)
 
 
-def main():
+def build(out: Output) -> None:
     """Rebuild all seven freshwater plants and check their joints."""
+    collect_into(out)
     for name, paint, seed, tips in STEMS:
         paint_stem_sheets(name, paint, (seed, seed + 100), tips)
     make_other_textures()
@@ -1164,7 +1166,3 @@ def main():
     build_papyrus_models()
     for name, *_ in STEMS:
         check_stem(name)
-
-
-if __name__ == "__main__":
-    main()

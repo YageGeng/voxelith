@@ -38,7 +38,7 @@ impl Fixtures {
             Self::write_block(&dir, code, block);
         }
         let upper = json!({"block": "plant-upper", "at": "up"});
-        Self::change(&dir, "blocks/plant-lower", "partner", upper);
+        Self::change(&dir, "blocks/plant-lower", "state.partner", upper);
         let snow = json!({
             "solid": true, "buries": true, "textures": {"all": "rock"},
             "shape": {"boxes": [[0, 0, 0, 16, 2, 16]]}
@@ -111,12 +111,12 @@ fn plant_shape_parses_and_is_not_full() {
     };
     assert_eq!(def.shape, Fixtures::plant_shape(bounds));
     // Its cards need the foliage layer, whatever the block file says.
-    assert_eq!(def.render, RenderLayer::Foliage);
+    assert_eq!(def.art.render, RenderLayer::Foliage);
     assert!(!def.shape.is_full());
     assert_eq!(def.shape.covered_faces(), 0);
     assert_eq!(def.shape.boxes(), &[bounds]);
     assert!(def.shape.collision_boxes().eq([&bounds]));
-    assert_eq!(def.part_textures.as_ref(), &[None]);
+    assert_eq!(def.art.part_textures.as_ref(), &[None]);
     assert!(!def.supports());
     assert!(def.buriable());
     // Snow buries neither unattached decoration nor plants that a player gathers.
@@ -237,8 +237,8 @@ fn upper_pairs_resolve_both_ways() {
         let lower = reg.def(lower_id).unwrap();
         let upper = reg.def(upper_id).unwrap();
         let partner = |block, side| Some(Partner { block, side });
-        assert_eq!(lower.partner, partner(upper_id, Face::Up));
-        assert_eq!(upper.partner, partner(lower_id, Face::Down));
+        assert_eq!(lower.partner(), partner(upper_id, Face::Up));
+        assert_eq!(upper.partner(), partner(lower_id, Face::Down));
         assert!(lower.buriable());
         assert!(!upper.buriable());
         assert!(!lower.shape.is_full());
@@ -255,7 +255,7 @@ fn upper_pairs_resolve_both_ways() {
             .unwrap();
         let kept_id = partial.id(kept).unwrap();
         let def = partial.def(kept_id).unwrap();
-        assert_eq!(def.partner, None);
+        assert_eq!(def.partner(), None);
         // Dropping the lower ID must never turn an upper into an ordinary plant.
         let stone = partial.id("test:andesite").unwrap();
         let is_lower = kept == "test:plant-lower";
@@ -404,13 +404,13 @@ fn upper_errors_rejected() {
     ] {
         let block = json!({
             "code": "another-lower", "solid": false,
-            "partner": {"block": upper, "at": "up"},
+            "state": {"partner": {"block": upper, "at": "up"}},
             "shape": {"plant": [2, 0, 2, 14, 16, 14]}, "models": ["leaf"]
         });
         Fixtures::write(&dir, "blocks/another-lower", &block);
         let file = format!("blocks/{blamed}");
         let target = format!("test:{upper}");
-        Fixtures::rejected(&dir, &file, "partner", &[&target]);
+        Fixtures::rejected(&dir, &file, "state.partner", &[&target]);
     }
 }
 
@@ -420,7 +420,7 @@ fn upper_with_item_rejected() {
     let dir = Fixtures::plants();
     Fixtures::change(&dir, "blocks/plant-upper", "no_item", false);
     let words = ["test:plant-upper", "item"];
-    Fixtures::rejected(&dir, "blocks/plant-lower", "partner", &words);
+    Fixtures::rejected(&dir, "blocks/plant-lower", "state.partner", &words);
 }
 
 /// A block with both roles would start a chain of halves or a cycle.
@@ -429,12 +429,12 @@ fn upper_pairs_reject_chains_and_cycles() {
     for target in ["plant", "plant-lower"] {
         let dir = Fixtures::plants();
         let half = json!({"block": target, "at": "up"});
-        Fixtures::change(&dir, "blocks/plant-upper", "partner", half);
+        Fixtures::change(&dir, "blocks/plant-upper", "state.partner", half);
         // An upper half has no models, so only the pairing can fail.
         let half = format!("blocks/{target}");
         Fixtures::change(&dir, &half, "models", json!([]));
         let words = ["test:plant-upper", "both"];
-        Fixtures::rejected(&dir, "blocks/plant-upper", "partner", &words);
+        Fixtures::rejected(&dir, "blocks/plant-upper", "state.partner", &words);
     }
 }
 
@@ -454,10 +454,10 @@ impl Fixtures {
             "shape": {"plant": [2, 0, 2, 14, 4, 14]}, "solid": false,
             "replaceable": true, "support": "below", "no_item": true,
             "models": ["leaf"],
-            "regrows": {"into": "plant-lower", "days": [2, 3]}
+            "plant": {"regrows": {"into": "plant-lower", "days": [2, 3]}}
         });
         Self::write_block(&dir, "plant-cut", stub);
-        Self::change(&dir, "blocks/plant-lower", "cut_into", "plant-cut");
+        Self::change(&dir, "blocks/plant-lower", "plant.cut_into", "plant-cut");
         dir
     }
 }
@@ -473,28 +473,51 @@ fn stubs_and_plants_name_each_other() {
         withers_into: None,
     };
     let stub = Fixtures::block(&blocks, "test:plant-cut");
-    assert_eq!(stub.regrows, Some(growth));
+    assert_eq!(stub.regrows(), Some(growth));
     let plant = Fixtures::block(&blocks, "test:plant-lower");
-    assert_eq!(plant.cut_into, Some(id("test:plant-cut")));
+    assert_eq!(
+        plant.plant.as_ref().unwrap().cut_into,
+        Some(id("test:plant-cut"))
+    );
 
     let days = |days: Value| json!({"into": "plant-lower", "days": days});
     let (stub, plant) = ("blocks/plant-cut", "blocks/plant-lower");
     for (file, field, value, place) in [
-        (stub, "regrows", days(json!([3, 2])), "regrows.days"),
-        (stub, "regrows", days(json!([0, 2])), "regrows.days"),
-        (stub, "regrows", days(json!([-1, 2])), "regrows.days"),
-        (stub, "regrows", Value::Null, "cut_into"),
-        (stub, "support", "above".into(), "cut_into"),
-        (stub, "water", "holds".into(), "cut_into"),
         (
             stub,
-            "regrows",
-            json!({"into": "plant", "days": [2, 3]}),
-            "regrows.into",
+            "plant.regrows",
+            days(json!([3, 2])),
+            "plant.regrows.days",
         ),
-        (plant, "cut_into", Value::Null, "regrows.into"),
-        (plant, "cut_into", "plant".into(), "regrows.into"),
-        (plant, "cut_into", "missing".into(), "cut_into"),
+        (
+            stub,
+            "plant.regrows",
+            days(json!([0, 2])),
+            "plant.regrows.days",
+        ),
+        (
+            stub,
+            "plant.regrows",
+            days(json!([-1, 2])),
+            "plant.regrows.days",
+        ),
+        (stub, "plant.regrows", Value::Null, "plant.cut_into"),
+        (stub, "support", "above".into(), "plant.cut_into"),
+        (stub, "water", "holds".into(), "plant.cut_into"),
+        (
+            stub,
+            "plant.regrows",
+            json!({"into": "plant", "days": [2, 3]}),
+            "plant.regrows.into",
+        ),
+        (plant, "plant.cut_into", Value::Null, "plant.regrows.into"),
+        (
+            plant,
+            "plant.cut_into",
+            "plant".into(),
+            "plant.regrows.into",
+        ),
+        (plant, "plant.cut_into", "missing".into(), "plant.cut_into"),
     ] {
         let dir = Fixtures::stubs();
         Fixtures::change(&dir, file, field, value.clone());

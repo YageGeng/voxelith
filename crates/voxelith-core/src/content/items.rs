@@ -1,7 +1,9 @@
 //! Items follow the blocks, first the inventory form of each block and then all others.
 use std::collections::HashMap;
+use std::iter;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -215,7 +217,7 @@ impl ItemDef {
     /// Return the block used to bake an icon unless a sprite overrides it. World geometry is unchanged.
     pub fn icon_block(&self, blocks: &BlockRegistry) -> Option<BlockId> {
         let id = self.block?;
-        blocks.def(id)?.item_texture.is_none().then_some(id)
+        blocks.def(id)?.art.item_texture.is_none().then_some(id)
     }
 }
 
@@ -367,6 +369,12 @@ impl ItemRegistry {
         Ok(items)
     }
 
+    /// List the raw satiety of every item by ID, with nothing for the unused ID zero.
+    pub(super) fn satiety(&self) -> Arc<[f32]> {
+        let feeds = |def: &ItemDef| def.food.map_or(0., |food| food.satiety);
+        iter::once(0.).chain(self.defs.iter().map(feeds)).collect()
+    }
+
     /// Resolve one-based IDs without allocating a dummy air definition.
     pub fn def(&self, id: ItemId) -> Option<&ItemDef> {
         self.defs.get(usize::from(id.0.checked_sub(1)?))
@@ -485,14 +493,17 @@ impl ItemRegistry {
             }
             // The north face supplies only a fallback path for model items.
             // Even an explicit sprite only replaces the inventory icon.
-            let texture = def.item_texture.as_deref().unwrap_or_else(|| {
-                def.textures
-                    .get(Face::North as usize)
-                    .expect("six faces")
-                    .path()
-            });
+            let texture =
+                def.art.item_texture.as_deref().unwrap_or_else(|| {
+                    def.art
+                        .textures
+                        .get(Face::North as usize)
+                        .expect("six faces")
+                        .path()
+                });
+            let carried = def.container.is_some_and(|it| it.carried);
             // Only a real inventory form can declare a recipe tag.
-            let tags = items.intern_tags(&links.file, &links.tags)?;
+            let tags = items.intern_tags(&links.file, &links.block.tags)?;
             items.insert(
                 &links.file,
                 ItemDef::builder()
@@ -500,9 +511,9 @@ impl ItemRegistry {
                     .texture(texture.to_owned())
                     .grip(def.grip)
                     .tags(tags)
-                    .fuel_hours(links.fuel_hours.map(|hours| hours.0))
+                    .fuel_hours(links.block.fuel_hours.map(|hours| hours.0))
                     // There is only one place for it on the back.
-                    .max_stack(if def.carried { 1 } else { 64 })
+                    .max_stack(if carried { 1 } else { 64 })
                     .block(id)
                     .build(),
             )?;
@@ -567,7 +578,8 @@ impl ItemLinks<'_> {
                     product
                         .block
                         .and_then(|block| blocks.def(block))
-                        .is_some_and(|def| def.carried),
+                        .and_then(|def| def.container)
+                        .is_some_and(|container| container.carried),
                     "rot product cannot go on the back",
                 ),
                 (

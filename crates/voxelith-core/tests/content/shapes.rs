@@ -177,7 +177,7 @@ fn aims_stop_at_plants_and_blanks() {
         .iter()
         .find_map(|(id, def)| {
             let pattern = content.patterns.of(id).next()?;
-            (def.work == Some(Work::Clay)).then_some((def, pattern))
+            (def.work() == Some(Work::Clay)).then_some((def, pattern))
         })
         .expect("clay with a pattern");
     let cells = [(pos, block.code.as_str())];

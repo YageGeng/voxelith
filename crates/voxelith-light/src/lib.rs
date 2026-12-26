@@ -76,7 +76,8 @@ mod tests {
         for facing in Facing::ALL {
             for (lower, lit) in [("door", false), ("door-open", true)] {
                 let lower = registry.faced(id(lower), facing).unwrap();
-                let upper = registry.def(lower).unwrap().partner.unwrap().block;
+                let upper =
+                    registry.def(lower).unwrap().partner().unwrap().block;
                 let pos = ChunkPos(IVec3::Y);
                 let mut blocks: HashMap<_, _> =
                     ChunkPos::column_layers(IVec2::ZERO)

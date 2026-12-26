@@ -8,7 +8,7 @@ mod tooltip;
 
 use bevy::{ecs::system::SystemParam, prelude::*, ui::RelativeCursorPosition};
 use voxelith_core::{
-    BlockId, BlockPos, ChestSlots, Container, Content, Inventory,
+    BlockId, BlockPos, ChestSlots, Container, Content, Furniture, Inventory,
     InventoryAction, SlotRef,
 };
 use voxelith_protocol::{Craft, CraftAction};
@@ -279,7 +279,8 @@ impl InventoryScreen {
                 return live.is_open(&content.0).then_some(Self::Shapes(pos));
             }
             let def = content.0.blocks.def(terrain.target(pos)?)?;
-            def.sign.then_some(Self::Sign(pos))
+            (def.furniture() == Some(Furniture::Sign))
+                .then_some(Self::Sign(pos))
         };
         let next = match (*view.screen, wanted.take()) {
             (open @ (Self::Shapes(pos) | Self::Sign(pos)), _)

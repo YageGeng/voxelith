@@ -18,7 +18,7 @@ impl Fixtures {
 
     /// The fields of a pot with soil at half its height.
     fn planter() -> Value {
-        json!({"solid": true, "support": "below", "soil": 6,
+        json!({"solid": true, "support": "below", "craft": {"soil": 6},
                "shape": {"boxes": [[4, 0, 4, 12, 6, 12]]},
                "textures": {"all": "rock"}})
     }
@@ -74,7 +74,11 @@ fn container_files_are_checked() {
     ] {
         jar(container);
         let blocks = Fixtures::load(dir.path()).unwrap();
-        let expected = Container { slots, spoilage };
+        let expected = Container {
+            slots,
+            spoilage,
+            carried: false,
+        };
         assert_eq!(expected.rows(), rows);
         assert_eq!(
             Fixtures::block(&blocks, "test:jar").container,
@@ -111,19 +115,19 @@ fn snow_and_ice_cannot_store_items() {
 fn pot_files_are_checked() {
     let dir = Fixtures::garden();
     for (file, field, value, place) in [
-        ("pot", "soil", json!(0), "soil"),
-        ("pot", "soil", json!(16), "soil"),
-        ("pot", "soil", json!(-1), "soil"),
-        ("pot", "water", json!("holds"), "soil"),
-        ("pot", "fluid", json!(true), "soil"),
-        ("pot", "container", json!({"slots": 3}), "soil"),
-        ("pot", "fires_into", json!("flower"), "soil"),
-        ("pot", "buries", json!(true), "soil"),
-        ("flower", "soil", json!(6), "soil"),
+        ("pot", "craft.soil", json!(0), "craft.soil"),
+        ("pot", "craft.soil", json!(16), "craft.soil"),
+        ("pot", "craft.soil", json!(-1), "craft.soil"),
+        ("pot", "water", json!("holds"), "craft.soil"),
+        ("pot", "fluid", json!(true), "craft.soil"),
+        ("pot", "container", json!({"slots": 3}), "craft.soil"),
+        ("pot", "craft.fires_into", json!("flower"), "craft.soil"),
+        ("pot", "buries", json!(true), "craft.soil"),
+        ("flower", "craft.soil", json!(6), "craft.soil"),
         ("flower", "no_item", json!(true), "tags"),
         (
             "flower",
-            "partner",
+            "state.partner",
             json!({"block": "plant-upper", "at": "up"}),
             "tags",
         ),
@@ -143,10 +147,10 @@ fn pot_files_are_checked() {
     // Clay in work has boxes as well, but nothing grows in it yet.
     let mut lump = Fixtures::planter();
     lump["no_item"] = json!(true);
-    lump["work"] = json!("clay");
+    lump["craft"]["work"] = json!("clay");
     Fixtures::write_block(&dir, "flower", Fixtures::flower());
     Fixtures::write_block(&dir, "pot", lump);
-    Fixtures::rejected(&dir, "blocks/pot", "soil", &[]);
+    Fixtures::rejected(&dir, "blocks/pot", "craft.soil", &[]);
 }
 
 /// Seven plants of the shipped pack fit into its pot, and nothing else does.
@@ -239,7 +243,7 @@ fn shipped_soil_matches_its_shape() {
         .filter(|bounds| middle(bounds))
         .map(|bounds| bounds.max[1])
         .max();
-    assert_eq!(pot.soil, top);
+    assert_eq!(pot.soil(), top);
     assert_eq!(top, Some(6));
 }
 
@@ -258,7 +262,7 @@ fn pots_follow_negotiated_ids() {
     for blocks in [&local, &other] {
         let [pot, flower] = pair(blocks);
         assert!(blocks.planted(pot.into(), flower).is_some());
-        assert_eq!(blocks.def(pot).unwrap().soil, Some(6));
+        assert_eq!(blocks.def(pot).unwrap().soil(), Some(6));
     }
 }
 
@@ -279,7 +283,7 @@ fn planted_pots_round_trip() {
     // Without its soil the pot is a block like any other.
     for (file, field, value) in [
         ("blocks/flower", "tags", json!([])),
-        ("blocks/pot", "soil", Value::Null),
+        ("blocks/pot", "craft.soil", Value::Null),
     ] {
         let dir = Fixtures::garden();
         Fixtures::change(&dir, file, field, value);
@@ -294,13 +298,12 @@ fn planted_pots_round_trip() {
 fn carried_blocks_are_checked() {
     let dir = Fixtures::crafting();
     let pannier = json!({"solid": true, "textures": {"all": "rock"},
-                         "carried": true, "container": {"slots": 12}});
+                         "container": {"slots": 12, "carried": true}});
     let load = || Content::load(dir.path());
     for (field, value, place) in [
-        ("container", Value::Null, "carried"),
-        ("container", json!({"slots": 15}), "carried"),
+        ("container.slots", json!(15), "container.carried"),
         ("no_item", json!(true), "no_item"),
-        ("carried", json!("yes"), "carried"),
+        ("container.carried", json!("yes"), "container.carried"),
     ] {
         Fixtures::write_block(&dir, "pannier", pannier.clone());
         load().expect("valid pannier");
@@ -330,7 +333,7 @@ fn carried_blocks_are_checked() {
 fn stacked_baskets_go_on_the_back_one_by_one() {
     let dir = Fixtures::crafting();
     let pannier = json!({"solid": true, "textures": {"all": "rock"},
-                         "carried": true, "container": {"slots": 12}});
+                         "container": {"slots": 12, "carried": true}});
     Fixtures::write_block(&dir, "pannier", pannier);
     let content = Content::load(dir.path()).unwrap();
     let item = content.items.id("test:pannier").unwrap();

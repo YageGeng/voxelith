@@ -154,7 +154,7 @@ impl TerrainQuery<'_> {
     /// Find the colors of the haze inside a fluid. Air and blocks have none.
     pub(crate) fn fog(&self, pos: BlockPos) -> Option<&Colormap> {
         let blocks = &self.content.0.blocks;
-        let id = blocks.def(self.cell(pos)?.block)?.fog?;
+        let id = blocks.def(self.cell(pos)?.block)?.art.fog?;
         blocks.colormaps().get(usize::from(id.0))
     }
 
@@ -454,8 +454,8 @@ impl ChunkMessages<'_, '_> {
             retint |= old.inner != cell.inner;
             if old.block != cell.block {
                 let was = blocks.def(old.block).expect("validated block");
-                retint |= was.tint.map(|t| t.colormap)
-                    != new.tint.map(|t| t.colormap);
+                retint |= was.art.tint.map(|t| t.colormap)
+                    != new.art.tint.map(|t| t.colormap);
                 self.visible_edits.push((index, old.block, cell.block));
                 self.blanks.edit(chunk.block(index), cell.block, new);
             }

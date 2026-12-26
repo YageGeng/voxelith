@@ -1,4 +1,3 @@
-#!/usr/bin/env -S uv run python
 """Paint the plants of the base pack and build their models.
 
 Dense plants scatter narrow cards on a jittered ring around the centre of the block, never through it.
@@ -9,8 +8,10 @@ Neighbouring blades differ in tone, and the feet stay light, so a meadow reads a
 import math
 import random
 
-from pack import (
+from common import Output
+from flora.pack import (
     clear_border,
+    collect_into,
     flat_card,
     make_card,
     new_canvas,
@@ -1417,14 +1418,11 @@ def build_models():
         )
 
 
-def main():
+def build(out: Output) -> None:
     """Rebuild every plant texture and model in place."""
+    collect_into(out)
     make_grass_textures()
     make_fern_textures()
     make_flower_textures()
     make_wetland_and_shrub_textures()
     build_models()
-
-
-if __name__ == "__main__":
-    main()

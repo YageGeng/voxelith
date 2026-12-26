@@ -191,10 +191,12 @@ fn water_plants_stay_below_the_surface() {
     for (id, rules) in survey.rules.values().flatten() {
         let def = survey.registry.def(*id).unwrap();
         // Reeds and pads belong above the water, and stems end below it by themselves.
-        if def.water != WaterUse::Needs || !def.tips.is_empty() {
+        if def.water != WaterUse::Needs
+            || def.plant.as_ref().is_some_and(|it| !it.tips.is_empty())
+        {
             continue;
         }
-        let cards = def.models.iter().flat_map(|model| &model.0);
+        let cards = def.art.models.iter().flat_map(|model| &model.0);
         let corners = cards.flat_map(|card| card.corners);
         let height = corners.map(|corner| corner.y).fold(0., f32::max);
         for rule in rules {

@@ -16,7 +16,7 @@ use bevy::{
 use image::{Rgba, RgbaImage, imageops};
 use voxelith_core::{
     BlockPos, BlockRegistry, CellState, ChunkCells, ChunkPos, Facing,
-    LocalIndex, RenderLayer, SignText,
+    Furniture, LocalIndex, RenderLayer, SignText,
 };
 use voxelith_mesh::{ChunkMeshData, PackedTint};
 
@@ -108,8 +108,8 @@ impl Signs {
     ) {
         let facing = cell
             .and_then(|cell| blocks.def(cell.occupant()))
-            .filter(|def| def.sign)
-            .and_then(|def| def.facing);
+            .filter(|def| def.furniture() == Some(Furniture::Sign))
+            .and_then(|def| def.facing());
         let Some(facing) = facing else {
             tracing::debug!("ignored text for {pos:?}, which is no sign");
             return;
@@ -606,7 +606,8 @@ mod tests {
             (
                 "blocks/board.json",
                 r#"{"code": "board", "solid": false, "porous": true,
-                    "facing": true, "sign": true, "water": "holds",
+                    "state": {"facing": true, "furniture": "sign"},
+                    "water": "holds",
                     "support": "below", "textures": {"all": "rock"},
                     "shape": {"boxes": [[0, 6, 7, 16, 15, 9]]}}"#,
             ),
@@ -815,7 +816,7 @@ mod tests {
             (Facing::West, "sign-west", Vec3::X),
         ] {
             let def = content.blocks.def(street.id(code)).unwrap();
-            assert_eq!(def.facing, Some(facing));
+            assert_eq!(def.facing(), Some(facing));
             let quad = SignPainter::quad(facing);
             let corners: Vec<_> =
                 quad.positions.iter().map(|&at| Vec3::from(at)).collect();

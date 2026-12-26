@@ -7,7 +7,7 @@
   "water": "holds",
   "replaceable": true,
   "support": "below",
-  "regrows": {"into": "cattail-lower", "days": [2, 3]},
+  "plant": {"regrows": {"into": "cattail-lower", "days": [2, 3]}},
   "light_opacity": 0,
   "solid": false,
   "shape": {

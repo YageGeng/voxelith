@@ -80,23 +80,36 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 非流体方块的 `"render": "translucent"` 使用单面相乘着色，写法见[彩色玻璃](assets/content/base/blocks/glass-colors.json)。`"fluid": true` 的方块自动进入流体层，水仍使用双面半透明混合。
 
+### 方块文件的分组
+
+大多数字段直接写在方块文件的顶层。只有少数方块才用的字段分成四组，每组是一个嵌套的对象，用不到就不写：
+
+| 分组 | 字段 |
+| --- | --- |
+| `plant` | `cut_into`、`regrows`、`berry`、`picked_into`、`sways`、`tips` |
+| `container` | `slots`、`spoilage`、`carried` |
+| `state` | `facing`、`partner`、`toggles`、`connects`、`arms`、`furniture` |
+| `craft` | `work`、`fires_into`、`worked`、`soil` |
+
+例如[门](assets/content/base/blocks/door.json)写 `"state": {"facing": true, "toggles": "door-open"}`。这些字段写在顶层会报错。下文用 `state.facing` 表示 `state` 里的 `facing`，加载时的错误信息也这样写。
+
 新增方块时，客户端默认按方块模型生成 [3D 物品图标](docs/superpowers/specs/2026-12-22-item-icons-design.md)。可以像[火把](assets/content/base/blocks/torch.json)那样用 `item_texture` 指定平面图标。手持和掉落时仍显示方块本身的形状。
 
 独立物品的 `texture` 指定平面图标。在 `items/*.json` 里一起写入 `model` 和 `textures` 即可定义手持、掉落和火塘烤架共用的模型，格式与方块的 `shape` 和 `textures` 相同。物品的 `model.boxes` 至少要有一个盒子。没有模型时，手持和掉落的样子由平面图标挤成 2 像素（1/16 格）厚。物品和方块的 `grip` 默认是 `palm`，物品放在掌上。[石斧](assets/content/base/items/stone-axe.json)等带柄物品使用 `handle`，握点位于柄的中轴线上，高度为 3/16 格，工作端朝模型的 +Y 方向。物品写上 `places` 后，右键会放下另一个方块，物品自己的样子不变，例如[石头](assets/content/base/items/stone.json)。
 
 ### 打制图样
 
-`knapping/*.json` 每个文件定义一种能从石坯里敲出来的形状，写法见[石斧头](assets/content/base/knapping/stone-axe-head.json)。`pattern` 是 10 行、每行 10 个字符，`#` 留下，`.` 敲掉，第一行朝北。`#` 必须靠边连成一整块，只碰到角不算。`output` 是做出的物品，同一种石坯不能有两个图样做出同一种物品。`blank` 是石坯方块，它的定义要写上 `"work": "knapping"` 和 `"no_item": true`，形状固定而且不透明，不能再写 `shape` 和 `render`，见[石坯](assets/content/base/blocks/stone-blank.json)。带 `hammerstone` 标签的物品都能用来敲。
+`knapping/*.json` 每个文件定义一种能从石坯里敲出来的形状，写法见[石斧头](assets/content/base/knapping/stone-axe-head.json)。`pattern` 是 10 行、每行 10 个字符，`#` 留下，`.` 敲掉，第一行朝北。`#` 必须靠边连成一整块，只碰到角不算。`output` 是做出的物品，同一种石坯不能有两个图样做出同一种物品。`blank` 是石坯方块，它的定义要写上 `"craft": {"work": "knapping"}` 和 `"no_item": true`，形状固定而且不透明，不能再写 `shape` 和 `render`，见[石坯](assets/content/base/blocks/stone-blank.json)。带 `hammerstone` 标签的物品都能用来敲。
 
 ### 黏土图样
 
-`clayforming/*.json` 每个文件定义一种能用黏土捏出来的形状，写法见[生花盆](assets/content/base/clayforming/flowerpot.json)。`layers` 从最下面一层写起，总共 1–16 层。每层的 `rows` 是一幅方形图样，`#` 有黏土，`.` 没有，边长是 2–16 之间的偶数，摆在方块正中，第一行朝北。写上 `repeat` 就把这一层重复几遍。从第二层起，靠边相连的每一片都至少要有一格压在下面那层上。`output` 是做出的物品，每 25 格用一块黏土。`blank` 是黏土坯方块，它的定义要写上 `"work": "clay"` 和 `"no_item": true`，再用占不满整格的 `boxes` 画出还没选形状时的样子，见[黏土坯](assets/content/base/blocks/clay-lump.json)。带 `clay` 标签的物品都能用来捏。
+`clayforming/*.json` 每个文件定义一种能用黏土捏出来的形状，写法见[生花盆](assets/content/base/clayforming/flowerpot.json)。`layers` 从最下面一层写起，总共 1–16 层。每层的 `rows` 是一幅方形图样，`#` 有黏土，`.` 没有，边长是 2–16 之间的偶数，摆在方块正中，第一行朝北。写上 `repeat` 就把这一层重复几遍。从第二层起，靠边相连的每一片都至少要有一格压在下面那层上。`output` 是做出的物品，每 25 格用一块黏土。`blank` 是黏土坯方块，它的定义要写上 `"craft": {"work": "clay"}` 和 `"no_item": true`，再用占不满整格的 `boxes` 画出还没选形状时的样子，见[黏土坯](assets/content/base/blocks/clay-lump.json)。带 `clay` 标签的物品都能用来捏。
 
 做出的方块写上 `"shape": {"pattern": "flowerpot"}`，外形就直接取自这份图样，见[生花盆方块](assets/content/base/blocks/flowerpot-raw.json)。碰撞和准星使用它的外包盒。改了图样以后，旧存档里捏到一半的坯按新图样算。
 
 ### 坑窑的盖料
 
-[`kilns/pit.json`](assets/content/base/kilns/pit.json) 定义坑窑怎么盖、烧多久，全部内容包合起来只能有一份这样的文件。`stages` 按顺序列出每一步：`item` 是材料，`count` 是一次要放的数量，不能超过一堆，`block` 是盖好后显示的方块。最后一步可以用 `tag` 代替 `item`，带这个标签的物品都能用。前面几步不能用工具和食物，因为拆窑时还回来的是新的一份。`lit` 是燃烧时的方块，`hours` 是要烧的游戏小时数。这些方块都要写上 `"no_item": true`，各不相同，也不能用任何物品的 `places` 放出来。生坯方块用 `fires_into` 写明烧成哪种方块，见[生储物罐](assets/content/base/blocks/storage-vessel-raw.json)。
+[`kilns/pit.json`](assets/content/base/kilns/pit.json) 定义坑窑怎么盖、烧多久，全部内容包合起来只能有一份这样的文件。`stages` 按顺序列出每一步：`item` 是材料，`count` 是一次要放的数量，不能超过一堆，`block` 是盖好后显示的方块。最后一步可以用 `tag` 代替 `item`，带这个标签的物品都能用。前面几步不能用工具和食物，因为拆窑时还回来的是新的一份。`lit` 是燃烧时的方块，`hours` 是要烧的游戏小时数。这些方块都要写上 `"no_item": true`，各不相同，也不能用任何物品的 `places` 放出来。生坯方块用 `craft.fires_into` 写明烧成哪种方块，见[生储物罐](assets/content/base/blocks/storage-vessel-raw.json)。
 
 ### 朝向、成对、开合和连接
 
@@ -104,12 +117,12 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 | 字段 | 含义 |
 | --- | --- |
-| `"facing": true` | 按玩家面朝的方向放下。文件里写朝北的样子，东、南、西三种由加载器转动得到 |
-| `partner` | 方块占两格，`block` 是另一半，`at` 是 `up`（上方）或 `front`（面朝的方向）。两半一起放下、一起消失 |
-| `toggles` | 右键变成的另一种样子，对方也要写明变回来 |
-| `connects`、`arms` | 同组的方块相邻时互相连接，也连接整面实心的方块。`arms` 是朝北伸出去的部分，不写就只让别人连过来 |
+| `state.facing` | 写 `true` 就按玩家面朝的方向放下。文件里写朝北的样子，东、南、西三种由加载器转动得到 |
+| `state.partner` | 方块占两格，`block` 是另一半，`at` 是 `up`（上方）或 `front`（面朝的方向）。两半一起放下、一起消失 |
+| `state.toggles` | 右键变成的另一种样子，对方也要写明变回来 |
+| `state.connects`、`state.arms` | 同组的方块相邻时互相连接，也连接整面实心的方块。`arms` 是朝北伸出去的部分，不写就只让别人连过来 |
 | `"porous": true` | 透气也漏雨，挡在头顶不算屋顶，也封不住房间 |
-| `"bed": true` | 能睡觉，也能当重生点 |
+| `state.furniture` | 写 `"bed"` 就能睡觉，也能当重生点。`state.partner` 必须在 `front`，另一半不用写 |
 | `insulation` | 保温，0–1。按 F3 能看到所在房间的平均值，还不影响温度和食物腐烂 |
 
 只有朝北或没有连接的那种样子能有物品。背包里、掉落物和配方都用它。
@@ -120,13 +133,13 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 | 字段 | 含义 |
 | --- | --- |
-| `worked` | 拿着某类工具右键会变成什么方块，例如 `{"hoe": "farmland-low", "hammer": "rammed-earth"}`。每次消耗工具 1 点耐久 |
-| `"sign": true` | 能在上面写字。必须同时写 `"facing": true` |
+| `craft.worked` | 拿着某类工具右键会变成什么方块，例如 `{"hoe": "farmland-low", "hammer": "rammed-earth"}`。每次消耗工具 1 点耐久 |
+| `state.furniture` | 写 `"sign"` 就能在上面写字。必须同时写 `"facing": true`。一个方块不能既是床又是告示牌 |
 | `"climbable": true` | 人在里面不会下落，可以上下爬，也能站在顶上。必须同时写 `"solid": false` |
 | `"support": "stack"` | 立在完整的顶面或同一种方块上。拿着它右键这一列的任何一段，新的一段加在最上面。失去支撑时，上面的全部掉落 |
 | `weapon` | 武器的伤害，例如 `{"stab": 2.0, "throw": 4.0}`。`stab` 是刺，`throw` 是投，两个都要写，都必须大于 0。物品必须同时有 `tool`，因为武器会磨损 |
 
-`worked` 的键和物品的 `tool.kind` 用同一组名称。加工前后必须是两种不同的方块，都是实心的整格，不能有朝向、另一半、开合、支撑要求、容器、花盆土面，也不能是坯。上面的东西在新方块上待不住时不能加工，草这类能被直接替换的除外。
+`craft.worked` 的键和物品的 `tool.kind` 用同一组名称。加工前后必须是两种不同的方块，都是实心的整格，不能有朝向、另一半、开合、支撑要求、容器、花盆土面，也不能是坯。上面的东西在新方块上待不住时不能加工，草这类能被直接替换的除外。
 
 告示牌的字总是画在同一个位置。在朝北的样子里，它在南面，X 从 1 到 15，Y 从 6.5 到 14.5，紧贴 Z = 9 的平面，单位是 1/16 格。加载时不检查牌面，自己做的牌面要对准这个位置。
 
@@ -134,15 +147,15 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 ### 浆果和插条
 
-浆果丛的绿色方块用 `berry` 写明一种浆果的全部规则，见[野草莓丛](assets/content/base/blocks/berry-bush-strawberry.json)：`ripe` 是结果时的方块，`fruit` 和 `count` 是采到什么、几个，`months` 是北半球成熟的月份，`habitat` 是适宜的年均温和最低降雨。世界生成、季节变化和插条都读这一处。结果的方块用 `picked_into` 指回绿色的方块。
+浆果丛的绿色方块用 `plant.berry` 写明一种浆果的全部规则，见[野草莓丛](assets/content/base/blocks/berry-bush-strawberry.json)：`ripe` 是结果时的方块，`fruit` 和 `count` 是采到什么、几个，`months` 是北半球成熟的月份，`habitat` 是适宜的年均温和最低降雨。世界生成、季节变化和插条都读这一处。结果的方块用 `plant.picked_into` 指回绿色的方块。
 
-插条用 `regrows` 写明 `days` 天以后长成什么，气候不合适时变成 `withers_into`，见[西印度樱桃插条](assets/content/base/blocks/acerola-cutting.json)。
+插条用 `plant.regrows` 写明 `days` 天以后长成什么，气候不合适时变成 `withers_into`，见[西印度樱桃插条](assets/content/base/blocks/acerola-cutting.json)。
 
 ### 容器和花盆
 
-方块写上 `"container": {"slots": 12, "spoilage": 0.5}` 就能存放物品，见[储物罐](assets/content/base/blocks/storage-vessel.json)。`slots` 是 3 的倍数时排成三行，最多 27；是 2 的倍数时排成两行，最多 18。标题用方块的名字。`spoilage` 是里面食物的腐烂倍数，默认是 1，写 0 就不会腐烂。再写上 `"carried": true`，玩家就能把它连同里面的东西背在身上，见[手提篮](assets/content/base/blocks/basket.json)。这样的方块最多 12 格，并且要有对应的物品。
+方块写上 `"container": {"slots": 12, "spoilage": 0.5}` 就能存放物品，见[储物罐](assets/content/base/blocks/storage-vessel.json)。`slots` 是 3 的倍数时排成三行，最多 27；是 2 的倍数时排成两行，最多 18。标题用方块的名字。`spoilage` 是里面食物的腐烂倍数，默认是 1，写 0 就不会腐烂。在 `container` 里再写上 `"carried": true`，玩家就能把它连同里面的东西背在身上，见[手提篮](assets/content/base/blocks/basket.json)。这样的方块最多 12 格，并且要有对应的物品。
 
-方块写上 `"soil": 6` 就成了花盆，数值是土面的高度，单位是像素，见[花盆](assets/content/base/blocks/flowerpot.json)。带 `potted` 标签的植物都能插进去，见[蕨](assets/content/base/blocks/fern.json)。这种植物必须是单格的陆生植物，用立体模型，有对应的物品，自己不发光。它们插在盆里、拿在手里和掉在地上时，都会收拢成小小的一束。
+方块写上 `"craft": {"soil": 6}` 就成了花盆，数值是土面的高度，单位是像素，见[花盆](assets/content/base/blocks/flowerpot.json)。带 `potted` 标签的植物都能插进去，见[蕨](assets/content/base/blocks/fern.json)。这种植物必须是单格的陆生植物，用立体模型，有对应的物品，自己不发光。它们插在盆里、拿在手里和掉在地上时，都会收拢成小小的一束。
 
 雪层和湖冰的方块要写上 `"buries": true`，才能把植物盖在里面，也因此不能是容器，见[湖冰](assets/content/base/blocks/lake-ice.json)。世界生成用到的雪层和湖冰都必须有这个字段。
 
@@ -182,7 +195,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 植物用 `"shape": {"plant": [...]}` 声明选中框，六个数字的单位是 1/16 格，再用 `models` 列出可以互换的模型，写法见[高草](assets/content/base/blocks/grass-tall.json)。模型放在内容包的 `models/` 目录，由带贴图的双面卡片组成，字段说明见[植被与树木设计](docs/superpowers/specs/2026-12-23-flora-design.md#21-文件)。整格方块写上 `models` 后会像[树叶](assets/content/base/blocks/leaves.json)一样显示成一簇簇小枝。
 
-`water` 字段说明方块能否和水共用一格。`"holds"` 的方块水陆两用，例如[台阶](assets/content/base/blocks/slab-planks.json)。`"needs"` 的方块只能待在水里，例如[狐尾藻](assets/content/base/blocks/water-stems.json)。省略这个字段的方块放进水里时会把水挤掉。满格、发光或悬挂的方块不能写这个字段。能逐格叠高的水草用 `tips` 列出顶端的模型，数量与 `models` 相同。只能待在水里的植物会随水流摆动，硬珊瑚这样不动的再写上 `"sways": false`。
+`water` 字段说明方块能否和水共用一格。`"holds"` 的方块水陆两用，例如[台阶](assets/content/base/blocks/slab-planks.json)。`"needs"` 的方块只能待在水里，例如[狐尾藻](assets/content/base/blocks/water-stems.json)。省略这个字段的方块放进水里时会把水挤掉。满格、发光或悬挂的方块不能写这个字段。能逐格叠高的水草用 `plant.tips` 列出顶端的模型，数量与 `models` 相同。只能待在水里的植物会随水流摆动，硬珊瑚这样不动的再写上 `"plant": {"sways": false}`。
 
 [`worldgen/vegetation.json`](assets/content/base/worldgen/vegetation.json) 的 `aquatic` 按水的种类列出水生植物，靠前的优先。`depth` 是湖底以上的水格数，0 表示与水面齐平的湖岸。`range` 是这种植物所在区域占的比例，`patch`、`cover` 和 `density` 决定区域内草丛的大小、比例和疏密。实心的水生方块（例如[礁墩](assets/content/base/blocks/reef-pedestal.json)）顶上会按同样的规则再选一种。湖底和海底的材料由 [`worldgen/blocklayers.json`](assets/content/base/worldgen/blocklayers.json) 的 `lakebed` 和 `oceanbed` 决定，`oceanbed.rocks` 是海底成片隆起的礁石，`height` 是最多高出几格。`oceanbed.reef` 是年均温 `min_temp` 以上代替礁石的珊瑚礁，`cover` 是它在大陆架外缘占的比例，`crest` 是礁顶以上至少留几格水。`scatter.shells` 列出散落在海滩和海底的贝壳，以及它们能落在哪些地面上。
 

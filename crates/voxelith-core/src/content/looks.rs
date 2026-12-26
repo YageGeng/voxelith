@@ -35,7 +35,7 @@ impl<'a> Looks<'a> {
                     (suffix, sides.collect())
                 })
                 .collect()
-        } else if self.def.facing.is_some() {
+        } else if self.def.facing().is_some() {
             let suffix = |side: Facing| match side {
                 Facing::North => String::new(),
                 _ => format!("-{}", side.name()),
@@ -64,34 +64,31 @@ impl<'a> Looks<'a> {
     /// Build one look: turned to its only side, or with an arm to each of them.
     fn look(&self, suffix: &str, sides: &[Facing]) -> BlockDef {
         let mut def = self.def.clone();
+        let art = &self.def.art;
         let mut pieces: Vec<(&BlockShape, &[Option<TextureRef>], Facing)> =
             Vec::with_capacity(1 + sides.len());
         if let Some(arms) = &self.arms {
-            pieces.push((
-                &self.def.shape,
-                &self.def.part_textures,
-                Facing::North,
-            ));
+            pieces.push((&self.def.shape, &art.part_textures, Facing::North));
             pieces.extend(
                 sides
                     .iter()
                     .map(|&side| (&arms.shape, &arms.part_textures[..], side)),
             );
         } else if let &[facing] = sides {
-            pieces.push((&self.def.shape, &self.def.part_textures, facing));
-            def.facing = Some(facing);
-            def.textures = facing.turned(&self.def.textures);
-            if let Some(tint) = &mut def.tint {
+            pieces.push((&self.def.shape, &art.part_textures, facing));
+            def.state_mut().facing = Some(facing);
+            def.art.textures = facing.turned(&art.textures);
+            if let Some(tint) = &mut def.art.tint {
                 tint.faces = facing.turned(&tint.faces);
             }
-            def.models =
-                self.def.models.iter().map(|m| m.turned(facing)).collect();
+            def.art.models =
+                art.models.iter().map(|m| m.turned(facing)).collect();
         }
-        def.part_textures = pieces
+        def.art.part_textures = pieces
             .iter()
             .flat_map(|(_, textures, _)| textures.iter().cloned())
             .collect();
-        def.part_facings = pieces
+        def.art.part_facings = pieces
             .iter()
             .flat_map(|(_, textures, side)| textures.iter().map(|_| *side))
             .collect();
@@ -101,7 +98,8 @@ impl<'a> Looks<'a> {
             .collect();
         def.shape = BlockShape::assembled(&shapes);
         if !suffix.is_empty() {
-            def.look_of = Some(self.def.code.clone());
+            let state = def.state_mut();
+            state.look_of = Some(self.def.code.clone());
             def.code.push_str(suffix);
             def.no_item = true;
         }

@@ -24,7 +24,7 @@ fn scaffolds_are_cheap_and_open() {
     assert!(!Face::ALL.iter().any(|&face| def.seals(face)));
     let id = content.blocks.id(code).unwrap();
     assert!(!content.blocks.stops_rain(id));
-    let [drop] = &def.drops[..] else {
+    let [drop] = &def.mining.drops[..] else {
         panic!("one drop");
     };
     let stack = drop.roll(&mut fastrand::Rng::with_seed(1), &content);

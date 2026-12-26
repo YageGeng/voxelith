@@ -1,4 +1,5 @@
 //! Files, codes and fields that make a pack, and the errors that name them.
+use serde_json::json;
 use voxelith_core::{
     BlockId, BlockShape, Content, ContentError, Face, ItemDef, ItemId,
     RenderLayer, ShapeBox,
@@ -29,7 +30,7 @@ fn worldgen_only_pack_loads_but_metadata_alone_fails() {
 fn omitted_fields_describe_a_plain_cube() {
     let reg = Fixtures::base();
     let bricks = Fixtures::block(&reg, "base:bricks");
-    assert_eq!(bricks.render, RenderLayer::Opaque);
+    assert_eq!(bricks.art.render, RenderLayer::Opaque);
     assert!(!bricks.fluid && !bricks.replaceable);
     assert_eq!(bricks.shape, BlockShape::Cube);
     assert_eq!(bricks.shape.boxes(), [ShapeBox::FULL]);
@@ -43,10 +44,10 @@ fn explicit_layers_and_fluid_load() {
     let reg = Fixtures::load("layers").unwrap();
     let water = Fixtures::block(&reg, "test:water");
     // The fluid flag takes precedence over the legacy translucent hint.
-    assert_eq!(water.render, RenderLayer::Fluid);
+    assert_eq!(water.art.render, RenderLayer::Fluid);
     assert!(water.fluid && !water.solid);
     let leaves = Fixtures::block(&reg, "test:leaves");
-    assert_eq!(leaves.render, RenderLayer::Cutout);
+    assert_eq!(leaves.art.render, RenderLayer::Cutout);
     assert!(leaves.solid && !leaves.fluid);
 }
 
@@ -105,8 +106,8 @@ fn item_and_block_codes_share_namespace() {
         let item = Fixtures::item(items, &block.code);
         assert_eq!(item.block, Some(id));
         // Only explicit sprites may diverge from the north-face fallback.
-        let north = || block.textures[Face::North as usize].path();
-        let sprite = block.item_texture.as_deref().unwrap_or_else(north);
+        let north = || block.art.textures[Face::North as usize].path();
+        let sprite = block.art.item_texture.as_deref().unwrap_or_else(north);
         assert_eq!(item.texture, sprite);
     }
     let is_block = |(_, item): (_, &ItemDef)| item.block.is_some();
@@ -124,4 +125,76 @@ fn item_and_block_codes_share_namespace() {
     Fixtures::write(&dir, "items/duplicate", twin);
     let words = ["test:andesite"];
     Fixtures::rejected(&dir, "items/duplicate", "code", &words);
+}
+
+/// The fields of a group belong inside it. A file in the old flat form does not load.
+#[test]
+fn flat_group_fields_rejected() {
+    for (field, value) in [
+        ("cut_into", json!("andesite")),
+        ("sways", json!(false)),
+        ("carried", json!(true)),
+        ("facing", json!(true)),
+        ("bed", json!(true)),
+        ("work", json!("clay")),
+        ("soil", json!(6)),
+    ] {
+        let dir = Fixtures::crafting();
+        Fixtures::change(&dir, "blocks/rock", field, value);
+        Fixtures::rejected(&dir, "blocks/rock", field, &["unknown field"]);
+    }
+}
+
+impl Fixtures {
+    /// Describe a definition with codes in place of all IDs.
+    ///
+    /// The debug output names every field, so that a new one cannot be forgotten here.
+    fn spelled(content: &Content, id: BlockId) -> String {
+        let def = content.blocks.def(id).expect("registered block");
+        let mut text = format!("{def:?}");
+        // Every ID prints as its type and a number, such as `BlockId(7)`.
+        for kind in ["BlockId(", "ItemId("] {
+            let mut parts = text.split(kind);
+            let mut named = parts.next().unwrap_or_default().to_owned();
+            for part in parts {
+                let (number, rest) = part.split_once(')').expect("closed ID");
+                let id = number.parse().expect("numeric ID");
+                let code = match kind {
+                    "BlockId(" => {
+                        content.blocks.def(BlockId(id)).map(|def| &def.code)
+                    },
+                    _ => content.items.def(ItemId(id)).map(|def| &def.code),
+                };
+                named += code.expect("known ID");
+                named += rest;
+            }
+            text = named;
+        }
+        text
+    }
+}
+
+/// Every reference of every shipped block points at the same code under other IDs.
+#[test]
+fn definitions_survive_shuffled_ids() {
+    let content = Fixtures::bundled();
+    let mut rng = fastrand::Rng::with_seed(1);
+    let mut blocks = content.blocks.codes();
+    rng.shuffle(&mut blocks[1..]);
+    // Block items come first, in the order of their blocks.
+    let is_item = |code: &&String| content.items.id(code).is_some();
+    let mut items: Vec<_> = blocks.iter().filter(is_item).cloned().collect();
+    let mut rest = content.items.codes();
+    rest.retain(|code| content.blocks.id(code).is_none());
+    rng.shuffle(&mut rest);
+    items.extend(rest);
+    let other = content.reordered(&blocks, &items).expect("known codes");
+    assert_ne!(other.blocks.codes(), content.blocks.codes());
+    for (id, def) in content.blocks.iter() {
+        let moved = other.blocks.id(&def.code).expect("the same blocks");
+        assert_eq!(
+            Fixtures::spelled(&other, moved),
+            Fixtures::spelled(&content, id)
+        );
+    }
 }

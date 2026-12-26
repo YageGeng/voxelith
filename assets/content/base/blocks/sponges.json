@@ -4,7 +4,7 @@
   "hardness": 0.3,
   "solid": false,
   "water": "needs",
-  "sways": false,
+  "plant": {"sways": false},
   "support": {"below": ["base:reef-rock-gray", "base:reef-rock-rose", "base:reef-rock-olive", "base:reef-pedestal"]},
   "shape": {"plant": [2, 0, 2, 14, 16, 14]},
   "models": ["{variant}-1", "{variant}-2", "{variant}-3"]

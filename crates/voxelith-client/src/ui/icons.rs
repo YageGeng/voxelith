@@ -280,7 +280,7 @@ mod tests {
                 .blocks
                 .def(content.blocks.id(code).unwrap())
                 .unwrap();
-            let tint = block.tint.unwrap();
+            let tint = block.art.tint.unwrap();
             let map = &content.blocks.colormaps()[usize::from(tint.colormap.0)];
             let expected = PackedTint::from(
                 map.sample_with(
@@ -296,10 +296,11 @@ mod tests {
             assert_eq!(icon.color, Color::WHITE);
             assert_ne!(expected, PackedTint::WHITE);
             // The crop must select the tinted top itself, not a tinted copy of the dirt side.
-            let tile =
-                image::open(&block.textures[voxelith_core::Face::Up as usize])
-                    .unwrap()
-                    .into_rgba8();
+            let tile = image::open(
+                &block.art.textures[voxelith_core::Face::Up as usize],
+            )
+            .unwrap()
+            .into_rgba8();
             let atlas =
                 world.resource::<Assets<Image>>().get(&icon.image).unwrap();
             let rect = icon.rect.unwrap();

@@ -77,7 +77,7 @@ impl Kiln {
             let next = self.stages.get(index + 1);
             return Some(next.map_or(KilnStep::Fire, |&s| KilnStep::Cover(s)));
         }
-        blocks.def(block)?.fires_into?;
+        blocks.def(block)?.craft.as_ref()?.fires_into?;
         let firm = |side| {
             cell(BlockPos(pos.0 + side))
                 .and_then(|cell| blocks.def(cell.block))

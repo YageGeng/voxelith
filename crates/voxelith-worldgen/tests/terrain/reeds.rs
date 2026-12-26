@@ -55,7 +55,9 @@ impl Shores {
             let cuttable = [surface, column.cell(x, SEA_LEVEL, z)]
                 .iter()
                 .filter_map(|cell| registry.def(cell.occupant()))
-                .any(|def| def.cut_into.is_some());
+                .any(|def| {
+                    def.plant.as_ref().is_some_and(|it| it.cut_into.is_some())
+                });
             plants.extend(cuttable.then_some(p));
         }
         (water, plants)

@@ -1,6 +1,6 @@
 {
   "code": "door-upper",
-  "facing": true,
+  "state": {"facing": true},
   "no_item": true,
   "hardness": 2.0,
   "tool": "axe",

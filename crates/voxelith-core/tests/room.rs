@@ -163,7 +163,7 @@ fn doors_count_only_while_closed() {
         for (code, closed) in [("door", true), ("door-open", false)] {
             let door = site.blocks.faced(site.id(code), facing).unwrap();
             let def = site.blocks.def(door).unwrap();
-            let upper = def.partner.unwrap().block;
+            let upper = def.partner().unwrap().block;
             site.set(doorway, door);
             site.set(doorway + IVec3::Y, upper);
             if closed {

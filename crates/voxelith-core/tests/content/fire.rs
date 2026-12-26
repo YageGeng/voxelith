@@ -83,14 +83,17 @@ fn fire_content_loads() {
                 | "base:fire-pit-lit"
         ) {
             let torch = code.starts_with("base:torch");
-            assert_eq!(block.render, RenderLayer::Cutout);
+            assert_eq!(block.art.render, RenderLayer::Cutout);
             assert_eq!(block.solid, !torch);
             assert_eq!(
-                (block.hardness, block.tool),
+                (block.mining.hardness, block.mining.tool),
                 (if torch { 0. } else { 0.5 }, None)
             );
             let drop = if torch { code } else { "base:fire-pit" };
-            assert_eq!(block.drops, [DropEntry::one(items.id(drop).unwrap())]);
+            assert_eq!(
+                block.mining.drops,
+                [DropEntry::one(items.id(drop).unwrap())]
+            );
         }
     }
 }
@@ -100,14 +103,14 @@ fn fire_content_loads() {
 fn box_texture_and_strip_refs_parse() {
     let blocks = Fixtures::base();
     for (_, block) in blocks.iter() {
-        assert_eq!(block.shape.boxes().len(), block.part_textures.len());
+        assert_eq!(block.shape.boxes().len(), block.art.part_textures.len());
     }
     let kiln = Fixtures::block(&blocks, "base:kiln-lit");
-    let [Some(coal), rest @ ..] = &kiln.part_textures[..] else {
+    let [Some(coal), rest @ ..] = &kiln.art.part_textures[..] else {
         panic!("the first box is the coal bed");
     };
     assert_eq!(rest, [const { None }; 4]);
-    let faces = kiln.textures.iter().map(|face| (face, "kiln_embers"));
+    let faces = kiln.art.textures.iter().map(|face| (face, "kiln_embers"));
     for (texture, name) in faces.chain([(coal, "kiln_coal_bed")]) {
         assert!(matches!(texture, TextureRef::Strip { frames: 16, .. }));
         assert!(texture.path().ends_with(format!("block/{name}.png")));
@@ -176,7 +179,7 @@ fn strip_layout_limits_are_checked_by_core() {
     image::RgbaImage::new(1, 128).save(&texture).unwrap();
     let blocks = Fixtures::load(dir.path()).unwrap();
     let rock = Fixtures::block(&blocks, "test:andesite");
-    assert_eq!(rock.textures[0].frames(), 128);
+    assert_eq!(rock.art.textures[0].frames(), 128);
 }
 
 /// Each stage needs its own quarter hour, however the burn is divided.

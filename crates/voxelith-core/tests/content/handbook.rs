@@ -431,9 +431,10 @@ fn sources_keep_their_word() {
                     hands.extend(needed.is_empty().then_some(None));
                     way.blocks.iter().map(block).all(|def| {
                         hands.iter().all(|&hand| {
-                            let reaches = def.tier == 0 || def.tool == hand;
+                            let reaches =
+                                def.mining.tier == 0 || def.mining.tool == hand;
                             reaches
-                                && def.drops.iter().any(|entry| {
+                                && def.mining.drops.iter().any(|entry| {
                                     entry.item == id
                                         && entry.count == *count
                                         && entry.chance.to_bits()
@@ -444,7 +445,7 @@ fn sources_keep_their_word() {
                     })
                 },
                 Step::Pick { months } => way.blocks.iter().all(|ripe| {
-                    let berry = block(ripe).berry.as_ref().expect(code);
+                    let berry = block(ripe).berry().expect(code);
                     berry.ripe == *ripe
                         && berry.fruit == id
                         && berry.months == *months
@@ -464,7 +465,9 @@ fn sources_keep_their_word() {
                 },
                 Step::Fire { hours } => {
                     let raw = input().block.expect(code);
-                    let fired = block(&raw).fires_into.expect(code);
+                    let fired =
+                        block(&raw).craft.as_ref().and_then(|it| it.fires_into);
+                    let fired = fired.expect(code);
                     let kiln = content.kiln.as_ref().expect(code);
                     item.block == Some(fired)
                         && kiln.hours.to_bits() == hours.to_bits()

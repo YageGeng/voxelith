@@ -1,9 +1,11 @@
 {
   "code": "door",
   "tags": ["milestone"],
-  "facing": true,
-  "partner": {"block": "door-upper", "at": "up"},
-  "toggles": "door-open",
+  "state": {
+    "facing": true,
+    "partner": {"block": "door-upper", "at": "up"},
+    "toggles": "door-open"
+  },
   "hardness": 2.0,
   "tool": "axe",
   "support": "below",

@@ -7,9 +7,9 @@ import struct
 import zlib
 from functools import cache, partial
 from math import atan2, cos, hypot, pi, sin, tau
-from pathlib import Path
 
-OUTPUT = Path(__file__).resolve().parents[1] / "assets/content/base/textures/block"
+# The textures of the base pack below the assets root
+TEXTURES = "content/base/textures"
 SIZE = 32
 OPAQUE = 255
 # Water is semi-transparent; the mesh material blends it over the terrain.
@@ -2980,36 +2980,25 @@ def traveler_skin():
     return canvas.rows
 
 
-def main():
-    """Write every base tile, seeding each material independently."""
-    OUTPUT.mkdir(parents=True, exist_ok=True)
+def build(out):
+    """Collect every base tile, icon and skin, seeding each material independently."""
     for name, generate in GENERATORS.items():
         # Independent seeds keep existing tiles stable as the pack grows.
         rows = generate(name, random.Random(name))
         if name in TINTED_TARGETS:
             rows = tinted(rows, TINTED_TARGETS[name])
-        (OUTPUT / f"{name}.png").write_bytes(encode(rows))
+        out.add(f"{TEXTURES}/block/{name}.png", encode(rows))
 
     # Inventory icons and transient cracks do not occupy block atlas slots.
-    items = OUTPUT.parent / "item"
-    misc = OUTPUT.parent / "misc"
-    items.mkdir(exist_ok=True)
-    misc.mkdir(exist_ok=True)
-    for name in ITEM_SPRITES:
-        (items / f"{name}.png").write_bytes(encode(item_icon(name)))
+    out.icons(ITEM_SPRITES, ITEM_PALETTE)
+    for stage, rows in enumerate(crack_stages()):
+        out.add(f"{TEXTURES}/misc/destroy_stage_{stage}.png", encode(rows))
     # Seed model surfaces separately so matching icon and block names keep their artwork.
-    models = OUTPUT.parent / "item3d"
-    models.mkdir(exist_ok=True)
     for name, generate in ITEM_MODEL_GENERATORS.items():
         rows = generate(name, random.Random(f"item3d:{name}"))
-        (models / f"{name}.png").write_bytes(encode(rows))
-
-    for stage, rows in enumerate(crack_stages()):
-        (misc / f"destroy_stage_{stage}.png").write_bytes(encode(rows))
+        out.add(f"{TEXTURES}/item3d/{name}.png", encode(rows))
 
     # Environment assets are addressed independently of the block atlas.
-    environment = OUTPUT.parent / "environment"
-    environment.mkdir(exist_ok=True)
     for name in (
         "sun",
         "moon_new",
@@ -3017,14 +3006,8 @@ def main():
         "moon_full",
         "moon_third_quarter",
     ):
-        (environment / f"{name}.png").write_bytes(encode(celestial(name)))
-    (environment / "clouds.png").write_bytes(encode(clouds()))
+        out.add(f"{TEXTURES}/environment/{name}.png", encode(celestial(name)))
+    out.add(f"{TEXTURES}/environment/clouds.png", encode(clouds()))
 
     # Entity skins live under textures/entity/ at 128x128 resolution.
-    entity = OUTPUT.parent / "entity"
-    entity.mkdir(exist_ok=True)
-    (entity / "traveler.png").write_bytes(encode(traveler_skin()))
-
-
-if __name__ == "__main__":
-    main()
+    out.add(f"{TEXTURES}/entity/traveler.png", encode(traveler_skin()))

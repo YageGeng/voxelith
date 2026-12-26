@@ -1,8 +1,8 @@
 //! What may stand on a sign, and how a chunk keeps it.
 use serde_json::json;
 use voxelith_core::{
-    BlockId, Chunk, CodecError, Content, Facing, LocalIndex, SignText,
-    SignTextError,
+    BlockId, Chunk, CodecError, Content, Facing, Furniture, LocalIndex,
+    SignText, SignTextError,
 };
 
 use super::Fixtures;
@@ -55,11 +55,12 @@ fn shipped_sign_stands_in_the_way_of_nothing() {
     for facing in Facing::ALL {
         let look = content.blocks.faced(sign, facing).unwrap();
         let def = content.blocks.def(look).unwrap();
-        assert!(def.sign && def.porous && !def.solid, "{}", def.code);
-        assert_eq!(def.facing, Some(facing));
+        assert_eq!(def.furniture(), Some(Furniture::Sign));
+        assert!(def.porous && !def.solid, "{}", def.code);
+        assert_eq!(def.facing(), Some(facing));
         assert!(!content.blocks.stops_rain(look));
         let item = content.items.id("base:sign").unwrap();
-        let [drop] = &def.drops[..] else {
+        let [drop] = &def.mining.drops[..] else {
             panic!("{} drops one thing", def.code);
         };
         assert_eq!((drop.item, &drop.count), (item, &(1..=1)));
@@ -122,7 +123,8 @@ fn saved_text_meets_the_same_limits() {
 fn text_survives_in_water() {
     let dir = Fixtures::waters();
     let board = json!({
-        "solid": false, "porous": true, "facing": true, "sign": true,
+        "solid": false, "porous": true,
+        "state": {"facing": true, "furniture": "sign"},
         "water": "holds", "support": "below", "textures": {"all": "rock"},
         "shape": {"boxes": [[0, 6, 7, 16, 15, 9]]}
     });

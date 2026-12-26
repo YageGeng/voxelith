@@ -196,7 +196,7 @@ impl ClientClimate {
         let mut used = Vec::new();
         for map in ids
             .into_iter()
-            .filter_map(|&id| registry.def(id)?.tint.map(|t| t.colormap))
+            .filter_map(|&id| registry.def(id)?.art.tint.map(|t| t.colormap))
         {
             if let Err(index) =
                 used.binary_search_by_key(&map.0, |id: &ColormapId| id.0)
@@ -375,7 +375,7 @@ mod tests {
         let maps = &climate.layers[&pos];
         assert_eq!(
             maps,
-            &[registry.def(grass).unwrap().tint.unwrap().colormap]
+            &[registry.def(grass).unwrap().art.tint.unwrap().colormap]
         );
         assert_eq!(maps.capacity(), maps.len());
     }
@@ -449,7 +449,8 @@ mod tests {
             ));
             let instant = climate.fields.instant(&time);
             for block in [oak, birch, water] {
-                let id = registry.def(block).unwrap().tint.unwrap().colormap;
+                let id =
+                    registry.def(block).unwrap().art.tint.unwrap().colormap;
                 let map = &registry.colormaps()[usize::from(id.0)];
                 let mut grids = colors.colors.iter();
                 let (_, tints) = grids.find(|(used, _)| *used == id).unwrap();

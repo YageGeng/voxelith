@@ -215,7 +215,7 @@ impl GuideWriter<'_> {
         let item = items.id(code).and_then(|id| items.def(id));
         let block = blocks.id(code).and_then(|id| blocks.def(id));
         let food = || item?.food;
-        let berry = || block?.berry.as_ref();
+        let berry = || block?.berry();
         match field {
             "satiety" => Some(food()?.satiety.to_string()),
             "fresh" => Some(food()?.fresh_hours.to_string()),
@@ -227,7 +227,7 @@ impl GuideWriter<'_> {
             "slots" => Some(block?.container?.slots.to_string()),
             "spoilage" => Some(block?.container?.spoilage.to_string()),
             "days" => {
-                let [min, max] = block?.regrows?.days;
+                let [min, max] = block?.regrows()?.days;
                 Some(Self::range(min..=max))
             },
             "first" => self.month(*berry()?.months.start()),
@@ -284,7 +284,7 @@ impl GuideWriter<'_> {
                 return Some(amount);
             }
         }
-        let drops = &blocks.def(blocks.id(code)?)?.drops;
+        let drops = &blocks.def(blocks.id(code)?)?.mining.drops;
         let drop = drops.iter().find(|entry| {
             wanted.contains(&Some(Ingredient::Item(entry.item)))
         })?;

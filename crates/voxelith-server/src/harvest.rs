@@ -135,7 +135,7 @@ impl Simulation {
         for (pos, plant, since) in plants {
             let Some(growth) = blocks
                 .def(plant.occupant())
-                .and_then(|def| def.regrows)
+                .and_then(|def| def.regrows())
                 .filter(|growth| time.total_hours >= growth.due(pos, since))
             else {
                 continue;
@@ -242,7 +242,8 @@ impl Edits<'_, '_> {
                 _ => None,
             })
             .find_map(|(root, cell)| {
-                let stub = blocks.def(cell.occupant())?.cut_into?;
+                let stub =
+                    blocks.def(cell.occupant())?.plant.as_ref()?.cut_into?;
                 Some((root, cell.with_occupant(stub)))
             })
     }

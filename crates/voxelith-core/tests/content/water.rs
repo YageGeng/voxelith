@@ -35,7 +35,7 @@ impl Fixtures {
                     "solid": false, "water": "needs", "replaceable": true,
                     "support": {"below": ["test:andesite", "test:stem"]},
                     "shape": {"plant": [2, 0, 2, 14, 16, 14]},
-                    "models": ["leaf"], "tips": ["tip"]
+                    "models": ["leaf"], "plant": {"tips": ["tip"]}
                 }),
             ),
             (
@@ -80,7 +80,9 @@ fn water_fields_are_checked() {
     ] {
         let id = content.blocks.id(&format!("test:{code}")).unwrap();
         let def = content.blocks.def(id).unwrap();
-        let fields = (def.water, def.tips.len(), def.sways);
+        let plant = def.plant.as_ref();
+        let plant = plant.map_or((0, false), |it| (it.tips.len(), it.sways));
+        let fields = (def.water, plant.0, plant.1);
         assert_eq!(fields, (water, tips, sways), "{code}");
     }
     let cube = json!({"solid": true, "textures": {"all": "rock"}});
@@ -90,19 +92,27 @@ fn water_fields_are_checked() {
     .unwrap();
     let with = |base: &Value, key: &str, value| {
         let mut block = base.clone();
-        block[key] = value;
+        let place = key.split('.').fold(&mut block, |at, key| &mut at[key]);
+        *place = value;
         block
     };
     // A coral lives in water without following the current.
-    let single = with(&stem, "tips", json!([]));
-    Fixtures::write_block(&dir, "coral", with(&single, "sways", false.into()));
+    let single = with(&stem, "plant.tips", json!([]));
+    Fixtures::write_block(
+        &dir,
+        "coral",
+        with(&single, "plant.sways", false.into()),
+    );
     let coral = Content::load(dir.path()).unwrap().blocks;
     let coral = Fixtures::block(&coral, "test:coral");
-    assert_eq!((coral.water, coral.sways), (WaterUse::Needs, false));
+    assert_eq!(
+        (coral.water, coral.plant.as_ref().is_some_and(|it| it.sways)),
+        (WaterUse::Needs, false)
+    );
     std::fs::remove_file(dir.path().join("test/blocks/coral.json")).unwrap();
     for (block, key) in [
         // Only the cards of a plant can move.
-        (with(&cube, "sways", true.into()), "sways"),
+        (with(&cube, "plant.sways", true.into()), "plant.sways"),
         (with(&cube, "water", "holds".into()), "water"),
         (with(&cube, "water", "maybe".into()), "water"),
         // Light does not see what stands in the water.
@@ -111,13 +121,20 @@ fn water_fields_are_checked() {
             with(&with(&cube, "fluid", true.into()), "water", "needs".into()),
             "water",
         ),
-        (with(&stem, "tips", json!(["tip", "tip"])), "tips"),
-        (with(&stem, "tips", json!(["none"])), "tips[0]"),
+        (
+            with(&stem, "plant.tips", json!(["tip", "tip"])),
+            "plant.tips",
+        ),
+        (with(&stem, "plant.tips", json!(["none"])), "plant.tips[0]"),
         // Nothing can grow on top of a plant that does not carry itself.
-        (with(&stem, "support", "below".into()), "tips"),
+        (with(&stem, "support", "below".into()), "plant.tips"),
         // Vines hang in the air only.
         (
-            with(&with(&stem, "support", "above".into()), "tips", json!([])),
+            with(
+                &with(&stem, "support", "above".into()),
+                "plant.tips",
+                json!([]),
+            ),
             "water",
         ),
     ] {
@@ -362,7 +379,7 @@ fn fog_belongs_to_fluids() {
     let base = Fixtures::base();
     let [fresh, salt, sand] =
         ["base:water-fresh", "base:water-salt", "base:sand"]
-            .map(|code| Fixtures::block(&base, code).fog);
+            .map(|code| Fixtures::block(&base, code).art.fog);
     assert!(fresh.is_some() && fresh == salt && sand.is_none());
     let dir = Fixtures::crafting();
     for (fluid, name, reason) in [
@@ -383,7 +400,7 @@ fn fog_belongs_to_fluids() {
 fn fluids_accept_independent_strips() {
     let registry = Fixtures::base();
     for (_, fluid) in registry.iter().filter(|(_, def)| def.fluid) {
-        for texture in &fluid.textures {
+        for texture in &fluid.art.textures {
             assert!(matches!(texture, TextureRef::Strip { frames: 32, .. }));
             assert!(texture.path().ends_with("block/water_still.png"));
         }
@@ -403,12 +420,12 @@ fn fluids_accept_independent_strips() {
     let blocks = Content::load(dir.path()).unwrap().blocks;
     let water = Fixtures::block(&blocks, "test:water");
     assert!(
-        water.textures[Face::West as usize]
+        water.art.textures[Face::West as usize]
             .path()
             .ends_with("b.png")
     );
     assert!(
-        water.textures[Face::East as usize]
+        water.art.textures[Face::East as usize]
             .path()
             .ends_with("a.png")
     );

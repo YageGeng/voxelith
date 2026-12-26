@@ -708,7 +708,7 @@ mod tests {
                 let empty = model[layer].indices.is_empty();
                 assert_eq!(empty, layer != RenderLayer::Cutout, "{}", def.code);
             }
-            let cards = block.models.iter().map(|model| model.0.len());
+            let cards = block.art.models.iter().map(|model| model.0.len());
             let faces = model[RenderLayer::Cutout].positions.as_chunks().0;
             assert!(faces.len() > 2 * cards.max().unwrap(), "{}", def.code);
             // Both faces and the whole rim of a body face away from each other.

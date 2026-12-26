@@ -12,7 +12,7 @@ impl Fixtures {
         let tint = registry
             .id("test:leaves")
             .and_then(|id| registry.def(id))
-            .and_then(|def| def.tint)
+            .and_then(|def| def.art.tint)
             .expect("tinted test leaves");
         let map = registry
             .colormaps()
@@ -104,9 +104,9 @@ fn temperate_season_weight() {
 fn tint_faces_default_all() {
     let registry = Fixtures::load("layers").unwrap();
     let leaves = Fixtures::block(&registry, "test:leaves");
-    assert_eq!(leaves.tint.unwrap().faces, [true; 6]);
+    assert_eq!(leaves.art.tint.unwrap().faces, [true; 6]);
     let water = Fixtures::block(&registry, "test:water");
-    assert!(water.tint.is_none());
+    assert!(water.art.tint.is_none());
 }
 
 /// A later pack can supply the same local name without shadowing the local map.
@@ -118,7 +118,7 @@ fn cross_pack_tint_survives_reordering() {
     let reordered = registry.reordered(&codes).unwrap();
     assert_eq!(reordered.colormaps().len(), 2);
     let rock = Fixtures::block(&reordered, "test:rock");
-    let tint = rock.tint.unwrap();
+    let tint = rock.art.tint.unwrap();
     assert_eq!(tint.faces, Face::ALL.map(|face| face == Face::Up));
     // Verify the resolved map through its public frost behavior.
     let map = reordered
@@ -158,7 +158,7 @@ fn mistakes_name_their_field() {
 fn temperature_stops_colormap() {
     let registry = Fixtures::base();
     let [fresh, salt] = ["base:water-fresh", "base:water-salt"]
-        .map(|code| Fixtures::block(&registry, code).tint.unwrap());
+        .map(|code| Fixtures::block(&registry, code).art.tint.unwrap());
     assert_eq!(fresh, salt);
     assert_eq!(fresh.faces, [true; 6]);
     let map = &registry.colormaps()[usize::from(fresh.colormap.0)];

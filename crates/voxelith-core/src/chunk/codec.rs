@@ -10,8 +10,8 @@ use super::{
     SavedItem,
 };
 use crate::{
-    Blank, BlockId, BlockRegistry, ChestSlots, Content, FireState, SavedStack,
-    SignText, VoxelLayer,
+    Blank, BlockDef, BlockId, BlockRegistry, ChestSlots, Content, FireState,
+    Furniture, SavedStack, SignText, VoxelLayer,
 };
 
 #[derive(Debug, Error)]
@@ -171,7 +171,8 @@ impl<'a> SavedInner<'a> {
             let pottery = [block, id]
                 .into_iter()
                 .filter_map(|id| blocks.def(id))
-                .any(|def| def.kiln || def.fires_into.is_some());
+                .filter_map(|def| def.craft.as_ref())
+                .any(|craft| craft.kiln || craft.fires_into.is_some());
             if !kept && (pottery || chunk.chests.contains_key(&index)) {
                 Arc::make_mut(&mut chunk.cells.storage).set(index, id);
                 chunk.fires.remove(&index);
@@ -293,7 +294,8 @@ impl Chunk {
         for (index, text) in SavedChunk::unique("sign", saved.signs)? {
             // The text belongs to the sign itself, also in water that has frozen since.
             let block = chunk.cell(index).occupant();
-            if content.blocks.def(block).is_some_and(|def| def.sign) {
+            let used = content.blocks.def(block).and_then(BlockDef::furniture);
+            if used == Some(Furniture::Sign) {
                 chunk.signs.insert(index, text.into_owned());
             } else {
                 tracing::warn!(

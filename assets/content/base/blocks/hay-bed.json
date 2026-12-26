@@ -1,8 +1,10 @@
 {
   "code": "hay-bed",
-  "facing": true,
-  "partner": {"block": "hay-bed-head", "at": "front"},
-  "bed": true,
+  "state": {
+    "facing": true,
+    "partner": {"block": "hay-bed-head", "at": "front"},
+    "furniture": "bed"
+  },
   "hardness": 1.0,
   "tool": "axe",
   "support": "below",

@@ -2,10 +2,12 @@
   "code": "acerola-cutting",
   "hardness": 0.0,
   "support": {"below_tag": "soil"},
-  "regrows": {
-    "into": "berry-bush-acerola",
-    "days": [10, 14],
-    "withers_into": "dead-bush"
+  "plant": {
+    "regrows": {
+      "into": "berry-bush-acerola",
+      "days": [10, 14],
+      "withers_into": "dead-bush"
+    }
   },
   "item_texture": "item/acerola_cutting",
   "solid": false,

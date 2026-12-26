@@ -38,11 +38,12 @@ fn variants_expand_every_string() {
         let def = content.items.def(item).unwrap();
         assert_eq!(def.block, Some(id));
         assert_eq!(&*def.tags, &[content.items.tag(tag).unwrap()]);
-        assert_eq!(block.drops.len(), 1);
-        assert_eq!(block.drops[0].item, item);
-        assert_eq!(block.drops[0].count, 2..=2);
+        assert_eq!(block.mining.drops.len(), 1);
+        assert_eq!(block.mining.drops[0].item, item);
+        assert_eq!(block.mining.drops[0].count, 2..=2);
         assert!(
             block
+                .art
                 .textures
                 .iter()
                 .all(|face| face.path().ends_with(texture))

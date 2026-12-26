@@ -34,7 +34,7 @@ impl Fixtures {
         let Content { blocks, items, .. } = content;
         let block = blocks.id(&format!("base:{code}")).expect(code);
         let item = items.id(&format!("base:{item}")).expect(item);
-        let drops = &blocks.def(block).expect("registered").drops;
+        let drops = &blocks.def(block).expect("registered").mining.drops;
         assert_eq!(*drops, [DropEntry::one(item)], "{code}");
     }
 }
@@ -49,15 +49,25 @@ fn corals_can_be_collected() {
     ground.push(id("reef-pedestal"));
     for (code, sways) in Fixtures::CORALS {
         let coral = blocks.def(id(code)).unwrap();
-        assert_eq!((coral.water, coral.sways), (WaterUse::Needs, sways));
+        assert_eq!(
+            (coral.water, coral.plant.as_ref().is_some_and(|it| it.sways)),
+            (WaterUse::Needs, sways)
+        );
         assert!(!coral.solid && !coral.replaceable, "{code}");
-        assert_eq!((coral.hardness, coral.tool), (0.3, None), "{code}");
+        assert_eq!(
+            (coral.mining.hardness, coral.mining.tool),
+            (0.3, None),
+            "{code}"
+        );
         let support = BlockSupport::BelowAny(ground.clone().into());
         assert_eq!(coral.support, Some(support), "{code}");
-        assert_eq!(coral.models.len(), 3, "{code}");
+        assert_eq!(coral.art.models.len(), 3, "{code}");
         // Each card is stored again for every coral in view.
         let cards = |BlockModel(cards): &BlockModel| cards.len();
-        assert!(coral.models.iter().map(cards).all(|n| n <= 30), "{code}");
+        assert!(
+            coral.art.models.iter().map(cards).all(|n| n <= 30),
+            "{code}"
+        );
         Fixtures::assert_drops(&content, code, code);
     }
 }
@@ -71,12 +81,15 @@ fn reef_rock_can_be_mined() {
     for code in Fixtures::REEF_ROCKS {
         let rock = blocks.def(id(code)).unwrap();
         assert!(rock.solid && rock.shape.is_full(), "{code}");
-        assert_eq!((rock.tool, rock.tier), (Some(ToolKind::Pickaxe), 1));
+        assert_eq!(
+            (rock.mining.tool, rock.mining.tier),
+            (Some(ToolKind::Pickaxe), 1)
+        );
         Fixtures::assert_drops(&content, code, code);
     }
     Fixtures::assert_drops(&content, "sand-coral", "sand-coral");
     let pedestal = blocks.def(id("reef-pedestal")).unwrap();
-    assert!(pedestal.solid && pedestal.no_item && !pedestal.sways);
+    assert!(pedestal.solid && pedestal.no_item && pedestal.plant.is_none());
     assert_eq!(pedestal.water, WaterUse::Needs);
     let ground = Fixtures::REEF_ROCKS.map(id);
     let support = BlockSupport::BelowAny(Box::new(ground));
@@ -100,9 +113,13 @@ fn shells_can_be_collected() {
     ] {
         let id = blocks.id(&format!("base:{code}")).expect(code);
         let shell = blocks.def(id).unwrap();
-        assert_eq!((shell.water, shell.sways), (water, false), "{code}");
+        assert_eq!(
+            (shell.water, shell.plant.as_ref().is_some_and(|it| it.sways)),
+            (water, false),
+            "{code}"
+        );
         assert!(!shell.solid && shell.replaceable, "{code}");
-        assert_eq!(shell.hardness, 0., "{code}");
+        assert_eq!(shell.mining.hardness, 0., "{code}");
         // Winter covers a beach with everything on it.
         assert!(shell.buriable(), "{code}");
         Fixtures::assert_drops(&content, code, code);

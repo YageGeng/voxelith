@@ -1,4 +1,3 @@
-#!/usr/bin/env -S uv run python
 """Generate pixel-art textures and card models for Voxelith's seven sea plants.
 
 Plants generated into assets/content/base/:
@@ -19,11 +18,13 @@ import math
 import random
 
 import numpy as np
-from pack import (
+from common import Output
+from flora.pack import (
     SHEET,
     check_stem,
     clear_border,
     close_joints,
+    collect_into,
     crossed,
     draw_stem,
     flat_card,
@@ -1145,8 +1146,9 @@ def build_red_algae_models() -> None:
         write_model(f"red-algae-{variant}", sheets, cards)
 
 
-def main() -> None:
+def build(out: Output) -> None:
     """Rebuild all seven sea plants and verify every stem joint."""
+    collect_into(out)
     make_textures()
     build_eelgrass_models()
     build_turtle_grass_models()
@@ -1157,7 +1159,3 @@ def main() -> None:
     build_red_algae_models()
     check_stem("giant-kelp", 6)
     check_stem("sargassum", 8)
-
-
-if __name__ == "__main__":
-    main()

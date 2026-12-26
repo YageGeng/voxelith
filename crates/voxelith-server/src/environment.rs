@@ -547,7 +547,7 @@ mod tests {
         /// Find a column where a cutting fares like this, between a pole and the equator.
         fn column_for(&self, cutting: BlockId, climate: Climate) -> IVec2 {
             let blocks = &self.content.blocks;
-            let growth = blocks.def(cutting).unwrap().regrows.unwrap();
+            let growth = blocks.def(cutting).unwrap().regrows().unwrap();
             let model = &self.env.simulation.model;
             (-930..620)
                 .step_by(5)
@@ -574,7 +574,7 @@ mod tests {
             .blocks
             .iter()
             .filter_map(|(id, def)| {
-                def.berry.as_ref().filter(|berry| berry.green == id)
+                def.berry().filter(|berry| berry.green == id)
             })
             .collect();
         assert_eq!(berries.len(), 4);

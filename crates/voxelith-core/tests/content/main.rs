@@ -88,7 +88,7 @@ impl Fixtures {
         Self::write(dir, &format!("blocks/{code}"), block);
     }
 
-    /// Set one field of a file that a fixture wrote.
+    /// Set one field of a file that a fixture wrote, by its path such as `state.facing`.
     fn change(
         dir: &tempfile::TempDir,
         file: &str,
@@ -97,10 +97,14 @@ impl Fixtures {
     ) {
         let path = dir.path().join(format!("test/{file}.json"));
         let text = std::fs::read(path).expect("fixture file");
-        let mut body: serde_json::Map<_, _> =
+        let mut body: serde_json::Value =
             serde_json::from_slice(&text).expect("fixture object");
-        body.insert(field.into(), value.into());
-        Self::write(dir, file, serde_json::Value::from(body));
+        // Only blocks have groups. The keys of a language file have dots of their own.
+        let depth = if file.starts_with("blocks/") { 2 } else { 1 };
+        // Indexing creates a group that is still missing.
+        let keys = field.splitn(depth, '.');
+        *keys.fold(&mut body, |at, key| &mut at[key]) = value.into();
+        Self::write(dir, file, body);
     }
 
     /// Require that a pack fails on one field, with all these words in the message.

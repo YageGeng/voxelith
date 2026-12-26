@@ -1,7 +1,7 @@
 //! Choose one hand and dispatch one action for each right click.
 use voxelith_core::{
-    BlockDef, BlockId, BlockPos, Content, HeldSlot, InventoryAction, ItemDef,
-    KilnAction, Lighter, PitAction, RayHit, UseAction,
+    BlockDef, BlockId, BlockPos, Content, Furniture, HeldSlot, InventoryAction,
+    ItemDef, KilnAction, Lighter, PitAction, RayHit, UseAction,
 };
 use voxelith_protocol::{Interact, PlaceBlock, PlayerPose};
 
@@ -114,7 +114,7 @@ impl Interaction<'_, '_> {
         let def = items.def(stack.item)?;
         if let Aim::Pot { pos, cell } = *self.target.aim
             && let Some(plant) = def.block
-            && blocks.def(plant)?.potted
+            && blocks.def(plant)?.is_potted()
         {
             // A second plant must not end up beside the pot that is already taken.
             let fits = blocks.planted(cell, plant).is_some();
@@ -183,7 +183,10 @@ impl Interaction<'_, '_> {
             RightClick::Place { hit, slot } => {
                 let placed = self.place(hit, slot, pose, terrain);
                 let blocks = &self.target.content.0.blocks;
-                let is_sign = |id| blocks.def(id).is_some_and(|def| def.sign);
+                let is_sign = |id| {
+                    let used = blocks.def(id).and_then(BlockDef::furniture);
+                    used == Some(Furniture::Sign)
+                };
                 // Shift leaves a new sign empty. A click beside a sign can name its cell.
                 if using != Action::UseItem
                     && let Some((pos, block)) = placed

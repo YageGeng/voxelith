@@ -362,7 +362,7 @@ mod tests {
         for (_, item) in content.items.iter() {
             let code = item.code.as_str();
             let block = item.block.and_then(|id| content.blocks.def(id));
-            if block.is_some_and(|def| def.item_texture.is_none()) {
+            if block.is_some_and(|def| def.art.item_texture.is_none()) {
                 let visible =
                     icons.cell(code).pixels().filter(|p| p[3] != 0).count();
                 assert!(visible >= 100, "{code}: {visible} pixels");
@@ -489,7 +489,7 @@ mod tests {
             .def(content.blocks.id("base:log-oak").unwrap())
             .unwrap();
         let tile = |face: Face| {
-            image::open(&log.textures[face as usize])
+            image::open(&log.art.textures[face as usize])
                 .unwrap()
                 .into_rgba8()
         };
@@ -527,11 +527,11 @@ mod tests {
             .unwrap();
         let icon = icons.cell(&block.code);
         let tints = ColumnTints::neutral(content.blocks.colormaps());
-        let map = usize::from(block.tint.unwrap().colormap.0);
+        let map = usize::from(block.art.tint.unwrap().colormap.0);
         let tint = tints.colors[map].1[0].into();
-        let top = block.textures[Face::Up as usize].path();
-        let side = block.textures[Face::South as usize].path();
-        let grass = &block.overlay.as_ref().unwrap().texture;
+        let top = block.art.textures[Face::Up as usize].path();
+        let side = block.art.textures[Face::South as usize].path();
+        let grass = &block.art.overlay.as_ref().unwrap().texture;
         for (pos, path, texel, color, shade) in [
             ((64, 29), top, (16, 15), tint, 1.),
             ((35, 78), side, (15, 16), [1.; 3], 0.8),
@@ -587,12 +587,12 @@ mod tests {
             .blocks
             .def(content.blocks.id("base:water-fresh").unwrap())
             .unwrap();
-        let tile = image::open(&block.textures[Face::Up as usize])
+        let tile = image::open(&block.art.textures[Face::Up as usize])
             .unwrap()
             .into_rgba8();
         let sample = LinearRgba::from(Srgba::from_u8_array(tile[(16, 16)].0));
         let tints = ColumnTints::neutral(content.blocks.colormaps());
-        let map = usize::from(block.tint.unwrap().colormap.0);
+        let map = usize::from(block.art.tint.unwrap().colormap.0);
         let [r, g, b] = tints.colors[map].1[0].into();
         let mut expected =
             LinearRgba::from_vec3(sample.to_vec3() * Vec3::new(r, g, b));

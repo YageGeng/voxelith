@@ -519,6 +519,7 @@ fn small_containers_hide_their_other_slots() {
     let jar = Container {
         slots: 12,
         spoilage: 0.5,
+        carried: false,
     };
     // Partial stacks and gaps behind the edge would attract and give items.
     let mut hidden = ChestSlots::default();

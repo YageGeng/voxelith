@@ -1,7 +1,6 @@
 {
   "code": "sign",
-  "facing": true,
-  "sign": true,
+  "state": {"facing": true, "furniture": "sign"},
   "porous": true,
   "hardness": 1.0,
   "tool": "axe",

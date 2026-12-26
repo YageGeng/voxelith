@@ -194,26 +194,32 @@ impl MeshBlock {
         tile: impl Fn(RenderLayer, &Path) -> UvRect,
     ) -> Self {
         let face = |texture: &TextureRef| {
-            (tile(def.render, texture.path()), texture.frames())
+            (tile(def.art.render, texture.path()), texture.frames())
         };
         // Plants have no faces and therefore no textures besides their models'.
         let faces = if def.shape.is_plant() {
             [(UvRect::default(), 0); 6]
         } else {
-            def.textures.each_ref().map(face)
+            def.art.textures.each_ref().map(face)
         };
         // Definitions without overrides still need one slot per box.
         let parts = (0..def.shape.boxes().len())
             .map(|i| MeshPart {
                 tile: def
+                    .art
                     .part_textures
                     .get(i)
                     .and_then(|texture| texture.as_ref().map(face)),
-                facing: def.part_facings.get(i).copied().unwrap_or_default(),
+                facing: def
+                    .art
+                    .part_facings
+                    .get(i)
+                    .copied()
+                    .unwrap_or_default(),
             })
             .collect();
         // Overlays and cards have holes, whatever layer shows the faces.
-        let overlay = def.overlay.as_ref().map(|overlay| MeshOverlay {
+        let overlay = def.art.overlay.as_ref().map(|overlay| MeshOverlay {
             faces: overlay.faces,
             uv: tile(RenderLayer::Cutout, &overlay.texture),
             tint: overlay.tint,
@@ -225,30 +231,37 @@ impl MeshBlock {
                 .map(|model| MeshModel::new(model, def, tile, bunch))
                 .collect()
         };
-        let potted = if def.potted { &def.models[..] } else { &[] };
+        let plant = def.plant.as_ref();
+        let bunches = if def.is_potted() {
+            &def.art.models[..]
+        } else {
+            &[]
+        };
+        let tips = plant.map_or(&[][..], |plant| &plant.tips);
+        let looks = def.state.as_ref().map_or(&[][..], |state| &state.looks);
         Self::builder()
-            .layer(def.render)
+            .layer(def.art.render)
             .shape(def.shape.clone())
             // Solid glass must neither darken adjacent faces nor mask light samples.
             .occluder(
                 def.solid
                     && def.shape.is_full()
-                    && def.render != RenderLayer::Translucent,
+                    && def.art.render != RenderLayer::Translucent,
             )
             .light_opacity(def.light_opacity)
-            .random_rotation(def.random_rotation)
+            .random_rotation(def.art.random_rotation)
             .overlay(overlay)
             .uvs(faces.map(|face| face.0))
             .frames(faces.map(|face| face.1))
             .parts(parts)
-            .tint(def.tint)
-            .models(cards(&def.models, false))
-            .tips(cards(&def.tips, false))
-            .bunches(cards(potted, true))
-            .fixed(!def.looks.is_empty())
-            .links(def.hangs() || !def.tips.is_empty())
-            .sways(def.sways)
-            .soil(def.soil)
+            .tint(def.art.tint)
+            .models(cards(&def.art.models, false))
+            .tips(cards(tips, false))
+            .bunches(cards(bunches, true))
+            .fixed(!looks.is_empty())
+            .links(def.hangs() || !tips.is_empty())
+            .sways(plant.is_some_and(|plant| plant.sways))
+            .soil(def.soil())
             .build()
     }
 

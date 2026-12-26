@@ -1,36 +1,24 @@
-#!/usr/bin/env -S uv run python
 """Generate Era I textures and item icons for Voxelith.
 
-Run from the repository root with:
-    PYTHONPATH=tools uv run python tools/era_one.py [content_pack_dir]
 Every texture is seeded independently by its own logical name so repeated runs stay
-byte-identical. Without an argument, output goes to assets/content/base.
+byte-identical.
 """
 
 from __future__ import annotations
 
 import math
 import random
-import sys
-from pathlib import Path
 
+from common import RGB, TEXTURES, Grid, Output
 from texgen import (
     ITEM_PALETTE,
     SIZE,
     blank_canvas,
     blend_rgb,
-    encode,
-    item_icon,
     paint_pixel,
     paint_wrap,
     shift,
 )
-
-RGB = tuple[int, int, int]
-RGBA = tuple[int, int, int, int]
-Grid = list[list[RGBA]]
-
-DEFAULT_PACK = Path(__file__).resolve().parents[1] / "assets/content/base"
 
 # ---------------------------------------------------------------------------
 # Palettes (muted, handmade Vintage Story tones matching existing wood & soil)
@@ -224,11 +212,6 @@ ICON_SPRITES: dict[str, tuple[int, int, list[str]]] = {
         ],
     ),
 }
-
-
-def _rng(name: str) -> random.Random:
-    """Create a deterministic generator keyed by the asset's logical name."""
-    return random.Random(f"era_one:{name}")
 
 
 def _grain_noise(rng: random.Random, amp: int) -> int:
@@ -515,37 +498,21 @@ def farmland_top(name: str, rng: random.Random) -> Grid:
     return canvas
 
 
-def generate_all(pack_dir: Path) -> None:
-    """Write all Era I block textures and 32x32 item icons under pack_dir."""
-    block_dir = pack_dir / "textures/block"
-    block_dir.mkdir(parents=True, exist_ok=True)
-    block_builders = {
-        "sign_front": sign_front,
-        "sign_back": sign_back,
-        "sign_edge": sign_edge,
-        "sign_post": sign_post,
-        "scaffold_post": scaffold_post,
-        "scaffold_rail": scaffold_rail,
-        "scaffold_deck": scaffold_deck,
-        "farmland_low": lambda rng: farmland_top("farmland_low", rng),
-        "farmland_medium": lambda rng: farmland_top("farmland_medium", rng),
-        "farmland_high": lambda rng: farmland_top("farmland_high", rng),
-    }
-    for name, builder in block_builders.items():
-        (block_dir / f"{name}.png").write_bytes(encode(builder(_rng(name))))
-
-    icon_dir = pack_dir / "textures/item"
-    icon_dir.mkdir(parents=True, exist_ok=True)
-    for name in ICON_SPRITES:
-        icon = item_icon(name, ICON_SPRITES, ICON_PALETTE)
-        (icon_dir / f"{name}.png").write_bytes(encode(icon))
+BLOCK_GENERATORS = {
+    "sign_front": sign_front,
+    "sign_back": sign_back,
+    "sign_edge": sign_edge,
+    "sign_post": sign_post,
+    "scaffold_post": scaffold_post,
+    "scaffold_rail": scaffold_rail,
+    "scaffold_deck": scaffold_deck,
+    "farmland_low": lambda rng: farmland_top("farmland_low", rng),
+    "farmland_medium": lambda rng: farmland_top("farmland_medium", rng),
+    "farmland_high": lambda rng: farmland_top("farmland_high", rng),
+}
 
 
-def main() -> None:
-    """Parse an optional content pack directory and regenerate Era I art."""
-    pack_dir = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else DEFAULT_PACK
-    generate_all(pack_dir)
-
-
-if __name__ == "__main__":
-    main()
+def build(out: Output) -> None:
+    """Collect all Era I block textures and 32x32 item icons."""
+    out.paint(f"{TEXTURES}/block", "era_one", BLOCK_GENERATORS)
+    out.icons(ICON_SPRITES, ICON_PALETTE)

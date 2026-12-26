@@ -25,7 +25,7 @@ impl Fixtures {
 
     /// The fields of a valid lump of clay.
     fn lump() -> Value {
-        json!({"solid": false, "work": "clay", "no_item": true,
+        json!({"solid": false, "craft": {"work": "clay"}, "no_item": true,
                "support": "below", "textures": {"all": "rock"},
                "shape": {"boxes": [[4, 0, 4, 12, 3, 12]]}})
     }
@@ -103,7 +103,7 @@ fn clay_follows_negotiated_ids() {
             return;
         };
         let pot = content.blocks.def(pot).unwrap();
-        assert!(!pot.shape.faces().is_empty() && pot.work.is_none());
+        assert!(!pot.shape.faces().is_empty() && pot.work().is_none());
     };
     check(&local, true);
     let [mut blocks, mut items] = Fixtures::turned(&local);
@@ -238,8 +238,8 @@ fn lumps_are_checked() {
         ("render", json!("cutout"), "render"),
         ("fluid", json!(true), "render"),
         ("water", json!("holds"), "water"),
-        ("work", json!("glazing"), "work"),
-        ("work", json!(true), "work"),
+        ("craft.work", json!("glazing"), "craft.work"),
+        ("craft.work", json!(true), "craft.work"),
         // The old name of the field for stone.
         ("knapping", json!(true), "knapping"),
     ] {
@@ -292,7 +292,7 @@ fn pattern_shapes_are_checked() {
     let content = Content::load(dir.path()).unwrap();
     let filled = Fixtures::block(&content.blocks, "test:pot");
     assert_eq!(filled.shape.boxes(), [soil]);
-    assert_eq!(filled.part_textures.len(), 1);
+    assert_eq!(filled.art.part_textures.len(), 1);
     // An item has no pack of patterns to look into, its model stands on its own.
     pot(json!({"pattern": "pot"}));
     Fixtures::change(&dir, "items/clay", "model", json!({"pattern": "pot"}));
@@ -412,9 +412,9 @@ fn shipped_pots_keep_their_limits() {
         assert!(voxels.flat_map(VoxelLayer::voxels).all(inside), "{code}");
         assert!(pattern.layers.len() <= 15, "{code}");
         // A raw piece breaks by hand, drops itself and needs firm ground.
-        assert_eq!((block.solid, block.tool), (true, None), "{code}");
+        assert_eq!((block.solid, block.mining.tool), (true, None), "{code}");
         assert_eq!(block.support, Some(BlockSupport::Below), "{code}");
-        assert_eq!(block.drops, [DropEntry::one(output)], "{code}");
+        assert_eq!(block.mining.drops, [DropEntry::one(output)], "{code}");
     }
 }
 
@@ -440,11 +440,11 @@ fn shipped_clay_is_complete() {
         let soil = Fixtures::block(&content.blocks, code);
         assert!(soil.solid && soil.shape.is_full(), "{code}");
         assert_eq!(
-            (soil.tool, soil.tier),
+            (soil.mining.tool, soil.mining.tier),
             (Some(ToolKind::Shovel), 0),
             "{code}"
         );
-        assert_eq!(soil.drops, four, "{code}");
+        assert_eq!(soil.mining.drops, four, "{code}");
     }
     let lang =
         Translations::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();

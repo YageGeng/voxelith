@@ -70,9 +70,9 @@ impl Flames {
         mut effects: ResMut<'_, Assets<EffectAsset>>,
     ) {
         let blocks = content.0.blocks.iter();
-        let kinds = blocks.filter(|(_, def)| !def.particles.is_empty());
+        let kinds = blocks.filter(|(_, def)| !def.art.particles.is_empty());
         let kinds = kinds.map(|(id, def)| {
-            let kinds = def.particles.iter().map(|kind| Kind {
+            let kinds = def.art.particles.iter().map(|kind| Kind {
                 effect: effects.add(assets.particles.effect(kind)),
                 lit: kind.lit,
                 life: kind.life[1],

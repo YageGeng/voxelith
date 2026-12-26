@@ -1,7 +1,7 @@
 //! Ray selection, wireframe geometry and the current interaction target.
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, CellState, Climate, Content, ItemStack,
+    Aabb, BlockId, BlockPos, CellState, Climate, Content, Furniture, ItemStack,
     KilnAction, KilnStep, Lighter, PitAction, RayHit, Regrowth, ShapeBox,
 };
 use voxelith_protocol::{FirePit, PlayerPose};
@@ -155,10 +155,10 @@ impl Targeting<'_, '_> {
             let pos = hit.pos;
             let id = terrain.target(pos)?;
             let def = self.content.0.blocks.def(id)?;
-            if def.berry.as_ref().is_some_and(|berry| berry.ripe == id) {
+            if def.berry().is_some_and(|berry| berry.ripe == id) {
                 return Some(Aim::Ripe(pos));
             }
-            if let Some(growth) = def.regrows
+            if let Some(growth) = def.regrows()
                 && growth.is_cutting()
             {
                 return self.cutting(pos, id, growth);
@@ -166,20 +166,22 @@ impl Targeting<'_, '_> {
             if def.container.is_some() {
                 return Some(Aim::Chest(pos));
             }
-            if def.toggles.is_some() || def.bed {
+            if def.toggles().is_some()
+                || def.furniture() == Some(Furniture::Bed)
+            {
                 return Some(Aim::Fixture(pos));
             }
-            if def.sign {
+            if def.furniture() == Some(Furniture::Sign) {
                 return Some(Aim::Sign { pos, block: id });
             }
             if def.stacks() {
                 return Some(Aim::Column(id));
             }
-            if def.soil.is_some() {
+            if def.soil().is_some() {
                 let cell = terrain.cell(pos)?;
                 return Some(Aim::Pot { pos, cell });
             }
-            if !def.worked.is_empty() {
+            if !def.worked().is_empty() {
                 let above = CellState::above(pos, |at| terrain.cell(at))?;
                 let block = id;
                 return Some(Aim::Workable { pos, block, above });
@@ -386,7 +388,7 @@ mod tests {
         let mut session = Harness::click_scene();
         let content = session.0.world().resource::<ClientContent>().0.clone();
         let block = content.blocks.id("base:strawberry-cutting").unwrap();
-        let growth = content.blocks.def(block).unwrap().regrows.unwrap();
+        let growth = content.blocks.def(block).unwrap().regrows().unwrap();
         let pos = BlockPos(IVec3::new(7, 7, 9));
         let hit = RayHit {
             pos,
@@ -493,7 +495,7 @@ mod tests {
         let pos = BlockPos(IVec3::new(7, 7, 9));
         let mut bushes = 0;
         for (id, def) in content.blocks.iter() {
-            let Some(berry) = &def.berry else { continue };
+            let Some(berry) = def.berry() else { continue };
             bushes += 1;
             let world = session.0.world_mut();
             world.write_message(Harness::edit(pos, CellState::from(id)));

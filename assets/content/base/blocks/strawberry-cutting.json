@@ -2,10 +2,12 @@
   "code": "strawberry-cutting",
   "hardness": 0.0,
   "support": {"below_tag": "soil"},
-  "regrows": {
-    "into": "berry-bush-strawberry",
-    "days": [10, 14],
-    "withers_into": "dead-bush"
+  "plant": {
+    "regrows": {
+      "into": "berry-bush-strawberry",
+      "days": [10, 14],
+      "withers_into": "dead-bush"
+    }
   },
   "item_texture": "item/strawberry_cutting",
   "solid": false,

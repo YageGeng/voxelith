@@ -215,7 +215,7 @@ impl Interaction<'_, '_> {
         // The press that cut a plant would take its stub in the next moment, so a stub
         // waits for a new press.
         let spared = self.progress.previous.is_some()
-            && block.is_some_and(|block| block.regrows.is_some());
+            && block.is_some_and(|block| block.regrows().is_some());
         let target = target.filter(|_| !spared);
         self.targets.write(MiningTarget(target));
         self.progress.elapsed = 0.;

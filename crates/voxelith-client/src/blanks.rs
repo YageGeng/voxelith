@@ -131,7 +131,7 @@ impl Blanks {
         block: BlockId,
         def: &BlockDef,
     ) {
-        if def.work.is_some() {
+        if def.work().is_some() {
             let progress = None;
             self.0.insert(pos, LiveBlank { block, progress });
         } else {
@@ -190,12 +190,13 @@ impl BlankMesher<'_> {
         let content = &self.content.0;
         let def = content.blocks.def(live.block).expect("registered blank");
         let uvs = def
+            .art
             .textures
             .each_ref()
             .map(|t| self.assets.atlas.uv(t.path()));
         let shaped = live.pattern(content);
         let mut frames = Handle::default();
-        let data = if def.work == Some(Work::Clay) {
+        let data = if def.work() == Some(Work::Clay) {
             let sides = if let Some((blank, pattern)) = shaped {
                 let todo = pattern.todo(&blank);
                 frames = self.frames.add(Self::frames(blank.layer, &todo));
@@ -752,7 +753,7 @@ mod tests {
         let tables = world.resource::<ClientAssets>().atlas.tables(blocks);
         for (id, def) in blocks.iter().skip(1) {
             let mesh = &tables.blocks[usize::from(id.0)];
-            assert_eq!(mesh.is_none(), def.work.is_some(), "{}", def.code);
+            assert_eq!(mesh.is_none(), def.work().is_some(), "{}", def.code);
         }
     }
 }

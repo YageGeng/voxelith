@@ -2,8 +2,8 @@
 use std::{collections::BTreeSet, fmt::Display, ops::RangeInclusive};
 
 use voxelith_core::{
-    BlockId, Content, FireState, Ingredient, ItemId, Step, ToolKind,
-    Translations, Way, Work,
+    BlockDef, BlockId, Content, FireState, Furniture, Ingredient, ItemId, Step,
+    ToolKind, Translations, Way, Work,
 };
 
 use crate::i18n::Lang;
@@ -106,7 +106,7 @@ impl Scribe<'_> {
     /// Tell when and where a bush bears fruit.
     fn season(&self, bush: BlockId) -> Vec<String> {
         let def = self.content.blocks.def(bush);
-        let Some(berry) = def.and_then(|def| def.berry.as_ref()) else {
+        let Some(berry) = def.and_then(BlockDef::berry) else {
             return Vec::new();
         };
         let month = |month: &u32| {
@@ -220,8 +220,10 @@ impl Scribe<'_> {
     /// Tell when a plant comes back after it was cut.
     fn regrowth(&self, blocks: &[BlockId]) -> Option<String> {
         let registry = &self.content.blocks;
-        let stub = blocks.iter().find_map(|&id| registry.def(id)?.cut_into)?;
-        let [min, max] = registry.def(stub)?.regrows?.days;
+        let stub = blocks
+            .iter()
+            .find_map(|&id| registry.def(id)?.plant.as_ref()?.cut_into)?;
+        let [min, max] = registry.def(stub)?.regrows()?.days;
         let days = Self::range(&(min..=max));
         Some(self.format("handbook.regrows", &[("days", days)]))
     }
@@ -282,9 +284,12 @@ impl Scribe<'_> {
             }
         }
         for (holds, key) in [
-            (block.carried, "handbook.carried"),
-            (block.bed, "handbook.bed"),
-            (block.toggles.is_some(), "handbook.toggles"),
+            (
+                block.container.is_some_and(|it| it.carried),
+                "handbook.carried",
+            ),
+            (block.furniture() == Some(Furniture::Bed), "handbook.bed"),
+            (block.toggles().is_some(), "handbook.toggles"),
             (block.light_emission > 0, "handbook.shines"),
         ] {
             if holds {

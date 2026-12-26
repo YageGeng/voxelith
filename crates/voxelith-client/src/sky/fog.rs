@@ -226,7 +226,7 @@ mod tests {
         fn haze(&self, mean: f32, sea: f32) -> Vec3 {
             let blocks = &self.0.world().resource::<ClientContent>().0.blocks;
             let water = blocks.id("base:water-salt").unwrap();
-            let id = blocks.def(water).unwrap().fog.unwrap();
+            let id = blocks.def(water).unwrap().art.fog.unwrap();
             let sample = TintSample::builder()
                 .mean_temperature(mean)
                 .rainfall(0.)

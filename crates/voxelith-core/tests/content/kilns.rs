@@ -15,7 +15,7 @@ impl Fixtures {
     /// Add a kiln with two stages and a fired pot to the pack of clay.
     fn kiln() -> tempfile::TempDir {
         let dir = Self::pottery();
-        Self::change(&dir, "blocks/pot", "fires_into", "fired");
+        Self::change(&dir, "blocks/pot", "craft.fires_into", "fired");
         let rock = json!({"all": "rock"});
         let fired = json!({"solid": true, "textures": rock});
         Self::write_block(&dir, "fired", fired);
@@ -129,7 +129,7 @@ fn kiln_files_are_checked() {
         ("blocks/lit", "lit"),
     ] {
         let dir = Fixtures::kiln();
-        Fixtures::change(&dir, block, "soil", 5);
+        Fixtures::change(&dir, block, "craft.soil", 5);
         Fixtures::rejected(&dir, "kilns/pit", field, &["soil"]);
     }
     // The largest count that every log allows, and a time that is no whole number.
@@ -143,8 +143,8 @@ fn kiln_files_are_checked() {
     Fixtures::rejected(&dir, "kilns/second", ".", &["only one"]);
     std::fs::remove_dir_all(dir.path().join("test/kilns")).unwrap();
     assert_eq!(Content::load(dir.path()).unwrap().kiln, None);
-    Fixtures::change(&dir, "blocks/pot", "fires_into", "nothing");
-    Fixtures::rejected(&dir, "blocks/pot", "fires_into", &["nothing"]);
+    Fixtures::change(&dir, "blocks/pot", "craft.fires_into", "nothing");
+    Fixtures::rejected(&dir, "blocks/pot", "craft.fires_into", &["nothing"]);
 }
 
 /// The kiln follows the server's order and disappears together with any of its parts.
@@ -182,6 +182,7 @@ fn kiln_follows_negotiated_ids() {
             assert_eq!(item.tags.contains(&logs), fits, "{code}");
         }
         let raw = Fixtures::block(&content.blocks, "test:pot");
+        let raw = raw.craft.as_ref().unwrap();
         assert_eq!(raw.fires_into, Some(block("test:fired")));
     }
     let without = |missing: &str| {
@@ -197,6 +198,7 @@ fn kiln_follows_negotiated_ids() {
     // Without the fired pot nothing can start, although the kiln itself is complete.
     let content = without("test:fired");
     let raw = Fixtures::block(&content.blocks, "test:pot");
+    let raw = raw.craft.as_ref().unwrap();
     assert!(content.kiln.is_some() && raw.fires_into.is_none());
 }
 
@@ -444,8 +446,15 @@ fn shipped_kiln_is_complete() {
         let def = blocks.def(block).unwrap();
         let code = def.code.as_str();
         // It comes apart by hand, without any item of its own.
-        assert!(def.kiln && def.no_item && def.drops.is_empty(), "{code}");
-        assert_eq!((def.hardness, def.tool), (0.5, None), "{code}");
+        assert!(
+            def.is_kiln() && def.no_item && def.mining.drops.is_empty(),
+            "{code}"
+        );
+        assert_eq!(
+            (def.mining.hardness, def.mining.tool),
+            (0.5, None),
+            "{code}"
+        );
         assert_eq!(def.support, Some(BlockSupport::Below), "{code}");
         // Players stand on it, but nothing else does, and light gets past it.
         assert!(def.solid && !def.shape.is_full(), "{code}");
@@ -465,7 +474,9 @@ fn shipped_kiln_is_complete() {
     }
     let fired: Vec<_> = blocks
         .iter()
-        .filter_map(|(_, raw)| Some((raw, blocks.def(raw.fires_into?)?)))
+        .filter_map(|(_, raw)| {
+            Some((raw, blocks.def(raw.craft.as_ref()?.fires_into?)?))
+        })
         .collect();
     assert_eq!(fired.len(), 2);
     for (raw, fired) in fired {
@@ -473,9 +484,20 @@ fn shipped_kiln_is_complete() {
         // Fire changes the material and leaves the shape alone.
         assert_eq!(raw.shape.faces(), fired.shape.faces());
         let item = items.id(&fired.code).expect("fired pottery is an item");
-        assert_eq!(fired.drops, [DropEntry::one(item)], "{}", fired.code);
+        assert_eq!(
+            fired.mining.drops,
+            [DropEntry::one(item)],
+            "{}",
+            fired.code
+        );
         assert_eq!(fired.support, Some(BlockSupport::Below));
-        assert!(fired.solid && fired.fires_into.is_none());
+        assert!(
+            fired.solid
+                && !fired
+                    .craft
+                    .as_ref()
+                    .is_some_and(|it| it.fires_into.is_some())
+        );
     }
 }
 
@@ -601,7 +623,7 @@ fn raw_pieces_outlive_their_kiln() {
     // Either this pot stays raw from now on, or the pack has no kiln at all.
     Fixtures::write_block(&dir, "pot", Fixtures::pot());
     check();
-    Fixtures::change(&dir, "blocks/pot", "fires_into", "fired");
+    Fixtures::change(&dir, "blocks/pot", "craft.fires_into", "fired");
     std::fs::remove_dir_all(dir.path().join("test/kilns")).unwrap();
     check();
 }

@@ -95,17 +95,20 @@ impl fmt::Debug for Camp {
 }
 
 impl Survey<'_> {
-    /// Tell whether the bare terrain leaves any chance for such a camp near a spawn.
-    pub(super) fn may_have_camp(&mut self, spawn: IVec2, goal: u32) -> bool {
-        if goal == 0 {
-            return true;
-        }
+    /// Give the most things that the bare terrain leaves to any camp near a spawn, up to
+    /// as many as somebody looks for.
+    pub(super) fn best_hope(&mut self, spawn: IVec2) -> u32 {
         let near = Self::around(spawn, Camp::REACH + Camp::RADIUS);
         Self::study(self.world, &mut self.promises, near, Promise::of);
         let places = Arc::clone(&self.places);
-        places
-            .iter()
-            .any(|offset| self.hope(spawn + offset) >= goal)
+        let mut best = 0;
+        for offset in places.iter() {
+            best = best.max(self.hope(spawn + offset));
+            if best >= self.camp_goal {
+                break;
+            }
+        }
+        best
     }
 
     /// Give the most things that the scouted terrain around a place could offer.
@@ -163,6 +166,7 @@ impl Survey<'_> {
 mod tests {
     use super::*;
     use crate::tests::Bundled;
+    use std::collections::HashSet;
     use voxelith_core::WorldBorder;
 
     /// Nobody looks for what a pack does not have, but four of five are enough.
@@ -204,6 +208,62 @@ mod tests {
         let edge = IVec2::X * 144;
         assert!(places.contains(&edge) && places.contains(&-edge));
         assert!(!places.contains(&(IVec2::X * 152)));
+    }
+
+    /// The first of all places with the most of everything wins, however the search
+    /// saves itself the trouble to look at the others.
+    #[test]
+    fn the_search_agrees_with_a_full_comparison() {
+        let config = Bundled::load().config;
+        let mut kinds = HashSet::new();
+        let mut strips = 0;
+        // The last world has temperate land only between the candidates of the grid.
+        for (seed, border) in (0..12).map(|seed| (seed, 80)).chain([(292, 143)])
+        {
+            let world = Generator::new(seed, border, config.clone());
+            let mut survey = Survey::new(&world);
+            let spawn = world.choose_spawn(&mut survey);
+            // Compare every candidate without any goal or bound.
+            let mut survey = Survey::new(&world);
+            let mut best = None;
+            let grid = (0..=border / Generator::SPAWN_STEP)
+                .flat_map(Generator::spawn_sites);
+            let mut cells: Vec<_> = (-border..border)
+                .flat_map(|z| (-border..border).map(move |x| IVec2::new(x, z)))
+                .collect();
+            cells.sort_by_key(|p| (p.length_squared(), p.to_array()));
+            for (strip, places) in [(0, grid.collect()), (1, cells)] {
+                if best.is_some() {
+                    break;
+                }
+                survey.judge(&places);
+                for p in places {
+                    let Some(site) = survey.sites[&p].filter(|it| it.temperate)
+                    else {
+                        continue;
+                    };
+                    let Some(found) = survey.provisions(site.ground) else {
+                        continue;
+                    };
+                    let camps = Camp::places();
+                    let camps =
+                        camps.iter().filter_map(|it| survey.camp(p + it));
+                    let camp = camps.map(Camp::met).max().unwrap_or(0);
+                    let rank = (found.met(), camp.min(survey.camp_goal));
+                    if best.is_none_or(|(most, _)| rank > most) {
+                        best = Some((rank, site.ground));
+                    }
+                }
+                strips += strip * u32::from(best.is_some());
+            }
+            // Worlds without such a place are the business of other tests.
+            if let Some((rank, ground)) = best {
+                assert_eq!(spawn.unwrap().ground, ground, "{seed}: {rank:?}");
+                kinds.insert(rank);
+            }
+        }
+        assert!(kinds.len() > 2, "too much alike: {kinds:?}");
+        assert!(strips > 0, "no world with a mere strip of temperate land");
     }
 
     /// A hope that the first look skipped is still found by the second one.

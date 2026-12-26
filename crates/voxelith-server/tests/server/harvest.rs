@@ -205,7 +205,7 @@ impl Harness {
                 let cutting = self.id(&format!("base:{kind}-cutting"));
                 let growth = blocks
                     .def(cutting)
-                    .and_then(|def| def.regrows)
+                    .and_then(|def| def.regrows())
                     .expect("a cutting");
                 let climate = growth.climate(blocks, mean, rain);
                 (climate, growth.outcome(climate))

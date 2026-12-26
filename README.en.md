@@ -293,19 +293,32 @@ Omit `item_texture` to let the client generate a 3D icon from the block model at
 
 Standalone items use `texture` for their icon. In `items/*.json`, add `model` and `textures` together using the same syntax as a block's `shape` and `textures`. An item's `model.boxes` must contain at least one box. Hands, drops, and fire pits share this model. When it is absent, they extrude the icon to a thickness of 2 pixels (1/16 block). Items and blocks default to a `palm` grip. Set `grip` to `handle` for a tool like the [stone axe](assets/content/base/items/stone-axe.json). Its shaft passes through the hand at 3/16 of the model cell height, with the working end pointing along +Y. With `places`, a right-click lays down another block while the item keeps its own look, as for the [stone](assets/content/base/items/stone.json).
 
+## Groups in block files
+
+Most fields stand at the top level of a block file. Those that only few blocks need form four groups. Each group is a nested object, and a block leaves out the ones that it does not need:
+
+| Group | Fields |
+| --- | --- |
+| `plant` | `cut_into`, `regrows`, `berry`, `picked_into`, `sways`, `tips` |
+| `container` | `slots`, `spoilage`, `carried` |
+| `state` | `facing`, `partner`, `toggles`, `connects`, `arms`, `furniture` |
+| `craft` | `work`, `fires_into`, `worked`, `soil` |
+
+The [door](assets/content/base/blocks/door.json), for example, has `"state": {"facing": true, "toggles": "door-open"}`. The loader rejects these fields at the top level. Below, `state.facing` means `facing` inside `state`. Error messages name fields the same way.
+
 ## Knapping patterns in content packs
 
-Each file in `knapping/*.json` defines a shape to strike out of a blank, like the [axe head](assets/content/base/knapping/stone-axe-head.json). `pattern` has 10 rows of 10 characters: `#` stays, `.` goes, and the first row faces north. The `#` cells must form one piece that shares edges, not just corners. `output` is the finished item, and a blank can have only one pattern for each item. `blank` names a block with `"work": "knapping"` and `"no_item": true`, such as the [stone blank](assets/content/base/blocks/stone-blank.json). Its shape is fixed and opaque, so it cannot have a `shape` or `render`. Every item with the tag `hammerstone` can strike.
+Each file in `knapping/*.json` defines a shape to strike out of a blank, like the [axe head](assets/content/base/knapping/stone-axe-head.json). `pattern` has 10 rows of 10 characters: `#` stays, `.` goes, and the first row faces north. The `#` cells must form one piece that shares edges, not just corners. `output` is the finished item, and a blank can have only one pattern for each item. `blank` names a block with `"craft": {"work": "knapping"}` and `"no_item": true`, such as the [stone blank](assets/content/base/blocks/stone-blank.json). Its shape is fixed and opaque, so it cannot have a `shape` or `render`. Every item with the tag `hammerstone` can strike.
 
 ## Clay patterns in content packs
 
-Each file in `clayforming/*.json` defines a shape to mold from clay, like the [raw flowerpot](assets/content/base/clayforming/flowerpot.json). `layers` lists 1 to 16 layers from the bottom up. The `rows` of a layer form a square picture in the middle of the block, with an even width of 2 to 16: `#` is clay, `.` is not, and the first row faces north. `repeat` stacks a layer several times. From the second layer on, every part that holds together by its edges must rest on the layer below with at least one cell. `output` is the finished item, and 25 cells take one piece of clay. `blank` names a block with `"work": "clay"` and `"no_item": true`, such as the [clay lump](assets/content/base/blocks/clay-lump.json). Its `boxes` must leave a part of the cell free and show the lump until a player chooses a shape. Every item with the tag `clay` can be used for molding.
+Each file in `clayforming/*.json` defines a shape to mold from clay, like the [raw flowerpot](assets/content/base/clayforming/flowerpot.json). `layers` lists 1 to 16 layers from the bottom up. The `rows` of a layer form a square picture in the middle of the block, with an even width of 2 to 16: `#` is clay, `.` is not, and the first row faces north. `repeat` stacks a layer several times. From the second layer on, every part that holds together by its edges must rest on the layer below with at least one cell. `output` is the finished item, and 25 cells take one piece of clay. `blank` names a block with `"craft": {"work": "clay"}` and `"no_item": true`, such as the [clay lump](assets/content/base/blocks/clay-lump.json). Its `boxes` must leave a part of the cell free and show the lump until a player chooses a shape. Every item with the tag `clay` can be used for molding.
 
 A finished block takes its form from the pattern with `"shape": {"pattern": "flowerpot"}`, as in the [block of the raw flowerpot](assets/content/base/blocks/flowerpot-raw.json). Players collide with its bounding box and aim at it. After a change to a pattern, half-finished pieces in old saves follow the new one.
 
 ## Kilns in content packs
 
-[`kilns/pit.json`](assets/content/base/kilns/pit.json) tells how to cover a kiln and how long it burns. All packs together can have only one such file. `stages` lists the steps in order: `item` is the material, `count` the number that one click takes, at most a full stack, and `block` shows the result. The last step may name a `tag` in place of `item` and then takes every item with that tag. The earlier steps cannot take tools or food, because a kiln that is taken apart returns them as new ones. `lit` is the block that burns and `hours` the game time it takes. These blocks must all be different and have `"no_item": true`, and no item may name one of them in `places`. A raw piece names its finished block with `fires_into`, as in the [raw storage vessel](assets/content/base/blocks/storage-vessel-raw.json).
+[`kilns/pit.json`](assets/content/base/kilns/pit.json) tells how to cover a kiln and how long it burns. All packs together can have only one such file. `stages` lists the steps in order: `item` is the material, `count` the number that one click takes, at most a full stack, and `block` shows the result. The last step may name a `tag` in place of `item` and then takes every item with that tag. The earlier steps cannot take tools or food, because a kiln that is taken apart returns them as new ones. `lit` is the block that burns and `hours` the game time it takes. These blocks must all be different and have `"no_item": true`, and no item may name one of them in `places`. A raw piece names its finished block with `craft.fires_into`, as in the [raw storage vessel](assets/content/base/blocks/storage-vessel-raw.json).
 
 ## Doors, fences, and beds in content packs
 
@@ -313,12 +326,12 @@ Every look of a door or a fence is a block of its own. The loader makes them fro
 
 | Field | Meaning |
 | --- | --- |
-| `"facing": true` | The block faces the way its player looks. The file shows it facing north |
-| `partner` | The other half as `block`, placed `at` the top (`up`) or ahead (`front`). Both come and go together |
-| `toggles` | The block that a right-click turns it into. That one names the way back |
-| `connects`, `arms` | Blocks of one group join each other and full sides. `arms` is the part that reaches north. Without it, a block only lets others join |
+| `state.facing` | With `true`, the block faces the way its player looks. The file shows it facing north |
+| `state.partner` | The other half as `block`, placed `at` the top (`up`) or ahead (`front`). Both come and go together |
+| `state.toggles` | The block that a right-click turns it into. That one names the way back |
+| `state.connects`, `state.arms` | Blocks of one group join each other and full sides. `arms` is the part that reaches north. Without it, a block only lets others join |
 | `"porous": true` | Air and rain get through, so it is no roof and closes no room |
-| `"bed": true` | Players sleep here and return after death |
+| `state.furniture` | With `"bed"`, players sleep here and return after death. The `partner` must be at the `front` and needs no `furniture` |
 | `insulation` | How well it keeps the warmth in, 0 to 1. F3 shows the mean of the room, but it has no effect yet |
 
 Only the look that faces north or joins nothing can have an item.
@@ -329,13 +342,13 @@ The first four fields belong to blocks, like [poor soil](assets/content/base/blo
 
 | Field | Meaning |
 | --- | --- |
-| `worked` | What a right-click with each kind of tool makes of the block, such as `{"hoe": "farmland-low", "hammer": "rammed-earth"}`. It costs the tool one use |
-| `"sign": true` | Players can write on it. It also needs `"facing": true` |
+| `craft.worked` | What a right-click with each kind of tool makes of the block, such as `{"hoe": "farmland-low", "hammer": "rammed-earth"}`. It costs the tool one use |
+| `state.furniture` | With `"sign"`, players can write on it. It also needs `"facing": true`. No block is both a bed and a sign |
 | `"climbable": true` | Players inside do not fall, climb up and down, and stand on the top. It also needs `"solid": false` |
 | `"support": "stack"` | It rests on a full top face or on its own kind. A right-click with the same block adds to the top of the column. Without support, everything above falls |
 | `weapon` | The damage, such as `{"stab": 2.0, "throw": 4.0}`. Both numbers are required and must be positive. The item also needs `tool`, because weapons wear down |
 
-`worked` uses the names of `tool.kind`. The block and its result must be two different solid, full blocks without a facing, a partner, `toggles`, `support`, a container, or the `soil` of a flowerpot, and neither can be a blank. The work is refused if whatever stands on top could not stay there, unless a new block could replace it anyway, like grass.
+`craft.worked` uses the names of `tool.kind`. The block and its result must be two different solid, full blocks without a facing, a partner, `toggles`, `support`, a container, or the `soil` of a flowerpot, and neither can be a blank. The work is refused if whatever stands on top could not stay there, unless a new block could replace it anyway, like grass.
 
 Text always appears in the same place: on the south side of the look that faces north, from X 1 to 15 and Y 6.5 to 14.5 in sixteenths of a block, right in front of Z = 9. The loader does not check this, so put the board of your own sign there.
 
@@ -343,15 +356,15 @@ Text always appears in the same place: on the south side of the look that faces 
 
 ## Berries in content packs
 
-The green bush describes its berry under `berry`, like the [wild strawberry](assets/content/base/blocks/berry-bush-strawberry.json): the `ripe` block, the `fruit` and its `count`, the `months` of a northern harvest, and the `habitat` with the range of the yearly mean and the least rain. World generation, seasons, and cuttings all read it. The ripe bush points back with `picked_into`. A cutting names what it `regrows` into, after how many `days`, and what it `withers_into` in the wrong climate, like the [acerola cutting](assets/content/base/blocks/acerola-cutting.json).
+The green bush describes its berry under `plant.berry`, like the [wild strawberry](assets/content/base/blocks/berry-bush-strawberry.json): the `ripe` block, the `fruit` and its `count`, the `months` of a northern harvest, and the `habitat` with the range of the yearly mean and the least rain. World generation, seasons, and cuttings all read it. The ripe bush points back with `plant.picked_into`. A cutting names under `plant.regrows` what it grows `into`, after how many `days`, and what it `withers_into` in the wrong climate, like the [acerola cutting](assets/content/base/blocks/acerola-cutting.json).
 
 `camp` in [`worldgen/blocklayers.json`](assets/content/base/worldgen/blocklayers.json) names the blocks that count as clay and as reeds. Near every spawn there is a place with at least four of these within 32 blocks: fresh water, clay, reeds, food, and trees.
 
 ## Containers and flowerpots in content packs
 
-`"container": {"slots": 12, "spoilage": 0.5}` turns a block into a container, like the [storage vessel](assets/content/base/blocks/storage-vessel.json). `slots` is a multiple of 3 up to 27, shown in three rows, or a multiple of 2 up to 18, shown in two. The block gives the screen its title. `spoilage` multiplies the speed at which food inside spoils. It is 1 by default, and 0 keeps food forever. With `"carried": true`, players can take the block on their back with everything in it, like the [basket](assets/content/base/blocks/basket.json). It then has at most 12 slots and needs an item.
+`"container": {"slots": 12, "spoilage": 0.5}` turns a block into a container, like the [storage vessel](assets/content/base/blocks/storage-vessel.json). `slots` is a multiple of 3 up to 27, shown in three rows, or a multiple of 2 up to 18, shown in two. The block gives the screen its title. `spoilage` multiplies the speed at which food inside spoils. It is 1 by default, and 0 keeps food forever. With `"carried": true` in the same group, players can take the block on their back with everything in it, like the [basket](assets/content/base/blocks/basket.json). It then has at most 12 slots and needs an item.
 
-`"soil": 6` makes a block a flowerpot with soil at that height in pixels, like the [flowerpot](assets/content/base/blocks/flowerpot.json). It takes every plant with the tag `potted`, such as the [fern](assets/content/base/blocks/fern.json). Such a plant must be a single block that grows on land, with a 3D model, an item, and no light of its own. In a pot, in the hand, and on the ground it shrinks to a small bunch.
+`"craft": {"soil": 6}` makes a block a flowerpot with soil at that height in pixels, like the [flowerpot](assets/content/base/blocks/flowerpot.json). It takes every plant with the tag `potted`, such as the [fern](assets/content/base/blocks/fern.json). Such a plant must be a single block that grows on land, with a 3D model, an item, and no light of its own. In a pot, in the hand, and on the ground it shrinks to a small bunch.
 
 Snow layers and lake ice need `"buries": true` to close over plants, like the [lake ice](assets/content/base/blocks/lake-ice.json). Such a block cannot be a container. World generation refuses snow and lake ice without it.
 
@@ -391,7 +404,7 @@ In the base pack, a guide must mention every item, and survival players must be 
 
 A plant declares its selection box with `"shape": {"plant": [...]}`, six integers in sixteenths of a block, and lists interchangeable models under `models`, as in [tall grass](assets/content/base/blocks/grass-tall.json). Models live in the pack's `models/` directory and consist of textured, two-sided cards. The [flora design](docs/superpowers/specs/2026-12-23-flora-design.md#21-文件) (in Chinese) describes their fields. A full block with `models` appears as a cluster of twigs, as in [leaves](assets/content/base/blocks/leaves.json).
 
-The `water` field tells whether a block can share its place with water. Blocks with `"holds"` work on land and in water, like [slabs](assets/content/base/blocks/slab-planks.json). Blocks with `"needs"` only exist in water, like [milfoil](assets/content/base/blocks/water-stems.json). Without the field, a block replaces the water. Full, glowing, and hanging blocks cannot have it. Water plants that stack into stems list the models of their top under `tips`, one for each entry in `models`. Plants that need water sway in the current. Stiff ones, like hard corals, add `"sways": false`.
+The `water` field tells whether a block can share its place with water. Blocks with `"holds"` work on land and in water, like [slabs](assets/content/base/blocks/slab-planks.json). Blocks with `"needs"` only exist in water, like [milfoil](assets/content/base/blocks/water-stems.json). Without the field, a block replaces the water. Full, glowing, and hanging blocks cannot have it. Water plants that stack into stems list the models of their top under `plant.tips`, one for each entry in `models`. Plants that need water sway in the current. Stiff ones, like hard corals, add `"plant": {"sways": false}`.
 
 The `aquatic` lists in [`worldgen/vegetation.json`](assets/content/base/worldgen/vegetation.json) place water plants by depth, temperature, and region. The first match wins. A `depth` of 0 means a shore level with the water. A solid water block, like the [pedestal](assets/content/base/blocks/reef-pedestal.json) of a reef, gets another plant on its top by the same rules. `lakebed` and `oceanbed` in [`worldgen/blocklayers.json`](assets/content/base/worldgen/blocklayers.json) set the materials of the beds. `oceanbed.rocks` raises patches of rock from the sea floor by up to `height` blocks. `oceanbed.reef` replaces them with coral reefs above a yearly mean of `min_temp`. Its `cover` is the share of the outer shelf that reefs take, and `crest` is how many blocks of water stay free above them. `scatter.shells` lists the shells on beaches and on the sea floor, with the ground they lie on. `deposits` turn patches of grassland into another ground, such as [clay soil](assets/content/base/blocks/clay-soil-grass.json): `top` replaces the turf, `block` the soil below it, and `thickness` counts the layers of both. `max_rise` limits the height above the sea, `min_temp` and `min_rain` the yearly climate. `patch` and `cover` set the size of the patches and their share. The first match wins.
 

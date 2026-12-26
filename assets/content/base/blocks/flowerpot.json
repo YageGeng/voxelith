@@ -2,7 +2,7 @@
   "code": "flowerpot",
   "hardness": 0.5,
   "support": "below",
-  "soil": 6,
+  "craft": {"soil": 6},
   "solid": true,
   "shape": {
     "pattern": "flowerpot",

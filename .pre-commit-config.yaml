@@ -21,6 +21,20 @@ repos:
         entry: cargo test --quiet -p voxelith-core --test content handbook::the_base_pack_has_no_gaps
         pass_filenames: false
         files: '^(assets/content/base/|assets/lang/|crates/voxelith-core/src/content/)'
+      - id: generated-assets
+        name: "Generated assets match tools/"
+        language: system
+        # The failure lists every stale file with the command that rebuilds it.
+        entry: uv run --locked python tools/generate.py --check
+        pass_filenames: false
+        # No file pattern matches a commit that only deletes assets. The check takes a second.
+        always_run: true
+      - id: generated-assets-self-check
+        name: "Asset check catches hand edits"
+        language: system
+        entry: uv run --locked python -m unittest discover -s tools
+        pass_filenames: false
+        files: '^(tools/|pyproject\.toml$|uv\.lock$)'
       - id: ty
         name: "Python (ty)"
         language: system

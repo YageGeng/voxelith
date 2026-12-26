@@ -29,7 +29,7 @@ impl Terrain {
             if !palette.iter().any(|&block| {
                 registry
                     .def(block)
-                    .and_then(|def| def.tint)
+                    .and_then(|def| def.art.tint)
                     .is_some_and(|tint| tint.colormap == id)
             }) {
                 continue;
@@ -121,6 +121,7 @@ fn main() {
             assert!(plants >= 800, "the fixed meadow has become sparse");
             // A missing grass grid silently benchmarks the white fallback.
             let grass = def(registry.id("base:grass-medium").expect("grass"))
+                .art
                 .tint
                 .expect("tinted grass");
             let mut maps = tints.colors.iter().map(|(map, _)| *map);

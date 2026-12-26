@@ -258,14 +258,14 @@ impl Handbook {
     pub fn page(&self, block: BlockId, content: &Content) -> Option<Page> {
         let blocks = &content.blocks;
         let seen = blocks.def(block)?;
-        let other = seen.partner.and_then(|half| blocks.def(half.block));
+        let other = seen.partner().and_then(|half| blocks.def(half.block));
         let halves = || [Some(seen), other].into_iter().flatten();
         let own = |def: &BlockDef| content.items.id(def.family());
         let guide = |def: &BlockDef| {
             let about = |guide: &Guide| guide.about.contains(def.family());
             self.guides.iter().position(about)
         };
-        let drop = |def: &BlockDef| Some(def.drops.first()?.item);
+        let drop = |def: &BlockDef| Some(def.mining.drops.first()?.item);
         halves()
             .find_map(own)
             .map(Page::Item)

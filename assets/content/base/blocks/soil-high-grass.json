@@ -6,7 +6,7 @@
   "tier": 0,
   "drops": [{"item": "soil-high", "count": [1, 1], "chance": 1.0}],
   "solid": true,
-  "worked": {"hoe": "farmland-high", "hammer": "rammed-earth"},
+  "craft": {"worked": {"hoe": "farmland-high", "hammer": "rammed-earth"}},
   "random_rotation": true,
   "overlay": {"faces": ["sides"], "texture": "block/grass_side_overlay", "tint": true},
   "textures": {

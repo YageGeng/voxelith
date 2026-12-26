@@ -79,7 +79,7 @@ impl Harness {
                     let pos = BlockPos(feet + IVec3::new(x, y, z));
                     let block = self.cell(pos).occupant();
                     let half = self.content.blocks.def(block);
-                    let half = half.expect("known block").partner;
+                    let half = half.expect("known block").partner();
                     if let Some(half) = half {
                         let at = BlockPos(pos.0 + half.side.normal());
                         let other = self.cell(at).occupant();

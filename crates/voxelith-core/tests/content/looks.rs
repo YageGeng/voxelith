@@ -28,7 +28,9 @@ impl Fixtures {
                 "door",
                 json!({
                     "shape": closed, "support": "below", "models": ["leaf"],
-                    "partner": half("door-upper"), "toggles": "door-open"
+                    "state": {
+                        "partner": half("door-upper"), "toggles": "door-open"
+                    }
                 }),
             ),
             ("door-upper", json!({"shape": closed, "no_item": true})),
@@ -36,7 +38,8 @@ impl Fixtures {
                 "door-open",
                 json!({
                     "shape": open, "support": "below", "no_item": true,
-                    "porous": true, "partner": half("door-open-upper"),
+                    "porous": true,
+                    "state": {"partner": half("door-open-upper")},
                     "drops": [{"item": "door", "count": [1, 1], "chance": 1}]
                 }),
             ),
@@ -48,7 +51,10 @@ impl Fixtures {
                 "bed",
                 json!({
                     "shape": {"boxes": [[0, 0, 0, 16, 8, 16]]},
-                    "partner": {"block": "bed-head", "at": "front"}
+                    "state": {
+                        "partner": {"block": "bed-head", "at": "front"},
+                        "furniture": "bed"
+                    }
                 }),
             ),
             (
@@ -61,24 +67,23 @@ impl Fixtures {
                 "gate",
                 json!({
                     "shape": {"boxes": [[0, 0, 7, 16, 16, 9]]},
-                    "connects": "fence", "porous": true
+                    "state": {"connects": "fence"}, "porous": true
                 }),
             ),
         ] {
             Self::write_block(&dir, code, block);
             let file = format!("blocks/{code}");
             Self::change(&dir, &file, "solid", true);
-            Self::change(&dir, &file, "facing", true);
+            Self::change(&dir, &file, "state.facing", true);
             Self::change(&dir, &file, "textures", sides.clone());
         }
         let fence = json!({
             "solid": true, "textures": sides, "porous": true,
-            "connects": "fence",
             "shape": {"boxes": [[6, 0, 6, 10, 16, 10]]},
-            "arms": {"boxes": [
+            "state": {"connects": "fence", "arms": {"boxes": [
                 {"box": [7, 6, 0, 9, 9, 6], "texture": "rail"},
                 {"box": [7, 12, 0, 9, 15, 6], "no_collision": true}
-            ]}
+            ]}}
         });
         Self::write_block(&dir, "fence", fence);
         dir
@@ -92,9 +97,10 @@ fn one_file_shows_four_directions() {
     let content = Content::load(dir.path()).unwrap();
     let blocks = &content.blocks;
     let door = blocks.id("test:door").unwrap();
-    let looks = &blocks.def(door).unwrap().looks;
+    let looks = &blocks.def(door).unwrap().state.as_ref().unwrap().looks;
     assert_eq!(looks.len(), 4);
-    let corner = Fixtures::block(blocks, "test:door").models[0].0[0].corners[0];
+    let corner =
+        Fixtures::block(blocks, "test:door").art.models[0].0[0].corners[0];
     // The panel is on the side of the player, who faces the other way.
     for (facing, suffix, bounds, names, foot) in [
         (
@@ -130,11 +136,14 @@ fn one_file_shows_four_directions() {
         let id = blocks.id(&code).unwrap();
         assert_eq!(blocks.faced(door, facing), Some(id));
         let def = blocks.def(id).unwrap();
-        assert_eq!((&def.looks, def.facing), (looks, Some(facing)));
+        assert_eq!(
+            (&def.state.as_ref().unwrap().looks, def.facing()),
+            (looks, Some(facing))
+        );
         assert_eq!(def.shape.boxes(), [ShapeBox::try_from(bounds).unwrap()]);
-        assert_eq!(def.part_facings[..], [facing]);
+        assert_eq!(def.art.part_facings[..], [facing]);
         let stem = |at: usize| {
-            let path = def.textures[at].path();
+            let path = def.art.textures[at].path();
             path.file_stem().unwrap().to_str().unwrap()
         };
         assert_eq!([0, 1].map(stem), ["up", "down"]);
@@ -143,13 +152,13 @@ fn one_file_shows_four_directions() {
         // The panel closes the side behind the player and nothing else.
         let behind = Face::from(facing).opposite();
         assert_eq!(def.shape.covered_faces(), 1 << behind as u8, "{code}");
-        let turned = def.models[0].0[0].corners[0];
+        let turned = def.art.models[0].0[0].corners[0];
         assert!((turned.x - foot[0]).abs() < 1e-6, "{code} {turned}");
         assert!((turned.z - foot[1]).abs() < 1e-6, "{code} {turned}");
         assert!((turned.y - corner.y).abs() < 1e-6);
         // Every look pays with the one item, and has the name of its block.
         let item = content.items.id("test:door").unwrap();
-        assert_eq!(def.drops, [DropEntry::one(item)]);
+        assert_eq!(def.mining.drops, [DropEntry::one(item)]);
         assert_eq!(def.no_item, facing != Facing::North);
         assert_eq!(content.items.id(&code).is_some(), !def.no_item);
         assert_eq!(def.family(), "test:door");
@@ -182,14 +191,15 @@ fn players_face_the_nearest_direction() {
 fn fences_have_sixteen_forms() {
     let blocks = Fixtures::load(Fixtures::camp().path()).unwrap();
     let fence = Fixtures::block(&blocks, "test:fence");
-    assert_eq!(fence.looks.len(), 16);
+    let looks = &fence.state.as_ref().unwrap().looks;
+    assert_eq!(looks.len(), 16);
     let rails = [
         [7, 6, 0, 9, 9, 6],
         [10, 6, 7, 16, 9, 9],
         [7, 6, 10, 9, 9, 16],
         [0, 6, 7, 6, 9, 9],
     ];
-    for (mask, &id) in fence.looks.iter().enumerate() {
+    for (mask, &id) in looks.iter().enumerate() {
         let def = blocks.def(id).unwrap();
         let sides: Vec<_> = Facing::ALL
             .into_iter()
@@ -209,10 +219,10 @@ fn fences_have_sixteen_forms() {
             let rail = ShapeBox::try_from(rails[side as usize]).unwrap();
             let part = 1 + 2 * at;
             assert_eq!(def.shape.boxes()[part], rail, "{}", def.code);
-            assert_eq!(def.part_facings[part], side);
-            let texture = def.part_textures[part].as_ref().unwrap();
+            assert_eq!(def.art.part_facings[part], side);
+            let texture = def.art.part_textures[part].as_ref().unwrap();
             assert!(texture.path().ends_with("rail.png"));
-            assert_eq!(def.part_textures[part + 1], None);
+            assert_eq!(def.art.part_textures[part + 1], None);
         }
     }
 }
@@ -294,15 +304,15 @@ fn halves_and_toggles_keep_the_direction() {
                     [(main, other, side), (other, main, side.opposite())]
                 {
                     let partner = Some(Partner { block, side });
-                    assert_eq!(def(half).partner, partner);
+                    assert_eq!(def(half).partner(), partner);
                 }
             }
             for (closed, open) in
                 [("door", "door-open"), ("door-upper", "door-open-upper")]
             {
                 let [closed, open] = [closed, open].map(look);
-                assert_eq!(def(closed).toggles, Some(open));
-                assert_eq!(def(open).toggles, Some(closed));
+                assert_eq!(def(closed).toggles(), Some(open));
+                assert_eq!(def(open).toggles(), Some(closed));
             }
             // Only the right lower half carries an upper one.
             let [lower, upper] = ["door", "door-upper"].map(look);
@@ -322,7 +332,7 @@ fn halves_and_toggles_keep_the_direction() {
         .unwrap();
     let door = partial.id("test:door").unwrap();
     let def = partial.def(door).unwrap();
-    assert_eq!((def.partner, def.toggles), (None, None));
+    assert_eq!((def.partner(), def.toggles()), (None, None));
     assert_eq!(partial.faced(door, Facing::North), None);
 }
 
@@ -332,23 +342,44 @@ fn impossible_looks_rejected() {
     let boxes = |count| json!({"boxes": vec![[0, 0, 0, 1, 1, 1]; count]});
     let half = |block: &str, at: &str| json!({"block": block, "at": at});
     for (block, field, value, blamed) in [
-        ("plant", "facing", json!(true), "facing"),
-        ("door", "random_rotation", json!(true), "facing"),
-        ("door", "arms", boxes(1), "facing"),
-        ("rock", "partner", half("bed-head", "front"), "partner.at"),
-        ("fence", "connects", Value::Null, "arms"),
-        ("fence", "arms", json!("cube"), "arms"),
-        ("fence", "arms", boxes(4), "arms"),
+        ("plant", "state.facing", json!(true), "state.facing"),
+        ("door", "random_rotation", json!(true), "state.facing"),
+        ("door", "state.arms", boxes(1), "state.facing"),
+        (
+            "rock",
+            "state.partner",
+            half("bed-head", "front"),
+            "state.partner.at",
+        ),
+        ("fence", "state.connects", Value::Null, "state.arms"),
+        ("fence", "state.arms", json!("cube"), "state.arms"),
+        ("fence", "state.arms", boxes(4), "state.arms"),
         ("rock", "insulation", json!(1.5), "insulation"),
         ("rock", "insulation", json!(-0.1), "insulation"),
-        ("bed", "partner", half("door-upper", "front"), "partner"),
-        ("bed", "partner", half("gate", "front"), "partner"),
-        ("door", "bed", json!(true), "bed"),
-        ("rock", "bed", json!(true), "bed"),
-        ("rock", "sign", json!(true), "sign"),
-        ("door", "toggles", json!("door"), "toggles"),
-        ("door", "toggles", json!("gate"), "toggles"),
-        ("door", "toggles", json!("missing"), "toggles"),
+        (
+            "bed",
+            "state.partner",
+            half("door-upper", "front"),
+            "state.partner",
+        ),
+        (
+            "bed",
+            "state.partner",
+            half("gate", "front"),
+            "state.partner",
+        ),
+        ("door", "state.furniture", json!("bed"), "state.furniture"),
+        ("rock", "state.furniture", json!("bed"), "state.furniture"),
+        ("rock", "state.furniture", json!("sign"), "state.furniture"),
+        ("door", "state.toggles", json!("door"), "state.toggles"),
+        ("door", "state.toggles", json!("gate"), "state.toggles"),
+        ("door", "state.toggles", json!("missing"), "state.toggles"),
+        (
+            "bed-head",
+            "state.furniture",
+            json!("sign"),
+            "state.partner",
+        ),
     ] {
         let dir = Fixtures::camp();
         let file = format!("blocks/{block}");
@@ -358,6 +389,11 @@ fn impossible_looks_rejected() {
             .to_string();
         let place = format!(".json at {blamed}: ");
         assert!(message.contains(&place), "{field} {value}: {message}");
+        // Only the reason tells that the other file has to change.
+        if block == "bed-head" {
+            let reason = "the other half of a bed cannot have state.furniture";
+            assert!(message.contains(reason), "{message}");
+        }
     }
 }
 

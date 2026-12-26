@@ -162,7 +162,9 @@ impl Ways {
             }
             let fired = def
                 .block
-                .and_then(|block| content.blocks.def(block)?.fires_into)
+                .and_then(|block| {
+                    content.blocks.def(block)?.craft.as_ref()?.fires_into
+                })
                 .and_then(|block| content.item_of(block));
             if let (Some(kiln), Some(fired)) = (&content.kiln, fired) {
                 let covers = kiln.stages.iter().map(|stage| {
@@ -208,7 +210,7 @@ impl Ways {
     /// Follow fruit from the cutting to the bush, and food to its end.
     fn grow(&mut self, content: &Content) {
         for (id, def) in content.blocks.iter() {
-            if let Some(berry) = def.berry.as_ref().filter(|b| b.green == id) {
+            if let Some(berry) = def.berry().filter(|b| b.green == id) {
                 let step = Step::Pick {
                     months: berry.months.clone(),
                 };
@@ -222,7 +224,7 @@ impl Ways {
             }
             // A stub grows as well, but there is no item to plant.
             if let (Some(growth), Some(cutting)) =
-                (def.regrows, content.item_of(id))
+                (def.regrows(), content.item_of(id))
             {
                 self.all.push(
                     Way::builder()
@@ -260,7 +262,7 @@ impl Ways {
     fn change(&mut self, content: &Content) {
         let mut made: BTreeMap<_, Vec<BlockId>> = BTreeMap::new();
         let defs = content.blocks.iter();
-        for &(tool, into) in defs.flat_map(|(_, def)| &def.worked) {
+        for &(tool, into) in defs.flat_map(|(_, def)| def.worked()) {
             let blocks = made.entry(tool).or_default();
             if !blocks.contains(&into) {
                 blocks.push(into);
@@ -286,10 +288,10 @@ impl Ways {
         let start = self.all.len();
         for (id, def) in content.blocks.iter() {
             // An unfinished piece only returns its material.
-            if def.work.is_some() || def.kiln {
+            if def.work().is_some() || def.is_kiln() {
                 continue;
             }
-            for entry in &def.drops {
+            for entry in &def.mining.drops {
                 let Some(item) = content.items.def(entry.item) else {
                     continue;
                 };
@@ -297,11 +299,13 @@ impl Ways {
                 if own || content.items.is_creative(item) {
                     continue;
                 }
-                let needed = entry.tool.or(def.tool.filter(|_| def.tier > 0));
+                let needed = entry
+                    .tool
+                    .or(def.mining.tool.filter(|_| def.mining.tier > 0));
                 let step = Step::Mine {
                     chance: entry.chance,
                     // A knife cuts bushes faster, but then they give no sticks.
-                    faster: def.tool.filter(|tool| {
+                    faster: def.mining.tool.filter(|tool| {
                         needed.is_none() && entry.unless != Some(*tool)
                     }),
                     unless: entry.unless,

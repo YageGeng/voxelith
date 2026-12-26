@@ -1,11 +1,13 @@
 //! Bushes that bear fruit once a year, and the climate that they need.
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockDef, BlockRegistry, ContentError, ItemId, ItemRegistry, pack::PackFile,
+    BlockDef, BlockRegistry, ContentError, ItemId, ItemRegistry, def::Remap,
+    pack::PackFile,
 };
 use crate::BlockId;
 
@@ -59,17 +61,36 @@ pub struct Berry {
     pub habitat: Habitat,
 }
 
+impl Berry {
+    /// Translate both forms and the fruit. A bush without all three never ripens.
+    pub(super) fn remapped(mut self, ids: &Remap<'_>) -> Option<Self> {
+        let Self {
+            green,
+            ripe,
+            fruit,
+            count: _,
+            months: _,
+            habitat: _,
+        } = &mut self;
+        *green = (ids.block)(*green)?;
+        *ripe = (ids.block)(*ripe)?;
+        *fruit = (ids.item)(*fruit)?;
+        Some(self)
+    }
+}
+
 impl BlockRegistry {
     /// Tell how much every plant feeds, once its fruit, its drops and its stub are linked.
-    pub(super) fn link_food(&mut self, items: &ItemRegistry) {
-        let satiety = |item, count: &RangeInclusive<u16>| {
-            let food = items.def(item).and_then(|def| def.food);
+    ///
+    /// `raw` has the satiety of each item by ID.
+    pub(super) fn link_food(&mut self, raw: Arc<[f32]>) {
+        let satiety = |item: ItemId, count: &RangeInclusive<u16>| {
             let mean =
                 f32::midpoint((*count.start()).into(), (*count.end()).into());
-            food.map_or(0., |food| food.satiety * mean)
+            raw.get(usize::from(item.0)).map_or(0., |food| food * mean)
         };
         let drops = |def: &BlockDef| -> f32 {
-            let drops = def.drops.iter();
+            let drops = def.mining.drops.iter();
             drops
                 .map(|drop| satiety(drop.item, &drop.count) * drop.chance)
                 .sum()
@@ -77,16 +98,21 @@ impl BlockRegistry {
         let foods: Vec<_> = self
             .iter()
             .map(|(_, def)| {
-                let stub = def.cut_into.and_then(|stub| self.def(stub));
-                let berry = def.berry.as_ref();
+                let stub = def.plant.as_ref().and_then(|it| it.cut_into);
+                let stub = stub.and_then(|stub| self.def(stub));
+                let fruit = def.berry();
                 drops(def)
                     + stub.map_or(0., drops)
-                    + berry.map_or(0., |it| satiety(it.fruit, &it.count))
+                    + fruit.map_or(0., |it| satiety(it.fruit, &it.count))
             })
             .collect();
         for (def, food) in self.defs.iter_mut().zip(foods) {
-            def.food = food;
+            // Whatever feeds counts as a plant, but nothing else becomes one.
+            if food > 0. || def.plant.is_some() {
+                def.plant_mut().food = food;
+            }
         }
+        self.satiety = raw;
     }
 }
 
@@ -113,13 +139,15 @@ impl BerryFile {
         let [first, last] = self.months;
         if !(1 <= first && first <= last && last <= 12) {
             return Err(file.invalid(
-                "berry.months",
+                "plant.berry.months",
                 "expected two months in 1..=12, the earlier one first",
             ));
         }
         let [min, max] = self.count;
         if min == 0 || min > max {
-            return Err(file.invalid("berry.count", "expected 1 <= min <= max"));
+            return Err(
+                file.invalid("plant.berry.count", "expected 1 <= min <= max")
+            );
         }
         let Habitat {
             temperature: [coldest, warmest],
@@ -128,14 +156,14 @@ impl BerryFile {
         // The comparisons also reject values that are not numbers.
         if !(coldest <= warmest && (0.0..=1.0).contains(&min_rain)) {
             return Err(file.invalid(
-                "berry.habitat",
+                "plant.berry.habitat",
                 "expected the lower temperature first and rain in 0..=1",
             ));
         }
         Ok(Berry::builder()
             .green(green)
-            .ripe(file.block("berry.ripe", &self.ripe, blocks)?)
-            .fruit(file.item("berry.fruit", &self.fruit, items)?)
+            .ripe(file.block("plant.berry.ripe", &self.ripe, blocks)?)
+            .fruit(file.item("plant.berry.fruit", &self.fruit, items)?)
             .count(min..=max)
             .months(first..=last)
             .habitat(self.habitat)

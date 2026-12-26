@@ -30,7 +30,7 @@ fn card_corners_follow_roll_pitch_yaw() {
         Fixtures::write(&dir, "models/leaf", &model);
         let blocks = Fixtures::load(dir.path()).unwrap();
         let plant = Fixtures::block(&blocks, "test:plant");
-        let [model] = &plant.models[..] else {
+        let [model] = &plant.art.models[..] else {
             panic!("one model expected");
         };
         let [card] = &model.0[..] else {
@@ -161,7 +161,7 @@ fn plant_needs_models_unless_upper() {
     // The lower half reports the pair.
     let dir = Fixtures::plants();
     Fixtures::change(&dir, "blocks/plant-upper", "models", json!(["leaf"]));
-    Fixtures::rejected(&dir, "blocks/plant-lower", "partner", &[]);
+    Fixtures::rejected(&dir, "blocks/plant-lower", "state.partner", &[]);
 }
 
 /// Every shipped model and flora texture must appear in the game.
@@ -181,8 +181,11 @@ fn bundled_models_and_flora_textures_are_all_used() {
     // Turned blocks share the models of their file.
     let models: Vec<_> = blocks
         .iter()
-        .filter(|(_, def)| def.look_of.is_none())
-        .flat_map(|(_, def)| def.models.iter().chain(def.tips.iter()))
+        .filter(|(_, def)| def.family() == def.code)
+        .flat_map(|(_, def)| {
+            let tips = def.plant.iter().flat_map(|plant| plant.tips.iter());
+            def.art.models.iter().chain(tips)
+        })
         .collect();
     let mut textures: BTreeSet<_> = models
         .iter()
@@ -200,7 +203,7 @@ fn bundled_models_and_flora_textures_are_all_used() {
         blocks
             .iter()
             .filter(|(_, def)| def.code.starts_with("base:leaves-"))
-            .map(|(_, def)| def.textures[0].path().to_owned()),
+            .map(|(_, def)| def.art.textures[0].path().to_owned()),
     );
     let shipped: BTreeSet<_> = ["textures/leaves", "textures/plant"]
         .into_iter()

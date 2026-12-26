@@ -1,7 +1,7 @@
 //! Let players write on signs.
 use bevy::prelude::*;
 use bevy_replicon::prelude::*;
-use voxelith_core::SignText;
+use voxelith_core::{BlockDef, Furniture, SignText};
 use voxelith_protocol::WriteSign;
 
 use crate::{Edits, session::Session};
@@ -34,7 +34,8 @@ impl Edits<'_, '_> {
         WriteSign { pos, text }: &WriteSign,
     ) -> Result<(), &'static str> {
         let block = self.target(player, *pos)?;
-        if !self.content().blocks.def(block).is_some_and(|def| def.sign) {
+        let def = self.content().blocks.def(block);
+        if def.and_then(BlockDef::furniture) != Some(Furniture::Sign) {
             return Err("not a sign");
         }
         let old = self.terrain.chunks.sign(*pos);

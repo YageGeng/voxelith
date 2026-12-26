@@ -12,7 +12,7 @@ use super::Fixtures;
 impl Fixtures {
     /// Name the lower half that carries this block.
     fn below(def: &BlockDef) -> Option<BlockId> {
-        let half = def.partner.filter(|half| half.side == Face::Down)?;
+        let half = def.partner().filter(|half| half.side == Face::Down)?;
         Some(half.block)
     }
 
@@ -111,19 +111,20 @@ impl Fixtures {
         let plant = reg.def(id(code)).expect("registered plant");
         // Only a tool cuts something useful out of a plant that no pot can hold, and
         // only a stub can have a root to dig for.
-        let cut = plant.regrows.is_some()
-            || plant.drops.iter().all(|drop| drop.tool.is_some());
-        assert_eq!(plant.no_item && cut, !plant.potted, "{code}");
+        let cut = plant.regrows().is_some()
+            || plant.mining.drops.iter().all(|drop| drop.tool.is_some());
+        assert_eq!(plant.no_item && cut, !plant.is_potted(), "{code}");
         let tint = tinted.map(|other| BlockTint {
             colormap: reg
                 .def(id(other))
                 .expect("registered reference")
+                .art
                 .tint
                 .expect("reference tint")
                 .colormap,
             faces: [true; 6],
         });
-        assert_eq!(plant.tint, tint, "{code}");
+        assert_eq!(plant.art.tint, tint, "{code}");
         let support = match code {
             "base:cactus" => BlockSupport::BelowAny(Box::new([
                 id("base:sand"),
@@ -164,7 +165,13 @@ impl Fixtures {
                     );
                 }
                 // A stem also grows on itself.
-                beds.extend((!plant.tips.is_empty()).then(|| id(code)));
+                beds.extend(
+                    (plant
+                        .plant
+                        .as_ref()
+                        .is_some_and(|it| !it.tips.is_empty()))
+                    .then(|| id(code)),
+                );
                 BlockSupport::BelowAny(beds.into())
             },
             "base:willow-strand" => BlockSupport::Above,
@@ -184,29 +191,40 @@ impl Fixtures {
             | "base:reed-cut" | "base:cattail-cut" => (WaterUse::Holds, 0),
             _ => (WaterUse::Displaces, 0),
         };
-        assert_eq!((plant.water, plant.tips.len()), (water, tips), "{code}");
+        assert_eq!(
+            (
+                plant.water,
+                plant.plant.as_ref().map_or(0, |it| it.tips.len())
+            ),
+            (water, tips),
+            "{code}"
+        );
 
         // The cactus must collide even though a pack can disable individual boxes.
         if code == "base:cactus" {
             assert!(plant.solid && !plant.replaceable);
-            assert_eq!(plant.hardness, 0.4);
+            assert_eq!(plant.mining.hardness, 0.4);
             let shape = ShapeBox::try_from([1, 0, 1, 15, 16, 15])
                 .expect("cactus bounds");
             assert_eq!(plant.shape.boxes(), [shape]);
             assert!(plant.shape.collision_boxes().copied().eq([shape]));
-            assert!(!plant.models.is_empty());
+            assert!(!plant.art.models.is_empty());
             return;
         }
         assert!(!plant.solid && plant.replaceable, "{code}");
         // Digging out a root takes a moment.
         let hardness = if code == "base:cattail-cut" { 0.8 } else { 0. };
-        assert_eq!(plant.hardness, hardness, "{code}");
+        assert_eq!(plant.mining.hardness, hardness, "{code}");
         assert_eq!(plant.light_opacity, 0, "{code}");
-        assert_eq!(plant.render, RenderLayer::Foliage, "{code}");
+        assert_eq!(plant.art.render, RenderLayer::Foliage, "{code}");
         assert!(plant.shape.is_plant(), "{code}");
         // The lower half shows a tall plant as a whole.
-        assert_eq!(plant.models.is_empty(), code.ends_with("-upper"), "{code}");
-        let faces = plant.textures.iter().map(TextureRef::path);
+        assert_eq!(
+            plant.art.models.is_empty(),
+            code.ends_with("-upper"),
+            "{code}"
+        );
+        let faces = plant.art.textures.iter().map(TextureRef::path);
         assert!(faces.eq([Path::new(""); 6]), "{code}");
         let height = match code {
             "base:lily-pad" => 1,
@@ -233,7 +251,7 @@ impl Fixtures {
             .map(|block| (block, Face::Up))
             .or(lower.map(|block| (block, Face::Down)))
             .map(|(block, side)| Partner { block, side });
-        assert_eq!(plant.partner, partner, "{code}");
+        assert_eq!(plant.partner(), partner, "{code}");
     }
 }
 
@@ -247,7 +265,12 @@ fn loads_base_pack() {
     assert!(codes[1..].iter().all(|code| code.starts_with("base:")));
     let air = reg.def(BlockId::AIR).unwrap();
     assert!(!air.solid);
-    assert!(air.textures.iter().all(|p| p.path().as_os_str().is_empty()));
+    assert!(
+        air.art
+            .textures
+            .iter()
+            .all(|p| p.path().as_os_str().is_empty())
+    );
     let grass = Fixtures::block(&reg, "base:soil-medium-grass");
     assert!(grass.solid);
     for (face, file) in [
@@ -255,12 +278,12 @@ fn loads_base_pack() {
         (Face::North, "grass_side_medium.png"),
         (Face::Down, "soil_medium.png"),
     ] {
-        let path = grass.textures[face as usize].path();
+        let path = grass.art.textures[face as usize].path();
         assert!(path.is_absolute() && path.is_file(), "{path:?}");
         assert!(path.ends_with(file), "{path:?}");
     }
     // Grass tint covers only the up face; side faces keep their own texture.
-    let tint = grass.tint.expect("grass tint");
+    let tint = grass.art.tint.expect("grass tint");
     assert_eq!(tint.faces, Face::ALL.map(|face| face == Face::Up));
     // Snow layers are replaceable, span the full footprint and grow evenly.
     for n in 1..=8_u8 {
@@ -298,7 +321,7 @@ fn only_rooted_blocks_need_support() {
         let biome =
             Fixtures::BIOME_PLANTS.iter().any(|(name, _)| *name == code);
         // So do the cuttings of berries and the scaffold.
-        let cutting = block.regrows.is_some_and(|g| g.withers_into.is_some());
+        let cutting = block.regrows().is_some_and(|g| g.withers_into.is_some());
         let apart = biome || cutting || block.stacks();
         if block.water == WaterUse::Needs || apart {
             continue;
@@ -337,10 +360,10 @@ fn base_pack_biome_blocks() {
     let content = Fixtures::bundled();
     let reg = &content.blocks;
     let block = |code: &str| Fixtures::block(reg, code);
-    let grass = block("base:grass-short").tint.unwrap();
+    let grass = block("base:grass-short").art.tint.unwrap();
     let mut maps = HashSet::from([
         grass.colormap,
-        block("base:water-fresh").tint.unwrap().colormap,
+        block("base:water-fresh").art.tint.unwrap().colormap,
     ]);
     // All woods share the oak mining properties, but each canopy has its own map.
     for wood in [
@@ -361,26 +384,30 @@ fn base_pack_biome_blocks() {
         ] {
             assert!(def.solid && def.shape.is_full(), "{}", def.code);
             assert_eq!(
-                (def.tool, def.hardness, def.tier),
+                (def.mining.tool, def.mining.hardness, def.mining.tier),
                 (Some(tool), hardness, 0),
                 "{}",
                 def.code
             );
         }
         // Leaves show cards instead of faces, and some light passes through them.
-        assert_eq!(leaves.render, RenderLayer::Foliage);
+        assert_eq!(leaves.art.render, RenderLayer::Foliage);
         assert_eq!(leaves.light_opacity, 1);
-        assert_eq!(leaves.models.len(), 4);
+        assert_eq!(leaves.art.models.len(), 4);
         let branch = block(&format!("base:branch-{wood}"));
         assert!(branch.no_item && branch.solid && branch.shape.is_full());
         assert_eq!(
-            (branch.tool, branch.hardness, &branch.drops),
-            (log.tool, log.hardness, &log.drops)
+            (
+                branch.mining.tool,
+                branch.mining.hardness,
+                &branch.mining.drops
+            ),
+            (log.mining.tool, log.mining.hardness, &log.mining.drops)
         );
-        let bark = log.textures[Face::North as usize].path();
-        assert!(branch.textures.iter().all(|face| face.path() == bark));
-        assert_eq!(leaves.drops, block("base:leaves-oak").drops);
-        let tint = leaves.tint.unwrap();
+        let bark = log.art.textures[Face::North as usize].path();
+        assert!(branch.art.textures.iter().all(|face| face.path() == bark));
+        assert_eq!(leaves.mining.drops, block("base:leaves-oak").mining.drops);
+        let tint = leaves.art.tint.unwrap();
         assert_eq!(tint.faces, [true; 6]);
         assert!(maps.insert(tint.colormap), "shared leaf map for {wood}");
     }
@@ -393,9 +420,9 @@ fn base_pack_biome_blocks() {
     ] {
         let ground = block(code);
         assert!(ground.solid && ground.shape.is_full(), "{code}");
-        assert_eq!(ground.tool, Some(ToolKind::Shovel), "{code}");
+        assert_eq!(ground.mining.tool, Some(ToolKind::Shovel), "{code}");
         assert_eq!(
-            ground.drops,
+            ground.mining.drops,
             [DropEntry::one(content.items.id(code).unwrap())],
             "{code}"
         );
@@ -447,7 +474,7 @@ fn coloured_blocks_are_complete() {
                 "{code}"
             );
             assert_eq!(
-                (block.hardness, block.tool, block.tier),
+                (block.mining.hardness, block.mining.tool, block.mining.tier),
                 (hardness, tool, 0),
                 "{code}"
             );
@@ -457,21 +484,25 @@ fn coloured_blocks_are_complete() {
                 "{code}"
             );
 
-            let path = block.textures[0].path();
+            let path = block.art.textures[0].path();
             assert!(
                 path.ends_with(format!("block/{series}{suffix}.png")),
                 "{code}"
             );
             assert!(
-                block.textures.iter().all(|face| face.path() == path),
+                block.art.textures.iter().all(|face| face.path() == path),
                 "{code}"
             );
             assert!(textures.insert(path), "{code}");
             if series == "glass" {
-                assert!(block.drops.is_empty(), "{code}");
-                assert_eq!(block.render, RenderLayer::Translucent, "{code}");
+                assert!(block.mining.drops.is_empty(), "{code}");
+                assert_eq!(
+                    block.art.render,
+                    RenderLayer::Translucent,
+                    "{code}"
+                );
                 assert_eq!(block.light_opacity, 0, "{code}");
-                let frame = block.overlay.as_ref().expect(&code);
+                let frame = block.art.overlay.as_ref().expect(&code);
                 assert!(
                     frame
                         .texture
@@ -480,8 +511,12 @@ fn coloured_blocks_are_complete() {
                 );
                 assert!(textures.insert(frame.texture.as_path()), "{code}");
             } else {
-                assert_eq!(block.render, RenderLayer::Opaque, "{code}");
-                assert_eq!(block.drops, [DropEntry::one(item_id)], "{code}");
+                assert_eq!(block.art.render, RenderLayer::Opaque, "{code}");
+                assert_eq!(
+                    block.mining.drops,
+                    [DropEntry::one(item_id)],
+                    "{code}"
+                );
             }
             for (seen, (locale, expected)) in names
                 .iter_mut()
@@ -556,24 +591,24 @@ fn random_rotation_and_overlay_parse() {
                     | "base:clay-soil"
             )
             || def.code.starts_with("base:reef-rock-");
-        assert_eq!(def.random_rotation, rotates, "{}", def.code);
+        assert_eq!(def.art.random_rotation, rotates, "{}", def.code);
         // Unlike grass fringes, glass frames wrap every face and keep their own colour.
         let glass =
             def.code == "base:glass" || def.code.starts_with("base:glass-");
         assert_eq!(
-            def.overlay.is_some(),
+            def.art.overlay.is_some(),
             grass || turf || glass,
             "{}",
             def.code
         );
-        if let Some(overlay) = &def.overlay {
+        if let Some(overlay) = &def.art.overlay {
             assert!(overlay.texture.is_file());
             assert_eq!(overlay.tint, grass || turf, "{}", def.code);
             if glass {
                 assert_eq!(overlay.faces, [true; 6], "{}", def.code);
             } else if turf {
                 assert_eq!(overlay.faces, Face::ALL.map(|f| f == Face::Up));
-                assert_eq!(def.tint.unwrap().faces, [false; 6]);
+                assert_eq!(def.art.tint.unwrap().faces, [false; 6]);
                 assert!(
                     overlay.texture.ends_with("block/clay_turf_overlay.png")
                 );
@@ -600,7 +635,7 @@ fn small_ground_models_fit_without_overlap() {
         ("base:mushroom-bolete", 8),
     ] {
         let block = Fixtures::block(&blocks, code);
-        assert!(!block.no_item && block.item_texture.is_none(), "{code}");
+        assert!(!block.no_item && block.art.item_texture.is_none(), "{code}");
         let parts = block.shape.boxes();
         assert_eq!(parts.len(), count, "{code}");
         assert!(parts.iter().any(|part| part.flush(Face::Down)), "{code}");
@@ -630,29 +665,36 @@ fn block_mining_fields_and_defaults() {
     let block = |code| Fixtures::block(&content.blocks, code);
     let granite = block("base:granite");
     assert_eq!(
-        (granite.hardness, granite.tool, granite.tier),
+        (
+            granite.mining.hardness,
+            granite.mining.tool,
+            granite.mining.tier
+        ),
         (6., Some(ToolKind::Pickaxe), 1)
     );
     assert_eq!(
-        granite.drops,
+        granite.mining.drops,
         [DropEntry {
             count: 2..=4,
             ..DropEntry::one(content.items.id("base:stone").unwrap())
         }]
     );
-    assert!(block("base:water-fresh").hardness < 0.);
-    assert!(block("base:lake-ice").drops.is_empty());
+    assert!(block("base:water-fresh").mining.hardness < 0.);
+    assert!(block("base:lake-ice").mining.drops.is_empty());
     for code in ["base:loose-sticks", "base:loose-stones"] {
         let loose = block(code);
         assert!(!loose.solid && loose.replaceable && !loose.shape.is_full());
-        assert_eq!(loose.hardness, 0.);
-        assert_eq!(loose.drops[0].count, 1..=2);
+        assert_eq!(loose.mining.hardness, 0.);
+        assert_eq!(loose.mining.drops[0].count, 1..=2);
     }
     let dir = Fixtures::crafting();
     let content = Content::load(dir.path()).unwrap();
     let rock = content.blocks.def(BlockId(1)).unwrap();
-    assert_eq!((rock.hardness, rock.tool, rock.tier), (1., None, 0));
-    assert_eq!(rock.drops, [DropEntry::one(ItemId(1))]);
+    assert_eq!(
+        (rock.mining.hardness, rock.mining.tool, rock.mining.tier),
+        (1., None, 0)
+    );
+    assert_eq!(rock.mining.drops, [DropEntry::one(ItemId(1))]);
     // Drop references are resolved after registration but retain their source.
     Fixtures::write(
         &dir,
