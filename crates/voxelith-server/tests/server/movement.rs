@@ -127,9 +127,9 @@ fn fall_not_corrected() {
                 pitch: -0.5,
             }),
         );
-        h.pump(1);
+        // Nobody climbs faster than people fly.
+        h.pump(4);
     }
-    h.pump(1);
     assert!(h.received::<Correction>(0).is_empty());
     let world = h.server.world_mut();
     assert_eq!(

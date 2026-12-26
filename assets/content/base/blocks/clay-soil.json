@@ -6,6 +6,7 @@
   "tier": 0,
   "drops": [{"item": "clay", "count": [4, 4], "chance": 1.0}],
   "solid": true,
+  "cellar_wall": true,
   "random_rotation": true,
   "textures": {
     "all": "block/clay_soil"

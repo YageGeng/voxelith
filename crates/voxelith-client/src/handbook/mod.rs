@@ -971,10 +971,58 @@ mod tests {
                 let made = book.ways.sources(id).next().is_some();
                 let noted = texts.iter().any(|text| text.contains(creative));
                 assert!(made != noted, "{language} {name}: {texts:?}");
-                // Nothing in the game keeps anyone warm yet.
+                // Only clothes promise to keep anyone warm.
                 let warm = |text: &String| text.contains("保暖");
-                assert!(!texts.iter().any(warm), "{name}");
+                let def = world.resource::<ClientContent>().0.items.def(id);
+                let garment = def.unwrap().garment.is_some();
+                assert_eq!(
+                    texts.iter().any(warm),
+                    garment && language == "zh_cn",
+                    "{name}"
+                );
             }
+        }
+    }
+
+    /// The page about stores compares them in columns that fit even a narrow book.
+    #[test]
+    fn stores_are_compared_in_a_table() {
+        let mut desk = Desk::new();
+        desk.tap(KeyCode::KeyH);
+        for (width, height) in [(1280, 720), (880, 480)] {
+            desk.0.resize(width, height);
+            let world = desk.0.0.world_mut();
+            let handbook = &world.resource::<ClientContent>().0.handbook;
+            let mut guides = handbook.guides.iter();
+            let index = guides.position(|it| it.code == "base:keeping");
+            let page = Page::Guide(index.unwrap());
+            world.resource_mut::<Reader>().visit(page);
+            for _ in 0..2 {
+                desk.0.0.update();
+            }
+            let column = desk.0.area::<Column>();
+            let world = desk.0.0.world_mut();
+            let mut texts =
+                world.query::<(&Text, &ComputedNode, &UiGlobalTransform)>();
+            // The list on the left has a few of the names as well.
+            let mut place = |words: &str| {
+                texts
+                    .iter(world)
+                    .filter(|(text, ..)| text.0 == words)
+                    .map(|(_, node, at)| Harness::rect(node, at))
+                    .find(|area| area.min.x >= column.min.x)
+            };
+            // Every heading stands beside the one before it, inside the page.
+            let mut last: Option<Rect> = None;
+            for words in ["补多少", "一天几个", "一组几天", "箱子", "罐+地窖"]
+            {
+                let area = place(words).unwrap();
+                assert!(area.width() > 0. && area.max.x <= column.max.x);
+                assert!(last.is_none_or(|last| last.max.x <= area.min.x + 1.));
+                last = Some(area);
+            }
+            let carrot = place("胡萝卜").unwrap();
+            assert!(carrot.min.y > last.unwrap().max.y);
         }
     }
 
@@ -1369,14 +1417,13 @@ mod tests {
             .handbook
             .guides;
         let at = |code: &str| guides.iter().position(|g| g.code == code);
-        let [gap, next] =
-            ["base:shelter", "base:building"].map(|c| at(c).unwrap());
+        let [gap, next] = ["base:shelter", "base:cold"].map(|c| at(c).unwrap());
         assert_eq!(next, gap + 1);
         let world = desk.0.0.world_mut();
         let mut links = world.query::<&Link>();
         assert!(links.iter(world).all(|it| it.0 != Page::Guide(gap)));
         desk.click(Page::Guide(next));
-        assert_eq!(desk.texts::<Column>()[0], "Building Materials");
+        assert_eq!(desk.texts::<Column>()[0], "Cold and Clothes");
         desk.tap(KeyCode::KeyH);
         // Whatever still asks for the missing guide gets the first page.
         let world = desk.0.0.world_mut();

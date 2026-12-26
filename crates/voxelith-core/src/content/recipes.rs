@@ -6,6 +6,7 @@ use serde::{
     Deserialize, Deserializer,
     de::{MapAccess, Visitor, value::MapAccessDeserializer},
 };
+use typed_builder::TypedBuilder;
 
 use super::{
     ContentError, ItemDef, ItemId, ItemRegistry, TagId, ToolKind,
@@ -47,10 +48,13 @@ pub enum RecipeShape {
     Shapeless(Vec<RecipeInput>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, TypedBuilder)]
 pub struct Recipe {
     pub shape: RecipeShape,
     pub output: (ItemId, u16),
+    /// The input that lives on in the output with its contents, its age and its wear.
+    #[builder(default)]
+    pub carries: Option<ItemId>,
     pub temporary: bool,
 }
 
@@ -120,6 +124,7 @@ struct RecipeFile {
     keys: Option<BTreeMap<char, InputFile>>,
     ingredients: Option<Vec<InputFile>>,
     output: OutputFile,
+    carries: Option<String>,
     #[serde(default)]
     temporary: bool,
 }
@@ -142,6 +147,12 @@ impl RecipeBook {
                 return false;
             };
             recipe.output.0 = output;
+            if let Some(carried) = recipe.carries {
+                let Some(carried) = resolve(carried) else {
+                    return false;
+                };
+                recipe.carries = Some(carried);
+            }
             let remap = |input: &mut RecipeInput| {
                 let Some(mapped) = input.item.remapped(&resolve) else {
                     return false;
@@ -240,11 +251,30 @@ impl RecipeLoader<'_> {
                 ));
             },
         };
-        Ok(Recipe {
-            shape,
-            output: (item, count),
-            temporary: raw.temporary,
-        })
+        let carries = raw
+            .carries
+            .map(|name| self.file.item("carries", &name, self.items))
+            .transpose()?;
+        // One stack cannot live on in two, and somebody has to put it in.
+        if let Some(carried) = carries
+            && (count != 1
+                || shape
+                    .inputs()
+                    .filter(|it| *it == Ingredient::Item(carried).into())
+                    .count()
+                    != 1)
+        {
+            return Err(self.file.invalid(
+                "carries",
+                "expected one output and exactly one such input",
+            ));
+        }
+        Ok(Recipe::builder()
+            .shape(shape)
+            .output((item, count))
+            .carries(carries)
+            .temporary(raw.temporary)
+            .build())
     }
 
     /// Resolve item and tag names while retaining tier-independent tool predicates.

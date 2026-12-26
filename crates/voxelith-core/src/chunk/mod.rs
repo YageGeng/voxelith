@@ -375,6 +375,10 @@ pub struct Chunk {
     /// Occupied chests only. A chest without an entry is empty.
     #[builder(default)]
     pub chests: BTreeMap<LocalIndex, ChestSlots>,
+    /// How fast food spoils at most in those chests that stood in a cellar when somebody
+    /// last looked, see [`crate::Room::cellar`]. It counts while the walls are not loaded.
+    #[builder(default)]
+    pub cellars: BTreeMap<LocalIndex, f32>,
     /// Blanks with a chosen shape only. Nobody has worked on one without an entry.
     #[builder(default)]
     pub blanks: BTreeMap<LocalIndex, Blank>,

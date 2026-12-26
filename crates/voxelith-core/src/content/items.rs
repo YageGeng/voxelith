@@ -16,7 +16,7 @@ use super::{
     pack::{PackFile, PackLoader},
 };
 use crate::{
-    BlockId, Face,
+    BlockId, Face, Pot,
     shape::{ModelKind, ShapeFile},
 };
 
@@ -61,14 +61,73 @@ pub struct ToolDef {
     pub durability: u16,
 }
 
-impl ToolDef {
-    /// A tool with this share of its uses left is about to break.
-    const LOW: f32 = 0.15;
+/// Which part of the body a garment covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GarmentSlot {
+    Upper,
+    Lower,
+}
 
-    /// Tell whether the owner should soon make another one.
-    pub fn is_low(&self, uses: u16) -> bool {
-        f32::from(uses) <= f32::from(self.durability) * Self::LOW
+impl GarmentSlot {
+    /// In the order of the slots in the inventory.
+    pub const ALL: [Self; 2] = [Self::Upper, Self::Lower];
+}
+
+/// Clothes, which keep a player warm and wear down by the hour.
+#[derive(Debug, Clone, TypedBuilder)]
+pub struct Garment {
+    pub slot: GarmentSlot,
+    /// How many degrees it adds while it is in good shape.
+    pub warmth: f32,
+    /// The game hours that a new one lasts on the body.
+    pub hours: u16,
+    /// Covers the skin of whoever wears it.
+    pub texture: PathBuf,
+}
+
+impl Garment {
+    /// Below this share of its hours a garment gets thin.
+    const THIN: f32 = 0.5;
+    /// What one portion of material mends, as a part of all its hours.
+    const MENDS: u16 = 4;
+
+    /// Tell how many degrees a worn garment still adds.
+    pub fn warmth(&self, hours_left: u16) -> f32 {
+        let share = f32::from(hours_left) / f32::from(self.hours);
+        self.warmth * (share / Self::THIN).min(1.)
     }
+
+    /// Patch a garment with one portion of material, unless it is as good as new.
+    pub(crate) fn mended(&self, hours_left: u16) -> Option<u16> {
+        let patch = self.hours.div_ceil(Self::MENDS);
+        (hours_left < self.hours)
+            .then(|| hours_left.saturating_add(patch).min(self.hours))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GarmentFile {
+    slot: GarmentSlot,
+    warmth: f32,
+    hours: u16,
+    texture: String,
+}
+
+/// What an empty vessel becomes when it is filled from a pot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MealVessel {
+    pub meal: ItemId,
+    /// The most portions that fit in.
+    pub portions: u8,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VesselFile {
+    meal: String,
+    portions: u8,
 }
 
 /// How much health a weapon takes, in the hand and in flight.
@@ -147,6 +206,12 @@ pub struct FoodDef {
     pub fresh_hours: f32,
     pub rot_hours: f32,
     pub rots_into: ItemId,
+    /// Multiplies the speed at which it spoils, wherever it is.
+    #[builder(default = 1.)]
+    pub keeps: f32,
+    /// What is left after the first bite of something sealed.
+    #[builder(default)]
+    pub opens_into: Option<ItemId>,
 }
 
 impl FoodDef {
@@ -172,6 +237,8 @@ struct FoodFile {
     fresh_hours: f32,
     rot_hours: f32,
     rots_into: Option<String>,
+    keeps: Option<f32>,
+    opens_into: Option<String>,
 }
 
 impl FoodFile {
@@ -206,6 +273,17 @@ impl FoodFile {
                 "expected a value for food that has to be cooked",
             ));
         }
+        let keeps = self.keeps.unwrap_or(1.);
+        if !(keeps > 0. && keeps <= 1.) {
+            return Err(
+                file.invalid("food.keeps", "expected more than 0 and up to 1")
+            );
+        }
+        if self.opens_into.is_some() && self.category.is_some() {
+            return Err(
+                file.invalid("food.opens_into", "only a meal can be sealed")
+            );
+        }
         let product = self
             .rots_into
             .as_deref()
@@ -218,6 +296,13 @@ impl FoodFile {
             .fresh_hours(self.fresh_hours)
             .rot_hours(self.rot_hours)
             .rots_into(file.item("food.rots_into", product, items)?)
+            .keeps(keeps)
+            .opens_into(
+                self.opens_into
+                    .as_deref()
+                    .map(|code| file.item("food.opens_into", code, items))
+                    .transpose()?,
+            )
             .build())
     }
 }
@@ -252,9 +337,14 @@ pub struct ItemDef {
     #[builder(default)]
     pub food: Option<FoodDef>,
     #[builder(default)]
+    pub garment: Option<Garment>,
+    #[builder(default)]
     pub fuel_hours: Option<f32>,
     #[builder(default)]
     pub cooks_into: Option<ItemId>,
+    /// What this empty vessel becomes when a pot fills it.
+    #[builder(default)]
+    pub holds: Option<MealVessel>,
     #[builder(default, setter(strip_option))]
     pub block: Option<BlockId>,
     /// The block that a right click lays down, while the item keeps its own look.
@@ -263,6 +353,21 @@ pub struct ItemDef {
 }
 
 impl ItemDef {
+    /// Something with this share of its life left is about to break.
+    const LOW: f32 = 0.15;
+
+    /// Tell how long a new one lasts, in uses of a tool or in hours of a garment.
+    pub fn durability(&self) -> Option<u16> {
+        let tool = self.tool.map(|tool| tool.durability);
+        tool.or_else(|| self.garment.as_ref().map(|garment| garment.hours))
+    }
+
+    /// Tell whether the owner should soon make another one.
+    pub fn is_low(&self, left: u16) -> bool {
+        self.durability()
+            .is_some_and(|max| f32::from(left) <= f32::from(max) * Self::LOW)
+    }
+
     /// Find out what a bite of this does, unless it is only good for a pot.
     pub fn edible(&self) -> Option<FoodDef> {
         self.food.filter(|food| !food.cook_only)
@@ -300,8 +405,10 @@ struct ItemFile {
     tool: Option<ToolDef>,
     weapon: Option<WeaponDef>,
     food: Option<FoodFile>,
+    garment: Option<GarmentFile>,
     fuel_hours: Option<Hours>,
     cooks_into: Option<String>,
+    holds: Option<VesselFile>,
     places: Option<String>,
 }
 
@@ -343,10 +450,15 @@ pub(super) struct DropFile {
 }
 
 /// What an item file says about other items, until all of them have IDs.
+#[derive(TypedBuilder)]
 struct ItemLinks<'a> {
     file: PackFile<'a>,
+    #[builder(default)]
     food: Option<FoodFile>,
+    #[builder(default)]
     cooks_into: Option<String>,
+    #[builder(default)]
+    holds: Option<VesselFile>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -422,8 +534,12 @@ impl ItemRegistry {
         for def in &mut items.defs {
             if let Some(food) = &mut def.food {
                 food.rots_into = remap(food.rots_into)?;
+                food.opens_into = food.opens_into.map(remap).transpose()?;
             }
             def.cooks_into = def.cooks_into.map(remap).transpose()?;
+            if let Some(vessel) = &mut def.holds {
+                vessel.meal = remap(vessel.meal)?;
+            }
         }
         Ok(items)
     }
@@ -582,8 +698,8 @@ impl ItemRegistry {
         for pack in packs {
             for file in pack.json_files("items")? {
                 let mut raw: ItemFile = file.read()?;
-                let (food, cooks_into) =
-                    (raw.food.take(), raw.cooks_into.take());
+                let (food, cooks_into, holds) =
+                    (raw.food.take(), raw.cooks_into.take(), raw.holds.take());
                 let def = raw.resolve(&file, blocks, &mut items)?;
                 // A state without an item still owns its code.
                 if blocks.id(&def.code).is_some() {
@@ -592,11 +708,12 @@ impl ItemRegistry {
                         format!("{} is a block already", def.code),
                     ));
                 }
-                let links = ItemLinks {
-                    file,
-                    food,
-                    cooks_into,
-                };
+                let links = ItemLinks::builder()
+                    .file(file)
+                    .food(food)
+                    .cooks_into(cooks_into)
+                    .holds(holds)
+                    .build();
                 standalone.push((def, links));
             }
         }
@@ -631,7 +748,10 @@ impl ItemLinks<'_> {
         if let Some(food) = source.food {
             let product = items.def(food.rots_into).expect("linked product");
             let conflict = [
-                (product.tool.is_some(), "rot product cannot be a tool"),
+                (
+                    product.durability().is_some(),
+                    "rot product cannot be a tool or a garment",
+                ),
                 (product.food.is_some(), "rot product cannot be food"),
                 (
                     // Food rots wherever it is, also in a basket.
@@ -652,6 +772,37 @@ impl ItemLinks<'_> {
             {
                 return Err(self.file.invalid("food.rots_into", reason));
             }
+        }
+        let is_meal = |id| {
+            let food = items.def(id).and_then(|def| def.food);
+            food.filter(FoodDef::is_meal)
+        };
+        // The first bite breaks a seal, or the other portions would go on keeping longer. It
+        // never turns one vessel into another.
+        if let Some(food) = source.food.filter(FoodDef::is_meal)
+            && food
+                .opens_into
+                .map_or(Some(food), is_meal)
+                .is_none_or(|open| {
+                    open.keeps < 1. || open.rots_into != food.rots_into
+                })
+        {
+            let reason = "expected an open meal in the same vessel";
+            return Err(self.file.invalid("food.opens_into", reason));
+        }
+        if let Some(VesselFile { meal, portions }) = &self.holds {
+            let meal = self.file.item("holds.meal", meal, items)?;
+            // The empty vessel has to come back in the end.
+            if is_meal(meal).is_none_or(|food| food.rots_into != id) {
+                let reason = "expected a meal that rots into this vessel";
+                return Err(self.file.invalid("holds.meal", reason));
+            }
+            let portions = *portions;
+            if !(1..=Pot::PORTIONS).contains(&portions.into()) {
+                let reason = "expected portions that one pot can fill";
+                return Err(self.file.invalid("holds.portions", reason));
+            }
+            items.def_mut(id).holds = Some(MealVessel { meal, portions });
         }
         if let Some(name) = &self.cooks_into {
             let product = self.file.item("cooks_into", name, items)?;
@@ -675,14 +826,31 @@ impl ItemFile {
         items: &mut ItemRegistry,
     ) -> Result<ItemDef, ContentError> {
         // Only an omitted limit may inherit the tool default.
-        let max_stack =
-            self.max_stack
-                .unwrap_or(if self.tool.is_some() { 1 } else { 64 });
+        let max_stack = self.max_stack.unwrap_or(
+            if self.tool.is_some() || self.garment.is_some() {
+                1
+            } else {
+                64
+            },
+        );
+        let garment = self.garment.as_ref();
         let conflict = [
             (
                 self.tool.is_some() && max_stack != 1,
                 "max_stack",
                 "tools require a stack limit of 1",
+            ),
+            (
+                garment.is_some() && (max_stack != 1 || self.tool.is_some()),
+                "garment",
+                "clothes are no tools and do not stack",
+            ),
+            (
+                garment.is_some_and(|it| {
+                    it.hours == 0 || !it.warmth.is_finite() || it.warmth <= 0.
+                }),
+                "garment",
+                "expected positive hours and warmth",
             ),
             (max_stack == 0, "max_stack", "expected positive stack limit"),
             (
@@ -758,6 +926,22 @@ impl ItemFile {
             .max_stack(max_stack)
             .tool(self.tool)
             .weapon(self.weapon)
+            .garment(
+                self.garment
+                    .map(|it| {
+                        let texture =
+                            file.texture("garment.texture", &it.texture)?;
+                        Ok::<_, ContentError>(
+                            Garment::builder()
+                                .slot(it.slot)
+                                .warmth(it.warmth)
+                                .hours(it.hours)
+                                .texture(texture)
+                                .build(),
+                        )
+                    })
+                    .transpose()?,
+            )
             .fuel_hours(self.fuel_hours.map(|hours| hours.0))
             .places(
                 self.places

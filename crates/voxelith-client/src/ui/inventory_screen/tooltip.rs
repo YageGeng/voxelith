@@ -5,6 +5,7 @@ use voxelith_core::{FoodDef, ItemStack, SlotRef, Work};
 use crate::{
     ClientInventory, LocalWeather,
     i18n::ItemNames,
+    rooms::Larder,
     ui::{Displayed, Freshness, Slot, UiFont},
 };
 
@@ -19,11 +20,10 @@ pub(super) struct Tooltip;
 impl Tooltip {
     /// Describe a stack with whatever a player cannot see in its icon.
     ///
-    /// The place of the stack multiplies the speed of its decay by `spoilage`.
+    /// `rate` tells how fast food spoils in its place, by its own share in that.
     fn label(
         stack: &ItemStack,
-        spoilage: f32,
-        weather: &LocalWeather,
+        rate: impl FnOnce(&FoodDef) -> f32,
         ItemNames { content, locale }: &ItemNames<'_>,
     ) -> Option<String> {
         let def = content.0.items.def(stack.item)?;
@@ -48,16 +48,9 @@ impl Tooltip {
             label.push_str(&locale.format(key, &args));
         }
         // Estimate game hours at the current temperature, without forecasting weather.
-        let rate = spoilage
-            * weather
-                .0
-                .map_or(1., |local| FoodDef::rate(local.temperature));
-        // Food that never spoils has no hours left to show.
-        if let Some(food) = def.food.zip(stack.spoil)
-            && rate > 0.
-        {
-            let status = Freshness::from(food);
-            let hours = format!("{:.1}", status.remaining / rate);
+        if let Some((food, age)) = def.food.zip(stack.spoil) {
+            let status = Freshness::from((food, age));
+            let hours = format!("{:.1}", status.remaining / rate(&food));
             let line = if status.fresh {
                 "food.fresh"
             } else {
@@ -65,6 +58,15 @@ impl Tooltip {
             };
             label.push('\n');
             label.push_str(&locale.format(line, &[("hours", hours)]));
+        }
+        if let Some((garment, hours)) =
+            def.garment.as_ref().zip(stack.durability)
+        {
+            let warmth = (garment.warmth(hours) * 10.).round() / 10.;
+            let args =
+                [("warmth", warmth.to_string()), ("hours", hours.to_string())];
+            label.push('\n');
+            label.push_str(&locale.format("garment.tip", &args));
         }
         // Nothing else in the game tells that this can be laid down and shaped.
         if let Some(work) = content.0.becomes_blank(def) {
@@ -81,7 +83,7 @@ impl Tooltip {
     pub(super) fn follow(
         (window, scale): (Single<'_, '_, &Window>, Res<'_, UiScale>),
         (weather, player): (Res<'_, LocalWeather>, Res<'_, ClientInventory>),
-        names: ItemNames<'_>,
+        (names, mut larder): (ItemNames<'_>, Larder<'_>),
         slots: Query<'_, '_, (&Slot, &Displayed, &RelativeCursorPosition)>,
         mut floating: Single<'_, '_, &mut Node, With<FloatingStack>>,
         tooltip: Single<'_, '_, (&mut Text, &mut Visibility), With<Self>>,
@@ -109,14 +111,21 @@ impl Tooltip {
             .iter()
             .find(|(_, _, pos)| pos.cursor_over())
             .and_then(|(slot, shown, _)| {
-                let container = match slot {
-                    Slot::Cell(SlotRef::Chest(_)) => {
-                        player.container(&names.content.0)
-                    },
-                    _ => None,
+                let stored = matches!(slot, Slot::Cell(SlotRef::Chest(_)));
+                let container =
+                    player.larder(&names.content.0).filter(|_| stored);
+                let rate = |food: &FoodDef| {
+                    let Some((pos, factor)) = container else {
+                        let air = weather.0.map(|it| it.temperature);
+                        let air = air.unwrap_or(FoodDef::MILD.0);
+                        return FoodDef::decay(air, None, food.keeps);
+                    };
+                    let factor = factor * food.keeps;
+                    larder.rate(pos, factor).unwrap_or_else(|| {
+                        FoodDef::decay(FoodDef::MILD.0, None, factor)
+                    })
                 };
-                let spoilage = container.map_or(1., |c| c.spoilage);
-                Self::label(shown.0.as_ref()?, spoilage, &weather, &names)
+                Self::label(shown.0.as_ref()?, rate, &names)
             });
         let (mut text, mut visibility) = tooltip.into_inner();
         visibility.set_if_neq(if label.is_some() {
@@ -242,13 +251,16 @@ mod tests {
         let world = session.0.world_mut();
         let mut slots = world.query::<(&Slot, &mut RelativeCursorPosition)>();
         let mut tooltip = world.query_filtered::<&Text, With<Tooltip>>();
-        for (code, slot, hours) in [
-            ("base:storage-vessel", SlotRef::Chest(0), "240.0"),
-            ("base:storage-vessel", SlotRef::Hotbar(0), "120.0"),
-            ("base:chest", SlotRef::Chest(0), "120.0"),
-            ("base:chest", SlotRef::Hotbar(0), "120.0"),
+        for (code, pot, slot, hours) in [
+            ("base:storage-vessel", None, SlotRef::Chest(0), "240.0"),
+            ("base:storage-vessel", None, SlotRef::Hotbar(0), "120.0"),
+            ("base:chest", None, SlotRef::Chest(0), "120.0"),
+            ("base:chest", None, SlotRef::Hotbar(0), "120.0"),
+            // Nothing over a fire keeps any longer, whatever stands there.
+            ("base:storage-vessel", Some(4), SlotRef::Chest(0), "120.0"),
         ] {
             let mut view = session.chest_view(code, 1).unwrap();
+            view.pot = pot;
             view.slots.0[0] = berries;
             session.player().chest = Some(view);
             for (source, mut at) in slots.iter_mut(session.0.world_mut()) {
@@ -265,16 +277,6 @@ mod tests {
                 "{code}"
             );
         }
-        // A pack can stop the decay, and then no number of hours is right.
-        let label = move |weather: Res<'_, LocalWeather>,
-                          names: ItemNames<'_>| {
-            Tooltip::label(&berries.unwrap(), 0., &weather, &names)
-        };
-        let label = session.0.world_mut().run_system_once(label).unwrap();
-        assert_eq!(
-            label.unwrap(),
-            "蓝莓\n饱食 +100 · 水果 +40\n入锅每份补 150 饱食"
-        );
     }
 
     /// A language change between two hovers of the same item must not reuse the old label.

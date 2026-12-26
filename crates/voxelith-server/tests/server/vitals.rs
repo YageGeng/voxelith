@@ -358,6 +358,38 @@ fn six_walking_samples_in_one_tick_drain_at_walk_rate() {
     assert!((h.survival().vitals.satiety - 1499.95).abs() < 0.001);
 }
 
+/// Whoever is slow in the cold still pays for sprinting, but not for walking.
+#[test]
+fn a_frozen_sprint_costs_as_much_as_any() {
+    for (speed, satiety) in [
+        (PlayerPose::SPRINT_SPEED, 1499.9375),
+        (PlayerPose::WALK_SPEED, 1499.95),
+    ] {
+        // Nobody thaws here, whenever the surroundings are looked at.
+        let mut h = Harness::winter_night();
+        h.pump(10);
+        h.survival().vitals = Vitals::fresh();
+        h.survival().vitals.chill_hours = 2. * Vitals::CHILL_GRACE_HOURS;
+        let stride =
+            speed * h.survival().vitals.pace() / PlayerPose::MOVEMENT_HZ;
+        assert!(stride * PlayerPose::MOVEMENT_HZ < speed);
+        for step in 1..=3 {
+            let position = h.spawn + DVec3::X * (stride * f64::from(step));
+            h.send(
+                0,
+                PlayerMove(PlayerPose {
+                    position,
+                    yaw: 0.,
+                    pitch: 0.,
+                }),
+            );
+        }
+        h.pump(2);
+        let left = h.survival().vitals.satiety;
+        assert!((left - satiety).abs() < 0.001, "{speed}: {left}");
+    }
+}
+
 /// Creative movement and prolonged submersion must leave every meter untouched.
 #[test]
 fn creative_mode_no_damage_no_hunger() {

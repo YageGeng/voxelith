@@ -23,6 +23,10 @@ pub enum Feat {
     Harvest,
     /// Ate a meal out of a bowl.
     Meal,
+    /// Put food into a container in a cellar.
+    Cellar,
+    /// Put on clothes for the whole body.
+    Dress,
 }
 
 /// Everything that a player has done for the first time in survival mode.

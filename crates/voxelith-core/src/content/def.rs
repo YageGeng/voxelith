@@ -9,7 +9,8 @@ use typed_builder::TypedBuilder;
 
 use super::{
     Berry, BlockModel, BlockRegistry, BlockTint, Climate, ColormapId, Crop,
-    DropEntry, ItemGrip, ItemId, Particles, TextureRef, ToolKind,
+    DropEntry, ItemDef, ItemGrip, ItemId, Particles, TagId, TextureRef,
+    ToolKind,
 };
 use crate::{BlockId, BlockPos, BlockShape, Face, Facing, Fertility, Work};
 
@@ -60,16 +61,41 @@ pub enum WaterUse {
 }
 
 /// What a block stores, in full rows of slots.
-#[derive(Deserialize, Copy, Clone, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[derive(Copy, Clone, Debug, PartialEq, TypedBuilder)]
 pub struct Container {
     pub slots: u8,
     /// Multiplies the speed at which the food inside spoils.
-    #[serde(default = "Container::default_spoilage")]
+    #[builder(default = 1.)]
     pub spoilage: f32,
     /// A player can take this container onto the back with everything in it.
-    #[serde(default)]
+    #[builder(default)]
     pub carried: bool,
+    /// The groups that the first and the second half of the slots are for. Without them
+    /// everything goes everywhere.
+    #[builder(default)]
+    pub sections: Option<[TagId; 2]>,
+}
+
+/// The storage of a block file, whose groups wait for the items.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ContainerFile {
+    slots: u8,
+    spoilage: Option<f32>,
+    #[serde(default)]
+    carried: bool,
+    pub(super) sections: Option<[String; 2]>,
+}
+
+impl From<&ContainerFile> for Container {
+    /// Spoil food as fast as in a bag unless the file says something else.
+    fn from(file: &ContainerFile) -> Self {
+        Self::builder()
+            .slots(file.slots)
+            .spoilage(file.spoilage.unwrap_or(1.))
+            .carried(file.carried)
+            .build()
+    }
 }
 
 impl Container {
@@ -78,9 +104,16 @@ impl Container {
     /// The longest row that fits on the screen.
     const COLUMNS: u8 = 9;
 
-    /// Spoil food as fast as in a bag.
-    fn default_spoilage() -> f32 {
-        1.
+    /// Tell whether a slot is for this kind of item.
+    pub fn takes(&self, slot: usize, item: &ItemDef) -> bool {
+        self.sections.is_none_or(|[first, second]| {
+            let tag = if slot * 2 < usize::from(self.slots) {
+                first
+            } else {
+                second
+            };
+            item.tags.contains(&tag)
+        })
     }
 
     /// Lay the slots out in three rows, or in two if three do not come out even.
@@ -396,6 +429,9 @@ pub struct BlockDef {
     /// How well the block keeps the warmth in, from zero to one.
     #[builder(default)]
     pub insulation: f32,
+    /// Whether this is earth, pottery or stone, which keeps a cellar cool.
+    #[builder(default)]
+    pub cellar_wall: bool,
     #[builder(default)]
     pub no_item: bool,
     /// The block item inherits its grip when the block prefix is registered.
@@ -453,6 +489,8 @@ impl BlockDef {
                     slots: _,
                     spoilage: _,
                     carried: _,
+                    // Tags keep their local IDs in every registry.
+                    sections: _,
                 }),
             code: _,
             solid: _,
@@ -466,6 +504,7 @@ impl BlockDef {
             porous: _,
             climbable: _,
             insulation: _,
+            cellar_wall: _,
             no_item: _,
             grip: _,
         } = self;

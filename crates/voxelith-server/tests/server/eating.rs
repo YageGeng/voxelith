@@ -1,7 +1,7 @@
 use std::fs;
 
 use bevy::{math::DVec3, prelude::*};
-use voxelith_climate::{CalendarConfig, ClimateClock};
+use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
 use voxelith_core::{
     BlockPos, ChestSlots, DamageCause, FoodDef, GameMode, HeldSlot,
     InventoryAction, ItemStack, LocalIndex, SlotRef, Vitals,
@@ -369,19 +369,18 @@ fn offline_inventory_spoils_on_rejoin() {
     let grid = h.generator().column_climate(pos.chunk().0.xz());
     let (x, _, z) = pos.local().xyz();
     let index = LocalIndex::column_index(x, z);
-    let temperature = clock.instant(&welcome.time).temperature(
-        ClimateClock::mean_at(grid.temperature[index], pos.0.y),
-        grid.rainfall[index],
-        &voxelith_climate::Latitude::at(pos.0.z),
-    );
-    // Both ends round on their own, as if the player had stayed online.
-    let end = welcome.time.whole_hours() as f64;
-    let rate = f64::from(FoodDef::rate(temperature));
-    let settled = |hour: f64| (hour * 60. * rate).round() as i32;
-    assert_eq!(
-        berry.spoil.unwrap() as i32 - 7,
-        settled(end) - settled(end - 2.)
-    );
+    // Every hour has its own weather and rounds on its own, as if the player had stayed.
+    let end = welcome.time.whole_hours();
+    let aged = [end - 1, end].map(|hour| {
+        let total_hours = hour as f64;
+        let temperature = clock.instant(&GameTime { total_hours }).temperature(
+            ClimateClock::mean_at(grid.temperature[index], pos.0.y),
+            grid.rainfall[index],
+            &voxelith_climate::Latitude::at(pos.0.z),
+        );
+        FoodDef::minutes(hour - 1..hour, FoodDef::rate(temperature))
+    });
+    assert_eq!(berry.spoil.unwrap() - 7, aged.iter().sum::<u32>());
     assert_eq!(
         [inv.backpack[29], inv.craft[8], inv.cursor, inv.offhand],
         [Some(berry); 4]
@@ -504,9 +503,9 @@ fn cold_column_spoils_slower() {
 fn containers_set_the_pace_of_spoilage() {
     // It freezes up there all year, so an hour outside counts for six minutes.
     // The second pack also hurries the food in a chest, which water must not hide,
-    // and takes many hours for one minute in a vessel.
+    // and has better vessels than there can be: nothing keeps food for longer than this.
     for (pack, [chest, vessel]) in
-        [(None, [6., 3.]), (Some([2.6, 0.02]), [15.6, 0.12])]
+        [(None, [6., 3.]), (Some([2.6, 0.02]), [15.6, 3.])]
     {
         let save = TestWorld::with_private_content();
         let codes = ["chest", "storage-vessel"];

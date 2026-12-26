@@ -30,7 +30,7 @@ impl Harness {
     };
 
     /// Put a pot over the fuel of a pit, whatever stood there before.
-    fn cook(&mut self, pos: BlockPos, fuel_hours: f32, pot: Pot) {
+    pub(super) fn cook(&mut self, pos: BlockPos, fuel_hours: f32, pot: Pot) {
         let top = Some(PitTop::Pot(pot));
         self.set_pit(pos, FireState::Pit { fuel_hours, top });
     }
@@ -47,7 +47,7 @@ impl Harness {
     }
 
     /// Make a stew of carrots and boletes with some portions.
-    fn stew(&self, count: u16) -> ItemStack {
+    pub(super) fn stew(&self, count: u16) -> ItemStack {
         let Pot::Raw { slots, .. } = self
             .raw([("carrot", count), ("bolete", count), ("", 0), ("", 0)], 0.)
         else {
@@ -62,7 +62,7 @@ impl Harness {
     }
 
     /// Look into the pot.
-    fn kettle(&self, pos: BlockPos) -> Pot {
+    pub(super) fn kettle(&self, pos: BlockPos) -> Pot {
         match self.top(pos) {
             Some(PitTop::Pot(pot)) => pot,
             other => unreachable!("no pot but {other:?} at {pos:?}"),
@@ -87,8 +87,14 @@ impl Harness {
         view.map(|view| (view.slots, view.pot))
     }
 
+    /// Name what is in some portions of a stew.
+    pub(super) fn meal(&self, portions: u8) -> Option<Meal> {
+        let meal = self.stew(1).meal;
+        meal.map(|meal| Meal { portions, ..meal })
+    }
+
     /// Bite into the first stack of the hotbar for as long as one piece takes.
-    fn dine(&mut self) {
+    pub(super) fn dine(&mut self) {
         let hold = Hold {
             slot: Hotbar(0),
             target: None,
@@ -764,11 +770,12 @@ fn spoilt_meals_leave_their_vessels() {
 #[test]
 fn meals_of_lost_ingredients_only_leave_a_bowl() {
     let mut h = Harness::playing(1);
-    let strange = ItemStack {
-        // Nobody knows this ingredient any more, so it nourishes nobody.
-        meal: Some(Meal([Some(h.item("base:stone")), None, None, None])),
-        ..h.stew(1)
-    };
+    let mut strange = h.stew(1);
+    // Nobody knows this ingredient any more, so it nourishes nobody.
+    strange.meal = Some(Meal {
+        items: [Some(h.item("base:stone")), None, None, None],
+        portions: 1,
+    });
     h.survival().vitals.satiety = 10.;
     h.player(0).inventory.hotbar[0] = Some(strange);
     h.dine();

@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockPos, Container, Content, FireState, FoodDef, ItemId, ItemRegistry,
-    Pot, ToolKind, WeaponDef,
+    BlockPos, Container, Content, FireState, FoodDef, GarmentSlot, ItemId,
+    ItemRegistry, Pot, ToolKind, WeaponDef,
 };
 
 use area::Area;
@@ -35,14 +35,22 @@ pub struct ItemStack {
     pub meal: Option<Meal>,
 }
 
-/// The ingredients of a meal, first the two of the base and then the extras.
+/// What is in a bowl or a crock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Meal<I = ItemId>(pub [Option<I>; Pot::SLOTS]);
+pub struct Meal<I = ItemId> {
+    /// The ingredients, first the two of the base and then the extras.
+    pub items: [Option<I>; Pot::SLOTS],
+    /// How many times it feeds somebody. A bowl always holds one portion.
+    pub portions: u8,
+}
 
 impl<I> Meal<I> {
     /// Translate every ingredient. One that nobody knows any more leaves a gap.
     fn map<T>(self, mut convert: impl FnMut(I) -> Option<T>) -> Meal<T> {
-        Meal(self.0.map(|item| convert(item?)))
+        Meal {
+            items: self.items.map(|item| convert(item?)),
+            portions: self.portions,
+        }
     }
 }
 
@@ -56,7 +64,7 @@ impl From<&[Slot; Pot::SLOTS]> for Meal {
                 (item.is_none(), item.map(|item| item.0))
             });
         }
-        Self(items)
+        Self { items, portions: 1 }
     }
 }
 
@@ -106,6 +114,8 @@ pub enum SlotRef {
     Basket,
     /// A cell inside the basket on the back.
     BasketCell(u8),
+    /// Something to wear, by the order of [`crate::GarmentSlot`].
+    Garment(u8),
 }
 
 impl From<HeldSlot> for SlotRef {
@@ -213,10 +223,10 @@ pub enum GameMode {
 
 type Slot = Option<ItemStack>;
 
-/// What its owner should know about a tool after some work with it.
+/// What its owner should know about a tool after some work with it, or about a garment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Wear {
-    /// This very work left the tool with few uses.
+    /// This very work or hour left it with little of its life.
     Low(ItemId),
     Broken(ItemId),
 }
@@ -229,13 +239,13 @@ impl Wear {
         items: &ItemRegistry,
     ) -> Option<Self> {
         let before = before?;
-        let tool = items.def(before.item)?.tool?;
+        let def = items.def(before.item)?;
+        def.durability()?;
         let Some(after) = after else {
             return Some(Self::Broken(before.item));
         };
-        let low = !tool.is_low(before.durability?);
-        (low && tool.is_low(after.durability?))
-            .then_some(Self::Low(before.item))
+        let low = !def.is_low(before.durability?);
+        (low && def.is_low(after.durability?)).then_some(Self::Low(before.item))
     }
 }
 
@@ -262,6 +272,23 @@ impl ChestSlots {
         let food = stacks.filter(|stack| stack.spoil.is_some());
         food.map(|stack| u32::from(stack.count)).sum()
     }
+
+    /// Tell whether somebody has put food into any slot, even in exchange for other food.
+    pub fn gained_food(&self, before: &Self) -> bool {
+        // Pots with the same meal differ only in their portions.
+        let kind = |it: &ItemStack| (it.item, it.meal.map(|meal| meal.items));
+        let amount = |it: &ItemStack| {
+            it.count * it.meal.map_or(1, |meal| u16::from(meal.portions))
+        };
+        self.0.iter().zip(before.0).any(|(now, before)| {
+            now.is_some_and(|now| {
+                now.spoil.is_some()
+                    && before.is_none_or(|it| {
+                        kind(&it) != kind(&now) || amount(&it) < amount(&now)
+                    })
+            })
+        })
+    }
 }
 
 impl From<[Slot; Pot::SLOTS]> for ChestSlots {
@@ -276,11 +303,7 @@ impl From<[Slot; Pot::SLOTS]> for ChestSlots {
 impl Container {
     /// Describe a pot on a fire pit, which is no block of its own.
     pub fn pot(slots: u8) -> Self {
-        Self {
-            slots,
-            spoilage: 1.,
-            carried: false,
-        }
+        Self::builder().slots(slots).build()
     }
 
     /// Cut a list of slots down to those that a container offers.
@@ -358,10 +381,10 @@ impl SavedStack {
             ItemStack::builder()
                 .item(item)
                 .count(self.count)
-                .durability(def.tool.map(|tool| {
-                    let max = tool.durability;
-                    self.durability.unwrap_or(max).min(max)
-                }))
+                .durability(
+                    def.durability()
+                        .map(|max| self.durability.unwrap_or(max).min(max)),
+                )
                 .spoil(def.food.map(|_| self.spoil.unwrap_or_default()))
                 .meal(meal)
                 .build(),
@@ -393,6 +416,9 @@ pub struct InventoryData<S> {
     pub basket: Option<S>,
     #[builder(default)]
     pub bag: [Option<S>; Container::CARRIED_SLOTS],
+    /// What the player wears, by the order of [`GarmentSlot`].
+    #[builder(default)]
+    pub garments: [Option<S>; GarmentSlot::ALL.len()],
 }
 
 impl<S> Default for InventoryData<S> {
@@ -441,7 +467,7 @@ impl ItemStack {
             ItemStack::builder()
                 .item(item)
                 .count(count)
-                .durability(def.tool.map(|tool| tool.durability))
+                .durability(def.durability())
                 .spoil(def.food.map(|_| 0))
                 .build(),
         )
@@ -528,21 +554,27 @@ impl ItemStack {
 }
 
 impl ItemStack {
-    /// Merge across all destinations before opening any new stacks. No cell gets more
-    /// than the limit, and with a limit of zero everything comes back.
-    fn store(mut self, groups: &mut [&mut [Slot]], limit: u16) -> Slot {
+    /// Merge across all destinations before opening any new stacks. No cell gets more than
+    /// the room there, which goes by the numbers of the group and the cell.
+    fn store(
+        mut self,
+        groups: &mut [&mut [Slot]],
+        room: impl Fn(usize, usize) -> u16,
+    ) -> Slot {
         if self.count == 0 {
             return None;
         }
         // Producers initialize food age, so storage only transfers or merges it.
         for empty in [false, true] {
-            for slot in groups.iter_mut().flat_map(|group| group.iter_mut()) {
-                if slot.is_none() != empty {
-                    continue;
-                }
-                self.count -= self.put(slot, limit);
-                if self.count == 0 {
-                    return None;
+            for (i, group) in groups.iter_mut().enumerate() {
+                for (j, slot) in group.iter_mut().enumerate() {
+                    if slot.is_none() != empty {
+                        continue;
+                    }
+                    self.count -= self.put(slot, room(i, j));
+                    if self.count == 0 {
+                        return None;
+                    }
                 }
             }
         }
@@ -563,6 +595,16 @@ impl Inventory {
             .content(content)
             .build();
         menu.store(Area::CraftOutput, stack)
+    }
+
+    /// Add up the degrees by which the clothes warm the player.
+    pub fn warmth(&self, content: &Content) -> f32 {
+        let worn = self.garments.iter().flatten().filter_map(|stack| {
+            let garment = content.items.def(stack.item)?.garment.as_ref()?;
+            Some(garment.warmth(stack.durability?))
+        });
+        // An empty sum would be a negative zero.
+        worn.fold(0., |sum, warmth| sum + warmth)
     }
 
     /// Tell how many slots the basket on the back adds, if there is one.

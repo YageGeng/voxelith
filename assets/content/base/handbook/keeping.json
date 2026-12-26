@@ -1,0 +1,13 @@
+{
+  "code": "keeping",
+  "order": 94,
+  "icon": "grain",
+  "about": ["grain", "carrot", "strawberry", "meal-stew", "crock-sealed"],
+  "table": [
+    {"code": "chest", "container": "chest"},
+    {"code": "granary", "container": "granary"},
+    {"code": "vessel", "container": "storage-vessel"},
+    {"code": "cellar", "container": "chest", "cellar": true},
+    {"code": "both", "container": "storage-vessel", "cellar": true}
+  ]
+}

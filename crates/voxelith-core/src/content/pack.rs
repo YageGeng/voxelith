@@ -155,10 +155,12 @@ impl PackFile<'_> {
         key: impl Into<String>,
         reason: impl Into<String>,
     ) -> ContentError {
+        let (path, reason) = (key.into(), reason.into());
+        tracing::error!("{}: {path}: {reason}", self.path.display());
         ContentError::Invalid {
             file: self.path.clone(),
-            path: key.into(),
-            reason: reason.into(),
+            path,
+            reason,
         }
     }
 

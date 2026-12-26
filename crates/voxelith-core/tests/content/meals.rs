@@ -92,11 +92,34 @@ fn food_for_pots_is_checked() {
         ("mash", "stew", json!(5), "food.category"),
         ("bean", "stew", json!(null), "food.stew"),
         ("bean", "stew", json!(-1), "food.stew"),
+        ("mash", "keeps", json!(0), "food.keeps"),
+        // A seal has to break with the first bite.
+        ("mash", "keeps", json!(0.1), "food.opens_into"),
+        ("mash", "opens_into", json!("bowl"), "food.opens_into"),
     ] {
         let before = change(item, field, value);
         Fixtures::rejected(&dir, &format!("items/{item}"), at, &[]);
         Fixtures::write(&dir, &format!("items/{item}"), before);
     }
+    // What opens has to be unsealed and to give the same vessel back.
+    let pot = |code: &str, keeps: f32, open: Option<&str>, vessel: &str| {
+        let food = json!({"satiety": 0, "fresh_hours": 1, "rot_hours": 1, "rots_into": vessel,
+                          "keeps": keeps, "opens_into": open});
+        let item = json!({"code": code, "texture": "rock", "food": food});
+        Fixtures::write(&dir, &format!("items/{code}"), item);
+    };
+    Fixtures::write(
+        &dir,
+        "items/cup",
+        json!({"code": "cup", "texture": "rock"}),
+    );
+    pot("tight", 0.1, Some("mash"), "bowl");
+    pot("cupful", 1., None, "cup");
+    for open in ["pot", "tight", "cupful"] {
+        pot("pot", 0.1, Some(open), "bowl");
+        Fixtures::rejected(&dir, "items/pot", "food.opens_into", &[]);
+    }
+    pot("pot", 0.1, Some("mash"), "bowl");
     let items = voxelith_core::Content::load(dir.path()).unwrap().items;
     let of = |code: &str| Fixtures::item(&items, &format!("test:{code}"));
     let edible = |def: &ItemDef| def.edible().is_some();
@@ -129,6 +152,8 @@ fn shipped_foods_have_their_groups() {
             ("bolete", Some(Vegetable), true, false),
             ("carrot", Some(Vegetable), true, false),
             ("cattail-root", Some(Vegetable), true, false),
+            ("crock-meal", None, false, false),
+            ("crock-sealed", None, false, false),
             ("flax-seeds", Some(Grain), true, true),
             ("grain", Some(Grain), true, true),
             ("lingonberry", Some(Fruit), true, false),

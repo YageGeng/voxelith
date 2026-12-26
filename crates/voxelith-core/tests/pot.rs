@@ -140,6 +140,7 @@ fn recipes_go_by_groups() {
 fn portions_scale() {
     let kitchen = Kitchen::load();
     let codes = ["carrot", "grain", "bolete", ""];
+    let empty = kitchen.stack("bowl", 1).item;
     for portions in 1..=Pot::PORTIONS {
         let hours = 1. + 0.1 * f32::from(portions - 1);
         let mut pit = kitchen.pit(12., kitchen.slots(codes, portions));
@@ -148,7 +149,7 @@ fn portions_scale() {
         assert!(pit.burn(0.02, &kitchen.0).cooked, "{portions}");
         let pot = pit.pot_mut().unwrap();
         for left in (0..portions).rev() {
-            let bowl = pot.serve().unwrap();
+            let bowl = pot.serve(empty, &kitchen.0).unwrap();
             assert_eq!(bowl.count, 1);
             let food = bowl.nourishment(&kitchen.0).unwrap();
             assert!(food.meal);
@@ -159,7 +160,8 @@ fn portions_scale() {
             assert_eq!(of(FoodCategory::Fruit), 0.);
             assert_eq!(matches!(pot, Pot::Meal(_)), left > 0);
         }
-        assert_eq!((pot.serve(), *pot), (None, Pot::Empty));
+        assert_eq!(pot.serve(empty, &kitchen.0), None);
+        assert_eq!(*pot, Pot::Empty);
     }
 }
 
@@ -385,10 +387,11 @@ fn meals_survive_saves() {
     assert_eq!(saved.clone().resolve(content), Some(meal));
     let other = |code: &str| content.items.id(code).unwrap();
     let mut lost = saved.clone();
-    lost.meal.as_mut().unwrap().0[2] = Some("base:gone".into());
+    lost.meal.as_mut().unwrap().items[2] = Some("base:gone".into());
     let lost = lost.resolve(content).unwrap();
     let grain = Some(other("base:grain"));
-    assert_eq!(lost.meal, Some(Meal([grain, grain, None, None])));
+    let items = [grain, grain, None, None];
+    assert_eq!(lost.meal, Some(Meal { items, portions: 1 }));
     assert_eq!(lost.nourishment(content).unwrap().total(), 240.);
     let mut gone = saved.clone();
     gone.item = "base:meal-gone".into();

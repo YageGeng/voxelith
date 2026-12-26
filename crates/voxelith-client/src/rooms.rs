@@ -2,10 +2,14 @@
 use std::sync::Arc;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
-use voxelith_core::{AirSide, BlockPos, Room, Rooms, Space, Survey};
+use voxelith_core::{
+    AirSide, BlockId, BlockPos, CellarFlaw, Face, FoodDef, Leak, Room, Rooms,
+    Space, Survey,
+};
 
 use crate::{
     AppState, ClientChunks, ClientContent, ClientSet, Motion, Paused,
+    climate::{ClientClimate, ClientClock},
     i18n::Locale,
     input::{Action, Input},
     render::RenderOrigin,
@@ -33,6 +37,127 @@ impl Plugin for RoomPlugin {
 #[derive(Resource, Default)]
 pub(crate) struct ClientRooms(pub(crate) Rooms);
 
+/// How fast food spoils, compared with a box at 20 °C, in the steps that people see. Finer
+/// ones would redraw a label with every breeze.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Rate(f32);
+
+impl From<f32> for Rate {
+    /// Round to hundredths.
+    fn from(rate: f32) -> Self {
+        Self((rate * 100.).round() / 100.)
+    }
+}
+
+impl Rate {
+    /// Say it in the words of a language.
+    pub(crate) fn words(self, locale: &Locale<'_>) -> String {
+        locale.format("cellar.rate", &[("rate", format!("{:.2}", self.0))])
+    }
+}
+
+/// What a place does to the food in a container there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Keeping {
+    pub(crate) rate: Rate,
+    pub(crate) place: Place,
+}
+
+/// The kind of place around a container, with the first reason against a cellar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// Nobody expects a cellar here, or the terrain has not arrived yet.
+    Elsewhere,
+    Cellar,
+    /// The air gets out through this cell.
+    Draft(BlockPos),
+    /// No cellar is as large as this, whether it is closed or not.
+    Large,
+    /// The sun shines in through the window in this cell.
+    Sunlight(BlockPos),
+    /// This block is on that side of the room and no wall for a cellar.
+    Wall(Face, BlockId, BlockPos),
+}
+
+/// Everything that decides how long food keeps in some place.
+#[derive(SystemParam)]
+pub(crate) struct Larder<'w> {
+    rooms: ResMut<'w, ClientRooms>,
+    chunks: Res<'w, ClientChunks>,
+    content: Res<'w, ClientContent>,
+    climate: Res<'w, ClientClimate>,
+    clock: Res<'w, ClientClock>,
+}
+
+impl Larder<'_> {
+    /// Tell how fast food spoils in a closed container now, by the rules of the server.
+    /// `None` without a climate.
+    pub(crate) fn rate(&mut self, pos: BlockPos, factor: f32) -> Option<f32> {
+        let weather = self.climate.weather_at(pos, &self.clock.now())?;
+        let layer = |chunk| self.chunks.snapshot(chunk);
+        // The answers last, and nothing else in the game depends on a change of them.
+        let rooms = &mut self.rooms.bypass_change_detection().0;
+        let survey = rooms.survey(pos, &self.content.0.blocks, layer);
+        let cellar = survey.space.cellar();
+        Some(FoodDef::decay(weather.temperature, cellar, factor))
+    }
+
+    /// Judge the place of a container by the rules of the server. `None` without a climate.
+    pub(crate) fn keeping(
+        &mut self,
+        pos: BlockPos,
+        factor: f32,
+    ) -> Option<Keeping> {
+        let rate = Rate::from(self.rate(pos, factor)?);
+        let blocks = &self.content.0.blocks;
+        let layer = |chunk| self.chunks.snapshot(chunk);
+        let rooms = &mut self.rooms.bypass_change_detection().0;
+        let survey = rooms.survey(pos, blocks, layer);
+        let place = match &survey.space {
+            Space::Closed(room) => match room.flaw() {
+                None => Place::Cellar,
+                Some(CellarFlaw::Sunlight((cell, face))) => {
+                    Place::Sunlight(BlockPos(cell.0 + face.normal()))
+                },
+                Some(CellarFlaw::Wall((cell, face))) => {
+                    let block = |pos: BlockPos| {
+                        Some(layer(pos.chunk())?.get(pos.local()))
+                    };
+                    // A slab can close the side from within the cell.
+                    let own = block(cell)
+                        .and_then(|id| blocks.def(id))
+                        .is_some_and(|def| def.seals(face));
+                    let wall = if own {
+                        cell
+                    } else {
+                        BlockPos(cell.0 + face.normal())
+                    };
+                    let id = block(wall).unwrap_or(BlockId::AIR);
+                    Place::Wall(face, id, wall)
+                },
+            },
+            Space::Drafty => {
+                let gap = |(cell, face): AirSide| {
+                    Place::Draft(BlockPos(cell.0 + face.normal()))
+                };
+                match rooms.leak(pos, blocks, layer) {
+                    Some(Leak::Gap(side)) => gap(side),
+                    Some(Leak::Limit(_)) => Place::Large,
+                    // Out in the open the sky is no news.
+                    Some(Leak::Sky(side))
+                        if blocks.is_sheltered(pos, layer) =>
+                    {
+                        gap(side)
+                    },
+                    _ => Place::Elsewhere,
+                }
+            },
+            _ => Place::Elsewhere,
+        };
+        Some(Keeping { rate, place })
+    }
+}
+
 /// Everything needed to judge the space of the player.
 #[derive(SystemParam)]
 pub(crate) struct RoomView<'w> {
@@ -51,7 +176,7 @@ impl RoomView<'_> {
         let layer = |chunk| self.chunks.snapshot(chunk);
         let rooms = &mut self.rooms.0;
         let survey = rooms.survey(eye, blocks, layer);
-        (survey, rooms.leak(eye, blocks, layer))
+        (survey, rooms.leak(eye, blocks, layer).map(Leak::side))
     }
 
     /// Describe the space in one line of the debug panel.
@@ -64,7 +189,7 @@ impl RoomView<'_> {
                 let (cell, face) = leak.expect("a draft has a way out");
                 let gap = cell.0 + face.normal();
                 let [x, y, z] = gap.to_array().map(|at| at.to_string());
-                let limit = Room::LIMIT.to_string();
+                let limit = Room::CELLAR.to_string();
                 locale.format(
                     "debug.room.drafty",
                     &[("limit", limit), ("x", x), ("y", y), ("z", z)],
@@ -74,10 +199,10 @@ impl RoomView<'_> {
                 let [x, y, z] =
                     room.span.size().to_array().map(|size| size.to_string());
                 locale.format(
-                    if room.is_cellar() {
-                        "debug.room.cellar"
-                    } else {
-                        "debug.room.enclosed"
+                    match (room.cellar(), room.is_warm()) {
+                        (Some(_), _) => "debug.room.cellar",
+                        (None, true) => "debug.room.enclosed",
+                        (None, false) => "debug.room.hall",
                     },
                     &[
                         ("x", x),
@@ -351,7 +476,7 @@ mod tests {
     use crate::tests::Harness;
     use bevy::{ecs::system::RunSystemOnce, math::DVec3};
     use voxelith_core::{BlockId, ChunkStorage};
-    use voxelith_protocol::{ColumnUnload, TerrainEvent};
+    use voxelith_protocol::{ColumnClimate, ColumnUnload, TerrainEvent};
 
     /// A player in a small house of real blocks.
     struct Visit(Harness);
@@ -388,7 +513,8 @@ mod tests {
         /// Resolve a shipped block.
         fn id(mirror: &Harness, code: &str) -> BlockId {
             let blocks = &mirror.0.world().resource::<ClientContent>().0.blocks;
-            blocks.id(&format!("base:{code}")).expect(code)
+            let pack = if code == "air" { "core" } else { "base" };
+            blocks.id(&format!("{pack}:{code}")).expect(code)
         }
 
         /// Press a key for one frame.
@@ -427,10 +553,12 @@ mod tests {
         let mut visit = Visit::new();
         let cellar = "房间: 地窖 4×3×3 (36 格) · 阳光泄漏 0 · 保温 0.40";
         assert_eq!(visit.line(), cellar);
-        // The roof lies in the same layer, so a window needs a shaft to the sky.
+        // The roof lies in the same layer, so a window needs a shaft to the sky. Glass
+        // is no wall for a cellar even below the ground.
         let glass = Visit::id(&visit.0, "glass");
         visit.put(IVec3::new(0, 3, 0), glass);
-        assert_eq!(visit.line(), cellar.replace("0.40", "0.39"));
+        let room = cellar.replace("地窖", "室内").replace("0.40", "0.39");
+        assert_eq!(visit.line(), room);
         for y in 4..22 {
             visit.put(IVec3::new(0, y, 0), BlockId::AIR);
         }
@@ -442,7 +570,7 @@ mod tests {
         assert!(
             visit
                 .line()
-                .starts_with("房间: 漏风 (超过 14 格) · 漏点 -18 ")
+                .starts_with("房间: 漏风 (超过 32 格) · 漏点 -18 ")
         );
         let world = visit.0.0.world_mut();
         world.resource_mut::<Motion>().pose.position.x -= 5.;
@@ -452,6 +580,68 @@ mod tests {
         world.write_message(TerrainEvent::Unload(ColumnUnload(column)));
         visit.0.0.update();
         assert_eq!(visit.line(), "房间: 未知 (区块未加载)");
+    }
+
+    /// A container tells about the first thing that is wrong with the place around it.
+    #[test]
+    fn containers_judge_their_place() {
+        let mut visit = Visit::new();
+        let chest = BlockPos(Visit::AT + IVec3::new(3, 0, 2));
+        let look = |visit: &mut Visit| {
+            let world = visit.0.0.world_mut();
+            world
+                .run_system_once(move |mut larder: Larder<'_>| {
+                    let keeping = larder.keeping(chest, 0.5);
+                    keeping.map(|it| (it.rate.0, it.place))
+                })
+                .unwrap()
+        };
+        // Without a climate there is nothing to tell.
+        assert_eq!(look(&mut visit), None);
+        let summer = ColumnClimate::builder()
+            .column(chest.chunk().0.xz())
+            .temperature(Box::new(std::array::from_fn(|_| 35)))
+            .rainfall(Box::new(std::array::from_fn(|_| 0)))
+            .sea(Box::new(std::array::from_fn(|_| 0)))
+            .build();
+        let world = visit.0.0.world_mut();
+        world.resource_mut::<ClientClimate>().insert(summer);
+        assert_eq!(look(&mut visit), Some((0.13, Place::Cellar)));
+        let mut place = |cell: IVec3, code: &str| {
+            let id = Visit::id(&visit.0, code);
+            visit.put(cell, id);
+            let (rate, place) = look(&mut visit).unwrap();
+            assert!(rate > 0.13, "{rate}");
+            (place, id, BlockPos(Visit::AT + cell))
+        };
+        let (found, id, at) = place(IVec3::new(-1, 1, 1), "planks");
+        assert_eq!(found, Place::Wall(Face::West, id, at));
+        // The sun reaches a window through a shaft, and without the glass it is a leak.
+        let window = IVec3::new(0, 3, 0);
+        for y in 4..22 {
+            place(window.with_y(y), "air");
+        }
+        let (found, _, at) = place(window, "glass");
+        assert_eq!(found, Place::Sunlight(at));
+        let (found, ..) = place(window, "air");
+        let Place::Draft(gap) = found else {
+            panic!("{found:?}");
+        };
+        assert!(gap.0.xz() == at.0.xz() && gap.0.y >= at.0.y, "{gap:?}");
+        // A hole right above the chest is one as well, although the rain gets in.
+        for y in 1..22 {
+            visit.put(IVec3::new(3, y, 2), BlockId::AIR);
+        }
+        assert!(matches!(look(&mut visit).unwrap().1, Place::Draft(_)));
+        // Out in the open nobody expects a cellar.
+        for y in 3..22 {
+            for x in 0..4 {
+                for z in 0..3 {
+                    visit.put(IVec3::new(x, y, z), BlockId::AIR);
+                }
+            }
+        }
+        assert_eq!(look(&mut visit).unwrap().1, Place::Elsewhere);
     }
 
     /// The panel itself shows the line once it is open.

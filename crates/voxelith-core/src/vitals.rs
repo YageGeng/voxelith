@@ -13,11 +13,69 @@ pub enum DamageCause {
     Fire,
     /// Stabbed by somebody, or hit by a spear in flight.
     Spear,
+    /// Too long in the cold.
+    Cold,
 }
 
 impl DamageCause {
     // Contiguous discriminants index one independent cooldown per cause.
-    const COUNT: usize = Self::Spear as usize + 1;
+    const COUNT: usize = Self::Cold as usize + 1;
+}
+
+/// What the surroundings and the clothes do to the warmth of a body.
+#[derive(Debug, Clone, Copy, Default, PartialEq, TypedBuilder)]
+pub struct Exposure {
+    /// The temperature of the air in Celsius.
+    pub air: f32,
+    /// The degrees that the clothes add.
+    #[builder(default)]
+    pub clothes: f32,
+    /// How much of the heat of a fire arrives, from zero to one.
+    #[builder(default)]
+    pub fire: f32,
+    /// How much wetter the body gets in an hour. Without any it dries.
+    #[builder(default)]
+    pub soaking: f32,
+}
+
+impl Exposure {
+    /// It never gets colder than this in a closed room.
+    pub const ROOM_MIN: f32 = 5.;
+    /// Any number of fires warm a player by this at most.
+    pub const FIRE_WARMTH: f32 = 15.;
+    /// Next to a fire in the open there is all of its heat, and beyond this none.
+    pub const FIRE_REACH: f64 = 6.;
+    const FIRE_FULL: f64 = 1.5;
+    /// The heaviest rain soaks a body in half an hour, standing water in three minutes.
+    pub const RAIN_SOAKING: f32 = 2.;
+    pub const WATER_SOAKING: f32 = 20.;
+    /// A soaked body takes an hour to dry, and a quarter of that next to a fire.
+    const DRYING: f32 = 1.;
+    const FIRE_DRYING: f32 = 3.;
+    /// Wet clothes take this much.
+    pub const WET_CHILL: f32 = 10.;
+
+    /// Tell how much of the heat of a fire arrives this far away in the open.
+    pub fn fire_at(distance: f64) -> f32 {
+        let span = Self::FIRE_REACH - Self::FIRE_FULL;
+        ((Self::FIRE_REACH - distance) / span).clamp(0., 1.) as f32
+    }
+
+    /// Tell how warm a body feels that is this wet.
+    pub fn felt(&self, wetness: f32) -> f32 {
+        self.air + self.clothes - Self::WET_CHILL * wetness
+            + Self::FIRE_WARMTH * self.fire
+    }
+
+    /// Follow the wetness of a body for some hours.
+    fn soak(&self, wetness: f32, hours: f32) -> f32 {
+        let change = if self.soaking > 0. {
+            self.soaking
+        } else {
+            -(Self::DRYING + Self::FIRE_DRYING * self.fire)
+        };
+        (wetness + change * hours).clamp(0., 1.)
+    }
 }
 
 // Tick inputs are transient and never cross a save or network boundary.
@@ -34,6 +92,9 @@ pub struct VitalsInput {
     /// The game time that passes in this tick, which nothing but the food goes by.
     #[builder(default)]
     pub hours: f64,
+    /// Nobody gets cold without it.
+    #[builder(default)]
+    pub exposure: Option<Exposure>,
     /// Monotonic time in seconds at the end of this tick.
     pub now: f64,
 }
@@ -119,6 +180,19 @@ pub struct Vitals {
     /// The hours for which the last meal still keeps the player full.
     #[builder(default)]
     pub sated_hours: f64,
+    /// How wet the body is, from zero to one.
+    #[builder(default)]
+    pub wetness: f32,
+    /// How warm it feels, in Celsius. Nobody knows before the first look around.
+    #[builder(default)]
+    pub felt: Option<f32>,
+    /// The hours since it began to feel colder than zero.
+    #[builder(default)]
+    pub chill_hours: f64,
+    /// The seconds of frost since the last hit. Whoever leaves and comes back must not get
+    /// around the next one.
+    #[builder(default, setter(skip))]
+    frost: f64,
     // Save and replicate only the visible meters and lethal cause.
     #[serde(skip)]
     #[builder(default, setter(skip))]
@@ -161,6 +235,26 @@ impl Vitals {
     const AIR_REFILL_PER_SECOND: f32 = 5.;
     const AIR_DRAIN_PER_SECOND: f64 = 1.;
 
+    /// How long a body can stand the cold before it takes harm.
+    pub const CHILL_GRACE_HOURS: f64 = 3.;
+    const COLD_INTERVAL: f64 = 10.;
+    const COLD_DAMAGE: f32 = 0.5;
+    const FROZEN_SPEED: f64 = 0.75;
+
+    /// Tell whether the cold does harm, which also slows a player down.
+    pub fn is_frozen(&self) -> bool {
+        self.chill_hours >= Self::CHILL_GRACE_HOURS
+    }
+
+    /// Tell how fast a player still is, as a part of the usual speed.
+    pub fn pace(&self) -> f64 {
+        if self.is_frozen() {
+            Self::FROZEN_SPEED
+        } else {
+            1.
+        }
+    }
+
     /// Start a new player with all meters full.
     pub fn fresh() -> Self {
         Self::builder()
@@ -188,6 +282,32 @@ impl Vitals {
         Self::BASE_HEALTH + Self::NUTRITION_HEALTH * fed as f32
     }
 
+    /// Forget the weather, which does not matter to a creative player.
+    pub fn thaw(&mut self) {
+        self.wetness = 0.;
+        self.felt = None;
+        self.chill_hours = 0.;
+        self.frost = 0.;
+    }
+
+    /// Follow the warmth of the body. Any moment of warmth ends the danger at once.
+    fn chill(&mut self, exposure: &Exposure, dt: f64, hours: f64) {
+        self.wetness = exposure.soak(self.wetness, hours as f32);
+        let felt = exposure.felt(self.wetness);
+        self.felt = Some(felt);
+        if felt >= 0. {
+            self.chill_hours = 0.;
+            self.frost = 0.;
+            return;
+        }
+        if self.is_frozen() {
+            self.frost += dt;
+        }
+        // Beyond the grace it does not matter how long.
+        let most = Self::CHILL_GRACE_HOURS * 2.;
+        self.chill_hours = (self.chill_hours + hours).min(most);
+    }
+
     /// Advance online survival and return one cause for every successful hit.
     pub fn tick(&mut self, input: &VitalsInput) -> Vec<DamageCause> {
         let mut hits = Vec::new();
@@ -210,9 +330,15 @@ impl Vitals {
         let max_health = self.max_health();
         self.health = self.health.min(max_health);
 
-        // Charge only restored health, in addition to ordinary online drain.
+        if let Some(exposure) = &input.exposure {
+            self.chill(exposure, f64::from(input.dt), input.hours);
+        }
+
+        // Nobody heals while the cold does harm. Charge only restored health, in addition
+        // to ordinary online drain.
         let heal = if self.satiety >= Self::REGEN_MIN_SATIETY
             && self.health < max_health
+            && !self.is_frozen()
         {
             (Self::REGEN_PER_SECOND * input.dt)
                 .min(max_health - self.health)
@@ -254,15 +380,20 @@ impl Vitals {
         while self.dead.is_none() {
             let hunger = self.hunger.elapsed - Self::STARVATION_INTERVAL;
             let breath = self.breath.elapsed - Self::DROWNING_INTERVAL;
-            let (cause, amount, overdue) = if hunger >= 0. && hunger >= breath {
-                self.hunger.elapsed = hunger;
-                (DamageCause::Starvation, Self::STARVATION_DAMAGE, hunger)
-            } else if breath >= 0. {
-                self.breath.elapsed = breath;
-                (DamageCause::Drowning, Self::DROWNING_DAMAGE, breath)
-            } else {
-                break;
-            };
+            let frost = self.frost - Self::COLD_INTERVAL;
+            let (cause, amount, overdue) =
+                if frost >= 0. && frost >= hunger && frost >= breath {
+                    self.frost = frost;
+                    (DamageCause::Cold, Self::COLD_DAMAGE, frost)
+                } else if hunger >= 0. && hunger >= breath {
+                    self.hunger.elapsed = hunger;
+                    (DamageCause::Starvation, Self::STARVATION_DAMAGE, hunger)
+                } else if breath >= 0. {
+                    self.breath.elapsed = breath;
+                    (DamageCause::Drowning, Self::DROWNING_DAMAGE, breath)
+                } else {
+                    break;
+                };
             if self.damage(amount, cause, input.now - overdue) {
                 hits.push(cause);
             }

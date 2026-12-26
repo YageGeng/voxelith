@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, ChestSlots, Container,
-    Deeds, GameMode, HeldSlot, Inventory, InventoryAction, ItemId, Ray,
-    SignText, Vitals, Wear,
+    DamageCause, Deeds, GameMode, HeldSlot, Inventory, InventoryAction, ItemId,
+    Nutrition, Ray, SignText, Vitals, Wear,
 };
 
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,11 +106,37 @@ pub struct Correction {
     pub position: DVec3,
 }
 
+/// What everybody hears about a player: health, satiety, air, the lethal cause and nutrition.
+type Meters = (f32, f32, f32, Option<DamageCause>, Nutrition);
+
 /// Share meters and the lethal cause without server-side hazard timers.
 #[derive(
     Component, Deref, Clone, Copy, Debug, PartialEq, Serialize, Deserialize,
 )]
+#[serde(from = "Meters", into = "Meters")]
 pub struct ReplicatedVitals(pub Vitals);
+
+impl From<ReplicatedVitals> for Meters {
+    /// Leave out everything that stays on the server or goes to the owner alone.
+    fn from(ReplicatedVitals(it): ReplicatedVitals) -> Self {
+        (it.health, it.satiety, it.air, it.dead, it.nutrition)
+    }
+}
+
+impl From<Meters> for ReplicatedVitals {
+    /// Take the meters as they were sent, without rounding them again.
+    fn from((health, satiety, air, dead, nutrition): Meters) -> Self {
+        Self(
+            Vitals::builder()
+                .health(health)
+                .satiety(satiety)
+                .air(air)
+                .dead(dead)
+                .nutrition(nutrition)
+                .build(),
+        )
+    }
+}
 
 impl From<Vitals> for ReplicatedVitals {
     /// Round to what a meter can show, since hunger alone changes on every tick.
@@ -126,8 +152,42 @@ impl From<Vitals> for ReplicatedVitals {
                 .dead(vitals.dead)
                 // The time of the last meal stays on the server.
                 .nutrition(vitals.nutrition.floor())
+                // Only the owner hears about the warmth, see [`BodyWarmth`].
                 .build(),
         )
+    }
+}
+
+/// Tell one player how warm the own body is, which nobody else needs to know.
+#[derive(
+    Message, Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize,
+)]
+pub struct BodyWarmth {
+    wetness: f32,
+    felt: Option<f32>,
+    chill_hours: f64,
+}
+
+impl From<&Vitals> for BodyWarmth {
+    /// Round to what the player can see, since the weather never stands still.
+    ///
+    /// Rounding down keeps every limit in whole degrees where it is, and does not end the
+    /// time that is left before the cold does harm.
+    fn from(vitals: &Vitals) -> Self {
+        Self {
+            wetness: (vitals.wetness * 20.).ceil() / 20.,
+            felt: vitals.felt.map(f32::floor),
+            chill_hours: (vitals.chill_hours * 60.).floor() / 60.,
+        }
+    }
+}
+
+impl BodyWarmth {
+    /// Add the private part to the public meters.
+    pub fn apply(&self, vitals: &mut Vitals) {
+        vitals.wetness = self.wetness;
+        vitals.felt = self.felt;
+        vitals.chill_hours = self.chill_hours;
     }
 }
 

@@ -20,7 +20,7 @@ use crate::{
     AppState, Cli, ClientContent, ClientInventory, ClientState, Failure,
     SessionPlugin, SessionRequest, Settings,
     atlas::{Atlas, AtlasLayout, PackedAtlas},
-    avatar::AvatarPart,
+    avatar::Wardrobe,
     chunks::WorldBounds,
     climate::{ClientClimate, ClientClock},
     fires::{ClientFire, ParticleSheet},
@@ -219,7 +219,7 @@ impl Cli {
         let local = Content::load(&self.content).map_err(|e| e.to_string())?;
         Book::check(&local, &app.world().resource::<Lang>().0)?;
         // Fail on a malformed traveller before packing terrain or baking any icons.
-        let skin = AvatarPart::load_skin(&self.content)?;
+        let wardrobe = Wardrobe::load(&self.content, &local)?;
         let assets = PreparedAssets::try_from(local)?;
         Cracks::install(app, &self.content)?;
         let environment = Environment::load(
@@ -228,7 +228,7 @@ impl Cli {
         )?;
         assets.install(app);
         // Install both static skin projections once alongside the terrain layers.
-        let skin = Terrain::cutout(app, skin);
+        let skin = Terrain::cutout(app, wardrobe);
         app.insert_resource(skin);
         app.insert_resource(environment);
         Ok(())
@@ -332,6 +332,7 @@ impl Handshake {
         commands.insert_resource(crate::vitals::LocalVitals {
             name: self.0.player_name.clone(),
             meters: None,
+            warmth: default(),
         });
         commands.insert_resource(motion);
         // Terrain and inventory share one negotiated registry, including colormaps.
@@ -405,13 +406,14 @@ mod tests {
         );
         // The hair overlay may be transparent, but may not be translucent.
         partial.put_pixel(80, 16, image::Rgba([30, 60, 90, 100]));
+        let content = Content::load(root.path()).unwrap();
         for (image, reason) in [
             (image::RgbaImage::new(64, 64), "128x128"),
             (image::RgbaImage::new(128, 128), "invalid skin alpha"),
             (partial, "(80, 16)"),
         ] {
             image.save(&file).unwrap();
-            let error = AvatarPart::load_skin(root.path()).unwrap_err();
+            let error = Wardrobe::load(root.path(), &content).err().unwrap();
             assert!(
                 error.contains("traveler.png") && error.contains(reason),
                 "{error}"

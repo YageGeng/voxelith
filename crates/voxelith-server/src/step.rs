@@ -172,7 +172,7 @@ impl Step {
         }
         // The hours that passed are no budget for the next move of anybody.
         for mut session in world.query::<&mut Session>().iter_mut(world) {
-            session.last_move = None;
+            session.allowance.reset();
         }
         let mut clock = world.resource_mut::<WorldClock>();
         clock.resync();
@@ -417,7 +417,7 @@ mod tests {
             let player = player.id();
             world.spawn(Session {
                 player,
-                last_move: None,
+                allowance: default(),
                 horizontal_motion: None,
             });
             h

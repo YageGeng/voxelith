@@ -302,6 +302,16 @@ impl ClientClimate {
         Some(column.grid.annual_at(pos))
     }
 
+    /// Read the weather at one cell by the same decoder as the server.
+    pub(crate) fn weather_at(
+        &self,
+        pos: BlockPos,
+        now: &GameTime,
+    ) -> Option<WeatherSample> {
+        let column = self.columns.get(&pos.chunk().0.xz())?;
+        Some(column.grid.weather_at(pos, &self.fields.instant(now)))
+    }
+
     /// Describe a place for maps without a season, like those of water and its haze.
     pub fn annual(&self, pos: BlockPos) -> TintSample {
         let (x, _, z) = pos.local().xyz();
@@ -337,12 +347,7 @@ impl LocalWeather {
         motion: Res<'_, Motion>,
     ) {
         let pos = BlockPos(motion.pose.position.floor().as_ivec3());
-        local.0 = climate.columns.get(&pos.chunk().0.xz()).map(|column| {
-            // Sample feet-level weather with the same grid decoder as server fires.
-            column
-                .grid
-                .weather_at(pos, &climate.fields.instant(&clock.now()))
-        });
+        local.0 = climate.weather_at(pos, &clock.now());
     }
 }
 

@@ -1,0 +1,13 @@
+{
+  "code": "crock-raw",
+  "craft": {"fires_into": "crock-fired"},
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {
+    "pattern": "crock"
+  },
+  "textures": {
+    "all": "block/clay_raw"
+  }
+}

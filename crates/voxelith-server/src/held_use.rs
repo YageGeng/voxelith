@@ -222,7 +222,23 @@ impl HeldUse {
                 if action.elapsed < action.action.duration() {
                     continue;
                 }
-                if let Some(stack) = player.inventory.take_held(action.slot) {
+                let slot = action.slot;
+                if let Some(stack) = player.inventory.held(slot).copied() {
+                    // The rest of a crock stays in the hand.
+                    let rest = stack.leftover(&registry.0);
+                    let over = match rest {
+                        Some(rest) if rest.meal.is_some() => player
+                            .inventory
+                            .exchange(slot, rest, &registry.0)
+                            .expect("the food is in the hand"),
+                        // The bowl may fall back into the hand that has let go of it.
+                        rest => {
+                            player.inventory.take_held(slot);
+                            rest.and_then(|bowl| {
+                                player.inventory.insert(bowl, &registry.0)
+                            })
+                        },
+                    };
                     let gain = stack.nourishment(&registry.0);
                     if player.mode == GameMode::Survival
                         && let Some(gain) = gain
@@ -238,16 +254,13 @@ impl HeldUse {
                         tracing::debug!("{id} ate the meal {stack:?}");
                         let feat = Feat::Meal;
                         deeds.write(Did { player: id, feat });
-                        // The bowl may fall back into the hand that has just let go of it.
-                        if let Some(bowl) =
-                            player.give(food.rots_into, &registry.0)
-                        {
-                            let mut drop = DropSpawn::at_feet(pose, bowl);
-                            drop.overflow = true;
-                            drops.write(drop);
-                            let news = News::Full;
-                            notes.write(Note { player: id, news });
-                        }
+                    }
+                    if let Some(over) = over {
+                        let mut drop = DropSpawn::at_feet(pose, over);
+                        drop.overflow = true;
+                        drops.write(drop);
+                        let news = News::Full;
+                        notes.write(Note { player: id, news });
                     }
                     player.queue_snapshot();
                     if state.vitals.can_eat(player.mode)
@@ -297,7 +310,7 @@ mod tests {
             .world_mut()
             .spawn(Session {
                 player,
-                last_move: None,
+                allowance: default(),
                 horizontal_motion: None,
             })
             .id();

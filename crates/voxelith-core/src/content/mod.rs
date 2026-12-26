@@ -37,8 +37,8 @@ pub use handbook::{
     Ways,
 };
 pub use items::{
-    DropEntry, FoodCategory, FoodDef, ItemDef, ItemGrip, ItemId, ItemRegistry,
-    TagId, ToolDef, ToolKind, WeaponDef,
+    DropEntry, FoodCategory, FoodDef, Garment, GarmentSlot, ItemDef, ItemGrip,
+    ItemId, ItemRegistry, MealVessel, TagId, ToolDef, ToolKind, WeaponDef,
 };
 pub use lang::Translations;
 pub use meals::{MealBook, MealRecipe, MixError};
@@ -112,6 +112,9 @@ impl Content {
         let items = ItemRegistry::load(&packs, &blocks, &links)?;
         for (def, links) in blocks.defs.iter_mut().skip(1).zip(&links) {
             def.mining.drops = links.drops(def, &items)?;
+            if let Some(container) = &mut def.container {
+                container.sections = links.sections(&items)?;
+            }
         }
         blocks.link_berries(&links, &items)?;
         blocks.link_crops(&packs, &items)?;

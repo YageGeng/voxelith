@@ -308,7 +308,7 @@ fn blocks_look_like_the_finished_work() {
     let base = Fixtures::bundled();
     let mut rng = fastrand::Rng::with_seed(3);
     for (content, lump, count) in
-        [(&test, "test:lump", 1), (&base, "base:clay-lump", 4)]
+        [(&test, "test:lump", 1), (&base, "base:clay-lump", 5)]
     {
         let lump = content.blocks.id(lump).unwrap();
         let patterns: Vec<_> = content.patterns.of(lump).collect();
@@ -389,8 +389,14 @@ fn every_shipped_pot_can_be_built() {
     }
     assert_eq!(
         names,
-        ["bowl", "cooking-pot", "flowerpot", "storage-vessel"]
-            .map(|name| format!("base:{name}-raw"))
+        [
+            "bowl",
+            "cooking-pot",
+            "crock",
+            "flowerpot",
+            "storage-vessel"
+        ]
+        .map(|name| format!("base:{name}-raw"))
     );
 }
 

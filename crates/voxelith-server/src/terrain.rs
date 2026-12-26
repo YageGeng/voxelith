@@ -15,6 +15,7 @@ use crate::{
     ChunkMap, DropSpawn, Interest,
     environment::Environment,
     fire::Fires,
+    rooms::ServerRooms,
     save::SaveQueue,
     world::{Half, Registry},
 };
@@ -23,6 +24,7 @@ use crate::{
 #[derive(SystemParam)]
 pub(crate) struct TerrainWriter<'w, 's> {
     pub(crate) chunks: ResMut<'w, ChunkMap>,
+    pub(crate) rooms: ResMut<'w, ServerRooms>,
     pub(crate) registry: Res<'w, Registry>,
     pub(crate) fires: ResMut<'w, Fires>,
     pub(crate) commands: Commands<'w, 's>,
@@ -232,6 +234,7 @@ impl TerrainWriter<'_, '_> {
                 );
                 self.lost.0.push(pos);
             }
+            chunk.cellars.remove(&pos.local());
             // A changed pack can also leave contents in what is no container any more.
             if let Some(slots) = chunk.chests.remove(&pos.local()) {
                 for stack in slots.0.into_iter().flatten() {
@@ -240,6 +243,9 @@ impl TerrainWriter<'_, '_> {
             }
         }
         let left = self.fires.blocks.replace(chunk, pos.local(), cell);
+        if old != cell {
+            self.rooms.edit(pos.chunk(), [pos.local()]);
+        }
         self.chunks.keep_fields(pos.chunk().0.xz());
         if !left.is_empty() {
             tracing::debug!("the fire pit at {pos:?} left {left:?} behind");

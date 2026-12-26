@@ -5,6 +5,7 @@
   "tool": "pickaxe",
   "tier": 1,
   "solid": true,
+  "cellar_wall": true,
   "random_rotation": true,
   "textures": {"all": "block/reef_rock_{variant}"}
 }

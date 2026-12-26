@@ -2,8 +2,8 @@
 use std::{collections::BTreeSet, fmt::Display, ops::RangeInclusive};
 
 use voxelith_core::{
-    BlockDef, BlockId, Content, FireState, FoodCategory, Furniture, Ingredient,
-    ItemId, Step, ToolKind, Translations, Way, Work,
+    BlockDef, BlockId, Content, FireState, FoodCategory, FoodDef, Furniture,
+    GarmentSlot, Ingredient, ItemId, Step, ToolKind, Translations, Way, Work,
 };
 
 use crate::i18n::Lang;
@@ -237,6 +237,10 @@ impl Scribe<'_> {
                 let base = [("base", self.list(base.collect()))];
                 self.format("handbook.stew", &base)
             },
+            Step::Ladle { portions } => {
+                let args = [("portions", portions.to_string())];
+                self.format("handbook.ladle", &args)
+            },
             Step::Light => self.text("handbook.light").to_owned(),
             Step::BurnOut { hours: time } => {
                 self.format("handbook.burn_out", &hours(*time))
@@ -291,10 +295,13 @@ impl Scribe<'_> {
             facts.push(self.format("handbook.tool", &args));
         }
         if let Some(food) = def.food {
+            // A sealed crock multiplies both times.
+            let rate = FoodDef::decay(FoodDef::MILD.0, None, food.keeps);
+            let hours = |hours: f32| (hours / rate).round().to_string();
             let args = [
                 ("satiety", food.satiety.to_string()),
-                ("fresh", food.fresh_hours.to_string()),
-                ("rot", food.rot_hours.to_string()),
+                ("fresh", hours(food.fresh_hours)),
+                ("rot", hours(food.rot_hours)),
             ];
             // Neither a meal nor an ingredient has a number of its own.
             let key = if food.is_meal() {
@@ -313,6 +320,17 @@ impl Scribe<'_> {
                 let stew = [("satiety", stew.to_string())];
                 facts.push(self.format("handbook.stewed", &stew));
             }
+        }
+        if let Some(garment) = &def.garment {
+            let args = [
+                ("warmth", garment.warmth.to_string()),
+                ("hours", garment.hours.to_string()),
+            ];
+            let key = match garment.slot {
+                GarmentSlot::Upper => "handbook.upper",
+                GarmentSlot::Lower => "handbook.lower",
+            };
+            facts.push(self.format(key, &args));
         }
         if let Some(hours) = def.fuel_hours {
             let args = [("hours", hours.to_string())];
@@ -425,6 +443,27 @@ mod tests {
             let caption = scribe.way(&Way::builder().step(step).build());
             assert_eq!(caption.action, action);
             assert!(caption.details.iter().any(|line| line == extras));
+        }
+    }
+
+    /// The page of a food tells how long it really keeps, as the table of the guide does.
+    #[test]
+    fn sealed_food_keeps_ten_times_as_long() {
+        let content =
+            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+        let lang = Lang::bundled();
+        let scribe = Scribe {
+            content: &content,
+            lang: &lang.0,
+            locale: "zh_cn",
+        };
+        for (code, hours) in [
+            ("base:crock-meal", "新鲜 72 小时，再过 48 小时"),
+            ("base:crock-sealed", "新鲜 720 小时，再过 480 小时"),
+        ] {
+            let facts = scribe.facts(content.items.id(code).unwrap());
+            let keeps = facts.iter().any(|fact| fact.contains(hours));
+            assert!(keeps, "{code}: {facts:?}");
         }
     }
 }

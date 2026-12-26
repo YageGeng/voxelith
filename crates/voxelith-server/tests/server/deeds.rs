@@ -206,6 +206,68 @@ fn storing_food_counts() {
     assert_eq!(h.deeds().feats, default());
     h.store("base:storage-vessel", "base:blueberry");
     assert_eq!(h.deeds().feats, [Feat::Preserve].into());
+    // Now the same place gets walls, and any container will do.
+    let center = h.spawn.floor().as_ivec3() + IVec3::new(3, 1, 0);
+    h.walls(BlockPos(center), 1, "base:mud-bricks");
+    h.store("base:chest", "base:stick");
+    assert!(!h.deeds().feats.contains(&Feat::Cellar));
+    h.store("base:chest", "base:blueberry");
+    assert!(h.deeds().feats.contains(&Feat::Cellar));
+    // Whoever puts a full basket down has stored what is in it.
+    let mut h = Harness::yard_in(TestWorld::new(), 1);
+    h.walls(BlockPos(center), 1, "base:mud-bricks");
+    h.pack_basket(0);
+    let floor = BlockPos(h.spawn.floor().as_ivec3() + IVec3::X * 2);
+    h.place(0, floor, HeldSlot::Basket);
+    h.pump(2);
+    assert_eq!(h.block(floor), h.id("base:basket"));
+    assert_eq!(h.deeds().feats, [Feat::Cellar].into());
+    // One piece of food in exchange for another is stored all the same.
+    let mut h = Harness::yard_in(TestWorld::new(), 1);
+    h.store("base:storage-vessel", "base:stick");
+    let pos = BlockPos(h.spawn.floor().as_ivec3() + IVec3::X * 2);
+    let [grain, carrot] =
+        ["base:grain", "base:carrot"].map(|it| h.stack(it, 1));
+    let mut slots = ChestSlots::default();
+    slots.0[0] = Some(carrot);
+    h.layer_mut(pos).chests.insert(pos.local(), slots);
+    h.player(0).inventory.cursor = Some(grain);
+    for (seq, chest, action) in [
+        (11, None, InventoryAction::OpenChest(pos)),
+        (
+            12,
+            Some(pos),
+            InventoryAction::Click {
+                slot: SlotRef::Chest(0),
+                button: ClickButton::Left,
+                shift: false,
+            },
+        ),
+    ] {
+        h.send(0, InventoryRequest { seq, action, chest });
+        h.pump(2);
+    }
+    assert_eq!(h.player(0).inventory.cursor, Some(carrot));
+    assert_eq!(h.deeds().feats, [Feat::Preserve].into());
+}
+
+/// Half a set of clothes is not enough, and any two that go together are.
+#[test]
+fn getting_dressed_counts() {
+    let mut h = Harness::yard(1);
+    for (seq, code) in [(1, "base:reed-coat"), (2, "base:flax-trousers")] {
+        assert_eq!(h.deeds().feats, default());
+        h.in_hand(0, code, 1);
+        let action = InventoryAction::Click {
+            slot: SlotRef::Hotbar(0),
+            button: ClickButton::Left,
+            shift: true,
+        };
+        let chest = None;
+        h.send(0, InventoryRequest { seq, action, chest });
+        h.pump(2);
+    }
+    assert_eq!(h.deeds().feats, [Feat::Dress].into());
 }
 
 /// Deeds outlast death and the end of a session, and come back on arrival.

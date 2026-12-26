@@ -1,0 +1,5 @@
+{
+  "shape": ["RFR", "RGR", "RGR"],
+  "keys": {"R": {"item": "reed", "count": 2}, "F": "flax-fiber", "G": {"item": "dry-grass", "count": 2}},
+  "output": {"item": "reed-coat", "count": 1}
+}

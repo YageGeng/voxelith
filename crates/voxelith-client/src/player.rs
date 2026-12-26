@@ -107,6 +107,9 @@ pub struct Motion {
     // Retain the actual downward contact, including successful automatic steps.
     #[builder(default)]
     pub(crate) grounded: bool,
+    /// The part of the usual speed that the cold leaves over.
+    #[builder(default = 1.)]
+    pace: f64,
 }
 
 impl From<PlayerPose> for Motion {
@@ -224,7 +227,11 @@ impl Motion {
         let rotation = DQuat::from_rotation_y(f64::from(self.pose.yaw));
         let direction = rotation * input.direction;
         let delta = if self.flying {
-            direction.normalize_or_zero() * PlayerPose::FLY_SPEED * dt
+            // The server slows a frozen body down in the air as well.
+            direction.normalize_or_zero()
+                * PlayerPose::FLY_SPEED
+                * self.pace
+                * dt
         } else {
             let wet = terrain.wet(terrain.body);
             let speed = if input.sprint {
@@ -232,8 +239,10 @@ impl Motion {
             } else {
                 Self::WALK
             };
-            let mut delta =
-                direction.with_y(0.).normalize_or_zero() * speed * dt;
+            let mut delta = direction.with_y(0.).normalize_or_zero()
+                * speed
+                * self.pace
+                * dt;
             if wet {
                 delta *= Self::WATER_SPEED;
             }
@@ -385,12 +394,14 @@ impl Motion {
         mut motion: ResMut<'_, Self>,
         mut input: ResMut<'_, MoveInput>,
         time: Res<'_, Time<Fixed>>,
-        terrain: TerrainQuery<'_>,
+        (terrain, vitals): (TerrainQuery<'_>, Res<'_, LocalVitals>),
         mut last: ResMut<'_, LastSent>,
         mut moves: MessageWriter<'_, PlayerMove>,
     ) {
         // Even a stalled tick must retire the previous movement interval.
         motion.previous = Some(motion.pose.position);
+        // The server allows a body in the cold no more than this.
+        motion.pace = vitals.meters.map_or(1., |vitals| vitals.pace());
         let own = motion.chunk();
         let below = ChunkPos(own.0 - IVec3::Y);
         // Out-of-world layers are air and never arrive over the wire.
@@ -662,6 +673,11 @@ mod tests {
                 border: voxelith_core::WorldBorder(100),
             })
             .init_resource::<LastSent>()
+            .insert_resource(LocalVitals {
+                name: String::new(),
+                meters: None,
+                warmth: default(),
+            })
             .init_resource::<MoveInput>()
             // Use the block table produced by normal client startup.
             .insert_resource(ClientContent(Content::load(root).unwrap()))
@@ -722,6 +738,11 @@ mod tests {
                 })
                 .insert_resource(time)
                 .init_resource::<LastSent>()
+                .insert_resource(LocalVitals {
+                    name: String::new(),
+                    meters: None,
+                    warmth: default(),
+                })
                 .add_message::<PlayerMove>()
                 .add_systems(Update, Motion::simulate);
             Self(app)
@@ -868,6 +889,24 @@ mod tests {
     fn half_speed_in_water() {
         let mut pool = Pool::new("base:water-fresh", DVec3::NEG_X);
         assert!((pool.advance(60).x - 5.85).abs() < 1e-6);
+    }
+
+    /// A frozen body predicts the same slow steps and flight that the server allows.
+    #[test]
+    fn the_cold_slows_every_step() {
+        let distance = |chill_hours, flying| {
+            let mut pool = Pool::new("base:water-fresh", DVec3::NEG_X);
+            let mut vitals = voxelith_core::Vitals::fresh();
+            vitals.chill_hours = chill_hours;
+            let world = pool.0.world_mut();
+            world.resource_mut::<LocalVitals>().meters = Some(vitals);
+            world.resource_mut::<Motion>().flying = flying;
+            8. - pool.advance(20).x
+        };
+        for flying in [false, true] {
+            let [warm, frozen] = [0., 3.1].map(|hours| distance(hours, flying));
+            assert!((frozen / warm - 0.75).abs() < 1e-6, "{frozen} {warm}");
+        }
     }
 
     /// A missing neighbor cannot let the player body cross either wall.

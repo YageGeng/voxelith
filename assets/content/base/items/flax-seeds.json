@@ -1,6 +1,7 @@
 {
   "code": "flax-seeds",
   "texture": "item/flax_seeds",
+  "tags": ["seed-store"],
   "places": "crop-flax-1",
   "food": {"satiety": 40, "stew": 120, "cook_only": true, "category": "grain", "fresh_hours": 480, "rot_hours": 120}
 }

@@ -2,7 +2,7 @@
 use crate::session::SessionResources;
 use bevy::prelude::*;
 use voxelith_core::{DamageCause, Vitals};
-use voxelith_protocol::{PlayerName, ReplicatedVitals};
+use voxelith_protocol::{BodyWarmth, PlayerName, ReplicatedVitals};
 
 use crate::ClientState;
 
@@ -13,9 +13,13 @@ impl Plugin for VitalsPlugin {
     fn build(&self, app: &mut App) {
         app.session_cleanup::<LocalVitals>().add_systems(
             RunFixedMainLoop,
-            LocalVitals::sync
-                .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)
-                .run_if(in_state(ClientState::Playing)),
+            (
+                // The first news can arrive before the world is ready to play.
+                LocalVitals::feel.run_if(resource_exists::<LocalVitals>),
+                LocalVitals::sync.run_if(in_state(ClientState::Playing)),
+            )
+                .chain()
+                .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
         );
     }
 }
@@ -25,12 +29,27 @@ impl Plugin for VitalsPlugin {
 pub(crate) struct LocalVitals {
     pub name: String,
     pub meters: Option<Vitals>,
+    /// What the server tells only this player.
+    pub warmth: BodyWarmth,
 }
 
 // Changed includes new vitals. A late name can also identify an existing replica.
 type VitalsUpdate = Or<(Changed<ReplicatedVitals>, Added<PlayerName>)>;
 
 impl LocalVitals {
+    /// Take over the latest warmth, with or without other news about the body.
+    fn feel(
+        mut local: ResMut<'_, Self>,
+        mut news: MessageReader<'_, '_, BodyWarmth>,
+    ) {
+        if let Some(&warmth) = news.read().last() {
+            local.warmth = warmth;
+            if let Some(meters) = &mut local.meters {
+                warmth.apply(meters);
+            }
+        }
+    }
+
     /// Retain the last known state during replication gaps, especially after death.
     pub(crate) fn sync(
         mut local: ResMut<'_, Self>,
@@ -38,9 +57,12 @@ impl LocalVitals {
     ) {
         if let Some((_, replica)) =
             players.iter().find(|(name, _)| name.0 == local.name)
-            && local.meters != Some(replica.0)
         {
-            local.meters = Some(replica.0);
+            let mut meters = replica.0;
+            local.warmth.apply(&mut meters);
+            if local.meters != Some(meters) {
+                local.meters = Some(meters);
+            }
         }
     }
 

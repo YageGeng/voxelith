@@ -150,7 +150,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 19);
+        assert_eq!(texts.len(), 25);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -163,6 +163,13 @@ fn shipped_guides_are_filled_in() {
     assert!(find(&zh, "坑窑").contains("先盖 8 份干草，再盖 8 根树枝"));
     assert!(find(&en, "Pit Kiln").contains("after 8 hours"));
     assert!(find(&en, "Pit Kiln").contains("press [<use>]"));
+    // One bowl costs far less than any large piece of pottery.
+    assert!(find(&zh, "陶锅和餐食").contains("用 5 块黏土捏一叠生碗"));
+    assert!(find(&zh, "密封陶罐").contains("腐烂速度是 0.1 倍"));
+    assert!(find(&zh, "密封陶罐").contains("最慢到 0.05 倍"));
+    assert!(find(&zh, "地窖").contains("每一边最多 32 格"));
+    // The way to mend a shirt takes less flax than a new one.
+    assert!(find(&zh, "冷和衣物").contains("上衣要 8 份亚麻纤维，保暖 2 °C"));
     // The first page is the one that opens without a target.
     let [first, camp] = [&zh[0], &zh[1]];
     assert_eq!([first, camp].map(|text| text.goals.len()), [5, 5]);
@@ -213,6 +220,11 @@ fn wrong_references_are_rejected() {
     for (change, field, word) in [
         (json!({"icon": "spade"}), "icon", "test:spade"),
         (json!({"image": "clay"}), "image", "missing texture clay"),
+        (
+            json!({"table": [{"code": "rock", "container": "andesite"}]}),
+            "table[0].container",
+            "test:andesite stores nothing",
+        ),
         (json!({"about": ["axe", "sand"]}), "about[1]", "test:sand"),
         (json!({"about": [{"tag": "x"}]}), "about[0].tag", "tag x"),
         (
@@ -508,6 +520,18 @@ fn sources_keep_their_word() {
                     (meal.base, &meal.extras) == (*base, extras)
                         && way.inputs.last().copied() == bowl
                 },
+                Step::Ladle { portions } => {
+                    let vessel = way.inputs.last().copied().flatten();
+                    let Some(Ingredient::Item(vessel)) =
+                        vessel.map(|input| input.item)
+                    else {
+                        panic!("{code}: expected a vessel in {way:?}");
+                    };
+                    let held = items.def(vessel).and_then(|def| def.holds);
+                    held.is_some_and(|held| {
+                        held.meal == id && held.portions == *portions
+                    })
+                },
                 Step::Light | Step::BurnOut { .. } => {
                     let fire = FireContent::try_from(&content).expect(code);
                     let lit = matches!(way.step, Step::Light);
@@ -620,8 +644,42 @@ fn goals_follow_the_deeds() {
         (Feat::Sleep, "sleep"),
         (Feat::Preserve, "store"),
         (Feat::Meal, "meal"),
+        (Feat::Cellar, "cellar"),
+        (Feat::Dress, "dress"),
     ] {
         deeds.feats = [feat].into();
         assert_eq!(met(&deeds), [goal]);
     }
+}
+
+/// The table follows the rules for spoilage, and a store shows nothing for what it refuses.
+#[test]
+fn food_is_compared_by_its_stores() {
+    let base = Base::load();
+    let writer = GuideWriter::builder()
+        .content(&base.content)
+        .lang(&base.lang)
+        .locale("en_us")
+        .hour_seconds(60.)
+        .key(&|_| Some(String::new()))
+        .start(&|_| Some([1, 1]))
+        .build();
+    let texts = writer.write().unwrap();
+    let tables: Vec<_> =
+        texts.iter().filter(|text| !text.table.is_empty()).collect();
+    let [guide] = tables[..] else {
+        panic!("one guide has a table");
+    };
+    let row = |name: &str| {
+        let row = guide.table.iter().find(|row| row[0] == name);
+        row.unwrap_or_else(|| panic!("no {name}"))[1..].join(" ")
+    };
+    assert_eq!(guide.table[0].len(), 9);
+    // A day takes 720 satiety here.
+    assert_eq!(row("Carrot"), "100 7.2 8.9 7 — 14 28 56");
+    // Grain only counts from the pot, and is the only food here for a granary.
+    assert_eq!(row("Grain"), "120 6 11 25 33 50 100 200");
+    assert_eq!(row("Stew"), "— — — 5 — 10 20 40");
+    // Neither a seal nor a cellar goes below the slowest rate.
+    assert_eq!(row("Sealed Crock"), "— — — 50 — 100 100 100");
 }

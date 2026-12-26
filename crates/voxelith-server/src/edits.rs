@@ -103,6 +103,36 @@ impl Edits<'_, '_> {
         self.deeds.write(Did { player, feat });
     }
 
+    /// Put these things into a container, and note it if a player has stored food by that.
+    pub(crate) fn store(
+        &mut self,
+        player: Entity,
+        pos: BlockPos,
+        slots: ChestSlots,
+    ) {
+        let terrain = &mut self.terrain;
+        let before = terrain.chunks.chest(pos);
+        terrain.chunks.set_chest(pos, slots);
+        // A pot over a fire is no storage.
+        if !slots.gained_food(&before) || terrain.chunks.pot(pos).is_some() {
+            return;
+        }
+        let blocks = &terrain.registry.0.blocks;
+        let keeps = terrain
+            .chunks
+            .cell(pos)
+            .and_then(|cell| blocks.def(cell.occupant())?.container)
+            .is_some_and(|container| container.spoilage < 1.);
+        let cellar =
+            terrain.rooms.note_cellar(pos, &mut terrain.chunks, blocks);
+        if keeps {
+            self.did(player, Feat::Preserve);
+        }
+        if cellar.is_some() {
+            self.did(player, Feat::Cellar);
+        }
+    }
+
     /// Report an action that the rules forbid. Only the log tells the place.
     pub(crate) fn refuse(
         &mut self,
@@ -513,7 +543,7 @@ impl Edits<'_, '_> {
         }
         self.sow(player, pos, block);
         if let Some(contents) = contents {
-            self.terrain.chunks.set_chest(pos, contents);
+            self.store(player, pos, contents);
         }
         Ok(())
     }

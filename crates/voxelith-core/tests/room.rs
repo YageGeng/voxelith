@@ -3,8 +3,8 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 
 use glam::{IVec2, IVec3, ivec3};
 use voxelith_core::{
-    BlockId, BlockPos, BlockRegistry, ChunkCells, ChunkPos, ChunkStorage,
-    Content, Draft, Face, Room, Rooms, Space, Survey,
+    BlockId, BlockPos, BlockRegistry, CellarFlaw, ChunkCells, ChunkPos,
+    ChunkStorage, Content, Draft, Face, Leak, Room, Rooms, Space, Survey,
 };
 
 /// An empty world of real blocks.
@@ -92,7 +92,7 @@ impl Site {
     fn leak(&self, at: IVec3) -> (IVec3, Face) {
         let message = format!("{:?} at {at}", self.space(at));
         let draft = self.draft(at).expect(&message);
-        let (cell, face) = draft.leak;
+        let (cell, face) = draft.leak.side();
         (cell.0 + face.normal(), face)
     }
 
@@ -127,29 +127,135 @@ fn closed_walls_make_a_room() {
     assert_eq!(room.span.min, Site::AT);
     assert_eq!(room.span.size(), ivec3(5, 3, 4));
     assert_eq!(room.cells, 60);
-    assert!(room.sunlit.is_empty() && room.is_cellar());
+    assert!(room.sunlit.is_empty() && room.is_warm());
     assert!((room.insulation - 0.4).abs() < 1e-6);
+    assert_eq!((room.cellar(), room.doors), (Some(0.25), 0));
 }
 
-/// Up to seven cells make a cellar, up to fourteen a room, along every axis.
+/// Up to fourteen cells make a warm room, up to thirty-two a cellar, along every axis.
 #[test]
 fn limits_hold_along_every_axis() {
+    let at = IVec3::new(-16, 140, -16);
     for axis in [IVec3::X, IVec3::Y, IVec3::Z] {
-        for (length, cellar) in [(7, true), (8, false), (14, false)] {
+        for (length, warm) in [(14, true), (15, false), (32, false)] {
             let size = IVec3::splat(2) + axis * (length - 2);
-            let site = Site::house(Site::AT, size);
-            for end in [Site::AT, Site::AT + size - 1] {
-                assert_eq!(site.room(end).is_cellar(), cellar, "{size}");
+            let site = Site::house(at, size);
+            for end in [at, at + size - 1] {
+                let room = site.room(end);
+                assert_eq!(room.is_warm(), warm, "{size}");
+                assert_eq!(room.cellar(), Some(0.25), "{size}");
+                assert!(site.draft(end).is_none(), "{size}");
             }
         }
-        let size = IVec3::splat(2) + axis * 13;
-        let site = Site::house(Site::AT, size);
-        for end in [Site::AT, Site::AT + size - 1] {
+        let size = IVec3::splat(2) + axis * 31;
+        let site = Site::house(at, size);
+        for end in [at, at + size - 1] {
             assert_eq!(site.space(end), Space::Drafty, "{size}");
         }
     }
-    let largest = Site::house(Site::AT, IVec3::splat(14));
-    assert_eq!(largest.room(Site::AT + 6).cells, 14 * 14 * 14);
+    let largest = Site::house(at, IVec3::splat(32));
+    assert_eq!(largest.room(at + 20).cells, 32 * 32 * 32);
+    assert_eq!(largest.room(at), largest.room(at + 31));
+}
+
+/// Every side needs earth, pottery or stone, and the first other one gets the blame.
+#[test]
+fn cellars_need_the_right_walls() {
+    let at = Site::AT;
+    let size = ivec3(20, 4, 5);
+    let mut site = Site::house(at, size);
+    let ends = [at, at + size - 1];
+    for code in [
+        "granite",
+        "cobblestone",
+        "bricks",
+        "terracotta-red",
+        "mud-bricks",
+        "soil-low",
+        "farmland-low",
+        "sand",
+        "gravel",
+        "peat",
+    ] {
+        site.put(at + ivec3(3, 1, -1), code);
+        assert_eq!(site.room(at).flaw(), None, "{code}");
+    }
+    for code in [
+        "planks",
+        "log-oak",
+        "thatch",
+        "straw-bale",
+        "wattle-and-daub",
+        "glass",
+        "ice",
+        "water-fresh",
+        "leaves-oak",
+    ] {
+        site.put(at + ivec3(3, 1, -1), code);
+        // Leaves do not even hold the air.
+        for end in ends {
+            if code == "leaves-oak" && site.space(end) == Space::Drafty {
+                continue;
+            }
+            let side = (BlockPos(at + ivec3(3, 1, 0)), Face::North);
+            let room = site.room(end);
+            assert_eq!(room.cellar(), None, "{code}");
+            assert!(room.unfit == Some(side), "{code}: {:?}", room.unfit);
+        }
+    }
+    // Two bad walls name the same one from everywhere. Sunlight comes before both.
+    site.put(at + ivec3(3, 1, -1), "planks");
+    site.put(at + ivec3(1, 4, 1), "planks");
+    let first = (BlockPos(at + ivec3(1, 3, 1)), Face::Up);
+    for end in ends {
+        assert_eq!(site.room(end).flaw(), Some(CellarFlaw::Wall(first)));
+    }
+    site.put(at + ivec3(9, 4, 1), "glass");
+    let window = (BlockPos(at + ivec3(9, 3, 1)), Face::Up);
+    for end in ends {
+        assert_eq!(site.room(end).flaw(), Some(CellarFlaw::Sunlight(window)));
+    }
+}
+
+/// The first door is free. Every other one lets some warmth in, whatever its halves do.
+#[test]
+fn doors_weaken_a_cellar() {
+    let at = Site::AT;
+    let mut site = Site::house(at, ivec3(16, 3, 5));
+    for (count, rate) in [
+        (1, 0.25),
+        (2, 0.3),
+        (3, 0.35),
+        (4, 0.4),
+        (5, 0.45),
+        (6, 0.5),
+        (7, 0.5),
+    ] {
+        let foot = at + ivec3(count * 2, 0, -1);
+        let door = site.id("door");
+        let door = site
+            .blocks
+            .faced(door, voxelith_core::Facing::North)
+            .unwrap();
+        let upper = site.blocks.def(door).unwrap().partner().unwrap().block;
+        site.set(foot, door);
+        site.set(foot + IVec3::Y, upper);
+        for cell in [at, at + ivec3(15, 2, 4)] {
+            let room = site.room(cell);
+            assert_eq!(room.doors, usize::try_from(count).unwrap());
+            assert!((room.cellar().unwrap() - rate).abs() < 1e-6, "{count}");
+        }
+    }
+}
+
+/// A hole far from the place that asks is still the leak, in a cellar of any length.
+#[test]
+fn long_cellars_name_their_hole() {
+    let at = Site::AT;
+    let mut site = Site::house(at, ivec3(22, 3, 5));
+    let hole = at + ivec3(20, 1, 5);
+    site.put(hole, "air");
+    assert_eq!(site.leak(at), (hole, Face::South));
 }
 
 /// Only a closed door keeps the air in, whichever way it turns. The leak is its doorway.
@@ -227,7 +333,7 @@ fn windows_leak_sunlight_below_the_sky() {
         site.put(at + window, "glass");
         let lit = [(BlockPos(at + window - face.normal()), face)];
         assert_eq!(*site.room(at).sunlit, lit);
-        assert!(!site.room(at).is_cellar());
+        assert_eq!(site.room(at).cellar(), None);
         for (cover, code, blocks) in [
             // Another pane or a fence lets the light through.
             (outside, "glass", false),
@@ -444,7 +550,7 @@ fn cache_matches_a_fresh_search_after_every_edit() {
                 Space::Filled => 0,
                 Space::Unknown => panic!("everything is loaded"),
                 Space::Drafty => 1,
-                Space::Closed(room) => 2 + usize::from(!room.is_cellar()),
+                Space::Closed(room) => 2 + usize::from(room.cellar().is_none()),
             };
             seen[kind] += 1;
         }
@@ -452,29 +558,127 @@ fn cache_matches_a_fresh_search_after_every_edit() {
     assert!(seen.iter().all(|&count| count > 100), "{seen:?}");
 }
 
-/// Many separate rooms in one column push out the oldest answers instead of piling up.
+/// Rooms stay known however many share a column. Only places in the open push each other out.
 #[test]
-fn crowded_columns_forget_the_oldest() {
+fn crowded_columns_forget_the_open_places() {
     let mut site = Site::new();
-    site.fill(ivec3(0, 160, 0), ivec3(16, 2, 16), "granite");
-    let cells: Vec<_> = (0..64)
-        .map(|i| ivec3(i % 8 * 2, 160, i / 8 * 2) + IVec3::ZERO)
+    site.fill(ivec3(0, 160, 0), ivec3(17, 32, 17), "granite");
+    let pits: Vec<_> = (0..64)
+        .map(|i| ivec3(i % 8 * 2 + 1, 164, i / 8 * 2 + 1))
         .collect();
+    for &pit in &pits {
+        site.fill(pit, ivec3(1, 28, 1), "air");
+        site.put(pit - IVec3::Y * 2, "air");
+    }
     let mut rooms = Rooms::default();
-    let answers: Vec<_> = cells
-        .iter()
-        .map(|&cell| {
-            site.put(cell, "air");
-            site.put(cell - IVec3::Y, "granite");
-            site.cached(&mut rooms, cell)
-        })
-        .collect();
-    let kept = answers
-        .iter()
-        .filter(|answer| Arc::strong_count(answer) > 1);
+    let mut ask = |depth: i32, space: fn(&Space) -> bool| {
+        let answers: Vec<_> = pits
+            .iter()
+            .map(|&pit| site.cached(&mut rooms, pit - IVec3::Y * depth))
+            .collect();
+        for answer in &answers {
+            assert!(space(&answer.space), "{:?}", answer.space);
+        }
+        answers
+    };
+    let closed: fn(&Space) -> bool = |space| matches!(space, Space::Closed(_));
+    let known = ask(2, closed);
+    let open = ask(0, |space| *space == Space::Drafty);
+    let kept = open.iter().filter(|it| Arc::strong_count(it) > 1);
     assert_eq!(kept.count(), 32);
-    let newest = answers.last().unwrap();
-    assert!(Arc::ptr_eq(newest, &site.cached(&mut rooms, cells[63])));
+    let again = ask(2, closed);
+    let mut pairs = known.iter().zip(&again);
+    assert!(pairs.all(|(one, other)| Arc::ptr_eq(one, other)));
+}
+
+/// Nothing inside a pillar matters to the room around it, but everything at its face does.
+#[test]
+fn edits_out_of_the_air_change_nothing() {
+    let at = Site::AT;
+    let mut site = Site::house(at, IVec3::splat(14));
+    let pillar = at + ivec3(4, 0, 4);
+    site.fill(pillar, IVec3::splat(5), "granite");
+    let mut rooms = Rooms::default();
+    let first = site.cached(&mut rooms, at);
+    let mut edit = |site: &mut Site, cell: IVec3, code: &str| {
+        site.put(cell, code);
+        let pos = BlockPos(cell);
+        rooms.edit(pos.chunk(), [pos.local()]);
+        site.cached(&mut rooms, at)
+    };
+    let core = edit(&mut site, pillar + 2, "planks");
+    assert!(Arc::ptr_eq(&first, &core));
+    assert_eq!(core.space, site.space(at));
+    let face = edit(&mut site, pillar + ivec3(0, 2, 2), "planks");
+    assert!(!Arc::ptr_eq(&first, &face));
+    assert_eq!(face.space, site.space(at));
+    assert!(face.space.cellar().is_none());
+    // The way out of a drafty room does not run through the pillar either.
+    site.put(at + IVec3::NEG_X, "air");
+    let reads = std::cell::Cell::new(0);
+    let layer = |site: &Site, rooms: &mut Rooms| {
+        rooms.leak(BlockPos(at), &site.blocks, |pos| {
+            reads.set(reads.get() + 1);
+            site.layers.get(&pos)
+        })
+    };
+    let mut rooms = Rooms::default();
+    let leak = layer(&site, &mut rooms);
+    assert!(leak.is_some() && reads.take() > 0);
+    let core = BlockPos(pillar + 2);
+    site.put(core.0, "granite");
+    rooms.edit(core.chunk(), [core.local()]);
+    assert_eq!(layer(&site, &mut rooms), leak);
+    assert_eq!(reads.take(), 0);
+}
+
+/// People hear of a hole only where there is one. A closed hall is just too large.
+#[test]
+fn halls_are_too_large_and_not_drafty() {
+    let at = IVec3::new(-16, 140, -16);
+    for size in [ivec3(33, 3, 3), ivec3(33, 1, 1), ivec3(3, 3, 40)] {
+        let mut site = Site::house(at, size);
+        let leak = |site: &Site| site.draft(at).unwrap().leak;
+        assert!(matches!(leak(&site), Leak::Limit(_)), "{size}");
+        // A hole on the way out is news again.
+        let hole = at + IVec3::Y * size.y;
+        site.put(hole, "air");
+        let below = BlockPos(hole - IVec3::Y);
+        assert_eq!(leak(&site), Leak::Gap((below, Face::Up)));
+    }
+    // A passage between two parts of a closed hall leads nowhere else.
+    let mut site = Site::house(at, ivec3(33, 3, 3));
+    site.fill(at + ivec3(11, 0, 0), ivec3(1, 3, 3), "granite");
+    site.fill(at + ivec3(11, 0, 1), ivec3(1, 2, 1), "air");
+    assert!(matches!(site.draft(at).unwrap().leak, Leak::Limit(_)));
+    // A glass roof lets in light, but no air.
+    let mut site = Site::house(at, ivec3(33, 3, 3));
+    site.put(at + IVec3::Y * 3, "glass");
+    assert!(matches!(site.draft(at).unwrap().leak, Leak::Limit(_)));
+    // Neither is a shaft that is open at its top.
+    let mut site = Site::house(at, ivec3(3, 3, 3));
+    site.fill(at + IVec3::Y * 3, ivec3(1, 20, 1), "air");
+    for y in 3..23 {
+        for side in [IVec3::X, IVec3::Z, -IVec3::X, -IVec3::Z] {
+            site.put(at + side + IVec3::Y * y, "granite");
+        }
+    }
+    assert!(matches!(site.draft(at).unwrap().leak, Leak::Gap(_)));
+    // The hole in the last wall of the longest cellar is no part of a tunnel.
+    let mut site = Site::house(at, ivec3(32, 3, 3));
+    let hole = at + ivec3(32, 1, 1);
+    site.put(hole, "air");
+    assert_eq!(site.leak(at), (hole, Face::East));
+    // Nobody is squeezed in a wide doorway, but it leads outside all the same.
+    let mut wide = Site::house(at, ivec3(32, 3, 4));
+    wide.fill(at + ivec3(32, 0, 1), ivec3(1, 2, 2), "air");
+    assert!(matches!(wide.draft(at).unwrap().leak, Leak::Sky(_)));
+    assert_eq!(wide.leak(at).0.x, at.x + 32);
+    // Eaves over the hole do not close it.
+    for eaves in [ivec3(1, 1, 0), ivec3(1, -1, 0)] {
+        site.put(hole + eaves, "granite");
+        assert!(matches!(site.draft(at).unwrap().leak, Leak::Gap(_)));
+    }
 }
 
 /// A skylight depends on the shaft above it only, not on all the air over the roof.
@@ -570,7 +774,7 @@ fn walks_in_the_open_stay_cheap() {
         }
         reads.set(0);
         let leak = rooms.leak(at, &site.blocks, layer);
-        assert_eq!(leak, Some((at, Face::Up)));
+        assert_eq!(leak, Some(Leak::Sky((at, Face::Up))));
         // A flood would go back and forth between the layers hundreds of times.
         assert!(reads.replace(0) < 100);
         // Standing still costs nothing at all.

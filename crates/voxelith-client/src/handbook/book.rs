@@ -115,7 +115,7 @@ impl Book {
         found.into_iter().map(|(_, index)| index).collect()
     }
 
-    /// List the guides that a text names in quotes.
+    /// List the other guides that a text names in quotes.
     pub(super) fn mentions(&self, text: &GuideText) -> Vec<usize> {
         let names = |title: &str| {
             text.body.iter().any(|paragraph| {
@@ -127,7 +127,9 @@ impl Book {
         let guides = self.texts.iter().enumerate();
         guides
             .filter(|(_, other)| {
-                other.as_ref().is_some_and(|other| names(&other.title))
+                other.as_ref().is_some_and(|other| {
+                    other.title != text.title && names(&other.title)
+                })
             })
             .map(|(index, _)| index)
             .collect()

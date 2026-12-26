@@ -4,5 +4,6 @@
   "insulation": 0.4,
   "hardness": 1.5,
   "solid": true,
+  "cellar_wall": true,
   "textures": {"all": "block/rammed_earth"}
 }

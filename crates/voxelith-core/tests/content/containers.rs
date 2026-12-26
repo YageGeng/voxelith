@@ -37,6 +37,7 @@ fn container_files_are_checked() {
     let dir = Fixtures::crafting();
     let jar = |container: Value| {
         let block = json!({"solid": true, "textures": {"all": "rock"},
+                           "shape": {"boxes": [[1, 0, 1, 15, 14, 15]]},
                            "container": container});
         Fixtures::write_block(&dir, "jar", block);
     };
@@ -58,6 +59,24 @@ fn container_files_are_checked() {
             "container.spoilage",
         ),
         (json!({"slots": 3, "cold": true}), "container.cold"),
+        (
+            json!({"slots": 16, "sections": ["nothing", "nobody"]}),
+            "container.sections[0]",
+        ),
+        // Nobody watches over the slots on the back.
+        (
+            json!({"slots": 8, "carried": true, "sections": ["one", "two"]}),
+            "container.sections",
+        ),
+        // Three rows do not split into two halves.
+        (
+            json!({"slots": 12, "sections": ["one", "two"]}),
+            "container.sections",
+        ),
+        (
+            json!({"slots": 16, "sections": ["one"]}),
+            "container.sections",
+        ),
         (json!({"spoilage": 1}), "container"),
         (json!(true), "container"),
     ] {
@@ -74,11 +93,8 @@ fn container_files_are_checked() {
     ] {
         jar(container);
         let blocks = Fixtures::load(dir.path()).unwrap();
-        let expected = Container {
-            slots,
-            spoilage,
-            carried: false,
-        };
+        let expected =
+            Container::builder().slots(slots).spoilage(spoilage).build();
         assert_eq!(expected.rows(), rows);
         assert_eq!(
             Fixtures::block(&blocks, "test:jar").container,

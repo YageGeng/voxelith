@@ -7,9 +7,10 @@ use super::{
     BlockArt, BlockCraft, BlockDef, BlockMining, BlockModel, BlockOverlay,
     BlockPlant, BlockRegistry, BlockState, BlockSupport, BlockTint, Container,
     ContentError, DropEntry, Furniture, ItemGrip, ItemModel, ItemRegistry,
-    Particles, Partner, Regrowth, RenderLayer, ToolKind, WaterUse,
+    Particles, Partner, Regrowth, RenderLayer, TagId, ToolKind, WaterUse,
     berries::BerryFile,
     colormap::Colormaps,
+    def::ContainerFile,
     items::DropFile,
     looks::Looks,
     model::{ModelFile, Textures},
@@ -60,6 +61,9 @@ pub(super) struct Block {
     // Rooms report the mean over their walls.
     #[serde(default)]
     insulation: f32,
+    // Earth, pottery and stone say so themselves, so that no cellar has a wall by accident.
+    #[serde(default)]
+    cellar_wall: bool,
     // Only snow and ice close over what stands in their cell.
     #[serde(default)]
     buries: bool,
@@ -92,7 +96,7 @@ pub(super) struct Block {
     particles: Vec<Particles>,
     // Few blocks need these groups. Each of them checks what it can by itself.
     plant: Option<PlantFile>,
-    container: Option<Container>,
+    container: Option<ContainerFile>,
     state: Option<StateFile>,
     craft: Option<CraftFile>,
 }
@@ -316,7 +320,9 @@ impl Block {
     fn conflict(&self, code: &str) -> Option<(&'static str, &'static str)> {
         let groups = [
             self.plant.as_ref().and_then(PlantFile::conflict),
-            self.container.and_then(Container::conflict),
+            self.container
+                .as_ref()
+                .and_then(|file| Container::from(file).conflict()),
             self.state.as_ref().and_then(StateFile::conflict),
             self.craft.as_ref().and_then(CraftFile::conflict),
         ];
@@ -472,7 +478,10 @@ impl Block {
                 "expected boxes for a block with connects, at most 16 with all four arms",
             ),
             (
-                self.container.is_some_and(|it| it.carried) && self.no_item,
+                self.container
+                    .as_ref()
+                    .is_some_and(|it| Container::from(it).carried)
+                    && self.no_item,
                 "no_item",
                 "a player can only carry an item",
             ),
@@ -682,12 +691,13 @@ impl<'a> BlockFile<'a, '_> {
             .porous(block.porous)
             .climbable(block.climbable)
             .insulation(block.insulation)
+            .cellar_wall(block.cellar_wall)
             .no_item(block.no_item)
             .grip(block.grip)
             .mining(mining.build())
             .art(art)
             .plant(plant)
-            .container(block.container)
+            .container(block.container.as_ref().map(Into::into))
             .state(block.state.as_ref().map(Into::into))
             .craft(block.craft.as_ref().map(Into::into))
             .build();
@@ -1089,6 +1099,37 @@ impl BlockLinks<'_> {
         let worked = worked.collect::<Result<_, _>>()?;
         blocks.def_mut(id).craft_mut().worked = worked;
         Ok(())
+    }
+
+    /// Find the groups that the two halves of a container are for.
+    pub(super) fn sections(
+        &self,
+        items: &ItemRegistry,
+    ) -> Result<Option<[TagId; 2]>, ContentError> {
+        let file = self.block.container.as_ref();
+        let Some([first, second]) =
+            file.and_then(|file| file.sections.as_ref())
+        else {
+            return Ok(None);
+        };
+        // The slots on the back take anything.
+        if file.is_some_and(|file| Container::from(file).carried) {
+            return Err(self.file.invalid(
+                "container.sections",
+                "expected a container that stays where it is",
+            ));
+        }
+        if file.is_some_and(|file| Container::from(file).rows() != 2) {
+            return Err(self.file.invalid(
+                "container.sections",
+                "expected one row of slots for each group",
+            ));
+        }
+        let tag = |index, name: &str| {
+            let key = format!("container.sections[{index}]");
+            self.file.tag(key, name, items)
+        };
+        Ok(Some([tag(0, first)?, tag(1, second)?]))
     }
 
     /// Resolve explicit drops or let the block drop itself.

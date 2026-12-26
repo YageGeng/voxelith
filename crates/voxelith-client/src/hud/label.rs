@@ -1,10 +1,16 @@
 //! Tell what the thing under the crosshair needs next.
-use voxelith_core::{BlockId, Climate, KilnStep, PitTop, Pot, Rack, Work};
+use voxelith_core::{
+    BlockId, BlockPos, Climate, Face, KilnStep, PitTop, Pot, Rack, Room, Work,
+};
 use voxelith_protocol::FirePit;
 
 use crate::{
-    ClientInventory, blanks::LiveBlank, hud::SelectionPanel, i18n::ItemNames,
+    ClientInventory,
+    blanks::LiveBlank,
+    hud::SelectionPanel,
+    i18n::ItemNames,
     interaction::Aim,
+    rooms::{Keeping, Place},
 };
 
 impl Aim {
@@ -28,6 +34,9 @@ impl Aim {
                 climate,
                 days,
             } => Self::cutting(block, climate, days, names)?,
+            Self::Container { block, keeping, .. } => {
+                Self::container(block, keeping, names)?
+            },
             Self::Wild { name, ripe, .. } => {
                 let def = names.content.0.blocks.def(name)?;
                 let key = if ripe { "wild.ripe" } else { "wild.young" };
@@ -47,6 +56,55 @@ impl Aim {
             _ => return None,
         };
         Some(parts.join(SelectionPanel::SEPARATOR))
+    }
+
+    /// Name a container and how fast food spoils there. A room that is no cellar tells why.
+    fn container(
+        block: BlockId,
+        keeping: Option<Keeping>,
+        ItemNames { content, locale }: &ItemNames<'_>,
+    ) -> Option<Vec<String>> {
+        let blocks = &content.0.blocks;
+        let mut parts = vec![locale.block(blocks.def(block)?).to_owned()];
+        let Some(keeping) = keeping else {
+            return Some(parts);
+        };
+        let at = |pos: BlockPos| {
+            let [x, y, z] = pos.0.to_array();
+            ("at", format!("({x}, {y}, {z})"))
+        };
+        parts.extend(match keeping.place {
+            Place::Elsewhere => None,
+            Place::Cellar => Some(locale.text("cellar.yes").to_owned()),
+            Place::Draft(gap) => {
+                Some(locale.format("cellar.draft", &[at(gap)]))
+            },
+            Place::Large => {
+                let limit = [("limit", Room::CELLAR.to_string())];
+                Some(locale.format("cellar.large", &limit))
+            },
+            Place::Sunlight(window) => {
+                Some(locale.format("cellar.sunlight", &[at(window)]))
+            },
+            Place::Wall(face, block, pos) => {
+                let side = locale.text(match face {
+                    Face::Up => "side.up",
+                    Face::Down => "side.down",
+                    Face::North => "side.north",
+                    Face::South => "side.south",
+                    Face::East => "side.east",
+                    Face::West => "side.west",
+                });
+                let args = [
+                    ("side", side.to_owned()),
+                    ("block", locale.block(blocks.def(block)?).to_owned()),
+                    at(pos),
+                ];
+                Some(locale.format("cellar.wall", &args))
+            },
+        });
+        parts.push(keeping.rate.words(locale));
+        Some(parts)
     }
 
     /// Show the fuel and the food over the fire. Finished food replaces both.
@@ -385,6 +443,92 @@ mod tests {
                     SelectionPanel::words(label.single(world).unwrap()),
                     expected
                 );
+            }
+        }
+    }
+
+    /// A container tells how fast its food spoils, and what is wrong with a cellar.
+    #[test]
+    fn container_label_text() {
+        let mut app = SelectionPanel::selection_app();
+        app.update();
+        let blocks = &app.world().resource::<ClientContent>().0.blocks;
+        let [vessel, planks] = ["storage-vessel", "planks"]
+            .map(|code| blocks.id(&format!("base:{code}")).unwrap());
+        let at = BlockPos(IVec3::new(-3, 60, 12));
+        let sides = [
+            ("屋顶", "above"),
+            ("地面", "below"),
+            ("北面", "to the north"),
+            ("南面", "to the south"),
+            ("东面", "to the east"),
+            ("西面", "to the west"),
+        ];
+        let faces = [
+            Face::Up,
+            Face::Down,
+            Face::North,
+            Face::South,
+            Face::East,
+            Face::West,
+        ];
+        let walls = faces.into_iter().zip(sides).map(|(face, (zh, en))| {
+            (
+                Some(Place::Wall(face, planks, at)),
+                format!(
+                    "储物罐 · 不是地窖：{zh}是木板 (-3, 60, 12) · 腐烂 0.50×"
+                ),
+                en,
+            )
+        });
+        let others = [
+            (None, "储物罐", "Storage Vessel"),
+            (
+                Some(Place::Elsewhere),
+                "储物罐 · 腐烂 0.50×",
+                "Storage Vessel",
+            ),
+            (Some(Place::Cellar), "储物罐 · 地窖 · 腐烂 0.50×", "Cellar"),
+            (
+                Some(Place::Draft(at)),
+                "储物罐 · 不是地窖：漏风 (-3, 60, 12) · 腐烂 0.50×",
+                "(-3, 60, 12)",
+            ),
+            (
+                Some(Place::Large),
+                "储物罐 · 不是地窖：太大，每边最多 32 格 · 腐烂 0.50×",
+                "too large",
+            ),
+            (
+                Some(Place::Sunlight(at)),
+                "储物罐 · 不是地窖：有阳光 (-3, 60, 12) · 腐烂 0.50×",
+                "(-3, 60, 12)",
+            ),
+        ];
+        let others = others.map(|(place, zh, en)| (place, zh.to_owned(), en));
+        for (place, zh, en) in others.into_iter().chain(walls) {
+            app.insert_resource(Aim::Container {
+                pos: at,
+                block: vessel,
+                keeping: place.map(|place| Keeping {
+                    rate: 0.5.into(),
+                    place,
+                }),
+            });
+            for language in ["zh_cn", "en_us"] {
+                let world = app.world_mut();
+                world.resource_mut::<crate::Settings>().language =
+                    language.into();
+                app.update();
+                let world = app.world_mut();
+                let mut label =
+                    world.query_filtered::<&Text, With<SelectionText>>();
+                let words = SelectionPanel::words(label.single(world).unwrap());
+                if language == "zh_cn" {
+                    assert_eq!(words, zh);
+                } else {
+                    assert!(words.contains(en), "{words}");
+                }
             }
         }
     }

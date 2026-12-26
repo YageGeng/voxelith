@@ -88,7 +88,7 @@ impl Interaction<'_, '_> {
             Aim::Fixture(pos) if using != Action::UseItem => {
                 return interact(pos);
             },
-            Aim::Chest(pos) if using != Action::UseItem => {
+            Aim::Container { pos, .. } if using != Action::UseItem => {
                 return Some(RightClick::OpenChest(pos));
             },
             Aim::Sign { pos, .. } if using != Action::UseItem => {

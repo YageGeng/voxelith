@@ -18,6 +18,7 @@ import farming
 import firstday
 import pottery
 import texgen
+import warm
 from common import PACK, Output
 from flora import plants, reef, sea, trees, water
 
@@ -33,6 +34,7 @@ MODULES: dict[str, Callable[[Output], None]] = {
     "camp": camp.build,
     "era_one": era_one.build,
     "farming": farming.build,
+    "warm": warm.build,
 }
 
 

@@ -48,7 +48,7 @@ impl ClimateClock {
     const SUPPRESSION_BIAS: f64 = 0.38;
 
     /// Precipitation falls as snow strictly below this temperature in Celsius.
-    pub const SNOW_BELOW: f32 = 4.0;
+    pub const SNOW_BELOW: f32 = 0.;
 
     /// Build immutable octave tables once from independent SplitMix64 draws.
     pub fn new(seed: u64, calendar: CalendarConfig) -> Self {
@@ -456,11 +456,11 @@ mod tests {
         }
     }
 
-    /// The snow threshold is exclusive, including rain at exactly four degrees.
+    /// The snow threshold is exclusive, including rain at exactly zero degrees.
     #[test]
-    fn snow_below_four_degrees() {
+    fn snow_below_zero_degrees() {
         assert_eq!(
-            [3.99, 4.0, 4.01].map(|t| t < ClimateClock::SNOW_BELOW),
+            [-0.01, 0., 0.01].map(|t| t < ClimateClock::SNOW_BELOW),
             [true, false, false]
         );
     }

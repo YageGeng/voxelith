@@ -116,7 +116,7 @@ pub enum PitAction {
     TakeRack,
     PutPot,
     TakePot,
-    /// Fill the bowl in the hand.
+    /// Fill the bowl or the crock in the hand.
     Serve,
 }
 
@@ -342,7 +342,7 @@ impl FireContent {
         let raw = match top {
             Some(PitTop::Pot(Pot::Meal(meal))) => {
                 let food = items.def(meal.item)?.food?;
-                return (food.rots_into == stack.item)
+                return (food.rots_into == stack.item || def.holds.is_some())
                     .then_some(PitAction::Serve);
             },
             Some(PitTop::Pot(_)) => return None,
@@ -487,15 +487,32 @@ impl Pot {
         done
     }
 
-    /// Take one portion of the finished meal.
-    pub fn serve(&mut self) -> Option<ItemStack> {
+    /// Take one portion of the finished meal, or as many as a vessel holds.
+    ///
+    /// The meal is as fresh in there as it was in the pot, whatever keeps longer.
+    pub fn serve(
+        &mut self,
+        vessel: ItemId,
+        content: &Content,
+    ) -> Option<ItemStack> {
         let Self::Meal(meal) = self else { return None };
-        let portion = ItemStack { count: 1, ..*meal };
-        meal.count = meal.count.saturating_sub(1);
+        let mut served = *meal;
+        served.count = 1;
+        let mut taken = 1;
+        if let Some(vessel) = content.items.def(vessel)?.holds {
+            let food = |item| content.items.def(item)?.food;
+            let spoil = served.spoil.unwrap_or_default();
+            let into = food(vessel.meal)?;
+            taken = meal.count.min(vessel.portions.into());
+            served.spoil = Some(into.as_stale_as(&food(meal.item)?, spoil));
+            served.item = vessel.meal;
+            served.meal.as_mut()?.portions = taken as u8;
+        }
+        meal.count = meal.count.saturating_sub(taken);
         if meal.count == 0 {
             *self = Self::Empty;
         }
-        Some(portion)
+        Some(served)
     }
 }
 

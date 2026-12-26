@@ -1,5 +1,6 @@
 {
   "code": "carrot-seeds",
   "texture": "item/carrot_seeds",
+  "tags": ["seed-store"],
   "places": "crop-carrot-1"
 }

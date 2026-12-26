@@ -73,14 +73,14 @@ impl ItemIcons {
         let Some(def) = content.0.items.def(stack.item) else {
             return;
         };
-        let worn = stack.durability.zip(def.tool);
-        let low = worn.is_some_and(|(uses, tool)| tool.is_low(uses));
+        let worn = stack.durability.zip(def.durability());
+        let low = worn.is_some_and(|(uses, _)| def.is_low(uses));
         let meter = if let Some(age) = def.food.zip(stack.spoil) {
             let status = Freshness::from(age);
             Some((status.fraction, status.color()))
         } else {
-            worn.map(|(uses, tool)| {
-                let fraction = f32::from(uses) / f32::from(tool.durability);
+            worn.map(|(uses, all)| {
+                let fraction = f32::from(uses) / f32::from(all);
                 let color = if low {
                     palette::ALARM
                 } else {

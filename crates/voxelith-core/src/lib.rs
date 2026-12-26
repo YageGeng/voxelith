@@ -42,13 +42,13 @@ pub use content::{
     Berry, BlockArt, BlockAttachments, BlockCraft, BlockDef, BlockMining,
     BlockModel, BlockPlant, BlockRegistry, BlockState, BlockSupport, BlockTint,
     Climate, Colormap, ColormapId, Container, Content, ContentError, Crop,
-    DropEntry, FoodCategory, FoodDef, Furniture, Goal, Guide, GuideText,
-    GuideWriter, Habitat, Handbook, Ingredient, ItemDef, ItemGrip, ItemId,
-    ItemModel, ItemRegistry, MealBook, MealRecipe, MixError, ModelCard, Page,
-    Paragraph, ParticleColor, Particles, Partner, PatternBook, Recipe,
-    RecipeBook, RecipeInput, RecipeShape, Regrowth, RenderLayer, SeasonTint,
-    Step, TagId, TextureRef, TintSample, ToolDef, ToolKind, Translations,
-    WaterUse, Way, Ways, WeaponDef, WildCrop,
+    DropEntry, FoodCategory, FoodDef, Furniture, Garment, GarmentSlot, Goal,
+    Guide, GuideText, GuideWriter, Habitat, Handbook, Ingredient, ItemDef,
+    ItemGrip, ItemId, ItemModel, ItemRegistry, MealBook, MealRecipe,
+    MealVessel, MixError, ModelCard, Page, Paragraph, ParticleColor, Particles,
+    Partner, PatternBook, Recipe, RecipeBook, RecipeInput, RecipeShape,
+    Regrowth, RenderLayer, SeasonTint, Step, TagId, TextureRef, TintSample,
+    ToolDef, ToolKind, Translations, WaterUse, Way, Ways, WeaponDef, WildCrop,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
@@ -71,13 +71,16 @@ pub use kiln::{Kiln, KilnAction, KilnStage, KilnStep};
 // Export the bounded ray alongside its hit so callers can reuse a query.
 pub use night::Night;
 pub use raycast::{Ray, RayHit};
-pub use room::{AirSide, Draft, Room, Rooms, Space, Survey};
+pub use room::{
+    AirSide, CellarFlaw, Draft, Leak, Room, Rooms, Space, Span, Survey,
+};
 // Share the same cell geometry with physics and rendering.
 pub use shape::{BlockShape, ShapeBox, VoxelFace};
 pub use sign::{SignText, SignTextError};
 // Expose the same vitals types to simulation, saves and replication.
 pub use vitals::{
-    DamageCause, FallTracker, Nourishment, Nutrition, Vitals, VitalsInput,
+    DamageCause, Exposure, FallTracker, Nourishment, Nutrition, Vitals,
+    VitalsInput,
 };
 pub use voxels::VoxelLayer;
 

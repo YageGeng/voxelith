@@ -4,5 +4,6 @@
   "insulation": 0.5,
   "hardness": 2.0,
   "solid": true,
+  "cellar_wall": true,
   "textures": {"all": "block/mud_bricks"}
 }

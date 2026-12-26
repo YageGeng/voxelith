@@ -1,0 +1,6 @@
+{
+  "code": "granary",
+  "order": 93,
+  "icon": "granary",
+  "about": ["granary", "grain", "flax-seeds", "carrot-seeds", "grain-seeds"]
+}

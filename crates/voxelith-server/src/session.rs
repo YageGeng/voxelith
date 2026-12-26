@@ -4,6 +4,7 @@ use bevy::{
     ecs::system::SystemParam, platform::collections::HashSet, prelude::*,
 };
 use bevy_replicon::prelude::*;
+use voxelith_core::GameMode;
 use voxelith_protocol::{
     Hello, PROTOCOL_VERSION, PlayerName, PlayerPose, Rejected,
     ReplicatedVitals, Welcome,
@@ -14,6 +15,7 @@ use crate::{
     WorldRules, WorldSave,
     deeds::Record,
     environment::Environment,
+    movement::Allowance,
     save::{ModeOverride, SaveQueue, SavedPlayer},
     sleep::RespawnBed,
     spoilage::Spoilage,
@@ -25,7 +27,7 @@ use crate::{
 #[derive(Component)]
 pub(crate) struct Session {
     pub player: Entity,
-    pub last_move: Option<Duration>,
+    pub allowance: Allowance,
     // Track accepted samples separately because a burst can span multiple server ticks.
     pub horizontal_motion: Option<(f64, Duration, u32)>,
 }
@@ -142,7 +144,16 @@ impl Session {
                 &admission.environment,
                 &admission.registry.0,
             ) {
-                decay.age(pose.position, 1., inventory.slots_mut().flatten());
+                decay.age(
+                    pose.position,
+                    Spoilage::OPEN,
+                    inventory.slots_mut().flatten(),
+                );
+            }
+            let mut vitals = saved.vitals;
+            if mode == GameMode::Creative {
+                // Nothing would ever warm this body up again.
+                vitals.thaw();
             }
             let player = commands
                 .spawn((
@@ -155,8 +166,8 @@ impl Session {
                         .mode(mode)
                         .build(),
                     // Replicate meters immediately, without publishing the fall peak.
-                    PlayerVitals::from(saved.vitals),
-                    ReplicatedVitals::from(saved.vitals),
+                    PlayerVitals::from(vitals),
+                    ReplicatedVitals::from(vitals),
                     RespawnBed(saved.bed),
                     Record::from(saved.deeds),
                 ))
@@ -169,7 +180,7 @@ impl Session {
             commands.entity(client).insert((
                 Self {
                     player,
-                    last_move: None,
+                    allowance: default(),
                     horizontal_motion: None,
                 },
                 Interest::builder().radius(view_radius).build(),

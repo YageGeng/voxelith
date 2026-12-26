@@ -6,6 +6,7 @@
   "tier": 1,
   "drops": [{"item": "stone", "count": [2, 4], "chance": 1.0}],
   "solid": true,
+  "cellar_wall": true,
   "textures": {
     "all": "block/andesite"
   }

@@ -1,0 +1,6 @@
+{
+  "code": "cellar",
+  "order": 91,
+  "icon": "storage-vessel",
+  "about": ["storage-vessel", "chest", "reed-chest", "door", "cobblestone", "mud-bricks", "rammed-earth"]
+}

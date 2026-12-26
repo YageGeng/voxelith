@@ -42,6 +42,16 @@ struct GoalFile {
     feat: Option<Feat>,
 }
 
+/// One way to store food, which the table of a guide compares with the others.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoreFile {
+    code: String,
+    container: String,
+    #[serde(default)]
+    cellar: bool,
+}
+
 /// One guide. The language files of the pack hold its texts.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,6 +64,8 @@ struct GuideFile {
     about: Vec<SubjectFile>,
     #[serde(default)]
     goals: Vec<GoalFile>,
+    #[serde(default)]
+    table: Vec<StoreFile>,
 }
 
 /// One line that the handbook ticks off.
@@ -76,6 +88,22 @@ impl Goal {
     }
 }
 
+/// One column in a table about how long food keeps.
+#[derive(Clone, Debug)]
+pub struct Store {
+    pub code: String,
+    /// The block that holds the food.
+    container: String,
+    cellar: bool,
+}
+
+impl Store {
+    /// Name its text among those of its guide.
+    fn key(&self) -> String {
+        format!("store.{}", self.code)
+    }
+}
+
 /// One guide. It refers to everything by code, so it holds for the IDs of any server.
 #[derive(Clone, Debug, TypedBuilder)]
 pub struct Guide {
@@ -88,6 +116,8 @@ pub struct Guide {
     /// The items and blocks that the guide explains, with all groups spelled out.
     pub about: BTreeSet<String>,
     pub goals: Vec<Goal>,
+    /// The guide ends with a table of all food if there is anything to compare.
+    pub table: Vec<Store>,
 }
 
 impl Guide {
@@ -99,9 +129,11 @@ impl Guide {
     /// List the keys of all its texts.
     fn keys(&self) -> impl Iterator<Item = String> {
         let goals = self.goals.iter().map(|goal| self.key(&goal.key()));
+        let stores = self.table.iter().map(|store| self.key(&store.key()));
         [self.key("title"), self.key("text")]
             .into_iter()
             .chain(goals)
+            .chain(stores)
     }
 }
 
@@ -150,6 +182,24 @@ impl GuideLoader<'_> {
             .enumerate()
             .map(|(index, goal)| self.goal(goal, &format!("goals[{index}]")))
             .collect::<Result<_, _>>()?;
+        let table = raw.table.into_iter().enumerate();
+        let table = table
+            .map(|(index, store)| {
+                let container = file.qualified(&store.container);
+                let block = self.blocks.id(&container);
+                let block = block.and_then(|id| self.blocks.def(id));
+                if block.is_none_or(|def| def.container.is_none()) {
+                    let key = format!("table[{index}].container");
+                    let reason = format!("{container} stores nothing");
+                    return Err(file.invalid(key, reason));
+                }
+                Ok(Store {
+                    code: store.code,
+                    container,
+                    cellar: store.cellar,
+                })
+            })
+            .collect::<Result<_, _>>()?;
         Ok(Guide::builder()
             .code(file.code(&raw.code))
             .order(raw.order)
@@ -157,6 +207,7 @@ impl GuideLoader<'_> {
             .image(image.transpose()?)
             .about(about)
             .goals(goals)
+            .table(table)
             .build())
     }
 

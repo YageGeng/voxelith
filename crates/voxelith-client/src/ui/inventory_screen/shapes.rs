@@ -172,6 +172,7 @@ mod tests {
             &[
                 "base:bowl-raw",
                 "base:cooking-pot-raw",
+                "base:crock-raw",
                 "base:flowerpot-raw",
                 "base:storage-vessel-raw",
             ][..],
@@ -232,8 +233,14 @@ mod tests {
         let mut title = world.query_filtered::<&Text, With<ShapeTitle>>();
         assert_eq!(title.single(world).unwrap().0, "选择要捏的形状");
         let content = &world.resource::<ClientContent>().0;
-        let pieces = ["bowl", "cooking-pot", "flowerpot", "storage-vessel"]
-            .map(|code| content.items.id(&format!("base:{code}-raw")).unwrap());
+        let pieces = [
+            "bowl",
+            "cooking-pot",
+            "crock",
+            "flowerpot",
+            "storage-vessel",
+        ]
+        .map(|code| content.items.id(&format!("base:{code}-raw")).unwrap());
         assert_eq!(session.shapes(), pieces);
     }
 

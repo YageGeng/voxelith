@@ -271,7 +271,7 @@ fn pickup_never_enters_the_offhand() {
     }
 }
 
-/// The off-hand and the basket are two more cells beside the visible grids.
+/// The off-hand, the basket and the clothes are four more cells beside the visible grids.
 #[test]
 fn spread_limit_counts_the_worn_cells() {
     let pack = Pack::load();
@@ -287,7 +287,7 @@ fn spread_limit_counts_the_worn_cells() {
             .chest(open.then_some(&mut chest.0[..]))
             .content(&pack.0)
             .build();
-        let mut cells = vec![Offhand, Basket];
+        let mut cells = vec![Offhand, Basket, Garment(0), Garment(1)];
         cells.extend((0..10).map(Hotbar));
         cells.extend((0..30).map(Backpack));
         if open {
@@ -328,7 +328,7 @@ fn spread_divides_evenly() {
         vec![Hotbar(10)],
         vec![Chest(0)],
         // Reject the first cell beyond the whole screen.
-        vec![Hotbar(0); 10 + 30 + 9 + 2 + 1],
+        vec![Hotbar(0); 10 + 30 + 9 + 4 + 1],
     ] {
         inv.apply(&Spread(invalid), &pack.0)
             .expect_err("invalid spread");
@@ -497,8 +497,8 @@ fn chest_screen_bounds_every_request() {
             slot: Craft(0),
             item,
         },
-        // Chest screens also expose the off-hand and the basket.
-        Spread(vec![Chest(1); 10 + 30 + ChestSlots::LEN + 2 + 1]),
+        // Chest screens also expose the off-hand, the basket and the clothes.
+        Spread(vec![Chest(1); 10 + 30 + ChestSlots::LEN + 4 + 1]),
         Gather(CraftOutput),
         Swap {
             slot: CraftOutput,
@@ -516,11 +516,7 @@ fn small_containers_hide_their_other_slots() {
     let pack = Pack::load();
     let stone = |count| Some(pack.stack("stone", count));
     let item = pack.stack("stone", 1).item;
-    let jar = Container {
-        slots: 12,
-        spoilage: 0.5,
-        carried: false,
-    };
+    let jar = Container::builder().slots(12).spoilage(0.5).build();
     // Partial stacks and gaps behind the edge would attract and give items.
     let mut hidden = ChestSlots::default();
     hidden.0[12] = stone(5);
@@ -623,7 +619,7 @@ fn small_containers_hide_their_other_slots() {
     act(&mut inv, &mut chest, all(Chest(0))).unwrap();
     assert_eq!((inv.hotbar[0], chest), (stone(6), hidden));
     // A drag may cover the whole screen, but not one cell more.
-    let mut cells = vec![Offhand, Basket];
+    let mut cells = vec![Offhand, Basket, Garment(0), Garment(1)];
     cells.extend((0..10).map(Hotbar));
     cells.extend((0..30).map(Backpack));
     cells.extend((0..12).map(Chest));

@@ -1154,7 +1154,7 @@ mod tests {
         use bevy::render::render_resource::AsBindGroup;
         let mut session = Harness::bundled(None);
         session.equip("base:planks");
-        let skin = Terrain::cutout(&mut session.0, Image::default());
+        let skin = Terrain::cutout(&mut session.0, default());
         session.0.insert_resource(skin).update();
         let previous = session.view_arm();
         let revision = |app: &App| {

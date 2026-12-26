@@ -30,6 +30,7 @@ mod mining;
 mod movement;
 // Notes on play for balancing, which the simulation never reads.
 mod playlog;
+mod rooms;
 mod rules;
 // Expose the catalog and save types only through the crate root.
 mod save;
@@ -95,6 +96,7 @@ impl Plugin for ServerPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Time::<Fixed>::from_duration(Self::TICK))
             .init_resource::<ChunkMap>()
+            .init_resource::<rooms::ServerRooms>()
             .init_resource::<terrain::LostContainers>()
             // Worker state is independent of immutable world identity.
             .init_resource::<ColumnLoader>()

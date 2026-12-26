@@ -20,8 +20,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 22 adds farmland, the cooking pot, its meals and the nutrition of players.
-pub const PROTOCOL_VERSION: u32 = 22;
+/// Version 23 adds clothes, the warmth of players and food in portions.
+pub const PROTOCOL_VERSION: u32 = 23;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -51,6 +51,7 @@ impl Plugin for ProtocolPlugin {
             .add_client_message::<Rise>(Channel::Ordered)
             .add_server_message::<BedNotice>(Channel::Ordered)
             .add_server_message::<Hurt>(Channel::Ordered)
+            .add_server_message::<BodyWarmth>(Channel::Ordered)
             .add_server_message::<Progress>(Channel::Ordered)
             .add_server_message::<Welcome>(Channel::Ordered)
             // Confirm the effective radius before publishing the new subscription.

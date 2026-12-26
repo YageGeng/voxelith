@@ -1,6 +1,10 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
+use bevy::{
+    ecs::system::SystemParam,
+    math::{DVec2, DVec3},
+    prelude::*,
+};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
     Aabb, BlockPos, CellState, Content, GameMode, WorldBorder,
@@ -11,6 +15,72 @@ use crate::{
     ChunkMap, PlayerInventory, PlayerVitals, WorldClock, WorldRules,
     session::Session, world::Registry,
 };
+
+/// How far a player may still go. Every moment adds to it up to a limit, however many
+/// moves arrive in the meantime.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Allowance {
+    /// The time of the last move, and the blocks that were left after it, on the level and
+    /// upwards. A new player and one who was moved by the server may use all of the limit.
+    last: Option<(Duration, DVec2)>,
+    /// When the log last told about a refused move. Real time counts here, because a night
+    /// that is slept through takes many hours of the game at once.
+    warned: Option<Instant>,
+}
+
+impl Allowance {
+    /// The seconds that a connection may stall before a runner loses the way behind it.
+    const STALL: f64 = 1.;
+    /// Forgive clocks that do not agree and steps that are cut in another place.
+    const MARGIN: f64 = 1.25;
+    /// The least time between two log lines about refused moves, which come in bursts.
+    const QUIET: Duration = Duration::from_secs(5);
+
+    /// Tell the speed that nobody passes on the level and upwards, in blocks per second.
+    /// Stairs lead a runner up while the way on the level stays the same, so the two are
+    /// apart. Falls have no limit here.
+    fn speed(mode: GameMode, pace: f64) -> DVec2 {
+        match mode {
+            GameMode::Survival => {
+                DVec2::new(PlayerPose::SPRINT_SPEED, PlayerPose::FLY_SPEED)
+                    * pace
+                    * Self::MARGIN
+            },
+            GameMode::Creative => DVec2::splat(PlayerPose::MAX_SPEED),
+        }
+    }
+
+    /// Give back all of the limit to a player who was moved by the server.
+    pub(crate) fn reset(&mut self) {
+        self.last = None;
+    }
+
+    /// Add the time since the last move, which is returned with the blocks now left.
+    fn refill(&mut self, now: Duration, speed: DVec2) -> (Duration, DVec2) {
+        let most = speed * Self::STALL + PlayerPose::MOVEMENT_SLACK;
+        let (last, left) = self.last.unwrap_or((now, most));
+        let elapsed = now.saturating_sub(last);
+        let blocks = (left + speed * elapsed.as_secs_f64()).min(most);
+        self.last = Some((now, blocks));
+        (elapsed, blocks)
+    }
+
+    /// Tell whether a refused move is worth another line in the log.
+    fn warns(&mut self) -> bool {
+        let due = self.warned.is_none_or(|last| last.elapsed() >= Self::QUIET);
+        if due {
+            self.warned = Some(Instant::now());
+        }
+        due
+    }
+
+    /// Charge an accepted move.
+    fn spend(&mut self, way: DVec2) {
+        if let Some((_, blocks)) = &mut self.last {
+            *blocks -= way;
+        }
+    }
+}
 
 #[derive(SystemParam)]
 pub(crate) struct Movement<'w> {
@@ -65,12 +135,13 @@ impl Movement<'_> {
             .is_some_and(|id| self.content().blocks.is_climbable(id))
     }
 
-    /// Check the endpoint against the authoritative world and the elapsed budget.
+    /// Check the endpoint against the authoritative world, the elapsed time and the blocks
+    /// that are left.
     fn valid(
         &self,
         previous: DVec3,
         movement: &PlayerPose,
-        elapsed: Duration,
+        (elapsed, blocks): (Duration, DVec2),
     ) -> bool {
         let delta = movement.position - previous;
         // Match the precision of the displacement at the acceptance threshold.
@@ -80,8 +151,8 @@ impl Movement<'_> {
         if !movement.position.is_finite()
             || !movement.yaw.is_finite()
             || !movement.pitch.is_finite()
-            || delta.xz().length() > limit
-            || delta.y > limit
+            || delta.xz().length() > limit.min(blocks.x)
+            || delta.y > limit.min(blocks.y)
         {
             return false;
         }
@@ -124,7 +195,8 @@ impl Movement<'_> {
             && self.cell(pos).is_none()
     }
 
-    /// Reset elapsed time even on rejection. Each sample gets at least one tick.
+    /// Count elapsed time even on rejection. For a single step each sample gets at least one
+    /// tick, but only the allowance decides how far many of them lead.
     pub fn receive(
         world: Movement<'_>,
         (time, clock): (Res<'_, Time<Fixed>>, Res<'_, WorldClock>),
@@ -154,10 +226,20 @@ impl Movement<'_> {
             if state.vitals.dead.is_some() {
                 continue;
             }
-            let last = session.last_move.replace(now).unwrap_or(now);
-            let elapsed = now.saturating_sub(last).max(time.timestep());
+            // A body in the cold is slower, and nobody can make up for it with many moves.
+            let speed = Allowance::speed(inventory.mode, state.vitals.pace());
+            let (elapsed, blocks) = session.allowance.refill(now, speed);
+            let elapsed = elapsed.max(time.timestep());
             let next = movement.message.0;
-            if !world.valid(pose.position, &next, elapsed) {
+            if !world.valid(pose.position, &next, (elapsed, blocks)) {
+                if session.allowance.warns() {
+                    tracing::warn!(
+                        "refused a move of {client} from {} to {} with {blocks:.2} \
+                         blocks left at {speed:.2} per second, on the level and up",
+                        pose.position,
+                        next.position
+                    );
+                }
                 messages.corrections.write(ToClients {
                     targets: SendTargets::Single(movement.client_id),
                     message: Correction {
@@ -168,13 +250,16 @@ impl Movement<'_> {
             }
             let previous = pose.position;
             *pose = next;
+            let distance = previous.xz().distance(next.position.xz());
+            let rise = (next.position.y - previous.y).max(0.);
+            session.allowance.spend(DVec2::new(distance, rise));
             if inventory.mode != GameMode::Survival {
                 continue;
             }
             // Preserve the measured interval and count only validated samples in bursts.
-            let (distance, _, samples) =
+            let (total, _, samples) =
                 session.horizontal_motion.get_or_insert((0., elapsed, 0));
-            *distance += previous.xz().distance(next.position.xz());
+            *total += distance;
             *samples += 1;
             // Probe the same partial collision boxes used to validate the move. Grabbing
             // a scaffold ends a fall like the ground, so it saves nobody from the damage.

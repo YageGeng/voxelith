@@ -273,6 +273,7 @@ impl ColumnLoader {
                             ItemBody::restore(&mut terrain.commands, item);
                         }
                         terrain.chunks.0.insert(pos, chunk);
+                        terrain.rooms.load(pos);
                     },
                     Err(err) => {
                         tracing::error!("cannot load chunk {pos:?}: {err}");
@@ -569,7 +570,7 @@ mod tests {
             world.spawn((
                 Session {
                     player,
-                    last_move: None,
+                    allowance: default(),
                     // No validated samples yet.
                     horizontal_motion: None,
                 },

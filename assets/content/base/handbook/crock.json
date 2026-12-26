@@ -1,0 +1,6 @@
+{
+  "code": "crock",
+  "order": 92,
+  "icon": "crock-sealed",
+  "about": ["crock", "crock-raw", "crock-fired", "crock-meal", "crock-sealed"]
+}

@@ -1,0 +1,5 @@
+{
+  "code": "reed-coat",
+  "texture": "item/reed_coat",
+  "garment": {"slot": "upper", "warmth": 3, "hours": 240, "texture": "entity/reed_coat"}
+}

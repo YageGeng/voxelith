@@ -2,7 +2,10 @@
 //!
 //! This is the only rule about closed spaces. Whether rain reaches a cell is another
 //! question, which [`BlockRegistry::is_sheltered`] answers.
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use glam::{IVec2, IVec3, Vec3Swizzles};
 use typed_builder::TypedBuilder;
@@ -56,6 +59,17 @@ impl Span {
         self.min.cmple(other.max).all() && other.min.cmple(self.max).all()
     }
 
+    /// List the chunks that the span touches, up to the ends of the world.
+    pub fn chunks(&self) -> impl Iterator<Item = ChunkPos> + use<> {
+        let layers = [self.min.y, self.max.y].map(|y| y >> CHUNK_BITS);
+        let layers = layers[0].max(0)..=layers[1].min(CHUNK_LAYERS - 1);
+        self.columns().flat_map(move |column| {
+            layers
+                .clone()
+                .map(move |y| ChunkPos(column.extend(y).xzy()))
+        })
+    }
+
     /// List the chunk columns that the span touches.
     fn columns(&self) -> impl Iterator<Item = IVec2> + use<> {
         let [min, max] = [self.min, self.max].map(|end| end.xz() >> CHUNK_BITS);
@@ -67,7 +81,16 @@ impl Span {
 /// One side of a cell with air.
 pub type AirSide = (BlockPos, Face);
 
-/// A space that no air gets out of.
+/// What keeps a closed space from being a cellar, and where.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellarFlaw {
+    /// The sky shines in through a window here.
+    Sunlight(AirSide),
+    /// The block behind this side is neither earth nor pottery nor stone.
+    Wall(AirSide),
+}
+
+/// A space that no air gets out of. It can be too large to be warm, but not for a cellar.
 #[derive(Clone, Debug, PartialEq, TypedBuilder)]
 pub struct Room {
     pub span: Span,
@@ -77,17 +100,43 @@ pub struct Room {
     pub sunlit: Box<[AirSide]>,
     /// The mean insulation of all sides that hold the air, from zero to one.
     pub insulation: f32,
+    /// The first side with a wall that no cellar can have. Doors are no walls.
+    #[builder(default)]
+    pub unfit: Option<AirSide>,
+    /// How many doors lead out. Both halves of one count once.
+    #[builder(default)]
+    pub doors: usize,
 }
 
 impl Room {
-    /// The most cells along any axis.
+    /// The most cells along any axis of a room that holds its warmth.
     pub const LIMIT: i32 = 14;
     /// The most cells along any axis of a cellar.
-    pub const CELLAR: i32 = 7;
+    pub const CELLAR: i32 = 32;
+    /// How fast food spoils in a cellar at most, compared with a box at 20 °C.
+    pub const CELLAR_SPOILAGE: f32 = 0.25;
+    /// What every door after the first one adds to that, and where it ends.
+    pub const DRAFTY_DOOR: f32 = 0.05;
+    pub const WORST_CELLAR: f32 = 0.5;
 
-    /// Recognize a small room without any sunlight.
-    pub fn is_cellar(&self) -> bool {
-        self.sunlit.is_empty() && self.span.size().max_element() <= Self::CELLAR
+    /// Tell a room that people can warm up from a hall, which is only good for a cellar.
+    pub fn is_warm(&self) -> bool {
+        self.span.size().max_element() <= Self::LIMIT
+    }
+
+    /// Name the first thing that keeps this space from being a cellar.
+    pub fn flaw(&self) -> Option<CellarFlaw> {
+        let sunlight = self.sunlit.first().copied().map(CellarFlaw::Sunlight);
+        sunlight.or_else(|| self.unfit.map(CellarFlaw::Wall))
+    }
+
+    /// Tell how fast food spoils in here at most, which only a cellar limits.
+    pub fn cellar(&self) -> Option<f32> {
+        let extra = self.doors.saturating_sub(1) as f32;
+        let rate = Self::CELLAR_SPOILAGE + Self::DRAFTY_DOOR * extra;
+        self.flaw()
+            .is_none()
+            .then_some(rate.min(Self::WORST_CELLAR))
     }
 }
 
@@ -98,39 +147,73 @@ pub enum Space {
     Filled,
     /// The air reaches terrain that is not loaded, and is not known to leak elsewhere.
     Unknown,
-    /// The air spreads further than any room does. A [`Draft`] tells where it gets out.
+    /// The air spreads further than any cellar does. A [`Draft`] tells where it gets out.
     Drafty,
     Closed(Room),
 }
 
-/// The cells reached from a start, within a cube that no room can leave.
+impl Space {
+    /// Read the limit that a cellar around this space sets, if it is one.
+    pub fn cellar(&self) -> Option<f32> {
+        match self {
+            Self::Closed(room) => room.cellar(),
+            _ => None,
+        }
+    }
+}
+
+/// Some of the cells in a box, one bit for each.
 #[derive(Debug)]
 struct AirCells {
     corner: IVec3,
-    bits: Box<[u64; Self::WORDS]>,
+    size: IVec3,
+    bits: Box<[u64]>,
+}
+
+impl From<Span> for AirCells {
+    /// Start with no cell of the box.
+    fn from(span: Span) -> Self {
+        let size = span.size();
+        let words = size.element_product().cast_unsigned().div_ceil(64);
+        Self {
+            corner: span.min,
+            size,
+            bits: vec![0; words as usize].into(),
+        }
+    }
 }
 
 impl AirCells {
-    /// A room extends up to its limit in either direction, and the flood one cell beyond.
-    const SIZE: i32 = 2 * Room::LIMIT + 1;
-    const WORDS: usize = (Self::SIZE.pow(3) as usize).div_ceil(64);
+    /// Keep only a box around these cells, because most spaces are small.
+    fn of(start: IVec3, cells: impl Iterator<Item = IVec3> + Clone) -> Self {
+        let mut span = Span::from(start);
+        cells.clone().for_each(|cell| span.include(cell));
+        let mut air = Self::from(span);
+        air.insert(start);
+        cells.for_each(|cell| {
+            air.insert(cell);
+        });
+        air
+    }
 
-    /// Start with nothing but the cell in the middle.
+    /// Take up every cell that a flood can reach. A cellar extends up to its limit in either
+    /// direction, and the flood one cell beyond.
     fn around(start: IVec3) -> Self {
-        let mut air = Self {
-            corner: start - Room::LIMIT,
-            bits: Box::new([0; Self::WORDS]),
-        };
+        let mut air = Self::from(Span {
+            min: start - Room::CELLAR,
+            max: start + Room::CELLAR,
+        });
         air.insert(start);
         air
     }
 
-    /// Locate the word and the bit of a cell inside the cube.
+    /// Locate the word and the bit of a cell inside the box.
     fn slot(&self, cell: IVec3) -> Option<(usize, u64)> {
         let at = cell - self.corner;
-        let inside = at.cmpge(IVec3::ZERO) & at.cmplt(IVec3::splat(Self::SIZE));
+        let inside = at.cmpge(IVec3::ZERO) & at.cmplt(self.size);
         inside.all().then(|| {
-            let index = at.dot(IVec3::new(1, Self::SIZE.pow(2), Self::SIZE));
+            let IVec3 { x, z, .. } = self.size;
+            let index = at.dot(IVec3::new(1, x * z, x));
             let index = index.cast_unsigned() as usize;
             (index / 64, 1 << (index % 64))
         })
@@ -158,10 +241,13 @@ impl AirCells {
 }
 
 /// Every cell that an answer depends on.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Reach {
     /// Encloses the space and its walls.
     body: Span,
+    /// The air of a finished flood. Only these cells and the ones right beside them matter
+    /// then, and nothing deep inside a wall or a pillar.
+    air: Option<AirCells>,
     /// The heights between which each vertical line was searched for the sky. They stay
     /// apart, or one window would tie the space to everything above its roof.
     skies: HashMap<IVec2, Span>,
@@ -172,6 +258,7 @@ impl From<IVec3> for Reach {
     fn from(cell: IVec3) -> Self {
         Self {
             body: cell.into(),
+            air: None,
             skies: HashMap::new(),
         }
     }
@@ -187,12 +274,16 @@ impl Reach {
 
     /// Check whether the answer depends on this cell.
     fn contains(&self, cell: IVec3) -> bool {
-        let cell = Span::from(cell);
-        self.body.overlaps(&cell)
+        let at = Span::from(cell);
+        let touches = |air: &AirCells| {
+            let mut sides = Face::ALL.iter().map(|face| cell + face.normal());
+            air.contains(cell) || sides.any(|side| air.contains(side))
+        };
+        self.body.overlaps(&at) && self.air.as_ref().is_none_or(touches)
             || self
                 .skies
-                .get(&cell.min.xz())
-                .is_some_and(|sky| sky.overlaps(&cell))
+                .get(&cell.xz())
+                .is_some_and(|sky| sky.overlaps(&at))
     }
 
     /// Check whether the answer depends on any cell of a box.
@@ -215,7 +306,6 @@ impl Reach {
 #[derive(Debug)]
 pub struct Survey {
     pub space: Space,
-    air: AirCells,
     reach: Reach,
 }
 
@@ -231,35 +321,55 @@ impl Survey {
             .layer(layer)
             .reach(start.0.into())
             .build();
-        let mut air = AirCells::around(start.0);
-        let space = match surveyor.read(start.0) {
-            None => Space::Unknown,
+        let (space, trail) = match surveyor.read(start.0) {
+            None => (Space::Unknown, Vec::new()),
             Some(def) if Face::ALL.iter().all(|&face| def.seals(face)) => {
-                Space::Filled
+                (Space::Filled, Vec::new())
             },
-            Some(def) => surveyor.flood(Step::new(start, def), &mut air).0,
+            Some(def) => surveyor.flood(Step::new(start, def)),
         };
-        let reach = surveyor.reach;
+        let mut reach = surveyor.reach;
+        let cells = trail.iter().map(|step| step.cell);
+        reach.air = Some(AirCells::of(start.0, cells));
         tracing::trace!("surveyed the space at {start:?}: {space:?}");
-        Self { space, air, reach }
+        Self { space, reach }
     }
 
     /// Check whether a cell shares the air of this space.
     pub fn contains(&self, pos: BlockPos) -> bool {
-        self.air.contains(pos.0)
+        let air = self.reach.air.as_ref();
+        air.is_some_and(|air| air.contains(pos.0))
+    }
+}
+
+/// A hint for people: the side by which the air leaves a drafty space, with the gap behind
+/// it. The way there leads straight up if it can.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leak {
+    /// The last cell squeezed between two opposite walls on the way from the start to the
+    /// first cell beyond the limit, such as a hole or an open door. The sky is open behind it.
+    Gap(AirSide),
+    /// Without any gap, the top of the first cell under the open sky, or the side where the
+    /// air passes the limit just before it.
+    Sky(AirSide),
+    /// The last narrow passage, or the side where the air passes the limit if there is none.
+    /// This space may well be closed, but it is too large for a cellar.
+    Limit(AirSide),
+}
+
+impl Leak {
+    /// Name the side, whatever the reason.
+    pub fn side(self) -> AirSide {
+        match self {
+            Self::Gap(side) | Self::Sky(side) | Self::Limit(side) => side,
+        }
     }
 }
 
 /// The way out of a drafty space, as seen from one of its cells.
 #[derive(Debug)]
 pub struct Draft {
-    /// A hint for people: the side by which the air leaves the space, with the gap behind it.
-    ///
-    /// The gap is the last cell squeezed between two opposite walls on the way from the
-    /// start to the first cell beyond the limit, such as a hole or an open door. Without
-    /// any, the leak is the top of the first cell under the open sky, and below the ground
-    /// just the side where the air passes the limit. The way leads straight up if it can.
-    pub leak: AirSide,
+    pub leak: Leak,
     start: BlockPos,
     reach: Reach,
 }
@@ -277,8 +387,10 @@ impl Draft {
             .reach(start.0.into())
             .build();
         let def = surveyor.read(start.0)?;
-        let leak = surveyor.leak(Step::new(start, def))?;
-        let reach = surveyor.reach;
+        let (leak, trail) = surveyor.leak(Step::new(start, def))?;
+        let mut reach = surveyor.reach;
+        let cells = trail.iter().map(|step| step.cell);
+        reach.air = Some(AirCells::of(start.0, cells));
         tracing::trace!("the air at {start:?} leaks at {leak:?}");
         Some(Self { leak, start, reach })
     }
@@ -312,6 +424,9 @@ impl<'a> Step<'a> {
     }
 }
 
+/// What a flood has found, and every cell in the order in which the air has reached it.
+type Flood<'a> = (Space, Vec<Step<'a>>);
+
 /// Reads the world for one flood and notes which part of it matters.
 #[derive(TypedBuilder)]
 struct Surveyor<'a, F> {
@@ -326,6 +441,9 @@ struct Surveyor<'a, F> {
 }
 
 impl<'a, F: Fn(ChunkPos) -> Option<&'a ChunkCells>> Surveyor<'a, F> {
+    /// How many cells to look at for the open sky behind a hole.
+    const OUTLOOK: usize = 256;
+
     /// Read a cell of the space or its walls.
     fn read(&mut self, cell: IVec3) -> Option<&'a BlockDef> {
         self.reach.body.include(cell);
@@ -366,20 +484,22 @@ impl<'a, F: Fn(ChunkPos) -> Option<&'a ChunkCells>> Surveyor<'a, F> {
     }
 
     /// Spread from an airy cell until everything is closed or the space gets too large.
-    /// Return all steps as well, the last of which is then the one beyond the limit.
+    ///
+    /// Beyond the size of a room any way up to the sky ends the search. Nothing outdoors
+    /// needs to be followed as far as the walls of the largest cellar.
     ///
     /// The way goes on beside unloaded terrain, so that the kind of the space does not
     /// depend on the cell where the flood starts.
-    fn flood(
-        &mut self,
-        start: Step<'a>,
-        air: &mut AirCells,
-    ) -> (Space, Vec<Step<'a>>) {
+    fn flood(&mut self, start: Step<'a>) -> Flood<'a> {
+        let mut air = AirCells::around(start.cell);
         let mut span = Span::from(start.cell);
         let mut trail = vec![start];
         let mut sunlit = Vec::new();
         // Doubles add up these few digits exactly, whatever the order.
         let (mut walls, mut warmth) = (0_u32, 0_f64);
+        let mut unfit: Option<AirSide> = None;
+        let mut doors = Vec::new();
+        let order = |&(pos, face): &AirSide| (pos.0.to_array(), face as u8);
         let mut index = 0;
         while let Some(&Step { cell, def, .. }) = trail.get(index) {
             for face in Face::ALL {
@@ -391,10 +511,20 @@ impl<'a, F: Fn(ChunkPos) -> Option<&'a ChunkCells>> Surveyor<'a, F> {
                             continue;
                         }
                         let from = Some((index, face));
-                        let cell = next;
-                        trail.push(Step { cell, def, from });
+                        trail.push(Step {
+                            cell: next,
+                            def,
+                            from,
+                        });
+                        let before = span.size().max_element();
                         span.include(next);
-                        if span.size().max_element() > Room::LIMIT {
+                        let size = span.size().max_element();
+                        if size == before || size <= Room::LIMIT {
+                            continue;
+                        }
+                        // The air above the world has no end, so this way passes any limit.
+                        let airy = |def: &BlockDef, face| !def.seals(face);
+                        if size > Room::CELLAR || self.rises(next, airy) {
                             return (Space::Drafty, trail);
                         }
                     },
@@ -409,25 +539,43 @@ impl<'a, F: Fn(ChunkPos) -> Option<&'a ChunkCells>> Surveyor<'a, F> {
                         {
                             sunlit.push((BlockPos(cell), face));
                         }
+                        if wall.toggles().is_some() {
+                            let own = def.seals(face);
+                            let mut foot = if own { cell } else { next };
+                            foot.y -=
+                                i32::from(wall.half(Face::Down).is_some());
+                            if !doors.contains(&foot) {
+                                doors.push(foot);
+                            }
+                        } else if !wall.cellar_wall {
+                            let side = (BlockPos(cell), face);
+                            if unfit.is_none_or(|it| order(&side) < order(&it))
+                            {
+                                unfit = Some(side);
+                            }
+                        }
                     },
                 }
             }
             index += 1;
         }
-        if self.unknown {
-            return (Space::Unknown, trail);
-        }
-        // Every start finds the windows in another order.
-        sunlit.sort_unstable_by_key(|(pos, face)| {
-            (pos.0.to_array(), *face as u8)
-        });
-        let room = Room::builder()
-            .span(span)
-            .cells(trail.len())
-            .sunlit(sunlit.into())
-            .insulation((warmth / f64::from(walls)) as f32)
-            .build();
-        (Space::Closed(room), trail)
+        let space = if self.unknown {
+            Space::Unknown
+        } else {
+            // Every start finds the windows in another order.
+            sunlit.sort_unstable_by_key(order);
+            Space::Closed(
+                Room::builder()
+                    .span(span)
+                    .cells(trail.len())
+                    .sunlit(sunlit.into())
+                    .insulation((warmth / f64::from(walls)) as f32)
+                    .unfit(unfit)
+                    .doors(doors.len())
+                    .build(),
+            )
+        };
+        (space, trail)
     }
 
     /// Check whether daylight falls through a window from the cell on its outer side.
@@ -439,17 +587,24 @@ impl<'a, F: Fn(ChunkPos) -> Option<&'a ChunkCells>> Surveyor<'a, F> {
                 .is_some_and(|def| def.passes_light(face.opposite()))
     }
 
-    /// Search upwards from a cell for the first thing that keeps the light out.
+    /// Check for daylight, which comes in from above and only has to get through the blocks.
     fn sees_sky(&mut self, cell: IVec3) -> bool {
+        self.rises(cell, BlockDef::passes_light)
+    }
+
+    /// Search upwards from a cell for the first block with a side that lets nothing pass.
+    fn rises(
+        &mut self,
+        cell: IVec3,
+        passes: impl Fn(&BlockDef, Face) -> bool,
+    ) -> bool {
         let mut at = cell;
         let open = loop {
             if at.y >= WORLD_HEIGHT {
                 break true;
             }
-            // The light comes in from above and only has to get through the blocks there.
             if !self.look(at).is_some_and(|def| {
-                def.passes_light(Face::Up)
-                    && (at == cell || def.passes_light(Face::Down))
+                passes(def, Face::Up) && (at == cell || passes(def, Face::Down))
             }) {
                 break false;
             }
@@ -466,11 +621,12 @@ impl<'a, F: Fn(ChunkPos) -> Option<&'a ChunkCells>> Surveyor<'a, F> {
         open
     }
 
-    /// Follow the air from a cell to the leak of its space. See [`Draft::leak`] for the choice.
-    fn leak(&mut self, start: Step<'a>) -> Option<AirSide> {
+    /// Follow the air from a cell to the leak of its space. See [`Leak`] for the choice,
+    /// which depends on all cells that come with it.
+    fn leak(&mut self, start: Step<'a>) -> Option<(Leak, Vec<Step<'a>>)> {
         // Straight up is a way out nearly everywhere outdoors, and spares the flood there.
         let mut trail = vec![start];
-        while trail.len() <= Room::LIMIT as usize
+        while trail.len() <= Room::CELLAR as usize
             && let Some(&Step { cell, def, .. }) = trail.last()
             && let Side::Open(def) = self.side(cell, def, Face::Up)
         {
@@ -478,20 +634,50 @@ impl<'a, F: Fn(ChunkPos) -> Option<&'a ChunkCells>> Surveyor<'a, F> {
             let cell = cell + IVec3::Y;
             trail.push(Step { cell, def, from });
         }
-        if trail.len() <= Room::LIMIT as usize {
+        // A hole in the ceiling would change the way, so the cells up to it count as well.
+        let mut above = Vec::new();
+        if trail.len() <= Room::CELLAR as usize {
             let start = trail.swap_remove(0);
-            let mut air = AirCells::around(start.cell);
-            let (space, flooded) = self.flood(start, &mut air);
+            above = std::mem::take(&mut trail);
+            let (space, flood) = self.flood(start);
             if space != Space::Drafty {
                 return None;
             }
-            trail = flooded;
+            trail = flood;
         }
-        Some(self.way_out(&trail))
+        let (leak, mut seen) = self.way_out(&trail);
+        trail.append(&mut above);
+        trail.append(&mut seen);
+        Some((leak, trail))
     }
 
-    /// Choose the leak on a trail that ends beyond the limit.
-    fn way_out(&mut self, trail: &[Step<'a>]) -> AirSide {
+    /// Tell whether the open sky is near these places, even if there is a roof over a
+    /// hole. Return everything that was looked at as well.
+    fn emerges(&mut self, mut cells: Vec<Step<'a>>) -> (bool, Vec<Step<'a>>) {
+        let airy = |def: &BlockDef, face| !def.seals(face);
+        let mut known: HashSet<_> = cells.iter().map(|it| it.cell).collect();
+        let mut index = 0;
+        while let Some(&Step { cell, def, .. }) = cells.get(index) {
+            if self.rises(cell, airy) {
+                return (true, cells);
+            }
+            index += 1;
+            for face in Face::ALL {
+                let next = cell + face.normal();
+                if cells.len() < Self::OUTLOOK
+                    && let Side::Open(def) = self.side(cell, def, face)
+                    && known.insert(next)
+                {
+                    cells.push(Step::new(BlockPos(next), def));
+                }
+            }
+        }
+        (false, cells)
+    }
+
+    /// Choose the leak on a trail that ends beyond the limit, and list the cells beside the
+    /// trail that decided about it.
+    fn way_out(&mut self, trail: &[Step<'a>]) -> (Leak, Vec<Step<'a>>) {
         // From the cell beyond the limit back to the start, and then the other way round.
         let mut way: Vec<_> =
             std::iter::successors(trail.last(), |step| trail.get(step.from?.0))
@@ -502,7 +688,7 @@ impl<'a, F: Fn(ChunkPos) -> Option<&'a ChunkCells>> Surveyor<'a, F> {
             let (index, face) = step.from?;
             Some((BlockPos(trail.get(index)?.cell), face))
         };
-        let gap = way.iter().rfind(|step| {
+        let mut squeezed = |step: &Step<'a>| {
             // The order of the faces keeps opposite ones together.
             Face::ALL.as_chunks::<2>().0.iter().any(|pair| {
                 pair.iter().all(|&face| {
@@ -510,17 +696,37 @@ impl<'a, F: Fn(ChunkPos) -> Option<&'a ChunkCells>> Surveyor<'a, F> {
                     matches!(side, Side::Shut(_))
                 })
             })
-        });
-        // From within the gap the way out is the next step.
-        gap.and_then(|step| {
-            entry(step).or_else(|| way.get(1).and_then(|next| entry(next)))
-        })
-        .or_else(|| {
-            let roofless = way.iter().find(|step| self.sees_sky(step.cell))?;
-            Some((BlockPos(roofless.cell), Face::Up))
-        })
-        .or_else(|| entry(trail.last()?))
-        .expect("a flood passes the limit after its first step")
+        };
+        if let Some(gap) = way.iter().rposition(|step| squeezed(step)) {
+            // From within the gap the way out is the next step.
+            let side = way.get(gap).and_then(|step| entry(step));
+            let side =
+                side.or_else(|| way.get(gap + 1).and_then(|next| entry(next)));
+            // Without a way up to the sky behind it, this may be a passage inside of a hall.
+            // The end comes first, because it is most likely outside.
+            let behind = way.iter().skip(gap).rev();
+            let behind = behind
+                .map(|step| Step::new(BlockPos(step.cell), step.def))
+                .collect();
+            let (outside, seen) = self.emerges(behind);
+            let kind = if outside { Leak::Gap } else { Leak::Limit };
+            let leak = side.map(kind).expect("a way has two cells at least");
+            return (leak, seen);
+        }
+        // Air has to get out here. Light alone comes in through a closed glass roof, too.
+        let airy = |def: &BlockDef, face| !def.seals(face);
+        if let Some(step) = way.iter().find(|step| self.rises(step.cell, airy))
+        {
+            return (Leak::Sky((BlockPos(step.cell), Face::Up)), Vec::new());
+        }
+        // The limit may lie within a wide doorway as well.
+        let end = trail.last().expect("a flood starts with a step");
+        let (outside, seen) =
+            self.emerges(vec![Step::new(BlockPos(end.cell), end.def)]);
+        let kind = if outside { Leak::Sky } else { Leak::Limit };
+        let leak = entry(end).map(kind);
+        let leak = leak.expect("a flood passes the limit after its first step");
+        (leak, seen)
     }
 }
 
@@ -530,8 +736,9 @@ impl<'a, F: Fn(ChunkPos) -> Option<&'a ChunkCells>> Surveyor<'a, F> {
 /// The owner reports all changes of the terrain that [`Self::survey`] reads.
 #[derive(Debug, Default)]
 pub struct Rooms {
-    /// Each answer is listed under all columns in its reach, which are four at most.
-    /// The oldest comes first.
+    /// Each answer is listed under all columns in its reach, which are nine at most.
+    /// The oldest comes first. Closed spaces stay until something changes there, because
+    /// no two of them share a cell.
     columns: HashMap<IVec2, Vec<Arc<Survey>>>,
     /// The last answer for a cell without a layer, above the world or not loaded yet. No
     /// unload would ever release it from a list.
@@ -541,7 +748,8 @@ pub struct Rooms {
 }
 
 impl Rooms {
-    /// How many answers one column keeps, at about three kilobytes each.
+    /// How many answers one column keeps besides the closed spaces, at up to four kilobytes
+    /// for the cells of each.
     const PER_COLUMN: usize = 32;
     /// How many ways out to keep, which are enough for a stroll through a house.
     const DRAFTS: usize = 64;
@@ -573,7 +781,7 @@ impl Rooms {
         pos: BlockPos,
         blocks: &'a BlockRegistry,
         layer: impl Fn(ChunkPos) -> Option<&'a ChunkCells>,
-    ) -> Option<AirSide> {
+    ) -> Option<Leak> {
         if self.survey(pos, blocks, &layer).space != Space::Drafty {
             return None;
         }
@@ -649,11 +857,16 @@ impl Rooms {
     }
 
     /// List an answer under its columns, in place of the oldest ones where it gets crowded.
+    ///
+    /// Everybody outdoors asks for another cell, but the rooms are asked for again and again.
     fn remember(&mut self, survey: &Arc<Survey>) {
         for column in survey.reach.columns() {
             let known = self.columns.entry(column).or_default();
-            if known.len() >= Self::PER_COLUMN
-                && let Some(oldest) = known.first().map(Arc::clone)
+            let mut open = known
+                .iter()
+                .filter(|it| !matches!(it.space, Space::Closed(_)));
+            if let Some(oldest) = open.next().map(Arc::clone)
+                && open.count() + 1 >= Self::PER_COLUMN
             {
                 self.forget(&oldest);
             }

@@ -23,6 +23,7 @@ use crate::{
     environment::Environment,
     fire::Fires,
     items::{ItemSnapshots, LiveItem},
+    rooms::ServerRooms,
     sleep::RespawnBed,
     world::{ChunkCatchUp, Registry},
 };
@@ -226,11 +227,13 @@ impl SaveQueue {
     /// Include current players and live edits as well as previously failed writes.
     fn capture(
         &mut self,
-        chunks: &mut ChunkMap,
+        (chunks, rooms): (&mut ChunkMap, &mut ServerRooms),
         snapshots: &mut ItemSnapshots,
         players: &Query<'_, '_, SavedPlayer<'_>>,
         time: GameTime,
     ) -> Result<(), ServerError> {
+        // No file may hold a new wall together with what the old one did to the food.
+        rooms.note_cellars(chunks, &self.registry.blocks, |_| true);
         // Include item-only changes and removals on autosave and shutdown.
         for (&pos, chunk) in &mut chunks.0 {
             snapshots.capture(pos, chunk, None);
@@ -252,13 +255,16 @@ impl SaveQueue {
     pub fn autosave(
         clock: Res<'_, WorldClock>,
         mut queue: ResMut<'_, Self>,
-        mut chunks: ResMut<'_, ChunkMap>,
+        (mut chunks, mut rooms): (
+            ResMut<'_, ChunkMap>,
+            ResMut<'_, ServerRooms>,
+        ),
         players: Query<'_, '_, SavedPlayer<'_>>,
         items: Query<'_, '_, LiveItem<'_>>,
     ) {
         queue.requested = false;
         if let Err(err) = queue.capture(
-            &mut chunks,
+            (&mut chunks, &mut rooms),
             &mut ItemSnapshots::from(&items),
             &players,
             clock.time(),
@@ -383,7 +389,10 @@ impl SaveQueue {
             Res<'_, Fires>,
         ),
         mut queue: ResMut<'_, Self>,
-        mut chunks: ResMut<'_, ChunkMap>,
+        (mut chunks, mut rooms): (
+            ResMut<'_, ChunkMap>,
+            ResMut<'_, ServerRooms>,
+        ),
         players: Query<'_, '_, SavedPlayer<'_>>,
         items: Query<'_, '_, LiveItem<'_>>,
     ) -> Result<(), ServerError> {
@@ -393,8 +402,12 @@ impl SaveQueue {
             queue.confirm(saved);
         }
         let mut snapshots = ItemSnapshots::from(&items).last_copy();
-        let mut captured =
-            queue.capture(&mut chunks, &mut snapshots, &players, clock.time());
+        let mut captured = queue.capture(
+            (&mut chunks, &mut rooms),
+            &mut snapshots,
+            &players,
+            clock.time(),
+        );
         // Until shutdown these entities wait in the world for the normal loader.
         // Only after joining the writer is it safe to read and append on disk.
         for (pos, drops) in snapshots.unloaded() {

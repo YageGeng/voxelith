@@ -143,22 +143,15 @@ fn moving_away_unloads() {
     let unload = ColumnUnload(old.0.xz());
     let start = h.above_terrain("Player0");
     let distance = (old.0.x + 3) * CHUNK_SIZE - start.x.floor() as i32;
-    for step in (1..=distance).step_by(2) {
-        h.send(
-            0,
-            PlayerMove(PlayerPose {
-                position: start
-                    + DVec3::X * f64::from((step + 1).min(distance)),
-                yaw: 0.,
-                pitch: 0.,
-            }),
-        );
+    // Faster than any player could run.
+    for step in (1..distance).step_by(2) {
+        h.face(0, start + DVec3::X * f64::from(step), 0.);
         h.pump(1);
     }
     assert!(!h.received::<ColumnUnload>(0).contains(&unload));
     assert!(h.server.world().resource::<ChunkMap>().0.contains_key(&old));
+    h.face(0, start + DVec3::X * f64::from(distance), 0.);
     h.pump(2);
-    assert!(h.received::<Correction>(0).is_empty());
     assert!(h.received::<ColumnUnload>(0).contains(&unload));
     // The stationary client still owns the old column. Deltas go only there.
     let pos = Harness::target(h.spawn);
@@ -270,10 +263,12 @@ fn view_radius_clamped() {
     let start = h.above_terrain("Player1");
     let distance = (old.0.x + 3) * CHUNK_SIZE - start.x.floor() as i32;
     for step in (2..distance).step_by(2) {
-        h.move_to(start + DVec3::X * f64::from(step));
+        h.move_player(start + DVec3::X * f64::from(step));
+        h.pump(2);
     }
     assert!(!h.received::<ColumnUnload>(0).contains(&unload));
-    h.move_to(start + DVec3::X * f64::from(distance));
+    h.move_player(start + DVec3::X * f64::from(distance));
+    h.pump(2);
     assert!(h.received::<ColumnUnload>(0).contains(&unload));
     assert!(!h.server.world().resource::<ChunkMap>().0.contains_key(&old));
 }

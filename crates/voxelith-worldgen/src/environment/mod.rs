@@ -236,6 +236,23 @@ impl EnvironmentModel {
         )
     }
 
+    /// Follow the weather at a cell on the stroke of every hour.
+    pub fn temperatures(
+        &self,
+        pos: voxelith_core::BlockPos,
+        hours: impl IntoIterator<Item = i64>,
+    ) -> impl Iterator<Item = (i64, f32)> {
+        let [x, y, z] = pos.0.to_array();
+        // Only the clock differs from one hour to the next.
+        let cell = self.generator.region((x, z).into()).climate(x, z);
+        let (mean, latitude) = (cell.temperature_at(y), Latitude::at(z));
+        hours.into_iter().map(move |hour| {
+            let total_hours = hour as f64;
+            let instant = self.clock.instant(&GameTime { total_hours });
+            (hour, instant.temperature(mean, cell.rainfall, &latitude))
+        })
+    }
+
     /// Interpolate the same hourly snapshot at independent snow and lake heights.
     pub fn column(
         &self,

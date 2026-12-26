@@ -3,8 +3,8 @@ use std::sync::LazyLock;
 
 use bevy::{ecs::system::SystemParam, prelude::*, ui::UiSystems};
 use voxelith_core::{
-    BlockDef, Content, FoodCategory, ItemDef, ItemStack, Meal, MixError,
-    Nourishment, Translations,
+    BlockDef, Content, FoodCategory, ItemDef, ItemStack, MixError, Nourishment,
+    Translations,
 };
 
 use crate::{ClientContent, Settings};
@@ -114,14 +114,17 @@ impl Locale<'_> {
         content: &Content,
     ) -> Option<String> {
         let def = content.items.def(stack.item)?;
-        let Some(Meal(ingredients)) = stack.meal else {
+        // A changed pack can take an ingredient away, and the kind of the meal with it.
+        let Some((meal, kind)) = stack.meal.and_then(|meal| {
+            Some((meal, content.meals.kind(&meal, &content.items)?))
+        }) else {
             return Some(self.item(def).to_owned());
         };
         // The base already gives the meal its name, so whatever was added comes first.
-        let mut meals = content.meals.all().iter();
-        let base = meals.find(|meal| meal.output == stack.item)?.base;
+        let base = kind.base;
         let mut names: Vec<(bool, &str)> = Vec::new();
-        for def in ingredients
+        for def in meal
+            .items
             .into_iter()
             .flatten()
             .filter_map(|item| content.items.def(item))
@@ -141,8 +144,20 @@ impl Locale<'_> {
         let names: Vec<_> =
             names.into_iter().take(2).map(|(_, name)| name).collect();
         let items = names.join(self.text("meal.and"));
-        let key = format!("meal.{}", def.code.replace(':', "."));
-        Some(self.format(&key, &[("items", items)]))
+        let bowl = content.items.def(kind.output)?;
+        let key = format!("meal.{}", bowl.code.replace(':', "."));
+        let name = self.format(&key, &[("items", items)]);
+        // A bowl goes without saying, but a crock tells how much is left in it.
+        Some(if stack.item == kind.output {
+            name
+        } else {
+            let args = [
+                ("vessel", self.item(def).to_owned()),
+                ("meal", name),
+                ("count", meal.portions.to_string()),
+            ];
+            self.format("meal.vessel", &args)
+        })
     }
 
     /// Tell what a piece of food does for somebody who is hungry enough for all of it.

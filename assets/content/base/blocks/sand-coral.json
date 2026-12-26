@@ -3,6 +3,7 @@
   "hardness": 0.8,
   "tool": "shovel",
   "solid": true,
+  "cellar_wall": true,
   "random_rotation": true,
   "textures": {"all": "block/sand_coral"}
 }

@@ -1,6 +1,6 @@
 use voxelith_core::{
-    DamageCause, FallTracker, FoodCategory, Nourishment, Nutrition, Vitals,
-    VitalsInput,
+    DamageCause, Exposure, FallTracker, FoodCategory, Nourishment, Nutrition,
+    Vitals, VitalsInput,
 };
 
 /// Make food that belongs to one group.
@@ -205,6 +205,7 @@ fn vitals_serialize_only_meters_and_cause() {
         serde_json::json!({
             "health": 15.0, "air": 0.0, "satiety": 0.0, "dead": null,
             "nutrition": [0.0, 0.0, 0.0, 0.0, 0.0], "sated_hours": 0.0,
+            "wetness": 0.0, "chill_hours": 0.0, "felt": null, "frost": 0.0,
         })
     );
     let mut restored: Vitals = serde_json::from_value(saved).unwrap();
@@ -341,4 +342,105 @@ fn meals_keep_players_full() {
     player.eat(&bowl);
     player.eat(&bowl);
     assert!((player.sated_hours - 0.5).abs() < 1e-9);
+}
+
+/// A body that only waits.
+trait Endure {
+    /// Sit still in some weather for this long, in steps like those of the server.
+    fn wait(&mut self, air: Exposure, hours: f64) -> Vec<DamageCause>;
+}
+
+impl Endure for Vitals {
+    /// Tick like a day of 48 minutes, by which three hours of grace last six minutes.
+    fn wait(&mut self, air: Exposure, hours: f64) -> Vec<DamageCause> {
+        let step = VitalsInput::builder().dt(0.05).hours(0.05 / 120.).now(0.);
+        let mut step = step.exposure(Some(air)).build();
+        let mut hits = Vec::new();
+        while step.now < hours * 120. - 0.025 {
+            step.now += 0.05;
+            hits.extend(self.tick(&step));
+        }
+        hits
+    }
+}
+
+/// The cold does harm only after a long warning, and any warmth ends it at once.
+#[test]
+fn cold_leaves_time_to_react() {
+    let frost = Exposure::builder().air(-1.).build();
+    let mild = Exposure::builder().air(0.).build();
+    let mut player = Vitals::fresh();
+    assert_eq!(player.wait(frost, 2.95), []);
+    assert!(!player.is_frozen() && player.felt == Some(-1.));
+    assert!((player.health - Vitals::BASE_HEALTH).abs() < 1e-4);
+    player.wait(mild, 0.01);
+    assert_eq!(player.chill_hours, 0.);
+    // The time starts over, and then every ten seconds take half a point.
+    assert_eq!(player.wait(frost, 2.95), []);
+    let hits = player.wait(frost, 0.05 + 1.);
+    assert!(player.is_frozen());
+    assert!((11..=12).contains(&hits.len()), "{}", hits.len());
+    assert!(hits.iter().all(|hit| *hit == DamageCause::Cold));
+    // Nothing heals out there, however much there is to eat.
+    let lost = 0.5 * hits.len() as f32;
+    assert!((player.health - (Vitals::BASE_HEALTH - lost)).abs() < 1e-4);
+    assert_eq!(player.wait(mild, 0.5), []);
+    assert!(player.health > Vitals::BASE_HEALTH - lost);
+    // After the grace a healthy traveller still has five minutes.
+    let mut player = Vitals::fresh();
+    player.wait(frost, 5.45);
+    assert!(player.dead.is_none());
+    let mut player = Vitals::fresh();
+    player.wait(frost, 5.55);
+    assert_eq!(player.dead, Some(DamageCause::Cold));
+    let next = player.respawned();
+    assert_eq!((next.chill_hours, next.wetness), (0., 0.));
+}
+
+/// Rain soaks in half an hour, water in minutes, and a fire dries four times as fast.
+#[test]
+fn wet_clothes_take_their_warmth() {
+    let air = Exposure::builder().air(12.).clothes(3.);
+    let rain = air.clone().soaking(Exposure::RAIN_SOAKING).build();
+    let pond = air.clone().soaking(Exposure::WATER_SOAKING).build();
+    let dry = air.clone().build();
+    let fire = air.fire(1.).build();
+    let mut player = Vitals::fresh();
+    player.wait(rain, 0.25);
+    assert!((player.wetness - 0.5).abs() < 0.01);
+    assert!((player.felt.unwrap() - 10.).abs() < 0.1);
+    player.wait(rain, 0.3);
+    assert_eq!((player.wetness, player.felt), (1., Some(5.)));
+    player.wait(dry, 0.5);
+    assert!((player.wetness - 0.5).abs() < 0.01);
+    player.wait(fire, 0.13);
+    assert_eq!((player.wetness, player.felt), (0., Some(30.)));
+    player.wait(pond, 0.051);
+    assert_eq!(player.wetness, 1.);
+}
+
+/// A fire in the open warms less with every step away from it.
+#[test]
+fn fires_reach_six_blocks() {
+    for (distance, share) in
+        [(0., 1.), (1.5, 1.), (3.75, 0.5), (6., 0.), (40., 0.)]
+    {
+        assert!((Exposure::fire_at(distance) - share).abs() < 1e-6);
+    }
+}
+
+/// Whoever saves and comes back between two hits of the frost still takes the next one.
+#[test]
+fn frost_goes_on_after_a_reload() {
+    let frost = Exposure::builder().air(-1.).build();
+    let mut player = Vitals::fresh();
+    player.wait(frost, 3.01);
+    while player.wait(frost, 1. / 120.).is_empty() {}
+    assert_eq!(player.wait(frost, 7. / 120.), []);
+    let saved = serde_json::to_vec(&player).unwrap();
+    let mut player: Vitals = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(player.wait(frost, 4. / 120.), [DamageCause::Cold]);
+    // Nothing of it follows into a warmer mode of play.
+    player.thaw();
+    assert!(!player.is_frozen() && player.felt.is_none());
 }

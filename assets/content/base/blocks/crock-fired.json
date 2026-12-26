@@ -1,0 +1,16 @@
+{
+  "code": "crock-fired",
+  "hardness": 0.5,
+  "support": "below",
+  "no_item": true,
+  "drops": [{"item": "crock", "count": [1, 1], "chance": 1.0}],
+  "solid": true,
+  "shape": {
+    "pattern": "crock"
+  },
+  "textures": {
+    "all": "block/clay_fired",
+    "sides": "block/crock_fired",
+    "up": "block/crock_top"
+  }
+}

@@ -52,7 +52,7 @@ impl Harness {
     }
 
     /// Tell whether the layer of a cell is in memory.
-    fn is_loaded(&self, pos: BlockPos) -> bool {
+    pub(super) fn is_loaded(&self, pos: BlockPos) -> bool {
         let chunks = self.server.world().resource::<ChunkMap>();
         chunks.0.contains_key(&pos.chunk())
     }

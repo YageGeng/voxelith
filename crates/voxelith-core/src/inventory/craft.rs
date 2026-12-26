@@ -8,17 +8,42 @@ struct Craft {
     costs: [Option<RecipeInput>; 9],
 }
 
+impl ItemStack {
+    /// Go on as another item with the contents, the age and the wear of this one.
+    ///
+    /// The same garment comes out mended. One without any damage needs no mending.
+    fn inherited(mut self, source: &Self, content: &Content) -> Slot {
+        let def = content.items.def(self.item)?;
+        self.durability = match (source.durability, &def.garment) {
+            (Some(left), Some(garment)) if self.item == source.item => {
+                Some(garment.mended(left)?)
+            },
+            (left, _) => left,
+        };
+        let old = content.items.def(source.item)?;
+        self.spoil = def.food.map(|food| {
+            let spoil = source.spoil.unwrap_or_default();
+            old.food.map_or(0, |old| food.as_stale_as(&old, spoil))
+        });
+        self.meal = source.meal;
+        Some(self)
+    }
+}
+
 impl Craft {
     /// Map each recipe ingredient to one distinct slot, including tool costs.
-    fn find(grid: &[Slot; 9], content: &Content) -> Option<Self> {
-        let grid = RecipeGrid::new(grid)?;
+    fn find(cells: &[Slot; 9], content: &Content) -> Option<Self> {
+        let grid = RecipeGrid::new(cells)?;
         content.recipes.all().iter().find_map(|recipe| {
             let costs = recipe.shape.costs(&content.items, &grid)?;
             let (item, count) = recipe.output;
-            Some(Self {
-                output: ItemStack::fresh(item, count, content)?,
-                costs,
-            })
+            let mut output = ItemStack::fresh(item, count, content)?;
+            if let Some(carried) = recipe.carries {
+                let source = Ingredient::Item(carried).into();
+                let at = costs.iter().position(|it| *it == Some(source))?;
+                output = output.inherited(cells.get(at)?.as_ref()?, content)?;
+            }
+            Some(Self { output, costs })
         })
     }
 

@@ -5,10 +5,10 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    DamageCause, FallTracker, GameMode, ShapeBox, Vitals, VitalsInput,
+    DamageCause, Exposure, FallTracker, GameMode, ShapeBox, Vitals, VitalsInput,
 };
 use voxelith_protocol::{
-    Correction, Hurt, PlayerPose, ReplicatedVitals, Respawn,
+    BodyWarmth, Correction, Hurt, PlayerPose, ReplicatedVitals, Respawn,
 };
 
 use crate::{
@@ -18,6 +18,7 @@ use crate::{
     fire::Fires,
     movement::Movement,
     playlog::{News, Note},
+    rooms::Surroundings,
     session::Session,
     sleep::{BedSearch, RespawnBed, Sleep},
 };
@@ -36,6 +37,12 @@ pub struct PlayerVitals {
     // What the body used up since the playlog last heard of it.
     #[builder(default)]
     burnt: f64,
+    // What the body is exposed to, and when somebody has looked last.
+    #[builder(default)]
+    exposure: (Option<Exposure>, Option<Duration>),
+    // What the owner has heard last about the own warmth.
+    #[builder(default)]
+    told: Option<BodyWarmth>,
 }
 
 impl From<Vitals> for PlayerVitals {
@@ -101,6 +108,8 @@ impl DamageEffects<'_, '_> {
 }
 
 impl PlayerVitals {
+    /// How often to look at the weather, the walls and the fires around a player.
+    const SAMPLE: Duration = Duration::from_millis(500);
     const SPRINT_THRESHOLD: f64 =
         (PlayerPose::WALK_SPEED + PlayerPose::SPRINT_SPEED) / 2.;
 
@@ -143,7 +152,7 @@ impl PlayerVitals {
     /// Advance only online survival players using the last accepted eye position.
     pub(crate) fn tick(
         world: Movement<'_>,
-        fires: Res<'_, Fires>,
+        (fires, mut around): (Res<'_, Fires>, Surroundings<'_>),
         // Cooldowns use the same pause-aware instant as landing damage.
         (time, clock): (Res<'_, Time<Fixed>>, Res<'_, WorldClock>),
         mut sessions: Query<'_, '_, &mut Session>,
@@ -156,26 +165,37 @@ impl PlayerVitals {
         let hours = time.delta_secs_f64()
             * clock.calendar().game_hours_per_real_second();
         for mut session in &mut sessions {
-            // Six walking samples cover 100 ms even if delivered in a single 50 ms tick.
-            let sprinting = session.horizontal_motion.take().is_some_and(
-                |(distance, elapsed, samples)| {
-                    let sampled = f64::from(samples) / PlayerPose::MOVEMENT_HZ;
-                    distance
-                        > Self::SPRINT_THRESHOLD
-                            * elapsed.as_secs_f64().max(sampled)
-                },
-            );
+            let motion = session.horizontal_motion.take();
             let Ok((pose, inventory, mut state, sleep)) =
                 players.get_mut(session.player)
             else {
                 continue;
             };
+            // The cold slows walking and sprinting alike.
+            let threshold = Self::SPRINT_THRESHOLD * state.vitals.pace();
+            // Six walking samples cover 100 ms even if delivered in a single 50 ms tick.
+            let sprinting =
+                motion.is_some_and(|(distance, elapsed, samples)| {
+                    let sampled = f64::from(samples) / PlayerPose::MOVEMENT_HZ;
+                    distance > threshold * elapsed.as_secs_f64().max(sampled)
+                });
             // A lethal landing skips passive changes.
             if inventory.mode == GameMode::Survival
                 && state.vitals.dead.is_none()
             {
                 let underwater = pose.eye_underwater(|pos| world.is_fluid(pos));
                 let before = state.vitals.satiety;
+                let (exposure, last) = state.exposure;
+                let due = last.is_none_or(|last| {
+                    clock.elapsed.saturating_sub(last) >= Self::SAMPLE
+                });
+                let exposure = if due {
+                    let exposure = around.exposure(pose, inventory);
+                    state.exposure = (exposure, Some(clock.elapsed));
+                    exposure
+                } else {
+                    exposure
+                };
                 let hits = state.vitals.tick(
                     &VitalsInput::builder()
                         .dt(time.delta_secs())
@@ -184,6 +204,7 @@ impl PlayerVitals {
                         .eye_underwater(underwater)
                         .asleep(sleep.0.is_some())
                         .hours(hours)
+                        .exposure(exposure)
                         .build(),
                 );
                 state.pending_hits.extend(hits);
@@ -285,7 +306,7 @@ impl PlayerVitals {
                 continue;
             }
             // Neither the old peak nor the old displacement budget crosses lives.
-            session.last_move = None;
+            session.allowance.reset();
             pose.position = beds
                 .place(request.client_id, &mut bed)
                 .unwrap_or_else(|| save.spawn());
@@ -304,17 +325,34 @@ impl PlayerVitals {
         }
     }
 
-    /// Publish the final meters without replicating changes to fall history alone.
+    /// Publish the final meters without replicating changes to fall history alone, and tell
+    /// the owners how warm they are.
     pub(crate) fn publish(
+        sessions: Query<'_, '_, (Entity, &Session)>,
         mut players: Query<
             '_,
             '_,
-            (&Self, &mut ReplicatedVitals),
+            (&mut Self, &mut ReplicatedVitals),
             Changed<Self>,
         >,
+        mut news: MessageWriter<'_, ToClients<BodyWarmth>>,
     ) {
         for (state, mut replica) in &mut players {
             replica.set_if_neq(state.vitals.into());
+        }
+        for (client, session) in &sessions {
+            let Ok((mut state, _)) = players.get_mut(session.player) else {
+                continue;
+            };
+            let warmth = BodyWarmth::from(&state.vitals);
+            if state.told != Some(warmth) {
+                // This is no change of the body.
+                state.bypass_change_detection().told = Some(warmth);
+                news.write(ToClients {
+                    targets: SendTargets::Single(client.into()),
+                    message: warmth,
+                });
+            }
         }
     }
 }

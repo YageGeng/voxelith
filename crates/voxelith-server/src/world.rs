@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use bevy::{
-    ecs::system::SystemParam, platform::collections::HashMap, prelude::*,
+    ecs::system::SystemParam,
+    platform::collections::{HashMap, HashSet},
+    prelude::*,
 };
 use voxelith_climate::GameTime;
 use voxelith_core::{
@@ -15,6 +17,7 @@ use crate::{
     environment::Environment,
     fire::Fires,
     items::{ItemSnapshots, LiveItem},
+    rooms::ServerRooms,
     save::SaveQueue,
     spoilage::Spoilage,
     terrain::TerrainWriter,
@@ -87,6 +90,8 @@ pub(crate) struct Eviction<'w, 's> {
     commands: Commands<'w, 's>,
     items: Query<'w, 's, LiveItem<'static>>,
     chunks: ResMut<'w, ChunkMap>,
+    registry: Res<'w, Registry>,
+    rooms: ResMut<'w, ServerRooms>,
     // Fire entities leave with the same snapshot as ground items.
     fires: ResMut<'w, Fires>,
 }
@@ -195,6 +200,7 @@ impl ChunkMap {
         }
         if slots == ChestSlots::default() {
             chunk.chests.remove(&pos.local());
+            chunk.cellars.remove(&pos.local());
         } else {
             chunk.chests.insert(pos.local(), slots);
         }
@@ -249,13 +255,34 @@ impl ChunkMap {
             mut commands,
             items,
             mut chunks,
+            registry,
+            mut rooms,
             mut fires,
         } = eviction;
+        let watched = |column| clients.iter().any(|it| it.covers(column));
         // Moving within the retention ring often evicts nothing.
+        let leaving: HashSet<_> = chunks
+            .0
+            .keys()
+            .map(|pos| pos.0.xz())
+            .filter(|&column| !watched(column))
+            .collect();
+        // The food goes on aging, here or on the disk. Afterwards the walls may be gone, and
+        // no answer about a cellar reaches farther. From one end of the longest one, the cell
+        // behind a window at the other end lies in the column after the next.
+        if !leaving.is_empty() {
+            rooms.note_cellars(&mut chunks, &registry.0.blocks, |column| {
+                (-2..=2)
+                    .flat_map(|x| (-2..=2).map(move |z| IVec2::new(x, z)))
+                    .any(|step| leaving.contains(&(column + step)))
+            });
+        }
+        for &column in &leaving {
+            rooms.unload(column);
+        }
         let mut snapshots = None;
         chunks.0.retain(|&pos, chunk| {
-            let column = pos.0.xz();
-            if clients.iter().any(|interest| interest.covers(column)) {
+            if !leaving.contains(&pos.0.xz()) {
                 return true;
             }
             snapshots

@@ -196,7 +196,7 @@ mod tests {
             let player = player.id();
             let session = Session {
                 player,
-                last_move: None,
+                allowance: default(),
                 horizontal_motion: None,
             };
             world.spawn(session).id()

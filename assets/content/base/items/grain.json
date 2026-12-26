@@ -1,5 +1,6 @@
 {
   "code": "grain",
   "texture": "item/grain",
+  "tags": ["grain-store"],
   "food": {"satiety": 80, "stew": 120, "cook_only": true, "category": "grain", "fresh_hours": 480, "rot_hours": 120}
 }

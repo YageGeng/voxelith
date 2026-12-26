@@ -1,14 +1,17 @@
 //! Temperature scales elapsed game minutes before they enter a food stack.
 use std::ops::Range;
 
-use super::ItemStack;
+use super::{ItemStack, Meal};
 use crate::{Content, FoodDef, Nourishment};
 
 impl FoodDef {
     // Each knot pairs a temperature in Celsius with its aging multiplier.
     const COLD: (f32, f32) = (0., 0.1);
-    const MILD: (f32, f32) = (20., 1.);
+    /// A mild day, from which all other rates count.
+    pub const MILD: (f32, f32) = (20., 1.);
     const HOT: (f32, f32) = (40., 2.5);
+    /// Nothing keeps food longer than this, however many ways add up.
+    pub(crate) const SLOWEST: f32 = 0.05;
 
     /// Interpolate between adjacent knots and hold the endpoint rates outside the curve.
     pub fn rate(temperature_c: f32) -> f32 {
@@ -21,7 +24,17 @@ impl FoodDef {
         start + (end - start) * fraction
     }
 
-    /// Count the fresh-equivalent minutes between two world hours at one temperature.
+    /// Combine everything that decides how fast food spoils.
+    ///
+    /// The factor belongs to the container and to the food itself. A cellar only helps
+    /// where it is warmer outside than it can get in there, see [`crate::Room::cellar`].
+    pub fn decay(temperature_c: f32, cellar: Option<f32>, factor: f32) -> f32 {
+        let outside = Self::rate(temperature_c);
+        let environment = cellar.map_or(outside, |cap| outside.min(cap));
+        (environment * factor).clamp(Self::SLOWEST, f32::MAX)
+    }
+
+    /// Count the fresh-equivalent minutes between two world hours at one rate of decay.
     ///
     /// Each end rounds on its own, so the parts of a longer interval add up to it
     /// exactly, whether they were settled online by the hour or at once after a pause.
@@ -29,8 +42,8 @@ impl FoodDef {
         clippy::cast_sign_loss,
         reason = "float-to-u32 casts saturate negative time at zero"
     )]
-    pub fn minutes(hours: Range<i64>, temperature_c: f32, factor: f32) -> u32 {
-        let rate = f64::from(Self::rate(temperature_c)) * f64::from(factor);
+    pub fn minutes(hours: Range<i64>, rate: f32) -> u32 {
+        let rate = f64::from(rate);
         let [start, end] = [hours.start, hours.end]
             .map(|hour| (hour as f64 * 60. * rate).round());
         // The difference stays in floating point until the cast saturates.
@@ -56,6 +69,12 @@ impl FoodDef {
         reason = "validated durations and elapsed minutes are nonnegative"
     )]
     pub(crate) fn as_stale_as(&self, other: &Self, spoil_minutes: u32) -> u32 {
+        // No rounding may make food of the same kind any fresher.
+        if (self.fresh_hours, self.rot_hours)
+            == (other.fresh_hours, other.rot_hours)
+        {
+            return spoil_minutes;
+        }
         let mut left = f64::from(spoil_minutes);
         let mut spoil = 0.;
         for (from, to) in [
@@ -98,7 +117,7 @@ impl ItemStack {
         if let Some(category) = food.category {
             add(category, food.satiety);
         }
-        for item in self.meal.iter().flat_map(|meal| meal.0).flatten() {
+        for item in self.meal.iter().flat_map(|meal| meal.items).flatten() {
             // A changed pack can take the use for a pot away.
             if let Some(food) = content.items.def(item)?.food
                 && let Some((category, stew)) = food.category.zip(food.stew)
@@ -110,6 +129,28 @@ impl ItemStack {
             satiety,
             meal: food.is_meal(),
         })
+    }
+
+    /// Name what the first portion leaves in the hand: the rest of the meal, no longer
+    /// sealed, or its empty vessel. Any other food leaves nothing.
+    pub fn leftover(&self, content: &Content) -> Option<Self> {
+        let food = content.items.def(self.item)?.food?;
+        let meal = self.meal.filter(|_| food.is_meal());
+        let Some(meal) = meal.filter(|meal| meal.portions > 1) else {
+            return food
+                .is_meal()
+                .then(|| Self::fresh(food.rots_into, 1, content))?;
+        };
+        let item = food.opens_into.unwrap_or(self.item);
+        let open = content.items.def(item)?.food?;
+        let portions = meal.portions - 1;
+        let spoil = self.spoil.unwrap_or_default();
+        let mut rest = *self;
+        rest.item = item;
+        rest.count = 1;
+        rest.spoil = Some(open.as_stale_as(&food, spoil));
+        rest.meal = Some(Meal { portions, ..meal });
+        Some(rest)
     }
 
     /// Add temperature-adjusted minutes and replace expired food without changing the count.

@@ -74,6 +74,31 @@ impl PlayerInventory {
         self.queue_snapshot();
     }
 
+    /// Wear down everything on a survival player's body by some hours.
+    pub(crate) fn wear_garments(&mut self, hours: u16, content: &Content) {
+        if self.mode != GameMode::Survival {
+            return;
+        }
+        let before = self.inventory.garments;
+        for slot in &mut self.inventory.garments {
+            slot.take_if(|stack| {
+                let left = stack.durability.as_mut();
+                left.is_some_and(|left| {
+                    *left = left.saturating_sub(hours);
+                    *left == 0
+                })
+            });
+        }
+        let after = self.inventory.garments;
+        if after == before {
+            return;
+        }
+        for (before, after) in before.into_iter().zip(after) {
+            self.note_wear(before, after, content);
+        }
+        self.queue_snapshot();
+    }
+
     /// Take a weapon out of this hand to throw it, which costs a survival player one use.
     ///
     /// The last use still counts, so the weapon breaks only where it lands.
@@ -291,28 +316,36 @@ impl PlayerInventory {
             .is_some_and(|pos| edits.terrain.chunks.pot(pos).is_some());
         let mut slots = before;
         let tools = self.inventory.craft;
+        let garments = self.inventory.garments;
         let thrown = ContainerMenu::builder()
             .inventory(&mut self.inventory)
             .chest(slots.as_mut().map(|slots| slots.offered(container)))
             .pot(pot)
+            .container(container)
             .content(edits.content())
             .build()
             .apply(action, self.mode)?;
         if action.crafts() {
             for (before, after) in tools.into_iter().zip(self.inventory.craft) {
-                self.note_wear(before, after, edits.content());
+                // Whoever mends clothes uses up the old ones, which did not wear out.
+                let mended = before.is_some_and(|stack| {
+                    let def = edits.content().items.def(stack.item);
+                    def.is_some_and(|def| def.garment.is_some())
+                });
+                if !mended {
+                    self.note_wear(before, after, edits.content());
+                }
+            }
+        }
+        if self.inventory.garments != garments {
+            tracing::debug!("{id} now wears {:?}", self.inventory.garments);
+            if self.inventory.garments.iter().all(Option::is_some) {
+                edits.did(id, Feat::Dress);
             }
         }
         let edited = self.chest.filter(|_| slots != before);
-        if let (Some(before), Some(after), Some(container)) =
-            (before, slots, container)
-            && container.spoilage < 1.
-            && after.food() > before.food()
-        {
-            edits.did(id, Feat::Preserve);
-        }
         if let Some((pos, slots)) = edited.zip(slots) {
-            edits.terrain.chunks.set_chest(pos, slots);
+            edits.store(id, pos, slots);
         }
         if *action == InventoryAction::Close {
             self.chest = None;

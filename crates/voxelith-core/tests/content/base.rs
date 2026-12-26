@@ -348,6 +348,7 @@ fn only_rooted_blocks_need_support() {
                 "base:flowerpot",
                 "base:cooking-pot",
                 "base:bowl",
+                "base:crock",
                 "base:kiln-",
                 "base:berry-bush-",
                 "base:mushroom-",

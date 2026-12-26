@@ -256,8 +256,14 @@ impl Interactions<'_, '_> {
             },
             Some(PitAction::Serve) => {
                 let Some(PitTop::Pot(pot)) = top else { return };
-                let Some(meal) = pot.serve() else { return };
-                tracing::debug!("{id} filled a bowl with {meal:?} at {pos:?}");
+                let vessel = player.inventory.held(slot).map(|it| it.item);
+                let Some(meal) = vessel.and_then(|it| pot.serve(it, content))
+                else {
+                    return;
+                };
+                tracing::debug!(
+                    "{id} filled {vessel:?} with {meal:?} at {pos:?}"
+                );
                 player.inventory.take_held_count(slot, 1);
                 rest.extend(player.inventory.insert(meal, content));
             },

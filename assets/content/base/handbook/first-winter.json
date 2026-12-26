@@ -1,0 +1,12 @@
+{
+  "code": "first-winter",
+  "order": 27,
+  "icon": "crock-sealed",
+  "about": ["crock-sealed", "granary", "storage-vessel", "reed-coat", "reed-leggings", "flax-shirt", "flax-trousers"],
+  "goals": [
+    {"code": "cellar", "feat": "cellar"},
+    {"code": "crock", "obtain": ["crock-sealed"]},
+    {"code": "granary", "obtain": ["granary"]},
+    {"code": "dress", "feat": "dress"}
+  ]
+}

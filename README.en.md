@@ -138,10 +138,10 @@ Crops keep growing while you are away. When you return, the game works out the w
 
 Clay lies in low grassland that is neither too cold nor too dry. Where blue-gray patches show through thin turf, the ground is clay three blocks deep. Shallow lakes have it on their beds, too. Each block gives four pieces. You can dig it by hand, but a shovel is faster.
 
-1. Hold clay and right-click flat ground to lay down a lump, which uses up one piece. A panel with the shapes opens at once. Pick a raw flowerpot, storage vessel, cooking pot, or stack of bowls.
+1. Hold clay and right-click flat ground to lay down a lump, which uses up one piece. A panel with the shapes opens at once. Pick a raw flowerpot, crock, storage vessel, cooking pot, or stack of bowls.
 2. Thin black frames show the cells that this layer still lacks. With clay in your main hand, hold left-click on them. Every 0.1 seconds, a dab fills whatever is missing in the 3×3 cells around the crosshair. Clay never goes beyond the shape, so you cannot spoil it.
 3. When a layer is full, the frames rise to the next one. Keep the button down and follow the rim. With some practice, the 7 layers of a pot take about 5 seconds and the 14 layers of a vessel about 20.
-4. Every 25 cells take one piece of clay from your main hand. Together with the first piece, a flowerpot or a stack of bowls needs 9, a cooking pot 18, and a vessel 24.
+4. Every 25 cells take one piece of clay from your main hand. Together with the first piece, a stack of bowls needs 5, a flowerpot 9, a crock 10, a cooking pot 18, and a vessel 24.
 5. The raw piece goes to whoever fills the last layer. It drops on the spot if their inventory is full.
 
 Aim at a lump to see which layer is in work and how many cells it lacks. Until the first dab, right-click it to choose another shape. You can leave at any time and come back later, even after closing the world, and other players can help. Hold left-click with anything but clay for half a second to take the lump apart and get all of its clay back. Like a stone blank, a lump needs a block with a full top face below it and cannot lie in water.
@@ -212,6 +212,46 @@ Food belongs to five groups: protein, vegetables, grain, fruit, and dairy. For n
 
 The inventory shows the five levels, a mark at 80, and your current limit. The health bar keeps its length. Its bright end is the extra health, and the numbers above it appear once your limit is higher than 15.
 
+## Keeping food
+
+Heat makes food spoil faster: 0.1 times as fast at 0 °C and below, 1 at 20 °C, and 2.5 at 40 °C and above. What you store it in multiplies with that, down to 0.05. While you are away, food ages by the weather of each hour that passes, just as if you had stayed.
+
+A **cellar** is a closed room whose walls, floor, and ceiling are earth, stone, or pottery. Planks, thatch, and glass do not work. Its doors are shut, no sunlight gets in, and it is at most 32 blocks each way. Dig a small room into a hillside, hang a door, and put a container inside.
+
+- In a cellar the temperature counts for 0.25 at most. When it is colder outside, the weather counts, so a cellar is never worse in winter.
+- One door does no harm. Every other one adds 0.05, up to 0.5.
+- Aim at a container to see whether it stands in a cellar and how fast food spoils there. If it does not, the line names the gap, the window, or the block that is no wall, and its position. A space that is longer than 32 blocks in any direction and has no way to the open sky is called too large. The speed shown is an estimate that can be off by about 0.02.
+- Food ages once an hour of game time. If a door stands open at that moment, the cellar does not count for that hour.
+
+A **granary** has 16 slots, the upper row for grain and the lower one for seeds, and food in it spoils at 0.75 times the usual speed. R is 2 reeds, C is 4 clay, and P is a plank.
+
+```text
+R R R
+P C P
+P P P
+```
+
+A **crock** keeps meals through the winter. Mold it from 10 clay, fire it, and right-click a finished pot with it to take up to 4 portions. Put the filled crock and 1 clay into the crafting grid to seal it. The meal then spoils at 0.1 times the usual speed, also in a vessel or a cellar. Hold right-click with the crock to eat a portion without a bowl. The first bite breaks the seal, and you can seal it again. Sealing does not make old food fresh.
+
+## Staying warm
+
+In survival mode you feel the air temperature plus the warmth of your clothes, 10 °C less when you are soaked, and up to 15 °C more beside a fire pit. The numbers show next to your health as soon as you get cool or wet.
+
+- In a closed room of up to 14 blocks each way, the air counts as 5 °C at least, and a fire pit gives all of its 15 °C. Outdoors its warmth fades to nothing over 6 blocks.
+- Heavy rain soaks you in half an hour of game time and water within minutes. Snow does not. You dry in an hour, up to four times as fast by a fire.
+- After 3 hours below 0 °C you **freeze**. You lose half a point of health every 10 seconds, move at 0.75 times your speed, and do not heal. It stops as soon as you feel 0 °C again, and the 3 hours start over. There is no heatstroke.
+
+Put clothes into the two slots on the left of your backpack.
+
+| Clothes | Made of | Warmth | Wear out in |
+| --- | --- | --- | --- |
+| Flax shirt | 8 flax fibers | 2 °C | 480 game hours |
+| Flax trousers | 7 flax fibers | 1 °C | 480 game hours |
+| Reed coat | 12 reeds, 4 dry grass, 1 flax fiber | 3 °C | 240 game hours |
+| Reed leggings | 8 reeds, 4 dry grass, 1 flax fiber | 2 °C | 240 game hours |
+
+They only wear while you have them on. Below half of their durability they get less warm. To mend them by a quarter, craft them together with 2 flax fibers, 3 reeds for the coat, or 2 reeds for the leggings.
+
 ## Weaving baskets and reed chests
 
 Cut reeds or cattails with a stone knife in your main hand to get one or two **reeds** from each plant, whichever half you hit. Without a knife nothing drops. The cut leaves a stub that grows back in two to three days of game time, once there is room above it.
@@ -240,6 +280,7 @@ A **reed chest** works like a chest:
 | Chest | 8 planks | 27 | as fast as in your bag |
 | Reed chest | 24 reeds | 8 | as fast as in your bag |
 | Storage vessel | 24 clay, fired | 12 | half as fast |
+| Granary | 6 reeds, 4 clay, 5 planks | 16, for grain and seeds only | 0.75 times as fast |
 
 ## Picking berries
 
@@ -294,13 +335,14 @@ A **sign** marks clay, berries, or your camp. It needs a full top face below it 
 
 A **scaffold** takes you up and comes back complete. Its first part needs a full top face below it. Right-click any part with another one to add it on top of the column. If the top is out of reach, climb up first. If a block is in the way, nothing happens. Inside, Space goes up and Shift goes down at 3 blocks per second, and you stay where you are without either. You can stand on the top. Climbing never hurts, but grabbing a scaffold in a fall hurts as much as the ground. Break a part by hand and everything above it falls, one item for each, so the lowest part brings the whole column back. A scaffold keeps out neither rain nor light.
 
-A **room** is closed on all sides and at most 14 blocks long, wide, and high. Full blocks, glass, closed doors, and the bottom of slabs close it. Fences, open doors, signs, and scaffolds do not. A room of up to 7 blocks each way without sunlight from a window is a cellar. F3 describes the space around you, and F4 outlines it. For now this is only for show and changes neither temperature nor spoilage.
+A **room** is closed on all sides and at most 14 blocks long, wide, and high. Full blocks, glass, closed doors, and the bottom of slabs close it. Fences, open doors, signs, and scaffolds do not. A [cellar](#keeping-food) has rules of its own and can be up to 32 blocks each way. F3 describes the space around you, and F4 outlines it. Rooms keep you [warm](#staying-warm), and cellars keep food fresh.
 
 ## Handbook
 
 Press **H** to open the handbook. It opens the page about the block you aim at or the item under the mouse, or else the goals of the first day. A guide about things that the server does not have stays hidden. H, E, or Esc closes it. A singleplayer world pauses while you read.
 
-- 14 **guides** lead from the first day to storage vessels, a house, and tilled soil. The first one compares the two starting seasons. The first two list five goals each. They are ticked off by themselves, without a deadline or a reward.
+- 25 **guides** lead from the first day to farming, keeping food, and the winter. The first one compares the two starting seasons. The first four list goals. They are ticked off by themselves, without a deadline or a reward.
+- The guide "How Long Food Keeps" has a table with the days that each food lasts in a chest, a granary, a storage vessel, and a cellar.
 - **Item pages** come from the game data. They show how to get an item, what it is for, and which guides mention it. Click an item in a recipe to open its page.
 - The search field looks through titles and texts. Everything is open from the start.
 
@@ -375,7 +417,7 @@ Most fields stand at the top level of a block file. Those that only few blocks n
 | Group | Fields |
 | --- | --- |
 | `plant` | `cut_into`, `regrows`, `berry`, `picked_into`, `sways`, `tips` |
-| `container` | `slots`, `spoilage`, `carried` |
+| `container` | `slots`, `spoilage`, `sections`, `carried` |
 | `state` | `facing`, `partner`, `toggles`, `connects`, `arms`, `furniture` |
 | `craft` | `work`, `fires_into`, `worked`, `soil`, `fertility` |
 
@@ -454,7 +496,7 @@ All of these blocks are plants without an item. No block belongs to two crops. T
 
 ## Containers and flowerpots in content packs
 
-`"container": {"slots": 12, "spoilage": 0.5}` turns a block into a container, like the [storage vessel](assets/content/base/blocks/storage-vessel.json). `slots` is a multiple of 3 up to 27, shown in three rows, or a multiple of 2 up to 18, shown in two. The block gives the screen its title. `spoilage` multiplies the speed at which food inside spoils. It is 1 by default, and 0 keeps food forever. With `"carried": true` in the same group, players can take the block on their back with everything in it, like the [basket](assets/content/base/blocks/basket.json). It then has at most 12 slots and needs an item.
+`"container": {"slots": 12, "spoilage": 0.5}` turns a block into a container, like the [storage vessel](assets/content/base/blocks/storage-vessel.json). `slots` is a multiple of 3 up to 27, shown in three rows, or a multiple of 2 up to 18, shown in two. The block gives the screen its title. `spoilage` multiplies the speed at which food inside spoils. It is 1 by default. The product with the temperature, the cellar, and so on never drops below 0.05, so 0 is as slow as it gets, not forever. With `"sections": ["grain-store", "seed-store"]`, each of two rows only takes items with its tag, like the [granary](assets/content/base/blocks/granary.json). Containers with `carried` cannot have sections. `"cellar_wall": true` makes a full, solid block of earth, stone, or pottery a wall for cellars. With `"carried": true` in the same group, players can take the block on their back with everything in it, like the [basket](assets/content/base/blocks/basket.json). It then has at most 12 slots and needs an item.
 
 `"craft": {"soil": 6}` makes a block a flowerpot with soil at that height in pixels, like the [flowerpot](assets/content/base/blocks/flowerpot.json). It takes every plant with the tag `potted`, such as the [fern](assets/content/base/blocks/fern.json). Such a plant must be a single block that grows on land, with a 3D model, an item, and no light of its own. In a pot, in the hand, and on the ground it shrinks to a small bunch.
 
@@ -472,6 +514,12 @@ An item with `food` can be eaten, like the [carrot](assets/content/base/items/ca
 | `cook_only` | `true` if it cannot be eaten as it is, which requires `stew` |
 | `fresh_hours`, `rot_hours` | How long it stays fresh at 20 °C, and how long it then takes to rot, in hours of game time |
 | `rots_into` | What is left of it. A meal names its bowl here, which also comes back after eating |
+| `keeps` | How fast this very item spoils, 1 by default. It multiplies with its container, like the [sealed crock](assets/content/base/items/crock-sealed.json) |
+| `opens_into` | The meal that the first bite makes of it, which cannot be sealed itself and has to leave the same vessel. A meal with `keeps` below 1 needs this |
+
+What holds a meal says so with `holds`, such as `{"meal": "crock-meal", "portions": 4}` on the [crock](assets/content/base/items/crock.json).
+
+An item with `garment` can be worn, like the [flax shirt](assets/content/base/items/flax-shirt.json). `slot` is `upper` or `lower`, `warmth` the degrees that a new one adds, `hours` how long it lasts, and `texture` the picture over the skin of the player.
 
 Each file in `meals/` defines one meal, like the [porridge](assets/content/base/meals/porridge.json). `base` lists the groups for the first two slots in any order, `extras` the groups that the last two accept, and `output` the item that comes out. No two meals can have the same `base`. The ingredients decide what a meal restores. Its name is the text `meal.<pack>.<code>`, with `{items}` for the ingredients. `ingredient.<pack>.<code>` can give an ingredient a shorter name there.
 
@@ -484,7 +532,8 @@ The game writes the item pages by itself. Guides are files in `handbook/`, like 
 | `code`, `order` | The name of the guide and its place in the list |
 | `icon`, `image` | The item shown in the list, and an optional picture |
 | `about` | The items and blocks it explains. `{"tag": "roasted"}` stands for all items with that tag |
-| `goals` | Optional goals. `obtain` lists what the player must have had. `feat` is `fire` (light a fire pit, not a kiln), `roof` (be under a roof in the dark), `sleep` (sleep until morning), `preserve` (put food into a storage vessel), `sow` (sow a seed), `harvest` (harvest a crop that somebody sowed), or `meal` (eat a meal) |
+| `goals` | Optional goals. `obtain` lists what the player must have had. `feat` is `fire` (light a fire pit, not a kiln), `roof` (be under a roof in the dark), `sleep` (sleep until morning), `preserve` (put food into a container that keeps it longer), `sow` (sow a seed), `harvest` (harvest a crop that somebody sowed), `meal` (eat a meal), `cellar` (put food into a container in a cellar), or `dress` (put on clothes) |
+| `table` | Optional. The stores to compare in a table that the game works out for all food, like [this one](assets/content/base/handbook/keeping.json) |
 
 The language files in `lang/` hold the texts under `guide.<pack>.<code>.title`, `.text`, and `.goal.<goal>`. Lines that start with `# ` are headings. Write numbers and keys as placeholders, such as `{bolete.satiety}`, `{kiln.hours}`, or `{key.use}`, and the game fills in the current values. [`GuideWriter`](crates/voxelith-core/src/content/handbook/text.rs) explains all of them.
 
@@ -523,8 +572,8 @@ The [colormap of water](assets/content/base/colormaps/water.json) lists the colo
 
 On Linux, worlds live under `~/.local/share/voxelith/saves/` by default. Use `--data-dir` to change the data directory.
 
-**Only saves in format 20 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, `death_penalty`, `pvp`, and `start_season`. With `pvp` set to `false`, players cannot hurt each other. `start_season` is `late-summer` or `spring`. It sets the first day and the spawn of a new world, so leave it alone afterwards. Chunk files also keep the text on signs. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
+**Only saves in format 21 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, `death_penalty`, `pvp`, and `start_season`. With `pvp` set to `false`, players cannot hurt each other. `start_season` is `late-summer` or `spring`. It sets the first day and the spawn of a new world, so leave it alone afterwards. Chunk files also keep the text on signs. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `inventory.garments` holds the clothes that are worn. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
 
 The server records farmland when a player changes something in its column, when a crop reaches a new stage, and every 12 game hours. After a crash it works out the hours since that record again.
 
-The client and built-in server must both use **protocol v22**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. The text on signs travels in `ChunkData.signs` and `SignChanged`, and players send it with `WriteSign`. `HoldUse` also throws a spear, `Stab` stabs with it, and `ItemHeading` tells where a thrown one points. Doors, beds, and work on soil use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed.
+The client and built-in server must both use **protocol v23**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. The text on signs travels in `ChunkData.signs` and `SignChanged`, and players send it with `WriteSign`. `HoldUse` also throws a spear, `Stab` stabs with it, and `ItemHeading` tells where a thrown one points. Doors, beds, and work on soil use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed.

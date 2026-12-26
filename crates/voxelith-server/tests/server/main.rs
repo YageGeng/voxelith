@@ -37,6 +37,8 @@ mod harness;
 mod harvest;
 // Drive both v7 actions through the same ordered channels as the game.
 mod interact;
+// Keep food in cellars and crocks, and people warm in winter.
+mod keeping;
 mod support;
 // Exercise v5 over the same client transport as existing edit tests.
 mod inventory;

@@ -1,7 +1,8 @@
 //! A joint-local box and a cutout clothing shell share each part's mesh.
 use std::path::Path;
 
-use bevy::{asset::RenderAssetUsages, image::ImageSampler, prelude::*};
+use bevy::prelude::*;
+use image::RgbaImage;
 use voxelith_core::Face;
 use voxelith_mesh::{ChunkMeshData, PackedTint};
 use voxelith_protocol::PlayerPose;
@@ -89,9 +90,13 @@ impl AvatarPart {
     }
 
     /// Reject invalid artwork at boot before a save is opened or a material is published.
-    pub(crate) fn load_skin(root: &Path) -> Result<Image, String> {
-        let path = root.join("base/textures/entity/traveler.png");
-        let pixels = image::open(&path)
+    ///
+    /// The base of a skin has to be opaque, but a garment leaves out what it does not cover.
+    pub(super) fn load_sheet(
+        path: &Path,
+        garment: bool,
+    ) -> Result<RgbaImage, String> {
+        let pixels = image::open(path)
             .map_err(|e| format!("{}: {e}", path.display()))?
             .into_rgba8();
         if pixels.dimensions() != (128, 128) {
@@ -105,7 +110,7 @@ impl AvatarPart {
                 for y in rect.min.y..rect.max.y {
                     for x in rect.min.x..rect.max.x {
                         let alpha = pixels.get_pixel(x, y).0[3];
-                        if alpha != 255 && !(outer && alpha == 0) {
+                        if alpha != 255 && !((outer || garment) && alpha == 0) {
                             return Err(format!(
                                 "{}: invalid skin alpha at ({x}, {y})",
                                 path.display()
@@ -115,13 +120,7 @@ impl AvatarPart {
                 }
             }
         }
-        let mut image = Image::from_dynamic(
-            pixels.into(),
-            true,
-            RenderAssetUsages::RENDER_WORLD,
-        );
-        image.sampler = ImageSampler::nearest();
-        Ok(image)
+        Ok(pixels)
     }
 
     /// Build both layers around the same joint, preserving terrain face shade and light packing.

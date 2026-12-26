@@ -478,7 +478,7 @@ fn shipped_kiln_is_complete() {
             Some((raw, blocks.def(raw.craft.as_ref()?.fires_into?)?))
         })
         .collect();
-    assert_eq!(fired.len(), 4);
+    assert_eq!(fired.len(), 5);
     for (raw, fired) in fired {
         // Fire changes the material and leaves the shape alone.
         assert_eq!(raw.shape.faces(), fired.shape.faces());
@@ -491,8 +491,10 @@ fn shipped_kiln_is_complete() {
                 ..DropEntry::one(items.id("base:bowl").unwrap())
             }
         } else {
-            assert_eq!(raw.code, format!("{}-raw", fired.code));
-            let item = items.id(&fired.code);
+            // Somebody carries a crock in the hand, so its item has a shape of its own.
+            let code = fired.code.trim_end_matches("-fired");
+            assert_eq!(raw.code, format!("{code}-raw"));
+            let item = items.id(code);
             DropEntry::one(item.expect("fired pottery is an item"))
         };
         assert_eq!(fired.mining.drops, [drops], "{}", fired.code);

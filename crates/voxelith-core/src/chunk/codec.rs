@@ -41,6 +41,7 @@ struct SavedChunk<'a> {
     fires: SavedCells<FireState<SavedStack>>,
     saved_time: f64,
     chests: SavedCells<[Option<SavedStack>; ChestSlots::LEN]>,
+    cellars: SavedCells<f32>,
     inner: SavedInner<'a>,
     // The finished piece names the pattern of a blank. Layer and voxels tell the progress.
     blanks: SavedCells<(&'a str, u8, VoxelLayer)>,
@@ -194,7 +195,7 @@ impl<'a> SavedInner<'a> {
 impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
-    pub const SAVE_FORMAT: u32 = 20;
+    pub const SAVE_FORMAT: u32 = 21;
 
     /// Freeze the chunk against the registries that issued its IDs.
     pub fn to_saved_bytes(&self, content: &Content) -> Vec<u8> {
@@ -241,6 +242,7 @@ impl Chunk {
                     .map(|(&i, chest)| (i, chest.0.map(|slot| slot.map(stack))))
                     .collect(),
             )
+            .cellars(self.cellars.iter().map(|(&i, &cap)| (i, cap)).collect())
             .inner(SavedInner::new(&self.cells.inner, code))
             .blanks(blanks.collect())
             .signs(
@@ -290,6 +292,13 @@ impl Chunk {
             let slots = slots.map(|slot| slot?.resolve(content));
             chunk.chests.insert(index, ChestSlots(slots));
         }
+        chunk.cellars = SavedChunk::unique("cellar", saved.cellars)?;
+        if !chunk.cellars.values().all(|cap| (0. ..=1.).contains(cap)) {
+            return Err(CodecError::Corrupt("invalid cellar".into()));
+        }
+        chunk
+            .cellars
+            .retain(|index, _| chunk.chests.contains_key(index));
         // Chests come first, because one of them can lose its place in the water.
         saved.inner.restore(&mut chunk, &content.blocks, resolve)?;
         chunk.restore_blanks(saved.blanks, content)?;

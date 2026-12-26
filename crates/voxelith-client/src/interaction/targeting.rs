@@ -15,6 +15,7 @@ use crate::{
     climate::{ClientClimate, ClientClock},
     fires::{ClientFire, PitIndex},
     render::RenderOrigin,
+    rooms::{Keeping, Larder},
 };
 
 /// Keep world-to-render conversion local to the selection wireframe.
@@ -90,7 +91,13 @@ pub(crate) enum Aim {
         // It knows how long the kiln still burns.
         replica: Option<FirePit>,
     },
-    Chest(BlockPos),
+    /// Something with slots, and how long food keeps in there.
+    Container {
+        pos: BlockPos,
+        block: BlockId,
+        // The climate can arrive after the terrain.
+        keeping: Option<Keeping>,
+    },
     /// Either half of something that opens and closes, or of a bed.
     Fixture(BlockPos),
     /// Something to write on.
@@ -144,6 +151,7 @@ pub(super) struct Targeting<'w, 's> {
     tended: Res<'w, Tended>,
     farms: Res<'w, Farms>,
     fire: Res<'w, ClientFire>,
+    larder: Larder<'w>,
     pub(super) aim: ResMut<'w, Aim>,
     index: Res<'w, PitIndex>,
     pits: Query<'w, 's, &'static FirePit>,
@@ -202,8 +210,14 @@ impl Targeting<'_, '_> {
             {
                 return self.cutting(pos, id, growth);
             }
-            if def.container.is_some() {
-                return Some(Aim::Chest(pos));
+            if let Some(container) = def.container {
+                let keeping = self.larder.keeping(pos, container.spoilage);
+                let block = id;
+                return Some(Aim::Container {
+                    pos,
+                    block,
+                    keeping,
+                });
             }
             if def.toggles().is_some()
                 || def.furniture() == Some(Furniture::Bed)

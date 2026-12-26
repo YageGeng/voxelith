@@ -262,7 +262,7 @@ fn item_models_take_cards() {
 }
 
 /// The shipped art covers every standalone item, including food and the bow drill. Loose
-/// seeds and fibers are pictures with a thickness instead of a body.
+/// seeds, fibers and garments are pictures with a thickness instead of a body.
 #[test]
 fn bundled_item_models_and_grips() {
     let content = Fixtures::bundled();
@@ -270,7 +270,7 @@ fn bundled_item_models_and_grips() {
         let loose = ["seeds", "grain", "straw", "fiber"]
             .iter()
             .any(|end| item.code.ends_with(end));
-        if loose {
+        if loose || item.garment.is_some() {
             assert!(item.model.is_none(), "{}", item.code);
         } else if item.block.is_none() {
             let model = item.model.as_ref().expect(&item.code);

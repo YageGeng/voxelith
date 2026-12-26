@@ -6,7 +6,7 @@ use super::{
     SlotRef,
     area::{Area, Cells},
 };
-use crate::{Container, Content, GameMode, ItemId, Pot};
+use crate::{Container, Content, GameMode, GarmentSlot, ItemId, Pot};
 
 /// The containers behind one open screen. A chest stays `None` in the plain inventory.
 ///
@@ -20,10 +20,58 @@ pub struct ContainerMenu<'a> {
     /// The open container is a pot, which only takes a few pieces of an ingredient.
     #[builder(default)]
     pub pot: bool,
+    /// What the open container is, which can keep some items out of some slots.
+    #[builder(default)]
+    pub container: Option<Container>,
     pub content: &'a Content,
 }
 
-impl ContainerMenu<'_> {
+/// What may go into the cells of a screen, whatever lies in them already.
+#[derive(Clone, Copy)]
+struct CellRules<'a> {
+    container: Option<Container>,
+    pot: bool,
+    content: &'a Content,
+}
+
+impl CellRules<'_> {
+    /// Tell how many of an item one cell holds, which is none where it may not go at all.
+    ///
+    /// Baskets stay out of every cell but their own, and everything else out of that one.
+    /// A cell for clothes only takes those for its part of the body.
+    fn room(
+        &self,
+        area: Area,
+        index: usize,
+        item: ItemId,
+    ) -> Result<u16, &'static str> {
+        let def = self.content.items.def(item).ok_or("unknown item")?;
+        let limit = def.max_stack;
+        let basket = self.content.carrier(item).is_some();
+        let fits = match area {
+            Area::Basket => basket,
+            Area::Garment => def.garment.as_ref().is_some_and(|garment| {
+                GarmentSlot::ALL.get(index) == Some(&garment.slot)
+            }),
+            Area::Chest if self.pot => {
+                let stews = def.food.and_then(|food| food.stew).is_some();
+                return Ok(if stews && !basket {
+                    limit.min(Pot::PORTIONS)
+                } else {
+                    0
+                });
+            },
+            Area::Chest => {
+                let open = self.container;
+                !basket && open.is_none_or(|it| it.takes(index, def))
+            },
+            _ => !basket,
+        };
+        Ok(if fits { limit } else { 0 })
+    }
+}
+
+impl<'c> ContainerMenu<'c> {
     /// Apply one validated request and return any stacks that must enter the world.
     pub fn apply(
         &mut self,
@@ -136,36 +184,36 @@ impl ContainerMenu<'_> {
         found.map(|(_, slots)| slots).unwrap_or_default()
     }
 
-    /// Tell how many of an item one cell of an area holds, which is none where it may not
-    /// go at all.
-    ///
-    /// Baskets stay out of every cell but their own, and everything else out of that one.
-    fn room(&self, area: Area, item: ItemId) -> Result<u16, &'static str> {
-        let limit = self.limit(item)?;
-        let basket = self.content.carrier(item).is_some();
-        Ok(if basket != area.rule().baskets {
-            0
-        } else if self.pot && area == Area::Chest {
-            let food = self.content.items.def(item).and_then(|def| def.food);
-            food.and_then(|food| food.stew)
-                .map_or(0, |_| limit.min(Pot::PORTIONS))
-        } else {
-            limit
-        })
+    /// Copy the rules of the screen, which outlive any borrow of its cells.
+    fn rules(&self) -> CellRules<'c> {
+        CellRules {
+            container: self.container,
+            pot: self.pot,
+            content: self.content,
+        }
+    }
+
+    /// Tell how many of an item a cell holds, by the rules of its area.
+    fn room(&self, slot: SlotRef, item: ItemId) -> Result<u16, &'static str> {
+        let (area, index) = slot.place();
+        self.rules().room(area, index.into(), item)
     }
 
     /// Tell whether a cell takes this stack as a whole.
     fn fits(&self, slot: SlotRef, stack: Slot) -> Result<bool, &'static str> {
         let Some(stack) = stack else { return Ok(true) };
-        Ok(stack.count <= self.room(slot.place().0, stack.item)?)
+        Ok(stack.count <= self.room(slot, stack.item)?)
     }
 
     /// Send a stack away from an area and return whatever finds no room.
     pub(super) fn store(&mut self, from: Area, stack: ItemStack) -> Slot {
-        // The rules of all destinations of one area are the same.
-        let to = self.targets(from).first();
-        let limit = to.map_or(Ok(0), |to| self.room(*to, stack.item));
-        stack.store(&mut self.destinations(from), limit.unwrap_or_default())
+        let (rules, targets) = (self.rules(), self.targets(from));
+        stack.store(&mut self.destinations(from), |group, index| {
+            let room = targets
+                .get(group)
+                .map_or(Ok(0), |to| rules.room(*to, index, stack.item));
+            room.unwrap_or_default()
+        })
     }
 
     /// Name the areas that receive stacks sent away from this one.
@@ -223,8 +271,7 @@ impl ContainerMenu<'_> {
             return self.craft(false);
         }
         let held = self.inventory.cursor;
-        let area = slot.place().0;
-        let limit = held.map_or(Ok(0), |held| self.room(area, held.item))?;
+        let limit = held.map_or(Ok(0), |held| self.room(slot, held.item))?;
         let source = self.cell(slot)?;
         if held.is_some() && limit == 0 {
             return Ok(());
@@ -286,7 +333,7 @@ impl ContainerMenu<'_> {
         };
         let mut targets = Vec::with_capacity(slots.len());
         for &slot in slots {
-            if self.room(slot.place().0, part.item)? > 0
+            if self.room(slot, part.item)? > 0
                 && self.cell(slot)?.is_none_or(|stack| stack.compatible(&part))
                 && !targets.contains(&slot)
             {
@@ -299,7 +346,7 @@ impl ContainerMenu<'_> {
             return Ok(());
         }
         for slot in targets {
-            let limit = self.room(slot.place().0, part.item)?;
+            let limit = self.room(slot, part.item)?;
             let moved = part.put(self.cell(slot)?, limit);
             ItemStack::take(&mut self.inventory.cursor, moved);
         }
@@ -388,7 +435,7 @@ impl ContainerMenu<'_> {
         let Some(mut stack) = *self.cell(slot)? else {
             return Ok(());
         };
-        let limit = self.room(slot.place().0, stack.item)?;
+        let limit = self.room(slot, stack.item)?;
         for from in self
             .destinations(slot.place().0)
             .into_iter()

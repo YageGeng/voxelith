@@ -1,7 +1,7 @@
 use super::origin::RenderOrigin;
 use crate::{
     atlas::{AtlasLayout, PackedAtlas},
-    avatar::{AvatarSkin, HeldLight},
+    avatar::{AvatarSkin, HeldLight, Wardrobe},
     sky::{Atmosphere, Lightmap},
 };
 use bevy::{
@@ -222,9 +222,11 @@ impl Terrain {
     }
 
     /// Reuse the terrain lightmap and fog with a separate static cutout texture.
-    pub(crate) fn cutout(app: &mut App, image: Image) -> AvatarSkin {
-        let texture =
-            app.world_mut().resource_mut::<Assets<Image>>().add(image);
+    pub(crate) fn cutout(app: &mut App, wardrobe: Wardrobe) -> AvatarSkin {
+        let texture = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(wardrobe.dressed([]));
         let source = app
             .world()
             .resource::<Self>()
@@ -236,11 +238,16 @@ impl Terrain {
             app.world_mut().resource_mut::<Assets<TerrainMaterial>>();
         let mut material =
             materials.get(&source).expect("installed terrain").clone();
-        material.base.base_color_texture = Some(texture);
+        material.base.base_color_texture = Some(texture.clone());
         let body = materials.add(material);
         let hand =
             Self::hand_copy(&mut materials, &body, TerrainProjection::Sleeve);
-        AvatarSkin { body, hand }
+        AvatarSkin::builder()
+            .body(body)
+            .hand(hand)
+            .texture(texture)
+            .wardrobe(wardrobe)
+            .build()
     }
 
     /// Darken the surface right behind a face with a texture of its own.
@@ -661,7 +668,7 @@ mod tests {
     #[test]
     fn hand_materials_reuse_terrain_bindings() {
         let Harness(mut app, _peer) = Harness::bundled(None);
-        let skin = Terrain::cutout(&mut app, Image::default());
+        let skin = Terrain::cutout(&mut app, default());
         let body = skin.body.clone();
         app.insert_resource(skin).update();
         let world = app.world_mut();
@@ -716,7 +723,7 @@ mod tests {
     #[test]
     fn held_items_win_depth_ties_with_the_sleeve() {
         let Harness(mut app, _peer) = Harness::bundled(None);
-        let skin = Terrain::cutout(&mut app, Image::default());
+        let skin = Terrain::cutout(&mut app, default());
         let world = app.world();
         let terrain = world.resource::<Terrain>();
         let materials = world.resource::<Assets<TerrainMaterial>>();

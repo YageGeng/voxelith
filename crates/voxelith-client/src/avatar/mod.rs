@@ -4,6 +4,7 @@ mod hands;
 mod held;
 mod pose;
 mod rig;
+mod wardrobe;
 
 use std::collections::HashMap;
 
@@ -11,7 +12,7 @@ use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{BlockPos, HeldSlot, Inventory, ItemId};
 
 use crate::{
-    ClientLight, ClientSet, ClientState, Motion, TerrainMaterial,
+    ClientLight, ClientSet, ClientState, Motion,
     interaction::{HandActions, Swing},
     items::ItemRenderer,
     render::{RenderOrigin, Terrain},
@@ -24,6 +25,7 @@ pub(crate) use held::{Hand, HeldLight};
 pub(crate) use pose::HandInput;
 use pose::{AvatarInput, Gait};
 pub(crate) use rig::AvatarPart;
+pub(crate) use wardrobe::{AvatarSkin, Wardrobe};
 
 /// Share one side across input, rig joints, mirrored meshes and hand animation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -72,13 +74,6 @@ impl Side {
     }
 }
 
-/// The body and camera-local sleeves share one skin texture but use different projections.
-#[derive(Resource, Default)]
-pub(crate) struct AvatarSkin {
-    pub body: Handle<TerrainMaterial>,
-    pub hand: Handle<TerrainMaterial>,
-}
-
 pub(crate) struct AvatarPlugin;
 
 impl Plugin for AvatarPlugin {
@@ -95,7 +90,12 @@ impl Plugin for AvatarPlugin {
         .add_systems(
             Update,
             // Attach the sleeves before applying this frame's arm transforms.
-            (LocalAvatar::sample, Arm::sync, Avatar::animate)
+            (
+                AvatarSkin::dress,
+                LocalAvatar::sample,
+                Arm::sync,
+                Avatar::animate,
+            )
                 .chain()
                 // Use the collision-adjusted eye before deciding whether the head fits.
                 .after(WorldCamera::follow)

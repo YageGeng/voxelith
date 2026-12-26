@@ -3,11 +3,11 @@ use std::{fmt::Display, ops::RangeInclusive, path::PathBuf};
 
 use typed_builder::TypedBuilder;
 
-use super::Guide;
+use super::{Guide, Store};
 use crate::{
-    Content, ContentError, Crop, Farm, FarmWater, FireState, FoodDef,
-    Ingredient, Night, Nutrition, Pot, RecipeInput, SignText, Translations,
-    Vitals, WeaponDef,
+    Content, ContentError, Crop, Exposure, Farm, FarmWater, FireState, FoodDef,
+    Ingredient, ItemDef, Night, Nutrition, Pot, RecipeInput, Room, SignText,
+    Translations, Vitals, WeaponDef,
 };
 
 /// One paragraph of a guide.
@@ -18,12 +18,21 @@ pub struct Paragraph {
 }
 
 /// The finished texts of one guide in one language.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, TypedBuilder)]
 pub struct GuideText {
     pub title: String,
     pub body: Vec<Paragraph>,
     /// One line for each goal, in the same order.
     pub goals: Vec<String>,
+    /// How far each kind of food goes and how long it keeps, below a row of headings.
+    pub table: Vec<Vec<String>>,
+}
+
+impl GuideText {
+    /// The first column of a table that is about a store, and not about the food itself.
+    pub const STORES: usize = 4;
+    /// Stands in a table where a number makes no sense.
+    pub const NOTHING: &str = "—";
 }
 
 /// Write guides in one language.
@@ -35,6 +44,7 @@ pub struct GuideText {
 /// - `{chest.slots}` and other fields: a property from the files of the pack
 /// - `{kiln.hours}`, `{pot.hours}`, `{farm.reach}`, `{night.from}`, `{player.satiety}`: rules of
 ///   the game
+/// - `{cellar.limit}`, `{cold.grace}`: how rooms and the cold work
 /// - `{hour.seconds}`, `{night.hunger}`: what depends on the length of a day in this world
 /// - `{start.spring}`, `{winter.spring}`: the month in which a world of this season begins,
 ///   and how many months later the winter does
@@ -86,15 +96,94 @@ impl GuideWriter<'_> {
                 }
             })
             .collect();
-        Ok(GuideText {
-            title: self.fill(guide, "title")?,
-            body,
-            goals: guide
-                .goals
-                .iter()
-                .map(|goal| self.fill(guide, &goal.key()))
-                .collect::<Result<_, _>>()?,
-        })
+        let goals = guide.goals.iter();
+        let goals = goals.map(|goal| self.fill(guide, &goal.key()));
+        Ok(GuideText::builder()
+            .title(self.fill(guide, "title")?)
+            .body(body)
+            .goals(goals.collect::<Result<_, _>>()?)
+            .table(self.table(guide)?)
+            .build())
+    }
+
+    /// Work out what a guide compares, for all food that players can get.
+    fn table(&self, guide: &Guide) -> Result<Vec<Vec<String>>, ContentError> {
+        if guide.table.is_empty() {
+            return Ok(Vec::new());
+        }
+        let fixed: [_; GuideText::STORES] = ["food", "satiety", "day", "stack"];
+        let mut head: Vec<_> = fixed
+            .into_iter()
+            .map(|name| {
+                let key = format!("table.{name}");
+                self.lang.get(self.locale, &key).unwrap_or(&key).to_owned()
+            })
+            .collect();
+        for store in &guide.table {
+            head.push(self.fill(guide, &store.key())?);
+        }
+        let items = &self.content.items;
+        let mut foods: Vec<_> = items
+            .iter()
+            .filter(|(_, def)| !items.is_creative(def))
+            .filter_map(|(_, def)| Some((def, def.food?)))
+            .collect();
+        // What a meal gives depends on its ingredients, so all meals come last.
+        foods.sort_by_key(|(_, food)| food.is_meal());
+        let rows = foods.into_iter().map(|(def, food)| {
+            let satiety = if food.cook_only {
+                food.stew.unwrap_or_default()
+            } else {
+                food.satiety
+            };
+            let need = Vitals::BASE_DRAIN * 24. * self.hour_seconds;
+            let days = f64::from(satiety) / need;
+            let mut row = vec![
+                self.lang.item_name(self.locale, def).to_owned(),
+                Self::rounded((!food.is_meal()).then_some(satiety.into())),
+                // Nobody lives on food that fills nobody.
+                Self::rounded((days > 0.).then_some(1. / days)),
+                Self::rounded(
+                    (!food.is_meal())
+                        .then_some(days * f64::from(def.max_stack)),
+                ),
+            ];
+            for store in &guide.table {
+                row.push(Self::rounded(self.keeps(store, def, &food)));
+            }
+            row
+        });
+        Ok([head].into_iter().chain(rows).collect())
+    }
+
+    /// Tell for how many mild days a food can lie in a store before it is rotten, or
+    /// nothing if it does not go in there.
+    fn keeps(
+        &self,
+        store: &Store,
+        def: &ItemDef,
+        food: &FoodDef,
+    ) -> Option<f64> {
+        let blocks = &self.content.blocks;
+        let block = blocks.def(blocks.id(&store.container)?)?;
+        let container = block.container?;
+        let mut slots = 0..usize::from(container.slots);
+        if !slots.any(|slot| container.takes(slot, def)) {
+            return None;
+        }
+        let cellar = store.cellar.then_some(Room::CELLAR_SPOILAGE);
+        let factor = container.spoilage * food.keeps;
+        let rate = FoodDef::decay(FoodDef::MILD.0, cellar, factor);
+        Some(f64::from((food.fresh_hours + food.rot_hours) / rate) / 24.)
+    }
+
+    /// Write a number as short as it still helps, or a dash without any.
+    fn rounded(number: Option<f64>) -> String {
+        let Some(number) = number else {
+            return GuideText::NOTHING.to_owned();
+        };
+        let digits = if number < 10. { 10. } else { 1. };
+        ((number * digits).round() / digits).to_string()
     }
 
     /// Replace every value in one text. A missing text shows its key.
@@ -169,6 +258,17 @@ impl GuideWriter<'_> {
             ("player", "bite") => FoodDef::BITE_DURATION.as_secs_f64(),
             ("player", "aim") => WeaponDef::AIM_DURATION.as_secs_f64(),
             ("player", "stab") => WeaponDef::REACH,
+            ("room", "limit") => Room::LIMIT.into(),
+            ("cellar", "limit") => Room::CELLAR.into(),
+            ("cellar", "spoilage") => Room::CELLAR_SPOILAGE.into(),
+            ("cellar", "door") => Self::hundredths(Room::DRAFTY_DOOR),
+            ("cellar", "worst") => Room::WORST_CELLAR.into(),
+            ("cellar", "slowest") => Self::hundredths(FoodDef::SLOWEST),
+            ("cold", "grace") => Vitals::CHILL_GRACE_HOURS,
+            ("cold", "room") => Exposure::ROOM_MIN.into(),
+            ("cold", "fire") => Exposure::FIRE_WARMTH.into(),
+            ("cold", "reach") => Exposure::FIRE_REACH,
+            ("cold", "wet") => Exposure::WET_CHILL.into(),
             ("sign", "chars") => SignText::MAX_CHARS as f64,
             ("sign", "lines") => SignText::MAX_LINES as f64,
             ("kiln", field) => return self.kiln(pack, field),
@@ -199,6 +299,11 @@ impl GuideWriter<'_> {
             _ => return None,
         };
         Some(Self::percent(share))
+    }
+
+    /// Drop the noise of the binary digits of a small factor.
+    fn hundredths(factor: f32) -> f64 {
+        Self::percent(factor) / 100.
     }
 
     /// Write a share as a percentage without the noise of its binary digits.
@@ -273,6 +378,10 @@ impl GuideWriter<'_> {
             "uses" => Some(item?.tool?.durability.to_string()),
             "stab" => Some(item?.weapon?.stab.to_string()),
             "throw" => Some(item?.weapon?.thrown.to_string()),
+            "keeps" => Some(Self::hundredths(food()?.keeps).to_string()),
+            "portions" => Some(item?.holds?.portions.to_string()),
+            "warmth" => Some(item?.garment.as_ref()?.warmth.to_string()),
+            "worn" => Some(item?.garment.as_ref()?.hours.to_string()),
             "fuel" => Some(item?.fuel_hours?.to_string()),
             "slots" => Some(block?.container?.slots.to_string()),
             "spoilage" => Some(block?.container?.spoilage.to_string()),
@@ -325,10 +434,15 @@ impl GuideWriter<'_> {
                 let sum: u16 = same.map(|input| input.count).sum();
                 (sum > 0).then(|| sum.to_string())
             };
+            // Whatever mends a garment takes the garment itself.
+            let own = Ingredient::Item(output);
             let crafted = recipes
                 .all()
                 .iter()
-                .filter(|recipe| recipe.output.0 == output)
+                .filter(|recipe| {
+                    recipe.output.0 == output
+                        && recipe.shape.inputs().all(|it| it.item != own)
+                })
                 .find_map(|recipe| count(&mut recipe.shape.inputs()));
             let worked = || {
                 let Some(Ingredient::Item(material)) = wanted[0] else {

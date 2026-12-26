@@ -6,5 +6,6 @@
   "tier": 0,
   "drops": [{"item": "terracotta", "count": [1, 1], "chance": 1.0}],
   "solid": true,
+  "cellar_wall": true,
   "textures": {"all": "block/terracotta"}
 }

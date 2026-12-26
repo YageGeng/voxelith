@@ -305,6 +305,7 @@ impl ColumnUpdate {
             // Move the full batch to the event and retain only its indices.
             let settle: Vec<_> =
                 changes.iter().map(|&(index, _)| index).collect();
+            terrain.rooms.edit(pos, settle.iter().copied());
             Interest::broadcast(
                 &terrain.clients,
                 &mut terrain.events,

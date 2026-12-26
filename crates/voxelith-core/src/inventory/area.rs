@@ -18,6 +18,8 @@ pub(super) enum Area {
     BasketCell,
     Offhand,
     Basket,
+    /// The clothes on the body, one cell for each [`crate::GarmentSlot`].
+    Garment,
     /// It has no cells, because the recipe computes the stack.
     CraftOutput,
 }
@@ -43,14 +45,11 @@ pub(super) struct AreaRule {
     /// Closing the screen sends everything away from here.
     #[builder(setter(strip_bool))]
     pub returns: bool,
-    /// Only baskets go in, and they go nowhere else.
-    #[builder(setter(strip_bool))]
-    pub baskets: bool,
 }
 
 impl Area {
     /// Count the areas that have cells, which are all but the crafting output.
-    pub const STORED: usize = 8;
+    pub const STORED: usize = 9;
 
     /// The table itself. A new area needs one entry here to compile.
     ///
@@ -74,21 +73,22 @@ impl Area {
                 .collects()
                 .returns()
                 .build(),
+            // Clothes go straight onto the body.
             Self::Backpack => rule
                 .slot(SlotRef::Backpack)
-                .closed(&[Self::Hotbar])
+                .closed(&[Self::Garment, Self::Hotbar])
                 .open(&[Self::Chest])
                 .collects()
                 .build(),
             Self::Hotbar => rule
                 .slot(SlotRef::Hotbar)
-                .closed(&[Self::Backpack, Self::BasketCell])
+                .closed(&[Self::Garment, Self::Backpack, Self::BasketCell])
                 .open(&[Self::Chest])
                 .collects()
                 .build(),
             Self::BasketCell => rule
                 .slot(SlotRef::BasketCell)
-                .closed(&[Self::Backpack, Self::Hotbar])
+                .closed(&[Self::Garment, Self::Backpack, Self::Hotbar])
                 .open(&[Self::Chest])
                 .collects()
                 .build(),
@@ -100,7 +100,12 @@ impl Area {
                 .collects()
                 .build(),
             // Nothing else can hold a basket, so it goes nowhere.
-            Self::Basket => rule.slot(|_| SlotRef::Basket).baskets().build(),
+            Self::Basket => rule.slot(|_| SlotRef::Basket).build(),
+            Self::Garment => rule
+                .slot(SlotRef::Garment)
+                .closed(&[Self::Backpack, Self::Hotbar, Self::BasketCell])
+                .open(&[Self::Chest])
+                .build(),
             // Pickups are stored in the same order as crafted batches.
             Self::CraftOutput => rule
                 .slot(|_| SlotRef::CraftOutput)
@@ -122,6 +127,7 @@ impl SlotRef {
             Self::Offhand => (Area::Offhand, 0),
             Self::Basket => (Area::Basket, 0),
             Self::BasketCell(i) => (Area::BasketCell, i),
+            Self::Garment(i) => (Area::Garment, i),
         }
     }
 }
@@ -141,6 +147,7 @@ macro_rules! areas {
             offhand,
             basket,
             bag,
+            garments,
         } = $inventory;
         [
             (Area::Hotbar, hotbar),
@@ -150,6 +157,7 @@ macro_rules! areas {
             (Area::Offhand, $single(offhand)),
             (Area::Basket, $single(basket)),
             (Area::BasketCell, bag),
+            (Area::Garment, garments),
             (Area::Chest, $chest),
         ]
     }};
@@ -248,7 +256,7 @@ mod tests {
             let [stones, held] = [7, 5].map(|count| self.stack("stone", count));
             let sticks = self.stack("stick", 64);
             for (other, slots) in self.inventory.areas_mut(&mut self.chest.0) {
-                if other.rule().baskets {
+                if matches!(other, Area::Basket | Area::Garment) {
                     continue;
                 }
                 if full {
@@ -312,7 +320,7 @@ mod tests {
             }
             self.conserve(&action);
             assert_eq!(self.inventory.basket, worn);
-            if area == Area::Basket {
+            if matches!(area, Area::Basket | Area::Garment) {
                 return;
             }
             // Written out instead of read from the table, which is under test here.
@@ -338,8 +346,8 @@ mod tests {
     /// Each area is lent once, and each slot in reach is a cell of its own.
     #[test]
     fn slots_name_distinct_cells() {
-        // The upper half, backpack, hotbar, off-hand and basket, then the worn cells.
-        let expected = [51, 51 + 12, 69, 69 + 12];
+        // The upper half, backpack, hotbar, off-hand, basket and clothes, then the bag.
+        let expected = [53, 53 + 12, 71, 71 + 12];
         for (mut bench, expected) in Bench::all().zip(expected) {
             let mut menu = bench.menu();
             let lent = menu.cells().map(|(area, slots)| (area, slots.len()));

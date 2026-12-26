@@ -192,6 +192,7 @@ impl Harness {
         Inbox::<Correction>::install(&mut app);
         // Record hit feedback separately on each connected client.
         Inbox::<Hurt>::install(&mut app);
+        Inbox::<BodyWarmth>::install(&mut app);
         Inbox::<BedNotice>::install(&mut app);
         Inbox::<Progress>::install(&mut app);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(

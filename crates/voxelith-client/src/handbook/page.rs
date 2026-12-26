@@ -1,7 +1,7 @@
 //! Draw one page into the right column.
 use bevy::{prelude::*, text::LineHeight, ui_widgets::Button};
 use typed_builder::TypedBuilder;
-use voxelith_core::{Deeds, Ingredient, ItemId, Page, Way};
+use voxelith_core::{Deeds, GuideText, Ingredient, ItemId, Page, Way};
 
 use super::{GoalIcons, Link, Skin, book::Book, scribe::Scribe};
 use crate::{
@@ -27,6 +27,9 @@ impl Sheet<'_> {
     const HEADING: f32 = 17.;
     pub(super) const BODY: f32 = 16.;
     pub(super) const DETAIL: f32 = 14.;
+    const SMALL: f32 = 12.;
+    /// Tables stay this narrow, so that the eye keeps to one row.
+    const TABLE: f32 = 588.;
     const TEXT: Color = Color::srgb_u8(0xE8, 0xEC, 0xEE);
     const LINK: Color = Color::srgb_u8(0xE2, 0xB9, 0x6E);
     /// The space between two ways to get an item.
@@ -136,6 +139,7 @@ impl Sheet<'_> {
                 self.line(parent, Text::new(&paragraph.text), body);
             }
         }
+        self.table(parent, &text.table);
         let items = &self.scribe.content.items;
         // The long list of creative blocks would bury everything else.
         let about: Vec<_> = guide
@@ -155,6 +159,89 @@ impl Sheet<'_> {
             });
         }
         self.links(parent, &self.book.mentions(text));
+    }
+
+    /// Compare numbers in rows with stripes, below a row of headings.
+    fn table(
+        &self,
+        parent: &mut ChildSpawnerCommands<'_>,
+        rows: &[Vec<String>],
+    ) {
+        if rows.is_empty() {
+            return;
+        }
+        let table = Node {
+            flex_direction: FlexDirection::Column,
+            max_width: px(Self::TABLE),
+            flex_shrink: 0.,
+            margin: UiRect::vertical(px(6)),
+            ..default()
+        };
+        parent.spawn(table).with_children(|table| {
+            for (index, cells) in rows.iter().enumerate() {
+                let head = index == 0;
+                let shade = if head {
+                    0.05
+                } else {
+                    0.035 * (index % 2) as f32
+                };
+                let node = Node {
+                    min_height: px(24),
+                    border: UiRect::bottom(px(1)),
+                    ..default()
+                };
+                let edge = if head { 1. } else { 0.22 };
+                table
+                    .spawn((
+                        node,
+                        BackgroundColor(Color::WHITE.with_alpha(shade)),
+                        BorderColor::all(palette::EDGE.with_alpha(edge)),
+                    ))
+                    .with_children(|row| self.cells(row, cells, head));
+            }
+        });
+    }
+
+    /// Fill one row of a table. A narrow window makes all columns narrower alike.
+    fn cells(
+        &self,
+        row: &mut ChildSpawnerCommands<'_>,
+        cells: &[String],
+        head: bool,
+    ) {
+        for (column, text) in cells.iter().enumerate() {
+            // Names need twice the space of numbers.
+            let grow = if column == 0 { 2. } else { 1. };
+            // A line parts how far a food goes from how long it keeps.
+            let line = f32::from(u8::from(column == GuideText::STORES));
+            let node = Node {
+                flex_grow: grow,
+                flex_basis: px(0),
+                min_width: px(0),
+                align_items: AlignItems::Center,
+                justify_content: if column == 0 {
+                    JustifyContent::Start
+                } else {
+                    JustifyContent::End
+                },
+                padding: UiRect::axes(px(5), px(2)),
+                border: UiRect::left(px(line)),
+                ..default()
+            };
+            let color = if head {
+                palette::GOLD
+            } else if text == GuideText::NOTHING {
+                palette::MUTED
+            } else {
+                Self::TEXT
+            };
+            row.spawn((node, BorderColor::all(palette::EDGE.with_alpha(0.55))))
+                .with_child((
+                    Text::new(text),
+                    self.font.at(Self::SMALL),
+                    TextColor(color),
+                ));
+        }
     }
 
     /// Tick off one goal, or leave its box empty.

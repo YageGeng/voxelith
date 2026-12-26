@@ -6,6 +6,7 @@
   "tier": 0,
   "drops": [],
   "solid": true,
+  "cellar_wall": true,
   "craft": {"fertility": "low", "worked": {"hammer": "rammed-earth"}},
   "textures": {
     "up": "block/farmland_low",

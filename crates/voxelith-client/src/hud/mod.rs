@@ -1,6 +1,7 @@
 //! Show what a player holds, aims at and needs to know during the game.
 mod farm;
 mod label;
+mod warmth;
 mod wear;
 
 use bevy::{
@@ -25,6 +26,8 @@ use crate::{
     view::Perspective,
 };
 use farm::FarmPanel;
+use warmth::Frost;
+pub(crate) use warmth::WarmthPanel;
 use wear::WearNotice;
 
 pub struct HudPlugin;
@@ -52,6 +55,7 @@ impl Plugin for HudPlugin {
                     SelectionPanel::update,
                     FarmPanel::update,
                     WearNotice::update,
+                    (WarmthPanel::update, WarmthPanel::place, Frost::update),
                     Crosshair::update,
                 )
                     .in_set(ClientSet::Present),
@@ -349,6 +353,8 @@ impl Hud {
                     FarmPanel::spawn(column, &font, &mut images);
                 });
                 VitalBar::spawn(root, &font, count);
+                WarmthPanel::spawn(root, &font, &mut images, count);
+                root.spawn(Frost::bundle(&mut images));
                 root.spawn((
                     Node {
                         position_type: PositionType::Absolute,

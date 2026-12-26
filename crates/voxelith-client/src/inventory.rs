@@ -95,6 +95,9 @@ impl ClientInventory {
             // The snapshot includes the equipped slot even on chest screens.
             SlotRef::Offhand => self.inventory.offhand,
             SlotRef::Basket => self.inventory.basket,
+            SlotRef::Garment(i) => {
+                *self.inventory.garments.get(usize::from(i))?
+            },
             SlotRef::BasketCell(i) => *bag.get(usize::from(i))?,
             SlotRef::Backpack(i) => *backpack.get(usize::from(i))?,
             SlotRef::Craft(i) => *craft.get(usize::from(i))?,
@@ -110,6 +113,14 @@ impl ClientInventory {
     /// Look up what the block on the screen offers, by the same rules as the server.
     pub(crate) fn container(&self, content: &Content) -> Option<Container> {
         self.chest.as_ref()?.container(&content.blocks)
+    }
+
+    /// Name the open container with its share in the decay of food. A pot over a fire keeps
+    /// nothing any longer than the open air does.
+    pub(crate) fn larder(&self, content: &Content) -> Option<(BlockPos, f32)> {
+        let chest = self.chest.as_ref().filter(|it| it.pot.is_none())?;
+        let container = chest.container(&content.blocks)?;
+        Some((chest.pos, container.spoilage))
     }
 
     /// Name the chest on the screen, which every request carries.
@@ -148,6 +159,7 @@ impl ClientInventory {
             )
             .content(content)
             .pot(pot)
+            .container(container)
             .build()
             .apply(action, self.mode);
         if *action == InventoryAction::Close {

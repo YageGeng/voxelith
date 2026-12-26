@@ -1,0 +1,32 @@
+{
+  "code": "granary",
+  "container": {"slots": 16, "spoilage": 0.75, "sections": ["grain-store", "seed-store"]},
+  "hardness": 2.5,
+  "tool": "axe",
+  "tier": 0,
+  "solid": true,
+  "shape": {
+    "boxes": [
+      {"box": [2, 0, 2, 4, 3, 4], "texture": "block/granary_frame"},
+      {"box": [12, 0, 2, 14, 3, 4], "texture": "block/granary_frame"},
+      {"box": [2, 0, 12, 4, 3, 14], "texture": "block/granary_frame"},
+      {"box": [12, 0, 12, 14, 3, 14], "texture": "block/granary_frame"},
+      {"box": [1, 3, 1, 15, 4, 15], "texture": "block/granary_frame"},
+      {"box": [2, 4, 2, 14, 11, 14], "texture": "block/granary_side"},
+      {"box": [1, 4, 1, 2, 11, 2], "texture": "block/granary_frame"},
+      {"box": [14, 4, 1, 15, 11, 2], "texture": "block/granary_frame"},
+      {"box": [1, 4, 14, 2, 11, 15], "texture": "block/granary_frame"},
+      {"box": [14, 4, 14, 15, 11, 15], "texture": "block/granary_frame"},
+      {"box": [0, 11, 0, 16, 12, 16], "texture": "block/granary_thatch"},
+      {"box": [1, 12, 1, 15, 13, 15], "texture": "block/granary_thatch"},
+      {"box": [3, 13, 3, 13, 14, 13], "texture": "block/granary_thatch"},
+      {"box": [5, 14, 5, 11, 15, 11], "texture": "block/granary_thatch"},
+      {"box": [6, 15, 6, 10, 16, 10], "texture": "block/granary_cap"}
+    ]
+  },
+  "textures": {
+    "all": "block/granary_side",
+    "up": "block/granary_thatch",
+    "down": "block/granary_frame"
+  }
+}

@@ -39,6 +39,10 @@ pub enum Step {
         base: [FoodCategory; 2],
         extras: Vec<FoodCategory>,
     },
+    /// Fill a larger vessel with several portions from the pot at once.
+    Ladle {
+        portions: u8,
+    },
     /// Hold it into a burning fire pit.
     Light,
     BurnOut {
@@ -218,6 +222,21 @@ impl Ways {
                     .step(step)
                     .inputs(vec![one(pot.filled), one(food.rots_into)])
                     .output((meal.output, 1..=1))
+                    .build(),
+            );
+        }
+        for (vessel, def) in content.items.iter() {
+            let (Some(pot), Some(held)) = (fire.pot, def.holds) else {
+                continue;
+            };
+            let step = Step::Ladle {
+                portions: held.portions,
+            };
+            self.all.push(
+                Way::builder()
+                    .step(step)
+                    .inputs(vec![one(pot.filled), one(vessel)])
+                    .output((held.meal, 1..=1))
                     .build(),
             );
         }
@@ -454,7 +473,15 @@ impl Ways {
             Ingredient::Tag(tag) => content.items.tag_name(tag),
             Ingredient::Item(_) | Ingredient::Tool(_) => None,
         });
-        blocks.chain(tags.map(|tag| format!("tag.{tag}"))).collect()
+        // The halves of a container are named after what goes in there.
+        let containers = content.blocks.iter();
+        let sections = containers
+            .filter_map(|(_, def)| def.container?.sections)
+            .flatten()
+            .filter_map(|tag| content.items.tag_name(tag));
+        blocks
+            .chain(tags.chain(sections).map(|tag| format!("tag.{tag}")))
+            .collect()
     }
 }
 

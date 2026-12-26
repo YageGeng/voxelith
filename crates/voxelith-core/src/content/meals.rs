@@ -115,6 +115,18 @@ impl MealBook {
         &self.0
     }
 
+    /// Find the kind of a meal by its ingredients, whichever vessel holds it.
+    pub fn kind(
+        &self,
+        meal: &Meal,
+        items: &ItemRegistry,
+    ) -> Option<&MealRecipe> {
+        let [first, second, ..] = meal.items;
+        let group = |item: Option<ItemId>| items.def(item?)?.food?.category;
+        let base = [group(first)?, group(second)?];
+        self.0.iter().find(|meal| meal.begins_with(base))
+    }
+
     /// Work out what the slots of a pot make, one portion for each piece in a slot.
     ///
     /// The meal is as fresh as the worst of its ingredients.

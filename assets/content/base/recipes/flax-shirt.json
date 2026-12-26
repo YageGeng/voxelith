@@ -1,0 +1,5 @@
+{
+  "shape": ["F F", "FFF", "FFF"],
+  "keys": {"F": "flax-fiber"},
+  "output": {"item": "flax-shirt", "count": 1}
+}
