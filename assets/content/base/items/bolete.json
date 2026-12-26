@@ -15,6 +15,7 @@
   "cooks_into": "roasted-bolete",
   "food": {
     "satiety": 120,
+    "stew": 160,
     "category": "vegetable",
     "fresh_hours": 48,
     "rot_hours": 48

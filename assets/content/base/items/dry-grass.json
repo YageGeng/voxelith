@@ -1,6 +1,7 @@
 {
   "code": "dry-grass",
   "texture": "item/dry_grass",
+  "tags": ["thatching"],
   "model": {
     "boxes": [
       [4, 0, 7, 12, 2, 9]

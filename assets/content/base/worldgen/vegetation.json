@@ -51,7 +51,9 @@
     },
     {
       "name": "rainforest",
-      "ground": ["base:soil-high-grass", "base:soil-medium-grass", "base:soil-low-grass"],
+      "ground": [
+        "base:soil-high-grass", "base:soil-medium-grass", "base:soil-low-grass", "base:soil-poor-grass"
+      ],
       "climate": {"min_temp": 20, "min_rain": 0.6},
       "cover": {"rain": [[0, 0.95]]},
       "plants": [
@@ -65,7 +67,9 @@
     },
     {
       "name": "savanna",
-      "ground": ["base:soil-high-grass", "base:soil-medium-grass", "base:soil-low-grass"],
+      "ground": [
+        "base:soil-high-grass", "base:soil-medium-grass", "base:soil-low-grass", "base:soil-poor-grass"
+      ],
       "climate": {"min_temp": 20, "min_rain": 0.25, "max_rain": 0.5},
       "cover": {"rain": [[0, 0.60]]},
       "plants": [
@@ -75,18 +79,25 @@
     },
     {
       "name": "steppe",
-      "ground": ["base:soil-high-grass", "base:soil-medium-grass", "base:soil-low-grass"],
+      "ground": [
+        "base:soil-high-grass", "base:soil-medium-grass", "base:soil-low-grass", "base:soil-poor-grass"
+      ],
       "climate": {"min_temp": 2, "max_temp": 22, "min_rain": 0.15, "max_rain": 0.35},
       "cover": {"rain": [[0, 0.40]]},
       "plants": [
         {"block": "base:bunchgrass", "weight": 4},
         {"block": "base:sagebrush", "weight": 2},
         {"block": "base:grass-short", "weight": 1}
+      ],
+      "flowers": [
+        {"block": "base:wild-grain", "min_temp": 2, "max_temp": 22, "min_rain": 0.15, "patch": 16, "cover": 0.05, "density": 0.3}
       ]
     },
     {
       "name": "grassland",
-      "ground": ["base:soil-high-grass", "base:soil-medium-grass", "base:soil-low-grass"],
+      "ground": [
+        "base:soil-high-grass", "base:soil-medium-grass", "base:soil-low-grass", "base:soil-poor-grass"
+      ],
       "cover": {
         "rain": [[0.1, 0.15], [0.3, 0.5], [0.5, 0.85], [0.7, 0.92]],
         "forest_penalty": 0.4
@@ -111,7 +122,10 @@
         {"block": "base:flower-cornflower","min_temp": 6,  "max_temp": 22, "min_rain": 0.35, "patch": 20, "cover": 0.04, "density": 0.35},
         {"block": "base:flower-daisy",     "min_temp": 2,  "max_temp": 22, "min_rain": 0.4,  "patch": 16, "cover": 0.05, "density": 0.4},
         {"block": "base:flower-heather",   "min_temp": -8, "max_temp": 8,  "min_rain": 0.3,  "patch": 26, "cover": 0.08, "density": 0.5},
-        {"block": "base:flower-lupine-lower", "min_temp": 4, "max_temp": 18, "min_rain": 0.45, "patch": 24, "cover": 0.03, "density": 0.3}
+        {"block": "base:flower-lupine-lower", "min_temp": 4, "max_temp": 18, "min_rain": 0.45, "patch": 24, "cover": 0.03, "density": 0.3},
+        {"block": "base:wild-carrot", "min_temp": 0,  "max_temp": 14, "min_rain": 0.35, "patch": 16, "cover": 0.025, "density": 0.3},
+        {"block": "base:wild-flax",   "min_temp": 4,  "max_temp": 24, "min_rain": 0.35, "patch": 16, "cover": 0.025, "density": 0.3},
+        {"block": "base:wild-grain",  "min_temp": 2,  "max_temp": 26, "min_rain": 0.2, "max_rain": 0.5, "patch": 16, "cover": 0.03, "density": 0.3}
       ]
     }
   ],

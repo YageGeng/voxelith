@@ -20,8 +20,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 21 adds spears to stab with and to throw, and text on signs.
-pub const PROTOCOL_VERSION: u32 = 21;
+/// Version 22 adds farmland, the cooking pot, its meals and the nutrition of players.
+pub const PROTOCOL_VERSION: u32 = 22;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;

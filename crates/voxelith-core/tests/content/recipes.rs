@@ -100,20 +100,19 @@ fn shapeless_material_and_tool_costs_are_stable() {
         inv.craft[0] = ItemStack::fresh(axe, 1, &content);
         inv.craft[8] = ItemStack::fresh(axe, 1, &content);
         // The crafting grid is available only on the player's own screen.
-        ContainerMenu {
-            inventory: &mut inv,
-            chest: None,
-            content: &content,
-        }
-        .apply(
-            &InventoryAction::Click {
-                slot: SlotRef::CraftOutput,
-                button: ClickButton::Left,
-                shift: false,
-            },
-            GameMode::Survival,
-        )
-        .unwrap();
+        ContainerMenu::builder()
+            .inventory(&mut inv)
+            .content(&content)
+            .build()
+            .apply(
+                &InventoryAction::Click {
+                    slot: SlotRef::CraftOutput,
+                    button: ClickButton::Left,
+                    shift: false,
+                },
+                GameMode::Survival,
+            )
+            .unwrap();
         assert_eq!(inv.craft[0], None, "{inputs}");
         assert_eq!(inv.craft[8].unwrap().durability, Some(4), "{inputs}");
     }
@@ -254,7 +253,11 @@ fn base_recipes_load() {
     ] {
         let recipe = recipes
             .iter()
-            .find(|r| r.output == (id(output), count))
+            .find(|r| {
+                // The drill has a second way, with flax, which is there to stay.
+                r.output == (id(output), count)
+                    && (output != "bow-drill" || r.temporary)
+            })
             .unwrap();
         let item = content.items.def(id(output)).unwrap();
         // The two temporary grids produce permanent fire content.
@@ -355,20 +358,19 @@ fn counted_cells_take_whole_batches() {
         // The second click stops when the first cell runs short.
         for (shift, made, left) in [(false, 1, [5, 7, 4]), (true, 2, [1, 3, 2])]
         {
-            ContainerMenu {
-                inventory: &mut inv,
-                chest: None,
-                content: &content,
-            }
-            .apply(
-                &InventoryAction::Click {
-                    slot: SlotRef::CraftOutput,
-                    button: ClickButton::Left,
-                    shift,
-                },
-                GameMode::Survival,
-            )
-            .unwrap();
+            ContainerMenu::builder()
+                .inventory(&mut inv)
+                .content(&content)
+                .build()
+                .apply(
+                    &InventoryAction::Click {
+                        slot: SlotRef::CraftOutput,
+                        button: ClickButton::Left,
+                        shift,
+                    },
+                    GameMode::Survival,
+                )
+                .unwrap();
             let output = if shift { inv.hotbar[0] } else { inv.cursor };
             assert_eq!(output, stack(rock, made));
             let rest = [0, 1, 4].map(|i| inv.craft[i].unwrap().count);
@@ -405,13 +407,12 @@ fn batches_pair_loose_inputs_anew() {
         button: ClickButton::Left,
         shift: true,
     };
-    ContainerMenu {
-        inventory: &mut inventory,
-        chest: None,
-        content: &content,
-    }
-    .apply(&take, GameMode::Survival)
-    .unwrap();
+    ContainerMenu::builder()
+        .inventory(&mut inventory)
+        .content(&content)
+        .build()
+        .apply(&take, GameMode::Survival)
+        .unwrap();
     assert_eq!(inventory.hotbar[0], ItemStack::fresh(item, 2, &content));
     let left = [0, 1].map(|i| inventory.craft[i].map(|stack| stack.count));
     assert_eq!(left, [Some(1), None]);

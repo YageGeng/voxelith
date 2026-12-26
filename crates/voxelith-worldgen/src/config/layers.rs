@@ -371,7 +371,11 @@ impl ConfigFile<'_> {
                     || (!def.solid && def.replaceable && !def.fluid)
             })
             .collect();
-        let feeds = |def: &BlockDef| def.plant.as_ref().map(|it| it.food);
+        // A wild crop is a seedling for much of the time, so nobody can count on it.
+        let feeds = |def: &BlockDef| {
+            let plant = def.plant.as_ref();
+            plant.filter(|_| def.crop().is_none()).map(|it| it.food)
+        };
         let foods = self.registry.iter();
         let foods = foods.map(|(_, def)| feeds(def).unwrap_or_default());
         let layers = BlockLayers::builder()

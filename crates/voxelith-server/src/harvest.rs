@@ -5,16 +5,34 @@ use std::cell::OnceCell;
 use bevy::math::{IVec2, IVec3};
 use voxelith_climate::{GameTime, Latitude};
 use voxelith_core::{
-    Berry, BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
-    CellState, Chunk, ChunkPos, Face, LocalIndex,
+    Berry, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE,
+    COLUMN_CELLS, CellState, Chunk, ChunkPos, Face, LocalIndex, WildCrop,
 };
 use voxelith_protocol::ColumnClimate;
 
 use crate::{
     Edits,
-    environment::{CellChange, Simulation},
+    environment::{CellChange, LayerChanges, Simulation},
     world::Half,
 };
+
+/// A plant whose looks follow from the time and from the last harvest.
+enum Fruit<'a> {
+    Berry(&'a Berry),
+    Wild(WildCrop),
+}
+
+impl<'a> Fruit<'a> {
+    /// Recognize a bush or a wild crop in either of its forms.
+    fn of(id: BlockId, blocks: &'a BlockRegistry) -> Option<Self> {
+        let wild = || {
+            let wild = blocks.crop(id)?.wild?;
+            [wild.ripe, wild.young].contains(&id).then_some(wild)
+        };
+        let berry = blocks.berry(id).map(Self::Berry);
+        berry.or_else(|| wild().map(Self::Wild))
+    }
+}
 
 impl Simulation {
     /// Tell whether a bush bears fruit now, which it does once in every local year.
@@ -60,17 +78,39 @@ impl Simulation {
     pub(crate) fn ripen(
         &self,
         chunk: &Chunk,
-        origin_z: i32,
+        pos: ChunkPos,
         time: GameTime,
-        changes: &mut Vec<CellChange>,
+        changes: &mut LayerChanges,
     ) {
         let storage = &chunk.cells.storage;
         let blocks = &self.content.blocks;
-        // Compare the many cells of a layer with its few bushes only.
+        let mut ripen = |index: LocalIndex,
+                         cell: CellState,
+                         fruit: &Fruit<'_>| {
+            let at = pos.block(index);
+            let picked = chunk.tended.get(&index).copied();
+            let new = match fruit {
+                Fruit::Berry(berry) => {
+                    let ripe = self.is_ripe(berry, at.0.z, time, picked);
+                    if ripe { berry.ripe } else { berry.green }
+                },
+                Fruit::Wild(crop) => crop.form(at, time.total_hours, picked),
+            };
+            if cell.occupant() != new {
+                changes.turn(index, cell, new);
+            }
+        };
+        // What lies under the snow is ready when that melts.
+        for (&index, &plant) in chunk.cells.inner.iter() {
+            if let Some(fruit) = Fruit::of(plant, blocks) {
+                ripen(index, chunk.cell(index), &fruit);
+            }
+        }
+        // Compare the many cells of a layer with its few bushes and wild crops only.
         let bushes: Vec<_> = storage
             .palette()
             .iter()
-            .filter_map(|&id| Some((id, blocks.berry(id)?)))
+            .filter_map(|&id| Some((id, Fruit::of(id, blocks)?)))
             .collect();
         if bushes.is_empty() {
             return;
@@ -80,28 +120,12 @@ impl Simulation {
         for y in 0..CHUNK_SIZE as u8 {
             storage.decode_into(LocalIndex::from_column(0, y), &mut cells);
             for (cell, &old) in cells.iter().enumerate() {
-                let Some((_, berry)) = bushes.iter().find(|(id, _)| *id == old)
+                let Some((_, fruit)) = bushes.iter().find(|(id, _)| *id == old)
                 else {
                     continue;
                 };
-                let index = LocalIndex::from_column(cell, y);
-                let z = origin_z + i32::from(index.xyz().2);
-                let picked = chunk.tended.get(&index).copied();
-                let new = if self.is_ripe(berry, z, time, picked) {
-                    berry.ripe
-                } else {
-                    berry.green
-                };
-                if old != new {
-                    // Neither bush form carries a plant under snow.
-                    changes.push(
-                        CellChange::builder()
-                            .index(index)
-                            .expected(old.into())
-                            .new(new.into())
-                            .build(),
-                    );
-                }
+                // Neither form of these plants carries a plant itself.
+                ripen(LocalIndex::from_column(cell, y), old.into(), fruit);
             }
         }
     }
@@ -114,7 +138,7 @@ impl Simulation {
         column: IVec2,
         layers: [&Chunk; CHUNK_LAYERS as usize],
         time: GameTime,
-        changes: &mut [Vec<CellChange>; CHUNK_LAYERS as usize],
+        changes: &mut [LayerChanges; CHUNK_LAYERS as usize],
     ) {
         let blocks = &self.content.blocks;
         let layer = |pos: BlockPos| usize::try_from(pos.chunk().0.y).ok();
@@ -170,9 +194,9 @@ impl Simulation {
                     layers
                         .get(layer)
                         .is_some_and(|chunk| chunk.cell(index) == expected)
-                        && changes.get(layer).is_some_and(|changes| {
-                            changes.iter().all(|change| change.index != index)
-                        })
+                        && changes
+                            .get(layer)
+                            .is_some_and(|changes| !changes.contains(index))
                 })
             });
             if !free {

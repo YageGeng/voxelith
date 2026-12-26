@@ -3,7 +3,7 @@ use std::ops::RangeInclusive;
 use glam::{DVec3, IVec2, IVec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{Aabb, Face};
+use crate::{Aabb, Face, SplitMix64};
 
 /// One axis occupies this many bits in the packed X/Z/Y index.
 pub const CHUNK_BITS: u32 = 5;
@@ -130,6 +130,18 @@ impl BlockPos {
         // The low bits give the Euclidean remainder even for negative coordinates.
         let local = (self.0 & IVec3::splat(CHUNK_SIZE - 1)).as_u8vec3();
         LocalIndex::new(local.x, local.y, local.z)
+    }
+
+    /// Draw a fixed number in 0..=1 for this place, a different one for every salt.
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "only the bits of a position enter its hash"
+    )]
+    pub fn fraction(self, salt: u32) -> f64 {
+        let [x, y, z] = self.0.to_array().map(|axis| u64::from(axis as u32));
+        let place = SplitMix64(x | z << 32).draw();
+        let draw = SplitMix64(place ^ (y | u64::from(salt) << 32)).draw();
+        f64::from((draw >> 32) as u32) / f64::from(u32::MAX)
     }
 
     /// Check the world's half-open vertical block range.

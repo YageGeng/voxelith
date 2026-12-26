@@ -180,12 +180,12 @@ fn two_players_till_one_block_once() {
     assert_eq!(h.received::<BlockChanged>(0).len(), 1);
 }
 
-/// Digging farmland up gives the soil back, and a hoe digs no faster than a hand.
+/// Digging farmland up gives nothing back, so nobody carries a field away.
 #[test]
-fn farmland_gives_its_soil_back() {
+fn farmland_gives_nothing_back() {
     let (mut h, pos) = Harness::soil("base:farmland-high", "base:stone-hammer");
     h.break_down(pos);
-    assert_eq!(h.spilled(), [("base:soil-high", 1)]);
+    assert!(h.drops().is_empty());
     assert_eq!(h.uses(0), Some(100));
 }
 

@@ -150,7 +150,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 14);
+        assert_eq!(texts.len(), 19);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -166,7 +166,7 @@ fn shipped_guides_are_filled_in() {
     // The first page is the one that opens without a target.
     let [first, camp] = [&zh[0], &zh[1]];
     assert_eq!([first, camp].map(|text| text.goals.len()), [5, 5]);
-    assert!(find(&zh, &camp.title).contains("种田、养鸡和找铜矿都还没有开放"));
+    assert!(find(&zh, &camp.title).contains("养鸡和找铜矿还没有开放"));
 }
 
 /// A text can use names, properties, amounts and rules, and nothing else.
@@ -327,11 +327,16 @@ fn ways_follow_the_rules() {
     let ways = Ways::from(&base.content);
     let sources = |code| ways.sources(base.item(code)).collect::<Vec<_>>();
     let uses = |code| ways.uses(base.item(code)).collect::<Vec<_>>();
-    // Grass that gives one and grass that gives two, both only to a knife, and bales.
+    // Grass that gives one and grass that gives two, both only to a knife, bales, and crops
+    // that died, for which a hand is enough.
     let grass = sources("dry-grass");
-    assert_eq!(grass.len(), 3);
+    assert_eq!(grass.len(), 4);
     let knife = Ingredient::Tool(ToolKind::Knife);
-    for way in grass.iter().filter(|way| way.step != Step::Craft) {
+    let dead = base.content.blocks.id("base:crop-dead").unwrap();
+    for way in grass
+        .iter()
+        .filter(|way| way.step != Step::Craft && *way.blocks != [dead])
+    {
         assert_eq!(way.inputs[0].unwrap().item, knife);
         assert!(way.blocks.len() > 1);
     }
@@ -359,8 +364,17 @@ fn ways_follow_the_rules() {
     assert_eq!(picked.step, Step::Pick { months: 5..=6 });
     assert_eq!(picked.output, Some((base.item("strawberry"), 2..=4)));
     assert!(sources("torch").iter().all(|way| way.step == Step::Light));
-    assert_eq!(uses("bolete").len(), 1);
-    assert_eq!(uses("bolete")[0].step, Step::Cook);
+    // A vegetable goes over the fire, or into the two meals that begin with one.
+    let [roast, meals @ ..] = &uses("bolete")[..] else {
+        panic!("expected the fire first");
+    };
+    assert_eq!(roast.step, Step::Cook);
+    assert_eq!(meals.len(), 2);
+    assert!(
+        meals
+            .iter()
+            .all(|way| matches!(way.step, Step::Stew { .. }))
+    );
     let days = [10., 14.];
     assert_eq!(uses("strawberry-cutting")[0].step, Step::Plant { days });
     // A block that only creative mode has still tells what comes out of it.
@@ -375,7 +389,12 @@ fn ways_follow_the_rules() {
     for (tool, made) in [
         (
             "stone-hoe",
-            &["farmland-high", "farmland-low", "farmland-medium"][..],
+            &[
+                "farmland-high",
+                "farmland-low",
+                "farmland-medium",
+                "farmland-poor",
+            ][..],
         ),
         ("stone-hammer", &["rammed-earth"][..]),
     ] {
@@ -469,11 +488,26 @@ fn sources_keep_their_word() {
                         block(&raw).craft.as_ref().and_then(|it| it.fires_into);
                     let fired = fired.expect(code);
                     let kiln = content.kiln.as_ref().expect(code);
-                    item.block == Some(fired)
+                    // Several bowls lie in one block.
+                    let drops = &block(&fired).mining.drops;
+                    let apart = drops
+                        .iter()
+                        .any(|it| it.item == id && it.count == *count);
+                    (item.block == Some(fired) || apart)
                         && kiln.hours.to_bits() == hours.to_bits()
                         && kiln.stages.len() + 1 == inputs.len()
                 },
                 Step::Cook => input().cooks_into == Some(id),
+                Step::Stew { base, extras } => {
+                    let mut meals = content.meals.all().iter();
+                    let meal = meals.find(|meal| meal.output == id);
+                    let meal = meal.expect(code);
+                    let bowl = item.food.map(|food| {
+                        Some(Ingredient::Item(food.rots_into).into())
+                    });
+                    (meal.base, &meal.extras) == (*base, extras)
+                        && way.inputs.last().copied() == bowl
+                },
                 Step::Light | Step::BurnOut { .. } => {
                     let fire = FireContent::try_from(&content).expect(code);
                     let lit = matches!(way.step, Step::Light);
@@ -484,7 +518,7 @@ fn sources_keep_their_word() {
                     }
                 },
                 // Plants name no item, because a bush is none.
-                Step::Plant { .. } => false,
+                Step::Plant { .. } | Step::Sow { .. } => false,
                 // The new block stays in the world.
                 Step::Change => false,
                 Step::Rot => inputs.iter().all(|input| {
@@ -585,6 +619,7 @@ fn goals_follow_the_deeds() {
         (Feat::Roof, "roof"),
         (Feat::Sleep, "sleep"),
         (Feat::Preserve, "store"),
+        (Feat::Meal, "meal"),
     ] {
         deeds.feats = [feat].into();
         assert_eq!(met(&deeds), [goal]);

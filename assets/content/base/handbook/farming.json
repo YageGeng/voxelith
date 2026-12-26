@@ -1,0 +1,13 @@
+{
+  "code": "farming",
+  "order": 102,
+  "icon": "grain",
+  "about": [
+    "carrot-seeds", "grain-seeds", "flax-seeds", "carrot", "grain", "straw", "flax-fiber",
+    "farmland-poor", "farmland-low", "farmland-medium", "farmland-high",
+    "cooking-pot", "cooking-pot-water",
+    "crop-carrot-1", "crop-carrot-2", "crop-carrot-3", "crop-carrot-4", "crop-carrot-5", "crop-carrot-6",
+    "crop-grain-1", "crop-grain-2", "crop-grain-3", "crop-grain-4", "crop-grain-5", "crop-grain-6",
+    "crop-flax-1", "crop-flax-2", "crop-flax-3", "crop-flax-4", "crop-flax-5", "crop-flax-6", "crop-dead"
+  ]
+}

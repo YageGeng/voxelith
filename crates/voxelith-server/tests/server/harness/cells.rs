@@ -1,7 +1,10 @@
 //! Single cells of the running server or of its files.
 use bevy::{math::DVec3, prelude::*};
 use voxelith_climate::CalendarConfig;
-use voxelith_core::{BlockId, BlockPos, CellState, Chunk, FireState, Rack};
+use voxelith_core::{
+    BlockId, BlockPos, CELL_COUNT, CellState, Chunk, ChunkCells, FireState,
+    PitTop, Rack,
+};
 use voxelith_server::{ChunkMap, WorldSave};
 
 use super::Harness;
@@ -46,6 +49,20 @@ impl Harness {
     /// Read a cell with the thing inside of it.
     pub fn cell(&self, pos: BlockPos) -> CellState {
         self.layer(pos).cell(pos.local())
+    }
+
+    /// List the blocks of a layer with every wild crop in the form of a new world.
+    pub fn as_generated(
+        &self,
+        cells: &ChunkCells,
+    ) -> Box<[BlockId; CELL_COUNT]> {
+        let blocks = &self.content.blocks;
+        let wild = |id| blocks.crop(id)?.wild.map(|wild| wild.ripe);
+        let mut cells = cells.storage.to_cells();
+        for id in &mut *cells {
+            *id = wild(*id).unwrap_or(*id);
+        }
+        cells
     }
 
     /// Read the block that fills a cell.
@@ -105,10 +122,10 @@ impl Harness {
         stack.spoil = Some(17);
         FireState::Pit {
             fuel_hours,
-            rack: Some(Rack {
+            top: Some(PitTop::Rack(Rack {
                 stack,
                 cooked_hours: 0.,
-            }),
+            })),
         }
     }
 
@@ -123,7 +140,7 @@ impl Harness {
         } else {
             FireState::Pit {
                 fuel_hours: fuel,
-                rack: None,
+                top: None,
             }
         };
         h.seed_cell(BlockPos(pos.0 - IVec3::Y), "base:planks", None, now);
@@ -145,9 +162,13 @@ impl Harness {
     /// Read a loaded pit while checking that its state survived any variant swap.
     pub fn pit(&self, pos: BlockPos) -> (f32, Option<Rack>) {
         let fire = self.layer(pos).fires.get(&pos.local());
-        let Some(&FireState::Pit { fuel_hours, rack }) = fire else {
+        let Some(&FireState::Pit { fuel_hours, top }) = fire else {
             unreachable!("no pit but {fire:?} at {pos:?}")
         };
+        let rack = top.map(|top| match top {
+            PitTop::Rack(rack) => rack,
+            PitTop::Pot(pot) => unreachable!("no rack but {pot:?} at {pos:?}"),
+        });
         (fuel_hours, rack)
     }
 

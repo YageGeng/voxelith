@@ -234,11 +234,11 @@ mod tests {
 
         /// Open the screen under test.
         fn menu(&mut self) -> ContainerMenu<'_> {
-            ContainerMenu {
-                inventory: &mut self.inventory,
-                chest: self.open.then_some(&mut self.chest.0[..]),
-                content: &self.content,
-            }
+            ContainerMenu::builder()
+                .inventory(&mut self.inventory)
+                .chest(self.open.then_some(&mut self.chest.0[..]))
+                .content(&self.content)
+                .build()
         }
 
         /// Put stones into the hand and into one area, even where the screen hides it.

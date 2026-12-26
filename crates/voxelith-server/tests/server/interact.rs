@@ -362,7 +362,7 @@ fn ignite_interrupts() {
                 pos,
                 FireState::Pit {
                     fuel_hours: 0.,
-                    rack: None,
+                    top: None,
                 },
             ),
             "release" => h.send(0, HoldUse(None)),
@@ -387,7 +387,7 @@ fn ignite_interrupts() {
                 pos,
                 FireState::Pit {
                     fuel_hours: 1.,
-                    rack: None,
+                    top: None,
                 },
             );
         }

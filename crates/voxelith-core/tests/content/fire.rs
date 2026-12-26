@@ -2,8 +2,8 @@
 use glam::IVec3;
 use serde_json::json;
 use voxelith_core::{
-    BlockPos, Content, DropEntry, FireState, FoodCategory, ItemStack, Rack,
-    RenderLayer, TextureRef, ToolKind,
+    BlockPos, Content, DropEntry, FireState, FoodCategory, ItemStack, PitTop,
+    Rack, RenderLayer, TextureRef, ToolKind,
 };
 
 use super::Fixtures;
@@ -49,7 +49,7 @@ fn fire_content_loads() {
             food.rot_hours,
             food.category
         ),
-        (200., 96., 48., FoodCategory::Vegetable)
+        (200., 96., 48., Some(FoodCategory::Vegetable))
     );
     assert_eq!(item("base:stick").fuel_hours, None);
     assert_eq!(items.id("base:fire-pit-lit"), None);
@@ -201,20 +201,20 @@ fn chained_cooking_splits_heat_between_stages() {
     };
     let fresh = FireState::Pit {
         fuel_hours: 1.,
-        rack: Some(Rack {
+        top: Some(PitTop::Rack(Rack {
             stack: stack("test:raw"),
             cooked_hours: 0.,
-        }),
+        })),
     };
     let mut pit = fresh;
     assert!(pit.burn(0.25, &content).cooked);
     assert!(!pit.burn(0.125, &content).cooked);
     assert!(
-        matches!(pit, FireState::Pit { rack: Some(rack), .. } if rack.stack == stack("test:warm"))
+        matches!(pit, FireState::Pit { top: Some(PitTop::Rack(rack)), .. } if rack.stack == stack("test:warm"))
     );
     assert!(pit.burn(0.125, &content).cooked);
     assert!(
-        matches!(pit, FireState::Pit { rack: Some(rack), .. } if rack.stack == stack("test:hot") && rack.cooked_hours == 0.)
+        matches!(pit, FireState::Pit { top: Some(PitTop::Rack(rack)), .. } if rack.stack == stack("test:hot") && rack.cooked_hours == 0.)
     );
     // A catch-up burns many hours at once and must reach the same state.
     for eighths in [3_u8, 4, 6] {

@@ -1,9 +1,10 @@
 //! Tell what the thing under the crosshair needs next.
-use voxelith_core::{BlockId, Climate, KilnStep, Work};
+use voxelith_core::{BlockId, Climate, KilnStep, PitTop, Pot, Rack, Work};
 use voxelith_protocol::FirePit;
 
 use crate::{
-    ClientInventory, blanks::LiveBlank, i18n::ItemNames, interaction::Aim,
+    ClientInventory, blanks::LiveBlank, hud::SelectionPanel, i18n::ItemNames,
+    interaction::Aim,
 };
 
 impl Aim {
@@ -14,7 +15,7 @@ impl Aim {
         player: &ClientInventory,
     ) -> Option<String> {
         let parts = match *self {
-            Self::Pit { replica, .. } => Self::pit(replica, names)?,
+            Self::Pit { lit, replica, .. } => Self::pit(lit, replica, names)?,
             Self::Kiln {
                 block,
                 step,
@@ -27,6 +28,12 @@ impl Aim {
                 climate,
                 days,
             } => Self::cutting(block, climate, days, names)?,
+            Self::Wild { name, ripe, .. } => {
+                let def = names.content.0.blocks.def(name)?;
+                let key = if ripe { "wild.ripe" } else { "wild.young" };
+                let name = names.locale.block(def).to_owned();
+                vec![name, names.locale.text(key).to_owned()]
+            },
             Self::Column(block) | Self::Sign { block, .. } => {
                 let def = names.content.0.blocks.def(block)?;
                 let name = names.locale.block(def).to_owned();
@@ -39,34 +46,69 @@ impl Aim {
             },
             _ => return None,
         };
-        Some(parts.join(" · "))
+        Some(parts.join(SelectionPanel::SEPARATOR))
     }
 
-    /// Show the fuel and the food on the rack. Finished food replaces both.
+    /// Show the fuel and the food over the fire. Finished food replaces both.
     fn pit(
+        lit: bool,
         replica: Option<FirePit>,
         ItemNames { content, locale }: &ItemNames<'_>,
     ) -> Option<Vec<String>> {
         let mut parts = vec![locale.text("block.base.fire-pit").to_owned()];
         // The title stays bare until the replica arrives.
         let Some(FirePit {
-            fuel_minutes, rack, ..
+            fuel_minutes, top, ..
         }) = replica
         else {
             return Some(parts);
         };
-        if let Some((stack, _)) = rack
-            && content.0.items.def(stack.item)?.cooks_into.is_none()
-        {
-            parts.push(locale.text("pit.cooked").to_owned());
-            return Some(parts);
+        match top {
+            Some(PitTop::Rack(Rack { stack, .. }))
+                if content.0.items.def(stack.item)?.cooks_into.is_none() =>
+            {
+                parts.push(locale.text("pit.cooked").to_owned());
+                return Some(parts);
+            },
+            Some(PitTop::Pot(Pot::Meal(meal))) => {
+                let count = [("count", meal.count.to_string())];
+                parts.push(locale.stack(&meal, &content.0)?);
+                parts.push(locale.format("pot.left", &count));
+                parts.push(locale.text("pot.serve").to_owned());
+                return Some(parts);
+            },
+            Some(PitTop::Pot(Pot::Empty)) => {
+                parts.push(locale.text("pot.empty").to_owned());
+                return Some(parts);
+            },
+            _ => {},
         }
         if fuel_minutes > 0 {
             parts.push(locale.format("pit.fuel", &Self::hours(fuel_minutes)));
         }
-        if let Some((_, percent)) = rack {
-            let percent = [("percent", percent.to_string())];
-            parts.push(locale.format("pit.cooking", &percent));
+        match top {
+            Some(PitTop::Rack(rack)) => {
+                let percent = rack.percent(&content.0.items);
+                let percent = [("percent", percent.to_string())];
+                parts.push(locale.format("pit.cooking", &percent));
+            },
+            Some(PitTop::Pot(Pot::Raw {
+                slots,
+                cooked_hours,
+            })) => match content.0.meals.mix(&slots, &content.0) {
+                Ok(meal) => {
+                    parts.push(locale.stack(&meal, &content.0)?);
+                    let hours = f64::from(Pot::hours(meal.count));
+                    let done = (cooked_hours / hours * 100.).floor();
+                    let percent = [("percent", format!("{done:.0}"))];
+                    parts.push(locale.format("pot.cooking", &percent));
+                    if !lit {
+                        parts.push(locale.text("pot.cold").to_owned());
+                    }
+                },
+                Err(error) => parts.push(locale.mix_error(error).to_owned()),
+            },
+            _ => {},
         }
         Some(parts)
     }
@@ -172,10 +214,14 @@ mod tests {
     use voxelith_core::{BlockPos, ItemStack};
 
     use super::*;
-    use crate::{
-        ClientContent,
-        hud::{SelectionPanel, SelectionText},
-    };
+    use crate::{ClientContent, hud::SelectionText};
+
+    impl SelectionPanel {
+        /// Read a label as one line, wherever it breaks.
+        fn words(text: &Text) -> String {
+            text.0.replace('\n', Self::SEPARATOR)
+        }
+    }
 
     /// Check real selection text, including the slot timeout and unchanged-frame writes.
     #[test]
@@ -201,10 +247,16 @@ mod tests {
         )
         .unwrap();
         let pos = BlockPos(IVec3::ZERO);
-        for (fuel_minutes, rack, expected) in [
-            (150, Some((raw, 60)), "火塘 · 燃料 2.5 小时 · 烤制 60%"),
-            (150, Some((cooked, 100)), "火塘 · 已烤熟"),
-            (0, Some((cooked, 100)), "火塘 · 已烤熟"),
+        let rack = |stack, cooked_hours| {
+            Some(PitTop::Rack(Rack {
+                stack,
+                cooked_hours,
+            }))
+        };
+        for (fuel_minutes, top, expected) in [
+            (150, rack(raw, 0.15), "火塘 · 燃料 2.5 小时 · 烤制 60%"),
+            (150, rack(cooked, 0.), "火塘 · 已烤熟"),
+            (0, rack(cooked, 0.), "火塘 · 已烤熟"),
             (60, None, "火塘 · 燃料 1.0 小时"),
             (1, None, "火塘 · 燃料 0.1 小时"),
             (0, None, "火塘"),
@@ -215,14 +267,17 @@ mod tests {
                 replica: Some(FirePit {
                     pos,
                     fuel_minutes,
-                    rack,
+                    top,
                 }),
             });
             app.world_mut()
                 .resource_mut::<Time>()
                 .advance_by(Duration::from_secs(3));
             app.update();
-            assert_eq!(label.single(app.world()).unwrap().0, expected);
+            assert_eq!(
+                SelectionPanel::words(&label.single(app.world()).unwrap()),
+                expected
+            );
             assert_eq!(
                 *visibility.single(app.world()).unwrap(),
                 Visibility::Visible
@@ -237,6 +292,154 @@ mod tests {
             *visibility.single(app.world()).unwrap(),
             Visibility::Hidden
         );
+    }
+
+    /// A pot tells what it makes and how far that is, or why nothing happens in it.
+    #[test]
+    fn pot_label_text() {
+        let mut app = SelectionPanel::selection_app();
+        app.update();
+        let content = app.world().resource::<ClientContent>().0.clone();
+        let raw = |slots: [(&str, u16); 4], cooked_hours| Pot::Raw {
+            slots: slots.map(|(code, count)| {
+                let item = content.items.id(&format!("base:{code}"))?;
+                ItemStack::fresh(item, count, &content)
+            }),
+            cooked_hours,
+        };
+        let none = ("", 0);
+        let grain = [("grain", 4), ("grain", 4), ("carrot", 4)];
+        let [a, b, c] = grain;
+        let porridge = raw([a, b, c, ("blueberry", 4)], 0.65);
+        let Pot::Raw { slots, .. } = porridge else {
+            unreachable!()
+        };
+        let mut meal = content.meals.mix(&slots, &content).unwrap();
+        meal.count = 3;
+        let pos = BlockPos(IVec3::ZERO);
+        for (lit, fuel_minutes, pot, zh, en) in [
+            (
+                true,
+                60,
+                porridge,
+                "火塘 · 燃料 1.0 小时 · 蓝莓胡萝卜粥 · 炖煮 50%",
+                "Fire Pit · Fuel 1.0 h · Blueberry and Carrot Porridge · \
+                 Cooking 50%",
+            ),
+            (
+                false,
+                0,
+                porridge,
+                "火塘 · 蓝莓胡萝卜粥 · 炖煮 50% · 火没有烧着",
+                "Fire Pit · Blueberry and Carrot Porridge · Cooking 50% · \
+                 The fire is out",
+            ),
+            (
+                true,
+                0,
+                raw([("carrot", 1), none, none, none], 0.),
+                "火塘 · 放入两份底料",
+                "Fire Pit · Add two base ingredients",
+            ),
+            (
+                true,
+                0,
+                raw([("carrot", 1), ("blueberry", 1), none, none], 0.),
+                "火塘 · 这两种底料配不到一起",
+                "Fire Pit · These two do not make a base",
+            ),
+            (
+                true,
+                60,
+                Pot::Meal(meal),
+                "火塘 · 蓝莓胡萝卜粥 · 剩 3 份 · 用空碗来盛",
+                "Fire Pit · Blueberry and Carrot Porridge · 3 left · Fill an \
+                 empty bowl",
+            ),
+            (
+                true,
+                60,
+                Pot::Empty,
+                "火塘 · 锅是空的",
+                "Fire Pit · The pot is empty",
+            ),
+        ] {
+            app.insert_resource(Aim::Pit {
+                pos,
+                lit,
+                replica: Some(FirePit {
+                    pos,
+                    fuel_minutes,
+                    top: Some(PitTop::Pot(pot)),
+                }),
+            });
+            for (language, expected) in [("zh_cn", zh), ("en_us", en)] {
+                let world = app.world_mut();
+                world.resource_mut::<crate::Settings>().language =
+                    language.into();
+                app.update();
+                let world = app.world_mut();
+                let mut label =
+                    world.query_filtered::<&Text, With<SelectionText>>();
+                assert_eq!(
+                    SelectionPanel::words(label.single(world).unwrap()),
+                    expected
+                );
+            }
+        }
+    }
+
+    /// The words for a pot follow its fire, the language and the hand, and rest otherwise.
+    #[test]
+    fn labels_rest_without_a_change() {
+        let mut session = crate::tests::Harness::bundled(None);
+        let world = session.0.world_mut();
+        world.insert_resource(crate::i18n::Lang::bundled());
+        world.resource_mut::<crate::Settings>().language = "zh_cn".into();
+        session.0.update();
+        let mut label = session
+            .0
+            .world_mut()
+            .query_filtered::<&mut Text, With<SelectionText>>();
+        let pit = |fuel_minutes| {
+            let pos = BlockPos(IVec3::ZERO);
+            let top = None;
+            Aim::Pit {
+                pos,
+                lit: true,
+                replica: Some(FirePit {
+                    pos,
+                    fuel_minutes,
+                    top,
+                }),
+            }
+        };
+        let mut step = |change: &dyn Fn(&mut World)| {
+            let world = session.0.world_mut();
+            label.single_mut(world).unwrap().0 = "old".into();
+            change(world);
+            // The crosshair of this session points nowhere, so aim behind its back.
+            world.run_system_cached(SelectionPanel::update).unwrap();
+            label.single(world).unwrap().0.clone()
+        };
+        let aim = |minutes| {
+            move |world: &mut World| {
+                world.resource_mut::<Aim>().set_if_neq(pit(minutes));
+            }
+        };
+        assert_eq!(step(&aim(60)), "火塘 · 燃料 1.0 小时");
+        assert_eq!(step(&aim(60)), "old");
+        assert_eq!(step(&aim(30)), "火塘 · 燃料 0.5 小时");
+        let english = |world: &mut World| {
+            world.resource_mut::<crate::Settings>().language = "en_us".into();
+        };
+        assert_eq!(step(&english), "Fire Pit · Fuel 0.5 h");
+        assert_eq!(step(&|_| {}), "old");
+        // Whatever the hands hold can change what is left to do.
+        let hands = |world: &mut World| {
+            world.resource_mut::<ClientInventory>().set_changed();
+        };
+        assert_eq!(step(&hands), "Fire Pit · Fuel 0.5 h");
     }
 
     /// Any part of a scaffold tells how to extend the column and how to get it back.
@@ -260,7 +463,10 @@ mod tests {
             let world = app.world_mut();
             world.resource_mut::<crate::Settings>().language = language.into();
             app.update();
-            assert_eq!(label.single(app.world()).unwrap().0, expected);
+            assert_eq!(
+                SelectionPanel::words(label.single(app.world()).unwrap()),
+                expected
+            );
         }
     }
 
@@ -283,7 +489,10 @@ mod tests {
             let world = app.world_mut();
             let mut label =
                 world.query_filtered::<&Text, With<SelectionText>>();
-            assert_eq!(label.single(world).unwrap().0, expected);
+            assert_eq!(
+                SelectionPanel::words(label.single(world).unwrap()),
+                expected
+            );
         }
     }
 
@@ -328,7 +537,10 @@ mod tests {
                 live,
             });
             app.update();
-            assert_eq!(label.single(app.world()).unwrap().0, expected);
+            assert_eq!(
+                SelectionPanel::words(label.single(app.world()).unwrap()),
+                expected
+            );
         }
         let world = app.world_mut();
         world.resource_mut::<crate::Settings>().language = "en_us".into();
@@ -391,7 +603,10 @@ mod tests {
                     live,
                 });
                 app.update();
-                assert_eq!(label.single(app.world()).unwrap().0, expected);
+                assert_eq!(
+                    SelectionPanel::words(label.single(app.world()).unwrap()),
+                    expected
+                );
             }
         }
     }
@@ -473,11 +688,14 @@ mod tests {
                     replica: minutes.map(|fuel_minutes| FirePit {
                         pos,
                         fuel_minutes,
-                        rack: None,
+                        top: None,
                     }),
                 });
                 app.update();
-                assert_eq!(label.single(app.world()).unwrap().0, expected);
+                assert_eq!(
+                    SelectionPanel::words(label.single(app.world()).unwrap()),
+                    expected
+                );
             }
         }
     }
@@ -528,7 +746,10 @@ mod tests {
                     days,
                 });
                 app.update();
-                assert_eq!(label.single(app.world()).unwrap().0, expected);
+                assert_eq!(
+                    SelectionPanel::words(label.single(app.world()).unwrap()),
+                    expected
+                );
             }
         }
     }

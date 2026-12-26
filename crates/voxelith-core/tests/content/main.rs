@@ -9,6 +9,7 @@ mod clay;
 mod colormap;
 // Blocks that store items or hold a plant.
 mod containers;
+mod crops;
 mod fire;
 mod handbook;
 mod items;
@@ -16,6 +17,7 @@ mod kilns;
 mod knapping;
 mod lang;
 mod looks;
+mod meals;
 mod models;
 mod packs;
 mod particles;

@@ -12,7 +12,7 @@ use typed_builder::TypedBuilder;
 
 use crate::{
     BlockPos, Container, Content, FireState, FoodDef, ItemId, ItemRegistry,
-    ToolKind, WeaponDef,
+    Pot, ToolKind, WeaponDef,
 };
 
 use area::Area;
@@ -30,6 +30,34 @@ pub struct ItemStack {
     /// Fresh-equivalent minutes are present only on food.
     #[builder(default)]
     pub spoil: Option<u32>,
+    /// What went into a meal, from which its name and its value follow.
+    #[builder(default)]
+    pub meal: Option<Meal>,
+}
+
+/// The ingredients of a meal, first the two of the base and then the extras.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Meal<I = ItemId>(pub [Option<I>; Pot::SLOTS]);
+
+impl<I> Meal<I> {
+    /// Translate every ingredient. One that nobody knows any more leaves a gap.
+    fn map<T>(self, mut convert: impl FnMut(I) -> Option<T>) -> Meal<T> {
+        Meal(self.0.map(|item| convert(item?)))
+    }
+}
+
+impl From<&[Slot; Pot::SLOTS]> for Meal {
+    /// Forget the order of the slots, so that the same ingredients make the same meal.
+    fn from(slots: &[Slot; Pot::SLOTS]) -> Self {
+        let mut items = slots.map(|slot| Some(slot?.item));
+        let (base, extras) = items.split_at_mut(2);
+        for part in [base, extras] {
+            part.sort_unstable_by_key(|item| {
+                (item.is_none(), item.map(|item| item.0))
+            });
+        }
+        Self(items)
+    }
 }
 
 /// Capture the exact hand at the time of an action, even if selection changes in transit.
@@ -236,7 +264,25 @@ impl ChestSlots {
     }
 }
 
+impl From<[Slot; Pot::SLOTS]> for ChestSlots {
+    /// Show a pot on the screen of a chest.
+    fn from(pot: [Slot; Pot::SLOTS]) -> Self {
+        let mut slots = Self::default();
+        slots.0[..Pot::SLOTS].copy_from_slice(&pot);
+        slots
+    }
+}
+
 impl Container {
+    /// Describe a pot on a fire pit, which is no block of its own.
+    pub fn pot(slots: u8) -> Self {
+        Self {
+            slots,
+            spoilage: 1.,
+            carried: false,
+        }
+    }
+
     /// Cut a list of slots down to those that a container offers.
     fn lend(container: Option<Self>, slots: &mut [Slot]) -> &mut [Slot] {
         let count = container.map_or(0, |container| container.slots);
@@ -254,21 +300,25 @@ pub struct SavedStack {
     /// Fresh-equivalent minutes are present only on food.
     #[builder(default)]
     pub spoil: Option<u32>,
+    /// The codes of the ingredients of a meal.
+    #[builder(default)]
+    pub meal: Option<Meal<String>>,
 }
 
 impl From<(ItemStack, &Content)> for SavedStack {
     /// Freeze the stack against the registry that issued its ID.
     fn from((stack, content): (ItemStack, &Content)) -> Self {
-        let def = content
-            .items
-            .def(stack.item)
-            .expect("registered runtime item");
+        let code = |item| {
+            let def = content.items.def(item).expect("registered runtime item");
+            def.code.clone()
+        };
         // Keep age with the saved code across registry changes.
         Self::builder()
-            .item(def.code.clone())
+            .item(code(stack.item))
             .count(stack.count)
             .durability(stack.durability)
             .spoil(stack.spoil)
+            .meal(stack.meal.map(|meal| meal.map(|item| Some(code(item)))))
             .build()
     }
 }
@@ -276,6 +326,10 @@ impl From<(ItemStack, &Content)> for SavedStack {
 impl SavedStack {
     /// Discard only the missing item so removed packs cannot invalidate an entire save.
     pub fn resolve(self, content: &Content) -> Option<ItemStack> {
+        if self.count == 0 {
+            tracing::warn!("dropping an empty saved stack of {}", self.item);
+            return None;
+        }
         let Some(item) = content.items.id(&self.item) else {
             tracing::warn!("dropping unknown saved item {}", self.item);
             return None;
@@ -285,6 +339,21 @@ impl SavedStack {
             .items
             .def(item)
             .expect("saved code resolved to a registered item");
+        let meal = self
+            .meal
+            .filter(|_| def.food.is_some_and(|it| it.is_meal()));
+        let meal = meal.map(|meal| {
+            meal.map(|code| {
+                let item = content.items.id(&code);
+                if item.is_none() {
+                    tracing::warn!(
+                        "a saved {} lost its unknown ingredient {code}",
+                        self.item
+                    );
+                }
+                item
+            })
+        });
         Some(
             ItemStack::builder()
                 .item(item)
@@ -294,6 +363,7 @@ impl SavedStack {
                     self.durability.unwrap_or(max).min(max)
                 }))
                 .spoil(def.food.map(|_| self.spoil.unwrap_or_default()))
+                .meal(meal)
                 .build(),
         )
     }
@@ -389,9 +459,13 @@ impl ItemStack {
         items.def(self.item)?.weapon
     }
 
-    /// Only stacks with identical remaining wear can share a slot.
+    /// Only stacks with identical remaining wear can share a slot. Meals also need the
+    /// same ingredients and the same age, so that no fresh one saves an old one.
     pub fn compatible(&self, other: &Self) -> bool {
-        self.item == other.item && self.durability == other.durability
+        self.item == other.item
+            && self.durability == other.durability
+            && self.meal == other.meal
+            && (self.meal.is_none() || self.spoil == other.spoil)
     }
 
     /// Merge up to the limit, returning the amount the caller must remove from the donor.
@@ -454,26 +528,19 @@ impl ItemStack {
 }
 
 impl ItemStack {
-    /// Merge across all destinations before opening any new stacks.
-    fn store(mut self, groups: &mut [&mut [Slot]], content: &Content) -> Slot {
+    /// Merge across all destinations before opening any new stacks. No cell gets more
+    /// than the limit, and with a limit of zero everything comes back.
+    fn store(mut self, groups: &mut [&mut [Slot]], limit: u16) -> Slot {
         if self.count == 0 {
             return None;
         }
-        // Baskets never go into storage, only onto the back.
-        let Some(def) = content
-            .items
-            .def(self.item)
-            .filter(|_| content.carrier(self.item).is_none())
-        else {
-            return Some(self);
-        };
         // Producers initialize food age, so storage only transfers or merges it.
         for empty in [false, true] {
             for slot in groups.iter_mut().flat_map(|group| group.iter_mut()) {
                 if slot.is_none() != empty {
                     continue;
                 }
-                self.count -= self.put(slot, def.max_stack);
+                self.count -= self.put(slot, limit);
                 if self.count == 0 {
                     return None;
                 }
@@ -491,12 +558,11 @@ impl Inventory {
         if content.carrier(stack.item).is_some() {
             return self.wear(stack, content);
         }
-        let mut menu = ContainerMenu {
-            inventory: self,
-            chest: None,
-            content,
-        };
-        stack.store(&mut menu.destinations(Area::CraftOutput), content)
+        let mut menu = ContainerMenu::builder()
+            .inventory(self)
+            .content(content)
+            .build();
+        menu.store(Area::CraftOutput, stack)
     }
 
     /// Tell how many slots the basket on the back adds, if there is one.
@@ -620,6 +686,26 @@ impl Inventory {
     /// Charge a whole rack transfer to one hand using the usual stack split rules.
     pub fn take_held_count(&mut self, slot: HeldSlot, count: u16) -> Slot {
         ItemStack::take(self.held_cell_mut(slot)?, count)
+    }
+
+    /// Turn one item of a hand into another one, and return that if there is no room.
+    ///
+    /// It stays in the hand unless more of the old items are there. An empty hand gets
+    /// nothing, because nothing pays for the new item.
+    pub fn exchange(
+        &mut self,
+        slot: HeldSlot,
+        stack: ItemStack,
+        content: &Content,
+    ) -> Result<Slot, &'static str> {
+        self.take_held(slot).ok_or("nothing in the hand")?;
+        Ok(match self.held_cell_mut(slot) {
+            Some(cell @ None) => {
+                *cell = Some(stack);
+                None
+            },
+            _ => self.insert(stack, content),
+        })
     }
 
     /// Apply wear to the tool that performed the action and remove it when broken.

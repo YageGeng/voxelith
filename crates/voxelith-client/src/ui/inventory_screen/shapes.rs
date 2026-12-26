@@ -169,7 +169,12 @@ mod tests {
         let clay = (
             "base:clay-lump",
             ["选择要捏的形状", "Choose a shape to mold"],
-            &["base:flowerpot-raw", "base:storage-vessel-raw"][..],
+            &[
+                "base:bowl-raw",
+                "base:cooking-pot-raw",
+                "base:flowerpot-raw",
+                "base:storage-vessel-raw",
+            ][..],
         );
         let stone = (
             "base:stone-blank",
@@ -227,8 +232,8 @@ mod tests {
         let mut title = world.query_filtered::<&Text, With<ShapeTitle>>();
         assert_eq!(title.single(world).unwrap().0, "选择要捏的形状");
         let content = &world.resource::<ClientContent>().0;
-        let pieces = ["base:flowerpot-raw", "base:storage-vessel-raw"]
-            .map(|code| content.items.id(code).unwrap());
+        let pieces = ["bowl", "cooking-pot", "flowerpot", "storage-vessel"]
+            .map(|code| content.items.id(&format!("base:{code}-raw")).unwrap());
         assert_eq!(session.shapes(), pieces);
     }
 

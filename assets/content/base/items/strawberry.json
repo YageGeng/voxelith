@@ -11,6 +11,7 @@
   "textures": {"all": "item3d/strawberry"},
   "food": {
     "satiety": 80,
+    "stew": 120,
     "category": "fruit",
     "fresh_hours": 72,
     "rot_hours": 48,

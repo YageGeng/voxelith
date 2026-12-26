@@ -259,6 +259,7 @@ impl Harness {
             blanks: default(),
             signs: default(),
             tended: default(),
+            farms: default(),
         })
     }
 

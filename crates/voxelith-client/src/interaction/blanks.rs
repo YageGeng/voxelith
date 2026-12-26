@@ -520,6 +520,7 @@ mod tests {
                 cells: cells.into(),
                 signs: default(),
                 tended: default(),
+                farms: default(),
                 blanks: [(index, blank)].into_iter().collect(),
             }));
             session.0.update();

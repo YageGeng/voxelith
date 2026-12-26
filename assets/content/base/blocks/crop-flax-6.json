@@ -1,0 +1,15 @@
+{
+  "code": "crop-flax-6",
+  "hardness": 0.0,
+  "drops": [
+    {"item": "flax-fiber", "count": [2, 4], "chance": 1.0},
+    {"item": "flax-seeds", "count": [1, 1], "chance": 1.0},
+    {"item": "flax-seeds", "count": [1, 1], "chance": 0.35}
+  ],
+  "no_item": true,
+  "solid": false,
+  "support": {"below_tag": "farmland"},
+  "light_opacity": 0,
+  "shape": {"plant": [1, 0, 1, 15, 15, 15]},
+  "models": ["crop-flax-6-1", "crop-flax-6-2", "crop-flax-6-3"]
+}

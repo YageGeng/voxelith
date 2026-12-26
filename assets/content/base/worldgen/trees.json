@@ -1,6 +1,6 @@
 {
   "spacing": 8,
-  "ground": ["base:soil-low-grass", "base:soil-medium-grass", "base:soil-high-grass", "base:podzol"],
+  "ground": ["base:soil-poor-grass", "base:soil-low-grass", "base:soil-medium-grass", "base:soil-high-grass", "base:podzol"],
   "species": [
     { "code": "oak", "log": "base:log-oak", "branch": "base:branch-oak", "leaves": "base:leaves-oak", "weight": 1,
       "min_temp": 2, "max_temp": 24, "min_rain": 0.35, "min_forest": 0.15,

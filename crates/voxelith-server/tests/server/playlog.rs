@@ -6,12 +6,13 @@ use std::{
 
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockPos, DamageCause, GameMode, HeldSlot, InventoryAction, SlotRef, Vitals,
+    BlockPos, DamageCause, FireState, GameMode, HeldSlot, InventoryAction,
+    PitTop, Pot, SlotRef, Vitals,
 };
 use voxelith_protocol::{
-    Correction, CraftAction, Hello, Hold, HoldUse, Hurt, InventoryRequest,
-    InventorySnapshot, LocalTransport, MiningTarget, PROTOCOL_VERSION, Pause,
-    Respawn, Stab, Welcome,
+    Correction, CraftAction, Hello, Hold, HoldUse, Hurt, Interact,
+    InventoryRequest, InventorySnapshot, LocalTransport, MiningTarget,
+    PROTOCOL_VERSION, Pause, Respawn, Stab, Welcome,
 };
 use voxelith_server::{
     ChunkMap, DropSpawn, PlayerVitals, ServerConfig, ServerHandle,
@@ -584,6 +585,72 @@ fn late_container_requests_are_noted() {
     let stuck = notes.about("stuck");
     assert_eq!(stuck.len(), 1);
     assert_eq!(stuck[0].0, refused);
+}
+
+/// A click for another slot or another item than the server knows leaves a trace.
+#[test]
+fn stale_clicks_are_noted() {
+    let mut h = Harness::playing(1);
+    let pos = Harness::target(h.spawn);
+    h.stamp(pos, h.id("base:granite"));
+    let clicks = [(1, None), (0, Some(h.item("base:stick")))];
+    let finds = ["base:stick", "base:stone-knife"];
+    for ((slot, expected_item), find) in clicks.into_iter().zip(finds) {
+        h.player(0).inventory.hotbar[0] = None;
+        let slot = HeldSlot::Hotbar(slot);
+        h.send(
+            0,
+            Interact {
+                pos,
+                slot,
+                expected_item,
+            },
+        );
+        h.pump(2);
+        h.skip(310.);
+        h.in_hand(0, find, 1);
+        h.refresh();
+    }
+    let notes = h.notes();
+    let stuck = notes.about("stuck");
+    // Whether the player was idle does not matter here.
+    let details: Vec<_> = stuck
+        .iter()
+        .filter_map(|it| it.0.split_once(", "))
+        .collect();
+    assert_eq!(details.len(), 2);
+    let reasons = [
+        "refused click: the slot is not in the hand any more",
+        "refused click: the hand holds another item than the click names",
+    ];
+    assert_eq!([details[0].1, details[1].1], reasons);
+}
+
+/// The off-hand leaves a pot over the fire, and says so.
+#[test]
+fn the_offhand_takes_no_pot() {
+    let mut h = Harness::playing(1);
+    let pos = BlockPos(Harness::target(h.spawn).0 + IVec3::X * 2);
+    h.stamp(BlockPos(pos.0 - IVec3::Y), h.id("base:planks"));
+    h.stamp(pos, h.id("base:fire-pit"));
+    let top = Some(PitTop::Pot(Pot::WATER));
+    h.set_pit(
+        pos,
+        FireState::Pit {
+            fuel_hours: 1.,
+            top,
+        },
+    );
+    h.interact(0, pos, HeldSlot::Offhand);
+    h.pump(2);
+    assert_eq!(h.layer(pos).fires[&pos.local()].top().copied(), top);
+    h.skip(310.);
+    h.in_hand(0, "base:stick", 1);
+    h.refresh();
+    let notes = h.notes();
+    let refused =
+        "refused fire pit: only the main hand takes things off a fire";
+    assert!(notes.about("stuck")[0].0.ends_with(refused));
 }
 
 /// Creative players leave no notes, and neither does the server for them.

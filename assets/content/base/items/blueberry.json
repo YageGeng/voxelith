@@ -14,6 +14,7 @@
   "textures": {"all": "item3d/blueberry"},
   "food": {
     "satiety": 100,
+    "stew": 150,
     "category": "fruit",
     "fresh_hours": 72,
     "rot_hours": 48,

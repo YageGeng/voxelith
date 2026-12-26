@@ -3,7 +3,7 @@ use std::fs;
 use bevy::math::{DVec3, IVec3, Vec3Swizzles};
 use serde_json::json;
 use voxelith_climate::CalendarConfig;
-use voxelith_core::{BlockId, BlockPos, Chunk, GameMode, LocalIndex};
+use voxelith_core::{BlockId, BlockPos, Chunk, GameMode, LocalIndex, PitTop};
 use voxelith_protocol::{BlockBatch, BlockChanged, ChunkData};
 use voxelith_server::{ChunkMap, WorldRules};
 
@@ -207,7 +207,8 @@ fn mixed_seam_preserves_loaded_pit_and_container() {
     .map(|code| h.id(code));
     let fire = h.raw_pit(3.);
     let FireState::Pit {
-        rack: Some(rack), ..
+        top: Some(PitTop::Rack(rack)),
+        ..
     } = fire
     else {
         unreachable!()

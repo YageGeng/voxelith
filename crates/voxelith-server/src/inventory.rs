@@ -6,7 +6,7 @@ use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockPos, ContainerMenu, Content, Feat, GameMode, HeldSlot, Inventory,
-    InventoryAction, ItemId, ItemStack, WeaponDef, Wear,
+    InventoryAction, ItemId, ItemStack, Pot, WeaponDef, Wear,
 };
 use voxelith_protocol::{
     ChestView, InventoryRequest, InventorySnapshot, PlayerPose,
@@ -145,11 +145,14 @@ impl PlayerInventory {
                     .mode(player.mode)
                     .worn(player.worn.take())
                     .chest(player.chest.and_then(|pos| {
-                        Some(ChestView {
-                            pos,
-                            block: chunks.cell(pos)?.occupant(),
-                            slots: chunks.chest(pos),
-                        })
+                        Some(
+                            ChestView::builder()
+                                .pos(pos)
+                                .block(chunks.cell(pos)?.occupant())
+                                .slots(chunks.chest(pos))
+                                .pot(chunks.pot(pos).map(Pot::open_slots))
+                                .build(),
+                        )
                     }))
                     .build(),
             });
@@ -283,14 +286,18 @@ impl PlayerInventory {
             _ => None,
         };
         let before = self.chest.map(|pos| edits.terrain.chunks.chest(pos));
+        let pot = self
+            .chest
+            .is_some_and(|pos| edits.terrain.chunks.pot(pos).is_some());
         let mut slots = before;
         let tools = self.inventory.craft;
-        let thrown = ContainerMenu {
-            inventory: &mut self.inventory,
-            chest: slots.as_mut().map(|slots| slots.offered(container)),
-            content: edits.content(),
-        }
-        .apply(action, self.mode)?;
+        let thrown = ContainerMenu::builder()
+            .inventory(&mut self.inventory)
+            .chest(slots.as_mut().map(|slots| slots.offered(container)))
+            .pot(pot)
+            .content(edits.content())
+            .build()
+            .apply(action, self.mode)?;
         if action.crafts() {
             for (before, after) in tools.into_iter().zip(self.inventory.craft) {
                 self.note_wear(before, after, edits.content());

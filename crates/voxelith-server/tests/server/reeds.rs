@@ -56,7 +56,7 @@ impl Harness {
 
     /// Read the running clock.
     #[expect(clippy::cast_sign_loss, reason = "the clock starts at zero")]
-    fn hour(&self) -> u32 {
+    pub(super) fn hour(&self) -> u32 {
         let clock = self
             .server
             .world()

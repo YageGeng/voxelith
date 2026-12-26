@@ -30,12 +30,15 @@ fn tools_change_the_soils_they_are_made_for() {
     let turned = local.reordered(&blocks, &items).unwrap();
     for content in [&local, &turned] {
         for (block, tilled, rammed) in [
+            ("soil-poor", Some("poor"), true),
             ("soil-low", Some("low"), true),
             ("soil-medium", Some("medium"), true),
             ("soil-high", Some("high"), true),
+            ("soil-poor-grass", Some("poor"), true),
             ("soil-low-grass", Some("low"), true),
             ("soil-medium-grass", Some("medium"), true),
             ("soil-high-grass", Some("high"), true),
+            ("farmland-poor", None, true),
             ("farmland-low", None, true),
             ("farmland-medium", None, true),
             ("farmland-high", None, true),
@@ -91,8 +94,12 @@ fn nothing_but_ground_cover_loses_its_soil() {
     // Every bush, cutting and flower that lives on soil accepts the farmland as well.
     let farmland = id("farmland-high");
     let soil = id("soil-high");
+    let dead = content.blocks.def(id("crop-dead")).unwrap();
+    let crops = dead.support.clone();
+    assert!(crops.is_some());
     for (plant, def) in content.blocks.iter() {
-        if def.water == WaterUse::Displaces {
+        // Crops are the only ones that insist on the hoe.
+        if def.water == WaterUse::Displaces && def.support != crops {
             let on = |ground: BlockId| {
                 content.blocks.is_attached(plant, ground.into(), None)
             };

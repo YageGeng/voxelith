@@ -1,0 +1,13 @@
+{
+  "code": "first-field",
+  "order": 25,
+  "icon": "carrot",
+  "about": [
+    "stone-hoe", "carrot-seeds", "grain-seeds", "flax-seeds", "cooking-pot", "bowl"
+  ],
+  "goals": [
+    {"code": "sow", "feat": "sow"},
+    {"code": "harvest", "feat": "harvest"},
+    {"code": "meal", "feat": "meal"}
+  ]
+}

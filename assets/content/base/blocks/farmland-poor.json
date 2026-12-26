@@ -1,0 +1,15 @@
+{
+  "code": "farmland-poor",
+  "tags": ["soil", "farmland", "creative"],
+  "hardness": 1.0,
+  "tool": "shovel",
+  "tier": 0,
+  "drops": [],
+  "solid": true,
+  "craft": {"fertility": "poor", "worked": {"hammer": "rammed-earth"}},
+  "textures": {
+    "up": "block/farmland_poor",
+    "down": "block/soil_poor",
+    "sides": "block/soil_poor"
+  }
+}

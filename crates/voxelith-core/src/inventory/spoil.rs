@@ -2,7 +2,7 @@
 use std::ops::Range;
 
 use super::ItemStack;
-use crate::{Content, FoodDef};
+use crate::{Content, FoodDef, Nourishment};
 
 impl FoodDef {
     // Each knot pairs a temperature in Celsius with its aging multiplier.
@@ -50,6 +50,28 @@ impl FoodDef {
         1. - elapsed / (self.rot_hours * 60.)
     }
 
+    /// Start as far into the fresh time or into the decay as another food already is.
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "validated durations and elapsed minutes are nonnegative"
+    )]
+    pub(crate) fn as_stale_as(&self, other: &Self, spoil_minutes: u32) -> u32 {
+        let mut left = f64::from(spoil_minutes);
+        let mut spoil = 0.;
+        for (from, to) in [
+            (other.fresh_hours, self.fresh_hours),
+            (other.rot_hours, self.rot_hours),
+        ] {
+            let [from, to] = [from, to].map(|hours| f64::from(hours) * 60.);
+            if from > 0. {
+                spoil += (left / from).min(1.) * to;
+            }
+            left = (left - from).max(0.);
+        }
+        // Rounding down keeps food of the last minute from arriving as rot.
+        spoil as u32
+    }
+
     /// Measure time to conversion in minutes before rounding to display hours.
     pub fn remaining_hours(&self, spoil_minutes: u32) -> f32 {
         let total = (self.fresh_hours + self.rot_hours) * 60.;
@@ -63,6 +85,33 @@ impl FoodDef {
 }
 
 impl ItemStack {
+    /// Work out what one piece gives at its age, or nothing if nobody can eat it.
+    pub fn nourishment(&self, content: &Content) -> Option<Nourishment> {
+        let food = content.items.def(self.item)?.edible()?;
+        let freshness = food.freshness(self.spoil.unwrap_or_default());
+        let mut satiety = [0.; 5];
+        let mut add = |category, amount: f32| {
+            *satiety
+                .get_mut(category as usize)
+                .expect("one level per group") += amount * freshness;
+        };
+        if let Some(category) = food.category {
+            add(category, food.satiety);
+        }
+        for item in self.meal.iter().flat_map(|meal| meal.0).flatten() {
+            // A changed pack can take the use for a pot away.
+            if let Some(food) = content.items.def(item)?.food
+                && let Some((category, stew)) = food.category.zip(food.stew)
+            {
+                add(category, stew);
+            }
+        }
+        Some(Nourishment {
+            satiety,
+            meal: food.is_meal(),
+        })
+    }
+
     /// Add temperature-adjusted minutes and replace expired food without changing the count.
     ///
     /// Returns false for anything that no longer changes.

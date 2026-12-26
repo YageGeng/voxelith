@@ -460,6 +460,7 @@ mod tests {
                 cells: cells.into(),
                 blanks: default(),
                 tended: default(),
+                farms: default(),
                 signs: signs.map(|(at, text)| (at, Self::text(text))).into(),
             }));
             street
@@ -655,6 +656,7 @@ mod tests {
             cells: ChunkStorage::Uniform(BlockId::AIR).into(),
             blanks: default(),
             tended: default(),
+            farms: default(),
             signs: default(),
         }));
         street.put(Street::ROW[5], "granite");
@@ -750,6 +752,7 @@ mod tests {
             cells: cells.into(),
             blanks: default(),
             tended: default(),
+            farms: default(),
             signs,
         }));
         let world = street.0.0.world();

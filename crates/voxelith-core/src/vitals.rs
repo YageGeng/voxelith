@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
-use crate::GameMode;
+use crate::{FoodCategory, GameMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DamageCause {
@@ -31,6 +31,9 @@ pub struct VitalsInput {
     /// Nobody starves in bed, although the meter goes on falling.
     #[builder(default)]
     pub asleep: bool,
+    /// The game time that passes in this tick, which nothing but the food goes by.
+    #[builder(default)]
+    pub hours: f64,
     /// Monotonic time in seconds at the end of this tick.
     pub now: f64,
 }
@@ -57,6 +60,51 @@ impl Depletion {
     }
 }
 
+/// What one piece of food gives, in satiety by the groups of [`FoodCategory`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Nourishment {
+    pub satiety: [f32; 5],
+    /// A meal fills the player for a while.
+    pub meal: bool,
+}
+
+impl Nourishment {
+    /// Tell how much a group rises when all of it fits into the stomach.
+    pub fn gain(&self, category: FoodCategory) -> f64 {
+        let satiety = self.satiety.get(category as usize);
+        f64::from(*satiety.expect("one level per group"))
+            * Nutrition::PER_SATIETY
+    }
+
+    /// Add up the satiety of all groups.
+    pub fn total(&self) -> f32 {
+        self.satiety.iter().sum()
+    }
+}
+
+/// How well a player has eaten lately, from 0 to 100 in each group of [`FoodCategory`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Nutrition(pub [f64; 5]);
+
+impl Nutrition {
+    pub const MAX: f64 = 100.;
+    /// From here on a group makes the player healthier.
+    pub const GOAL: f64 = 80.;
+    pub const PER_SATIETY: f64 = 0.4;
+    pub const LOST_PER_DAY: f64 = 5.;
+
+    /// Read one group.
+    pub fn get(&self, category: FoodCategory) -> f64 {
+        let level = self.0.get(category as usize);
+        *level.expect("one level per group")
+    }
+
+    /// Drop the fractions, which no player sees.
+    pub fn floor(self) -> Self {
+        Self(self.0.map(f64::floor))
+    }
+}
+
 #[derive(
     Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TypedBuilder,
 )]
@@ -66,6 +114,11 @@ pub struct Vitals {
     pub air: f32,
     #[builder(default)]
     pub dead: Option<DamageCause>,
+    #[builder(default)]
+    pub nutrition: Nutrition,
+    /// The hours for which the last meal still keeps the player full.
+    #[builder(default)]
+    pub sated_hours: f64,
     // Save and replicate only the visible meters and lethal cause.
     #[serde(skip)]
     #[builder(default, setter(skip))]
@@ -80,7 +133,15 @@ pub struct Vitals {
 }
 
 impl Vitals {
-    pub const MAX_HEALTH: f32 = 15.;
+    /// The health of a player who eats too little of everything.
+    pub const BASE_HEALTH: f32 = 15.;
+    /// What every well-fed group adds to it.
+    pub const NUTRITION_HEALTH: f32 = 2.5;
+    /// The health of a player who has plenty of everything.
+    pub const MOST_HEALTH: f32 = Self::BASE_HEALTH
+        + Self::NUTRITION_HEALTH * FoodCategory::ALL.len() as f32;
+    /// How long a meal keeps satiety and nutrition where they are.
+    pub const SATED_HOURS: f64 = 0.5;
     pub const MAX_SATIETY: f32 = 1500.;
     pub const MAX_AIR: f32 = 20.;
 
@@ -103,17 +164,28 @@ impl Vitals {
     /// Start a new player with all meters full.
     pub fn fresh() -> Self {
         Self::builder()
-            .health(Self::MAX_HEALTH)
+            .health(Self::BASE_HEALTH)
             .satiety(Self::MAX_SATIETY)
             .air(Self::MAX_AIR)
             .build()
     }
 
-    /// Reset death, cooldowns and hazard timers, starting with half satiety.
-    pub fn respawned() -> Self {
-        let mut player = Self::fresh();
-        player.satiety = Self::MAX_SATIETY / 2.;
-        player
+    /// Reset death, cooldowns and hazard timers, starting with half satiety. Only the
+    /// nutrition stays, and with it the limit of the health.
+    pub fn respawned(self) -> Self {
+        Self {
+            health: self.max_health(),
+            satiety: Self::MAX_SATIETY / 2.,
+            nutrition: self.nutrition,
+            ..Self::fresh()
+        }
+    }
+
+    /// Work out how much health this player can have.
+    pub fn max_health(&self) -> f32 {
+        let groups = self.nutrition.0.iter();
+        let fed = groups.filter(|&&level| level >= Nutrition::GOAL).count();
+        Self::BASE_HEALTH + Self::NUTRITION_HEALTH * fed as f32
     }
 
     /// Advance online survival and return one cause for every successful hit.
@@ -123,12 +195,27 @@ impl Vitals {
             return hits;
         }
 
+        // After a meal nothing goes down for a while, not even for healing.
+        let sated = self.sated_hours.min(input.hours);
+        let hungry = if input.hours > 0. {
+            1. - sated / input.hours
+        } else {
+            f64::from(u8::from(self.sated_hours <= 0.))
+        };
+        self.sated_hours -= sated;
+        let lost = Nutrition::LOST_PER_DAY / 24. * input.hours * hungry;
+        for level in &mut self.nutrition.0 {
+            *level = (*level - lost).max(0.);
+        }
+        let max_health = self.max_health();
+        self.health = self.health.min(max_health);
+
         // Charge only restored health, in addition to ordinary online drain.
         let heal = if self.satiety >= Self::REGEN_MIN_SATIETY
-            && self.health < Self::MAX_HEALTH
+            && self.health < max_health
         {
             (Self::REGEN_PER_SECOND * input.dt)
-                .min(Self::MAX_HEALTH - self.health)
+                .min(max_health - self.health)
                 .min(self.satiety / Self::SATIETY_PER_HEALTH)
         } else {
             0.
@@ -143,8 +230,8 @@ impl Vitals {
         self.hunger.drain(
             &mut self.satiety,
             rate,
-            dt,
-            f64::from(heal) * f64::from(Self::SATIETY_PER_HEALTH),
+            dt * hungry,
+            f64::from(heal) * f64::from(Self::SATIETY_PER_HEALTH) * hungry,
         );
         if input.asleep {
             self.hunger.elapsed = 0.;
@@ -214,11 +301,24 @@ impl Vitals {
             && (mode == GameMode::Creative || self.satiety < Self::MAX_SATIETY)
     }
 
-    /// Apply the freshness-adjusted food value and interrupt starvation.
-    pub fn eat(&mut self, satiety: f32) {
-        if self.dead.is_none() && satiety > 0. {
-            self.satiety = (self.satiety + satiety).min(Self::MAX_SATIETY);
-            self.hunger = Depletion::default();
+    /// Take in a piece of food and interrupt starvation.
+    ///
+    /// Only the satiety that still fits nourishes the player.
+    pub fn eat(&mut self, food: &Nourishment) {
+        let total = food.total();
+        if self.dead.is_some() || total <= 0. {
+            return;
+        }
+        let gained = total.min(Self::MAX_SATIETY - self.satiety).max(0.);
+        let share = f64::from(gained / total) * Nutrition::PER_SATIETY;
+        for (level, satiety) in self.nutrition.0.iter_mut().zip(food.satiety) {
+            let next = *level + f64::from(satiety) * share;
+            *level = next.min(Nutrition::MAX);
+        }
+        self.satiety = (self.satiety + total).min(Self::MAX_SATIETY);
+        self.hunger = Depletion::default();
+        if food.meal {
+            self.sated_hours = Self::SATED_HOURS;
         }
     }
 }
@@ -259,12 +359,13 @@ mod tests {
     /// Creative mode bypasses fullness, but death prevents eating in either mode.
     #[test]
     fn eating_requires_life_and_room_in_survival() {
-        for (mut vitals, survival) in
-            [(Vitals::fresh(), false), (Vitals::respawned(), true)]
-        {
+        for (mut vitals, survival) in [
+            (Vitals::fresh(), false),
+            (Vitals::fresh().respawned(), true),
+        ] {
             assert_eq!(vitals.can_eat(GameMode::Survival), survival);
             assert!(vitals.can_eat(GameMode::Creative));
-            vitals.damage(Vitals::MAX_HEALTH, DamageCause::Fall, 0.);
+            vitals.damage(Vitals::BASE_HEALTH, DamageCause::Fall, 0.);
             assert!(!vitals.can_eat(GameMode::Survival));
             assert!(!vitals.can_eat(GameMode::Creative));
         }

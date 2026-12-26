@@ -1,5 +1,8 @@
 //! Keep fire timers in chunks and index only resident fires for simulation.
-use bevy::{platform::collections::HashMap, prelude::*};
+use bevy::{
+    platform::collections::{HashMap, HashSet},
+    prelude::*,
+};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
     BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, ContentError, Feat,
@@ -8,8 +11,8 @@ use voxelith_core::{
 use voxelith_protocol::FirePit;
 
 use crate::{
-    ChunkMap, ColumnLoader, Edits, WorldClock, environment::Environment,
-    terrain::TerrainWriter, world::Registry,
+    ChunkMap, ColumnLoader, Edits, PlayerInventory, WorldClock,
+    environment::Environment, terrain::TerrainWriter,
 };
 
 /// Carry the rounding remainder per active cell so a 48-hour torch lasts its full duration.
@@ -90,6 +93,7 @@ impl Fires {
         mut environment: ResMut<'_, Environment>,
         clock: Res<'_, WorldClock>,
         fixed: Res<'_, Time<Fixed>>,
+        mut players: Query<'_, '_, &mut PlayerInventory>,
     ) {
         if clock.paused() {
             return;
@@ -97,6 +101,7 @@ impl Fires {
         let hours = fixed.delta_secs_f64()
             * clock.calendar().game_hours_per_real_second();
         let mut swaps = Vec::new();
+        let mut cooked = HashSet::new();
         let blocks = terrain.fires.blocks;
         for (&pos, error) in &mut terrain.fires.active {
             let chunk = terrain
@@ -111,6 +116,10 @@ impl Fires {
             let due = hours + *error;
             let events = fire.burn(due as f32, &terrain.registry.0);
             *error = due - f64::from(before - fire.hours_left());
+            if events.cooked && fire.pot().is_some() {
+                tracing::debug!("the meal at {pos:?} is ready");
+                cooked.insert(pos);
+            }
             if events.went_out {
                 let out = blocks
                     .burnt_down(chunk.cell(index), &terrain.registry.0.blocks)
@@ -118,8 +127,16 @@ impl Fires {
                 tracing::debug!("the fire at {pos:?} burnt down to {out:?}");
                 swaps.push((pos, out));
             } else if events.cooked {
-                // Only the rack changed. Publication sees it without restarting terrain jobs.
+                // Only the food changed. Publication sees it without restarting terrain jobs.
                 chunk.dirty = true;
+            }
+        }
+        // The slots of a finished pot are gone from the screens of everybody.
+        if !cooked.is_empty() {
+            for mut player in &mut players {
+                if player.chest.is_some_and(|pos| cooked.contains(&pos)) {
+                    player.queue_snapshot();
+                }
             }
         }
         terrain.apply_transitions(swaps, &mut environment);
@@ -157,15 +174,14 @@ impl Fires {
         terrain.apply_transitions(swaps, &mut environment);
     }
 
-    /// Update replicas only when a visible rounded value or the rack stack changes.
+    /// Update replicas only when a visible rounded value or the food changes.
     #[expect(
         clippy::cast_sign_loss,
-        reason = "validated timers and cooking progress are nonnegative"
+        reason = "validated timers are nonnegative"
     )]
     pub(crate) fn publish(
         fires: Res<'_, Self>,
         chunks: Res<'_, ChunkMap>,
-        registry: Res<'_, Registry>,
         mut replicas: Query<'_, '_, &mut FirePit>,
         mut commands: Commands<'_, '_>,
     ) {
@@ -173,30 +189,11 @@ impl Fires {
             let Some(fire) = chunks.fire(pos) else {
                 continue;
             };
-            let rack = match fire {
-                FireState::Pit { rack, .. } => *rack,
-                FireState::Torch { .. } | FireState::Kiln { .. } => None,
-            };
             let pit = FirePit {
                 pos,
                 // Any positive remainder is enough to start a new ignition.
                 fuel_minutes: (fire.hours_left() * 60.).ceil() as u16,
-                rack: rack.map(|rack| {
-                    // Completed products report 100% even though the next batch starts at zero.
-                    let progress = if registry
-                        .0
-                        .items
-                        .def(rack.stack.item)
-                        .is_some_and(|item| item.cooks_into.is_some())
-                    {
-                        (rack.cooked_hours / FireState::COOK_HOURS * 100.)
-                            .round()
-                            .min(100.) as u8
-                    } else {
-                        100
-                    };
-                    (rack.stack, progress)
-                }),
+                top: fire.top().map(|top| top.rounded()),
             };
             if let Ok(mut replica) = replicas.get_mut(entity) {
                 replica.set_if_neq(pit);
@@ -278,7 +275,7 @@ impl TerrainWriter<'_, '_> {
 mod tests {
     use super::*;
     use std::path::Path;
-    use voxelith_core::{BlockRegistry, LocalIndex, Rack};
+    use voxelith_core::{BlockRegistry, LocalIndex, PitTop, Rack};
 
     /// Relighting and extinguishing keep the same rack and fuel.
     #[test]
@@ -292,7 +289,7 @@ mod tests {
         blocks.replace(&mut chunk, index, blocks.pit);
         let batch = FireState::Pit {
             fuel_hours: 2.,
-            rack: Some(Rack {
+            top: Some(PitTop::Rack(Rack {
                 stack: ItemStack::fresh(
                     content.items.id("base:bolete").unwrap(),
                     2,
@@ -300,11 +297,11 @@ mod tests {
                 )
                 .unwrap(),
                 cooked_hours: 0.125,
-            }),
+            })),
         };
         chunk.fires.insert(index, batch);
         for block in [blocks.lit, blocks.pit] {
-            assert_eq!(blocks.replace(&mut chunk, index, block), None);
+            assert!(blocks.replace(&mut chunk, index, block).is_empty());
             assert_eq!(chunk.fires[&index], batch);
         }
     }

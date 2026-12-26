@@ -153,6 +153,8 @@ impl PlayerVitals {
             (&PlayerPose, &PlayerInventory, &mut Self, &Sleep),
         >,
     ) {
+        let hours = time.delta_secs_f64()
+            * clock.calendar().game_hours_per_real_second();
         for mut session in &mut sessions {
             // Six walking samples cover 100 ms even if delivered in a single 50 ms tick.
             let sprinting = session.horizontal_motion.take().is_some_and(
@@ -181,6 +183,7 @@ impl PlayerVitals {
                         .sprinting(sprinting)
                         .eye_underwater(underwater)
                         .asleep(sleep.0.is_some())
+                        .hours(hours)
                         .build(),
                 );
                 state.pending_hits.extend(hits);
@@ -286,7 +289,7 @@ impl PlayerVitals {
             pose.position = beds
                 .place(request.client_id, &mut bed)
                 .unwrap_or_else(|| save.spawn());
-            *state = Vitals::respawned().into();
+            *state = state.vitals.respawned().into();
             tracing::info!(
                 "player {} respawned at {:?}",
                 session.player,

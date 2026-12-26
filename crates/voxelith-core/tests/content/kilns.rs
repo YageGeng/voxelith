@@ -478,18 +478,24 @@ fn shipped_kiln_is_complete() {
             Some((raw, blocks.def(raw.craft.as_ref()?.fires_into?)?))
         })
         .collect();
-    assert_eq!(fired.len(), 2);
+    assert_eq!(fired.len(), 4);
     for (raw, fired) in fired {
-        assert_eq!(raw.code, format!("{}-raw", fired.code));
         // Fire changes the material and leaves the shape alone.
         assert_eq!(raw.shape.faces(), fired.shape.faces());
-        let item = items.id(&fired.code).expect("fired pottery is an item");
-        assert_eq!(
-            fired.mining.drops,
-            [DropEntry::one(item)],
-            "{}",
-            fired.code
-        );
+        let drops = if fired.code == "base:bowls" {
+            assert_eq!(raw.shape.boxes(), fired.shape.boxes());
+            // Four bowls stand in each other, and only single ones are items.
+            assert_eq!(items.id(&fired.code), None);
+            DropEntry {
+                count: 4..=4,
+                ..DropEntry::one(items.id("base:bowl").unwrap())
+            }
+        } else {
+            assert_eq!(raw.code, format!("{}-raw", fired.code));
+            let item = items.id(&fired.code);
+            DropEntry::one(item.expect("fired pottery is an item"))
+        };
+        assert_eq!(fired.mining.drops, [drops], "{}", fired.code);
         assert_eq!(fired.support, Some(BlockSupport::Below));
         assert!(
             fired.solid
@@ -573,7 +579,7 @@ fn kiln_timers_are_checked() {
     for (number, fire) in [
         FireState::<ItemStack>::Pit {
             fuel_hours: 1.,
-            rack: None,
+            top: None,
         },
         FireState::Torch { hours_left: 1. },
         FireState::Kiln {

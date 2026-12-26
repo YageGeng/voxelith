@@ -583,7 +583,7 @@ mod tests {
                 world.spawn(FirePit {
                     pos: Self::PIT,
                     fuel_minutes: 60,
-                    rack: None,
+                    top: None,
                 });
             }
         }

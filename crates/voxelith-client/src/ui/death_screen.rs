@@ -232,7 +232,7 @@ mod tests {
         world.resource_mut::<ButtonInput<MouseButton>>().clear();
         world
             .entity_mut(owner)
-            .insert(ReplicatedVitals(Vitals::respawned()));
+            .insert(ReplicatedVitals(Vitals::fresh().respawned()));
         session.0.update();
         let world = session.0.world();
         assert!(screen.iter(world).next().is_none());

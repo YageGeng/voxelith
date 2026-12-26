@@ -73,7 +73,9 @@ fn streams_generated_terrain() {
         ChunkPos::column_layers(column).zip(generator.generate_column(column))
     {
         let chunk = data.iter().find(|c| c.pos == pos).expect("spawn layer");
-        assert_eq!(chunk.cells, expected);
+        // The first look at a wild crop can find it young, while a new world has ripe ones.
+        assert_eq!(h.as_generated(&chunk.cells), expected.storage.to_cells());
+        assert_eq!(chunk.cells.inner, expected.inner);
     }
 }
 

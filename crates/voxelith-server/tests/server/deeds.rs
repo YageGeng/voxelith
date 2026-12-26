@@ -13,7 +13,7 @@ use super::harness::{Harness, TestWorld};
 
 impl Harness {
     /// Read the last news about the deeds of the first player.
-    fn deeds(&self) -> Deeds {
+    pub(super) fn deeds(&self) -> Deeds {
         let news = self.received::<Progress>(0);
         news.last().expect("news on arrival").0.clone()
     }

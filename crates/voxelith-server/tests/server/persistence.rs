@@ -277,7 +277,7 @@ fn new_world_metadata_records_current_format() {
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 19,
+            "format_version": 20,
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "total_hours": 1518.0,
             "rules": {
@@ -325,7 +325,7 @@ fn incompatible_world_files_remain_untouched() {
     save.wait_for_writer();
     // A complete header alone cannot guarantee that all chunk tables are present.
     fs::write(save.chunk_path(ChunkPos(IVec3::ZERO)), b"old chunk").unwrap();
-    assert_eq!(Chunk::SAVE_FORMAT, 19);
+    assert_eq!(Chunk::SAVE_FORMAT, 20);
     let dir = &save.0.world_dir;
     let files = || -> BTreeMap<_, _> {
         let dirs = [dir.clone(), dir.join("chunks"), dir.join("players")];
@@ -337,7 +337,7 @@ fn incompatible_world_files_remain_untouched() {
             .collect()
     };
     let mut meta = save.metadata();
-    for version in [18, 20] {
+    for version in [19, 21] {
         meta["format_version"] = version.into();
         save.write_metadata(&meta);
         for crashed in [false, true] {
@@ -1021,12 +1021,13 @@ fn edits_survive_regeneration() {
             let mut expected = generated;
             expected.set(target.local(), h.id("base:andesite").into());
             assert_eq!(
-                chunk.cells.storage.to_cells(),
+                h.as_generated(&chunk.cells),
                 expected.storage.to_cells()
             );
         } else {
-            // Compare the shared server snapshot with the generated palette.
-            assert_eq!(chunk.cells, generated);
+            let cells = h.as_generated(&chunk.cells);
+            assert_eq!(cells, generated.storage.to_cells());
+            assert_eq!(chunk.cells.inner, generated.inner);
             assert!(!chunk.dirty);
         }
     }

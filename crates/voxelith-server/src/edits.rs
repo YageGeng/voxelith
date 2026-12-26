@@ -132,18 +132,46 @@ impl Edits<'_, '_> {
             .is_ok_and(|(_, state)| state.vitals.dead.is_some())
     }
 
-    /// Require a reachable container, both to open it and to keep it open.
+    /// Require a reachable container or pot, both to open it and to keep it open.
     pub(crate) fn container(
         &self,
         player: Entity,
         pos: BlockPos,
     ) -> Result<Container, &'static str> {
         let block = self.target(player, pos)?;
+        if let Some(pot) = self.terrain.chunks.pot(pos) {
+            return Ok(Container::pot(pot.open_slots()));
+        }
         self.content()
             .blocks
             .def(block)
             .and_then(|def| def.container)
             .ok_or("not a container")
+    }
+
+    /// Bring the crop in a cell or on top of it up to this hour, before an edit depends on
+    /// it. The hourly job can be late for both kinds.
+    pub(crate) fn catch_up(&mut self, pos: BlockPos) {
+        let column = pos.chunk().0.xz();
+        self.environment.catch_up(column, &mut self.terrain);
+        for pos in [pos, BlockPos(pos.0 + IVec3::Y)] {
+            let chunk = self.terrain.chunks.0.get(&pos.chunk());
+            let Some((cell, picked)) = chunk.map(|chunk| {
+                let picked = chunk.tended.get(&pos.local()).copied();
+                (chunk.cell(pos.local()), picked)
+            }) else {
+                continue;
+            };
+            let plant = cell.occupant();
+            let crop = self.content().blocks.crop(plant);
+            let Some(wild) = crop.and_then(|crop| crop.wild) else {
+                continue;
+            };
+            let form = wild.form(pos, self.clock.time().total_hours, picked);
+            if [wild.ripe, wild.young].contains(&plant) && form != plant {
+                self.apply(pos, cell.with_occupant(form));
+            }
+        }
     }
 
     /// Publish a validated edit.
@@ -426,11 +454,18 @@ impl Edits<'_, '_> {
             .landing(block, pos, |at| self.terrain.cell(at))
             .ok_or("no room on top of the column")?;
         self.target(player, pos)?;
-        // Verify every cell and its required neighbor before charging the slot.
-        let mut cells = vec![(pos, self.fitted(pos, block)?)];
+        let mut parts = vec![(pos, block)];
         if let Some(half) = blocks.def(block).and_then(|def| def.partner()) {
-            let other = BlockPos(pos.0 + half.side.normal());
-            cells.push((other, self.fitted(other, half.block)?));
+            parts.push((BlockPos(pos.0 + half.side.normal()), half.block));
+        }
+        // The crops that this may replace drop what they are by now.
+        for &(at, _) in &parts {
+            self.catch_up(at);
+        }
+        // Verify every cell and its required neighbor before charging the slot.
+        let mut cells = Vec::with_capacity(parts.len());
+        for (at, part) in parts {
+            cells.push((at, self.fitted(at, part)?));
         }
         // An upper half stands on the lower one, which comes with it.
         if cells.iter().any(|&(at, cell)| {
@@ -476,6 +511,7 @@ impl Edits<'_, '_> {
         if def.is_some_and(|def| def.regrows().is_some()) {
             self.tend(pos);
         }
+        self.sow(player, pos, block);
         if let Some(contents) = contents {
             self.terrain.chunks.set_chest(pos, contents);
         }

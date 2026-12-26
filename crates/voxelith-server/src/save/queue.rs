@@ -686,7 +686,7 @@ mod tests {
             index,
             voxelith_core::FireState::Pit {
                 fuel_hours: 1.5,
-                rack: None,
+                top: None,
             },
         );
         world.resource_mut::<ChunkMap>().0.insert(pos, chunk);

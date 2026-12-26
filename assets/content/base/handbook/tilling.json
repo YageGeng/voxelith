@@ -3,6 +3,7 @@
   "order": 35,
   "icon": "stone-hoe",
   "about": [
-    "stone-hoe", "stone-hammer", "stone-spear", "farmland-low", "farmland-medium", "farmland-high"
+    "stone-hoe", "stone-hammer", "stone-spear", "farmland-poor", "farmland-low",
+    "farmland-medium", "farmland-high"
   ]
 }

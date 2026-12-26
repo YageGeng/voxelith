@@ -9,8 +9,8 @@ use std::{collections::BTreeMap, sync::Arc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Blank, BlockId, BlockPos, CELL_COUNT, ChestSlots, FireState, ItemStack,
-    LocalIndex, SignText, WORLD_HEIGHT,
+    Blank, BlockId, BlockPos, CELL_COUNT, ChestSlots, Farm, FireState,
+    ItemStack, LocalIndex, SignText, WORLD_HEIGHT,
 };
 use glam::{DVec3, IVec3, Vec3};
 use typed_builder::TypedBuilder;
@@ -381,6 +381,9 @@ pub struct Chunk {
     /// Signs with something on them only. A sign without an entry is empty.
     #[builder(default)]
     pub signs: BTreeMap<LocalIndex, SignText>,
+    /// The water and the growth of all farmland.
+    #[builder(default)]
+    pub farms: BTreeMap<LocalIndex, Farm>,
     /// Fractional hours matter for fire catch-up even between spoilage ticks.
     #[builder(default)]
     pub saved_time: f64,
@@ -429,6 +432,7 @@ impl Chunk {
             self.chests.remove(&index);
             self.blanks.remove(&index);
             self.signs.remove(&index);
+            self.farms.remove(&index);
         }
     }
 

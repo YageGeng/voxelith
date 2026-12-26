@@ -8,10 +8,10 @@ use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
 use super::{
-    Berry, BlockModel, BlockRegistry, BlockTint, Climate, ColormapId,
+    Berry, BlockModel, BlockRegistry, BlockTint, Climate, ColormapId, Crop,
     DropEntry, ItemGrip, ItemId, Particles, TextureRef, ToolKind,
 };
-use crate::{BlockId, BlockPos, BlockShape, Face, Facing, SplitMix64, Work};
+use crate::{BlockId, BlockPos, BlockShape, Face, Facing, Fertility, Work};
 
 /// Separate face visibility from collision and fluid behavior.
 #[derive(Deserialize, Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -141,17 +141,9 @@ impl Regrowth {
     /// hours.
     ///
     /// Neighbours of the same hour therefore grow one after another.
-    #[expect(
-        clippy::cast_sign_loss,
-        reason = "only the bits of a position enter its hash"
-    )]
     pub fn due(&self, pos: BlockPos, cut: u32) -> f64 {
-        let [x, y, z] = pos.0.to_array().map(|axis| u64::from(axis as u32));
-        let place = SplitMix64(x | z << 32).draw();
-        let draw = SplitMix64(place ^ (y | u64::from(cut) << 32)).draw();
-        let fraction = f64::from((draw >> 32) as u32) / f64::from(u32::MAX);
         let [min, max] = self.days.map(f64::from);
-        f64::from(cut) + (min + (max - min) * fraction) * 24.
+        f64::from(cut) + (min + (max - min) * pos.fraction(cut)) * 24.
     }
 
     /// Judge a place by its annual means, which alone decide what becomes of a cutting.
@@ -290,6 +282,9 @@ pub struct BlockPlant {
     /// The fruit of this bush, whether it is ripe or not.
     #[builder(default)]
     pub(crate) berry: Option<Berry>,
+    /// What grows here, if this is a living crop on farmland or in the wild.
+    #[builder(default)]
+    pub(crate) crop: Option<Arc<Crop>>,
     /// The satiety of everything raw that this plant yields on average, with its fruit
     /// in season and the root under its stub.
     #[builder(default)]
@@ -361,6 +356,9 @@ pub struct BlockCraft {
     /// The height in pixels of the soil in which a plant may stand.
     #[builder(default)]
     pub(crate) soil: Option<u8>,
+    /// How well crops grow on this farmland.
+    #[builder(default)]
+    pub(crate) fertility: Option<Fertility>,
 }
 
 /// One kind of block. Only the loader builds them, and a registry only lends them.
@@ -529,6 +527,7 @@ impl BlockPlant {
             cut_into,
             regrows,
             berry,
+            crop,
             food: _,
             potted: _,
             sways: _,
@@ -537,6 +536,10 @@ impl BlockPlant {
         *cut_into = cut_into.and_then(ids.block);
         *regrows = regrows.and_then(|growth| growth.remapped(ids));
         *berry = berry.take().and_then(|berry| berry.remapped(ids));
+        *crop = crop
+            .take()
+            .and_then(|crop| crop.remapped(ids))
+            .map(Arc::new);
     }
 }
 
@@ -572,6 +575,7 @@ impl BlockCraft {
             work: _,
             kiln: _,
             soil: _,
+            fertility: _,
         } = self;
         *fires_into = fires_into.and_then(ids.block);
         let known = worked
@@ -652,6 +656,11 @@ impl BlockDef {
         self.craft.as_ref()?.soil
     }
 
+    /// Tell how well crops grow on this block, which only farmland can answer.
+    pub fn fertility(&self) -> Option<Fertility> {
+        self.craft.as_ref()?.fertility
+    }
+
     /// Tell how a player works on a blank.
     pub fn work(&self) -> Option<Work> {
         self.craft.as_ref()?.work
@@ -712,7 +721,7 @@ impl BlockDef {
         self.light_opacity == 0 && self.dark_faces() & (1 << face as u8) == 0
     }
 
-    /// Snow can bury ground-attached ground cover and lower halves.
+    /// Snow can bury ground-attached ground cover, crops and lower halves.
     pub fn buriable(&self) -> bool {
         // Bushes, mushrooms, lily pads and hanging plants stay exposed. Only an
         // upper half has no models, even if negotiation omits its lower half.
@@ -722,7 +731,7 @@ impl BlockDef {
                 floating: false,
                 ..
             }
-        ) && self.replaceable
+        ) && (self.replaceable || self.crop().is_some())
             && matches!(
                 self.support,
                 Some(BlockSupport::Below | BlockSupport::BelowAny(_))

@@ -27,7 +27,26 @@ impl Tooltip {
         ItemNames { content, locale }: &ItemNames<'_>,
     ) -> Option<String> {
         let def = content.0.items.def(stack.item)?;
-        let mut label = locale.item(def).to_owned();
+        let mut label = locale.stack(stack, &content.0)?;
+        if let Some(food) = stack.nourishment(&content.0) {
+            label.push('\n');
+            label.push_str(&locale.nourishment(&food));
+        }
+        if let Some(food) = def.food
+            && let Some((group, stew)) = food.category.zip(food.stew)
+        {
+            let args = [
+                ("group", locale.text(group.key()).to_owned()),
+                ("satiety", format!("{stew:.0}")),
+            ];
+            let key = if food.cook_only {
+                "food.cook_only"
+            } else {
+                "food.stew"
+            };
+            label.push('\n');
+            label.push_str(&locale.format(key, &args));
+        }
         // Estimate game hours at the current temperature, without forecasting weather.
         let rate = spoilage
             * weather
@@ -171,9 +190,9 @@ mod tests {
             .1
             .cursor_over = true;
         let mut tooltip = world.query_filtered::<&Text, With<Tooltip>>();
-        for (age, line) in [
-            (0, "新鲜  剩余 120.0 游戏小时"),
-            (96, "变质  剩余 24.0 游戏小时"),
+        for (age, gain, line) in [
+            (0, "饱食 +100 · 水果 +40", "新鲜  剩余 120.0 游戏小时"),
+            (96, "饱食 +50 · 水果 +20", "变质  剩余 24.0 游戏小时"),
         ] {
             session
                 .0
@@ -190,7 +209,7 @@ mod tests {
             session.0.update();
             assert_eq!(
                 tooltip.single(session.0.world()).unwrap().0,
-                format!("蓝莓\n{line}")
+                format!("蓝莓\n{gain}\n入锅每份补 150 饱食\n{line}")
             );
         }
 
@@ -239,7 +258,10 @@ mod tests {
             session.0.update();
             assert_eq!(
                 tooltip.single(session.0.world()).unwrap().0,
-                format!("蓝莓\n新鲜  剩余 {hours} 游戏小时"),
+                format!(
+                    "蓝莓\n饱食 +100 · 水果 +40\n入锅每份补 150 饱食\n新鲜  \
+                     剩余 {hours} 游戏小时"
+                ),
                 "{code}"
             );
         }
@@ -249,7 +271,10 @@ mod tests {
             Tooltip::label(&berries.unwrap(), 0., &weather, &names)
         };
         let label = session.0.world_mut().run_system_once(label).unwrap();
-        assert_eq!(label.unwrap(), "蓝莓");
+        assert_eq!(
+            label.unwrap(),
+            "蓝莓\n饱食 +100 · 水果 +40\n入锅每份补 150 饱食"
+        );
     }
 
     /// A language change between two hovers of the same item must not reuse the old label.

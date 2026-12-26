@@ -1,11 +1,13 @@
-//! Mirror the fire pits of the loaded world and lay their food on the rack.
+//! Mirror the fire pits of the loaded world and show their food and pots.
 mod effects;
 mod flames;
 
 use std::collections::HashMap;
 
 use bevy::{math::DVec3, prelude::*};
-use voxelith_core::{BlockPos, Content, ContentError, FireContent};
+use voxelith_core::{
+    BlockPos, Content, ContentError, FireContent, PitTop, Pot,
+};
 use voxelith_protocol::{FirePit, ItemPosition};
 
 pub(crate) use effects::ParticleSheet;
@@ -38,11 +40,53 @@ impl Plugin for FirePlugin {
     }
 }
 
-/// The negotiated fire blocks, and the place of the food above the corner of a pit.
+/// The negotiated fire blocks, and where things stand on a pit.
 #[derive(Resource)]
 pub(crate) struct ClientFire {
     pub content: FireContent,
+    /// The place of the food above the corner.
     rack: DVec3,
+    /// The middle of the cell of a pot, which stands on the logs.
+    pot: DVec3,
+}
+
+impl ClientFire {
+    /// How far a meal lies above its place in a bowl, so that its rim ends below the lip
+    /// of the pot and only the food shows.
+    const FILLING: f64 = 4. / 16.;
+
+    /// Tell how far the block of a pot is moved from the corner of its pit.
+    fn standing(&self) -> DVec3 {
+        self.pot - 0.5
+    }
+
+    /// Lay out what stands on a pit, which is the food alone or a pot with a meal in it.
+    fn shown(&self, pit: &FirePit) -> [Option<(RestingItem, ItemPosition)>; 2] {
+        let corner = pit.pos.0.as_dvec3();
+        let place = |item, scale, place| {
+            (RestingItem { item, scale }, ItemPosition(corner + place))
+        };
+        match pit.top {
+            Some(PitTop::Rack(rack)) => {
+                [Some(place(rack.stack.item, 1., self.rack)), None]
+            },
+            Some(PitTop::Pot(pot)) => {
+                let meal = match pot {
+                    Pot::Meal(meal) => Some(place(
+                        meal.item,
+                        RestingItem::FULL,
+                        self.pot + DVec3::Y * Self::FILLING,
+                    )),
+                    Pot::Raw { .. } | Pot::Empty => None,
+                };
+                let vessel = self.content.pot.map(|own| {
+                    place(own.vessel(&pot), RestingItem::FULL, self.pot)
+                });
+                [vessel, meal]
+            },
+            None => [None, None],
+        }
+    }
 }
 
 impl TryFrom<&Content> for ClientFire {
@@ -63,6 +107,7 @@ impl TryFrom<&Content> for ClientFire {
         Ok(Self {
             content: fire,
             rack: surface + DVec3::Y * ItemPosition::HALF,
+            pot: DVec3::new(0.5, surface.y + 0.5, 0.5),
         })
     }
 }
@@ -100,13 +145,13 @@ impl PitIndex {
 #[relationship(relationship_target = RackDisplay)]
 struct OnRack(Entity);
 
-/// Each pit may own at most one displayed stack.
+/// Everything that a pit shows on top of it.
 #[derive(Component)]
 #[relationship_target(relationship = OnRack, linked_spawn)]
-struct RackDisplay(Entity);
+struct RackDisplay(Vec<Entity>);
 
 impl RackDisplay {
-    /// Update occupied racks and let linked despawn handle replica unloads.
+    /// Update occupied pits and let linked despawn handle replica unloads.
     fn sync(
         mut commands: Commands<'_, '_>,
         pits: Query<
@@ -119,22 +164,20 @@ impl RackDisplay {
         fire: Res<'_, ClientFire>,
     ) {
         for (owner, pit, display) in &pits {
-            let Some((stack, _)) = pit.rack else {
-                if let Some(display) = display {
-                    commands.entity(display.0).despawn();
+            let mut old = display.into_iter().flat_map(|old| &old.0).copied();
+            for (item, position) in fire.shown(pit).into_iter().flatten() {
+                if let Some(old) = old.next() {
+                    let (mut old, mut anchor) =
+                        items.get_mut(old).expect("linked rack display");
+                    // Progress and fuel changes alone do not invalidate the mesh.
+                    old.set_if_neq(item);
+                    anchor.set_if_neq(position);
+                } else {
+                    commands.spawn((item, position, OnRack(owner)));
                 }
-                continue;
-            };
-            let position = ItemPosition(pit.pos.0.as_dvec3() + fire.rack);
-            let item = RestingItem(stack.item);
-            if let Some(display) = display {
-                let (mut old, mut anchor) =
-                    items.get_mut(display.0).expect("linked rack display");
-                // Progress and fuel changes alone do not invalidate the mesh.
-                old.set_if_neq(item);
-                anchor.set_if_neq(position);
-            } else {
-                commands.spawn((item, position, OnRack(owner)));
+            }
+            for gone in old {
+                commands.entity(gone).despawn();
             }
         }
     }
@@ -146,7 +189,7 @@ mod tests {
     use crate::{ClientContent, tests::Harness};
     use bevy::time::TimeUpdateStrategy;
     use std::time::Duration;
-    use voxelith_core::{ChunkPos, ItemStack};
+    use voxelith_core::{ChunkPos, ItemStack, Rack};
 
     /// A late removal must not hide the replacement replica at the same block.
     #[test]
@@ -156,7 +199,7 @@ mod tests {
         let pit = FirePit {
             pos: BlockPos(IVec3::ZERO),
             fuel_minutes: 1,
-            rack: None,
+            top: None,
         };
         let old = world.spawn(pit).id();
         let new = world.spawn(pit).id();
@@ -181,27 +224,31 @@ mod tests {
         let pit = FirePit {
             pos: BlockPos(IVec3::new(3, 4, 5)),
             fuel_minutes: 120,
-            rack: None,
+            top: None,
         };
         let pit = world.spawn(pit).id();
         let mut items = world.query::<(Entity, &RestingItem, &Transform)>();
         session.block(ChunkPos(IVec3::ZERO), lit);
         session.light(IVec2::ZERO);
-        let mut show = |session: &mut Harness, rack| {
+        let mut show = |session: &mut Harness, rack: Option<ItemStack>| {
             let world = session.0.world_mut();
-            world.get_mut::<FirePit>(pit).unwrap().rack = rack;
+            world.get_mut::<FirePit>(pit).unwrap().top = rack.map(|stack| {
+                PitTop::Rack(Rack {
+                    stack,
+                    cooked_hours: 0.,
+                })
+            });
             session.0.update();
             let world = session.0.world();
             items.iter(world).next().map(|(entity, item, place)| {
                 // A mushroom keeps its three dimensions before and after cooking.
                 let layers = world.get::<Children>(entity).unwrap();
                 session.assert_model_faces(layers[0]);
-                (entity, item.0, *place)
+                (entity, item.item, *place)
             })
         };
         assert_eq!(show(&mut session, None), None);
-        let (entity, item, place) =
-            show(&mut session, Some((raw, 30))).unwrap();
+        let (entity, item, place) = show(&mut session, Some(raw)).unwrap();
         assert_eq!(item, raw.item);
         assert_eq!(place.translation, Vec3::new(3.25, 4.5625, 5.75));
         // Food on a rack neither spins nor bobs while time goes on.
@@ -211,15 +258,65 @@ mod tests {
                 Duration::from_millis(125),
             ));
         assert_eq!(
-            show(&mut session, Some((cooked, 100))),
+            show(&mut session, Some(cooked)),
             Some((entity, cooked.item, place))
         );
         assert_eq!(show(&mut session, None), None);
-        let (entity, ..) = show(&mut session, Some((raw, 0))).unwrap();
+        let (entity, ..) = show(&mut session, Some(raw)).unwrap();
         session.0.world_mut().despawn(pit);
         // The relationship and index must clean up even without another playing frame.
         let world = session.0.world();
         assert!(world.get_entity(entity).is_err());
         assert!(world.resource::<PitIndex>().0.is_empty());
+    }
+
+    /// A pot stands on the logs at its full size, and a meal shows up inside of it.
+    #[test]
+    fn a_pot_stands_on_the_pit() {
+        let mut session = Harness::bundled(None);
+        let world = session.0.world_mut();
+        let content = world.resource::<ClientContent>().0.clone();
+        let item = |code: &str| content.items.id(code).unwrap();
+        let lit = content.blocks.id("base:fire-pit-lit").unwrap();
+        let meal = ItemStack::builder()
+            .item(item("base:meal-stew"))
+            .count(2)
+            .build();
+        let pit = FirePit {
+            pos: BlockPos(IVec3::new(3, 4, 5)),
+            fuel_minutes: 120,
+            top: None,
+        };
+        let pit = world.spawn(pit).id();
+        let mut items = world.query::<(&RestingItem, &Transform)>();
+        session.block(ChunkPos(IVec3::ZERO), lit);
+        session.light(IVec2::ZERO);
+        let stand = Vec3::new(3.5, 4.9375, 5.5);
+        let raise = Vec3::Y * 0.25;
+        let pot = item("base:cooking-pot");
+        for (shown, expected) in [
+            (Pot::WATER, vec![(item("base:cooking-pot-water"), stand)]),
+            (
+                Pot::Meal(meal),
+                vec![(pot, stand), (meal.item, stand + raise)],
+            ),
+            (Pot::Empty, vec![(pot, stand)]),
+        ] {
+            let world = session.0.world_mut();
+            world.get_mut::<FirePit>(pit).unwrap().top =
+                Some(PitTop::Pot(shown));
+            session.0.update();
+            let world = session.0.world();
+            let found: Vec<_> = items
+                .iter(world)
+                .map(|(item, place)| {
+                    assert_eq!(place.scale, Vec3::splat(4.));
+                    (item.item, place.translation)
+                })
+                .collect();
+            assert_eq!(found, expected, "{shown:?}");
+        }
+        session.0.world_mut().despawn(pit);
+        assert_eq!(items.iter(session.0.world()).count(), 0);
     }
 }

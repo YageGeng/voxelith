@@ -1,0 +1,12 @@
+{
+  "code": "wild-carrot-young",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "solid": false,
+  "replaceable": true,
+  "support": "below",
+  "light_opacity": 0,
+  "shape": {"plant": [1, 0, 1, 15, 11, 15]},
+  "models": ["wild-carrot-young-1", "wild-carrot-young-2", "wild-carrot-young-3"]
+}

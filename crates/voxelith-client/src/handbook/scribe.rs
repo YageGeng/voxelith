@@ -2,8 +2,8 @@
 use std::{collections::BTreeSet, fmt::Display, ops::RangeInclusive};
 
 use voxelith_core::{
-    BlockDef, BlockId, Content, FireState, Furniture, Ingredient, ItemId, Step,
-    ToolKind, Translations, Way, Work,
+    BlockDef, BlockId, Content, FireState, FoodCategory, Furniture, Ingredient,
+    ItemId, Step, ToolKind, Translations, Way, Work,
 };
 
 use crate::i18n::Lang;
@@ -188,6 +188,18 @@ impl Scribe<'_> {
                 let days = Self::range(&(*min..=*max));
                 self.format("handbook.plant", &[blocks(), ("days", days)])
             },
+            Step::Sow {
+                days,
+                temperature: [coldest, warmest],
+            } => {
+                let args = [
+                    ("coldest", coldest.to_string()),
+                    ("warmest", warmest.to_string()),
+                ];
+                details.push(self.format("handbook.grows", &args));
+                let days = ("days", days.to_string());
+                self.format("handbook.sow", &[blocks(), days])
+            },
             Step::Craft => {
                 details.push(self.inputs(way));
                 self.text("handbook.craft").to_owned()
@@ -206,6 +218,24 @@ impl Scribe<'_> {
             },
             Step::Cook => {
                 self.format("handbook.cook", &hours(FireState::COOK_HOURS))
+            },
+            Step::Stew { base, extras } => {
+                let name = |group: &FoodCategory| self.text(group.key());
+                let mut extras: Vec<_> =
+                    extras.iter().map(|it| name(it).to_owned()).collect();
+                extras.dedup();
+                let extras = [("extras", self.list(extras))];
+                details.push(self.format("handbook.extras", &extras));
+                // Each of the two takes a slot of its own.
+                let base = base.chunk_by(PartialEq::eq).filter_map(|same| {
+                    let name = name(same.first()?);
+                    Some(match same.len() {
+                        1 => name.to_owned(),
+                        count => format!("{name} ×{count}"),
+                    })
+                });
+                let base = [("base", self.list(base.collect()))];
+                self.format("handbook.stew", &base)
             },
             Step::Light => self.text("handbook.light").to_owned(),
             Step::BurnOut { hours: time } => {
@@ -266,7 +296,23 @@ impl Scribe<'_> {
                 ("fresh", food.fresh_hours.to_string()),
                 ("rot", food.rot_hours.to_string()),
             ];
-            facts.push(self.format("handbook.food", &args));
+            // Neither a meal nor an ingredient has a number of its own.
+            let key = if food.is_meal() {
+                "handbook.meal"
+            } else if food.cook_only {
+                "handbook.cook_only"
+            } else {
+                "handbook.food"
+            };
+            facts.push(self.format(key, &args));
+            if let Some(group) = food.category {
+                let group = [("group", self.text(group.key()).to_owned())];
+                facts.push(self.format("handbook.group", &group));
+            }
+            if let Some(stew) = food.stew {
+                let stew = [("satiety", stew.to_string())];
+                facts.push(self.format("handbook.stewed", &stew));
+            }
         }
         if let Some(hours) = def.fuel_hours {
             let args = [("hours", hours.to_string())];
@@ -327,5 +373,58 @@ impl Scribe<'_> {
             .chain(way.inputs.iter().flatten().map(|i| self.ingredient(i.item)))
             .chain(way.output.iter().map(|(id, _)| self.item(*id).to_owned()))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use voxelith_core::BlockRegistry;
+
+    use super::*;
+
+    /// A meal names both slots of its base, and every group of extras once.
+    #[test]
+    fn meals_count_their_base() {
+        use FoodCategory::{Grain, Protein, Vegetable};
+        let content =
+            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+        let lang = Lang::bundled();
+        for (locale, base, action, extras) in [
+            (
+                "zh_cn",
+                [Vegetable; 2],
+                "底料用蔬菜 ×2，在火塘上的陶锅里煮好，拿碗来盛",
+                "加料可以放蛋白、谷物",
+            ),
+            (
+                "zh_cn",
+                [Vegetable, Grain],
+                "底料用蔬菜、谷物，在火塘上的陶锅里煮好，拿碗来盛",
+                "加料可以放蛋白、谷物",
+            ),
+            (
+                "en_us",
+                [Grain; 2],
+                "Cook it in a pot over a fire pit with Grain ×2 as the base, \
+                 and fill a bowl",
+                "Extras can be Protein, Grain",
+            ),
+        ] {
+            let scribe = Scribe {
+                content: &content,
+                lang: &lang.0,
+                locale,
+            };
+            let extra = vec![Protein, Grain, Grain];
+            let step = Step::Stew {
+                base,
+                extras: extra,
+            };
+            let caption = scribe.way(&Way::builder().step(step).build());
+            assert_eq!(caption.action, action);
+            assert!(caption.details.iter().any(|line| line == extras));
+        }
     }
 }

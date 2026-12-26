@@ -10,8 +10,8 @@ use super::{
     SavedItem,
 };
 use crate::{
-    Blank, BlockDef, BlockId, BlockRegistry, ChestSlots, Content, FireState,
-    Furniture, SavedStack, SignText, VoxelLayer,
+    Blank, BlockDef, BlockId, BlockRegistry, ChestSlots, Content, Farm,
+    FireState, Furniture, PitTop, Pot, SavedStack, SignText, VoxelLayer,
 };
 
 #[derive(Debug, Error)]
@@ -46,6 +46,7 @@ struct SavedChunk<'a> {
     blanks: SavedCells<(&'a str, u8, VoxelLayer)>,
     // Reading a text checks it, so an invalid one makes the whole file corrupt.
     signs: SavedCells<Cow<'a, SignText>>,
+    farms: SavedCells<Farm>,
 }
 
 impl SavedChunk<'_> {
@@ -193,7 +194,7 @@ impl<'a> SavedInner<'a> {
 impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
-    pub const SAVE_FORMAT: u32 = 19;
+    pub const SAVE_FORMAT: u32 = 20;
 
     /// Freeze the chunk against the registries that issued its IDs.
     pub fn to_saved_bytes(&self, content: &Content) -> Vec<u8> {
@@ -248,6 +249,7 @@ impl Chunk {
                     .map(|(&i, text)| (i, Cow::Borrowed(text)))
                     .collect(),
             )
+            .farms(self.farms.iter().map(|(&i, &farm)| (i, farm)).collect())
             .build();
         postcard::to_allocvec(&saved)
             .expect("chunk serialization into a vector")
@@ -261,7 +263,7 @@ impl Chunk {
         let (saved, rest) = postcard::take_from_bytes::<SavedChunk<'_>>(bytes)?;
         if !rest.is_empty() {
             return Err(CodecError::Corrupt(
-                "trailing bytes after the signs".into(),
+                "trailing bytes after the farms".into(),
             ));
         }
         let resolve = |code: &str| {
@@ -303,6 +305,7 @@ impl Chunk {
                 );
             }
         }
+        chunk.restore_farms(saved.farms, content)?;
         let offsets = SavedChunk::unique("offset", saved.env_offsets)?;
         // Reject non-finite potentials before worker access.
         let valid = |potential: f32| potential.is_finite() && potential >= 0.;
@@ -331,6 +334,28 @@ impl Chunk {
             .filter_map(|item| item.map_stack(|stack| stack.resolve(content)))
             .collect();
         Ok(chunk)
+    }
+
+    /// Go on with every field that is still one, and refuse values that no field can have.
+    fn restore_farms(
+        &mut self,
+        saved: SavedCells<Farm>,
+        content: &Content,
+    ) -> Result<(), CodecError> {
+        for (index, farm) in SavedChunk::unique("farm", saved)? {
+            if !farm.is_valid() {
+                return Err(CodecError::Corrupt("invalid farm state".into()));
+            }
+            let block = content.blocks.def(self.cell(index).occupant());
+            if block.and_then(BlockDef::fertility).is_some() {
+                self.farms.insert(index, farm);
+            } else {
+                tracing::warn!(
+                    "dropped the field at {index:?}: its block is no longer farmland"
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Take up the work on blanks again. One that nobody can finish any more starts anew.
@@ -386,15 +411,35 @@ impl FireState<SavedStack> {
         if !valid {
             return Err(CodecError::Corrupt("invalid fire state".into()));
         }
-        if let Self::Pit {
-            rack: Some(rack), ..
-        } = &self
-            // A full interval would already have been cooked.
-            && (!(0. ..FireState::COOK_HOURS).contains(&rack.cooked_hours)
-                || !(1..=FireState::RACK_MAX).contains(&rack.stack.count))
-        {
-            return Err(CodecError::Corrupt("invalid fire rack".into()));
+        if let Self::Pit { top: Some(top), .. } = &self {
+            let portions =
+                |stack: &SavedStack| (1..=Pot::PORTIONS).contains(&stack.count);
+            let valid = match top {
+                // A full interval would already have been cooked.
+                PitTop::Rack(rack) => {
+                    let done = f64::from(FireState::COOK_HOURS);
+                    (0. ..done).contains(&rack.cooked_hours)
+                        && (1..=FireState::RACK_MAX).contains(&rack.stack.count)
+                },
+                PitTop::Pot(Pot::Raw {
+                    slots,
+                    cooked_hours,
+                }) => {
+                    let longest = f64::from(Pot::hours(Pot::PORTIONS));
+                    (0. ..longest).contains(cooked_hours)
+                        && slots.iter().flatten().all(portions)
+                },
+                PitTop::Pot(Pot::Meal(meal)) => portions(meal),
+                PitTop::Pot(Pot::Empty) => true,
+            };
+            if !valid {
+                let what = "invalid rack or pot over a fire";
+                return Err(CodecError::Corrupt(what.into()));
+            }
         }
-        Ok(self.map_stack(|stack| stack.resolve(content)))
+        let mut fire = self.map_stack(|stack| stack.resolve(content));
+        // A changed pack can turn a meal into something else.
+        fire.settle_pot(content);
+        Ok(fire)
     }
 }

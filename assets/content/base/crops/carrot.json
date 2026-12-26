@@ -1,0 +1,16 @@
+{
+  "code": "carrot",
+  "days": 9,
+  "temperature": [2, 30],
+  "stages": [
+    "crop-carrot-1",
+    "crop-carrot-2",
+    "crop-carrot-3",
+    "crop-carrot-4",
+    "crop-carrot-5",
+    "crop-carrot-6"
+  ],
+  "dead": "crop-dead",
+  "seed": "carrot-seeds",
+  "wild": {"ripe": "wild-carrot", "young": "wild-carrot-young", "days": [9, 6]}
+}

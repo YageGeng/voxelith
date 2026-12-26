@@ -1,0 +1,20 @@
+{
+  "code": "carrot",
+  "texture": "item/carrot",
+  "model": {"boxes": [
+    [7, 0, 7, 9, 2, 9],
+    [6, 2, 6, 10, 6, 10],
+    [6, 6, 7, 10, 8, 9],
+    {"box": [7, 8, 7, 9, 10, 9], "texture": "item3d/carrot_top"},
+    {"box": [5, 9, 6, 8, 11, 8], "texture": "item3d/carrot_top"},
+    {"box": [8, 9, 8, 11, 11, 10], "texture": "item3d/carrot_top"}
+  ]},
+  "textures": {"all": "item3d/carrot"},
+  "food": {
+    "satiety": 100,
+    "stew": 150,
+    "category": "vegetable",
+    "fresh_hours": 120,
+    "rot_hours": 48
+  }
+}

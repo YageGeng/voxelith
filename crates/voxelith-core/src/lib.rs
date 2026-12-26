@@ -8,6 +8,8 @@ pub mod content;
 pub mod coords;
 // Tick off the goals of the handbook by the same record on both ends.
 pub mod deeds;
+// Let a field dry and grow by the same step, whether or not anybody is there.
+pub mod farm;
 // Keep live and catch-up burning on one clock-independent rule.
 pub mod fire;
 // Keep predicted actions and authoritative checks on the same implementation.
@@ -39,13 +41,14 @@ pub use chunk::{
 pub use content::{
     Berry, BlockArt, BlockAttachments, BlockCraft, BlockDef, BlockMining,
     BlockModel, BlockPlant, BlockRegistry, BlockState, BlockSupport, BlockTint,
-    Climate, Colormap, ColormapId, Container, Content, ContentError, DropEntry,
-    FoodCategory, FoodDef, Furniture, Goal, Guide, GuideText, GuideWriter,
-    Habitat, Handbook, Ingredient, ItemDef, ItemGrip, ItemId, ItemModel,
-    ItemRegistry, ModelCard, Page, Paragraph, ParticleColor, Particles,
-    Partner, PatternBook, Recipe, RecipeBook, RecipeInput, RecipeShape,
-    Regrowth, RenderLayer, SeasonTint, Step, TagId, TextureRef, TintSample,
-    ToolDef, ToolKind, Translations, WaterUse, Way, Ways, WeaponDef,
+    Climate, Colormap, ColormapId, Container, Content, ContentError, Crop,
+    DropEntry, FoodCategory, FoodDef, Furniture, Goal, Guide, GuideText,
+    GuideWriter, Habitat, Handbook, Ingredient, ItemDef, ItemGrip, ItemId,
+    ItemModel, ItemRegistry, MealBook, MealRecipe, MixError, ModelCard, Page,
+    Paragraph, ParticleColor, Particles, Partner, PatternBook, Recipe,
+    RecipeBook, RecipeInput, RecipeShape, Regrowth, RenderLayer, SeasonTint,
+    Step, TagId, TextureRef, TintSample, ToolDef, ToolKind, Translations,
+    WaterUse, Way, Ways, WeaponDef, WildCrop,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
@@ -53,13 +56,15 @@ pub use coords::{
 };
 // Share the same negotiated fire IDs and click priorities on both peers.
 pub use deeds::{Deeds, Feat};
+pub use farm::{Farm, FarmStall, FarmWater, FarmWeather, Fertility};
 pub use fire::{
-    FireContent, FireEvents, FireState, KilnFire, Lighter, PitAction, Rack,
+    CookingPot, FireContent, FireEvents, FireState, KilnFire, Lighter,
+    PitAction, PitTop, Pot, Rack,
 };
 // Use the same hand identity in gameplay, requests and prediction.
 pub use inventory::{
     ChestSlots, ClickButton, ContainerMenu, GameMode, HeldSlot, Inventory,
-    InventoryAction, ItemStack, MiningTool, SavedInventory, SavedStack,
+    InventoryAction, ItemStack, Meal, MiningTool, SavedInventory, SavedStack,
     SlotRef, UseAction, Wear,
 };
 pub use kiln::{Kiln, KilnAction, KilnStage, KilnStep};
@@ -71,7 +76,9 @@ pub use room::{AirSide, Draft, Room, Rooms, Space, Survey};
 pub use shape::{BlockShape, ShapeBox, VoxelFace};
 pub use sign::{SignText, SignTextError};
 // Expose the same vitals types to simulation, saves and replication.
-pub use vitals::{DamageCause, FallTracker, Vitals, VitalsInput};
+pub use vitals::{
+    DamageCause, FallTracker, Nourishment, Nutrition, Vitals, VitalsInput,
+};
 pub use voxels::VoxelLayer;
 
 /// Clamp and ease a unit fraction. This owner-less cubic is pure math shared

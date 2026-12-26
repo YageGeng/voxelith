@@ -1,4 +1,22 @@
-use voxelith_core::{DamageCause, FallTracker, Vitals, VitalsInput};
+use voxelith_core::{
+    DamageCause, FallTracker, FoodCategory, Nourishment, Nutrition, Vitals,
+    VitalsInput,
+};
+
+/// Make food that belongs to one group.
+trait Bite {
+    /// Feed this much satiety.
+    fn of(category: FoodCategory, satiety: f32) -> Self;
+}
+
+impl Bite for Nourishment {
+    /// Leave all other groups empty.
+    fn of(category: FoodCategory, satiety: f32) -> Self {
+        let mut food = Self::default();
+        *food.satiety.get_mut(category as usize).expect("a group") = satiety;
+        food
+    }
+}
 
 /// Walking and sprinting drain at different rates even at full health.
 #[test]
@@ -14,7 +32,7 @@ fn satiety_drain_and_sprint_multiplier() {
         assert!(player.tick(&input).is_empty());
         assert!((player.satiety - expected).abs() < 0.001);
     }
-    player.eat(100.);
+    player.eat(&Nourishment::of(FoodCategory::Fruit, 100.));
     assert!((player.satiety - 1500.).abs() < 0.001);
 }
 
@@ -34,7 +52,7 @@ fn starvation_damage_interval() {
     input.dt = 4.;
     input.now = 25.;
     assert!(player.tick(&input).is_empty());
-    player.eat(0.5);
+    player.eat(&Nourishment::of(FoodCategory::Fruit, 0.5));
     input.now = 29.;
     assert!(player.tick(&input).is_empty());
 }
@@ -78,7 +96,7 @@ fn fall_damage_formula() {
         assert_eq!(fall.update(0., true, false), None);
         let mut player = Vitals::fresh();
         assert_eq!(player.damage(amount, DamageCause::Fall, 0.), expected > 0.);
-        if expected > Vitals::MAX_HEALTH {
+        if expected > Vitals::BASE_HEALTH {
             let saved = serde_json::to_vec(&player).expect("save");
             let mut restored: Vitals =
                 serde_json::from_slice(&saved).expect("load");
@@ -95,7 +113,7 @@ fn fall_damage_formula() {
 /// Damage windows are independent and ignored hits do not extend them.
 #[test]
 fn invulnerability_window() {
-    let mut player = Vitals::respawned();
+    let mut player = Vitals::fresh().respawned();
     assert_eq!(player.dead, None);
     assert!((player.satiety - 750.).abs() < 0.001);
     assert!((player.air - 20.).abs() < 0.001);
@@ -184,9 +202,143 @@ fn vitals_serialize_only_meters_and_cause() {
     let saved = serde_json::to_value(player).unwrap();
     assert_eq!(
         saved,
-        serde_json::json!({"health":15.0,"air":0.0,"satiety":0.0,"dead":null})
+        serde_json::json!({
+            "health": 15.0, "air": 0.0, "satiety": 0.0, "dead": null,
+            "nutrition": [0.0, 0.0, 0.0, 0.0, 0.0], "sated_hours": 0.0,
+        })
     );
     let mut restored: Vitals = serde_json::from_value(saved).unwrap();
     assert!(restored.tick(&input).is_empty());
     assert_eq!(player.tick(&input), [DamageCause::Drowning]);
+}
+
+/// Food nourishes by the satiety that it really adds, and only its own group.
+#[test]
+fn nutrition_counts_the_gained_satiety() {
+    let fruit = FoodCategory::Fruit;
+    for (satiety, food, gained) in [
+        (1000., 100., 40.),
+        // Only 30 of the 120 still fit.
+        (1470., 120., 12.),
+        (1500., 120., 0.),
+        // A group is full at 100.
+        (0., 400., 100.),
+    ] {
+        let mut player = Vitals::fresh();
+        player.satiety = satiety;
+        player.eat(&Nourishment::of(fruit, food));
+        let level = player.nutrition.get(fruit);
+        assert!((level - gained).abs() < 1e-6, "{satiety} {level}");
+        let others = FoodCategory::ALL.into_iter().filter(|it| *it != fruit);
+        for category in others {
+            assert_eq!(player.nutrition.get(category), 0.);
+        }
+    }
+    // Several groups share what fits.
+    let mut player = Vitals::fresh();
+    player.satiety = 1300.;
+    let mut food = Nourishment::of(FoodCategory::Grain, 300.);
+    food.satiety[FoodCategory::Vegetable as usize] = 100.;
+    player.eat(&food);
+    assert!((player.nutrition.get(FoodCategory::Grain) - 60.).abs() < 1e-6);
+    assert!((player.nutrition.get(FoodCategory::Vegetable) - 20.).abs() < 1e-6);
+}
+
+/// A day takes five points of everything, no matter how many steps it has.
+#[test]
+fn nutrition_fades_by_the_day() {
+    let day = VitalsInput::builder().dt(1.).now(1.).hours(24.).build();
+    let mut once = Vitals::fresh();
+    once.nutrition = Nutrition([100., 50., 5., 3., 0.]);
+    let mut steps = once;
+    once.tick(&day);
+    let expected = [95., 45., 0., 0., 0.];
+    for _ in 0..2400 {
+        let step = VitalsInput {
+            dt: 1. / 2400.,
+            hours: 0.01,
+            ..day
+        };
+        steps.tick(&step);
+    }
+    for player in [once, steps] {
+        for (level, expected) in player.nutrition.0.iter().zip(expected) {
+            assert!((level - expected).abs() < 1e-6, "{player:?}");
+        }
+    }
+}
+
+/// Each well-fed group adds to the limit of the health, and takes it away again.
+#[test]
+fn nutrition_sets_the_health_limit() {
+    let mut player = Vitals::fresh();
+    for (fed, limit) in [(0, 15.), (1, 17.5), (3, 22.5), (5, 27.5)] {
+        player.nutrition = Nutrition([79.99; 5]);
+        player.nutrition.0[..fed].fill(Nutrition::GOAL);
+        assert_eq!(player.max_health(), limit);
+        assert_eq!(player.nutrition.floor().0[0] >= 80., fed > 0);
+    }
+    // Health grows into the new limit only by healing.
+    player.nutrition = Nutrition([80.01, 100., 0., 0., 0.]);
+    let mut input = VitalsInput::builder().dt(10.).now(10.).build();
+    player.tick(&input);
+    assert!((player.health - 16.).abs() < 1e-4);
+    input.dt = 100.;
+    player.tick(&input);
+    assert!((player.health - 20.).abs() < 1e-4);
+    // One group falls below the goal within the hour, and what is too much goes.
+    input.dt = 0.05;
+    input.hours = 1.;
+    player.tick(&input);
+    assert_eq!(player.max_health(), 17.5);
+    assert_eq!(player.health, 17.5);
+    // Death costs nothing of it.
+    player.damage(100., DamageCause::Fall, 0.);
+    let back = player.respawned();
+    assert_eq!((back.dead, back.health), (None, 17.5));
+    assert_eq!(back.nutrition, player.nutrition);
+    assert!((back.satiety - 750.).abs() < 1e-3);
+}
+
+/// After a meal nothing falls for half an hour, even while the player heals.
+#[test]
+fn meals_keep_players_full() {
+    let bowl = Nourishment {
+        meal: true,
+        ..Nourishment::of(FoodCategory::Grain, 250.)
+    };
+    let step =
+        |hours: f64| VitalsInput::builder().dt(1.).now(1.).hours(hours).build();
+    let mut player = Vitals::fresh();
+    player.health = 10.;
+    player.satiety = 1000.;
+    let mut raw = player;
+    raw.eat(&Nourishment {
+        meal: false,
+        ..bowl
+    });
+    raw.tick(&step(0.1));
+    assert!(raw.satiety < 1249. && raw.nutrition.0[2] < 100.);
+    player.eat(&bowl);
+    let level = player.nutrition;
+    // The time survives a save.
+    let saved = serde_json::to_vec(&player).unwrap();
+    let mut player: Vitals = serde_json::from_slice(&saved).unwrap();
+    for _ in 0..5 {
+        player.tick(&step(0.1));
+        assert_eq!((player.satiety, player.nutrition), (1250., level));
+    }
+    assert!(player.health > 10.);
+    player.tick(&step(0.1));
+    assert!(player.satiety < 1250. && player.nutrition.0[2] < level.0[2]);
+    // A long step only charges the part after the half hour.
+    let mut player = Vitals::fresh();
+    player.satiety = 1000.;
+    player.eat(&bowl);
+    player.tick(&step(24.5));
+    assert!((player.nutrition.0[2] - 95.).abs() < 1e-9);
+    // Another meal starts the time again, and never adds to it.
+    player.eat(&bowl);
+    player.eat(&bowl);
+    assert!((player.sated_hours - 0.5).abs() < 1e-9);
 }

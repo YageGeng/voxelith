@@ -1,0 +1,12 @@
+{
+  "code": "cooking-pot",
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "cooking-pot"},
+  "textures": {
+    "all": "block/clay_fired",
+    "sides": "block/cooking_pot_fired",
+    "up": "block/cooking_pot_top"
+  }
+}

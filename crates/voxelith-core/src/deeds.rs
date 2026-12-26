@@ -17,6 +17,12 @@ pub enum Feat {
     Sleep,
     /// Put food where it keeps longer.
     Preserve,
+    /// Planted a crop on farmland.
+    Sow,
+    /// Took a ripe crop off its farmland. Wild plants do not count.
+    Harvest,
+    /// Ate a meal out of a bowl.
+    Meal,
 }
 
 /// Everything that a player has done for the first time in survival mode.

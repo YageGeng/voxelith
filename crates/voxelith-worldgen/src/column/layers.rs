@@ -410,7 +410,7 @@ mod tests {
         }
         // Below the snowfield, tundra begins exactly at its cold threshold.
         for (temp, soil) in [
-            (-14.01, "soil-low"),
+            (-14.01, "soil-poor"),
             (-14.0, "soil-tundra"),
             (-10.0, "soil-tundra"),
         ] {
@@ -438,7 +438,9 @@ mod tests {
     fn topsoil_by_fertility() {
         let mut f = Fixture::load();
         for (fertility, tier) in [
-            (0.0, "low"),
+            (0.0, "poor"),
+            (0.119, "poor"),
+            (0.12, "low"),
             (0.299, "low"),
             (0.3, "medium"),
             (0.599, "medium"),

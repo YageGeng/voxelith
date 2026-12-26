@@ -1,0 +1,5 @@
+{
+  "base": ["fruit", "fruit"],
+  "extras": ["fruit", "grain"],
+  "output": "meal-compote"
+}

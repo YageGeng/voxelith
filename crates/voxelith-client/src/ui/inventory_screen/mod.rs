@@ -2,6 +2,8 @@
 mod catalog;
 mod gesture;
 mod input;
+mod nutrition;
+mod pot;
 mod shapes;
 mod sign;
 mod tooltip;
@@ -16,6 +18,8 @@ use voxelith_protocol::{Craft, CraftAction};
 use self::{
     catalog::Catalog,
     input::{Ending, ScreenInput},
+    nutrition::{GroupIcons, NutritionPanel},
+    pot::PotPart,
     shapes::{ShapeRow, ShapeTitle},
     sign::SignEditor,
     tooltip::Tooltip,
@@ -44,6 +48,8 @@ pub(crate) enum InventoryScreen {
     Backpack,
     /// The opened chest above the backpack.
     Chest,
+    /// The pot of a fire pit above the backpack.
+    Pot,
     /// Only the shapes that the blank in this cell can take.
     Shapes(BlockPos),
     /// The editor for the text of the sign in this cell, apart from the panel.
@@ -115,7 +121,8 @@ impl InventoryView<'_, '_> {
 enum Section {
     Craft,
     Chest,
-    /// The off-hand, the backpack and the hotbar below the first two.
+    Pot,
+    /// The off-hand, the backpack and the hotbar below one of the first three.
     Storage,
     Shapes,
 }
@@ -127,6 +134,9 @@ impl Section {
             InventoryScreen::Shapes(_) => self == Self::Shapes,
             InventoryScreen::Chest => {
                 matches!(self, Self::Chest | Self::Storage)
+            },
+            InventoryScreen::Pot => {
+                matches!(self, Self::Pot | Self::Storage)
             },
             _ => matches!(self, Self::Craft | Self::Storage),
         }
@@ -245,10 +255,16 @@ impl InventoryScreen {
     ) {
         // A chest can also replace an inventory opened while the request was under way.
         let next = match player.chest {
-            Some(_) if *view.screen != Self::Chest => Self::Chest,
-            None if *view.screen == Self::Chest => Self::JustClosed,
-            _ => return,
+            Some(chest) if chest.pot.is_some() => Self::Pot,
+            Some(_) => Self::Chest,
+            None if matches!(*view.screen, Self::Chest | Self::Pot) => {
+                Self::JustClosed
+            },
+            None => return,
         };
+        if *view.screen == next {
+            return;
+        }
         view.show(next, &mut pointer);
     }
 
@@ -549,6 +565,7 @@ impl InventoryScreen {
         layout: &Inventory,
         font: &UiFont,
         outline: Handle<Image>,
+        icons: &GroupIcons,
     ) {
         let heading = |parent: &mut ChildSpawnerCommands<'_>,
                        label: &'static str| {
@@ -578,6 +595,17 @@ impl InventoryScreen {
                     SlotRef::Chest,
                 );
             });
+        parent
+            .spawn((
+                Section::Pot,
+                Node {
+                    display: Display::None,
+                    flex_direction: FlexDirection::Column,
+                    margin: UiRect::bottom(px(18)),
+                    ..default()
+                },
+            ))
+            .with_children(|pot| PotPart::spawn(pot, font, icons));
         parent
             .spawn((
                 Section::Craft,
@@ -697,6 +725,7 @@ impl InventoryScreen {
         let outline =
             include_bytes!("../../../../../assets/ui/basket_slot.png");
         let outline = Embedded(outline).load(&mut images);
+        let icons = GroupIcons::load(&mut images);
         let columns = vec![
             // Both sides take what is left, so the panel stays in the middle while there
             // is room. A basket on the left side always gets its full width.
@@ -705,7 +734,7 @@ impl InventoryScreen {
                 MinTrackSizingFunction::Px(0.),
                 MaxTrackSizingFunction::Auto,
             ),
-            GridTrack::flex(1.),
+            GridTrack::fr(1.),
         ];
         commands
             .spawn((
@@ -765,9 +794,13 @@ impl InventoryScreen {
                                     &player.inventory,
                                     &font,
                                     outline,
+                                    &icons,
                                 )
                             });
                         Catalog::spawn(panel);
+                    });
+                    row.spawn(Node::default()).with_children(|right| {
+                        NutritionPanel::spawn(right, &font, &icons);
                     });
                 });
                 Tooltip::spawn(root, &font);
@@ -806,6 +839,8 @@ impl Plugin for InventoryPlugin {
                         InventoryScreen::show_containers,
                         InventoryScreen::show_bag,
                         InventoryScreen::show_shapes,
+                        PotPart::show,
+                        NutritionPanel::show,
                         SignEditor::show,
                     )
                         .in_set(ClientSet::Present)
@@ -877,6 +912,17 @@ mod tests {
             world.resource_mut::<AccumulatedMouseMotion>().delta = Vec2::ONE;
             session.tap(KeyCode::KeyE);
             session
+        }
+
+        /// Build the overlay anew, as the next session in the same process does.
+        pub(super) fn rebuild_inventory(&mut self) {
+            let world = self.0.world_mut();
+            let mut roots = world.query_filtered::<Entity, With<Overlay>>();
+            let roots: Vec<_> = roots.iter(world).collect();
+            for root in roots {
+                world.entity_mut(root).despawn();
+            }
+            world.run_system_cached(InventoryScreen::spawn).unwrap();
         }
 
         pub(crate) const FRAME: Vec2 = Vec2::new(5., 5.);
@@ -1185,11 +1231,13 @@ mod tests {
             x: i32,
         ) -> Option<ChestView> {
             let blocks = &self.0.world().resource::<ClientContent>().0.blocks;
-            Some(ChestView {
-                pos: BlockPos(IVec3::X * x),
-                block: blocks.id(code).unwrap(),
-                slots: ChestSlots::default(),
-            })
+            Some(
+                ChestView::builder()
+                    .pos(BlockPos(IVec3::X * x))
+                    .block(blocks.id(code).unwrap())
+                    .slots(ChestSlots::default())
+                    .build(),
+            )
         }
 
         /// Drain requests between simulated clicks because the transport can retain multiple frames.
@@ -1377,9 +1425,13 @@ mod tests {
         let mut rects = |session: &Harness, area: fn(u8) -> SlotRef, count| {
             (0..count)
                 .map(|index| {
+                    // The hidden pot has cells for the first slots as well.
                     let (_, node, at) = cells
                         .iter(session.0.world())
-                        .find(|(slot, ..)| **slot == Slot::Cell(area(index)))
+                        .filter(|(slot, ..)| **slot == Slot::Cell(area(index)))
+                        .max_by(|(_, a, _), (_, b, _)| {
+                            a.size().x.total_cmp(&b.size().x)
+                        })
                         .unwrap();
                     Rect::from_center_size(at.translation, node.size())
                 })

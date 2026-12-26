@@ -4,7 +4,7 @@ use std::time::Duration;
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos, Content, MiningTool};
+use voxelith_core::{BlockId, BlockPos, Content, Feat, MiningTool};
 use voxelith_protocol::MiningTarget;
 
 use crate::{Edits, PlayerInventory, session::Session};
@@ -118,7 +118,27 @@ impl Mining {
             }
             let held = mining.tool.def(&edits.content().items);
             let tool = held.and_then(|item| item.tool).map(|tool| tool.kind);
+            // The harvest depends on what the crop is by now, not when the mining began.
+            edits.catch_up(mining.pos);
+            let Ok(block) = edits.target(id, mining.pos) else {
+                continue;
+            };
+            let blocks = &edits.content().blocks;
+            let [begun, crop] = [mining.block, block].map(|it| blocks.crop(it));
+            // The same crop may have grown, but whatever snow uncovers was never aimed at.
+            let grown =
+                begun.zip(crop).is_some_and(|(a, b)| std::ptr::eq(a, b));
+            if block != mining.block && !grown {
+                let reason = "something else stands there by now";
+                edits.refuse(id, "mining", Some(mining.pos), reason);
+                continue;
+            }
+            let harvest = crop.is_some_and(|crop| crop.is_ripe(block));
             edits.mine(mining.pos, &mut player, tool);
+            if harvest {
+                tracing::debug!("{id} harvested {:?}", mining.pos);
+                edits.did(id, Feat::Harvest);
+            }
             mining.complete(edits.content(), &mut player);
         }
     }

@@ -5,8 +5,9 @@ use typed_builder::TypedBuilder;
 
 use super::Guide;
 use crate::{
-    Content, ContentError, FireState, FoodDef, Ingredient, Night, RecipeInput,
-    SignText, Translations, Vitals, WeaponDef,
+    Content, ContentError, Crop, Farm, FarmWater, FireState, FoodDef,
+    Ingredient, Night, Nutrition, Pot, RecipeInput, SignText, Translations,
+    Vitals, WeaponDef,
 };
 
 /// One paragraph of a guide.
@@ -32,7 +33,8 @@ pub struct GuideText {
 /// - `{chest}`: the name of an item or a block
 /// - `{chest.planks}`: how much of an item or a group goes into it, or comes out of a block
 /// - `{chest.slots}` and other fields: a property from the files of the pack
-/// - `{kiln.hours}`, `{fire.cook}`, `{night.from}`, `{player.satiety}`: rules of the game
+/// - `{kiln.hours}`, `{pot.hours}`, `{farm.reach}`, `{night.from}`, `{player.satiety}`: rules of
+///   the game
 /// - `{hour.seconds}`, `{night.hunger}`: what depends on the length of a day in this world
 /// - `{start.spring}`, `{winter.spring}`: the month in which a world of this season begins,
 ///   and how many months later the winter does
@@ -141,6 +143,18 @@ impl GuideWriter<'_> {
             ("fire", "torch") => FireState::TORCH_HOURS.into(),
             ("fire", "rack") => FireState::RACK_MAX.into(),
             ("fire", "drill") => FireState::IGNITE_DURATION.as_secs_f64(),
+            ("farm", field) => Self::farm(field)?,
+            ("pot", "slots") => Pot::SLOTS as f64,
+            ("pot", "portions") => Pot::PORTIONS.into(),
+            ("pot", "hours") => Pot::BASE_HOURS.into(),
+            ("pot", "more") => Self::minutes(Pot::PORTION_HOURS.into()),
+            ("nutrition", "gain") => Nutrition::PER_SATIETY * 100.,
+            ("nutrition", "lost") => Nutrition::LOST_PER_DAY,
+            ("nutrition", "goal") => Nutrition::GOAL,
+            ("nutrition", "health") => Vitals::NUTRITION_HEALTH.into(),
+            ("nutrition", "most") => Vitals::MOST_HEALTH.into(),
+            ("player", "health") => Vitals::BASE_HEALTH.into(),
+            ("player", "sated") => Self::minutes(Vitals::SATED_HOURS),
             ("night", "from") => Night::EVENING,
             ("night", "until") => Night::LAST_CALL,
             ("night", "morning") => Night::MORNING,
@@ -161,6 +175,35 @@ impl GuideWriter<'_> {
             _ => return self.property(pack, &Self::code(pack, subject), field),
         };
         Some(number.to_string())
+    }
+
+    /// Turn a part of an hour into whole minutes.
+    fn minutes(hours: f64) -> f64 {
+        (hours * 60.).round()
+    }
+
+    /// Tell a rule of farmland, with every share in percent.
+    fn farm(field: &str) -> Option<f64> {
+        let beside = |cells| FarmWater::Fresh(cells).moisture();
+        let share = match field {
+            "reach" => return Some(Farm::WATER_REACH.into()),
+            "stages" => return Some(Crop::STAGES as f64),
+            "killing" => return Some(Farm::KILLING.into()),
+            "lethal" => return Some(Farm::LETHAL.into()),
+            "near" => beside(1),
+            "middle" => beside(2),
+            "far" => beside(3),
+            "drying" => Farm::DRYING,
+            "thirsty" => Farm::THIRSTY,
+            "parched" => Farm::PARCHED,
+            _ => return None,
+        };
+        Some(Self::percent(share))
+    }
+
+    /// Write a share as a percentage without the noise of its binary digits.
+    fn percent(share: f32) -> f64 {
+        (f64::from(share) * 1000.).round() / 10.
     }
 
     /// Complete a code that leaves out the pack of the guide.
@@ -216,8 +259,15 @@ impl GuideWriter<'_> {
         let block = blocks.id(code).and_then(|id| blocks.def(id));
         let food = || item?.food;
         let berry = || block?.berry();
+        let crop = || block?.crop();
+        let soil = || block?.fertility();
+        let window = || {
+            let berry = berry().map(|berry| berry.habitat.temperature);
+            berry.or_else(|| Some(crop()?.temperature))
+        };
         match field {
             "satiety" => Some(food()?.satiety.to_string()),
+            "stew" => Some(food()?.stew?.to_string()),
             "fresh" => Some(food()?.fresh_hours.to_string()),
             "rot" => Some(food()?.rot_hours.to_string()),
             "uses" => Some(item?.tool?.durability.to_string()),
@@ -227,13 +277,20 @@ impl GuideWriter<'_> {
             "slots" => Some(block?.container?.slots.to_string()),
             "spoilage" => Some(block?.container?.spoilage.to_string()),
             "days" => {
+                if let Some(crop) = crop() {
+                    return Some(crop.days.to_string());
+                }
                 let [min, max] = block?.regrows()?.days;
                 Some(Self::range(min..=max))
             },
             "first" => self.month(*berry()?.months.start()),
             "last" => self.month(*berry()?.months.end()),
-            "coldest" => Some(berry()?.habitat.temperature[0].to_string()),
-            "warmest" => Some(berry()?.habitat.temperature[1].to_string()),
+            "coldest" => Some(window()?[0].to_string()),
+            "warmest" => Some(window()?[1].to_string()),
+            "lasts" => Some(crop()?.wild?.days[0].to_string()),
+            "back" => Some(crop()?.wild?.days[1].to_string()),
+            "speed" => Some(Self::percent(soil()?.speed()).to_string()),
+            "output" => Some(Self::percent(soil()?.output()).to_string()),
             "rain" => Some((berry()?.habitat.min_rain * 100.).to_string()),
             "fruits" => Some(Self::range(berry()?.count.clone())),
             "makes" => {

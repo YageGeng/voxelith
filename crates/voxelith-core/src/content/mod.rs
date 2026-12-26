@@ -3,12 +3,14 @@ mod berries;
 mod blocks;
 mod card;
 mod colormap;
+mod crops;
 mod def;
 mod handbook;
 mod items;
 mod kilns;
 mod lang;
 mod looks;
+mod meals;
 mod model;
 mod pack;
 mod particles;
@@ -23,6 +25,7 @@ pub use berries::{Berry, Climate, Habitat};
 pub use card::{BlockModel, ModelCard};
 use colormap::Colormaps;
 pub use colormap::{BlockTint, Colormap, ColormapId, SeasonTint, TintSample};
+pub use crops::{Crop, WildCrop};
 pub use def::{
     BlockArt, BlockCraft, BlockDef, BlockMining, BlockOverlay, BlockPlant,
     BlockState, BlockSupport, Container, Furniture, Partner, Regrowth,
@@ -38,6 +41,7 @@ pub use items::{
     TagId, ToolDef, ToolKind, WeaponDef,
 };
 pub use lang::Translations;
+pub use meals::{MealBook, MealRecipe, MixError};
 pub(crate) use model::TextureName;
 pub use model::{ItemModel, TextureRef};
 use pack::PackLoader;
@@ -86,6 +90,9 @@ pub struct Content {
     pub blocks: BlockRegistry,
     pub items: ItemRegistry,
     pub recipes: RecipeBook,
+    /// What a pot on a fire pit makes. Packs can do without any.
+    #[builder(default)]
+    pub meals: MealBook,
     pub patterns: PatternBook,
     /// Packs can do without one, and then raw pottery stays raw.
     #[builder(default)]
@@ -107,8 +114,10 @@ impl Content {
             def.mining.drops = links.drops(def, &items)?;
         }
         blocks.link_berries(&links, &items)?;
+        blocks.link_crops(&packs, &items)?;
         blocks.link_food(items.satiety());
         let recipes = RecipeBook::load(&packs, &items)?;
+        let meals = MealBook::load(&packs, &items)?;
         let patterns = PatternBook::link(patterns, &blocks, &items)?;
         let kiln = Kiln::load(&packs, &mut blocks, &items)?;
         let handbook = Handbook::load(&packs, &blocks, &items)?;
@@ -116,6 +125,7 @@ impl Content {
             .blocks(blocks)
             .items(items)
             .recipes(recipes)
+            .meals(meals)
             .patterns(patterns)
             .kiln(kiln)
             .handbook(handbook)
@@ -199,6 +209,7 @@ impl Content {
         let items = self.items.reordered(&blocks, resolve_block, item_codes)?;
         let resolve = |id| items.id(&self.items.def(id)?.code);
         let recipes = self.recipes.remapped(resolve);
+        let meals = self.meals.remapped(resolve);
         let patterns = self.patterns.remapped(resolve_block, resolve);
         let kiln = self
             .kiln
@@ -209,6 +220,7 @@ impl Content {
             .blocks(blocks)
             .items(items)
             .recipes(recipes)
+            .meals(meals)
             .patterns(patterns)
             .kiln(kiln)
             .handbook(self.handbook.clone())

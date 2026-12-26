@@ -27,7 +27,9 @@ impl Catalog {
         let (entity, mut node, filled) = catalog.into_inner();
         let visible = matches!(
             *screen,
-            InventoryScreen::Backpack | InventoryScreen::Chest
+            InventoryScreen::Backpack
+                | InventoryScreen::Chest
+                | InventoryScreen::Pot
         ) && player.mode == GameMode::Creative;
         let slots = visible.then(|| {
             let items = content.0.items.iter();

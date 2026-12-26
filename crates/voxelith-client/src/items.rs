@@ -64,13 +64,22 @@ type ItemSource = AnyOf<(&'static DroppedItem, &'static RestingItem)>;
 
 /// An item that lies still in the world, such as the food on a rack, for nobody to pick up.
 #[derive(Component, PartialEq)]
-pub(crate) struct RestingItem(pub ItemId);
+pub(crate) struct RestingItem {
+    pub item: ItemId,
+    /// The size compared to that of a dropped item.
+    pub scale: f32,
+}
+
+impl RestingItem {
+    /// Give an item the size of a block, as if it stood there or lay in a hand.
+    pub(crate) const FULL: f32 = 4.;
+}
 
 // Everything that decides where an item in the world appears.
 type ShownItem = (
     Entity,
     &'static ItemPosition,
-    Has<RestingItem>,
+    Option<&'static RestingItem>,
     Option<&'static ItemHeading>,
     Option<&'static mut Trail>,
     &'static mut Transform,
@@ -81,8 +90,6 @@ type ShownItem = (
 struct Trail(DVec3);
 
 impl Trail {
-    // A weapon has the size of a block, like in the hand of whoever threw it.
-    const SCALE: f32 = 4.;
     // Its tip goes this far into the surface that its small collision box touches.
     const DEPTH: f32 = 0.1;
 
@@ -100,7 +107,7 @@ impl Trail {
         let center = origin.relative(self.0) - heading * back;
         Transform::from_translation(center)
             .with_rotation(Quat::from_rotation_arc(Vec3::Y, heading))
-            .with_scale(Vec3::splat(Self::SCALE))
+            .with_scale(Vec3::splat(RestingItem::FULL))
     }
 }
 
@@ -204,7 +211,9 @@ impl ItemVisuals {
             }
             let mut next =
                 Transform::from_translation(origin.relative(position.0));
-            if !resting {
+            if let Some(resting) = resting {
+                next.scale = Vec3::splat(resting.scale);
+            } else {
                 next.translation += bob;
                 next.rotation = spin;
             }
@@ -233,7 +242,7 @@ impl ItemRenderer<'_, '_> {
         for (entity, (drop, resting), position) in &items {
             let id = match (drop, resting) {
                 (Some(drop), _) => drop.stack.item,
-                (_, Some(resting)) => resting.0,
+                (_, Some(resting)) => resting.item,
                 _ => continue,
             };
             let cell = BlockPos(position.0.floor().as_ivec3());

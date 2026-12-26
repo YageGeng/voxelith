@@ -114,7 +114,7 @@ fn a_raw_piece_becomes_pottery() {
         let shown = FirePit {
             pos,
             fuel_minutes: 480,
-            rack: None,
+            top: None,
         };
         assert_eq!(h.clocks(), [shown]);
         // A twentieth of an hour burns for six seconds.

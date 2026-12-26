@@ -248,6 +248,11 @@ impl Interest {
                                     blocks.is_cutting(cell.occupant())
                                 })
                                 .collect(),
+                            farms: chunk
+                                .farms
+                                .iter()
+                                .map(|(&index, farm)| (index, farm.into()))
+                                .collect(),
                         }),
                     });
                 }

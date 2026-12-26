@@ -1,0 +1,17 @@
+{
+  "code": "wild-carrot",
+  "hardness": 0.0,
+  "drops": [
+    {"item": "carrot-seeds", "count": [1, 1], "chance": 1.0},
+    {"item": "carrot-seeds", "count": [1, 1], "chance": 0.75},
+    {"item": "carrot-seeds", "count": [1, 1], "chance": 0.75},
+    {"item": "carrot", "count": [1, 1], "chance": 0.25}
+  ],
+  "no_item": true,
+  "solid": false,
+  "replaceable": true,
+  "support": "below",
+  "light_opacity": 0,
+  "shape": {"plant": [1, 0, 1, 15, 16, 15]},
+  "models": ["wild-carrot-1", "wild-carrot-2", "wild-carrot-3"]
+}

@@ -13,7 +13,8 @@
       "by_fertility": [
         { "min_fertility": 0.6, "block": "base:soil-high" },
         { "min_fertility": 0.3, "block": "base:soil-medium" },
-        { "min_fertility": 0.0, "block": "base:soil-low" }
+        { "min_fertility": 0.12, "block": "base:soil-low" },
+        { "min_fertility": 0.0, "block": "base:soil-poor" }
       ],
       "thickness": 4
     }
@@ -21,7 +22,8 @@
   "grass": {
     "base:soil-high": "base:soil-high-grass",
     "base:soil-medium": "base:soil-medium-grass",
-    "base:soil-low": "base:soil-low-grass"
+    "base:soil-low": "base:soil-low-grass",
+    "base:soil-poor": "base:soil-poor-grass"
   },
   "deposits": [
     {
@@ -34,9 +36,9 @@
     "stones": "base:loose-stones",
     "sticks": "base:loose-sticks",
     "ground": [
-      "base:soil-high", "base:soil-medium", "base:soil-low",
+      "base:soil-high", "base:soil-medium", "base:soil-low", "base:soil-poor",
       "base:soil-high-grass", "base:soil-medium-grass", "base:soil-low-grass",
-      "base:sand", "base:gravel"
+      "base:soil-poor-grass", "base:sand", "base:gravel"
     ],
     "shells": {
       "blocks": ["base:seashell-scallop", "base:seashell-conch", "base:seashell-cockle"],
@@ -47,7 +49,7 @@
     "bolete": "base:mushroom-bolete",
     "ground": [
       "base:soil-high-grass", "base:soil-medium-grass", "base:soil-low-grass",
-      "base:podzol"
+      "base:soil-poor-grass", "base:podzol"
     ]
   },
   "camp": {

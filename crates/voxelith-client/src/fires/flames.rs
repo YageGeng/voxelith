@@ -9,10 +9,10 @@ use bevy_hanabi::{
     EffectSystems, ParticleEffect,
 };
 use typed_builder::TypedBuilder;
-use voxelith_core::{BlockId, BlockPos};
+use voxelith_core::{BlockId, BlockPos, PitTop, Pot};
 use voxelith_protocol::FirePit;
 
-use super::effects::ParticleSheet;
+use super::{ClientFire, effects::ParticleSheet};
 use crate::{
     AppState, ClientAssets, ClientContent, ClientLight, ClientSet, ClientState,
     WorldCamera, chunks::TerrainQuery, render::RenderOrigin,
@@ -54,7 +54,11 @@ struct Kind {
 
 /// The particles of all blocks in the order of the server.
 #[derive(Resource)]
-struct Flames(HashMap<BlockId, Vec<Kind>>);
+struct Flames {
+    kinds: HashMap<BlockId, Vec<Kind>>,
+    /// The pot of water, whose particles rise while something cooks in it.
+    pot: Option<BlockId>,
+}
 
 impl Flames {
     /// How far away a fire shows particles, in blocks.
@@ -66,6 +70,7 @@ impl Flames {
     fn prepare(
         mut commands: Commands<'_, '_>,
         content: Res<'_, ClientContent>,
+        fire: Res<'_, ClientFire>,
         assets: Res<'_, ClientAssets>,
         mut effects: ResMut<'_, Assets<EffectAsset>>,
     ) {
@@ -79,13 +84,36 @@ impl Flames {
             });
             (id, kinds.collect())
         });
-        commands.insert_resource(Self(kinds.collect()));
+        let pot = fire.content.pot;
+        commands.insert_resource(Self {
+            kinds: kinds.collect(),
+            pot: pot.and_then(|pot| content.0.items.def(pot.filled)?.block),
+        });
+    }
+
+    /// Find the blocks whose particles a pit shows: its own, or those of a pot that cooks.
+    ///
+    /// The flames would come out of the water in the pot above them, so only the embers in
+    /// the picture of the pit glow on.
+    fn active(&self, block: BlockId, pit: &FirePit, lit: BlockId) -> Alight {
+        // The time starts only once the pot holds the right things.
+        let cooks = block == lit
+            && matches!(
+                pit.top,
+                Some(PitTop::Pot(Pot::Raw { cooked_hours, .. }))
+                    if cooked_hours > 0.
+            );
+        let covered = matches!(pit.top, Some(PitTop::Pot(_)));
+        let shown = [(!covered).then_some(block), self.pot.filter(|_| cooks)];
+        Alight(
+            shown.map(|block| block.filter(|id| self.kinds.contains_key(id))),
+        )
     }
 
     /// Start the particles of every fire that burns nearby, once per fire.
     fn sync(
         mut commands: Commands<'_, '_>,
-        flames: Res<'_, Self>,
+        (flames, rules): (Res<'_, Self>, Res<'_, ClientFire>),
         assets: Res<'_, ClientAssets>,
         terrain: TerrainQuery<'_>,
         camera: Single<'_, '_, &CameraView>,
@@ -94,30 +122,46 @@ impl Flames {
         for (fire, pit, shown) in &fires {
             let away = camera.eye().distance(Emitter::middle(pit.pos));
             let near = away < f64::from(Self::RANGE);
-            let burning = near
+            let next = near
                 .then(|| terrain.cell(pit.pos))
                 .flatten()
-                .and_then(|cell| flames.0.get_key_value(&cell.block));
-            if burning.map(|(block, _)| block) == shown.map(|shown| &shown.0) {
+                .map(|cell| flames.active(cell.block, pit, rules.content.lit))
+                .unwrap_or_default();
+            let shown = shown.copied().unwrap_or_default();
+            if next == shown {
                 continue;
             }
-            let Some((&block, kinds)) = burning else {
+            if next == Alight::default() {
                 commands.entity(fire).remove::<Alight>();
                 continue;
-            };
-            commands.entity(fire).insert(Alight(block));
+            }
+            commands.entity(fire).insert(next);
             // The same wind for all particles of a fire, and another for the next one.
             let phase = (
                 ParticleSheet::PHASE.to_owned(),
                 (fastrand::f32() * 100.).into(),
             );
-            for (order, kind) in kinds.iter().enumerate() {
+            // The pot stands on the logs, and its steam rises in front of the flames.
+            let corner = pit.pos.0.as_dvec3();
+            let places = [corner, corner + rules.standing()];
+            let kinds = next.0.into_iter().zip(places).flat_map(|(id, at)| {
+                let kinds =
+                    id.and_then(|id| Some((id, flames.kinds.get(&id)?)));
+                kinds.into_iter().flat_map(move |(id, kinds)| {
+                    kinds.iter().map(move |kind| (id, at, kind))
+                })
+            });
+            for (order, (block, place, kind)) in kinds.enumerate() {
+                if shown.0.contains(&Some(block)) {
+                    continue;
+                }
                 commands.spawn((
                     DespawnOnExit(AppState::Session),
                     Emitter::builder()
                         .fire(fire)
                         .block(block)
                         .pos(pit.pos)
+                        .place(place)
                         .order(order as f32)
                         .lit(kind.lit)
                         .life(kind.life)
@@ -134,9 +178,9 @@ impl Flames {
     }
 }
 
-/// Marks a fire that shows its particles, together with the block they belong to.
-#[derive(Component)]
-struct Alight(BlockId);
+/// Marks a fire that shows particles, together with the blocks they belong to.
+#[derive(Component, Clone, Copy, Default, PartialEq)]
+struct Alight([Option<BlockId>; 2]);
 
 /// One kind of particle over one fire.
 #[derive(Component, TypedBuilder)]
@@ -145,6 +189,8 @@ struct Emitter {
     fire: Entity,
     block: BlockId,
     pos: BlockPos,
+    /// The corner that the effect counts from.
+    place: DVec3,
     /// Later kinds are painted over earlier ones.
     order: f32,
     lit: bool,
@@ -227,7 +273,7 @@ impl Emitter {
             &mut emitters
         {
             let fire = fires.get(emitter.fire);
-            if !fire.is_ok_and(|fire| fire.0 == emitter.block) {
+            if !fire.is_ok_and(|fire| fire.0.contains(&Some(emitter.block))) {
                 // A fire that comes back starts over with new emitters.
                 emitter.fire = Entity::PLACEHOLDER;
                 emitter.life -= time.delta_secs();
@@ -239,7 +285,7 @@ impl Emitter {
                     spawner.active = false;
                 }
             }
-            let place = view.origin.relative(emitter.pos.0.as_dvec3());
+            let place = view.origin.relative(emitter.place);
             let nearer = camera.back() * (emitter.order * Self::STEP);
             transform.set_if_neq(Transform::from_translation(place + nearer));
             let light = if emitter.lit {
@@ -280,7 +326,7 @@ mod tests {
             let pit = FirePit {
                 pos: PIT,
                 fuel_minutes: 60,
-                rack: None,
+                top: None,
             };
             let fire = session.0.world_mut().spawn(pit).id();
             session.light(IVec2::new(0, 1));
@@ -442,6 +488,44 @@ mod tests {
                 assert_eq!(session.emitters().len(), 4);
             }
         }
+    }
+
+    /// A pot covers the flames, and steams above the logs while it cooks.
+    #[test]
+    fn a_cooking_pot_steams() {
+        let (mut session, fire) = Harness::fire("base:fire-pit-lit");
+        let out = session.id("base:fire-pit");
+        let ground = session.emitters()[0].2;
+        let raw = |cooked_hours| Pot::Raw {
+            slots: [None; Pot::SLOTS],
+            cooked_hours,
+        };
+        let mut steam = None;
+        for (pot, steams) in
+            [(raw(0.), false), (raw(0.1), true), (raw(0.2), true)]
+        {
+            let world = session.0.world_mut();
+            world.get_mut::<FirePit>(fire).unwrap().top =
+                Some(PitTop::Pot(pot));
+            // The last flames burn down first.
+            for _ in 0..12 {
+                session.pass(250);
+            }
+            let shown = session.emitters();
+            assert_eq!(shown.len(), usize::from(steams), "{pot:?}");
+            if let Some(last) = shown.first() {
+                let rise = last.2 - ground;
+                assert!((rise - Vec3::Y * 7. / 16.).length() < 0.02);
+                // It does not start again with every minute.
+                assert_eq!(*steam.get_or_insert(last.0), last.0);
+            }
+        }
+        // A cold pot keeps its time, but gives off no steam.
+        session.0.world_mut().write_message(Harness::edit(PIT, out));
+        for _ in 0..12 {
+            session.pass(250);
+        }
+        assert!(session.emitters().is_empty());
     }
 
     /// Fires far away cost nothing, and come back with the player.

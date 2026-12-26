@@ -3,6 +3,7 @@
   "order": 70,
   "icon": "storage-vessel-raw",
   "about": [
-    "clay", "clay-lump", "storage-vessel-raw", "flowerpot-raw"
+    "clay", "clay-lump", "storage-vessel-raw", "flowerpot-raw",
+    "cooking-pot-raw", "bowl-raw"
   ]
 }

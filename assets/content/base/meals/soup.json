@@ -1,0 +1,5 @@
+{
+  "base": ["vegetable", "grain"],
+  "extras": ["protein", "vegetable", "grain", "dairy"],
+  "output": "meal-soup"
+}

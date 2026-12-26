@@ -10,6 +10,7 @@ mod deeds;
 mod edits;
 // Seasonal simulation shares the authoritative fixed tick.
 mod environment;
+mod fields;
 // Fire simulation shares block transitions with edits and seasonal replay.
 mod fire;
 // Harvesting shares the seasonal IDs and terrain edit path.

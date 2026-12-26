@@ -6,8 +6,9 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, BlockShape, ChestSlots, Deeds, GameMode, HeldSlot,
-    Inventory, InventoryAction, ItemId, Ray, SignText, Vitals, Wear,
+    Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, ChestSlots, Container,
+    Deeds, GameMode, HeldSlot, Inventory, InventoryAction, ItemId, Ray,
+    SignText, Vitals, Wear,
 };
 
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +124,8 @@ impl From<Vitals> for ReplicatedVitals {
                 .satiety(vitals.satiety.floor())
                 .air(tenths(vitals.air))
                 .dead(vitals.dead)
+                // The time of the last meal stays on the server.
+                .nutrition(vitals.nutrition.floor())
                 .build(),
         )
     }
@@ -276,12 +279,25 @@ pub struct InventorySnapshot {
 }
 
 /// The chest its viewer has open.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TypedBuilder,
+)]
 pub struct ChestView {
     pub pos: BlockPos,
     /// Its definition tells how many of the slots exist, and what to call them.
     pub block: BlockId,
     pub slots: ChestSlots,
+    /// How many slots the pot on this fire pit offers, which its block cannot tell.
+    #[builder(default)]
+    pub pot: Option<u8>,
+}
+
+impl ChestView {
+    /// Describe the open slots, unless the pack of this client lacks the block.
+    pub fn container(&self, blocks: &BlockRegistry) -> Option<Container> {
+        let block = || blocks.def(self.block)?.container;
+        self.pot.map(Container::pot).or_else(block)
+    }
 }
 
 #[cfg(test)]

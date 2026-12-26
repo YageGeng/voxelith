@@ -13,12 +13,12 @@ impl Pack {
         chest: &mut ChestSlots,
         action: InventoryAction,
     ) -> Result<Vec<ItemStack>, &'static str> {
-        ContainerMenu {
-            inventory,
-            chest: Some(&mut chest.0),
-            content: &self.0,
-        }
-        .apply(&action, Survival)
+        ContainerMenu::builder()
+            .inventory(inventory)
+            .chest(Some(&mut chest.0))
+            .content(&self.0)
+            .build()
+            .apply(&action, Survival)
     }
 }
 
@@ -30,11 +30,11 @@ fn offhand_accepts_container_actions() {
     for open in [false, true] {
         let mut inv = Inventory::builder().offhand(stone(7)).build();
         let mut chest = ChestSlots::default();
-        let mut menu = ContainerMenu {
-            inventory: &mut inv,
-            chest: open.then_some(&mut chest.0[..]),
-            content: &pack.0,
-        };
+        let mut menu = ContainerMenu::builder()
+            .inventory(&mut inv)
+            .chest(open.then_some(&mut chest.0[..]))
+            .content(&pack.0)
+            .build();
         let click = |button| Click {
             slot: Offhand,
             button,
@@ -106,11 +106,11 @@ fn offhand_transfers_follow_the_open_screen() {
     for open in [false, true] {
         let mut inv = Inventory::builder().offhand(stone(7)).build();
         let mut chest = ChestSlots::default();
-        let mut menu = ContainerMenu {
-            inventory: &mut inv,
-            chest: open.then_some(&mut chest.0[..]),
-            content: &pack.0,
-        };
+        let mut menu = ContainerMenu::builder()
+            .inventory(&mut inv)
+            .chest(open.then_some(&mut chest.0[..]))
+            .content(&pack.0)
+            .build();
         for (steps, count) in [(3, 4), (-1, 5)] {
             menu.apply(
                 &Scroll {
@@ -282,11 +282,11 @@ fn spread_limit_counts_the_worn_cells() {
         let mut chest = ChestSlots::default();
         // Keep 50 compatible targets on both screens, within a normal stack.
         chest.0[9..].fill(Some(pack.stack("stick", 1)));
-        let mut menu = ContainerMenu {
-            inventory: &mut inv,
-            chest: open.then_some(&mut chest.0[..]),
-            content: &pack.0,
-        };
+        let mut menu = ContainerMenu::builder()
+            .inventory(&mut inv)
+            .chest(open.then_some(&mut chest.0[..]))
+            .content(&pack.0)
+            .build();
         let mut cells = vec![Offhand, Basket];
         cells.extend((0..10).map(Hotbar));
         cells.extend((0..30).map(Backpack));
@@ -526,12 +526,12 @@ fn small_containers_hide_their_other_slots() {
     hidden.0[12] = stone(5);
     hidden.0[26] = stone(64);
     let act = |inv: &mut Inventory, chest: &mut ChestSlots, action| {
-        ContainerMenu {
-            inventory: inv,
-            chest: Some(chest.offered(Some(jar))),
-            content: &pack.0,
-        }
-        .apply(&action, Survival)
+        ContainerMenu::builder()
+            .inventory(inv)
+            .chest(Some(chest.offered(Some(jar))))
+            .content(&pack.0)
+            .build()
+            .apply(&action, Survival)
     };
     let shift = |slot| Click {
         slot,

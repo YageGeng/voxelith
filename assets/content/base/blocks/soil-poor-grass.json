@@ -1,0 +1,18 @@
+{
+  "code": "soil-poor-grass",
+  "tags": ["soil", "creative"],
+  "hardness": 1.2,
+  "tool": "shovel",
+  "tier": 0,
+  "drops": [{"item": "soil-poor", "count": [1, 1], "chance": 1.0}],
+  "solid": true,
+  "craft": {"worked": {"hoe": "farmland-poor", "hammer": "rammed-earth"}},
+  "random_rotation": true,
+  "overlay": {"faces": ["sides"], "texture": "block/grass_side_overlay", "tint": true},
+  "textures": {
+    "all": "block/soil_poor",
+    "up": "block/grass_top_dry",
+    "sides": "block/grass_side_poor"
+  },
+  "tint": {"colormap": "grass", "faces": ["up"]}
+}

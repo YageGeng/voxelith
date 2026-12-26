@@ -1,0 +1,9 @@
+{
+  "code": "pot",
+  "order": 103,
+  "icon": "cooking-pot",
+  "about": [
+    "cooking-pot", "cooking-pot-raw", "cooking-pot-water", "bowl", "bowl-raw", "bowls",
+    "meal-stew", "meal-soup", "meal-porridge", "meal-compote", "grain", "flax-seeds"
+  ]
+}

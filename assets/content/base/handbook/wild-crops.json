@@ -1,0 +1,9 @@
+{
+  "code": "wild-crops",
+  "order": 101,
+  "icon": "carrot-seeds",
+  "about": [
+    "wild-carrot", "wild-carrot-young", "wild-grain", "wild-grain-young", "wild-flax",
+    "wild-flax-young", "carrot-seeds", "grain-seeds", "flax-seeds"
+  ]
+}

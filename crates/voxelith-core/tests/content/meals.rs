@@ -1,0 +1,144 @@
+//! The files of meals and the fields of food that belong to them.
+use serde_json::{Value, json};
+use voxelith_core::{FoodCategory, ItemDef};
+
+use super::Fixtures;
+
+impl Fixtures {
+    /// Add one ingredient, a bowl and a meal to the tiny pack.
+    fn kitchen() -> tempfile::TempDir {
+        let dir = Self::crafting();
+        let item = |code: &str, food: Value| {
+            let item = json!({"code": code, "texture": "rock", "food": food});
+            Self::write(&dir, &format!("items/{code}"), item);
+        };
+        item(
+            "bean",
+            json!({"satiety": 10, "stew": 20, "cook_only": true, "category": "protein",
+                   "fresh_hours": 1, "rot_hours": 1, "rots_into": "bowl"}),
+        );
+        item(
+            "mash",
+            json!({"satiety": 0, "fresh_hours": 1, "rot_hours": 1, "rots_into": "bowl"}),
+        );
+        Self::write(
+            &dir,
+            "items/bowl",
+            json!({"code": "bowl", "texture": "rock"}),
+        );
+        Self::write(&dir, "meals/mash", Self::mash());
+        dir
+    }
+
+    /// The fields of a valid meal.
+    fn mash() -> Value {
+        json!({"base": ["protein", "grain"], "extras": ["dairy"], "output": "mash"})
+    }
+}
+
+/// Every mistake in the file of a meal names its field.
+#[test]
+fn meal_files_are_checked() {
+    let dir = Fixtures::kitchen();
+    let book = voxelith_core::Content::load(dir.path()).unwrap().meals;
+    let [meal] = book.all() else {
+        panic!("{book:?}")
+    };
+    assert_eq!(meal.base, [FoodCategory::Protein, FoodCategory::Grain]);
+    assert_eq!(meal.extras, [FoodCategory::Dairy]);
+    for (output, words) in [
+        ("gone", "gone"),
+        // Neither of these can remember its ingredients.
+        ("bowl", "without a category"),
+        ("bean", "without a category"),
+    ] {
+        Fixtures::change(&dir, "meals/mash", "output", output);
+        Fixtures::rejected(&dir, "meals/mash", "output", &[words]);
+    }
+    for (field, value) in [
+        ("base", json!(["protein"])),
+        ("base", json!(["protein", "wood"])),
+        ("extras", json!(["wood"])),
+        ("hours", json!(1)),
+    ] {
+        Fixtures::write(&dir, "meals/mash", Fixtures::mash());
+        Fixtures::change(&dir, "meals/mash", field, value);
+        let error = Fixtures::load(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("meals/mash.json"), "{error}");
+    }
+    // The order of the base makes no other meal.
+    Fixtures::write(&dir, "meals/mash", Fixtures::mash());
+    Fixtures::write(&dir, "meals/other", Fixtures::mash());
+    let turned = json!(["grain", "protein"]);
+    Fixtures::change(&dir, "meals/other", "base", turned);
+    Fixtures::rejected(&dir, "meals/other", "base", &["same base"]);
+}
+
+/// Only a meal may leave its value open, and only a pot helps with food for cooking.
+#[test]
+fn food_for_pots_is_checked() {
+    let dir = Fixtures::kitchen();
+    let change = |item: &str, field: &str, value: Value| {
+        let path = dir.path().join(format!("test/items/{item}.json"));
+        let mut body: Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let before = body.clone();
+        body["food"][field] = value;
+        Fixtures::write(&dir, &format!("items/{item}"), body);
+        before
+    };
+    for (item, field, value, at) in [
+        ("mash", "satiety", json!(5), "food.category"),
+        ("mash", "stew", json!(5), "food.category"),
+        ("bean", "stew", json!(null), "food.stew"),
+        ("bean", "stew", json!(-1), "food.stew"),
+    ] {
+        let before = change(item, field, value);
+        Fixtures::rejected(&dir, &format!("items/{item}"), at, &[]);
+        Fixtures::write(&dir, &format!("items/{item}"), before);
+    }
+    let items = voxelith_core::Content::load(dir.path()).unwrap().items;
+    let of = |code: &str| Fixtures::item(&items, &format!("test:{code}"));
+    let edible = |def: &ItemDef| def.edible().is_some();
+    assert_eq!(
+        ["bean", "mash", "bowl"].map(|it| edible(of(it))),
+        [false, true, false]
+    );
+}
+
+/// Every food of the shipped pack belongs to the group that players expect.
+#[test]
+fn shipped_foods_have_their_groups() {
+    use FoodCategory::{Fruit, Grain, Vegetable};
+    let content = Fixtures::bundled();
+    let mut foods: Vec<_> = content
+        .items
+        .iter()
+        .filter_map(|(_, def)| {
+            let food = def.food?;
+            let code = def.code.trim_start_matches("base:");
+            Some((code, food.category, food.stew.is_some(), food.cook_only))
+        })
+        .collect();
+    foods.sort_unstable_by_key(|food| food.0);
+    assert_eq!(
+        foods,
+        [
+            ("acerola", Some(Fruit), true, false),
+            ("blueberry", Some(Fruit), true, false),
+            ("bolete", Some(Vegetable), true, false),
+            ("carrot", Some(Vegetable), true, false),
+            ("cattail-root", Some(Vegetable), true, false),
+            ("flax-seeds", Some(Grain), true, true),
+            ("grain", Some(Grain), true, true),
+            ("lingonberry", Some(Fruit), true, false),
+            ("meal-compote", None, false, false),
+            ("meal-porridge", None, false, false),
+            ("meal-soup", None, false, false),
+            ("meal-stew", None, false, false),
+            ("roasted-bolete", Some(Vegetable), false, false),
+            ("roasted-cattail-root", Some(Vegetable), false, false),
+            ("strawberry", Some(Fruit), true, false),
+        ]
+    );
+}

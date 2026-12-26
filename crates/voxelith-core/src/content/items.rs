@@ -98,22 +98,52 @@ impl WeaponDef {
     }
 }
 
-/// Nutritional groups are descriptive only until diet rules are introduced.
+/// The groups of food, each of which nourishes a player on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FoodCategory {
-    Fruit,
+    Protein,
     Vegetable,
     Grain,
-    Protein,
+    Fruit,
     Dairy,
+}
+
+impl FoodCategory {
+    /// In the order of the discriminants, which is also the order on the screen.
+    pub const ALL: [Self; 5] = [
+        Self::Protein,
+        Self::Vegetable,
+        Self::Grain,
+        Self::Fruit,
+        Self::Dairy,
+    ];
+
+    /// Point to the text that names the group.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Protein => "food.protein",
+            Self::Vegetable => "food.vegetable",
+            Self::Grain => "food.grain",
+            Self::Fruit => "food.fruit",
+            Self::Dairy => "food.dairy",
+        }
+    }
 }
 
 /// Resolve the decay product once, before any stacks enter simulation.
 #[derive(Debug, Clone, Copy, TypedBuilder)]
 pub struct FoodDef {
     pub satiety: f32,
-    pub category: FoodCategory,
+    /// A meal has none, because each of its ingredients brings its own.
+    #[builder(default)]
+    pub category: Option<FoodCategory>,
+    /// How much one piece feeds as part of a meal. Nothing else goes into a pot.
+    #[builder(default)]
+    pub stew: Option<f32>,
+    /// Nobody can eat it before it has been in a pot.
+    #[builder(default)]
+    pub cook_only: bool,
     pub fresh_hours: f32,
     pub rot_hours: f32,
     pub rots_into: ItemId,
@@ -124,13 +154,21 @@ impl FoodDef {
     const DEFAULT_PRODUCT: &str = "base:rot";
     /// Shared duration of one uninterrupted bite on the server and HUD.
     pub const BITE_DURATION: Duration = Duration::from_millis(1500);
+
+    /// Tell a meal, whose stack names what went into it, from any other food.
+    pub fn is_meal(&self) -> bool {
+        self.category.is_none()
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FoodFile {
     satiety: f32,
-    category: FoodCategory,
+    category: Option<FoodCategory>,
+    stew: Option<f32>,
+    #[serde(default)]
+    cook_only: bool,
     fresh_hours: f32,
     rot_hours: f32,
     rots_into: Option<String>,
@@ -147,12 +185,26 @@ impl FoodFile {
             ("food.satiety", self.satiety),
             ("food.fresh_hours", self.fresh_hours),
             ("food.rot_hours", self.rot_hours),
+            ("food.stew", self.stew.unwrap_or_default()),
         ] {
             if !value.is_finite() || value < 0. {
                 return Err(
                     file.invalid(key, "expected a finite nonnegative value")
                 );
             }
+        }
+        if self.category.is_none() && (self.satiety > 0. || self.stew.is_some())
+        {
+            return Err(file.invalid(
+                "food.category",
+                "only a meal, which gets its value from its ingredients, has none",
+            ));
+        }
+        if self.cook_only && self.stew.is_none() {
+            return Err(file.invalid(
+                "food.stew",
+                "expected a value for food that has to be cooked",
+            ));
         }
         let product = self
             .rots_into
@@ -161,6 +213,8 @@ impl FoodFile {
         Ok(FoodDef::builder()
             .satiety(self.satiety)
             .category(self.category)
+            .stew(self.stew)
+            .cook_only(self.cook_only)
             .fresh_hours(self.fresh_hours)
             .rot_hours(self.rot_hours)
             .rots_into(file.item("food.rots_into", product, items)?)
@@ -209,6 +263,11 @@ pub struct ItemDef {
 }
 
 impl ItemDef {
+    /// Find out what a bite of this does, unless it is only good for a pot.
+    pub fn edible(&self) -> Option<FoodDef> {
+        self.food.filter(|food| !food.cook_only)
+    }
+
     /// Name the block that this item puts into the world.
     pub fn placed(&self) -> Option<BlockId> {
         self.block.or(self.places)
@@ -371,7 +430,8 @@ impl ItemRegistry {
 
     /// List the raw satiety of every item by ID, with nothing for the unused ID zero.
     pub(super) fn satiety(&self) -> Arc<[f32]> {
-        let feeds = |def: &ItemDef| def.food.map_or(0., |food| food.satiety);
+        let feeds =
+            |def: &ItemDef| def.edible().map_or(0., |food| food.satiety);
         iter::once(0.).chain(self.defs.iter().map(feeds)).collect()
     }
 

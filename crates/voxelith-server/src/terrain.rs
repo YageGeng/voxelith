@@ -1,9 +1,11 @@
 //! Commit terrain edits and settle attachments across vertical layer seams.
+use std::sync::Arc;
+
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
     Blank, BlockDef, BlockId, BlockPos, CellState, ChunkPos, Content, Face,
-    Facing, ItemStack, LocalIndex, SignText, ToolKind,
+    Facing, Farm, ItemId, ItemStack, LocalIndex, SignText, ToolKind,
 };
 use voxelith_protocol::{
     BlankChanged, BlockChanged, PlantTended, SignChanged, TerrainEvent,
@@ -106,14 +108,39 @@ impl TerrainWriter<'_, '_> {
         environment: &mut Environment,
         cells: &[(BlockPos, CellState)],
     ) {
+        let simulation = Arc::clone(&environment.simulation);
+        // Water also reaches the fields of other columns.
+        let mut banks: Vec<_> = cells
+            .iter()
+            .filter(|(pos, cell)| {
+                let old = self.block(*pos).map(|id| simulation.water(id));
+                old != Some(simulation.water(cell.block))
+            })
+            .flat_map(|&(pos, _)| {
+                ChunkMap::columns_around(pos, Farm::WATER_REACH)
+            })
+            .collect();
+        banks.sort_unstable_by_key(|it: &IVec2| it.to_array());
+        banks.dedup();
+        // The hours so far belong to the fields as they were.
+        for &column in &banks {
+            environment.catch_up(column, self);
+        }
+        for (pos, _) in cells {
+            environment.catch_up(pos.chunk().0.xz(), self);
+        }
         let mut replaced = Vec::with_capacity(cells.len());
         for &(pos, cell) in cells {
             // A later plant here must not inherit the hour of the removed one. A picked
             // bush only changes its form.
             let new = cell.occupant();
             let blocks = &self.registry.0.blocks;
-            // Both forms of a bush share one berry.
-            let bush = |id| blocks.berry(id).map(|berry| berry.green);
+            // Both forms of a bush share one berry, and those of a wild plant one crop.
+            let bush = |id| {
+                let berry = blocks.berry(id).map(|berry| berry.green);
+                let wild = || Some(blocks.crop(id)?.wild?.ripe);
+                berry.or_else(wild)
+            };
             if let Some(chunk) = self.chunks.0.get_mut(&pos.chunk())
                 && let old = chunk.cell(pos.local()).occupant()
                 && old != new
@@ -121,13 +148,22 @@ impl TerrainWriter<'_, '_> {
             {
                 chunk.tended.remove(&pos.local());
             }
-            replaced.push(self.put(pos, cell));
+            let old = self.put(pos, cell);
+            if old.occupant() != cell.occupant() {
+                self.till(environment, pos);
+            }
+            replaced.push(old);
         }
         for (&(pos, cell), old) in cells.iter().zip(replaced) {
             self.after_write(pos, old, cell);
             self.keep_floor(environment, pos, cell);
             // An edit can affect another cell by sheltering a surface or a lake.
             environment.edited(pos.chunk().0.xz());
+        }
+        // The next hours can pass on the disk, where nobody looks for water.
+        for column in banks {
+            self.chunks.irrigate(column, &simulation);
+            environment.edited(column);
         }
     }
 
@@ -169,6 +205,20 @@ impl TerrainWriter<'_, '_> {
 
     /// Exchange one cell and return the old one, spilling everything stored in it once.
     fn put(&mut self, pos: BlockPos, cell: CellState) -> CellState {
+        // The harvest of a crop depends on its soil, so the crop has to fall first.
+        let blocks = &self.registry.0.blocks;
+        let fertile = |cell: CellState| {
+            let def = blocks.def(cell.occupant());
+            def.is_some_and(|def| def.fertility().is_some())
+        };
+        let above = BlockPos(pos.0 + IVec3::Y);
+        if self.cell(pos).is_some_and(fertile)
+            && !fertile(cell)
+            && let Some(crop) = self.cell(above)
+            && blocks.crop(crop.occupant()).is_some()
+        {
+            self.detach(above, crop);
+        }
         let chunk = self.chunks.0.get_mut(&pos.chunk()).expect("resident edit");
         let old = chunk.cell(pos.local());
         // Any replacement releases the contents, including creative breaking.
@@ -189,8 +239,14 @@ impl TerrainWriter<'_, '_> {
                 }
             }
         }
-        if let Some(stack) = self.fires.blocks.replace(chunk, pos.local(), cell)
-        {
+        let left = self.fires.blocks.replace(chunk, pos.local(), cell);
+        self.chunks.keep_fields(pos.chunk().0.xz());
+        if !left.is_empty() {
+            tracing::debug!("the fire pit at {pos:?} left {left:?} behind");
+            // Somebody may have looked into the pot.
+            self.lost.0.push(pos);
+        }
+        for stack in left {
             self.drops.writer.write(DropSpawn::at_block(pos, stack));
         }
         Interest::broadcast(
@@ -428,8 +484,13 @@ impl TerrainWriter<'_, '_> {
                 let pattern = content.patterns.get(block, blank.output);
                 pattern.map_or(1, |pattern| pattern.material(&blank))
             });
+            let terms = LootTerms {
+                tool,
+                crop: self.chunks.yields(pos, block, &content.blocks),
+                scatter,
+            };
             for _ in 0..rolls {
-                self.drops.roll(at, block, content, tool, scatter);
+                self.drops.roll(at, block, content, terms);
             }
         }
         // A kiln has no drops of its own, only the materials that it is made of.
@@ -477,7 +538,8 @@ impl TerrainWriter<'_, '_> {
                 "half a block fell at {pos:?} and pays for both: {stands}"
             );
             if stands {
-                self.drops.roll(pos, half, &self.registry.0, None, false);
+                let terms = LootTerms::default();
+                self.drops.roll(pos, half, &self.registry.0, terms);
             }
         }
         if let Some(chunk) = self.chunks.0.get_mut(&pos.chunk()) {
@@ -494,25 +556,45 @@ pub(crate) struct BlockDrops<'w, 's> {
     rng: Local<'s, fastrand::Rng>,
 }
 
+/// Everything besides its table that decides what a block leaves behind.
+#[derive(Clone, Copy, Default)]
+struct LootTerms {
+    tool: Option<ToolKind>,
+    /// The seed of a crop, and the share of everything else that its soil yields.
+    crop: Option<(ItemId, f32)>,
+    /// Somebody mined the block, so the rewards jump out of it.
+    scatter: bool,
+}
+
 impl BlockDrops<'_, '_> {
     const HALF_SPREAD: f32 = 0.5;
 
-    /// Roll the table of one block, whose rewards scatter when somebody mined it.
+    /// Roll the table of one block.
+    #[expect(clippy::cast_sign_loss, reason = "a share is never negative")]
     fn roll(
         &mut self,
         pos: BlockPos,
         block: BlockId,
         content: &Content,
-        tool: Option<ToolKind>,
-        scatter: bool,
+        terms: LootTerms,
     ) {
         let def = content.blocks.def(block);
         for entry in def.into_iter().flat_map(|def| &def.mining.drops) {
-            if !entry.applies(tool) {
+            if !entry.applies(terms.tool) {
                 continue;
             }
-            if let Some(stack) = entry.roll(&mut self.rng, content) {
-                self.toss(pos, stack, scatter);
+            let Some(mut stack) = entry.roll(&mut self.rng, content) else {
+                continue;
+            };
+            if let Some((seed, share)) = terms.crop
+                && entry.item != seed
+            {
+                // Round by chance, so small harvests are fair on the average.
+                let amount = f32::from(stack.count) * share;
+                stack.count = (amount + self.rng.f32()).floor() as u16;
+            }
+            if stack.count > 0 {
+                self.toss(pos, stack, terms.scatter);
             }
         }
     }

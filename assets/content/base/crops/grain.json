@@ -1,0 +1,16 @@
+{
+  "code": "grain",
+  "days": 18,
+  "temperature": [2, 32],
+  "stages": [
+    "crop-grain-1",
+    "crop-grain-2",
+    "crop-grain-3",
+    "crop-grain-4",
+    "crop-grain-5",
+    "crop-grain-6"
+  ],
+  "dead": "crop-dead",
+  "seed": "grain-seeds",
+  "wild": {"ripe": "wild-grain", "young": "wild-grain-young", "days": [9, 6]}
+}

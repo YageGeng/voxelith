@@ -264,13 +264,13 @@ mod tests {
                 players.single_mut(server.world_mut()).unwrap();
             owner.mode = GameMode::Survival;
             owner.inventory = inventory.clone();
-            life.vitals = Vitals::respawned();
+            life.vitals = Vitals::fresh().respawned();
             let mut local = app.world_mut().resource_mut::<ClientInventory>();
             local.inventory = inventory;
             local.mode = GameMode::Survival;
             app.world_mut()
                 .resource_mut::<crate::vitals::LocalVitals>()
-                .meters = Some(Vitals::respawned());
+                .meters = Some(Vitals::fresh().respawned());
 
             let mut edges = app
                 .world()
@@ -334,7 +334,10 @@ mod tests {
                     assert_eq!(held.durability, Some(9));
                 } else {
                     assert_eq!(held.count, 1);
-                    assert!(life.vitals.satiety > Vitals::respawned().satiety);
+                    assert!(
+                        life.vitals.satiety
+                            > Vitals::fresh().respawned().satiety
+                    );
                 }
                 assert_eq!(early, usize::from(slot == HeldSlot::Offhand));
                 assert_eq!(

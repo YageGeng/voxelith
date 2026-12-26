@@ -1,0 +1,12 @@
+{
+  "code": "wild-grain-young",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "solid": false,
+  "replaceable": true,
+  "support": "below",
+  "light_opacity": 0,
+  "shape": {"plant": [1, 0, 1, 15, 11, 15]},
+  "models": ["wild-grain-young-1", "wild-grain-young-2", "wild-grain-young-3"]
+}

@@ -1,0 +1,26 @@
+{
+  "code": "meal-compote",
+  "texture": "item/meal_compote",
+  "model": {
+    "boxes": [
+      [5, 0, 5, 11, 1, 11],
+      [4, 1, 4, 12, 2, 12],
+      [3, 2, 3, 13, 3, 4],
+      [3, 2, 12, 13, 3, 13],
+      [3, 2, 4, 4, 3, 12],
+      [12, 2, 4, 13, 3, 12],
+      {"box": [4, 2, 4, 12, 3, 12], "texture": "block/pot_compote"}
+    ]
+  },
+  "textures": {
+    "all": "block/clay_fired",
+    "up": "block/cooking_pot_top"
+  },
+  "max_stack": 4,
+  "food": {
+    "satiety": 0,
+    "fresh_hours": 72,
+    "rot_hours": 48,
+    "rots_into": "bowl"
+  }
+}

@@ -9,8 +9,8 @@ use voxelith_climate::{
     ClimateClock, ClimateGrid, WeatherInstant, WeatherSample,
 };
 use voxelith_core::{
-    Blank, BlockPos, COLUMN_CELLS, CellState, ChunkCells, ChunkPos, ItemStack,
-    LocalIndex, SignText,
+    Blank, BlockPos, COLUMN_CELLS, CellState, ChunkCells, ChunkPos, Farm,
+    FarmStall, ItemStack, LocalIndex, PitTop, SignText,
 };
 
 /// One X-fastest climate grid shared by all vertical layers.
@@ -152,6 +152,8 @@ pub struct ChunkData {
     pub signs: BTreeMap<LocalIndex, SignText>,
     /// The world hours in which players planted the cuttings.
     pub tended: BTreeMap<LocalIndex, u32>,
+    /// What shows of the farmland.
+    pub farms: BTreeMap<LocalIndex, FarmView>,
 }
 
 /// Drop all layers of a column, which also arrived together.
@@ -187,6 +189,36 @@ pub struct PlantTended {
     pub hour: u32,
 }
 
+/// What players can tell about farmland. Its fertility and its crop are blocks already.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FarmView {
+    /// In whole percent.
+    pub moisture: u8,
+    /// Why nothing grows here at the moment.
+    pub stall: Option<FarmStall>,
+}
+
+impl From<&Farm> for FarmView {
+    /// Round the moisture, so a client hears only about changes that it can show.
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "moisture lies between zero and one"
+    )]
+    fn from(farm: &Farm) -> Self {
+        Self {
+            moisture: (farm.moisture * 100.).round() as u8,
+            stall: farm.stall,
+        }
+    }
+}
+
+/// Coalesce the changed farmland of a layer, which nobody has to have touched.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FarmBatch {
+    pub chunk: ChunkPos,
+    pub farms: Vec<(LocalIndex, FarmView)>,
+}
+
 /// Coalesce all environmental writes to a layer in one hourly update.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockBatch {
@@ -209,17 +241,19 @@ pub enum TerrainEvent {
     Blank(BlankChanged),
     Sign(SignChanged),
     Tended(PlantTended),
+    /// Follows the edit that makes new farmland. Any other block there ends it.
+    Farms(FarmBatch),
 }
 
-/// Replicate whole fuel minutes and percent cooked, leaving precise timers on the server.
-#[derive(
-    Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize,
-)]
+/// Replicate whole fuel minutes and rounded cooking times, leaving precise timers on the
+/// server.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FirePit {
     pub pos: BlockPos,
     /// Round up so zero means the server will reject ignition for lack of fuel.
     pub fuel_minutes: u16,
-    pub rack: Option<(ItemStack, u8)>,
+    /// The rack or the pot, whose contents tell the clients what cooks in it.
+    pub top: Option<PitTop>,
 }
 
 /// Only the stack and centre are public; motion and timers stay authoritative.

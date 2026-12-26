@@ -30,8 +30,17 @@ fn shipped_languages_are_complete() {
                 .collect::<BTreeMap<_, _>>()
         });
         assert_eq!(en, zh);
-        // The materials of a kiln have names and measures only a pack knows.
-        let of_pack = ["block.", "item.", "tag.", "guide.", "kiln.base."];
+        // The materials of a kiln have names and measures only a pack knows, and so do the
+        // meals.
+        let of_pack = [
+            "block.",
+            "item.",
+            "tag.",
+            "guide.",
+            "kiln.base.",
+            "meal.base.",
+            "ingredient.",
+        ];
         assert!(en.keys().all(|key| {
             names_content
                 == of_pack.iter().any(|prefix| key.starts_with(prefix))

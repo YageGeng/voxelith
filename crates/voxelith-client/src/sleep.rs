@@ -38,7 +38,8 @@ pub(crate) struct Bed {
     from: f32,
     /// The night is over, so the eyes open slowly.
     rested: bool,
-    /// A text key and the seconds for which it stays on the screen.
+    /// A text key and the seconds for which it stays on the screen. Other parts of the game
+    /// use the same line through [`Bed::remark`].
     notice: Option<(&'static str, f32)>,
 }
 
@@ -55,6 +56,11 @@ impl Bed {
     const WAKE_UP: f32 = 1.2;
     const GET_UP: f32 = 0.25;
     const NOTICE_SECONDS: f32 = 4.;
+
+    /// Show another remark in the same place, such as why a pot stays empty.
+    pub(crate) fn remark(&mut self, key: &'static str) {
+        self.notice = Some((key, Self::NOTICE_SECONDS));
+    }
 
     /// Name the text about the bed that is due right now.
     pub(crate) fn notice(&self) -> Option<&'static str> {

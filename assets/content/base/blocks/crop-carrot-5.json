@@ -1,0 +1,14 @@
+{
+  "code": "crop-carrot-5",
+  "hardness": 0.0,
+  "drops": [
+    {"item": "carrot", "count": [1, 1], "chance": 1.0},
+    {"item": "carrot-seeds", "count": [1, 1], "chance": 0.95}
+  ],
+  "no_item": true,
+  "solid": false,
+  "support": {"below_tag": "farmland"},
+  "light_opacity": 0,
+  "shape": {"plant": [1, 0, 1, 15, 11, 15]},
+  "models": ["crop-carrot-5-1", "crop-carrot-5-2", "crop-carrot-5-3"]
+}

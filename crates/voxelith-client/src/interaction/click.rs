@@ -1,11 +1,14 @@
 //! Choose one hand and dispatch one action for each right click.
+use bevy::math::IVec3;
+use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockDef, BlockId, BlockPos, Content, Furniture, HeldSlot, InventoryAction,
-    ItemDef, KilnAction, Lighter, PitAction, RayHit, UseAction,
+    BlockDef, BlockId, BlockPos, Content, Face, Furniture, HeldSlot,
+    InventoryAction, ItemDef, ItemId, KilnAction, Lighter, PitAction, PitTop,
+    RayHit, UseAction,
 };
 use voxelith_protocol::{Interact, PlaceBlock, PlayerPose};
 
-use super::{Aim, Interaction, UseProgress, held_use::UsePress};
+use super::{Aim, Interaction, Pointer, UseProgress, held_use::UsePress};
 use crate::{
     chunks::TerrainQuery,
     input::{Action, Key},
@@ -27,11 +30,32 @@ enum RightClick {
     Open(BlockPos),
     /// End the click without any effect, also for the other hand.
     Ignore,
+    /// The same, but tell the player that the pot takes no salt water.
+    Salty,
+}
+
+/// A button that has sown a seed and goes on doing so until it comes up.
+#[derive(Clone, Copy, TypedBuilder)]
+pub(super) struct Sowing {
+    key: Key,
+    slot: HeldSlot,
+    seed: ItemId,
+    /// What the main hand had selected, which can be another slot than that of the seed.
+    main: HeldSlot,
+    /// Where the last seed went.
+    last: BlockPos,
 }
 
 impl Interaction<'_, '_> {
     /// Resolve target-only actions first and give each hand at most one chance.
-    fn decide(&self, hit: Option<RayHit>, using: Action) -> Option<RightClick> {
+    ///
+    /// `water` is the surface under the crosshair, which no other target cares about.
+    fn decide(
+        &self,
+        hit: Option<RayHit>,
+        water: Option<(BlockPos, BlockId)>,
+        using: Action,
+    ) -> Option<RightClick> {
         let main = self.player.inventory.main_hand();
         // These need no item, so an empty main hand can do them as well.
         let interact = |pos| {
@@ -42,8 +66,24 @@ impl Interaction<'_, '_> {
                 expected_item: held.map(|stack| stack.item),
             }))
         };
+        let blocks = &self.target.content.0.blocks;
         match *self.target.aim {
-            Aim::Ripe(pos) => return interact(pos),
+            Aim::Ripe(pos)
+            | Aim::Wild {
+                pos, ripe: true, ..
+            } => {
+                return interact(pos);
+            },
+            // Aiming at the soil itself still waters what is ripe already.
+            Aim::Field {
+                pos, soil, above, ..
+            } if pos != soil
+                && blocks
+                    .crop(above.occupant())
+                    .is_some_and(|crop| crop.is_ripe(above.occupant())) =>
+            {
+                return interact(pos);
+            },
             // Shift-use bypasses chests, doors, beds and signs, not a harvest or a fire pit.
             Aim::Fixture(pos) if using != Action::UseItem => {
                 return interact(pos);
@@ -54,6 +94,20 @@ impl Interaction<'_, '_> {
             Aim::Sign { pos, .. } if using != Action::UseItem => {
                 return Some(RightClick::Open(pos));
             },
+            // Fuel, fire and bowls go to the pit first. Anything else opens the pot.
+            Aim::Pit {
+                pos,
+                replica: Some(pit),
+                ..
+            } if using != Action::UseItem
+                && matches!(pit.top, Some(PitTop::Pot(_))) =>
+            {
+                let hands = [main, HeldSlot::Offhand].into_iter();
+                return hands
+                    .filter(|&slot| self.player.inventory.held(slot).is_some())
+                    .find_map(|slot| self.use_pit(slot))
+                    .or(Some(RightClick::OpenChest(pos)));
+            },
             // A blank keeps the click to itself even when its shape is settled.
             Aim::Blank { pos, live } if using != Action::UseItem => {
                 return live
@@ -63,26 +117,46 @@ impl Interaction<'_, '_> {
             _ => {},
         }
         for slot in [main, HeldSlot::Offhand] {
-            if let Some(action) = self.use_hand(slot, hit) {
+            if let Some(action) = self.use_hand(slot, hit, water) {
                 return Some(action);
             }
         }
         None
     }
 
-    /// Apply pit, kiln, pot, soil, placement, eating and throwing priority identically to
+    /// Tend the aimed pit with this hand, if its stack is good for anything there.
+    fn use_pit(&self, slot: HeldSlot) -> Option<RightClick> {
+        let stack = self.player.inventory.held(slot);
+        let (pos, action) = self.target.pit_action(stack)?;
+        Some(match action {
+            PitAction::Light(Lighter::Drill(drill)) => {
+                RightClick::Hold(slot, UseAction::Ignite { pos, drill })
+            },
+            // A withdrawal explicitly names the empty hand used for this click.
+            _ => RightClick::Interact(Interact {
+                pos,
+                slot,
+                expected_item: stack.map(|s| s.item),
+            }),
+        })
+    }
+
+    /// Apply pit, kiln, water, pot, soil, placement, eating and throwing priority identically to
     /// either equipped stack.
     fn use_hand(
         &self,
         slot: HeldSlot,
         hit: Option<RayHit>,
+        water: Option<(BlockPos, BlockId)>,
     ) -> Option<RightClick> {
         let stack = self.player.inventory.held(slot);
         // Only an empty main hand may take food from a rack.
         if slot == HeldSlot::Offhand && stack.is_none() {
             return None;
         }
-        // A rack withdrawal explicitly names the empty hand used for this click.
+        if let Some(action) = self.use_pit(slot) {
+            return Some(action);
+        }
         let interact = |pos| {
             RightClick::Interact(Interact {
                 pos,
@@ -90,18 +164,11 @@ impl Interaction<'_, '_> {
                 expected_item: stack.map(|s| s.item),
             })
         };
-        let ignite = |pos, drill| {
-            RightClick::Hold(slot, UseAction::Ignite { pos, drill })
-        };
-        if let Some((pos, action)) = self.target.pit_action(stack) {
-            return Some(match action {
-                PitAction::Light(Lighter::Drill(drill)) => ignite(pos, drill),
-                _ => interact(pos),
-            });
-        }
         if let Some((pos, action)) = self.target.kiln_action(stack) {
             return Some(match action {
-                KilnAction::Light(Lighter::Drill(drill)) => ignite(pos, drill),
+                KilnAction::Light(Lighter::Drill(drill)) => {
+                    RightClick::Hold(slot, UseAction::Ignite { pos, drill })
+                },
                 KilnAction::Cover(_) | KilnAction::Light(Lighter::Torch) => {
                     interact(pos)
                 },
@@ -112,6 +179,24 @@ impl Interaction<'_, '_> {
         let stack = stack?;
         let Content { items, blocks, .. } = &self.target.content.0;
         let def = items.def(stack.item)?;
+        if let Some(pot) = self.target.pot() {
+            if stack.item == pot.empty
+                && let Some((pos, block)) = water
+            {
+                return Some(if block == pot.water {
+                    interact(pos)
+                } else {
+                    RightClick::Salty
+                });
+            }
+            if stack.item == pot.filled
+                && let Aim::Field {
+                    pos, watered: true, ..
+                } = *self.target.aim
+            {
+                return Some(interact(pos));
+            }
+        }
         if let Aim::Pot { pos, cell } = *self.target.aim
             && let Some(plant) = def.block
             && blocks.def(plant)?.is_potted()
@@ -124,7 +209,19 @@ impl Interaction<'_, '_> {
                 RightClick::Ignore
             });
         }
-        if let Aim::Workable { pos, block, above } = *self.target.aim
+        let ground = match *self.target.aim {
+            Aim::Workable { pos, block, above } => Some((pos, block, above)),
+            // Farmland is still something to work on, unlike the plant above it.
+            Aim::Field {
+                pos,
+                soil,
+                block,
+                above,
+                ..
+            } if pos == soil => Some((pos, block, above)),
+            _ => None,
+        };
+        if let Some((pos, block, above)) = ground
             && let Some(tool) = stack.usable_tool(items)
             && blocks.worked(block, tool, above).is_some()
         {
@@ -135,7 +232,8 @@ impl Interaction<'_, '_> {
         {
             return Some(RightClick::Place { hit, slot });
         }
-        let action = if def.food.is_some() && self.can_eat() {
+        // Grain needs a pot, so it is nothing to bite into.
+        let action = if def.edible().is_some() && self.can_eat() {
             UseAction::Eat(stack.item)
         } else {
             stack.usable_weapon(items)?;
@@ -153,7 +251,17 @@ impl Interaction<'_, '_> {
         using: Action,
         held: Option<Key>,
     ) {
-        let Some(action) = self.decide(hit, using) else {
+        // Only an empty pot looks for water, and only at the moment of the click.
+        let pot = self.target.pot().map(|pot| pot.empty);
+        let inventory = &self.player.inventory;
+        let water = [inventory.main_hand(), HeldSlot::Offhand]
+            .into_iter()
+            .filter_map(|slot| inventory.held(slot))
+            .any(|stack| Some(stack.item) == pot)
+            .then(|| Pointer::water(pose, terrain))
+            .flatten()
+            .and_then(|pos| Some((pos, terrain.cell(pos)?.block)));
+        let Some(action) = self.decide(hit, water, using) else {
             return;
         };
         match action {
@@ -172,6 +280,7 @@ impl Interaction<'_, '_> {
                 self.choices.write(OpenScreen(pos));
             },
             RightClick::Ignore => {},
+            RightClick::Salty => self.bed.remark("pot.salt_water"),
             RightClick::Hold(slot, action) => {
                 // A tap released within this frame cannot become a click with the other hand.
                 if let Some(key) = held {
@@ -181,8 +290,25 @@ impl Interaction<'_, '_> {
                 }
             },
             RightClick::Place { hit, slot } => {
+                let main = self.player.inventory.main_hand();
+                let seed = self.player.inventory.held(slot);
+                let seed = seed.map(|stack| stack.item);
                 let placed = self.place(hit, slot, pose, terrain);
                 let blocks = &self.target.content.0.blocks;
+                if let Some((last, block)) = placed
+                    && blocks.sows(block)
+                    && let Some((key, seed)) = held.zip(seed)
+                {
+                    *self.sowing = Some(
+                        Sowing::builder()
+                            .key(key)
+                            .slot(slot)
+                            .seed(seed)
+                            .main(main)
+                            .last(last)
+                            .build(),
+                    );
+                }
                 let is_sign = |id| {
                     let used = blocks.def(id).and_then(BlockDef::furniture);
                     used == Some(Furniture::Sign)
@@ -196,6 +322,47 @@ impl Interaction<'_, '_> {
                     self.choices.write(OpenScreen(pos));
                 }
             },
+        }
+    }
+
+    /// Go on sowing while the button that sowed the first seed stays down.
+    ///
+    /// Each piece of empty farmland under the crosshair gets one seed by the way of every
+    /// other block, so the server judges each of them.
+    pub(super) fn sweep(
+        &mut self,
+        down: impl FnOnce(Key) -> bool,
+        pose: &PlayerPose,
+        terrain: &TerrainQuery<'_>,
+    ) {
+        let Some(sowing) = *self.sowing else {
+            return;
+        };
+        let inventory = &self.player.inventory;
+        let held = inventory.held(sowing.slot).map(|stack| stack.item);
+        // Nobody goes on with a hand that holds something else by now.
+        if !down(sowing.key)
+            || inventory.main_hand() != sowing.main
+            || held != Some(sowing.seed)
+        {
+            *self.sowing = None;
+            return;
+        }
+        let Aim::Field { soil, above, .. } = *self.target.aim else {
+            return;
+        };
+        // The answer to the last seed is still on its way.
+        if sowing.last == BlockPos(soil.0 + IVec3::Y)
+            || !self.target.content.0.blocks.makes_room(above)
+        {
+            return;
+        }
+        let hit = RayHit {
+            pos: soil,
+            face: Face::Up,
+        };
+        if let Some((last, _)) = self.place(hit, sowing.slot, pose, terrain) {
+            *self.sowing = Some(Sowing { last, ..sowing });
         }
     }
 
@@ -259,7 +426,7 @@ mod tests {
     use bevy::{ecs::system::SystemState, math::DVec3, prelude::*};
     use voxelith_core::{
         BlockId, Face, FireState, GameMode, HeldSlot::Hotbar, Inventory,
-        ItemId, ItemStack, Vitals,
+        ItemId, ItemStack, Pot, Vitals,
     };
     use voxelith_protocol::{FirePit, Hold, HoldUse, InventoryRequest};
 
@@ -294,7 +461,7 @@ mod tests {
             world.resource_mut::<LocalVitals>().meters = Some(if full {
                 Vitals::fresh()
             } else {
-                Vitals::respawned()
+                Vitals::fresh().respawned()
             });
             let pos = BlockPos(IVec3::new(x, 4, 5));
             let hit = (x != 0).then_some(RayHit {
@@ -372,6 +539,73 @@ mod tests {
         }
     }
 
+    /// A pot opens for everything that is of no use to the fire or to its meal.
+    #[test]
+    fn a_pot_takes_the_click() {
+        use ClickEffect::*;
+        let main = Hotbar(2);
+        let both = HeldSlot::Offhand;
+        let mut session = crate::tests::Harness::click_scene();
+        let content = session.0.world().resource::<ClientContent>().0.clone();
+        let meal = ItemStack::builder()
+            .item(content.items.id("base:meal-stew").unwrap())
+            .count(2)
+            .build();
+        for (pot, hands, action, expected) in [
+            (Pot::WATER, ["", ""], Action::Use, Some(Open)),
+            (Pot::WATER, ["carrot", ""], Action::Use, Some(Open)),
+            (Pot::WATER, ["bolete", ""], Action::Use, Some(Open)),
+            (Pot::WATER, ["bowl", ""], Action::Use, Some(Open)),
+            (Pot::WATER, ["granite", ""], Action::Use, Some(Open)),
+            // The fire comes first, from either hand.
+            (Pot::WATER, ["planks", ""], Action::Use, Some(Instant(main))),
+            (
+                Pot::WATER,
+                ["bow-drill", ""],
+                Action::Use,
+                Some(Ignite(main)),
+            ),
+            (Pot::WATER, ["", "planks"], Action::Use, Some(Instant(both))),
+            (
+                Pot::Meal(meal),
+                ["bowl", ""],
+                Action::Use,
+                Some(Instant(main)),
+            ),
+            (
+                Pot::Meal(meal),
+                ["carrot", "bowl"],
+                Action::Use,
+                Some(Instant(both)),
+            ),
+            (Pot::Meal(meal), ["", ""], Action::Use, Some(Open)),
+            (Pot::Empty, ["bowl", ""], Action::Use, Some(Open)),
+            // Shift goes past the screen, to take the pot or to use the stack.
+            (Pot::WATER, ["", ""], Action::UseItem, Some(Instant(main))),
+            (
+                Pot::WATER,
+                ["granite", ""],
+                Action::UseItem,
+                Some(Place(main)),
+            ),
+        ] {
+            let world = session.0.world_mut();
+            let mut pits = world.query::<&mut FirePit>();
+            // The cold pit at 4 has fuel in it.
+            let mut pit = pits
+                .iter_mut(world)
+                .find(|pit| pit.pos.0.x == 4)
+                .expect("pit");
+            pit.top = Some(PitTop::Pot(pot));
+            let effects = session.click_effects(4, hands, action, false);
+            assert_eq!(
+                effects,
+                Vec::from_iter(expected),
+                "{pot:?} {hands:?} {action:?}"
+            );
+        }
+    }
+
     /// Preserve the full single-hand priority table through the shared dispatch path.
     #[test]
     fn right_click_routes_by_priority() {
@@ -401,6 +635,11 @@ mod tests {
             (9, "planks", Some(Place(main))),
             (4, "blueberry", Some(Eat(main))),
             (9, "blueberry", Some(Eat(main))),
+            // Grain waits for a pot, however hungry the player is.
+            (9, "grain", None),
+            (9, "flax-seeds", Some(Place(main))),
+            (4, "cooking-pot-water", Some(Instant(main))),
+            (5, "cooking-pot-water", Some(Place(main))),
             (9, "", None),
             (10, "", Some(Open)),
             (10, "planks", Some(Open)),
@@ -837,7 +1076,7 @@ mod tests {
                     step: KilnStep::Wait,
                     replica: Some(FirePit {
                         fuel_minutes: 479..=480,
-                        rack: None,
+                        top: None,
                         ..
                     }),
                     ..
@@ -977,7 +1216,7 @@ mod tests {
                         chunks.0[&pos.chunk()].fires[&pos.local()],
                         FireState::Pit {
                             fuel_hours: if separate { 3. } else { 0. },
-                            rack: None,
+                            top: None,
                         }
                     );
                     let world = app.world_mut();
@@ -987,7 +1226,7 @@ mod tests {
                         .find(|p| p.pos == pos)
                         .unwrap();
                     assert_eq!(
-                        (replica.fuel_minutes, replica.rack),
+                        (replica.fuel_minutes, replica.top),
                         (if separate { 180 } else { 0 }, None)
                     );
                 }
@@ -1309,5 +1548,208 @@ mod tests {
                 expected_item: Some(ItemId(1)),
             }]
         );
+    }
+
+    /// What the clicks of one gesture on a field have asked the server for.
+    #[derive(Debug, PartialEq)]
+    enum FieldEffect {
+        Use(IVec3),
+        Put(IVec3),
+    }
+
+    impl Harness {
+        const FIELD: IVec3 = IVec3::new(4, 4, 5);
+
+        /// Lay out farmland in a row, some of it with crops, and a pond at the end.
+        fn field_scene(item: &str) -> Self {
+            use voxelith_core::{CellState, ChunkPos, LocalIndex};
+            use voxelith_protocol::{BlockBatch, TerrainEvent};
+            let mut session = Self::bundled(None);
+            let chunk = ChunkPos(IVec3::ZERO);
+            session.block(chunk, BlockId::AIR);
+            Self::capture(&mut session.0);
+            let world = session.0.world_mut();
+            let content = &world.resource::<ClientContent>().0;
+            let id = |code| content.blocks.id(&format!("base:{code}")).unwrap();
+            let changes = [
+                ((4, 4, 5), "farmland-low"),
+                ((5, 4, 5), "farmland-low"),
+                ((6, 4, 5), "farmland-low"),
+                ((6, 5, 5), "crop-carrot-3"),
+                ((7, 4, 5), "farmland-low"),
+                ((7, 5, 5), "crop-carrot-6"),
+                ((8, 4, 5), "granite"),
+                ((8, 5, 5), "wild-carrot"),
+                ((9, 4, 5), "granite"),
+                ((9, 5, 5), "wild-carrot-young"),
+                ((10, 3, 5), "granite"),
+                ((10, 4, 5), "water-fresh"),
+                ((11, 4, 5), "farmland-low"),
+                ((12, 3, 5), "granite"),
+                ((12, 4, 5), "water-salt"),
+                ((13, 4, 5), "farmland-low"),
+                ((13, 5, 5), "crop-dead"),
+            ];
+            let changes = changes.map(|((x, y, z), code)| {
+                (LocalIndex::new(x, y, z), CellState::from(id(code)))
+            });
+            let changes = changes.to_vec();
+            let item = content.items.id(&format!("base:{item}")).unwrap();
+            // A pot does not stack.
+            let count = content.items.def(item).unwrap().max_stack.min(8);
+            let stack = ItemStack::fresh(item, count, content);
+            world.resource_mut::<ClientInventory>().inventory.hotbar[0] = stack;
+            let batch = BlockBatch { chunk, changes };
+            world.write_message(TerrainEvent::Batch(batch));
+            session.0.update();
+            session
+                .0
+                .init_resource::<Aim>()
+                .init_resource::<MiningProgress>()
+                .init_resource::<UseProgress>();
+            session
+        }
+
+        /// Change the right button, look down at some cell, and collect the requests.
+        fn field_frame(
+            &mut self,
+            button: Option<bool>,
+            target: IVec3,
+        ) -> Vec<FieldEffect> {
+            use crate::player::Motion;
+            use bevy::{
+                input::{ButtonState, mouse::MouseButtonInput},
+                window::WindowEvent,
+            };
+            let world = self.0.world_mut();
+            if let Some(down) = button {
+                world.write_message(WindowEvent::from(MouseButtonInput {
+                    button: MouseButton::Right,
+                    state: if down {
+                        ButtonState::Pressed
+                    } else {
+                        ButtonState::Released
+                    },
+                    window: Entity::PLACEHOLDER,
+                }));
+            }
+            self.0.update();
+            let world = self.0.world_mut();
+            // Straight above the middle of the cell.
+            world.resource_mut::<Motion>().pose = PlayerPose {
+                position: target.as_dvec3() + DVec3::new(0.5, 1.5, 0.5),
+                yaw: 0.,
+                pitch: -std::f32::consts::FRAC_PI_2,
+            };
+            world
+                .run_system_cached(super::super::Pointer::interact)
+                .unwrap();
+            let mut effects = Vec::new();
+            for request in world.resource_mut::<Messages<Interact>>().drain() {
+                assert_eq!(request.slot, Hotbar(0));
+                effects.push(FieldEffect::Use(request.pos.0));
+            }
+            for request in world.resource_mut::<Messages<PlaceBlock>>().drain()
+            {
+                assert_eq!(request.slot, Hotbar(0));
+                effects.push(FieldEffect::Put(request.pos.0));
+            }
+            effects
+        }
+    }
+
+    /// Harvesting needs nothing in the hand. Pots know water and fields from everything else.
+    #[test]
+    fn clicks_on_fields_find_their_target() {
+        use FieldEffect::{Put, Use};
+        let at = |x, y| IVec3::new(x, y, 5);
+        for (item, target, expected) in [
+            ("stick", at(6, 5), None),
+            ("stick", at(7, 5), Some(Use(at(7, 5)))),
+            ("stick", at(8, 5), Some(Use(at(8, 5)))),
+            ("stick", at(9, 5), None),
+            ("stick", at(10, 4), None),
+            ("cooking-pot", at(10, 4), Some(Use(at(10, 4)))),
+            ("cooking-pot", at(12, 4), None),
+            // It is low enough to stand on the field below the player.
+            ("cooking-pot", at(4, 4), Some(Put(at(4, 5)))),
+            ("cooking-pot-water", at(10, 4), Some(Put(at(10, 4)))),
+            ("cooking-pot-water", at(4, 4), Some(Use(at(4, 4)))),
+            ("cooking-pot-water", at(6, 5), Some(Use(at(6, 5)))),
+            // A wild plant is no field, so the pot takes its place as on any grass.
+            ("cooking-pot-water", at(9, 5), Some(Put(at(9, 5)))),
+            // Neither is what the crop has left behind. The pot takes its place, too.
+            ("cooking-pot-water", at(13, 5), Some(Put(at(13, 5)))),
+            // The hammer still takes farmland for ground.
+            ("stone-hammer", at(4, 4), Some(Use(at(4, 4)))),
+            ("stone-hammer", at(6, 5), None),
+        ] {
+            let mut session = Harness::field_scene(item);
+            let found = session.field_frame(Some(true), target);
+            assert_eq!(found, Vec::from_iter(expected), "{item} at {target}");
+            // Only salt water says why nothing happens.
+            let salty = item == "cooking-pot" && target == at(12, 4);
+            let notice =
+                session.0.world().resource::<crate::sleep::Bed>().notice();
+            assert_eq!(notice, salty.then_some("pot.salt_water"));
+        }
+    }
+
+    /// One press sows every empty field that it passes, each of them once.
+    #[test]
+    fn a_held_button_sows_a_row() {
+        use FieldEffect::Put;
+        let mut session = Harness::field_scene("carrot-seeds");
+        let field = |x: i32| Harness::FIELD + IVec3::X * x;
+        for (button, target, expected) in [
+            (None, field(0), None),
+            (Some(true), field(0), Some(field(0))),
+            // The answer has not come yet, and this seed is on its way.
+            (None, field(0), None),
+            (None, field(1), Some(field(1))),
+            (None, field(1), None),
+            // Another crop, stone and water are no place for a seed.
+            (None, field(2) + IVec3::Y, None),
+            (None, field(4) + IVec3::Y, None),
+            (None, field(6), None),
+            (None, field(7), Some(field(7))),
+            (Some(false), field(0), None),
+            (None, field(1), None),
+        ] {
+            let found = session.field_frame(button, target);
+            let expected = expected.map(|soil| Put(soil + IVec3::Y));
+            assert_eq!(found, Vec::from_iter(expected), "{target}");
+        }
+        let world = session.0.world();
+        let left = world.resource::<ClientInventory>().inventory.hotbar[0];
+        assert_eq!(left.unwrap().count, 5);
+        // Another block in the hand must not go on where the seeds stopped.
+        let mut session = Harness::field_scene("carrot-seeds");
+        session.field_frame(Some(true), field(0));
+        let world = session.0.world_mut();
+        let content = &world.resource::<ClientContent>().0;
+        let stone = content.items.id("base:granite").unwrap();
+        let stone = ItemStack::fresh(stone, 8, content);
+        world.resource_mut::<ClientInventory>().inventory.hotbar[0] = stone;
+        assert_eq!(session.field_frame(None, field(1)), []);
+        // Another slot ends it as well, even one with the same seeds or none, and coming
+        // back needs a new click.
+        for same in [true, false] {
+            let mut session = Harness::field_scene("carrot-seeds");
+            session.field_frame(Some(true), field(0));
+            {
+                let world = session.0.world_mut();
+                let mut player = world.resource_mut::<ClientInventory>();
+                let inventory = &mut player.inventory;
+                if same {
+                    inventory.hotbar[1] = inventory.hotbar[0];
+                }
+                inventory.selected = 1;
+            }
+            assert_eq!(session.field_frame(None, field(1)), []);
+            let world = session.0.world_mut();
+            world.resource_mut::<ClientInventory>().inventory.selected = 0;
+            assert_eq!(session.field_frame(None, field(1)), []);
+        }
     }
 }

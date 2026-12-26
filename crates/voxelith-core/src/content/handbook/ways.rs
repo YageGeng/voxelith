@@ -7,8 +7,8 @@ use std::{
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockDef, BlockId, Content, FireContent, FireState, Ingredient, ItemId,
-    RecipeInput, RecipeShape, ToolKind, Work,
+    BlockDef, BlockId, Content, FireContent, FireState, FoodCategory,
+    Ingredient, ItemId, RecipeInput, RecipeShape, ToolKind, Work,
 };
 
 /// What a player does, or what happens by itself.
@@ -34,6 +34,11 @@ pub enum Step {
     },
     /// Roast on the rack of a fire pit.
     Cook,
+    /// Boil ingredients of these groups in a pot over a fire pit, and fill a bowl.
+    Stew {
+        base: [FoodCategory; 2],
+        extras: Vec<FoodCategory>,
+    },
     /// Hold it into a burning fire pit.
     Light,
     BurnOut {
@@ -42,6 +47,11 @@ pub enum Step {
     /// Put a cutting into soil, where it grows into a bush.
     Plant {
         days: [f32; 2],
+    },
+    /// Put a seed into farmland, where it ripens between these temperatures.
+    Sow {
+        days: f32,
+        temperature: [f32; 2],
     },
     /// Click on blocks with a tool, which turns them into these other ones.
     Change,
@@ -165,7 +175,14 @@ impl Ways {
                 .and_then(|block| {
                     content.blocks.def(block)?.craft.as_ref()?.fires_into
                 })
-                .and_then(|block| content.item_of(block));
+                .and_then(|block| {
+                    let whole = content.item_of(block).map(|it| (it, 1..=1));
+                    // Several small pieces lie in one block, which has no item.
+                    let drops = &content.blocks.def(block)?.mining.drops;
+                    whole.or_else(|| {
+                        drops.first().map(|it| (it.item, it.count.clone()))
+                    })
+                });
             if let (Some(kiln), Some(fired)) = (&content.kiln, fired) {
                 let covers = kiln.stages.iter().map(|stage| {
                     Some(RecipeInput {
@@ -178,7 +195,7 @@ impl Ways {
                         .step(Step::Fire { hours: kiln.hours })
                         .inputs([one(raw)].into_iter().chain(covers).collect())
                         .width(kiln.stages.len() + 1)
-                        .output((fired, 1..=1))
+                        .output(fired)
                         .build(),
                 );
             }
@@ -187,6 +204,23 @@ impl Ways {
         let Ok(fire) = FireContent::try_from(content) else {
             return;
         };
+        for meal in content.meals.all() {
+            let food = content.items.def(meal.output).and_then(|it| it.food);
+            let (Some(pot), Some(food)) = (fire.pot, food) else {
+                continue;
+            };
+            let step = Step::Stew {
+                base: meal.base,
+                extras: meal.extras.clone(),
+            };
+            self.all.push(
+                Way::builder()
+                    .step(step)
+                    .inputs(vec![one(pot.filled), one(food.rots_into)])
+                    .output((meal.output, 1..=1))
+                    .build(),
+            );
+        }
         for item in [fire.stick, fire.spent_item] {
             self.all.push(
                 Way::builder()
@@ -219,6 +253,22 @@ impl Ways {
                         .step(step)
                         .blocks(vec![berry.ripe])
                         .output((berry.fruit, berry.count.clone()))
+                        .build(),
+                );
+            }
+            if let Some(crop) = def.crop().filter(|it| it.stage(id) == Some(0))
+            {
+                let step = Step::Sow {
+                    days: crop.days,
+                    temperature: crop.temperature,
+                };
+                self.all.push(
+                    Way::builder()
+                        .step(step)
+                        .blocks(
+                            crop.stages.last().copied().into_iter().collect(),
+                        )
+                        .inputs(vec![Some(Ingredient::Item(crop.seed).into())])
                         .build(),
                 );
             }
@@ -376,7 +426,14 @@ impl Ways {
                             .block
                             .is_some_and(|own| way.blocks.contains(&own))
                 };
-                if output != Some(id) && (mined() || taken()) {
+                // Extras are too many to list a meal with each of them.
+                let stewed = || {
+                    let food = def.food.filter(|food| food.stew.is_some());
+                    let group = food.and_then(|food| food.category);
+                    matches!((&way.step, group), (Step::Stew { base, .. }, Some(group))
+                        if base.contains(&group))
+                };
+                if output != Some(id) && (mined() || taken() || stewed()) {
                     self.uses.entry(id).or_default().push(index);
                 }
             }

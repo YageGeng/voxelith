@@ -321,9 +321,11 @@ mod tests {
             ["loose-stones", "loose-sticks", "water-fresh", "water-salt"]
                 .map(|name| grove.pack.id(name));
         let ground = [
+            "soil-poor",
             "soil-low",
             "soil-medium",
             "soil-high",
+            "soil-poor-grass",
             "soil-low-grass",
             "soil-medium-grass",
             "soil-high-grass",

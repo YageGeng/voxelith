@@ -7,6 +7,7 @@ pub(crate) const DARK: Color = Color::srgb(0.04, 0.07, 0.09);
 pub(crate) const EDGE: Color = Color::srgb(0.33, 0.42, 0.47);
 pub(crate) const SELECTED: Color = Color::srgb(0.34, 0.28, 0.17);
 pub(crate) const HOVER: Color = Color::srgb(0.24, 0.32, 0.37);
+pub(crate) const TEXT: Color = Color::srgb(0.91, 0.925, 0.933);
 pub(crate) const MUTED: Color = Color::srgb(0.72, 0.81, 0.85);
 pub(crate) const OVERLAY: Color = Color::srgba(0.01, 0.025, 0.04, 0.60);
 pub(crate) const GRADIENT_START: Color = Color::srgb(0.045, 0.075, 0.1);

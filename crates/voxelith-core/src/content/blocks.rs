@@ -17,7 +17,7 @@ use super::{
     patterns::PatternLinks,
 };
 use crate::{
-    BlockId, BlockShape, Face, Facing, Pattern, VoxelLayer, Work,
+    BlockId, BlockShape, Face, Facing, Fertility, Pattern, VoxelLayer, Work,
     shape::{ModelKind, ShapeFile},
 };
 
@@ -143,6 +143,8 @@ struct CraftFile {
     // What a click with each kind of tool makes of the block.
     #[serde(default)]
     worked: BTreeMap<ToolKind, String>,
+    // Only farmland has a fertility, and crops grow nowhere else.
+    fertility: Option<Fertility>,
     // Only a pot has soil. Without it, no plant can stand inside the block.
     soil: Option<u8>,
 }
@@ -592,7 +594,11 @@ impl CraftFile {
 impl From<&CraftFile> for BlockCraft {
     /// Take over what needs no IDs.
     fn from(file: &CraftFile) -> Self {
-        Self::builder().work(file.work).soil(file.soil).build()
+        Self::builder()
+            .work(file.work)
+            .soil(file.soil)
+            .fertility(file.fertility)
+            .build()
     }
 }
 

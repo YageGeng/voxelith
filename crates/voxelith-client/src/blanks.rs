@@ -410,6 +410,7 @@ mod tests {
                 // The second entry names a cell without any blank.
                 signs: default(),
                 tended: default(),
+                farms: default(),
                 blanks: BTreeMap::from([
                     (Self::LAST, work),
                     (LocalIndex(77), work),

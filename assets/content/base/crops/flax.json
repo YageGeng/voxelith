@@ -1,0 +1,16 @@
+{
+  "code": "flax",
+  "days": 18,
+  "temperature": [2, 30],
+  "stages": [
+    "crop-flax-1",
+    "crop-flax-2",
+    "crop-flax-3",
+    "crop-flax-4",
+    "crop-flax-5",
+    "crop-flax-6"
+  ],
+  "dead": "crop-dead",
+  "seed": "flax-seeds",
+  "wild": {"ripe": "wild-flax", "young": "wild-flax-young", "days": [9, 6]}
+}

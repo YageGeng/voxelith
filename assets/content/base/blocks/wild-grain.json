@@ -1,0 +1,17 @@
+{
+  "code": "wild-grain",
+  "hardness": 0.0,
+  "drops": [
+    {"item": "grain-seeds", "count": [1, 1], "chance": 1.0},
+    {"item": "grain-seeds", "count": [1, 1], "chance": 0.75},
+    {"item": "grain-seeds", "count": [1, 1], "chance": 0.75},
+    {"item": "grain", "count": [1, 1], "chance": 0.25}
+  ],
+  "no_item": true,
+  "solid": false,
+  "replaceable": true,
+  "support": "below",
+  "light_opacity": 0,
+  "shape": {"plant": [1, 0, 1, 15, 16, 15]},
+  "models": ["wild-grain-1", "wild-grain-2", "wild-grain-3"]
+}

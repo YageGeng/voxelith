@@ -1,0 +1,13 @@
+{
+  "code": "cooking-pot-raw",
+  "craft": {
+    "fires_into": "cooking-pot"
+  },
+  "hardness": 0.5,
+  "support": "below",
+  "solid": true,
+  "shape": {"pattern": "cooking-pot"},
+  "textures": {
+    "all": "block/clay_raw"
+  }
+}

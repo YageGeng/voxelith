@@ -12,7 +12,7 @@ use voxelith_core::{
     ChunkStorage, Colormap, LocalIndex, ShapeBox, VoxelFace,
 };
 use voxelith_protocol::{
-    ChunkData, PlantTended, SignChanged, TerrainEvent, ViewDistance,
+    ChunkData, FarmView, PlantTended, SignChanged, TerrainEvent, ViewDistance,
     ViewDistanceConfirmed,
 };
 
@@ -34,6 +34,7 @@ impl Plugin for ChunkPlugin {
             .session_resource::<Blanks>()
             .session_resource::<Signs>()
             .session_resource::<Tended>()
+            .session_resource::<Farms>()
             .session_resource::<ChunkChanges>()
             .session_resource::<RainHeightmap>()
             .session_resource::<ClientRooms>()
@@ -95,26 +96,48 @@ pub(crate) struct ChunkChanges {
 #[derive(Resource, Default)]
 pub struct ClientChunks(pub(crate) HashMap<ChunkPos, ChunkCells>);
 
-/// The hours in which players planted the cuttings of the loaded world.
+/// What the server tells about single cells of the loaded world beyond their blocks.
 ///
 /// A layer without any has no entry.
-#[derive(Resource, Default)]
-pub(crate) struct Tended(
-    pub(crate) HashMap<ChunkPos, BTreeMap<LocalIndex, u32>>,
+#[derive(Resource)]
+pub(crate) struct Notes<T: Send + Sync + 'static>(
+    pub(crate) HashMap<ChunkPos, BTreeMap<LocalIndex, T>>,
 );
 
-impl Tended {
-    /// Read the world hour of one plant.
-    pub(crate) fn hour(&self, pos: BlockPos) -> Option<u32> {
+/// The hours in which players planted the cuttings.
+pub(crate) type Tended = Notes<u32>;
+
+/// How the farmland looks.
+pub(crate) type Farms = Notes<FarmView>;
+
+impl<T: Send + Sync + 'static> Default for Notes<T> {
+    /// Nothing is known before the first layer arrives.
+    fn default() -> Self {
+        Self(default())
+    }
+}
+
+impl<T: Copy + Send + Sync + 'static> Notes<T> {
+    /// Read what is known about one cell.
+    pub(crate) fn at(&self, pos: BlockPos) -> Option<T> {
         self.0.get(&pos.chunk())?.get(&pos.local()).copied()
     }
 
-    /// Forget the hour of whatever has left this cell.
+    /// Take over what came with a complete layer.
+    fn load(&mut self, chunk: ChunkPos, notes: BTreeMap<LocalIndex, T>) {
+        if notes.is_empty() {
+            self.0.remove(&chunk);
+        } else {
+            self.0.insert(chunk, notes);
+        }
+    }
+
+    /// Forget everything about a block that has left this cell.
     fn forget(&mut self, chunk: ChunkPos, index: LocalIndex) {
-        if let Entry::Occupied(mut hours) = self.0.entry(chunk) {
-            hours.get_mut().remove(&index);
-            if hours.get().is_empty() {
-                hours.remove();
+        if let Entry::Occupied(mut notes) = self.0.entry(chunk) {
+            notes.get_mut().remove(&index);
+            if notes.get().is_empty() {
+                notes.remove();
             }
         }
     }
@@ -246,6 +269,7 @@ struct ChunkMessages<'w, 's> {
     blanks: ResMut<'w, Blanks>,
     signs: ResMut<'w, Signs>,
     tended: ResMut<'w, Tended>,
+    farms: ResMut<'w, Farms>,
     // Borrow the same negotiated registry used for item prediction.
     content: Res<'w, ClientContent>,
     heights: ResMut<'w, RainHeightmap>,
@@ -336,6 +360,12 @@ impl ChunkMessages<'_, '_> {
                         layer.or_default().insert(pos.local(), hour);
                     }
                 },
+                TerrainEvent::Farms(batch) => {
+                    if messages.chunks.0.contains_key(&batch.chunk) {
+                        let layer = messages.farms.0.entry(batch.chunk);
+                        layer.or_default().extend(batch.farms);
+                    }
+                },
                 TerrainEvent::Unload(unload) => messages.unload(unload.0),
             }
         }
@@ -366,6 +396,7 @@ impl ChunkMessages<'_, '_> {
             blanks,
             signs,
             tended,
+            farms,
         } = data;
         let blocks = &self.content.0.blocks;
         if let Err(err) = cells.storage.validate_ids(blocks.len()) {
@@ -395,11 +426,8 @@ impl ChunkMessages<'_, '_> {
         let column = pos.0.xz();
         self.blanks.load(pos, &cells, &blanks, &self.content.0);
         Signs::load(&mut self.signs, pos, &cells, signs, blocks);
-        if tended.is_empty() {
-            self.tended.0.remove(&pos);
-        } else {
-            self.tended.0.insert(pos, tended);
-        }
+        self.tended.load(pos, tended);
+        self.farms.load(pos, farms);
         self.chunks.0.insert(pos, cells);
         self.rooms.0.load(pos);
         self.tint_layers.insert(pos);
@@ -449,6 +477,7 @@ impl ChunkMessages<'_, '_> {
             remesh |= old != cell;
             if old.occupant() != cell.occupant() {
                 self.tended.forget(chunk, index);
+                self.farms.forget(chunk, index);
                 Signs::forget(&mut self.signs, chunk.block(index));
             }
             retint |= old.inner != cell.inner;
@@ -499,6 +528,7 @@ impl ChunkMessages<'_, '_> {
             self.blanks.unload(pos);
             Signs::unload(&mut self.signs, pos);
             self.tended.0.remove(&pos);
+            self.farms.0.remove(&pos);
             self.tint_layers.insert(pos);
             self.updates.retired.insert(pos);
         }
@@ -985,6 +1015,7 @@ mod tests {
             .init_resource::<Blanks>()
             .init_resource::<Signs>()
             .init_resource::<Tended>()
+            .init_resource::<Farms>()
             .init_resource::<ChunkChanges>()
             .init_resource::<RainHeightmap>()
             .init_resource::<ClientRooms>()
@@ -1339,5 +1370,41 @@ mod tests {
         assert_eq!(chunks.0.len(), 1);
         assert_eq!(chunks.0[&pos], ChunkStorage::Uniform(BlockId::AIR).into());
         assert!(app.world().resource::<MeshQueue>().idle());
+    }
+
+    /// Reports about farmland follow its layer, and end with the soil.
+    #[test]
+    fn farm_reports_follow_the_soil() {
+        use voxelith_core::FarmStall;
+        use voxelith_protocol::FarmBatch;
+        let mut mirror = Harness::bundled(None);
+        let pos = BlockPos(IVec3::new(3, 4, 5));
+        let (chunk, index) = (pos.chunk(), pos.local());
+        let send = |mirror: &mut Harness, event| {
+            mirror.0.world_mut().write_message(event);
+            mirror.0.update();
+            let farms = mirror.0.world().resource::<Farms>();
+            (farms.at(pos), farms.0.len())
+        };
+        let view = |moisture| FarmView {
+            moisture,
+            stall: Some(FarmStall::Dry),
+        };
+        let report = |moisture| {
+            TerrainEvent::Farms(FarmBatch {
+                chunk,
+                farms: vec![(index, view(moisture))],
+            })
+        };
+        // A late report cannot bring an unloaded layer back.
+        assert_eq!(send(&mut mirror, report(5)), (None, 0));
+        mirror.block(chunk, BlockId::AIR);
+        assert_eq!(send(&mut mirror, report(5)), (Some(view(5)), 1));
+        assert_eq!(send(&mut mirror, report(4)), (Some(view(4)), 1));
+        let edit = Harness::edit(pos, BlockId(1));
+        assert_eq!(send(&mut mirror, edit), (None, 0));
+        send(&mut mirror, report(3));
+        let unload = TerrainEvent::Unload(ColumnUnload(chunk.0.xz()));
+        assert_eq!(send(&mut mirror, unload), (None, 0));
     }
 }

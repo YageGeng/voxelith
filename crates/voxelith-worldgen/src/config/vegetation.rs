@@ -256,6 +256,9 @@ struct FlowerRule {
     max_temp: f32,
     #[serde(deserialize_with = "ConfigFile::share")]
     min_rain: f32,
+    /// Wild grain keeps to the drier part of the grassland.
+    #[serde(default = "FlowerRule::any_rain")]
+    max_rain: f32,
     patch: f64,
     cover: f64,
     #[serde(deserialize_with = "ConfigFile::share")]
@@ -263,15 +266,24 @@ struct FlowerRule {
 }
 
 impl FlowerRule {
+    /// Most flowers have no upper limit of rain.
+    fn any_rain() -> f32 {
+        1.
+    }
+
     /// Validate flower gates before they become divisors and quantiles at seeding.
     fn resolve(self, plant: Plant) -> Result<Flower, &'static str> {
         let climate = ClimateRange::builder()
             .min_temp(self.min_temp)
             .max_temp(self.max_temp)
             .min_rain(self.min_rain)
+            .max_rain(self.max_rain)
             .build();
         if climate.min_temp > climate.max_temp {
             return Err("min_temp/max_temp must be ordered");
+        }
+        if !climate.is_valid() {
+            return Err("min_rain/max_rain must be ordered within 0..=1");
         }
         let patch = PatchSize::try_from((self.patch, self.cover))?;
         Ok(Flower::builder()

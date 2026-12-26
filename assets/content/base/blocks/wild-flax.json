@@ -1,0 +1,17 @@
+{
+  "code": "wild-flax",
+  "hardness": 0.0,
+  "drops": [
+    {"item": "flax-seeds", "count": [1, 1], "chance": 1.0},
+    {"item": "flax-seeds", "count": [1, 1], "chance": 0.75},
+    {"item": "flax-seeds", "count": [1, 1], "chance": 0.75},
+    {"item": "flax-fiber", "count": [1, 1], "chance": 0.25}
+  ],
+  "no_item": true,
+  "solid": false,
+  "replaceable": true,
+  "support": "below",
+  "light_opacity": 0,
+  "shape": {"plant": [1, 0, 1, 15, 16, 15]},
+  "models": ["wild-flax-1", "wild-flax-2", "wild-flax-3"]
+}

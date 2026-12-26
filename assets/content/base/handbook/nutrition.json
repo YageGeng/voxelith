@@ -1,0 +1,9 @@
+{
+  "code": "nutrition",
+  "order": 104,
+  "icon": "meal-stew",
+  "about": [
+    "meal-stew", "meal-soup", "meal-porridge", "meal-compote", "carrot", "bolete", "grain",
+    "strawberry"
+  ]
+}

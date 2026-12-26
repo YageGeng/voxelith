@@ -4,12 +4,14 @@ use std::time::Duration;
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockPos, Content, GameMode, HeldSlot, Inventory, ToolKind, UseAction,
+    BlockPos, Content, Feat, GameMode, HeldSlot, Inventory, ItemDef, ToolKind,
+    UseAction,
 };
 use voxelith_protocol::{Hold, HoldUse, PlayerPose};
 
 use crate::{
     DropSpawn, Edits, PlayerInventory, PlayerVitals,
+    deeds::Did,
     playlog::{News, Note},
     session::Session,
     world::Registry,
@@ -41,7 +43,9 @@ impl PlayerInventory {
             self.inventory.held(slot).filter(|stack| stack.count > 0)?;
         let def = content.items.def(stack.item)?;
         let action = match target {
-            None if def.food.is_some() && state.vitals.can_eat(self.mode) => {
+            None if def.edible().is_some()
+                && state.vitals.can_eat(self.mode) =>
+            {
                 UseAction::Eat(stack.item)
             },
             None if stack.usable_weapon(&content.items).is_some() => {
@@ -189,11 +193,21 @@ impl HeldUse {
         mut players: Query<
             '_,
             '_,
-            (Entity, &mut Self, &mut PlayerInventory, &mut PlayerVitals),
+            (
+                Entity,
+                &PlayerPose,
+                &mut Self,
+                &mut PlayerInventory,
+                &mut PlayerVitals,
+            ),
         >,
         mut notes: MessageWriter<'_, Note>,
+        (mut deeds, mut drops): (
+            MessageWriter<'_, Did>,
+            MessageWriter<'_, DropSpawn>,
+        ),
     ) {
-        for (id, mut action, mut player, mut state) in &mut players {
+        for (id, pose, mut action, mut player, mut state) in &mut players {
             // Ignition reads vitals through Edits, so only this system borrows them mutably.
             let UseAction::Eat(item) = action.action else {
                 continue;
@@ -201,7 +215,7 @@ impl HeldUse {
             if state.vitals.can_eat(player.mode)
                 && action.still_held(&player.inventory)
                 && let Some(food) =
-                    registry.0.items.def(item).and_then(|def| def.food)
+                    registry.0.items.def(item).and_then(ItemDef::edible)
             {
                 // Exact fixed steps complete a bite without a floating-point tolerance.
                 action.elapsed += time.delta();
@@ -209,22 +223,35 @@ impl HeldUse {
                     continue;
                 }
                 if let Some(stack) = player.inventory.take_held(action.slot) {
-                    if player.mode == GameMode::Survival {
+                    let gain = stack.nourishment(&registry.0);
+                    if player.mode == GameMode::Survival
+                        && let Some(gain) = gain
+                    {
                         let before = state.vitals.satiety;
-                        state.vitals.eat(
-                            food.satiety
-                                * food
-                                    .freshness(stack.spoil.unwrap_or_default()),
-                        );
+                        state.vitals.eat(&gain);
                         // A full stomach wastes the rest of the food.
                         let change = state.vitals.satiety - before;
                         let news = News::Satiety(change.into());
                         notes.write(Note { player: id, news });
                     }
+                    if food.is_meal() {
+                        tracing::debug!("{id} ate the meal {stack:?}");
+                        let feat = Feat::Meal;
+                        deeds.write(Did { player: id, feat });
+                        // The bowl may fall back into the hand that has just let go of it.
+                        if let Some(bowl) =
+                            player.give(food.rots_into, &registry.0)
+                        {
+                            let mut drop = DropSpawn::at_feet(pose, bowl);
+                            drop.overflow = true;
+                            drops.write(drop);
+                            let news = News::Full;
+                            notes.write(Note { player: id, news });
+                        }
+                    }
                     player.queue_snapshot();
-                    // Taking one item can only leave the original food or an empty slot.
                     if state.vitals.can_eat(player.mode)
-                        && player.inventory.held(action.slot).is_some()
+                        && action.still_held(&player.inventory)
                     {
                         action.elapsed = Duration::ZERO;
                         continue;
@@ -263,7 +290,7 @@ mod tests {
                     .inventory(inventory)
                     .mode(GameMode::Survival)
                     .build(),
-                PlayerVitals::from(Vitals::respawned()),
+                PlayerVitals::from(Vitals::fresh().respawned()),
             ))
             .id();
         let client = app

@@ -1,21 +1,24 @@
 //! Hourly environmental potentials independent of server edits and chunk lifetimes.
 mod series;
 
-use std::sync::{Arc, Mutex};
+use std::{
+    ops::Range,
+    sync::{Arc, Mutex},
+};
 
-use glam::IVec2;
+use glam::{IVec2, Vec3Swizzles};
 use typed_builder::TypedBuilder;
 use voxelith_climate::{
     CalendarConfig, ClimateClock, ClimateGrid, GameTime, Latitude,
     WeatherInstant,
 };
 use voxelith_core::{
-    BlockId, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, CellState,
-    ChunkStorage, ContentError, LocalIndex, RenderLayer, WORLD_HEIGHT,
+    BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
+    CellState, ChunkStorage, ContentError, LocalIndex, RenderLayer,
 };
 
 use crate::{Generator, LruCache, RegionPos, WorldSeed};
-use series::CornerSeries;
+use series::{CornerProfile, CornerSeries};
 
 /// What a block means for falling snow and for a lake below it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -263,23 +266,8 @@ impl EnvironmentModel {
                 edges.iter().zip(snow.iter_mut().zip(ice)).zip(&mut heights)
             {
                 let profile = north.blend(*south, weights);
-                // Lakes normally lie below sea level and need no vertical blend.
-                let at = |y: i32| {
-                    if y <= voxelith_core::SEA_LEVEL {
-                        return profile.sea;
-                    }
-                    let height = (y.min(WORLD_HEIGHT - 1)
-                        - voxelith_core::SEA_LEVEL)
-                        as f32;
-                    profile.sea.lerp(
-                        profile.top,
-                        height
-                            / (WORLD_HEIGHT - 1 - voxelith_core::SEA_LEVEL)
-                                as f32,
-                    )
-                };
-                *snow = support.map_or(0., |y| at(y).x);
-                *ice = lake.map_or(0., |y| at(y).y);
+                *snow = support.map_or(0., |y| profile.at(y).x);
+                *ice = lake.map_or(0., |y| profile.at(y).y);
             }
         }
         ColumnEnvironment::builder()
@@ -290,6 +278,70 @@ impl EnvironmentModel {
             .ice(ice)
             .seed(self.generator.rules().seed)
             .build()
+    }
+
+    /// Look up the snow of one region over some hours, of which the last one is usually now.
+    pub fn snow_history(
+        &self,
+        column: IVec2,
+        hours: Range<i64>,
+    ) -> SnowHistory {
+        let origin = column * CHUNK_SIZE;
+        let region = RegionPos::from((origin.x, origin.y));
+        // The hourly pass needs only the present, which all columns share.
+        let corners = if hours.end - hours.start == 1 {
+            vec![self.sample(region, hours.start)]
+        } else {
+            self.replay(region, hours.clone())
+        };
+        SnowHistory::builder()
+            .region(region)
+            .first(hours.start)
+            .corners(corners)
+            .seed(self.generator.rules().seed)
+            .build()
+    }
+}
+
+/// How deep the snow lay in a region in each of some whole hours.
+#[derive(TypedBuilder)]
+#[builder(builder_method(vis = ""), builder_type(vis = ""))]
+pub struct SnowHistory {
+    region: RegionPos,
+    first: i64,
+    corners: Vec<[CornerProfile; 4]>,
+    seed: WorldSeed,
+}
+
+impl SnowHistory {
+    /// Check whether snow covered whatever stands on this block, which is the highest one
+    /// of its cells.
+    ///
+    /// `shoveled` is what a player has taken away there, as in [`EnvOffset::snow`]. It thaws
+    /// together with the snow, so the hours have to come in their order.
+    ///
+    /// [`EnvOffset::snow`]: voxelith_core::EnvOffset::snow
+    pub fn buries(
+        &self,
+        ground: BlockPos,
+        hour: i64,
+        shoveled: &mut f32,
+    ) -> bool {
+        let past = usize::try_from(hour - self.first).ok();
+        let Some([nw, ne, sw, se]) =
+            past.and_then(|past| self.corners.get(past)).copied()
+        else {
+            return false;
+        };
+        let p = ground.0.xz();
+        let local = p - self.region.0 * RegionPos::SIZE;
+        let [x, z] = [local.x, local.y]
+            .map(|axis| RegionPos::axis(axis, RegionPos::SIZE));
+        let level = nw.blend(ne, x).blend(sw.blend(se, x), z).at(ground.0.y).x;
+        let jitter = ColumnEnvironment::snow_jitter(self.seed, p);
+        let layers = ColumnEnvironment::layers(level - jitter - *shoveled);
+        *shoveled = shoveled.min(level);
+        layers > 0
     }
 }
 
@@ -396,10 +448,21 @@ impl ColumnEnvironment {
     const FIRST_LAYER: f32 = 1.1;
 
     /// Use 24 high bits so the half-open interval survives conversion to f32.
+    fn draw(seed: WorldSeed, p: IVec2, channel: u32) -> f32 {
+        (seed.at(p, 0).hash(channel) >> 40) as f32 / 16_777_216.
+    }
+
+    /// Draw a fixed number for one cell of this column.
     fn jitter(&self, cell: usize, channel: u32) -> f32 {
         let (x, _, z) = LocalIndex::from_column(cell, 0).xyz();
         let p = self.column * CHUNK_SIZE + IVec2::new(x.into(), z.into());
-        (self.seed.at(p, 0).hash(channel) >> 40) as f32 / 16_777_216.
+        Self::draw(self.seed, p, channel)
+    }
+
+    /// Tell how much more snow this place needs than others, so that it does not fall in one
+    /// straight front.
+    fn snow_jitter(seed: WorldSeed, p: IVec2) -> f32 {
+        Self::draw(seed, p, WorldSeed::SNOW_JITTER) * Self::SNOW_JITTER
     }
 
     /// Quantize remaining potential into eighths of a block.
@@ -407,13 +470,18 @@ impl ColumnEnvironment {
         clippy::cast_sign_loss,
         reason = "layer count is clamped to zero or higher"
     )]
+    fn layers(level: f32) -> u8 {
+        ((level - Self::FIRST_LAYER).floor() + 1.)
+            .clamp(0., f32::from(EnvironmentModel::MAX_SNOW_LAYERS))
+            as u8
+    }
+
+    /// Tell how many layers lie on a cell after player removal.
     pub fn snow_layers(&self, cell: usize, offset: f32) -> u8 {
         let level = self.snow.get(cell).expect("column cell")
             - self.jitter(cell, WorldSeed::SNOW_JITTER) * Self::SNOW_JITTER
             - offset;
-        ((level - Self::FIRST_LAYER).floor() + 1.)
-            .clamp(0., f32::from(EnvironmentModel::MAX_SNOW_LAYERS))
-            as u8
+        Self::layers(level)
     }
 
     /// Apply the independent local freeze threshold after player ice removal.

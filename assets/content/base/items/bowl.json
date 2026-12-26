@@ -1,0 +1,19 @@
+{
+  "code": "bowl",
+  "texture": "item/bowl",
+  "model": {
+    "boxes": [
+      [5, 0, 5, 11, 1, 11],
+      [4, 1, 4, 12, 2, 12],
+      [3, 2, 3, 13, 3, 4],
+      [3, 2, 12, 13, 3, 13],
+      [3, 2, 4, 4, 3, 12],
+      [12, 2, 4, 13, 3, 12]
+    ]
+  },
+  "textures": {
+    "all": "block/clay_fired",
+    "up": "block/cooking_pot_top"
+  },
+  "max_stack": 16
+}

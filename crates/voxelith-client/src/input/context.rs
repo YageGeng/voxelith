@@ -197,7 +197,10 @@ impl From<Situation<'_, '_>> for Facts {
             (Fact::Sign, live && sign),
             (Fact::Menu, menu),
             (Fact::Handbook, handbook),
-            (Fact::Chest, screen == InventoryScreen::Chest),
+            (
+                Fact::Chest,
+                matches!(screen, InventoryScreen::Chest | InventoryScreen::Pot),
+            ),
             (Fact::Dead, dead),
             (Fact::Flying, now.motion.is_some_and(|m| m.is_flying())),
             (

@@ -1,16 +1,17 @@
 //! Ray selection, wireframe geometry and the current interaction target.
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
-    Aabb, BlockId, BlockPos, CellState, Climate, Content, Furniture, ItemStack,
-    KilnAction, KilnStep, Lighter, PitAction, RayHit, Regrowth, ShapeBox,
+    Aabb, BlockId, BlockPos, CellState, Climate, Content, CookingPot,
+    Furniture, ItemStack, KilnAction, KilnStep, Lighter, PitAction, RayHit,
+    Regrowth, ShapeBox,
 };
-use voxelith_protocol::{FirePit, PlayerPose};
+use voxelith_protocol::{FarmView, FirePit, PlayerPose};
 
 use super::Pointer;
 use crate::{
     ClientContent,
     blanks::{Blanks, LiveBlank},
-    chunks::{Tended, TerrainQuery},
+    chunks::{Farms, Tended, TerrainQuery},
     climate::{ClientClimate, ClientClock},
     fires::{ClientFire, PitIndex},
     render::RenderOrigin,
@@ -99,6 +100,24 @@ pub(crate) enum Aim {
     },
     /// Any part of a column that grows at the top and falls from the bottom.
     Column(BlockId),
+    /// Farmland, seen from the soil itself or from the plant on it.
+    Field {
+        /// The one of the two that is under the crosshair.
+        pos: BlockPos,
+        soil: BlockPos,
+        block: BlockId,
+        above: CellState,
+        // The soil and its record can arrive in different frames.
+        view: Option<FarmView>,
+        /// A pot of water reaches the soil from here.
+        watered: bool,
+    },
+    /// A crop that nobody sowed, called by the name of its ripe form.
+    Wild {
+        pos: BlockPos,
+        name: BlockId,
+        ripe: bool,
+    },
     /// A pot with whatever stands in it.
     Pot {
         pos: BlockPos,
@@ -123,6 +142,7 @@ pub(super) struct Targeting<'w, 's> {
     clock: Res<'w, ClientClock>,
     climate: Res<'w, ClientClimate>,
     tended: Res<'w, Tended>,
+    farms: Res<'w, Farms>,
     fire: Res<'w, ClientFire>,
     pub(super) aim: ResMut<'w, Aim>,
     index: Res<'w, PitIndex>,
@@ -142,6 +162,22 @@ impl Pointer<'_, '_> {
             .cast(boxes)
             .filter(|hit| pose.can_reach(hit.pos))
     }
+
+    /// Find the surface of the water under the crosshair, which any other block hides.
+    pub(super) fn water(
+        pose: &PlayerPose,
+        terrain: &TerrainQuery<'_>,
+    ) -> Option<BlockPos> {
+        let hit = Self::target(pose, pose.look(), |pos, out| {
+            if terrain.fluid(pos) {
+                out.push(ShapeBox::FULL.to_aabb(pos));
+                pos
+            } else {
+                terrain.selection_boxes(pos, out)
+            }
+        });
+        hit.map(|hit| hit.pos).filter(|&pos| terrain.fluid(pos))
+    }
 }
 
 impl Targeting<'_, '_> {
@@ -157,6 +193,9 @@ impl Targeting<'_, '_> {
             let def = self.content.0.blocks.def(id)?;
             if def.berry().is_some_and(|berry| berry.ripe == id) {
                 return Some(Aim::Ripe(pos));
+            }
+            if let Some(aim) = self.field(pos, id, terrain) {
+                return Some(aim);
             }
             if let Some(growth) = def.regrows()
                 && growth.is_cutting()
@@ -211,6 +250,43 @@ impl Targeting<'_, '_> {
         self.aim.set_if_neq(target.unwrap_or_default());
     }
 
+    /// Recognize farmland with whatever grows on it, and the crops of the wild.
+    fn field(
+        &self,
+        pos: BlockPos,
+        id: BlockId,
+        terrain: &TerrainQuery<'_>,
+    ) -> Option<Aim> {
+        let blocks = &self.content.0.blocks;
+        let def = blocks.def(id)?;
+        if let Some(wild) = def.crop().and_then(|crop| crop.wild)
+            && [wild.ripe, wild.young].contains(&id)
+        {
+            return Some(Aim::Wild {
+                pos,
+                name: wild.ripe,
+                ripe: wild.ripe == id,
+            });
+        }
+        let soil = if def.fertility().is_some() {
+            pos
+        } else if def.shape.is_plant() {
+            BlockPos(pos.0 - IVec3::Y)
+        } else {
+            return None;
+        };
+        let block = terrain.target(soil)?;
+        blocks.def(block)?.fertility()?;
+        Some(Aim::Field {
+            pos,
+            soil,
+            block,
+            above: CellState::above(soil, |at| terrain.cell(at))?,
+            view: self.farms.at(soil),
+            watered: blocks.watered(pos, |at| terrain.cell(at)).is_some(),
+        })
+    }
+
     /// Foretell what becomes of a cutting by the rules of the server.
     fn cutting(
         &self,
@@ -219,7 +295,7 @@ impl Targeting<'_, '_> {
         growth: Regrowth,
     ) -> Option<Aim> {
         let (mean, rain) = self.climate.annual_at(pos)?;
-        let planted = self.tended.hour(pos)?;
+        let planted = self.tended.at(pos)?;
         let left = growth.due(pos, planted) - self.clock.now().total_hours;
         // The server looks after plants once an hour, so the last day never ends early.
         #[expect(clippy::cast_sign_loss, reason = "at least one day is left")]
@@ -229,6 +305,11 @@ impl Targeting<'_, '_> {
             climate: growth.climate(&self.content.0.blocks, mean, rain),
             days,
         })
+    }
+
+    /// Look up the pot, which a set of packs can do without.
+    pub(super) fn pot(&self) -> Option<CookingPot> {
+        self.fire.content.pot
     }
 
     /// Translate the latest replica into the same inputs used by the server.
@@ -242,15 +323,14 @@ impl Targeting<'_, '_> {
         let action = self.fire.content.choose(
             lit,
             replica.map_or(0., |pit| f32::from(pit.fuel_minutes) / 60.),
-            replica
-                .as_ref()
-                .and_then(|pit| pit.rack.as_ref())
-                .map(|(stack, _)| stack),
+            replica.as_ref().and_then(|pit| pit.top.as_ref()),
             stack,
             &self.content.0.items,
         )?;
-        // A missing replica cannot confirm space for food. Fuel and sticks need no rack.
-        if replica.is_none() && matches!(action, PitAction::PutRack(_)) {
+        // A missing replica cannot confirm space over the fire. Fuel and sticks need none.
+        if replica.is_none()
+            && matches!(action, PitAction::PutRack(_) | PitAction::PutPot)
+        {
             return None;
         }
         Some((pos, action))
@@ -362,7 +442,7 @@ mod tests {
             let replica = minutes.map(|fuel_minutes| FirePit {
                 pos,
                 fuel_minutes,
-                rack: None,
+                top: None,
             });
             let expected = Aim::Kiln {
                 pos,
@@ -421,7 +501,7 @@ mod tests {
                 )>::new(world);
                 let (mut target, terrain) = state.get_mut(world).unwrap();
                 target.update(Some(hit), &terrain);
-                let Some(hour) = target.tended.hour(pos) else {
+                let Some(hour) = target.tended.at(pos) else {
                     // Without its hour nobody can tell the day.
                     assert!(*target.aim == Aim::Other);
                     continue;
@@ -454,7 +534,7 @@ mod tests {
             session.0.world_mut().write_message(Harness::edit(at, cell));
             session.0.update();
             let tended = session.0.world().resource::<Tended>();
-            assert_eq!(tended.hour(pos).is_some(), kept, "{cell:?}");
+            assert_eq!(tended.at(pos).is_some(), kept, "{cell:?}");
             // A layer without any cutting takes up no room.
             assert_eq!(tended.0.is_empty(), !kept, "{cell:?}");
         }

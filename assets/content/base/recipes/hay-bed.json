@@ -1,5 +1,5 @@
 {
   "shape": ["GGG", "PPP"],
-  "keys": {"G": "dry-grass", "P": {"tag": "planks"}},
+  "keys": {"G": {"tag": "thatching"}, "P": {"tag": "planks"}},
   "output": {"item": "hay-bed", "count": 1}
 }

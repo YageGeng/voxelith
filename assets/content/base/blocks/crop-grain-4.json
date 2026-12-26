@@ -1,0 +1,11 @@
+{
+  "code": "crop-grain-4",
+  "hardness": 0.0,
+  "drops": [{"item": "grain-seeds", "count": [1, 1], "chance": 0.7}],
+  "no_item": true,
+  "solid": false,
+  "support": {"below_tag": "farmland"},
+  "light_opacity": 0,
+  "shape": {"plant": [1, 0, 1, 15, 14, 15]},
+  "models": ["crop-grain-4-1", "crop-grain-4-2", "crop-grain-4-3"]
+}

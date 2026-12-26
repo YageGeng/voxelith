@@ -662,6 +662,7 @@ mod tests {
         let registry = &bundled.registry;
         let world = bundled.world(1);
         let soils = [
+            "base:soil-poor-grass",
             "base:soil-low-grass",
             "base:soil-medium-grass",
             "base:soil-high-grass",

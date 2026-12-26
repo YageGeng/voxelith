@@ -39,7 +39,7 @@ impl Harness {
 
     /// Read how much health a player has lost, in whole points because it grows back.
     fn wounds(&mut self, player: usize) -> f32 {
-        (Vitals::MAX_HEALTH - self.fighter(player).vitals.health).round()
+        (Vitals::BASE_HEALTH - self.fighter(player).vitals.health).round()
     }
 
     /// Build a wall three blocks high, this far to the north of the first player.

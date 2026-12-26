@@ -69,7 +69,7 @@ impl Harness {
 
     /// Read how much health the only player has lost, in whole points.
     fn bruises(&mut self) -> f32 {
-        (Vitals::MAX_HEALTH - self.survival().vitals.health).round()
+        (Vitals::BASE_HEALTH - self.survival().vitals.health).round()
     }
 }
 

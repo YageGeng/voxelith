@@ -14,6 +14,7 @@ from pathlib import Path
 
 import camp
 import era_one
+import farming
 import firstday
 import pottery
 import texgen
@@ -31,6 +32,7 @@ MODULES: dict[str, Callable[[Output], None]] = {
     "firstday": firstday.build,
     "camp": camp.build,
     "era_one": era_one.build,
+    "farming": farming.build,
 }
 
 

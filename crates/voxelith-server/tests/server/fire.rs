@@ -3,7 +3,8 @@ use std::time::Duration;
 use bevy::{math::DVec3, prelude::*};
 use voxelith_climate::{CalendarConfig, ClimateClock, GameTime};
 use voxelith_core::{
-    BlockId, BlockPos, Chunk, DamageCause, FireState, SEA_LEVEL, WORLD_HEIGHT,
+    BlockId, BlockPos, Chunk, DamageCause, FireState, PitTop, SEA_LEVEL,
+    WORLD_HEIGHT,
 };
 use voxelith_protocol::{
     BlockChanged, ColumnClimate, FirePit, Hurt, MiningTarget, PlayerPose,
@@ -91,7 +92,7 @@ fn lit_pit_burns_fuel_then_goes_out() {
     // Measure from now on, because loading the view takes any number of ticks.
     let fuel = FireState::Pit {
         fuel_hours: 0.05,
-        rack: None,
+        top: None,
     };
     h.set_pit(pos, fuel);
     h.pump(Harness::ticks(Duration::from_secs(5)));
@@ -127,7 +128,12 @@ fn rack_cooks_only_while_lit() {
         assert!(h.received::<BlockChanged>(0).is_empty());
         let client = h.clients[0].world_mut();
         let replica = client.query::<&FirePit>().single(client).unwrap();
-        assert_eq!(replica.rack, Some((rack.stack, if lit { 100 } else { 0 })));
+        let Some(PitTop::Rack(shown)) = replica.top else {
+            unreachable!("a rack in {replica:?}")
+        };
+        assert_eq!(shown.stack, rack.stack);
+        let percent = shown.percent(&h.content.items);
+        assert_eq!(percent, if lit { 100 } else { 0 });
     }
 }
 
@@ -363,7 +369,7 @@ fn fires_survive_save() {
         disk.fires[&pos.local()],
         FireState::Pit {
             fuel_hours: fuel,
-            rack
+            top: rack.map(PitTop::Rack),
         }
     );
     let h = h.reopen_at(at_save);

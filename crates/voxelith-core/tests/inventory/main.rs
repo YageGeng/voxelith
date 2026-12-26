@@ -42,12 +42,11 @@ impl InventoryExt for Inventory {
         action: &InventoryAction,
         content: &Content,
     ) -> Result<Vec<ItemStack>, &'static str> {
-        ContainerMenu {
-            inventory: self,
-            chest: None,
-            content,
-        }
-        .apply(action, Survival)
+        ContainerMenu::builder()
+            .inventory(self)
+            .content(content)
+            .build()
+            .apply(action, Survival)
     }
 
     /// Neither the inventory nor the world may notice the action.
@@ -64,12 +63,11 @@ impl InventoryExt for Inventory {
         item: ItemId,
         content: &Content,
     ) -> Result<Vec<ItemStack>, &'static str> {
-        ContainerMenu {
-            inventory: self,
-            chest: None,
-            content,
-        }
-        .apply(&CreativePick(item), Creative)
+        ContainerMenu::builder()
+            .inventory(self)
+            .content(content)
+            .build()
+            .apply(&CreativePick(item), Creative)
     }
 }
 
@@ -702,7 +700,7 @@ fn food_items_and_bush_blocks_load() {
         ("bolete", 120., FoodCategory::Vegetable, 48.),
     ] {
         let food = pack.held(name).expect("item").food.expect("food");
-        assert_eq!(food.category, category);
+        assert_eq!(food.category, Some(category));
         assert_eq!(food.rots_into, pack.stack("rot", 1).item);
         assert_eq!(
             [food.satiety, food.fresh_hours, food.rot_hours],

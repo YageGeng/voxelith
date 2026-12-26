@@ -95,20 +95,20 @@ fn baskets_fit_only_their_own_slot() {
         inv.idle(&Spread(vec![slot]), &pack.0);
     }
     let mut chest = ChestSlots::default();
-    ContainerMenu {
-        inventory: &mut inv,
-        chest: Some(&mut chest.0),
-        content: &pack.0,
-    }
-    .apply(
-        &Click {
-            slot: Chest(0),
-            button: Left,
-            shift: false,
-        },
-        Survival,
-    )
-    .unwrap();
+    ContainerMenu::builder()
+        .inventory(&mut inv)
+        .chest(Some(&mut chest.0))
+        .content(&pack.0)
+        .build()
+        .apply(
+            &Click {
+                slot: Chest(0),
+                button: Left,
+                shift: false,
+            },
+            Survival,
+        )
+        .unwrap();
     assert_eq!(chest, ChestSlots::default());
     pack.click(&mut inv, Basket, Left, false);
     assert_eq!((inv.cursor, inv.basket), (None, basket));
@@ -281,13 +281,13 @@ fn transfers_know_the_basket() {
     // With one, the basket sends into it and receives from it last.
     let mut chest = ChestSlots::default();
     let mut act = |inv: &mut Inventory, action| {
-        ContainerMenu {
-            inventory: inv,
-            chest: Some(&mut chest.0),
-            content: &pack.0,
-        }
-        .apply(&action, Survival)
-        .unwrap();
+        ContainerMenu::builder()
+            .inventory(inv)
+            .chest(Some(&mut chest.0))
+            .content(&pack.0)
+            .build()
+            .apply(&action, Survival)
+            .unwrap();
         chest.0[0]
     };
     let six = act(&mut inv, Pack::shift(BasketCell(0)));

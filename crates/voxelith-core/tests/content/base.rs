@@ -315,7 +315,8 @@ fn base_pack_vegetation_is_decorative() {
 /// Only plants and loose things need support, and a tall plant stands on its lower half.
 #[test]
 fn only_rooted_blocks_need_support() {
-    for (_, block) in Fixtures::base().iter() {
+    let blocks = Fixtures::base();
+    for (_, block) in blocks.iter() {
         let code = block.code.as_str();
         // Biome plants and the life of the reefs have tests for their own supports.
         let biome =
@@ -324,6 +325,16 @@ fn only_rooted_blocks_need_support() {
         let cutting = block.regrows().is_some_and(|g| g.withers_into.is_some());
         let apart = biome || cutting || block.stacks();
         if block.water == WaterUse::Needs || apart {
+            continue;
+        }
+        if code.starts_with("base:crop-") {
+            // Crops stand on farmland, whichever of the four it is.
+            let Some(BlockSupport::BelowAny(ground)) = &block.support else {
+                panic!("{code} needs farmland")
+            };
+            let fertile =
+                |id: &BlockId| blocks.def(*id).unwrap().fertility().is_some();
+            assert!(ground.len() == 4 && ground.iter().all(fertile), "{code}");
             continue;
         }
         let rooted = Fixtures::VEGETATION.contains(&code)
@@ -335,6 +346,8 @@ fn only_rooted_blocks_need_support() {
                 "base:storage-vessel",
                 "base:basket",
                 "base:flowerpot",
+                "base:cooking-pot",
+                "base:bowl",
                 "base:kiln-",
                 "base:berry-bush-",
                 "base:mushroom-",
@@ -343,6 +356,7 @@ fn only_rooted_blocks_need_support() {
                 "base:door",
                 "base:hay-bed",
                 "base:sign",
+                "base:wild-",
             ]
             .iter()
             .any(|prefix| code.starts_with(prefix));
@@ -568,7 +582,8 @@ fn random_rotation_and_overlay_parse() {
     for (_, def) in reg.iter() {
         let grass = matches!(
             def.code.as_str(),
-            "base:soil-low-grass"
+            "base:soil-poor-grass"
+                | "base:soil-low-grass"
                 | "base:soil-medium-grass"
                 | "base:soil-high-grass"
         );

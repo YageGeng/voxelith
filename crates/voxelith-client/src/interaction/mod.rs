@@ -29,6 +29,7 @@ use crate::{
 };
 pub(crate) use actions::{HandActions, Swing};
 use blanks::Strokes;
+use click::Sowing;
 pub(crate) use held_use::{ActiveUse, UseProgress};
 pub(crate) use mining::Cracks;
 use mining::MiningProgress;
@@ -102,9 +103,10 @@ struct Interaction<'w, 's> {
     // Starts and cancellations must share the same ordered channel.
     targets: MessageWriter<'w, MiningTarget>,
     strokes: Local<'s, Strokes>,
+    sowing: Local<'s, Option<Sowing>>,
     crafts: MessageWriter<'w, Craft>,
     choices: MessageWriter<'w, OpenScreen>,
-    bed: Res<'w, Bed>,
+    bed: ResMut<'w, Bed>,
     rises: MessageWriter<'w, Rise>,
     fight: Fight<'w, 's>,
 }
@@ -218,6 +220,7 @@ impl Pointer<'_, '_> {
         if blocked || lying || *view == Perspective::Front {
             interaction.target.aim.set_if_neq(Aim::Other);
             interaction.hold(true);
+            *interaction.sowing = None;
             interaction.mine(None, &terrain);
             return;
         }
@@ -255,6 +258,8 @@ impl Pointer<'_, '_> {
                 input.key_down(key).then_some(key),
             );
         }
+        let down = |key| captured && input.key_down(key);
+        interaction.sweep(down, &motion.pose, &terrain);
         if captured
             && input.just_pressed(Action::PlaceBasket)
             && let Some(hit) = hit
@@ -284,7 +289,7 @@ mod tests {
     use bevy::math::DVec3;
     use voxelith_core::{
         BlockId, BlockPos, Content, FireState, HeldSlot::Hotbar, Inventory,
-        ItemId, ItemStack, UseAction,
+        ItemId, ItemStack, PitTop, Rack, UseAction,
     };
     use voxelith_protocol::{
         BlankChanged, FirePit, HoldUse, PlayerPose, TerrainEvent,
@@ -383,7 +388,12 @@ mod tests {
                 world.spawn(FirePit {
                     pos: BlockPos(IVec3::new(x, 4, 5)),
                     fuel_minutes,
-                    rack: stack.map(|s| (s, 30)),
+                    top: stack.map(|stack| {
+                        PitTop::Rack(Rack {
+                            stack,
+                            cooked_hours: 0.15,
+                        })
+                    }),
                 });
             }
             session.0.update();
@@ -724,7 +734,7 @@ mod tests {
                         pos.local(),
                         FireState::Pit {
                             fuel_hours,
-                            rack: None,
+                            top: None,
                         },
                     );
             }

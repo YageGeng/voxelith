@@ -1,0 +1,12 @@
+{
+  "code": "wild-flax-young",
+  "hardness": 0.0,
+  "drops": [],
+  "no_item": true,
+  "solid": false,
+  "replaceable": true,
+  "support": "below",
+  "light_opacity": 0,
+  "shape": {"plant": [1, 0, 1, 15, 11, 15]},
+  "models": ["wild-flax-young-1", "wild-flax-young-2", "wild-flax-young-3"]
+}

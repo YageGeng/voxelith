@@ -6,7 +6,8 @@ use bevy::{
 use voxelith_climate::GameTime;
 use voxelith_core::{
     Blank, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CellState,
-    ChestSlots, Chunk, ChunkPos, Content, FireContent, FireState, SignText,
+    ChestSlots, Chunk, ChunkPos, Content, FireContent, FireState, Pot,
+    SignText,
 };
 
 use crate::{
@@ -48,18 +49,31 @@ pub(crate) struct ChunkCatchUp<'a> {
 }
 
 impl ChunkCatchUp<'_> {
-    /// Burn first so spoilage ages the resulting stack over the original interval.
+    /// Settle fires with the food over them, and then all the other food.
     pub(crate) fn apply(
         &self,
         pos: ChunkPos,
         chunk: &mut Chunk,
         now: GameTime,
     ) {
-        self.blocks.on_load(chunk, now.total_hours, self.content);
-        let saved = chunk.saved_time.floor() as i64;
-        if let Some(decay) =
-            Spoilage::since(saved, now, self.environment, self.content)
-        {
+        let decay = |from: f64, to| {
+            let from = from.floor() as i64;
+            Spoilage::since(from, to, self.environment, self.content)
+        };
+        let content = self.content;
+        self.blocks.on_load(
+            chunk,
+            now.total_hours,
+            content,
+            |index, fire, span| {
+                let to = GameTime {
+                    total_hours: span.end,
+                };
+                let decay = decay(span.start, to);
+                decay.is_some_and(|it| it.fire(pos.block(index), fire))
+            },
+        );
+        if let Some(decay) = decay(chunk.saved_time, now) {
             decay.chunk(pos, chunk);
         }
         // Advance only after both consumers have seen the original snapshot time.
@@ -143,8 +157,16 @@ impl ChunkMap {
         Some((chunk.fires.get_mut(&pos.local())?, &mut chunk.dirty))
     }
 
-    /// Read a chest, which has no entry while it is empty.
+    /// Find the pot over a resident fire pit.
+    pub(crate) fn pot(&self, pos: BlockPos) -> Option<&Pot> {
+        self.fire(pos)?.pot()
+    }
+
+    /// Read a chest, which has no entry while it is empty, or the ingredients in a pot.
     pub(crate) fn chest(&self, pos: BlockPos) -> ChestSlots {
+        if let Some(Pot::Raw { slots, .. }) = self.pot(pos) {
+            return (*slots).into();
+        }
         self.0
             .get(&pos.chunk())
             .and_then(|chunk| chunk.chests.get(&pos.local()))
@@ -152,12 +174,25 @@ impl ChunkMap {
             .unwrap_or_default()
     }
 
-    /// Store changed contents and queue the chunk for the next save.
+    /// Store changed contents and queue the chunk for the next save. New ingredients
+    /// start to cook from the beginning.
     pub(crate) fn set_chest(&mut self, pos: BlockPos, slots: ChestSlots) {
         let Some(chunk) = self.0.get_mut(&pos.chunk()) else {
             return;
         };
         chunk.dirty = true;
+        if let Some(pot) = chunk
+            .fires
+            .get_mut(&pos.local())
+            .and_then(FireState::pot_mut)
+        {
+            let [a, b, c, d, ..] = slots.0;
+            *pot = Pot::Raw {
+                slots: [a, b, c, d],
+                cooked_hours: 0.,
+            };
+            return;
+        }
         if slots == ChestSlots::default() {
             chunk.chests.remove(&pos.local());
         } else {

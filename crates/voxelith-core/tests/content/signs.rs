@@ -108,10 +108,12 @@ fn saved_text_meets_the_same_limits() {
     let written = "a".repeat(48);
     chunk.signs.insert(LocalIndex(9), Fixtures::text(&written));
     let bytes = chunk.to_saved_bytes(&content);
-    // The text comes last in the file, so one byte of it can change in place.
-    let (rest, saved) = bytes.split_at(bytes.len() - 48);
+    // Only the empty table of the farms follows the text, so one byte of it can change in
+    // place.
+    let (rest, saved) = bytes.split_at(bytes.len() - 49);
+    let (saved, farms) = saved.split_at(48);
     assert_eq!(saved, written.as_bytes());
-    let forged = [rest, &saved[1..], b"\t"].concat();
+    let forged = [rest, &saved[1..], b"\t", farms].concat();
     assert!(matches!(
         Chunk::from_saved_bytes(&forged, &content),
         Err(CodecError::Decode(_))

@@ -2,23 +2,24 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use bevy::{
-    platform::collections::HashMap,
+    platform::collections::{HashMap, HashSet},
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use typed_builder::TypedBuilder;
 use voxelith_climate::{CalendarConfig, GameTime};
 use voxelith_core::{
-    BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, CellState, Chunk,
-    ChunkPos, Content, ContentError, LocalIndex, WORLD_HEIGHT,
+    BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, CellState,
+    Chunk, ChunkPos, Content, ContentError, EnvOffset, LocalIndex,
+    WORLD_HEIGHT,
 };
-use voxelith_protocol::{BlockBatch, TerrainEvent};
+use voxelith_protocol::{BlockBatch, FarmView, TerrainEvent};
 use voxelith_worldgen::{
     ColumnEnvironment, ColumnSurface, EnvironmentModel, Generator,
 };
 
 use crate::{
-    ChunkMap, Interest, WorldClock, loader::LoadedLayers,
+    ChunkMap, Interest, WorldClock, fields::FarmChange, loader::LoadedLayers,
     terrain::TerrainWriter,
 };
 
@@ -42,16 +43,64 @@ pub(crate) struct CellChange {
     /// A plant that has grown back stays, unlike snow, ice and ripe berries, which every
     /// reload works out again. Its halves can lie in two layers with files of their own.
     #[builder(default)]
-    grown: bool,
+    pub grown: bool,
     /// The hour from which a grown plant counts on, if it needs one.
     #[builder(default)]
     tended: Option<u32>,
 }
 
+/// The changes of one layer, at most one for each cell.
+#[derive(Default)]
+pub(crate) struct LayerChanges {
+    pub list: Vec<CellChange>,
+    /// Where in the list the change of a cell is.
+    places: HashMap<LocalIndex, usize>,
+    /// How much shoveled snow counted before and after some hours over a crop, which can
+    /// include a thaw that nobody sees any more in this one.
+    pub thaws: Vec<(LocalIndex, EnvOffset, EnvOffset)>,
+}
+
+impl LayerChanges {
+    /// Add the change of a cell that has none yet.
+    pub(crate) fn push(&mut self, change: CellChange) {
+        self.places.insert(change.index, self.list.len());
+        self.list.push(change);
+    }
+
+    /// Tell whether something happens to this cell already.
+    pub(crate) fn contains(&self, index: LocalIndex) -> bool {
+        self.places.contains_key(&index)
+    }
+
+    /// Let a plant change in the same batch in which snow may come or go around it.
+    pub(crate) fn turn(
+        &mut self,
+        index: LocalIndex,
+        old: CellState,
+        plant: BlockId,
+    ) -> &mut CellChange {
+        if !self.contains(index) {
+            self.push(
+                CellChange::builder()
+                    .index(index)
+                    .expected(old)
+                    .new(old)
+                    .build(),
+            );
+        }
+        let place = self.places.get(&index).copied();
+        let change = place.and_then(|place| self.list.get_mut(place));
+        let change = change.expect("a change for this cell");
+        change.new = change.new.with_occupant(plant);
+        change
+    }
+}
+
 /// Keep each layer's checked changes with the potentials that produced them.
 pub(crate) struct ColumnUpdate {
     pub potentials: Arc<ColumnEnvironment>,
-    changes: [Vec<CellChange>; CHUNK_LAYERS as usize],
+    changes: [LayerChanges; CHUNK_LAYERS as usize],
+    farms: [Vec<FarmChange>; CHUNK_LAYERS as usize],
 }
 
 impl Simulation {
@@ -83,6 +132,8 @@ impl Simulation {
                     .into_iter()
                     .map(|(index, _)| pos.block(index)),
             );
+            // Nobody has seen this farmland yet.
+            update.settle(i, chunk);
         }
         Some(update.potentials)
     }
@@ -104,7 +155,7 @@ impl Simulation {
             blocks,
         );
         let potentials = self.model.column(column, &surface, time);
-        let mut changes = std::array::from_fn(|_| Vec::new());
+        let mut changes = std::array::from_fn(|_| LayerChanges::default());
         for cell in 0..COLUMN_CELLS {
             // A roof and the lake below it may both change in this update.
             let snow_y = surface.support[cell]
@@ -149,13 +200,19 @@ impl Simulation {
             }
         }
         // Include roofed bushes at any height in the same checked batch.
-        for (chunk, changes) in layers.into_iter().zip(&mut changes) {
-            self.ripen(chunk, column.y * CHUNK_SIZE, time, changes);
+        for ((pos, chunk), changes) in ChunkPos::column_layers(column)
+            .zip(layers)
+            .zip(&mut changes)
+        {
+            self.ripen(chunk, pos, time, changes);
         }
         self.regrow(column, layers, time, &mut changes);
+        let farms =
+            self.cultivate(column, layers, &surface, &potentials, &mut changes);
         ColumnUpdate {
             potentials: Arc::new(potentials),
             changes,
+            farms,
         }
     }
 }
@@ -172,7 +229,17 @@ impl ColumnUpdate {
         chunk: &mut Chunk,
     ) -> Vec<(LocalIndex, CellState)> {
         if !chunk.env_offsets.is_empty() {
-            Arc::make_mut(&mut chunk.env_offsets).retain(|index, offset| {
+            let offsets = Arc::make_mut(&mut chunk.env_offsets);
+            for (index, expected, new) in &self.changes[layer].thaws {
+                // Somebody may have shoveled again while the job ran.
+                if let Some(offset) = offsets.get_mut(index)
+                    && offset == expected
+                {
+                    *offset = *new;
+                    chunk.dirty = true;
+                }
+            }
+            offsets.retain(|index, offset| {
                 let cell = index.column();
                 let changed = offset.decay(
                     self.potentials.snow[cell],
@@ -186,7 +253,7 @@ impl ColumnUpdate {
             });
         }
         let mut applied = Vec::new();
-        for change in &self.changes[layer] {
+        for change in &self.changes[layer].list {
             // A same-block edit can remove an inner block while the job runs.
             if chunk.cell(change.index) == change.expected {
                 if change.grown {
@@ -203,6 +270,64 @@ impl ColumnUpdate {
         }
         applied
     }
+
+    /// Settle the farmland of a layer, and list what players see of it now.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "callers count the layers of a column"
+    )]
+    pub(crate) fn settle(
+        &self,
+        layer: usize,
+        chunk: &mut Chunk,
+    ) -> Vec<(LocalIndex, FarmView)> {
+        let farms = self.farms[layer].iter();
+        farms.filter_map(|change| change.apply(chunk)).collect()
+    }
+
+    /// Write the finished hour into the world, and tell everybody who can see the column.
+    pub(crate) fn publish(
+        self,
+        column: IVec2,
+        terrain: &mut TerrainWriter<'_, '_>,
+    ) -> Arc<ColumnEnvironment> {
+        for (layer, pos) in ChunkPos::column_layers(column).enumerate() {
+            let Some(chunk) = terrain.chunks.0.get_mut(&pos) else {
+                continue;
+            };
+            let changes = self.apply(layer, chunk);
+            let farms = self.settle(layer, chunk);
+            terrain.show_farms(pos, farms);
+            if changes.is_empty() {
+                continue;
+            }
+            // Publish first, because settling can edit the same cells again.
+            // Move the full batch to the event and retain only its indices.
+            let settle: Vec<_> =
+                changes.iter().map(|&(index, _)| index).collect();
+            Interest::broadcast(
+                &terrain.clients,
+                &mut terrain.events,
+                pos,
+                TerrainEvent::Batch(BlockBatch {
+                    chunk: pos,
+                    changes,
+                }),
+            );
+            // Thaw can remove a ceiling as well as a floor. Read both
+            // neighbors live because earlier settlements may have changed them.
+            for index in settle {
+                terrain.settle_neighbors(pos.block(index));
+            }
+        }
+        self.potentials
+    }
+}
+
+/// One hourly job, and how much of the budget it takes.
+pub(crate) struct Job {
+    task: Task<ColumnUpdate>,
+    farms: usize,
 }
 
 /// Bound snapshot copies and worker lifetimes independently of view distance.
@@ -214,13 +339,16 @@ pub(crate) struct Environment {
     #[builder(default)]
     pending: VecDeque<IVec2>,
     #[builder(default)]
-    running: HashMap<IVec2, Task<ColumnUpdate>>,
+    running: HashMap<IVec2, Job>,
     #[builder(default)]
     cache: HashMap<IVec2, Arc<ColumnEnvironment>>,
 }
 
 impl Environment {
     const BUDGET: usize = 32;
+    /// The cells of farmland in all running jobs together. The main thread looks at the
+    /// water of each one, copies it, and writes it back. A single column may have more.
+    const FARM_BUDGET: usize = 1024;
 
     /// Validate overlay definitions before any worker can use the world.
     pub fn new(
@@ -317,6 +445,11 @@ impl Environment {
         thawed.unwrap_or_else(|| old.vacated().into())
     }
 
+    /// The hour that all settled farmland has reached, or is about to.
+    pub(crate) fn hour(&self) -> u32 {
+        u32::try_from(self.last_hour).unwrap_or_default()
+    }
+
     /// Recompute a running snapshot if an edit changed support or exposure elsewhere.
     pub fn edited(&mut self, column: IVec2) {
         if self.running.remove(&column).is_some() {
@@ -325,7 +458,9 @@ impl Environment {
     }
 
     /// Bound both the number of snapshots copied and the completions per tick.
-    fn schedule(&mut self, time: GameTime, chunks: &ChunkMap) {
+    ///
+    /// Only a column with farmland touches the map, so any other tick leaves it unchanged.
+    fn schedule(&mut self, time: GameTime, chunks: &mut ResMut<'_, ChunkMap>) {
         let hour = time.whole_hours();
         let Self {
             simulation,
@@ -338,33 +473,76 @@ impl Environment {
             // A time jump supersedes unfinished work, including across anchors.
             *last_hour = hour;
             running.clear();
-            pending.clear();
-            pending.extend(cache.keys().copied());
+            // Whoever has waited since the hour before goes first, however fast time runs.
+            let waiting: HashSet<_> = pending.iter().copied().collect();
+            let rest = cache.keys().filter(|&it| !waiting.contains(it));
+            pending.extend(rest.copied());
         }
+        let mut load: usize = running.values().map(|job| job.farms).sum();
         // Keep the queue lightweight: copy at most one budget of columns at once.
         while running.len() < Self::BUDGET {
             let Some(column) = pending.pop_front() else {
                 break;
             };
-            let Some(layers) = chunks.column(column) else {
+            let Some(mut layers) = chunks.column(column) else {
                 continue;
             };
+            let farms = layers.iter().map(|chunk| chunk.farms.len()).sum();
+            if farms > 0 {
+                if load > 0 && load + farms > Self::FARM_BUDGET {
+                    // The next ticks go on from here.
+                    pending.push_front(column);
+                    break;
+                }
+                load += farms;
+                chunks.irrigate(column, simulation);
+                layers = chunks.column(column).expect("complete column");
+            }
             // Leave out drops, fires and chests, which the scan never reads.
             let snapshot = layers.map(|chunk| {
                 Chunk::builder()
                     .cells(chunk.cells.clone())
                     .env_offsets(Arc::clone(&chunk.env_offsets))
                     .tended(chunk.tended.clone())
+                    .farms(chunk.farms.clone())
                     .build()
             });
             let worker = Arc::clone(simulation);
-            running.insert(
-                column,
-                AsyncComputeTaskPool::get().spawn(async move {
-                    worker.compute(column, snapshot.each_ref(), time)
-                }),
-            );
+            let task = AsyncComputeTaskPool::get().spawn(async move {
+                worker.compute(column, snapshot.each_ref(), time)
+            });
+            running.insert(column, Job { task, farms });
         }
+    }
+
+    /// Bring the farmland of a column up to this hour, before somebody changes anything there.
+    ///
+    /// The hours that no job has settled yet belong to the old roof, water and crop. This is
+    /// the same work as that of the job, which has nothing left to do afterwards.
+    pub(crate) fn catch_up(
+        &mut self,
+        column: IVec2,
+        terrain: &mut TerrainWriter<'_, '_>,
+    ) {
+        let hour = self.hour();
+        let behind = |chunk: &Chunk| {
+            chunk.farms.values().any(|farm| farm.settled < hour)
+        };
+        if !terrain
+            .chunks
+            .column(column)
+            .is_some_and(|layers| layers.into_iter().any(behind))
+        {
+            return;
+        }
+        tracing::debug!("settled {column} up to hour {hour} before an edit");
+        let simulation = Arc::clone(&self.simulation);
+        terrain.chunks.irrigate(column, &simulation);
+        let layers = terrain.chunks.column(column).expect("complete column");
+        let time = GameTime::from(hour);
+        let update = simulation.compute(column, layers, time);
+        self.running.remove(&column);
+        self.cache.insert(column, update.publish(column, terrain));
     }
 
     /// Advance only complete columns and publish one delta per subscribed layer.
@@ -373,43 +551,16 @@ impl Environment {
         clock: Res<'_, WorldClock>,
         mut terrain: TerrainWriter<'_, '_>,
     ) {
-        env.schedule(clock.time(), &terrain.chunks);
         let Self { running, cache, .. } = &mut *env;
-        // Reuse a compact list of accepted indices across all layers this tick.
-        let mut settle = Vec::new();
-        running.retain(|&column, task| {
-            let Some(update) = check_ready(task) else {
+        running.retain(|&column, job| {
+            let Some(update) = check_ready(&mut job.task) else {
                 return true;
             };
-            for (layer, pos) in ChunkPos::column_layers(column).enumerate() {
-                let Some(chunk) = terrain.chunks.0.get_mut(&pos) else {
-                    continue;
-                };
-                let changes = update.apply(layer, chunk);
-                if changes.is_empty() {
-                    continue;
-                }
-                // Publish first, because settling can edit the same cells again.
-                // Move the full batch to the event and retain only its indices.
-                settle.extend(changes.iter().map(|&(index, _)| index));
-                Interest::broadcast(
-                    &terrain.clients,
-                    &mut terrain.events,
-                    pos,
-                    TerrainEvent::Batch(BlockBatch {
-                        chunk: pos,
-                        changes,
-                    }),
-                );
-                // Thaw can remove a ceiling as well as a floor. Read both
-                // neighbors live because earlier settlements may have changed them.
-                for index in settle.drain(..) {
-                    terrain.settle_neighbors(pos.block(index));
-                }
-            }
-            cache.insert(column, update.potentials);
+            cache.insert(column, update.publish(column, &mut terrain));
             false
         });
+        // A new hour cancels only what has not been ready by now.
+        env.schedule(clock.time(), &mut terrain.chunks);
     }
 }
 
@@ -418,7 +569,7 @@ mod tests {
     use super::*;
     use std::path::Path;
     use voxelith_core::WorldBorder;
-    use voxelith_core::{BlockId, BlockRegistry, Climate};
+    use voxelith_core::{BlockRegistry, Climate};
     use voxelith_protocol::ColumnClimate;
     use voxelith_worldgen::WorldGenConfig;
 
@@ -889,6 +1040,122 @@ mod tests {
         );
     }
 
+    /// A picked plant keeps its time below the snow, while that falls, lies and melts.
+    #[test]
+    fn wild_crops_ripen_below_the_snow() {
+        let mut h = Harness::new();
+        let id = |code| h.content.blocks.id(code).unwrap();
+        let [ripe, young] =
+            ["base:wild-carrot", "base:wild-carrot-young"].map(id);
+        let seasons = &h.env.simulation.model.blocks;
+        let covered = |inner| CellState {
+            block: seasons.snow[1],
+            inner: Some(inner),
+        };
+        let index = LocalIndex(4);
+        // It is January at the first hour, and July at the second.
+        for (hour, winter) in [(2700_u32, true), (4000, false)] {
+            for (since, plant) in [(143, young), (145, ripe)] {
+                for old in [CellState::from(young), covered(young)] {
+                    let layer = &mut h.layers[5];
+                    layer.set_environment(index, old);
+                    layer.tended.insert(index, hour - since);
+                    let update = h.env.simulation.compute(
+                        IVec2::new(0, -320),
+                        h.layers.each_ref(),
+                        GameTime::from(hour),
+                    );
+                    update.apply(5, &mut h.layers[5]);
+                    let cell = h.layers[5].cell(index);
+                    assert_eq!(cell.occupant(), plant, "{old:?} in {hour}");
+                    assert_eq!(cell.inner.is_some(), winter, "{old:?}");
+                    // Every reload works this out again.
+                    assert!(!h.layers[5].dirty);
+                }
+            }
+        }
+    }
+
+    /// Many fields spread over several ticks, while one of any size always gets its turn.
+    #[test]
+    fn farmland_has_a_budget_of_its_own() {
+        AsyncComputeTaskPool::get_or_init(Default::default);
+        let mut h = Harness::new();
+        let soil = h.content.blocks.id("base:farmland-low").unwrap();
+        let mut world = World::new();
+        world.insert_resource(ChunkMap::default());
+        let mut state =
+            bevy::ecs::system::SystemState::<ResMut<'_, ChunkMap>>::new(
+                &mut world,
+            );
+        let mut chunks = state.get_mut(&mut world).unwrap();
+        let farm = voxelith_core::Farm::tilled(
+            voxelith_core::Fertility::Low,
+            voxelith_core::FarmWater::Dry,
+            h.env.hour(),
+        );
+        // The first columns have more fields than the budget, and the last ones have none.
+        let sizes = [1024, 600, 300, 124, 1, 1000, 0, 0];
+        for (x, fields) in sizes.into_iter().enumerate() {
+            let column = IVec2::new(x as i32 * 3, 0);
+            for pos in ChunkPos::column_layers(column) {
+                chunks.0.insert(pos, Chunk::uniform(BlockId::AIR));
+            }
+            let ground = ChunkPos(IVec3::new(column.x, 4, column.y));
+            let ground = chunks.0.get_mut(&ground).unwrap();
+            for cell in 0..fields {
+                let index = LocalIndex::from_column(cell, 0);
+                ground.set_environment(index, soil);
+                ground.farms.insert(index, farm);
+            }
+            h.env.pending.push_back(column);
+        }
+        let time = GameTime::from(h.env.hour());
+        let mut rounds = Vec::new();
+        while !h.env.pending.is_empty() {
+            h.env.schedule(time, &mut chunks);
+            let mut jobs: Vec<_> =
+                h.env.running.drain().map(|(at, _)| at.x / 3).collect();
+            jobs.sort_unstable();
+            rounds.push(jobs);
+        }
+        assert_eq!(rounds, [vec![0], vec![1, 2, 3], vec![4, 5, 6, 7]]);
+    }
+
+    /// Every column gets its turn, even if a new hour begins before the queue is empty.
+    #[test]
+    fn fast_hours_reach_every_column() {
+        AsyncComputeTaskPool::get_or_init(Default::default);
+        let mut h = Harness::new();
+        let mut world = World::new();
+        world.insert_resource(ChunkMap::default());
+        let mut state =
+            bevy::ecs::system::SystemState::<ResMut<'_, ChunkMap>>::new(
+                &mut world,
+            );
+        let mut chunks = state.get_mut(&mut world).unwrap();
+        let layers = h.layers.each_ref();
+        let hour = h.env.hour();
+        let update =
+            h.env
+                .simulation
+                .compute(IVec2::ZERO, layers, GameTime::from(hour));
+        let count = Environment::BUDGET * 3;
+        for x in 0..count {
+            let column = IVec2::new(x as i32, 0);
+            for pos in ChunkPos::column_layers(column) {
+                chunks.0.insert(pos, Chunk::uniform(BlockId::AIR));
+            }
+            h.env.publish(column, Arc::clone(&update.potentials));
+        }
+        let mut seen = HashSet::new();
+        for round in 1..=3 {
+            h.env.schedule(GameTime::from(hour + round), &mut chunks);
+            seen.extend(h.env.running.keys().copied());
+            assert_eq!(seen.len(), Environment::BUDGET * round as usize);
+        }
+    }
+
     /// Force the race without sleeps: a changed target must fail exact comparison
     /// even if its new block would itself be eligible for environmental updates.
     #[test]
@@ -919,9 +1186,7 @@ mod tests {
             GameTime { total_hours: 2700. },
         );
         for index in [a, b, c, d, buried] {
-            assert!(
-                update.changes[5].iter().any(|change| change.index == index)
-            );
+            assert!(update.changes[5].contains(index));
         }
         let planks = h.content.blocks.id("base:planks").unwrap();
         let chunk = &mut h.layers[5];

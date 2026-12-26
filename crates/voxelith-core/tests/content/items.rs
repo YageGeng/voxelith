@@ -66,8 +66,13 @@ fn only_a_knife_cuts_grass_and_reeds() {
     for (_, block) in content.blocks.iter() {
         for drop in &block.mining.drops {
             if [dry, reed].contains(&drop.item) {
-                assert_eq!(drop.tool, Some(ToolKind::Knife));
                 assert_eq!(drop.chance, 1.);
+                // A dead crop is dry already.
+                if block.code == "base:crop-dead" {
+                    assert_eq!(drop.tool, None);
+                    continue;
+                }
+                assert_eq!(drop.tool, Some(ToolKind::Knife));
                 let earlier =
                     cut.insert(block.code.as_str(), (drop.item, &drop.count));
                 assert!(earlier.is_none(), "{}", block.code);
@@ -256,12 +261,18 @@ fn item_models_take_cards() {
     Fixtures::rejected(&dir, "items/axe", "cards", &["model"]);
 }
 
-/// The shipped art covers every standalone item, including food and the bow drill.
+/// The shipped art covers every standalone item, including food and the bow drill. Loose
+/// seeds and fibers are pictures with a thickness instead of a body.
 #[test]
 fn bundled_item_models_and_grips() {
     let content = Fixtures::bundled();
     for (_, item) in content.items.iter() {
-        if item.block.is_none() {
+        let loose = ["seeds", "grain", "straw", "fiber"]
+            .iter()
+            .any(|end| item.code.ends_with(end));
+        if loose {
+            assert!(item.model.is_none(), "{}", item.code);
+        } else if item.block.is_none() {
             let model = item.model.as_ref().expect(&item.code);
             assert!(!model.shape.boxes().is_empty(), "{}", item.code);
             assert_eq!(model.shape.boxes().len(), model.part_textures.len());
@@ -356,7 +367,7 @@ fn cattail_roots_are_better_roasted() {
     assert_eq!(roasted.cooks_into, None);
     for (item, satiety) in [(raw, 80.), (roasted, 140.)] {
         let food = item.food.unwrap();
-        assert_eq!(food.category, FoodCategory::Vegetable);
+        assert_eq!(food.category, Some(FoodCategory::Vegetable));
         assert_eq!(
             (food.satiety, food.fresh_hours, food.rot_hours),
             (satiety, 48., 24.)

@@ -109,7 +109,7 @@ impl ClientInventory {
 
     /// Look up what the block on the screen offers, by the same rules as the server.
     pub(crate) fn container(&self, content: &Content) -> Option<Container> {
-        content.blocks.def(self.chest?.block)?.container
+        self.chest.as_ref()?.container(&content.blocks)
     }
 
     /// Name the chest on the screen, which every request carries.
@@ -137,16 +137,19 @@ impl ClientInventory {
     /// Run one action on the inventory and the open chest together.
     fn predict(&mut self, action: &InventoryAction, content: &Content) {
         let container = self.container(content);
+        let pot = self.chest.is_some_and(|chest| chest.pot.is_some());
         // The server owns side effects, and its snapshot corrects local rejections.
-        let _ = ContainerMenu {
-            inventory: &mut self.inventory,
-            chest: self
-                .chest
-                .as_mut()
-                .map(|chest| chest.slots.offered(container)),
-            content,
-        }
-        .apply(action, self.mode);
+        let _ = ContainerMenu::builder()
+            .inventory(&mut self.inventory)
+            .chest(
+                self.chest
+                    .as_mut()
+                    .map(|chest| chest.slots.offered(container)),
+            )
+            .content(content)
+            .pot(pot)
+            .build()
+            .apply(action, self.mode);
         if *action == InventoryAction::Close {
             self.chest = None;
         }

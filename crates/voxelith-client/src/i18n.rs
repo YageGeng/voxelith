@@ -2,7 +2,10 @@
 use std::sync::LazyLock;
 
 use bevy::{ecs::system::SystemParam, prelude::*, ui::UiSystems};
-use voxelith_core::{BlockDef, ItemDef, Translations};
+use voxelith_core::{
+    BlockDef, Content, FoodCategory, ItemDef, ItemStack, Meal, MixError,
+    Nourishment, Translations,
+};
 
 use crate::{ClientContent, Settings};
 
@@ -102,6 +105,68 @@ impl Locale<'_> {
     /// Name an item, falling back to its code.
     pub(crate) fn item<'a>(&'a self, def: &'a ItemDef) -> &'a str {
         self.lang.0.item_name(self.code(), def)
+    }
+
+    /// Name a stack, which for a meal tells what went into it.
+    pub(crate) fn stack(
+        &self,
+        stack: &ItemStack,
+        content: &Content,
+    ) -> Option<String> {
+        let def = content.items.def(stack.item)?;
+        let Some(Meal(ingredients)) = stack.meal else {
+            return Some(self.item(def).to_owned());
+        };
+        // The base already gives the meal its name, so whatever was added comes first.
+        let mut meals = content.meals.all().iter();
+        let base = meals.find(|meal| meal.output == stack.item)?.base;
+        let mut names: Vec<(bool, &str)> = Vec::new();
+        for def in ingredients
+            .into_iter()
+            .flatten()
+            .filter_map(|item| content.items.def(item))
+        {
+            let group = def.food.and_then(|food| food.category);
+            let key = format!("ingredient.{}", def.code.replace(':', "."));
+            // Most names suit a meal as they are.
+            let name = self.lang.0.get(self.code(), &key);
+            let name = name.unwrap_or_else(|| self.item(def));
+            let named =
+                (group.is_some_and(|group| base.contains(&group)), name);
+            if !names.contains(&named) {
+                names.push(named);
+            }
+        }
+        names.sort_by_key(|&(base, _)| base);
+        let names: Vec<_> =
+            names.into_iter().take(2).map(|(_, name)| name).collect();
+        let items = names.join(self.text("meal.and"));
+        let key = format!("meal.{}", def.code.replace(':', "."));
+        Some(self.format(&key, &[("items", items)]))
+    }
+
+    /// Tell what a piece of food does for somebody who is hungry enough for all of it.
+    pub(crate) fn nourishment(&self, food: &Nourishment) -> String {
+        let groups = FoodCategory::ALL.into_iter().filter_map(|group| {
+            let gain = food.gain(group);
+            (gain >= 1.)
+                .then(|| format!("{} +{gain:.0}", self.text(group.key())))
+        });
+        let satiety = [("satiety", format!("{:.0}", food.total()))];
+        let mut parts = vec![self.format("food.satiety", &satiety)];
+        parts.extend(groups);
+        parts.join(" · ")
+    }
+
+    /// Say why the things in a pot do not cook.
+    pub(crate) fn mix_error(&self, error: MixError) -> &str {
+        self.text(match error {
+            MixError::Empty | MixError::NoBase => "pot.no_base",
+            MixError::Spoilt => "pot.spoilt",
+            MixError::Uneven => "pot.uneven",
+            MixError::Unknown => "pot.unknown",
+            MixError::Extra => "pot.extra",
+        })
     }
 
     /// Name a block, also one without an item.

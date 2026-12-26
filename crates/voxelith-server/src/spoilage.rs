@@ -1,8 +1,10 @@
 //! Age food by whole game hours in bags, on racks, in chests and on the ground.
-use bevy::{math::DVec3, prelude::*};
+use bevy::{math::DVec3, platform::collections::HashSet, prelude::*};
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
-use voxelith_core::{BlockPos, Chunk, ChunkPos, Content, FoodDef, ItemStack};
+use voxelith_core::{
+    BlockPos, Chunk, ChunkPos, Content, FireState, FoodDef, ItemStack,
+};
 use voxelith_protocol::{DroppedItem, ItemPosition, PlayerPose};
 use voxelith_worldgen::EnvironmentModel;
 
@@ -69,6 +71,15 @@ impl<'a> Spoilage<'a> {
         changed
     }
 
+    /// Age what is over a fire, where a meal that has gone bad leaves an empty pot.
+    pub(crate) fn fire(&self, pos: BlockPos, fire: &mut FireState) -> bool {
+        let changed = self.age(pos.0.as_dvec3(), 1., fire.food_mut());
+        if changed {
+            fire.settle_pot(self.content);
+        }
+        changed
+    }
+
     /// Age what the containers of one chunk store, and report each one with changes.
     fn containers(
         &self,
@@ -91,20 +102,14 @@ impl<'a> Spoilage<'a> {
         }
     }
 
-    /// Age suspended food before restoring or appending live entities.
+    /// Age suspended food before restoring or appending live entities. The food over
+    /// fires has had its share while they burnt.
     pub(crate) fn chunk(&self, pos: ChunkPos, chunk: &mut Chunk) {
-        let at = |index| pos.block(index).0.as_dvec3();
         // Nobody can look into a container before its chunk is there.
         self.containers(pos, chunk, |_| {});
-        let mut changed = false;
-        // Loaded snapshots are not yet indexed, so visit their own sparse maps.
-        for (&index, fire) in &mut chunk.fires {
-            changed |= self.age(at(index), 1., fire.rack_mut());
-        }
         for item in &mut chunk.items {
-            changed |= self.age(item.pos, 1., [&mut item.stack]);
+            chunk.dirty |= self.age(item.pos, 1., [&mut item.stack]);
         }
-        chunk.dirty |= changed;
     }
 
     /// Settle the previous hour before the loader publishes any caught-up stacks.
@@ -124,15 +129,20 @@ impl<'a> Spoilage<'a> {
         else {
             return;
         };
-        // Only resident racks participate here. The loader settles new ones separately.
+        let mut spoiled = HashSet::new();
+        // Only resident pits participate here. The loader settles new ones separately.
         for pos in fires.pits() {
-            if let Some((fire, dirty)) = chunks.fire_mut(pos) {
-                *dirty |= decay.age(pos.0.as_dvec3(), 1., fire.rack_mut());
+            if let Some((fire, dirty)) = chunks.fire_mut(pos)
+                && decay.fire(pos, fire)
+            {
+                *dirty = true;
+                spoiled.insert(pos);
             }
         }
-        let mut spoiled = Vec::new();
         for (&layer, chunk) in &mut chunks.0 {
-            decay.containers(layer, chunk, |pos| spoiled.push(pos));
+            decay.containers(layer, chunk, |pos| {
+                spoiled.insert(pos);
+            });
         }
         for (pose, mut player) in &mut players {
             let stacks = player.inventory.slots_mut().flatten();

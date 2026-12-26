@@ -2,7 +2,7 @@ use std::path::Path;
 
 use voxelith_core::{
     BlockId, BlockRegistry, CellState, Chunk, Content, FireContent, FireState,
-    ItemStack, Lighter, LocalIndex, PitAction, Rack,
+    ItemStack, Lighter, LocalIndex, PitAction, PitTop, Rack,
 };
 
 /// Build racks from the same item definitions used in live simulation.
@@ -28,10 +28,10 @@ impl Hearth {
         stack.spoil = Some(120);
         FireState::Pit {
             fuel_hours,
-            rack: Some(Rack {
+            top: Some(PitTop::Rack(Rack {
                 stack,
                 cooked_hours: 0.,
-            }),
+            })),
         }
     }
 
@@ -61,10 +61,10 @@ fn pit_burn_stops_at_fuel_and_goes_out() {
         pit,
         FireState::Pit {
             fuel_hours: 0.,
-            rack: Some(Rack {
+            top: Some(PitTop::Rack(Rack {
                 cooked_hours: 0.,
                 ..
-            })
+            }))
         }
     ));
     assert_eq!(pit.burn(1., &hearth.0), Default::default());
@@ -77,8 +77,10 @@ fn rack_cooks_after_quarter_hour() {
     let mut pit = hearth.pit(1., "base:bolete");
     assert!(!pit.burn(0.24, &hearth.0).cooked);
     let raw = hearth.0.items.id("base:bolete").unwrap();
-    assert!(matches!(pit, FireState::Pit { rack: Some(rack), .. }
-        if rack.stack.item == raw && rack.stack.spoil == Some(120)));
+    assert!(
+        matches!(pit, FireState::Pit { top: Some(PitTop::Rack(rack)), .. }
+        if rack.stack.item == raw && rack.stack.spoil == Some(120))
+    );
     let events = pit.burn(0.02, &hearth.0);
     assert!(events.cooked && !events.went_out);
     let fresh = ItemStack::fresh(
@@ -88,7 +90,7 @@ fn rack_cooks_after_quarter_hour() {
     )
     .unwrap();
     assert!(
-        matches!(pit, FireState::Pit { rack: Some(rack), .. } if rack.stack == fresh && rack.cooked_hours == 0.)
+        matches!(pit, FireState::Pit { top: Some(PitTop::Rack(rack)), .. } if rack.stack == fresh && rack.cooked_hours == 0.)
     );
 }
 
@@ -132,7 +134,7 @@ fn kiln_burns_for_its_time() {
     assert!(events.went_out && !events.cooked);
     assert_eq!(once, lit(0.));
     assert!(!once.burn(1., &hearth.0).went_out);
-    assert_eq!(once.rack_mut(), None);
+    assert_eq!(once.food_mut().count(), 0);
 }
 
 /// The first fire takes the logs, rain keeps the time, and only the end leaves pottery.
@@ -167,7 +169,7 @@ fn kiln_blocks_follow_the_fire() {
     assert_eq!(doused, ready);
     assert_eq!(fires.kindled(doused), Some(lit));
     for cell in [doused, lit] {
-        assert_eq!(fires.replace(&mut chunk, index, cell), None);
+        assert!(fires.replace(&mut chunk, index, cell).is_empty());
         assert_eq!(chunk.cell(index), cell);
         assert_eq!(chunk.fires[&index], state(5., None));
     }
@@ -215,7 +217,7 @@ fn kiln_burns_on_while_the_chunk_is_away() {
         chunk.saved_time = 1000.;
         let bytes = chunk.to_saved_bytes(content);
         let mut chunk = Chunk::from_saved_bytes(&bytes, content).unwrap();
-        fires.on_load(&mut chunk, 1000. + away, content);
+        fires.on_load(&mut chunk, 1000. + away, content, |_, _, _| false);
         (
             chunk.cell(index),
             chunk.fires.get(&index).map(FireState::hours_left),
@@ -296,7 +298,7 @@ fn chunk_fires_roundtrip() {
     let raw = other.items.id("base:bolete").unwrap();
     assert_ne!(Some(raw), content.items.id("base:bolete"));
     assert!(
-        matches!(restored.fires[&LocalIndex(23)], FireState::Pit { rack: Some(rack), .. } if rack.stack.item == raw)
+        matches!(restored.fires[&LocalIndex(23)], FireState::Pit { top: Some(PitTop::Rack(rack)), .. } if rack.stack.item == raw)
     );
     assert_eq!(
         other.items.def(raw).unwrap().cooks_into,

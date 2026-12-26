@@ -3,6 +3,8 @@
 mod attachment;
 // Carry a basket around, put it down and take it back with everything in it.
 mod basket;
+// Cook in a pot over a fire, alone and in company, and eat what comes out.
+mod cooking;
 // Exercise timed use and climate aging through the real transport.
 mod eating;
 // Put doors and beds down, open them and break them up again.
@@ -22,6 +24,8 @@ mod pause;
 mod environment;
 // Exercise live fires, offline replay and support loss through the transport.
 mod fire;
+// Sow, water and harvest, and bring back what a client only claims.
+mod farming;
 // Send what no client would, and what two clients want at once.
 mod forged;
 // Line up fences and gates, also across the borders of chunks.

@@ -1,4 +1,5 @@
 //! Show what a player holds, aims at and needs to know during the game.
+mod farm;
 mod label;
 mod wear;
 
@@ -23,6 +24,7 @@ use crate::{
     ui::{Displayed, Slot, UiFont, VitalBar, palette},
     view::Perspective,
 };
+use farm::FarmPanel;
 use wear::WearNotice;
 
 pub struct HudPlugin;
@@ -48,6 +50,7 @@ impl Plugin for HudPlugin {
                         .after(DebugPanel::toggle)
                         .run_if(DebugPanel::visible),
                     SelectionPanel::update,
+                    FarmPanel::update,
                     WearNotice::update,
                     Crosshair::update,
                 )
@@ -100,6 +103,8 @@ pub(crate) struct SelectionPanel {
     timer: Timer,
     // A slot may change item without a digit or wheel event.
     last: Option<(u8, ItemId)>,
+    // The notice and the slot behind the text, once there is one.
+    shown: Option<(Option<&'static str>, Option<u8>)>,
 }
 
 #[derive(Component)]
@@ -150,21 +155,63 @@ impl DebugPanel {
 impl SelectionPanel {
     /// Duration in seconds that the block-name label stays visible.
     const VISIBLE_SECONDS: f32 = 2.0;
+    const FONT: f32 = 20.;
+    const PADDING: f32 = 16.;
+    /// What stands between the parts of a label.
+    const SEPARATOR: &str = " · ";
+
+    /// Limit the width for a row of this many slots, so that long instructions break before
+    /// they reach a hint in the corner.
+    fn width(count: u8) -> f32 {
+        Slot::span(count) + 24.
+    }
+
+    /// Break a label that is too long for a line, but only between its parts.
+    ///
+    /// A part that is too long on its own still breaks wherever the text allows it.
+    fn fold(label: &str, width: f32) -> String {
+        // Chinese letters fill a square. The others stay below these shares on average.
+        let measure = |text: &str| {
+            let widths = text.chars().map(|c| match c {
+                ' ' => 0.25,
+                c if c.is_ascii() => 0.58,
+                _ => 1.,
+            });
+            widths.sum::<f32>() * Self::FONT
+        };
+        let mut folded = String::new();
+        let mut used = 0.;
+        for part in label.split(Self::SEPARATOR) {
+            let size = measure(part);
+            let joined = used + measure(Self::SEPARATOR) + size;
+            if folded.is_empty() {
+                used = size;
+            } else if joined > width {
+                folded.push('\n');
+                used = size;
+            } else {
+                folded.push_str(Self::SEPARATOR);
+                used = joined;
+            }
+            folded.push_str(part);
+        }
+        folded
+    }
 
     /// Lay out the label, which starts without any text.
     fn bundle(font: &UiFont, count: u8) -> impl Bundle + use<> {
         (
             Self {
                 last: None,
+                shown: None,
                 timer: Timer::from_seconds(
                     Self::VISIBLE_SECONDS,
                     TimerMode::Once,
                 ),
             },
             Node {
-                padding: UiRect::axes(px(16), px(9)),
-                // Break long instructions before they reach a hint in the corner.
-                max_width: px(Slot::span(count) + 24.),
+                padding: UiRect::axes(px(Self::PADDING), px(9)),
+                max_width: px(Self::width(count)),
                 ..default()
             },
             BackgroundColor(palette::HUD.with_alpha(0.8)),
@@ -173,7 +220,7 @@ impl SelectionPanel {
                 SelectionText,
                 Text::default(),
                 // The same label now displays Chinese pit details.
-                font.at(20.),
+                font.at(Self::FONT),
                 TextLayout::justify(Justify::Center)
             )],
         )
@@ -200,15 +247,25 @@ impl SelectionPanel {
         } else if !panel.timer.is_finished() {
             panel.timer.tick(time.delta());
         }
+        let slot = selected.filter(|_| !panel.timer.is_finished());
+        let source = (bed.notice(), slot.map(|(slot, _)| slot));
+        // The words for a pot take a look at its whole recipe.
+        if panel.shown == Some(source)
+            && !aim.is_changed()
+            && !player.is_changed()
+            && !names.locale.is_changed()
+        {
+            return;
+        }
+        panel.shown = Some(source);
+        let (notice, slot) = source;
         // Nothing under the crosshair is as urgent as the reason for a lost bed.
-        let notice = bed.notice().map(|key| names.locale.text(key).to_owned());
+        let notice = notice.map(|key| names.locale.text(key).to_owned());
         let label =
             notice.or_else(|| aim.label(&names, &player)).or_else(|| {
-                let (slot, item) =
-                    selected.filter(|_| !panel.timer.is_finished())?;
-                let def = names.content.0.items.def(item)?;
-                let name = names.locale.item(def);
-                Some(format!("[{}]  {name}", (slot + 1) % 10))
+                let held = bar.held(bar.main_hand())?;
+                let name = names.locale.stack(held, &names.content.0)?;
+                Some(format!("[{}]  {name}", (slot? + 1) % 10))
             });
         visibility.set_if_neq(if label.is_some() {
             Visibility::Visible
@@ -216,7 +273,9 @@ impl SelectionPanel {
             Visibility::Hidden
         });
         if let Some(label) = label {
-            text.set_if_neq(Text(label));
+            let width =
+                Self::width(bar.hotbar.len() as u8) - 2. * Self::PADDING;
+            text.set_if_neq(Text(Self::fold(&label, width)));
         }
     }
 }
@@ -232,6 +291,7 @@ impl Hud {
         mut commands: Commands<'_, '_>,
         font: Res<'_, UiFont>,
         player: Res<'_, ClientInventory>,
+        mut images: ResMut<'_, Assets<Image>>,
     ) {
         // Bind each frame to its negotiated inventory index, including digit zero.
         let count = player.inventory.hotbar.len() as u8;
@@ -267,27 +327,28 @@ impl Hud {
                             font.at(16.)
                         )]
                     ),
-                    (
-                        Node {
-                            position_type: PositionType::Absolute,
-                            // Keep the transient lines above the oxygen track.
-                            bottom: px(VitalBar::BOTTOM
-                                + VitalBar::HEIGHT
-                                + 6.),
-                            flex_direction: FlexDirection::Column,
-                            align_items: AlignItems::Center,
-                            row_gap: px(4),
-                            ..default()
-                        },
-                        children![
-                            WearNotice::bundle(&font),
-                            SelectionPanel::bundle(&font, count),
-                        ]
-                    ),
                 ],
             ))
             .with_children(|root| {
-                VitalBar::spawn(root, count);
+                root.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        // Keep the transient lines above the oxygen track.
+                        bottom: px(VitalBar::BOTTOM + VitalBar::HEIGHT + 6.),
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        row_gap: px(4),
+                        ..default()
+                    },
+                    children![
+                        WearNotice::bundle(&font),
+                        SelectionPanel::bundle(&font, count),
+                    ],
+                ))
+                .with_children(|column| {
+                    FarmPanel::spawn(column, &font, &mut images);
+                });
+                VitalBar::spawn(root, &font, count);
                 root.spawn((
                     Node {
                         position_type: PositionType::Absolute,
@@ -457,6 +518,36 @@ mod tests {
     use voxelith_climate::Latitude;
     use voxelith_core::{BlockRegistry, Content, ItemStack, SlotRef};
 
+    /// A long label breaks between its parts, and leaves each of them in one piece.
+    #[test]
+    fn long_labels_break_between_parts() {
+        let width = SelectionPanel::width(10) - 2. * SelectionPanel::PADDING;
+        for (label, folded) in [
+            (
+                "火塘 · 燃料 2.9 小时 · 胡萝卜谷物粥 · 炖煮 3%",
+                "火塘 · 燃料 2.9 小时 · 胡萝卜谷物粥\n炖煮 3%",
+            ),
+            (
+                "Fire Pit · Fuel 2.9 h · Carrot and Grain Porridge · Cooking 3%",
+                "Fire Pit · Fuel 2.9 h\nCarrot and Grain Porridge · Cooking 3%",
+            ),
+            (
+                "Fire Pit · Fuel 1.0 h · Cooking 60%",
+                "Fire Pit · Fuel 1.0 h · Cooking 60%",
+            ),
+            // One long part gets lines of its own.
+            (
+                "Scaffold · Right click to build higher, break the lowest to \
+                 reclaim all · 10",
+                "Scaffold\nRight click to build higher, break the lowest to \
+                 reclaim all\n10",
+            ),
+            ("[1]  花岗岩", "[1]  花岗岩"),
+        ] {
+            assert_eq!(SelectionPanel::fold(label, width), folded);
+        }
+    }
+
     /// Format dates, local seasons, precipitation phase and unavailable readings.
     #[test]
     fn hud_line_format() {
@@ -535,6 +626,7 @@ mod tests {
             .add_message::<voxelith_protocol::InventoryRequest>()
             // System family selection needs no asset store.
             .init_resource::<crate::ui::UiFont>()
+            .init_resource::<Assets<Image>>()
             .add_systems(Startup, Hud::spawn)
             .add_systems(
                 Update,
@@ -599,6 +691,7 @@ mod tests {
             // The HUD now sizes its row from the actual player inventory.
             .insert_resource(ClientInventory::builder().mode(default()).build())
             .add_plugins(crate::input::InputPlugin)
+            .init_resource::<Assets<Image>>()
             .add_systems(Startup, Hud::spawn)
             .add_systems(Update, DebugPanel::toggle);
         app.update();

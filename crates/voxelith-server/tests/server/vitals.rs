@@ -138,7 +138,7 @@ fn landing_in_water_no_damage() {
     assert!(h.received::<Hurt>(0).is_empty());
     assert_eq!(
         h.survival().vitals.health.to_bits(),
-        Vitals::MAX_HEALTH.to_bits()
+        Vitals::BASE_HEALTH.to_bits()
     );
 }
 
@@ -276,7 +276,7 @@ fn respawn_restores_vitals_at_spawn() {
     h.fall(20);
     h.send(0, Respawn);
     h.pump(2);
-    assert_eq!(h.survival().vitals, Vitals::respawned());
+    assert_eq!(h.survival().vitals, Vitals::fresh().respawned());
     assert_eq!(
         h.received::<Correction>(0),
         [Correction { position: h.spawn }]
@@ -317,7 +317,7 @@ fn respawn_teleport_is_not_a_fall() {
     );
     assert_eq!(
         h.survival().vitals.health.to_bits(),
-        Vitals::MAX_HEALTH.to_bits()
+        Vitals::BASE_HEALTH.to_bits()
     );
 }
 
@@ -330,7 +330,7 @@ fn dead_state_persists_across_rejoin() {
     assert_eq!(h.survival().vitals.dead, Some(DamageCause::Fall));
     h.send(0, Respawn);
     h.pump(2);
-    assert_eq!(h.survival().vitals, Vitals::respawned());
+    assert_eq!(h.survival().vitals, Vitals::fresh().respawned());
 }
 
 /// Two server ticks of walking can arrive together without a sprint.

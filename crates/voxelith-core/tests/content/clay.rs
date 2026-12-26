@@ -308,7 +308,7 @@ fn blocks_look_like_the_finished_work() {
     let base = Fixtures::bundled();
     let mut rng = fastrand::Rng::with_seed(3);
     for (content, lump, count) in
-        [(&test, "test:lump", 1), (&base, "base:clay-lump", 2)]
+        [(&test, "test:lump", 1), (&base, "base:clay-lump", 4)]
     {
         let lump = content.blocks.id(lump).unwrap();
         let patterns: Vec<_> = content.patterns.of(lump).collect();
@@ -317,6 +317,10 @@ fn blocks_look_like_the_finished_work() {
             let done = Fixtures::build(pattern, &mut rng).pop().unwrap();
             let item = content.items.def(pattern.output).unwrap();
             let block = content.blocks.def(item.block.unwrap()).unwrap();
+            if block.code == "base:bowl-raw" {
+                // The panel shapes one of the four bowls that stand in each other.
+                continue;
+            }
             let built = pattern.built(&done);
             assert_eq!(block.shape.faces(), VoxelLayer::faces(&built));
             // Players walk around the whole piece and aim at it as a single box.
@@ -383,7 +387,11 @@ fn every_shipped_pot_can_be_built() {
             assert_eq!(built, *pattern.layers);
         }
     }
-    assert_eq!(names, ["base:flowerpot-raw", "base:storage-vessel-raw"]);
+    assert_eq!(
+        names,
+        ["bowl", "cooking-pot", "flowerpot", "storage-vessel"]
+            .map(|name| format!("base:{name}-raw"))
+    );
 }
 
 /// The shipped pots stay within the size, the clay and the detail that were agreed on.
@@ -391,9 +399,12 @@ fn every_shipped_pot_can_be_built() {
 fn shipped_pots_keep_their_limits() {
     let content = Fixtures::bundled();
     let lump = content.blocks.id("base:clay-lump").unwrap();
-    for (code, pieces, quads) in
-        [("flowerpot-raw", 9, 200), ("storage-vessel-raw", 24, 450)]
-    {
+    for (code, pieces, quads) in [
+        ("flowerpot-raw", 9, 200),
+        ("bowl-raw", 9, 200),
+        ("cooking-pot-raw", 18, 450),
+        ("storage-vessel-raw", 24, 450),
+    ] {
         let code = format!("base:{code}");
         let output = content.items.id(&code).unwrap();
         let pattern = content.patterns.get(lump, output).unwrap();

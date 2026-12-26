@@ -384,13 +384,12 @@ mod tests {
         let player = world.resource::<ClientInventory>();
         assert_eq!(player.inventory, authoritative);
         // The server receives this click with an empty cursor and no open chest.
-        ContainerMenu {
-            inventory: &mut authoritative,
-            chest: None,
-            content: &world.resource::<ClientContent>().0,
-        }
-        .apply(&actions[0], player.mode)
-        .unwrap();
+        ContainerMenu::builder()
+            .inventory(&mut authoritative)
+            .content(&world.resource::<ClientContent>().0)
+            .build()
+            .apply(&actions[0], player.mode)
+            .unwrap();
         assert_eq!(authoritative.hotbar[0], stack);
     }
 

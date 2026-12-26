@@ -59,6 +59,7 @@ struct TerrainInboxes<'w> {
     blanks: ResMut<'w, Inbox<BlankChanged>>,
     signs: ResMut<'w, Inbox<SignChanged>>,
     tended: ResMut<'w, Inbox<PlantTended>>,
+    farms: ResMut<'w, Inbox<FarmBatch>>,
 }
 
 impl TerrainInboxes<'_> {
@@ -73,6 +74,7 @@ impl TerrainInboxes<'_> {
             .insert_resource(Inbox::<BlankChanged>(Vec::new()))
             .insert_resource(Inbox::<SignChanged>(Vec::new()))
             .insert_resource(Inbox::<PlantTended>(Vec::new()))
+            .insert_resource(Inbox::<FarmBatch>(Vec::new()))
             .add_systems(Update, Self::sort);
     }
 
@@ -91,6 +93,7 @@ impl TerrainInboxes<'_> {
                 TerrainEvent::Blank(m) => inboxes.blanks.0.push(m),
                 TerrainEvent::Sign(m) => inboxes.signs.0.push(m),
                 TerrainEvent::Tended(m) => inboxes.tended.0.push(m),
+                TerrainEvent::Farms(m) => inboxes.farms.0.push(m),
             }
         }
     }

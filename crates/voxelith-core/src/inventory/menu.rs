@@ -1,17 +1,25 @@
 //! Slot rules of the inventory and chest screens, shared by prediction and validation.
+use typed_builder::TypedBuilder;
+
 use super::{
     ClickButton, HeldSlot, Inventory, InventoryAction, ItemStack, Slot,
     SlotRef,
     area::{Area, Cells},
 };
-use crate::{Container, Content, GameMode, ItemId};
+use crate::{Container, Content, GameMode, ItemId, Pot};
 
 /// The containers behind one open screen. A chest stays `None` in the plain inventory.
 ///
-/// The chest lends only the slots that its block offers.
+/// The chest lends only the slots that its block offers. A pot on a fire pit lends the
+/// same area, and none of it once the meal is ready.
+#[derive(TypedBuilder)]
 pub struct ContainerMenu<'a> {
     pub inventory: &'a mut Inventory,
+    #[builder(default)]
     pub chest: Option<&'a mut [Slot]>,
+    /// The open container is a pot, which only takes a few pieces of an ingredient.
+    #[builder(default)]
+    pub pot: bool,
     pub content: &'a Content,
 }
 
@@ -128,12 +136,46 @@ impl ContainerMenu<'_> {
         found.map(|(_, slots)| slots).unwrap_or_default()
     }
 
-    /// Keep baskets out of every cell but their own, and everything else out of that one.
-    fn fits(&self, slot: SlotRef, stack: Slot) -> bool {
-        stack.is_none_or(|stack| {
-            let basket = self.content.carrier(stack.item).is_some();
-            basket == slot.place().0.rule().baskets
+    /// Tell how many of an item one cell of an area holds, which is none where it may not
+    /// go at all.
+    ///
+    /// Baskets stay out of every cell but their own, and everything else out of that one.
+    fn room(&self, area: Area, item: ItemId) -> Result<u16, &'static str> {
+        let limit = self.limit(item)?;
+        let basket = self.content.carrier(item).is_some();
+        Ok(if basket != area.rule().baskets {
+            0
+        } else if self.pot && area == Area::Chest {
+            let food = self.content.items.def(item).and_then(|def| def.food);
+            food.and_then(|food| food.stew)
+                .map_or(0, |_| limit.min(Pot::PORTIONS))
+        } else {
+            limit
         })
+    }
+
+    /// Tell whether a cell takes this stack as a whole.
+    fn fits(&self, slot: SlotRef, stack: Slot) -> Result<bool, &'static str> {
+        let Some(stack) = stack else { return Ok(true) };
+        Ok(stack.count <= self.room(slot.place().0, stack.item)?)
+    }
+
+    /// Send a stack away from an area and return whatever finds no room.
+    pub(super) fn store(&mut self, from: Area, stack: ItemStack) -> Slot {
+        // The rules of all destinations of one area are the same.
+        let to = self.targets(from).first();
+        let limit = to.map_or(Ok(0), |to| self.room(*to, stack.item));
+        stack.store(&mut self.destinations(from), limit.unwrap_or_default())
+    }
+
+    /// Name the areas that receive stacks sent away from this one.
+    fn targets(&self, from: Area) -> &'static [Area] {
+        let rule = from.rule();
+        if self.chest.is_some() {
+            rule.open
+        } else {
+            rule.closed
+        }
     }
 
     /// Resolve a network index within the open screen, where a chest hides the crafting grid.
@@ -154,17 +196,9 @@ impl ContainerMenu<'_> {
         cell.ok_or("invalid inventory slot")
     }
 
-    /// Order the areas that receive stacks sent away from this one, padded with empty ones.
-    pub(super) fn destinations(
-        &mut self,
-        from: Area,
-    ) -> [&mut [Slot]; Area::STORED] {
-        let rule = from.rule();
-        let to = if self.chest.is_some() {
-            rule.open
-        } else {
-            rule.closed
-        };
+    /// Lend the cells of those areas in their order, padded with empty ones.
+    fn destinations(&mut self, from: Area) -> [&mut [Slot]; Area::STORED] {
+        let to = self.targets(from);
         let mut cells = self.cells();
         std::array::from_fn(|i| {
             let wanted = to.get(i);
@@ -189,10 +223,10 @@ impl ContainerMenu<'_> {
             return self.craft(false);
         }
         let held = self.inventory.cursor;
-        let limit = held.map_or(Ok(0), |held| self.limit(held.item))?;
-        let fits = self.fits(slot, held);
+        let area = slot.place().0;
+        let limit = held.map_or(Ok(0), |held| self.room(area, held.item))?;
         let source = self.cell(slot)?;
-        if !fits {
+        if held.is_some() && limit == 0 {
             return Ok(());
         }
         self.inventory.cursor = match (held, *source) {
@@ -205,6 +239,10 @@ impl ContainerMenu<'_> {
                 ItemStack::take(source, amount)
             },
             (Some(held), Some(stack)) if !held.compatible(&stack) => {
+                // A small cell cannot take a big stack in exchange.
+                if held.count > limit {
+                    return Ok(());
+                }
                 source.replace(held)
             },
             (Some(mut part), _) => {
@@ -225,9 +263,7 @@ impl ContainerMenu<'_> {
             return self.craft(true);
         }
         if let Some(stack) = self.cell(slot)?.take() {
-            let content = self.content;
-            let mut to = self.destinations(slot.place().0);
-            let rest = stack.store(&mut to, content);
+            let rest = self.store(slot.place().0, stack);
             *self.cell(slot)? = rest;
         }
         Ok(())
@@ -248,10 +284,9 @@ impl ContainerMenu<'_> {
         let Some(mut part) = self.inventory.cursor else {
             return Ok(());
         };
-        let limit = self.limit(part.item)?;
         let mut targets = Vec::with_capacity(slots.len());
         for &slot in slots {
-            if self.fits(slot, self.inventory.cursor)
+            if self.room(slot.place().0, part.item)? > 0
                 && self.cell(slot)?.is_none_or(|stack| stack.compatible(&part))
                 && !targets.contains(&slot)
             {
@@ -264,6 +299,7 @@ impl ContainerMenu<'_> {
             return Ok(());
         }
         for slot in targets {
+            let limit = self.room(slot.place().0, part.item)?;
             let moved = part.put(self.cell(slot)?, limit);
             ItemStack::take(&mut self.inventory.cursor, moved);
         }
@@ -334,10 +370,8 @@ impl ContainerMenu<'_> {
 
     /// Send some of a stack away and return whatever finds no room.
     fn push(&mut self, slot: SlotRef, count: u16) -> Result<(), &'static str> {
-        let content = self.content;
         if let Some(part) = ItemStack::take(self.cell(slot)?, count)
-            && let Some(rest) =
-                part.store(&mut self.destinations(slot.place().0), content)
+            && let Some(rest) = self.store(slot.place().0, part)
         {
             // The rest has the source's own age, so merging it back changes nothing.
             rest.put(self.cell(slot)?, u16::MAX);
@@ -354,7 +388,7 @@ impl ContainerMenu<'_> {
         let Some(mut stack) = *self.cell(slot)? else {
             return Ok(());
         };
-        let limit = self.limit(stack.item)?;
+        let limit = self.room(slot.place().0, stack.item)?;
         for from in self
             .destinations(slot.place().0)
             .into_iter()
@@ -388,8 +422,8 @@ impl ContainerMenu<'_> {
             *self.cell(slot)?
         };
         if crafts && current.is_some()
-            || !self.fits(target, incoming)
-            || !self.fits(slot, current)
+            || !self.fits(target, incoming)?
+            || !self.fits(slot, current)?
         {
             return Ok(());
         }
@@ -433,11 +467,10 @@ impl ContainerMenu<'_> {
             cursor.take_if(|stack| content.carrier(stack.item).is_some());
         let basket = basket.and_then(|it| self.inventory.wear(it, content));
         // The grid gives its ingredients back even where a chest covered it.
-        let mut menu = ContainerMenu {
-            inventory: &mut *self.inventory,
-            chest: None,
-            content,
-        };
+        let mut menu = ContainerMenu::builder()
+            .inventory(&mut *self.inventory)
+            .content(content)
+            .build();
         let mut left = Vec::new();
         let mut cells = menu.cells();
         cells.sort_unstable_by_key(|(area, _)| *area);
@@ -448,9 +481,7 @@ impl ContainerMenu<'_> {
             }
         }
         left.into_iter()
-            .filter_map(|(area, stack)| {
-                stack.store(&mut menu.destinations(area), content)
-            })
+            .filter_map(|(area, stack)| menu.store(area, stack))
             .chain(basket)
             .collect()
     }

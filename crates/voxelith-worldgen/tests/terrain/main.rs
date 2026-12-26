@@ -6,6 +6,7 @@ mod reefs;
 mod spawn;
 // Water plants are judged by the raw rules of the pack.
 mod waters;
+mod wild;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -91,11 +92,10 @@ impl Terrain {
         let column = Column(world.generate_column(pos));
         // Neither tundra nor sand can host a tree. The same column must also
         // contain a real trunk on neighbouring grass at these two transitions.
-        let treeless = matches!(ground, "base:soil-tundra" | "base:sand");
-        let root_bed = id(if treeless {
-            "base:soil-low-grass"
-        } else {
-            ground
+        let root_bed = id(match ground {
+            "base:soil-tundra" => "base:soil-poor-grass",
+            "base:sand" => "base:soil-low-grass",
+            _ => ground,
         });
         // Check a known root, not a branch, an aerial foot or a one-log jungle bush.
         let root = pos * CHUNK_SIZE + IVec2::new(root_x.into(), root_z.into());
@@ -121,7 +121,7 @@ impl Terrain {
                 continue;
             }
             beds += 1;
-            if treeless {
+            if soil != root_bed {
                 assert!(!logs.contains(&at(y + 1)), "tree on {ground} at {p}");
             }
             let mut top = y;
@@ -379,6 +379,7 @@ fn vegetation_only_on_ground_blocks() {
     let survey = PlantSurvey::sample();
     // Identify base soils independently of the configured ground whitelist.
     let soils = [
+        "base:soil-poor-grass",
         "base:soil-low-grass",
         "base:soil-medium-grass",
         "base:soil-high-grass",
