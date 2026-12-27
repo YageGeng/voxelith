@@ -13,6 +13,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import camp
+import ecology
 import era_one
 import farming
 import firstday
@@ -41,6 +42,7 @@ MODULES: dict[str, Callable[[Output], None]] = {
     "process": process.build,
     "hunting": hunting.build,
     "husbandry": husbandry.build,
+    "ecology": ecology.build,
 }
 
 

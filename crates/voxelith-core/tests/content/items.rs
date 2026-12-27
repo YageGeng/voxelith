@@ -310,7 +310,9 @@ fn bundled_item_models_and_grips() {
             | "base:stone-pickaxe" | "base:stone-hoe" | "base:stone-hammer"
             | "base:stone-spear" | "base:stick" | "base:torch"
             | "base:torch-out" | "base:simple-bow" | "base:arrow"
-            | "base:bone" | "base:antler" => ItemGrip::Handle,
+            | "base:bone" | "base:antler" | "base:fishing-rod" => {
+                ItemGrip::Handle
+            },
             _ => ItemGrip::Palm,
         };
         assert_eq!(item.grip, expected, "{}", item.code);

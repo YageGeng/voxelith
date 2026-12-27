@@ -1,0 +1,5 @@
+{
+  "shape": [" S ", "SFS", "SSS"],
+  "keys": {"S": "straw", "F": "flax-fiber"},
+  "output": {"item": "skep", "count": 1}
+}

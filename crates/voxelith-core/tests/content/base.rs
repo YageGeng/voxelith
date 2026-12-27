@@ -369,6 +369,8 @@ fn only_rooted_blocks_need_support() {
                 "base:water-trough",
                 "base:nest-box",
                 "base:dung",
+                "base:skep",
+                "base:straw-dummy",
             ]
             .iter()
             .any(|prefix| code.starts_with(prefix));
@@ -376,6 +378,12 @@ fn only_rooted_blocks_need_support() {
             .map_or(BlockSupport::Below, |lower| {
                 BlockSupport::BelowAny(Box::new([lower]))
             });
+        // The only thing from the wild that hangs in a tree.
+        let support = if code == "base:wild-beehive" {
+            BlockSupport::Above
+        } else {
+            support
+        };
         assert_eq!(block.support, rooted.then_some(support), "{code}");
     }
 }

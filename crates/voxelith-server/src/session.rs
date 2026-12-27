@@ -88,6 +88,7 @@ impl Admission<'_> {
                     PlayerSave::builder()
                         .inventory(default())
                         .last_spoil_hour(self.clock.time().whole_hours())
+                        .born(self.clock.time().total_hours)
                         .pose(
                             PlayerPose::builder()
                                 .position(self.save.spawn())
@@ -193,7 +194,11 @@ impl Session {
                     PlayerVitals::from(vitals),
                     ReplicatedVitals::from(vitals),
                     RespawnBed(saved.bed),
-                    Record::from(saved.deeds),
+                    Record::builder()
+                        .deeds(saved.deeds)
+                        .born(saved.born)
+                        .winter(saved.winter)
+                        .build(),
                 ))
                 .id();
             if saved.game_mode.is_some() {

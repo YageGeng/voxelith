@@ -1,0 +1,17 @@
+{
+  "code": "fishing-rod",
+  "texture": "item/fishing_rod",
+  "grip": "handle",
+  "model": {
+    "boxes": [
+      [7, 0, 7, 8, 8, 8],
+      [7, 8, 6, 8, 12, 7],
+      [7, 12, 4, 8, 14, 6],
+      [7, 14, 2, 8, 15, 4]
+    ]
+  },
+  "textures": {"all": "item3d/rod_wood"},
+  "max_stack": 1,
+  "tool": {"kind": "rod", "tier": 1, "speed": 1.0, "durability": 40},
+  "angling": {"catch": "raw-fish", "seconds": 10}
+}

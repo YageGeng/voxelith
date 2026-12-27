@@ -2,7 +2,7 @@
 use bevy::{math::DVec3, prelude::*};
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
-use voxelith_core::{Call, Plight, Sex};
+use voxelith_core::{Call, Individual, Plenty, Plight, Sex, Traits};
 
 /// Which animal this is. The pack of the client knows what it looks like.
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +42,70 @@ pub struct AnimalCare {
     /// It hangs on a rope.
     #[builder(default)]
     pub led: bool,
+    /// It gives nothing and gets lean until it is well again.
+    #[builder(default)]
+    pub ill: bool,
+    /// What makes animals ill in its pen, and keeps them so.
+    #[builder(default)]
+    pub crowded: bool,
+    #[builder(default)]
+    pub foul: bool,
+}
+
+/// What an animal is good for by birth, rated from one star to five. It never changes.
+#[derive(
+    Component,
+    Copy,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    TypedBuilder,
+)]
+pub struct AnimalTraits {
+    /// Eggs or milk. An animal that gives neither has it all the same.
+    pub output: u8,
+    pub growth: u8,
+    pub temper: u8,
+    pub hardiness: u8,
+    pub resistance: u8,
+    /// Its parents were close relatives.
+    #[builder(default)]
+    pub inbred: bool,
+}
+
+impl From<&Individual> for AnimalTraits {
+    /// Rate an animal without giving the numbers away.
+    fn from(own: &Individual) -> Self {
+        let Traits {
+            output,
+            growth,
+            temper,
+            hardiness,
+            resistance,
+        } = own.traits;
+        Self::builder()
+            .output(Traits::stars(output))
+            .growth(Traits::stars(growth))
+            .temper(Traits::stars(temper))
+            .hardiness(Traits::stars(hardiness))
+            .resistance(Traits::stars(resistance))
+            .inbred(own.inbred)
+            .build()
+    }
+}
+
+/// The line that a player has in the water.
+#[derive(Component, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Angler {
+    /// Where the float swims.
+    pub float: DVec3,
+    /// How many fish are left around it.
+    pub plenty: Plenty,
+    /// Something pulls at it right now.
+    pub bites: bool,
 }
 
 /// The player at the other end of the rope on which an animal hangs.
@@ -160,6 +224,13 @@ pub enum Noise {
     Milking,
     /// A shield stops a blow.
     ShieldBlock,
+    /// Bees come out of their hive, and nobody would call it a hum any more.
+    AngryBees,
+    LineCast,
+    FishBite,
+    FishLanded,
+    /// A calm hive. Clients hear it by themselves, from the blocks around.
+    BeesHum,
 }
 
 impl Noise {

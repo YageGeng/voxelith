@@ -67,6 +67,7 @@ impl TestWorld {
                     .inventory(default())
                     .game_mode(mode)
                     // Match player and world time at either starting season.
+                    .born(0.)
                     .last_spoil_hour(hour as i64)
                     .pose(
                         PlayerPose::builder()

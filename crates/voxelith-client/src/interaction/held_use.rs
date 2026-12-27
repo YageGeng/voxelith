@@ -30,7 +30,8 @@ impl From<UsePress> for Hold {
                 | UseAction::Draw(_)
                 | UseAction::Butcher(_)
                 | UseAction::Tether(_)
-                | UseAction::Milk(_) => None,
+                | UseAction::Milk(_)
+                | UseAction::Fish(_) => None,
                 UseAction::Ignite { pos, .. }
                 | UseAction::Process { pos, .. } => Some(pos),
             },
@@ -87,13 +88,14 @@ impl ActiveUse<'_> {
     }
 
     /// Keep a bow drawn that was quicker in the hand again than the news of its last shot,
-    /// which has worn it down by one use. Nothing else that wears it down counts.
+    /// which has worn it down by one use, and a rod likewise after a catch. Nothing else that
+    /// wears them down counts.
     pub(crate) fn follow_shot(&mut self, player: &mut ClientInventory) {
         let Some((from, before)) = player.shot else {
             return;
         };
         let Some(held) = player.inventory.held(from).filter(|held| {
-            // The mark of the shot is one use less on the very same bow.
+            // The mark of the shot is one use less on the very same thing.
             let worn = before.durability.and_then(|left| left.checked_sub(1));
             **held
                 == ItemStack {
@@ -107,9 +109,11 @@ impl ActiveUse<'_> {
         if let UseProgress::Waiting(press) | UseProgress::Running(press, _) =
             &mut *self.progress
             && press.slot == from
-            && press.action == UseAction::Draw(before)
+            && let UseAction::Draw(tool) | UseAction::Fish(tool) =
+                &mut press.action
+            && *tool == before
         {
-            press.action = UseAction::Draw(*held);
+            *tool = *held;
         }
     }
 
@@ -254,7 +258,8 @@ impl Interaction<'_, '_> {
         };
         let valid = match press.action {
             UseAction::Eat(_) => self.can_eat(),
-            UseAction::Throw(_) => true,
+            // Only the server knows whether the line still holds.
+            UseAction::Throw(_) | UseAction::Fish(_) => true,
             // The last arrow can be on its way when the string is already back in the hand.
             UseAction::Draw(bow) => {
                 let items = &self.target.content.0.items;
@@ -287,17 +292,24 @@ impl Interaction<'_, '_> {
         };
         let end = end.or((!valid).then_some(HoldUse::Cancel));
         if let Some(end) = end {
-            // The server shoots nothing off a string that has hardly moved. It counts whole
-            // ticks, so it can have seen one more of them than this frame.
             if end == HoldUse::Release
                 && let UseProgress::Running(press, held) = *self.active.progress
-                && let UseAction::Draw(bow) = press.action
-                && Duration::from_secs_f32(held)
-                    + self.time.delta()
-                    + ServerPlugin::TICK
-                    >= BowDef::SHORTEST
             {
-                self.player.shot = Some((press.slot, bow));
+                // The server shoots nothing off a string that has hardly moved. It counts
+                // whole ticks, so it can have seen one more of them than this frame.
+                let held = Duration::from_secs_f32(held)
+                    + self.time.delta()
+                    + ServerPlugin::TICK;
+                match press.action {
+                    UseAction::Draw(bow) if held >= BowDef::SHORTEST => {
+                        self.player.shot = Some((press.slot, bow));
+                    },
+                    // Only the server knows whether there is a fish on the line.
+                    UseAction::Fish(rod) => {
+                        self.player.shot = Some((press.slot, rod));
+                    },
+                    _ => {},
+                }
             }
             self.active.stop(end);
         } else if let UseProgress::Running(_, elapsed) = *self.active.progress {
@@ -313,7 +325,8 @@ impl Interaction<'_, '_> {
                 | UseAction::Draw(_)
                 | UseAction::Butcher(_)
                 | UseAction::Tether(_)
-                | UseAction::Milk(_) => next.min(duration),
+                | UseAction::Milk(_)
+                | UseAction::Fish(_) => next.min(duration),
             };
             *self.active.progress = UseProgress::Running(press, elapsed);
         } else {
@@ -848,6 +861,48 @@ mod tests {
             let expected = goes_on.then_some(UseAction::Draw(bow));
             assert_eq!(action, expected, "worn by {worn}, {shot}");
         }
+    }
+
+    /// The next cast can be quicker than the news of the last catch, which has worn the rod.
+    #[test]
+    fn a_quick_cast_outlasts_the_last_catch() {
+        let mut session = Harness::aiming_with("base:fishing-rod");
+        let world = session.0.world_mut();
+        let rod = world.resource::<ClientInventory>().inventory.hotbar[0];
+        let rod = rod.unwrap();
+        let running = |rod| {
+            let press = UsePress {
+                slot: Hotbar(0),
+                action: UseAction::Fish(rod),
+                key: MouseButton::Right.into(),
+            };
+            UseProgress::Running(press, 0.2)
+        };
+        *world.resource_mut::<UseProgress>() = running(rod);
+        world
+            .run_system_once(|mut input: Interaction<'_, '_>| {
+                input.hold(Some(HoldUse::Release));
+            })
+            .unwrap();
+        *world.resource_mut::<UseProgress>() = running(rod);
+        let player = world.resource::<ClientInventory>();
+        let mut inventory = player.inventory.clone();
+        let worn = ItemStack {
+            durability: rod.durability.map(|left| left - 1),
+            ..rod
+        };
+        inventory.hotbar[0] = Some(worn);
+        world.write_message(
+            InventorySnapshot::builder()
+                .ack(0)
+                .inventory(inventory)
+                .mode(GameMode::Survival)
+                .build(),
+        );
+        session.0.update();
+        let progress = *session.0.world().resource::<UseProgress>();
+        let action = progress.press().map(|press| press.action);
+        assert_eq!(action, Some(UseAction::Fish(worn)));
     }
 
     /// A string that has hardly moved shoots nothing, so no news of a shot will come.

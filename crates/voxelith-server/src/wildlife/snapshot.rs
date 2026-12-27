@@ -1,8 +1,8 @@
-//! Freeze the herds for the disk, whether their animals are entities or numbers.
+//! Freeze the animals for the disk, whether they are entities or numbers.
 use std::sync::Arc;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
-use voxelith_core::Herd;
+use voxelith_core::{Fauna, Herd};
 
 use super::{Animal, Pack, Packs, Wildlife};
 
@@ -33,25 +33,32 @@ impl Packs {
     }
 
     /// Copy all herds with the present state of their animals.
-    fn freeze(&self, animals: &Query<'_, '_, &Animal>) -> Arc<[Herd]> {
-        self.list
-            .iter()
-            .map(|pack| {
-                let mut herd = pack.settled();
-                let awake =
-                    pack.members.iter().filter_map(|&it| animals.get(it).ok());
-                herd.animals.extend(awake.map(|animal| animal.own));
-                herd
-            })
-            .collect()
+    fn freeze(&self, animals: &Query<'_, '_, &Animal>) -> Arc<Fauna> {
+        let herds = self.list.iter().map(|pack| {
+            let mut herd = pack.settled();
+            let awake =
+                pack.members.iter().filter_map(|&it| animals.get(it).ok());
+            herd.animals.extend(awake.map(|animal| animal.own));
+            herd
+        });
+        self.fauna(herds.collect())
+    }
+
+    /// Put everything of a column together for its file.
+    fn fauna(&self, herds: Vec<Herd>) -> Arc<Fauna> {
+        Arc::new(Fauna {
+            herds,
+            school: self.school,
+            hives: self.hives.clone(),
+        })
     }
 }
 
 impl HerdSnapshots<'_, '_> {
-    /// List the herds that the disk may not know in this state.
+    /// List the columns whose animals the disk may not know in this state.
     pub(crate) fn changed(
         &mut self,
-    ) -> impl Iterator<Item = (IVec2, Arc<[Herd]>)> {
+    ) -> impl Iterator<Item = (IVec2, Arc<Fauna>)> {
         let animals = &self.animals;
         self.wildlife
             .columns
@@ -63,17 +70,19 @@ impl HerdSnapshots<'_, '_> {
             })
     }
 
-    /// Take the herds of a column out of memory, and return what the disk has to know.
+    /// Take the animals of a column out of memory, and return what the disk has to know.
     pub(crate) fn unload(
         &mut self,
         column: IVec2,
         commands: &mut Commands<'_, '_>,
-    ) -> Option<Arc<[Herd]>> {
+    ) -> Option<Arc<Fauna>> {
         let mut packs = self.wildlife.columns.remove(&column)?;
         let news = packs.is_news();
         for pack in packs.list.iter_mut().filter(|pack| pack.awake) {
             pack.stow(self.animals.as_readonly(), commands);
         }
-        news.then(|| packs.list.iter().map(Pack::settled).collect())
+        news.then(|| {
+            packs.fauna(packs.list.iter().map(Pack::settled).collect())
+        })
     }
 }

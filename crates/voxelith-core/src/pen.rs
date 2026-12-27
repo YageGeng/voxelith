@@ -1,5 +1,5 @@
 //! What happens to animals behind a fence: they eat and drink out of the troughs, get fat or
-//! lean, give milk and eggs, and have young.
+//! lean, fall ill, give milk and eggs, and have young.
 //!
 //! Hours that nobody saw pass in the same steps as those that somebody did, only in longer
 //! ones. Everything here is arithmetic, so a year is over in a moment.
@@ -8,8 +8,8 @@ use glam::DVec3;
 use typed_builder::TypedBuilder;
 
 use crate::{
-    AnimalDef, Care, Husbandry, Individual, Plight, Pregnancy, Sex, StoreKind,
-    Traits,
+    AnimalDef, Care, Husbandry, Individual, Kin, Plight, Pregnancy, Sex, Sire,
+    StoreKind, Traits,
 };
 
 /// A trough or a nest that the animals of a pen can reach.
@@ -42,8 +42,8 @@ pub struct Pen {
     /// How many cells of grass there are.
     #[builder(default)]
     pub grass: usize,
-    /// How many animals find room here before they are too crowded for young ones.
-    pub room: usize,
+    /// The cells of ground, on which a number of animals find room.
+    pub floor: usize,
     /// The hours of birth of all animals of other herds that live here as well, and how many
     /// of theirs are unborn.
     #[builder(default)]
@@ -53,7 +53,13 @@ pub struct Pen {
     /// The males among them that belong to the same species, with the hour at which each of
     /// them has grown up and is around.
     #[builder(default)]
-    pub sires: Vec<(f64, Traits)>,
+    pub sires: Vec<(f64, Sire)>,
+    /// From when until when each animal of other herds was ill in here the last time.
+    #[builder(default)]
+    pub ill: Vec<(f64, f64)>,
+    /// How much more can be left behind before the ground is foul.
+    #[builder(default = usize::MAX)]
+    pub clean: usize,
     /// Eggs without a nest, where they lie.
     #[builder(default)]
     pub loose: Vec<DVec3>,
@@ -73,9 +79,9 @@ pub struct Spell {
     /// Nothing grows from December to February.
     #[builder(default)]
     pub winter: bool,
-    /// So cold that an animal needs a roof.
-    #[builder(default)]
-    pub frost: bool,
+    /// The temperature of the air in Celsius.
+    #[builder(default = 10.)]
+    pub temperature: f32,
     #[builder(default)]
     pub rain: bool,
     /// The weight of wild animals at this time of the year.
@@ -87,14 +93,44 @@ impl Spell {
     pub const SHORTEST: f64 = 1.;
     /// Unseen hours pass in steps of this many.
     pub const LONGEST: f64 = 6.;
-    /// The temperature in Celsius below which animals need a roof.
+    /// The temperature in Celsius below which an average animal needs a roof, and how much
+    /// the hardiest and the weakest differ from it.
     pub const FROST: f32 = -5.;
+    const HARDINESS: f32 = 10.;
+
+    /// Tell whether it is so cold that some animal could need a roof.
+    pub fn is_cold(&self) -> bool {
+        self.temperature < Self::FROST + Self::HARDINESS
+    }
+
+    /// Tell whether this one freezes outside.
+    fn freezes(&self, own: &Individual) -> bool {
+        let hardy = (2. * own.traits.hardiness - 1.) * Self::HARDINESS;
+        self.temperature < Self::FROST - hardy
+    }
 
     /// Leave out what an animal has lived through by this hour, if anything is left then.
     fn since(&self, hour: f64) -> Option<Self> {
         let mut rest = *self;
         rest.hours = rest.hours.min(self.now - hour);
         (rest.hours > 0.).then_some(rest)
+    }
+
+    /// Tell how many ill ones are around on average, by the times of each. More than some of
+    /// them at once make no difference.
+    fn contacts(&self, ill: &[(f64, f64)]) -> f64 {
+        let clip = |hour: f64| hour.clamp(self.now - self.hours, self.now);
+        let real = ill.iter().filter(|(from, until)| from < until);
+        let mut turns: Vec<_> = real
+            .flat_map(|&(from, until)| [(clip(from), 1), (clip(until), -1)])
+            .collect();
+        turns.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+        let (mut count, mut last, mut sum) = (0, self.now, 0.);
+        for (hour, by) in turns {
+            sum += f64::from(count.min(Pen::CONTACTS)) * (hour - last);
+            (count, last) = (count + by, hour);
+        }
+        sum / self.hours
     }
 
     /// Tell what is left to wait for something that made no progress in these hours.
@@ -106,6 +142,11 @@ impl Spell {
 }
 
 impl Pen {
+    /// Tell how many animals can live here before they are too crowded for young ones.
+    fn room(&self) -> usize {
+        self.floor / Self::CELLS_EACH
+    }
+
     /// An animal needs so many cells to itself.
     pub const CELLS_EACH: usize = 4;
     /// No herd grows beyond this by itself.
@@ -122,6 +163,16 @@ impl Pen {
     /// How much a day of good or bad care changes the tameness, and the most it does.
     const HABIT: f32 = 0.03;
     const HABIT_MOST: f32 = 0.5;
+    /// How likely an average animal falls ill in a day: where twice as many live as there is
+    /// room for, on foul ground, and for each ill neighbour up to some number.
+    pub const CROWD_RISK: f32 = 0.1;
+    pub const FOUL_RISK: f32 = 0.02;
+    pub const CONTACT_RISK: f32 = 0.03;
+    const CONTACTS: i32 = 3;
+    /// The young of close relatives fall ill so many times as often.
+    const INBRED_RISK: f32 = 2.;
+    /// The days of good care that an illness takes.
+    pub const ILLNESS_DAYS: f32 = 3.;
 
     /// Take one level of this kind out of the first store that has some.
     fn take(&mut self, kind: StoreKind) -> Option<f32> {
@@ -143,9 +194,17 @@ impl Pen {
         let rules = def.husbandry.as_ref();
         let Some(rules) = rules.filter(|_| self.kept) else {
             for own in animals {
+                // On a rope between two herds nothing goes on in it, not even an illness.
+                let whole = spell.since(own.hour);
+                let Some(spell) = &spell.since(own.since()) else {
+                    continue;
+                };
                 own.pass(def, spell.now, spell.season);
                 own.get_used(-Self::HABIT, spell.hours);
-                own.wait(spell);
+                own.wait(whole.as_ref().unwrap_or(spell));
+                // The open land is as good as any other place to get well.
+                own.recover(spell);
+                (own.care.crowded, own.care.foul) = (false, false);
             }
             return;
         };
@@ -167,7 +226,7 @@ impl Pen {
         let there = there.count();
         let kept = self.others.len() + self.unborn;
         let limit = Self::CROWDED.saturating_sub(kept);
-        let room = self.room.saturating_sub(there).min(limit);
+        let room = self.room().saturating_sub(there).min(limit);
         let mut fathers = Vec::new();
         if heads < room {
             let free = animals.iter().filter(|own| own.plight == Plight::Free);
@@ -175,13 +234,20 @@ impl Pen {
             let males = free
                 .filter(|own| own.sex == Sex::Male && grown(own))
                 .filter(|own| own.care.joined < spell.now);
-            fathers.extend(males.map(|own| own.traits));
+            fathers.extend(males.map(Sire::from));
             let sires =
                 self.sires.iter().filter(|(since, _)| *since < spell.now);
-            fathers.extend(sires.map(|&(_, traits)| traits));
+            fathers.extend(sires.map(|&(_, sire)| sire));
         }
-        let living = animals.iter().filter(|own| own.is_alive());
-        let around = living.count() + there;
+        // Whoever comes only later is no danger to those who are here now.
+        let here =
+            |own: &&Individual| own.is_alive() && own.since() < spell.now;
+        let living = animals.iter().filter(here);
+        let around = living.clone().count() + there;
+        // From when until when each of the ill ones is around.
+        let own = living.filter(|own| own.is_ill());
+        let own = own.map(|own| (own.since(), f64::INFINITY));
+        let ill: Vec<_> = own.chain(self.ill.iter().copied()).collect();
         let mut young = Vec::new();
         for own in &mut *animals {
             if own.plight != Plight::Free {
@@ -190,15 +256,23 @@ impl Pen {
                 continue;
             }
             // Whoever has just come out of a trap has its time in there behind it.
-            let Some(spell) = &spell.since(own.hour) else {
+            let whole = spell.since(own.hour);
+            let Some(spell) = &spell.since(own.since()) else {
                 continue;
             };
-            let fine = self.feed(own, def, spell, around);
+            let ill = spell.contacts(&ill);
+            // Whoever gets well in these hours is still ill for all of them.
+            let healthy = !own.is_ill();
+            let fed = self.feed(own, def, spell, around);
+            own.care.crowded = around > self.room();
+            own.care.foul = self.is_foul();
+            let fine =
+                healthy && !self.ail(own, spell, (around, ill), rng) && fed;
             if own.sex == Sex::Male || !grown(own) {
                 continue;
             }
             if !fine {
-                own.wait(spell);
+                own.wait(whole.as_ref().unwrap_or(spell));
                 continue;
             }
             self.produce(own, rules, spell);
@@ -286,16 +360,57 @@ impl Pen {
         let watered = care.water >= thirst;
         care.food = (care.food - hunger).max(0.);
         care.water = (care.water - thirst).max(0.);
-        let freezes = spell.frost && self.roof < around;
-        let weight = match (fed, freezes) {
+        let freezes = self.roof < around && spell.freezes(own);
+        let weight = match (fed && !own.is_ill(), freezes) {
             (true, false) => 1.,
             (true, true) => Self::FREEZING,
             (false, _) => Individual::LEAN,
         };
+        // Nobody gets well with an empty stomach.
+        if fed && watered && !self.is_foul() && around <= self.room() {
+            own.recover(spell);
+        }
         own.pass(def, spell.now, weight);
         let habit = if fed { Self::HABIT } else { -Self::HABIT };
         own.get_used(habit, spell.hours);
         fed && !freezes && watered
+    }
+
+    /// Tell whether nobody has cleaned up in here for long.
+    fn is_foul(&self) -> bool {
+        self.dung as usize >= self.clean
+    }
+
+    /// Let a healthy animal catch something from the place or its neighbours, of whom so many
+    /// are around and so many of those ill for all of the time. Tell whether it did. Nobody
+    /// ever dies of it.
+    fn ail(
+        &self,
+        own: &mut Individual,
+        spell: &Spell,
+        (around, ill): (usize, f64),
+        rng: &mut Rng,
+    ) -> bool {
+        // The risk begins where the room ends, and that is no whole number of animals.
+        let needed = (around * Self::CELLS_EACH) as f32;
+        let crowd = needed / self.floor.max(1) as f32 - 1.;
+        let mut risk = Self::CROWD_RISK * crowd.clamp(0., 1.)
+            + Self::CONTACT_RISK * ill as f32;
+        if own.care.foul {
+            risk += Self::FOUL_RISK;
+        }
+        risk *= Traits::relief(own.traits.resistance);
+        if own.inbred {
+            risk *= Self::INBRED_RISK;
+        }
+        // A long step has the same chance as the short ones that it stands for.
+        let spared = (1. - f64::from(risk.min(1.))).powf(spell.hours / 24.);
+        if rng.f64() < spared {
+            return false;
+        }
+        own.care.illness = Self::ILLNESS_DAYS;
+        own.care.ailing = spell.now;
+        true
     }
 
     /// Let a grown female work on her next egg or fill her udder.
@@ -364,9 +479,24 @@ impl Pen {
 }
 
 impl Individual {
-    /// Change the tameness by so much per day, for some hours of the same care.
+    /// Get a little better in some hours of good care.
+    fn recover(&mut self, spell: &Spell) {
+        if self.is_ill() {
+            let days = (spell.hours / 24.) as f32;
+            self.care.illness = (self.care.illness - days).max(0.);
+            self.care.healed = spell.now;
+        }
+    }
+
+    /// Change the tameness by so much per day, for some hours of the same care. A calm one
+    /// gets used to people sooner, and forgets later.
     fn get_used(&mut self, daily: f32, hours: f64) {
-        let change = daily * (hours / 24.) as f32;
+        let pace = if daily > 0. {
+            0.5 + self.traits.temper
+        } else {
+            Traits::relief(self.traits.temper)
+        };
+        let change = daily * pace * (hours / 24.) as f32;
         // Whoever is tamer by hand does not lose that over a full trough.
         let most = self.tameness.max(Pen::HABIT_MOST);
         self.tameness = (self.tameness + change).clamp(0., most);
@@ -397,13 +527,25 @@ impl Individual {
         // The file of a world can tell anything.
         let count = pregnancy.litter.min(*rules.litter.end());
         let meal = rules.appetite * Pen::YOUNG_APPETITE;
+        let father = pregnancy.father;
+        let inbred = self.kin.is_close(&father.kin);
         let litter = (0..count).map(|_| {
             Self::builder()
+                .kin(Kin {
+                    own: rng.u64(..),
+                    parents: Some([self.kin.own, father.kin.own]),
+                })
+                .inbred(inbred)
                 .sex(if rng.bool() { Sex::Female } else { Sex::Male })
                 .born(now)
                 .hour(now)
                 .generation(self.generation.saturating_add(1))
-                .traits(Traits::mixed(&self.traits, &pregnancy.father, rng))
+                .traits(Traits::mixed(
+                    &self.traits,
+                    &father.traits,
+                    inbred,
+                    rng,
+                ))
                 .weight(1.)
                 .health(def.health)
                 .tameness(self.tameness)
@@ -422,6 +564,7 @@ impl Individual {
     pub fn has_milk(&self, def: &AnimalDef, now: f64) -> bool {
         let milk = def.husbandry.as_ref().and_then(|it| it.milk);
         milk.is_some()
+            && !self.is_ill()
             && self.sex == Sex::Female
             && self.plight == Plight::Free
             && self.care.nursing > now

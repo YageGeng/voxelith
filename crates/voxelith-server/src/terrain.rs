@@ -17,6 +17,7 @@ use crate::{
     fire::Fires,
     rooms::ServerRooms,
     save::SaveQueue,
+    wildlife::HiveChanged,
     world::{Half, Registry},
 };
 
@@ -34,6 +35,7 @@ pub(crate) struct TerrainWriter<'w, 's> {
     pub(crate) lost: ResMut<'w, LostContainers>,
     pub(crate) filled: MessageWriter<'w, CellFilled>,
     pub(crate) opened: ResMut<'w, OpenedTraps>,
+    hives: MessageWriter<'w, HiveChanged>,
     // Half a door can fall while only the saves know about the other half.
     queue: ResMut<'w, SaveQueue>,
 }
@@ -65,25 +67,13 @@ impl TerrainWriter<'_, '_> {
         self.chunks.cell(pos)
     }
 
-    /// Leave support unknown across missing layers, so only placement must wait.
+    /// Tell whether a block could stay here, or nothing if nobody can know.
     pub(crate) fn is_attached(
         &self,
         pos: BlockPos,
         block: BlockId,
     ) -> Option<bool> {
-        let blocks = &self.registry.0.blocks;
-        let def = blocks.def(block)?;
-        // A paired upper half always depends on its lower half. Otherwise a
-        // hanging block needs only its ceiling, even at the bottom of the world.
-        let (below, above) = match def.support {
-            None => return Some(true),
-            Some(_) if def.hangs() => (
-                BlockId::AIR.into(),
-                Some(self.block(BlockPos(pos.0 + IVec3::Y))?),
-            ),
-            Some(_) => (self.cell(BlockPos(pos.0 - IVec3::Y))?, None),
-        };
-        Some(blocks.is_attached(block, below, above))
+        self.chunks.is_attached(pos, block, &self.registry.0.blocks)
     }
 
     /// Serve callers outside the schedule through the same path as player edits.
@@ -336,6 +326,13 @@ impl TerrainWriter<'_, '_> {
     ) {
         self.fires
             .index(pos, old.block, cell.block, &mut self.commands);
+        if let Some(bees) = &self.registry.0.bees
+            && [old.block, cell.block]
+                .iter()
+                .any(|&it| bees.stage(it).is_some())
+        {
+            self.hives.write(HiveChanged(pos));
+        }
         if old.occupant() != cell.occupant()
             && let Some(Half::Found(other, half)) =
                 self.half(pos, old.occupant())

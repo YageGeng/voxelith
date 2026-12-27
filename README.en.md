@@ -105,7 +105,7 @@ Walk up to a spear to take it back. With a full inventory it stays where it is a
 
 ## Hunting
 
-Eight kinds of animals live in the wild, each in its own climate. The [handbook](#handbook) has a page about them.
+Nine kinds of animals live in the wild, each in its own climate. The [handbook](#handbook) has a page about them.
 
 | Animal | Health | Herd | Where | What a knife gets |
 | --- | --- | --- | --- | --- |
@@ -117,6 +117,7 @@ Eight kinds of animals live in the wild, each in its own climate. The [handbook]
 | Goat | 10 | 3–5 | Cold and rather dry land | 5 raw meat, 2 raw hides, 1 fat, 2 bones |
 | Cattle | 20 | 3–5 | Warm and open grassland | 16 raw meat, 5 raw hides, 5 fat, 4 bones |
 | Wolf | 10 | 2–4 | Temperate and cold land, never within 96 blocks of the spawn | 2 raw hides, 2 bones |
+| Bear | 30 | 1–2 | Dense and cool forest, never within 96 blocks of the spawn | 14 raw meat, 8 fat, 5 raw hides, 4 bones |
 
 **Getting close.** When one animal notices you, the whole herd looks up and runs 2 seconds later. Deer outrun you. Hold Shift to sneak, and animals notice you at a third of the distance. It also helps to come from behind, to stay behind a wall, and to hunt at night. Running is the worst. A deer sees somebody walk up from 22 blocks away, but you can sneak within 8. The first hit on an animal that has not noticed you does double damage, so two spears bring down a deer, or three once it knows about you. Badly wounded animals are slow, so follow them.
 
@@ -131,6 +132,8 @@ Eight kinds of animals live in the wild, each in its own climate. The [handbook]
 **Herds run out.** One animal of a herd is back after about a week. A herd down to its last one takes more than three weeks, and an empty place more than a month.
 
 **Wolves** hunt at night, from 19:00 to 5:00, whoever has nobody else within 12 blocks. They circle and growl for 6 seconds, then take turns to bite for 2 points each. They stay 8 blocks away from fire pits, torches, and kilns, cannot jump 2 blocks up, and get through no fence or closed door. You can outrun them. Howls carry 250 blocks and come from where the pack really is, so walk around it. In the first night of a world they only howl.
+
+**Bears** stand up and growl when you come within 14 blocks, or 21 with cubs around. Walk away within 4 seconds and nothing happens. If you stay, or come closer than 7 blocks, the bear charges by day and by night, and each bite takes 5 points. You can outrun it, and after 24 blocks it turns back. Bears stay away from fire as well. From December to February they sleep, and only wake up if you come within 4 blocks or hit them.
 
 Rabbits eat crops that they can reach. A fence keeps them out. Animals ignore you in creative mode.
 
@@ -167,6 +170,37 @@ Nobody starves to death. But hungry animals lose up to half of their weight and 
 Hens lay into the nest box, and an empty hand takes out one egg at a time. With 3 eggs in the nest and a rooster in the pen, a hen sits down to hatch them. To milk an animal, hold right-click on it with empty bowls for 2 seconds. You keep the bowl after drinking.
 
 **Each generation is tamer.** The first ones run from you and kick when you milk them. From generation 1 on you can stroke them with both hands empty. From generation 3 on they never kick and fall at one blow, from generation 5 on you can lift the young with a basket on your back, and generation 10 runs from nobody. Aim at an animal to see its generation, its weight, and what it lacks.
+
+**Choose the parents.** Below the name of an animal you see its traits with one to five stars each: eggs or milk, growth, temper, hardiness, and resistance. The young get the average of both parents and a little luck. Keep the male and the female with the most stars, and after three generations hens lay about a fifth more eggs. Parents and children, and children of the same two parents, are close relatives. Their young are a tenth worse in everything and fall ill twice as often, and the panel says so.
+
+**Illness** comes with less than 4 blocks for each animal, with dung on an eighth of the ground, and from ill animals in the same pen. Ill animals give nothing and get thinner, but never die of it. Dig up the dung, make room, and feed them well, and they recover in 3 days.
+
+## Keeping bees
+
+In warm and rainy woods, some trees have a nest of wild bees below their lowest leaves. You hear it hum when you come close.
+
+S is straw, F a flax fiber, G dry grass or straw, and T a stick.
+
+```text
+skep     straw man
+. S .    . G .
+S F S    T G T
+S S S    . T .
+```
+
+1. Put the skep within 8 blocks of a wild nest or another colony, and plant flowers within 8 blocks: at least 5, and 3 more for each other colony nearby.
+2. After 6 days a swarm moves in. After 12 more days the skep is full, and honey runs out of the hole. Twice as many flowers take half of the time.
+3. Right-click with an empty main hand to take 2 honeycombs. The skep and the bees stay.
+
+Bees sting for 2 points when you take honey or break their home, unless a straw man stands within 6 blocks of it. Below 0 °C they stay inside, and below −10 °C they lose what they have gathered for the next harvest.
+
+Hold right-click on an oil press with honeycombs: 2 of them give 2 honey and 1 beeswax. Honey never spoils, makes jam in place of sugar, and goes into porridge. Beeswax seals a crock.
+
+## Fishing
+
+Three sticks in one column with a flax fiber and a bone to the right make a fishing rod, which is good for 40 fish. Hold right-click at water within 8 blocks to cast, and let go when the float goes under. After 1.5 seconds the fish is gone, and you wait for the next one.
+
+Larger water has more fish, and a puddle has none. The more you take from one place, the longer the next one takes, and the water needs many days to recover. In the cold it takes twice as long, and on a frozen lake you break a hole into the ice first. Raw fish makes you sick like raw meat. Roasted it gives 200 satiety, and it goes into a pot as well. Four raw fish, 2 salt, and a crock make 4 salted fish, which last through a winter.
 
 ## Growing crops
 
@@ -484,7 +518,7 @@ A **room** is closed on all sides and at most 14 blocks long, wide, and high. Fu
 
 Press **H** to open the handbook. It opens the page about the block you aim at or the item under the mouse, or else the goals of the first day. A guide about things that the server does not have stays hidden. H, E, or Esc closes it. A singleplayer world pauses while you read.
 
-- 42 **guides** lead from the first day to farming, keeping food, the winter, the processing of crops, hunting, and raising animals. The first one compares the two starting seasons. Seven of them list goals. They are ticked off by themselves, without a deadline or a reward.
+- 47 **guides** lead from the first day to farming, keeping food, the winter, the processing of crops, hunting, raising animals, bees, and fishing. "The Second Spring" lists what it takes to be settled in this age. The first one compares the two starting seasons. Eight of them list goals. They are ticked off by themselves, without a deadline or a reward.
 - The guide "How Long Food Keeps" has a table with the days that each food lasts in a chest, a granary, a storage vessel, and a cellar.
 - **Item pages** come from the game data. They show how to get an item, what it is for, and which guides mention it. Click an item in a recipe to open its page.
 - The search field looks through titles and texts. Everything is open from the start.
@@ -657,6 +691,7 @@ Each file in `animals/` defines one species, like the [deer](assets/content/base
 | `mature_days` | How many days it takes to grow up |
 | `yields` | What a knife gets out of a grown one at full weight. `only` limits a line to `male` or `female` |
 | `bite` | Optional. Makes it hunt players at night, with the `damage` of a bite and the `seconds` between two |
+| `territory` | Optional, with a `bite`. It lives alone and defends its place instead of hunting: it `warns` within so many blocks, waits so many `seconds`, `charges` whoever is nearer, and `follows` them so far. With `sleeps` it lies down in winter |
 | `carried_seconds` | Optional. It fits into traps and arms, and struggles free after so many seconds. Without this it breaks through pitfall covers |
 | `eats_crops` | Optional. `true` if it eats what grows on farmland |
 | `husbandry` | Optional. Lets it live in a pen, by the fields below |
@@ -679,6 +714,10 @@ Each file in `animals/` defines one species, like the [deer](assets/content/base
 Files in `stables/` link blocks from empty to full, like the [trough with hay](assets/content/base/stables/hay.json). `holds` is `hay`, `mash`, `water`, `eggs`, or `dung`, and `levels` lists the blocks in order, of which dung has only one. The same empty trough can begin several of them. How players fill or empty them is a matter of [processing](#processing-in-content-packs).
 
 Files in `traps/` link blocks to a trap, like the [basket trap](assets/content/base/traps/basket.json): `empty`, `baited`, and `shut` are its three forms, `hours` tells how long it holds, and `breaks` whether nothing is left of it afterwards. A file with only `cover` names the [cover of a pit](assets/content/base/traps/pit.json). Items with the tag `bait` work as bait.
+
+A file in `bees/`, like the one of the [skep](assets/content/base/bees/skep.json), names the forms of a hive (`empty`, `settled`, and `full`), the `wild` nest, the blocks that count as `flowers`, and the `decoy` that takes the stings. All packs together have at most one. `nests` in `worldgen/trees.json` tells how many trees have a wild nest, and in what climate.
+
+An item with `angling` is a [fishing rod](assets/content/base/items/fishing-rod.json): `catch` is what it brings up, and `seconds` the average time in water full of fish. Its tool kind is `rod`.
 
 An item with `bow` shoots, like the [simple bow](assets/content/base/items/simple-bow.json). `arrows` is the tag of what it shoots. `damage`, `speed`, and `spread` each give the value of the shortest and of the full draw, `seconds` the time for a full one, and `drawn` the models in the hand from slack to full.
 
@@ -782,8 +821,8 @@ The [colormap of water](assets/content/base/colormaps/water.json) lists the colo
 
 On Linux, worlds live under `~/.local/share/voxelith/saves/` by default. Use `--data-dir` to change the data directory.
 
-**Only saves in format 24 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, `death_penalty`, `pvp`, and `start_season`. With `pvp` set to `false`, players cannot hurt each other. `start_season` is `late-summer` or `spring`. It sets the first day and the spawn of a new world, so leave it alone afterwards. Chunk files also keep the text on signs. Files in `wildlife/` hold the animals of a column with their sex, age, generation, traits, weight, pregnancy, care, health, and place. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `inventory.garments` holds the clothes that are worn. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
+**Only saves in format 25 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, `death_penalty`, `pvp`, and `start_season`. With `pvp` set to `false`, players cannot hurt each other. `start_season` is `late-summer` or `spring`. It sets the first day and the spawn of a new world, so leave it alone afterwards. Chunk files also keep the text on signs. Files in `wildlife/` hold the animals of a column with their sex, age, generation, traits, weight, pregnancy, care, health, and place. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `inventory.garments` holds the clothes that are worn. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
 
 The server records farmland when a player changes something in its column, when a crop reaches a new stage, and every 12 game hours. After a crash it works out the hours since that record again.
 
-The client and built-in server must both use **protocol v26**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. The text on signs travels in `ChunkData.signs` and `SignChanged`, and players send it with `WriteSign`. `HoldUse` also throws a spear and works at a quern or a press, `Stab` stabs with it, and `ItemHeading` tells where a thrown one points. Doors, beds, and work on soil use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed. Animals are entities with `AnimalLook`, `AnimalPose`, and `AnimalAct`, those that people can keep also with `AnimalCare`, and each client hears only of those within 6 columns. `PlayerPose.sneaking` reports a crouch, `HoldUse` draws a bow, butchers, ties a rope, and milks, where `Release` means that the button went up and shoots while `Cancel` only ends the action, `Interact` picks an animal up, `SetDown` puts it down, and `Pat` strokes it. The server judges all of these by position and line of sight. `AnimalCall` tells nearby clients which sound comes from where.
+The client and built-in server must both use **protocol v27**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. The text on signs travels in `ChunkData.signs` and `SignChanged`, and players send it with `WriteSign`. `HoldUse` also throws a spear and works at a quern or a press, `Stab` stabs with it, and `ItemHeading` tells where a thrown one points. Doors, beds, and work on soil use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed. Animals are entities with `AnimalLook`, `AnimalPose`, and `AnimalAct`, those that people can keep also with `AnimalCare`, and each client hears only of those within 6 columns. `PlayerPose.sneaking` reports a crouch, `HoldUse` draws a bow, butchers, ties a rope, and milks, where `Release` means that the button went up and shoots while `Cancel` only ends the action, `Interact` picks an animal up, `SetDown` puts it down, and `Pat` strokes it. The server judges all of these by position and line of sight. `AnimalCall` tells nearby clients which sound comes from where.

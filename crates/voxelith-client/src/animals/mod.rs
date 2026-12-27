@@ -23,7 +23,9 @@ use typed_builder::TypedBuilder;
 use voxelith_core::{
     AnimalBook, AnimalDef, AnimalId, BlockPos, CHUNK_SIZE, Gait, Ray, Sex,
 };
-use voxelith_protocol::{AnimalAct, AnimalCare, AnimalLook, AnimalPose};
+use voxelith_protocol::{
+    AnimalAct, AnimalCare, AnimalLook, AnimalPose, AnimalTraits,
+};
 use voxelith_server::ServerPlugin;
 
 use crate::{
@@ -614,18 +616,18 @@ impl Animal {
 /// Every animal around, where the server last had it, for weapons, knives and names.
 #[derive(SystemParam)]
 pub(crate) struct Quarry<'w, 's> {
-    animals: Query<
-        'w,
-        's,
-        (
-            Entity,
-            &'static AnimalLook,
-            &'static AnimalPose,
-            &'static AnimalAct,
-            Option<&'static AnimalCare>,
-        ),
-    >,
+    animals: Query<'w, 's, Quarried<'static>>,
 }
+
+/// Everything that the server tells about one animal.
+type Quarried<'a> = (
+    Entity,
+    &'a AnimalLook,
+    &'a AnimalPose,
+    &'a AnimalAct,
+    Option<&'a AnimalCare>,
+    Option<&'a AnimalTraits>,
+);
 
 /// An animal on a line of sight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, TypedBuilder)]
@@ -641,6 +643,9 @@ pub(crate) struct Sighted {
     /// How it fares, if it can live with people.
     #[builder(default)]
     pub(crate) care: Option<AnimalCare>,
+    /// What it is good for by birth.
+    #[builder(default)]
+    pub(crate) traits: Option<AnimalTraits>,
 }
 
 impl Quarry<'_, '_> {
@@ -656,11 +661,11 @@ impl Quarry<'_, '_> {
         let reach = (sight.max_dist + AnimalDef::RADIUS).powi(2);
         self.animals
             .iter()
-            .filter(|(_, _, pose, act, _)| {
+            .filter(|(_, _, pose, act, ..)| {
                 wanted(**act)
                     && pose.position.distance_squared(sight.origin) <= reach
             })
-            .filter_map(|(entity, look, pose, act, care)| {
+            .filter_map(|(entity, look, pose, act, care, traits)| {
                 let species = animals.id(&look.species)?;
                 let dead = *act == AnimalAct::Dead;
                 let def = animals.def(species)?;
@@ -676,6 +681,7 @@ impl Quarry<'_, '_> {
                     .cage(cage)
                     .sex(look.sex)
                     .care(care.copied())
+                    .traits(traits.copied())
                     .build();
                 Some((sight.distance(&bounds)?, sighted))
             })

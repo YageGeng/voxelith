@@ -80,7 +80,10 @@ pub(crate) use streaming::Interest;
 pub use thread::ServerHandle;
 pub use vitals::PlayerVitals;
 pub use wildlife::Carried;
-use wildlife::{Arms, Herds, Locale, Minds, Prey, Traps, Wildlife};
+use wildlife::{
+    Arms, Herds, HiveChanged, Locale, Minds, Prey, Stirred, Swarm, Traps,
+    Wildlife,
+};
 pub use world::ChunkMap;
 
 /// Freeze simulation and its periodic timer while networking and disk I/O continue.
@@ -115,6 +118,8 @@ impl Plugin for ServerPlugin {
             .add_message::<playlog::Note>()
             .add_message::<deeds::Did>()
             .add_message::<terrain::CellFilled>()
+            .add_message::<Stirred>()
+            .add_message::<HiveChanged>()
             .add_plugins(StepPlugin)
             .add_observer(Session::disconnect)
             .add_observer(Playlog::leave)
@@ -156,6 +161,7 @@ impl Plugin for ServerPlugin {
                             HeldUse::throw,
                             HeldUse::process,
                             HeldUse::shoot,
+                            HeldUse::fish,
                             HeldUse::handle,
                         )
                             .chain(),
@@ -184,6 +190,8 @@ impl Plugin for ServerPlugin {
                         Mining::receive,
                         Mining::tick,
                         Traps::settle,
+                        Swarm::attack,
+                        Wildlife::notice_hives,
                         // Overflow has to become saved drops in this tick, before any shutdown.
                         PlayerInventory::close_lost,
                     )

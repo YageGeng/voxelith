@@ -1,0 +1,7 @@
+{
+  "code": "honey",
+  "texture": "item/honey",
+  "model": {"boxes": [[5, 0, 5, 11, 2, 11], [6, 2, 6, 10, 3, 10], [7, 3, 7, 9, 4, 9]]},
+  "textures": {"all": "item3d/honey"},
+  "seasoning": 80
+}

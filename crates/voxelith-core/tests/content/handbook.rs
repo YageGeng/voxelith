@@ -150,7 +150,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 42);
+        assert_eq!(texts.len(), 47);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -554,6 +554,7 @@ fn sources_keep_their_word() {
                         && kiln.stages.len() + 1 == inputs.len()
                 },
                 Step::Cook(hearth) => hearth.product(input()) == Some(id),
+                Step::Fish => input().angling.is_some_and(|it| it.catch == id),
                 Step::Milk(animal) | Step::Lay(animal) => {
                     let def = content.animals.def(*animal).expect(code);
                     let kept = def.husbandry.as_ref().expect(code);

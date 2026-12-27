@@ -1,0 +1,7 @@
+{
+  "code": "honeycomb",
+  "texture": "item/honeycomb",
+  "model": {"boxes": [[4, 0, 5, 12, 2, 11], [5, 2, 6, 11, 3, 10]]},
+  "textures": {"all": "item3d/honeycomb"},
+  "food": {"satiety": 100, "category": "fruit", "fresh_hours": 2592, "rot_hours": 240}
+}

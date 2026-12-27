@@ -134,7 +134,17 @@ impl Mining {
                 continue;
             }
             let harvest = crop.is_some_and(|crop| crop.is_ripe(block));
+            // Whatever holds a colony up can fall down with it.
+            let around = [IVec3::ZERO, IVec3::Y, IVec3::NEG_Y]
+                .map(|step| BlockPos(mining.pos.0 + step));
+            let around = around.map(|at| (at, edits.terrain.block(at)));
             edits.mine(mining.pos, &mut player, tool);
+            for (at, old) in around {
+                let old = old.filter(|_| edits.terrain.block(at) != old);
+                if let Some(old) = old {
+                    edits.stir(id, at, old);
+                }
+            }
             if harvest {
                 tracing::debug!("{id} harvested {:?}", mining.pos);
                 edits.did(id, Feat::Harvest);

@@ -6,13 +6,12 @@ of `tools/generate.py` produce byte-identical outputs.
 
 from __future__ import annotations
 
-import json
 import math
 import random
 from collections.abc import Callable
 from typing import Any
 
-from common import PACK, RGB, TEXTURES, Grid, Output, Sprite
+from common import RGB, TEXTURES, Grid, Output, Sprite
 from hunting import (
     CoatPainter,
     CoatPalette,
@@ -2165,14 +2164,7 @@ def build(out: Output) -> None:
         build_cow,
     )
     for builder in builders:
-        model, adult_tex, young_tex = builder()
-        species = model["texture"].split("/", 1)[1]
-        out.add(
-            f"{PACK}/models/animal/{species}.json",
-            (json.dumps(model, indent=2) + "\n").encode(),
-        )
-        out.add(f"{TEXTURES}/animal/{species}.png", encode(adult_tex))
-        out.add(f"{TEXTURES}/animal/{species}_young.png", encode(young_tex))
+        out.animal(*builder())
 
     out.paint(
         f"{TEXTURES}/block",

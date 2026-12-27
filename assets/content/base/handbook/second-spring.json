@@ -1,0 +1,48 @@
+{
+  "code": "second-spring",
+  "order": 34,
+  "icon": "grain",
+  "about": [
+    "granary",
+    "grain-seeds"
+  ],
+  "goals": [
+    {
+      "code": "winter",
+      "feat": "winter"
+    },
+    {
+      "code": "resow",
+      "feat": "resow"
+    },
+    {
+      "code": "birth",
+      "feat": "birth"
+    },
+    {
+      "code": "balance",
+      "feat": "balance"
+    },
+    {
+      "code": "stores",
+      "feat": "cellar",
+      "obtain": [
+        "granary"
+      ]
+    },
+    {
+      "code": "lineage",
+      "feat": "lineage"
+    },
+    {
+      "code": "honey",
+      "obtain": [
+        "honeycomb"
+      ]
+    },
+    {
+      "code": "fish",
+      "feat": "fish"
+    }
+  ]
+}

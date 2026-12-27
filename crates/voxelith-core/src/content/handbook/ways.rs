@@ -48,6 +48,8 @@ pub enum Step {
     Milk(AnimalId),
     /// Feed the hens, which lay it into a nest.
     Lay(AnimalId),
+    /// Hold a rod over the water until something bites.
+    Fish,
     /// Boil down whatever is in the pot until only this is left.
     Reduce {
         hours: f32,
@@ -486,6 +488,15 @@ impl Ways {
 
     /// Take over what each animal yields.
     fn hunt(&mut self, content: &Content) {
+        for (rod, def) in content.items.iter() {
+            self.all.extend(def.angling.map(|it| {
+                Way::builder()
+                    .step(Step::Fish)
+                    .inputs(vec![Some(Ingredient::Item(rod).into())])
+                    .output((it.catch, 1..=1))
+                    .build()
+            }));
+        }
         for (id, def) in content.animals.iter() {
             self.all.extend(def.yields.iter().map(|it| {
                 Way::builder()

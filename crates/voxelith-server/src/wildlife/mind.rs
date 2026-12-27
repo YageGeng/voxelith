@@ -8,8 +8,8 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    AnimalDef, BlockPos, Call, Content, DamageCause, Night, Plight, Ray,
-    StoreKind,
+    AnimalDef, BlockPos, Call, Content, Night, Plight, Ray, StoreKind,
+    Territory,
 };
 use voxelith_protocol::{AnimalAct, AnimalPose, PlayerPose};
 
@@ -106,32 +106,46 @@ impl Hunt {
 
     /// Start with a growl and a circle.
     fn stalk(prey: Entity, now: Duration) -> Self {
-        Self::strike_at(prey, now + Self::STALKING)
+        Self::strike_at(prey, now + Self::STALKING, None)
     }
 
-    /// Bite from some moment on.
-    fn strike_at(prey: Entity, strikes: Duration) -> Self {
-        Self {
-            prey,
-            strikes,
-            bitten: strikes,
-        }
+    /// Bite from some moment on, and go back to this place if there is one.
+    fn strike_at(prey: Entity, strikes: Duration, post: Option<DVec3>) -> Self {
+        Self::builder()
+            .prey(prey)
+            .strikes(strikes)
+            .bitten(strikes)
+            .post(post)
+            .build()
+    }
+
+    /// Drive somebody away from a place, without any circles.
+    fn defend(prey: Entity, post: DVec3, now: Duration) -> Self {
+        Self::strike_at(prey, now, Some(post))
     }
 
     /// Go for somebody at once. A pack that is already at it only stops circling, so nobody
     /// makes it bite faster by hitting back, and only another one makes it stay longer.
-    pub(super) fn revenge(mood: Mood, prey: Entity, now: Duration) -> Self {
+    ///
+    /// Whoever has a place to defend does not leave it for that either.
+    pub(super) fn revenge(
+        mood: Mood,
+        prey: Entity,
+        now: Duration,
+        post: Option<DVec3>,
+    ) -> Self {
         match mood {
-            Mood::Hunt(hunt) => Self {
-                prey,
-                strikes: hunt.strikes.min(now),
-                bitten: if hunt.prey == prey {
+            Mood::Hunt(hunt) => Self::builder()
+                .prey(prey)
+                .strikes(hunt.strikes.min(now))
+                .bitten(if hunt.prey == prey {
                     hunt.bitten.min(now)
                 } else {
                     now
-                },
-            },
-            _ => Self::strike_at(prey, now),
+                })
+                .post(hunt.post.or(post))
+                .build(),
+            _ => Self::strike_at(prey, now, post),
         }
     }
 }
@@ -365,6 +379,16 @@ impl Animal {
     }
 }
 
+impl From<&Hunter> for Threat {
+    /// Remember where a player is now.
+    fn from(hunter: &Hunter) -> Self {
+        Self {
+            who: hunter.who,
+            at: hunter.at,
+        }
+    }
+}
+
 impl Threat {
     /// Follow somebody. Whoever has died or left frightens nobody any more.
     /// Nor does whoever takes a rope into the hand frighten those caught before.
@@ -448,6 +472,11 @@ impl Thought<'_, '_, '_> {
             return;
         }
         self.feel(animal, pack, def);
+        if pack.dormant && matches!(pack.mood, Mood::Calm) {
+            animal.errand = None;
+            animal.stay(AnimalAct::Rest);
+            return;
+        }
         // Kept animals can be far apart, and not all of them are as shy as their mothers.
         let apart = match pack.mood {
             Mood::Alert { threat, .. } | Mood::Flee { threat, .. } => {
@@ -455,7 +484,7 @@ impl Thought<'_, '_, '_> {
                 let far = f64::from(def.sight) * Self::SAFE * wary;
                 !animal.pack.wild && threat.at.distance(animal.own.pos) > far
             },
-            Mood::Calm | Mood::Hunt(_) => false,
+            Mood::Calm | Mood::Warn { .. } | Mood::Hunt(_) => false,
         };
         match pack.mood {
             // Not even the others in the pen scare whoever has just come off a rope.
@@ -463,7 +492,7 @@ impl Thought<'_, '_, '_> {
                 self.potter(animal, pack, def);
             },
             Mood::Calm => self.potter(animal, pack, def),
-            Mood::Alert { threat, .. } => {
+            Mood::Alert { threat, .. } | Mood::Warn { threat, .. } => {
                 animal.errand = None;
                 animal.face(threat.at);
                 animal.stay(AnimalAct::Alert);
@@ -549,6 +578,50 @@ impl Thought<'_, '_, '_> {
         let safe = f64::from(def.sight) * Self::SAFE * wary;
         let at = animal.own.pos;
         match &mut pack.mood {
+            Mood::Calm
+                if let Some(land) = def.territory
+                    && !self.truce
+                    && !pack.weak =>
+            {
+                if self.hour >= pack.rests
+                    && let Some(threat) = self.intruder(animal, pack, def)
+                {
+                    let near = threat.at.distance(at) < land.charges;
+                    tracing::debug!("a {} minds {}", def.code, threat.who);
+                    pack.mood = if near {
+                        Mood::Hunt(Hunt::defend(threat.who, at, now))
+                    } else {
+                        let wait = Duration::from_secs_f32(land.seconds);
+                        let until = now + wait;
+                        let post = at;
+                        Mood::Warn {
+                            threat,
+                            until,
+                            post,
+                        }
+                    };
+                    self.voices.call(def, Call::Growl, at);
+                }
+            },
+            Mood::Warn {
+                threat,
+                until,
+                post,
+            } => {
+                let there = threat.refresh(self.hunters, animal.pack.wild);
+                let land = def.territory;
+                let away = threat.at.distance(*post);
+                let reach = land.map_or(0., |land| land.reach(pack.cubs));
+                if !there || away > reach {
+                    pack.mood = Mood::Calm;
+                } else if now >= *until
+                    || land.is_some_and(|land| away < land.charges)
+                {
+                    let hunt = Hunt::defend(threat.who, *post, now);
+                    self.voices.call(def, Call::Growl, at);
+                    pack.mood = Mood::Hunt(hunt);
+                }
+            },
             Mood::Calm => {
                 let hunts = def.bite.is_some()
                     && !pack.weak
@@ -601,8 +674,14 @@ impl Thought<'_, '_, '_> {
                     .hunters
                     .iter()
                     .find(|it| it.who == hunt.prey && it.minded);
-                let lost =
-                    prey.is_none_or(|it| it.at.distance(at) > Hunt::LIMIT);
+                let lost = prey.is_none_or(|it| {
+                    // Whoever only defends a place goes back to it.
+                    let (from, limit) = match hunt.post.zip(def.territory) {
+                        Some((post, land)) => (post, land.follows),
+                        None => (at, Hunt::LIMIT),
+                    };
+                    it.at.distance(from) > limit
+                });
                 if lost || now >= hunt.bitten + Hunt::PATIENCE {
                     tracing::debug!("{} gave up on {}", def.code, hunt.prey);
                     pack.rests = self.hour + Hunt::REST;
@@ -610,6 +689,31 @@ impl Thought<'_, '_, '_> {
                 }
             },
         }
+    }
+
+    /// Find somebody on the land of an animal that shares it with nobody. One that sleeps
+    /// only wakes when somebody almost steps on it.
+    fn intruder(
+        &self,
+        animal: &Animal,
+        pack: &Pack,
+        def: &AnimalDef,
+    ) -> Option<Threat> {
+        let land = def.territory?;
+        let asleep = pack.dormant || animal.act == AnimalAct::Rest;
+        let reach = if asleep {
+            Territory::WAKES
+        } else {
+            land.reach(pack.cubs)
+        };
+        self.hunters
+            .iter()
+            .filter(|it| it.minded)
+            .map(|it| (it.at.distance(animal.own.pos), it))
+            .filter(|&(away, _)| away < reach)
+            .filter(|(_, it)| asleep || self.notices(animal, def, it))
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map(|(_, hunter)| Threat::from(hunter))
     }
 
     /// Find somebody who is alone.
@@ -632,35 +736,40 @@ impl Thought<'_, '_, '_> {
 
     /// Notice the first player who stands out enough at that distance.
     fn notice(&self, animal: &Animal, def: &AnimalDef) -> Option<Threat> {
-        let at = animal.own.pos;
+        let mut hunters = self.hunters.iter();
+        let found = hunters.find(|it| self.notices(animal, def, it));
+        found.map(Threat::from)
+    }
+
+    /// Tell whether this player stands out enough at that distance.
+    fn notices(
+        &self,
+        animal: &Animal,
+        def: &AnimalDef,
+        hunter: &Hunter,
+    ) -> bool {
+        if !hunter.scares(animal.pack.wild) {
+            return false;
+        }
         let dark = self.night && def.bite.is_none();
         let light = if dark { Self::DARK } else { 1. };
         let light = light * f64::from(1. - animal.own.trust());
-        self.hunters
-            .iter()
-            .filter(|it| it.scares(animal.pack.wild))
-            .find(|hunter| {
-                let way = hunter.at - at;
-                let away = way.length();
-                if self.truce && def.bite.is_some() && away < Self::TRUCE {
-                    return true;
-                }
-                let mut range = f64::from(def.sight * hunter.bearing) * light;
-                if away > range {
-                    return false;
-                }
-                let ahead = way.xz().normalize_or_zero();
-                if animal.sight().dot(ahead) < Self::BEHIND {
-                    range *= Self::HALF;
-                }
-                // Only a wall can still hide somebody at this distance.
-                away <= range * Self::HALF
-                    || away <= range && self.sees(animal, def, hunter.at)
-            })
-            .map(|hunter| Threat {
-                who: hunter.who,
-                at: hunter.at,
-            })
+        let way = hunter.at - animal.own.pos;
+        let away = way.length();
+        if self.truce && def.bite.is_some() && away < Self::TRUCE {
+            return true;
+        }
+        let mut range = f64::from(def.sight * hunter.bearing) * light;
+        if away > range {
+            return false;
+        }
+        let ahead = way.xz().normalize_or_zero();
+        if animal.sight().dot(ahead) < Self::BEHIND {
+            range *= Self::HALF;
+        }
+        // Only a wall can still hide somebody at this distance.
+        away <= range * Self::HALF
+            || away <= range && self.sees(animal, def, hunter.at)
     }
 
     /// Tell whether nothing solid is between the eyes of an animal and a body.
@@ -962,7 +1071,7 @@ impl Thought<'_, '_, '_> {
             tracing::debug!("a {} bit {}", def.code, hunt.prey);
             let assault = Assault::builder()
                 .damage(bite.damage)
-                .cause(DamageCause::Wolf)
+                .cause(bite.cause)
                 .from(at)
                 .now(self.now);
             self.bites.push((hunt.prey, assault.build()));

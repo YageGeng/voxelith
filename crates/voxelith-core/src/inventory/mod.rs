@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockPos, BowDef, Container, Content, FireState, FoodDef, GarmentSlot,
-    ItemId, ItemRegistry, Pot, Shield, ToolKind, WeaponDef,
+    Angling, BlockPos, BowDef, Container, Content, FireState, FoodDef,
+    GarmentSlot, ItemId, ItemRegistry, Pot, Shield, ToolKind, WeaponDef,
 };
 
 use area::Area;
@@ -95,6 +95,8 @@ pub enum UseAction {
     Tether(ItemStack),
     /// Milk the animal in sight into this kind of vessel.
     Milk(ItemId),
+    /// Cast the line of this rod, and pull it in on the release.
+    Fish(ItemStack),
     /// Work on this kind of item at a station.
     Process {
         pos: BlockPos,
@@ -133,7 +135,7 @@ impl UseAction {
             Self::Ignite { .. } => FireState::IGNITE_DURATION,
             Self::Throw(_) => WeaponDef::AIM_DURATION,
             // The release ends it, not the time.
-            Self::Draw(_) => Duration::MAX,
+            Self::Draw(_) | Self::Fish(_) => Duration::MAX,
             Self::Butcher(_) => Self::BUTCHERING,
             Self::Tether(_) => Self::TETHERING,
             Self::Milk(_) => Self::MILKING,
@@ -548,6 +550,12 @@ impl ItemStack {
         items.def(self.item)?.bow
     }
 
+    /// Find what the line of this rod brings up, unless it is worn out.
+    pub fn usable_rod(&self, items: &ItemRegistry) -> Option<Angling> {
+        self.usable_tool(items)?;
+        items.def(self.item)?.angling
+    }
+
     /// Find the shield in this stack unless it is worn out.
     pub fn usable_shield(&self, items: &ItemRegistry) -> Option<Shield> {
         self.usable_tool(items)?;
@@ -806,7 +814,8 @@ impl Inventory {
                 | UseAction::Throw(tool)
                 | UseAction::Draw(tool)
                 | UseAction::Butcher(tool)
-                | UseAction::Tether(tool) => *stack == tool,
+                | UseAction::Tether(tool)
+                | UseAction::Fish(tool) => *stack == tool,
             })
     }
 

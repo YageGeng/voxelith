@@ -65,6 +65,7 @@ impl Scribe<'_> {
             ToolKind::Bow => "handbook.bow",
             ToolKind::Rope => "handbook.rope",
             ToolKind::Shield => "handbook.shield",
+            ToolKind::Rod => "handbook.rod",
         })
     }
 
@@ -301,6 +302,7 @@ impl Scribe<'_> {
             Step::Milk(animal) => {
                 self.format("handbook.milk", &[self.animal(*animal)])
             },
+            Step::Fish => self.text("handbook.fish").to_owned(),
             Step::Lay(animal) => {
                 self.format("handbook.lay", &[self.animal(*animal)])
             },
@@ -502,6 +504,8 @@ impl Scribe<'_> {
                 "handbook.lights"
             } else if def.tool.is_some_and(|it| it.kind == ToolKind::Rope) {
                 "handbook.leads"
+            } else if def.angling.is_some() {
+                "handbook.fishes"
             } else if def.shield.is_some() {
                 "handbook.protects"
             } else if def.placed().is_some() {

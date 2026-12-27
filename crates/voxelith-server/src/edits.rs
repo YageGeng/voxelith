@@ -14,6 +14,7 @@ use crate::{
     playlog::{News, Note},
     session::Session,
     terrain::{CellFilled, TerrainWriter},
+    wildlife::Stirred,
     world::Half,
 };
 
@@ -34,6 +35,7 @@ pub(crate) struct Edits<'w, 's> {
     >,
     notes: MessageWriter<'w, Note>,
     deeds: MessageWriter<'w, Did>,
+    stirred: MessageWriter<'w, Stirred>,
 }
 
 impl Edits<'_, '_> {
@@ -204,6 +206,19 @@ impl Edits<'_, '_> {
         drop.overflow = true;
         self.terrain.drops.writer.write(drop);
         self.note(player, News::Full);
+    }
+
+    /// Let the bees know that somebody takes something of theirs, if any live in this block.
+    pub(crate) fn stir(
+        &mut self,
+        player: Entity,
+        at: BlockPos,
+        block: BlockId,
+    ) {
+        let bees = self.content().bees.as_ref();
+        if bees.is_some_and(|bees| bees.is_colony(block)) {
+            self.stirred.write(Stirred { player, at });
+        }
     }
 
     /// Report a death that must block every request from this player.

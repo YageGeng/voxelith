@@ -1,0 +1,15 @@
+{
+  "code": "raw-fish",
+  "texture": "item/raw_fish",
+  "model": {"boxes": [[4, 0, 7, 11, 2, 10], [2, 0, 7, 4, 2, 9], [11, 0, 6, 13, 2, 10], [6, 0, 6, 9, 1, 7]]},
+  "textures": {"all": "item3d/fish_raw_side"},
+  "food": {
+    "satiety": 50,
+    "stew": 160,
+    "sickness": {"chance": 0.5, "hours": 2},
+    "category": "protein",
+    "fresh_hours": 36,
+    "rot_hours": 24
+  },
+  "cooks_into": "roasted-fish"
+}

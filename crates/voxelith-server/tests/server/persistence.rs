@@ -59,6 +59,7 @@ impl Harness {
                     .build(),
             )
             // The stack is as old as the new world.
+            .born(0.)
             .last_spoil_hour(
                 CalendarConfig::default().new_world().whole_hours(),
             )
@@ -279,7 +280,7 @@ fn new_world_metadata_records_current_format() {
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 24,
+            "format_version": 25,
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "total_hours": 1518.0,
             "rules": {
@@ -327,7 +328,7 @@ fn incompatible_world_files_remain_untouched() {
     save.wait_for_writer();
     // A complete header alone cannot guarantee that all chunk tables are present.
     fs::write(save.chunk_path(ChunkPos(IVec3::ZERO)), b"old chunk").unwrap();
-    assert_eq!(Chunk::SAVE_FORMAT, 24);
+    assert_eq!(Chunk::SAVE_FORMAT, 25);
     let dir = &save.0.world_dir;
     let files = || -> BTreeMap<_, _> {
         let dirs = [dir.clone(), dir.join("chunks"), dir.join("players")];
@@ -339,7 +340,7 @@ fn incompatible_world_files_remain_untouched() {
             .collect()
     };
     let mut meta = save.metadata();
-    for version in [23, 25] {
+    for version in [24, 26] {
         meta["format_version"] = version.into();
         save.write_metadata(&meta);
         for crashed in [false, true] {
@@ -817,9 +818,13 @@ fn player_name_sanitized() {
     let dir = &h.save.0.world_dir;
     assert!(!dir.join("evil.json").exists());
     let data = fs::read(dir.join("players/evil.json")).expect("safe name");
+    let saved: PlayerSave = serde_json::from_slice(&data).expect("json");
+    let now = h.server.world().resource::<WorldClock>().time().total_hours;
+    // The life of a newcomer begins on arrival.
+    assert!((now - 1. ..now).contains(&saved.born), "{}", saved.born);
     // Compare the decoded f32 values rather than their shortened JSON decimals.
     assert_eq!(
-        serde_json::from_slice::<PlayerSave>(&data).expect("json"),
+        saved,
         PlayerSave::builder()
             .pose(
                 PlayerPose::builder()
@@ -829,6 +834,7 @@ fn player_name_sanitized() {
                     .build()
             )
             .inventory(default())
+            .born(saved.born)
             .last_spoil_hour(
                 h.server
                     .world()
@@ -1081,6 +1087,7 @@ fn player_inventory_survives_content_reorder() {
                 .pitch(0.)
                 .build(),
         )
+        .born(0.)
         .last_spoil_hour(
             h.server
                 .world()

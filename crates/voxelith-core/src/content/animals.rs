@@ -10,7 +10,7 @@ use super::{
     pack::{PackFile, PackLoader},
 };
 use crate::{
-    Aabb, Hull, UseAction,
+    Aabb, DamageCause, Hull, UseAction,
     herd::{Individual, Sex},
 };
 
@@ -59,6 +59,47 @@ pub struct Bite {
     pub damage: f32,
     /// The time between two bites of one animal.
     pub seconds: f32,
+    /// What a player reads who died of it.
+    pub cause: DamageCause,
+}
+
+/// The land around a hunter that lives alone, which attacks by day and by night whoever
+/// does not leave it. All other hunters go out at night and look for prey.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Territory {
+    /// Whoever comes this near is warned.
+    pub warns: f64,
+    /// It does not warn anybody who is nearer than this.
+    pub charges: f64,
+    /// How long it waits for somebody to leave.
+    pub seconds: f32,
+    /// How far it goes after somebody.
+    pub follows: f64,
+    /// It lies in its den from December to February.
+    #[serde(default)]
+    pub sleeps: bool,
+}
+
+impl Territory {
+    /// Somebody this near wakes it in winter.
+    pub const WAKES: f64 = 4.;
+    /// Young ones beside it make it so many times as jealous.
+    pub const CUBS: f64 = 1.5;
+
+    /// Tell how near somebody may come, with young ones around or without.
+    pub fn reach(&self, cubs: bool) -> f64 {
+        self.warns * if cubs { Self::CUBS } else { 1. }
+    }
+
+    /// Refuse distances that contradict each other.
+    fn is_valid(&self) -> bool {
+        Self::WAKES <= self.charges
+            && self.charges <= self.warns
+            && self.warns <= self.follows
+            && self.follows <= 64.
+            && (0. ..=60.).contains(&self.seconds)
+    }
 }
 
 /// One line of what a knife gets out of a grown animal in full weight.
@@ -162,11 +203,14 @@ pub struct AnimalDef {
     pub habitat: Habitat,
     /// How dense the forest may be, from open land to closed crowns.
     pub forest: [f32; 2],
+    /// The days in which an average one grows up.
     pub mature_days: f32,
     pub yields: Box<[Yield]>,
     /// Hunts players at night instead of running away.
     #[builder(default)]
     pub bite: Option<Bite>,
+    #[builder(default)]
+    pub territory: Option<Territory>,
     /// Small enough for a trap and for two arms, for this many seconds.
     #[builder(default)]
     pub carried_seconds: Option<f32>,
@@ -191,11 +235,6 @@ impl AnimalDef {
     /// Name the text with the name of this species.
     pub fn name_key(&self) -> String {
         format!("animal.{}", self.code.replace(':', "."))
-    }
-
-    /// Tell whether an animal that was born at this hour has grown up.
-    pub fn is_grown(&self, born: f64, now: f64) -> bool {
-        now - born >= f64::from(self.mature_days) * 24.
     }
 
     /// Give the width and the height of this animal at its age.
@@ -269,6 +308,7 @@ struct AnimalFile {
     mature_days: f32,
     yields: Vec<YieldFile>,
     bite: Option<Bite>,
+    territory: Option<Territory>,
     carried_seconds: Option<f32>,
     #[serde(default)]
     eats_crops: bool,
@@ -466,6 +506,12 @@ impl AnimalFile {
                 "expected positive values, and up to a minute between two",
             ),
             (
+                self.territory
+                    .is_none_or(|it| bite.is_some() && it.is_valid()),
+                "territory",
+                "expected a bite, and 4 blocks or more in rising order up to 64",
+            ),
+            (
                 self.carried_seconds
                     .is_none_or(|it| positive(it) && it <= 3600.),
                 "carried_seconds",
@@ -530,6 +576,7 @@ impl AnimalFile {
             .mature_days(self.mature_days)
             .yields(yields.collect::<Result<_, _>>()?)
             .bite(self.bite)
+            .territory(self.territory)
             .carried_seconds(self.carried_seconds)
             .eats_crops(self.eats_crops)
             .husbandry(husbandry.transpose()?)

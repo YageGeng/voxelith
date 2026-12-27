@@ -165,8 +165,8 @@ mod tests {
 
     use bevy::{ecs::system::RunSystemOnce, math::DVec3};
     use voxelith_core::{
-        BlockId, Chunk, ChunkPos, DamageCause, Deeds, GameMode, Inventory,
-        ItemStack, Vitals,
+        BlockId, Chunk, ChunkPos, DamageCause, GameMode, Inventory, ItemStack,
+        Vitals,
     };
     use voxelith_protocol::{PlayerName, ReplicatedVitals};
 
@@ -218,7 +218,7 @@ mod tests {
                 PlayerVitals::from(vitals),
                 ReplicatedVitals::from(vitals),
                 RespawnBed(None),
-                Record::from(Deeds::default()),
+                Record::builder().born(0.).build(),
             ));
             let player = player.id();
             let session = Session {

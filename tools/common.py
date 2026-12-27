@@ -118,6 +118,15 @@ class Output:
             rows = painter(random.Random(f"{seed}:{name}"))
             self.add(f"{folder}/{name}.png", encode(rows))
 
+    def animal(self, model: dict[str, Any], grown: Grid, young: Grid | None) -> None:
+        """Add the model of a species with its coats, named after the texture of the model."""
+        species = model["texture"].split("/", 1)[1]
+        path = f"{PACK}/models/animal/{species}.json"
+        self.add(path, (json.dumps(model, indent=2) + "\n").encode())
+        self.add(f"{TEXTURES}/animal/{species}.png", encode(grown))
+        if young is not None:
+            self.add(f"{TEXTURES}/animal/{species}_young.png", encode(young))
+
     def icons(self, sprites: Mapping[str, Sprite], palette: Mapping[str, RGB]) -> None:
         """Paint the inventory icon of every sprite."""
         for name in sprites:

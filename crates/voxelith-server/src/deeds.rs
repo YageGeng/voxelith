@@ -1,6 +1,8 @@
 //! Watch what survival players achieve, and keep the only record of every first time.
 use bevy::{math::Vec3Swizzles, prelude::*};
 use bevy_replicon::prelude::*;
+use typed_builder::TypedBuilder;
+use voxelith_climate::{Latitude, Season};
 use voxelith_core::{
     BlockPos, BlockRegistry, ChunkPos, Content, Deeds, Feat, GameMode, ItemId,
     Night,
@@ -29,21 +31,18 @@ pub(crate) enum First {
 }
 
 /// The deeds of one player, which are saved together with the inventory.
-#[derive(Component, Debug)]
+#[derive(Component, Debug, TypedBuilder)]
 pub(crate) struct Record {
+    #[builder(default)]
     pub(crate) deeds: Deeds,
+    /// The hour in which the present life began.
+    pub(crate) born: f64,
+    /// The hour in which the winter began that the player is in or was in last.
+    #[builder(default)]
+    pub(crate) winter: Option<f64>,
     /// What this tick has added, until the player and the playlog have heard of it.
+    #[builder(default)]
     pub(crate) fresh: Vec<First>,
-}
-
-impl From<Deeds> for Record {
-    /// Continue with the deeds of earlier sessions.
-    fn from(deeds: Deeds) -> Self {
-        Self {
-            deeds,
-            fresh: Vec::new(),
-        }
-    }
 }
 
 impl ChunkMap {
@@ -72,6 +71,22 @@ impl Record {
     fn accomplish(&mut self, feat: Feat) {
         if self.deeds.feats.insert(feat) {
             self.fresh.push(First::Feat(feat));
+        }
+    }
+
+    /// So many groups of food at their goal make a balanced diet.
+    const BALANCED: usize = 3;
+
+    /// Follow the winter around somebody alive. Only a life that is older than the whole
+    /// winter has lasted through it.
+    fn endure(&mut self, season: Season, began: f64) {
+        if season == Season::Winter {
+            self.winter = Some(began);
+        } else if let Some(began) = self.winter.take()
+            && season == Season::Spring
+            && self.born <= began
+        {
+            self.accomplish(Feat::Winter);
         }
     }
 
@@ -105,18 +120,15 @@ impl Record {
         mut minute: Local<'_, i64>,
         mut players: Query<'_, '_, Watched<'_>>,
     ) {
-        for report in reports.read() {
-            if let Ok((_, _, player, _, mut record)) =
-                players.get_mut(report.player)
-                && player.mode == GameMode::Survival
-            {
-                record.accomplish(report.feat);
-            }
-        }
-        // Nobody notices whether a roof counts a minute sooner or later.
         let time = clock.time();
+        let calendar = clock.calendar();
+        let north =
+            |pose: &PlayerPose| Latitude::at(pose.position.z as i32).northern;
+        let season = |pose: &PlayerPose| time.season(&calendar, north(pose));
+        // Nobody notices whether a roof counts a minute sooner or later.
         let now = (time.total_hours * 60.).floor() as i64;
-        let dark = *minute != now && Night::contains(time.hour());
+        let turned = *minute != now;
+        let dark = turned && Night::contains(time.hour());
         *minute = now;
         for (_, pose, player, state, mut record) in &mut players {
             if player.mode != GameMode::Survival {
@@ -132,6 +144,33 @@ impl Record {
                 && chunks.has_roof(pose, &registry.0.blocks)
             {
                 record.accomplish(Feat::Roof);
+            }
+            if turned {
+                // Whoever is dead now has a new life before anybody asks again.
+                if state.vitals.dead.is_none() {
+                    let passed = time.season_rel(&calendar, north(pose));
+                    let passed = passed * calendar.hours_per_year();
+                    record.endure(season(pose), time.total_hours - passed);
+                }
+                if state.vitals.nutrition.reached() >= Self::BALANCED {
+                    record.accomplish(Feat::Balance);
+                }
+            }
+        }
+        // The first seeds of a spring count only after the winter does.
+        for report in reports.read() {
+            if let Ok((_, pose, player, _, mut record)) =
+                players.get_mut(report.player)
+                && player.mode == GameMode::Survival
+            {
+                record.accomplish(report.feat);
+                // Whoever has seeds left after a winter lives off the own fields.
+                if report.feat == Feat::Sow
+                    && season(pose) == Season::Spring
+                    && record.deeds.feats.contains(&Feat::Winter)
+                {
+                    record.accomplish(Feat::Resow);
+                }
             }
         }
     }

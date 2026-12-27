@@ -1,0 +1,11 @@
+{
+  "code": "fishing",
+  "order": 33,
+  "icon": "fishing-rod",
+  "about": [
+    "fishing-rod",
+    "raw-fish",
+    "roasted-fish",
+    "salted-fish"
+  ]
+}

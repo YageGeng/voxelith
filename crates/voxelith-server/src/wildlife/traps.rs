@@ -139,10 +139,10 @@ impl Traps<'_, '_> {
                 },
                 // Somebody can have filled or emptied it in this very tick.
                 Chore::Shift { from, to, .. } => (block == from).then_some(to),
-                Chore::Soil(_) => content.stables.dung().filter(|&dung| {
-                    cell == BlockId::AIR.into()
-                        && traps.terrain.is_attached(at, dung) == Some(true)
-                }),
+                Chore::Soil(_) => {
+                    let free = traps.terrain.chunks.can_soil(at, &content);
+                    content.stables.dung().filter(|_| free)
+                },
             };
             let Some(next) = next else {
                 // Somebody has taken the trap away while an animal was on its way in.

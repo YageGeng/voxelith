@@ -20,8 +20,10 @@ impl Edits<'_, '_> {
         let station = self.target(player, pos)?;
         self.unhidden(pos)?;
         let content = self.content();
-        // Nor does anybody reach through a wall for eggs, or into a trough.
+        // Nor does anybody reach through a wall for eggs or honey, or into a trough.
+        let bees = content.bees.as_ref();
         if content.traps.of(station).is_some()
+            || bees.is_some_and(|bees| bees.stage(station).is_some())
             || content.stables.at(station).next().is_some()
         {
             self.exposed(player, pos)?;
@@ -63,7 +65,7 @@ impl Edits<'_, '_> {
             },
         };
         let content = self.content();
-        let becomes = process.becomes;
+        let (becomes, station) = (process.becomes, process.station);
         let products =
             process.products(inventory.inventory.held(slot), content);
         tracing::debug!("{player} made {products:?} at {pos:?}");
@@ -85,6 +87,7 @@ impl Edits<'_, '_> {
                 self.tend(pos);
             }
         }
+        self.stir(player, pos, station);
         for stack in rest {
             self.overflow(player, DropSpawn::at_feet(pose, stack));
         }

@@ -168,6 +168,10 @@ impl HandActions<'_, '_> {
             | UseAction::Milk(_) => {
                 hand.swing = (elapsed / Swing::STROKE).fract();
             },
+            // One throw of the line, and then the arm stays still.
+            UseAction::Fish(_) => {
+                hand.swing = (elapsed / Swing::STROKE).min(1.) % 1.;
+            },
             UseAction::Draw(stack) => {
                 let items = &self.content.0.items;
                 let bow = stack.usable_bow(items);

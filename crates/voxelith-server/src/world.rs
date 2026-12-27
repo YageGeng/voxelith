@@ -7,9 +7,9 @@ use bevy::{
 };
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    Blank, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE,
-    CellState, ChestSlots, Chunk, ChunkPos, Content, FireContent, FireState,
-    Pot, SignText,
+    Blank, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CellState,
+    ChestSlots, Chunk, ChunkPos, Content, FireContent, FireState, Pot,
+    SignText, Vicinity,
 };
 
 use crate::{
@@ -99,53 +99,49 @@ pub(crate) struct Eviction<'w, 's> {
 }
 
 impl ChunkMap {
+    /// Leave support unknown across missing layers, so only placement must wait.
+    pub(crate) fn is_attached(
+        &self,
+        pos: BlockPos,
+        block: BlockId,
+        blocks: &BlockRegistry,
+    ) -> Option<bool> {
+        let def = blocks.def(block)?;
+        // A paired upper half always depends on its lower half. Otherwise a
+        // hanging block needs only its ceiling, even at the bottom of the world.
+        let (below, above) = match def.support {
+            None => return Some(true),
+            Some(_) if def.hangs() => (
+                BlockId::AIR.into(),
+                Some(self.block(BlockPos(pos.0 + IVec3::Y))?),
+            ),
+            Some(_) => (self.cell(BlockPos(pos.0 - IVec3::Y))?, None),
+        };
+        Some(blocks.is_attached(block, below, above))
+    }
+
+    /// Tell whether animals can leave their dung in this cell.
+    pub(crate) fn can_soil(&self, at: BlockPos, content: &Content) -> bool {
+        content.stables.dung().is_some_and(|dung| {
+            self.cell(at) == Some(BlockId::AIR.into())
+                && self.is_attached(at, dung, &content.blocks) == Some(true)
+        })
+    }
+
     /// Read a cell without assuming the requested layer has loaded.
     pub fn block(&self, pos: BlockPos) -> Option<BlockId> {
         Some(self.0.get(&pos.chunk())?.get(pos.local()))
     }
 
     /// Find all blocks of some kinds in a box around a cell.
-    ///
-    /// The palettes tell in advance which layers have none, and those are nearly all.
     pub(crate) fn find(
         &self,
         center: BlockPos,
         reach: IVec3,
         wanted: impl Fn(BlockId) -> bool,
     ) -> Vec<(BlockPos, BlockId)> {
-        let [low, high] = [center.0 - reach, center.0 + reach];
-        let [first, last] = [low, high].map(|it| BlockPos(it).chunk().0);
-        let mut found = Vec::new();
-        for y in first.y..=last.y {
-            for z in first.z..=last.z {
-                for x in first.x..=last.x {
-                    let layer = ChunkPos(IVec3::new(x, y, z));
-                    let Some(chunk) = self.0.get(&layer) else {
-                        continue;
-                    };
-                    let palette = chunk.cells.storage.palette();
-                    if !palette.iter().any(|&id| wanted(id)) {
-                        continue;
-                    }
-                    let origin = layer.origin().0;
-                    let edge = IVec3::splat(CHUNK_SIZE - 1);
-                    let from = low.max(origin);
-                    let to = high.min(origin + edge);
-                    for y in from.y..=to.y {
-                        for z in from.z..=to.z {
-                            for x in from.x..=to.x {
-                                let at = BlockPos(IVec3::new(x, y, z));
-                                let block = chunk.get(at.local());
-                                if wanted(block) {
-                                    found.push((at, block));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        found
+        let layer = |pos| Some(&self.0.get(&pos)?.cells);
+        Vicinity { center, reach }.find(layer, wanted)
     }
 
     /// Read a block together with whatever stands inside its snow or water.
@@ -326,8 +322,8 @@ impl ChunkMap {
         }
         for &column in &leaving {
             rooms.unload(column);
-            if let Some(herds) = herds.unload(column, &mut commands) {
-                queue.enqueue_herds(column, herds);
+            if let Some(fauna) = herds.unload(column, &mut commands) {
+                queue.enqueue_fauna(column, fauna);
             }
         }
         let mut snapshots = None;

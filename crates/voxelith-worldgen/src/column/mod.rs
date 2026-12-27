@@ -327,6 +327,8 @@ impl<'a> ColumnPass<'a> {
         self.crop_out(&sites.surfaces, &mut cells);
         // Fill only the gaps left by trees, loose items, bushes and water plants.
         self.vegetate(&sites.surfaces, &mut cells);
+        // Nothing grows up into a nest any more.
+        self.settle_bees(sites, &mut cells);
         cells.into()
     }
 }

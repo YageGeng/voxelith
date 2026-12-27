@@ -181,6 +181,11 @@ impl TerrainQuery<'_> {
         blocks.colormaps().get(usize::from(id.0))
     }
 
+    /// Borrow a whole layer, for whoever looks for something in it.
+    pub(crate) fn layer(&self, pos: ChunkPos) -> Option<&ChunkCells> {
+        self.chunks.snapshot(pos)
+    }
+
     /// Read a block together with whatever stands inside it.
     pub(crate) fn cell(&self, pos: BlockPos) -> Option<CellState> {
         Some(self.chunks.snapshot(pos.chunk())?.cell(pos.local()))

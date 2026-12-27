@@ -5,10 +5,10 @@ use typed_builder::TypedBuilder;
 
 use super::{Guide, Store};
 use crate::{
-    Brine, Content, ContentError, Crop, Exposure, Farm, FarmWater, FireState,
-    FoodDef, Hearth, Individual, Ingredient, ItemDef, Night, Nutrient,
-    Nutrition, Pen, Pot, RecipeInput, Room, SignText, Spell, StoreKind,
-    Translations, Vitals, WeaponDef,
+    Angling, Apiary, Brine, Content, ContentError, Crop, Exposure, Farm,
+    FarmWater, FireState, FoodDef, Hearth, Hive, Individual, Ingredient,
+    ItemDef, Meadow, Night, Nutrient, Nutrition, Pen, Pot, RecipeInput, Room,
+    SignText, Spell, StoreKind, Territory, Translations, Vitals, WeaponDef,
 };
 
 /// One paragraph of a guide.
@@ -288,6 +288,19 @@ impl GuideWriter<'_> {
             ("pen", "docile") => Individual::DOCILE.into(),
             ("pen", "carried") => Individual::CARRIED.into(),
             ("pen", "tame") => Individual::TAME.into(),
+            ("pen", "ill") => Pen::ILLNESS_DAYS.into(),
+            ("hive", "flowers") => Meadow::ALONE as f64,
+            ("hive", "more") => Meadow::EACH as f64,
+            ("hive", "reach") => Apiary::REACH.x.into(),
+            ("hive", "decoy") => Apiary::DECOY.x.into(),
+            ("hive", "sting") => Apiary::STING.into(),
+            ("hive", "swarm") => Hive::SWARM_DAYS,
+            ("hive", "honey") => Hive::HONEY_DAYS,
+            ("hive", "cold") => Hive::COLD.into(),
+            ("hive", "bitter") => Hive::BITTER.into(),
+            ("fish", "reach") => Angling::REACH,
+            ("fish", "bite") => Angling::BITE.as_secs_f64(),
+            ("territory", "wakes") => Territory::WAKES,
             ("sign", "chars") => SignText::MAX_CHARS as f64,
             ("sign", "lines") => SignText::MAX_LINES as f64,
             ("kiln", field) => return self.kiln(pack, field),
@@ -421,6 +434,10 @@ impl GuideWriter<'_> {
             "herd" => Some(Self::range(animal()?.herd.clone())),
             "held" => Some(animal()?.carried_seconds?.to_string()),
             "bite" => Some(animal()?.bite?.damage.to_string()),
+            "warns" => Some(animal()?.territory?.warns.to_string()),
+            "charges" => Some(animal()?.territory?.charges.to_string()),
+            "waits" => Some(animal()?.territory?.seconds.to_string()),
+            "follows" => Some(animal()?.territory?.follows.to_string()),
             "appetite" => Some(kept()?.appetite.to_string()),
             "gestation" => Some(kept()?.gestation_days.to_string()),
             "nursing" => Some(kept()?.nursing_days.to_string()),
@@ -487,6 +504,17 @@ impl GuideWriter<'_> {
                     let amounts = crop().map(|crop| crop.needs);
                     let amount = *amounts.or_else(feeds)?.get(index)?;
                     return Some(amount.abs().to_string());
+                }
+                // An empty hand takes out what is ready, and a break can give something else.
+                if let Some(taken) = field.strip_prefix("take.") {
+                    let item = items.id(&Self::code(pack, taken))?;
+                    let station = blocks.id(code)?;
+                    let processing = &self.content.processing;
+                    let process = processing.find(station, None, items)?;
+                    let mut outputs = process.outputs.iter();
+                    return Some(
+                        outputs.find(|it| it.0 == item)?.1.to_string(),
+                    );
                 }
                 self.amount(code, self.ingredient(pack, field))
             },

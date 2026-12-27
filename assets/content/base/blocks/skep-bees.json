@@ -1,0 +1,18 @@
+{
+  "code": "skep-bees",
+  "hardness": 0.4,
+  "support": "below",
+  "no_item": true,
+  "drops": [{"item": "skep", "count": [1, 1], "chance": 1.0}],
+  "solid": true,
+  "porous": true,
+  "shape": {
+    "boxes": [
+      [2, 0, 2, 14, 7, 14],
+      {"box": [3, 7, 3, 13, 10, 13], "texture": "block/skep_straw"},
+      {"box": [4, 10, 4, 12, 12, 12], "texture": "block/skep_straw"},
+      {"box": [6, 12, 6, 10, 13, 10], "texture": "block/skep_top"}
+    ]
+  },
+  "textures": {"all": "block/skep_top", "sides": "block/skep_door_bees"}
+}

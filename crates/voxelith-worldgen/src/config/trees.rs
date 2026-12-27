@@ -134,12 +134,27 @@ pub(crate) struct Strands<B = BlockId> {
     pub length: (u8, u8),
 }
 
-#[derive(Debug, Clone)]
+/// Nests of wild bees below the lowest leaves of some trees.
+#[derive(Debug, Copy, Clone, PartialEq, Deserialize, TypedBuilder)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Nests<B = BlockId> {
+    pub block: B,
+    /// How many of the trees have one, where the climate allows it.
+    #[serde(deserialize_with = "ConfigFile::share")]
+    pub chance: f32,
+    pub min_temp: f32,
+    #[serde(deserialize_with = "ConfigFile::share")]
+    pub min_rain: f32,
+}
+
+#[derive(Debug, Clone, TypedBuilder)]
 pub(crate) struct Trees {
     pub spacing: i32,
     // Species without a local whitelist inherit the pack's tree substrates.
     pub ground: Box<[BlockId]>,
     pub species: Vec<TreeSpecies>,
+    #[builder(default)]
+    pub nests: Option<Nests>,
 }
 
 #[derive(Debug, Clone, TypedBuilder)]
@@ -169,6 +184,7 @@ struct TreesFile {
     #[serde(default)]
     ground: Vec<String>,
     species: Vec<SpeciesRule>,
+    nests: Option<Nests<String>>,
 }
 
 // Keep flat species gates strict, including optional limits on tropical trees.
@@ -209,12 +225,14 @@ impl ConfigFile<'_> {
             .into_iter()
             .enumerate()
             .map(|(i, tree)| tree.resolve(self, i))
-            .collect::<Result<_, _>>()?;
-        Ok(Trees {
-            spacing: data.spacing,
-            ground: self.blocks(&data.ground, "ground")?,
-            species,
-        })
+            .collect::<Result<Vec<_>, _>>()?;
+        let nests = data.nests.map(|it| it.resolve(self, &species));
+        Ok(Trees::builder()
+            .nests(nests.transpose()?)
+            .spacing(data.spacing)
+            .ground(self.blocks(&data.ground, "ground")?)
+            .species(species)
+            .build())
     }
 }
 
@@ -274,6 +292,35 @@ impl SpeciesRule {
             .water_depth(self.water_depth)
             .growth(self.growth)
             .strands(strands)
+            .build())
+    }
+}
+
+impl Nests<String> {
+    /// Check that the nest can hang from every kind of tree.
+    fn resolve(
+        self,
+        file: &ConfigFile<'_>,
+        species: &[TreeSpecies],
+    ) -> Result<Nests, WorldGenError> {
+        if !self.min_temp.is_finite() {
+            return Err(file.invalid("nests.min_temp must be finite"));
+        }
+        let block = file.block(&self.block, "nests.block")?;
+        let hangs = |tree: &TreeSpecies| {
+            let air = BlockId::AIR.into();
+            file.registry.is_attached(block, air, Some(tree.leaves))
+        };
+        if !species.iter().all(hangs) {
+            return Err(
+                file.invalid("nests.block must hang from all the leaves")
+            );
+        }
+        Ok(Nests::builder()
+            .block(block)
+            .chance(self.chance)
+            .min_temp(self.min_temp)
+            .min_rain(self.min_rain)
             .build())
     }
 }

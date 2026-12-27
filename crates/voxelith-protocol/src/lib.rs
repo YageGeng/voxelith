@@ -22,8 +22,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 26 adds the care for animals, ropes, milk and armour.
-pub const PROTOCOL_VERSION: u32 = 26;
+/// Version 27 adds the traits and illnesses of animals, bears, bees and fishing.
+pub const PROTOCOL_VERSION: u32 = 27;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -80,6 +80,8 @@ impl Plugin for ProtocolPlugin {
             .replicate::<AnimalPose>()
             .replicate::<AnimalAct>()
             .replicate::<AnimalCare>()
+            .replicate::<AnimalTraits>()
+            .replicate::<Angler>()
             .replicate::<LedBy>()
             // Both peers must register the same public drop components.
             .replicate::<DroppedItem>()

@@ -5,6 +5,8 @@ mod attachment;
 mod basket;
 // Cook in a pot over a fire, alone and in company, and eat what comes out.
 mod cooking;
+// Keep bees, catch fish, and stay out of the way of a bear.
+mod ecology;
 // Exercise timed use and climate aging through the real transport.
 mod eating;
 // Put doors and beds down, open them and break them up again.

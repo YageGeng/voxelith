@@ -13,7 +13,7 @@ use bevy::{
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, Herd,
+    BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, Fauna,
 };
 use voxelith_protocol::{PlayerName, PlayerPose};
 
@@ -55,7 +55,7 @@ struct Snapshots {
     time: Option<GameTime>,
     chunks: HashMap<ChunkPos, Arc<Chunk>>,
     players: HashMap<PathBuf, PlayerSave>,
-    herds: HashMap<IVec2, Arc<[Herd]>>,
+    fauna: HashMap<IVec2, Arc<Fauna>>,
 }
 
 impl Snapshots {
@@ -64,7 +64,7 @@ impl Snapshots {
         self.time.is_none()
             && self.chunks.is_empty()
             && self.players.is_empty()
-            && self.herds.is_empty()
+            && self.fauna.is_empty()
     }
 
     /// Replace every file of this instant, or leave a journal that will.
@@ -84,9 +84,9 @@ impl Snapshots {
         for (&pos, chunk) in &self.chunks {
             push(&save.chunk_path(pos), chunk.to_saved_bytes(registry));
         }
-        for (&column, herds) in &self.herds {
-            let bytes = Herd::to_saved_bytes(herds, registry);
-            push(&save.herd_path(column), bytes);
+        for (&column, fauna) in &self.fauna {
+            let bytes = fauna.to_saved_bytes(registry);
+            push(&save.fauna_path(column), bytes);
         }
         for (path, player) in &self.players {
             let bytes = serde_json::to_vec(player)
@@ -106,7 +106,7 @@ impl Snapshots {
                     "save finished (chunks={}, players={}, herds={})",
                     self.chunks.len(),
                     self.players.len(),
-                    self.herds.len()
+                    self.fauna.len()
                 );
             })
             .inspect_err(|e| tracing::error!("save batch failed: {e}"))
@@ -189,14 +189,14 @@ impl SaveQueue {
         self.latest.chunks.get(&pos).map(Arc::clone)
     }
 
-    /// Hold the herds of a column until the next capture, like its terrain.
-    pub(crate) fn enqueue_herds(&mut self, column: IVec2, herds: Arc<[Herd]>) {
-        self.latest.herds.insert(column, herds);
+    /// Hold the animals of a column until the next capture, like its terrain.
+    pub(crate) fn enqueue_fauna(&mut self, column: IVec2, fauna: Arc<Fauna>) {
+        self.latest.fauna.insert(column, fauna);
     }
 
-    /// Find herds that are newer than the file of their column.
-    pub(crate) fn herds(&self, column: IVec2) -> Option<Arc<[Herd]>> {
-        self.latest.herds.get(&column).map(Arc::clone)
+    /// Find animals that are newer than the file of their column.
+    pub(crate) fn fauna(&self, column: IVec2) -> Option<Arc<Fauna>> {
+        self.latest.fauna.get(&column).map(Arc::clone)
     }
 
     /// Reconnect from memory while a departure or autosave is outstanding.
@@ -226,6 +226,8 @@ impl SaveQueue {
             .vitals(state.vitals)
             .bed(bed.0)
             .deeds(record.deeds.clone())
+            .born(record.born)
+            .winter(record.winter)
             .carried(arms.and_then(|it| it.to_saved(&self.registry)))
             // Reconnects can read this copy before the disk writer finishes.
             .last_spoil_hour(time.whole_hours())
@@ -271,7 +273,7 @@ impl SaveQueue {
             // Use the same dirty gate as eviction, even for resident fires.
             self.enqueue(pos, chunk, time);
         }
-        self.latest.herds.extend(herds.changed());
+        self.latest.fauna.extend(herds.changed());
         let mut result = Ok(());
         for player in players {
             if let Err(err) = self.player(player, time) {
@@ -324,10 +326,10 @@ impl SaveQueue {
                 self.latest.chunks.remove(&pos);
             }
         }
-        for (column, herds) in saved.herds {
-            let latest = self.latest.herds.get(&column);
-            if latest.is_some_and(|latest| Arc::ptr_eq(latest, &herds)) {
-                self.latest.herds.remove(&column);
+        for (column, fauna) in saved.fauna {
+            let latest = self.latest.fauna.get(&column);
+            if latest.is_some_and(|latest| Arc::ptr_eq(latest, &fauna)) {
+                self.latest.fauna.remove(&column);
             }
         }
         for (path, player) in saved.players {

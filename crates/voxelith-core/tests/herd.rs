@@ -3,8 +3,8 @@ use std::path::Path;
 
 use glam::{DVec3, IVec3, Vec3Swizzles};
 use voxelith_core::{
-    AnimalDef, BlockPos, BlockRegistry, Care, Content, Herd, Individual,
-    Plight, Pregnancy, Sex,
+    AnimalDef, BlockPos, BlockRegistry, Care, Content, Fauna, Herd, Individual,
+    Plight, Pregnancy, Sex, Sire,
 };
 
 /// The bundled pack with its deer, which the numbers of the design are about.
@@ -127,7 +127,7 @@ fn saved_herds_are_exact_and_checked() {
     animal.tameness = 0.25;
     animal.pregnancy = Some(Pregnancy {
         due: 500.,
-        father: animal.traits,
+        father: Sire::from(&animal),
         litter: 2,
     });
     animal.care = Care::builder()
@@ -137,7 +137,10 @@ fn saved_herds_are_exact_and_checked() {
         .ready(140.)
         .nursing(700.)
         .patted(80.)
+        .illness(2.5)
+        .foul(true)
         .build();
+    animal.inbred = true;
     animal.plight = Plight::Trapped {
         trap: BlockPos(IVec3::new(1, 80, 3)),
         until: 102.,
@@ -145,12 +148,20 @@ fn saved_herds_are_exact_and_checked() {
     let mut herd = deer.herd(6, 3.7);
     herd.animals.push(animal);
     let column = herd.home.chunk().0.xz();
-    let read = |herd: &Herd| {
-        let bytes = Herd::to_saved_bytes(std::slice::from_ref(herd), &deer.0);
-        Herd::from_saved_bytes(&bytes, column, &deer.0)
+    let write = |herds: Vec<Herd>| {
+        let fauna = Fauna {
+            herds,
+            ..Fauna::default()
+        };
+        fauna.to_saved_bytes(&deer.0)
     };
-    assert_eq!(read(&herd).expect("valid"), [herd.clone()]);
-    let bad: [fn(&mut Herd); 17] = [
+    let read = |herd: &Herd| {
+        let bytes = write(vec![herd.clone()]);
+        Fauna::from_saved_bytes(&bytes, column, &deer.0)
+    };
+    assert_eq!(read(&herd).expect("valid").herds, [herd.clone()]);
+    let bad: [fn(&mut Herd); 18] = [
+        |it| it.animals[0].care.illness = -1.,
         |it| {
             it.animals[0].pregnancy.as_mut().expect("young").litter = 0;
         },
@@ -183,12 +194,12 @@ fn saved_herds_are_exact_and_checked() {
         harm(&mut herd);
         assert!(read(&herd).is_err(), "case {i}");
     }
-    let twins = Herd::to_saved_bytes(&[herd.clone(), herd.clone()], &deer.0);
-    Herd::from_saved_bytes(&twins, column, &deer.0).unwrap_err();
+    let twins = write(vec![herd.clone(), herd.clone()]);
+    Fauna::from_saved_bytes(&twins, column, &deer.0).unwrap_err();
     // Animals that were put down there are another herd than the wild one.
     let mut strays = herd.clone();
     (strays.room, strays.stock) = (0, 0.);
-    let both = Herd::to_saved_bytes(&[herd, strays], &deer.0);
-    Herd::from_saved_bytes(&both, column, &deer.0).expect("two kinds");
-    Herd::from_saved_bytes(&[3, 1], column, &deer.0).unwrap_err();
+    let both = write(vec![herd, strays]);
+    Fauna::from_saved_bytes(&both, column, &deer.0).expect("two kinds");
+    Fauna::from_saved_bytes(&[3, 1], column, &deer.0).unwrap_err();
 }

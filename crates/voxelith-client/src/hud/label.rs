@@ -1,7 +1,8 @@
 //! Tell what the thing under the crosshair needs next.
 use voxelith_core::{
-    BlockId, BlockPos, Brine, Climate, Face, Hearth, Ingredient, ItemId,
-    KilnStep, PitTop, Pot, Rack, Room, Sex, StoreKind, Work,
+    Apiary, BlockId, BlockPos, Brine, Climate, Face, Hearth, HiveStage,
+    Ingredient, ItemId, KilnStep, Meadow, PitTop, Pot, Rack, Room, Sex,
+    StoreKind, Work,
 };
 use voxelith_protocol::{AnimalCare, FirePit};
 
@@ -28,6 +29,9 @@ impl Aim {
             } => Self::hearth(kind, lit, replica, names)?,
             Self::Station { block, days, .. } => {
                 Self::station(block, days, names, player)?
+            },
+            Self::Hive { block, meadow, .. } => {
+                Self::hive(block, meadow, names)?
             },
             Self::Kiln {
                 block,
@@ -112,6 +116,9 @@ impl Aim {
         for (tells, key) in [
             (!care.fed, "care.hungry"),
             (!care.watered, "care.thirsty"),
+            (care.ill, "care.ill"),
+            (care.crowded, "care.crowded"),
+            (care.foul, "care.foul"),
             (care.expecting, "care.expecting"),
             (care.milk, "care.milk"),
             (care.led && near, "care.led"),
@@ -121,6 +128,45 @@ impl Aim {
             }
         }
         parts
+    }
+
+    /// Tell what a hive still lacks, or what a wild nest is good for.
+    fn hive(
+        block: BlockId,
+        meadow: Option<Meadow>,
+        ItemNames { content, locale }: &ItemNames<'_>,
+    ) -> Option<Vec<String>> {
+        let content = &content.0;
+        let bees = content.bees.as_ref()?;
+        let mut parts =
+            vec![locale.block(content.blocks.def(block)?).to_owned()];
+        if block == bees.wild {
+            parts.push(locale.text("hive.wild").to_owned());
+            return Some(parts);
+        }
+        // Nobody can tell before all the land around has arrived.
+        let Some(meadow) = meadow else {
+            return Some(parts);
+        };
+        let empty = bees.stage(block) == Some(HiveStage::Empty);
+        if empty && meadow.colonies == 0 {
+            let reach = [("reach", Apiary::REACH.x.to_string())];
+            parts.push(locale.format("hive.alone", &reach));
+            return Some(parts);
+        }
+        let flowers = [
+            ("count", meadow.flowers.to_string()),
+            ("need", meadow.need().to_string()),
+        ];
+        let key = if meadow.flowers < meadow.need() {
+            "hive.few_flowers"
+        } else if empty {
+            "hive.swarms"
+        } else {
+            "hive.gathers"
+        };
+        parts.push(locale.format(key, &flowers));
+        Some(parts)
     }
 
     /// Name a container and how fast food spoils there. A room that is no cellar tells why.
@@ -490,10 +536,11 @@ mod tests {
     use std::time::Duration;
 
     use bevy::prelude::*;
-    use voxelith_core::{BlockPos, ItemStack};
+    use voxelith_core::{BlockPos, ItemStack, Plenty};
+    use voxelith_protocol::Angler;
 
     use super::*;
-    use crate::{ClientContent, hud::SelectionText};
+    use crate::{ClientContent, fishing::OwnLine, hud::SelectionText};
 
     impl SelectionPanel {
         /// Read the label on the screen.
@@ -1355,7 +1402,13 @@ mod tests {
             .milk(false)
             .led(true)
             .build();
+        let ill = care.clone().kept(true).ill(true);
+        let ill = ill.crowded(true).foul(true).build();
         for (care, expected) in [
+            (
+                ill,
+                "牛 · 雌 · 第 2 代 · 肥瘦 85% · 病了，停产 · 圈里太挤，容易生病 · 粪便太多，容易生病 · 可以挤奶",
+            ),
             (care.build(), "牛 · 雌"),
             (fine, "牛 · 雌 · 第 2 代 · 肥瘦 85% · 可以挤奶"),
             (
@@ -1376,6 +1429,21 @@ mod tests {
             app.update();
             assert_eq!(SelectionPanel::shown(&mut app), expected);
         }
+        // The line in the water matters more than whatever swims there.
+        for (plenty, bites, expected) in [
+            (Plenty::Many, false, "鱼很多 · 按住不放，浮漂一沉就松手"),
+            (Plenty::None, false, "这里没有鱼"),
+            (Plenty::Few, true, "咬钩了，松手！"),
+        ] {
+            app.insert_resource(OwnLine(Some(Angler {
+                float: bevy::math::DVec3::ZERO,
+                plenty,
+                bites,
+            })));
+            app.update();
+            assert_eq!(SelectionPanel::shown(&mut app), expected);
+        }
+        app.insert_resource(OwnLine::default());
         let look = AnimalLook {
             species: "base:rabbit".into(),
             sex: Sex::Male,
@@ -1388,5 +1456,37 @@ mod tests {
             SelectionPanel::shown(&mut app),
             "抱着兔 · 7 秒后挣脱 · 按右键放下，对准空陷阱可以关进去"
         );
+    }
+
+    /// A hive tells what the bees still lack, and only a wild nest warns of its stings.
+    #[test]
+    fn hives_tell_what_they_lack() {
+        let mut app = SelectionPanel::selection_app();
+        app.update();
+        let blocks = app.world().resource::<ClientContent>().0.blocks.clone();
+        let id = |code: &str| blocks.id(&format!("base:{code}")).unwrap();
+        let meadow = |flowers, colonies| Some(Meadow { flowers, colonies });
+        let bees = "住着蜂的蜂箱";
+        for (code, meadow, expected) in [
+            ("skep", None, "蜂箱".to_owned()),
+            ("skep", meadow(9, 0), "蜂箱 · 8 格内没有蜂群".into()),
+            ("skep", meadow(7, 1), "蜂箱 · 花不够：7 / 8".into()),
+            ("skep", meadow(8, 1), "蜂箱 · 等蜂住进来，花 8 / 8".into()),
+            ("skep-bees", meadow(4, 0), format!("{bees} · 花不够：4 / 5")),
+            (
+                "skep-bees",
+                meadow(6, 0),
+                format!("{bees} · 正在攒蜜，花 6 / 5"),
+            ),
+            ("wild-beehive", None, "野蜂窝 · 拆开得蜜脾，会被蜇".into()),
+        ] {
+            app.insert_resource(Aim::Hive {
+                pos: BlockPos(IVec3::ZERO),
+                block: id(code),
+                meadow,
+            });
+            app.update();
+            assert_eq!(SelectionPanel::shown(&mut app), expected, "{code}");
+        }
     }
 }

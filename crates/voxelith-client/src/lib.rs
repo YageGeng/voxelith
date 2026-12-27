@@ -6,11 +6,14 @@ mod atlas;
 // Keep the body separate from local motion and input.
 mod avatar;
 // Blanks change between two chunk meshes, one voxel at a time.
+mod bees;
 mod blanks;
 mod boot;
 mod chunks;
 mod climate;
+mod cord;
 mod fires;
+mod fishing;
 // Pages about every item and the guides of the packs.
 mod handbook;
 // Each hint keeps its text, occasion and lesson in one table.
@@ -166,12 +169,16 @@ impl Plugin for GameplayPlugin {
             vitals::VitalsPlugin,
             player::PlayerPlugin,
             // Publish local motion as independent avatar inputs.
-            (avatar::AvatarPlugin, animals::AnimalPlugin),
+            (
+                avatar::AvatarPlugin,
+                animals::AnimalPlugin,
+                fishing::FishingPlugin,
+            ),
             (
                 hud::HudPlugin,
                 hints::HintPlugin,
                 sleep::SleepPlugin,
-                sounds::SoundPlugin,
+                (sounds::SoundPlugin, bees::BeesPlugin),
                 rooms::RoomPlugin,
             ),
             // Install inventory input in the same schedule as the HUD.

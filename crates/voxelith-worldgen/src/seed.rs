@@ -111,6 +111,9 @@ impl WorldSeed {
     /// Pick the column and the ground of a den, its chance and its size, once per species.
     pub(crate) const DEN: u32 = 1 << 26;
 
+    /// Decide whether wild bees live in a tree.
+    pub(crate) const NEST: u32 = 1 << 27;
+
     /// Draw a block ID or index in pack order, retaining the last for rounding ties.
     pub(crate) fn weighted_pick<T>(
         unit: f64,

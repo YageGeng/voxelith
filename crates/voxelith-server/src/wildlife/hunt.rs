@@ -199,7 +199,8 @@ impl Prey<'_, '_> {
             let until = now + Mood::CALMING;
             Mood::Flee { threat, until }
         } else {
-            Mood::Hunt(Hunt::revenge(pack.mood, who, now))
+            let post = def.territory.is_some().then_some(at);
+            Mood::Hunt(Hunt::revenge(pack.mood, who, now, post))
         };
         tracing::debug!(
             "{who} hit a {} for {damage}, unaware: {unaware}, dead: {dead}",

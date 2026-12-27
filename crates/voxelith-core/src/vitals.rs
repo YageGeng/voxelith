@@ -15,17 +15,23 @@ pub enum DamageCause {
     Spear,
     /// Too long in the cold.
     Cold,
-    /// Bitten by a pack at night.
+    /// Bitten by a pack at night. Content writes every bite in lower case.
+    #[serde(alias = "wolf")]
     Wolf,
     /// Ate raw meat.
     Poison,
     /// Kicked by an animal that did not want to be milked.
     Kick,
+    /// Came too near to a bear.
+    #[serde(alias = "bear")]
+    Bear,
+    /// Took honey from bees that were awake.
+    Bees,
 }
 
 impl DamageCause {
     // Contiguous discriminants index one independent cooldown per cause.
-    const COUNT: usize = Self::Kick as usize + 1;
+    const COUNT: usize = Self::Bees as usize + 1;
 }
 
 /// What the surroundings and the clothes do to the warmth of a body.
@@ -168,6 +174,11 @@ impl Nutrition {
         *level.expect("one level per group")
     }
 
+    /// Count the groups that are at their goal.
+    pub fn reached(&self) -> usize {
+        self.0.iter().filter(|&&level| level >= Self::GOAL).count()
+    }
+
     /// Drop the fractions, which no player sees.
     pub fn floor(self) -> Self {
         Self(self.0.map(f64::floor))
@@ -296,9 +307,8 @@ impl Vitals {
 
     /// Work out how much health this player can have.
     pub fn max_health(&self) -> f32 {
-        let groups = self.nutrition.0.iter();
-        let fed = groups.filter(|&&level| level >= Nutrition::GOAL).count();
-        Self::BASE_HEALTH + Self::NUTRITION_HEALTH * fed as f32
+        let fed = self.nutrition.reached() as f32;
+        Self::BASE_HEALTH + Self::NUTRITION_HEALTH * fed
     }
 
     /// Forget the weather, which does not matter to a creative player.

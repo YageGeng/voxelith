@@ -1,0 +1,20 @@
+{
+  "empty": "skep",
+  "settled": "skep-bees",
+  "full": "skep-full",
+  "wild": "wild-beehive",
+  "flowers": [
+    "flower-cornflower",
+    "flower-daisy",
+    "flower-dandelion",
+    "flower-heather",
+    "flower-lupine-lower",
+    "flower-orchid",
+    "flower-poppy",
+    "crop-flax-6",
+    "crop-sunflower-6",
+    "wild-flax",
+    "wild-sunflower"
+  ],
+  "decoy": "straw-dummy"
+}

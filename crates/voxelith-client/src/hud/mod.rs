@@ -1,6 +1,7 @@
 //! Show what a player holds, aims at and needs to know during the game.
 mod farm;
 mod label;
+mod traits;
 mod warmth;
 mod wear;
 
@@ -17,6 +18,7 @@ use crate::{
     animals::Arms,
     chunks::{ClientChunks, WorldBounds},
     climate::{ClimateView, WeatherSample},
+    fishing::OwnLine,
     i18n::{ItemNames, Locale},
     input::{Action, Input},
     interaction::Aim,
@@ -27,6 +29,7 @@ use crate::{
     view::Perspective,
 };
 use farm::FarmPanel;
+use traits::TraitPanel;
 use warmth::Frost;
 pub(crate) use warmth::WarmthPanel;
 use wear::WearNotice;
@@ -55,6 +58,7 @@ impl Plugin for HudPlugin {
                         .run_if(DebugPanel::visible),
                     SelectionPanel::update,
                     FarmPanel::update,
+                    TraitPanel::update,
                     WearNotice::update,
                     (WarmthPanel::update, WarmthPanel::place, Frost::update),
                     Crosshair::update,
@@ -235,7 +239,12 @@ impl SelectionPanel {
     fn update(
         time: Res<'_, Time>,
         player: Res<'_, ClientInventory>,
-        (aim, arms, bed): (Res<'_, Aim>, Res<'_, Arms>, Res<'_, Bed>),
+        (aim, arms, bed, line): (
+            Res<'_, Aim>,
+            Res<'_, Arms>,
+            Res<'_, Bed>,
+            Res<'_, OwnLine>,
+        ),
         names: ItemNames<'_>,
         mut text: Single<'_, '_, &mut Text, With<SelectionText>>,
         panel: Single<'_, '_, (&mut Self, &mut Visibility)>,
@@ -258,6 +267,7 @@ impl SelectionPanel {
         if panel.shown == Some(source)
             && !aim.is_changed()
             && !arms.is_changed()
+            && !line.is_changed()
             && !player.is_changed()
             && !names.locale.is_changed()
         {
@@ -269,6 +279,7 @@ impl SelectionPanel {
         let notice = notice.map(|key| names.locale.text(key).to_owned());
         let label = notice
             .or_else(|| arms.label(&names))
+            .or_else(|| Some(line.words(&names.locale)?.join(Self::SEPARATOR)))
             .or_else(|| aim.label(&names, &player))
             .or_else(|| {
                 let held = bar.held(bar.main_hand())?;
@@ -355,6 +366,7 @@ impl Hud {
                 ))
                 .with_children(|column| {
                     FarmPanel::spawn(column, &font, &mut images);
+                    TraitPanel::spawn(column, &font, &mut images);
                 });
                 VitalBar::spawn(root, &font, count);
                 WarmthPanel::spawn(root, &font, &mut images, count);
@@ -629,6 +641,7 @@ mod tests {
             .init_resource::<Time>()
             .init_resource::<Aim>()
             .init_resource::<Arms>()
+            .init_resource::<OwnLine>()
             .init_resource::<Bed>()
             .init_resource::<crate::interaction::UseProgress>()
             .insert_resource(player)

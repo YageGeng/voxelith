@@ -11,13 +11,13 @@ use typed_builder::TypedBuilder;
 use voxelith_climate::{GameTime, Latitude, Season};
 use voxelith_core::{
     AnimalDef, BlockId, BlockPos, Feat, Individual, ItemStack, Pen, Plight,
-    Sex, Spell, StableBook, Store, StoreKind, ToolKind,
+    Sex, Sire, Spell, StableBook, Store, StoreKind, ToolKind,
 };
 use voxelith_protocol::AnimalCare;
 
 use super::{
     Animal, Chore, Herds, Neighbour, Pack, PackId, Packs, Wildlife,
-    body::{Ground, Tread},
+    body::Ground,
 };
 use crate::{DropSpawn, deeds::Did};
 
@@ -118,7 +118,10 @@ impl Animal {
             .watered(own.care.water > 0.)
             .expecting(own.pregnancy.is_some())
             .milk(own.has_milk(def, now))
-            .led(self.leash.is_some());
+            .led(self.leash.is_some())
+            .ill(own.is_ill())
+            .crowded(own.care.crowded)
+            .foul(own.care.foul);
         Some(care.build())
     }
 }
@@ -126,14 +129,16 @@ impl Animal {
 impl Neighbour {
     /// Look at an animal of a herd, unless it is dead or in a trap.
     fn new(own: &Individual, pack: PackId, def: &AnimalDef) -> Option<Self> {
-        let grown = own.born + f64::from(def.mature_days) * 24.;
-        let sire = (grown.max(own.care.joined), own.traits);
+        let joined = own.care.joined;
+        let sire = (own.grown_at(def).max(joined), Sire::from(own));
+        let (since, until) = own.illness();
         let neighbour = Self::builder()
             .pack(pack)
             .at(Yard::cell(own.pos))
-            .born(own.born)
+            .born(own.born.max(joined))
             .unborn(own.pregnancy.map_or(0, |it| it.litter))
-            .sire((own.sex == Sex::Male).then_some(sire));
+            .sire((own.sex == Sex::Male).then_some(sire))
+            .ill((since.max(joined), until));
         (own.plight == Plight::Free).then(|| neighbour.build())
     }
 }
@@ -188,6 +193,8 @@ impl Herds<'_, '_> {
     const RETRY: Duration = Duration::from_secs(10);
     /// Whoever is this near takes part in a birth.
     const WITNESS: f64 = 48.;
+    /// Whoever has bred so many generations has chosen the parents.
+    const LINEAGE: u16 = 3;
 
     /// Survey the land around some feet.
     fn yard(&self, feet: DVec3, def: &AnimalDef) -> Yard {
@@ -233,8 +240,8 @@ impl Herds<'_, '_> {
     }
 
     /// Describe a yard in plain numbers. The stores are those of the yard, without the ones
-    /// that hold nothing useful. Nobody asks for a roof unless there is frost.
-    fn pen(&self, yard: &Yard, frost: bool) -> (Pen, Vec<(BlockPos, BlockId)>) {
+    /// that hold nothing useful. Nobody asks for a roof unless it is cold.
+    fn pen(&self, yard: &Yard, cold: bool) -> (Pen, Vec<(BlockPos, BlockId)>) {
         let content = &self.registry.0;
         let (blocks, stables) = (&content.blocks, &content.stables);
         let chunks = self.world.chunks();
@@ -272,14 +279,24 @@ impl Herds<'_, '_> {
                     && def.fertility().is_none()
             })
         };
-        let room = yard.floor.len() / Pen::CELLS_EACH;
         let kept = yard.has_trough(stables);
         // Looking for a roof goes up to the sky, for each of the cells.
-        let roof = if kept && frost {
+        let roof = if kept && cold {
             Self::count(yard, Pen::CROWDED, roofed)
         } else {
             0
         };
+        // Nobody expects a clean corner where there is hardly room for one animal, and what
+        // finds no free ground makes none foul either. Another herd may have used the same
+        // ground a moment ago.
+        let soiled = self.soiled(yard);
+        let free = |at| chunks.can_soil(at, content) && !soiled.contains(&at);
+        let clean = self.clean(yard).saturating_sub(soiled.len());
+        let clean = Some(clean).filter(|&clean| {
+            yard.floor.len() >= Yard::CLEAN
+                && Self::count(yard, clean, free) == clean
+        });
+        let clean = clean.unwrap_or(usize::MAX);
         // More than that is no use to the largest herd.
         let meadow = Pen::CROWDED * Pen::PASTURE_EACH;
         let pen = Pen::builder()
@@ -288,7 +305,8 @@ impl Herds<'_, '_> {
             .pond(yard.pond)
             .roof(roof)
             .grass(Self::count(yard, meadow, grass))
-            .room(room)
+            .floor(yard.floor.len())
+            .clean(clean)
             .build();
         (pen, places)
     }
@@ -331,7 +349,7 @@ impl Herds<'_, '_> {
         let instant = self.environment.simulation.model.weather(&time);
         let weather = climate.weather_at(home, &instant);
         spell
-            .frost(weather.temperature < Spell::FROST)
+            .temperature(weather.temperature)
             .rain(weather.is_rain())
             .build()
     }
@@ -389,7 +407,7 @@ impl Herds<'_, '_> {
             let mut herd: Vec<_> =
                 group.iter().filter_map(|&i| all.get(i).copied()).collect();
             let (mut pen, places) =
-                self.pen(&yard, spells.iter().any(|it| it.frost));
+                self.pen(&yard, spells.iter().any(Spell::is_cold));
             let floor: HashSet<_> = yard.floor.iter().copied().collect();
             let census = self.wildlife.census.iter();
             for other in
@@ -397,6 +415,7 @@ impl Herds<'_, '_> {
             {
                 pen.others.push(other.born);
                 pen.unborn += usize::from(other.unborn);
+                pen.ill.push(other.ill);
                 let same = other.pack.species == id.species;
                 pen.sires.extend(other.sire.filter(|_| same));
             }
@@ -409,6 +428,7 @@ impl Herds<'_, '_> {
                 }
             }
             let young = herd.split_off(group.len());
+            let lineage = young.iter().map(|own| own.generation).max();
             for (&i, own) in group.iter().zip(herd) {
                 if let Some(old) = all.get_mut(i) {
                     *old = own;
@@ -427,7 +447,7 @@ impl Herds<'_, '_> {
                     self.wildlife.chores.push(chore);
                 }
             }
-            self.leave(&yard, &pen, def);
+            self.leave(&yard, &pen, lineage, def);
         }
         // The herds that come after this one share the land with whoever is there now.
         let census = &mut self.wildlife.census;
@@ -472,32 +492,50 @@ impl Herds<'_, '_> {
         Some(yards)
     }
 
-    /// Put into the terrain what a yard got out of its animals, and praise whoever is near.
-    fn leave(&mut self, yard: &Yard, pen: &Pen, def: &AnimalDef) {
-        let content = Arc::clone(&self.registry.0);
-        let dung = content.stables.dung();
+    /// Find where other herds of this roll call leave something behind in a yard.
+    fn soiled(&self, yard: &Yard) -> HashSet<BlockPos> {
+        let chores = self.wildlife.chores.iter();
+        let places = chores.filter_map(|chore| match *chore {
+            Chore::Soil(at) if yard.floor.contains(&at) => Some(at),
+            _ => None,
+        });
+        places.collect()
+    }
+
+    /// Count how much more dung fits on the ground of a yard before that is foul.
+    fn clean(&self, yard: &Yard) -> usize {
+        let dung = self.registry.0.stables.dung();
         let lies = |at: BlockPos| {
             dung.is_some() && self.world.chunks().block(at) == dung
         };
         let most = yard.floor.len() / Yard::CLEAN;
-        let room = most.saturating_sub(Self::count(yard, most, lies));
-        // Another herd may have used the same ground a moment ago.
-        let mut soiled: HashSet<_> = self
-            .wildlife
-            .chores
-            .iter()
-            .filter_map(|chore| match *chore {
-                Chore::Soil(at) if yard.floor.contains(&at) => Some(at),
-                _ => None,
-            })
-            .collect();
+        most.saturating_sub(Self::count(yard, most, lies))
+    }
+
+    /// Put into the terrain what a yard got out of its animals, and praise whoever is near.
+    fn leave(
+        &mut self,
+        yard: &Yard,
+        pen: &Pen,
+        lineage: Option<u16>,
+        def: &AnimalDef,
+    ) {
+        let content = Arc::clone(&self.registry.0);
+        let room = self.clean(yard);
+        let mut soiled = self.soiled(yard);
         for _ in 0..room.saturating_sub(soiled.len()).min(pen.dung as usize) {
-            if let Some(&at) = self.wildlife.rng.choice(&yard.floor)
-                && self.ground().tread(at) == Some(Tread::Open)
-                && soiled.insert(at)
-            {
-                self.wildlife.chores.push(Chore::Soil(at));
-            }
+            let start = self.wildlife.rng.usize(..yard.floor.len());
+            let (rest, first) = yard.floor.split_at(start);
+            let chunks = self.world.chunks();
+            let mut places = first.iter().chain(rest);
+            let free = places.find(|&&at| {
+                chunks.can_soil(at, &content) && !soiled.contains(&at)
+            });
+            let Some(&at) = free else {
+                break;
+            };
+            soiled.insert(at);
+            self.wildlife.chores.push(Chore::Soil(at));
         }
         let laying = def.husbandry.as_ref().and_then(|it| it.laying);
         if let Some(laying) = laying {
@@ -511,19 +549,23 @@ impl Herds<'_, '_> {
                 }
             }
         }
-        if pen.born == 0 {
+        let Some(lineage) = lineage else {
             return;
-        }
+        };
         tracing::debug!("{} young {} were born", pen.born, def.code);
         let Some(home) = yard.floor.first().map(|at| at.0.as_dvec3()) else {
             return;
         };
         for hunter in &self.wildlife.hunters {
-            if hunter.at.distance(home) < Self::WITNESS {
-                self.deeds.write(Did {
-                    player: hunter.who,
-                    feat: Feat::Birth,
-                });
+            if hunter.at.distance(home) >= Self::WITNESS {
+                continue;
+            }
+            let player = hunter.who;
+            let feat = Feat::Birth;
+            self.deeds.write(Did { player, feat });
+            if lineage >= Self::LINEAGE {
+                let feat = Feat::Lineage;
+                self.deeds.write(Did { player, feat });
             }
         }
     }

@@ -1,9 +1,11 @@
 //! Fence animals in, lead, feed, breed and milk them, and take their kicks.
+use std::time::Duration;
+
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
     BlockPos, Care, DamageCause, Feat, GameMode, HeldSlot::Hotbar,
-    HeldSlot::Offhand, Herd, Individual, ItemStack, Plight, Pregnancy, Sex,
-    Traits,
+    HeldSlot::Offhand, Herd, Individual, ItemStack, Kin, Plight, Pregnancy,
+    Sex, Sire, Traits,
 };
 use voxelith_protocol::{
     AnimalAct, AnimalCare, AnimalLook, AnimalPose, Carrying, Hold, HoldUse,
@@ -16,16 +18,16 @@ use super::{harness::Harness, hunting::NOON};
 
 impl Harness {
     /// The middle of a pen, a few blocks north of the player.
-    const PEN: DVec3 = DVec3::new(0., 0., -5.);
+    pub(super) const PEN: DVec3 = DVec3::new(0., 0., -5.);
 
     /// Make a grown female that is tame, fat and calm.
-    fn mother(own: &mut Individual) {
+    pub(super) fn mother(own: &mut Individual) {
         own.sex = Sex::Female;
         own.generation = Individual::TAME;
     }
 
     /// Put a fence of this radius around the pen, with things on the ground inside.
-    fn fence_in(&mut self, radius: i32, things: &[(IVec3, &str)]) {
+    pub(super) fn fence_in(&mut self, radius: i32, things: &[(IVec3, &str)]) {
         let middle = self.middle();
         for x in -radius..=radius {
             for z in -radius..=radius {
@@ -40,8 +42,43 @@ impl Harness {
         }
     }
 
+    /// Clean the ground inside of a fence of this radius.
+    fn sweep(&mut self, radius: i32) {
+        let side = 1 - radius..radius;
+        for (x, z) in
+            side.clone().flat_map(|x| side.clone().map(move |z| (x, z)))
+        {
+            let step = IVec3::new(x, 0, z);
+            if self.inside(step) == "dung" {
+                self.put_up(BlockPos(self.middle().0 + step), "core:air");
+            }
+        }
+    }
+
+    /// Measure so many ticks of the server, while some hours pass at once in every twentieth.
+    /// Returns the median, the slowest hundredth and the slowest of them.
+    pub(super) fn spend(&mut self, hours: f64, count: usize) -> [Duration; 3] {
+        let mut hour = self.server.world().resource::<WorldClock>().time();
+        let mut ticks: Vec<_> = (0..count)
+            .map(|tick| {
+                self.clients.iter_mut().for_each(App::update);
+                let start = std::time::Instant::now();
+                if tick % 20 == 0 {
+                    // The jump is a tick of its own, in which the hours pass.
+                    hour.total_hours += hours;
+                    self.jump_to(hour.total_hours);
+                }
+                self.server.update();
+                start.elapsed()
+            })
+            .collect();
+        ticks.sort_unstable();
+        let at = |index: usize| ticks.get(index).copied().unwrap_or_default();
+        [at(count / 2), at(count * 99 / 100), at(count - 1)]
+    }
+
     /// Leave, and come back once all blocks and herds are on the disk.
-    fn come_back(mut self) -> Self {
+    pub(super) fn come_back(mut self) -> Self {
         let world = self.server.world_mut();
         world.resource_mut::<ServerConfig>().pausable = true;
         self.saved();
@@ -49,7 +86,7 @@ impl Harness {
     }
 
     /// Name the cell in the middle of the pen.
-    fn middle(&self) -> BlockPos {
+    pub(super) fn middle(&self) -> BlockPos {
         BlockPos((self.spawn + Harness::PEN).floor().as_ivec3())
     }
 
@@ -59,7 +96,7 @@ impl Harness {
     }
 
     /// Let some game hours pass at once.
-    fn wait_hours(&mut self, hours: f64) {
+    pub(super) fn wait_hours(&mut self, hours: f64) {
         let clock = self.server.world().resource::<WorldClock>();
         let now = clock.time().total_hours;
         self.jump_to(now + hours);
@@ -68,7 +105,7 @@ impl Harness {
     }
 
     /// List how the animals fare, with their looks.
-    fn cares(&self) -> Vec<(AnimalLook, AnimalCare, DVec3)> {
+    pub(super) fn cares(&self) -> Vec<(AnimalLook, AnimalCare, DVec3)> {
         let world = self.server.world();
         let mut query = world
             .try_query::<(&AnimalLook, &AnimalCare, &AnimalPose)>()
@@ -80,20 +117,20 @@ impl Harness {
     }
 
     /// Read all herds of the kept or of the wild animals around the spawn from the disk.
-    fn stabled(&self, wild: bool) -> Vec<Herd> {
+    pub(super) fn stabled(&self, wild: bool) -> Vec<Herd> {
         let mut herds = self.herds_on_disk();
         herds.retain(|it| it.is_wild() == wild && !it.animals.is_empty());
         herds
     }
 
     /// List what the first player has been praised for.
-    fn praise(&self) -> Vec<Feat> {
+    pub(super) fn praise(&self) -> Vec<Feat> {
         let news = self.received::<Progress>(0).iter();
         news.flat_map(|it| it.0.feats.iter().copied()).collect()
     }
 
     /// Give the first player something in the first hotbar slot.
-    fn hold(&mut self, code: &str, count: u16) -> ItemStack {
+    pub(super) fn hold(&mut self, code: &str, count: u16) -> ItemStack {
         let stack = self.stack(code, count);
         let mut player = self.player(0);
         player.inventory.hotbar[0] = Some(stack);
@@ -386,7 +423,10 @@ fn a_lamb_is_born_and_its_mother_gives_milk() {
             own.traits = traits;
             own.pregnancy = Some(Pregnancy {
                 due: herd.hour + 3.,
-                father: traits,
+                father: Sire {
+                    kin: Kin::default(),
+                    traits,
+                },
                 litter: 1,
             });
         }
@@ -407,7 +447,8 @@ fn a_lamb_is_born_and_its_mother_gives_milk() {
     assert_eq!(cares.len(), 2, "{cares:?}");
     let young = cares.iter().find(|(look, ..)| !look.grown).expect("a lamb");
     assert_eq!((young.1.generation, young.1.kept), (4, true));
-    assert_eq!(h.praise(), [Feat::Birth]);
+    // The mother herself is of the third generation.
+    assert_eq!(h.praise(), [Feat::Birth, Feat::Lineage]);
     h.player(0).mode = GameMode::Creative;
     // The udder is full a day later, and empty again after one milking.
     let ewe = |h: &Harness| {
@@ -435,8 +476,8 @@ fn a_lamb_is_born_and_its_mother_gives_milk() {
     assert!(!h.cares()[ewe(&h)].1.milk);
     h.hold_at(at, 45, 2., 0.6);
     assert_eq!(h.owned(0, "base:milk-bowl"), 2);
-    // The lamb grows up in its time.
-    h.wait_hours(20. * 24.);
+    // The lamb grows up in its time, which is a little longer for some.
+    h.wait_hours(23. * 24.);
     let cares = h.cares();
     assert!(cares.iter().all(|(look, ..)| look.grown), "{cares:?}");
 }
@@ -507,7 +548,7 @@ fn hens_fill_a_nest_and_hatch_chicks() {
     });
     let nest = IVec3::new(0, 0, 2);
     h.fence_in(
-        3,
+        4,
         &[
             (IVec3::new(2, 0, 2), "base:trough-mash-8"),
             (IVec3::new(-2, 0, 2), "base:water-trough-4"),
@@ -536,6 +577,7 @@ fn hens_fill_a_nest_and_hatch_chicks() {
     assert_eq!((level(&h), h.owned(0, "base:egg")), (before - 1, 1));
     // Left alone, the nest fills up and a hen takes over.
     for _ in 0..60 {
+        h.sweep(4);
         h.wait_hours(4.);
         if h.cares().iter().any(|(_, care, _)| care.expecting) {
             break;
@@ -548,9 +590,13 @@ fn hens_fill_a_nest_and_hatch_chicks() {
     let hen = sits.iter().find(|it| it.act == AnimalAct::Rest);
     let hen = hen.expect("a hen on her nest").at;
     assert!(hen.distance(at.0.as_dvec3() + DVec3::splat(0.5)) < 1.2);
-    h.wait_hours(71.);
+    // She may have sat there for four hours before anybody looked. An ill hen would stop.
+    for _ in 0..16 {
+        h.sweep(4);
+        h.wait_hours(4.);
+    }
     h.player(0).mode = GameMode::Survival;
-    h.wait_hours(3.);
+    h.wait_hours(9.);
     let chicks = h.cares().iter().filter(|(look, ..)| !look.grown).count();
     assert!((3..=15).contains(&chicks), "{chicks}");
     assert!(h.praise().contains(&Feat::Birth));
@@ -568,7 +614,7 @@ fn a_forgotten_pen_gets_thin_but_survives() {
         herd.animals.iter_mut().for_each(Harness::mother);
     });
     let trough = IVec3::new(2, 0, 2);
-    h.fence_in(3, &[(trough, "base:trough-hay-8")]);
+    h.fence_in(4, &[(trough, "base:trough-hay-8")]);
     h.wait_hours(2.);
     let clock = h.server.world().resource::<WorldClock>();
     let now = clock.time().total_hours;
@@ -580,11 +626,15 @@ fn a_forgotten_pen_gets_thin_but_survives() {
         assert!(!care.fed && care.kept);
         assert!((50..=55).contains(&care.weight), "{care:?}");
     }
-    // A full trough brings them back within weeks.
-    h.fence_in(3, &[(trough, "base:trough-hay-8")]);
-    h.wait_hours(14. * 24.);
+    // Full troughs on clean ground bring them back within weeks, even if they were ill.
+    h.sweep(4);
+    h.put_up(BlockPos(h.middle().0 + trough), "base:trough-hay-8");
+    let water = IVec3::new(-2, 0, 2);
+    h.put_up(BlockPos(h.middle().0 + water), "base:water-trough-4");
+    // It gets foul again on the twelfth day.
+    h.wait_hours(11. * 24.);
     let cares = h.cares();
-    let fat = |care: &AnimalCare| care.weight > 85;
+    let fat = |care: &AnimalCare| care.weight > 75;
     assert!(cares.iter().all(|(_, care, _)| fat(care)), "{cares:?}");
 }
 
@@ -796,26 +846,8 @@ fn measure_kept_animals() {
                 }
             }
         }
-        let mut hour = h.server.world().resource::<WorldClock>().time();
-        let mut spend = |h: &mut Harness, hours: f64, count: usize| {
-            let mut ticks: Vec<_> = (0..count)
-                .map(|tick| {
-                    h.clients[0].update();
-                    let start = std::time::Instant::now();
-                    if tick % 20 == 0 {
-                        // The jump is a tick of its own, in which the hours pass.
-                        hour.total_hours += hours;
-                        h.jump_to(hour.total_hours);
-                    }
-                    h.server.update();
-                    start.elapsed()
-                })
-                .collect();
-            ticks.sort_unstable();
-            [ticks[count / 2], ticks[count * 99 / 100], ticks[count - 1]]
-        };
-        let hourly = spend(&mut h, 1., 600);
-        let [.., year] = spend(&mut h, 365. * 24., 60);
+        let hourly = h.spend(1., 600);
+        let [.., year] = h.spend(365. * 24., 60);
         eprintln!("{pens} pens: {hourly:?}, a year {year:?}");
     }
 }

@@ -1,0 +1,5 @@
+{
+  "station": "skep-full",
+  "outputs": [{"item": "honeycomb", "count": 2}],
+  "becomes": "skep-bees"
+}

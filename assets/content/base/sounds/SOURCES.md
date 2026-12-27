@@ -50,3 +50,13 @@ Only **Public Domain**, **CC0**, and **procedurally synthesized** sounds are inc
 | `cow-death.ogg` | Procedurally synthesized descending bovine death groan (f0 114–62 Hz, HP 55 Hz, fade-out) | — (local synthesis) | CC0 / Public Domain (self-made) |
 | `milking.ogg` | Procedurally synthesized double liquid squirt into a resonant clay bowl (0.79 s, HP 220 Hz) | — (local synthesis) | CC0 / Public Domain (self-made) |
 | `shield-block.ogg` | Procedurally synthesized dull hollow wooden plank knock + impact transient (0.18 s, HP 55 Hz) | — (local synthesis) | CC0 / Public Domain (self-made) |
+| `bear-idle.ogg` | Procedurally synthesized low brown-bear double chest huff (f0 78–54 Hz + breath noise, HP 42 Hz) | — (local synthesis) | CC0 / Public Domain (self-made) |
+| `bear-growl-1.ogg` | Procedurally synthesized deep warning growl with subharmonic & rattling AM (f0 56–68–48 Hz, HP 32 Hz) | — (local synthesis) | CC0 / Public Domain (self-made) |
+| `bear-growl-2.ogg` | Procedurally synthesized lower undulating warning growl (f0 50–62–42 Hz, HP 32 Hz) | — (local synthesis) | CC0 / Public Domain (self-made) |
+| `bear-hurt.ogg` | Procedurally synthesized heavy strained hurt grunt/bawl (f0 152–52 Hz + rattle, HP 45 Hz) | — (local synthesis) | CC0 / Public Domain (self-made) |
+| `bear-death.ogg` | Procedurally synthesized descending dying groan & exhale (f0 96–34 Hz, HP 30 Hz, fade-out) | — (local synthesis) | CC0 / Public Domain (self-made) |
+| `bees-hum.ogg` | Procedurally synthesized layered calm honeybee hive hum (18 oscillators 178–268 Hz, 3.00 s, symmetric fade) | — (local synthesis) | CC0 / Public Domain (self-made) |
+| `bees-angry.ogg` | Procedurally synthesized agitated bee swarm buzz (24 oscillators 245–425 Hz, 1.50 s, surging swell) | — (local synthesis) | CC0 / Public Domain (self-made) |
+| `line-cast.ogg` | Procedurally synthesized fishing rod whip whoosh + small water plop (0.65 s, HP 90 Hz) | — (local synthesis) | CC0 / Public Domain (self-made) |
+| `fish-bite.ogg` | Procedurally synthesized splash spray + hollow bubble gulp (0.38 s, HP 90 Hz) | — (local synthesis) | CC0 / Public Domain (self-made) |
+| `fish-landed.ogg` | Procedurally synthesized rhythmic wet tail-flapping slaps (0.69 s, HP 80 Hz) | — (local synthesis) | CC0 / Public Domain (self-made) |

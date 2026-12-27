@@ -21,7 +21,7 @@ use crate::{
     DeathPenalty, DropSpawn, HeldUse, PlayerInventory, WorldClock, WorldRules,
     WorldSave,
     combat::Combat,
-    deeds::Did,
+    deeds::{Did, Record},
     fire::Fires,
     movement::Movement,
     playlog::{News, Note},
@@ -355,7 +355,7 @@ impl PlayerVitals {
     ///
     /// An animal in the arms has to get away first, which takes the land where its holder died.
     pub(crate) fn respawn(
-        save: Res<'_, WorldSave>,
+        (save, clock): (Res<'_, WorldSave>, Res<'_, WorldClock>),
         (mut requests, mut waiting): (
             MessageReader<'_, '_, FromClient<Respawn>>,
             Local<'_, Vec<ClientId>>,
@@ -364,7 +364,13 @@ impl PlayerVitals {
         mut players: Query<
             '_,
             '_,
-            (&mut PlayerPose, &mut Self, &mut RespawnBed, Has<Carrying>),
+            (
+                &mut PlayerPose,
+                &mut Self,
+                &mut RespawnBed,
+                &mut Record,
+                Has<Carrying>,
+            ),
         >,
         mut beds: BedSearch<'_>,
         mut corrections: MessageWriter<'_, ToClients<Correction>>,
@@ -384,7 +390,7 @@ impl PlayerVitals {
             let Ok(mut session) = sessions.get_mut(client) else {
                 continue;
             };
-            let Ok((mut pose, mut state, mut bed, carries)) =
+            let Ok((mut pose, mut state, mut bed, mut record, carries)) =
                 players.get_mut(session.player)
             else {
                 continue;
@@ -407,6 +413,7 @@ impl PlayerVitals {
             pose.position =
                 beds.place(id, &mut bed).unwrap_or_else(|| save.spawn());
             *state = state.vitals.respawned().into();
+            record.born = clock.time().total_hours;
             tracing::info!(
                 "player {} respawned at {:?}",
                 session.player,

@@ -1,5 +1,6 @@
 //! Strict content pack schemas, local textures and cross-pack colormaps.
 mod animals;
+mod apiary;
 mod berries;
 mod blocks;
 mod card;
@@ -28,7 +29,7 @@ use std::path::{Path, PathBuf};
 
 pub use animals::{
     AnimalBook, AnimalDef, AnimalId, Bite, Call, Gait, Husbandry, Laying, Milk,
-    Yield,
+    Territory, Yield,
 };
 pub use berries::{Berry, Climate, Habitat};
 pub use card::{BlockModel, ModelCard};
@@ -47,9 +48,9 @@ pub use handbook::{
     Ways,
 };
 pub use items::{
-    Armor, BowDef, DropEntry, FoodCategory, FoodDef, Garment, GarmentSlot,
-    ItemDef, ItemGrip, ItemId, ItemRegistry, MealVessel, Shield, Shot,
-    Sickness, TagId, ToolDef, ToolKind, WeaponDef,
+    Angling, Armor, BowDef, DropEntry, FoodCategory, FoodDef, Garment,
+    GarmentSlot, ItemDef, ItemGrip, ItemId, ItemRegistry, MealVessel, Shield,
+    Shot, Sickness, TagId, ToolDef, ToolKind, WeaponDef,
 };
 pub use lang::Translations;
 pub use meals::{MealBook, MealRecipe, MixError};
@@ -68,7 +69,7 @@ use thiserror::Error;
 pub use traps::{Trap, TrapBook};
 use typed_builder::TypedBuilder;
 
-use crate::{Aabb, Blank, BlockId, BlockPos, CellState, Kiln, Work};
+use crate::{Aabb, Apiary, Blank, BlockId, BlockPos, CellState, Kiln, Work};
 
 #[derive(Debug, Error)]
 pub enum ContentError {
@@ -119,6 +120,9 @@ pub struct Content {
     /// Troughs, nests and dung. Packs can do without any.
     #[builder(default)]
     pub stables: StableBook,
+    /// Packs can do without bees.
+    #[builder(default)]
+    pub bees: Option<Apiary>,
     /// Packs can do without one, and then raw pottery stays raw.
     #[builder(default)]
     pub kiln: Option<Kiln>,
@@ -152,6 +156,7 @@ impl Content {
         let animals = AnimalBook::load(&packs, &items)?;
         let traps = TrapBook::load(&packs, &blocks)?;
         let stables = StableBook::load(&packs, &blocks)?;
+        let bees = Apiary::load(&packs, &blocks)?;
         let handbook = Handbook::load(&packs, &blocks, &items)?;
         Ok(Self::builder()
             .blocks(blocks)
@@ -164,6 +169,7 @@ impl Content {
             .animals(animals)
             .traps(traps)
             .stables(stables)
+            .bees(bees)
             .handbook(handbook)
             .build())
     }
@@ -251,6 +257,8 @@ impl Content {
         let animals = self.animals.remapped(resolve);
         let traps = self.traps.remapped(resolve_block);
         let stables = self.stables.remapped(resolve_block);
+        let bees = self.bees.as_ref();
+        let bees = bees.and_then(|bees| bees.remapped(resolve_block));
         let kiln = self
             .kiln
             .as_ref()
@@ -267,6 +275,7 @@ impl Content {
             .animals(animals)
             .traps(traps)
             .stables(stables)
+            .bees(bees)
             .handbook(self.handbook.clone())
             .build())
     }

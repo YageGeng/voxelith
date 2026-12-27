@@ -1,0 +1,5 @@
+{
+  "shape": [" H ", "SHS", " S "],
+  "keys": {"H": {"tag": "hay"}, "S": "stick"},
+  "output": {"item": "straw-dummy", "count": 1}
+}

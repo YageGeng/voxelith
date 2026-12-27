@@ -27,8 +27,8 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    BlockPos, BlockRegistry, Chunk, ChunkPos, Content, Deeds, GameMode, Herd,
-    Individual, Plight, SavedInventory, Vitals,
+    BlockPos, BlockRegistry, Chunk, ChunkPos, Content, Deeds, Fauna, GameMode,
+    Herd, Individual, Plight, SavedInventory, Vitals,
 };
 use voxelith_protocol::PlayerPose;
 use voxelith_worldgen::{Generator, WorldGenConfig};
@@ -50,6 +50,11 @@ pub struct PlayerSave {
     /// What the handbook ticks off, for good.
     #[builder(default)]
     pub deeds: Deeds,
+    /// The hour in which the present life began, for whoever wants to live through a winter.
+    pub born: f64,
+    /// The hour in which the last winter began that this player has seen.
+    #[builder(default)]
+    pub winter: Option<f64>,
     /// The animal in the arms, which gets out when the player comes back.
     #[builder(default)]
     pub carried: Option<Carried>,
@@ -335,31 +340,30 @@ impl WorldSave {
             .transpose()
     }
 
-    /// Name the file with all herds of one column.
-    fn herd_path(&self, column: IVec2) -> PathBuf {
+    /// Name the file with all animals of one column.
+    fn fauna_path(&self, column: IVec2) -> PathBuf {
         let [x, z] = column.to_array();
         self.dir.join("wildlife").join(format!("{x}_{z}.bin"))
     }
 
-    /// Restore the herds of a column, or settle those that its seed has always had.
-    pub(crate) fn herds(
+    /// Restore the animals of a column, or settle those that its seed has always had.
+    pub(crate) fn fauna(
         &self,
         column: IVec2,
         content: &Content,
         now: GameTime,
-    ) -> Vec<Herd> {
-        let path = self.herd_path(column);
+    ) -> Fauna {
+        let path = self.fauna_path(column);
         let saved = Self::read(&path).and_then(|bytes| {
-            let herds =
-                bytes.map(|it| Herd::from_saved_bytes(&it, column, content));
-            herds.transpose().map_err(|e| ServerError::at(&path, e))
+            let fauna =
+                bytes.map(|it| Fauna::from_saved_bytes(&it, column, content));
+            fauna.transpose().map_err(|e| ServerError::at(&path, e))
         });
         match saved {
-            Ok(Some(herds)) => herds,
-            Ok(None) => self
-                .generator
-                .dens(&content.animals, column)
-                .map(|den| {
+            Ok(Some(fauna)) => fauna,
+            Ok(None) => {
+                let dens = self.generator.dens(&content.animals, column);
+                let herds = dens.map(|den| {
                     Herd::builder()
                         .species(den.species)
                         .home(den.ground)
@@ -367,12 +371,16 @@ impl WorldSave {
                         .stock(den.size.into())
                         .hour(now.total_hours)
                         .build()
-                })
-                .collect(),
+                });
+                Fauna {
+                    herds: herds.collect(),
+                    ..Fauna::default()
+                }
+            },
             // Like damaged terrain, the column goes on without what nobody can read.
             Err(err) => {
-                tracing::error!("cannot load the herds of {column}: {err}");
-                Vec::new()
+                tracing::error!("cannot load the animals of {column}: {err}");
+                Fauna::default()
             },
         }
     }

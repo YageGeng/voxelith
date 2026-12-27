@@ -11,7 +11,7 @@ use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
-    Chunk, ChunkPos, Content, Face, Herd, LocalIndex,
+    Chunk, ChunkPos, Content, Face, Fauna, LocalIndex,
 };
 use voxelith_protocol::ColumnClimate;
 use voxelith_worldgen::ColumnEnvironment;
@@ -124,7 +124,7 @@ struct LoadedColumn {
     // The main thread checks support only after installing all new siblings.
     changed: Vec<BlockPos>,
     climate: ColumnClimate,
-    herds: Vec<Herd>,
+    fauna: Fauna,
     // A damaged column cannot take part in seasonal changes.
     #[builder(default)]
     potentials: Option<Arc<ColumnEnvironment>>,
@@ -138,7 +138,7 @@ struct ColumnJob {
     pinned: [Option<Arc<Chunk>>; CHUNK_LAYERS as usize],
     // The same for the animals of the column.
     #[builder(default)]
-    herds: Option<Arc<[Herd]>>,
+    fauna: Option<Arc<Fauna>>,
     registry: Arc<Content>,
     save: WorldSave,
     simulation: Arc<Simulation>,
@@ -151,7 +151,7 @@ impl ColumnJob {
         let Self {
             column,
             pinned,
-            herds,
+            fauna,
             registry,
             save,
             simulation,
@@ -195,15 +195,15 @@ impl ColumnJob {
         let mut changed = Vec::new();
         let potentials =
             simulation.materialize(&mut layers, column, time, &mut changed);
-        let herds = match herds {
-            Some(herds) => herds.to_vec(),
-            None => save.herds(column, &registry, time),
+        let fauna = match fauna {
+            Some(fauna) => Arc::unwrap_or_clone(fauna),
+            None => save.fauna(column, &registry, time),
         };
         LoadedColumn::builder()
             .layers(layers)
             .changed(changed)
             .climate((column, &generator.column_climate(column)).into())
-            .herds(herds)
+            .fauna(fauna)
             .potentials(potentials)
             .build()
     }
@@ -263,14 +263,14 @@ impl ColumnLoader {
                 layers,
                 mut changed,
                 climate,
-                herds,
+                fauna,
                 potentials,
             }) = check_ready(task)
             else {
                 return true;
             };
             climates.insert(column, climate);
-            wildlife.load(column, herds);
+            wildlife.load(column, fauna);
             // Crossing an hour only invalidates overlays, never terrain or climate.
             if let Some(potentials) = potentials {
                 environment.publish(column, potentials);
@@ -358,7 +358,7 @@ impl ColumnRequests<'_> {
                 let pos = positions.next().expect("one position per layer");
                 self.queue.pinned(pos)
             }))
-            .herds(self.queue.herds(column))
+            .fauna(self.queue.fauna(column))
             .registry(Arc::clone(&self.registry.0))
             .save(self.save.reader())
             .simulation(Arc::clone(&self.environment.simulation))

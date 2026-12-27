@@ -7,9 +7,9 @@ use std::{
 use bevy::{math::DVec3, prelude::*};
 use voxelith_core::{
     AnimalDef, BlockId, BlockPos, CELL_COUNT, CHUNK_LAYERS, CHUNK_SIZE, Chunk,
-    ChunkPos, Content, DamageCause, Feat, FireState, GameMode,
-    HeldSlot::Hotbar, Herd, Individual, InventoryAction, LocalIndex, Plight,
-    Pregnancy, Sex, Traits,
+    ChunkPos, Content, DamageCause, Fauna, Feat, FireState, GameMode,
+    HeldSlot::Hotbar, Herd, Individual, InventoryAction, Kin, LocalIndex,
+    Plight, Pregnancy, Sex, Sire, Traits,
 };
 use voxelith_protocol::{
     AnimalAct, AnimalLook, AnimalPose, Carrying, Hello, Hold, HoldUse, Hurt,
@@ -43,8 +43,23 @@ impl TestWorld {
 
     /// Read the herds that the server has left in a file.
     pub(super) fn herds(&self, column: IVec2, content: &Content) -> Vec<Herd> {
-        let bytes = fs::read(self.herd_path(column)).expect("saved herds");
-        Herd::from_saved_bytes(&bytes, column, content).expect("valid herds")
+        self.fauna(column, content).herds
+    }
+
+    /// Read everything alive that the server has left in a file.
+    pub(super) fn fauna(&self, column: IVec2, content: &Content) -> Fauna {
+        let bytes = fs::read(self.herd_path(column)).expect("saved animals");
+        Fauna::from_saved_bytes(&bytes, column, content).expect("valid")
+    }
+
+    /// Write a file with these herds and nothing else.
+    fn write_herds(&self, column: IVec2, herds: Vec<Herd>, content: &Content) {
+        let fauna = Fauna {
+            herds,
+            ..Fauna::default()
+        };
+        fs::write(self.herd_path(column), fauna.to_saved_bytes(content))
+            .expect("animals");
     }
 }
 
@@ -99,11 +114,7 @@ impl Harness {
         for x in -reach..=reach {
             for z in -reach..=reach {
                 let column = center.xz() + IVec2::new(x, z);
-                fs::write(
-                    save.herd_path(column),
-                    Herd::to_saved_bytes(&[], &content),
-                )
-                .expect("empty column");
+                save.write_herds(column, Vec::new(), &content);
                 if x.abs().max(z.abs()) > 2 {
                     continue;
                 }
@@ -202,12 +213,8 @@ impl Harness {
             for z in -2..=2 {
                 let column = center.xz() + IVec2::new(x, z);
                 let here = |herd: &&Herd| herd.home.chunk().0.xz() == column;
-                let here: Vec<_> = herds.iter().filter(here).cloned().collect();
-                fs::write(
-                    save.herd_path(column),
-                    Herd::to_saved_bytes(&here, &content),
-                )
-                .expect("herds");
+                let here = herds.iter().filter(here).cloned().collect();
+                save.write_herds(column, here, &content);
             }
         }
         for player in 0..players {
@@ -215,6 +222,7 @@ impl Harness {
             let state = PlayerSave::builder()
                 .inventory(default())
                 .game_mode(Some(GameMode::Creative))
+                .born(0.)
                 .last_spoil_hour(now as i64)
                 .pose(
                     PlayerPose::builder()
@@ -338,7 +346,7 @@ impl Harness {
     }
 
     /// Become somebody whom animals mind, on foot or low.
-    fn hunter(&mut self, player: usize, sneaks: bool) {
+    pub(super) fn hunter(&mut self, player: usize, sneaks: bool) {
         self.pose(player).sneaking = sneaks;
         // The speed has to be measured.
         self.pump(12);
@@ -473,8 +481,7 @@ impl Harness {
             .hour(now - 1000.)
             .animals(vec![old])
             .build();
-        let herds = Herd::to_saved_bytes(&[herd], &content);
-        fs::write(save.herd_path(column), herds).expect("herds");
+        save.write_herds(column, vec![herd], &content);
         let trap = BlockPos(at.0 + away);
         let path = save.chunk_path(trap.chunk());
         let bytes = fs::read(path).expect("layer");
@@ -1124,7 +1131,8 @@ fn the_young_grow_up_in_time() {
             1,
             &[("base:chicken", &[DVec3::new(4., 0., -6.)])],
             |own| {
-                // One hour is left of its six days.
+                // One hour is left of its six days, which is the time of an average one.
+                own.traits.growth = 0.5;
                 own.born += 10_000. - 6. * 24. + 1.;
                 if dead {
                     let since = own.born + 6. * 24. - 1.;
@@ -1440,6 +1448,13 @@ fn individuals_survive_a_restart() {
         .hardiness(0.4)
         .resistance(0.5)
         .build();
+    let father = Sire {
+        kin: Kin {
+            own: 7,
+            parents: Some([8, 9]),
+        },
+        traits,
+    };
     let places = [DVec3::new(0., 0., -9.), DVec3::new(3., 0., -9.)];
     let mut h = Harness::meadow_with(NOON, 1, &[("base:pig", &places)], |it| {
         it.sex = Sex::Female;
@@ -1450,7 +1465,7 @@ fn individuals_survive_a_restart() {
         it.weight = 0.7;
         it.pregnancy = Some(Pregnancy {
             due: 9999.,
-            father: traits,
+            father,
             litter: 6,
         });
     });
@@ -1475,7 +1490,7 @@ fn individuals_survive_a_restart() {
             own.pregnancy,
             Some(Pregnancy {
                 due: 9999.,
-                father: traits,
+                father,
                 litter: 6,
             })
         );
@@ -1688,8 +1703,7 @@ fn the_longest_at_large_meets_the_trap() {
     let mut young = *animals.first().expect("the stray");
     (young.generation, young.hour) = (13, young.hour + 998.);
     animals.insert(0, young);
-    let bytes = Herd::to_saved_bytes(&herds, &h.content);
-    fs::write(h.save.herd_path(column), bytes).expect("herds");
+    h.save.write_herds(column, herds, &h.content);
     let mut h = Harness::open(h.save, 1);
     h.server.world_mut().resource_mut::<ServerConfig>().pausable = true;
     h.hello(0, PROTOCOL_VERSION);
@@ -1857,8 +1871,7 @@ fn recruits_have_met_no_trap() {
     let mut herd = herds.into_iter().next().expect("the herd");
     (herd.room, herd.stock) = (3, 0.);
     herd.animals.clear();
-    let bytes = Herd::to_saved_bytes(&[herd], &h.content);
-    fs::write(h.save.herd_path(column), bytes).expect("herds");
+    h.save.write_herds(column, vec![herd], &h.content);
     Harness::edit_player(&h.save, |state| state.pose.position.x += 43.);
     let mut h = Harness::open(h.save, 1);
     h.hello(0, PROTOCOL_VERSION);

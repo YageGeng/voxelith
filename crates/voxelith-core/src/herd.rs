@@ -2,14 +2,12 @@
 //!
 //! A herd costs nothing while nobody is near. Its numbers follow from the hours that have
 //! passed, however many those are.
-use std::borrow::Cow;
-
 use fastrand::Rng;
-use glam::{DVec3, IVec2, Vec3Swizzles};
+use glam::DVec3;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
-use crate::{AnimalDef, AnimalId, BlockPos, CodecError, Content};
+use crate::{AnimalDef, AnimalId, BlockPos, Content};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -25,10 +23,13 @@ pub enum Sex {
 pub struct Traits {
     /// Eggs, milk and wool.
     pub output: f32,
+    /// How soon it grows up.
     pub growth: f32,
-    /// How calm it stays.
+    /// How calm it stays, and how soon it gets used to people.
     pub temper: f32,
+    /// How much frost it stands without a roof.
     pub hardiness: f32,
+    /// How seldom it falls ill.
     pub resistance: f32,
 }
 
@@ -36,12 +37,37 @@ impl Traits {
     /// The least that anybody in the wild has of anything.
     pub(crate) const POOR: f32 = 0.3;
 
-    /// Mix those of both parents, with a little chance in it.
-    pub(crate) fn mixed(mother: &Self, father: &Self, rng: &mut Rng) -> Self {
-        const CHANCE: f32 = 0.05;
+    /// What is left of the mean of two parents that are close relatives.
+    const INBRED: f32 = 0.9;
+    /// The stars of the best rating.
+    pub const STARS: u8 = 5;
+
+    /// Rate one of them for players, from one star to five. Nobody sees the number itself.
+    pub fn stars(value: f32) -> u8 {
+        #[expect(clippy::cast_sign_loss, reason = "clamped to positive")]
+        let stars = (value * f32::from(Self::STARS)).ceil().max(1.) as u8;
+        stars.min(Self::STARS)
+    }
+
+    /// Turn a trait into a factor that is one for the average, one and a half without any of
+    /// it, and a half at its best.
+    pub(crate) fn relief(value: f32) -> f32 {
+        1.5 - value
+    }
+
+    /// Mix those of both parents, with a little chance in it. The young of close relatives
+    /// lose a part of whatever comes out of that.
+    pub(crate) fn mixed(
+        mother: &Self,
+        father: &Self,
+        inbred: bool,
+        rng: &mut Rng,
+    ) -> Self {
+        const CHANCE: f32 = 0.1;
+        let share = if inbred { Self::INBRED } else { 1. };
         let mut mix = |a: f32, b: f32| {
             let luck = CHANCE * (2. * rng.f32() - 1.);
-            (f32::midpoint(a, b) + luck).clamp(0., 1.)
+            (f32::midpoint(a, b) + luck).clamp(0., 1.) * share
         };
         Self::builder()
             .output(mix(mother.output, father.output))
@@ -78,19 +104,68 @@ impl Traits {
     }
 }
 
+/// Who an animal is, and whose young. That is all that tells close relatives apart.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct Kin {
+    /// Drawn at the birth, and never seen by anybody.
+    pub own: u64,
+    /// The mother and the father. Nobody knows those of a wild animal.
+    pub parents: Option<[u64; 2]>,
+}
+
+impl Kin {
+    /// Draw an animal from the wild, whose parents nobody has seen.
+    fn stranger(rng: &mut Rng) -> Self {
+        Self {
+            own: rng.u64(..),
+            parents: None,
+        }
+    }
+
+    /// Tell whether one is the parent of the other, or both have the same two parents.
+    /// Cousins and half brothers count as strangers.
+    pub fn is_close(&self, other: &Self) -> bool {
+        let child = |young: &Self, old: &Self| {
+            young.parents.is_some_and(|it| it.contains(&old.own))
+        };
+        child(self, other)
+            || child(other, self)
+            || self.parents.is_some() && self.parents == other.parents
+    }
+}
+
+/// What a father leaves behind.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Sire {
+    pub kin: Kin,
+    pub traits: Traits,
+}
+
+impl From<&Individual> for Sire {
+    /// Remember a male for the time until the birth.
+    fn from(own: &Individual) -> Self {
+        Self {
+            kin: own.kin,
+            traits: own.traits,
+        }
+    }
+}
+
 /// Young on the way, or eggs under a hen.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Pregnancy {
     /// The hour of the birth.
     pub due: f64,
-    pub father: Traits,
+    pub father: Sire,
     pub litter: u8,
 }
 
 impl Pregnancy {
     /// Tell whether anybody can be born from this. The species limits the number further.
     fn is_valid(&self) -> bool {
-        self.due.is_finite() && self.father.is_valid() && self.litter > 0
+        self.due.is_finite() && self.father.traits.is_valid() && self.litter > 0
     }
 }
 
@@ -120,13 +195,33 @@ pub struct Care {
     /// The hour at which it came to its herd or out of a trap. It was nobody's mate before.
     #[builder(default)]
     pub joined: f64,
+    /// The days of good care that it still needs to get well. Zero means healthy.
+    #[builder(default)]
+    pub illness: f32,
+    /// The hours in which it fell ill and got well again the last time.
+    #[builder(default)]
+    pub ailing: f64,
+    #[builder(default)]
+    pub healed: f64,
+    /// What was wrong with its pen in the last hour that passed there.
+    #[builder(default)]
+    pub crowded: bool,
+    #[builder(default)]
+    pub foul: bool,
 }
 
 impl Care {
     /// Tell whether these are hours and portions at all.
     fn is_valid(&self) -> bool {
-        let hours = [self.ready, self.nursing, self.patted, self.joined];
-        let portions = [self.food, self.water, self.reserve];
+        let hours = [
+            self.ready,
+            self.nursing,
+            self.patted,
+            self.joined,
+            self.ailing,
+            self.healed,
+        ];
+        let portions = [self.food, self.water, self.reserve, self.illness];
         hours.iter().all(|hour| hour.is_finite())
             && portions.iter().all(|it| it.is_finite() && *it >= 0.)
     }
@@ -152,6 +247,8 @@ pub enum Plight {
     Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TypedBuilder,
 )]
 pub struct Individual {
+    #[builder(default)]
+    pub kin: Kin,
     pub sex: Sex,
     /// The hour of its birth, which can lie before the world began.
     pub born: f64,
@@ -162,6 +259,9 @@ pub struct Individual {
     #[builder(default)]
     pub generation: u16,
     pub traits: Traits,
+    /// Its parents were close relatives, so that it falls ill more easily.
+    #[builder(default)]
+    pub inbred: bool,
     /// From half to all of what it weighs when it is well fed.
     pub weight: f32,
     pub health: f32,
@@ -199,22 +299,54 @@ impl Individual {
         season: f32,
         rng: &mut Rng,
     ) -> Self {
-        let mature = f64::from(def.mature_days) * 24.;
+        let traits = Traits::wild(rng);
+        let mature = Self::maturing(def, &traits);
         let age = if rng.f32() < Self::YOUNG_SHARE {
             mature * rng.f64()
         } else {
             mature * (1. + 6. * rng.f64())
         };
         Self::builder()
+            .kin(Kin::stranger(rng))
             .sex(if rng.bool() { Sex::Female } else { Sex::Male })
             .born(now - age)
             .hour(now)
-            .traits(Traits::wild(rng))
+            .traits(traits)
             .weight((season + 0.16 * (rng.f32() - 0.5)).clamp(Self::LEAN, 1.))
             .health(def.health)
             .pos(pos)
             .yaw(rng.f32() * std::f32::consts::TAU)
             .build()
+    }
+
+    /// Tell how many hours one with these traits takes to grow up.
+    fn maturing(def: &AnimalDef, traits: &Traits) -> f64 {
+        f64::from(def.mature_days * Traits::relief(traits.growth)) * 24.
+    }
+
+    /// Tell the hour at which it has grown up or will have.
+    pub fn grown_at(&self, def: &AnimalDef) -> f64 {
+        self.born + Self::maturing(def, &self.traits)
+    }
+
+    /// Tell from when until when it was ill the last time, which can go on without an end.
+    pub fn illness(&self) -> (f64, f64) {
+        let end = if self.is_ill() {
+            f64::INFINITY
+        } else {
+            self.care.healed
+        };
+        (self.care.ailing, end)
+    }
+
+    /// Tell whether it is ill, which stops everything that people keep it for.
+    pub fn is_ill(&self) -> bool {
+        self.care.illness > 0. && self.is_alive()
+    }
+
+    /// Tell the hour from which on it lives through whatever its herd does.
+    pub(crate) fn since(&self) -> f64 {
+        self.hour.max(self.care.joined)
     }
 
     /// Tell how fat wild animals are, by the part of the local year since January.
@@ -290,7 +422,7 @@ impl Individual {
     /// Tell how likely it kicks whoever milks it.
     pub fn kicks(&self) -> f32 {
         let kicks = Self::KICKS.get(usize::from(self.generation));
-        kicks.copied().unwrap_or(0.)
+        kicks.copied().unwrap_or(0.) * Traits::relief(self.traits.temper)
     }
 
     /// Tell whether nothing is left of it at this hour.
@@ -309,7 +441,7 @@ impl Individual {
             Plight::Dead { since } => since,
             _ => now,
         };
-        def.is_grown(self.born, hour)
+        hour >= self.grown_at(def)
     }
 
     /// Refuse a damaged file before any of it moves around.
@@ -378,15 +510,19 @@ impl Herd {
     /// Follow the stock for some hours. Whatever was hunted comes back slowly, and the
     /// fewer are left the longer it takes.
     pub fn grow(&mut self, hours: f64) {
-        let room = f64::from(self.room);
         // Animals that somebody has carried here have no land that feeds newcomers.
-        if !self.is_wild() {
-            return;
+        if self.is_wild() {
+            self.stock = Self::regrown(self.stock, self.room.into(), hours);
         }
-        let stock = self.stock.max(room * Self::STRANGERS);
+    }
+
+    /// Tell how many there are after some hours where the land or the water has room for so
+    /// many, whatever they are.
+    pub(crate) fn regrown(stock: f64, room: f64, hours: f64) -> f64 {
+        let stock = stock.max(room * Self::STRANGERS);
         let missing = room / stock - 1.;
         let left = (-Self::GROWTH * hours / 24.).exp();
-        self.stock = room / (1. + missing * left);
+        room / (1. + missing * left)
     }
 
     /// Take one animal out of the stock for good.
@@ -411,99 +547,5 @@ impl Herd {
         }
         self.animals.retain(|animal| !animal.is_gone(now));
         self.hour = now;
-    }
-}
-
-/// The herds of one column on the disk. Codes replace the IDs of the session.
-#[derive(Serialize, Deserialize, TypedBuilder)]
-struct SavedHerd<'a> {
-    species: &'a str,
-    home: BlockPos,
-    room: u8,
-    stock: f64,
-    hour: f64,
-    animals: Cow<'a, [Individual]>,
-}
-
-impl SavedHerd<'_> {
-    /// Refuse numbers that no herd of this column could ever have.
-    fn is_valid(&self, column: IVec2) -> bool {
-        self.home.in_world()
-            && self.home.chunk().0.xz() == column
-            && (0. ..=f64::from(self.room)).contains(&self.stock)
-            && self.hour.is_finite()
-            && self.animals.iter().all(|own| {
-                // Animals in traps move to the column of the trap.
-                let trap = match own.plight {
-                    Plight::Trapped { trap, .. } => trap,
-                    _ => self.home,
-                };
-                own.is_valid() && trap.chunk().0.xz() == column
-            })
-    }
-}
-
-impl Herd {
-    /// Freeze the herds of a column.
-    pub fn to_saved_bytes(herds: &[Self], content: &Content) -> Vec<u8> {
-        let saved: Vec<_> = herds
-            .iter()
-            .map(|herd| {
-                SavedHerd::builder()
-                    .species(&herd.def(content).code)
-                    .home(herd.home)
-                    .room(herd.room)
-                    .stock(herd.stock)
-                    .hour(herd.hour)
-                    .animals(Cow::Borrowed(&herd.animals))
-                    .build()
-            })
-            .collect();
-        postcard::to_stdvec(&saved).expect("herds serialize into a vector")
-    }
-
-    /// Restore the herds of a column. Species that the packs no longer have are gone.
-    pub fn from_saved_bytes(
-        bytes: &[u8],
-        column: IVec2,
-        content: &Content,
-    ) -> Result<Vec<Self>, CodecError> {
-        let saved: Vec<SavedHerd<'_>> = postcard::from_bytes(bytes)?;
-        let mut herds: Vec<Self> = Vec::with_capacity(saved.len());
-        for it in saved {
-            if !it.is_valid(column) {
-                return Err(CodecError::Corrupt(format!(
-                    "invalid herd of {}",
-                    it.species
-                )));
-            }
-            let Some(species) = content.animals.id(it.species) else {
-                tracing::warn!(
-                    "a saved herd of unknown {} is gone",
-                    it.species
-                );
-                continue;
-            };
-            let herd = Self::builder()
-                .species(species)
-                .home(it.home)
-                .room(it.room)
-                .stock(it.stock)
-                .hour(it.hour)
-                .animals(it.animals.into_owned())
-                .build();
-            // Animals find their herd by its species and by whether it is wild.
-            let twin = |old: &Self| {
-                old.species == species && old.is_wild() == herd.is_wild()
-            };
-            if herds.iter().any(twin) {
-                return Err(CodecError::Corrupt(format!(
-                    "two herds of {}",
-                    it.species
-                )));
-            }
-            herds.push(herd);
-        }
-        Ok(herds)
     }
 }

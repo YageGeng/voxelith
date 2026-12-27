@@ -9,8 +9,8 @@ use std::{collections::BTreeMap, sync::Arc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Blank, BlockId, BlockPos, CELL_COUNT, ChestSlots, Farm, FireState,
-    ItemStack, LocalIndex, SignText, WORLD_HEIGHT,
+    Blank, BlockId, BlockPos, CELL_COUNT, CHUNK_LAYERS, CHUNK_SIZE, ChestSlots,
+    ChunkPos, Farm, FireState, ItemStack, LocalIndex, SignText, WORLD_HEIGHT,
 };
 use glam::{DVec3, IVec3, Vec3};
 use typed_builder::TypedBuilder;
@@ -273,6 +273,21 @@ impl ChunkCells {
         }
     }
 
+    /// Find all blocks of some kinds in the whole layer, in the order of the cells.
+    ///
+    /// The palette tells in advance whether there are none.
+    pub fn find(
+        &self,
+        wanted: impl Fn(BlockId) -> bool,
+    ) -> impl Iterator<Item = (LocalIndex, BlockId)> {
+        let some = self.storage.palette().iter().any(|&id| wanted(id));
+        let cells = if some { CELL_COUNT } else { 0 };
+        (0..cells)
+            .map(|cell| LocalIndex(cell as u16))
+            .map(|index| (index, self.get(index)))
+            .filter(move |&(_, id)| wanted(id))
+    }
+
     /// Replace one cell and return its old state.
     ///
     /// A change on one side keeps the other shared with snapshots.
@@ -290,6 +305,67 @@ impl ChunkCells {
             Arc::make_mut(&mut self.storage).set(index, cell.block);
         }
         old
+    }
+}
+
+/// A box of cells around a middle, for whoever looks for some kinds of blocks there.
+#[derive(Clone, Copy, Debug)]
+pub struct Vicinity {
+    pub center: BlockPos,
+    /// How far it goes in both directions of each axis.
+    pub reach: IVec3,
+}
+
+impl Vicinity {
+    /// Name the lowest and the highest cell.
+    fn corners(self) -> [IVec3; 2] {
+        [self.center.0 - self.reach, self.center.0 + self.reach]
+    }
+
+    /// List all layers of the world that the box touches.
+    pub fn layers(self) -> impl Iterator<Item = ChunkPos> {
+        let [first, last] = self.corners().map(|it| BlockPos(it).chunk().0);
+        let heights = first.y.max(0)..=last.y.min(CHUNK_LAYERS - 1);
+        heights.flat_map(move |y| {
+            (first.z..=last.z).flat_map(move |z| {
+                (first.x..=last.x).map(move |x| ChunkPos(IVec3::new(x, y, z)))
+            })
+        })
+    }
+
+    /// Find all blocks of some kinds, layer by layer. Whatever is not in memory has none.
+    ///
+    /// The palettes tell in advance which layers have none, and those are nearly all.
+    pub fn find<'a>(
+        self,
+        layer: impl Fn(ChunkPos) -> Option<&'a ChunkCells>,
+        wanted: impl Fn(BlockId) -> bool,
+    ) -> Vec<(BlockPos, BlockId)> {
+        let [low, high] = self.corners();
+        let mut found = Vec::new();
+        for pos in self.layers() {
+            let Some(cells) = layer(pos) else {
+                continue;
+            };
+            if !cells.storage.palette().iter().any(|&id| wanted(id)) {
+                continue;
+            }
+            let origin = pos.origin().0;
+            let from = low.max(origin);
+            let to = high.min(origin + IVec3::splat(CHUNK_SIZE - 1));
+            for y in from.y..=to.y {
+                for z in from.z..=to.z {
+                    for x in from.x..=to.x {
+                        let at = BlockPos(IVec3::new(x, y, z));
+                        let block = cells.get(at.local());
+                        if wanted(block) {
+                            found.push((at, block));
+                        }
+                    }
+                }
+            }
+        }
+        found
     }
 }
 

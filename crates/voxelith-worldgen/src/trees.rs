@@ -4,7 +4,7 @@ use voxelith_core::{BlockId, BlockPos, CHUNK_SIZE, COLUMN_CELLS, SEA_LEVEL};
 
 use crate::{
     Generator, TreeSpecies, Trees, WorldSeed,
-    column::{ColumnCells, ColumnPass, Surface},
+    column::{ColumnCells, ColumnPass, ColumnSites, Surface, SurfaceSite},
 };
 
 /// Inclusive horizontal bounds in world blocks, independent of Bevy.
@@ -111,6 +111,60 @@ impl ColumnPass<'_> {
         };
         let world = self.world;
         TreeColumn { world, area, cells }.draw(self.roots_near(area));
+    }
+}
+
+impl ColumnPass<'_> {
+    /// How far from its trunk a nest hangs at most, and how high above the ground: nobody
+    /// hits the head there, and everybody can still reach it.
+    const NEST_SPREAD: i32 = 5;
+    const NEST_HEIGHT: std::ops::RangeInclusive<i32> = 3..=7;
+
+    /// Hang a nest of wild bees below the lowest leaves of some trees of this column.
+    pub(super) fn settle_bees(
+        &self,
+        sites: &ColumnSites,
+        cells: &mut ColumnCells,
+    ) {
+        let rules = self.world.rules();
+        let Some(rule) = &rules.trees.nests else {
+            return;
+        };
+        let surfaces = sites.surfaces();
+        for root in &sites.roots {
+            let draw = rules.seed.at(root.pos.xz(), root.pos.y);
+            if draw.unit(WorldSeed::NEST) >= f64::from(rule.chance) {
+                continue;
+            }
+            let spread = -Self::NEST_SPREAD..=Self::NEST_SPREAD;
+            let around = spread.clone().flat_map(|z| {
+                spread
+                    .clone()
+                    .map(move |x| root.pos.xz() + IVec2::new(x, z))
+            });
+            let places = around.filter_map(|p| {
+                // Neighbouring columns never have to know about it.
+                let own = p.div_euclid(IVec2::splat(CHUNK_SIZE))
+                    == self.origin / CHUNK_SIZE;
+                let pos = BlockPos(p.extend(0).xzy());
+                let index = own.then(|| pos.local().column())?;
+                let surface = surfaces.get(index)?;
+                let mild = surface.temperature >= rule.min_temp
+                    && surface.rainfall >= rule.min_rain
+                    && surface.water_depth() <= 0;
+                let site = SurfaceSite::new(surface, index).filter(|_| mild)?;
+                let leaves = rules.trees.species.get(root.species)?.leaves;
+                let height = Self::NEST_HEIGHT.into_iter().find(|&height| {
+                    let at = site.above(height.cast_unsigned() as usize);
+                    cells.at(at) == BlockId::AIR
+                        && cells.at(at + COLUMN_CELLS) == leaves
+                })?;
+                Some((height, site.above(height.cast_unsigned() as usize)))
+            });
+            if let Some((_, cell)) = places.min() {
+                cells.put(cell, rule.block);
+            }
+        }
     }
 }
 
@@ -255,7 +309,7 @@ mod tests {
         growth::Tree,
         tests::{Bundled, Grove},
     };
-    use voxelith_core::{CELL_COUNT, SEA_LEVEL, WorldBorder};
+    use voxelith_core::{CELL_COUNT, LocalIndex, SEA_LEVEL, WorldBorder};
 
     impl Bundled {
         // Keep an entire test tree inside one chunk, including the bed.
@@ -607,6 +661,7 @@ mod tests {
         // Isolate the tree rasterizer so the reference can still check every air cell.
         grove.pack.config.layers.scatter = None;
         grove.pack.config.layers.forage = None;
+        grove.pack.config.trees.nests = None;
         // The tree-only reference has no ground cover beneath the crowns.
         grove.pack.config.vegetation.communities = Box::default();
         // Let every species grow on this dry ground, one at a time.
@@ -794,5 +849,91 @@ mod tests {
         assert!(sparse < dense);
         assert!((0.02..0.07).contains(&(sparse as f64 / full as f64)));
         assert!((0.77..0.85).contains(&(dense as f64 / full as f64)));
+    }
+
+    /// Wild bees hang below leaves in warm and rainy woods, high enough to walk below and low
+    /// enough to reach, and change nothing else in the world.
+    #[test]
+    fn nests_hang_in_warm_woods() {
+        let mut pack = Bundled::load();
+        let nest = pack.id("wild-beehive");
+        let rule = pack.config.trees.nests.expect("nests");
+        let mut found = 0;
+        for seed in 0..6 {
+            let mut often = rule;
+            often.chance = 0.3;
+            pack.config.trees.nests = Some(often);
+            let world = pack.world(seed);
+            pack.config.trees.nests = None;
+            let bare = pack.world(seed);
+            let spawn = world.spawn_point().floor().as_ivec3();
+            let center = BlockPos(spawn).chunk().0.xz();
+            for step in 0..9 {
+                let column = center + IVec2::new(step % 3, step / 3) * 9;
+                let after = world.generate_column(column);
+                let before = bare.generate_column(column);
+                let terrain = world.terrain(column);
+                for (y, (layer, old)) in after.iter().zip(&before).enumerate() {
+                    for index in (0..CELL_COUNT as u16).map(LocalIndex) {
+                        let block = layer.get(index);
+                        if block != nest {
+                            assert_eq!(block, old.get(index));
+                            continue;
+                        }
+                        found += 1;
+                        assert_eq!(old.get(index), BlockId::AIR);
+                        let (_, cell, _) = index.xyz();
+                        let height = y as i32 * CHUNK_SIZE + i32::from(cell);
+                        let surface = terrain.surfaces()[index.column()];
+                        assert!((3..=7).contains(&(height - surface.y)));
+                        assert!(surface.temperature >= rule.min_temp);
+                        assert!(surface.rainfall >= rule.min_rain);
+                        // The leaves can be in the next layer.
+                        let above = BlockPos(IVec3::new(0, height + 1, 0));
+                        let up = LocalIndex::from_column(
+                            index.column(),
+                            above.local().xyz().1,
+                        );
+                        let layer = above.chunk().0.y.cast_unsigned() as usize;
+                        let leaf = before[layer].get(up);
+                        assert!(pack.config.trees.is_leaf(leaf));
+                    }
+                }
+            }
+        }
+        assert!(found >= 8, "{found}");
+    }
+
+    /// Count how far wild bees are from the places where worlds begin.
+    #[test]
+    #[ignore = "a survey of many worlds"]
+    fn survey_nests() {
+        let pack = Bundled::load();
+        let nest = pack.id("wild-beehive");
+        let mut near = Vec::new();
+        for seed in 0..16 {
+            let world = pack.world(seed);
+            let spawn = world.spawn_point().floor().as_ivec3();
+            let center = BlockPos(spawn).chunk().0.xz();
+            let mut best = f32::INFINITY;
+            let mut count = 0;
+            for step in 0..33 * 33 {
+                let column = center + IVec2::new(step % 33, step / 33) - 16;
+                for (y, layer) in
+                    world.generate_column(column).iter().enumerate()
+                {
+                    let chunk = IVec3::new(column.x, y as i32, column.y);
+                    let chunk = voxelith_core::ChunkPos(chunk);
+                    for (index, _) in layer.find(|id| id == nest) {
+                        let away = chunk.block(index).0 - spawn;
+                        best = best.min(away.xz().as_vec2().length());
+                        count += 1;
+                    }
+                }
+            }
+            near.push((best, count));
+        }
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        println!("{near:?}");
     }
 }

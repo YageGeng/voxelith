@@ -1,0 +1,12 @@
+{
+  "code": "bees",
+  "order": 99,
+  "icon": "honeycomb",
+  "about": [
+    "skep",
+    "straw-dummy",
+    "honeycomb",
+    "honey",
+    "beeswax"
+  ]
+}

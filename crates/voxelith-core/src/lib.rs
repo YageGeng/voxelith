@@ -1,4 +1,6 @@
 pub mod aabb;
+// Let a hive fill by the same steps, whether or not anybody is near.
+mod bees;
 // Share the work on a blank between the server, saves and the prediction of a client.
 pub mod blank;
 pub mod block;
@@ -10,6 +12,7 @@ pub mod coords;
 pub mod deeds;
 // Let a field dry and grow by the same step, whether or not anybody is there.
 pub mod farm;
+mod fauna;
 // Keep live and catch-up burning on one clock-independent rule.
 pub mod fire;
 // Let a herd grow and age by the same rules, whether or not anybody is near.
@@ -24,6 +27,7 @@ mod pen;
 pub mod raycast;
 // Judge the same closed spaces on both ends.
 pub mod room;
+mod school;
 pub mod shape;
 // Check the text of a sign by the same rule in messages, saves and the editor.
 pub mod sign;
@@ -33,16 +37,17 @@ pub mod vitals;
 pub mod voxels;
 
 pub use aabb::{Aabb, Hull};
+pub use bees::{Apiary, Hive, HiveStage, Meadow};
 pub use blank::{Blank, Pattern, Work};
 pub use block::{BlockId, Face, Facing};
 // Share cell state and saved drops without coupling core storage to Bevy.
 pub use chunk::{
     CellState, Chunk, ChunkCells, ChunkStorage, CodecError, EnvOffset,
-    SavedItem,
+    SavedItem, Vicinity,
 };
 // Share model geometry and grip metadata without exposing the pack parser.
 pub use content::{
-    AnimalBook, AnimalDef, AnimalId, Armor, Berry, Bite, BlockArt,
+    Angling, AnimalBook, AnimalDef, AnimalId, Armor, Berry, Bite, BlockArt,
     BlockAttachments, BlockCraft, BlockDef, BlockMining, BlockModel,
     BlockPlant, BlockRegistry, BlockState, BlockSupport, BlockTint, BowDef,
     Call, Climate, Colormap, ColormapId, Container, Content, ContentError,
@@ -53,9 +58,9 @@ pub use content::{
     Milk, MixError, ModelCard, Page, Paragraph, ParticleColor, Particles,
     Partner, PatternBook, Process, ProcessBook, Recipe, RecipeBook,
     RecipeInput, RecipeShape, Regrowth, RenderLayer, SeasonTint, Shield, Shot,
-    Sickness, StableBook, Step, StoreKind, TagId, TextureRef, TintSample,
-    ToolDef, ToolKind, Translations, Trap, TrapBook, WaterUse, Way, Ways,
-    WeaponDef, WildCrop, WindMode, Yield,
+    Sickness, StableBook, Step, StoreKind, TagId, Territory, TextureRef,
+    TintSample, ToolDef, ToolKind, Translations, Trap, TrapBook, WaterUse, Way,
+    Ways, WeaponDef, WildCrop, WindMode, Yield,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
@@ -67,11 +72,14 @@ pub use farm::{
     Farm, FarmStall, FarmWater, FarmWeather, Fertility, Fertilizer, Glut,
     Nutrient,
 };
+pub use fauna::Fauna;
 pub use fire::{
     Brine, CookingPot, FireContent, FireEvents, FireState, Hearth, HearthView,
     KilnFire, Lighter, Oven, PitAction, PitTop, Pot, Rack,
 };
-pub use herd::{Care, Herd, Individual, Plight, Pregnancy, Sex, Traits};
+pub use herd::{
+    Care, Herd, Individual, Kin, Plight, Pregnancy, Sex, Sire, Traits,
+};
 // Use the same hand identity in gameplay, requests and prediction.
 pub use inventory::{
     Blow, ChestSlots, ClickButton, ContainerMenu, GameMode, HeldSlot,
@@ -86,6 +94,7 @@ pub use raycast::{Ray, RayHit};
 pub use room::{
     AirSide, CellarFlaw, Draft, Leak, Room, Rooms, Space, Span, Survey,
 };
+pub use school::{Plenty, School};
 // Share the same cell geometry with physics and rendering.
 pub use shape::{BlockShape, ShapeBox, VoxelFace};
 pub use sign::{SignText, SignTextError};

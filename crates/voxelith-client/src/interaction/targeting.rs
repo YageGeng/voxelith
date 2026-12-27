@@ -3,8 +3,8 @@ use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
     Aabb, BlockId, BlockPos, CellState, Climate, Content, CookingPot,
     Furniture, Hearth, HearthView, ItemStack, KilnAction, KilnStep, Lighter,
-    PitAction, Process, Ray, RayHit, Regrowth, ShapeBox, StoreKind, UseAction,
-    WeaponDef,
+    Meadow, PitAction, Process, Ray, RayHit, Regrowth, ShapeBox, StoreKind,
+    UseAction, WeaponDef,
 };
 use voxelith_protocol::{AnimalAct, FarmView, FirePit, PlayerPose};
 
@@ -110,6 +110,13 @@ pub(crate) enum Aim {
     },
     /// Either half of something that opens and closes, or of a bed.
     Fixture(BlockPos),
+    /// A home of bees that has nothing to take yet.
+    Hive {
+        pos: BlockPos,
+        block: BlockId,
+        /// What the bees find around it, once all of that has arrived.
+        meadow: Option<Meadow>,
+    },
     /// A trap that has fallen shut, with whatever sits in it.
     Trap {
         pos: BlockPos,
@@ -260,6 +267,14 @@ impl Targeting<'_, '_> {
                     let (block, days) = (id, Some(days));
                     Some(Aim::Station { pos, block, days })
                 };
+            }
+            if let Some(bees) = &self.content.0.bees
+                && (bees.stage(id).is_some() || bees.is_colony(id))
+                && id != bees.full
+            {
+                let meadow = bees.survey(pos, |at| terrain.layer(at));
+                let block = id;
+                return Some(Aim::Hive { pos, block, meadow });
             }
             // A full trough and an empty nest have a name as well.
             let store = self.content.0.stables.at(id).next();

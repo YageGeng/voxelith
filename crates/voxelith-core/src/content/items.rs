@@ -51,6 +51,8 @@ pub enum ToolKind {
     Rope,
     // Wears down by the blows that it stops.
     Shield,
+    // Brings up fish, each of which wears it down.
+    Rod,
 }
 
 impl ToolKind {
@@ -294,6 +296,30 @@ impl BowDef {
             spread: at(self.spread),
         })
     }
+}
+
+/// What hangs on the line of a fishing rod in the end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Angling {
+    pub catch: ItemId,
+    /// How long a bite takes on average where the water is full of fish.
+    pub seconds: f32,
+}
+
+impl Angling {
+    /// How far the float flies.
+    pub const REACH: f64 = 8.;
+    /// Whoever walks farther away than this tears the line out of the water.
+    pub const LENGTH: f64 = 12.;
+    /// The fish lets go again after this time.
+    pub const BITE: Duration = Duration::from_millis(1500);
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnglingFile {
+    catch: String,
+    seconds: f32,
 }
 
 #[derive(Deserialize)]
@@ -551,6 +577,8 @@ pub struct ItemDef {
     #[builder(default)]
     pub drawn: Box<[ItemModel]>,
     #[builder(default)]
+    pub angling: Option<Angling>,
+    #[builder(default)]
     pub food: Option<FoodDef>,
     #[builder(default)]
     pub garment: Option<Garment>,
@@ -646,6 +674,7 @@ struct ItemFile {
     weapon: Option<WeaponDef>,
     shield: Option<Shield>,
     bow: Option<BowFile>,
+    angling: Option<AnglingFile>,
     food: Option<FoodFile>,
     garment: Option<GarmentFile>,
     fuel_hours: Option<Hours>,
@@ -711,6 +740,8 @@ struct ItemLinks<'a> {
     heated: [Option<String>; 3],
     #[builder(default)]
     holds: Option<VesselFile>,
+    #[builder(default)]
+    angling: Option<AnglingFile>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -798,6 +829,9 @@ impl ItemRegistry {
             }
             if let Some(vessel) = &mut def.holds {
                 vessel.meal = remap(vessel.meal)?;
+            }
+            if let Some(angling) = &mut def.angling {
+                angling.catch = remap(angling.catch)?;
             }
         }
         Ok(items)
@@ -973,6 +1007,7 @@ impl ItemRegistry {
             for file in pack.json_files("items")? {
                 let mut raw: ItemFile = file.read()?;
                 let (food, holds) = (raw.food.take(), raw.holds.take());
+                let angling = raw.angling.take();
                 let heated = [
                     raw.cooks_into.take(),
                     raw.bakes_into.take(),
@@ -991,6 +1026,7 @@ impl ItemRegistry {
                     .food(food)
                     .heated(heated)
                     .holds(holds)
+                    .angling(angling)
                     .build();
                 standalone.push((def, links));
             }
@@ -1095,6 +1131,18 @@ impl ItemLinks<'_> {
                 return Err(self.file.invalid("holds.portions", reason));
             }
             items.def_mut(id).holds = Some(MealVessel { meal, portions });
+        }
+        if let Some(AnglingFile { catch, seconds }) = &self.angling {
+            let catch = self.file.item("angling.catch", catch, items)?;
+            let rod = items.def(id).and_then(|def| def.tool);
+            if rod.is_none_or(|it| it.kind != ToolKind::Rod)
+                || !(0.1..=600.).contains(seconds)
+            {
+                let reason = "expected a rod, and 0.1 to 600 seconds";
+                return Err(self.file.invalid("angling", reason));
+            }
+            let seconds = *seconds;
+            items.def_mut(id).angling = Some(Angling { catch, seconds });
         }
         let [roast, bake, boil] = &self.heated;
         type Product = fn(&mut ItemDef) -> &mut Option<ItemId>;

@@ -2,7 +2,9 @@
 //! until a player comes near. Only then do its animals become entities.
 mod arms;
 mod body;
+mod fishing;
 mod herding;
+mod hives;
 mod hunt;
 mod mind;
 mod pens;
@@ -13,7 +15,9 @@ mod voices;
 pub(crate) use arms::Arms;
 pub use arms::Carried;
 use arms::Stray;
+pub(crate) use fishing::Fishery;
 pub(crate) use herding::Herds;
+pub(crate) use hives::{HiveChanged, Stirred, Swarm};
 pub(crate) use hunt::{Milking, Prey};
 pub(crate) use mind::Minds;
 pub(crate) use snapshot::HerdSnapshots;
@@ -31,8 +35,8 @@ use bevy_replicon::shared::replication::visibility::VisibilityFilter;
 use typed_builder::TypedBuilder;
 use voxelith_climate::{GameTime, Latitude};
 use voxelith_core::{
-    AnimalDef, AnimalId, BlockId, BlockPos, Content, Herd, Individual, Plight,
-    Traits,
+    AnimalDef, AnimalId, BlockId, BlockPos, Content, Fauna, Herd, Hive,
+    Individual, Plight, School, Sire,
 };
 use voxelith_protocol::{AnimalAct, AnimalLook, AnimalPose};
 
@@ -77,17 +81,28 @@ enum Mood {
         threat: Threat,
         until: Duration,
     },
+    /// A hunter that lives alone stands up and growls. Whoever is still there at this moment
+    /// has it coming.
+    Warn {
+        threat: Threat,
+        until: Duration,
+        /// Where the one stands that does, whoever else is on that land.
+        post: DVec3,
+    },
     Hunt(Hunt),
 }
 
-/// A pack of wolves on one player.
-#[derive(Clone, Copy, Debug)]
+/// A pack of wolves on one player, or a bear.
+#[derive(Clone, Copy, Debug, TypedBuilder)]
 struct Hunt {
     prey: Entity,
     /// They only circle until this moment.
     strikes: Duration,
     /// They give up some time after this one, which is the last bite.
     bitten: Duration,
+    /// Where it left its place, if it only defends that.
+    #[builder(default)]
+    post: Option<DVec3>,
 }
 
 /// One herd in memory. While it is awake, its members are entities, and the list of the herd
@@ -110,6 +125,12 @@ struct Pack {
     /// Wolves that have given up leave everybody alone until this hour.
     #[builder(default)]
     rests: f64,
+    /// It sleeps through the winter, unless somebody comes too near.
+    #[builder(default)]
+    dormant: bool,
+    /// Somebody in it is not grown up.
+    #[builder(default)]
+    cubs: bool,
     /// When it howls next.
     #[builder(default)]
     howls: Duration,
@@ -131,11 +152,20 @@ impl From<Herd> for Pack {
     }
 }
 
-/// The herds that live in one resident column.
-#[derive(Default)]
+/// Everything alive in one resident column.
+#[derive(TypedBuilder)]
 struct Packs {
     list: Vec<Pack>,
+    /// Nobody has ever fished here without one.
+    #[builder(default)]
+    school: Option<School>,
+    hives: Vec<Hive>,
+    /// Whether somebody has looked for hives here since the column came into memory. From
+    /// then on every change is reported.
+    #[builder(default)]
+    searched: bool,
     /// Whether the disk has another state than this one.
+    #[builder(default)]
     dirty: bool,
 }
 
@@ -190,11 +220,14 @@ struct Hunter {
 struct Neighbour {
     pack: PackId,
     at: BlockPos,
+    /// The hour from which on it is here, by its birth or by hand.
     born: f64,
     unborn: u8,
     /// What a male passes on, from the hour at which he has grown up and is around.
     #[builder(default)]
-    sire: Option<(f64, Traits)>,
+    sire: Option<(f64, Sire)>,
+    /// From when until when it was ill the last time.
+    ill: (f64, f64),
 }
 
 /// All herds of the resident columns, and what their animals leave for other systems.
@@ -242,10 +275,13 @@ impl FromWorld for Wildlife {
 }
 
 impl Wildlife {
-    /// Take over the herds of a column that has just been published.
-    pub(crate) fn load(&mut self, column: IVec2, herds: Vec<Herd>) {
-        let list = herds.into_iter().map(Pack::from).collect();
-        self.columns.insert(column, Packs { list, dirty: false });
+    /// Take over the animals of a column that has just been published.
+    pub(crate) fn load(&mut self, column: IVec2, fauna: Fauna) {
+        let packs = Packs::builder()
+            .list(fauna.herds.into_iter().map(Pack::from).collect())
+            .school(fauna.school)
+            .hives(fauna.hives);
+        self.columns.insert(column, packs.build());
     }
 
     /// Tell the part of the local year since January at some time, which can exceed one.

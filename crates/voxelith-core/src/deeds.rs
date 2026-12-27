@@ -45,6 +45,16 @@ pub enum Feat {
     Milk,
     /// Stopped a blow with a shield.
     Block,
+    /// Caught a fish.
+    Fish,
+    /// Was near when an animal had young of the third generation.
+    Lineage,
+    /// Lived through a whole winter.
+    Winter,
+    /// Sowed something in the spring after that.
+    Resow,
+    /// Ate well enough of three groups of food at once.
+    Balance,
 }
 
 /// Everything that a player has done for the first time in survival mode.

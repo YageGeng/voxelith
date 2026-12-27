@@ -2,7 +2,7 @@
 use bevy::math::IVec3;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockDef, BlockId, BlockPos, Content, Face, Furniture, HeldSlot,
+    Angling, BlockDef, BlockId, BlockPos, Content, Face, Furniture, HeldSlot,
     InventoryAction, ItemDef, ItemId, KilnAction, Lighter, PitAction, PitTop,
     Pot, RayHit, UseAction,
 };
@@ -303,6 +303,11 @@ impl Interaction<'_, '_> {
         {
             return Some(RightClick::Place { hit, slot });
         }
+        // Without water in sight a rod is no good for anything.
+        if stack.usable_rod(items).is_some() {
+            let action = UseAction::Fish(*stack);
+            return water.map(|_| RightClick::Hold(slot, action));
+        }
         // Grain needs a pot, so it is nothing to bite into.
         let action = if def.edible().is_some() && self.can_eat() {
             UseAction::Eat(stack.item)
@@ -328,15 +333,22 @@ impl Interaction<'_, '_> {
         using: Action,
         held: Option<Key>,
     ) {
-        // Only an empty pot looks for water, and only at the moment of the click.
+        // Only an empty pot and a rod look for water, and only at the moment of the click.
+        let Content { items, blocks, .. } = &self.target.content.0;
         let pot = self.target.pot().map(|pot| pot.empty);
         let inventory = &self.player.inventory;
-        let water = [inventory.main_hand(), HeldSlot::Offhand]
+        let held_items = [inventory.main_hand(), HeldSlot::Offhand];
+        let water = held_items
             .into_iter()
             .filter_map(|slot| inventory.held(slot))
-            .any(|stack| Some(stack.item) == pot)
-            .then(|| Pointer::water(pose, terrain))
-            .flatten();
+            .find_map(|stack| {
+                if Some(stack.item) == pot {
+                    return Pointer::water(pose, terrain);
+                }
+                stack.usable_rod(items)?;
+                let sight = pose.ray(pose.look());
+                Angling::aim(sight, blocks, |at| Some(terrain.cell(at)?.block))
+            });
         let Some(action) = self.decide(hit, water, using) else {
             return;
         };

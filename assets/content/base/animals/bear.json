@@ -1,0 +1,29 @@
+{
+  "code": "bear",
+  "health": 30,
+  "size": [1.3, 1.4],
+  "speed": {"walk": 1.5, "run": 7.2},
+  "sight": 20,
+  "herd": [1, 2],
+  "spacing": 8,
+  "chance": 0.6,
+  "habitat": {"temperature": [-10, 15], "min_rain": 0.3},
+  "forest": [0.3, 1],
+  "mature_days": 54,
+  "yields": [
+    {"item": "raw-meat", "count": 14},
+    {"item": "raw-hide", "count": 5},
+    {"item": "fat", "count": 8},
+    {"item": "bone", "count": 4}
+  ],
+  "bite": {"damage": 5, "seconds": 2, "cause": "bear"},
+  "territory": {"warns": 14, "charges": 7, "seconds": 4, "follows": 24, "sleeps": true},
+  "model": "animal/bear",
+  "sounds": {
+    "idle": ["bear-idle"],
+    "alarm": ["bear-growl-1"],
+    "growl": ["bear-growl-1", "bear-growl-2"],
+    "hurt": ["bear-hurt"],
+    "death": ["bear-death"]
+  }
+}

@@ -32,7 +32,8 @@ pub struct ClientInventory {
     pending: Vec<InventoryRequest>,
     #[builder(default)]
     seq: u32,
-    /// The bow that has just shot, as it was before, until the server tells of its wear.
+    /// The bow that has just shot or the rod that has just been pulled in, as it was before,
+    /// until the server tells of its wear.
     #[builder(default)]
     pub(crate) shot: Option<(HeldSlot, ItemStack)>,
 }
