@@ -10,7 +10,7 @@ use super::{
     pack::{PackFile, PackLoader},
 };
 use crate::{
-    Aabb,
+    Aabb, Hull,
     herd::{Individual, Sex},
 };
 
@@ -167,7 +167,7 @@ impl AnimalDef {
         } else {
             [width, height]
         };
-        Aabb::standing(feet, [width, height])
+        Hull::standing(feet, [width, height]).bounds()
     }
 
     /// Tell whether it breaks through a covered pit.

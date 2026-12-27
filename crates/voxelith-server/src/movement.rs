@@ -276,7 +276,7 @@ impl Movement<'_> {
             // a scaffold ends a fall like the ground, so it saves nobody from the damage.
             let grounded = PlayerPose::is_held(next.position, |pos| {
                 world.is_climbable(pos)
-            }) || PlayerPose::bounds_at(next.position)
+            }) || PlayerPose::hull_at(next.position)
                 .sweep(DVec3::NEG_Y * PlayerPose::GROUND_PROBE, |cell, out| {
                     world.collision_boxes(cell, out)
                 })

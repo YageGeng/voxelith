@@ -31,7 +31,7 @@ pub mod vitals;
 // Share the layers of a cell between blanks, saves and their meshes.
 pub mod voxels;
 
-pub use aabb::Aabb;
+pub use aabb::{Aabb, Hull};
 pub use blank::{Blank, Pattern, Work};
 pub use block::{BlockId, Face, Facing};
 // Share cell state and saved drops without coupling core storage to Bevy.

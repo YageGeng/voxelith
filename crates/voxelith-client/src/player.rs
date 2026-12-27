@@ -7,7 +7,7 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 use typed_builder::TypedBuilder;
-use voxelith_core::{Aabb, BlockPos, ChunkPos, ShapeBox};
+use voxelith_core::{Aabb, BlockPos, ChunkPos, Hull, ShapeBox};
 use voxelith_protocol::{Correction, PlayerMove, PlayerPose};
 
 use crate::{
@@ -130,7 +130,7 @@ impl From<PlayerPose> for Motion {
 
 /// Share the starting body and terrain probes across a single collision step.
 struct StepTerrain<B, F> {
-    body: Aabb,
+    hull: Hull,
     boxes: B,
     fluid: F,
 }
@@ -140,7 +140,7 @@ impl<B: Fn(BlockPos, &mut Vec<Aabb>), F: Fn(BlockPos) -> bool>
 {
     /// Probe only for jumps and steps that actually need support.
     fn grounded(&self) -> bool {
-        self.body
+        self.hull
             .sweep(DVec3::NEG_Y * Motion::GROUND_PROBE, &self.boxes)
             .1
             .y
@@ -154,27 +154,24 @@ impl<B: Fn(BlockPos, &mut Vec<Aabb>), F: Fn(BlockPos) -> bool>
     /// Prefer the ordinary slide unless a supported step travels farther horizontally.
     fn step_up(
         &self,
-        feet: DVec3,
         delta: DVec3,
-        slide: DVec3,
-    ) -> Option<(DVec3, bool)> {
+        slide: &(Hull, BVec3),
+    ) -> Option<(Hull, bool)> {
         if !self.grounded() {
             return None;
         }
         // Low ceilings can limit the lift without ruling out a smaller step.
-        let (up, _) =
-            self.body.sweep(DVec3::Y * Motion::STEP_HEIGHT, &self.boxes);
-        let raised = feet + up;
-        let (across, _) =
-            PlayerPose::bounds_at(raised).sweep(delta.with_y(0.), &self.boxes);
-        if across.xz().length_squared() <= slide.xz().length_squared() {
+        let (raised, _) =
+            self.hull.sweep(DVec3::Y * Motion::STEP_HEIGHT, &self.boxes);
+        let over = raised.sweep(delta.with_y(0.), &self.boxes);
+        if raised.progress(delta, &over) <= self.hull.progress(delta, slide) {
             return None;
         }
         // Settle from the actual lift to match the server's exact surface.
-        let over = raised + across;
-        let (down, hit) = PlayerPose::bounds_at(over)
-            .sweep(DVec3::Y * (delta.y - up.y), &self.boxes);
-        Some((over + down, hit.y))
+        let lift = raised.place.y - self.hull.place.y;
+        let (down, hit) =
+            over.0.sweep(DVec3::Y * (delta.y - lift), &self.boxes);
+        Some((down, hit.y))
     }
 }
 
@@ -214,11 +211,12 @@ impl Motion {
             self.flying = !self.flying;
             self.vertical_speed = 0.;
         }
-        let body = PlayerPose::bounds_at(self.pose.position);
+        let hull = PlayerPose::hull_at(self.pose.position);
+        let body = hull.bounds();
         let climbing = !self.flying && body.enters(&is_climbable);
         let descending = input.direction.y < 0.;
         let terrain = StepTerrain {
-            body,
+            hull,
             boxes: |pos: BlockPos, out: &mut Vec<Aabb>| {
                 boxes(pos, out);
                 // Whatever is climbable carries a body from below, but lets it in from
@@ -245,7 +243,7 @@ impl Motion {
                 * self.pace
                 * dt
         } else {
-            let wet = terrain.wet(terrain.body);
+            let wet = terrain.wet(body);
             // The same key leads down in water, on ladders and in the air.
             // Nobody bends down in a jump, but a step of one block down straightens nobody up.
             if self.grounded {
@@ -275,16 +273,17 @@ impl Motion {
             };
             delta
         };
-        let (slide, blocked) = terrain.body.sweep(delta, terrain.boxes);
+        let slide = terrain.hull.sweep(delta, terrain.boxes);
+        let (level, blocked) = slide;
         // Never step during flight or when rising through a jump.
         let step = if !self.flying && delta.y <= 0. && (blocked.x || blocked.z)
         {
-            terrain.step_up(self.pose.position, delta, slide)
+            terrain.step_up(delta, &slide)
         } else {
             None
         };
-        let (feet, vertical_hit) =
-            step.unwrap_or((self.pose.position + slide, blocked.y));
+        let (Hull { place: feet, .. }, vertical_hit) =
+            step.unwrap_or((level, blocked.y));
         // A ceiling contact also resets vertical speed but cannot start a walking pose.
         self.grounded =
             climbing || !self.flying && vertical_hit && delta.y < 0.;
@@ -320,7 +319,7 @@ impl Motion {
                 self.pose.position - DVec3::Y * Self::WADE_DEPTH,
             );
             if terrain.wet(below)
-                && terrain.body.sweep(horizontal, &terrain.boxes).1.any()
+                && terrain.hull.sweep(horizontal, &terrain.boxes).1.any()
             {
                 return self.swim(true, dt);
             }
@@ -640,6 +639,142 @@ mod tests {
         let slide = Motion::WALK / 60. * std::f64::consts::FRAC_1_SQRT_2;
         let expected = DVec3::new(0.7, 1., 0.5 + slide);
         assert!(course.advance(16).abs_diff_eq(expected, 1e-12));
+    }
+
+    /// Nobody walks along a wall into a place that the server refuses, whether the way there
+    /// is flat or leads over a slab or some snow next to the wall.
+    #[test]
+    fn walls_never_hold_whoever_slides_along() {
+        for plane in [1, 2, 4, 512, 8_388_608, -511] {
+            let low = |pos: BlockPos, height: u8, out: &mut Vec<Aabb>| {
+                Motion::floor(pos, out);
+                let along = pos.0.x == plane && pos.0.y >= 1;
+                let top = if pos.0.z >= 1 { 16 } else { height };
+                if along && top > 0 && (top == 16 || pos.0.y == 1) {
+                    let part = ShapeBox {
+                        min: [0; 3],
+                        max: [16, top, 16],
+                    };
+                    out.push(part.to_aabb(pos));
+                }
+            };
+            for height in [0, 2, 8] {
+                let boxes = |pos, out: &mut Vec<Aabb>| low(pos, height, out);
+                for yaw in [3.576_278_7e-6, 6e-6, 0.002, 0.004, 0.012, 0.1, 1.5]
+                {
+                    for away in [0., 1e-9, 0.000_286_665_921_571_9, 0.0071, 0.1]
+                    {
+                        let x = f64::from(plane) - 0.3 - away;
+                        let mut motion = Motion::from(
+                            PlayerPose::builder()
+                                .position(DVec3::new(x, 1., 0.62))
+                                .yaw(yaw)
+                                .pitch(0.)
+                                .build(),
+                        );
+                        let mut walk = |direction| {
+                            let input = MoveInput::builder()
+                                .direction(direction)
+                                .build();
+                            motion.step(
+                                input,
+                                1. / 60.,
+                                boxes,
+                                |_| false,
+                                |_| false,
+                            );
+                            let feet = motion.pose.position;
+                            let body = PlayerPose::bounds_at(feet);
+                            assert!(!body.intersects(boxes), "{feet} {yaw}");
+                            feet
+                        };
+                        for _ in 0..90 {
+                            walk(DVec3::Z);
+                        }
+                        // Whoever turns away is free at once.
+                        let from = walk(DVec3::ZERO);
+                        let back = walk(DVec3::NEG_X);
+                        assert!(back.x < from.x - 0.004, "{from} {back}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Pushing into a wall costs nothing of the way along it.
+    #[test]
+    fn a_wall_lets_a_body_slide_at_full_speed() {
+        let ways = [
+            (0., DVec3::X + DVec3::Z),
+            (std::f32::consts::FRAC_PI_4, DVec3::Z),
+        ];
+        for plane in [1, 2, 4, 512, 8_388_608, -511] {
+            let boxes = |pos: BlockPos, out: &mut Vec<Aabb>| {
+                Motion::floor(pos, out);
+                if pos.0.x == plane && pos.0.y >= 1 {
+                    out.push(ShapeBox::FULL.to_aabb(pos));
+                }
+            };
+            for (yaw, direction) in ways {
+                let from = DVec3::new(f64::from(plane) - 0.31, 1., 0.5);
+                let start = || {
+                    Motion::from(
+                        PlayerPose::builder()
+                            .position(from)
+                            .yaw(yaw)
+                            .pitch(0.)
+                            .build(),
+                    )
+                };
+                let (mut motion, mut free) = (start(), start());
+                let input = MoveInput::builder().direction(direction).build();
+                for _ in 0..60 {
+                    let none = |_| false;
+                    motion.step(input, 1. / 60., boxes, none, none);
+                    free.step(input, 1. / 60., Motion::floor, none, none);
+                    let feet = motion.pose.position;
+                    assert_eq!(feet.z, free.pose.position.z, "{plane} {yaw}");
+                    // The first frame covers the hundredth of a block that is left.
+                    let gap = f64::from(plane) - 0.3 - feet.x;
+                    assert!(gap.abs() < 1e-8, "{plane} {yaw} {gap}");
+                }
+            }
+        }
+    }
+
+    /// Where a slab and a wall meet, two ways of the same length lead along different axes.
+    /// Rounding must not make the way over the slab the longer one.
+    #[test]
+    fn a_corner_lifts_nobody_who_gains_nothing() {
+        for (x, z) in [(512, 8), (8_388_608, 8), (2, 29_000_000)] {
+            let boxes = |pos: BlockPos, out: &mut Vec<Aabb>| {
+                Motion::floor(pos, out);
+                let top = if pos.0.z >= z { 16 } else { 8 };
+                if pos.0.x >= x && (pos.0.y == 1 || pos.0.y > 1 && top == 16) {
+                    let part = ShapeBox {
+                        min: [0; 3],
+                        max: [16, top, 16],
+                    };
+                    out.push(part.to_aabb(pos));
+                }
+            };
+            let from = DVec3::new(f64::from(x) - 0.3, 1., f64::from(z) - 0.3);
+            let mut motion = Motion::from(
+                PlayerPose::builder()
+                    .position(from)
+                    .yaw(0.)
+                    .pitch(0.)
+                    .build(),
+            );
+            let input =
+                MoveInput::builder().direction(DVec3::X + DVec3::Z).build();
+            for _ in 0..60 {
+                motion.step(input, 1. / 60., boxes, |_| false, |_| false);
+            }
+            let feet = motion.pose.position;
+            assert_eq!((feet.x, feet.y), (from.x, 1.), "{feet}");
+            assert!(feet.z > from.z + 3., "{feet}");
+        }
     }
 
     /// Even flying down against the floor must not trigger a climb.

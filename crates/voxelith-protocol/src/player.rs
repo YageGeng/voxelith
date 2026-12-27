@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     Aabb, BlockId, BlockPos, BlockRegistry, BlockShape, ChestSlots, Container,
-    DamageCause, Deeds, GameMode, HeldSlot, Inventory, InventoryAction, ItemId,
-    Nutrition, Ray, SignText, Vitals, Wear,
+    DamageCause, Deeds, GameMode, HeldSlot, Hull, Inventory, InventoryAction,
+    ItemId, Nutrition, Ray, SignText, Vitals, Wear,
 };
 
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,13 +88,14 @@ impl PlayerPose {
     /// Nobody runs with an animal in both arms, on foot or in flight.
     pub const LADEN: f64 = Self::WALK_SPEED / Self::SPRINT_SPEED;
 
+    /// Put the solid body of a player at a proposed feet position.
+    pub fn hull_at(feet: DVec3) -> Hull {
+        Hull::standing(feet, [Self::HALF_WIDTH * 2., Self::HEIGHT])
+    }
+
     /// Build the collision box at a proposed feet position.
     pub fn bounds_at(feet: DVec3) -> Aabb {
-        let extent = DVec3::new(Self::HALF_WIDTH, 0., Self::HALF_WIDTH);
-        Aabb {
-            min: feet - extent,
-            max: feet + extent + DVec3::Y * Self::HEIGHT,
-        }
+        Self::hull_at(feet).bounds()
     }
 
     /// Check whether something climbable carries a body, from the inside or from below.

@@ -10,8 +10,8 @@ use bevy::{
 use bevy_replicon::prelude::Replicated;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Aabb, BlockPos, CellState, Chunk, ChunkPos, ItemStack, Ray, SavedItem,
-    WORLD_HEIGHT,
+    Aabb, BlockPos, CellState, Chunk, ChunkPos, Hull, ItemStack, Ray,
+    SavedItem, WORLD_HEIGHT,
 };
 use voxelith_protocol::{
     DroppedItem, ItemHeading, ItemPosition, Noise, PlayerPose,
@@ -288,10 +288,7 @@ impl ItemBody {
         let mut parts = Vec::new();
         world.collision_boxes(filled, &mut parts);
         let free = |pos: DVec3| {
-            let body = Aabb {
-                min: pos - Self::HALF,
-                max: pos + Self::HALF,
-            };
+            let body = Hull::centered(pos, Self::HALF).bounds();
             !body.intersects(|cell, out| world.collision_boxes(cell, out))
         };
         if free(pos) {
@@ -322,21 +319,15 @@ impl ItemBody {
     ) -> (DVec3, BVec3) {
         let boxes =
             |cell, out: &mut Vec<Aabb>| world.collision_boxes(cell, out);
-        let mut bounds = Aabb {
-            min: pos - Self::HALF,
-            max: pos + Self::HALF,
-        };
+        let mut hull = Hull::centered(pos, Self::HALF);
         // Inventory overflow starts exactly at the feet. Lift its centre out
         // of the floor because sweeps intentionally ignore initial overlaps.
-        if self.age.is_zero() && bounds.intersects(boxes) {
-            let lift = DVec3::Y * Self::HALF.y;
-            let raised = Aabb {
-                min: bounds.min + lift,
-                max: bounds.max + lift,
-            };
-            if !raised.intersects(boxes) {
-                bounds = raised;
-                pos += lift;
+        if self.age.is_zero() && hull.bounds().intersects(boxes) {
+            let raised =
+                Hull::centered(pos + DVec3::Y * Self::HALF.y, Self::HALF);
+            if !raised.bounds().intersects(boxes) {
+                hull = raised;
+                pos = raised.place;
             }
         }
         let cell = BlockPos(pos.floor().as_ivec3());
@@ -348,19 +339,19 @@ impl ItemBody {
         }
         let wanted = velocity.as_dvec3() * f64::from(dt);
         // Nothing ever loads beyond the border, so whatever gets there just falls down.
-        let motion = world.confine(&bounds, wanted);
+        let motion = world.confine(&hull.bounds(), wanted);
         if motion != wanted {
             velocity = velocity.with_x(0.).with_z(0.);
         }
-        let (applied, blocked) = bounds.sweep(motion, boxes);
+        let (Hull { place: next, .. }, blocked) = hull.sweep(motion, boxes);
         // Keep ownership in a resident chunk even when a fast fall skips a cell. A weapon
         // also waits for the wall ahead, since a sweep ignores what it starts in.
-        if !world.resident(pos + applied)
+        if !world.resident(next)
             || self.flight.is_some()
-                && Self::holders(pos + applied).any(|at| world.is_missing(at))
+                && Self::holders(next).any(|at| world.is_missing(at))
         {
             // Nothing ever loads above the world, so let the throw fall back.
-            if (pos + applied).y >= f64::from(WORLD_HEIGHT) {
+            if next.y >= f64::from(WORLD_HEIGHT) {
                 self.velocity.y = 0.;
             }
             return (pos, BVec3::FALSE);
@@ -371,7 +362,6 @@ impl ItemBody {
             velocity.z *= friction;
         }
         self.velocity = Vec3::select(blocked, Vec3::ZERO, velocity);
-        let next = pos + applied;
         // Friction approaches zero asymptotically. Sleep only on a verified floor.
         if blocked.y
             && velocity.y < 0.

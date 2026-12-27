@@ -4,7 +4,9 @@ use bevy::{
     prelude::*,
 };
 use typed_builder::TypedBuilder;
-use voxelith_core::{Aabb, BlockId, BlockPos, CellState, Content, FireContent};
+use voxelith_core::{
+    Aabb, BlockId, BlockPos, CellState, Content, FireContent, Hull,
+};
 
 use crate::{ChunkMap, movement::Movement};
 
@@ -204,7 +206,7 @@ impl Body {
     ) -> DVec3 {
         let boxes =
             |cell, out: &mut Vec<Aabb>| world.collision_boxes(cell, out);
-        let bounds = Aabb::standing(feet, size);
+        let hull = Hull::standing(feet, size);
         let middle = feet + DVec3::Y * (size[1] * 0.5);
         let swims = world.is_fluid(BlockPos(middle.floor().as_ivec3()));
         self.fall = if swims {
@@ -213,18 +215,18 @@ impl Body {
             (self.fall - Self::GRAVITY * dt).max(-Self::FASTEST_FALL)
         };
         let wanted = DVec3::new(self.wish.x, self.fall, self.wish.y) * dt;
-        let motion = world.confine(&bounds, wanted);
-        let (mut applied, blocked) = bounds.sweep(motion, boxes);
+        let motion = world.confine(&hull.bounds(), wanted);
+        let (mut moved, blocked) = hull.sweep(motion, boxes);
         let walled = blocked.x || blocked.z;
         if walled && (self.grounded || swims) {
-            if let Some(over) = Self::step(&bounds, ground, motion, boxes) {
-                applied = over;
+            if let Some(over) = Self::step(hull, ground, motion, boxes) {
+                moved = over;
             } else {
                 self.stuck = true;
             }
         }
         // Unknown terrain ahead stops an animal like a wall.
-        if !world.resident(feet + applied) {
+        if !world.resident(moved.place) {
             self.stuck = true;
             self.fall = 0.;
             return feet;
@@ -234,34 +236,166 @@ impl Body {
             self.fall = 0.;
         }
         self.settled = self.grounded && self.wish == DVec2::ZERO;
-        feet + applied
+        moved.place
     }
 
     /// Climb one block in the way, unless that is a fence or leads nowhere.
     fn step(
-        bounds: &Aabb,
+        hull: Hull,
         ground: Ground<'_>,
         motion: DVec3,
         boxes: impl Fn(BlockPos, &mut Vec<Aabb>) + Copy,
-    ) -> Option<DVec3> {
+    ) -> Option<Hull> {
         let level = motion.with_y(0.);
-        let (up, _) = bounds.sweep(DVec3::Y * Self::STEP, boxes);
-        let raised = bounds.translated(up);
-        let (over, _) = raised.sweep(level, boxes);
-        let (flat, _) = bounds.sweep(level, boxes);
-        if over.length_squared() <= flat.length_squared() + 1e-9 {
+        let (raised, _) = hull.sweep(DVec3::Y * Self::STEP, boxes);
+        let over = raised.sweep(level, boxes);
+        let flat = hull.sweep(level, boxes);
+        if raised.progress(level, &over) <= hull.progress(level, &flat) {
             return None;
         }
-        let ahead = raised.translated(over);
-        let (down, landed) = ahead.sweep(DVec3::NEG_Y * Self::STEP, boxes);
-        let low = ahead.min.y + down.y - 0.01;
-        let is_fence = |x: f64, z: f64| {
-            let cell = DVec3::new(x, low, z).floor().as_ivec3();
-            ground.tread(BlockPos(cell)) == Some(Tread::Fence)
-        };
-        let fenced = [ahead.min.x, ahead.max.x]
-            .into_iter()
-            .any(|x| is_fence(x, ahead.min.z) || is_fence(x, ahead.max.z));
-        (landed.y && !fenced).then_some(up + over + down)
+        let (down, landed) = over.0.sweep(DVec3::NEG_Y * Self::STEP, boxes);
+        let ahead = down.bounds();
+        let low = ahead.min.with_y(ahead.min.y - 0.01).floor().as_ivec3();
+        // Touching the side of a cell alone does not stand on it.
+        let end = ahead.max.ceil().as_ivec3();
+        let fenced = (low.x..end.x).any(|x| {
+            (low.z..end.z).any(|z| {
+                let cell = BlockPos(IVec3::new(x, low.y, z));
+                ground.tread(cell) == Some(Tread::Fence)
+            })
+        });
+        (landed.y && !fenced).then_some(down)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+    use voxelith_core::Chunk;
+
+    use super::*;
+    use crate::{ServerPlugin, tests::Harness, world::Registry};
+
+    /// Some terrain that a wolf is steered over, without a mind of its own.
+    struct Course(Harness);
+
+    impl Course {
+        const ROCK: &str = "base:granite";
+        const FENCE: &str = "base:fence-planks";
+        const WOLF: [f32; 2] = [0.7, 0.85];
+
+        /// Lay a floor whose top is at 33, and put blocks onto it.
+        fn new(
+            name: &str,
+            block: impl Fn(IVec3) -> Option<&'static str>,
+        ) -> Self {
+            let mut harness = Harness::new(name);
+            let world = harness.app.world_mut();
+            let blocks = &world.resource::<Registry>().0.blocks;
+            let mut chunks = ChunkMap::default();
+            for (x, z) in (-4..8).flat_map(|x| (-4..8).map(move |z| (x, z))) {
+                for y in 32..=36 {
+                    let pos = BlockPos(IVec3::new(x, y, z));
+                    let code = match y {
+                        32 => Some(Self::ROCK),
+                        _ => block(pos.0),
+                    };
+                    let id = code.map_or(BlockId::AIR, |code| {
+                        blocks.id(code).expect("a block")
+                    });
+                    let chunk = chunks.0.entry(pos.chunk());
+                    chunk
+                        .or_insert_with(|| Chunk::uniform(BlockId::AIR))
+                        .set_environment(pos.local(), id);
+                }
+            }
+            world.insert_resource(chunks);
+            Self(harness)
+        }
+
+        /// Walk for some ticks. Tell where the wolf ends up and whether it got stuck.
+        fn walk(
+            &mut self,
+            size: [f32; 2],
+            from: DVec3,
+            wish: DVec2,
+            ticks: u32,
+        ) -> (DVec3, bool) {
+            let walk = move |world: Movement<'_>| {
+                let content = world.content();
+                let fires = FireContent::try_from(content).expect("fires");
+                let ground = Ground {
+                    chunks: world.chunks(),
+                    treads: &Tread::table(content, &fires),
+                };
+                let mut body =
+                    Body::builder().wish(wish).grounded(true).build();
+                let dt = ServerPlugin::TICK.as_secs_f64();
+                let feet = (0..ticks).fold(from, |feet, _| {
+                    let size = size.map(f64::from);
+                    body.advance(&world, ground, feet, size, dt)
+                });
+                (feet, body.stuck)
+            };
+            let world = self.0.app.world_mut();
+            world.run_system_once(walk).expect("a walk")
+        }
+    }
+
+    /// A fence stops whoever would stand on it, but not whoever only touches its cell.
+    #[test]
+    fn a_fence_only_stops_a_body_above_it() {
+        let mut course = Course::new("fence-beside-step", |at| {
+            let fence = at == IVec3::new(1, 33, 0);
+            let block = if fence { Course::FENCE } else { Course::ROCK };
+            (at.x >= 1 && at.y == 33).then_some(block)
+        });
+        let ahead = DVec2::new(15_f64.sqrt(), 1.) / 4. * 7.;
+        // The first step ends with the side of the wolf exactly at the cell of the fence.
+        let half = f64::from(Course::WOLF[0]) / 2.;
+        let from = DVec3::new(0.5, 33., -half - ahead.y * 0.05);
+        for z in [from.z.next_down(), from.z] {
+            let (feet, stuck) =
+                course.walk(Course::WOLF, from.with_z(z), ahead, 1);
+            assert_eq!((feet.y, stuck), (34., false), "{feet}");
+        }
+        // Also one that is wide enough for cells between its corners.
+        for (size, x) in [(Course::WOLF, 0.5), ([2.5, 1.4], -0.5)] {
+            let front = DVec3::new(x, 33., 0.5);
+            let (feet, stuck) = course.walk(size, front, DVec2::X * 7., 3);
+            assert_eq!((feet.y, stuck), (33., true), "{feet}");
+            // The posts stand in the middle of their cell.
+            assert!(feet.x + f64::from(size[0]) / 2. < 1.5, "{feet}");
+        }
+    }
+
+    /// A step counts as progress however little of the way was blocked.
+    #[test]
+    fn a_step_is_climbed_at_the_first_touch() {
+        let mut course = Course::new("step-at-first-touch", |at| {
+            (at.x >= 2 && at.y == 33).then_some(Course::ROCK)
+        });
+        let start = 1.560_000_013_900_206_2_f64;
+        for x in [start.next_down(), start, start.next_up()] {
+            let from = DVec3::new(x, 33., 6.5);
+            let wish = DVec2::X * f64::from(1.8_f32);
+            let (feet, stuck) = course.walk(Course::WOLF, from, wish, 1);
+            assert_eq!((feet.y, stuck), (34., false), "{feet}");
+        }
+    }
+
+    /// Where a step and a wall meet, the way over the step is no longer than the one along
+    /// the wall. Rounding must not send a wolf up there.
+    #[test]
+    fn a_corner_lifts_nobody_who_gains_nothing() {
+        let mut course = Course::new("step-beside-wall", |at| {
+            (at.x >= 5 && (at.y == 33 || at.z >= 2)).then_some(Course::ROCK)
+        });
+        let half = f64::from(Course::WOLF[0]) / 2.;
+        let from = DVec3::new(5. - half, 33., 2. - half);
+        let wish = DVec2::splat(f64::from(1.8_f32) * 0.5_f64.sqrt());
+        let (feet, _) = course.walk(Course::WOLF, from, wish, 20);
+        assert_eq!((feet.x, feet.y), (from.x, 33.), "{feet}");
+        assert!(feet.z > from.z + 1.2, "{feet}");
     }
 }
