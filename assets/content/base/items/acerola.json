@@ -1,6 +1,7 @@
 {
   "code": "acerola",
   "texture": "item/acerola",
+  "display_size": 0.26,
   "model": {"boxes": [
     [3, 0, 6, 7, 4, 10],
     [9, 0, 6, 13, 4, 10],

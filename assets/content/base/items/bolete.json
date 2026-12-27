@@ -1,6 +1,7 @@
 {
   "code": "bolete",
   "texture": "item/bolete",
+  "display_size": 0.3,
   "model": {"boxes": [
     {"box": [5, 0, 5, 10, 2, 10], "texture": "item3d/bolete_stem"},
     {"box": [6, 2, 6, 9, 3, 9], "texture": "item3d/bolete_stem"},

@@ -93,6 +93,8 @@ impl TryFrom<&BlockRegistry> for ParticleSheet {
 impl ParticleSheet {
     /// The name of the number that keeps two fires from waving in step.
     pub(super) const PHASE: &str = "phase";
+    /// The name of the wind in blocks per second, which carries smoke away.
+    pub(super) const WIND: &str = "wind";
     /// The name of the light that all particles of a fire are multiplied by.
     pub(super) const LIGHT: &str = "light";
 
@@ -115,6 +117,7 @@ impl<I> ParticleSheet<I> {
         let w = ExprWriter::new();
         let phase = w.add_property(ParticleSheet::PHASE, 0f32.into());
         let light = w.add_property(ParticleSheet::LIGHT, Vec4::ONE.into());
+        let breeze = w.add_property(ParticleSheet::WIND, Vec3::ZERO.into());
         let [x0, y0, z0, x1, y1, z1] = kind.space.map(|corner| corner / 16.);
         let [low, high] = [Vec3::new(x0, y0, z0), Vec3::new(x1, y1, z1)];
         let center = (low + high) / 2.;
@@ -137,16 +140,18 @@ impl<I> ParticleSheet<I> {
         let angle = [-kind.turn, kind.turn].map(|turn| PI + turn.to_radians());
         let angle = between(Attribute::F32_0, angle);
 
-        // One gusty wind moves the whole fire, and the hot air draws it together.
+        // The fire flickers as a whole, and the hot air draws it together.
         let time = w.time() + w.prop(phase);
         let wave = |rate: f32, shift: f32| {
             (time.clone() * w.lit(rate) + w.lit(shift)).sin()
         };
-        let wind = (wave(4.1, 0.) + wave(11.3, 1.) * w.lit(0.6))
+        let flicker = (wave(4.1, 0.) + wave(11.3, 1.) * w.lit(0.6))
             .vec3(w.lit(0.), wave(3.3, 2.) + wave(12.7, 4.) * w.lit(0.6));
         let pull = (w.attr(Attribute::POSITION) - w.lit(center))
             * w.lit(Vec3::new(kind.gather, 0., kind.gather));
-        let push = w.lit(kind.accel) + wind * w.lit(kind.sway) - pull;
+        let push = w.lit(kind.accel) + flicker * w.lit(kind.sway) - pull;
+        // Drag slows a particle down against the air, which moves with the wind.
+        let push = push + w.prop(breeze) * w.lit(kind.drag);
         let push = AccelModifier::new(push.expr());
         let drag = LinearDragModifier::new(w.lit(kind.drag).expr());
         let shine = w.prop(light).expr();

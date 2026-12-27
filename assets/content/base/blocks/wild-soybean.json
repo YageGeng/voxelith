@@ -13,5 +13,6 @@
   "light_opacity": 0,
   "solid": false,
   "shape": {"plant": [1, 0, 1, 15, 12, 15]},
+  "wind": "weak",
   "models": ["wild-soybean-1", "wild-soybean-2", "wild-soybean-3"]
 }

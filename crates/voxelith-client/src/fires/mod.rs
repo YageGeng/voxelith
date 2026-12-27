@@ -15,7 +15,7 @@ pub(crate) use flames::FlamePlugin;
 
 use crate::{
     ClientSet, ClientState,
-    items::{ItemRenderer, RestingItem},
+    items::{ItemRenderer, RestingItem, RestingPlace},
     session::SessionResources,
 };
 
@@ -61,6 +61,9 @@ impl ClientFire {
     /// The middle of the food in an oven, on its glowing floor and in sight from both ends.
     const BAKING: DVec3 = DVec3::new(0.5, 5. / 16., 0.5);
 
+    /// The room for the food between the walls of the oven.
+    const CHAMBER: f32 = 6. / 16.;
+
     /// Tell how far the block of a pot is moved from the corner of its pit.
     fn standing(&self) -> DVec3 {
         self.pot - 0.5
@@ -69,31 +72,35 @@ impl ClientFire {
     /// Lay out what stands on a pit, which is the food alone or a pot with a meal in it.
     fn shown(&self, pit: &FirePit) -> [Option<(RestingItem, ItemPosition)>; 2] {
         let corner = pit.pos.0.as_dvec3();
-        let place = |item, scale, place| {
-            (RestingItem { item, scale }, ItemPosition(corner + place))
+        let place = |item, place, at| {
+            (RestingItem { item, place }, ItemPosition(corner + at))
         };
         match pit.top {
             Some(PitTop::Rack(rack)) => {
                 // Only an oven has a heat of its own.
-                let spot = pit.heat.map_or(self.rack, |_| Self::BAKING);
-                [Some(place(rack.stack.item, 1., spot)), None]
+                let (room, spot) = if pit.heat.is_some() {
+                    (RestingPlace::Between(Self::CHAMBER), Self::BAKING)
+                } else {
+                    (RestingPlace::Open, self.rack)
+                };
+                [Some(place(rack.stack.item, room, spot)), None]
             },
             Some(PitTop::Pot(pot)) => {
                 let meal = match pot {
                     Pot::Meal(meal) => Some(place(
                         meal.item,
-                        RestingItem::FULL,
+                        RestingPlace::Cell,
                         self.pot + DVec3::Y * Self::FILLING,
                     )),
                     Pot::Dry(left) => Some(place(
                         left.item,
-                        1.,
+                        RestingPlace::Open,
                         self.pot + DVec3::Y * Self::DREGS,
                     )),
                     Pot::Raw { .. } | Pot::Brine { .. } | Pot::Empty => None,
                 };
                 let vessel = self.content.pot.map(|own| {
-                    place(own.vessel(&pot), RestingItem::FULL, self.pot)
+                    place(own.vessel(&pot), RestingPlace::Cell, self.pot)
                 });
                 [vessel, meal]
             },
@@ -261,7 +268,9 @@ mod tests {
         assert_eq!(show(&mut session, None), None);
         let (entity, item, place) = show(&mut session, Some(raw)).unwrap();
         assert_eq!(item, raw.item);
-        assert_eq!(place.translation, Vec3::new(3.25, 4.5625, 5.75));
+        // Its mesh begins at the bottom, right on the top log.
+        assert_eq!(place.translation, Vec3::new(3.25, 4.4375, 5.75));
+        assert_eq!(place.scale, Vec3::splat(0.3));
         // Food on a rack neither spins nor bobs while time goes on.
         session
             .0
@@ -277,7 +286,7 @@ mod tests {
         let world = session.0.world_mut();
         world.get_mut::<FirePit>(pit).unwrap().heat = Some(0);
         let (entity, _, place) = show(&mut session, Some(raw)).unwrap();
-        assert_eq!(place.translation, Vec3::new(3.5, 4.3125, 5.5));
+        assert_eq!(place.translation, Vec3::new(3.5, 4.1875, 5.5));
         session.0.world_mut().despawn(pit);
         // The relationship and index must clean up even without another playing frame.
         let world = session.0.world();
@@ -308,6 +317,12 @@ mod tests {
         let stand = Vec3::new(3.5, 4.9375, 5.5);
         let raise = Vec3::Y * 0.25;
         let pot = item("base:cooking-pot");
+        // The cell of each model is as large as a block.
+        let cell = |session: &Harness, item, place: &Transform| {
+            [Vec3::splat(0.5), Vec3::ONE].map(|point| {
+                place.transform_point(session.mesh_point(item, point))
+            })
+        };
         for (shown, expected) in [
             (Pot::WATER, vec![(item("base:cooking-pot-water"), stand)]),
             (
@@ -324,8 +339,10 @@ mod tests {
             let found: Vec<_> = items
                 .iter(world)
                 .map(|(item, place)| {
-                    assert_eq!(place.scale, Vec3::splat(4.));
-                    (item.item, place.translation)
+                    let [middle, corner] = cell(&session, item.item, place);
+                    let half = corner - middle;
+                    assert!(half.abs_diff_eq(Vec3::splat(0.5), 1e-5));
+                    (item.item, (middle * 64.).round() / 64.)
                 })
                 .collect();
             assert_eq!(found, expected, "{shown:?}");

@@ -1,6 +1,7 @@
 //! Rock, corals, shells and starfish of the reefs in the bundled pack.
 use voxelith_core::{
     BlockModel, BlockSupport, Content, DropEntry, ShapeBox, ToolKind, WaterUse,
+    WindMode,
 };
 
 use super::Fixtures;
@@ -50,7 +51,7 @@ fn corals_can_be_collected() {
     for (code, sways) in Fixtures::CORALS {
         let coral = blocks.def(id(code)).unwrap();
         assert_eq!(
-            (coral.water, coral.plant.as_ref().is_some_and(|it| it.sways)),
+            (coral.water, coral.art.wind != WindMode::None),
             (WaterUse::Needs, sways)
         );
         assert!(!coral.solid && !coral.replaceable, "{code}");
@@ -114,8 +115,8 @@ fn shells_can_be_collected() {
         let id = blocks.id(&format!("base:{code}")).expect(code);
         let shell = blocks.def(id).unwrap();
         assert_eq!(
-            (shell.water, shell.plant.as_ref().is_some_and(|it| it.sways)),
-            (water, false),
+            (shell.water, shell.art.wind),
+            (water, WindMode::None),
             "{code}"
         );
         assert!(!shell.solid && shell.replaceable, "{code}");

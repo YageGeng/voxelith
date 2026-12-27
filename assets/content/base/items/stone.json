@@ -1,6 +1,7 @@
 {
   "code": "stone",
   "texture": "item/stone",
+  "display_size": 0.3,
   "tags": ["hammerstone"],
   "places": "stone-blank",
   "model": {"boxes": [

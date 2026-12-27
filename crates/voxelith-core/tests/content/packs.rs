@@ -132,7 +132,6 @@ fn item_and_block_codes_share_namespace() {
 fn flat_group_fields_rejected() {
     for (field, value) in [
         ("cut_into", json!("andesite")),
-        ("sways", json!(false)),
         ("carried", json!(true)),
         ("facing", json!(true)),
         ("bed", json!(true)),

@@ -10,6 +10,7 @@ mod mesher;
 mod model;
 mod output;
 mod picture;
+mod sway;
 mod tint;
 mod volume;
 

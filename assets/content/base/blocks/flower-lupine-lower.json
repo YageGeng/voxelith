@@ -9,5 +9,6 @@
   "state": {"partner": {"block": "flower-lupine-upper", "at": "up"}},
   "light_opacity": 0,
   "shape": {"plant": [2, 0, 2, 14, 16, 14]},
+  "wind": "tall",
   "models": ["lupine-1", "lupine-2"]
 }

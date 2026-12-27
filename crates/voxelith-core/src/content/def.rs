@@ -60,6 +60,55 @@ pub enum WaterUse {
     Needs,
 }
 
+/// How the air, or the water around it, moves a plant or leaves.
+#[derive(Deserialize, Copy, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WindMode {
+    /// Stand still, like corals and whatever lies on the ground.
+    #[default]
+    None,
+    /// Woody or low, like bushes.
+    Weak,
+    /// Grass, flowers and grain.
+    Normal,
+    /// Long stalks that bend far, like reeds.
+    Tall,
+    /// Tremble on the spot as part of a crown.
+    Leaves,
+    /// Follow the current under water, and nothing else.
+    Aquatic,
+}
+
+impl WindMode {
+    /// Choose what most blocks of a kind do. Only plants and leaves move at all.
+    ///
+    /// The links of a hanging plant tremble like leaves, because they have no common root
+    /// to bend from.
+    pub(super) fn usual(
+        shape: &BlockShape,
+        layer: RenderLayer,
+        water: WaterUse,
+        hangs: bool,
+    ) -> Self {
+        match (shape.is_plant(), water) {
+            (true, WaterUse::Needs) => Self::Aquatic,
+            (true, _) if hangs => Self::Leaves,
+            (true, _) => Self::Normal,
+            // The only full blocks that consist of cards.
+            _ if layer == RenderLayer::Foliage => Self::Leaves,
+            _ => Self::None,
+        }
+    }
+
+    /// Check what a file asks for against the usual mode of its block. Anything may stand
+    /// still, and only rooted plants on land have a choice beyond that.
+    pub(super) fn allows(self, wanted: Self) -> bool {
+        wanted == Self::None
+            || wanted == self
+            || self == Self::Normal && matches!(wanted, Self::Weak | Self::Tall)
+    }
+}
+
 /// What a block stores, in full rows of slots.
 #[derive(Copy, Clone, Debug, PartialEq, TypedBuilder)]
 pub struct Container {
@@ -280,6 +329,9 @@ pub struct BlockArt {
     /// One of them appears at each position.
     #[builder(default)]
     pub models: Arc<[BlockModel]>,
+    /// How the wind or the current moves these models.
+    #[builder(default)]
+    pub wind: WindMode,
     /// Preserve the original texture colors for air and blocks without tint.
     #[builder(default)]
     pub tint: Option<BlockTint>,
@@ -299,7 +351,7 @@ pub struct BlockArt {
     pub item_texture: Option<PathBuf>,
 }
 
-/// How a plant grows, feeds and moves.
+/// How a plant grows and feeds.
 ///
 /// Plants with nothing to tell, such as grass, do without it. [`BlockShape::is_plant`]
 /// recognizes the shape of a plant.
@@ -325,9 +377,6 @@ pub struct BlockPlant {
     /// Whether this plant can stand in a pot.
     #[builder(default)]
     pub(crate) potted: bool,
-    /// Whether the cards of a plant move with the current.
-    #[builder(default)]
-    pub sways: bool,
     /// The topmost link of a stem shows these in place of its models, one for one.
     #[builder(default)]
     pub tips: Arc<[BlockModel]>,
@@ -476,6 +525,7 @@ impl BlockDef {
                     part_textures: _,
                     part_facings: _,
                     models: _,
+                    wind: _,
                     tint: _,
                     particles: _,
                     random_rotation: _,
@@ -570,7 +620,6 @@ impl BlockPlant {
             crop,
             food: _,
             potted: _,
-            sways: _,
             tips: _,
         } = self;
         *cut_into = cut_into.and_then(ids.block);

@@ -13,5 +13,6 @@
   "light_opacity": 0,
   "solid": false,
   "shape": {"plant": [1, 0, 1, 15, 16, 15]},
+  "wind": "tall",
   "models": ["wild-corn-1", "wild-corn-2", "wild-corn-3"]
 }

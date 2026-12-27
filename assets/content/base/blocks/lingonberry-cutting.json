@@ -12,5 +12,6 @@
   "item_texture": "item/lingonberry_cutting",
   "solid": false,
   "shape": {"plant": [3, 0, 3, 13, 6, 13]},
+  "wind": "weak",
   "models": ["lingonberry-cutting-1", "lingonberry-cutting-2"]
 }

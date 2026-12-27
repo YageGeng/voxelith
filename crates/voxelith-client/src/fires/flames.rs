@@ -9,7 +9,9 @@ use bevy_hanabi::{
     EffectSystems, ParticleEffect,
 };
 use typed_builder::TypedBuilder;
+use voxelith_climate::Wind;
 use voxelith_core::{BlockId, BlockPos, PitTop, Pot};
+use voxelith_light::ChunkLight;
 use voxelith_protocol::FirePit;
 
 use super::{ClientFire, effects::ParticleSheet};
@@ -17,6 +19,7 @@ use crate::{
     AppState, ClientAssets, ClientContent, ClientLight, ClientSet, ClientState,
     WorldCamera, chunks::TerrainQuery, render::RenderOrigin,
     session::SessionResources, sky::Lightmap, view::CameraView,
+    wind::LocalWind,
 };
 
 /// Only a window shows particles, because they live on the GPU.
@@ -142,7 +145,7 @@ impl Flames {
                 continue;
             }
             commands.entity(fire).insert(next);
-            // The same wind for all particles of a fire, and another for the next one.
+            // All particles of a fire flicker together, but no two fires do.
             let phase = (
                 ParticleSheet::PHASE.to_owned(),
                 (fastrand::f32() * 100.).into(),
@@ -223,6 +226,7 @@ struct FlameView<'w, 's> {
     origin: Res<'w, RenderOrigin>,
     light: Res<'w, ClientLight>,
     lightmap: Res<'w, Lightmap>,
+    wind: Res<'w, LocalWind>,
 }
 
 impl FlameView<'_, '_> {
@@ -237,6 +241,17 @@ impl FlameView<'_, '_> {
         clear
             .min((Flames::RANGE - away) / Flames::FADE)
             .clamp(0., 1.)
+    }
+
+    /// Tell how the air moves above a fire, which is slower than high over open land.
+    fn breeze(&self, pos: BlockPos) -> Vec3 {
+        /// The part of the wind that is left between plants and walls.
+        const LOW: f32 = 0.4;
+        let above = BlockPos(pos.0 + IVec3::Y);
+        let sky = self.light.sample(above) & ChunkLight::MAX;
+        let wind = self.wind.0.velocity(Emitter::middle(pos).xz());
+        let wind = wind * (LOW * Wind::exposure(sky));
+        Vec3::new(wind.x, 0., wind.y)
     }
 
     /// Find the light that falls on the smoke above a fire.
@@ -300,10 +315,15 @@ impl Emitter {
                 Vec3::ONE
             };
             let light = light.extend(1.) * view.fade(Self::middle(emitter.pos));
-            EffectProperties::set_if_changed(
+            let properties = EffectProperties::set_if_changed(
                 properties,
                 ParticleSheet::LIGHT,
                 light.into(),
+            );
+            EffectProperties::set_if_changed(
+                properties,
+                ParticleSheet::WIND,
+                view.breeze(emitter.pos).into(),
             );
         }
     }

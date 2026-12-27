@@ -24,5 +24,6 @@
   "support": "below",
   "solid": false,
   "shape": {"plant": [1, 0, 1, 15, 16, 15]},
+  "wind": "weak",
   "models": ["berry-bush-acerola-1", "berry-bush-acerola-2", "berry-bush-acerola-3"]
 }

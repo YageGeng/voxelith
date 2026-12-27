@@ -6,6 +6,7 @@ mod card;
 mod colormap;
 mod crops;
 mod def;
+mod display;
 mod handbook;
 mod items;
 mod kilns;
@@ -33,8 +34,9 @@ pub use crops::{Crop, WildCrop};
 pub use def::{
     BlockArt, BlockCraft, BlockDef, BlockMining, BlockOverlay, BlockPlant,
     BlockState, BlockSupport, Container, Furniture, Partner, Regrowth,
-    RenderLayer, WaterUse,
+    RenderLayer, WaterUse, WindMode,
 };
+pub use display::{DisplayScale, DisplaySize, ItemDisplay};
 use glam::{DVec3, IVec3};
 pub use handbook::{
     Goal, Guide, GuideText, GuideWriter, Handbook, Page, Paragraph, Step, Way,

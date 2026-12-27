@@ -10,5 +10,6 @@
   "state": {"partner": {"block": "papyrus-upper", "at": "up"}},
   "light_opacity": 0,
   "shape": {"plant": [2, 0, 2, 14, 16, 14]},
+  "wind": "tall",
   "models": ["papyrus-1", "papyrus-2", "papyrus-3"]
 }

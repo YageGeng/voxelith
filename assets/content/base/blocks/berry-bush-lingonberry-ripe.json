@@ -16,6 +16,7 @@
   "support": "below",
   "solid": false,
   "shape": {"plant": [1, 0, 1, 15, 9, 15]},
+  "wind": "weak",
   "models": [
     "berry-bush-lingonberry-ripe-1",
     "berry-bush-lingonberry-ripe-2",

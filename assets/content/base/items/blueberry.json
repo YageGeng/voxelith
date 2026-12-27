@@ -1,6 +1,7 @@
 {
   "code": "blueberry",
   "texture": "item/blueberry",
+  "display_size": 0.26,
   "model": {"boxes": [
     [5, 0, 8, 8, 3, 11],
     [8, 0, 7, 11, 3, 10],

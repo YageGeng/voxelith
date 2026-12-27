@@ -13,5 +13,6 @@
   "light_opacity": 0,
   "solid": false,
   "shape": {"plant": [1, 0, 1, 15, 11, 15]},
+  "wind": "weak",
   "models": ["wild-beet-1", "wild-beet-2", "wild-beet-3"]
 }

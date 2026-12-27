@@ -7,5 +7,6 @@
   "support": {"below_tag": "farmland"},
   "light_opacity": 0,
   "shape": {"plant": [1, 0, 1, 15, 9, 15]},
+  "wind": "weak",
   "models": ["crop-carrot-4-1", "crop-carrot-4-2", "crop-carrot-4-3"]
 }

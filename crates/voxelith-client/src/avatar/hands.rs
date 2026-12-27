@@ -95,8 +95,8 @@ impl Arm {
         /// The bow palm sits right of the crosshair and close enough to hide the sleeve end.
         const BOW: Vec3 = Vec3::new(0.36, -0.18, -0.98);
         /// Camera-space offset from the bow palm to the string nock at slack and full draw.
-        const NOCK_SLACK: Vec3 = Vec3::new(0.20, 0.055, 0.215);
-        const NOCK_FULL: Vec3 = Vec3::new(0.285, 0.055, 0.273);
+        const NOCK_SLACK: Vec3 = Vec3::new(0.23, 0.055, 0.235);
+        const NOCK_FULL: Vec3 = Vec3::new(0.33, 0.055, 0.302);
         let side = self.side.sign();
         let Some(pull) = pull else {
             return (raise, BOW * Vec3::new(side, 1., 1.), Vec2::new(34., 24.));
@@ -218,7 +218,9 @@ impl AvatarMeshes<'_, '_> {
             let mut wrist = arm.pose(step, lower, sample);
             // The empty sleeve already sits higher. Keep the bottom of the equip stroke
             // fixed so even a large HUD cannot reveal the exchange below the frame.
-            if arm.item.is_some() {
+            // The hand on a string rises together with the bow.
+            let draws = matches!(sample.grasp, Some(Grasp::Draw { .. }));
+            if arm.item.is_some() || draws {
                 wrist.translation.y += lift * (1. - lower);
             }
             transform.set_if_neq(wrist);
@@ -916,6 +918,45 @@ mod tests {
         }
     }
 
+    /// Nothing shrinks or grows when it falls out of a hand.
+    #[test]
+    fn hands_and_the_ground_show_the_same_size() {
+        use voxelith_protocol::{DroppedItem, ItemPosition};
+        let mut session = Harness::bundled(None);
+        session
+            .0
+            .insert_resource(AvatarSkin::default())
+            .insert_resource(TimeUpdateStrategy::ManualDuration(
+                Duration::from_millis(150),
+            ));
+        for code in [
+            "base:planks",
+            "base:chest",
+            "base:bread",
+            "base:flower-poppy",
+            "base:grain-seeds",
+            "base:stone-axe",
+            "base:stone-knife",
+        ] {
+            session.equip(code);
+            let world = session.0.world_mut();
+            let inventory = &world.resource::<ClientInventory>().inventory;
+            let stack = inventory.hotbar[0].unwrap();
+            let place = ItemPosition(DVec3::new(3.5, 5.125, 5.5));
+            let drop = world.spawn((DroppedItem { stack }, place)).id();
+            for view in [Perspective::First, Perspective::Back] {
+                session.0.insert_resource(view).update();
+                session.0.update();
+                let [held] = session.held_layers(view == Perspective::First);
+                let sizes = [held, drop].map(|entity| {
+                    session.0.world().get::<Transform>(entity).unwrap().scale
+                });
+                assert_eq!(sizes[0], sizes[1], "{code} {view:?}");
+            }
+            session.0.world_mut().despawn(drop);
+        }
+    }
+
     /// Exercise the actual uploaded meshes in the world and hand projections.
     #[test]
     fn held_items_use_three_dimensional_models() {
@@ -965,6 +1006,10 @@ mod tests {
                 .resource_mut::<ClientInventory>()
                 .inventory;
             inventory.offhand = inventory.hotbar[0];
+            let item = inventory.hotbar[0].unwrap().item;
+            // The mesh of the left hand is a mirror image.
+            let axis = [0., 16.]
+                .map(|y| session.mesh_point(item, Vec3::new(x, y, z) / 16.));
             for view in
                 [Perspective::First, Perspective::Back, Perspective::Front]
             {
@@ -976,25 +1021,26 @@ mod tests {
                 let half = 2. * unit;
                 for (side, child) in [(1., right), (-1., left)] {
                     let grip = world.get::<Transform>(child).unwrap();
-                    let shaft = |y: f32| {
-                        grip.transform_point(
-                            Vec3::new(side * (x - 8.), y - 8., z - 8.) / 64.,
-                        )
-                    };
+                    let [foot, tip] = axis.map(|point| {
+                        grip.transform_point(point * Vec3::new(side, 1., 1.))
+                    });
+                    let shaft = |y: f32| foot.lerp(tip, y / 16.);
+                    // The cell of the model is almost as large as a block.
+                    assert!((foot.distance(tip) - 0.9).abs() < 1e-5, "{code}");
                     let palm = Vec3::new(side, -8.5, 0.) * unit;
                     // The lowest actual vertices must surround the expected centre line.
                     let points =
                         Terrain::unpack(session.layer_mesh(child)).positions;
                     let end = points
                         .iter()
-                        .filter(|p| (p[1] + 0.125).abs() < f32::EPSILON)
+                        .filter(|p| p[1].abs() < f32::EPSILON)
                         .copied()
                         .map(Vec3::from);
                     let min =
                         end.clone().reduce(Vec3::min).expect("shaft bottom");
                     let max = end.reduce(Vec3::max).unwrap();
                     let cap = grip.transform_point((min + max) * 0.5);
-                    assert!(cap.abs_diff_eq(shaft(0.), 1e-5), "{code} {side}");
+                    assert!(cap.abs_diff_eq(shaft(0.), 1e-4), "{code} {side}");
                     // The eye sees the hand almost a pixel further up the shaft.
                     let height = if first { 3.95 } else { 3. };
                     assert!(
@@ -1164,7 +1210,8 @@ mod tests {
             Terrain::unpack(session.layer_mesh(layer))
                 .positions
                 .iter()
-                .all(|p| p[0].abs() <= 1. / 64.)
+                // A torch is five times as high as it is wide.
+                .all(|p| p[0].abs() < 0.1001)
         );
         let hand = session.0.world().get::<Transform>(arm).unwrap();
         for vertex in session.grip_vertices(layer) {

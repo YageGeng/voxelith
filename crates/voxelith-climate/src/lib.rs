@@ -4,6 +4,7 @@ mod calendar;
 mod clock;
 mod latitude;
 mod sun;
+mod wind;
 
 use voxelith_core::COLUMN_CELLS;
 
@@ -13,6 +14,7 @@ pub use calendar::{
 pub use clock::{ClimateClock, WeatherInstant, WeatherSample};
 pub use latitude::Latitude;
 pub use sun::SunPosition;
+pub use wind::Wind;
 
 /// Sea-level annual means in local X-fastest order, shared by terrain and wire encoding.
 pub struct ClimateGrid {

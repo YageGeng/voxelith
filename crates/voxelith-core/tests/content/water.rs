@@ -5,7 +5,7 @@ use glam::IVec3;
 use serde_json::{Value, json};
 use voxelith_core::{
     BlockPos, CellState, ChestSlots, Chunk, CodecError, Content, Face,
-    LocalIndex, TextureRef, WaterUse,
+    LocalIndex, TextureRef, WaterUse, WindMode,
 };
 
 use super::Fixtures;
@@ -71,25 +71,29 @@ impl Fixtures {
 fn water_fields_are_checked() {
     let dir = Fixtures::waters();
     let content = Content::load(dir.path()).unwrap();
-    for (code, water, tips, sways) in [
-        ("andesite", WaterUse::Displaces, 0, false),
-        ("plant", WaterUse::Displaces, 0, false),
-        ("slab", WaterUse::Holds, 0, false),
-        ("reed", WaterUse::Holds, 0, false),
-        ("stem", WaterUse::Needs, 1, true),
+    for (code, water, tips, wind) in [
+        ("andesite", WaterUse::Displaces, 0, WindMode::None),
+        ("plant", WaterUse::Displaces, 0, WindMode::Normal),
+        ("slab", WaterUse::Holds, 0, WindMode::None),
+        ("reed", WaterUse::Holds, 0, WindMode::Normal),
+        ("stem", WaterUse::Needs, 1, WindMode::Aquatic),
     ] {
         let id = content.blocks.id(&format!("test:{code}")).unwrap();
         let def = content.blocks.def(id).unwrap();
         let plant = def.plant.as_ref();
-        let plant = plant.map_or((0, false), |it| (it.tips.len(), it.sways));
-        let fields = (def.water, plant.0, plant.1);
-        assert_eq!(fields, (water, tips, sways), "{code}");
+        let count = plant.map_or(0, |it| it.tips.len());
+        let fields = (def.water, count, def.art.wind);
+        assert_eq!(fields, (water, tips, wind), "{code}");
     }
     let cube = json!({"solid": true, "textures": {"all": "rock"}});
     let stem: Value = serde_json::from_slice(
         &std::fs::read(dir.path().join("test/blocks/stem.json")).unwrap(),
     )
     .unwrap();
+    let reed = json!({
+        "solid": false, "water": "holds",
+        "shape": {"plant": [2, 0, 2, 14, 16, 14]}
+    });
     let with = |base: &Value, key: &str, value| {
         let mut block = base.clone();
         let place = key.split('.').fold(&mut block, |at, key| &mut at[key]);
@@ -98,21 +102,24 @@ fn water_fields_are_checked() {
     };
     // A coral lives in water without following the current.
     let single = with(&stem, "plant.tips", json!([]));
-    Fixtures::write_block(
-        &dir,
-        "coral",
-        with(&single, "plant.sways", false.into()),
-    );
+    Fixtures::write_block(&dir, "coral", with(&single, "wind", "none".into()));
     let coral = Content::load(dir.path()).unwrap().blocks;
     let coral = Fixtures::block(&coral, "test:coral");
     assert_eq!(
-        (coral.water, coral.plant.as_ref().is_some_and(|it| it.sways)),
-        (WaterUse::Needs, false)
+        (coral.water, coral.art.wind),
+        (WaterUse::Needs, WindMode::None)
     );
     std::fs::remove_file(dir.path().join("test/blocks/coral.json")).unwrap();
     for (block, key) in [
         // Only the cards of a plant can move.
-        (with(&cube, "plant.sways", true.into()), "plant.sways"),
+        (with(&cube, "wind", "normal".into()), "wind"),
+        (with(&cube, "wind", "leaves".into()), "wind"),
+        // The wind does not reach the ground of a lake, nor a current dry land.
+        (with(&stem, "wind", "tall".into()), "wind"),
+        (with(&reed, "wind", "aquatic".into()), "wind"),
+        // Its root would tremble with it.
+        (with(&reed, "wind", "leaves".into()), "wind"),
+        (with(&reed, "wind", "stormy".into()), "wind"),
         (with(&cube, "water", "holds".into()), "water"),
         (with(&cube, "water", "maybe".into()), "water"),
         // Light does not see what stands in the water.

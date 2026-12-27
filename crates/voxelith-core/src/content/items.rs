@@ -6,11 +6,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use super::{
-    BlockModel, BlockRegistry, ContentError, ItemModel,
+    BlockModel, BlockRegistry, ContentError, DisplayScale, DisplaySize,
+    ItemDisplay, ItemModel,
     blocks::{BlockLinks, Hours},
     model::{ModelFile, Textures},
     pack::{PackFile, PackLoader},
@@ -435,6 +437,9 @@ pub struct ItemDef {
     pub model: Option<Box<ItemModel>>,
     #[builder(default)]
     pub grip: ItemGrip,
+    /// How large it appears outside of the inventory.
+    #[builder(default)]
+    pub display: ItemDisplay,
     /// Resolve names once so recipe previews need only compare small IDs.
     #[builder(default)]
     pub tags: Box<[TagId]>,
@@ -500,6 +505,14 @@ impl ItemDef {
         self.food.filter(|food| !food.cook_only)
     }
 
+    /// Tell how much each axis of its model shrinks or grows in the world.
+    ///
+    /// `native` holds the edges of the model in blocks.
+    pub fn display_factors(&self, native: Vec3) -> Vec3 {
+        let tool = self.grip == ItemGrip::Handle || self.bow.is_some();
+        self.display.factors(native, tool)
+    }
+
     /// Name the block that this item puts into the world.
     pub fn placed(&self) -> Option<BlockId> {
         self.block.or(self.places)
@@ -525,6 +538,10 @@ struct ItemFile {
     textures: Option<Textures>,
     #[serde(default)]
     grip: ItemGrip,
+    // Without a size, tools keep that of their model and all others are equally long.
+    display_size: Option<DisplaySize>,
+    #[serde(default)]
+    display_scale: DisplayScale,
     // Existing item files need no declaration when they belong to no group.
     #[serde(default)]
     tags: Vec<String>,
@@ -816,6 +833,12 @@ impl ItemRegistry {
     ) -> Result<Self, ContentError> {
         let mut items = Self::default();
         for ((id, def), links) in blocks.iter().skip(1).zip(block_links) {
+            // A typo must not hide in a block that has no item yet.
+            let display = ItemDisplay::resolve(
+                links.block.display_size,
+                links.block.display_scale,
+                &links.file,
+            )?;
             if def.no_item {
                 continue;
             }
@@ -838,6 +861,7 @@ impl ItemRegistry {
                     .code(def.code.clone())
                     .texture(texture.to_owned())
                     .grip(def.grip)
+                    .display(display)
                     .tags(tags)
                     .fuel_hours(links.block.fuel_hours.map(|hours| hours.0))
                     // There is only one place for it on the back.
@@ -1040,6 +1064,18 @@ impl ItemFile {
                 "expected positive hours and warmth",
             ),
             (max_stack == 0, "max_stack", "expected positive stack limit"),
+            // The drawing hand reaches for the string of a bow in its usual size.
+            (
+                self.bow.is_some() && self.display_size.is_some(),
+                "display_size",
+                "a bow always has the size of its model",
+            ),
+            (
+                self.bow.is_some()
+                    && self.display_scale != DisplayScale::default(),
+                "display_scale",
+                "a bow always has the size of its model",
+            ),
             (
                 self.cards.is_some() && self.model.is_none(),
                 "cards",
@@ -1139,6 +1175,11 @@ impl ItemFile {
             .texture(file.texture("texture", &self.texture)?)
             .model(model)
             .grip(self.grip)
+            .display(ItemDisplay::resolve(
+                self.display_size,
+                self.display_scale,
+                file,
+            )?)
             .tags(items.intern_tags(file, &self.tags)?)
             .max_stack(max_stack)
             .tool(self.tool)

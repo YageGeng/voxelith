@@ -87,7 +87,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 | 分组 | 字段 |
 | --- | --- |
-| `plant` | `cut_into`、`regrows`、`berry`、`picked_into`、`sways`、`tips` |
+| `plant` | `cut_into`、`regrows`、`berry`、`picked_into`、`tips` |
 | `container` | `slots`、`spoilage`、`sections`、`carried` |
 | `state` | `facing`、`partner`、`toggles`、`connects`、`arms`、`furniture` |
 | `craft` | `work`、`fires_into`、`worked`、`soil`、`fertility` |
@@ -97,6 +97,8 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 新增方块时，客户端默认按方块模型生成 [3D 物品图标](docs/superpowers/specs/2026-12-22-item-icons-design.md)。可以像[火把](assets/content/base/blocks/torch.json)那样用 `item_texture` 指定平面图标。手持和掉落时仍显示方块本身的形状。
 
 独立物品的 `texture` 指定平面图标。在 `items/*.json` 里一起写入 `model` 和 `textures` 即可定义手持、掉落和火塘烤架共用的模型，格式与方块的 `shape` 和 `textures` 相同。物品的 `model.boxes` 至少要有一个盒子。没有模型时，手持和掉落的样子由平面图标挤成 2 像素（1/16 格）厚。物品和方块的 `grip` 默认是 `palm`，物品放在掌上。[石斧](assets/content/base/items/stone-axe.json)等带柄物品使用 `handle`，握点位于柄的中轴线上，高度为 3/16 格，工作端朝模型的 +Y 方向。物品写上 `places` 后，右键会放下另一个方块，物品自己的样子不变，例如[石头](assets/content/base/items/stone.json)。
+
+物品在手里、地上和烤架上一样大。带柄的物品是模型原大的 0.9 倍，其他物品的最长边是 0.45 格。物品和方块都可以用 `display_size` 改：一个数是最长边，三个数是三条边，单位是格，从 0.05 到 2。`display_scale` 里的 `held`、`dropped` 和 `resting` 再分别微调手持、掉落和烤架上的大小，从 0.25 到 4，默认是 1。弓不能写这两个字段，因为拉弦的手要对准弓弦。烤炉里放不下的食物会缩小一点。
 
 ### 打制图样
 
@@ -281,7 +283,9 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 植物用 `"shape": {"plant": [...]}` 声明选中框，六个数字的单位是 1/16 格，再用 `models` 列出可以互换的模型，写法见[高草](assets/content/base/blocks/grass-tall.json)。模型放在内容包的 `models/` 目录，由带贴图的双面卡片组成，字段说明见[植被与树木设计](docs/superpowers/specs/2026-12-23-flora-design.md#21-文件)。整格方块写上 `models` 后会像[树叶](assets/content/base/blocks/leaves.json)一样显示成一簇簇小枝。
 
-`water` 字段说明方块能否和水共用一格。`"holds"` 的方块水陆两用，例如[台阶](assets/content/base/blocks/slab-planks.json)。`"needs"` 的方块只能待在水里，例如[狐尾藻](assets/content/base/blocks/water-stems.json)。省略这个字段的方块放进水里时会把水挤掉。满格、发光或悬挂的方块不能写这个字段。能逐格叠高的水草用 `plant.tips` 列出顶端的模型，数量与 `models` 相同。只能待在水里的植物会随水流摆动，硬珊瑚这样不动的再写上 `"plant": {"sways": false}`。
+`water` 字段说明方块能否和水共用一格。`"holds"` 的方块水陆两用，例如[台阶](assets/content/base/blocks/slab-planks.json)。`"needs"` 的方块只能待在水里，例如[狐尾藻](assets/content/base/blocks/water-stems.json)。省略这个字段的方块放进水里时会把水挤掉。满格、发光或悬挂的方块不能写这个字段。能逐格叠高的水草用 `plant.tips` 列出顶端的模型，数量与 `models` 相同。
+
+`wind` 说明植物和树叶怎样随风摆动：`none` 不动，`weak` 是灌木和矮作物，`normal` 是草、花和谷物，`tall` 是芦苇这样的长茎，`leaves` 是原地抖动的树叶和藤蔓，`aquatic` 随水流摆动。省略时，陆地植物按 `normal`，树叶按 `leaves`，只能待在水里的植物按 `aquatic`，其他方块不动。写了不合适的值会报错。硬珊瑚写 `"wind": "none"`。各档的幅度见[风和物品尺寸设计](docs/superpowers/specs/2026-12-27-wind-display-design.md#31-内容字段)。
 
 [`worldgen/vegetation.json`](assets/content/base/worldgen/vegetation.json) 的 `aquatic` 按水的种类列出水生植物，靠前的优先。`depth` 是湖底以上的水格数，0 表示与水面齐平的湖岸。`range` 是这种植物所在区域占的比例，`patch`、`cover` 和 `density` 决定区域内草丛的大小、比例和疏密。实心的水生方块（例如[礁墩](assets/content/base/blocks/reef-pedestal.json)）顶上会按同样的规则再选一种。湖底和海底的材料由 [`worldgen/blocklayers.json`](assets/content/base/worldgen/blocklayers.json) 的 `lakebed` 和 `oceanbed` 决定，`oceanbed.rocks` 是海底成片隆起的礁石，`height` 是最多高出几格。`oceanbed.reef` 是年均温 `min_temp` 以上代替礁石的珊瑚礁，`cover` 是它在大陆架外缘占的比例，`crest` 是礁顶以上至少留几格水。`scatter.shells` 列出散落在海滩和海底的贝壳，以及它们能落在哪些地面上。
 
@@ -360,7 +364,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 靠近到 1.5 格内，有空位或能堆叠时会自动拾取掉落物。挖出的物品要等 0.5 秒才能拾取，主动丢出的物品要等 1.5 秒。普通掉落物在已加载的区块中累计停留 10 分钟后消失。合并后整堆按最新掉落的物品计算剩余时间。
 
-快捷栏、背包、箱子、合成格和创造模式方块栏默认按方块的实际形状显示 3D 图标，用鼠标拿起时也一样。工具、食物、火把、燃尽的火把和火塘在界面中保留平面图标。手持物、地上的掉落物和火塘烤架上的食物都使用 3D 模型。没有模型的平面贴图和由卡片拼成的植物在手里、地上和烤架上都有 2 像素厚，从侧面看不会消失。掉落物缩小到四分之一，半砖仍是半高，玻璃保留边框和滤色。
+快捷栏、背包、箱子、合成格和创造模式方块栏默认按方块的实际形状显示 3D 图标，用鼠标拿起时也一样。工具、食物、火把、燃尽的火把和火塘在界面中保留平面图标。手持物、地上的掉落物和火塘烤架上的食物都使用 3D 模型。没有模型的平面贴图和由卡片拼成的植物在手里、地上和烤架上都有 2 像素厚，从侧面看不会消失。同一件东西拿在手里和掉在地上一样大，半砖仍是半高，玻璃保留边框和滤色。
 
 **创造模式**下，按 E 打开背包，右侧的方块栏按代码排列成 8 列网格。把指针移到方块栏上，滚轮每格滚动一行。一屏放不下时，右侧会出现滚动条。可以拖动滑块，或点击滑块上方或下方的轨道翻页。单击方块取一整组，再放进快捷栏。打开箱子时也能使用方块栏。
 
@@ -882,11 +886,13 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 燃烧的火塘和坑窑发出 15 级方块光，插在地上的火把发出 14 级方块光。光向四周传播，每经过一格至少减弱 1 级。客户端分别计算天空光和方块光，再用 16×16 的光照贴图混合。封闭的洞穴里即使在白天也很暗，插上火把后，暖色的光会在岩壁上逐渐变暗，亮度随火光轻微闪动。
 
-火塘和坑窑的火焰、火星和烟由粒子组成，随气流摆动。48 格以外逐渐变淡，到 64 格完全消失。
+火塘和坑窑的火焰、火星和烟由粒子组成，随风飘动，屋里没有风。48 格以外逐渐变淡，到 64 格完全消失。
 
 晴天正午，从头顶望向地平线，天空由蓝色渐变为淡蓝色，视距边缘的地形逐渐隐入同色的雾中。日出和日落时，太阳附近的天空会泛起橙红色的光晕。日月的轨迹随纬度和季节变化，星空随时间转动。每个游戏月依次经历新月、上弦月、满月和下弦月。
 
-立体云层从西向东飘动。降水越强，当地的云层越密、越暗，日月和星星也会逐渐隐去。
+整个世界吹着同一个风，风向慢慢变化。晴天是微风，下雨时变大，风暴时最强。阵风像波浪一样扫过草地和庄稼，树叶抖动，烟、雨雪和云都顺着风走。屋里的植物不动。
+
+立体云层顺着风向飘动。降水越强，当地的云层越密、越暗，日月和星星也会逐渐隐去。
 
 淡水和海水共用水面动画，每 0.1 秒换一帧。水色随当地年均温度从青灰过渡到碧绿，离海越近越蓝。视线在水里走得越远，看到的就越少：浅水一眼见底，深水不见底，刚没过水面的东西依然清楚。水面比方块顶面低 1/8 格，这个高度差不影响游泳。视线没入水面后，水下雾会限制视野，能见距离从 20 格逐渐增至 56 格，约 30 秒后达到最远。夜里水下更暗，露出水面后立即恢复陆地上的视距。
 

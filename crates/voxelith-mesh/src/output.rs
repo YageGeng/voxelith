@@ -15,8 +15,8 @@ pub struct ChunkMeshData {
     pub positions: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
     pub colors: Vec<PackedTint>,
-    /// Quarter-level sky and block sums, shade times AO in percent, and three bits of
-    /// motion: how often a strip of frames doubles, or how far a plant's card sways.
+    /// Quarter-level sky and block sums, shade times AO in percent, and the motion: how
+    /// often a strip of frames doubles, or five bits about how a plant's card sways.
     pub light: Vec<[u8; 4]>,
     pub indices: Vec<u32>,
     /// Track visible tint masks even while the climate grid is missing.
@@ -338,13 +338,17 @@ mod tests {
             center.set(LocalIndex::new(0, 0, 0), id);
             let mut chunks = [None; MeshInput::SLOTS];
             chunks[MeshInput::CENTER] = Some(&center);
-            let wild = MeshInput::builder()
+            let mut wild = MeshInput::builder()
                 .chunks(chunks)
                 .light([None; MeshInput::SLOTS])
                 .blocks(&blocks)
                 .tints(&tints)
                 .build()
                 .mesh_at(ChunkPos(Default::default()));
+            // Only the wind of the world is missing in a hand.
+            for light in &mut wild[RenderLayer::Foliage].light {
+                light[3] = 0;
+            }
             let potted = def.is_potted();
             counts[usize::from(potted)] += 1;
             if !potted {

@@ -1,6 +1,6 @@
 //! Tiled weather-dependent geometry independent of Bevy.
 
-use glam::{IVec2, Vec2};
+use glam::{DVec2, IVec2, Vec2};
 use typed_builder::TypedBuilder;
 use voxelith_core::smoothstep;
 
@@ -100,7 +100,7 @@ pub struct CloudMesher<'a> {
     pub density: &'a CloudDensity,
     pub rain: &'a RainGrid,
     pub center: Vec2,
-    pub drift: f32,
+    pub drift: Vec2,
 }
 
 impl CloudMesher<'_> {
@@ -112,17 +112,18 @@ impl CloudMesher<'_> {
     pub const MARGIN: f32 = Self::FADE * 0.5;
     const EXTENT: f32 = Self::RADIUS + Self::MARGIN;
     pub const PERIOD: f32 = Self::CELL * CloudDensity::SIDE as f32;
-    // Drift is measured in blocks per game second, thresholds in rain intensity.
-    // The default 48-minute day runs game time 30x real time, so this drifts
-    // about 1.5 blocks per real second.
-    const SPEED: f64 = 0.05;
+    // The way of a cloud for every block that the gusts drift, which makes about
+    // 1.5 blocks per second.
+    const PACE: f64 = 0.2;
+    // Thresholds are measured in rain intensity.
     const DRY: f32 = 0.05;
     const OVERCAST: f32 = 0.6;
 
-    /// Wrap in clock precision before narrowing the phase for rendering.
-    pub fn offset(game_seconds: f64) -> f32 {
-        (game_seconds * Self::SPEED).rem_euclid(f64::from(Self::PERIOD)) as f32
-            % Self::PERIOD
+    /// Follow the wind, wrapped in double precision before narrowing it for rendering.
+    pub fn offset(travelled: DVec2) -> Vec2 {
+        let period = f64::from(Self::PERIOD);
+        let wrapped = (travelled * Self::PACE).rem_euclid(DVec2::splat(period));
+        wrapped.as_vec2() % Self::PERIOD
     }
 
     /// Reduce the density cutoff smoothly until even zero-density cells fill.
@@ -133,7 +134,7 @@ impl CloudMesher<'_> {
 
     /// Use the lower corner of the advected cell containing the eye as mesh origin.
     pub fn origin(&self) -> Vec2 {
-        let phase = Vec2::X * self.drift.rem_euclid(Self::CELL);
+        let phase = self.drift.rem_euclid(Vec2::splat(Self::CELL));
         ((self.center - phase) / Self::CELL).floor() * Self::CELL + phase
     }
 
@@ -148,7 +149,8 @@ impl CloudMesher<'_> {
         const SIDE: usize = (2 * HALF + 1) as usize;
         let origin = self.origin();
         let eye = self.center - origin;
-        let tile = ((origin - Vec2::X * self.drift.rem_euclid(Self::PERIOD))
+        let tile = ((origin
+            - self.drift.rem_euclid(Vec2::splat(Self::PERIOD)))
             / Self::CELL)
             .round()
             .as_ivec2();
@@ -221,7 +223,7 @@ mod tests {
         }
 
         /// Rebuild the same patch while moving its density field.
-        fn mesh(&self, drift: f32) -> CloudMeshData {
+        fn mesh(&self, drift: Vec2) -> CloudMeshData {
             CloudMesher::builder()
                 .density(&self.density)
                 .rain(&self.rain)
@@ -250,7 +252,7 @@ mod tests {
     fn cloud_faces_culled_between_cells() {
         let mut scene = Scene::dry();
         scene.density.0[0] = 255;
-        let mesh = scene.mesh(0.);
+        let mesh = scene.mesh(Vec2::ZERO);
         assert_eq!(mesh.positions.len(), 24);
         assert_eq!(mesh.indices.len(), 36);
         for (quad, colors) in mesh
@@ -278,7 +280,7 @@ mod tests {
             }));
         }
         scene.density.0[1] = 255;
-        let pair = scene.mesh(0.);
+        let pair = scene.mesh(Vec2::ZERO);
         assert_eq!(pair.positions.len(), 40);
         assert!(
             !pair
@@ -290,17 +292,17 @@ mod tests {
         );
     }
 
-    /// Preserve sub-cell motion and wrap at one complete tile.
+    /// A fifth of the wind's way, without losing the parts of a cell or the seam of a tile.
     #[test]
-    fn cloud_offset_from_game_time() {
-        for (seconds, expected) in [
-            (0., 0.),
-            (1., 0.05),
-            (240., 12.),
-            (61440., 0.),
-            (61441., 0.05),
+    fn cloud_offset_follows_the_wind() {
+        for (travelled, expected) in [
+            (DVec2::ZERO, Vec2::ZERO),
+            (DVec2::new(2.5, 60.), Vec2::new(0.5, 12.)),
+            (DVec2::new(15_360., -5.), Vec2::new(0., 3071.)),
+            (DVec2::new(1.536e11 + 1., 0.), Vec2::new(0.2, 0.)),
         ] {
-            assert!((CloudMesher::offset(seconds) - expected).abs() < 1e-6);
+            let offset = CloudMesher::offset(travelled);
+            assert!(offset.abs_diff_eq(expected, 1e-3), "{offset}");
         }
     }
 
@@ -310,17 +312,20 @@ mod tests {
         let mut scene = Scene::dry();
         scene.density.0[255] = 255;
         scene.density.0[0] = 255;
-        let d = 3066.5;
-        let before = scene.mesh(d);
-        assert_eq!(before.positions.len(), 40);
-        assert_eq!(before, scene.mesh(d + 3072.));
-        let after = scene.mesh(d + 12.);
-        assert_eq!(after, scene.mesh((d + 12.) % 3072.));
-        assert_eq!(before.indices, after.indices);
-        assert_eq!(before.colors, after.colors);
-        for ([x, y, z], p) in before.positions.into_iter().zip(after.positions)
-        {
-            assert_eq!([x + 12., y, z], p);
+        for axis in [Vec2::X, Vec2::Y] {
+            let mesh = |drift: f32| scene.mesh(axis * drift);
+            let d = 3066.5;
+            let before = mesh(d);
+            assert_eq!(before.positions.len(), 40);
+            assert_eq!(before, mesh(d + 3072.));
+            let after = mesh(d + 12.);
+            assert_eq!(after, mesh((d + 12.) % 3072.));
+            assert_eq!(before.indices, after.indices);
+            assert_eq!(before.colors, after.colors);
+            let pairs = before.positions.into_iter().zip(after.positions);
+            for ([x, y, z], p) in pairs {
+                assert_eq!([x + 12. * axis.x, y, z + 12. * axis.y], p);
+            }
         }
     }
 
@@ -329,7 +334,7 @@ mod tests {
     fn cloud_fade_at_range() {
         let mut scene = Scene::dry();
         scene.rain.values.fill(1.);
-        let mesh = scene.mesh(0.);
+        let mesh = scene.mesh(Vec2::ZERO);
         assert!(mesh.positions.len() <= 60_000);
         assert!(mesh.colors.iter().all(|c| (c[3] - 1.).abs() < f32::EPSILON));
         assert!(

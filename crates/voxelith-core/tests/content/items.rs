@@ -2,7 +2,9 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use voxelith_core::{BlockId, Content, Face, FoodCategory, ItemGrip, ToolKind};
+use voxelith_core::{
+    BlockId, Content, DisplayScale, Face, FoodCategory, ItemGrip, ToolKind,
+};
 
 use super::Fixtures;
 
@@ -269,6 +271,16 @@ fn item_models_take_cards() {
     });
     Fixtures::change(&dir, "items/axe", "bow", bow);
     Fixtures::rejected(&dir, "items/axe", "bow.drawn[0].model", &["model"]);
+    // The drawing hand would miss the string of a smaller bow.
+    for (key, value) in [
+        ("display_size", json!(0.5)),
+        ("display_scale", json!({"held": 0.5})),
+    ] {
+        Fixtures::change(&dir, "items/axe", key, value);
+        Fixtures::rejected(&dir, "items/axe", key, &["bow"]);
+        Fixtures::change(&dir, "items/axe", key, Value::Null);
+        Fixtures::change(&dir, "items/axe", "display_scale", json!({}));
+    }
 }
 
 /// The shipped art covers every standalone item, including food and the bow drill. Loose
@@ -386,5 +398,55 @@ fn cattail_roots_are_better_roasted() {
             (food.satiety, food.fresh_hours, food.rot_hours),
             (satiety, 48., 24.)
         );
+    }
+}
+
+/// Tools follow their model, everything else is equally long, and a file can ask for more.
+#[test]
+fn items_have_a_display_size() {
+    use glam::Vec3;
+    let dir = Fixtures::crafting();
+    Fixtures::change(&dir, "items/axe", "display_size", Value::Null);
+    Fixtures::change(&dir, "items/axe", "grip", "handle");
+    // The edges in blocks of a model that measures one block by a half by a quarter.
+    let native = Vec3::new(0.5, 1., 0.25);
+    let shown = |code: &str| {
+        let items = Content::load(dir.path()).unwrap().items;
+        let def = Fixtures::item(&items, code);
+        (def.display_factors(native) * native, def.display.scale)
+    };
+    let even = DisplayScale::default();
+    assert_eq!([even.held, even.dropped, even.resting], [1.; 3]);
+    assert_eq!(shown("test:axe"), (native * 0.9, even));
+    assert_eq!(shown("test:andesite"), (native * 0.45, even));
+
+    // A block passes its own wishes on to its item.
+    for (path, code) in
+        [("items/axe", "test:axe"), ("blocks/rock", "test:andesite")]
+    {
+        // Explicit sizes are blocks, for tools as well.
+        for size in [0.05, 0.6, 2.] {
+            Fixtures::change(&dir, path, "display_size", size);
+            assert_eq!(shown(code).0, native * size, "{code}");
+        }
+        let edges = [0.2, 0.3, 0.4];
+        Fixtures::change(&dir, path, "display_size", json!(edges));
+        let (size, _) = shown(code);
+        assert!(size.abs_diff_eq(edges.into(), 1e-6), "{code}: {size}");
+        Fixtures::change(&dir, path, "display_scale", json!({"held": 0.5}));
+        assert_eq!(shown(code).1, DisplayScale { held: 0.5, ..even });
+
+        for (key, value) in [
+            ("display_size", json!(0.04)),
+            ("display_size", json!(2.01)),
+            ("display_size", json!(-1)),
+            ("display_size", json!([0.2, 0.3, 0.04])),
+            ("display_scale", json!({"dropped": 0})),
+            ("display_scale", json!({"resting": 4.5})),
+        ] {
+            let broken = Fixtures::crafting();
+            Fixtures::change(&broken, path, key, value);
+            Fixtures::rejected(&broken, path, key, &["expected"]);
+        }
     }
 }

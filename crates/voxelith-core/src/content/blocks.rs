@@ -6,8 +6,9 @@ use typed_builder::TypedBuilder;
 use super::{
     BlockArt, BlockCraft, BlockDef, BlockMining, BlockModel, BlockOverlay,
     BlockPlant, BlockRegistry, BlockState, BlockSupport, BlockTint, Container,
-    ContentError, DropEntry, Furniture, ItemGrip, ItemModel, ItemRegistry,
-    Particles, Partner, Regrowth, RenderLayer, TagId, ToolKind, WaterUse,
+    ContentError, DisplayScale, DisplaySize, DropEntry, Furniture, ItemGrip,
+    ItemModel, ItemRegistry, Particles, Partner, Regrowth, RenderLayer, TagId,
+    ToolKind, WaterUse, WindMode,
     berries::BerryFile,
     colormap::Colormaps,
     def::ContainerFile,
@@ -51,6 +52,10 @@ pub(super) struct Block {
     // Forward the inventory grip separately from the block's icon choice.
     #[serde(default)]
     grip: ItemGrip,
+    // The size of the inventory form outside of the inventory, as for any other item.
+    pub(super) display_size: Option<DisplaySize>,
+    #[serde(default)]
+    pub(super) display_scale: DisplayScale,
     // Only an explicit attachment constrains a block's neighbors.
     support: Option<SupportFile>,
     #[serde(default)]
@@ -89,6 +94,8 @@ pub(super) struct Block {
     // Pack-relative names of interchangeable models.
     #[serde(default)]
     models: Vec<String>,
+    // Only omission follows the shape and the use of water.
+    wind: Option<WindMode>,
     tint: Option<Tint>,
     // The colormap of the haze below the surface of a fluid.
     fog: Option<String>,
@@ -101,7 +108,7 @@ pub(super) struct Block {
     craft: Option<CraftFile>,
 }
 
-/// How a plant grows, feeds and moves.
+/// How a plant grows and feeds.
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PlantFile {
@@ -111,8 +118,6 @@ struct PlantFile {
     // A green bush tells everything about its fruit, and the ripe one names the green one.
     berry: Option<BerryFile>,
     picked_into: Option<String>,
-    // Only omission follows the use of water.
-    sways: Option<bool>,
     // The matching tops of plants that grow on themselves.
     #[serde(default)]
     tips: Vec<String>,
@@ -429,11 +434,6 @@ impl Block {
                 "a blank is always opaque",
             ),
             (
-                growth.sways == Some(true) && !plant,
-                "plant.sways",
-                "only a plant can move",
-            ),
-            (
                 !growth.tips.is_empty() && !self.stacks(code),
                 "plant.tips",
                 "only a plant that supports itself has a top",
@@ -666,7 +666,7 @@ impl<'a> BlockFile<'a, '_> {
         let arms = arms
             .map(|arms| self.faces(arms, ModelKind::Arms, &block))
             .transpose()?;
-        let plant = self.plant(&block, shape.shape.is_plant())?;
+        let plant = self.plant(&block)?;
         let (shape, art) = self.art(&mut block, shape, render)?;
         let mining = BlockMining::builder()
             .hardness(block.hardness)
@@ -724,6 +724,17 @@ impl<'a> BlockFile<'a, '_> {
             part_textures,
             ..
         } = self.faces(shape, ModelKind::Block, block)?;
+        let hangs = matches!(
+            block.support,
+            Some(SupportFile::Side(SupportSide::Above))
+        );
+        let usual = WindMode::usual(&shape, render, block.water, hangs);
+        let wind = block.wind.unwrap_or(usual);
+        if !usual.allows(wind) {
+            let reason =
+                "expected none or a mode that suits this kind of block";
+            return Err(self.file.invalid("wind", reason));
+        }
         let icon = block.item_texture.as_ref();
         let fog = block.fog.as_ref();
         let art = BlockArt::builder()
@@ -731,6 +742,7 @@ impl<'a> BlockFile<'a, '_> {
             .textures(textures)
             .part_textures(part_textures)
             .models(self.models("models", &block.models)?)
+            .wind(wind)
             .tint(tint)
             .particles(Particles::resolve(
                 std::mem::take(&mut block.particles),
@@ -751,25 +763,16 @@ impl<'a> BlockFile<'a, '_> {
     }
 
     /// Gather what is special about a plant, as far as it needs no IDs.
-    fn plant(
-        &self,
-        block: &Block,
-        is_plant: bool,
-    ) -> Result<Option<BlockPlant>, ContentError> {
+    fn plant(&self, block: &Block) -> Result<Option<BlockPlant>, ContentError> {
         let file = block.plant.as_ref();
         let potted = block.potted();
-        // The plants of the sea move unless their file denies it.
-        let sways = file
-            .and_then(|file| file.sways)
-            .unwrap_or(is_plant && block.water == WaterUse::Needs);
-        if file.is_none() && !potted && !sways {
+        if file.is_none() && !potted {
             return Ok(None);
         }
         let tips = file.map_or(&[][..], |file| &file.tips);
         Ok(Some(
             BlockPlant::builder()
                 .potted(potted)
-                .sways(sways)
                 .tips(self.models("plant.tips", tips)?)
                 .build(),
         ))

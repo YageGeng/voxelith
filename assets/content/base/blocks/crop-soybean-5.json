@@ -10,5 +10,6 @@
   "light_opacity": 0,
   "solid": false,
   "shape": {"plant": [1, 0, 1, 15, 11, 15]},
+  "wind": "weak",
   "models": ["crop-soybean-5-1", "crop-soybean-5-2", "crop-soybean-5-3"]
 }

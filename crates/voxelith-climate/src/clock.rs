@@ -3,7 +3,10 @@ use noise::{Fbm, MultiFractal, NoiseFn, OpenSimplex};
 use typed_builder::TypedBuilder;
 use voxelith_core::{BlockPos, SplitMix64, smootherstep, smoothstep};
 
-use crate::{CalendarConfig, GameTime, Latitude};
+use crate::{
+    CalendarConfig, GameTime, Latitude,
+    wind::{Wind, WindField},
+};
 
 /// Seed-specific weather fields shared by all locations and times.
 #[derive(TypedBuilder)]
@@ -15,6 +18,7 @@ pub struct ClimateClock {
     daily: Fbm<OpenSimplex>,
     clouds: Fbm<OpenSimplex>,
     suppression: Fbm<OpenSimplex>,
+    wind: WindField,
 }
 
 impl ClimateClock {
@@ -59,18 +63,33 @@ impl ClimateClock {
             let base = draws.draw() as u32 % (u32::MAX - reserve);
             Fbm::new(base).set_octaves(octaves).set_frequency(frequency)
         };
+        let [yearly, daily, clouds, suppression] = [
+            field(3, 0.001),
+            field(3, 1.0),
+            field(4, 0.02 / 3.0),
+            field(3, 0.004 / 3.0),
+        ];
         Self::builder()
             .calendar(calendar)
-            .yearly(field(3, 0.001))
-            .daily(field(3, 1.0))
-            .clouds(field(4, 0.02 / 3.0))
-            .suppression(field(3, 0.004 / 3.0))
+            .yearly(yearly)
+            .daily(daily)
+            .clouds(clouds)
+            .suppression(suppression)
+            // Draw it last, because the weather of a seed must never change.
+            .wind(WindField::from(&mut draws))
             .build()
     }
 
     /// Share the calendar that drives these fields with presentation and timekeeping.
     pub fn calendar(&self) -> &CalendarConfig {
         &self.calendar
+    }
+
+    /// Read the wind at a time and at a place with this much rain.
+    pub fn wind(&self, time: &GameTime, precipitation: f32) -> Wind {
+        let seconds =
+            time.total_hours / self.calendar.game_hours_per_real_second();
+        self.wind.at(seconds, precipitation)
     }
 
     /// Cool only above sea level, clamping before subtraction to accept any Y.

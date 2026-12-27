@@ -8,5 +8,6 @@
   "light_opacity": 0,
   "solid": false,
   "shape": {"plant": [1, 0, 1, 15, 6, 15]},
+  "wind": "weak",
   "models": ["wild-pumpkin-young-1", "wild-pumpkin-young-2", "wild-pumpkin-young-3"]
 }

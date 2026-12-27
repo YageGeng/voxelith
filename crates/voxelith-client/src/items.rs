@@ -3,9 +3,10 @@ use std::{collections::HashMap, f32::consts::TAU, mem};
 
 use crate::session::SessionResources;
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
+use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockPos, BlockShape, Content, ItemGrip, ItemId, RenderLayer, ShapeBox,
-    WeaponDef,
+    BlockPos, BlockShape, Content, DisplayScale, ItemDef, ItemGrip, ItemId,
+    RenderLayer, ShapeBox, WeaponDef,
 };
 use voxelith_mesh::{ChunkMeshData, ChunkMeshes, ColumnTints};
 use voxelith_protocol::{DroppedItem, ItemHeading, ItemPosition};
@@ -82,11 +83,32 @@ pub(crate) enum Grip {
     Bow,
 }
 
-/// Keep attachment coordinates in the same units as the cached quarter-scale mesh.
+/// The geometry of an item with everything that places it in a hand or in the world.
+#[derive(TypedBuilder)]
 struct ItemShape {
     model: ChunkMeshes,
+    frame: Frame,
     grip: Grip,
+    /// The point that the hand holds, in the units of the uploaded mesh.
     anchor: Vec3,
+    /// The factors that give the uploaded mesh its size in blocks.
+    size: Vec3,
+    /// Corrects the size for each place.
+    scale: DisplayScale,
+}
+
+/// Where a model lies in its cell.
+///
+/// The uploaded mesh stands on the origin, and its longest edge measures one, unless the
+/// model is tiny.
+#[derive(Clone, Copy)]
+struct Frame {
+    /// The middle of the bottom, in blocks above the corner of the cell.
+    base: Vec3,
+    /// All edges, in blocks.
+    edges: Vec3,
+    /// The length that measures one in the uploaded mesh, in blocks.
+    unit: f32,
 }
 
 // Align the cached handles and each replica's children with the terrain material slots.
@@ -108,18 +130,24 @@ type ItemSource = AnyOf<(&'static DroppedItem, &'static RestingItem)>;
 #[derive(Component, PartialEq)]
 pub(crate) struct RestingItem {
     pub item: ItemId,
-    /// The size compared to that of a dropped item.
-    pub scale: f32,
+    pub place: RestingPlace,
 }
 
-impl RestingItem {
-    /// Give an item the size of a block, as if it stood there or lay in a hand.
-    pub(crate) const FULL: f32 = 4.;
+/// How much room a resting item has.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum RestingPlace {
+    /// It fills the cell around its position like the block itself.
+    Cell,
+    /// It lies on the floor of a pickup box in the size of an item.
+    Open,
+    /// The same between two walls this far apart, so that it may have to shrink.
+    Between(f32),
 }
 
 // Everything that decides where an item in the world appears.
 type ShownItem = (
     Entity,
+    &'static ItemMesh,
     &'static ItemPosition,
     Option<&'static RestingItem>,
     Option<&'static ItemHeading>,
@@ -164,12 +192,12 @@ impl Trail {
     }
 
     /// Lay the shaft along its flight, with the tip just inside whatever stopped it.
-    fn place(&self, heading: Vec3, origin: &RenderOrigin) -> Transform {
-        let back = 0.5 - ItemShape::HALF - Self::DEPTH;
+    ///
+    /// Returns the middle and the turn of the cell of its model.
+    fn place(&self, heading: Vec3, origin: &RenderOrigin) -> (Vec3, Quat) {
+        let back = 0.5 - ItemShape::FLOOR - Self::DEPTH;
         let center = origin.relative(self.shown) - heading * back;
-        Transform::from_translation(center)
-            .with_rotation(Quat::from_rotation_arc(Vec3::Y, heading))
-            .with_scale(Vec3::splat(RestingItem::FULL))
+        (center, Quat::from_rotation_arc(Vec3::Y, heading))
     }
 }
 
@@ -178,6 +206,8 @@ impl ItemVisuals {
     // 3600 s wrap period so the wrapped clock never causes a visible jump.
     const SPIN_PERIOD: f32 = 6.;
     const BOB_PERIOD: f32 = 3.;
+    // How far an item bobs up and down from the middle, as a share of its size.
+    const BOB: f32 = 0.1;
     // Depths in blocks, two texels for a whole picture and one for a single stalk.
     const PICTURE: f32 = 1. / 16.;
     const STALK: f32 = 1. / 32.;
@@ -195,7 +225,8 @@ impl ItemVisuals {
             let pictures = mem::take(&mut model[RenderLayer::Foliage]);
             model[RenderLayer::Cutout] = atlas.thicken(&pictures, depth);
         };
-        let shapes = content.items.iter().map(|(id, def)| {
+        let mut shapes = HashMap::new();
+        for (item, def) in content.items.iter() {
             // A flat UI override must never replace a world model, including the torch.
             // Icons, plants and the cards of a model would vanish when seen from
             // the side, so each case also names their depth.
@@ -217,26 +248,26 @@ impl ItemVisuals {
             if let Some(depth) = depth {
                 thicken(&mut model, depth);
             }
-            let grip = match def.grip {
-                _ if def.bow.is_some() => Grip::Bow,
-                ItemGrip::Palm => Grip::Palm,
-                ItemGrip::Handle => Grip::Handle,
-            };
-            (id.into(), ItemShape::new(model, grip, shape))
-        });
-        // A drawn bow stays in the same hand, so it only needs its other models.
-        let bent = content.items.iter().flat_map(|(item, def)| {
-            (1..).zip(&def.drawn).map(move |(stage, model)| {
-                let mut mesh =
-                    ChunkMeshes::of_item(model, |path| atlas.uv(path));
-                thicken(&mut mesh, Self::STALK);
-                (
-                    ItemLook { item, stage },
-                    ItemShape::new(mesh, Grip::Bow, Some(&model.shape)),
-                )
-            })
-        });
-        let shapes = shapes.chain(bent).collect();
+            let mut frame = Frame::new(&model, depth.is_some());
+            // A drawn bow stays in the same hand, so it only needs its other models. They
+            // share one frame, which keeps the bow from shrinking while its limbs bend.
+            let drawn: Vec<_> = def
+                .drawn
+                .iter()
+                .map(|stage| {
+                    let mut mesh =
+                        ChunkMeshes::of_item(stage, |path| atlas.uv(path));
+                    thicken(&mut mesh, Self::STALK);
+                    frame.fit(&mesh);
+                    (mesh, Some(&stage.shape))
+                })
+                .collect();
+            let looks = std::iter::once((model, shape)).chain(drawn);
+            for (stage, (model, shape)) in looks.enumerate() {
+                let shape = ItemShape::new(def, model, shape, frame);
+                shapes.insert(ItemLook { item, stage }, shape);
+            }
+        }
         Self {
             shapes,
             meshes: HashMap::new(),
@@ -248,16 +279,20 @@ impl ItemVisuals {
     fn animate(
         mut commands: Commands<'_, '_>,
         time: Res<'_, Time>,
-        origin: Res<'_, RenderOrigin>,
-        mut items: Query<'_, '_, ShownItem, With<ItemMesh>>,
+        (origin, visuals): (Res<'_, RenderOrigin>, Res<'_, ItemVisuals>),
+        mut items: Query<'_, '_, ShownItem>,
     ) {
         let elapsed = time.elapsed_secs_wrapped();
         let spin = Quat::from_rotation_y(elapsed / Self::SPIN_PERIOD * TAU);
-        // Keep the bottom of a resting cube above the terrain throughout the bob.
+        // The lowest point of the bob still touches the floor of the pickup box.
         let phase = elapsed / Self::BOB_PERIOD * TAU;
-        let bob = Vec3::Y * (0.04 * (1. + phase.sin()));
-        for (id, position, resting, heading, trail, mut transform) in &mut items
+        let bob = Self::BOB * (1. + phase.sin());
+        for (id, mesh, position, resting, heading, trail, mut transform) in
+            &mut items
         {
+            let Some(shape) = visuals.shapes.get(&mesh.look) else {
+                continue;
+            };
             if let Some(heading) = heading {
                 let mut first = Trail::from(position.0);
                 let trail = if let Some(trail) = trail {
@@ -268,18 +303,26 @@ impl ItemVisuals {
                     commands.entity(id).insert(Trail::from(position.0));
                     &mut first
                 };
-                transform.set_if_neq(trail.place(heading.0, &origin));
+                let (center, turn) = trail.place(heading.0, &origin);
+                transform.set_if_neq(shape.whole(center, turn));
                 continue;
             }
-            let mut next =
-                Transform::from_translation(origin.relative(position.0));
-            if let Some(resting) = resting {
-                next.scale = Vec3::splat(resting.scale);
-            } else {
-                next.translation += bob;
-                next.rotation = spin;
-            }
-            transform.set_if_neq(next);
+            let place = origin.relative(position.0);
+            let floor = place - Vec3::Y * ItemShape::FLOOR;
+            transform.set_if_neq(match resting {
+                Some(resting) => match resting.place {
+                    RestingPlace::Cell => shape.whole(place, Quat::IDENTITY),
+                    RestingPlace::Open => shape.resting(floor, f32::INFINITY),
+                    RestingPlace::Between(width) => shape.resting(floor, width),
+                },
+                None => {
+                    let size = shape.size * shape.scale.dropped;
+                    let lift = bob * shape.edges(size).max_element();
+                    Transform::from_translation(floor + Vec3::Y * lift)
+                        .with_rotation(spin)
+                        .with_scale(size)
+                },
+            });
         }
     }
 }
@@ -354,7 +397,8 @@ impl ItemRenderer<'_, '_> {
         let relight = previous.is_some_and(|old| old.look == look);
         let transform = || {
             hand.map_or(Transform::IDENTITY, |hand| {
-                hand.grip(shape.grip, shape.anchor)
+                let size = shape.size * shape.scale.held;
+                hand.grip(shape.grip, shape.anchor, size)
             })
         };
         let mut layers = previous.map(|old| old.layers).unwrap_or_default();
@@ -388,15 +432,78 @@ impl ItemRenderer<'_, '_> {
     }
 }
 
-impl ItemShape {
-    // Fit the mesh to the pickup box in render precision.
-    const HALF: f32 = ItemPosition::HALF as f32;
+impl Frame {
+    /// Packed positions reach 8 units from the origin of a mesh.
+    const RANGE: f32 = 7.5;
 
-    /// Find the point of the model that the hand holds.
-    fn new(model: ChunkMeshes, grip: Grip, shape: Option<&BlockShape>) -> Self {
+    /// Measure what shows of a model.
+    ///
+    /// The faces of its thickened `pictures` still have transparent margins, but the rim
+    /// follows the opaque texels. Both corners across the rim share a texel.
+    fn new(model: &ChunkMeshes, pictures: bool) -> Self {
+        let points = || {
+            RenderLayer::ALL.into_iter().flat_map(move |layer| {
+                let data = &model[layer];
+                let faces = data.positions.as_chunks::<4>().0.iter();
+                let uvs = data.uvs.as_chunks::<4>().0;
+                let whole = !pictures || layer != RenderLayer::Cutout;
+                faces
+                    .zip(uvs)
+                    .filter(move |(_, [a, .., d])| {
+                        whole || Vec2::from(*a) == Vec2::from(*d)
+                    })
+                    .flat_map(|(corners, _)| corners.map(Vec3::from))
+            })
+        };
+        // Whatever shows nothing counts as a whole block.
+        let low = points().reduce(Vec3::min).unwrap_or(Vec3::ZERO);
+        let high = points().reduce(Vec3::max).unwrap_or(Vec3::ONE);
+        let edges = high - low;
+        let mut frame = Self {
+            base: ((low + high) * 0.5).with_y(low.y),
+            edges,
+            unit: edges.max_element(),
+        };
+        // A picture with a few visible pixels has a wide transparent margin.
+        frame.fit(model);
+        frame
+    }
+
+    /// Lengthen the unit until a model lies within the range of packed positions.
+    fn fit(&mut self, model: &ChunkMeshes) {
+        for layer in RenderLayer::ALL {
+            for &corner in &model[layer].positions {
+                let way = (Vec3::from(corner) - self.base).abs();
+                self.unit = self.unit.max(way.max_element() / Self::RANGE);
+            }
+        }
+    }
+
+    /// Move a point of the cell into the units of the uploaded mesh.
+    fn apply(self, point: Vec3) -> Vec3 {
+        (point - self.base) / self.unit
+    }
+}
+
+impl ItemShape {
+    // How far the floor of the pickup box lies below its middle, in render precision.
+    const FLOOR: f32 = ItemPosition::HALF as f32;
+
+    /// Settle the size of an item and the point of its model that the hand holds.
+    fn new(
+        def: &ItemDef,
+        model: ChunkMeshes,
+        shape: Option<&BlockShape>,
+        frame: Frame,
+    ) -> Self {
+        let grip = match def.grip {
+            _ if def.bow.is_some() => Grip::Bow,
+            ItemGrip::Palm => Grip::Palm,
+            ItemGrip::Handle => Grip::Handle,
+        };
         let anchor = match grip {
             // Scaling a palm item must leave its bottom in contact with the hand.
-            Grip::Palm => Vec3::NEG_Y * Self::HALF,
+            Grip::Palm => frame.base,
             Grip::Handle => Self::shaft(shape, 3, |part| {
                 // Prefer the longest vertical piece at the grip.
                 part.max[1] - part.min[1]
@@ -406,11 +513,33 @@ impl ItemShape {
                 ShapeBox::FULL.max[2] - part.min[2]
             }),
         };
-        Self {
-            model,
-            grip,
-            anchor,
-        }
+        Self::builder()
+            .model(model)
+            .frame(frame)
+            .grip(grip)
+            .anchor(frame.apply(anchor))
+            .size(def.display_factors(frame.edges) * frame.unit)
+            .scale(def.display.scale)
+            .build()
+    }
+
+    /// Measure the model under the factors of a transform, in blocks.
+    fn edges(&self, size: Vec3) -> Vec3 {
+        size * self.frame.edges / self.frame.unit
+    }
+
+    /// Lay the model down on a floor, not wider than this many blocks.
+    fn resting(&self, floor: Vec3, width: f32) -> Transform {
+        let size = self.size * self.scale.resting;
+        let fit = (width / self.edges(size).x).min(1.);
+        Transform::from_translation(floor).with_scale(size * fit)
+    }
+
+    /// Show the model in the size of its block, in a cell with this middle and turn.
+    fn whole(&self, center: Vec3, turn: Quat) -> Transform {
+        Transform::from_translation(center + turn * (self.frame.base - 0.5))
+            .with_rotation(turn)
+            .with_scale(Vec3::splat(self.frame.unit))
     }
 
     /// Find the best piece at a height in sixteenths without letting the head pull an
@@ -431,8 +560,7 @@ impl ItemShape {
             let [u, _, v] = part.max;
             (f32::from(x + u) * 0.5, f32::from(z + v) * 0.5)
         });
-        let point = Vec3::new(x, f32::from(height), z);
-        (point / 16. - 0.5) * (2. * Self::HALF)
+        Vec3::new(x, f32::from(height), z) / 16.
     }
 
     /// Upload one mesh per occupied layer for this shared item and light level.
@@ -449,12 +577,10 @@ impl ItemShape {
             if source.indices.is_empty() {
                 return None;
             }
-            // Scale around the cell center, not the shape's center, so
-            // slabs and thin snow keep the same bottom as full cubes.
             let positions = source
                 .positions
                 .iter()
-                .map(|p| p.map(|axis| (axis - 0.5) * (2. * Self::HALF)))
+                .map(|&p| self.frame.apply(p.into()).into())
                 .collect();
             // Preserve the mesher's directional shade and animation strip.
             let light = source
@@ -517,6 +643,27 @@ mod tests {
             )
         }
 
+        /// Move a point in the cell of a model into the units of its uploaded mesh.
+        pub(crate) fn mesh_point(&self, item: ItemId, point: Vec3) -> Vec3 {
+            let visuals = self.0.world().resource::<ItemVisuals>();
+            visuals.shapes[&item.into()].frame.apply(point)
+        }
+
+        /// Measure everything that shows of an item at its place in the world.
+        fn drop_bounds(&self, entity: Entity) -> [Vec3; 2] {
+            let world = self.0.world();
+            let place = world.get::<Transform>(entity).unwrap();
+            let layers = world.get::<Children>(entity).unwrap();
+            let points = layers.iter().flat_map(|layer| {
+                Terrain::unpack(self.layer_mesh(layer)).positions
+            });
+            let points = points.map(|p| place.transform_point(p.into()));
+            let points: Vec<_> = points.collect();
+            [Vec3::min, Vec3::max].map(|pick| {
+                points.iter().copied().reduce(pick).expect("visible item")
+            })
+        }
+
         /// Inspect the same uploaded vertex buffers on dropped and held layers.
         pub(crate) fn layer_mesh(&self, entity: Entity) -> &Mesh {
             let world = self.0.world();
@@ -537,32 +684,162 @@ mod tests {
         }
     }
 
-    /// Partial blocks rest at the cube's bottom, including the inset chest.
+    /// Every model keeps its proportions. The longest edge of most things has the same
+    /// length, while a tool is almost as large as its model.
     #[test]
-    fn slab_and_chest_drops_match_their_shape() {
+    fn drops_match_their_shape() {
         let mut session = Harness::bundled(None);
-        // One sixteenth of a quarter-sized block is 1/64 of a world unit.
-        for (code, min, max) in [
-            ("base:slab-planks", [-8., -8., -8.], [8., 0., 8.]),
-            ("base:chest", [-7., -8., -7.], [7., 6., 7.]),
-            // Preserve each ground model's footprint and height after scaling.
-            ("base:loose-sticks", [-8., -8., -8.], [7., -4., 7.]),
-            ("base:loose-stones", [-7., -8., -7.], [7., -4., 7.]),
-            ("base:mushroom-bolete", [-5., -8., -5.], [5., 1., 5.]),
+        // The edges of the models in sixteenths of a block.
+        for (code, edges, longest) in [
+            ("base:planks", [16., 16., 16.], 0.45),
+            ("base:slab-planks", [16., 8., 16.], 0.45),
+            ("base:chest", [14., 14., 14.], 0.45),
+            ("base:loose-sticks", [15., 4., 15.], 0.45),
+            ("base:loose-stones", [14., 4., 14.], 0.45),
+            ("base:mushroom-bolete", [10., 9., 10.], 0.45),
+            // The knife stays shorter than the torch and the spear.
+            ("base:stone-knife", [1., 14., 3.], 0.9 * 14. / 16.),
+            ("base:stone-spear", [1., 16., 3.], 0.9),
+            ("base:torch", [2., 10., 2.], 0.9 * 10. / 16.),
         ] {
-            let (_, [layer]) = session.spawn_drop(code);
-            let mesh = Terrain::unpack(session.layer_mesh(layer));
-            let points = mesh.positions.iter().copied().map(Vec3::from_array);
-            assert_eq!(
-                points.clone().reduce(Vec3::min),
-                Some(Vec3::from(min) / 64.),
-                "{code}"
-            );
-            assert_eq!(
-                points.reduce(Vec3::max),
-                Some(Vec3::from(max) / 64.),
-                "{code}"
-            );
+            let (drop, _) = session.spawn_drop::<1>(code);
+            let [low, high] = session.drop_bounds(drop);
+            let edges = Vec3::from(edges);
+            let expected = edges / edges.max_element() * longest;
+            // One step of the packed positions is far smaller.
+            let size = high - low;
+            assert!(size.abs_diff_eq(expected, 1e-3), "{code}: {size}");
+            // It turns about its own middle.
+            let middle = (low + high) / 2.;
+            assert!((middle - Vec3::new(3.5, middle.y, 5.5)).length() < 1e-3);
+        }
+    }
+
+    /// Nothing sinks into the ground at any moment of the bob, and everything touches it.
+    #[test]
+    fn drops_bob_above_the_floor() {
+        use bevy::time::TimeUpdateStrategy;
+        for code in ["planks", "stone-axe", "bread", "loose-sticks"] {
+            let mut session = Harness::bundled(None);
+            let (drop, _) = session.spawn_drop::<1>(&format!("base:{code}"));
+            let step = ItemVisuals::BOB_PERIOD / 60.;
+            session
+                .0
+                .insert_resource(TimeUpdateStrategy::ManualDuration(
+                    std::time::Duration::from_secs_f32(step),
+                ));
+            let [low, high] = [f32::min, f32::max].map(|pick| {
+                let heights = (0..60).map(|_| {
+                    session.0.update();
+                    session.drop_bounds(drop)[0].y
+                });
+                heights.reduce(pick).unwrap()
+            });
+            // The pickup box is centred an eighth of a block above the ground.
+            assert!((0. ..2e-3).contains(&(low - 5.)), "{code}: {low}");
+            assert!((0.05..0.2).contains(&(high - low)), "{code}: {high}");
+        }
+    }
+
+    /// Three equal edges make a thick block of a flat picture, but it bobs no higher than
+    /// any other item of its size.
+    #[test]
+    fn thick_pictures_bob_like_others() {
+        let session = Harness::bundled(None);
+        let world = session.0.world();
+        let id = world.resource::<ClientContent>().0.items.id("base:flour");
+        let shape =
+            &world.resource::<ItemVisuals>().shapes[&id.unwrap().into()];
+        let size = Vec3::splat(0.45) / shape.frame.edges * shape.frame.unit;
+        assert!(size.max_element() > 1., "{size}");
+        assert_eq!(shape.edges(size), Vec3::splat(0.45));
+    }
+
+    /// Whatever bakes fits between the walls of the oven, and nothing grows for it.
+    #[test]
+    fn baking_food_fits_the_oven() {
+        let session = Harness::bundled(None);
+        let world = session.0.world();
+        let items = &world.resource::<ClientContent>().0.items;
+        let shapes = &world.resource::<ItemVisuals>().shapes;
+        for (code, open) in [("bread", 0.45), ("stone", 0.3)] {
+            let id = items.id(&format!("base:{code}")).unwrap();
+            let shape = &shapes[&id.into()];
+            let width =
+                |room| shape.edges(shape.resting(Vec3::ZERO, room).scale).x;
+            assert!((width(f32::INFINITY) - open).abs() < 1e-5, "{code}");
+            let expected = open.min(0.375);
+            assert!((width(0.375) - expected).abs() < 1e-5, "{code}");
+        }
+    }
+
+    /// A tall picture with a single visible pixel keeps its margin within the packed range,
+    /// and so does a much larger model that shares its frame.
+    #[test]
+    fn tiny_pictures_stay_within_range() {
+        let mut model = ChunkMeshes::default();
+        let pixel = 1. / 32.;
+        let quad = |x: f32, y: f32| {
+            [[x, y, 0.5], [1., y, 0.5], [1., 2.5, 0.5], [x, 2.5, 0.5]]
+        };
+        // The face covers the picture, and the rim only the last pixel at its top.
+        let rim = quad(1. - pixel, 2.5 - pixel);
+        let face = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
+        model[RenderLayer::Cutout] = ChunkMeshData::builder()
+            .positions([quad(0., 0.), rim].concat())
+            .uvs([face, [[0.; 2]; 4]].concat())
+            .build();
+        let mut frame = Frame::new(&model, true);
+        assert!((frame.edges.max_element() - pixel).abs() < 1e-6);
+        let fits = |frame: Frame, corners: [[f32; 3]; 4]| {
+            let corners = corners.map(|corner| frame.apply(corner.into()));
+            corners.iter().all(|at| at.abs().max_element() < 8.)
+        };
+        assert!(fits(frame, quad(0., 0.)));
+        // The bent limbs of a bow can reach far beyond the bow at rest.
+        let bent = quad(-4., -4.);
+        assert!(!fits(frame, bent));
+        model[RenderLayer::Cutout].positions = bent.to_vec();
+        frame.fit(&model);
+        assert!(fits(frame, bent));
+    }
+
+    /// All uploaded meshes stand on the origin and fill one unit, but a bow bends without
+    /// changing its size.
+    #[test]
+    fn meshes_share_one_unit() {
+        let session = Harness::bundled(None);
+        let world = session.0.world();
+        let items = &world.resource::<ClientContent>().0.items;
+        let shapes = &world.resource::<ItemVisuals>().shapes;
+        for (look, shape) in shapes {
+            let def = items.def(look.item).unwrap();
+            let rest = &shapes[&look.item.into()];
+            assert_eq!(shape.size, rest.size, "{}", def.code);
+            assert_eq!(shape.frame.base, rest.frame.base, "{}", def.code);
+            if look.stage > 0 {
+                continue;
+            }
+            let Frame { base, edges, .. } = shape.frame;
+            assert!(shape.frame.apply(base).abs().max_element() == 0.);
+            let top = shape.frame.apply(base + edges).y;
+            assert!(top > 0. && top <= 1., "{}: {top}", def.code);
+            let longest =
+                (shape.size * edges / edges.max_element()).max_element();
+            let expected = match def.grip {
+                ItemGrip::Palm => match def.code.trim_start_matches("base:") {
+                    "acerola" | "blueberry" | "lingonberry" | "strawberry" => {
+                        0.26
+                    },
+                    "bolete" | "roasted-bolete" | "stone" => 0.3,
+                    "soybean" => 0.28,
+                    seeds if seeds.ends_with("-seeds") => 0.28,
+                    _ => 0.45,
+                },
+                ItemGrip::Handle => 0.9 * edges.max_element(),
+            };
+            let error = (longest - expected).abs();
+            assert!(error < 1e-5, "{}: {longest}", def.code);
         }
     }
 
@@ -581,6 +858,11 @@ mod tests {
                 .0
                 .insert_resource(TimeUpdateStrategy::ManualDuration(half));
             let (drop, _) = session.spawn_drop::<1>(&format!("base:{code}"));
+            let world = session.0.world();
+            let look = world.get::<ItemMesh>(drop).unwrap().look;
+            let frame = world.resource::<ItemVisuals>().shapes[&look].frame;
+            // The middle of both ends of the cell, as the mesh sees them.
+            let ends = [0., 1.].map(|y| frame.apply(Vec3::new(0.5, y, 0.5)));
             let start = DVec3::new(3.5, 5.125, 5.5);
             let step = DVec3::X * blocks;
             let world = session.0.world_mut();
@@ -591,14 +873,14 @@ mod tests {
             let tips = [0, 1, 2].map(|_| {
                 session.0.update();
                 let shown = session.0.world().get::<Transform>(drop).unwrap();
-                let shaft = shown.transform_point(Vec3::Y * ItemShape::HALF)
-                    - shown.transform_point(Vec3::NEG_Y * ItemShape::HALF);
-                // As long as a block, and without any spin or bob.
+                let [foot, tip] = ends.map(|end| shown.transform_point(end));
+                // The cell of its model is as large as a block, without any spin or bob.
+                let shaft = tip - foot;
                 assert!(shaft.abs_diff_eq(Vec3::X, 1e-5), "{shaft}");
-                shown.transform_point(Vec3::Y * ItemShape::HALF)
+                tip
             });
             // The box of the item touches the wall an eighth of a block before its centre.
-            let depth = ItemShape::HALF + Trail::DEPTH;
+            let depth = ItemShape::FLOOR + Trail::DEPTH;
             // Nothing flies slower than a spear.
             let first = blocks.max(1.1) / 2.;
             for (tip, way) in tips.into_iter().zip([first, blocks, blocks]) {
@@ -622,9 +904,9 @@ mod tests {
             let vertices = Terrain::unpack(session.layer_mesh(layer)).positions;
             assert_eq!(vertices.len(), 24);
             // The mesher offsets the frame slightly beyond the pane on every face.
-            let frame = vertices
-                .iter()
-                .all(|p| Vec3::from(*p).abs().max_element() > 0.125);
+            let frame = vertices.iter().all(|p| {
+                (Vec3::from(*p) - Vec3::Y / 2.).abs().max_element() > 0.4999
+            });
             assert_eq!(
                 mode,
                 if frame {
@@ -726,11 +1008,11 @@ mod tests {
             &tables.blocks,
             &ColumnTints::default(),
         );
-        let shape = ItemShape {
-            model,
-            grip: Grip::Palm,
-            anchor: Vec3::ZERO,
-        };
+        let content = &world.resource::<ClientContent>().0;
+        let def = content.items.id("base:planks").unwrap();
+        let def = content.items.def(def).unwrap();
+        let frame = Frame::new(&model, false);
+        let shape = ItemShape::new(def, model, None, frame);
         let mut meshes = Assets::default();
         for layer in [RenderLayer::Opaque, RenderLayer::Foliage] {
             // Collect the triangles of both hands with their facing directions.
@@ -755,7 +1037,7 @@ mod tests {
         }
     }
 
-    /// An icon keeps its size and gains a body, which turns like every other drop.
+    /// An icon gains a body, which turns like every other drop.
     #[test]
     fn model_free_drop_is_two_pixels_thick() {
         let mut session = Harness::new();
@@ -773,17 +1055,19 @@ mod tests {
         let ([u, v], [s, t]) = (uv.min, uv.max);
         // Compare what the shader decodes with the CPU atlas.
         let slab = Terrain::unpack(session.layer_mesh(layer));
-        // Drops are a quarter as large as blocks, so two of 32 pixels measure 1/64.
-        let (h, front) = (0.125, 1. / 128.);
+        // Two of 32 pixels are a sixteenth of the whole picture.
+        let (h, front) = (0.5, 1. / 32.);
         assert_eq!(
             slab.positions[..4],
             [
-                [-h, -h, front],
-                [h, -h, front],
-                [h, h, front],
-                [-h, h, front]
+                [-h, 0., front],
+                [h, 0., front],
+                [h, 1., front],
+                [-h, 1., front]
             ]
         );
+        let size = world.get::<Transform>(drop).unwrap().scale;
+        assert_eq!(size, Vec3::splat(0.45));
         assert_eq!(slab.uvs[..4], [[u, t], [s, t], [s, v], [u, v]]);
         assert_eq!(slab.light[..8], [[60, 0, 100, 0]; 8]);
         assert!(slab.colors.iter().all(|&color| color == PackedTint::WHITE));

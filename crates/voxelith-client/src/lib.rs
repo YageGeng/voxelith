@@ -45,6 +45,8 @@ mod ui;
 mod view;
 mod vitals;
 mod weather;
+// Everything that the wind moves reads the same gusts.
+mod wind;
 
 use std::path::PathBuf;
 
@@ -160,7 +162,7 @@ impl Plugin for GameplayPlugin {
             (blanks::BlankPlugin, signs::SignPlugin),
             // Install climate and precipitation independently of mesh publication.
             climate::ClimatePlugin,
-            weather::WeatherPlugin,
+            (weather::WeatherPlugin, wind::WindPlugin),
             vitals::VitalsPlugin,
             player::PlayerPlugin,
             // Publish local motion as independent avatar inputs.

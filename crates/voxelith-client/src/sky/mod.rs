@@ -555,9 +555,11 @@ mod tests {
         );
         let events = world.resource::<Messages<AssetEvent<ShaderBuffer>>>();
         let mut cursor = events.get_cursor();
-        let mut changes = cursor.read(events);
-        assert!(matches!(changes.next(), Some(AssetEvent::Modified { .. })));
-        assert!(changes.next().is_none());
+        // The other one is the wind, which blows on for as long as the clock runs.
+        let changed: Vec<_> = cursor.read(events).collect();
+        assert_eq!(changed.len(), 2, "{changed:?}");
+        let modified = |it: &&_| matches!(it, AssetEvent::Modified { .. });
+        assert!(changed.iter().all(modified), "{changed:?}");
     }
 
     /// A slow frame consumes all complete ticks and carries the remainder forward.

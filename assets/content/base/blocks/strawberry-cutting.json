@@ -12,5 +12,6 @@
   "item_texture": "item/strawberry_cutting",
   "solid": false,
   "shape": {"plant": [3, 0, 3, 13, 5, 13]},
+  "wind": "weak",
   "models": ["strawberry-cutting-1", "strawberry-cutting-2"]
 }

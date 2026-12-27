@@ -12,5 +12,6 @@
   "item_texture": "item/acerola_cutting",
   "solid": false,
   "shape": {"plant": [3, 0, 3, 13, 8, 13]},
+  "wind": "weak",
   "models": ["acerola-cutting-1", "acerola-cutting-2"]
 }

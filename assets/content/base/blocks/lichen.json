@@ -8,5 +8,6 @@
   "support": "below",
   "light_opacity": 0,
   "shape": {"plant": [3, 0, 3, 13, 1, 13]},
+  "wind": "none",
   "models": ["lichen-1", "lichen-2"]
 }

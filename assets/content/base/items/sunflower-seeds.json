@@ -1,6 +1,7 @@
 {
   "code": "sunflower-seeds",
   "texture": "item/sunflower_seeds",
+  "display_size": 0.28,
   "tags": ["bait", "seed-store"],
   "places": "crop-sunflower-1"
 }

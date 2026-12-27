@@ -10,5 +10,6 @@
   "light_opacity": 0,
   "solid": false,
   "shape": {"plant": [1, 0, 1, 15, 8, 15]},
+  "wind": "weak",
   "models": ["crop-potato-6-1", "crop-potato-6-2", "crop-potato-6-3"]
 }

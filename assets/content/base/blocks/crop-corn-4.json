@@ -7,5 +7,6 @@
   "light_opacity": 0,
   "solid": false,
   "shape": {"plant": [1, 0, 1, 15, 16, 15]},
+  "wind": "tall",
   "models": ["crop-corn-4-1", "crop-corn-4-2", "crop-corn-4-3"]
 }

@@ -6,7 +6,7 @@ use crate::{
     vitals::LocalVitals,
 };
 use bevy::{prelude::*, render::storage::ShaderBuffer};
-use voxelith_core::{Content, ItemId};
+use voxelith_core::{Content, ItemDisplay, ItemId};
 
 /// A single render-space position and emission level shared by every terrain pass.
 #[derive(Resource)]
@@ -93,7 +93,6 @@ pub(crate) struct Hand {
 struct Placement {
     offset: Vec3,
     angles: Vec3,
-    scale: f32,
 }
 
 impl Side {
@@ -105,48 +104,52 @@ impl Side {
 
 impl Hand {
     const FIRST_PALM: Placement = Placement {
-        // The bottom of a quarter-block model meets the arm's -Z face.
+        // The bottom of the model meets the arm's -Z face.
         offset: Vec3::new(-0.01, -0.025, -2. * super::AvatarPart::UNIT),
         angles: Vec3::new(-90., -10., 0.),
-        scale: 1.22,
     };
     const FIRST_HANDLE: Placement = Placement {
         offset: Vec3::ZERO,
         angles: Vec3::new(-98., -3., 0.),
-        scale: 3.6,
     };
     // Keep bottom-only geometry beside the hand and clear of the torso.
     const THIRD_PALM: Placement = Placement {
         offset: Vec3::new(0.174, -0.064, -0.073),
         angles: Vec3::new(-12., -27., 0.),
-        scale: 1.30,
     };
     const THIRD_HANDLE: Placement = Placement {
         offset: Vec3::ZERO,
         angles: Vec3::new(-77., -16., -40.),
-        scale: 3.75,
     };
     // Place the wooden handle on the inner-front edge of the fist and turn the bow plane
     // toward the camera so the limbs, thin V-string and arrow stay clear of the forearm.
     const FIRST_BOW: Placement = Placement {
         offset: Vec3::new(-0.09, -0.09, -0.10),
         angles: Vec3::new(-114., 22., 12.),
-        scale: 3.25,
     };
     const THIRD_BOW: Placement = Placement {
         offset: Vec3::ZERO,
         angles: Vec3::new(-90., 0., 0.),
-        scale: 3.75,
     };
 
+    // Hold a shaft this much higher in first person to show its butt below the hand. A whole
+    // pixel of a tool would let the short handle of the knife end inside it.
+    const RAISE: f32 = 0.95 / 16. * ItemDisplay::TOOL;
+
     /// Rotate about the actual shaft centre or place a bottom-aligned model on the palm.
-    pub(crate) fn grip(self, grip: Grip, mut anchor: Vec3) -> Transform {
+    ///
+    /// `size` holds the factors that turn a mesh of one unit into blocks.
+    pub(crate) fn grip(
+        self,
+        grip: Grip,
+        anchor: Vec3,
+        size: Vec3,
+    ) -> Transform {
+        let mut raise = 0.;
         let placement = match (self.first_person, grip) {
             (true, Grip::Palm) => Self::FIRST_PALM,
             (true, Grip::Handle) => {
-                // Hold the shaft higher to show its butt below the hand. A whole
-                // pixel would let the short handle of the knife end inside it.
-                anchor.y += 0.95 / 64.;
+                raise = Self::RAISE;
                 Self::FIRST_HANDLE
             },
             (true, Grip::Bow) => Self::FIRST_BOW,
@@ -165,12 +168,12 @@ impl Hand {
             angles.y.to_radians(),
             angles.z.to_radians(),
         );
-        let anchor = anchor * mirror * placement.scale;
+        let anchor = anchor * mirror * size + Vec3::Y * raise;
         Transform::from_translation(
             self.side.palm() + placement.offset * mirror - rotation * anchor,
         )
         .with_rotation(rotation)
-        .with_scale(Vec3::splat(placement.scale))
+        .with_scale(size)
     }
 }
 

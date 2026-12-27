@@ -11,6 +11,7 @@
   "state": {"partner": {"block": "grass-double-upper", "at": "up"}},
   "light_opacity": 0,
   "shape": {"plant": [2, 0, 2, 14, 16, 14]},
+  "wind": "tall",
   "models": ["grass-double-1", "grass-double-2"],
   "tint": {"colormap": "grass"}
 }

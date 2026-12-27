@@ -7,8 +7,8 @@ import bevy_pbr::render::{
     pbr_functions::alpha_discard,
 };
 import bevy_pbr::prepass::utils::prepass_depth;
-import bevy_render::maths::PI_2;
 import super::lightmap::{shade, with_held_light};
+import super::wind::sway;
 import super::super::sky::atmosphere::{dome, sky_color};
 
 // The normalized distance between two frames and the frame rate.
@@ -25,15 +25,6 @@ struct TerrainVaryings {
     @location(5) color: vec4<f32>,
 }
 
-/// Lean with two slow waves, by at most one block in total.
-fn current(p: vec2<f32>) -> vec2<f32> {
-    // The waves repeat after 32 blocks, so neighbouring chunks agree at their seam.
-    let phase = vec2(p.x + p.y, 2.0 * p.x - p.y) / 32.0;
-    // Both periods divide the hour after which the clock of the engine starts again.
-    let wave = sin(PI_2 * (phase + globals.time / vec2(5.0, 3.125)));
-    return wave.x * vec2(0.6, 0.25) + wave.y * vec2(0.15, -0.3);
-}
-
 /// Unpack the four words written by `Terrain::mesh`.
 @vertex
 fn vertex(@builtin(instance_index) instance: u32, @location(0) words: vec4<u32>) -> TerrainVaryings {
@@ -44,20 +35,28 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) words: vec4<u32>)
     let flags = high.y;
     let small = (flags >> 15u) == 1u;
     let steps = select(1024.0, 16384.0, small);
-    var position = vec3<f32>(vec3(low.x, high.x, low.y)) / steps - select(8.0, 2.0, small);
+    let position = vec3<f32>(vec3(low.x, high.x, low.y)) / steps - select(8.0, 2.0, small);
     let motion = (flags >> 12u) & 7u;
+    // Restore quarter-level sums and shade percentages before interpolation.
+    var light = vec3(flags & 63u, (flags >> 6u) & 63u, words.w >> 24u);
+    let transform = mesh_functions::get_world_from_local(instance);
+    out.world_position = mesh_functions::mesh_position_local_to_world(transform, vec4(position, 1.0));
+    var sheen = 1.0;
     @if(SWAYS) {
-        // Seven steps above its root a plant moves by up to 0.14 blocks.
-        let lean = 0.02 * f32(motion) * current(position.xz);
-        position += vec3(lean.x, 0.0, lean.y);
+        // A card keeps the kind of its motion below its sky level, which is a multiple of four.
+        let mode = light.x & 3u;
+        light.x &= 60u;
+        if (motion != 0u) {
+            let moved = sway(mode, motion, out.world_position.xyz, f32(light.x) / 4.0);
+            out.world_position += vec4(moved.way, 0.0);
+            sheen = moved.sheen;
+        }
         out.frames = 1u;
     }
     @else {
         // A strip has a power of two of frames, and a static tile has one.
         out.frames = 1u << motion;
     }
-    let transform = mesh_functions::get_world_from_local(instance);
-    out.world_position = mesh_functions::mesh_position_local_to_world(transform, vec4(position, 1.0));
     out.position = position_world_to_clip(out.world_position.xyz);
     @if(FIRST_PERSON_HAND) {
         // Preserve a 70 degree vertical field of view and the window aspect ratio.
@@ -69,9 +68,7 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) words: vec4<u32>)
     }
     // Decode exact binary atlas coordinates before interpolation.
     out.uv = vec2<f32>(vec2(low.z, high.z)) / 65536.0;
-    // Restore quarter-level sums and shade percentages before interpolation.
-    let light = vec3(flags & 63u, (flags >> 6u) & 63u, words.w >> 24u);
-    out.light = vec3<f32>(light) / vec3(4.0, 4.0, 100.0);
+    out.light = vec3<f32>(light) / vec3(4.0, 4.0, 100.0 / sheen);
     @if(TAGGED_LIGHT) {
         // One tag lights the whole mesh with the levels of the cell around it.
         let tag = mesh_functions::get_tag(instance);

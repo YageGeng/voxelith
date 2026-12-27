@@ -43,7 +43,7 @@ fn main() {
             .density(&density)
             .rain(&rain)
             .center(center)
-            .drift(CloudMesher::offset(time.total_hours * 3600.))
+            .drift(CloudMesher::offset(clock.wind(&time, 0.).travelled))
             .build()
             .mesh()
     };

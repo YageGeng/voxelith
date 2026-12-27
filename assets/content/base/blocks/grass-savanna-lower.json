@@ -11,5 +11,6 @@
   "state": {"partner": {"block": "grass-savanna-upper", "at": "up"}},
   "light_opacity": 0,
   "shape": {"plant": [2, 0, 2, 14, 16, 14]},
+  "wind": "tall",
   "models": ["grass-savanna-1", "grass-savanna-2"]
 }

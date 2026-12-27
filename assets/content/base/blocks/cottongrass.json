@@ -8,6 +8,7 @@
   "support": "below",
   "light_opacity": 0,
   "shape": {"plant": [3, 0, 3, 13, 16, 13]},
+  "wind": "tall",
   "models": ["cottongrass-1", "cottongrass-2"],
   "tint": {"colormap": "grass"}
 }

@@ -2,7 +2,7 @@
 
 [简体中文](README.md)
 
-Voxelith is a single-player voxel game built with Rust and Bevy. Explore a world generated from a seed, gather materials, and build in survival or creative mode. Daylight, seasons, and weather change as you play.
+Voxelith is a single-player voxel game built with Rust and Bevy. Explore a world generated from a seed, gather materials, and build in survival or creative mode. Daylight, seasons, and weather change as you play. A slowly turning wind moves grass, leaves, smoke, rain, and clouds, and it blows hardest in storms.
 
 ## Run
 
@@ -455,7 +455,7 @@ Press **E** to open your inventory. The block catalog on the right lists blocks 
 
 If the creative inventory would extend beyond the window, the game temporarily scales down the entire UI, including menus and the hotbar. The slider and saved setting keep your chosen scale, which returns automatically when the window is large enough.
 
-The hotbar, inventory, chests, crafting grid, cursor, and creative catalog show 3D block icons by default. Tools, food, torches, spent torches, and fire pits keep their flat icons. Held items, drops, and food on a fire pit use 3D models. Flat pictures without a model and plants built from cards are 2 pixels thick there, so they stay visible from the side. Drops use quarter-scale models, so slabs stay half as tall as full blocks and glass keeps its frame and tint.
+The hotbar, inventory, chests, crafting grid, cursor, and creative catalog show 3D block icons by default. Tools, food, torches, spent torches, and fire pits keep their flat icons. Held items, drops, and food on a fire pit use 3D models. Flat pictures without a model and plants built from cards are 2 pixels thick there, so they stay visible from the side. Everything is as large in the hand as on the ground. Slabs stay half as tall as full blocks, and glass keeps its frame and tint.
 
 Terracotta, plaster, cloth, and glass each come in 16 colors. Plain terracotta and clear glass bring the total to **66 full blocks**. These blocks are currently available only from the creative catalog and have no crafting recipes. Terracotta has a fine grain, plaster has a smooth finish, and cloth has a woven texture. Cloth cannot fuel a fire.
 
@@ -507,13 +507,15 @@ Omit `item_texture` to let the client generate a 3D icon from the block model at
 
 Standalone items use `texture` for their icon. In `items/*.json`, add `model` and `textures` together using the same syntax as a block's `shape` and `textures`. An item's `model.boxes` must contain at least one box. Hands, drops, and fire pits share this model. When it is absent, they extrude the icon to a thickness of 2 pixels (1/16 block). Items and blocks default to a `palm` grip. Set `grip` to `handle` for a tool like the [stone axe](assets/content/base/items/stone-axe.json). Its shaft passes through the hand at 3/16 of the model cell height, with the working end pointing along +Y. With `places`, a right-click lays down another block while the item keeps its own look, as for the [stone](assets/content/base/items/stone.json).
 
+An item has the same size in a hand, on the ground, and on a rack. Items with a handle measure 0.9 of their model, and the longest edge of everything else is 0.45 blocks. Items and blocks can change that with `display_size`: one number for the longest edge or three for all edges, in blocks from 0.05 to 2. `display_scale` fine-tunes the places `held`, `dropped`, and `resting` with factors from 0.25 to 4, which default to 1. A bow cannot have either field, because the drawing hand has to meet its string. Food that is too wide for the oven shrinks a little.
+
 ## Groups in block files
 
 Most fields stand at the top level of a block file. Those that only few blocks need form four groups. Each group is a nested object, and a block leaves out the ones that it does not need:
 
 | Group | Fields |
 | --- | --- |
-| `plant` | `cut_into`, `regrows`, `berry`, `picked_into`, `sways`, `tips` |
+| `plant` | `cut_into`, `regrows`, `berry`, `picked_into`, `tips` |
 | `container` | `slots`, `spoilage`, `sections`, `carried` |
 | `state` | `facing`, `partner`, `toggles`, `connects`, `arms`, `furniture` |
 | `craft` | `work`, `fires_into`, `worked`, `soil`, `fertility` |
@@ -702,7 +704,9 @@ In the base pack, a guide must mention every item, and survival players must be 
 
 A plant declares its selection box with `"shape": {"plant": [...]}`, six integers in sixteenths of a block, and lists interchangeable models under `models`, as in [tall grass](assets/content/base/blocks/grass-tall.json). Models live in the pack's `models/` directory and consist of textured, two-sided cards. The [flora design](docs/superpowers/specs/2026-12-23-flora-design.md#21-文件) (in Chinese) describes their fields. A full block with `models` appears as a cluster of twigs, as in [leaves](assets/content/base/blocks/leaves.json).
 
-The `water` field tells whether a block can share its place with water. Blocks with `"holds"` work on land and in water, like [slabs](assets/content/base/blocks/slab-planks.json). Blocks with `"needs"` only exist in water, like [milfoil](assets/content/base/blocks/water-stems.json). Without the field, a block replaces the water. Full, glowing, and hanging blocks cannot have it. Water plants that stack into stems list the models of their top under `plant.tips`, one for each entry in `models`. Plants that need water sway in the current. Stiff ones, like hard corals, add `"plant": {"sways": false}`.
+The `water` field tells whether a block can share its place with water. Blocks with `"holds"` work on land and in water, like [slabs](assets/content/base/blocks/slab-planks.json). Blocks with `"needs"` only exist in water, like [milfoil](assets/content/base/blocks/water-stems.json). Without the field, a block replaces the water. Full, glowing, and hanging blocks cannot have it. Water plants that stack into stems list the models of their top under `plant.tips`, one for each entry in `models`.
+
+`wind` tells how plants and leaves move. `none` stands still, `weak` suits bushes and low crops, `normal` grass, flowers, and grain, and `tall` long stalks like reeds. `leaves` tremble on the spot, as crowns and vines do, and `aquatic` plants follow the current. By default, land plants are `normal`, leaves are `leaves`, plants that need water are `aquatic`, and everything else stands still. Values that do not suit the block are errors. Hard corals say `"wind": "none"`. The [design](docs/superpowers/specs/2026-12-27-wind-display-design.md#31-内容字段) lists how far each mode moves.
 
 The `aquatic` lists in [`worldgen/vegetation.json`](assets/content/base/worldgen/vegetation.json) place water plants by depth, temperature, and region. The first match wins. A `depth` of 0 means a shore level with the water. A solid water block, like the [pedestal](assets/content/base/blocks/reef-pedestal.json) of a reef, gets another plant on its top by the same rules. `lakebed` and `oceanbed` in [`worldgen/blocklayers.json`](assets/content/base/worldgen/blocklayers.json) set the materials of the beds. `oceanbed.rocks` raises patches of rock from the sea floor by up to `height` blocks. `oceanbed.reef` replaces them with coral reefs above a yearly mean of `min_temp`. Its `cover` is the share of the outer shelf that reefs take, and `crest` is how many blocks of water stay free above them. `scatter.shells` lists the shells on beaches and on the sea floor, with the ground they lie on. `deposits` turn patches of grassland into another ground, such as [clay soil](assets/content/base/blocks/clay-soil-grass.json): `top` replaces the turf, `block` the soil below it, and `thickness` counts the layers of both. `max_rise` limits the height above the sea, `min_temp` and `min_rain` the yearly climate. `patch` and `cover` set the size of the patches and their share. The first match wins.
 

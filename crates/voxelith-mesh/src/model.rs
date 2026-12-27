@@ -5,10 +5,11 @@ use glam::{IVec3, Vec2, Vec3};
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockDef, BlockId, BlockModel, BlockPos, Face, ModelCard, RenderLayer,
-    SplitMix64, WaterUse,
+    SplitMix64, WaterUse, WindMode,
 };
 
 use crate::mesher::{ChunkMesher, Quad};
+use crate::sway::Sway;
 use crate::volume::{FaceLight, Volume};
 use crate::{MeshBlock, PackedTint, UvRect};
 
@@ -157,7 +158,7 @@ struct Corner {
     /// The sky, block and open light. The open light is a brightness in percent
     /// before the card's own shade.
     light: [u8; 3],
-    /// How far the current moves the corner, from zero to seven.
+    /// How the wind or the current moves the corner, as [`Sway`] writes it down.
     sway: u8,
 }
 
@@ -214,10 +215,6 @@ impl ChunkMesher<'_> {
     ///
     /// In a pot it is a bunch of fixed size in the middle, on top of the soil. An item
     /// shows the same bunch.
-    #[expect(
-        clippy::cast_sign_loss,
-        reason = "the sway is clamped to three bits"
-    )]
     pub(super) fn plant(
         &mut self,
         index: usize,
@@ -261,13 +258,12 @@ impl ChunkMesher<'_> {
         let tip = !plant.tips.is_empty()
             && next != Some(&id)
             && !self.has_link(BlockPos(pos.0 + IVec3::Y), id);
-        // Only the current moves a plant, so a picked or a frozen one holds still.
-        let sways = plant.sways && self.is_fluid(index);
-        // It moves a stem as a whole, so count the links below.
+        // The current moves a stem as a whole, so count the links below.
         // Beyond the fourth it sways no farther.
+        let flows = plant.wind == WindMode::Aquatic && self.is_fluid(index);
         let links = (1..=4)
             .take_while(|&k| {
-                sways && self.has_link(BlockPos(pos.0 - IVec3::Y * k), id)
+                flows && self.has_link(BlockPos(pos.0 - IVec3::Y * k), id)
             })
             .count() as f32;
         let Some(model) = variation
@@ -275,6 +271,13 @@ impl ChunkMesher<'_> {
             .filter(|model| model.height * scale > cover)
         else {
             return;
+        };
+        // Nothing moves in a hand, nor a plant of the sea on dry land or in ice.
+        let still = self.item || plant.wind == WindMode::Aquatic && !flows;
+        let sway = if still {
+            Sway::STILL
+        } else {
+            Sway::new(plant.wind, model.height * scale)
         };
         let lift = plant
             .shape
@@ -296,15 +299,10 @@ impl ChunkMesher<'_> {
             self.card(card, tint, |corner| {
                 let local = (corner - Vec3::new(0.5, 0., 0.5)) * scale;
                 let turned = heading.rotate(Vec2::new(local.x, local.z));
-                let sway = if sways {
-                    (2. * (links + local.y)).round().clamp(0., 7.) as u8
-                } else {
-                    0
-                };
                 Corner {
                     position: foot + Vec3::new(turned.x, local.y, turned.y),
                     light: if ground + local.y < 1. { below } else { above },
-                    sway,
+                    sway: sway.at(links + local.y),
                 }
             });
         }
@@ -403,7 +401,8 @@ impl ChunkMesher<'_> {
 
     /// Turn a model by quarters, unless its block is fixed, and leave out cards on the far side from `outward`.
     ///
-    /// `light` returns the sky, block and open light at a point of the block.
+    /// `light` returns the sky, block and open light at a point of the block. Leaves in the
+    /// world tremble as a whole, and decoration stays on its block.
     pub(super) fn cards(
         &mut self,
         pos: BlockPos,
@@ -427,6 +426,11 @@ impl ChunkMesher<'_> {
             }
         };
         let tint = block.tint.map(|tint| self.input.tint(tint, pos));
+        let sway = if self.item {
+            Sway::STILL
+        } else {
+            Sway::new(block.wind, 1.)
+        };
         for card in model.cards(self.input.distant) {
             let [low, _, high, _] = card.corners;
             let middle = turned((low + high) * 0.5) - 0.5;
@@ -438,7 +442,7 @@ impl ChunkMesher<'_> {
                 Corner {
                     position: pos.0.as_vec3() + local,
                     light: light(local),
-                    sway: 0,
+                    sway: sway.at(local.y),
                 }
             });
         }
@@ -662,7 +666,7 @@ mod tests {
             let expected = if above { [60, 0] } else { [24, 12] };
             assert_eq!(light[..2], expected);
             // The foot is darker than the tip, and nothing else dims a plant.
-            assert!((60..=100).contains(&light[2]) && light[3] == 0);
+            assert!((60..=100).contains(&light[2]));
         }
         assert!(halves.iter().all(|&count| count > 0), "{halves:?}");
     }
@@ -883,24 +887,24 @@ mod tests {
                 "{height}"
             );
             for (corner, light) in cards.positions.iter().zip(&cards.light) {
-                let sway = (2. * (corner[1] - 7.)).round().min(7.);
-                assert_eq!(f32::from(light[3]), sway, "{corner:?}");
+                let steps = (2. * (corner[1] - 7.)).round().min(7.);
+                assert_eq!(light[3] & !Sway::STEPS, Sway::CURRENT);
+                let shown = f32::from(light[3] & Sway::STEPS);
+                assert_eq!(shown, steps, "{corner:?}");
             }
         }
         // Without a root in this chunk the stem starts at its lowest link.
         let floating = plot.cards(&[(8, 0, "milfoil")]);
-        assert_eq!(floating.light.iter().map(|light| light[3]).min(), Some(0));
+        let steps = floating.light.iter().map(|light| light[3] & Sway::STEPS);
+        assert_eq!(steps.min(), Some(0));
         // On land the links are ordinary blocks, and the chunk above has the next one.
         let mut land = Plot::new(&[(8, 30, "milfoil"), (8, 31, "milfoil")]);
         assert_eq!(land.cards(&[]).face_count(), link + tip);
         land.around = land.id("milfoil");
         assert_eq!(land.cards(&[]).face_count(), 2 * link);
-        // Reeds and hard corals resist the current, and without water nothing moves.
-        for (code, moves) in [
-            ("coral-fan-red", true),
-            ("coral-table", false),
-            ("reed-lower", false),
-        ] {
+        // Hard corals resist the current, and without water no other coral moves. Reeds
+        // follow the wind in either place.
+        for (code, moves) in [("coral-fan-red", true), ("coral-table", false)] {
             let wet = Plot::new(&[(8, 7, "water-salt")]).cards(&[(8, 7, code)]);
             let dry = Plot::new(&[(8, 7, code)]).cards(&[]);
             for (cards, expected) in [(wet, moves), (dry, false)] {
@@ -908,6 +912,38 @@ mod tests {
                 let sways = cards.light.iter().any(|light| light[3] > 0);
                 assert_eq!(sways, expected, "{code}");
             }
+        }
+    }
+
+    /// Each block moves as its file says: from the root, on the spot, or not at all.
+    #[test]
+    fn wind_moves_plants_and_crowns() {
+        for (code, least, most) in [
+            ("grass-medium", 0, 5),
+            ("crop-grain-6", 0, 5),
+            ("reed-lower", 0, 7),
+            ("shrub-dwarf", 0, 2),
+            ("leaves-oak", 0b01_111, 0b01_111),
+            ("vine", 0b01_111, 0b01_111),
+            ("lichen", 0, 0),
+            ("cactus", 0, 0),
+        ] {
+            let plot = Plot::new(&[(8, 7, code)]);
+            let cards = plot.cards(&[]);
+            let motions = cards.light.iter().map(|light| light[3]);
+            let ends = (motions.clone().min(), motions.max());
+            assert_eq!(ends, (Some(least), Some(most)), "{code}");
+            // Whoever picks one holds it still.
+            let tile = |_: RenderLayer, _: &Path| UvRect::default();
+            let def = plot.registry.def(plot.id(code)).unwrap();
+            let block = MeshBlock::new(def, tile);
+            let item = ChunkMeshes::of_block(
+                BlockId(1),
+                &[None, Some(block)],
+                &ColumnTints::default(),
+            );
+            let light = &item[RenderLayer::Foliage].light;
+            assert!(light.iter().all(|light| light[3] == 0), "{code}");
         }
     }
 

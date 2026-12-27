@@ -12,5 +12,6 @@
   "item_texture": "item/blueberry_cutting",
   "solid": false,
   "shape": {"plant": [3, 0, 3, 13, 7, 13]},
+  "wind": "weak",
   "models": ["blueberry-cutting-1", "blueberry-cutting-2"]
 }

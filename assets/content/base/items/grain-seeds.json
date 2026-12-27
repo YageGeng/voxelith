@@ -1,6 +1,7 @@
 {
   "code": "grain-seeds",
   "texture": "item/grain_seeds",
+  "display_size": 0.28,
   "tags": ["bait", "seed-store"],
   "places": "crop-grain-1"
 }

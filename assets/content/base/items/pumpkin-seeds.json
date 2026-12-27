@@ -1,6 +1,7 @@
 {
   "code": "pumpkin-seeds",
   "texture": "item/pumpkin_seeds",
+  "display_size": 0.28,
   "tags": ["bait", "seed-store"],
   "places": "crop-pumpkin-1"
 }

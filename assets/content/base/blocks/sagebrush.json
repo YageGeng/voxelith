@@ -8,5 +8,6 @@
   "support": "below",
   "light_opacity": 0,
   "shape": {"plant": [2, 0, 2, 14, 12, 14]},
+  "wind": "weak",
   "models": ["sagebrush-1", "sagebrush-2"]
 }

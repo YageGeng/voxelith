@@ -8,6 +8,7 @@
   "support": "below",
   "light_opacity": 0,
   "shape": {"plant": [3, 0, 3, 13, 11, 13]},
+  "wind": "weak",
   "models": ["shrub-dwarf-1", "shrub-dwarf-2"],
   "tint": {"colormap": "grass"}
 }

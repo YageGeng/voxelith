@@ -23,6 +23,7 @@ use crate::{
     render::{RenderOrigin, Terrain},
     sky::{SkyLayer, SkyState},
     view::{CameraView, WorldCamera},
+    wind::LocalWind,
 };
 
 pub(super) struct CloudPlugin;
@@ -79,7 +80,7 @@ impl From<&SkyState> for CloudMaterial {
 #[derive(Clone, Copy)]
 struct Patch {
     center: DVec2,
-    drift: f32,
+    drift: Vec2,
     time: GameTime,
 }
 
@@ -87,29 +88,35 @@ impl Patch {
     const HEIGHT_ABOVE_SEA: f64 = 129.33;
 
     /// Choose the shortest signed displacement across the periodic texture seam.
-    fn shift(&self, drift: f32) -> f32 {
-        let dx = drift - self.drift;
-        dx - (dx / CloudMesher::PERIOD).round() * CloudMesher::PERIOD
+    fn shift(&self, drift: Vec2) -> Vec2 {
+        let way = drift - self.drift;
+        way - (way / CloudMesher::PERIOD).round() * CloudMesher::PERIOD
+    }
+
+    /// Tell whether the wind has moved on so far that the old mesh would leave the sky, as
+    /// after a night in bed.
+    fn is_lost(&self, drift: Vec2) -> bool {
+        self.shift(drift).length() > 2. * CloudMesher::MARGIN
     }
 
     /// Rebuild when either motion consumes the extra ring or weather ages an hour.
     fn needs_rebuild(&self, next: Self) -> bool {
         let limit = f64::from(CloudMesher::MARGIN);
         let camera = next.center - self.center;
-        let shift = f64::from(self.shift(next.drift));
-        camera.length() >= limit || shift.abs() >= limit
+        let shift = self.shift(next.drift).as_dvec2();
+        camera.length() >= limit || shift.length() >= limit
             // Opposing motions can exhaust the same margin together.
-            || (camera - DVec2::X * shift).length() >= limit
+            || (camera - shift).length() >= limit
             || (self.time.total_hours - next.time.total_hours).abs() >= 1.
     }
 
     /// Move the old mesh continuously even if the phase wrapped while its successor builds.
-    fn position(&self, origin: DVec2, drift: f32) -> DVec3 {
-        let shift = self.shift(drift);
+    fn position(&self, origin: DVec2, drift: Vec2) -> DVec3 {
+        let at = origin + self.shift(drift).as_dvec2();
         DVec3::new(
-            origin.x + f64::from(shift),
+            at.x,
             f64::from(voxelith_core::SEA_LEVEL) + Self::HEIGHT_ABOVE_SEA,
-            origin.y,
+            at.y,
         )
     }
 
@@ -165,6 +172,7 @@ struct CloudView<'w, 's> {
     sky: Res<'w, SkyState>,
     climate: Res<'w, ClientClimate>,
     clock: Res<'w, ClientClock>,
+    wind: Res<'w, LocalWind>,
     real: Res<'w, Time<Real>>,
 }
 
@@ -237,16 +245,20 @@ impl CloudLayer {
         let time = view.clock.now();
         let next = Patch {
             center: view.camera.eye().xz(),
-            drift: CloudMesher::offset(time.total_hours * 3600.),
+            drift: CloudMesher::offset(view.wind.0.travelled),
             time,
         };
-        if let Some((patch, origin)) = layer.shown {
+        let lost = layer
+            .shown
+            .is_some_and(|(patch, _)| patch.is_lost(next.drift));
+        // Keep the old clouds in place until the new ones are ready.
+        if let Some((patch, origin)) = layer.shown.filter(|_| !lost) {
             transform.translation =
                 view.origin.relative(patch.position(origin, next.drift));
         }
         let now = view.real.elapsed_secs_f64();
         if layer.task.is_none()
-            && now >= layer.next_build
+            && (lost || now >= layer.next_build)
             && layer
                 .shown
                 .is_none_or(|(patch, _)| patch.needs_rebuild(next))
@@ -271,6 +283,7 @@ mod tests {
         let mut view = Harness::view();
         view.0
             .init_resource::<RenderOrigin>()
+            .init_resource::<LocalWind>()
             .init_resource::<Assets<CloudMaterial>>()
             // MinimalPlugins already provides the worker pool.
             .add_plugins(CloudPlugin);
@@ -315,7 +328,7 @@ mod tests {
     fn cloud_rebuild_only_after_half_fade() {
         let patch = Patch {
             center: DVec2::ZERO,
-            drift: CloudMesher::PERIOD - 8.,
+            drift: Vec2::new(5., CloudMesher::PERIOD - 8.),
             time: GameTime { total_hours: 0. },
         };
         for (distance, expected) in [(12., false), (63.9, false), (64., true)] {
@@ -328,12 +341,15 @@ mod tests {
             );
             assert_eq!(
                 patch.needs_rebuild(Patch {
-                    drift: distance as f32 - 8.,
+                    drift: Vec2::new(5., distance as f32 - 8.),
                     ..patch
                 }),
                 expected
             );
         }
+        // A late rebuild still finds its clouds near by, but not after a whole night.
+        assert!(!patch.is_lost(patch.drift + Vec2::X * 100.));
+        assert!(patch.is_lost(patch.drift + 800.));
         assert!(patch.needs_rebuild(Patch {
             time: GameTime { total_hours: 1. },
             ..patch

@@ -1,12 +1,17 @@
 //! Local precipitation shares the terrain mirror and floating render origin.
 
 use bevy::{
-    asset::RenderAssetUsages, camera::visibility::NoFrustumCulling,
-    ecs::system::SystemParam, math::DVec3, mesh::VertexAttributeValues,
-    platform::collections::HashMap, prelude::*,
+    asset::RenderAssetUsages,
+    camera::visibility::NoFrustumCulling,
+    ecs::system::SystemParam,
+    math::{DVec2, DVec3},
+    mesh::VertexAttributeValues,
+    platform::collections::HashMap,
+    prelude::*,
     render::render_resource::PrimitiveTopology,
 };
 
+use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
     ChunkPos, ChunkStorage, LocalIndex,
@@ -15,10 +20,11 @@ use voxelith_core::{
 use crate::{
     ClientSet, ClientState,
     chunks::ClientChunks,
-    climate::{LocalWeather, WeatherSample},
+    climate::{ClientClock, LocalWeather, WeatherSample},
     render::RenderOrigin,
     sky::Lightmap,
     view::{CameraView, WorldCamera},
+    wind::LocalWind,
 };
 
 pub struct WeatherPlugin;
@@ -141,6 +147,44 @@ impl RainHeightmap {
         self.columns.remove(&column);
     }
 
+    /// Check that a drop passes above the roofs of all columns on its way.
+    ///
+    /// It is lowest where it leaves a column, so only these places and the end count. An
+    /// unknown roof stops it as well.
+    fn is_clear(&self, start: DVec3, step: DVec3) -> bool {
+        let blocked = |cell: DVec2, y: f64| {
+            let cell = cell.as_ivec2();
+            let roof = self.height(cell.x, cell.y);
+            roof.is_none_or(|roof| y < f64::from(roof + 1))
+        };
+        // The end may lie right on the border of a column that the loop never enters.
+        let end = start + step;
+        if blocked(end.xz().floor(), end.y) {
+            return false;
+        }
+        let side = step.xz();
+        let sign = side.signum();
+        let mut cell = start.xz().floor();
+        // The share of the step at which it leaves its column along each axis.
+        let mut exit = (cell + sign.max(DVec2::ZERO) - start.xz()) / side;
+        loop {
+            let share = exit.x.min(exit.y).min(1.);
+            if blocked(cell, start.y + step.y * share) {
+                return false;
+            }
+            if share >= 1. {
+                return true;
+            }
+            if exit.x <= exit.y {
+                cell.x += sign.x;
+                exit.x += side.x.recip().abs();
+            } else {
+                cell.y += sign.y;
+                exit.y += side.y.recip().abs();
+            }
+        }
+    }
+
     /// Resolve signed world coordinates using the same floor division as chunk storage.
     pub fn height(&self, x: i32, z: i32) -> Option<i32> {
         let pos = BlockPos(IVec3::new(x, 0, z));
@@ -152,10 +196,13 @@ impl RainHeightmap {
 }
 
 /// World-space particles survive origin shifts without losing sub-block motion.
-#[derive(Component, Default)]
-pub struct Precipitation {
+#[derive(Component, TypedBuilder)]
+#[builder(field_defaults(default))]
+struct Precipitation {
     particles: Vec<DVec3>,
     form: Form,
+    /// The wind at the eye in blocks per second.
+    wind: DVec2,
     rng: fastrand::Rng,
 }
 
@@ -179,6 +226,7 @@ struct WeatherView<'w, 's> {
     origin: Res<'w, RenderOrigin>,
     heights: Res<'w, RainHeightmap>,
     lightmap: Res<'w, Lightmap>,
+    wind: Res<'w, LocalWind>,
 }
 
 /// What falls from the sky. The climate decides which.
@@ -209,6 +257,15 @@ impl Form {
         }
     }
 
+    /// Tell how readily it follows the wind. Rain drifts more than it should, or nobody
+    /// would see it slant.
+    fn drift(self) -> f64 {
+        match self {
+            Self::Rain => 2.,
+            Self::Snow => 0.5,
+        }
+    }
+
     /// Width and height in world blocks for one upright quad.
     fn size(self) -> (f32, f32) {
         match self {
@@ -229,6 +286,12 @@ impl Form {
 }
 
 impl Precipitation {
+    /// Tell where everything goes within a second.
+    fn velocity(&self) -> DVec3 {
+        let side = self.wind * self.form.drift();
+        DVec3::new(side.x, -self.form.speed(), side.y)
+    }
+
     const MAX_PARTICLES: usize = 600;
     const CEILING_ABOVE_EYE: f64 = 16.;
     const RADIUS: f64 = 24.;
@@ -240,7 +303,7 @@ impl Precipitation {
         mut materials: ResMut<'_, Assets<StandardMaterial>>,
     ) {
         commands.spawn((
-            Self::default(),
+            Self::builder().build(),
             // Defer allocation until the first shower so no empty mesh reaches the GPU.
             Mesh3d(meshes.reserve_handle()),
             MeshMaterial3d(materials.add(StandardMaterial {
@@ -275,15 +338,18 @@ impl Precipitation {
             let cell = p.floor().as_ivec3();
             map.height(cell.x, cell.z).map(|y| f64::from(y + 1))
         };
+        let step = self.velocity() * dt;
         self.particles.retain_mut(|p| {
+            let mut step = step;
             if self.form == Form::Snow {
-                // Vary the sway phase across flakes without a global wind direction.
-                p.x += (p.y + p.z).sin() * 0.28 * dt;
+                // Each flake also swings by itself.
+                step.x += (p.y + p.z).sin() * 0.28 * dt;
             }
-            p.y -= self.form.speed() * dt;
-            p.xz().distance_squared(eye.xz()) <= Self::RADIUS.powi(2)
+            let clear = map.is_clear(*p, step);
+            *p += step;
+            clear
+                && p.xz().distance_squared(eye.xz()) <= Self::RADIUS.powi(2)
                 && p.y <= ceiling
-                && floor(*p).is_some_and(|y| p.y >= y)
         });
         // Bound retries at stream edges and underground, where no valid spawn may exist.
         let missing = count - self.particles.len();
@@ -303,7 +369,9 @@ impl Precipitation {
         }
     }
 
-    /// Write two front-facing triangles per drop with world Y fixed as the vertical axis.
+    /// Write two triangles per drop, which face the eye as far as their long axis allows.
+    ///
+    /// Drops point where they fall, and flakes stay upright.
     fn write_mesh(&self, mesh: &mut Mesh, origin: &RenderOrigin, eye: DVec3) {
         let Some(VertexAttributeValues::Float32x3(vertices)) =
             mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
@@ -313,13 +381,16 @@ impl Precipitation {
         vertices.clear();
         vertices.reserve(self.particles.len() * 6);
         let (width, height) = self.form.size();
+        let axis = match self.form {
+            Form::Rain => -self.velocity().as_vec3().normalize(),
+            Form::Snow => Vec3::Y,
+        };
         for &p in &self.particles {
-            let right =
-                Vec3::Y.cross((eye - p).as_vec3()).normalize_or(Vec3::X);
+            let right = axis.cross((eye - p).as_vec3()).normalize_or(Vec3::X);
             let bottom = origin.relative(p);
             let left = bottom - right * (width * 0.5);
             let right = bottom + right * (width * 0.5);
-            let up = Vec3::Y * height;
+            let up = axis * height;
             vertices.extend(
                 [left, right, right + up, left, right + up, left + up]
                     .map(|v| v.to_array()),
@@ -332,7 +403,7 @@ impl Precipitation {
         field: WeatherMesh<'_, '_>,
         weather: Res<'_, LocalWeather>,
         view: WeatherView<'_, '_>,
-        time: Res<'_, Time>,
+        (time, clock): (Res<'_, Time>, Res<'_, ClientClock>),
         mut meshes: ResMut<'_, Assets<Mesh>>,
         mut materials: ResMut<'_, Assets<StandardMaterial>>,
     ) {
@@ -351,7 +422,14 @@ impl Precipitation {
             material.base_color = color;
         }
         let eye = view.camera.eye();
-        field.advance(&view.heights, eye, intensity, time.delta_secs_f64());
+        field.wind = view.wind.0.velocity(eye.xz()).as_dvec2();
+        // Drops hang in the air while the world is paused.
+        let dt = if clock.paused {
+            0.
+        } else {
+            time.delta_secs_f64()
+        };
+        field.advance(&view.heights, eye, intensity, dt);
         if field.particles.is_empty() {
             visibility.set_if_neq(Visibility::Hidden);
             return;
@@ -417,7 +495,7 @@ mod tests {
     #[test]
     fn particle_count_proportional_to_intensity() {
         let map = RainHeightmap::flat();
-        let mut field = Precipitation::default();
+        let mut field = Precipitation::builder().build();
         for (intensity, count) in [
             (0.25, Precipitation::MAX_PARTICLES / 4),
             (
@@ -459,10 +537,7 @@ mod tests {
     /// A flake drifts across a cell boundary and must recheck its new roof.
     #[test]
     fn snow_drift_checks_destination_column() {
-        let mut field = Precipitation {
-            form: Form::Snow,
-            ..default()
-        };
+        let mut field = Precipitation::builder().form(Form::Snow).build();
         let mut map = RainHeightmap::flat();
         let start = DVec3::new(-0.01, 20., 0.);
         field.particles.push(start);
@@ -488,13 +563,113 @@ mod tests {
         assert!(field.particles.iter().all(|p| p.x < 0. || p.z < 0.));
     }
 
+    /// The wind carries drops along their own axis, and flakes sideways.
+    #[test]
+    fn wind_slants_the_rain() {
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, default())
+            .with_inserted_attribute(
+                Mesh::ATTRIBUTE_POSITION,
+                Vec::<[f32; 3]>::new(),
+            );
+        let start = DVec3::new(1., 20., 1.);
+        for (form, slants) in [(Form::Rain, true), (Form::Snow, false)] {
+            let mut field = Precipitation::builder()
+                .form(form)
+                .wind(DVec2::new(3., -1.))
+                .particles(vec![start])
+                .build();
+            let one = 1. / Precipitation::MAX_PARTICLES as f32;
+            field.advance(&RainHeightmap::flat(), DVec3::Y * 12., one, 0.1);
+            let way = field.particles[0] - start;
+            assert!(way.x > 0.1 && way.z < -0.04 && way.y < 0., "{way}");
+            let eye = start + DVec3::new(5., 0., 4.);
+            field.write_mesh(&mut mesh, &RenderOrigin::default(), eye);
+            let Some(VertexAttributeValues::Float32x3(v)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                unreachable!()
+            };
+            let long = (Vec3::from(v[2]) - Vec3::from(v[1])).normalize();
+            let fall = way.as_vec3().normalize();
+            assert_eq!(long.dot(-fall) > 0.999, slants, "{form:?}");
+        }
+    }
+
+    /// Even in a slow frame, slanted rain stops at a roof one block wide.
+    #[test]
+    fn slanted_rain_stops_at_narrow_roofs() {
+        let mut map = RainHeightmap::flat();
+        let roof = BlockPos(IVec3::new(1, 0, 0));
+        let grid = map.columns.get_mut(&roof.chunk().0.xz()).unwrap();
+        grid[roof.local().column()] = 30;
+        let start = DVec3::new(0.9, 20., 0.5);
+        for (z, survives) in [(0.5, false), (2.5, true)] {
+            let mut field = Precipitation::builder()
+                .wind(DVec2::X * 3.)
+                .particles(vec![start.with_z(z)])
+                .build();
+            let one = 1. / Precipitation::MAX_PARTICLES as f32;
+            field.advance(&map, DVec3::Y * 12., one, 0.25);
+            let landed = start.with_z(z) + field.velocity() * 0.25;
+            assert!(landed.x > 2.);
+            let kept = field.particles[0].abs_diff_eq(landed, 1e-9);
+            assert_eq!(kept, survives, "{z}");
+        }
+    }
+
+    /// The swing of a flake is part of its way, so no roof stops it where it never was.
+    #[test]
+    fn swinging_flakes_keep_their_start() {
+        let mut map = RainHeightmap::flat();
+        let roof = BlockPos(IVec3::ZERO);
+        let grid = map.columns.get_mut(&roof.chunk().0.xz()).unwrap();
+        grid[roof.local().column()] = 19;
+        let start = DVec3::new(-0.01, 19.5, 0.5);
+        let mut field = Precipitation::builder()
+            .form(Form::Snow)
+            .wind(DVec2::X * -2.)
+            .particles(vec![start])
+            .build();
+        let one = 1. / Precipitation::MAX_PARTICLES as f32;
+        field.advance(&map, DVec3::Y * 12., one, 0.1);
+        let flake = field.particles[0];
+        assert!((flake.y - 19.35).abs() < 1e-9 && flake.x < -0.05, "{flake}");
+    }
+
+    /// Drops cross the very corner of a roof, leave one sideways, and pass above it.
+    #[test]
+    fn drops_see_every_column_on_their_way() {
+        let mut map = RainHeightmap::flat();
+        let roof = BlockPos(IVec3::ZERO);
+        let grid = map.columns.get_mut(&roof.chunk().0.xz()).unwrap();
+        grid[roof.local().column()] = 18;
+        for (start, step, clear) in [
+            // Only the column at (0, 0) has a roof, up to 19. The first two start and end
+            // beside it.
+            ([-0.01, 18.9, 0.96], [0.05, -0.2, 0.05], false),
+            ([1.01, 18.9, 0.96], [-0.05, -0.2, 0.05], false),
+            ([0.99, 19.04, 0.5], [0.04, -0.2, 0.], false),
+            ([0.99, 19.05, 0.5], [0.04, -0.02, 0.], true),
+            ([0.5, 19.5, 0.5], [0., -0.4, 0.], true),
+            ([0.5, 19.5, 0.5], [0., -0.6, 0.], false),
+            // The end lies right on its border.
+            ([-0.125, 18.9, 0.5], [0.125, -0.25, 0.], false),
+            ([1.5, 18., 1.5], [2.4, -1., -0.3], true),
+            // Nothing is known beyond the loaded columns.
+            ([31.9, 18., 1.5], [0.3, -0.1, 0.], false),
+        ] {
+            let [start, step] = [start, step].map(DVec3::from_array);
+            assert_eq!(map.is_clear(start, step), clear, "{start} {step}");
+        }
+    }
+
     /// Reuse one position buffer and preserve upright quad dimensions near the border.
     #[test]
     fn billboard_dimensions_survive_rebasing() {
         let origin = RenderOrigin(IVec3::new(29_000_000, 180, -29_000_000));
         let p = origin.0.as_dvec3() + DVec3::new(0.25, 0., -0.5);
         let eye = p + DVec3::new(3., 6., 4.);
-        let mut field = Precipitation::default();
+        let mut field = Precipitation::builder().build();
         field.particles.push(p);
         let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, default())
             .with_inserted_attribute(
@@ -522,7 +697,7 @@ mod tests {
     /// A falling strip crossing the roof must be replaced above the solid surface.
     #[test]
     fn particles_respawn_below_rain_height() {
-        let mut field = Precipitation::default();
+        let mut field = Precipitation::builder().build();
         field.particles.extend([DVec3::Y * 11., DVec3::Y * 20.]);
         field.advance(
             &RainHeightmap::flat(),
@@ -544,7 +719,7 @@ mod tests {
     #[test]
     fn no_particles_over_unloaded_columns() {
         let mut map = RainHeightmap::flat();
-        let mut field = Precipitation::default();
+        let mut field = Precipitation::builder().build();
         let eye = DVec3::Y * 12.;
         field.advance(&map, eye, 1., 0.);
         map.unload(IVec2::ZERO);

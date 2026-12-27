@@ -3,6 +3,7 @@ use crate::{
     atlas::{AtlasLayout, PackedAtlas},
     avatar::{AvatarSkin, HeldLight, Wardrobe},
     sky::{Atmosphere, Lightmap},
+    wind::LocalWind,
 };
 use bevy::{
     asset::{AssetPath, RenderAssetUsages, embedded_path},
@@ -51,6 +52,9 @@ pub struct TerrainLight {
     // Every layer and skin copy follows the same source without changing its pipeline key.
     #[storage(103, read_only)]
     held_light: Handle<ShaderBuffer>,
+    // Only plants and leaves read it, but all layers share one layout.
+    #[storage(104, read_only)]
+    wind: Handle<ShaderBuffer>,
 }
 
 /// Select a variant of the shader without adding any GPU bindings.
@@ -123,6 +127,8 @@ pub struct Terrain {
     // Match the layer order so switching an item never allocates a material.
     hands: [Handle<TerrainMaterial>; RenderLayer::ALL.len()],
     lightmap: Handle<ShaderBuffer>,
+    // The rows of `LocalWind::rows`.
+    wind: Handle<ShaderBuffer>,
     // Retain dimensions alongside the GPU handles for UI crops after image upload.
     atlases: [(Handle<Image>, Vec2); 2],
 }
@@ -147,6 +153,9 @@ impl Terrain {
     const CHUNK_STEPS: (f32, f32) = (1024., 8.);
     const MODEL_STEPS: (f32, f32) = (16_384., 2.);
 
+    /// The farthest that the wind or the current moves a corner, in blocks.
+    const LEAN: f32 = 0.16;
+
     /// Upload both sheets and resolve each layer's frame stride.
     pub fn install(app: &mut App, atlas: PackedAtlas) -> AtlasLayout {
         let PackedAtlas {
@@ -161,6 +170,7 @@ impl Terrain {
         let lightmap = buffers.add(ShaderBuffer::from(table));
         // Install one dark row before cloning any hand or traveller materials.
         let held_light = buffers.add(ShaderBuffer::from(vec![Vec4::ZERO]));
+        let wind = buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 3]));
         app.insert_resource(HeldLight(held_light.clone()));
         // CPU-only sessions can install terrain without the sky presentation plugin.
         let atmosphere = app
@@ -190,6 +200,7 @@ impl Terrain {
                     .lightmap(lightmap.clone())
                     .atmosphere(atmosphere.clone())
                     .held_light(held_light.clone())
+                    .wind(wind.clone())
                     .animation(Vec2::new(
                         layout.stride(layer),
                         TextureRef::FRAME_SECONDS.recip(),
@@ -206,6 +217,7 @@ impl Terrain {
                 .hands(hands)
                 .atlases(atlases)
                 .lightmap(lightmap)
+                .wind(wind)
                 .build(),
         );
         layout
@@ -324,6 +336,25 @@ impl Terrain {
                 .cast_slice_mut::<Vec4>()
                 .expect("CPU lightmap")
                 .copy_from_slice(&lightmap.0);
+        }
+    }
+
+    /// Upload the wind of this frame, counted from the current render origin.
+    pub(super) fn apply_wind(
+        terrain: Res<'_, Self>,
+        (wind, origin): (Res<'_, LocalWind>, Res<'_, RenderOrigin>),
+        mut buffers: ResMut<'_, Assets<ShaderBuffer>>,
+    ) {
+        let next = wind.rows(&origin);
+        let current = buffers.get(&terrain.wind).expect("installed wind");
+        // The wind stands still while the world is paused.
+        if current.cast_slice::<Vec4>() != Some(&next) {
+            buffers
+                .get_mut(&terrain.wind)
+                .expect("installed wind")
+                .cast_slice_mut::<Vec4>()
+                .expect("CPU wind")
+                .copy_from_slice(&next);
         }
     }
 
@@ -466,6 +497,7 @@ impl Terrain {
         };
         let halves =
             |low: u16, high: u16| u32::from(low) | u32::from(high) << 16;
+        let mut moves = false;
         let vertices: Vec<_> = data
             .positions
             .iter()
@@ -480,10 +512,12 @@ impl Terrain {
                 // skin at 1.0 becomes the last step inside the texture.
                 let [u, v] =
                     uv.map(|value| (value * AtlasLayout::UV_STEPS) as u16);
-                // Six bits hold a sum of four light levels.
-                let flags = u16::from(sky)
+                moves |= motion > 0;
+                // Six bits hold a sum of four light levels. The corners of a card
+                // share one level, which leaves two bits for the kind of its motion.
+                let flags = u16::from(sky | motion >> 3)
                     | u16::from(block) << 6
-                    | u16::from(motion) << 12
+                    | u16::from(motion & 7) << 12
                     | u16::from(small) << 15;
                 [
                     halves(x, y),
@@ -493,6 +527,14 @@ impl Terrain {
                 ]
             })
             .collect();
+        // Culling must not hide a plant that leans into the view.
+        let bounds = bounds.map(|Aabb3d { min, max }| {
+            let reach = if moves { Self::LEAN } else { 0. };
+            Aabb3d {
+                min: min - reach,
+                max: max + reach,
+            }
+        });
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::RENDER_WORLD,
@@ -515,9 +557,12 @@ mod tests {
     use crate::{atlas::Atlas, tests::Harness};
     use bevy::mesh::VertexAttributeValues::Uint32x4;
     use bevy::render::render_resource::{DepthStencilState, TextureFormat};
-    use std::path::Path;
-    use voxelith_core::{BlockRegistry, Content};
-    use voxelith_mesh::{ChunkMeshes, ColumnTints, PackedTint};
+    use std::{collections::BTreeSet, path::Path};
+    use voxelith_core::{
+        BlockId, BlockRegistry, ChunkPos, ChunkStorage, Content, LocalIndex,
+    };
+    use voxelith_light::ChunkLight;
+    use voxelith_mesh::{ChunkMeshes, ColumnTints, MeshInput, PackedTint};
 
     impl Terrain {
         /// Read packed vertices back in the way of the vertex shader.
@@ -640,6 +685,63 @@ mod tests {
             }
         }
         assert!(animated > 0, "water keeps its 32 frames");
+    }
+
+    /// Plants in the world keep their light and all five bits of their motion, and the
+    /// bounds leave room for the wind.
+    #[test]
+    fn packed_plants_keep_their_motion() {
+        let content =
+            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+        let blocks = &content.blocks;
+        let layout = Atlas::from(&content).pack().unwrap().layout;
+        let tables = layout.tables(blocks);
+        let mut cells = ChunkStorage::Uniform(BlockId::AIR);
+        let codes = ["grass-medium", "reed-lower", "leaves-oak", "lichen"];
+        for (x, code) in (4..).step_by(4).zip(codes) {
+            let id = blocks.id(&format!("base:{code}")).unwrap();
+            cells.set(LocalIndex::new(x, 8, 8), id);
+        }
+        // A stem stands in water, which from afar hides it.
+        let id = |code: &str| blocks.id(&format!("base:{code}")).unwrap();
+        let at = LocalIndex::new(24, 8, 8);
+        cells.set(at, id("water-fresh"));
+        let inner = [(at, id("milfoil"))].into();
+        let light = ChunkLight::Uniform(0x3b);
+        for distant in [false, true] {
+            let mut chunks = [None; MeshInput::SLOTS];
+            chunks[MeshInput::CENTER] = Some(&cells);
+            let mut lights = [None; MeshInput::SLOTS];
+            lights[MeshInput::CENTER] = Some(&light);
+            let ChunkMeshes([_, _, plants, ..]) = MeshInput::builder()
+                .chunks(chunks)
+                .light(lights)
+                .inner(Some(&inner))
+                .blocks(&tables.blocks)
+                .tints(&ColumnTints::neutral(blocks.colormaps()))
+                .distant(distant)
+                .build()
+                .mesh_at(ChunkPos(IVec3::ZERO));
+            let light = plants.light.clone();
+            let kinds: BTreeSet<_> = light.iter().map(|l| l[3] >> 3).collect();
+            // Bending plants, leaves, and near by also those in a current.
+            let expected = if distant { 0..2 } else { 0..3 };
+            assert_eq!(kinds, expected.collect());
+            let corners = plants.positions.clone();
+            let mesh = Terrain::mesh(plants);
+            let packed = Terrain::unpack(&mesh).light.into_iter();
+            // Undo what the shader undoes for cards.
+            let shown = packed.map(|[sky, block, shade, steps]| {
+                [sky & 60, block, shade, steps | (sky & 3) << 3]
+            });
+            assert!(shown.eq(light));
+            let bounds = mesh.final_aabb.unwrap();
+            for corner in corners.into_iter().map(Vec3A::from) {
+                let [low, high] = [corner - 0.16, corner + 0.16];
+                assert!(low.cmpge(bounds.min - 1e-5).all());
+                assert!(high.cmple(bounds.max + 1e-5).all());
+            }
+        }
     }
 
     /// The packed layout preserves whole skin texels and saturates the outer edge.

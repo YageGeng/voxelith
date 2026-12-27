@@ -13,5 +13,6 @@
   "light_opacity": 0,
   "solid": false,
   "shape": {"plant": [1, 0, 1, 15, 16, 15]},
+  "wind": "tall",
   "models": ["wild-sunflower-1", "wild-sunflower-2", "wild-sunflower-3"]
 }

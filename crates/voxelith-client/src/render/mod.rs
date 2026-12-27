@@ -44,7 +44,8 @@ impl Plugin for RenderPlugin {
                 Update,
                 (
                     RenderOrigin::recenter.in_set(ClientSet::Mirror),
-                    Terrain::apply_sky.in_set(ClientSet::Present),
+                    (Terrain::apply_sky, Terrain::apply_wind)
+                        .in_set(ClientSet::Present),
                     // Leave pending worker results with their owner until teardown.
                     MeshQueue::update
                         .run_if(
@@ -57,10 +58,10 @@ impl Plugin for RenderPlugin {
     }
 }
 
-/// Retain the shared module for the app lifetime and release it at shutdown.
+/// Retain the shared modules for the app lifetime and release them at shutdown.
 #[derive(Resource)]
-struct LightmapShader {
-    _handle: Handle<Shader>,
+struct SharedShaders {
+    _handles: [Handle<Shader>; 2],
 }
 
 /// Register the shaders before boot allocates its shared material handles.
@@ -69,10 +70,16 @@ pub struct TerrainPlugin;
 impl Plugin for TerrainPlugin {
     /// Keep GPU registration independent of chunk streaming and atlas decoding.
     fn build(&self, app: &mut App) {
-        // Keep the imported library loaded before terrain materials are in use.
+        // Keep the imported libraries loaded before terrain materials are in use.
         embedded_asset!(app, "lightmap.wesl");
-        let shader = load_embedded_asset!(app, "lightmap.wesl");
-        app.insert_resource(LightmapShader { _handle: shader });
+        embedded_asset!(app, "wind.wesl");
+        let shaders = SharedShaders {
+            _handles: [
+                load_embedded_asset!(app, "lightmap.wesl"),
+                load_embedded_asset!(app, "wind.wesl"),
+            ],
+        };
+        app.insert_resource(shaders);
         embedded_asset!(app, "terrain.wesl");
         // The terrain shader handles both glass filters and alpha-blended water.
         app.add_plugins(MaterialPlugin::<TerrainMaterial>::default())

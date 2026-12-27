@@ -5,7 +5,7 @@ use glam::FloatExt;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockDef, BlockModel, BlockPos, BlockShape, BlockTint, Face, Facing,
-    RenderLayer, ShapeBox, TextureRef,
+    RenderLayer, ShapeBox, TextureRef, WindMode,
 };
 
 use crate::MeshModel;
@@ -177,9 +177,9 @@ pub struct MeshBlock {
     /// Links of a chain, which must keep their exact length.
     #[builder(default)]
     pub links: bool,
-    /// Whether the cards of a plant move with the current.
+    /// How the wind or the current moves the cards of a plant or of leaves.
     #[builder(default)]
-    pub sways: bool,
+    pub wind: WindMode,
     /// The height in pixels at which a plant stands inside this pot.
     #[builder(default)]
     pub soil: Option<u8>,
@@ -260,7 +260,7 @@ impl MeshBlock {
             .bunches(cards(bunches, true))
             .fixed(!looks.is_empty())
             .links(def.hangs() || !tips.is_empty())
-            .sways(plant.is_some_and(|plant| plant.sways))
+            .wind(def.art.wind)
             .soil(def.soil())
             .build()
     }

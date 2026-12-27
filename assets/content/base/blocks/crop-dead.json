@@ -8,5 +8,6 @@
   "support": {"below_tag": "farmland"},
   "light_opacity": 0,
   "shape": {"plant": [1, 0, 1, 15, 7, 15]},
+  "wind": "weak",
   "models": ["crop-dead-1", "crop-dead-2", "crop-dead-3"]
 }

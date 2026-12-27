@@ -13,6 +13,7 @@
   "shape": {
     "plant": [2, 0, 2, 14, 6, 14]
   },
+  "wind": "weak",
   "models": ["cattail-cut-1", "cattail-cut-2"],
   "tint": {"colormap": "grass"}
 }
