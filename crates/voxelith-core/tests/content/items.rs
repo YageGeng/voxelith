@@ -69,8 +69,11 @@ fn only_a_knife_cuts_grass_and_reeds() {
         for drop in &block.mining.drops {
             if [dry, reed].contains(&drop.item) {
                 assert_eq!(drop.chance, 1.);
-                // A dead crop is dry already.
-                if block.code == "base:crop-dead" {
+                // A dead crop is dry already, and so is the hay in a trough.
+                if ["base:crop-dead", "base:trough-hay-"]
+                    .iter()
+                    .any(|dry| block.code.starts_with(dry))
+                {
                     assert_eq!(drop.tool, None);
                     continue;
                 }

@@ -1,0 +1,4 @@
+{
+  "ingredients": ["trough", {"item": "clay", "count": 4}],
+  "output": {"item": "water-trough", "count": 1}
+}

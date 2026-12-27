@@ -7,7 +7,7 @@ use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockPos, BowDef, Content, Feat, GameMode, HeldSlot, Inventory, ItemDef,
-    Ray, ShapeBox, ToolKind, UseAction, WeaponDef,
+    ToolKind, UseAction,
 };
 use voxelith_protocol::{
     Carrying, Hold, HoldUse, Noise, PlayerPose, WorkStopped,
@@ -19,7 +19,7 @@ use crate::{
     movement::Movement,
     playlog::{News, Note},
     session::Session,
-    wildlife::{Prey, Voices, Wildlife},
+    wildlife::{Milking, Prey, Voices, Wildlife},
     world::Registry,
 };
 
@@ -33,9 +33,9 @@ pub(crate) struct HeldUse {
     /// The button is up, which is when a bow shoots.
     #[builder(default)]
     released: bool,
-    /// What a knife works on. Another carcass takes the whole time again.
+    /// The animal that a hand works on. Another one takes the whole time again.
     #[builder(default)]
-    carcass: Option<Entity>,
+    animal: Option<Entity>,
 }
 
 /// What a player did to held actions since the last tick, with every start and end in order.
@@ -88,10 +88,8 @@ impl PlayerInventory {
                 .has_arrow(&bow, &content.items)
                 .then_some(UseAction::Draw(*stack))?,
             // Whether a carcass is in sight changes every tick.
-            None if stack.usable_tool(&content.items)
-                == Some(ToolKind::Knife) =>
-            {
-                UseAction::Butcher(*stack)
+            None if let Some(action) = UseAction::handling(stack, content) => {
+                action
             },
             Some(pos)
                 if stack.usable_tool(&content.items)
@@ -341,8 +339,8 @@ impl HeldUse {
         }
     }
 
-    /// Work on the carcass in sight, and hand over what is in it at the end.
-    pub(crate) fn butcher(
+    /// Work on the animal in sight, dead or alive, and hand over what comes of it.
+    pub(crate) fn handle(
         mut commands: Commands<'_, '_>,
         (time, world): (Res<'_, Time<Fixed>>, Movement<'_>),
         mut prey: Prey<'_, '_>,
@@ -354,53 +352,84 @@ impl HeldUse {
                 &PlayerPose,
                 &mut Self,
                 &mut PlayerInventory,
-                &PlayerVitals,
+                &mut PlayerVitals,
             ),
         >,
         mut drops: MessageWriter<'_, DropSpawn>,
     ) {
-        for (id, pose, mut action, mut player, state) in &mut players {
-            if !matches!(action.action, UseAction::Butcher(_)) {
+        for (id, pose, mut hold, mut player, mut state) in &mut players {
+            let action = hold.action;
+            if !action.needs_animal() {
                 continue;
             }
-            let sight = Ray {
-                max_dist: WeaponDef::REACH,
-                ..pose.ray(pose.look())
-            };
-            let carcass = prey.carcass(&sight).filter(|&(max_dist, _)| {
-                let wall = Ray { max_dist, ..sight };
-                let wall = wall.cast(|pos, out| {
-                    if world.cell(pos).is_some() {
-                        world.collision_boxes(pos, out);
-                    } else {
-                        // Nobody can tell what is there.
-                        out.push(ShapeBox::FULL.to_aabb(pos));
-                    }
-                    pos
-                });
-                wall.is_none()
-            });
-            if let Some((_, carcass)) = carcass
-                && action.still_held(&player.inventory)
+            let sight = pose.ray(pose.look());
+            let dead = matches!(action, UseAction::Butcher(_));
+            let animal = prey.in_reach(&world, sight, dead);
+            if let Some(animal) = animal
+                && hold.still_held(&player.inventory)
                 && state.vitals.dead.is_none()
             {
-                if action.carcass != Some(carcass) {
-                    action.carcass = Some(carcass);
-                    action.elapsed = Duration::ZERO;
+                if hold.animal != Some(animal) {
+                    hold.animal = Some(animal);
+                    hold.elapsed = Duration::ZERO;
                 }
-                action.elapsed += time.delta();
-                if action.elapsed < action.action.duration() {
+                hold.elapsed += time.delta();
+                if hold.elapsed < action.duration() {
                     continue;
                 }
-                if let Some((at, yields)) = prey.butcher(carcass, id) {
-                    player.wear(action.slot, world.content());
-                    for stack in yields {
-                        let drop = DropSpawn::builder()
-                            .pos(at + DVec3::Y * 0.3)
-                            .stack(stack)
-                            .velocity(Vec3::Y);
-                        drops.write(drop.build());
-                    }
+                let slot = hold.slot;
+                match action {
+                    UseAction::Butcher(_) => {
+                        let cut = prey.butcher(animal, id);
+                        if cut.is_some() {
+                            player.wear(slot, world.content());
+                        }
+                        let (at, yields) = cut.unwrap_or_default();
+                        for stack in yields {
+                            let drop = DropSpawn::builder()
+                                .pos(at + DVec3::Y * 0.3)
+                                .stack(stack)
+                                .velocity(Vec3::Y);
+                            drops.write(drop.build());
+                        }
+                    },
+                    // The same rope lets go of the animal that hangs on it.
+                    UseAction::Tether(_) => {
+                        // The last use lasts until the animal comes off.
+                        let rope = player.inventory.held(slot);
+                        let left = rope.and_then(|it| it.durability);
+                        let last = left == Some(1)
+                            && player.mode == GameMode::Survival;
+                        if !prey.untie(animal, id)
+                            && prey.tether(animal, id, last)
+                            && !last
+                        {
+                            player.wear(slot, world.content());
+                        }
+                    },
+                    UseAction::Milk(vessel) => {
+                        match prey.milk(animal, id, vessel) {
+                            Some(Milking::Milk(milk)) => {
+                                let rest =
+                                    player.fill(slot, milk, world.content());
+                                if let Some(rest) = rest {
+                                    drops.write(DropSpawn::at_feet(pose, rest));
+                                }
+                            },
+                            Some(Milking::Kick(assault)) => {
+                                let body = (pose, prey.is_low(id));
+                                let content = world.content();
+                                state.take(
+                                    &assault,
+                                    body,
+                                    &mut player,
+                                    content,
+                                );
+                            },
+                            None => {},
+                        }
+                    },
+                    _ => {},
                 }
             }
             commands.entity(id).remove::<Self>();

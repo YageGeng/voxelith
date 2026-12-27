@@ -24,11 +24,13 @@ impl From<UsePress> for Hold {
         Self {
             slot: press.slot,
             target: match press.action {
-                // The server looks for the arrow and the carcass itself.
+                // The server looks for the arrow and the animal itself.
                 UseAction::Eat(_)
                 | UseAction::Throw(_)
                 | UseAction::Draw(_)
-                | UseAction::Butcher(_) => None,
+                | UseAction::Butcher(_)
+                | UseAction::Tether(_)
+                | UseAction::Milk(_) => None,
                 UseAction::Ignite { pos, .. }
                 | UseAction::Process { pos, .. } => Some(pos),
             },
@@ -260,18 +262,20 @@ impl Interaction<'_, '_> {
                     self.player.inventory.has_arrow(&bow, items)
                 })
             },
-            // The carcass goes away once it is cut up, and that ends the work.
-            UseAction::Butcher(_) => {
-                let carcass = self.target.aim.carcass();
+            // A carcass goes away once it is cut up, and that ends the work.
+            action @ (UseAction::Butcher(_)
+            | UseAction::Tether(_)
+            | UseAction::Milk(_)) => {
+                let animal = self.target.aim.subject(action);
                 // Another one takes the whole time again, as for the server.
-                if *self.carcass != carcass
+                if *self.animal != animal
                     && let UseProgress::Running(_, elapsed) =
                         &mut *self.active.progress
                 {
                     *elapsed = 0.;
                 }
-                *self.carcass = carcass;
-                carcass.is_some()
+                *self.animal = animal;
+                animal.is_some()
             },
             UseAction::Ignite { pos, drill } => {
                 self.target.can_ignite(pos, &drill)
@@ -307,7 +311,9 @@ impl Interaction<'_, '_> {
                 UseAction::Ignite { .. }
                 | UseAction::Throw(_)
                 | UseAction::Draw(_)
-                | UseAction::Butcher(_) => next.min(duration),
+                | UseAction::Butcher(_)
+                | UseAction::Tether(_)
+                | UseAction::Milk(_) => next.min(duration),
             };
             *self.active.progress = UseProgress::Running(press, elapsed);
         } else {
@@ -902,7 +908,7 @@ mod tests {
                 .advance_by(Duration::from_secs(1));
             world.resource_mut::<crate::Motion>().pose.yaw = yaw;
             world.run_system_cached(Pointer::interact).unwrap();
-            world.resource::<Aim>().carcass()
+            world.resource::<Aim>().sighted().map(|it| it.entity)
         };
         assert_eq!(aim(world, 0.), Some(carcasses[0]));
         assert_eq!(time(world), Some(0.));

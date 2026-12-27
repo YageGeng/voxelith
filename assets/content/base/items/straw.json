@@ -1,5 +1,5 @@
 {
   "code": "straw",
   "texture": "item/straw",
-  "tags": ["thatching"]
+  "tags": ["hay", "thatching"]
 }

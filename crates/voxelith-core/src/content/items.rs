@@ -47,6 +47,10 @@ pub enum ToolKind {
     Spear,
     // Draws arrows out of the bag of its owner.
     Bow,
+    // Catches an animal, which follows whoever holds the other end.
+    Rope,
+    // Wears down by the blows that it stops.
+    Shield,
 }
 
 impl ToolKind {
@@ -71,42 +75,99 @@ pub struct ToolDef {
 pub enum GarmentSlot {
     Upper,
     Lower,
+    /// Over the clothes, and against blows instead of the cold.
+    Armor,
 }
 
 impl GarmentSlot {
     /// In the order of the slots in the inventory.
-    pub const ALL: [Self; 2] = [Self::Upper, Self::Lower];
+    pub const ALL: [Self; 3] = [Self::Upper, Self::Lower, Self::Armor];
+    /// What keeps the body warm, and wears down by the hour.
+    pub const CLOTHES: [Self; 2] = [Self::Upper, Self::Lower];
+
+    /// Tell which slot of the inventory it goes into.
+    pub fn index(self) -> usize {
+        self as usize
+    }
 }
 
-/// Clothes, which keep a player warm and wear down by the hour.
+/// How much of a blow gets through to the body.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Armor {
+    /// This much is taken off first.
+    pub flat: f32,
+    /// And this share of the rest.
+    pub share: f32,
+}
+
+impl Armor {
+    /// Weaken a blow.
+    pub fn soften(self, damage: f32) -> f32 {
+        (damage - self.flat).max(0.) * (1. - self.share)
+    }
+
+    /// Check that some of every hard blow gets through.
+    fn is_valid(self) -> bool {
+        self.flat.is_finite()
+            && self.flat >= 0.
+            && (0. ..1.).contains(&self.share)
+    }
+}
+
+/// How much of a blow from the front a shield stops.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shield {
+    /// While it only hangs from the arm.
+    pub lowered: f32,
+    /// While its owner crouches behind it.
+    pub raised: f32,
+}
+
+impl Shield {
+    /// It covers this much to either side of the view, as a cosine.
+    pub const ARC: f64 = 0.5;
+
+    /// Check that crouching is worth it.
+    fn is_valid(self) -> bool {
+        0. <= self.lowered
+            && self.lowered <= self.raised
+            && self.raised.is_finite()
+    }
+}
+
+/// Clothes, which keep a player warm and wear down by the hour. Armour wears down by the
+/// blows that hit it.
 #[derive(Debug, Clone, TypedBuilder)]
 pub struct Garment {
     pub slot: GarmentSlot,
     /// How many degrees it adds while it is in good shape.
     pub warmth: f32,
-    /// The game hours that a new one lasts on the body.
-    pub hours: u16,
+    /// The game hours on the body, or the blows, that a new one lasts.
+    pub life: u16,
     /// Covers the skin of whoever wears it.
     pub texture: PathBuf,
+    #[builder(default)]
+    pub armor: Option<Armor>,
 }
 
 impl Garment {
-    /// Below this share of its hours a garment gets thin.
+    /// Below this share of its life a garment gets thin.
     const THIN: f32 = 0.5;
-    /// What one portion of material mends, as a part of all its hours.
+    /// What one portion of material mends, as a part of its whole life.
     const MENDS: u16 = 4;
 
     /// Tell how many degrees a worn garment still adds.
-    pub fn warmth(&self, hours_left: u16) -> f32 {
-        let share = f32::from(hours_left) / f32::from(self.hours);
+    pub fn warmth(&self, left: u16) -> f32 {
+        let share = f32::from(left) / f32::from(self.life);
         self.warmth * (share / Self::THIN).min(1.)
     }
 
     /// Patch a garment with one portion of material, unless it is as good as new.
-    pub(crate) fn mended(&self, hours_left: u16) -> Option<u16> {
-        let patch = self.hours.div_ceil(Self::MENDS);
-        (hours_left < self.hours)
-            .then(|| hours_left.saturating_add(patch).min(self.hours))
+    pub(crate) fn mended(&self, left: u16) -> Option<u16> {
+        let patch = self.life.div_ceil(Self::MENDS);
+        (left < self.life).then(|| left.saturating_add(patch).min(self.life))
     }
 }
 
@@ -114,9 +175,30 @@ impl Garment {
 #[serde(deny_unknown_fields)]
 struct GarmentFile {
     slot: GarmentSlot,
+    #[serde(default)]
     warmth: f32,
-    hours: u16,
+    /// How long clothes last, and nothing else.
+    hours: Option<u16>,
+    /// How many blows armour takes, together with what it does to them.
+    blows: Option<u16>,
+    armor: Option<Armor>,
     texture: String,
+}
+
+impl GarmentFile {
+    /// Find how long it lasts, unless it mixes up what belongs to clothes and to armour.
+    fn life(&self) -> Option<u16> {
+        let life = match (self.slot, self.hours, self.blows, self.armor) {
+            (GarmentSlot::Armor, None, life, Some(armor)) => {
+                life.filter(|_| armor.is_valid() && self.warmth == 0.)
+            },
+            (GarmentSlot::Upper | GarmentSlot::Lower, life, None, None) => {
+                life.filter(|_| self.warmth.is_finite() && self.warmth > 0.)
+            },
+            _ => None,
+        };
+        life.filter(|&life| life > 0)
+    }
 }
 
 /// What an empty vessel becomes when it is filled from a pot.
@@ -320,6 +402,9 @@ pub struct FoodDef {
     /// What is left after the first bite of something sealed.
     #[builder(default)]
     pub opens_into: Option<ItemId>,
+    /// The empty vessel of what is no meal, such as milk.
+    #[builder(default)]
+    pub leaves: Option<ItemId>,
 }
 
 impl FoodDef {
@@ -348,6 +433,7 @@ struct FoodFile {
     rots_into: Option<String>,
     keeps: Option<f32>,
     opens_into: Option<String>,
+    leaves: Option<String>,
 }
 
 impl FoodFile {
@@ -395,6 +481,18 @@ impl FoodFile {
                 file.invalid("food.opens_into", "only a meal can be sealed")
             );
         }
+        if self.leaves.is_some()
+            && (self.category.is_none() || self.stew.is_some())
+        {
+            let reason =
+                "a meal has its vessel already, and a pot would keep it";
+            return Err(file.invalid("food.leaves", reason));
+        }
+        let link = |key: &str, name: &Option<String>| {
+            let name = name.as_deref();
+            name.map(|name| file.item(format!("food.{key}"), name, items))
+                .transpose()
+        };
         let product = self
             .rots_into
             .as_deref()
@@ -409,12 +507,8 @@ impl FoodFile {
             .rot_hours(self.rot_hours)
             .rots_into(file.item("food.rots_into", product, items)?)
             .keeps(keeps)
-            .opens_into(
-                self.opens_into
-                    .as_deref()
-                    .map(|code| file.item("food.opens_into", code, items))
-                    .transpose()?,
-            )
+            .opens_into(link("opens_into", &self.opens_into)?)
+            .leaves(link("leaves", &self.leaves)?)
             .build())
     }
 }
@@ -449,6 +543,8 @@ pub struct ItemDef {
     pub tool: Option<ToolDef>,
     #[builder(default)]
     pub weapon: Option<WeaponDef>,
+    #[builder(default)]
+    pub shield: Option<Shield>,
     #[builder(default)]
     pub bow: Option<BowDef>,
     /// What a bow looks like while it is drawn, from slack to full.
@@ -488,10 +584,10 @@ impl ItemDef {
     /// Something with this share of its life left is about to break.
     const LOW: f32 = 0.15;
 
-    /// Tell how long a new one lasts, in uses of a tool or in hours of a garment.
+    /// Tell how long a new one lasts, in uses of a tool or in the life of a garment.
     pub fn durability(&self) -> Option<u16> {
         let tool = self.tool.map(|tool| tool.durability);
-        tool.or_else(|| self.garment.as_ref().map(|garment| garment.hours))
+        tool.or_else(|| self.garment.as_ref().map(|garment| garment.life))
     }
 
     /// Tell whether the owner should soon make another one.
@@ -548,6 +644,7 @@ struct ItemFile {
     max_stack: Option<u16>,
     tool: Option<ToolDef>,
     weapon: Option<WeaponDef>,
+    shield: Option<Shield>,
     bow: Option<BowFile>,
     food: Option<FoodFile>,
     garment: Option<GarmentFile>,
@@ -690,6 +787,7 @@ impl ItemRegistry {
             if let Some(food) = &mut def.food {
                 food.rots_into = remap(food.rots_into)?;
                 food.opens_into = food.opens_into.map(remap).transpose()?;
+                food.leaves = food.leaves.map(remap).transpose()?;
             }
             for product in [
                 &mut def.cooks_into,
@@ -1057,11 +1155,19 @@ impl ItemFile {
                 "clothes are no tools and do not stack",
             ),
             (
-                garment.is_some_and(|it| {
-                    it.hours == 0 || !it.warmth.is_finite() || it.warmth <= 0.
-                }),
+                garment.is_some_and(|it| it.life().is_none()),
                 "garment",
-                "expected positive hours and warmth",
+                "expected warm clothes with hours, or armor with blows",
+            ),
+            (
+                self.shield.is_some_and(|it| {
+                    !it.is_valid()
+                        || self
+                            .tool
+                            .is_none_or(|it| it.kind != ToolKind::Shield)
+                }),
+                "shield",
+                "expected a tool of this kind that stops more when it is raised",
             ),
             (max_stack == 0, "max_stack", "expected positive stack limit"),
             // The drawing hand reaches for the string of a bow in its usual size.
@@ -1184,6 +1290,7 @@ impl ItemFile {
             .max_stack(max_stack)
             .tool(self.tool)
             .weapon(self.weapon)
+            .shield(self.shield)
             .drawn(drawn)
             .bow(
                 self.bow
@@ -1211,8 +1318,9 @@ impl ItemFile {
                             Garment::builder()
                                 .slot(it.slot)
                                 .warmth(it.warmth)
-                                .hours(it.hours)
+                                .life(it.life().expect("checked above"))
                                 .texture(texture)
+                                .armor(it.armor)
                                 .build(),
                         )
                     })

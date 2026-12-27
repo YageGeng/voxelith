@@ -139,10 +139,12 @@ impl Combat {
         if wall.is_some_and(|hit| Some(hit.pos) != cage) {
             return Err("a block is in the way");
         }
-        let hurt = if let Ok((_, _, inventory, mut state, _)) =
+        let hurt = if let Ok((_, pose, mut inventory, mut state, _)) =
             players.get_mut(target)
         {
-            state.strike(world.rules(), inventory.mode, weapon.stab, now)
+            let blow = (weapon.stab, sight.origin);
+            let body = (pose, prey.is_low(target));
+            state.strike(blow, now, body, &mut inventory, world)
         } else {
             prey.strike(target, player, weapon.stab);
             true

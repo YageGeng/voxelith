@@ -57,7 +57,11 @@ impl Generator {
     ) -> Option<Den> {
         let spacing = i32::from(def.spacing);
         let square = column.div_euclid(IVec2::splat(spacing));
-        let draw = self.rules().seed.at(square, i32::from(species.0));
+        // The code keeps every herd in its place when a pack gets another species.
+        let code = def.code.bytes().fold(0_i32, |sum, byte| {
+            sum.wrapping_mul(31).wrapping_add(byte.into())
+        });
+        let draw = self.rules().seed.at(square, code);
         let pick = |channel| {
             let hash = draw.hash(WorldSeed::DEN + channel);
             (hash % u64::from(def.spacing)) as i32

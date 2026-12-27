@@ -1,0 +1,37 @@
+{
+  "code": "goat",
+  "health": 10,
+  "size": [0.75, 1.1],
+  "speed": {"walk": 1.5, "run": 8},
+  "sight": 12,
+  "herd": [3, 5],
+  "spacing": 6,
+  "chance": 0.6,
+  "habitat": {"temperature": [-12, 18], "min_rain": 0.1},
+  "forest": [0, 0.7],
+  "mature_days": 20,
+  "yields": [
+    {"item": "raw-meat", "count": 5},
+    {"item": "raw-hide", "count": 2},
+    {"item": "fat", "count": 1},
+    {"item": "bone", "count": 2}
+  ],
+  "husbandry": {
+    "feeds": ["hay", "mash"],
+    "appetite": 2,
+    "breeds_after": 16,
+    "gestation_days": 12,
+    "litter": [1, 2],
+    "nursing_days": 21,
+    "grazes": true,
+    "milk": {"vessel": "bowl", "filled": "milk-bowl", "count": 3},
+    "kick": 1
+  },
+  "model": "animal/goat",
+  "sounds": {
+    "idle": ["goat-idle-1", "goat-idle-2"],
+    "alarm": ["goat-alarm"],
+    "hurt": ["goat-hurt"],
+    "death": ["goat-death"]
+  }
+}

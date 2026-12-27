@@ -5,6 +5,7 @@ mod body;
 mod herding;
 mod hunt;
 mod mind;
+mod pens;
 mod snapshot;
 mod traps;
 mod voices;
@@ -13,7 +14,7 @@ pub(crate) use arms::Arms;
 pub use arms::Carried;
 use arms::Stray;
 pub(crate) use herding::Herds;
-pub(crate) use hunt::Prey;
+pub(crate) use hunt::{Milking, Prey};
 pub(crate) use mind::Minds;
 pub(crate) use snapshot::HerdSnapshots;
 pub(crate) use traps::{Catch, Hands, Traps};
@@ -21,12 +22,17 @@ pub(crate) use voices::Voices;
 
 use std::time::Duration;
 
-use bevy::{math::DVec3, platform::collections::HashMap, prelude::*};
+use bevy::{
+    math::{DVec2, DVec3},
+    platform::collections::HashMap,
+    prelude::*,
+};
 use bevy_replicon::shared::replication::visibility::VisibilityFilter;
 use typed_builder::TypedBuilder;
-use voxelith_climate::Latitude;
+use voxelith_climate::{GameTime, Latitude};
 use voxelith_core::{
-    AnimalDef, AnimalId, BlockPos, Content, Herd, Individual, Plight,
+    AnimalDef, AnimalId, BlockId, BlockPos, Content, Herd, Individual, Plight,
+    Traits,
 };
 use voxelith_protocol::{AnimalAct, AnimalLook, AnimalPose};
 
@@ -107,12 +113,21 @@ struct Pack {
     /// When it howls next.
     #[builder(default)]
     howls: Duration,
+    /// The hours up to this one have passed for animals in the care of people, which is
+    /// done in larger steps than everything else.
+    kept: f64,
+    /// Nobody has seen what happened to them before this hour.
+    #[builder(default)]
+    woke: f64,
+    /// A part of their land was missing, so nobody looks again before this moment.
+    #[builder(default)]
+    blocked: Duration,
 }
 
 impl From<Herd> for Pack {
     /// Every herd arrives asleep.
     fn from(herd: Herd) -> Self {
-        Self::builder().herd(herd).build()
+        Self::builder().kept(herd.hour).herd(herd).build()
     }
 }
 
@@ -143,6 +158,14 @@ enum Chore {
     Eat(BlockPos),
     /// The cover of a pit gives way.
     Collapse(BlockPos),
+    /// Something was taken out of a trough or a nest, or put into it.
+    Shift {
+        at: BlockPos,
+        from: BlockId,
+        to: BlockId,
+    },
+    /// An animal has left something behind.
+    Soil(BlockPos),
 }
 
 /// A player as the animals see one, measured once per tick for all of them.
@@ -158,6 +181,20 @@ struct Hunter {
     path: f64,
     /// Nobody minds the dead, and no builder in creative mode.
     minded: bool,
+    /// Whether there is a rope in a hand, on which an animal can hang.
+    rope: bool,
+}
+
+/// An animal in the care of people, as the herds that share its ground see it.
+#[derive(Debug, TypedBuilder)]
+struct Neighbour {
+    pack: PackId,
+    at: BlockPos,
+    born: f64,
+    unborn: u8,
+    /// What a male passes on, from the hour at which he has grown up and is around.
+    #[builder(default)]
+    sire: Option<(f64, Traits)>,
 }
 
 /// All herds of the resident columns, and what their animals leave for other systems.
@@ -167,6 +204,12 @@ pub(crate) struct Wildlife {
     columns: HashMap<IVec2, Packs>,
     hunters: Vec<Hunter>,
     chores: Vec<Chore>,
+    /// All kept animals of this roll call, asleep or not, while some of them are due.
+    census: Vec<Neighbour>,
+    /// The troughs that have got their rain in this roll call.
+    rained: Vec<BlockPos>,
+    /// Whoever had an animal on a rope that this was the last use of.
+    slipped: Vec<Entity>,
     /// Animals that a trap caught while their herds were lent out.
     caught: Vec<Stray>,
     /// Somebody has put an animal down, which nobody should have to wait for.
@@ -186,6 +229,9 @@ impl FromWorld for Wildlife {
             columns: HashMap::default(),
             hunters: Vec::new(),
             chores: Vec::new(),
+            census: Vec::new(),
+            rained: Vec::new(),
+            slipped: Vec::new(),
             caught: Vec::new(),
             arrived: false,
             truce: false,
@@ -202,15 +248,27 @@ impl Wildlife {
         self.columns.insert(column, Packs { list, dirty: false });
     }
 
-    /// Tell how fat wild animals are around a place at this time of the year.
-    fn season(clock: &WorldClock, home: BlockPos) -> f32 {
-        let north = clock.time().year_rel(&clock.calendar());
+    /// Tell the part of the local year since January at some time, which can exceed one.
+    fn local_year(clock: &WorldClock, home: BlockPos, time: GameTime) -> f64 {
+        let north = time.year_rel(&clock.calendar());
         let shift = if Latitude::at(home.0.z).northern {
             0.
         } else {
             0.5
         };
-        Individual::season_weight(north + shift)
+        north + shift
+    }
+
+    /// Tell how fat wild animals are around a place at this time of the year.
+    fn season(clock: &WorldClock, home: BlockPos) -> f32 {
+        Individual::season_weight(Self::local_year(clock, home, clock.time()))
+    }
+
+    /// Tell whether this player crouches and really moves that slowly.
+    pub(crate) fn is_low(&self, player: Entity) -> bool {
+        self.hunters
+            .iter()
+            .any(|it| it.who == player && it.is_low())
     }
 
     /// The chance that a baited trap catches something in an hour that nobody sees.
@@ -227,12 +285,15 @@ impl Wildlife {
         let at = BlockPos(stray.own.pos.floor().as_ivec3());
         let hour = land.clock.time().total_hours;
         let host = self.columns.get_mut(&at.chunk().0.xz());
-        let Some(pack) = host.and_then(|it| it.host(&stray, hour)) else {
+        let Some(pack) =
+            host.map(|it| it.host(stray.species, at, hour.floor()))
+        else {
             return false;
         };
         // It has no part in the time that the others have slept, which goes on for them.
         let season = Self::season(land.clock, at);
         stray.own.pass(pack.herd.def(land.content), hour, season);
+        stray.own.care.joined = hour;
         pack.herd.animals.push(stray.own);
         if let Some(threat) = stray.from
             && matches!(stray.own.plight, Plight::Free)
@@ -345,6 +406,56 @@ pub(crate) struct Errand {
     food: Option<BlockPos>,
 }
 
+/// The rope between an animal and whoever holds the other end.
+#[derive(Clone, Debug, TypedBuilder)]
+pub(crate) struct Leash {
+    holder: Entity,
+    /// The cells that the holder came through and the animal has not reached yet.
+    #[builder(default)]
+    trail: Vec<IVec2>,
+    /// When it has fought its way out, unless it is used to people.
+    #[builder(default)]
+    until: Option<Duration>,
+    /// The rope breaks when the animal comes off.
+    last: bool,
+}
+
+impl Leash {
+    /// The rope slips off beyond this distance.
+    const LENGTH: f64 = 10.;
+    /// The animal walks up to this distance, and hurries beyond the other one.
+    const SLACK: f64 = 2.5;
+    const TIGHT: f64 = 5.;
+    /// An animal from the wild fights for so long.
+    const FIGHT: Duration = Duration::from_secs(90);
+    /// One that was let go minds nobody for so long.
+    const EASE: Duration = Duration::from_secs(20);
+    /// Closer than this to the middle of a cell counts as having been there. Whoever walks
+    /// close to a fence leaves a trail in the cells of the fence, where no animal fits in.
+    const REACHED: f64 = 0.75;
+
+    /// Tell where to go next. The animal follows in the steps of the holder, because the
+    /// straight way ends at the fence beside a gate.
+    fn lead(&mut self, holder: DVec2, at: DVec2) -> DVec2 {
+        let cell = holder.floor().as_ivec2();
+        // Whoever comes back along the way makes it shorter.
+        match self.trail.iter().position(|&it| it == cell) {
+            Some(known) => self.trail.truncate(known + 1),
+            None => self.trail.push(cell),
+        }
+        let middle = |cell: IVec2| cell.as_dvec2() + 0.5;
+        let away = |it: IVec2| middle(it).distance_squared(at);
+        let all = self.trail.iter().copied().enumerate();
+        let nearest = all.min_by(|a, b| away(a.1).total_cmp(&away(b.1)));
+        let (mut next, near) = nearest.unwrap_or((0, cell));
+        if away(near) < Self::REACHED * Self::REACHED {
+            next = (next + 1).min(self.trail.len() - 1);
+        }
+        self.trail.drain(..next);
+        middle(self.trail.first().copied().unwrap_or(cell))
+    }
+}
+
 /// One awake animal, of which clients only see the look, the pose and the act.
 #[derive(Component, TypedBuilder)]
 pub(crate) struct Animal {
@@ -368,6 +479,11 @@ pub(crate) struct Animal {
     /// It looks for food again after this moment, whether it got to the last one or not.
     #[builder(default)]
     sated: Duration,
+    #[builder(default)]
+    leash: Option<Leash>,
+    /// Whoever has just led it here has until this moment to get out of the pen.
+    #[builder(default)]
+    eased: Duration,
 }
 
 impl Animal {

@@ -1,0 +1,15 @@
+{
+  "chain": [
+    "trough",
+    "trough-mash-1",
+    "trough-mash-2",
+    "trough-mash-3",
+    "trough-mash-4",
+    "trough-mash-5",
+    "trough-mash-6",
+    "trough-mash-7",
+    "trough-mash-8"
+  ],
+  "input": {"tag": "mash", "count": 2},
+  "seconds": 0.6
+}

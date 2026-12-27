@@ -9,7 +9,7 @@ use voxelith_protocol::{
 
 use super::{MiningProgress, UseProgress};
 use crate::{
-    ClientContent, ClientInventory,
+    ClientContent, ClientInventory, Motion,
     animals::Arms,
     avatar::{Grasp, HandInput, Side},
     items::ItemLook,
@@ -29,6 +29,7 @@ pub(crate) struct HandActions<'w, 's> {
     stabs: MessageReader<'w, 's, Stab>,
     content: Res<'w, ClientContent>,
     arms: Res<'w, Arms>,
+    motion: Res<'w, Motion>,
 }
 
 /// Each hand keeps its own one-shot clock on the session's avatar.
@@ -51,6 +52,15 @@ impl Swing {
 }
 
 impl HandActions<'_, '_> {
+    /// Tell whether the player crouches behind a shield on this side, which has to be the
+    /// left one to stop anything.
+    fn guards(&self, side: Side) -> bool {
+        let items = &self.content.0.items;
+        let held = self.player.inventory.offhand;
+        let shield = held.and_then(|stack| stack.usable_shield(items));
+        side == Side::Left && shield.is_some() && self.motion.is_sneaking()
+    }
+
     /// Keep mining on the break clock while one-shot actions and bites remain independent.
     pub(crate) fn sample(
         &mut self,
@@ -134,7 +144,7 @@ impl HandActions<'_, '_> {
                 } else {
                     0.
                 },
-                grasp: None,
+                grasp: self.guards(side).then_some(Grasp::Guard),
                 item: side.item(&self.player.inventory).map(ItemLook::from),
             }
         });
@@ -153,7 +163,9 @@ impl HandActions<'_, '_> {
                 let bite = elapsed / action.duration().as_secs_f32();
                 hand.grasp = Some(Grasp::Bite(bite));
             },
-            UseAction::Butcher(_) => {
+            UseAction::Butcher(_)
+            | UseAction::Tether(_)
+            | UseAction::Milk(_) => {
                 hand.swing = (elapsed / Swing::STROKE).fract();
             },
             UseAction::Draw(stack) => {

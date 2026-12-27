@@ -4,7 +4,7 @@ use std::sync::Arc;
 use bevy::{ecs::system::SystemParam, prelude::*};
 use voxelith_core::Herd;
 
-use super::{Animal, Packs, Wildlife};
+use super::{Animal, Pack, Packs, Wildlife};
 
 /// Everything that belongs to a herd. Whoever is in somebody's arms belongs to none, and is
 /// in the file of that player instead.
@@ -12,6 +12,18 @@ use super::{Animal, Packs, Wildlife};
 pub(crate) struct HerdSnapshots<'w, 's> {
     wildlife: ResMut<'w, Wildlife>,
     animals: Query<'w, 's, &'static Animal>,
+}
+
+impl Pack {
+    /// Copy the herd for the disk. The hours that nobody has worked out yet for animals in
+    /// the care of people are not over.
+    fn settled(&self) -> Herd {
+        let mut herd = self.herd.clone();
+        if !herd.is_wild() {
+            herd.hour = self.kept;
+        }
+        herd
+    }
 }
 
 impl Packs {
@@ -25,7 +37,7 @@ impl Packs {
         self.list
             .iter()
             .map(|pack| {
-                let mut herd = pack.herd.clone();
+                let mut herd = pack.settled();
                 let awake =
                     pack.members.iter().filter_map(|&it| animals.get(it).ok());
                 herd.animals.extend(awake.map(|animal| animal.own));
@@ -62,6 +74,6 @@ impl HerdSnapshots<'_, '_> {
         for pack in packs.list.iter_mut().filter(|pack| pack.awake) {
             pack.stow(self.animals.as_readonly(), commands);
         }
-        news.then(|| packs.list.into_iter().map(|pack| pack.herd).collect())
+        news.then(|| packs.list.iter().map(Pack::settled).collect())
     }
 }

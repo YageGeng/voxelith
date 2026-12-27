@@ -1,0 +1,41 @@
+{
+  "code": "livestock",
+  "order": 32,
+  "icon": "rope",
+  "about": [
+    "rope",
+    "trough",
+    "water-trough",
+    "nest-box",
+    "egg",
+    "milk-bowl",
+    "fence-planks",
+    "fence-gate"
+  ],
+  "goals": [
+    {
+      "code": "trough",
+      "obtain": [
+        "trough"
+      ]
+    },
+    {
+      "code": "lead",
+      "feat": "lead"
+    },
+    {
+      "code": "egg",
+      "obtain": [
+        "egg"
+      ]
+    },
+    {
+      "code": "birth",
+      "feat": "birth"
+    },
+    {
+      "code": "milk",
+      "feat": "milk"
+    }
+  ]
+}

@@ -127,7 +127,7 @@ mod tests {
         let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
         let content = Content::load(root).unwrap();
         let wardrobe = Wardrobe::load(root, &content).unwrap();
-        assert_eq!(wardrobe.garments.len(), 5);
+        assert_eq!(wardrobe.garments.len(), 6);
         let bare = wardrobe.dressed([]).data;
         let sheet = |code: &str| {
             let item = content.items.id(code).unwrap();

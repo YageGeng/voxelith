@@ -52,6 +52,7 @@ impl DeathScreen {
             DamageCause::Cold => "death.cold",
             DamageCause::Wolf => "death.wolf",
             DamageCause::Poison => "death.poison",
+            DamageCause::Kick => "death.kick",
         };
         let mut prompt = commands.spawn((
             Self,

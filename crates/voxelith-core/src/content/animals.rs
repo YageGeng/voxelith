@@ -6,11 +6,11 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use super::{
-    ContentError, Habitat, ItemId, ItemRegistry,
+    ContentError, Habitat, ItemId, ItemRegistry, StoreKind,
     pack::{PackFile, PackLoader},
 };
 use crate::{
-    Aabb, Hull,
+    Aabb, Hull, UseAction,
     herd::{Individual, Sex},
 };
 
@@ -102,6 +102,49 @@ impl Yield {
     const YOUNG: f32 = 0.5;
 }
 
+/// What an animal gives to whoever comes with an empty vessel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Milk {
+    pub vessel: ItemId,
+    pub filled: ItemId,
+    /// How many vessels an average mother in full weight fills in a day.
+    pub count: u16,
+}
+
+/// The eggs of a species, which breeds on a nest instead of being pregnant.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Laying {
+    pub item: ItemId,
+    /// The hours between two eggs of an average hen.
+    pub hours: f64,
+}
+
+/// How a species lives with people. Without it, it never breeds in their care.
+#[derive(Debug, Clone, PartialEq, TypedBuilder)]
+pub struct Husbandry {
+    /// What it eats out of a trough.
+    pub feeds: Box<[StoreKind]>,
+    /// The portions that a grown one needs in a day. See [`StoreKind::portions`].
+    pub appetite: f32,
+    /// Finds half of its food by itself while the grass grows.
+    #[builder(default)]
+    pub grazes: bool,
+    /// The portions that a female eats before she is ready for young.
+    pub breeds_after: f32,
+    /// The days until a birth, or until the eggs hatch.
+    pub gestation_days: f64,
+    pub litter: RangeInclusive<u8>,
+    /// The days that a mother then looks after her young, and has milk if any.
+    pub nursing_days: f64,
+    #[builder(default)]
+    pub milk: Option<Milk>,
+    #[builder(default)]
+    pub laying: Option<Laying>,
+    /// How much a kick hurts whoever milks a wild one.
+    #[builder(default)]
+    pub kick: f32,
+}
+
 #[derive(Debug, Clone, TypedBuilder)]
 pub struct AnimalDef {
     pub code: String,
@@ -130,6 +173,8 @@ pub struct AnimalDef {
     /// Eats what grows on farmland.
     #[builder(default)]
     pub eats_crops: bool,
+    #[builder(default)]
+    pub husbandry: Option<Husbandry>,
     pub model: PathBuf,
     #[builder(default)]
     pub sounds: HashMap<Call, Box<[PathBuf]>>,
@@ -170,6 +215,34 @@ impl AnimalDef {
         Hull::standing(feet, [width, height]).bounds()
     }
 
+    /// Tell how many seconds somebody can carry this very animal without a trap, which it only
+    /// allows while it is small, and after generations with people.
+    pub fn cub_seconds(&self, own: &Individual, now: f64) -> Option<f32> {
+        let tame = own.generation >= Individual::CARRIED;
+        (self.husbandry.is_some() && tame && !own.is_grown(self, now))
+            .then_some(Self::CUB_SECONDS)
+    }
+
+    const CUB_SECONDS: f32 = 90.;
+
+    /// Tell whether a rope is of any use on it.
+    pub fn is_led(&self) -> bool {
+        self.husbandry.is_some() && self.is_heavy()
+    }
+
+    /// Tell whether this can be done to one of its kind at all.
+    pub fn takes(&self, action: UseAction) -> bool {
+        let milk = || self.husbandry.as_ref()?.milk;
+        match action {
+            UseAction::Butcher(_) => true,
+            UseAction::Tether(_) => self.is_led(),
+            UseAction::Milk(vessel) => {
+                milk().is_some_and(|milk| milk.vessel == vessel)
+            },
+            _ => false,
+        }
+    }
+
     /// Tell whether it breaks through a covered pit.
     pub fn is_heavy(&self) -> bool {
         self.carried_seconds.is_none()
@@ -199,6 +272,7 @@ struct AnimalFile {
     carried_seconds: Option<f32>,
     #[serde(default)]
     eats_crops: bool,
+    husbandry: Option<HusbandryFile>,
     model: String,
     #[serde(default)]
     sounds: HashMap<Call, Vec<String>>,
@@ -210,6 +284,131 @@ struct YieldFile {
     item: String,
     count: u16,
     only: Option<Sex>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MilkFile {
+    vessel: String,
+    filled: String,
+    count: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LayingFile {
+    item: String,
+    hours: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HusbandryFile {
+    feeds: Vec<StoreKind>,
+    appetite: f32,
+    #[serde(default)]
+    grazes: bool,
+    breeds_after: f32,
+    gestation_days: f64,
+    litter: [u8; 2],
+    nursing_days: f64,
+    milk: Option<MilkFile>,
+    laying: Option<LayingFile>,
+    #[serde(default)]
+    kick: f32,
+}
+
+impl HusbandryFile {
+    /// Refuse numbers with which a herd would eat or grow without an end.
+    fn check(&self) -> Result<(), (&'static str, &'static str)> {
+        let days = |value: f64| (0.1..=1000.).contains(&value);
+        let fodder =
+            |it: &StoreKind| matches!(it, StoreKind::Hay | StoreKind::Mash);
+        [
+            (
+                !self.feeds.is_empty() && self.feeds.iter().all(fodder),
+                "husbandry.feeds",
+                "expected hay, mash or both",
+            ),
+            (
+                (0.1..=100.).contains(&self.appetite),
+                "husbandry.appetite",
+                "expected 0.1 to 100 portions a day",
+            ),
+            (
+                (0. ..=1000.).contains(&self.breeds_after),
+                "husbandry.breeds_after",
+                "expected up to 1000 portions",
+            ),
+            (
+                days(self.gestation_days) && days(self.nursing_days),
+                "husbandry.gestation_days",
+                "expected 0.1 to 1000 days, also for nursing_days",
+            ),
+            (
+                matches!(self.litter, [least, most] if (1..=most).contains(&least) && most <= 16),
+                "husbandry.litter",
+                "expected the smallest and the largest litter of up to 16",
+            ),
+            (
+                self.milk.as_ref().is_none_or(|it| (1..=64).contains(&it.count)),
+                "husbandry.milk",
+                "expected 1 to 64 vessels",
+            ),
+            (
+                self.laying.as_ref().is_none_or(|it| (1. ..=1000.).contains(&it.hours)),
+                "husbandry.laying",
+                "expected 1 to 1000 hours",
+            ),
+            (
+                (0. ..=100.).contains(&self.kick),
+                "husbandry.kick",
+                "expected a finite nonnegative value",
+            ),
+        ]
+        .into_iter()
+        .find(|(valid, ..)| !valid)
+        .map_or(Ok(()), |(_, key, reason)| Err((key, reason)))
+    }
+
+    /// Link the products of the living.
+    fn resolve(
+        self,
+        file: &PackFile<'_>,
+        items: &ItemRegistry,
+    ) -> Result<Husbandry, ContentError> {
+        self.check()
+            .map_err(|(key, reason)| file.invalid(key, reason))?;
+        let item = |key: &str, name: &str| {
+            file.item(format!("husbandry.{key}"), name, items)
+        };
+        let milk = self.milk.map(|it| {
+            Ok::<_, ContentError>(Milk {
+                vessel: item("milk.vessel", &it.vessel)?,
+                filled: item("milk.filled", &it.filled)?,
+                count: it.count,
+            })
+        });
+        let laying = self.laying.map(|it| {
+            Ok::<_, ContentError>(Laying {
+                item: item("laying.item", &it.item)?,
+                hours: it.hours,
+            })
+        });
+        let [least, most] = self.litter;
+        Ok(Husbandry::builder()
+            .feeds(self.feeds.into())
+            .appetite(self.appetite)
+            .grazes(self.grazes)
+            .breeds_after(self.breeds_after)
+            .gestation_days(self.gestation_days)
+            .litter(least..=most)
+            .nursing_days(self.nursing_days)
+            .milk(milk.transpose()?)
+            .laying(laying.transpose()?)
+            .kick(self.kick)
+            .build())
+    }
 }
 
 impl AnimalFile {
@@ -315,6 +514,7 @@ impl AnimalFile {
             });
             Ok::<_, ContentError>((call, files.collect::<Result<_, _>>()?))
         });
+        let husbandry = self.husbandry.map(|it| it.resolve(file, items));
         let [least, most] = self.herd;
         Ok(AnimalDef::builder()
             .code(file.code(&self.code))
@@ -332,6 +532,7 @@ impl AnimalFile {
             .bite(self.bite)
             .carried_seconds(self.carried_seconds)
             .eats_crops(self.eats_crops)
+            .husbandry(husbandry.transpose()?)
             .model(file.model("model", &self.model)?.path)
             .sounds(sounds.collect::<Result<_, _>>()?)
             .build())
@@ -379,8 +580,28 @@ impl AnimalBook {
                     })
                 })
                 .collect();
+            if let Some(husbandry) = &mut def.husbandry {
+                husbandry.milk = husbandry.milk.and_then(|it| {
+                    Some(Milk {
+                        vessel: resolve(it.vessel)?,
+                        filled: resolve(it.filled)?,
+                        ..it
+                    })
+                });
+                husbandry.laying = husbandry.laying.and_then(|it| {
+                    let item = resolve(it.item)?;
+                    Some(Laying { item, ..it })
+                });
+            }
         }
         book
+    }
+
+    /// Tell whether some animal gives milk into this vessel.
+    pub fn is_milked_into(&self, item: ItemId) -> bool {
+        let milk = |def: &AnimalDef| def.husbandry.as_ref()?.milk;
+        let mut vessels = self.0.iter().filter_map(milk);
+        vessels.any(|milk| milk.vessel == item)
     }
 
     /// Look up a species of this session.

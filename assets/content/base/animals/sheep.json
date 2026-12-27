@@ -1,0 +1,37 @@
+{
+  "code": "sheep",
+  "health": 10,
+  "size": [0.85, 1.1],
+  "speed": {"walk": 1.4, "run": 7.5},
+  "sight": 10,
+  "herd": [3, 6],
+  "spacing": 5,
+  "chance": 0.6,
+  "habitat": {"temperature": [-6, 22], "min_rain": 0.2},
+  "forest": [0, 0.5],
+  "mature_days": 20,
+  "yields": [
+    {"item": "raw-meat", "count": 6},
+    {"item": "raw-hide", "count": 2},
+    {"item": "fat", "count": 2},
+    {"item": "bone", "count": 2}
+  ],
+  "husbandry": {
+    "feeds": ["hay", "mash"],
+    "appetite": 2,
+    "breeds_after": 16,
+    "gestation_days": 12,
+    "litter": [1, 2],
+    "nursing_days": 21,
+    "grazes": true,
+    "milk": {"vessel": "bowl", "filled": "milk-bowl", "count": 2},
+    "kick": 1
+  },
+  "model": "animal/sheep",
+  "sounds": {
+    "idle": ["sheep-idle-1", "sheep-idle-2"],
+    "alarm": ["sheep-alarm"],
+    "hurt": ["sheep-hurt"],
+    "death": ["sheep-death"]
+  }
+}

@@ -132,7 +132,7 @@ fn food_for_pots_is_checked() {
 /// Every food of the shipped pack belongs to the group that players expect.
 #[test]
 fn shipped_foods_have_their_groups() {
-    use FoodCategory::{Fruit, Grain, Protein, Vegetable};
+    use FoodCategory::{Dairy, Fruit, Grain, Protein, Vegetable};
     let content = Fixtures::bundled();
     let mut foods: Vec<_> = content
         .items
@@ -159,6 +159,7 @@ fn shipped_foods_have_their_groups() {
             ("crock-meal", None, false, false),
             ("crock-sealed", None, false, false),
             ("dough", Some(Grain), false, true),
+            ("egg", Some(Protein), true, false),
             ("flax-seeds", Some(Grain), true, true),
             ("flour", Some(Grain), true, true),
             ("grain", Some(Grain), true, true),
@@ -169,6 +170,7 @@ fn shipped_foods_have_their_groups() {
             ("meal-porridge", None, false, false),
             ("meal-soup", None, false, false),
             ("meal-stew", None, false, false),
+            ("milk-bowl", Some(Dairy), false, false),
             ("pickles", Some(Vegetable), true, false),
             ("potato", Some(Vegetable), true, true),
             ("pumpkin", Some(Vegetable), true, true),
@@ -176,6 +178,7 @@ fn shipped_foods_have_their_groups() {
             ("roasted-bolete", Some(Vegetable), false, false),
             ("roasted-cattail-root", Some(Vegetable), false, false),
             ("roasted-corn", Some(Grain), false, false),
+            ("roasted-egg", Some(Protein), false, false),
             ("roasted-meat", Some(Protein), false, false),
             ("roasted-potato", Some(Vegetable), false, false),
             ("salted-meat", Some(Protein), true, false),

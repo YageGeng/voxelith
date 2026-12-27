@@ -1,0 +1,9 @@
+{
+  "code": "armor",
+  "order": 113,
+  "icon": "wooden-shield",
+  "about": [
+    "wooden-armor",
+    "wooden-shield"
+  ]
+}

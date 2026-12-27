@@ -159,9 +159,10 @@ impl ItemStack {
         let food = content.items.def(self.item)?.food?;
         let meal = self.meal.filter(|_| food.is_meal());
         let Some(meal) = meal.filter(|meal| meal.portions > 1) else {
-            return food
-                .is_meal()
-                .then(|| Self::fresh(food.rots_into, 1, content))?;
+            let vessel = food
+                .leaves
+                .or_else(|| food.is_meal().then_some(food.rots_into));
+            return Self::fresh(vessel?, 1, content);
         };
         let item = food.opens_into.unwrap_or(self.item);
         let open = content.items.def(item)?.food?;

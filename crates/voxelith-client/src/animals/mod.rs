@@ -1,6 +1,7 @@
 //! Show the animals that the server sends, between and beyond its samples.
 mod arms;
 mod model;
+mod rope;
 
 use std::collections::HashMap;
 
@@ -20,13 +21,13 @@ use bevy::{
 use image::RgbaImage;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    AnimalBook, AnimalDef, AnimalId, BlockPos, CHUNK_SIZE, Gait, Ray,
+    AnimalBook, AnimalDef, AnimalId, BlockPos, CHUNK_SIZE, Gait, Ray, Sex,
 };
-use voxelith_protocol::{AnimalAct, AnimalLook, AnimalPose};
+use voxelith_protocol::{AnimalAct, AnimalCare, AnimalLook, AnimalPose};
 use voxelith_server::ServerPlugin;
 
 use crate::{
-    ClientLight, ClientSet, Motion, Paused, TerrainMaterial,
+    ClientLight, ClientSet, ClientState, Motion, Paused, TerrainMaterial,
     chunks::WorldBounds,
     render::{RenderOrigin, Terrain},
     session::SessionResources,
@@ -36,12 +37,17 @@ use crate::{
 pub(crate) use arms::Arms;
 use arms::Burden;
 use model::{AnimalModel, Clip};
+use rope::Rope;
 
 pub(crate) struct AnimalPlugin;
 
 impl Plugin for AnimalPlugin {
     /// Only windowed boot installs models, and nothing else needs the figures.
     fn build(&self, app: &mut App) {
+        // Nothing draws lines without a window, as in most tests.
+        if app.world().contains_resource::<GizmoConfigStore>() {
+            app.insert_gizmo_config(Rope, Rope::config());
+        }
         app.session_resource::<Arms>().add_systems(
             RunFixedMainLoop,
             // The load limits the very next step.
@@ -53,7 +59,14 @@ impl Plugin for AnimalPlugin {
         app.add_systems(
             Update,
             // A pause also holds every animal in its step.
-            (Animal::sync, Animal::advance.run_if(not(Paused::is_paused)))
+            (
+                Animal::sync,
+                Animal::advance.run_if(not(Paused::is_paused)),
+                Rope::draw.run_if(
+                    in_state(ClientState::Playing)
+                        .and_then(resource_exists::<GizmoConfigStore>),
+                ),
+            )
                 .chain()
                 .after(WorldCamera::follow)
                 .after(ClientLight::update)
@@ -80,6 +93,8 @@ pub(crate) struct AnimalModels(HashMap<String, Species>);
 struct Species {
     model: AnimalModel,
     gait: Gait,
+    /// How high a rope hangs around the neck of a grown one.
+    height: f32,
     /// One mesh per part, whatever the sex and age.
     meshes: Vec<Handle<Mesh>>,
     /// The materials of grown and young ones, each for the world and for two arms.
@@ -90,7 +105,7 @@ struct Species {
 pub(crate) struct LoadedModels(Vec<LoadedModel>);
 
 /// The code and the speeds of a species with its checked files.
-type LoadedModel = ((String, Gait), AnimalModel, [RgbaImage; 2]);
+type LoadedModel = ((String, Gait, f32), AnimalModel, [RgbaImage; 2]);
 
 impl AnimalModels {
     /// Read all models before any save is opened, so a broken one fails at boot.
@@ -100,7 +115,8 @@ impl AnimalModels {
                 AnimalModel::load(&def.model).inspect_err(|reason| {
                     tracing::error!("cannot load an animal model: {reason}");
                 })?;
-            Ok(((def.code.clone(), def.speed), model, sheets))
+            let [_, height] = def.size;
+            Ok(((def.code.clone(), def.speed, height * 0.8), model, sheets))
         });
         models.collect::<Result<_, String>>().map(LoadedModels)
     }
@@ -110,38 +126,48 @@ impl LoadedModels {
     /// Upload each mesh and sheet once, after the terrain has published its materials.
     pub(crate) fn install(self, app: &mut App) {
         let species =
-            self.0.into_iter().map(|((code, gait), model, sheets)| {
-                let world = app.world_mut();
-                let mut meshes = world.resource_mut::<Assets<Mesh>>();
-                let meshes = model
-                    .parts
-                    .iter()
-                    .map(|part| meshes.add(Terrain::mesh(model.mesh(part))))
-                    .collect();
-                let mut images = world.resource_mut::<Assets<Image>>();
-                let sheets = sheets.map(|sheet| {
-                    let mut image = Image::from_dynamic(
-                        sheet.into(),
-                        true,
-                        RenderAssetUsages::RENDER_WORLD,
-                    );
-                    image.sampler = ImageSampler::nearest();
-                    images.add(image)
+            self.0
+                .into_iter()
+                .map(|((code, gait, height), model, sheets)| {
+                    let world = app.world_mut();
+                    let mut meshes = world.resource_mut::<Assets<Mesh>>();
+                    let meshes = model
+                        .parts
+                        .iter()
+                        .map(|part| meshes.add(Terrain::mesh(model.mesh(part))))
+                        .collect();
+                    let mut images = world.resource_mut::<Assets<Image>>();
+                    let sheets = sheets.map(|sheet| {
+                        let mut image = Image::from_dynamic(
+                            sheet.into(),
+                            true,
+                            RenderAssetUsages::RENDER_WORLD,
+                        );
+                        image.sampler = ImageSampler::nearest();
+                        images.add(image)
+                    });
+                    let hides =
+                        world.resource_scope(
+                            |world,
+                             mut materials: Mut<
+                                '_,
+                                Assets<TerrainMaterial>,
+                            >| {
+                                let terrain = world.resource::<Terrain>();
+                                sheets.map(|sheet| {
+                                    terrain.hide(&mut materials, sheet)
+                                })
+                            },
+                        );
+                    let species = Species::builder()
+                        .model(model)
+                        .gait(gait)
+                        .height(height)
+                        .meshes(meshes)
+                        .hides(hides)
+                        .build();
+                    (code, species)
                 });
-                let hides = world.resource_scope(
-                    |world, mut materials: Mut<'_, Assets<TerrainMaterial>>| {
-                        let terrain = world.resource::<Terrain>();
-                        sheets.map(|sheet| terrain.hide(&mut materials, sheet))
-                    },
-                );
-                let species = Species::builder()
-                    .model(model)
-                    .gait(gait)
-                    .meshes(meshes)
-                    .hides(hides)
-                    .build();
-                (code, species)
-            });
         let models = AnimalModels(species.collect());
         tracing::info!("installed the models of {} animals", models.0.len());
         app.insert_resource(models);
@@ -596,6 +622,7 @@ pub(crate) struct Quarry<'w, 's> {
             &'static AnimalLook,
             &'static AnimalPose,
             &'static AnimalAct,
+            Option<&'static AnimalCare>,
         ),
     >,
 }
@@ -610,6 +637,10 @@ pub(crate) struct Sighted {
     /// The trap that it sits in.
     #[builder(default)]
     pub(crate) cage: Option<BlockPos>,
+    pub(crate) sex: Sex,
+    /// How it fares, if it can live with people.
+    #[builder(default)]
+    pub(crate) care: Option<AnimalCare>,
 }
 
 impl Quarry<'_, '_> {
@@ -625,11 +656,11 @@ impl Quarry<'_, '_> {
         let reach = (sight.max_dist + AnimalDef::RADIUS).powi(2);
         self.animals
             .iter()
-            .filter(|(_, _, pose, act)| {
+            .filter(|(_, _, pose, act, _)| {
                 wanted(**act)
                     && pose.position.distance_squared(sight.origin) <= reach
             })
-            .filter_map(|(entity, look, pose, act)| {
+            .filter_map(|(entity, look, pose, act, care)| {
                 let species = animals.id(&look.species)?;
                 let dead = *act == AnimalAct::Dead;
                 let def = animals.def(species)?;
@@ -643,6 +674,8 @@ impl Quarry<'_, '_> {
                     .grown(look.grown)
                     .dead(dead)
                     .cage(cage)
+                    .sex(look.sex)
+                    .care(care.copied())
                     .build();
                 Some((sight.distance(&bounds)?, sighted))
             })
@@ -655,7 +688,6 @@ mod tests {
     use std::{f32::consts::PI, time::Duration};
 
     use bevy::{camera::CameraProjection, time::TimeUpdateStrategy};
-    use voxelith_core::Sex;
     use voxelith_protocol::{Carrying, PlayerName};
 
     use super::*;

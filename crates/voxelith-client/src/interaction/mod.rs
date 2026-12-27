@@ -14,7 +14,7 @@ use bevy::{
 };
 use voxelith_core::{BlockId, HeldSlot};
 use voxelith_protocol::{
-    Craft, HoldUse, Interact, InventoryRequest, MiningTarget, PlaceBlock,
+    Craft, HoldUse, Interact, InventoryRequest, MiningTarget, Pat, PlaceBlock,
     PlayerPose, Rise, SetDown, WorkStopped,
 };
 
@@ -114,8 +114,9 @@ struct Interaction<'w, 's> {
     fight: Fight<'w, 's>,
     arms: Res<'w, Arms>,
     set_downs: MessageWriter<'w, SetDown>,
-    /// What the knife works on.
-    carcass: Local<'s, Option<Entity>>,
+    pats: MessageWriter<'w, Pat>,
+    /// The animal that a hand works on.
+    animal: Local<'s, Option<Entity>>,
 }
 
 /// The primary window owns capture and consumes the initial click.

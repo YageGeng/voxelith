@@ -4,9 +4,9 @@ use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockDef, BlockId, BlockPos, Content, Face, Furniture, HeldSlot,
     InventoryAction, ItemDef, ItemId, KilnAction, Lighter, PitAction, PitTop,
-    Pot, RayHit, ToolKind, UseAction,
+    Pot, RayHit, UseAction,
 };
-use voxelith_protocol::{FirePit, Interact, PlaceBlock, PlayerPose};
+use voxelith_protocol::{FirePit, Interact, Pat, PlaceBlock, PlayerPose};
 
 use super::{Aim, Interaction, Pointer, UseProgress, held_use::UsePress};
 use crate::{
@@ -26,6 +26,8 @@ enum RightClick {
         slot: HeldSlot,
     },
     OpenChest(BlockPos),
+    /// Stroke the animal right ahead, or lift it.
+    Pat,
     /// Ask for the shapes of a blank or the text of a sign.
     Open(BlockPos),
     /// End the click without any effect, also for the other hand.
@@ -68,12 +70,19 @@ impl Interaction<'_, '_> {
                 expected_item: held.map(|stack| stack.item),
             }))
         };
-        // A carcass right ahead comes before whatever lies behind it.
-        if let Some(cut) = [main, HeldSlot::Offhand]
-            .into_iter()
-            .find_map(|slot| self.butcher(slot))
-        {
-            return Some(cut);
+        // An animal right ahead comes before whatever is behind it.
+        if let Some(animal) = self.target.aim.sighted() {
+            let hands = [main, HeldSlot::Offhand];
+            let work = hands.into_iter().find_map(|slot| self.handle(slot));
+            let free = hands
+                .into_iter()
+                .all(|slot| self.player.inventory.held(slot).is_none());
+            // Those from the wild let nobody touch them.
+            let tame = animal.care.is_some_and(|care| care.generation > 0);
+            let pat = !animal.dead && free && tame;
+            if let Some(action) = work.or(pat.then_some(RightClick::Pat)) {
+                return Some(action);
+            }
         }
         let blocks = &self.target.content.0.blocks;
         match *self.target.aim {
@@ -155,12 +164,18 @@ impl Interaction<'_, '_> {
         None
     }
 
-    /// Cut up the aimed carcass if this hand has a knife for it.
-    fn butcher(&self, slot: HeldSlot) -> Option<RightClick> {
-        let knife = self.player.inventory.held(slot)?;
-        let kind = knife.usable_tool(&self.target.content.0.items);
-        (kind == Some(ToolKind::Knife) && self.target.aim.carcass().is_some())
-            .then_some(RightClick::Hold(slot, UseAction::Butcher(*knife)))
+    /// Cut up, tie or milk the aimed animal if this hand has something for it.
+    fn handle(&self, slot: HeldSlot) -> Option<RightClick> {
+        let content = &self.target.content.0;
+        let held = self.player.inventory.held(slot)?;
+        let action = UseAction::handling(held, content)?;
+        let species = self.target.aim.sighted()?.species;
+        let def = content.animals.def(species)?;
+        if !def.takes(action) {
+            return None;
+        }
+        self.target.aim.subject(action)?;
+        Some(RightClick::Hold(slot, action))
     }
 
     /// Tend the aimed pit with this hand, if its stack is good for anything there.
@@ -336,6 +351,10 @@ impl Interaction<'_, '_> {
                     &self.target.content.0,
                 );
                 self.requests.write(request);
+            },
+            RightClick::Pat => {
+                let PlayerPose { yaw, pitch, .. } = *pose;
+                self.pats.write(Pat { yaw, pitch });
             },
             RightClick::Open(pos) => {
                 self.choices.write(OpenScreen(pos));

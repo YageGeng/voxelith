@@ -25,7 +25,7 @@ pub(super) enum GarmentPart {
 }
 
 impl GarmentPanel {
-    /// Build the panel with one row for each part of the body.
+    /// Build the panel with one slot for each part of the body, side by side.
     pub(super) fn spawn(
         parent: &mut ChildSpawnerCommands<'_>,
         font: &UiFont,
@@ -39,7 +39,7 @@ impl GarmentPanel {
                 Section::Storage,
                 Node {
                     flex_direction: FlexDirection::Column,
-                    width: px(136),
+                    width: px(172),
                     margin: UiRect::right(px(12)),
                     padding: UiRect::all(px(14)),
                     border: UiRect::all(px(2)),
@@ -62,6 +62,12 @@ impl GarmentPanel {
                         TextColor(palette::MUTED),
                     )
                 };
+                panel
+                    .spawn(Node {
+                        justify_content: JustifyContent::SpaceBetween,
+                        ..default()
+                    })
+                    .with_children(|row| {
                 for (index, part) in (0..).zip(GarmentSlot::ALL) {
                     let (label, outline) = match part {
                         GarmentSlot::Upper => (
@@ -76,20 +82,27 @@ impl GarmentPanel {
                                 "../../../../../assets/ui/garment_lower.png"
                             )[..],
                         ),
+                        GarmentSlot::Armor => (
+                            "garment.armor",
+                            &include_bytes!(
+                                "../../../../../assets/ui/garment_armor.png"
+                            )[..],
+                        ),
                     };
                     let outline = Embedded(outline).load(images);
-                    panel
-                        .spawn(Node {
-                            align_items: AlignItems::Center,
-                            column_gap: px(10),
-                            ..default()
-                        })
-                        .with_children(|row| {
-                            let slot = SlotRef::Garment(index);
-                            InventoryScreen::outlined_slot(row, slot, outline);
-                            row.spawn(small(label));
-                        });
+                    row.spawn(Node {
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        row_gap: px(4),
+                        ..default()
+                    })
+                    .with_children(|part| {
+                        let slot = SlotRef::Garment(index);
+                        InventoryScreen::outlined_slot(part, slot, outline);
+                        part.spawn(small(label));
+                    });
                 }
+                    });
                 panel.spawn((
                     Node {
                         height: px(1),
@@ -186,9 +199,9 @@ mod tests {
             Some(stack.durability(Some(hours)).build())
         };
         for (garments, felt, expected) in [
-            ([None, None], None, ["—", "+0"]),
+            ([None; 3], None, ["—", "+0"]),
             (
-                [garment("base:reed-coat", 240), None],
+                [garment("base:reed-coat", 240), None, None],
                 Some(-4.),
                 ["-4 °C", "+3"],
             ),
@@ -196,6 +209,8 @@ mod tests {
                 [
                     garment("base:flax-shirt", 480),
                     garment("base:reed-leggings", 90),
+                    // Armour warms nobody.
+                    garment("base:wooden-armor", 80),
                 ],
                 Some(6.),
                 ["6 °C", "+3.5"],

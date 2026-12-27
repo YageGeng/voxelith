@@ -22,8 +22,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 25 adds animals, bows and traps.
-pub const PROTOCOL_VERSION: u32 = 25;
+/// Version 26 adds the care for animals, ropes, milk and armour.
+pub const PROTOCOL_VERSION: u32 = 26;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -49,6 +49,7 @@ impl Plugin for ProtocolPlugin {
             .add_client_message::<WriteSign>(Channel::Ordered)
             .add_client_message::<Stab>(Channel::Ordered)
             .add_client_message::<SetDown>(Channel::Ordered)
+            .add_client_message::<Pat>(Channel::Ordered)
             // Survival requests and private feedback share the registration order.
             .add_client_message::<Respawn>(Channel::Ordered)
             .add_client_message::<Rise>(Channel::Ordered)
@@ -78,6 +79,8 @@ impl Plugin for ProtocolPlugin {
             .replicate::<AnimalLook>()
             .replicate::<AnimalPose>()
             .replicate::<AnimalAct>()
+            .replicate::<AnimalCare>()
+            .replicate::<LedBy>()
             // Both peers must register the same public drop components.
             .replicate::<DroppedItem>()
             .replicate::<ItemPosition>()

@@ -33,3 +33,20 @@ Only **Public Domain**, **CC0**, and **procedurally synthesized** sounds are inc
 | `bow-shot.ogg` | Procedurally synthesized flax bowstring twang + release snap + fletching whoosh | — (local synthesis) | CC0 / Public Domain (self-made) |
 | `arrow-hit.ogg` | Procedurally synthesized impact thud + shaft vibration | — (local synthesis) | CC0 / Public Domain (self-made) |
 | `trap-shut.ogg` | Procedurally synthesized prop-stick slip + wooden lid slam + clatter | — (local synthesis) | CC0 / Public Domain (self-made) |
+| `sheep-idle-1.ogg` | Sliced from `File:Sheep bleating.ogg` (PDSounds, 0.55–1.65 s, high-pass 160 Hz) | https://commons.wikimedia.org/wiki/File:Sheep_bleating.ogg | Public Domain |
+| `sheep-idle-2.ogg` | Sliced from `File:Sheep bleat.ogg` (0.00–0.48 s, high-pass 180 Hz) | https://commons.wikimedia.org/wiki/File:Sheep_bleat.ogg | CC0 1.0 |
+| `sheep-alarm.ogg` | Sliced from `File:Sheep bleating.ogg` (PDSounds, 5.55–6.75 s, pitch ×1.14, high-pass 180 Hz) | https://commons.wikimedia.org/wiki/File:Sheep_bleating.ogg | Public Domain |
+| `sheep-hurt.ogg` | Sliced from `File:Sheep bleat.ogg` (0.00–0.48 s, pitch ×1.28, high-pass 200 Hz) | https://commons.wikimedia.org/wiki/File:Sheep_bleat.ogg | CC0 1.0 |
+| `sheep-death.ogg` | Sliced from `File:Sheep bleating.ogg` (PDSounds, 5.55–7.25 s, pitch ×0.84, high-pass 140 Hz, fade-out) | https://commons.wikimedia.org/wiki/File:Sheep_bleating.ogg | Public Domain |
+| `goat-idle-1.ogg` | Sliced from `File:Herd of goats bleating.ogg` (stephan, 4.35–5.08 s, high-pass 170 Hz) | https://commons.wikimedia.org/wiki/File:Herd_of_goats_bleating.ogg | Public Domain |
+| `goat-idle-2.ogg` | Sliced from `File:Herd of goats bleating.ogg` (stephan, 2.95–3.48 s, high-pass 170 Hz) | https://commons.wikimedia.org/wiki/File:Herd_of_goats_bleating.ogg | Public Domain |
+| `goat-alarm.ogg` | Sliced from `File:Herd of goats bleating.ogg` (stephan, 0.25–0.68 s, pitch ×1.12, high-pass 190 Hz) | https://commons.wikimedia.org/wiki/File:Herd_of_goats_bleating.ogg | Public Domain |
+| `goat-hurt.ogg` | Sliced from `File:Herd of goats bleating.ogg` (stephan, 0.25–0.68 s, pitch ×1.26, high-pass 210 Hz) | https://commons.wikimedia.org/wiki/File:Herd_of_goats_bleating.ogg | Public Domain |
+| `goat-death.ogg` | Sliced from `File:Herd of goats bleating.ogg` (stephan, 39.02–40.65 s, pitch ×0.86, high-pass 150 Hz, fade-out) | https://commons.wikimedia.org/wiki/File:Herd_of_goats_bleating.ogg | Public Domain |
+| `cow-idle-1.ogg` | Procedurally synthesized formant-shaped bovine lowing (f0 98–122–92 Hz, HP 70 Hz) | — (local synthesis) | CC0 / Public Domain (self-made) |
+| `cow-idle-2.ogg` | Procedurally synthesized lower bovine lowing variant (f0 86–108–78 Hz, HP 65 Hz) | — (local synthesis) | CC0 / Public Domain (self-made) |
+| `cow-alarm.ogg` | Procedurally synthesized bovine alarm bellow/snort (f0 128–174–106 Hz + breath grit, HP 85 Hz) | — (local synthesis) | CC0 / Public Domain (self-made) |
+| `cow-hurt.ogg` | Procedurally synthesized raspy bovine hurt groan/bawl (f0 172–96 Hz + grit, HP 90 Hz) | — (local synthesis) | CC0 / Public Domain (self-made) |
+| `cow-death.ogg` | Procedurally synthesized descending bovine death groan (f0 114–62 Hz, HP 55 Hz, fade-out) | — (local synthesis) | CC0 / Public Domain (self-made) |
+| `milking.ogg` | Procedurally synthesized double liquid squirt into a resonant clay bowl (0.79 s, HP 220 Hz) | — (local synthesis) | CC0 / Public Domain (self-made) |
+| `shield-block.ogg` | Procedurally synthesized dull hollow wooden plank knock + impact transient (0.18 s, HP 55 Hz) | — (local synthesis) | CC0 / Public Domain (self-made) |

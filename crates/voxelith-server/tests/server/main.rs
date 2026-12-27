@@ -35,6 +35,8 @@ mod flowerpot;
 mod harness;
 // Hunt, trap and carry animals, and get through a night with wolves.
 mod hunting;
+// Keep animals in pens, and stop their blows.
+mod husbandry;
 // Pick bushes once a year, also as two players and after a restart.
 mod harvest;
 // Drive both v7 actions through the same ordered channels as the game.

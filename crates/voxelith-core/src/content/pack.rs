@@ -22,7 +22,7 @@ pub(super) struct PackLoader {
 
 impl PackLoader {
     /// The directories that give a pack a purpose. Textures only serve the others.
-    const CONTENT: [&str; 15] = [
+    const CONTENT: [&str; 16] = [
         "animals",
         "blocks",
         "clayforming",
@@ -36,6 +36,7 @@ impl PackLoader {
         "meals",
         "models",
         "recipes",
+        "stables",
         "traps",
         "worldgen",
     ];

@@ -1,0 +1,5 @@
+{
+  "shape": ["P P", "PFP", "PFP"],
+  "keys": {"P": {"tag": "planks", "count": 2}, "F": {"item": "flax-fiber", "count": 2}},
+  "output": {"item": "wooden-armor", "count": 1}
+}

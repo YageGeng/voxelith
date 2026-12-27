@@ -7,16 +7,19 @@ use bevy::{
     prelude::*,
 };
 use typed_builder::TypedBuilder;
-use voxelith_core::{AnimalDef, BlockPos, Call, Content, Night, Plight, Ray};
-use voxelith_protocol::{AnimalAct, AnimalPose};
+use voxelith_core::{
+    AnimalDef, BlockPos, Call, Content, DamageCause, Night, Plight, Ray,
+    StoreKind,
+};
+use voxelith_protocol::{AnimalAct, AnimalPose, PlayerPose};
 
 use super::{
-    Animal, Chore, Errand, Hunt, Hunter, Land, Locale, Mood, Pace, Pack, Stray,
-    Threat, Voices, Wildlife, body::Ground,
+    Animal, Chore, Errand, Hunt, Hunter, Land, Leash, Locale, Mood, Pace, Pack,
+    Stray, Threat, Voices, Wildlife, body::Ground,
 };
 use crate::{
     PlayerInventory, PlayerVitals, ServerPlugin, WorldClock, fire::Fires,
-    movement::Movement, world::Registry,
+    movement::Movement, vitals::Assault, world::Registry,
 };
 
 /// Everything that awake animals see and change.
@@ -35,8 +38,15 @@ pub(crate) struct Minds<'w, 's> {
             &'static Locale,
         ),
     >,
-    players:
-        Query<'w, 's, (&'static PlayerInventory, &'static mut PlayerVitals)>,
+    players: Query<
+        'w,
+        's,
+        (
+            &'static PlayerPose,
+            &'static mut PlayerInventory,
+            &'static mut PlayerVitals,
+        ),
+    >,
     world: Movement<'w>,
     clock: Res<'w, WorldClock>,
     fires: Res<'w, Fires>,
@@ -60,8 +70,10 @@ struct Thought<'a, 'w, 's> {
     chores: &'a mut Vec<Chore>,
     rng: &'a mut fastrand::Rng,
     voices: &'a mut Voices<'w, 's>,
-    /// Who was bitten in this tick, and how badly.
-    bites: Vec<(Entity, f32)>,
+    /// Who was bitten in this tick.
+    bites: Vec<(Entity, Assault)>,
+    /// Whose last rope has lost an animal in this tick.
+    slipped: &'a mut Vec<Entity>,
 }
 
 impl Mood {
@@ -148,6 +160,7 @@ impl Minds<'_, '_> {
             treads,
             rng,
             truce,
+            slipped,
             ..
         } = &mut **wildlife;
         let ground = Ground {
@@ -168,9 +181,11 @@ impl Minds<'_, '_> {
             .rng(rng)
             .voices(voices)
             .bites(Vec::new())
+            .slipped(slipped)
             .build();
         let mut caught = Vec::new();
-        for (entity, mut animal, mut pose, mut act, locale) in animals {
+        let mut led = Vec::new();
+        for (entity, mut animal, mut pose, mut act, locale) in &mut *animals {
             let animal = &mut *animal;
             let Some(def) = content.animals.def(animal.pack.species) else {
                 continue;
@@ -196,7 +211,18 @@ impl Minds<'_, '_> {
                         continue;
                     }
                 }
-                animal.rest = animal.pace.think - 1;
+                // One on a rope has to turn at every cell of the trail, however fast it runs.
+                animal.rest = match animal.leash {
+                    Some(_) => 0,
+                    None => animal.pace.think - 1,
+                };
+                // It lives wherever somebody leads it, or its herd would fall asleep.
+                let cell = BlockPos(animal.own.pos.floor().as_ivec3());
+                if animal.leash.is_some()
+                    && animal.pack.column != cell.chunk().0.xz()
+                {
+                    led.push(entity);
+                }
             }
             let turn = tick.wrapping_add(entity.index_u32());
             let pace = animal.pace;
@@ -220,9 +246,21 @@ impl Minds<'_, '_> {
                 }
             }
         }
-        for (prey, damage) in thought.bites {
-            if let Ok((inventory, mut state)) = players.get_mut(prey) {
-                state.bite(inventory.mode, damage, clock.elapsed);
+        for (prey, blow) in thought.bites {
+            if let Ok((pose, mut inventory, mut state)) = players.get_mut(prey)
+            {
+                let low = wildlife.is_low(prey);
+                state.take(&blow, (pose, low), &mut inventory, &content);
+            }
+        }
+        for holder in std::mem::take(&mut wildlife.slipped) {
+            if let Ok((_, mut inventory, _)) = players.get_mut(holder) {
+                inventory.break_rope(&content);
+            }
+        }
+        for entity in led {
+            if let Ok((_, mut animal, ..)) = animals.get_mut(entity) {
+                wildlife.rehome(entity, &mut animal, time.total_hours);
             }
         }
         for stray in caught {
@@ -272,7 +310,10 @@ impl Animal {
         } else {
             self.body.face = self.own.yaw;
         }
-        if matches!(self.own.plight, Plight::Trapped { .. }) {
+        // Nothing moves an animal in a trap or on its nest.
+        if matches!(self.own.plight, Plight::Trapped { .. })
+            || self.act == AnimalAct::Rest
+        {
             return None;
         }
         let size = def.body(self.grown);
@@ -298,7 +339,7 @@ impl Animal {
     }
 
     /// Stand still.
-    fn stay(&mut self, act: AnimalAct) {
+    pub(super) fn stay(&mut self, act: AnimalAct) {
         self.body.wish = DVec2::ZERO;
         self.act = act;
     }
@@ -326,8 +367,10 @@ impl Animal {
 
 impl Threat {
     /// Follow somebody. Whoever has died or left frightens nobody any more.
-    fn refresh(&mut self, hunters: &[Hunter]) -> bool {
-        let found = hunters.iter().find(|it| it.who == self.who && it.minded);
+    /// Nor does whoever takes a rope into the hand frighten those caught before.
+    fn refresh(&mut self, hunters: &[Hunter], wild: bool) -> bool {
+        let mut hunters = hunters.iter();
+        let found = hunters.find(|it| it.who == self.who && it.scares(wild));
         if let Some(hunter) = found {
             self.at = hunter.at;
         }
@@ -355,6 +398,10 @@ impl Thought<'_, '_, '_> {
     const DIGESTION: Duration = Duration::from_secs(15);
     /// How far small animals smell bait and crops.
     const NOSE: IVec3 = IVec3::new(8, 2, 8);
+    /// Nobody sits down on a nest that is farther up or down than this.
+    const HOP: f64 = 1.;
+    /// How far the mouth of an animal reaches from the middle of its body.
+    const MUZZLE: f64 = 1.7;
     /// The average seconds between two quiet sounds of one animal.
     const CHATTER: f32 = 25.;
 
@@ -391,11 +438,30 @@ impl Thought<'_, '_, '_> {
                 }
                 tracing::debug!("a {} got out of {trap:?}", def.code);
                 animal.own.plight = Plight::Free;
+                animal.own.care.joined = self.hour;
             },
             Plight::Free => {},
         }
+        if self.follow(animal, pack, def) {
+            animal.errand = None;
+            animal.body.stuck = false;
+            return;
+        }
         self.feel(animal, pack, def);
+        // Kept animals can be far apart, and not all of them are as shy as their mothers.
+        let apart = match pack.mood {
+            Mood::Alert { threat, .. } | Mood::Flee { threat, .. } => {
+                let wary = f64::from(1. - animal.own.trust());
+                let far = f64::from(def.sight) * Self::SAFE * wary;
+                !animal.pack.wild && threat.at.distance(animal.own.pos) > far
+            },
+            Mood::Calm | Mood::Hunt(_) => false,
+        };
         match pack.mood {
+            // Not even the others in the pen scare whoever has just come off a rope.
+            _ if apart || self.now < animal.eased => {
+                self.potter(animal, pack, def);
+            },
             Mood::Calm => self.potter(animal, pack, def),
             Mood::Alert { threat, .. } => {
                 animal.errand = None;
@@ -420,10 +486,67 @@ impl Thought<'_, '_, '_> {
         animal.body.stuck = false;
     }
 
+    /// Go along with whoever holds the rope, and tell whether there is one.
+    fn follow(
+        &mut self,
+        animal: &mut Animal,
+        pack: &mut Pack,
+        def: &AnimalDef,
+    ) -> bool {
+        let Some(leash) = &mut animal.leash else {
+            return false;
+        };
+        let holder = self.hunters.iter().find(|it| it.who == leash.holder);
+        let holder = holder.filter(|it| it.rope).copied();
+        let away = holder.map(|it| it.at.distance(animal.own.pos));
+        let away = away.filter(|&away| away <= Leash::LENGTH);
+        let free = leash.until.is_some_and(|until| self.now >= until);
+        let (Some(holder), Some(away), false) = (holder, away, free) else {
+            tracing::debug!("a {} slipped off its rope", def.code);
+            let who = leash.holder;
+            if leash.last {
+                self.slipped.push(who);
+            }
+            animal.leash = None;
+            if free {
+                self.voices.call(def, Call::Alarm, animal.own.pos);
+                pack.mood = Mood::Flee {
+                    threat: Threat {
+                        who,
+                        at: animal.own.pos,
+                    },
+                    until: self.now + Mood::CALMING,
+                };
+            } else {
+                animal.eased = self.now + Leash::EASE;
+            }
+            return false;
+        };
+        let next = leash.lead(holder.at.xz(), animal.own.pos.xz());
+        if away <= Leash::SLACK {
+            animal.face(holder.at);
+            animal.stay(AnimalAct::Idle);
+            return true;
+        }
+        let speed = if away > Leash::TIGHT {
+            f64::from(def.speed.run) * 0.8
+        } else {
+            f64::from(def.speed.walk) * 1.6
+        };
+        // Where a player came through, an animal does as well.
+        let way = next - animal.own.pos.xz();
+        animal.body.wish = way.normalize_or(DVec2::X) * speed;
+        animal.face(DVec3::new(next.x, 0., next.y));
+        animal.act = AnimalAct::Idle;
+        true
+    }
+
     /// Change the mood of the herd by what this member notices.
     fn feel(&mut self, animal: &Animal, pack: &mut Pack, def: &AnimalDef) {
         let now = self.now;
-        let safe = f64::from(def.sight) * Self::SAFE;
+        // Whoever trusts people lets them come closer, and does not run as far.
+        let wary = f64::from(1. - animal.own.trust());
+        let safe = f64::from(def.sight) * Self::SAFE * wary;
         let at = animal.own.pos;
         match &mut pack.mood {
             Mood::Calm => {
@@ -438,8 +561,10 @@ impl Thought<'_, '_, '_> {
                         pack.mood = Mood::Hunt(Hunt::stalk(prey, now));
                         self.voices.call(def, Call::Growl, at);
                     }
-                } else if let Some(threat) = self.notice(animal, def) {
-                    let scare = f64::from(def.sight) * Self::SCARE;
+                } else if self.now >= animal.eased
+                    && let Some(threat) = self.notice(animal, def)
+                {
+                    let scare = f64::from(def.sight) * Self::SCARE * wary;
                     pack.mood = if threat.at.distance(at) < scare {
                         let until = now + Mood::CALMING;
                         Mood::Flee { threat, until }
@@ -451,7 +576,7 @@ impl Thought<'_, '_, '_> {
                 }
             },
             Mood::Alert { threat, until } => {
-                let there = threat.refresh(self.hunters);
+                let there = threat.refresh(self.hunters, animal.pack.wild);
                 if now >= *until {
                     pack.mood = if there && threat.at.distance(at) < safe {
                         Mood::Flee {
@@ -464,7 +589,7 @@ impl Thought<'_, '_, '_> {
                 }
             },
             Mood::Flee { threat, until } => {
-                let there = threat.refresh(self.hunters);
+                let there = threat.refresh(self.hunters, animal.pack.wild);
                 if there && threat.at.distance(at) < safe {
                     *until = now + Mood::CALMING;
                 } else if now >= *until {
@@ -510,9 +635,10 @@ impl Thought<'_, '_, '_> {
         let at = animal.own.pos;
         let dark = self.night && def.bite.is_none();
         let light = if dark { Self::DARK } else { 1. };
+        let light = light * f64::from(1. - animal.own.trust());
         self.hunters
             .iter()
-            .filter(|it| it.minded)
+            .filter(|it| it.scares(animal.pack.wild))
             .find(|hunter| {
                 let way = hunter.at - at;
                 let away = way.length();
@@ -572,19 +698,26 @@ impl Thought<'_, '_, '_> {
         };
         let Some(to) = errand.to else {
             // Hunters have nothing to do with grass.
-            let act = if animal.act == AnimalAct::Graze {
-                AnimalAct::Graze
-            } else {
-                AnimalAct::Idle
+            let act = match animal.act {
+                quiet @ (AnimalAct::Graze | AnimalAct::Rest) => quiet,
+                _ => AnimalAct::Idle,
             };
             animal.stay(act);
             return;
         };
         let way = to.xz() - animal.own.pos.xz();
-        if way.length() < 0.8 {
+        let trough = errand.food.filter(|&food| self.is_trough(food));
+        // Nobody can stand inside of a trough.
+        let near = if trough.is_some() { Self::MUZZLE } else { 0.8 };
+        if way.length() < near {
             animal.errand = None;
             animal.stay(AnimalAct::Idle);
-            if let Some(food) = errand.food {
+            if trough.is_some() {
+                // What it really eats goes by the hour, not by the bite.
+                animal.face(to);
+                animal.act = AnimalAct::Graze;
+                animal.errand = Some(self.linger(6.));
+            } else if let Some(food) = errand.food {
                 self.eat(animal, food, def);
             }
             return;
@@ -596,6 +729,76 @@ impl Thought<'_, '_, '_> {
         }
     }
 
+    /// Stay on the spot for some seconds.
+    fn linger(&self, seconds: f32) -> Errand {
+        Errand {
+            to: None,
+            until: self.now + Duration::from_secs_f32(seconds),
+            food: None,
+        }
+    }
+
+    /// Tell whether animals eat or drink out of this block.
+    fn is_trough(&self, at: BlockPos) -> bool {
+        let block = self.ground.chunks.block(at);
+        block.is_some_and(|id| self.content.stables.is_trough(id))
+    }
+
+    /// Find something for an animal that people keep: a hen sits on her nest, and all of
+    /// them like to stand at a full trough.
+    fn settle_down(
+        &mut self,
+        animal: &mut Animal,
+        def: &AnimalDef,
+    ) -> Option<Errand> {
+        let rules = def.husbandry.as_ref()?;
+        if animal.pack.wild {
+            return None;
+        }
+        let at = animal.own.pos;
+        let cell = BlockPos(at.floor().as_ivec3());
+        let broods = rules.laying.is_some() && animal.own.pregnancy.is_some();
+        if !broods && self.rng.u8(..5) != 0 {
+            return None;
+        }
+        let stables = &self.content.stables;
+        let wanted = |id| {
+            let kinds = stables.at(id);
+            let mut kinds = kinds.filter(|&(kind, level)| match kind {
+                StoreKind::Eggs => broods,
+                StoreKind::Dung => false,
+                _ => !broods && level > 0,
+            });
+            kinds.any(|(kind, _)| {
+                matches!(kind, StoreKind::Eggs | StoreKind::Water)
+                    || rules.feeds.contains(&kind)
+            })
+        };
+        let found = self.ground.chunks.find(cell, Self::NOSE, wanted);
+        let nearest = found
+            .into_iter()
+            .min_by_key(|&(pos, _)| pos.0.distance_squared(cell.0));
+        let (pos, block) = nearest?;
+        let to = pos.0.as_dvec3() + DVec3::new(0.5, 0., 0.5);
+        // There can be another floor in between.
+        let beside =
+            at.xz().distance(to.xz()) < 0.9 && (at.y - to.y).abs() < Self::HOP;
+        if broods && beside {
+            // She sits above the eggs that others still lay below her.
+            let mut boxes = Vec::new();
+            self.content.blocks.collision_boxes(block, pos, &mut boxes);
+            let top = boxes.iter().map(|it| it.max.y).fold(to.y, f64::max);
+            animal.own.pos = to.with_y(top);
+            animal.act = AnimalAct::Rest;
+            return Some(self.linger(20.));
+        }
+        Some(Errand {
+            to: Some(to),
+            until: self.now + Duration::from_secs(15),
+            food: (!broods).then_some(pos),
+        })
+    }
+
     /// Choose what to do next.
     fn choose(
         &mut self,
@@ -604,13 +807,17 @@ impl Thought<'_, '_, '_> {
         def: &AnimalDef,
     ) -> Errand {
         let at = animal.own.pos;
+        let until = self.now + Duration::from_secs(15);
         let walk = |to: DVec3, food| Errand {
             to: Some(to),
-            until: self.now + Duration::from_secs(15),
+            until,
             food,
         };
         if at.xz().distance(home.xz()) > Self::LEASH {
             return walk(home, None);
+        }
+        if let Some(errand) = self.settle_down(animal, def) {
+            return errand;
         }
         // Nobody smells anything from far away, where nobody could tell anyway.
         let hungry = def.carried_seconds.is_some() || def.eats_crops;
@@ -642,11 +849,6 @@ impl Thought<'_, '_, '_> {
                 return walk(to, Some(pos));
             }
         }
-        let stay = |seconds| Errand {
-            to: None,
-            until: self.now + Duration::from_secs_f32(seconds),
-            food: None,
-        };
         match self.rng.u8(..20) {
             0..6 => {
                 let angle = self.rng.f64() * std::f64::consts::TAU;
@@ -656,7 +858,10 @@ impl Thought<'_, '_, '_> {
             },
             6..12 => {
                 animal.act = AnimalAct::Idle;
-                stay(2. + 4. * self.rng.f32())
+                {
+                    let seconds = 2. + 4. * self.rng.f32();
+                    self.linger(seconds)
+                }
             },
             _ => {
                 animal.act = if def.bite.is_some() {
@@ -664,7 +869,10 @@ impl Thought<'_, '_, '_> {
                 } else {
                     AnimalAct::Graze
                 };
-                stay(4. + 6. * self.rng.f32())
+                {
+                    let seconds = 4. + 6. * self.rng.f32();
+                    self.linger(seconds)
+                }
             },
         }
     }
@@ -752,7 +960,12 @@ impl Thought<'_, '_, '_> {
             away <= Hunt::REACH && (prey.at.y - at.y).abs() <= Hunt::REACH_UP;
         if near && self.now >= *turn && self.sees(animal, def, prey.at) {
             tracing::debug!("a {} bit {}", def.code, hunt.prey);
-            self.bites.push((hunt.prey, bite.damage));
+            let assault = Assault::builder()
+                .damage(bite.damage)
+                .cause(DamageCause::Wolf)
+                .from(at)
+                .now(self.now);
+            self.bites.push((hunt.prey, assault.build()));
             animal.bites = self.now + Duration::from_secs_f32(bite.seconds);
             // It outlasts this prey, which the bite can kill.
             *turn = self.now + Hunt::TURN;

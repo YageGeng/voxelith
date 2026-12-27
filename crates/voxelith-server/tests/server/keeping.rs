@@ -362,7 +362,7 @@ fn clothes_rest_with_the_dead() {
     let mut h = Harness::yard_in(save, 1);
     let mut coat = h.stack("base:reed-coat", 1);
     coat.durability = Some(1);
-    h.player(0).inventory.garments = [Some(coat), None];
+    h.player(0).inventory.garments[0] = Some(coat);
     h.survival().vitals.dead = Some(DamageCause::Cold);
     let hour = h.server.world().resource::<WorldClock>().time();
     h.jump_to(hour.total_hours.floor() + 1.);
@@ -560,13 +560,14 @@ fn clothes_warm_and_wear() {
     let bare = h.survival().vitals.felt.expect("a weather");
     let mut coat = h.stack("base:reed-coat", 1);
     let leggings = h.stack("base:reed-leggings", 1);
+    let armor = h.stack("base:wooden-armor", 1);
     let full = coat.durability.expect("a garment wears");
     coat.durability = Some(1);
-    h.player(0).inventory.garments = [Some(leggings), Some(leggings)];
+    h.player(0).inventory.garments = [Some(leggings), Some(leggings), None];
     h.pump(15);
     let warm = h.survival().vitals.felt.expect("a weather");
     assert!((warm - bare - 4.).abs() < 0.5, "{bare} {warm}");
-    h.player(0).inventory.garments = [Some(coat), Some(leggings)];
+    h.player(0).inventory.garments = [Some(coat), Some(leggings), Some(armor)];
     for mode in [GameMode::Creative, GameMode::Survival] {
         h.player(0).mode = mode;
         let hour = h.server.world().resource::<WorldClock>().time();
@@ -574,8 +575,9 @@ fn clothes_warm_and_wear() {
         let worn = h.player(0).inventory.garments;
         let left = worn.map(|it| it.and_then(|it| it.durability));
         let expected = match mode {
-            GameMode::Creative => [Some(1), Some(full)],
-            GameMode::Survival => [None, Some(full - 1)],
+            GameMode::Creative => [Some(1), Some(full), Some(80)],
+            // Hours do nothing to the armour.
+            GameMode::Survival => [None, Some(full - 1), Some(80)],
         };
         assert_eq!(left, expected);
     }

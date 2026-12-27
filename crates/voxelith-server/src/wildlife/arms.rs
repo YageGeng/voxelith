@@ -245,7 +245,7 @@ impl Arms {
             return None;
         };
         let def = content.animals.def(id)?;
-        if def.carried_seconds.is_none() {
+        if def.carried_seconds.is_none() && def.husbandry.is_none() {
             tracing::warn!("nobody can carry a {species}, so it is gone");
             return None;
         }

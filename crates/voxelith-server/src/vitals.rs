@@ -1,29 +1,44 @@
 //! Authoritative survival and respawn transitions.
 use std::time::Duration;
 
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{
+    ecs::system::SystemParam,
+    math::{DVec3, Vec3Swizzles},
+    prelude::*,
+};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    DamageCause, Exposure, FallTracker, GameMode, Hearth, ShapeBox, Vitals,
-    VitalsInput,
+    Blow, Content, DamageCause, Exposure, FallTracker, Feat, GameMode, Hearth,
+    ShapeBox, Shield, Vitals, VitalsInput,
 };
 use voxelith_protocol::{
-    BodyWarmth, Carrying, Correction, Hurt, PlayerPose, ReplicatedVitals,
-    Respawn,
+    BodyWarmth, Carrying, Correction, Hurt, Noise, PlayerPose,
+    ReplicatedVitals, Respawn,
 };
 
 use crate::{
     DeathPenalty, DropSpawn, HeldUse, PlayerInventory, WorldClock, WorldRules,
     WorldSave,
     combat::Combat,
+    deeds::Did,
     fire::Fires,
     movement::Movement,
     playlog::{News, Note},
     rooms::Surroundings,
     session::Session,
     sleep::{BedSearch, RespawnBed, Sleep},
+    wildlife::Voices,
 };
+
+/// A blow on its way to a player, from wherever the attacker stands.
+#[derive(Clone, Copy, Debug, TypedBuilder)]
+pub(crate) struct Assault {
+    pub(crate) damage: f32,
+    pub(crate) cause: DamageCause,
+    pub(crate) from: DVec3,
+    pub(crate) now: Duration,
+}
 
 /// Keep validated fall history private while exposing the core meters to gameplay.
 #[derive(Component, TypedBuilder)]
@@ -36,6 +51,9 @@ pub struct PlayerVitals {
     // Applied hits await their feedback, and maybe a death, later in the same tick.
     #[builder(default)]
     pending_hits: Vec<DamageCause>,
+    // A shield has met a blow since the last feedback, whatever got through.
+    #[builder(default)]
+    blocked: bool,
     // What the body used up since the playlog last heard of it.
     #[builder(default)]
     burnt: f64,
@@ -130,39 +148,64 @@ impl PlayerVitals {
         }
     }
 
-    /// Hit a player with a weapon, and tell whether it hurt.
+    /// Take a blow, and tell whether it has met the body or at least a shield or armour.
     ///
-    /// Stabs and thrown weapons end here alike. Feedback and death follow in
-    /// [`Self::settle`], which has to run after the caller.
+    /// Stabs, thrown weapons, teeth and hooves end here alike. Whether somebody really is
+    /// that low comes from the server. Feedback and death follow in [`Self::settle`], which
+    /// has to run after the caller.
+    pub(crate) fn take(
+        &mut self,
+        assault: &Assault,
+        (pose, low): (&PlayerPose, bool),
+        inventory: &mut PlayerInventory,
+        content: &Content,
+    ) -> bool {
+        let &Assault {
+            damage,
+            cause,
+            from,
+            now,
+        } = assault;
+        let now = now.as_secs_f64();
+        if inventory.mode != GameMode::Survival
+            || !self.vitals.is_exposed(cause, now)
+        {
+            return false;
+        }
+        let ahead = pose.look().xz().normalize_or_zero();
+        let way = (from - pose.position).xz().normalize_or(ahead);
+        let blow = Blow {
+            damage,
+            front: ahead.dot(way) >= Shield::ARC,
+            raised: low,
+        };
+        let (damage, blocked) = inventory.parry(blow, content);
+        self.blocked |= blocked;
+        if self.vitals.damage(damage, cause, now) {
+            self.pending_hits.push(cause);
+        } else {
+            self.vitals.deflect(cause, now);
+        }
+        true
+    }
+
+    /// Take a blow by the weapon of another player, if this world allows that at all.
     pub(crate) fn strike(
         &mut self,
-        rules: &WorldRules,
-        mode: GameMode,
-        amount: f32,
+        (damage, from): (f32, DVec3),
         now: Duration,
+        body: (&PlayerPose, bool),
+        inventory: &mut PlayerInventory,
+        world: &Movement<'_>,
     ) -> bool {
-        rules.pvp && self.hurt(mode, amount, DamageCause::Spear, now)
-    }
-
-    /// Take the bite of a wolf, whatever the rules say about fights between players.
-    pub(crate) fn bite(&mut self, mode: GameMode, amount: f32, now: Duration) {
-        self.hurt(mode, amount, DamageCause::Wolf, now);
-    }
-
-    /// Apply a hit to a survival player, whose feedback follows in [`Self::settle`].
-    fn hurt(
-        &mut self,
-        mode: GameMode,
-        amount: f32,
-        cause: DamageCause,
-        now: Duration,
-    ) -> bool {
-        let hurt = mode == GameMode::Survival
-            && self.vitals.damage(amount, cause, now.as_secs_f64());
-        if hurt {
-            self.pending_hits.push(cause);
-        }
-        hurt
+        let assault = Assault::builder()
+            .damage(damage)
+            .cause(DamageCause::Spear)
+            .from(from)
+            .now(now)
+            .build();
+        world.rules().pvp
+            && self.take(&assault, body, inventory, world.content())
     }
 
     /// Advance only online survival players using the last accepted eye position.
@@ -269,6 +312,7 @@ impl PlayerVitals {
             (&PlayerPose, &mut PlayerInventory, &mut Self, &mut Sleep),
         >,
         mut effects: DamageEffects<'_, '_>,
+        (mut voices, mut deeds): (Voices<'_, '_>, MessageWriter<'_, Did>),
     ) {
         for (client, &Session { player, .. }) in &sessions {
             let Ok((pose, mut inventory, mut state, mut sleep)) =
@@ -276,6 +320,13 @@ impl PlayerVitals {
             else {
                 continue;
             };
+            if std::mem::take(&mut state.bypass_change_detection().blocked) {
+                voices.noise(Noise::ShieldBlock, pose.eye());
+                deeds.write(Did {
+                    player,
+                    feat: Feat::Block,
+                });
+            }
             if state.pending_hits.is_empty() {
                 continue;
             }

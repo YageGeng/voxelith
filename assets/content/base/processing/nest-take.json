@@ -1,0 +1,4 @@
+{
+  "chain": ["nest-box-5", "nest-box-4", "nest-box-3", "nest-box-2", "nest-box-1", "nest-box"],
+  "outputs": [{"item": "egg", "count": 1}]
+}

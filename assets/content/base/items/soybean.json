@@ -2,7 +2,7 @@
   "code": "soybean",
   "texture": "item/soybean",
   "display_size": 0.28,
-  "tags": ["bait", "seed-store"],
+  "tags": ["mash", "bait", "seed-store"],
   "places": "crop-soybean-1",
   "food": {
     "satiety": 0,

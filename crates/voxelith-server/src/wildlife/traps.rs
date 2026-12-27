@@ -66,6 +66,7 @@ impl Traps<'_, '_> {
                     {
                         tracing::debug!("an animal got out of {at:?}");
                         animal.own.plight = Plight::Free;
+                        animal.own.care.joined = now;
                         // It runs in this very tick.
                         animal.rest = 0;
                     }
@@ -99,7 +100,9 @@ impl Traps<'_, '_> {
             let (Chore::Shut(at)
             | Chore::Open(at)
             | Chore::Eat(at)
-            | Chore::Collapse(at)) = chore;
+            | Chore::Collapse(at)
+            | Chore::Soil(at)
+            | Chore::Shift { at, .. }) = chore;
             let Some(cell) = traps.terrain.cell(at) else {
                 continue;
             };
@@ -134,6 +137,12 @@ impl Traps<'_, '_> {
                 Chore::Collapse(_) => {
                     content.traps.is_cover(block).then_some(BlockId::AIR)
                 },
+                // Somebody can have filled or emptied it in this very tick.
+                Chore::Shift { from, to, .. } => (block == from).then_some(to),
+                Chore::Soil(_) => content.stables.dung().filter(|&dung| {
+                    cell == BlockId::AIR.into()
+                        && traps.terrain.is_attached(at, dung) == Some(true)
+                }),
             };
             let Some(next) = next else {
                 // Somebody has taken the trap away while an animal was on its way in.

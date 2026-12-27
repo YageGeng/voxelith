@@ -1,0 +1,25 @@
+{
+  "code": "trough-hay-7",
+  "hardness": 0.8,
+  "tool": "axe",
+  "support": "below",
+  "no_item": true,
+  "drops": [
+    {"item": "trough", "count": [1, 1], "chance": 1.0},
+    {"item": "dry-grass", "count": [56, 56], "chance": 1.0}
+  ],
+  "solid": true,
+  "shape": {
+    "boxes": [
+      {"box": [2, 0, 3, 4, 1, 13], "texture": "block/trough_wood_end"},
+      {"box": [12, 0, 3, 14, 1, 13], "texture": "block/trough_wood_end"},
+      [1, 1, 2, 15, 3, 14],
+      [1, 3, 2, 15, 10, 4],
+      [1, 3, 12, 15, 10, 14],
+      {"box": [1, 3, 4, 3, 10, 12], "texture": "block/trough_wood_end"},
+      {"box": [13, 3, 4, 15, 10, 12], "texture": "block/trough_wood_end"},
+      {"box": [3, 3, 4, 13, 10, 12], "texture": "block/trough_hay"}
+    ]
+  },
+  "textures": {"all": "block/trough_wood", "up": "block/trough_wood_end", "down": "block/trough_wood_end"}
+}

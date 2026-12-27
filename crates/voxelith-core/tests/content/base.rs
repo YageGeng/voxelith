@@ -365,6 +365,10 @@ fn only_rooted_blocks_need_support() {
                 "base:oven",
                 "base:compost-bin",
                 "base:salt-pan",
+                "base:trough",
+                "base:water-trough",
+                "base:nest-box",
+                "base:dung",
             ]
             .iter()
             .any(|prefix| code.starts_with(prefix));

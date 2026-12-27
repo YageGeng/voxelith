@@ -37,6 +37,14 @@ pub enum Feat {
     Butcher,
     /// Lifted a live animal out of a trap.
     Capture,
+    /// Tied an animal to a rope.
+    Lead,
+    /// Was near when an animal in a pen had young.
+    Birth,
+    /// Milked an animal.
+    Milk,
+    /// Stopped a blow with a shield.
+    Block,
 }
 
 /// Everything that a player has done for the first time in survival mode.

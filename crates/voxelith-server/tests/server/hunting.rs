@@ -21,17 +21,17 @@ use voxelith_server::{ChunkMap, PlayerSave, PlayerVitals, ServerConfig};
 use super::harness::{Harness, TestWorld};
 
 /// Noon of the third day, and ten in the evening.
-const NOON: f64 = 60.;
+pub(super) const NOON: f64 = 60.;
 const NIGHT: f64 = 70.;
 /// So many animals are awake at most.
 const CROWD: usize = 256;
 
 /// What a client can tell about one animal.
 #[derive(Clone, Debug)]
-struct Seen {
-    species: String,
-    at: DVec3,
-    act: AnimalAct,
+pub(super) struct Seen {
+    pub(super) species: String,
+    pub(super) at: DVec3,
+    pub(super) act: AnimalAct,
 }
 
 impl TestWorld {
@@ -42,7 +42,7 @@ impl TestWorld {
     }
 
     /// Read the herds that the server has left in a file.
-    fn herds(&self, column: IVec2, content: &Content) -> Vec<Herd> {
+    pub(super) fn herds(&self, column: IVec2, content: &Content) -> Vec<Herd> {
         let bytes = fs::read(self.herd_path(column)).expect("saved herds");
         Herd::from_saved_bytes(&bytes, column, content).expect("valid herds")
     }
@@ -51,12 +51,16 @@ impl TestWorld {
 impl Harness {
     /// Open a flat meadow with exactly these animals, each a number of blocks from the
     /// spawn. The hour counts from the start of the world.
-    fn meadow(hour: f64, players: usize, herds: &[(&str, &[DVec3])]) -> Self {
+    pub(super) fn meadow(
+        hour: f64,
+        players: usize,
+        herds: &[(&str, &[DVec3])],
+    ) -> Self {
         Self::meadow_with(hour, players, herds, |_| {})
     }
 
     /// Open the same meadow after a last change of every animal.
-    fn meadow_with(
+    pub(super) fn meadow_with(
         hour: f64,
         players: usize,
         herds: &[(&str, &[DVec3])],
@@ -69,7 +73,7 @@ impl Harness {
 
     /// Open the same meadow after a last change of every herd. A trap that holds somebody
     /// is there, too, and the animal belongs to the column of the trap.
-    fn meadow_of(
+    pub(super) fn meadow_of(
         hour: f64,
         players: usize,
         herds: &[(&str, &[DVec3])],
@@ -256,7 +260,7 @@ impl Harness {
     }
 
     /// Pause until everything is on the disk, read the file of the first player, and go on.
-    fn saved(&mut self) -> PlayerSave {
+    pub(super) fn saved(&mut self) -> PlayerSave {
         let player = self.save.player_path("Player0");
         let journal = self.save.journal();
         fs::remove_file(&player).expect("player file");
@@ -270,23 +274,30 @@ impl Harness {
     }
 
     /// Name the column where everything begins.
-    fn center(&self) -> IVec2 {
+    pub(super) fn center(&self) -> IVec2 {
         BlockPos(self.spawn.floor().as_ivec3()).chunk().0.xz()
     }
 
-    /// List the kinds and the numbers of the herds on the disk around the spawn.
-    fn on_disk(&self) -> Vec<(bool, usize)> {
+    /// Read all herds around the spawn from the disk.
+    pub(super) fn herds_on_disk(&self) -> Vec<Herd> {
         let near = (-2..=2).flat_map(|x| (-2..=2).map(move |z| (x, z)));
         near.flat_map(|(x, z)| {
             let column = self.center() + IVec2::new(x, z);
             self.save.herds(column, &self.content)
         })
-        .map(|herd| (herd.is_wild(), herd.animals.len()))
         .collect()
     }
 
+    /// List the kinds and the numbers of the herds on the disk around the spawn.
+    fn on_disk(&self) -> Vec<(bool, usize)> {
+        let herds = self.herds_on_disk().into_iter();
+        herds
+            .map(|herd| (herd.is_wild(), herd.animals.len()))
+            .collect()
+    }
+
     /// List the animals as the server knows them.
-    fn animals(&self) -> Vec<Seen> {
+    pub(super) fn animals(&self) -> Vec<Seen> {
         Self::seen_in(self.server.world())
     }
 
@@ -312,7 +323,7 @@ impl Harness {
     }
 
     /// Borrow where a player stands and looks.
-    fn pose(&mut self, player: usize) -> Mut<'_, PlayerPose> {
+    pub(super) fn pose(&mut self, player: usize) -> Mut<'_, PlayerPose> {
         let world = self.server.world_mut();
         let name = format!("Player{player}");
         let mut poses = world.query::<(&PlayerName, &mut PlayerPose)>();
@@ -335,7 +346,7 @@ impl Harness {
     }
 
     /// Put the first player at this distance to the south of a place, with the eyes on it.
-    fn face_from(&mut self, at: DVec3, distance: f64, fall: f64) {
+    pub(super) fn face_from(&mut self, at: DVec3, distance: f64, fall: f64) {
         let position = DVec3::new(at.x, self.spawn.y, at.z + distance);
         self.face(0, position, 0.);
         let mut pose = self.pose(0);
@@ -353,7 +364,13 @@ impl Harness {
 
     /// Stay behind an animal for some ticks, with the eyes this far above its feet.
     /// Whatever flies there falls a little on its way.
-    fn follow(&mut self, animal: usize, ticks: usize, distance: f64, up: f64) {
+    pub(super) fn follow(
+        &mut self,
+        animal: usize,
+        ticks: usize,
+        distance: f64,
+        up: f64,
+    ) {
         for _ in 0..ticks {
             // A carcass is gone as soon as it is cut up.
             if let Some(found) = self.animals().get(animal) {
@@ -365,7 +382,13 @@ impl Harness {
 
     /// Hold the button with the first hotbar slot for some ticks and let go, with an
     /// animal in sight all the time.
-    fn hold_at(&mut self, animal: usize, ticks: usize, distance: f64, up: f64) {
+    pub(super) fn hold_at(
+        &mut self,
+        animal: usize,
+        ticks: usize,
+        distance: f64,
+        up: f64,
+    ) {
         self.send(
             0,
             HoldUse::Start(Hold {
@@ -385,7 +408,7 @@ impl Harness {
     }
 
     /// Put one block down with all consequences.
-    fn put_up(&mut self, pos: BlockPos, code: &str) {
+    pub(super) fn put_up(&mut self, pos: BlockPos, code: &str) {
         let id = self.id(code);
         assert!(ChunkMap::set_block(self.server.world_mut(), pos, id));
     }
@@ -1011,7 +1034,8 @@ fn traps_hold_exactly_as_long_as_they_should() {
     h.move_player(h.spawn + DVec3::Z * 96.);
     h.pump(50);
     h.move_player(h.spawn);
-    h.pump(45);
+    h.pump_until(|h| !h.animals().is_empty(), 200);
+    h.pump(5);
     assert_eq!(h.code(cages[0]), "cage-trap-shut");
     assert_eq!(h.animals()[0].act, AnimalAct::Held);
     let now = h.hours();
@@ -1427,6 +1451,7 @@ fn individuals_survive_a_restart() {
         it.pregnancy = Some(Pregnancy {
             due: 9999.,
             father: traits,
+            litter: 6,
         });
     });
     let content = Content::load(&h.save.0.content_root).unwrap();
@@ -1450,7 +1475,8 @@ fn individuals_survive_a_restart() {
             own.pregnancy,
             Some(Pregnancy {
                 due: 9999.,
-                father: traits
+                father: traits,
+                litter: 6,
             })
         );
         assert_eq!(own.plight, Plight::Free);

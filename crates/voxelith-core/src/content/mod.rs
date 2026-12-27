@@ -20,12 +20,16 @@ mod patterns;
 mod processing;
 mod recipes;
 mod registry;
+mod stables;
 mod traps;
 mod variants;
 
 use std::path::{Path, PathBuf};
 
-pub use animals::{AnimalBook, AnimalDef, AnimalId, Bite, Call, Gait, Yield};
+pub use animals::{
+    AnimalBook, AnimalDef, AnimalId, Bite, Call, Gait, Husbandry, Laying, Milk,
+    Yield,
+};
 pub use berries::{Berry, Climate, Habitat};
 pub use card::{BlockModel, ModelCard};
 use colormap::Colormaps;
@@ -43,9 +47,9 @@ pub use handbook::{
     Ways,
 };
 pub use items::{
-    BowDef, DropEntry, FoodCategory, FoodDef, Garment, GarmentSlot, ItemDef,
-    ItemGrip, ItemId, ItemRegistry, MealVessel, Shot, Sickness, TagId, ToolDef,
-    ToolKind, WeaponDef,
+    Armor, BowDef, DropEntry, FoodCategory, FoodDef, Garment, GarmentSlot,
+    ItemDef, ItemGrip, ItemId, ItemRegistry, MealVessel, Shield, Shot,
+    Sickness, TagId, ToolDef, ToolKind, WeaponDef,
 };
 pub use lang::Translations;
 pub use meals::{MealBook, MealRecipe, MixError};
@@ -59,6 +63,7 @@ pub use processing::{Process, ProcessBook};
 pub(crate) use recipes::RecipeGrid;
 pub use recipes::{Ingredient, Recipe, RecipeBook, RecipeInput, RecipeShape};
 pub use registry::{BlockAttachments, BlockRegistry};
+pub use stables::{StableBook, StoreKind};
 use thiserror::Error;
 pub use traps::{Trap, TrapBook};
 use typed_builder::TypedBuilder;
@@ -111,6 +116,9 @@ pub struct Content {
     pub animals: AnimalBook,
     #[builder(default)]
     pub traps: TrapBook,
+    /// Troughs, nests and dung. Packs can do without any.
+    #[builder(default)]
+    pub stables: StableBook,
     /// Packs can do without one, and then raw pottery stays raw.
     #[builder(default)]
     pub kiln: Option<Kiln>,
@@ -143,6 +151,7 @@ impl Content {
         let kiln = Kiln::load(&packs, &mut blocks, &items)?;
         let animals = AnimalBook::load(&packs, &items)?;
         let traps = TrapBook::load(&packs, &blocks)?;
+        let stables = StableBook::load(&packs, &blocks)?;
         let handbook = Handbook::load(&packs, &blocks, &items)?;
         Ok(Self::builder()
             .blocks(blocks)
@@ -154,6 +163,7 @@ impl Content {
             .kiln(kiln)
             .animals(animals)
             .traps(traps)
+            .stables(stables)
             .handbook(handbook)
             .build())
     }
@@ -240,6 +250,7 @@ impl Content {
         let patterns = self.patterns.remapped(resolve_block, resolve);
         let animals = self.animals.remapped(resolve);
         let traps = self.traps.remapped(resolve_block);
+        let stables = self.stables.remapped(resolve_block);
         let kiln = self
             .kiln
             .as_ref()
@@ -255,6 +266,7 @@ impl Content {
             .kiln(kiln)
             .animals(animals)
             .traps(traps)
+            .stables(stables)
             .handbook(self.handbook.clone())
             .build())
     }

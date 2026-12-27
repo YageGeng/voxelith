@@ -1,0 +1,16 @@
+{
+  "code": "rope",
+  "texture": "item/rope",
+  "model": {
+    "boxes": [
+      [5, 0, 5, 11, 2, 6],
+      [5, 0, 10, 11, 2, 11],
+      [5, 0, 6, 6, 2, 10],
+      [10, 0, 6, 11, 2, 10],
+      [5, 2, 7, 7, 3, 9],
+      [9, 2, 7, 11, 3, 9]
+    ]
+  },
+  "textures": {"all": "item3d/rope"},
+  "tool": {"kind": "rope", "tier": 1, "speed": 1.0, "durability": 60}
+}

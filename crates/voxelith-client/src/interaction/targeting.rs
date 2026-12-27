@@ -3,7 +3,8 @@ use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
     Aabb, BlockId, BlockPos, CellState, Climate, Content, CookingPot,
     Furniture, Hearth, HearthView, ItemStack, KilnAction, KilnStep, Lighter,
-    PitAction, Process, Ray, RayHit, Regrowth, ShapeBox, WeaponDef,
+    PitAction, Process, Ray, RayHit, Regrowth, ShapeBox, StoreKind, UseAction,
+    WeaponDef,
 };
 use voxelith_protocol::{AnimalAct, FarmView, FirePit, PlayerPose};
 
@@ -162,15 +163,26 @@ pub(crate) enum Aim {
 }
 
 impl Aim {
-    /// Find what a knife can cut up here.
-    pub(super) fn carcass(&self) -> Option<Entity> {
+    /// Find the animal here that a hand can reach.
+    pub(super) fn sighted(&self) -> Option<Sighted> {
         match self {
             Self::Animal {
                 sighted,
                 near: true,
-            } if sighted.dead => Some(sighted.entity),
+            } => Some(*sighted),
             _ => None,
         }
+    }
+
+    /// Find the animal here on which this can be done, as the server will.
+    pub(super) fn subject(&self, action: UseAction) -> Option<Entity> {
+        let dead = matches!(action, UseAction::Butcher(_));
+        let animal = self.sighted().filter(|it| it.dead == dead)?;
+        let willing = match action {
+            UseAction::Milk(_) => animal.care.is_some_and(|care| care.milk),
+            _ => true,
+        };
+        willing.then_some(animal.entity)
     }
 }
 
@@ -249,7 +261,11 @@ impl Targeting<'_, '_> {
                     Some(Aim::Station { pos, block, days })
                 };
             }
-            if self.content.0.processing.at(id).next().is_some() {
+            // A full trough and an empty nest have a name as well.
+            let store = self.content.0.stables.at(id).next();
+            if self.content.0.processing.at(id).next().is_some()
+                || store.is_some_and(|(kind, _)| kind != StoreKind::Dung)
+            {
                 let (block, days) = (id, None);
                 return Some(Aim::Station { pos, block, days });
             }

@@ -41,7 +41,9 @@ impl Tread {
                 Self::Water
             } else if fires.is_lit(id) == Some(true) {
                 Self::Fire
-            } else if def.is_fence() && def.solid {
+            } else if def.is_fence() && def.solid
+                || content.stables.is_trough(id)
+            {
                 Self::Fence
             } else if boxes.is_empty() {
                 Self::Open
@@ -90,7 +92,12 @@ impl Ground<'_> {
     }
 
     /// Find the cell that the feet reach next to one, going up one step or down a few.
-    fn next(&self, feet: BlockPos, tall: i32, swims: bool) -> Option<BlockPos> {
+    pub(super) fn next(
+        &self,
+        feet: BlockPos,
+        tall: i32,
+        swims: bool,
+    ) -> Option<BlockPos> {
         let above = |feet: BlockPos| {
             (0..tall).all(|y| {
                 let tread = self.tread(BlockPos(feet.0 + IVec3::Y * y));

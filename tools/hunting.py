@@ -567,6 +567,7 @@ def _compile_species(
     clips: dict[str, dict[str, Any]],
     adult_palette: CoatPalette,
     young_palette: CoatPalette | None = None,
+    painter: type[CoatPainter] = CoatPainter,
 ) -> tuple[dict[str, Any], Grid, Grid | None]:
     """Pack UVs, strip internal paint tags, validate model, and paint adult/young sheets."""
     box_refs: list[tuple[str, tuple[int, int, int]]] = []
@@ -595,13 +596,13 @@ def _compile_species(
 
     _validate_animal_model(model, sheet_size)
 
-    adult = CoatPainter(sheet_size, adult_palette, f"animal:{species}:adult")
+    adult = painter(sheet_size, adult_palette, f"animal:{species}:adult")
     for job in paint_jobs:
         adult.paint_box(*job)
 
     young_canvas = None
     if young_palette is not None:
-        young = CoatPainter(sheet_size, young_palette, f"animal:{species}:young")
+        young = painter(sheet_size, young_palette, f"animal:{species}:young")
         for job in paint_jobs:
             young.paint_box(*job)
         young_canvas = young.canvas

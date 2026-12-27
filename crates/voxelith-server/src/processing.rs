@@ -20,7 +20,10 @@ impl Edits<'_, '_> {
         let station = self.target(player, pos)?;
         self.unhidden(pos)?;
         let content = self.content();
-        if content.traps.of(station).is_some() {
+        // Nor does anybody reach through a wall for eggs, or into a trough.
+        if content.traps.of(station).is_some()
+            || content.stables.at(station).next().is_some()
+        {
             self.exposed(player, pos)?;
         }
         let held = inventory.inventory.held(slot);

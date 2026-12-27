@@ -33,9 +33,28 @@ pub struct Traits {
 }
 
 impl Traits {
+    /// The least that anybody in the wild has of anything.
+    pub(crate) const POOR: f32 = 0.3;
+
+    /// Mix those of both parents, with a little chance in it.
+    pub(crate) fn mixed(mother: &Self, father: &Self, rng: &mut Rng) -> Self {
+        const CHANCE: f32 = 0.05;
+        let mut mix = |a: f32, b: f32| {
+            let luck = CHANCE * (2. * rng.f32() - 1.);
+            (f32::midpoint(a, b) + luck).clamp(0., 1.)
+        };
+        Self::builder()
+            .output(mix(mother.output, father.output))
+            .growth(mix(mother.growth, father.growth))
+            .temper(mix(mother.temper, father.temper))
+            .hardiness(mix(mother.hardiness, father.hardiness))
+            .resistance(mix(mother.resistance, father.resistance))
+            .build()
+    }
+
     /// Wild animals are average, more or less.
     fn wild(rng: &mut Rng) -> Self {
-        let mut draw = || 0.3 + 0.4 * rng.f32();
+        let mut draw = || Self::POOR + 0.4 * rng.f32();
         Self::builder()
             .output(draw())
             .growth(draw())
@@ -59,12 +78,58 @@ impl Traits {
     }
 }
 
-/// Young on the way. Nothing in this version starts or ends one.
+/// Young on the way, or eggs under a hen.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Pregnancy {
     /// The hour of the birth.
     pub due: f64,
     pub father: Traits,
+    pub litter: u8,
+}
+
+impl Pregnancy {
+    /// Tell whether anybody can be born from this. The species limits the number further.
+    fn is_valid(&self) -> bool {
+        self.due.is_finite() && self.father.is_valid() && self.litter > 0
+    }
+}
+
+/// How an animal fares with people. In the wild all of it stays zero.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, TypedBuilder,
+)]
+pub struct Care {
+    /// The portions of food and water inside of it, which last as long as its appetite at
+    /// that time allows. Without any it lacks something.
+    #[builder(default)]
+    pub food: f32,
+    #[builder(default)]
+    pub water: f32,
+    /// The portions that a female has eaten since she could have young again.
+    #[builder(default)]
+    pub reserve: f32,
+    /// The hour at which there is milk or another egg.
+    #[builder(default)]
+    pub ready: f64,
+    /// She looks after her young until this hour.
+    #[builder(default)]
+    pub nursing: f64,
+    /// The hour at which somebody has last made it tamer by hand.
+    #[builder(default)]
+    pub patted: f64,
+    /// The hour at which it came to its herd or out of a trap. It was nobody's mate before.
+    #[builder(default)]
+    pub joined: f64,
+}
+
+impl Care {
+    /// Tell whether these are hours and portions at all.
+    fn is_valid(&self) -> bool {
+        let hours = [self.ready, self.nursing, self.patted, self.joined];
+        let portions = [self.food, self.water, self.reserve];
+        hours.iter().all(|hour| hour.is_finite())
+            && portions.iter().all(|it| it.is_finite() && *it >= 0.)
+    }
 }
 
 /// What keeps an animal from doing what it wants.
@@ -105,6 +170,8 @@ pub struct Individual {
     pub tameness: f32,
     #[builder(default)]
     pub pregnancy: Option<Pregnancy>,
+    #[builder(default)]
+    pub care: Care,
     /// Between its feet.
     pub pos: DVec3,
     pub yaw: f32,
@@ -177,9 +244,53 @@ impl Individual {
     /// in there is over, so that only the time after it counts as time at large.
     pub fn get_out(&mut self, def: &AnimalDef, now: f64, season: f32) {
         if let Plight::Trapped { until, .. } = self.plight {
-            self.pass(def, until.min(now).max(self.hour), season);
+            let out = until.min(now).max(self.hour);
+            self.pass(def, out, season);
+            self.care.joined = out;
             self.plight = Plight::Free;
         }
+    }
+
+    /// Tell how little it still minds people, from zero in the wild to one. Good food only
+    /// helps so far, the rest takes generations.
+    pub fn trust(&self) -> f32 {
+        let bred = f32::from(self.generation) / f32::from(Self::TAME);
+        (bred + (1. - bred) * Self::HABIT * self.tameness).min(1.)
+    }
+
+    /// From this generation on an animal runs from nobody.
+    pub const TAME: u16 = 10;
+    /// The largest part of the missing trust that one learns in its own life.
+    const HABIT: f32 = 0.8;
+    /// From this generation on it lets itself be led, milked and slaughtered without a
+    /// fight.
+    pub const LED: u16 = 2;
+    pub const DOCILE: u16 = 3;
+    /// Its young fit into a basket from this generation on.
+    pub const CARRIED: u16 = 5;
+    /// How much tamer a friendly hand makes it, once a day.
+    const PAT: f32 = 0.1;
+
+    /// Stroke it, which only those let happen whose mother has lived with people. Tell
+    /// whether it did.
+    pub fn pat(&mut self, def: &AnimalDef, now: f64) -> bool {
+        if self.generation == 0 || def.husbandry.is_none() {
+            return false;
+        }
+        if now - self.care.patted >= 24. {
+            self.care.patted = now;
+            self.tameness = (self.tameness + Self::PAT).min(1.);
+        }
+        true
+    }
+
+    /// Before these generations it kicks this often when somebody milks it.
+    const KICKS: [f32; Self::DOCILE as usize] = [0.5, 0.2, 0.1];
+
+    /// Tell how likely it kicks whoever milks it.
+    pub fn kicks(&self) -> f32 {
+        let kicks = Self::KICKS.get(usize::from(self.generation));
+        kicks.copied().unwrap_or(0.)
     }
 
     /// Tell whether nothing is left of it at this hour.
@@ -219,9 +330,8 @@ impl Individual {
             && (Self::LEAN..=1.).contains(&self.weight)
             && (0. ..=1.).contains(&self.tameness)
             && self.traits.is_valid()
-            && self
-                .pregnancy
-                .is_none_or(|it| it.due.is_finite() && it.father.is_valid())
+            && self.pregnancy.is_none_or(|it| it.is_valid())
+            && self.care.is_valid()
     }
 }
 
@@ -251,6 +361,12 @@ impl Herd {
     /// ever joins them, and they have no home to return to.
     pub fn is_wild(&self) -> bool {
         self.room > 0
+    }
+
+    /// Tell whether its animals look after themselves. All others fare as well as people let
+    /// them, see [`crate::Pen`].
+    pub fn follows_season(&self, def: &AnimalDef) -> bool {
+        self.is_wild() || def.husbandry.is_none()
     }
 
     /// Look up the kind of its animals, which every herd in memory has.
@@ -288,8 +404,10 @@ impl Herd {
     /// Catch up with the hours in which nobody was near, at the weight of the season.
     pub fn pass(&mut self, def: &AnimalDef, now: f64, season: f32) {
         self.grow((now - self.hour).max(0.));
-        for animal in &mut self.animals {
-            animal.pass(def, now, season);
+        if self.follows_season(def) {
+            for animal in &mut self.animals {
+                animal.pass(def, now, season);
+            }
         }
         self.animals.retain(|animal| !animal.is_gone(now));
         self.hour = now;

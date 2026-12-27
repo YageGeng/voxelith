@@ -1,0 +1,17 @@
+{
+  "code": "nest-box",
+  "hardness": 0.4,
+  "support": "below",
+  "solid": true,
+  "porous": true,
+  "shape": {
+    "boxes": [
+      [2, 0, 2, 14, 2, 14],
+      {"box": [2, 2, 2, 14, 5, 4], "texture": "block/nest_rim"},
+      {"box": [2, 2, 12, 14, 5, 14], "texture": "block/nest_rim"},
+      {"box": [2, 2, 4, 4, 5, 12], "texture": "block/nest_rim"},
+      {"box": [12, 2, 4, 14, 5, 12], "texture": "block/nest_rim"}
+    ]
+  },
+  "textures": {"all": "block/nest_straw"}
+}

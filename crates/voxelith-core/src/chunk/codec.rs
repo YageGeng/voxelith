@@ -196,7 +196,7 @@ impl<'a> SavedInner<'a> {
 impl Chunk {
     /// Every file in a world uses this layout, so the header lets the server
     /// accept or reject the entire world before loading individual chunks.
-    pub const SAVE_FORMAT: u32 = 23;
+    pub const SAVE_FORMAT: u32 = 24;
 
     /// Freeze the chunk against the registries that issued its IDs.
     pub fn to_saved_bytes(&self, content: &Content) -> Vec<u8> {

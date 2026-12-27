@@ -279,7 +279,7 @@ fn new_world_metadata_records_current_format() {
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 23,
+            "format_version": 24,
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "total_hours": 1518.0,
             "rules": {
@@ -327,7 +327,7 @@ fn incompatible_world_files_remain_untouched() {
     save.wait_for_writer();
     // A complete header alone cannot guarantee that all chunk tables are present.
     fs::write(save.chunk_path(ChunkPos(IVec3::ZERO)), b"old chunk").unwrap();
-    assert_eq!(Chunk::SAVE_FORMAT, 23);
+    assert_eq!(Chunk::SAVE_FORMAT, 24);
     let dir = &save.0.world_dir;
     let files = || -> BTreeMap<_, _> {
         let dirs = [dir.clone(), dir.join("chunks"), dir.join("players")];
@@ -339,7 +339,7 @@ fn incompatible_world_files_remain_untouched() {
             .collect()
     };
     let mut meta = save.metadata();
-    for version in [22, 24] {
+    for version in [23, 25] {
         meta["format_version"] = version.into();
         save.write_metadata(&meta);
         for crashed in [false, true] {
@@ -698,7 +698,12 @@ fn incompatible_journal_is_not_replayed() {
     for (field, value, error) in [
         ("/format_version", 12, "unsupported format_version 12"),
         ("/rules/border", -1, "negative world border"),
-        ("/total_hours", -1, "negative world time"),
+        ("/total_hours", -1, "impossible world time"),
+        (
+            "/total_hours",
+            2_000_000_000_000_i64,
+            "impossible world time",
+        ),
     ] {
         // Only the journal is damaged. Its first entry must stay unapplied.
         let mut meta = original.clone();

@@ -71,11 +71,35 @@ impl Tooltip {
         if let Some((garment, hours)) =
             def.garment.as_ref().zip(stack.durability)
         {
-            let warmth = (garment.warmth(hours) * 10.).round() / 10.;
-            let args =
-                [("warmth", warmth.to_string()), ("hours", hours.to_string())];
             label.push('\n');
-            label.push_str(&locale.format("garment.tip", &args));
+            label.push_str(&match garment.armor {
+                Some(armor) => locale.format(
+                    "armor.tip",
+                    &[
+                        ("flat", armor.flat.to_string()),
+                        ("share", (armor.share * 100.).round().to_string()),
+                        ("blows", hours.to_string()),
+                    ],
+                ),
+                None => {
+                    let warmth = (garment.warmth(hours) * 10.).round() / 10.;
+                    locale.format(
+                        "garment.tip",
+                        &[
+                            ("warmth", warmth.to_string()),
+                            ("hours", hours.to_string()),
+                        ],
+                    )
+                },
+            });
+        }
+        if let Some(shield) = def.shield {
+            let args = [
+                ("lowered", shield.lowered.to_string()),
+                ("raised", shield.raised.to_string()),
+            ];
+            label.push('\n');
+            label.push_str(&locale.format("shield.tip", &args));
         }
         // Nothing else in the game tells that this can be laid down and shaped.
         if let Some(work) = content.0.becomes_blank(def) {

@@ -48,7 +48,7 @@ impl Clip {
     pub(super) fn choose(act: AnimalAct, speed: f32, gait: Gait) -> Self {
         match act {
             AnimalAct::Dead => return Self::Dead,
-            AnimalAct::Held => return Self::Held,
+            AnimalAct::Held | AnimalAct::Rest => return Self::Held,
             AnimalAct::Attack => return Self::Attack,
             _ => {},
         }

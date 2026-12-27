@@ -80,7 +80,7 @@ pub(crate) use streaming::Interest;
 pub use thread::ServerHandle;
 pub use vitals::PlayerVitals;
 pub use wildlife::Carried;
-use wildlife::{Arms, Herds, Locale, Minds, Traps, Wildlife};
+use wildlife::{Arms, Herds, Locale, Minds, Prey, Traps, Wildlife};
 pub use world::ChunkMap;
 
 /// Freeze simulation and its periodic timer while networking and disk I/O continue.
@@ -156,7 +156,7 @@ impl Plugin for ServerPlugin {
                             HeldUse::throw,
                             HeldUse::process,
                             HeldUse::shoot,
-                            HeldUse::butcher,
+                            HeldUse::handle,
                         )
                             .chain(),
                         Edits::receive,
@@ -166,9 +166,12 @@ impl Plugin for ServerPlugin {
                             // Another trap can stand there by now, which is for others.
                             Traps::release,
                             Arms::receive,
+                            Prey::receive,
                             Herds::watch,
                             Herds::follow,
                             Minds::live,
+                            // What they ate must be gone before anybody digs up the trough.
+                            Traps::settle,
                         )
                             .chain(),
                         combat::Combat::receive,

@@ -1,0 +1,10 @@
+{
+  "code": "wooden-armor",
+  "texture": "item/wooden_armor",
+  "garment": {
+    "slot": "armor",
+    "blows": 80,
+    "armor": {"flat": 0.5, "share": 0.2},
+    "texture": "entity/wooden_armor"
+  }
+}

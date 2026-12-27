@@ -1,0 +1,12 @@
+{
+  "code": "breeding",
+  "order": 98,
+  "icon": "egg",
+  "about": [
+    "nest-box",
+    "egg",
+    "roasted-egg",
+    "bowl",
+    "milk-bowl"
+  ]
+}

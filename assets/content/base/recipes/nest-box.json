@@ -1,0 +1,5 @@
+{
+  "shape": ["G G", "GGG"],
+  "keys": {"G": {"tag": "hay"}},
+  "output": {"item": "nest-box", "count": 1}
+}

@@ -66,6 +66,11 @@ impl LocalVitals {
         }
     }
 
+    /// Tell whether this is the name of the local player.
+    pub(crate) fn is(&self, name: &str) -> bool {
+        self.name == name
+    }
+
     /// Permit existing controls before the first vitals packet reaches a playing client.
     pub(crate) fn alive(local: Option<Res<'_, Self>>) -> bool {
         local.is_some_and(|local| local.dead().is_none())

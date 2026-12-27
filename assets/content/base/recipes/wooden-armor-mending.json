@@ -1,0 +1,5 @@
+{
+  "ingredients": ["wooden-armor", {"tag": "planks", "count": 2}],
+  "output": {"item": "wooden-armor", "count": 1},
+  "carries": "wooden-armor"
+}

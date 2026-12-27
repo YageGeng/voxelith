@@ -287,7 +287,8 @@ fn spread_limit_counts_the_worn_cells() {
             .chest(open.then_some(&mut chest.0[..]))
             .content(&pack.0)
             .build();
-        let mut cells = vec![Offhand, Basket, Garment(0), Garment(1)];
+        let mut cells =
+            vec![Offhand, Basket, Garment(0), Garment(1), Garment(2)];
         cells.extend((0..10).map(Hotbar));
         cells.extend((0..30).map(Backpack));
         if open {
@@ -328,7 +329,7 @@ fn spread_divides_evenly() {
         vec![Hotbar(10)],
         vec![Chest(0)],
         // Reject the first cell beyond the whole screen.
-        vec![Hotbar(0); 10 + 30 + 9 + 4 + 1],
+        vec![Hotbar(0); 10 + 30 + 9 + 5 + 1],
     ] {
         inv.apply(&Spread(invalid), &pack.0)
             .expect_err("invalid spread");
@@ -498,7 +499,7 @@ fn chest_screen_bounds_every_request() {
             item,
         },
         // Chest screens also expose the off-hand, the basket and the clothes.
-        Spread(vec![Chest(1); 10 + 30 + ChestSlots::LEN + 4 + 1]),
+        Spread(vec![Chest(1); 10 + 30 + ChestSlots::LEN + 5 + 1]),
         Gather(CraftOutput),
         Swap {
             slot: CraftOutput,
@@ -619,7 +620,7 @@ fn small_containers_hide_their_other_slots() {
     act(&mut inv, &mut chest, all(Chest(0))).unwrap();
     assert_eq!((inv.hotbar[0], chest), (stone(6), hidden));
     // A drag may cover the whole screen, but not one cell more.
-    let mut cells = vec![Offhand, Basket, Garment(0), Garment(1)];
+    let mut cells = vec![Offhand, Basket, Garment(0), Garment(1), Garment(2)];
     cells.extend((0..10).map(Hotbar));
     cells.extend((0..30).map(Backpack));
     cells.extend((0..12).map(Chest));

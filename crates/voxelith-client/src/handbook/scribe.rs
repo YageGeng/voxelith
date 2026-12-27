@@ -2,8 +2,8 @@
 use std::{collections::BTreeSet, fmt::Display, ops::RangeInclusive};
 
 use voxelith_core::{
-    BlockDef, BlockId, Content, FoodCategory, FoodDef, Furniture, GarmentSlot,
-    Hearth, Ingredient, ItemDef, ItemId, Nutrient, Step, ToolKind,
+    AnimalId, BlockDef, BlockId, Content, FoodCategory, FoodDef, Furniture,
+    GarmentSlot, Hearth, Ingredient, ItemDef, ItemId, Nutrient, Step, ToolKind,
     Translations, Way, Work,
 };
 
@@ -42,6 +42,15 @@ impl Scribe<'_> {
         def.map_or("", |def| self.lang.item_name(self.locale, def))
     }
 
+    /// Name a species for a text about it.
+    fn animal(&self, id: AnimalId) -> (&'static str, String) {
+        let def = self.content.animals.def(id);
+        let name = def.map_or_else(String::new, |def| {
+            self.text(&def.name_key()).to_owned()
+        });
+        ("animal", name)
+    }
+
     /// Name a kind of tool, whatever it is made of.
     fn tool(&self, kind: ToolKind) -> &str {
         self.text(match kind {
@@ -54,6 +63,8 @@ impl Scribe<'_> {
             ToolKind::Hammer => "handbook.hammer",
             ToolKind::Spear => "handbook.spear",
             ToolKind::Bow => "handbook.bow",
+            ToolKind::Rope => "handbook.rope",
+            ToolKind::Shield => "handbook.shield",
         })
     }
 
@@ -287,16 +298,18 @@ impl Scribe<'_> {
             },
             Step::Change => self.format("handbook.change", &[blocks()]),
             Step::Rot => self.text("handbook.rot").to_owned(),
+            Step::Milk(animal) => {
+                self.format("handbook.milk", &[self.animal(*animal)])
+            },
+            Step::Lay(animal) => {
+                self.format("handbook.lay", &[self.animal(*animal)])
+            },
             Step::Butcher(animal) => {
                 if let Some((_, count)) = &way.output {
                     let args = [("count", Self::range(count))];
                     details.push(self.format("handbook.butcher_count", &args));
                 }
-                let def = self.content.animals.def(*animal);
-                let name = def.map_or_else(String::new, |def| {
-                    self.text(&def.name_key()).to_owned()
-                });
-                self.format("handbook.butcher", &[("animal", name)])
+                self.format("handbook.butcher", &[self.animal(*animal)])
             },
         };
         if !way.also.is_empty() {
@@ -403,14 +416,26 @@ impl Scribe<'_> {
                 facts.push(self.format("handbook.potash", &args));
             }
         }
+        if let Some(shield) = def.shield {
+            let args = [
+                ("lowered", shield.lowered.to_string()),
+                ("raised", shield.raised.to_string()),
+            ];
+            facts.push(self.format("shield.tip", &args));
+        }
         if let Some(garment) = &def.garment {
+            let armor = garment.armor;
+            let share = armor.map_or(0., |it| (it.share * 100.).round());
             let args = [
                 ("warmth", garment.warmth.to_string()),
-                ("hours", garment.hours.to_string()),
+                ("hours", garment.life.to_string()),
+                ("flat", armor.map_or(0., |it| it.flat).to_string()),
+                ("share", share.to_string()),
             ];
             let key = match garment.slot {
                 GarmentSlot::Upper => "handbook.upper",
                 GarmentSlot::Lower => "handbook.lower",
+                GarmentSlot::Armor => "handbook.armor",
             };
             facts.push(self.format(key, &args));
         }
@@ -458,8 +483,12 @@ impl Scribe<'_> {
         let key = def.map_or("handbook.useless", |def| {
             if def.edible().is_some() {
                 "handbook.eats"
-            } else if def.garment.is_some() {
-                "handbook.wears"
+            } else if let Some(garment) = &def.garment {
+                if garment.armor.is_some() {
+                    "handbook.protects"
+                } else {
+                    "handbook.wears"
+                }
             } else if def.bow.is_some() {
                 "handbook.shoots"
             } else if self.flies(def) {
@@ -471,6 +500,10 @@ impl Scribe<'_> {
                 .is_some_and(|it| it.kind == ToolKind::Firestarter)
             {
                 "handbook.lights"
+            } else if def.tool.is_some_and(|it| it.kind == ToolKind::Rope) {
+                "handbook.leads"
+            } else if def.shield.is_some() {
+                "handbook.protects"
             } else if def.placed().is_some() {
                 "handbook.places"
             } else {

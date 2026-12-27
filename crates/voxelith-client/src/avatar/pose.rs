@@ -29,6 +29,8 @@ pub(crate) enum Grasp {
     },
     /// Hold an animal before the chest along with the other hand.
     Carry,
+    /// Hold a shield before the body.
+    Guard,
 }
 
 /// Plain animation inputs, sampled once for the whole avatar.
@@ -156,6 +158,7 @@ impl Gait {
                     (inward * raise, 18_f32.lerp(level, raise))
                 },
                 Grasp::Carry => (22., 62.),
+                Grasp::Guard => (44., 34.),
             });
             if let Some((inward, up)) = raised {
                 return Quat::from_rotation_y(side * inward.to_radians())

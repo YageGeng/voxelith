@@ -5,8 +5,9 @@ use bevy::{math::DVec3, prelude::*};
 use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockPos, ContainerMenu, Content, Feat, GameMode, HeldSlot, Inventory,
-    InventoryAction, ItemId, ItemStack, Pot, Shot, WeaponDef, Wear,
+    BlockPos, Blow, ContainerMenu, Content, Feat, GameMode, GarmentSlot,
+    HeldSlot, Inventory, InventoryAction, ItemId, ItemStack, Pot, Shot,
+    ToolKind, WeaponDef, Wear,
 };
 use voxelith_protocol::{
     Carrying, ChestView, InventoryRequest, InventorySnapshot, PlayerPose,
@@ -86,13 +87,71 @@ impl PlayerInventory {
         self.queue_snapshot();
     }
 
-    /// Wear down everything on a survival player's body by some hours.
+    /// Break the rope whose last use is over, wherever in the bags it is by now.
+    // shortcut: whoever drops it in time can lead one more animal with it.
+    pub(crate) fn break_rope(&mut self, content: &Content) {
+        let is_last = |stack: &ItemStack| {
+            stack.durability == Some(1)
+                && stack.usable_tool(&content.items) == Some(ToolKind::Rope)
+        };
+        let mut slots = self.inventory.slots_mut();
+        let found = slots.find(|cell| cell.as_ref().is_some_and(is_last));
+        let Some(rope) = found.and_then(Option::take) else {
+            return;
+        };
+        drop(slots);
+        self.note_wear(Some(rope), None, content);
+        self.queue_snapshot();
+    }
+
+    /// Fill as many empty vessels of this hand as there are, and return the full ones that
+    /// find no room in the bags. Whatever has no vessel is lost.
+    pub(crate) fn fill(
+        &mut self,
+        slot: HeldSlot,
+        mut full: ItemStack,
+        content: &Content,
+    ) -> Option<ItemStack> {
+        let empty = self.inventory.take_held_count(slot, full.count)?;
+        full.count = empty.count;
+        self.queue_snapshot();
+        self.inventory.insert(full, content)
+    }
+
+    /// Weaken a blow by what the player holds and wears, and wear that down. Returns the
+    /// rest, and whether a shield has met it.
+    pub(crate) fn parry(
+        &mut self,
+        blow: Blow,
+        content: &Content,
+    ) -> (f32, bool) {
+        let worn = |it: &Inventory| {
+            let armor = it.garments.get(GarmentSlot::Armor.index());
+            [it.offhand, armor.copied().flatten()]
+        };
+        let before = worn(&self.inventory);
+        let result = self.inventory.parry(blow, content);
+        for (before, after) in before.into_iter().zip(worn(&self.inventory)) {
+            if before != after {
+                self.note_wear(before, after, content);
+                self.queue_snapshot();
+            }
+        }
+        result
+    }
+
+    /// Wear down the clothes on a survival player's body by some hours.
     pub(crate) fn wear_garments(&mut self, hours: u16, content: &Content) {
         if self.mode != GameMode::Survival {
             return;
         }
         let before = self.inventory.garments;
-        for slot in &mut self.inventory.garments {
+        // Only blows harm the armour.
+        for part in GarmentSlot::CLOTHES {
+            let Some(slot) = self.inventory.garments.get_mut(part.index())
+            else {
+                continue;
+            };
             slot.take_if(|stack| {
                 let left = stack.durability.as_mut();
                 left.is_some_and(|left| {
@@ -353,7 +412,11 @@ impl PlayerInventory {
         }
         if self.inventory.garments != garments {
             tracing::debug!("{id} now wears {:?}", self.inventory.garments);
-            if self.inventory.garments.iter().all(Option::is_some) {
+            let worn = |part: GarmentSlot| {
+                let slot = self.inventory.garments.get(part.index());
+                slot.is_some_and(Option::is_some)
+            };
+            if GarmentSlot::CLOTHES.into_iter().all(worn) {
                 edits.did(id, Feat::Dress);
             }
         }

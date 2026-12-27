@@ -1,0 +1,9 @@
+{
+  "code": "egg",
+  "texture": "item/egg",
+  "display_size": 0.26,
+  "model": {"boxes": [[7, 0, 7, 9, 1, 9], [6, 1, 6, 10, 4, 10], [7, 4, 7, 9, 5, 9]]},
+  "textures": {"all": "item3d/egg_shell"},
+  "food": {"satiety": 40, "stew": 150, "category": "protein", "fresh_hours": 240, "rot_hours": 120},
+  "cooks_into": "roasted-egg"
+}

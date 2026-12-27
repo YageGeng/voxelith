@@ -16,6 +16,14 @@
     {"item": "raw-hide", "count": 2},
     {"item": "bone", "count": 2}
   ],
+  "husbandry": {
+    "feeds": ["mash"],
+    "appetite": 3,
+    "breeds_after": 24,
+    "gestation_days": 10,
+    "litter": [4, 8],
+    "nursing_days": 18
+  },
   "model": "animal/pig",
   "sounds": {
     "idle": ["pig-idle-1", "pig-idle-2"],

@@ -18,7 +18,7 @@ use voxelith_protocol::{
 };
 
 use crate::{
-    DropSpawn, PlayerInventory, PlayerVitals, WorldClock, WorldRules,
+    DropSpawn, PlayerInventory, PlayerVitals, WorldClock,
     combat::{Combat, Fighters},
     deeds::Record,
     movement::Movement,
@@ -486,7 +486,7 @@ impl Targets<'_, '_> {
             && !*spent
             && let Some(thrower) = *thrower
         {
-            let stop = self.hit(world.rules(), thrower, *damage, [from, next]);
+            let stop = self.hit(world, thrower, *damage, [from, next]);
             *spent = stop.is_some() || body.resting.is_some();
             if *arrow && *spent {
                 self.prey.noise(Noise::ArrowHit, stop.unwrap_or(next));
@@ -515,7 +515,7 @@ impl Targets<'_, '_> {
     /// Hit the first player or animal between two points and tell where the weapon stops.
     fn hit(
         &mut self,
-        rules: &WorldRules,
+        world: &Movement<'_>,
         thrower: Entity,
         damage: f32,
         [from, to]: [DVec3; 2],
@@ -531,11 +531,15 @@ impl Targets<'_, '_> {
             .into_iter()
             .flatten()
             .min_by(|(a, _), (b, _)| a.total_cmp(b))?;
-        if let Ok((_, _, inventory, mut state, _)) =
+        if let Ok((_, pose, mut inventory, mut state, _)) =
             self.players.get_mut(target)
         {
             let now = self.clock.elapsed;
-            let hurt = state.strike(rules, inventory.mode, damage, now);
+            let body = (pose, self.prey.is_low(target));
+            // What counts for a shield is the flight, not where it touches the body.
+            let behind = pose.position - line.dir;
+            let blow = (damage, behind);
+            let hurt = state.strike(blow, now, body, &mut inventory, world);
             tracing::debug!(
                 "a weapon thrown by {thrower} hit {target}, hurting: {hurt}"
             );

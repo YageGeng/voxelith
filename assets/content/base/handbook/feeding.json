@@ -1,0 +1,14 @@
+{
+  "code": "feeding",
+  "order": 97,
+  "icon": "trough",
+  "about": [
+    "trough",
+    "water-trough",
+    "dry-grass",
+    "straw",
+    "grain",
+    "oil-cake",
+    "manure"
+  ]
+}

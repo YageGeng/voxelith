@@ -1,0 +1,16 @@
+{
+  "code": "manure",
+  "texture": "item/manure",
+  "tags": ["compostable"],
+  "model": {
+    "boxes": [
+      [5, 0, 5, 11, 1, 11],
+      [4, 0, 6, 5, 1, 10],
+      [11, 0, 6, 12, 1, 10],
+      [6, 1, 6, 10, 2, 10],
+      [7, 2, 7, 9, 3, 9]
+    ]
+  },
+  "textures": {"all": "item3d/manure"},
+  "fertilizer": {"feed": [15, 0, 15]}
+}

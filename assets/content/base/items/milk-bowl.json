@@ -1,0 +1,25 @@
+{
+  "code": "milk-bowl",
+  "texture": "item/milk_bowl",
+  "model": {
+    "boxes": [
+      [5, 0, 5, 11, 1, 11],
+      [4, 1, 4, 12, 2, 12],
+      [3, 2, 3, 13, 3, 4],
+      [3, 2, 12, 13, 3, 13],
+      [3, 2, 4, 4, 3, 12],
+      [12, 2, 4, 13, 3, 12],
+      {"box": [4, 2, 4, 12, 3, 12], "texture": "item3d/milk"}
+    ]
+  },
+  "textures": {"all": "block/clay_fired", "up": "block/cooking_pot_top"},
+  "max_stack": 16,
+  "food": {
+    "satiety": 120,
+    "category": "dairy",
+    "fresh_hours": 36,
+    "rot_hours": 24,
+    "rots_into": "bowl",
+    "leaves": "bowl"
+  }
+}

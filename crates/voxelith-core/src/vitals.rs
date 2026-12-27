@@ -19,11 +19,13 @@ pub enum DamageCause {
     Wolf,
     /// Ate raw meat.
     Poison,
+    /// Kicked by an animal that did not want to be milked.
+    Kick,
 }
 
 impl DamageCause {
     // Contiguous discriminants index one independent cooldown per cause.
-    const COUNT: usize = Self::Poison as usize + 1;
+    const COUNT: usize = Self::Kick as usize + 1;
 }
 
 /// What the surroundings and the clothes do to the warmth of a body.
@@ -434,6 +436,13 @@ impl Vitals {
         hits
     }
 
+    /// Tell whether a hit of this kind would count. Shields and armour only wear down then.
+    pub fn is_exposed(&self, cause: DamageCause, now: f64) -> bool {
+        let last = self.last_hit.get(cause as usize).copied().flatten();
+        self.dead.is_none()
+            && last.is_none_or(|time| now - time >= Self::HIT_COOLDOWN)
+    }
+
     /// Apply a positive hit unless dead or protected from this cause.
     pub fn damage(
         &mut self,
@@ -441,22 +450,26 @@ impl Vitals {
         cause: DamageCause,
         now: f64,
     ) -> bool {
-        if self.dead.is_some() || amount <= 0. {
+        if amount <= 0. || !self.is_exposed(cause, now) {
             return false;
         }
-        let last = self
+        *self
             .last_hit
             .get_mut(cause as usize)
-            .expect("one cooldown per cause");
-        if last.is_some_and(|time| now - time < Self::HIT_COOLDOWN) {
-            return false;
-        }
-        *last = Some(now);
+            .expect("one cooldown per cause") = Some(now);
         self.health = (self.health - amount).max(0.);
         if self.health <= 0. {
             self.dead = Some(cause);
         }
         true
+    }
+
+    /// Take a hit of which nothing got through. The next one of its kind has to wait all the
+    /// same, or two at once would wear a shield down twice.
+    pub fn deflect(&mut self, cause: DamageCause, now: f64) {
+        if let Some(last) = self.last_hit.get_mut(cause as usize) {
+            *last = Some(now);
+        }
     }
 
     /// Upset the stomach for some more hours.

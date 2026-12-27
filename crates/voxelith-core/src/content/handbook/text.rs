@@ -6,8 +6,9 @@ use typed_builder::TypedBuilder;
 use super::{Guide, Store};
 use crate::{
     Brine, Content, ContentError, Crop, Exposure, Farm, FarmWater, FireState,
-    FoodDef, Hearth, Ingredient, ItemDef, Night, Nutrient, Nutrition, Pot,
-    RecipeInput, Room, SignText, Translations, Vitals, WeaponDef,
+    FoodDef, Hearth, Individual, Ingredient, ItemDef, Night, Nutrient,
+    Nutrition, Pen, Pot, RecipeInput, Room, SignText, Spell, StoreKind,
+    Translations, Vitals, WeaponDef,
 };
 
 /// One paragraph of a guide.
@@ -278,6 +279,15 @@ impl GuideWriter<'_> {
             ("cold", "fire") => Exposure::FIRE_WARMTH.into(),
             ("cold", "reach") => Exposure::FIRE_REACH,
             ("cold", "wet") => Exposure::WET_CHILL.into(),
+            ("pen", "hay") => StoreKind::Hay.portions().into(),
+            ("pen", "water") => StoreKind::Water.portions().into(),
+            ("pen", "cells") => Pen::CELLS_EACH as f64,
+            ("pen", "pasture") => Pen::PASTURE_EACH as f64,
+            ("pen", "frost") => Spell::FROST.into(),
+            ("pen", "led") => Individual::LED.into(),
+            ("pen", "docile") => Individual::DOCILE.into(),
+            ("pen", "carried") => Individual::CARRIED.into(),
+            ("pen", "tame") => Individual::TAME.into(),
             ("sign", "chars") => SignText::MAX_CHARS as f64,
             ("sign", "lines") => SignText::MAX_LINES as f64,
             ("kiln", field) => return self.kiln(pack, field),
@@ -383,6 +393,8 @@ impl GuideWriter<'_> {
         let soil = || block?.fertility();
         let animals = &self.content.animals;
         let animal = || animals.def(animals.id(code)?);
+        let kept = || animal()?.husbandry.as_ref();
+        let armor = || item?.garment.as_ref()?.armor;
         let sickness = || food()?.sickness;
         let window = || {
             let berry = berry().map(|berry| berry.habitat.temperature);
@@ -409,10 +421,22 @@ impl GuideWriter<'_> {
             "herd" => Some(Self::range(animal()?.herd.clone())),
             "held" => Some(animal()?.carried_seconds?.to_string()),
             "bite" => Some(animal()?.bite?.damage.to_string()),
+            "appetite" => Some(kept()?.appetite.to_string()),
+            "gestation" => Some(kept()?.gestation_days.to_string()),
+            "nursing" => Some(kept()?.nursing_days.to_string()),
+            "litter" => Some(Self::range(kept()?.litter.clone())),
+            "grown" => Some(animal()?.mature_days.to_string()),
+            "bowls" => Some(kept()?.milk?.count.to_string()),
+            "laying" => Some(kept()?.laying?.hours.to_string()),
+            "kick" => Some(kept()?.kick.to_string()),
+            "flat" => Some(armor()?.flat.to_string()),
+            "share" => Some(Self::percent(armor()?.share).to_string()),
+            "lowered" => Some(item?.shield?.lowered.to_string()),
+            "raised" => Some(item?.shield?.raised.to_string()),
             "keeps" => Some(Self::hundredths(food()?.keeps).to_string()),
             "portions" => Some(item?.holds?.portions.to_string()),
             "warmth" => Some(item?.garment.as_ref()?.warmth.to_string()),
-            "worn" => Some(item?.garment.as_ref()?.hours.to_string()),
+            "worn" => Some(item?.garment.as_ref()?.life.to_string()),
             "fuel" => Some(item?.fuel_hours?.to_string()),
             "slots" => Some(block?.container?.slots.to_string()),
             "spoilage" => Some(block?.container?.spoilage.to_string()),

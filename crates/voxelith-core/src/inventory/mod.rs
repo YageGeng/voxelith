@@ -12,7 +12,7 @@ use typed_builder::TypedBuilder;
 
 use crate::{
     BlockPos, BowDef, Container, Content, FireState, FoodDef, GarmentSlot,
-    ItemId, ItemRegistry, Pot, ToolKind, WeaponDef,
+    ItemId, ItemRegistry, Pot, Shield, ToolKind, WeaponDef,
 };
 
 use area::Area;
@@ -91,6 +91,10 @@ pub enum UseAction {
     Draw(ItemStack),
     /// Cut up the carcass in sight with this knife.
     Butcher(ItemStack),
+    /// Tie the animal in sight to this rope.
+    Tether(ItemStack),
+    /// Milk the animal in sight into this kind of vessel.
+    Milk(ItemId),
     /// Work on this kind of item at a station.
     Process {
         pos: BlockPos,
@@ -102,6 +106,25 @@ pub enum UseAction {
 impl UseAction {
     /// How long a knife takes to get through a carcass.
     pub const BUTCHERING: Duration = Duration::from_millis(2500);
+    pub const TETHERING: Duration = Duration::from_millis(1000);
+    pub const MILKING: Duration = Duration::from_millis(2000);
+
+    /// Tell what a hand with this stack does to an animal in sight.
+    pub fn handling(stack: &ItemStack, content: &Content) -> Option<Self> {
+        match stack.usable_tool(&content.items) {
+            Some(ToolKind::Knife) => Some(Self::Butcher(*stack)),
+            Some(ToolKind::Rope) => Some(Self::Tether(*stack)),
+            _ => content
+                .animals
+                .is_milked_into(stack.item)
+                .then_some(Self::Milk(stack.item)),
+        }
+    }
+
+    /// Tell whether it needs an animal in sight, dead or alive.
+    pub fn needs_animal(self) -> bool {
+        matches!(self, Self::Butcher(_) | Self::Tether(_) | Self::Milk(_))
+    }
 
     /// Time every hold identically for prediction and completion.
     pub fn duration(self) -> Duration {
@@ -112,6 +135,8 @@ impl UseAction {
             // The release ends it, not the time.
             Self::Draw(_) => Duration::MAX,
             Self::Butcher(_) => Self::BUTCHERING,
+            Self::Tether(_) => Self::TETHERING,
+            Self::Milk(_) => Self::MILKING,
             Self::Process { duration, .. } => duration,
         }
     }
@@ -244,6 +269,16 @@ pub enum GameMode {
 }
 
 type Slot = Option<ItemStack>;
+
+/// A blow with a weapon, teeth or hooves, before anything softens it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Blow {
+    pub damage: f32,
+    /// It comes from where a shield can be.
+    pub front: bool,
+    /// The player crouches behind the shield.
+    pub raised: bool,
+}
 
 /// What its owner should know about a tool after some work with it, or about a garment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -513,6 +548,12 @@ impl ItemStack {
         items.def(self.item)?.bow
     }
 
+    /// Find the shield in this stack unless it is worn out.
+    pub fn usable_shield(&self, items: &ItemRegistry) -> Option<Shield> {
+        self.usable_tool(items)?;
+        items.def(self.item)?.shield
+    }
+
     /// Only stacks with identical remaining wear can share a slot. Meals also need the
     /// same ingredients and the same age, so that no fresh one saves an old one.
     pub fn compatible(&self, other: &Self) -> bool {
@@ -635,6 +676,40 @@ impl Inventory {
         worn.fold(0., |sum, warmth| sum + warmth)
     }
 
+    /// Weaken a blow first by the shield in the off-hand and then by the armour, which both
+    /// wear down. Returns the rest, and whether the shield has met it.
+    pub fn parry(&mut self, blow: Blow, content: &Content) -> (f32, bool) {
+        let Blow {
+            mut damage,
+            front,
+            raised,
+        } = blow;
+        let shield = self
+            .offhand
+            .filter(|_| front)
+            .and_then(|stack| stack.usable_shield(&content.items));
+        if let Some(shield) = shield {
+            let stops = if raised {
+                shield.raised
+            } else {
+                shield.lowered
+            };
+            damage = (damage - stops).max(0.);
+            self.damage_held(HeldSlot::Offhand);
+        }
+        if damage > 0.
+            && let Some(cell) =
+                self.garments.get_mut(GarmentSlot::Armor.index())
+            && let Some(armor) = cell
+                .and_then(|stack| content.items.def(stack.item))
+                .and_then(|def| def.garment.as_ref()?.armor)
+        {
+            damage = armor.soften(damage);
+            cell.take_if(ItemStack::damage);
+        }
+        (damage, shield.is_some())
+    }
+
     /// Tell how many slots the basket on the back adds, if there is one.
     pub fn bag_layout(&self, content: &Content) -> Option<Container> {
         content.carrier(self.basket?.item)
@@ -722,13 +797,16 @@ impl Inventory {
         self.wields(slot)
             && self.held(slot).is_some_and(|stack| match action {
                 // Pickups and spoilage can change the count and age between bites.
-                UseAction::Eat(item) | UseAction::Process { item, .. } => {
+                UseAction::Eat(item)
+                | UseAction::Milk(item)
+                | UseAction::Process { item, .. } => {
                     stack.item == item && stack.count > 0
                 },
                 UseAction::Ignite { drill: tool, .. }
                 | UseAction::Throw(tool)
                 | UseAction::Draw(tool)
-                | UseAction::Butcher(tool) => *stack == tool,
+                | UseAction::Butcher(tool)
+                | UseAction::Tether(tool) => *stack == tool,
             })
     }
 

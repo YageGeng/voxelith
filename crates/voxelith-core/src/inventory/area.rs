@@ -347,7 +347,7 @@ mod tests {
     #[test]
     fn slots_name_distinct_cells() {
         // The upper half, backpack, hotbar, off-hand, basket and clothes, then the bag.
-        let expected = [53, 53 + 12, 71, 71 + 12];
+        let expected = [54, 54 + 12, 72, 72 + 12];
         for (mut bench, expected) in Bench::all().zip(expected) {
             let mut menu = bench.menu();
             let lent = menu.cells().map(|(area, slots)| (area, slots.len()));

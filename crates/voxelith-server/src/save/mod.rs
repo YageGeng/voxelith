@@ -94,6 +94,9 @@ impl ServerError {
 }
 
 impl Metadata {
+    /// No world gets this old.
+    const LAST_HOUR: f64 = 1e12;
+
     /// Record the same header for initial creation and every journaled snapshot.
     fn new(rules: WorldRules, time: GameTime) -> Self {
         // Wall time orders saves even when the simulated clock is paused.
@@ -125,8 +128,9 @@ impl Metadata {
         meta.rules
             .validate()
             .map_err(|e| ServerError::at(path, e))?;
-        if meta.total_hours < 0. {
-            return Err(ServerError::at(path, "negative world time"));
+        // Beyond that the hours get too coarse to count them one by one.
+        if !(0. ..=Self::LAST_HOUR).contains(&meta.total_hours) {
+            return Err(ServerError::at(path, "impossible world time"));
         }
         Ok(meta)
     }

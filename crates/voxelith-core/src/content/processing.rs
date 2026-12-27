@@ -35,7 +35,9 @@ pub struct ProcessBook(Vec<Process>);
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProcessFile {
-    station: String,
+    station: Option<String>,
+    /// Several stations in a row, each of which turns into the next one.
+    chain: Option<Vec<String>>,
     input: Option<InputFile>,
     #[serde(default)]
     outputs: Vec<OutputFile>,
@@ -59,19 +61,37 @@ impl Process {
     }
 
     /// Resolve one file, which either works on what a hand gives or empties the station.
+    /// Every step of a chain is a process of its own.
     fn load(
         file: &PackFile<'_>,
         blocks: &BlockRegistry,
         items: &ItemRegistry,
-    ) -> Result<Self, ContentError> {
+    ) -> Result<Vec<Self>, ContentError> {
         let raw: ProcessFile = file.read()?;
         let recipes = RecipeLoader { file, items };
         let input = raw.input.map(|input| recipes.input(input, "input"));
         let input = input.transpose()?;
-        let station = file.block("station", &raw.station, blocks)?;
-        let becomes = raw.becomes.as_ref();
-        let becomes = becomes.map(|name| file.block("becomes", name, blocks));
-        let becomes = becomes.transpose()?;
+        let steps = match (&raw.station, &raw.chain, &raw.becomes) {
+            (Some(station), None, becomes) => {
+                let becomes = becomes.as_ref();
+                let becomes =
+                    becomes.map(|name| file.block("becomes", name, blocks));
+                let station = file.block("station", station, blocks)?;
+                vec![(station, becomes.transpose()?)]
+            },
+            (None, Some(chain), None) if chain.len() > 1 => {
+                let link = |name: &String| file.block("chain", name, blocks);
+                let chain: Vec<_> =
+                    chain.iter().map(link).collect::<Result<_, _>>()?;
+                let next = chain.iter().skip(1).map(|&next| Some(next));
+                chain.iter().copied().zip(next).collect()
+            },
+            _ => {
+                let reason = "expected a station, or else a chain of blocks";
+                return Err(file.invalid("station", reason));
+            },
+        };
+        let turns = steps.iter().all(|(_, becomes)| becomes.is_some());
         let outputs = raw.outputs.iter().enumerate();
         let outputs = outputs
             .map(|(i, it)| recipes.output(it, &format!("outputs[{i}]")))
@@ -89,12 +109,12 @@ impl Process {
                 "expected 0.1 to 60 seconds",
             ),
             (
-                input.is_none() && becomes.is_none(),
+                input.is_none() && !turns,
                 "becomes",
                 "expected another block when an empty hand takes something out",
             ),
             (
-                outputs.is_empty() && becomes.is_none(),
+                outputs.is_empty() && !turns,
                 "outputs",
                 "expected something to come of it",
             ),
@@ -104,13 +124,16 @@ impl Process {
         {
             return Err(file.invalid(key, reason));
         }
-        Ok(Self::builder()
-            .station(station)
-            .input(input)
-            .outputs(outputs)
-            .becomes(becomes)
-            .duration(Duration::from_secs_f32(seconds))
-            .build())
+        let step = |(station, becomes)| {
+            Self::builder()
+                .station(station)
+                .input(input)
+                .outputs(outputs.clone())
+                .becomes(becomes)
+                .duration(Duration::from_secs_f32(seconds))
+                .build()
+        };
+        Ok(steps.into_iter().map(step).collect())
     }
 
     /// Tell whether the same hand at the same station could mean both.
@@ -133,17 +156,18 @@ impl ProcessBook {
         let mut book = Self::default();
         for pack in packs {
             for file in pack.json_files("processing")? {
-                let process = Process::load(&file, blocks, items)?;
-                if book.0.iter().any(|it| it.overlaps(&process, items)) {
-                    let reason =
-                        "another process takes the same at this station";
-                    return Err(file.invalid("input", reason));
+                for process in Process::load(&file, blocks, items)? {
+                    if book.0.iter().any(|it| it.overlaps(&process, items)) {
+                        let reason =
+                            "another process takes the same at this station";
+                        return Err(file.invalid("input", reason));
+                    }
+                    if book.is_endless(&process) {
+                        let reason = "expected an end, but an empty hand would never stop here";
+                        return Err(file.invalid("becomes", reason));
+                    }
+                    book.0.push(process);
                 }
-                if book.is_endless(&process) {
-                    let reason = "expected an end, but an empty hand would never stop here";
-                    return Err(file.invalid("becomes", reason));
-                }
-                book.0.push(process);
             }
         }
         Ok(book)

@@ -475,3 +475,15 @@ fn sickness_wears_off_by_the_hour() {
     }
     assert!((player.sick_hours - Vitals::MAX_SICK_HOURS).abs() < 1e-9);
 }
+
+/// A blow that a shield stops altogether hurts nobody, but holds off the next one as long
+/// as any other.
+#[test]
+fn a_stopped_blow_holds_off_the_next_one() {
+    let mut player = Vitals::fresh();
+    player.deflect(DamageCause::Spear, 10.);
+    assert!(!player.is_exposed(DamageCause::Spear, 10.2));
+    assert!(!player.damage(3., DamageCause::Spear, 10.2));
+    assert!(player.is_exposed(DamageCause::Wolf, 10.2));
+    assert!(player.damage(3., DamageCause::Spear, 10.6));
+}

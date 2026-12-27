@@ -828,9 +828,8 @@ mod tests {
                 (shape.size * edges / edges.max_element()).max_element();
             let expected = match def.grip {
                 ItemGrip::Palm => match def.code.trim_start_matches("base:") {
-                    "acerola" | "blueberry" | "lingonberry" | "strawberry" => {
-                        0.26
-                    },
+                    "acerola" | "blueberry" | "lingonberry" | "strawberry"
+                    | "egg" | "roasted-egg" => 0.26,
                     "bolete" | "roasted-bolete" | "stone" => 0.3,
                     "soybean" => 0.28,
                     seeds if seeds.ends_with("-seeds") => 0.28,

@@ -137,6 +137,11 @@ impl Arm {
                 Vec3::new(side * 0.36, -0.42, -1.),
                 Vec2::new(18., 15.),
             )),
+            Some(Grasp::Guard) => Some((
+                1.,
+                Vec3::new(side * 0.24, -0.4, -0.95),
+                Vec2::new(4., 4.),
+            )),
             _ => None,
         };
         if let Some((share, goal, angles)) = reach {

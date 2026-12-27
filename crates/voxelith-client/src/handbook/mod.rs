@@ -971,10 +971,11 @@ mod tests {
                 let made = book.ways.sources(id).next().is_some();
                 let noted = texts.iter().any(|text| text.contains(creative));
                 assert!(made != noted, "{language} {name}: {texts:?}");
-                // Only clothes promise to keep anyone warm.
+                // Only clothes promise to keep anyone warm, and armour is none.
                 let warm = |text: &String| text.contains("保暖");
                 let def = world.resource::<ClientContent>().0.items.def(id);
-                let garment = def.unwrap().garment.is_some();
+                let garment = def.unwrap().garment.as_ref();
+                let garment = garment.is_some_and(|it| it.armor.is_none());
                 assert_eq!(
                     texts.iter().any(warm),
                     garment && language == "zh_cn",

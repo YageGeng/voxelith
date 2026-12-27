@@ -38,7 +38,7 @@ impl Plugin for SoundPlugin {
 pub(crate) struct Sounds {
     /// Several recordings of the same call keep a herd from sounding like a machine.
     calls: HashMap<String, HashMap<Call, Vec<Handle<AudioSource>>>>,
-    noises: [Option<Handle<AudioSource>>; 3],
+    noises: [Option<Handle<AudioSource>>; 5],
 }
 
 impl Sounds {
@@ -79,8 +79,14 @@ impl Sounds {
             calls.insert(def.code.clone(), files.collect());
         }
         let directory = root.join("base/sounds");
-        let noises = ["bow-shot", "arrow-hit", "trap-shut"]
-            .map(|name| open(&directory.join(name).with_extension("ogg")));
+        let noises = [
+            "bow-shot",
+            "arrow-hit",
+            "trap-shut",
+            "milking",
+            "shield-block",
+        ]
+        .map(|name| open(&directory.join(name).with_extension("ogg")));
         tracing::info!("loaded the sounds of {} animals", calls.len());
         Self { calls, noises }
     }
@@ -111,11 +117,13 @@ impl Sounds {
 
     /// Find the recording of a noise.
     fn noise(&self, noise: Noise) -> Option<&Handle<AudioSource>> {
-        let [shot, hit, shut] = &self.noises;
+        let [shot, hit, shut, milk, block] = &self.noises;
         match noise {
             Noise::BowShot => shot,
             Noise::ArrowHit => hit,
             Noise::TrapShut => shut,
+            Noise::Milking => milk,
+            Noise::ShieldBlock => block,
         }
         .as_ref()
     }

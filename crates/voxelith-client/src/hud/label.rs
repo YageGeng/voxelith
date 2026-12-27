@@ -1,16 +1,16 @@
 //! Tell what the thing under the crosshair needs next.
 use voxelith_core::{
     BlockId, BlockPos, Brine, Climate, Face, Hearth, Ingredient, ItemId,
-    KilnStep, PitTop, Pot, Rack, Room, Work,
+    KilnStep, PitTop, Pot, Rack, Room, Sex, StoreKind, Work,
 };
-use voxelith_protocol::FirePit;
+use voxelith_protocol::{AnimalCare, FirePit};
 
 use crate::{
     ClientInventory,
     animals::{Arms, Sighted},
     blanks::LiveBlank,
     hud::SelectionPanel,
-    i18n::ItemNames,
+    i18n::{ItemNames, Locale},
     interaction::Aim,
     rooms::{Keeping, Place},
 };
@@ -80,6 +80,15 @@ impl Aim {
         let mut parts = vec![locale.text(&def.name_key()).to_owned()];
         if !sighted.grown {
             parts.push(locale.text("wildlife.young").to_owned());
+        } else if def.husbandry.is_some() && !sighted.dead {
+            let sex = match sighted.sex {
+                Sex::Female => "wildlife.female",
+                Sex::Male => "wildlife.male",
+            };
+            parts.push(locale.text(sex).to_owned());
+        }
+        if let Some(care) = sighted.care.filter(|_| !sighted.dead) {
+            parts.extend(Self::care(care, near, locale));
         }
         if sighted.dead {
             parts.push(locale.text("wildlife.carcass").to_owned());
@@ -88,6 +97,30 @@ impl Aim {
             }
         }
         Some(parts)
+    }
+
+    /// Tell how an animal fares that belongs to people, with what it lacks first.
+    fn care(care: AnimalCare, near: bool, locale: &Locale<'_>) -> Vec<String> {
+        let mut parts = Vec::new();
+        if !care.kept {
+            return parts;
+        }
+        let count = [("count", care.generation.to_string())];
+        parts.push(locale.format("care.generation", &count));
+        let percent = [("percent", care.weight.to_string())];
+        parts.push(locale.format("care.weight", &percent));
+        for (tells, key) in [
+            (!care.fed, "care.hungry"),
+            (!care.watered, "care.thirsty"),
+            (care.expecting, "care.expecting"),
+            (care.milk, "care.milk"),
+            (care.led && near, "care.led"),
+        ] {
+            if tells {
+                parts.push(locale.text(key).to_owned());
+            }
+        }
+        parts
     }
 
     /// Name a container and how fast food spoils there. A room that is no cellar tells why.
@@ -255,6 +288,19 @@ impl Aim {
         let content = &content.0;
         let mut parts =
             vec![locale.block(content.blocks.def(block)?).to_owned()];
+        // Of a trough everybody wants to know how long it lasts.
+        if let Some((kind, level)) = content.stables.filled(block)
+            && kind.is_trough()
+        {
+            let portions = f32::from(level) * kind.portions();
+            let portions = [("count", portions.to_string())];
+            let key = if kind == StoreKind::Water {
+                "trough.water"
+            } else {
+                "trough.feed"
+            };
+            parts.push(locale.format(key, &portions));
+        }
         if let Some(days) = days {
             let days = [("days", days.to_string())];
             parts.push(locale.format("station.waits", &days));
@@ -311,6 +357,10 @@ impl Aim {
             })
             .collect();
         wanted.dedup();
+        // Nothing more goes into a full trough.
+        if wanted.is_empty() {
+            return Some(parts);
+        }
         let wanted = wanted.join(locale.text("handbook.comma"));
         parts.push(locale.format("station.wants", &[("items", wanted)]));
         Some(parts)
@@ -1268,7 +1318,7 @@ mod tests {
         let animals = &app.world().resource::<ClientContent>().0.animals;
         let species = animals.id("base:rabbit").unwrap();
         for (grown, dead, near, expected) in [
-            (true, false, true, "兔"),
+            (true, false, true, "兔 · 雌"),
             (false, false, true, "兔 · 幼崽"),
             (true, true, true, "兔 · 尸体 · 拿石刀按住右键屠宰"),
             (true, true, false, "兔 · 尸体"),
@@ -1278,7 +1328,50 @@ mod tests {
                 .species(species)
                 .grown(grown)
                 .dead(dead)
+                .sex(Sex::Female)
                 .build();
+            app.insert_resource(Aim::Animal { sighted, near });
+            app.update();
+            assert_eq!(SelectionPanel::shown(&mut app), expected);
+        }
+        // Whoever keeps animals sees what they lack.
+        let animals = &app.world().resource::<ClientContent>().0.animals;
+        let species = animals.id("base:cow").unwrap();
+        let care = AnimalCare::builder()
+            .generation(2)
+            .weight(85)
+            .fed(true)
+            .watered(true)
+            .expecting(false)
+            .milk(true);
+        let fine = care.clone().kept(true).build();
+        let poor = AnimalCare::builder()
+            .generation(2)
+            .weight(85)
+            .kept(true)
+            .fed(false)
+            .watered(false)
+            .expecting(true)
+            .milk(false)
+            .led(true)
+            .build();
+        for (care, expected) in [
+            (care.build(), "牛 · 雌"),
+            (fine, "牛 · 雌 · 第 2 代 · 肥瘦 85% · 可以挤奶"),
+            (
+                poor,
+                "牛 · 雌 · 第 2 代 · 肥瘦 85% · 饿了 · 没水喝 · 快有小的了 · 牵着",
+            ),
+        ] {
+            let sighted = Sighted::builder()
+                .entity(Entity::PLACEHOLDER)
+                .species(species)
+                .grown(true)
+                .dead(false)
+                .sex(Sex::Female)
+                .care(Some(care))
+                .build();
+            let near = true;
             app.insert_resource(Aim::Animal { sighted, near });
             app.update();
             assert_eq!(SelectionPanel::shown(&mut app), expected);

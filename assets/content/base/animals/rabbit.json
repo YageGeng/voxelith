@@ -17,6 +17,15 @@
   ],
   "carried_seconds": 60,
   "eats_crops": true,
+  "husbandry": {
+    "feeds": ["hay", "mash"],
+    "appetite": 1,
+    "breeds_after": 16,
+    "gestation_days": 4,
+    "litter": [3, 6],
+    "nursing_days": 8,
+    "grazes": true
+  },
   "model": "animal/rabbit",
   "sounds": {"alarm": ["rabbit-alarm"], "hurt": ["rabbit-hurt"], "death": ["rabbit-hurt"]}
 }

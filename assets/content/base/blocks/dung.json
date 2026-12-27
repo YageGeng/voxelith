@@ -1,0 +1,12 @@
+{
+  "code": "dung",
+  "hardness": 0.1,
+  "support": "below",
+  "no_item": true,
+  "replaceable": true,
+  "light_opacity": 0,
+  "drops": [{"item": "manure", "count": [1, 1], "chance": 1.0}],
+  "solid": false,
+  "shape": {"boxes": [[4, 0, 5, 12, 1, 12], [5, 1, 6, 11, 2, 11]]},
+  "textures": {"all": "block/dung"}
+}

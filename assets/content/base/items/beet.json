@@ -12,7 +12,7 @@
     ]
   },
   "textures": {"all": "item3d/beet_root"},
-  "tags": ["bait", "pickling"],
+  "tags": ["mash", "bait", "pickling"],
   "boils_into": "sugar",
   "food": {"satiety": 60, "stew": 130, "category": "vegetable", "fresh_hours": 240, "rot_hours": 72}
 }

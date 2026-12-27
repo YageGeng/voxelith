@@ -16,6 +16,15 @@
     {"item": "bone", "count": 1}
   ],
   "carried_seconds": 90,
+  "husbandry": {
+    "feeds": ["mash"],
+    "appetite": 1,
+    "breeds_after": 8,
+    "gestation_days": 3,
+    "litter": [3, 5],
+    "nursing_days": 6,
+    "laying": {"item": "egg", "hours": 36}
+  },
   "model": "animal/chicken",
   "sounds": {
     "idle": ["chicken-idle-1", "chicken-idle-2"],

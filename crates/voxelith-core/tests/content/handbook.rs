@@ -150,7 +150,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 38);
+        assert_eq!(texts.len(), 42);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -176,7 +176,10 @@ fn shipped_guides_are_filled_in() {
     // The first page is the one that opens without a target.
     let [first, camp] = [&zh[0], &zh[1]];
     assert_eq!([first, camp].map(|text| text.goals.len()), [5, 5]);
-    assert!(find(&zh, &camp.title).contains("养鸡和找铜矿还没有开放"));
+    assert!(find(&zh, &camp.title).contains("找铜矿还没有开放"));
+    assert!(find(&zh, "草料和冬天").contains("一只羊要 54 份"));
+    assert!(find(&zh, "繁殖和驯化").contains("牛 14 天"));
+    assert!(find(&en, "Wooden Armor and Shield").contains("20% of the rest"));
 }
 
 /// A text can use names, properties, amounts and rules, and nothing else.
@@ -551,6 +554,13 @@ fn sources_keep_their_word() {
                         && kiln.stages.len() + 1 == inputs.len()
                 },
                 Step::Cook(hearth) => hearth.product(input()) == Some(id),
+                Step::Milk(animal) | Step::Lay(animal) => {
+                    let def = content.animals.def(*animal).expect(code);
+                    let kept = def.husbandry.as_ref().expect(code);
+                    let milk = kept.milk.map(|it| it.filled);
+                    let egg = kept.laying.map(|it| it.item);
+                    [milk, egg].contains(&Some(id))
+                },
                 Step::Process { seconds, days } => {
                     let wanted = *inputs[0];
                     let mut all = content.processing.all().iter();

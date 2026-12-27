@@ -1,6 +1,6 @@
 //! Crocks, granaries and clothes on the way through the slots.
 use voxelith_core::{
-    ChestSlots, Container, Garment, GarmentSlot, MealVessel, Pot,
+    Blow, ChestSlots, Container, Garment, GarmentSlot, MealVessel, Pot,
 };
 
 use super::*;
@@ -253,18 +253,21 @@ fn clothes_have_slots_of_their_own() {
         inv.backpack[9] = Some(lower);
         inv.apply(&Pack::send(Hotbar(3)), &pack.0).unwrap();
         inv.apply(&Pack::send(Backpack(9)), &pack.0).unwrap();
-        assert_eq!(inv.garments, [Some(upper), Some(lower)]);
+        assert_eq!(inv.garments, [Some(upper), Some(lower), None]);
         assert!((inv.warmth(&pack.0) - warmth).abs() < 1e-6);
         // They come off again the same way.
         inv.apply(&Pack::send(SlotRef::Garment(0)), &pack.0)
             .unwrap();
-        assert_eq!(inv.garments, [None, Some(lower)]);
+        assert_eq!(inv.garments, [None, Some(lower), None]);
         assert_eq!(inv.backpack[0], Some(upper));
         // Neither the wrong part nor anything else gets in.
-        inv.garments = [None; 2];
-        for (stack, index) in
-            [(upper, 1), (lower, 0), (pack.stack("stone", 1), 0)]
-        {
+        inv.garments = [None; 3];
+        for (stack, index) in [
+            (upper, 1),
+            (lower, 0),
+            (pack.stack("stone", 1), 0),
+            (upper, 2),
+        ] {
             inv.cursor = Some(stack);
             let place = Click {
                 slot: SlotRef::Garment(index),
@@ -273,16 +276,90 @@ fn clothes_have_slots_of_their_own() {
             };
             inv.idle(&place, &pack.0);
         }
-        inv.apply(&Pack::send(SlotRef::Garment(2)), &pack.0)
-            .expect_err("two parts only");
+        inv.apply(&Pack::send(SlotRef::Garment(3)), &pack.0)
+            .expect_err("three parts only");
     }
     // Picking clothes up never puts them on.
     let mut inv = Inventory::default();
     inv.insert(pack.stack("flax-shirt", 1), &pack.0);
-    assert_eq!(inv.garments, [None; 2]);
+    assert_eq!(inv.garments, [None; 3]);
 }
 
-/// Below half of its hours a garment warms less and less, and patches bring it back.
+/// Armour and shields weaken a blow in this order and wear down by it, one use for each.
+#[test]
+fn armor_and_shields_weaken_blows() {
+    let pack = Pack::load();
+    let armor = pack.stack("wooden-armor", 1);
+    let shield = pack.stack("wooden-shield", 1);
+    let blow = |damage, front, raised| Blow {
+        damage,
+        front,
+        raised,
+    };
+    for (wears, holds, blow, left, blocked) in [
+        // The bite of a wolf, and a thrown spear.
+        (false, false, blow(2., true, true), 2., false),
+        (true, false, blow(2., true, false), 1.2, false),
+        (true, false, blow(5., false, false), 3.6, false),
+        (false, true, blow(2., true, false), 1., true),
+        (false, true, blow(2., true, true), 0., true),
+        (false, true, blow(5., true, true), 2., true),
+        (true, true, blow(5., true, true), 1.2, true),
+        // Nothing helps from behind but the armour.
+        (true, true, blow(5., false, true), 3.6, false),
+        (true, true, blow(0.4, false, false), 0., false),
+    ] {
+        let mut inv = Inventory::default();
+        inv.garments[2] = wears.then_some(armor);
+        inv.offhand = holds.then_some(shield);
+        let (rest, met) = inv.parry(blow, &pack.0);
+        assert!((rest - left).abs() < 1e-6, "{blow:?}: {rest}");
+        assert_eq!(met, blocked, "{blow:?}");
+        let used = |now: Option<ItemStack>, new: ItemStack| {
+            now.map_or(0, |now| {
+                new.durability.unwrap() - now.durability.unwrap()
+            })
+        };
+        assert_eq!(used(inv.offhand, shield), u16::from(blocked));
+        // What the shield stops altogether never reaches the armour.
+        let reaches = wears && !(blocked && blow.damage <= 3.);
+        assert_eq!(used(inv.garments[2], armor), u16::from(reaches));
+    }
+    // A shield in the main hand is only a piece of wood, and the last blow breaks it.
+    let mut inv = Inventory::default();
+    inv.hotbar[0] = Some(shield);
+    let full = blow(2., true, true);
+    assert_eq!(inv.parry(full, &pack.0), (2., false));
+    inv.offhand = Some(shield);
+    inv.garments[2] = Some(armor);
+    for _ in 0..60 {
+        assert_eq!(inv.parry(full, &pack.0), (0., true));
+    }
+    assert_eq!(inv.offhand, None);
+    for _ in 0..80 {
+        inv.parry(full, &pack.0);
+    }
+    assert_eq!(inv.garments, [None; 3]);
+    // It goes over the clothes and warms nobody.
+    inv.hotbar[3] = Some(armor);
+    inv.apply(&Pack::send(Hotbar(3)), &pack.0).unwrap();
+    assert_eq!(inv.garments, [None, None, Some(armor)]);
+    assert_eq!(inv.warmth(&pack.0), 0.);
+}
+
+/// Whoever drinks the milk keeps the bowl, and so does whoever lets it go bad.
+#[test]
+fn milk_leaves_its_bowl() {
+    let pack = Pack::load();
+    let bowl = pack.stack("bowl", 1);
+    let mut milk = pack.stack("milk-bowl", 1);
+    assert_eq!(milk.leftover(&pack.0), Some(bowl));
+    assert_eq!(pack.stack("egg", 1).leftover(&pack.0), None);
+    milk.age(60 * 61, &pack.0);
+    assert_eq!(milk, bowl);
+}
+
+/// Below half of its life a garment warms less and less, and patches bring it back.
 #[test]
 fn clothes_wear_thin_and_get_mended() {
     let pack = Pack::load();
@@ -293,7 +370,7 @@ fn clothes_wear_thin_and_get_mended() {
         ("reed-leggings", "reed", 240),
     ] {
         let garment = pack.garment(code);
-        assert_eq!(garment.hours, hours);
+        assert_eq!(garment.life, hours);
         for (left, share) in
             [(hours, 1.), (hours / 2, 1.), (hours / 4, 0.5), (0, 0.)]
         {

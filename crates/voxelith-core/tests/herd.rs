@@ -3,8 +3,8 @@ use std::path::Path;
 
 use glam::{DVec3, IVec3, Vec3Swizzles};
 use voxelith_core::{
-    AnimalDef, BlockPos, BlockRegistry, Content, Herd, Individual, Plight,
-    Pregnancy, Sex,
+    AnimalDef, BlockPos, BlockRegistry, Care, Content, Herd, Individual,
+    Plight, Pregnancy, Sex,
 };
 
 /// The bundled pack with its deer, which the numbers of the design are about.
@@ -128,7 +128,16 @@ fn saved_herds_are_exact_and_checked() {
     animal.pregnancy = Some(Pregnancy {
         due: 500.,
         father: animal.traits,
+        litter: 2,
     });
+    animal.care = Care::builder()
+        .food(6.5)
+        .water(4.5)
+        .reserve(24.)
+        .ready(140.)
+        .nursing(700.)
+        .patted(80.)
+        .build();
     animal.plight = Plight::Trapped {
         trap: BlockPos(IVec3::new(1, 80, 3)),
         until: 102.,
@@ -141,7 +150,12 @@ fn saved_herds_are_exact_and_checked() {
         Herd::from_saved_bytes(&bytes, column, &deer.0)
     };
     assert_eq!(read(&herd).expect("valid"), [herd.clone()]);
-    let bad: [fn(&mut Herd); 14] = [
+    let bad: [fn(&mut Herd); 17] = [
+        |it| {
+            it.animals[0].pregnancy.as_mut().expect("young").litter = 0;
+        },
+        |it| it.animals[0].care.food = f32::NAN,
+        |it| it.animals[0].care.reserve = -1.,
         |it| it.stock = f64::NAN,
         |it| it.stock = -1.,
         |it| it.stock = 1e30,

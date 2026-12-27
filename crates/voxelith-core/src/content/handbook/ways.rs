@@ -44,6 +44,10 @@ pub enum Step {
     Fill,
     /// Hunt an animal and butcher it with a knife. A thin or a young one yields less.
     Butcher(AnimalId),
+    /// Fill an empty vessel with the milk of a mother in a pen.
+    Milk(AnimalId),
+    /// Feed the hens, which lay it into a nest.
+    Lay(AnimalId),
     /// Boil down whatever is in the pot until only this is left.
     Reduce {
         hours: f32,
@@ -490,6 +494,20 @@ impl Ways {
                         Ingredient::Tool(ToolKind::Knife).into(),
                     )])
                     .output((it.item, it.range()))
+                    .build()
+            }));
+            let kept = def.husbandry.as_ref();
+            self.all.extend(kept.and_then(|it| it.milk).map(|milk| {
+                Way::builder()
+                    .step(Step::Milk(id))
+                    .inputs(vec![Some(Ingredient::Item(milk.vessel).into())])
+                    .output((milk.filled, 1..=1))
+                    .build()
+            }));
+            self.all.extend(kept.and_then(|it| it.laying).map(|laying| {
+                Way::builder()
+                    .step(Step::Lay(id))
+                    .output((laying.item, 1..=1))
                     .build()
             }));
         }
