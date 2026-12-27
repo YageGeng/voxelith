@@ -35,6 +35,7 @@ Worlds begin in the temperate north, where the yearly mean is 4 to 18 °C. Withi
 | W, A, S, D | Move forward, left, back, or right. Hold Ctrl to sprint |
 | Space | Jump, swim up, climb up a scaffold, or ascend in flight |
 | F / Shift | Toggle flight / descend in flight or on a scaffold |
+| Hold Shift on the ground | [Sneak](#hunting). You are slow and hard to notice |
 | F3 / F11 | Toggle debug information / borderless fullscreen |
 | F4 | Outline the room around you. Red marks the opening of a draft, yellow each window that lets sunlight in |
 | F5 | Cycle through first person, third person from behind, and third person from the front |
@@ -42,7 +43,7 @@ Worlds begin in the temperate north, where the yearly mean is 4 to 18 °C. Withi
 | B | Put down the basket on your back with everything in it |
 | X | Swap the selected stack with the off-hand |
 | Left mouse button | Hold to mine. With a stone in your main hand, [strike a stone blank](#making-stone-tools). With clay, [mold a clay lump](#molding-pottery). With a spear and no block in the way, [stab](#working-soil-and-throwing-spears) |
-| Right mouse button | Interact or place a block. Hold to eat, to throw a spear, or to light a fire pit or a kiln with a bow drill |
+| Right mouse button | Interact or place a block. Hold to eat, to throw a spear, to draw a bow, to butcher, to bait a trap, or to light a fire pit or a kiln with a bow drill |
 | Shift + right-click | Skip chests, storage vessels, doors, beds, signs, stone blanks, and clay lumps and try the usual hand actions |
 | E | Toggle the inventory or close a chest or storage vessel |
 | H | Open or close the [handbook](#handbook) at whatever you point at |
@@ -97,10 +98,38 @@ Both work from either hand and lose one use per block. Grass and loose stones on
 
 A **spear** can be thrown or used to stab:
 
-- **Throw**: hold right-click for 0.6 seconds with the spear in either hand. Release early to cancel. If you aim at something to use, such as a chest, a door, a bed, or a sign, the click goes there instead. The spear flies along your line of sight and sticks where it lands. It takes 4 points of health from a player it hits.
-- **Stab**: left-click with the spear in your main hand. It reaches 3.5 blocks, works every 0.8 seconds, and takes 2 points. If you aim at a block with nobody in front of it, you mine instead.
+- **Throw**: hold right-click for 0.6 seconds with the spear in either hand. Release early to cancel. If you aim at something to use, such as a chest, a door, a bed, or a sign, the click goes there instead. The spear flies along your line of sight and sticks where it lands. It takes 5 points of health.
+- **Stab**: left-click with the spear in your main hand. It reaches 3.5 blocks, works every 0.8 seconds, and takes 3 points. If you aim at a block with nobody in front of it, you mine instead.
 
-Walk up to a spear to take it back. With a full inventory it stays where it is and disappears after 30 minutes in a loaded chunk. Every throw costs one use, a stab only if it hurts somebody. A spear thrown with its last use breaks where it lands. There are no animals yet, so spears only hurt other players, never yourself, and a singleplayer world has no targets. Turn off "Player combat" when you create a world, and spears stop at other players without hurting them.
+Walk up to a spear to take it back. With a full inventory it stays where it is and disappears after 30 minutes in a loaded chunk. Every throw costs one use, a stab only if it hurts somebody. A spear thrown with its last use breaks where it lands. Spears hurt animals and other players, never yourself. Turn off "Player combat" when you create a world, and they stop at other players without hurting them.
+
+## Hunting
+
+Five kinds of animals live in the wild, each in its own climate. The [handbook](#handbook) has a page about them.
+
+| Animal | Health | Herd | Where | What a knife gets |
+| --- | --- | --- | --- | --- |
+| Rabbit | 3 | 2–4 | Grassland and light forest, unless it is very cold or dry | 2 raw meat, 1 raw hide, 1 bone |
+| Chicken | 4 | 3–5 | Warm and humid land | 2 raw meat, 3 feathers, 1 bone |
+| Pig | 12 | 3–5 | Forest | 8 raw meat, 4 fat, 2 raw hides, 2 bones |
+| Deer | 14 | 3–6 | Forest and its edges | 8 raw meat, 3 raw hides, 3 bones, 1 fat, and 2 antlers from a male |
+| Wolf | 10 | 2–4 | Temperate and cold land, never within 96 blocks of the spawn | 2 raw hides, 2 bones |
+
+**Getting close.** When one animal notices you, the whole herd looks up and runs 2 seconds later. Deer outrun you. Hold Shift to sneak, and animals notice you at a third of the distance. It also helps to come from behind, to stay behind a wall, and to hunt at night. Running is the worst. A deer sees somebody walk up from 22 blocks away, but you can sneak within 8. The first hit on an animal that has not noticed you does double damage, so two spears bring down a deer, or three once it knows about you. Badly wounded animals are slow, so follow them.
+
+**Bow and arrows.** A bow takes 3 sticks and 2 flax fibers. A stick, a stone, and a feather make 4 arrows. With arrows in your inventory, hold right-click to draw and release to shoot. A full draw takes 1.2 seconds. The longer you draw, the farther, straighter, and harder the arrow flies, up to 4 points. Your aim is half as good while you walk. A third of the arrows that hit break. Pick up the others.
+
+**Butchering.** A carcass stays for 24 game hours. Hold right-click on it with a stone knife for 2.5 seconds. The yield follows the weight: animals are fattest in autumn and down to 60 percent at the end of winter, and young ones give half. Fat goes into a pot or seals a crock. Bones and antlers grind into bone meal, which feeds phosphorus to farmland.
+
+**Raw meat** makes you sick half of the time. Over 2 game hours you lose 4 points of health, get hungry twice as fast, and do not heal. Roast it first.
+
+**Traps.** Basket traps (6 reeds, 2 sticks) and cage traps (4 sticks and 2 flax fibers more) catch rabbits and chickens alive. Hold right-click with a vegetable, grain, or seeds to bait one. A basket holds its catch for 12 game hours and then breaks. A cage holds it for 48 hours and stays whole. Right-click with both hands empty to pick the animal up. A rabbit struggles free after 60 seconds, a chicken after 90. Your hands are full while you carry it. Right-click puts it down, or into an empty trap. **Pitfall covers** (4 sticks and 4 dry grass make 2) go over a pit 2 blocks deep. Pigs, deer, and wolves fall in, and so do you.
+
+**Herds run out.** One animal of a herd is back after about a week. A herd down to its last one takes more than three weeks, and an empty place more than a month.
+
+**Wolves** hunt at night, from 19:00 to 5:00, whoever has nobody else within 12 blocks. They circle and growl for 6 seconds, then take turns to bite for 2 points each. They stay 8 blocks away from fire pits, torches, and kilns, cannot jump 2 blocks up, and get through no fence or closed door. You can outrun them. Howls carry 250 blocks and come from where the pack really is, so walk around it. In the first night of a world they only howl.
+
+Rabbits eat crops that they can reach. A fence keeps them out. Animals ignore you in creative mode.
 
 ## Growing crops
 
@@ -181,8 +210,9 @@ C C      P B P        C  C  C      P  P  P
 
 - **Boiling salt**: fill an empty pot with sea water and set it on a fire pit. After an hour of game time it leaves 2 salt.
 - **Drying salt**: pour a pot of sea water into a salt pan. After 2–4 days, an empty hand takes out 2 salt. This needs no fuel and works anywhere, but you have to carry the water.
+- **Rock salt**: a few blocks stick out of the ground in dry country, about one place every 200 blocks. A pickaxe gets 1–2 salt out of each block. They never grow back.
 - **Sugar**: a pot of fresh water with nothing but beets boils down to one sugar for each beet. Take salt and sugar out with an empty hand.
-- **Curing**: 4 raw meat, 2 salt, and a crock make 4 salted meat. 4 vegetables of one kind, 1 salt, and a crock make 4 pickles. The crock comes back. Salted meat keeps for a year at 20 °C. There are no animals yet, so raw meat only exists in creative mode.
+- **Curing**: 4 raw meat, 2 salt, and a crock make 4 salted meat. 4 vegetables of one kind, 1 salt, and a crock make 4 pickles. The crock comes back. Salted meat keeps for a year at 20 °C.
 - **Jam**: two fruits and one sugar. A crock holds 4 portions, which keep for 54 days.
 
 ## Molding pottery
@@ -315,8 +345,9 @@ Put clothes into the two slots on the left of your backpack.
 | Flax trousers | 7 flax fibers | 1 °C | 480 game hours |
 | Reed coat | 12 reeds, 4 dry grass, 1 flax fiber | 3 °C | 240 game hours |
 | Reed leggings | 8 reeds, 4 dry grass, 1 flax fiber | 2 °C | 240 game hours |
+| Hide coat | 4 raw hides, 1 flax fiber | 5 °C | 360 game hours |
 
-They only wear while you have them on. Below half of their durability they get less warm. To mend them by a quarter, craft them together with 2 flax fibers, 3 reeds for the coat, or 2 reeds for the leggings.
+They only wear while you have them on. Below half of their durability they get less warm. To mend them by a quarter, craft them together with 2 flax fibers, 3 reeds for the reed coat, 2 reeds for the leggings, or a raw hide for the hide coat.
 
 ## Weaving baskets and reed chests
 
@@ -529,7 +560,7 @@ The first four fields belong to blocks, like [lean soil](assets/content/base/blo
 | `state.furniture` | With `"sign"`, players can write on it. It also needs `"facing": true`. No block is both a bed and a sign |
 | `"climbable": true` | Players inside do not fall, climb up and down, and stand on the top. It also needs `"solid": false` |
 | `"support": "stack"` | It rests on a full top face or on its own kind. A right-click with the same block adds to the top of the column. Without support, everything above falls |
-| `weapon` | The damage, such as `{"stab": 2.0, "throw": 4.0}`. Both numbers are required and must be positive. The item also needs `tool`, because weapons wear down |
+| `weapon` | The damage, such as `{"stab": 3.0, "throw": 5.0}`. Both numbers are required and must be positive. The item also needs `tool`, because weapons wear down |
 
 `craft.worked` uses the names of `tool.kind`. The block and its result must be two different solid, full blocks without a facing, a partner, `toggles`, `support`, a container, or the `soil` of a flowerpot, and neither can be a blank. The work is refused if whatever stands on top could not stay there, unless a new block could replace it anyway, like grass.
 
@@ -540,6 +571,8 @@ Text always appears in the same place: on the south side of the look that faces 
 ## Berries in content packs
 
 The green bush describes its berry under `plant.berry`, like the [wild strawberry](assets/content/base/blocks/berry-bush-strawberry.json): the `ripe` block, the `fruit` and its `count`, the `months` of a northern harvest, and the `habitat` with the range of the yearly mean and the least rain. World generation, seasons, and cuttings all read it. The ripe bush points back with `plant.picked_into`. A cutting names under `plant.regrows` what it grows `into`, after how many `days`, and what it `withers_into` in the wrong climate, like the [acerola cutting](assets/content/base/blocks/acerola-cutting.json).
+
+`outcrop` in [`worldgen/blocklayers.json`](assets/content/base/worldgen/blocklayers.json) lets a mineral stick out of dry ground here and there, like [rock salt](assets/content/base/blocks/rock-salt.json). `min_temp` and `max_rain` limit the climate. Each square with a side of `spacing` holds at most one outcrop, with the probability `chance`. `size` gives the fewest and the most blocks, up to 8.
 
 `camp` in [`worldgen/blocklayers.json`](assets/content/base/worldgen/blocklayers.json) names the blocks that count as clay and as reeds. Near every spawn there is a place with at least four of these within 32 blocks: fresh water, clay, reeds, food, and trees.
 
@@ -562,6 +595,28 @@ Each file in `crops/*.json` describes one crop, like the [carrot](assets/content
 All of these blocks are plants without an item. No block belongs to two crops. The flower patches in [`worldgen/vegetation.json`](assets/content/base/worldgen/vegetation.json) decide where wild crops grow, with `max_rain` as an optional upper limit of the rainfall.
 
 An item with `fertilizer` can be spread on farmland, like [compost](assets/content/base/items/compost.json) and [wood ash](assets/content/base/items/ash.json). `feed` lists the nitrogen, phosphorus, and potassium that it slowly gives, and `ash` raises the limit of potassium.
+
+## Animals, traps, and bows in content packs
+
+Each file in `animals/` defines one species, like the [deer](assets/content/base/animals/deer.json).
+
+| Field | Meaning |
+| --- | --- |
+| `health`, `size`, `speed` | Its health, the width and height of a grown one, and how many blocks it walks and runs per second |
+| `sight` | From how far it notices somebody who walks up in front of it |
+| `herd`, `spacing`, `chance` | The size of a herd. Each square with a side of `spacing` columns has at most one, with the probability `chance` |
+| `habitat`, `forest` | The range of the yearly mean, the least rain, and the range of the forest cover |
+| `mature_days` | How many days it takes to grow up |
+| `yields` | What a knife gets out of a grown one at full weight. `only` limits a line to `male` or `female` |
+| `bite` | Optional. Makes it hunt players at night, with the `damage` of a bite and the `seconds` between two |
+| `carried_seconds` | Optional. It fits into traps and arms, and struggles free after so many seconds. Without this it breaks through pitfall covers |
+| `eats_crops` | Optional. `true` if it eats what grows on farmland |
+| `model` | A file under `models/`, like the [model of the deer](assets/content/base/models/animal/deer.json) |
+| `sounds` | The `.ogg` files under `sounds/` for `idle`, `alarm`, `hurt`, `death`, `growl`, and `howl`. One of them is picked at random. Only mono files have a direction |
+
+Files in `traps/` link blocks to a trap, like the [basket trap](assets/content/base/traps/basket.json): `empty`, `baited`, and `shut` are its three forms, `hours` tells how long it holds, and `breaks` whether nothing is left of it afterwards. A file with only `cover` names the [cover of a pit](assets/content/base/traps/pit.json). Items with the tag `bait` work as bait.
+
+An item with `bow` shoots, like the [simple bow](assets/content/base/items/simple-bow.json). `arrows` is the tag of what it shoots. `damage`, `speed`, and `spread` each give the value of the shortest and of the full draw, `seconds` the time for a full one, and `drawn` the models in the hand from slack to full.
 
 ## Processing in content packs
 
@@ -598,6 +653,7 @@ An item with `food` can be eaten, like the [carrot](assets/content/base/items/ca
 | `cook_only` | `true` if it cannot be eaten as it is. It then needs `stew`, or something that a fire or a pot makes of it, unless its `satiety` is 0 |
 | `fresh_hours`, `rot_hours` | How long it stays fresh at 20 °C, and how long it then takes to rot, in hours of game time |
 | `rots_into` | What is left of it. A meal names its bowl here, which also comes back after eating |
+| `sickness` | Whether it can poison when eaten raw, such as `{"chance": 0.5, "hours": 2}` on [raw meat](assets/content/base/items/raw-meat.json) |
 | `keeps` | How fast this very item spoils, 1 by default. It multiplies with its container, like the [sealed crock](assets/content/base/items/crock-sealed.json) |
 | `opens_into` | The meal that the first bite makes of it, which cannot be sealed itself and has to leave the same vessel. A meal with `keeps` below 1 needs this |
 
@@ -658,8 +714,8 @@ The [colormap of water](assets/content/base/colormaps/water.json) lists the colo
 
 On Linux, worlds live under `~/.local/share/voxelith/saves/` by default. Use `--data-dir` to change the data directory.
 
-**Only saves in format 22 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, `death_penalty`, `pvp`, and `start_season`. With `pvp` set to `false`, players cannot hurt each other. `start_season` is `late-summer` or `spring`. It sets the first day and the spawn of a new world, so leave it alone afterwards. Chunk files also keep the text on signs. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `inventory.garments` holds the clothes that are worn. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
+**Only saves in format 23 can be opened.** The game does not migrate other versions. In `world.json`, the `rules` object contains the world name, seed, border, calendar, `game_mode`, `death_penalty`, `pvp`, and `start_season`. With `pvp` set to `false`, players cannot hurt each other. `start_season` is `late-summer` or `spring`. It sets the first day and the spawn of a new world, so leave it alone afterwards. Chunk files also keep the text on signs. Files in `wildlife/` hold the animals of a column with their sex, age, traits, weight, health, and place. A day must take 10 to 120 minutes and a month 3 to 30 days, or the world shows up as unreadable with the reason. The `last_played` timestamp and `total_hours` stay at the top level. Player files store the off-hand item in `inventory.offhand`, and the basket and its contents in `inventory.basket` and `inventory.bag`. `inventory.garments` holds the clothes that are worn. `bed` is the bed to return to. `deeds` lists every item the player has had and every feat, and decides which goals the handbook ticks off. In survival mode, `playlog/<name>.csv` in the world folder records when you first get key items, long waits, deaths, and the daily flow of satiety, fuel, and tool wear. It never leaves your computer, and you can delete it.
 
 The server records farmland when a player changes something in its column, when a crop reaches a new stage, and every 12 game hours. After a crash it works out the hours since that record again.
 
-The client and built-in server must both use **protocol v24**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. The text on signs travels in `ChunkData.signs` and `SignChanged`, and players send it with `WriteSign`. `HoldUse` also throws a spear and works at a quern or a press, `Stab` stabs with it, and `ItemHeading` tells where a thrown one points. Doors, beds, and work on soil use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed.
+The client and built-in server must both use **protocol v25**. The `slot` field in `PlaceBlock`, `Interact`, and `Hold`, and the `with` field in `InventoryAction::Swap`, use `HeldSlot` to identify a hotbar slot, the off-hand, or the basket, which can only be placed. `PlaceBlock` and `Interact` also carry `expected_item`, the item ID in that slot at click time or `None` for an empty hand. On a mismatch the server rejects the action and sends an inventory snapshot. A selection change alone still charges the original slot for a successful placement. The server sends `InventorySnapshot` messages in order, each covering the inventory and any open chest. The client replays only requests that `ack` has yet to confirm. The server synchronizes plants under snow and everything inside water through `ChunkData.inner` in chunk snapshots and `CellState` in `BlockChanged` and `BlockBatch` updates. Unfinished blanks travel in `ChunkData.blanks` and `BlankChanged`, and players shape them with `Craft`. The text on signs travels in `ChunkData.signs` and `SignChanged`, and players send it with `WriteSign`. `HoldUse` also throws a spear and works at a quern or a press, `Stab` stabs with it, and `ItemHeading` tells where a thrown one points. Doors, beds, and work on soil use `Interact` as well. `BedNotice` tells a player who lies down, wakes up, or cannot sleep, and `Rise` gets out of bed. Animals are entities with `AnimalLook`, `AnimalPose`, and `AnimalAct`, and each client hears only of those within 6 columns. `PlayerPose.sneaking` reports a crouch, `HoldUse` draws a bow and butchers, where `Release` means that the button went up and shoots while `Cancel` only ends the action, `Interact` picks an animal up, and `SetDown` puts it down. The server judges all of these by position and line of sight. `AnimalCall` tells nearby clients which sound comes from where.

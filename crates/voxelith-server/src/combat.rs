@@ -4,13 +4,14 @@ use std::time::Duration;
 use bevy::prelude::*;
 use bevy_replicon::prelude::*;
 use voxelith_core::{BlockPos, Ray, ShapeBox, WeaponDef};
-use voxelith_protocol::{PlayerPose, Stab};
+use voxelith_protocol::{Carrying, PlayerPose, Stab};
 
 use crate::{
     PlayerInventory, PlayerVitals, WorldClock,
     movement::Movement,
     playlog::{News, Note},
     session::Session,
+    wildlife::Prey,
 };
 
 /// When a player may stab again, by the clock that stops with the world.
@@ -37,16 +38,26 @@ impl Combat {
     pub(crate) fn receive(
         world: Movement<'_>,
         clock: Res<'_, WorldClock>,
-        sessions: Query<'_, '_, &Session>,
+        (sessions, carriers): (
+            Query<'_, '_, &Session>,
+            Query<'_, '_, (), With<Carrying>>,
+        ),
         mut players: Fighters<'_, '_>,
-        mut requests: MessageReader<'_, '_, FromClient<Stab>>,
-        mut notes: MessageWriter<'_, Note>,
+        mut prey: Prey<'_, '_>,
+        (mut requests, mut notes): (
+            MessageReader<'_, '_, FromClient<Stab>>,
+            MessageWriter<'_, Note>,
+        ),
     ) {
         for request in requests.read() {
             if let ClientId::Client(client) = request.client_id
                 && let Ok(&Session { player, .. }) = sessions.get(client)
-                && let Err(reason) =
-                    Self::stab(player, &world, clock.elapsed, &mut players)
+                && let Err(reason) = if carriers.contains(player) {
+                    Err("both arms carry an animal")
+                } else {
+                    let now = clock.elapsed;
+                    Self::stab(player, &world, now, &mut players, &mut prey)
+                }
             {
                 tracing::debug!("rejected stab of player {player}: {reason}");
                 let news = News::Refused("stab", reason);
@@ -73,12 +84,13 @@ impl Combat {
             .min_by(|(a, _), (b, _)| a.total_cmp(b))
     }
 
-    /// Stab the nearest living player in sight. A stab into the air costs only time.
+    /// Stab the nearest living player or animal in sight. A stab into the air costs only time.
     fn stab(
         player: Entity,
         world: &Movement<'_>,
         now: Duration,
         players: &mut Fighters<'_, '_>,
+        prey: &mut Prey<'_, '_>,
     ) -> Result<(), &'static str> {
         let (_, pose, inventory, state, mut combat) =
             players.get_mut(player).map_err(|_gone| "player missing")?;
@@ -105,10 +117,17 @@ impl Combat {
             return Err("chunk not loaded");
         }
         combat.ready = now + WeaponDef::STAB_INTERVAL;
-        let Some((max_dist, target)) = Self::target(player, &sight, players)
-        else {
+        let person = Self::target(player, &sight, players);
+        let animal = prey.target(&sight);
+        let nearest = [person, animal]
+            .into_iter()
+            .flatten()
+            .min_by(|(a, _), (b, _)| a.total_cmp(b));
+        let Some((max_dist, target)) = nearest else {
             return Ok(());
         };
+        // A spear goes through the bars of a trap.
+        let cage = prey.cage(target);
         let wall = Ray { max_dist, ..sight }.cast(|pos, out| {
             if world.cell(pos).is_some() {
                 return world.selection_boxes(pos, out);
@@ -117,12 +136,18 @@ impl Combat {
             out.push(ShapeBox::FULL.to_aabb(pos));
             pos
         });
-        if wall.is_some() {
+        if wall.is_some_and(|hit| Some(hit.pos) != cage) {
             return Err("a block is in the way");
         }
-        let (_, _, inventory, mut state, _) =
-            players.get_mut(target).expect("found above");
-        if state.strike(world.rules(), inventory.mode, weapon.stab, now) {
+        let hurt = if let Ok((_, _, inventory, mut state, _)) =
+            players.get_mut(target)
+        {
+            state.strike(world.rules(), inventory.mode, weapon.stab, now)
+        } else {
+            prey.strike(target, player, weapon.stab);
+            true
+        };
+        if hurt {
             tracing::debug!("{player} stabbed {target} from {max_dist} blocks");
             let (_, _, mut inventory, ..) =
                 players.get_mut(player).expect("checked above");
@@ -179,11 +204,11 @@ mod tests {
                 .build();
             let player = world.spawn((
                 PlayerName(name.into()),
-                PlayerPose {
-                    position: place - DVec3::Z * distance,
-                    yaw: 0.,
-                    pitch: 0.,
-                },
+                PlayerPose::builder()
+                    .position(place - DVec3::Z * distance)
+                    .yaw(0.)
+                    .pitch(0.)
+                    .build(),
                 PlayerInventory::builder()
                     .inventory(inventory)
                     .mode(GameMode::Survival)

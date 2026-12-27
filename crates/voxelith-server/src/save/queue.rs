@@ -12,7 +12,9 @@ use bevy::{
 };
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
-use voxelith_core::{BlockId, BlockPos, CellState, Chunk, ChunkPos, Content};
+use voxelith_core::{
+    BlockId, BlockPos, CellState, Chunk, ChunkPos, Content, Herd,
+};
 use voxelith_protocol::{PlayerName, PlayerPose};
 
 use super::{Journal, Metadata, PlayerSave, WorldSave};
@@ -25,6 +27,7 @@ use crate::{
     items::{ItemSnapshots, LiveItem},
     rooms::ServerRooms,
     sleep::RespawnBed,
+    wildlife::{Arms, HerdSnapshots},
     world::{ChunkCatchUp, Registry},
 };
 
@@ -41,21 +44,27 @@ pub(crate) type SavedPlayer<'a> = (
     &'a RespawnBed,
     &'a Record,
     Option<&'a ModeOverride>,
+    Option<&'a Arms>,
 );
 
 /// Freeze offsets with the cells so reloading an outstanding edit restores both.
-#[derive(Default, Clone)]
+#[derive(Default, Clone, TypedBuilder)]
+#[builder(field_defaults(default))]
 struct Snapshots {
     // Every nonempty save refreshes the catalog timestamp, even at a frozen instant.
     time: Option<GameTime>,
     chunks: HashMap<ChunkPos, Arc<Chunk>>,
     players: HashMap<PathBuf, PlayerSave>,
+    herds: HashMap<IVec2, Arc<[Herd]>>,
 }
 
 impl Snapshots {
     /// Check whether a save request still has work after older acknowledgements.
     fn is_empty(&self) -> bool {
-        self.time.is_none() && self.chunks.is_empty() && self.players.is_empty()
+        self.time.is_none()
+            && self.chunks.is_empty()
+            && self.players.is_empty()
+            && self.herds.is_empty()
     }
 
     /// Replace every file of this instant, or leave a journal that will.
@@ -75,6 +84,10 @@ impl Snapshots {
         for (&pos, chunk) in &self.chunks {
             push(&save.chunk_path(pos), chunk.to_saved_bytes(registry));
         }
+        for (&column, herds) in &self.herds {
+            let bytes = Herd::to_saved_bytes(herds, registry);
+            push(&save.herd_path(column), bytes);
+        }
         for (path, player) in &self.players {
             let bytes = serde_json::to_vec(player)
                 .map_err(|e| ServerError::at(path, e))?;
@@ -90,9 +103,10 @@ impl Snapshots {
             .write(&save.dir)
             .inspect(|()| {
                 tracing::info!(
-                    "save finished (chunks={}, players={})",
+                    "save finished (chunks={}, players={}, herds={})",
                     self.chunks.len(),
-                    self.players.len()
+                    self.players.len(),
+                    self.herds.len()
                 );
             })
             .inspect_err(|e| tracing::error!("save batch failed: {e}"))
@@ -175,6 +189,16 @@ impl SaveQueue {
         self.latest.chunks.get(&pos).map(Arc::clone)
     }
 
+    /// Hold the herds of a column until the next capture, like its terrain.
+    pub(crate) fn enqueue_herds(&mut self, column: IVec2, herds: Arc<[Herd]>) {
+        self.latest.herds.insert(column, herds);
+    }
+
+    /// Find herds that are newer than the file of their column.
+    pub(crate) fn herds(&self, column: IVec2) -> Option<Arc<[Herd]>> {
+        self.latest.herds.get(&column).map(Arc::clone)
+    }
+
     /// Reconnect from memory while a departure or autosave is outstanding.
     pub fn resume(
         &self,
@@ -189,7 +213,9 @@ impl SaveQueue {
     /// Coalesce saves by the sanitized path so aliases cannot race each other.
     pub fn player(
         &mut self,
-        (name, pose, player, state, bed, record, overridden): SavedPlayer<'_>,
+        (name, pose, player, state, bed, record, overridden, arms): SavedPlayer<
+            '_,
+        >,
         time: GameTime,
     ) -> Result<(), ServerError> {
         // Freeze death and the post-penalty inventory at the same boundary.
@@ -200,6 +226,7 @@ impl SaveQueue {
             .vitals(state.vitals)
             .bed(bed.0)
             .deeds(record.deeds.clone())
+            .carried(arms.and_then(|it| it.to_saved(&self.registry)))
             // Reconnects can read this copy before the disk writer finishes.
             .last_spoil_hour(time.whole_hours())
             .build();
@@ -227,7 +254,11 @@ impl SaveQueue {
     /// Include current players and live edits as well as previously failed writes.
     fn capture(
         &mut self,
-        (chunks, rooms): (&mut ChunkMap, &mut ServerRooms),
+        (chunks, rooms, herds): (
+            &mut ChunkMap,
+            &mut ServerRooms,
+            &mut HerdSnapshots<'_, '_>,
+        ),
         snapshots: &mut ItemSnapshots,
         players: &Query<'_, '_, SavedPlayer<'_>>,
         time: GameTime,
@@ -240,6 +271,7 @@ impl SaveQueue {
             // Use the same dirty gate as eviction, even for resident fires.
             self.enqueue(pos, chunk, time);
         }
+        self.latest.herds.extend(herds.changed());
         let mut result = Ok(());
         for player in players {
             if let Err(err) = self.player(player, time) {
@@ -255,16 +287,17 @@ impl SaveQueue {
     pub fn autosave(
         clock: Res<'_, WorldClock>,
         mut queue: ResMut<'_, Self>,
-        (mut chunks, mut rooms): (
+        (mut chunks, mut rooms, mut herds): (
             ResMut<'_, ChunkMap>,
             ResMut<'_, ServerRooms>,
+            HerdSnapshots<'_, '_>,
         ),
         players: Query<'_, '_, SavedPlayer<'_>>,
         items: Query<'_, '_, LiveItem<'_>>,
     ) {
         queue.requested = false;
         if let Err(err) = queue.capture(
-            (&mut chunks, &mut rooms),
+            (&mut chunks, &mut rooms, &mut herds),
             &mut ItemSnapshots::from(&items),
             &players,
             clock.time(),
@@ -289,6 +322,12 @@ impl SaveQueue {
                 .is_some_and(|latest| Arc::ptr_eq(latest, &snapshot))
             {
                 self.latest.chunks.remove(&pos);
+            }
+        }
+        for (column, herds) in saved.herds {
+            let latest = self.latest.herds.get(&column);
+            if latest.is_some_and(|latest| Arc::ptr_eq(latest, &herds)) {
+                self.latest.herds.remove(&column);
             }
         }
         for (path, player) in saved.players {
@@ -389,9 +428,10 @@ impl SaveQueue {
             Res<'_, Fires>,
         ),
         mut queue: ResMut<'_, Self>,
-        (mut chunks, mut rooms): (
+        (mut chunks, mut rooms, mut herds): (
             ResMut<'_, ChunkMap>,
             ResMut<'_, ServerRooms>,
+            HerdSnapshots<'_, '_>,
         ),
         players: Query<'_, '_, SavedPlayer<'_>>,
         items: Query<'_, '_, LiveItem<'_>>,
@@ -403,7 +443,7 @@ impl SaveQueue {
         }
         let mut snapshots = ItemSnapshots::from(&items).last_copy();
         let mut captured = queue.capture(
-            (&mut chunks, &mut rooms),
+            (&mut chunks, &mut rooms, &mut herds),
             &mut snapshots,
             &players,
             clock.time(),

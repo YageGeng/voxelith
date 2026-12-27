@@ -4,7 +4,8 @@ use std::{collections::HashMap, f32::consts::TAU, mem};
 use crate::session::SessionResources;
 use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
-    BlockPos, BlockShape, Content, ItemGrip, ItemId, RenderLayer, WeaponDef,
+    BlockPos, BlockShape, Content, ItemGrip, ItemId, RenderLayer, ShapeBox,
+    WeaponDef,
 };
 use voxelith_mesh::{ChunkMeshData, ChunkMeshes, ColumnTints};
 use voxelith_protocol::{DroppedItem, ItemHeading, ItemPosition};
@@ -35,15 +36,56 @@ impl Plugin for ItemPlugin {
 /// Reuse immutable geometry across all replicas of the same item and packed light levels.
 #[derive(Resource)]
 pub(crate) struct ItemVisuals {
-    shapes: HashMap<ItemId, ItemShape>,
+    shapes: HashMap<ItemLook, ItemShape>,
     // Left-handed geometry needs its own winding, but both views share each upload.
-    meshes: HashMap<(ItemId, u8, Side), ItemLayers<Handle<Mesh>>>,
+    meshes: HashMap<(ItemLook, u8, Side), ItemLayers<Handle<Mesh>>>,
+}
+
+/// An item and how far it is drawn, since a bow bends with its string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ItemLook {
+    pub(crate) item: ItemId,
+    /// Zero for the item at rest, and then one for each of its models from slack to full.
+    stage: usize,
+}
+
+impl From<ItemId> for ItemLook {
+    /// Most things look the same all the time.
+    fn from(item: ItemId) -> Self {
+        Self { item, stage: 0 }
+    }
+}
+
+impl ItemLook {
+    /// Pick one of this many models. Only a full draw shows the last one.
+    pub(crate) fn drawn(item: ItemId, models: usize, power: f32) -> Self {
+        let stage = if power <= 0. {
+            0
+        } else if power >= 1. {
+            models
+        } else {
+            let bent = power * models.saturating_sub(1) as f32;
+            #[expect(clippy::cast_sign_loss, reason = "no power is negative")]
+            let bent = bent as usize;
+            models.min(1 + bent)
+        };
+        Self { item, stage }
+    }
+}
+
+/// How a hand holds an item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Grip {
+    Palm,
+    Handle,
+    /// By the middle of the limbs, with the string towards the body.
+    Bow,
 }
 
 /// Keep attachment coordinates in the same units as the cached quarter-scale mesh.
 struct ItemShape {
     model: ChunkMeshes,
-    grip: ItemGrip,
+    grip: Grip,
     anchor: Vec3,
 }
 
@@ -54,7 +96,7 @@ type ItemLayers<T> = [Option<T>; RenderLayer::ALL.len()];
 #[derive(Component)]
 #[require(Transform, Visibility)]
 struct ItemMesh {
-    item: ItemId,
+    look: ItemLook,
     level: u8,
     layers: ItemLayers<Entity>,
 }
@@ -87,7 +129,23 @@ type ShownItem = (
 
 /// Where a thrown weapon appears, which follows the server without its steps of a tick.
 #[derive(Component)]
-struct Trail(DVec3);
+struct Trail {
+    shown: DVec3,
+    /// Where the server last had it, and how fast it has to go there.
+    goal: DVec3,
+    speed: f64,
+}
+
+impl From<DVec3> for Trail {
+    /// Appear at once where it is.
+    fn from(place: DVec3) -> Self {
+        Self {
+            shown: place,
+            goal: place,
+            speed: 0.,
+        }
+    }
+}
 
 impl Trail {
     // Its tip goes this far into the surface that its small collision box touches.
@@ -95,16 +153,20 @@ impl Trail {
 
     /// Catch up with the server within a tick, but never faster than needed.
     fn follow(&mut self, pos: DVec3, dt: f32) {
-        let tick = ServerPlugin::TICK.as_secs_f64();
-        let speed =
-            f64::from(WeaponDef::THROW_SPEED).max(self.0.distance(pos) / tick);
-        self.0 = self.0.move_towards(pos, speed * f64::from(dt));
+        if self.goal != pos {
+            self.goal = pos;
+            // The way left shrinks with every frame, but the speed has to last until then.
+            let way = self.shown.distance(pos);
+            self.speed = f64::from(WeaponDef::THROW_SPEED)
+                .max(way / ServerPlugin::TICK.as_secs_f64());
+        }
+        self.shown = self.shown.move_towards(pos, self.speed * f64::from(dt));
     }
 
     /// Lay the shaft along its flight, with the tip just inside whatever stopped it.
     fn place(&self, heading: Vec3, origin: &RenderOrigin) -> Transform {
         let back = 0.5 - ItemShape::HALF - Self::DEPTH;
-        let center = origin.relative(self.0) - heading * back;
+        let center = origin.relative(self.shown) - heading * back;
         Transform::from_translation(center)
             .with_rotation(Quat::from_rotation_arc(Vec3::Y, heading))
             .with_scale(Vec3::splat(RestingItem::FULL))
@@ -128,53 +190,53 @@ impl ItemVisuals {
     ) -> Self {
         // Use the same neutral climate and terrain geometry as the baked icons.
         let tints = ColumnTints::neutral(content.blocks.colormaps());
-        let shapes = content
-            .items
-            .iter()
-            .map(|(id, def)| {
-                // A flat UI override must never replace a world model, including the torch.
-                // Icons, plants and the cards of a model would vanish when seen from
-                // the side, so each case also names their depth.
-                let (mut model, shape, depth) = if let Some(model) = &def.model
-                {
-                    let mesh =
-                        ChunkMeshes::of_item(model, |path| atlas.uv(path));
-                    (mesh, Some(&model.shape), Some(Self::STALK))
-                } else if let Some(block) = def.block {
-                    let mesh =
-                        ChunkMeshes::of_block(block, &tables.blocks, &tints);
-                    let def = content
-                        .blocks
-                        .def(block)
-                        .expect("registered block item");
-                    // The spines of a cactus stay flat, as in the world.
-                    let depth = def.shape.is_plant().then_some(Self::PICTURE);
-                    (mesh, Some(&def.shape), depth)
-                } else {
-                    let mut mesh = ChunkMeshes::default();
-                    mesh[RenderLayer::Foliage] = atlas.uv(&def.texture).into();
-                    (mesh, None, Some(Self::PICTURE))
-                };
-                if let Some(depth) = depth {
-                    let pictures = mem::take(&mut model[RenderLayer::Foliage]);
-                    model[RenderLayer::Cutout] =
-                        atlas.thicken(&pictures, depth);
-                }
-                // Scaling a palm item must leave its bottom in contact with the hand.
-                let anchor = match def.grip {
-                    ItemGrip::Palm => Vec3::NEG_Y * ItemShape::HALF,
-                    ItemGrip::Handle => ItemShape::shaft(shape),
-                };
+        // Pictures and cards have no body of their own.
+        let thicken = |model: &mut ChunkMeshes, depth| {
+            let pictures = mem::take(&mut model[RenderLayer::Foliage]);
+            model[RenderLayer::Cutout] = atlas.thicken(&pictures, depth);
+        };
+        let shapes = content.items.iter().map(|(id, def)| {
+            // A flat UI override must never replace a world model, including the torch.
+            // Icons, plants and the cards of a model would vanish when seen from
+            // the side, so each case also names their depth.
+            let (mut model, shape, depth) = if let Some(model) = &def.model {
+                let mesh = ChunkMeshes::of_item(model, |path| atlas.uv(path));
+                (mesh, Some(&model.shape), Some(Self::STALK))
+            } else if let Some(block) = def.block {
+                let mesh = ChunkMeshes::of_block(block, &tables.blocks, &tints);
+                let def =
+                    content.blocks.def(block).expect("registered block item");
+                // The spines of a cactus stay flat, as in the world.
+                let depth = def.shape.is_plant().then_some(Self::PICTURE);
+                (mesh, Some(&def.shape), depth)
+            } else {
+                let mut mesh = ChunkMeshes::default();
+                mesh[RenderLayer::Foliage] = atlas.uv(&def.texture).into();
+                (mesh, None, Some(Self::PICTURE))
+            };
+            if let Some(depth) = depth {
+                thicken(&mut model, depth);
+            }
+            let grip = match def.grip {
+                _ if def.bow.is_some() => Grip::Bow,
+                ItemGrip::Palm => Grip::Palm,
+                ItemGrip::Handle => Grip::Handle,
+            };
+            (id.into(), ItemShape::new(model, grip, shape))
+        });
+        // A drawn bow stays in the same hand, so it only needs its other models.
+        let bent = content.items.iter().flat_map(|(item, def)| {
+            (1..).zip(&def.drawn).map(move |(stage, model)| {
+                let mut mesh =
+                    ChunkMeshes::of_item(model, |path| atlas.uv(path));
+                thicken(&mut mesh, Self::STALK);
                 (
-                    id,
-                    ItemShape {
-                        model,
-                        grip: def.grip,
-                        anchor,
-                    },
+                    ItemLook { item, stage },
+                    ItemShape::new(mesh, Grip::Bow, Some(&model.shape)),
                 )
             })
-            .collect();
+        });
+        let shapes = shapes.chain(bent).collect();
         Self {
             shapes,
             meshes: HashMap::new(),
@@ -197,13 +259,13 @@ impl ItemVisuals {
         for (id, position, resting, heading, trail, mut transform) in &mut items
         {
             if let Some(heading) = heading {
-                let mut first = Trail(position.0);
+                let mut first = Trail::from(position.0);
                 let trail = if let Some(trail) = trail {
                     let trail = trail.into_inner();
                     trail.follow(position.0, time.delta_secs());
                     trail
                 } else {
-                    commands.entity(id).insert(Trail(position.0));
+                    commands.entity(id).insert(Trail::from(position.0));
                     &mut first
                 };
                 transform.set_if_neq(trail.place(heading.0, &origin));
@@ -247,7 +309,7 @@ impl ItemRenderer<'_, '_> {
             };
             let cell = BlockPos(position.0.floor().as_ivec3());
             // The transform already lives on the parent.
-            renderer.display(entity, Some(id), light.sample(cell), None);
+            renderer.display(entity, Some(id.into()), light.sample(cell), None);
         }
     }
 
@@ -255,12 +317,12 @@ impl ItemRenderer<'_, '_> {
     pub(crate) fn display(
         &mut self,
         entity: Entity,
-        item: Option<ItemId>,
+        item: Option<ItemLook>,
         level: u8,
         hand: Option<Hand>,
     ) {
         let previous = self.attached.get(entity).ok();
-        let Some(id) = item else {
+        let Some(look) = item else {
             // An empty hand keeps its sleeve but no stale item or light cache key.
             if let Some(old) = previous {
                 for child in old.layers.into_iter().flatten() {
@@ -270,7 +332,7 @@ impl ItemRenderer<'_, '_> {
             }
             return;
         };
-        if previous.is_some_and(|old| (old.item, old.level) == (id, level)) {
+        if previous.is_some_and(|old| (old.look, old.level) == (look, level)) {
             return;
         }
         let ItemVisuals {
@@ -278,16 +340,18 @@ impl ItemRenderer<'_, '_> {
             meshes: cache,
             ..
         } = &mut *self.visuals;
-        let Some(shape) = shapes.get(&id) else { return };
+        let Some(shape) = shapes.get(&look) else {
+            return;
+        };
         // A joint's side and projection stay fixed for the life of its entity.
         // World items share the unmirrored right-hand geometry.
         let side = hand.map_or(Side::Right, |hand| hand.side);
         let first_person = hand.is_some_and(|hand| hand.first_person);
         let handles = cache
-            .entry((id, level, side))
+            .entry((look, level, side))
             .or_insert_with(|| shape.meshes(level, side, &mut self.meshes));
         // A relight never changes the grip. Compute it lazily only when a layer needs placement.
-        let relight = previous.is_some_and(|old| old.item == id);
+        let relight = previous.is_some_and(|old| old.look == look);
         let transform = || {
             hand.map_or(Transform::IDENTITY, |hand| {
                 hand.grip(shape.grip, shape.anchor)
@@ -317,7 +381,7 @@ impl ItemRenderer<'_, '_> {
             }
         }
         self.commands.entity(entity).insert(ItemMesh {
-            item: id,
+            look,
             level,
             layers,
         });
@@ -328,21 +392,46 @@ impl ItemShape {
     // Fit the mesh to the pickup box in render precision.
     const HALF: f32 = ItemPosition::HALF as f32;
 
-    /// Find the shaft at y=3/16 without letting the head pull an asymmetric tool off centre.
-    fn shaft(shape: Option<&BlockShape>) -> Vec3 {
-        const HEIGHT: u8 = 3;
-        // Prefer the longest vertical piece at the grip. A bare picture uses its centre line.
+    /// Find the point of the model that the hand holds.
+    fn new(model: ChunkMeshes, grip: Grip, shape: Option<&BlockShape>) -> Self {
+        let anchor = match grip {
+            // Scaling a palm item must leave its bottom in contact with the hand.
+            Grip::Palm => Vec3::NEG_Y * Self::HALF,
+            Grip::Handle => Self::shaft(shape, 3, |part| {
+                // Prefer the longest vertical piece at the grip.
+                part.max[1] - part.min[1]
+            }),
+            // The limbs lie in front of the string.
+            Grip::Bow => Self::shaft(shape, 8, |part| {
+                ShapeBox::FULL.max[2] - part.min[2]
+            }),
+        };
+        Self {
+            model,
+            grip,
+            anchor,
+        }
+    }
+
+    /// Find the best piece at a height in sixteenths without letting the head pull an
+    /// asymmetric tool off centre.
+    fn shaft(
+        shape: Option<&BlockShape>,
+        height: u8,
+        rank: impl Fn(&ShapeBox) -> u8,
+    ) -> Vec3 {
+        // A bare picture uses its centre line.
         let shaft = shape
             .into_iter()
             .flat_map(BlockShape::boxes)
-            .filter(|part| part.min[1] <= HEIGHT && HEIGHT < part.max[1])
-            .max_by_key(|part| part.max[1] - part.min[1]);
+            .filter(|part| part.min[1] <= height && height < part.max[1])
+            .max_by_key(|part| rank(part));
         let (x, z) = shaft.map_or((8., 8.), |part| {
             let [x, _, z] = part.min;
             let [u, _, v] = part.max;
             (f32::from(x + u) * 0.5, f32::from(z + v) * 0.5)
         });
-        let point = Vec3::new(x, f32::from(HEIGHT), z);
+        let point = Vec3::new(x, f32::from(height), z);
         (point / 16. - 0.5) * (2. * Self::HALF)
     }
 
@@ -477,37 +566,45 @@ mod tests {
         }
     }
 
-    /// A thrown spear glides along its flight in full size and stops with its tip in the wall.
+    /// Spears and faster arrows glide evenly along their flight in full size, arrive within
+    /// a tick, and stop with the tip in the wall.
     #[test]
     fn thrown_weapons_point_where_they_fly() {
         use bevy::time::TimeUpdateStrategy;
-        let mut session = Harness::bundled(None);
-        let half = ServerPlugin::TICK / 2;
-        session
-            .0
-            .insert_resource(TimeUpdateStrategy::ManualDuration(half));
-        let (drop, _) = session.spawn_drop::<1>("base:stone-spear");
-        let start = DVec3::new(3.5, 5.125, 5.5);
-        let step = DVec3::X * 1.1;
-        let world = session.0.world_mut();
-        world.entity_mut(drop).insert(ItemHeading(Vec3::X));
-        session.0.update();
-        let world = session.0.world_mut();
-        world.entity_mut(drop).insert(ItemPosition(start + step));
-        let tips = [0, 1, 2].map(|_| {
+        // A spear does more than a block in a tick, a half and a full draw less and more.
+        for (code, blocks) in
+            [("stone-spear", 1.1), ("arrow", 0.9), ("arrow", 1.5)]
+        {
+            let mut session = Harness::bundled(None);
+            let half = ServerPlugin::TICK / 2;
+            session
+                .0
+                .insert_resource(TimeUpdateStrategy::ManualDuration(half));
+            let (drop, _) = session.spawn_drop::<1>(&format!("base:{code}"));
+            let start = DVec3::new(3.5, 5.125, 5.5);
+            let step = DVec3::X * blocks;
+            let world = session.0.world_mut();
+            world.entity_mut(drop).insert(ItemHeading(Vec3::X));
             session.0.update();
-            let shown = session.0.world().get::<Transform>(drop).unwrap();
-            let shaft = shown.transform_point(Vec3::Y * ItemShape::HALF)
-                - shown.transform_point(Vec3::NEG_Y * ItemShape::HALF);
-            // As long as a block, and without any spin or bob.
-            assert!(shaft.abs_diff_eq(Vec3::X, 1e-5), "{shaft}");
-            shown.transform_point(Vec3::Y * ItemShape::HALF)
-        });
-        // The box of the item touches the wall an eighth of a block before its centre.
-        let depth = ItemShape::HALF + Trail::DEPTH;
-        for (tip, done) in tips.into_iter().zip([0.5, 1., 1.]) {
-            let at = (start + step * done).as_vec3() + Vec3::X * depth;
-            assert!(tip.abs_diff_eq(at, 1e-3), "{tip} instead of {at}");
+            let world = session.0.world_mut();
+            world.entity_mut(drop).insert(ItemPosition(start + step));
+            let tips = [0, 1, 2].map(|_| {
+                session.0.update();
+                let shown = session.0.world().get::<Transform>(drop).unwrap();
+                let shaft = shown.transform_point(Vec3::Y * ItemShape::HALF)
+                    - shown.transform_point(Vec3::NEG_Y * ItemShape::HALF);
+                // As long as a block, and without any spin or bob.
+                assert!(shaft.abs_diff_eq(Vec3::X, 1e-5), "{shaft}");
+                shown.transform_point(Vec3::Y * ItemShape::HALF)
+            });
+            // The box of the item touches the wall an eighth of a block before its centre.
+            let depth = ItemShape::HALF + Trail::DEPTH;
+            // Nothing flies slower than a spear.
+            let first = blocks.max(1.1) / 2.;
+            for (tip, way) in tips.into_iter().zip([first, blocks, blocks]) {
+                let at = (start + DVec3::X * way).as_vec3() + Vec3::X * depth;
+                assert!(tip.abs_diff_eq(at, 1e-3), "{tip} instead of {at}");
+            }
         }
     }
 
@@ -631,7 +728,7 @@ mod tests {
         );
         let shape = ItemShape {
             model,
-            grip: ItemGrip::Palm,
+            grip: Grip::Palm,
             anchor: Vec3::ZERO,
         };
         let mut meshes = Assets::default();
@@ -711,7 +808,7 @@ mod tests {
             else {
                 continue;
             };
-            let model = &visuals.shapes[&id].model;
+            let model = &visuals.shapes[&id.into()].model;
             // A closed body needs no layer that shows the back of its faces.
             for layer in RenderLayer::ALL {
                 let empty = model[layer].indices.is_empty();
@@ -740,17 +837,32 @@ mod tests {
         let visuals = world.resource::<ItemVisuals>();
         let atlas = &world.resource::<crate::ClientAssets>().atlas;
         let mut stalks = 0;
-        for (id, def) in items.iter() {
-            let Some(model) = &def.model else {
-                continue;
-            };
-            let layers = &visuals.shapes[&id].model;
+        let models = items.iter().flat_map(|(item, def)| {
+            let models = def.model.as_deref().into_iter().chain(&def.drawn);
+            let looks = (0..).map(move |stage| ItemLook { item, stage });
+            looks
+                .zip(models)
+                .map(move |(look, model)| (look, model, def))
+        });
+        for (look, model, def) in models {
+            let layers = &visuals.shapes[&look].model;
             // The boxes stay on their layer, and nothing needs the backs of its faces.
             assert!(!layers[RenderLayer::Opaque].indices.is_empty());
             assert!(layers[RenderLayer::Foliage].indices.is_empty());
             let body = &layers[RenderLayer::Cutout];
             let cards = model.cards.iter().flat_map(|cards| &cards.0);
             assert_eq!(body.indices.is_empty(), model.cards.is_none());
+            // Every texel comes from the sheets of the cards.
+            let tiles: Vec<_> =
+                cards.clone().map(|card| atlas.uv(&card.texture)).collect();
+            let inside = |uv: &[f32; 2]| {
+                let at = Vec2::from(*uv);
+                tiles.iter().any(|tile| {
+                    let [low, high] = [tile.min, tile.max].map(Vec2::from);
+                    at.cmpge(low).all() && at.cmple(high).all()
+                })
+            };
+            assert!(body.uvs.iter().all(inside), "{}", def.code);
             let faces = body.positions.as_chunks::<4>().0;
             for card in cards {
                 let [a, b, _, d] = card.corners;
@@ -765,14 +877,6 @@ mod tests {
                     });
                     assert!(drawn, "{} {:?}", def.code, card.corners);
                 }
-                // Every texel comes from the sheet of the cards.
-                let tile = atlas.uv(&card.texture);
-                let inside = |uv: &[f32; 2]| {
-                    let [low, high] = [tile.min, tile.max].map(Vec2::from);
-                    let at = Vec2::from(*uv);
-                    at.cmpge(low).all() && at.cmple(high).all()
-                };
-                assert!(body.uvs.iter().all(inside), "{}", def.code);
                 stalks += 1;
             }
         }
@@ -818,10 +922,31 @@ mod tests {
         let def = content.items.def(planks).unwrap();
         let face = layout.uv(&def.texture);
         // Every model face must still use the complete, untinted planks tile.
-        let planks_mesh = &visuals.shapes[&planks].model[RenderLayer::Opaque];
+        let planks_mesh =
+            &visuals.shapes[&planks.into()].model[RenderLayer::Opaque];
         let ([u, v], [s, t]) = (face.min, face.max);
         assert_eq!(planks_mesh.indices.len(), 6 * 6);
         assert_eq!(planks_mesh.uvs, [[u, t], [s, t], [s, v], [u, v]].repeat(6));
         assert_eq!(planks_mesh.colors, [PackedTint::WHITE; 24]);
+    }
+
+    /// A bow bends step by step, and only a full draw shows its last model.
+    #[test]
+    fn power_picks_the_drawn_model() {
+        let item = ItemId(3);
+        for (models, power, stage) in [
+            (3, 0., 0),
+            (3, 0.01, 1),
+            (3, 0.49, 1),
+            (3, 0.51, 2),
+            (3, 0.99, 2),
+            (3, 1., 3),
+            (1, 0.5, 1),
+            (0, 1., 0),
+        ] {
+            let look = ItemLook::drawn(item, models, power);
+            assert_eq!(look, ItemLook { item, stage }, "{models} {power}");
+        }
+        assert_eq!(ItemLook::from(item).stage, 0);
     }
 }

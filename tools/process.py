@@ -477,20 +477,19 @@ PROCESS_ICON_SPRITES: dict[str, Sprite] = {
             " %%%%%%%%%%",
         ],
     ),
-    # Fresh raw coral-crimson marbled steak with ivory fat edge.
+    # Fresh raw coral-crimson marbled cut with slim ivory fat ribbon.
     "raw_meat": (
-        1,
+        2,
         3,
         [
-            "   FFFFF",
-            "  F&&&&&F",
-            " F&^^^&^^&F",
-            "F&^^FF^^^^&*",
-            "F&^^F^^&^^*",
-            "F^^^^^^^**",
-            " *^^^^****",
-            "  *******",
-            "   =====",
+            "   FFFFF    ",
+            "  F&&&&&*   ",
+            " F&^^^F^^*  ",
+            " F&^^^^^F^* ",
+            " F^^^^F^^** ",
+            "  *^^^^^**  ",
+            "   ******   ",
+            "    ====    ",
         ],
     ),
     # Dark cured mahogany salted meat heavily frosted with irregular salt specks.

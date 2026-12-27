@@ -259,6 +259,16 @@ fn item_models_take_cards() {
     Fixtures::change(&dir, "items/axe", "model", Value::Null);
     Fixtures::change(&dir, "items/axe", "textures", Value::Null);
     Fixtures::rejected(&dir, "items/axe", "cards", &["model"]);
+    // The same goes for every stage of a draw.
+    Fixtures::change(&dir, "items/axe", "cards", Value::Null);
+    let stage =
+        json!({"model": null, "cards": "stalk", "textures": {"all": "rock"}});
+    let bow = json!({
+        "arrows": "arrow", "damage": [1, 2], "speed": [1, 2], "spread": [2, 1],
+        "seconds": 1.2, "drawn": [stage],
+    });
+    Fixtures::change(&dir, "items/axe", "bow", bow);
+    Fixtures::rejected(&dir, "items/axe", "bow.drawn[0].model", &["model"]);
 }
 
 /// The shipped art covers every standalone item, including food and the bow drill. Loose
@@ -284,7 +294,8 @@ fn bundled_item_models_and_grips() {
             "base:stone-axe" | "base:stone-knife" | "base:stone-shovel"
             | "base:stone-pickaxe" | "base:stone-hoe" | "base:stone-hammer"
             | "base:stone-spear" | "base:stick" | "base:torch"
-            | "base:torch-out" => ItemGrip::Handle,
+            | "base:torch-out" | "base:simple-bow" | "base:arrow"
+            | "base:bone" | "base:antler" => ItemGrip::Handle,
             _ => ItemGrip::Palm,
         };
         assert_eq!(item.grip, expected, "{}", item.code);

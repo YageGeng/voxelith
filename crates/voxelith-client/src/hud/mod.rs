@@ -14,6 +14,7 @@ use voxelith_core::ItemId;
 
 use crate::{
     ClientInventory, ClientSet, ClientState,
+    animals::Arms,
     chunks::{ClientChunks, WorldBounds},
     climate::{ClimateView, WeatherSample},
     i18n::{ItemNames, Locale},
@@ -234,7 +235,7 @@ impl SelectionPanel {
     fn update(
         time: Res<'_, Time>,
         player: Res<'_, ClientInventory>,
-        (aim, bed): (Res<'_, Aim>, Res<'_, Bed>),
+        (aim, arms, bed): (Res<'_, Aim>, Res<'_, Arms>, Res<'_, Bed>),
         names: ItemNames<'_>,
         mut text: Single<'_, '_, &mut Text, With<SelectionText>>,
         panel: Single<'_, '_, (&mut Self, &mut Visibility)>,
@@ -256,6 +257,7 @@ impl SelectionPanel {
         // The words for a pot take a look at its whole recipe.
         if panel.shown == Some(source)
             && !aim.is_changed()
+            && !arms.is_changed()
             && !player.is_changed()
             && !names.locale.is_changed()
         {
@@ -265,8 +267,10 @@ impl SelectionPanel {
         let (notice, slot) = source;
         // Nothing under the crosshair is as urgent as the reason for a lost bed.
         let notice = notice.map(|key| names.locale.text(key).to_owned());
-        let label =
-            notice.or_else(|| aim.label(&names, &player)).or_else(|| {
+        let label = notice
+            .or_else(|| arms.label(&names))
+            .or_else(|| aim.label(&names, &player))
+            .or_else(|| {
                 let held = bar.held(bar.main_hand())?;
                 let name = names.locale.stack(held, &names.content.0)?;
                 Some(format!("[{}]  {name}", (slot? + 1) % 10))
@@ -624,6 +628,7 @@ mod tests {
             .insert_resource(crate::i18n::Lang::bundled())
             .init_resource::<Time>()
             .init_resource::<Aim>()
+            .init_resource::<Arms>()
             .init_resource::<Bed>()
             .init_resource::<crate::interaction::UseProgress>()
             .insert_resource(player)

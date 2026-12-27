@@ -15,11 +15,15 @@ pub enum DamageCause {
     Spear,
     /// Too long in the cold.
     Cold,
+    /// Bitten by a pack at night.
+    Wolf,
+    /// Ate raw meat.
+    Poison,
 }
 
 impl DamageCause {
     // Contiguous discriminants index one independent cooldown per cause.
-    const COUNT: usize = Self::Cold as usize + 1;
+    const COUNT: usize = Self::Poison as usize + 1;
 }
 
 /// What the surroundings and the clothes do to the warmth of a body.
@@ -191,6 +195,10 @@ pub struct Vitals {
     /// The hours since it began to feel colder than zero.
     #[builder(default)]
     pub chill_hours: f64,
+    /// The hours for which raw food still upsets the stomach.
+    #[serde(default)]
+    #[builder(default)]
+    pub sick_hours: f64,
     /// The seconds of frost since the last hit. Whoever leaves and comes back must not get
     /// around the next one.
     #[builder(default, setter(skip))]
@@ -239,6 +247,13 @@ impl Vitals {
 
     /// How long a body can stand the cold before it takes harm.
     pub const CHILL_GRACE_HOURS: f64 = 3.;
+    /// No meal makes anybody sick for longer than this.
+    pub const MAX_SICK_HOURS: f64 = 4.;
+    /// A sick body takes harm whenever it has got through this much of it.
+    pub const SICK_INTERVAL: f64 = 0.5;
+    const SICK_DAMAGE: f32 = 1.;
+    /// How much faster a sick body gets hungry.
+    const SICK_HUNGER: f64 = 2.;
     const COLD_INTERVAL: f64 = 10.;
     const COLD_DAMAGE: f32 = 0.5;
     const FROZEN_SPEED: f64 = 0.75;
@@ -341,6 +356,7 @@ impl Vitals {
         let heal = if self.satiety >= Self::REGEN_MIN_SATIETY
             && self.health < max_health
             && !self.is_frozen()
+            && self.sick_hours <= 0.
         {
             (Self::REGEN_PER_SECOND * input.dt)
                 .min(max_health - self.health)
@@ -354,6 +370,11 @@ impl Vitals {
             Self::SPRINT_DRAIN
         } else {
             Self::BASE_DRAIN
+        };
+        let rate = if self.sick_hours > 0. {
+            rate * Self::SICK_HUNGER
+        } else {
+            rate
         };
         self.hunger.drain(
             &mut self.satiety,
@@ -375,6 +396,16 @@ impl Vitals {
             self.air = (self.air + Self::AIR_REFILL_PER_SECOND * input.dt)
                 .min(Self::MAX_AIR);
             self.breath = Depletion::default();
+        }
+
+        // One tick never spans two intervals, since a tick is only seconds long.
+        let steps = |hours: f64| (hours / Self::SICK_INTERVAL).ceil();
+        let before = steps(self.sick_hours);
+        self.sick_hours = (self.sick_hours - input.hours).max(0.);
+        if steps(self.sick_hours) < before
+            && self.damage(Self::SICK_DAMAGE, DamageCause::Poison, input.now)
+        {
+            hits.push(DamageCause::Poison);
         }
 
         // Resolve overdue hits oldest first. Distinct timestamps keep a long
@@ -426,6 +457,11 @@ impl Vitals {
             self.dead = Some(cause);
         }
         true
+    }
+
+    /// Upset the stomach for some more hours.
+    pub fn sicken(&mut self, hours: f64) {
+        self.sick_hours = (self.sick_hours + hours).min(Self::MAX_SICK_HOURS);
     }
 
     /// Only living players can eat, and only creative players can eat when full.

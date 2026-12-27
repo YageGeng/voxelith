@@ -1,11 +1,12 @@
 //! Anchor held geometry to the arm and its shared light to the traveller's chest.
 use super::{Avatar, Side};
 use crate::{
-    ClientContent, ClientInventory, Motion, render::RenderOrigin,
+    ClientContent, ClientInventory, Motion, animals::Arms,
+    interaction::UseProgress, items::Grip, render::RenderOrigin,
     vitals::LocalVitals,
 };
 use bevy::{prelude::*, render::storage::ShaderBuffer};
-use voxelith_core::{Content, ItemGrip, ItemId};
+use voxelith_core::{Content, ItemId};
 
 /// A single render-space position and emission level shared by every terrain pass.
 #[derive(Resource)]
@@ -22,10 +23,18 @@ impl HeldLight {
             Res<'_, ClientInventory>,
             Res<'_, ClientContent>,
         ),
-        vitals: Res<'_, LocalVitals>,
+        (vitals, arms, using): (
+            Res<'_, LocalVitals>,
+            Res<'_, Arms>,
+            Res<'_, UseProgress>,
+        ),
     ) {
         // Lighting also runs without the avatar plugin, so read the same two item IDs directly.
-        let items = Side::ALL.map(|side| side.item(&inventory.inventory));
+        // What a hand has put away shines on nothing.
+        let items = Side::ALL.map(|side| {
+            side.item(&inventory.inventory)
+                .filter(|_| arms.0.is_none() && !using.hides(side))
+        });
         let level = Self::emission(items, &content.0);
         // A dark source has no position, so walking empty-handed never triggers an upload.
         let next = if level == 0 || vitals.dead().is_some() {
@@ -117,19 +126,33 @@ impl Hand {
         angles: Vec3::new(-77., -16., -40.),
         scale: 3.75,
     };
+    // Place the wooden handle on the inner-front edge of the fist and turn the bow plane
+    // toward the camera so the limbs, thin V-string and arrow stay clear of the forearm.
+    const FIRST_BOW: Placement = Placement {
+        offset: Vec3::new(-0.09, -0.09, -0.10),
+        angles: Vec3::new(-114., 22., 12.),
+        scale: 3.25,
+    };
+    const THIRD_BOW: Placement = Placement {
+        offset: Vec3::ZERO,
+        angles: Vec3::new(-90., 0., 0.),
+        scale: 3.75,
+    };
 
     /// Rotate about the actual shaft centre or place a bottom-aligned model on the palm.
-    pub(crate) fn grip(self, grip: ItemGrip, mut anchor: Vec3) -> Transform {
+    pub(crate) fn grip(self, grip: Grip, mut anchor: Vec3) -> Transform {
         let placement = match (self.first_person, grip) {
-            (true, ItemGrip::Palm) => Self::FIRST_PALM,
-            (true, ItemGrip::Handle) => {
+            (true, Grip::Palm) => Self::FIRST_PALM,
+            (true, Grip::Handle) => {
                 // Hold the shaft higher to show its butt below the hand. A whole
                 // pixel would let the short handle of the knife end inside it.
                 anchor.y += 0.95 / 64.;
                 Self::FIRST_HANDLE
             },
-            (false, ItemGrip::Palm) => Self::THIRD_PALM,
-            (false, ItemGrip::Handle) => Self::THIRD_HANDLE,
+            (true, Grip::Bow) => Self::FIRST_BOW,
+            (false, Grip::Palm) => Self::THIRD_PALM,
+            (false, Grip::Handle) => Self::THIRD_HANDLE,
+            (false, Grip::Bow) => Self::THIRD_BOW,
         };
         // The cached left mesh is already reflected and wound outwards. Reflect its
         // local anchor and conjugate the rotation, keeping the transform scale positive.
@@ -231,6 +254,36 @@ mod tests {
         }
     }
 
+    /// Nobody shines with a torch that both arms or a string have put away.
+    #[test]
+    fn hidden_torches_give_no_light() {
+        use crate::{animals::Arms, interaction::UseProgress};
+        use voxelith_core::Sex;
+        use voxelith_protocol::{AnimalLook, Carrying};
+        let mut session = Harness::with_held_light();
+        let look = AnimalLook {
+            species: "base:rabbit".into(),
+            sex: Sex::Male,
+            grown: true,
+        };
+        let load = Arms(Some(Carrying { look, seconds: 9 }));
+        for (arms, drawing, expected) in [
+            (load, false, 0.),
+            (Arms::default(), true, 0.),
+            (Arms::default(), false, 14.),
+        ] {
+            session.0.insert_resource(arms);
+            let using = if drawing {
+                UseProgress::drawn(&session)
+            } else {
+                UseProgress::Idle
+            };
+            session.0.insert_resource(using);
+            session.0.update();
+            assert_eq!(session.held_light().w, expected, "{drawing}");
+        }
+    }
+
     /// Selection follows the real hotbar and ignores unselected torches.
     #[test]
     fn held_light_follows_hotbar_selection() {
@@ -261,7 +314,7 @@ mod tests {
     #[test]
     fn held_light_interpolates_with_the_camera() {
         let mut session = Harness::with_held_light();
-        let start = Harness::POSE.position;
+        let start = Harness::pose().position;
         let chunk = BlockPos(start.floor().as_ivec3()).chunk();
         // Load the air column so a real gravity step can move the traveller.
         session.block(chunk, BlockId::AIR);

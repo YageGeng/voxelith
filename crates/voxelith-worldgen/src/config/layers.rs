@@ -66,6 +66,23 @@ pub(crate) struct Shallows<T> {
     pub max_depth: i32,
 }
 
+/// A few blocks of a mineral that stick out of dry ground, far apart from each other.
+#[derive(Debug, Clone, Copy, Deserialize, TypedBuilder)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MineralOutcrop<T> {
+    pub block: T,
+    /// The coldest annual mean at the ground, since nobody finds it below lasting snow.
+    pub min_temp: f32,
+    #[serde(deserialize_with = "ConfigFile::share")]
+    pub max_rain: f32,
+    /// The side of the squares that hold at most one outcrop each.
+    pub spacing: i32,
+    #[serde(deserialize_with = "ConfigFile::share")]
+    pub chance: f64,
+    /// The fewest and the most blocks, including those in the ground.
+    pub size: [u8; 2],
+}
+
 /// Another ground that takes the place of the grass in patches of low land.
 #[derive(Debug, Clone, TypedBuilder)]
 pub(crate) struct Deposit {
@@ -98,6 +115,8 @@ pub(crate) struct BlockLayers {
     // Existing packs keep their beach and oceanbed at every depth.
     #[builder(default)]
     pub shallows: Option<Shallows<BlockId>>,
+    #[builder(default)]
+    pub outcrop: Option<MineralOutcrop<BlockId>>,
     pub ice: BlockId,
     // Seasonal ice and snow are overlays, independent of permanent glacier ice.
     pub lake_ice: BlockId,
@@ -165,6 +184,7 @@ struct LayersFile {
     lakebed: BedRule,
     oceanbed: SeaBedRule,
     shallows: Option<Shallows<String>>,
+    outcrop: Option<MineralOutcrop<String>>,
     ice: String,
     lake_ice: String,
     snow_layers: [String; crate::EnvironmentModel::MAX_SNOW_LAYERS as usize],
@@ -392,6 +412,7 @@ impl ConfigFile<'_> {
             .shallows(
                 data.shallows.map(|rule| self.shallows(rule)).transpose()?,
             )
+            .outcrop(data.outcrop.map(|rule| self.outcrop(&rule)).transpose()?)
             .ice(self.block(&data.ice, "ice")?)
             .fresh_water(self.block(&data.fresh_water, "fresh_water")?)
             .salt_water(self.block(&data.salt_water, "salt_water")?)
@@ -465,6 +486,34 @@ impl ConfigFile<'_> {
             .min_temp(rule.min_temp)
             .min_rain(rule.min_rain)
             .max_depth(rule.max_depth)
+            .build())
+    }
+
+    /// Resolve the mineral and reject outcrops that no column could hold.
+    fn outcrop(
+        &self,
+        rule: &MineralOutcrop<String>,
+    ) -> Result<MineralOutcrop<BlockId>, WorldGenError> {
+        if !rule.min_temp.is_finite() {
+            return Err(self.invalid("outcrop.min_temp must be finite"));
+        }
+        if rule.spacing <= 0 {
+            return Err(self.invalid("outcrop.spacing must be positive"));
+        }
+        let [min, max] = rule.size;
+        let most = MineralOutcrop::<BlockId>::CELLS.len();
+        if min == 0 || min > max || usize::from(max) > most {
+            return Err(self.invalid(format!(
+                "outcrop.size must be ordered within 1..={most}"
+            )));
+        }
+        Ok(MineralOutcrop::builder()
+            .block(self.block(&rule.block, "outcrop.block")?)
+            .min_temp(rule.min_temp)
+            .max_rain(rule.max_rain)
+            .spacing(rule.spacing)
+            .chance(rule.chance)
+            .size(rule.size)
             .build())
     }
 

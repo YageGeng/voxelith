@@ -7,8 +7,9 @@ use std::{
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockDef, BlockId, Brine, Content, FireContent, FireState, FoodCategory,
-    Hearth, Ingredient, ItemId, Pot, RecipeInput, RecipeShape, ToolKind, Work,
+    AnimalId, BlockDef, BlockId, Brine, Content, FireContent, FireState,
+    FoodCategory, Hearth, Ingredient, ItemId, Pot, RecipeInput, RecipeShape,
+    ToolKind, Work,
 };
 
 /// What a player does, or what happens by itself.
@@ -41,6 +42,8 @@ pub enum Step {
     Cook(Hearth),
     /// Fill a pot from a body of water.
     Fill,
+    /// Hunt an animal and butcher it with a knife. A thin or a young one yields less.
+    Butcher(AnimalId),
     /// Boil down whatever is in the pot until only this is left.
     Reduce {
         hours: f32,
@@ -127,6 +130,7 @@ impl From<&Content> for Ways {
         ways.process(content);
         ways.burn(content);
         ways.grow(content);
+        ways.hunt(content);
         ways.change(content);
         ways.mine(content);
         ways.index(content);
@@ -476,6 +480,21 @@ impl Ways {
         }
     }
 
+    /// Take over what each animal yields.
+    fn hunt(&mut self, content: &Content) {
+        for (id, def) in content.animals.iter() {
+            self.all.extend(def.yields.iter().map(|it| {
+                Way::builder()
+                    .step(Step::Butcher(id))
+                    .inputs(vec![Some(
+                        Ingredient::Tool(ToolKind::Knife).into(),
+                    )])
+                    .output((it.item, it.range()))
+                    .build()
+            }));
+        }
+    }
+
     /// Collect what each kind of tool makes of blocks in the world.
     fn change(&mut self, content: &Content) {
         let mut made: BTreeMap<_, Vec<BlockId>> = BTreeMap::new();
@@ -647,8 +666,11 @@ impl Ways {
             .filter_map(|(_, def)| def.container?.sections)
             .flatten()
             .filter_map(|tag| content.items.tag_name(tag));
+        let animals = content.animals.iter();
+        let animals = animals.map(|(_, def)| def.name_key());
         blocks
             .chain(tags.chain(sections).map(|tag| format!("tag.{tag}")))
+            .chain(animals)
             .collect()
     }
 }

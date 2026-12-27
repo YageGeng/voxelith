@@ -1,0 +1,27 @@
+{
+  "code": "deer",
+  "health": 14,
+  "size": [0.8, 1.4],
+  "speed": {"walk": 1.5, "run": 9},
+  "sight": 22,
+  "herd": [3, 6],
+  "spacing": 4,
+  "chance": 0.65,
+  "habitat": {"temperature": [-8, 24], "min_rain": 0.3},
+  "forest": [0.1, 1],
+  "mature_days": 24,
+  "yields": [
+    {"item": "raw-meat", "count": 8},
+    {"item": "raw-hide", "count": 3},
+    {"item": "bone", "count": 3},
+    {"item": "fat", "count": 1},
+    {"item": "antler", "count": 2, "only": "male"}
+  ],
+  "model": "animal/deer",
+  "sounds": {
+    "idle": ["deer-idle"],
+    "alarm": ["deer-alarm"],
+    "hurt": ["deer-hurt"],
+    "death": ["deer-death"]
+  }
+}

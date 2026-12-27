@@ -6,7 +6,7 @@ use tempfile::TempDir;
 use voxelith_core::{
     BlockId, BlockRegistry, Content, ContentError, Deeds, Feat, FireContent,
     GuideText, GuideWriter, Hearth, Ingredient, ItemId, Page, Step, ToolKind,
-    Translations, Way, Ways,
+    Translations, Way, Ways, Yield,
 };
 
 use crate::Fixtures;
@@ -150,7 +150,7 @@ fn shipped_guides_are_filled_in() {
     };
     let [zh, en] = ["zh_cn", "en_us"].map(|code| base.write(code).unwrap());
     for texts in [&zh, &en] {
-        assert_eq!(texts.len(), 32);
+        assert_eq!(texts.len(), 38);
         for text in texts {
             assert!(!text.title.is_empty() && text.body.len() > 3);
             for part in &text.body {
@@ -170,6 +170,9 @@ fn shipped_guides_are_filled_in() {
     assert!(find(&zh, "地窖").contains("每一边最多 32 格"));
     // The way to mend a shirt takes less flax than a new one.
     assert!(find(&zh, "冷和衣物").contains("上衣要 8 份亚麻纤维，保暖 2 °C"));
+    assert!(find(&zh, "第一次打猎").contains("矛投中一次 5 点"));
+    assert!(find(&zh, "陷阱").contains("篮子只困得住 12 小时"));
+    assert!(find(&en, "Butchering and Raw Meat").contains("50% of the time"));
     // The first page is the one that opens without a target.
     let [first, camp] = [&zh[0], &zh[1]];
     assert_eq!([first, camp].map(|text| text.goals.len()), [5, 5]);
@@ -634,6 +637,12 @@ fn sources_keep_their_word() {
                     } else {
                         fire.spent_item
                     }
+                },
+                Step::Butcher(animal) => {
+                    let yields = &content.animals.def(*animal).unwrap().yields;
+                    let count = &way.output.as_ref().unwrap().1;
+                    let same = |it: &Yield| (it.item, it.range());
+                    yields.iter().any(|it| same(it) == (id, count.clone()))
                 },
                 // Plants name no item, because a bush is none.
                 Step::Plant { .. } | Step::Sow { .. } => false,

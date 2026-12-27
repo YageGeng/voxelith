@@ -1,0 +1,5 @@
+{
+  "ingredients": ["hide-coat", "raw-hide"],
+  "output": {"item": "hide-coat", "count": 1},
+  "carries": "hide-coat"
+}

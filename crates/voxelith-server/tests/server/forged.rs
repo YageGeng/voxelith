@@ -23,7 +23,7 @@ impl Harness {
             self.place(0, pos, slot);
             self.interact(0, pos, slot);
             let target = Some(pos);
-            self.send(0, HoldUse(Some(Hold { slot, target })));
+            self.send(0, HoldUse::Start(Hold { slot, target }));
             self.pump(1);
         }
         self.send(0, MiningTarget(Some(pos)));
@@ -117,18 +117,18 @@ fn poses_beyond_the_numbers_do_no_harm() {
         for axis in 0..3 {
             let mut position = home;
             position[axis] = bad;
-            let pose = PlayerPose {
-                position,
-                yaw: 0.,
-                pitch: 0.,
-            };
+            let pose = PlayerPose::builder()
+                .position(position)
+                .yaw(0.)
+                .pitch(0.)
+                .build();
             h.send(0, PlayerMove(pose));
             h.send(0, Stab);
             let target = None;
             let slot = Hotbar(0);
-            h.send(0, HoldUse(Some(Hold { slot, target })));
+            h.send(0, HoldUse::Start(Hold { slot, target }));
             h.pump(3);
-            h.send(0, HoldUse(None));
+            h.send(0, HoldUse::Release);
             // The deep below the world is open, so a fall may have been allowed.
             h.face(0, home, 0.);
             h.pump(1);
@@ -139,11 +139,11 @@ fn poses_beyond_the_numbers_do_no_harm() {
     for [yaw, pitch] in [[f32::NAN, 0.], [0., f32::INFINITY]] {
         let before = h.received::<Correction>(0).len();
         let position = home;
-        let pose = PlayerPose {
-            position,
-            yaw,
-            pitch,
-        };
+        let pose = PlayerPose::builder()
+            .position(position)
+            .yaw(yaw)
+            .pitch(pitch)
+            .build();
         h.send(0, PlayerMove(pose));
         h.pump(2);
         assert_eq!(h.received::<Correction>(0).len(), before + 1);
@@ -151,11 +151,11 @@ fn poses_beyond_the_numbers_do_no_harm() {
     // An absurd but finite angle still names one of the four directions.
     let (yaw, pitch) = (f32::MAX, f32::MIN);
     let position = home;
-    let pose = PlayerPose {
-        position,
-        yaw,
-        pitch,
-    };
+    let pose = PlayerPose::builder()
+        .position(position)
+        .yaw(yaw)
+        .pitch(pitch)
+        .build();
     h.send(0, PlayerMove(pose));
     h.send(0, Stab);
     let pos = BlockPos(sign.0 + 2 * IVec3::Z);

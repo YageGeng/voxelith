@@ -87,7 +87,8 @@ impl Requests<'_, '_> {
     /// Name who sent what goes on after a click, such as a button that is still held.
     fn after_clicks(&mut self) -> HashSet<ClientId> {
         let mined = self.targets.read().filter(|sent| sent.message.0.is_some());
-        let held = self.holds.read().filter(|sent| sent.message.0.is_some());
+        let held = self.holds.read();
+        let held = held.filter(|it| matches!(it.message, HoldUse::Start(_)));
         (self.rises.read().map(|sent| sent.client_id))
             .chain(self.crafts.read().map(|sent| sent.client_id))
             .chain(self.signs.read().map(|sent| sent.client_id))

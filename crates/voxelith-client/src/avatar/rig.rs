@@ -4,10 +4,11 @@ use std::path::Path;
 use bevy::prelude::*;
 use image::RgbaImage;
 use voxelith_core::Face;
-use voxelith_mesh::{ChunkMeshData, PackedTint};
+use voxelith_mesh::ChunkMeshData;
 use voxelith_protocol::PlayerPose;
 
 use super::Side;
+use crate::skin_box::SkinBox;
 
 /// The six rigid joints of the traveller.
 #[derive(Component, Clone, Copy, PartialEq, Eq, Hash)]
@@ -41,6 +42,23 @@ impl AvatarPart {
         pivot * Self::UNIT
     }
 
+    /// Lean everything above the hips forward, while the head keeps its line of sight.
+    pub(super) fn bend(self, crouch: f32, rotation: Quat) -> Transform {
+        const LEAN: f32 = 25_f32.to_radians();
+        let pivot = self.pivot();
+        if matches!(self, Self::Leg(_)) || crouch <= 0. {
+            return Transform::from_translation(pivot).with_rotation(rotation);
+        }
+        let hips = Vec3::Y * 12. * Self::UNIT;
+        let lean = Quat::from_rotation_x(-LEAN * crouch);
+        let turned = match self {
+            Self::Body => lean * rotation,
+            _ => rotation,
+        };
+        Transform::from_translation(hips + lean * (pivot - hips))
+            .with_rotation(turned)
+    }
+
     /// Measure the box in model pixels before either layer expands.
     fn size(self) -> UVec3 {
         match self {
@@ -60,8 +78,16 @@ impl AvatarPart {
         (self.size().as_vec3() * 0.5 + padding) * Self::UNIT
     }
 
-    /// Unfold one layer into physical texel rectangles for both validation and sampling.
+    /// Unfold one layer in physical texels, of which the sheet has two per model pixel.
     fn faces(self, outer: bool) -> [(Face, URect); 6] {
+        self.skin(outer).faces().map(|(face, rect)| {
+            let [min, max] = [rect.min, rect.max].map(|corner| corner * 2);
+            (face, URect { min, max })
+        })
+    }
+
+    /// Find the pictures of one layer on the sheet.
+    fn skin(self, outer: bool) -> SkinBox {
         let (base, clothes) = match self {
             Self::Head => ((0, 0), (32, 0)),
             Self::Body => ((16, 16), (16, 32)),
@@ -71,22 +97,10 @@ impl AvatarPart {
             Self::Leg(Side::Left) => ((16, 48), (0, 48)),
         };
         let (x, y) = if outer { clothes } else { base };
-        let [w, h, d] = self.size().to_array();
-        let rect = |u, v, width, height| {
-            let min = UVec2::new(x + u, y + v) * 2;
-            URect {
-                min,
-                max: min + UVec2::new(width, height) * 2,
-            }
-        };
-        [
-            (Face::Up, rect(d, 0, w, d)),
-            (Face::Down, rect(d + w, 0, w, d)),
-            (Face::East, rect(0, d, d, h)),
-            (Face::North, rect(d, d, w, h)),
-            (Face::West, rect(d + w, d, d, h)),
-            (Face::South, rect(2 * d + w, d, w, h)),
-        ]
+        SkinBox {
+            origin: UVec2::new(x, y),
+            size: self.size(),
+        }
     }
 
     /// Reject invalid artwork at boot before a save is opened or a material is published.
@@ -136,29 +150,13 @@ impl AvatarPart {
         // Keep one rigid box and its clothing shell, independent of what the hand carries.
         for outer in [false, true] {
             let half = self.half_size(outer);
-            for (face, rect) in self.faces(outer) {
-                // The top unfolds toward the back of the head. Side faces all read upright.
-                let normal = face.normal().as_vec3();
-                let up = match face {
-                    Face::Up => Vec3::Z,
-                    Face::Down => Vec3::NEG_Z,
-                    _ => Vec3::Y,
-                };
-                let right = up.cross(normal);
-                let first = data.positions.len() as u32;
-                for offset in [-right - up, right - up, right + up, -right + up]
-                {
-                    data.positions
-                        .push((center + (normal + offset) * half).to_array());
-                }
-                let [u, v] = (rect.min.as_vec2() / 128.).to_array();
-                let [s, t] = (rect.max.as_vec2() / 128.).to_array();
-                data.uvs.extend([[u, t], [s, t], [s, v], [u, v]]);
-                data.colors.extend([PackedTint::WHITE; 4]);
-                data.light
-                    .extend([[sky, block, face.shade_percent(), 0]; 4]);
-                data.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
-            }
+            // The sheet measures 64 model pixels.
+            self.skin(outer).append(
+                &mut data,
+                (center, half),
+                64.,
+                [sky, block],
+            );
         }
         data
     }

@@ -16,6 +16,7 @@ import camp
 import era_one
 import farming
 import firstday
+import hunting
 import pottery
 import process
 import texgen
@@ -37,6 +38,7 @@ MODULES: dict[str, Callable[[Output], None]] = {
     "farming": farming.build,
     "warm": warm.build,
     "process": process.build,
+    "hunting": hunting.build,
 }
 
 

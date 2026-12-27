@@ -106,11 +106,13 @@ impl Harness {
     pub fn move_to(&mut self, position: DVec3) {
         self.send(
             0,
-            PlayerMove(PlayerPose {
-                position,
-                yaw: 0.25,
-                pitch: -0.5,
-            }),
+            PlayerMove(
+                PlayerPose::builder()
+                    .position(position)
+                    .yaw(0.25)
+                    .pitch(-0.5)
+                    .build(),
+            ),
         );
         self.pump(2);
     }
@@ -125,7 +127,8 @@ impl Harness {
             .position = position;
     }
 
-    /// Place any player without walking there, looking level in this direction.
+    /// Place any player without walking there, looking level in this direction. A bent body
+    /// stays low.
     pub fn face(&mut self, client: usize, position: DVec3, yaw: f32) {
         let world = self.server.world_mut();
         let name = format!("Player{client}");
@@ -134,11 +137,8 @@ impl Harness {
             .iter_mut(world)
             .find(|(player, _)| player.0 == name)
             .expect("admitted player");
-        *pose = PlayerPose {
-            position,
-            yaw,
-            pitch: 0.,
-        };
+        pose.position = position;
+        (pose.yaw, pose.pitch) = (yaw, 0.);
     }
 
     /// Break a cell with whatever the first player holds, for as long as it takes.

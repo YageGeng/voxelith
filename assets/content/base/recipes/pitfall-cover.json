@@ -1,0 +1,5 @@
+{
+  "shape": ["GG", "SS"],
+  "keys": {"G": {"item": "dry-grass", "count": 2}, "S": {"item": "stick", "count": 2}},
+  "output": {"item": "pitfall-cover", "count": 2}
+}

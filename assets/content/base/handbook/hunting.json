@@ -1,0 +1,23 @@
+{
+  "code": "hunting",
+  "order": 29,
+  "icon": "stone-spear",
+  "about": [
+    "stone-spear",
+    "simple-bow",
+    "arrow",
+    "raw-meat",
+    "roasted-meat",
+    "raw-hide",
+    "basket-trap",
+    "cage-trap"
+  ],
+  "goals": [
+    {"code": "spear", "obtain": ["stone-spear"]},
+    {"code": "ambush", "feat": "ambush"},
+    {"code": "butcher", "feat": "butcher"},
+    {"code": "roast", "obtain": ["roasted-meat"]},
+    {"code": "bow", "obtain": ["simple-bow"]},
+    {"code": "capture", "feat": "capture"}
+  ]
+}

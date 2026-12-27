@@ -37,6 +37,7 @@ fn shipped_languages_are_complete() {
             "item.",
             "tag.",
             "guide.",
+            "animal.",
             "kiln.base.",
             "meal.base.",
             "ingredient.",

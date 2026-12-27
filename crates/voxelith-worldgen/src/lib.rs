@@ -9,6 +9,7 @@ mod config;
 // Keep seasonal overlays separate from immutable terrain.
 mod environment;
 mod growth;
+mod outcrop;
 mod region;
 // Loose items and forage keep priority over decorative ground cover.
 mod scatter;
@@ -17,6 +18,8 @@ mod seed;
 mod spawn;
 mod trees;
 mod vegetation;
+// Herds follow the finished terrain and never change it.
+mod wildlife;
 
 use std::sync::{Arc, OnceLock};
 
@@ -47,6 +50,7 @@ use voxelith_core::{
     BlockId, BlockPos, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS, ChunkCells,
     ChunkStorage, LocalIndex, WorldBorder,
 };
+pub use wildlife::Den;
 
 /// Own the seed-specific fields and share immutable maps across concurrent queries.
 #[derive(TypedBuilder)]

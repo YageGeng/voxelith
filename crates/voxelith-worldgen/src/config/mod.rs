@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 pub(crate) use aquatic::{Aquatic, Depth};
 pub(crate) use beds::{Bed, BedPatch, Reef, Rocks, SeaBed};
 pub(crate) use landforms::{ClimateRange, Landform};
-pub(crate) use layers::{BlockLayers, Deposit, LayerBlock, LayerGate, Shells};
+pub(crate) use layers::{
+    BlockLayers, Deposit, LayerBlock, LayerGate, MineralOutcrop, Shells,
+};
 use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, Error},
@@ -281,7 +283,7 @@ mod tests {
         // Count the cactus and all plants on land and in water, with their uppers.
         assert_eq!(
             Fixture { root, registry }.check_references(8, 9, 10),
-            (147, [64, 7, 3])
+            (148, [64, 7, 3])
         );
     }
 
@@ -322,6 +324,7 @@ mod tests {
             }
             // A pack may use a distinct material only on shallow ocean floors.
             ids.extend(layers.shallows.map(|rule| rule.block));
+            ids.extend(layers.outcrop.map(|rule| rule.block));
             if let Some(scatter) = layers.scatter {
                 ids.extend([scatter.stones, scatter.sticks]);
                 ids.extend(scatter.ground);

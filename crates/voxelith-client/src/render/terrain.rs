@@ -59,6 +59,8 @@ pub struct TerrainKey {
     pub(crate) projection: TerrainProjection,
     // Plants sway, and water hides what lies deep below it.
     layer: RenderLayer,
+    // Animals carry their light in the tag of each mesh, so no mesh is ever rebuilt for it.
+    tagged: bool,
 }
 
 /// Where a material appears: in the world or in the first-person view.
@@ -250,6 +252,26 @@ impl Terrain {
             .build()
     }
 
+    /// Dress animals in a sheet of their own, once for the world and once for two arms.
+    ///
+    /// Every mesh in these materials needs a `MeshTag` with its packed light level.
+    pub(crate) fn hide(
+        &self,
+        materials: &mut Assets<TerrainMaterial>,
+        texture: Handle<Image>,
+    ) -> [Handle<TerrainMaterial>; 2] {
+        let cutout = self
+            .materials
+            .get(RenderLayer::Cutout as usize)
+            .and_then(|cutout| materials.get(cutout));
+        let mut hide = cutout.expect("installed terrain").clone();
+        hide.base.base_color_texture = Some(texture);
+        hide.extension.key.tagged = true;
+        let hide = materials.add(hide);
+        let hand = Self::hand_copy(materials, &hide, TerrainProjection::Hand);
+        [hide, hand]
+    }
+
     /// Darken the surface right behind a face with a texture of its own.
     ///
     /// The product keeps the light and the fog of that surface.
@@ -383,11 +405,18 @@ impl Terrain {
         layout: &MeshVertexBufferLayoutRef,
         key: TerrainKey,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        let TerrainKey { projection, layer } = key;
+        let TerrainKey {
+            projection,
+            layer,
+            tagged,
+        } = key;
         let vertex = &mut descriptor.vertex.shader_defs;
         if projection.first_person() {
             // Hands and items share one vertex projection and the world's fragment shader.
             vertex.push("FIRST_PERSON_HAND".into());
+        }
+        if tagged {
+            vertex.push("TAGGED_LIGHT".into());
         }
         if layer == RenderLayer::Foliage {
             vertex.push("SWAYS".into());

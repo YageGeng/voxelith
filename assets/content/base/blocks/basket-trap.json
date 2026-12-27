@@ -1,0 +1,29 @@
+{
+  "code": "basket-trap",
+  "hardness": 0.5,
+  "support": "below",
+  "porous": true,
+  "solid": true,
+  "shape": {
+    "boxes": [
+      {"box": [2, 0, 2, 14, 1, 14], "texture": "block/trap_reed_solid"},
+      {"box": [2, 1, 2, 3, 9, 3], "texture": "block/trap_reed_solid"},
+      {"box": [13, 1, 2, 14, 9, 3], "texture": "block/trap_reed_solid"},
+      {"box": [2, 1, 13, 3, 9, 14], "texture": "block/trap_reed_solid"},
+      {"box": [13, 1, 13, 14, 9, 14], "texture": "block/trap_reed_solid"},
+      [3, 1, 13, 13, 9, 14],
+      [2, 1, 3, 3, 9, 13],
+      [13, 1, 3, 14, 9, 13],
+      {"box": [3, 8, 2, 13, 9, 3], "texture": "block/trap_reed_solid"},
+      {"box": [7, 1, 2, 8, 12, 3], "texture": "block/trap_wood_frame"},
+      {"box": [2, 12, 2, 14, 13, 11], "texture": "block/trap_reed_solid"},
+      {"box": [2, 11, 11, 14, 12, 14], "texture": "block/trap_reed_solid"}
+    ]
+  },
+  "textures": {
+    "all": "block/trap_reed_slats",
+    "up": "block/trap_reed_solid",
+    "down": "block/trap_reed_solid"
+  },
+  "render": "cutout"
+}

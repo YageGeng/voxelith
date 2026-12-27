@@ -1,0 +1,24 @@
+{
+  "code": "wolf",
+  "health": 10,
+  "size": [0.7, 0.85],
+  "speed": {"walk": 1.8, "run": 7},
+  "sight": 28,
+  "herd": [2, 4],
+  "spacing": 7,
+  "chance": 0.7,
+  "habitat": {"temperature": [-15, 22], "min_rain": 0.2},
+  "forest": [0, 1],
+  "mature_days": 24,
+  "yields": [{"item": "raw-hide", "count": 2}, {"item": "bone", "count": 2}],
+  "bite": {"damage": 2, "seconds": 1.5},
+  "model": "animal/wolf",
+  "sounds": {
+    "idle": ["wolf-idle"],
+    "alarm": ["wolf-growl-1"],
+    "growl": ["wolf-growl-1", "wolf-growl-2"],
+    "hurt": ["wolf-hurt"],
+    "death": ["wolf-death"],
+    "howl": ["wolf-howl-1", "wolf-howl-2", "wolf-howl-3"]
+  }
+}

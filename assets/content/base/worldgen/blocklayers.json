@@ -83,6 +83,10 @@
     }
   },
   "shallows": { "block": "base:mud", "min_temp": 20, "min_rain": 0.5, "max_depth": 3 },
+  "outcrop": {
+    "block": "base:rock-salt", "min_temp": -10, "max_rain": 0.25,
+    "spacing": 96, "chance": 0.75, "size": [4, 8]
+  },
   "ice": "base:ice",
   "lake_ice": "base:lake-ice",
   "snow_layers": [

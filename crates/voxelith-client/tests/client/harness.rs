@@ -32,15 +32,15 @@ use voxelith_protocol::{
 pub(crate) struct Harness(pub(crate) App, pub(crate) Option<LocalEndpoint>);
 
 impl Harness {
-    pub(crate) const POSE: PlayerPose = PlayerPose {
-        position: DVec3::new(
-            -0.5,
-            (voxelith_core::SEA_LEVEL + 10) as f64,
-            34.5,
-        ),
-        yaw: 1.25,
-        pitch: -0.45,
-    };
+    /// Tell where the player of these tests stands and looks.
+    pub(crate) fn pose() -> PlayerPose {
+        let height = f64::from(voxelith_core::SEA_LEVEL + 10);
+        PlayerPose::builder()
+            .position(DVec3::new(-0.5, height, 34.5))
+            .yaw(1.25)
+            .pitch(-0.45)
+            .build()
+    }
 
     /// Use the small layer pack for geometry, lighting and message tests.
     pub(crate) fn layer_content() -> Content {
@@ -201,7 +201,7 @@ impl Harness {
             .item_codes(items)
             .game_mode(default())
             .block_codes(blocks)
-            .pose(Self::POSE)
+            .pose(Self::pose())
             .calendar(CalendarConfig {
                 minutes_per_day: 24.,
                 ..default()
@@ -227,11 +227,13 @@ impl Harness {
             .item_codes(items)
             .game_mode(default())
             .block_codes(local.codes())
-            .pose(PlayerPose {
-                position: DVec3::ZERO,
-                yaw: 0.,
-                pitch: 0.,
-            })
+            .pose(
+                PlayerPose::builder()
+                    .position(DVec3::ZERO)
+                    .yaw(0.)
+                    .pitch(0.)
+                    .build(),
+            )
             .calendar(default())
             .time(GameTime { total_hours: 12. })
             .climate_seed(0)

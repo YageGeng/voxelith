@@ -106,9 +106,9 @@ impl Harness {
             slot: Hotbar(0),
             target: None,
         };
-        self.send(0, HoldUse(Some(hold)));
+        self.send(0, HoldUse::Start(hold));
         self.pump(1 + Self::ticks(FoodDef::BITE_DURATION));
-        self.send(0, HoldUse(None));
+        self.send(0, HoldUse::Release);
         self.pump(2);
     }
 
@@ -154,6 +154,31 @@ fn a_dry_pot_comes_off_with_its_salt() {
     assert_eq!(h.top(pos), None);
     assert_eq!(h.owned(0, "base:salt"), 2);
     assert_eq!(h.owned(0, "base:cooking-pot"), 1);
+    assert!(h.deeds().items.contains("base:salt") && h.reached("salt"));
+}
+
+/// Beets boil down to sugar, which only an empty hand takes out.
+#[test]
+fn boiled_sugar_counts_for_the_handbook() {
+    let (mut h, pos) = Harness::pit_scene(true, 5., false);
+    let beets = h.raw([("beet", 2), ("", 0), ("", 0), ("", 0)], 1.09);
+    h.cook(pos, 5., beets);
+    h.pump_until(|h| matches!(h.kettle(pos), Pot::Dry(_)), 200);
+    // No vessel takes it, so nobody misses the goal by using one.
+    for vessel in ["base:bowl", "base:crock"] {
+        h.in_hand(0, vessel, 1);
+        h.interact(0, pos, Hotbar(0));
+        h.pump(2);
+        assert!(matches!(h.kettle(pos), Pot::Dry(_)), "{vessel}");
+    }
+    assert!(!h.reached("sugar"));
+    h.player(0).inventory.hotbar[0] = None;
+    h.interact(0, pos, Hotbar(0));
+    h.pump(2);
+    assert_eq!(h.top(pos), None);
+    assert_eq!(h.owned(0, "base:sugar"), 2);
+    assert_eq!(h.owned(0, "base:cooking-pot"), 1);
+    assert!(h.deeds().items.contains("base:sugar") && h.reached("sugar"));
 }
 
 /// The way from a pot of water to an empty bowl, with nothing lost and nothing gained.
@@ -616,7 +641,7 @@ fn grain_cannot_be_eaten() {
     };
     let grain = Some(h.stack("base:grain", 1));
     h.player(0).inventory.offhand = grain;
-    h.send(0, HoldUse(Some(hold)));
+    h.send(0, HoldUse::Start(hold));
     h.pump(2 * Harness::ticks(FoodDef::BITE_DURATION));
     assert_eq!(
         h.player(0).inventory.held(HeldSlot::Offhand),

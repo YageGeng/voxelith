@@ -1,0 +1,13 @@
+{
+  "code": "rock-salt",
+  "tags": ["creative"],
+  "hardness": 4.0,
+  "tool": "pickaxe",
+  "tier": 1,
+  "drops": [{"item": "salt", "count": [1, 2], "chance": 1.0}],
+  "solid": true,
+  "cellar_wall": true,
+  "textures": {
+    "all": "block/rock_salt"
+  }
+}

@@ -295,6 +295,21 @@ fn invalid_ground_and_water_rules_name_the_field() {
         ),
         (
             "blocklayers.json",
+            "/outcrop",
+            "outcrop",
+            vec![
+                ("/block", json!("base:x"), ".block"),
+                ("/min_temp", json!(1e39), ".min_temp"),
+                ("/max_rain", json!(1.1), ".max_rain"),
+                ("/spacing", json!(0), ".spacing"),
+                ("/chance", json!(-0.1), ".chance"),
+                ("/size", json!([0, 4]), ".size"),
+                ("/size", json!([5, 4]), ".size"),
+                ("/size", json!([4, 9]), ".size"),
+            ],
+        ),
+        (
+            "blocklayers.json",
             "/scatter/shells",
             "scatter.shells",
             vec![

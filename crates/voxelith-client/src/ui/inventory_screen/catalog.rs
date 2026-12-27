@@ -100,12 +100,12 @@ mod tests {
         session.assert_catalog(false);
         session.tap(KeyCode::KeyE);
         session.assert_catalog(true);
-        // Meat comes from nowhere else yet.
+        // Meat comes from animals now, so nobody has to take it from here.
         let world = session.0.world_mut();
         let content = &world.resource::<ClientContent>().0;
         let meat = content.items.id("base:raw-meat").unwrap();
         let mut slots = world.query::<&Slot>();
-        assert!(slots.iter(world).any(|it| *it == Slot::Creative(meat)));
+        assert!(slots.iter(world).all(|it| *it != Slot::Creative(meat)));
         session.tap(KeyCode::KeyE);
         session.assert_catalog(false);
     }

@@ -1370,7 +1370,7 @@ mod tests {
                 cursor.single(world).unwrap().grab_mode,
                 CursorGrabMode::None
             );
-            assert_eq!(world.resource::<Motion>().pose, Harness::POSE);
+            assert_eq!(world.resource::<Motion>().pose, Harness::pose());
             let stone = world
                 .resource::<ClientContent>()
                 .0

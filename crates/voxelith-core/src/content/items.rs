@@ -16,7 +16,7 @@ use super::{
     pack::{PackFile, PackLoader},
 };
 use crate::{
-    BlockId, Face, Fertilizer, Pot,
+    BlockId, Face, Fertilizer, ItemStack, Pot,
     shape::{ModelKind, ShapeFile},
 };
 
@@ -43,6 +43,8 @@ pub enum ToolKind {
     Hoe,
     Hammer,
     Spear,
+    // Draws arrows out of the bag of its owner.
+    Bow,
 }
 
 impl ToolKind {
@@ -157,6 +159,108 @@ impl WeaponDef {
     }
 }
 
+/// How a bow shoots, from the shortest draw to the full one.
+#[derive(Debug, Clone, Copy, PartialEq, TypedBuilder)]
+pub struct BowDef {
+    /// Whatever carries this tag flies from its string.
+    pub arrows: TagId,
+    pub damage: [f32; 2],
+    /// Blocks per second.
+    pub speed: [f32; 2],
+    /// The largest angle in degrees between the sight and the arrow.
+    pub spread: [f32; 2],
+    /// The time of a full draw. Holding on any longer changes nothing.
+    pub draw: Duration,
+}
+
+/// What one arrow does that has been drawn for some time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shot {
+    pub damage: f32,
+    pub speed: f32,
+    pub spread: f32,
+}
+
+impl BowDef {
+    /// A shorter pull only lets the string go slack again.
+    pub const SHORTEST: Duration = Duration::from_millis(300);
+    /// Nobody aims well on the move.
+    pub const MOVING_SPREAD: f32 = 2.;
+
+    /// Tell whether something can fly from the string.
+    pub fn fits(&self, stack: &ItemStack, items: &ItemRegistry) -> bool {
+        let def = items.def(stack.item);
+        def.is_some_and(|def| def.tags.contains(&self.arrows))
+    }
+
+    /// Tell how far a bow is drawn, from zero to one.
+    pub fn power(&self, held: Duration) -> f32 {
+        let span = self.draw.saturating_sub(Self::SHORTEST).as_secs_f32();
+        let drawn = held.saturating_sub(Self::SHORTEST).as_secs_f32();
+        (drawn / span.max(f32::EPSILON)).min(1.)
+    }
+
+    /// Let go of the string, which does nothing after a short pull.
+    pub fn release(&self, held: Duration) -> Option<Shot> {
+        let power = self.power(held);
+        let at = |[weak, full]: [f32; 2]| weak + (full - weak) * power;
+        (held >= Self::SHORTEST).then(|| Shot {
+            damage: at(self.damage),
+            speed: at(self.speed),
+            spread: at(self.spread),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BowFile {
+    arrows: String,
+    damage: [f32; 2],
+    speed: [f32; 2],
+    spread: [f32; 2],
+    seconds: f32,
+    #[serde(default)]
+    drawn: Vec<DrawnFile>,
+}
+
+/// How a bow looks at one stage of its draw.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DrawnFile {
+    #[serde(deserialize_with = "ShapeFile::deserialize_model")]
+    model: Option<ShapeFile>,
+    // The string is thinner than any box.
+    cards: Option<String>,
+    textures: Textures,
+}
+
+impl BowFile {
+    /// Check that a longer draw only makes the shot better.
+    fn is_valid(&self) -> bool {
+        let rises = |[weak, full]: [f32; 2]| {
+            weak > 0. && weak <= full && full.is_finite()
+        };
+        let [wide, narrow] = self.spread;
+        rises(self.damage)
+            && rises(self.speed)
+            && 0. <= narrow
+            && narrow <= wide
+            && wide <= 45.
+            && self.seconds > BowDef::SHORTEST.as_secs_f32()
+            && self.seconds <= 10.
+    }
+}
+
+/// What raw food can do to whoever eats it.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sickness {
+    pub chance: f32,
+    /// How many game hours one piece adds.
+    pub hours: f64,
+}
+
 /// The groups of food, each of which nourishes a player on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -203,6 +307,8 @@ pub struct FoodDef {
     /// Nobody can eat it before it has been in a pot or over a fire.
     #[builder(default)]
     pub cook_only: bool,
+    #[builder(default)]
+    pub sickness: Option<Sickness>,
     pub fresh_hours: f32,
     pub rot_hours: f32,
     pub rots_into: ItemId,
@@ -234,6 +340,7 @@ struct FoodFile {
     stew: Option<f32>,
     #[serde(default)]
     cook_only: bool,
+    sickness: Option<Sickness>,
     fresh_hours: f32,
     rot_hours: f32,
     rots_into: Option<String>,
@@ -267,6 +374,14 @@ impl FoodFile {
                 "only a meal, which gets its value from its ingredients, has none",
             ));
         }
+        if self.sickness.is_some_and(|it| {
+            !(0. ..=1.).contains(&it.chance)
+                || !it.hours.is_finite()
+                || it.hours <= 0.
+        }) {
+            let reason = "expected a share and positive hours";
+            return Err(file.invalid("food.sickness", reason));
+        }
         let keeps = self.keeps.unwrap_or(1.);
         if !(keeps > 0. && keeps <= 1.) {
             return Err(
@@ -287,6 +402,7 @@ impl FoodFile {
             .category(self.category)
             .stew(self.stew)
             .cook_only(self.cook_only)
+            .sickness(self.sickness)
             .fresh_hours(self.fresh_hours)
             .rot_hours(self.rot_hours)
             .rots_into(file.item("food.rots_into", product, items)?)
@@ -328,6 +444,11 @@ pub struct ItemDef {
     pub tool: Option<ToolDef>,
     #[builder(default)]
     pub weapon: Option<WeaponDef>,
+    #[builder(default)]
+    pub bow: Option<BowDef>,
+    /// What a bow looks like while it is drawn, from slack to full.
+    #[builder(default)]
+    pub drawn: Box<[ItemModel]>,
     #[builder(default)]
     pub food: Option<FoodDef>,
     #[builder(default)]
@@ -410,6 +531,7 @@ struct ItemFile {
     max_stack: Option<u16>,
     tool: Option<ToolDef>,
     weapon: Option<WeaponDef>,
+    bow: Option<BowFile>,
     food: Option<FoodFile>,
     garment: Option<GarmentFile>,
     fuel_hours: Option<Hours>,
@@ -885,7 +1007,7 @@ impl ItemLinks<'_> {
 impl ItemFile {
     /// Validate tools, resolve icons and share the block items' tag namespace.
     fn resolve(
-        self,
+        mut self,
         file: &PackFile<'_>,
         blocks: &BlockRegistry,
         items: &mut ItemRegistry,
@@ -955,12 +1077,41 @@ impl ItemFile {
                 "weapon",
                 "expected positive finite damage",
             ),
+            (
+                self.bow.as_ref().is_some_and(|bow| {
+                    self.tool.is_none()
+                        || self.weapon.is_some()
+                        || !bow.is_valid()
+                }),
+                "bow",
+                "expected a tool that shoots better the longer it is drawn",
+            ),
         ];
         if let Some((_, key, reason)) =
             conflict.into_iter().find(|(broken, ..)| *broken)
         {
             return Err(file.invalid(key, reason));
         }
+        let drawn = self.bow.iter_mut().flat_map(|bow| bow.drawn.drain(..));
+        let resolve = |shape, textures: &Textures, cards: Option<String>| {
+            let kind = ModelKind::Item;
+            let mut model =
+                ModelFile { file, kind }.resolve(shape, textures)?;
+            model.cards = cards
+                .map(|name| BlockModel::load(&file.model("cards", &name)?))
+                .transpose()?;
+            Ok::<_, ContentError>(model)
+        };
+        let drawn = drawn
+            .enumerate()
+            .map(|(stage, it)| {
+                let shape = it.model.ok_or_else(|| {
+                    let key = format!("bow.drawn[{stage}].model");
+                    file.invalid(key, "expected a model for every stage")
+                })?;
+                resolve(shape, &it.textures, it.cards)
+            })
+            .collect::<Result<_, _>>()?;
         // Keep malformed model pairs from silently degrading to a sprite.
         let model = match (self.model, self.textures) {
             // Empty block shapes are valid, but a declared item model must render geometry.
@@ -970,16 +1121,7 @@ impl ItemFile {
                 );
             },
             (Some(shape), Some(textures)) => {
-                let mut model = ModelFile {
-                    file,
-                    kind: ModelKind::Item,
-                }
-                .resolve(shape, &textures)?;
-                model.cards = self
-                    .cards
-                    .map(|name| BlockModel::load(&file.model("cards", &name)?))
-                    .transpose()?;
-                Some(Box::new(model))
+                Some(Box::new(resolve(shape, &textures, self.cards)?))
             },
             (Some(_), None) => {
                 return Err(file
@@ -1001,6 +1143,24 @@ impl ItemFile {
             .max_stack(max_stack)
             .tool(self.tool)
             .weapon(self.weapon)
+            .drawn(drawn)
+            .bow(
+                self.bow
+                    .map(|bow| {
+                        let tag = std::slice::from_ref(&bow.arrows);
+                        let tags = items.intern_tags(file, tag)?;
+                        Ok::<_, ContentError>(
+                            BowDef::builder()
+                                .arrows(*tags.first().expect("one tag"))
+                                .damage(bow.damage)
+                                .speed(bow.speed)
+                                .spread(bow.spread)
+                                .draw(Duration::from_secs_f32(bow.seconds))
+                                .build(),
+                        )
+                    })
+                    .transpose()?,
+            )
             .garment(
                 self.garment
                     .map(|it| {

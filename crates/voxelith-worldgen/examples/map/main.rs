@@ -95,6 +95,7 @@ impl<'a> Palette<'a> {
                     "base:basalt" => [75, 75, 84],
                     "base:granite" => [158, 130, 125],
                     "base:limestone" => [201, 198, 174],
+                    "base:rock-salt" => [236, 226, 232],
                     "base:sandstone" => [201, 162, 112],
                     "base:slate" => [94, 106, 121],
                     "base:soil-high-grass" => [53, 125, 64],

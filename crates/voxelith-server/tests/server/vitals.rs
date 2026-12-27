@@ -342,11 +342,13 @@ fn six_walking_samples_in_one_tick_drain_at_walk_rate() {
     for step in 1..=6 {
         h.send(
             0,
-            PlayerMove(PlayerPose {
-                position: h.spawn + DVec3::X * (stride * f64::from(step)),
-                yaw: 0.,
-                pitch: 0.,
-            }),
+            PlayerMove(
+                PlayerPose::builder()
+                    .position(h.spawn + DVec3::X * (stride * f64::from(step)))
+                    .yaw(0.)
+                    .pitch(0.)
+                    .build(),
+            ),
         );
     }
     // One transport frame and one server movement tick both cost base hunger.
@@ -377,11 +379,13 @@ fn a_frozen_sprint_costs_as_much_as_any() {
             let position = h.spawn + DVec3::X * (stride * f64::from(step));
             h.send(
                 0,
-                PlayerMove(PlayerPose {
-                    position,
-                    yaw: 0.,
-                    pitch: 0.,
-                }),
+                PlayerMove(
+                    PlayerPose::builder()
+                        .position(position)
+                        .yaw(0.)
+                        .pitch(0.)
+                        .build(),
+                ),
             );
         }
         h.pump(2);
@@ -400,14 +404,18 @@ fn creative_mode_no_damage_no_hunger() {
     for step in 1..=3 {
         h.send(
             0,
-            PlayerMove(PlayerPose {
-                position: h.spawn
-                    + DVec3::X
-                        * (PlayerPose::SPRINT_SPEED * f64::from(step)
-                            / PlayerPose::MOVEMENT_HZ),
-                yaw: 0.,
-                pitch: 0.,
-            }),
+            PlayerMove(
+                PlayerPose::builder()
+                    .position(
+                        h.spawn
+                            + DVec3::X
+                                * (PlayerPose::SPRINT_SPEED * f64::from(step)
+                                    / PlayerPose::MOVEMENT_HZ),
+                    )
+                    .yaw(0.)
+                    .pitch(0.)
+                    .build(),
+            ),
         );
     }
     h.pump(2);

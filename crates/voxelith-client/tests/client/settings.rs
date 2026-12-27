@@ -25,6 +25,7 @@ fn settings_roundtrip() {
         .ui_scale(1.25)
         .sensitivity(1.7)
         .invert_y(true)
+        .volume(0.35)
         .language("zh_cn")
         .hints(false)
         .learned(["hint.knap".into()].into())
@@ -71,7 +72,7 @@ fn settings_clamp_and_fallback_per_field() {
             .vsync(false)
             .build()
     );
-    fs::write(&path, r#"{"view_distance":-1,"ui_scale":1.4,"sensitivity":0,"brightness":2,"invert_y":true}"#).unwrap();
+    fs::write(&path, r#"{"view_distance":-1,"ui_scale":1.4,"sensitivity":0,"brightness":2,"volume":7,"invert_y":true}"#).unwrap();
     assert_eq!(
         Settings::load(&path),
         Settings::builder()
@@ -79,6 +80,7 @@ fn settings_clamp_and_fallback_per_field() {
             .ui_scale(1.5)
             .sensitivity(0.1)
             .brightness(1.)
+            .volume(1.)
             .invert_y(true)
             .build()
     );

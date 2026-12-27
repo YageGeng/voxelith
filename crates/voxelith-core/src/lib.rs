@@ -12,6 +12,8 @@ pub mod deeds;
 pub mod farm;
 // Keep live and catch-up burning on one clock-independent rule.
 pub mod fire;
+// Let a herd grow and age by the same rules, whether or not anybody is near.
+pub mod herd;
 // Keep predicted actions and authoritative checks on the same implementation.
 pub mod inventory;
 // Judge the same kiln on the server and in the hints of a client.
@@ -39,17 +41,18 @@ pub use chunk::{
 };
 // Share model geometry and grip metadata without exposing the pack parser.
 pub use content::{
-    Berry, BlockArt, BlockAttachments, BlockCraft, BlockDef, BlockMining,
-    BlockModel, BlockPlant, BlockRegistry, BlockState, BlockSupport, BlockTint,
-    Climate, Colormap, ColormapId, Container, Content, ContentError, Crop,
-    DropEntry, FoodCategory, FoodDef, Furniture, Garment, GarmentSlot, Goal,
-    Guide, GuideText, GuideWriter, Habitat, Handbook, Ingredient, ItemDef,
-    ItemGrip, ItemId, ItemModel, ItemRegistry, MealBook, MealRecipe,
-    MealVessel, MixError, ModelCard, Page, Paragraph, ParticleColor, Particles,
-    Partner, PatternBook, Process, ProcessBook, Recipe, RecipeBook,
-    RecipeInput, RecipeShape, Regrowth, RenderLayer, SeasonTint, Step, TagId,
-    TextureRef, TintSample, ToolDef, ToolKind, Translations, WaterUse, Way,
-    Ways, WeaponDef, WildCrop,
+    AnimalBook, AnimalDef, AnimalId, Berry, Bite, BlockArt, BlockAttachments,
+    BlockCraft, BlockDef, BlockMining, BlockModel, BlockPlant, BlockRegistry,
+    BlockState, BlockSupport, BlockTint, BowDef, Call, Climate, Colormap,
+    ColormapId, Container, Content, ContentError, Crop, DropEntry,
+    FoodCategory, FoodDef, Furniture, Gait, Garment, GarmentSlot, Goal, Guide,
+    GuideText, GuideWriter, Habitat, Handbook, Ingredient, ItemDef, ItemGrip,
+    ItemId, ItemModel, ItemRegistry, MealBook, MealRecipe, MealVessel,
+    MixError, ModelCard, Page, Paragraph, ParticleColor, Particles, Partner,
+    PatternBook, Process, ProcessBook, Recipe, RecipeBook, RecipeInput,
+    RecipeShape, Regrowth, RenderLayer, SeasonTint, Shot, Sickness, Step,
+    TagId, TextureRef, TintSample, ToolDef, ToolKind, Translations, Trap,
+    TrapBook, WaterUse, Way, Ways, WeaponDef, WildCrop, Yield,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
@@ -65,6 +68,7 @@ pub use fire::{
     Brine, CookingPot, FireContent, FireEvents, FireState, Hearth, HearthView,
     KilnFire, Lighter, Oven, PitAction, PitTop, Pot, Rack,
 };
+pub use herd::{Herd, Individual, Plight, Pregnancy, Sex, Traits};
 // Use the same hand identity in gameplay, requests and prediction.
 pub use inventory::{
     ChestSlots, ClickButton, ContainerMenu, GameMode, HeldSlot, Inventory,

@@ -1,8 +1,11 @@
 //! Blocks that a tool turns into others, and the weapon among the tools.
+use std::time::Duration;
+
 use glam::IVec3;
 use serde_json::json;
 use voxelith_core::{
-    BlockId, BlockPos, CellState, Content, ToolKind, WORLD_HEIGHT, WaterUse,
+    BlockId, BlockPos, CellState, Content, ItemStack, ToolKind, WORLD_HEIGHT,
+    WaterUse,
 };
 
 use super::Fixtures;
@@ -205,7 +208,7 @@ fn weapons_are_tools_that_mine_nothing() {
     let content = Fixtures::bundled();
     let spear = Fixtures::item(&content.items, "base:stone-spear");
     let weapon = spear.weapon.expect("spear");
-    assert_eq!((weapon.stab, weapon.thrown), (2., 4.));
+    assert_eq!((weapon.stab, weapon.thrown), (3., 5.));
     for (_, def) in content.items.iter() {
         assert_eq!(def.weapon.is_some(), def.code == "base:stone-spear");
     }
@@ -224,6 +227,36 @@ fn weapons_are_tools_that_mine_nothing() {
         json!({"code": "axe", "texture": "rock", "weapon": damage(1., 1.)});
     Fixtures::write(&dir, "items/axe", stick);
     Fixtures::rejected(&dir, "items/axe", "weapon", &["wears"]);
+}
+
+/// A longer draw shoots harder, faster and straighter, up to the end of the draw.
+#[test]
+fn bows_reward_patience() {
+    let content = Fixtures::bundled();
+    let def = Fixtures::item(&content.items, "base:simple-bow");
+    let bow = def.bow.as_ref().expect("bow");
+    assert!(bow.release(Duration::from_millis(299)).is_none());
+    let held = [0.3, 0.8, 1.1].map(Duration::from_secs_f32);
+    let shots = held.map(|it| bow.release(it).expect("shot"));
+    for pair in shots.windows(2) {
+        let [short, long] = pair else { unreachable!() };
+        assert!(short.damage < long.damage && short.speed < long.speed);
+        assert!(short.spread > long.spread);
+    }
+    let full = bow.release(bow.draw).expect("shot");
+    let more = bow.release(bow.draw * 5).expect("shot");
+    assert_eq!(full.damage, bow.damage[1]);
+    assert_eq!((full.damage, full.speed), (more.damage, more.speed));
+    let arrow = content.items.id("base:arrow").expect("arrow");
+    let stick = content.items.id("base:stick").expect("stick");
+    assert!(bow.fits(
+        &ItemStack::fresh(arrow, 1, &content).unwrap(),
+        &content.items
+    ));
+    assert!(!bow.fits(
+        &ItemStack::fresh(stick, 1, &content).unwrap(),
+        &content.items
+    ));
 }
 
 /// The highest block of the world has air above it. Below that, only a loaded layer tells.

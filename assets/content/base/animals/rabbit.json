@@ -1,0 +1,22 @@
+{
+  "code": "rabbit",
+  "health": 3,
+  "size": [0.4, 0.4],
+  "speed": {"walk": 1.4, "run": 7},
+  "sight": 14,
+  "herd": [2, 4],
+  "spacing": 3,
+  "chance": 0.7,
+  "habitat": {"temperature": [-8, 30], "min_rain": 0.15},
+  "forest": [0, 0.7],
+  "mature_days": 8,
+  "yields": [
+    {"item": "raw-meat", "count": 2},
+    {"item": "raw-hide", "count": 1},
+    {"item": "bone", "count": 1}
+  ],
+  "carried_seconds": 60,
+  "eats_crops": true,
+  "model": "animal/rabbit",
+  "sounds": {"alarm": ["rabbit-alarm"], "hurt": ["rabbit-hurt"], "death": ["rabbit-hurt"]}
+}

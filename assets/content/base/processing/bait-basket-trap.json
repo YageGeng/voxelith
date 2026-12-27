@@ -1,0 +1,7 @@
+{
+  "station": "basket-trap",
+  "input": {"tag": "bait", "count": 1},
+  "outputs": [],
+  "becomes": "basket-trap-baited",
+  "seconds": 1
+}

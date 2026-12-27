@@ -1,11 +1,11 @@
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
     BlockDef, BlockId, BlockPos, CellState, ChestSlots, Container, Content,
-    Face, Facing, Feat, GameMode, HeldSlot, ItemDef, ItemStack, ToolKind,
-    WorldBorder,
+    Face, Facing, Feat, GameMode, HeldSlot, ItemDef, ItemStack, Ray, ShapeBox,
+    ToolKind, WorldBorder,
 };
-use voxelith_protocol::{PlaceBlock, PlayerPose};
+use voxelith_protocol::{Carrying, PlaceBlock, PlayerPose};
 
 use crate::{
     DropSpawn, PlayerInventory, PlayerVitals, WorldClock, WorldRules,
@@ -27,7 +27,11 @@ pub(crate) struct Edits<'w, 's> {
     rules: Res<'w, WorldRules>,
     // Share every committed write with fire and attachment handling.
     pub(crate) terrain: TerrainWriter<'w, 's>,
-    players: Query<'w, 's, (&'static PlayerPose, &'static PlayerVitals)>,
+    players: Query<
+        'w,
+        's,
+        (&'static PlayerPose, &'static PlayerVitals, Has<Carrying>),
+    >,
     notes: MessageWriter<'w, Note>,
     deeds: MessageWriter<'w, Did>,
 }
@@ -47,17 +51,64 @@ impl Edits<'_, '_> {
         pos: BlockPos,
     ) -> Result<BlockId, &'static str> {
         let cell = self.cell(pos)?;
-        let Ok((pose, state)) = self.players.get(player) else {
+        let Ok((pose, state, carries)) = self.players.get(player) else {
             return Err("player missing");
         };
         // A lethal hit must also stop an ignition on its final tick.
         if state.vitals.dead.is_some() {
             return Err("player dead");
         }
+        if carries {
+            return Err("both arms carry an animal");
+        }
         if !pose.can_reach(pos) {
             return Err("out of reach");
         }
         Ok(self.content().blocks.target(cell))
+    }
+
+    /// Require that no wall is between a player and a cell. Animals are not to be reached
+    /// through one, by hand or with bait.
+    pub(crate) fn exposed(
+        &self,
+        player: Entity,
+        pos: BlockPos,
+    ) -> Result<(), &'static str> {
+        let Ok((pose, ..)) = self.players.get(player) else {
+            return Err("player missing");
+        };
+        let content = self.content();
+        let chunks = &self.terrain.chunks;
+        let cell = |at| chunks.cell(at);
+        let aimed = pose.ray(pose.look()).cast(|at, out| {
+            if cell(at).is_some() {
+                let blank = chunks.blank(at);
+                return content.selection_boxes(at, blank, cell, out);
+            }
+            // Nobody can tell what is there.
+            out.push(ShapeBox::FULL.to_aabb(at));
+            at
+        });
+        if aimed.is_some_and(|hit| hit.pos == pos) {
+            return Ok(());
+        }
+        // The sight can be a tick behind the click, so a free line to the cell will do.
+        let way = pos.0.as_dvec3() + DVec3::new(0.5, 0.25, 0.5) - pose.eye();
+        let line = Ray {
+            max_dist: way.length(),
+            ..pose.ray(way)
+        };
+        let wall = line.cast(|at, out| {
+            match cell(at) {
+                Some(cell) => content.blocks.collision_boxes(cell, at, out),
+                None => out.push(ShapeBox::FULL.to_aabb(at)),
+            }
+            at
+        });
+        if wall.is_some_and(|hit| hit.pos != pos) {
+            return Err("a block is in the way");
+        }
+        Ok(())
     }
 
     /// Require that nothing hides the other half of a block that a player wants to change,
@@ -159,7 +210,7 @@ impl Edits<'_, '_> {
     pub(crate) fn is_dead(&self, player: Entity) -> bool {
         self.players
             .get(player)
-            .is_ok_and(|(_, state)| state.vitals.dead.is_some())
+            .is_ok_and(|(_, state, _)| state.vitals.dead.is_some())
     }
 
     /// Require a reachable container or pot, both to open it and to keep it open.
@@ -388,7 +439,7 @@ impl Edits<'_, '_> {
         block: BlockId,
         old: BlockId,
     ) -> bool {
-        self.players.iter().any(|(pose, _)| {
+        self.players.iter().any(|(pose, ..)| {
             let body = PlayerPose::bounds_at(pose.position);
             let touches = |block| {
                 body.intersects(|at, out| {
@@ -474,7 +525,7 @@ impl Edits<'_, '_> {
             .and_then(|stack| self.content().items.def(stack.item))
             .and_then(ItemDef::placed)
             .ok_or("no block in placement slot")?;
-        let (pose, _) =
+        let (pose, ..) =
             self.players.get(player).map_err(|_gone| "player missing")?;
         let block = blocks
             .faced(block, Facing::from_yaw(pose.yaw))

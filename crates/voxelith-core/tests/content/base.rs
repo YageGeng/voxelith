@@ -350,6 +350,8 @@ fn only_rooted_blocks_need_support() {
                 "base:bowl",
                 "base:crock",
                 "base:kiln-",
+                "base:basket-trap",
+                "base:cage-trap",
                 "base:berry-bush-",
                 "base:mushroom-",
                 "base:torch",

@@ -6,10 +6,10 @@ use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockPos, ContainerMenu, Content, Feat, GameMode, HeldSlot, Inventory,
-    InventoryAction, ItemId, ItemStack, Pot, WeaponDef, Wear,
+    InventoryAction, ItemId, ItemStack, Pot, Shot, WeaponDef, Wear,
 };
 use voxelith_protocol::{
-    ChestView, InventoryRequest, InventorySnapshot, PlayerPose,
+    Carrying, ChestView, InventoryRequest, InventorySnapshot, PlayerPose,
 };
 
 use crate::{ChunkMap, Edits, HeldUse, deeds::Record, session::Session};
@@ -49,7 +49,19 @@ pub struct DropSpawn {
     /// Who threw it as a weapon, which hits others and sticks where it lands.
     #[builder(default, setter(strip_option))]
     pub(crate) thrower: Option<Entity>,
+    /// How hard an arrow hits. A thrown weapon knows that by itself.
+    #[builder(default, setter(strip_option))]
+    pub(crate) damage: Option<f32>,
 }
+
+/// The players as [`PlayerInventory::receive`] serves them.
+type Requester<'a> = (
+    &'a PlayerPose,
+    &'a mut PlayerInventory,
+    &'a mut Record,
+    Option<&'a HeldUse>,
+    Has<Carrying>,
+);
 
 impl PlayerInventory {
     /// Coalesce mutations and rejected predictions into one reply at the end of the tick.
@@ -189,11 +201,7 @@ impl PlayerInventory {
         mut commands: Commands<'_, '_>,
         mut edits: Edits<'_, '_>,
         sessions: Query<'_, '_, &Session>,
-        mut players: Query<
-            '_,
-            '_,
-            (&PlayerPose, &mut Self, &mut Record, Option<&HeldUse>),
-        >,
+        mut players: Query<'_, '_, Requester<'_>>,
         mut requests: MessageReader<'_, '_, FromClient<InventoryRequest>>,
     ) {
         for request in requests.read() {
@@ -203,7 +211,7 @@ impl PlayerInventory {
             let Ok(session) = sessions.get(client) else {
                 continue;
             };
-            let Ok((pose, mut player, mut record, hold)) =
+            let Ok((pose, mut player, mut record, hold, carries)) =
                 players.get_mut(session.player)
             else {
                 continue;
@@ -216,6 +224,12 @@ impl PlayerInventory {
                 continue;
             }
             let InventoryRequest { action, chest, .. } = &request.message;
+            // Hands with an animal in them move nothing else.
+            if carries && action.needs_hands() {
+                let reason = "both arms carry an animal";
+                edits.refuse(session.player, "inventory action", None, reason);
+                continue;
+            }
             if action.uses_container() && *chest != player.chest {
                 edits.refuse(
                     session.player,
@@ -409,6 +423,23 @@ impl DropSpawn {
             // Its owner needs time to walk there.
             .keep_separate(true)
             .thrower(thrower)
+            .build()
+    }
+
+    /// Shoot an arrow from the eye, a little off the sight of the player.
+    pub(crate) fn shot(
+        pose: &PlayerPose,
+        arrow: ItemStack,
+        archer: Entity,
+        (shot, way): (Shot, Vec3),
+    ) -> Self {
+        Self::builder()
+            .pos(pose.eye())
+            .stack(arrow)
+            .velocity(way * shot.speed)
+            .keep_separate(true)
+            .thrower(archer)
+            .damage(shot.damage)
             .build()
     }
 

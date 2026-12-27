@@ -1,0 +1,6 @@
+{
+  "code": "animals",
+  "order": 36,
+  "icon": "antler",
+  "about": ["raw-meat", "raw-hide", "fat", "bone", "feather", "antler"]
+}

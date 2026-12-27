@@ -1,5 +1,6 @@
 //! Shared wire protocol and in-process transport for separate Bevy apps.
 
+mod animals;
 mod local;
 mod player;
 mod session;
@@ -8,6 +9,7 @@ mod terrain;
 use bevy::prelude::*;
 use bevy_replicon::prelude::*;
 
+pub use animals::*;
 pub use local::{
     // Session teardown closes the transport by dropping this resource.
     LocalClient,
@@ -20,8 +22,8 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 24 adds the nutrients of fields, ovens and work at stations.
-pub const PROTOCOL_VERSION: u32 = 24;
+/// Version 25 adds animals, bows and traps.
+pub const PROTOCOL_VERSION: u32 = 25;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -46,6 +48,7 @@ impl Plugin for ProtocolPlugin {
             .add_client_message::<Craft>(Channel::Ordered)
             .add_client_message::<WriteSign>(Channel::Ordered)
             .add_client_message::<Stab>(Channel::Ordered)
+            .add_client_message::<SetDown>(Channel::Ordered)
             // Survival requests and private feedback share the registration order.
             .add_client_message::<Respawn>(Channel::Ordered)
             .add_client_message::<Rise>(Channel::Ordered)
@@ -65,9 +68,16 @@ impl Plugin for ProtocolPlugin {
             .add_server_message::<TimeSync>(Channel::Ordered)
             .add_server_message::<TerrainEvent>(Channel::Ordered)
             .add_server_message::<Correction>(Channel::Ordered)
+            // A sound that comes too late is worth nothing.
+            .add_server_message::<AnimalCall>(Channel::Unreliable)
+            .add_server_message::<WorldNoise>(Channel::Unreliable)
             .replicate::<PlayerName>()
             .replicate::<PlayerPose>()
             .replicate::<ReplicatedVitals>()
+            .replicate::<Carrying>()
+            .replicate::<AnimalLook>()
+            .replicate::<AnimalPose>()
+            .replicate::<AnimalAct>()
             // Both peers must register the same public drop components.
             .replicate::<DroppedItem>()
             .replicate::<ItemPosition>()

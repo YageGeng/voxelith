@@ -51,11 +51,13 @@ impl Harness {
         inventory.hotbar[0] =
             Some(ItemStack::builder().item(rock).count(1).build());
         let player = PlayerSave::builder()
-            .pose(PlayerPose {
-                position: spawn,
-                yaw: 0.,
-                pitch: 0.,
-            })
+            .pose(
+                PlayerPose::builder()
+                    .position(spawn)
+                    .yaw(0.)
+                    .pitch(0.)
+                    .build(),
+            )
             // The stack is as old as the new world.
             .last_spoil_hour(
                 CalendarConfig::default().new_world().whole_hours(),
@@ -193,7 +195,7 @@ fn a_whole_camp_survives_a_restart() {
     h.in_hand(0, "base:stone-spear", 1);
     h.move_to(home);
     let (slot, target) = (Hotbar(0), None);
-    h.send(0, HoldUse(Some(Hold { slot, target })));
+    h.send(0, HoldUse::Start(Hold { slot, target }));
     h.pump(40);
     h.in_hand(0, "base:planks", 9);
 
@@ -256,11 +258,11 @@ fn welcome_carries_saved_orientation() {
     h.move_to(position);
     let mut h = h.restart();
     // The handshake must match the replicated pose, including both angles.
-    let expected = PlayerPose {
-        position,
-        yaw: 0.25,
-        pitch: -0.5,
-    };
+    let expected = PlayerPose::builder()
+        .position(position)
+        .yaw(0.25)
+        .pitch(-0.5)
+        .build();
     assert_eq!(h.received::<Welcome>(0)[0].pose, expected);
     let world = h.server.world_mut();
     assert_eq!(
@@ -277,7 +279,7 @@ fn new_world_metadata_records_current_format() {
     assert_eq!(
         h.save.metadata(),
         serde_json::json!({
-            "format_version": 22,
+            "format_version": 23,
             "last_played": h.save.metadata()["last_played"].as_u64().unwrap(),
             "total_hours": 1518.0,
             "rules": {
@@ -325,7 +327,7 @@ fn incompatible_world_files_remain_untouched() {
     save.wait_for_writer();
     // A complete header alone cannot guarantee that all chunk tables are present.
     fs::write(save.chunk_path(ChunkPos(IVec3::ZERO)), b"old chunk").unwrap();
-    assert_eq!(Chunk::SAVE_FORMAT, 22);
+    assert_eq!(Chunk::SAVE_FORMAT, 23);
     let dir = &save.0.world_dir;
     let files = || -> BTreeMap<_, _> {
         let dirs = [dir.clone(), dir.join("chunks"), dir.join("players")];
@@ -337,7 +339,7 @@ fn incompatible_world_files_remain_untouched() {
             .collect()
     };
     let mut meta = save.metadata();
-    for version in [21, 23] {
+    for version in [22, 24] {
         meta["format_version"] = version.into();
         save.write_metadata(&meta);
         for crashed in [false, true] {
@@ -516,7 +518,9 @@ fn missing_world_header_is_open_only() {
     save.files().unwrap();
     let dir = &save.0.world_dir;
     fs::remove_file(dir.join("world.json")).unwrap();
-    fs::remove_dir(dir.join("players")).unwrap();
+    for empty in ["players", "wildlife"] {
+        fs::remove_dir(dir.join(empty)).unwrap();
+    }
     // A failed open must not even leave a new lock file behind.
     fs::remove_file(dir.join("session.lock")).unwrap();
     let marker = dir.join("chunks/keep.bin");
@@ -726,6 +730,7 @@ fn open_replays_a_committed_journal() {
     let journal = dir.journal();
     let files = [
         ("chunks/0_0_0.bin", b"chunk".to_vec()),
+        ("wildlife/0_0.bin", b"herds".to_vec()),
         ("world.json", serde_json::to_vec(&metadata).unwrap()),
     ];
     fs::write(&journal, postcard::to_stdvec(files.as_slice()).unwrap())
@@ -738,10 +743,9 @@ fn open_replays_a_committed_journal() {
         1234.5,
     );
     assert_eq!(h.save.metadata(), metadata);
-    assert_eq!(
-        fs::read(h.save.0.world_dir.join(files[0].0)).unwrap(),
-        files[0].1
-    );
+    for (name, bytes) in &files[..2] {
+        assert_eq!(fs::read(h.save.0.world_dir.join(name)).unwrap(), *bytes);
+    }
     assert!(!journal.exists());
 }
 
@@ -812,11 +816,13 @@ fn player_name_sanitized() {
     assert_eq!(
         serde_json::from_slice::<PlayerSave>(&data).expect("json"),
         PlayerSave::builder()
-            .pose(PlayerPose {
-                position: h.spawn,
-                yaw: 0.,
-                pitch: 0.
-            })
+            .pose(
+                PlayerPose::builder()
+                    .position(h.spawn)
+                    .yaw(0.)
+                    .pitch(0.)
+                    .build()
+            )
             .inventory(default())
             .last_spoil_hour(
                 h.server
@@ -1063,11 +1069,13 @@ fn player_inventory_survives_content_reorder() {
     inventory.offhand = Some(pick);
     inventory.cursor = Some(pick);
     let player = PlayerSave::builder()
-        .pose(PlayerPose {
-            position: h.spawn,
-            yaw: 0.,
-            pitch: 0.,
-        })
+        .pose(
+            PlayerPose::builder()
+                .position(h.spawn)
+                .yaw(0.)
+                .pitch(0.)
+                .build(),
+        )
         .last_spoil_hour(
             h.server
                 .world()

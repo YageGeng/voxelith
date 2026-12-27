@@ -12,6 +12,7 @@ use voxelith_protocol::{Correction, PlayerMove, PlayerPose};
 
 use crate::{
     ClientSet, ClientState, Settings,
+    animals::Arms,
     chunks::TerrainQuery,
     input::{Action, Input},
     view::{Perspective, WorldCamera},
@@ -45,6 +46,7 @@ impl Plugin for PlayerPlugin {
                 // Read this frame's replicas before sampling or running any fixed ticks.
                 Motion::sample
                     .after(LocalVitals::sync)
+                    .after(Arms::sync)
                     .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)
                     .run_if(in_state(ClientState::Playing)),
             )
@@ -73,10 +75,13 @@ impl LastSent {
     }
 }
 
-#[derive(Resource, Default, Copy, Clone)]
+#[derive(Resource, Default, Copy, Clone, TypedBuilder)]
+#[builder(field_defaults(default))]
 struct MoveInput {
     direction: DVec3,
     sprint: bool,
+    /// An animal in the arms slows down on foot and in flight.
+    laden: bool,
     toggle_fly: bool,
 }
 
@@ -89,6 +94,7 @@ struct Controls<'w, 's> {
     cursor: Single<'w, 's, &'static CursorOptions>,
     vitals: Res<'w, LocalVitals>,
     paused: Res<'w, crate::Paused>,
+    arms: Res<'w, Arms>,
 }
 
 /// Local simulation is independent of the server's replicated pose.
@@ -107,6 +113,9 @@ pub struct Motion {
     // Retain the actual downward contact, including successful automatic steps.
     #[builder(default)]
     pub(crate) grounded: bool,
+    /// How high the feet were when something last carried them.
+    #[builder(default = pose.position.y)]
+    footing: f64,
     /// The part of the usual speed that the cold leaves over.
     #[builder(default = 1.)]
     pace: f64,
@@ -227,14 +236,26 @@ impl Motion {
         let rotation = DQuat::from_rotation_y(f64::from(self.pose.yaw));
         let direction = rotation * input.direction;
         let delta = if self.flying {
-            // The server slows a frozen body down in the air as well.
+            self.pose.sneaking = false;
+            // The server slows a frozen or laden body down in the air as well.
+            let load = if input.laden { PlayerPose::LADEN } else { 1. };
             direction.normalize_or_zero()
                 * PlayerPose::FLY_SPEED
+                * load
                 * self.pace
                 * dt
         } else {
             let wet = terrain.wet(terrain.body);
-            let speed = if input.sprint {
+            // The same key leads down in water, on ladders and in the air.
+            // Nobody bends down in a jump, but a step of one block down straightens nobody up.
+            if self.grounded {
+                self.footing = self.pose.position.y;
+            }
+            let low = self.grounded || self.pose.sneaking;
+            self.pose.sneaking = descending && !wet && !climbing && low;
+            let speed = if self.pose.sneaking {
+                PlayerPose::SNEAK_SPEED
+            } else if input.sprint && !input.laden {
                 PlayerPose::SPRINT_SPEED
             } else {
                 Self::WALK
@@ -268,6 +289,11 @@ impl Motion {
         self.grounded =
             climbing || !self.flying && vertical_hit && delta.y < 0.;
         self.pose.position = feet;
+        // Below that step it is a fall.
+        let fallen = self.footing - feet.y;
+        if !self.grounded && fallen > 1. + Self::GROUND_PROBE {
+            self.pose.sneaking = false;
+        }
         if vertical_hit {
             self.vertical_speed = 0.;
         }
@@ -325,6 +351,11 @@ impl Motion {
         self.flying
     }
 
+    /// Tell whether the body is bent down, for the camera and the avatar.
+    pub(crate) fn is_sneaking(&self) -> bool {
+        self.pose.sneaking
+    }
+
     /// Apply corrections and sample mouse and keyboard once per rendered frame.
     fn sample(
         mut motion: ResMut<'_, Self>,
@@ -339,6 +370,7 @@ impl Motion {
             cursor,
             vitals,
             paused,
+            arms,
         } = controls;
         if let Some(correction) = corrections.read().last() {
             tracing::debug!(
@@ -385,6 +417,7 @@ impl Motion {
             down(Action::MoveBack) - down(Action::MoveForward),
         );
         input.sprint = actions.pressed(Action::Sprint);
+        input.laden = arms.0.is_some();
         // A frame may run zero or several fixed ticks. Consume each toggle once.
         input.toggle_fly ^= actions.just_pressed(Action::ToggleFly);
     }
@@ -459,7 +492,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<Settings>()
             // World-camera setup now retains a full-precision initial eye.
-            .insert_resource(Motion::from(Harness::POSE))
+            .insert_resource(Motion::from(Harness::pose()))
             .add_systems(Startup, WorldCamera::spawn);
         app.update();
         let world = app.world_mut();
@@ -493,15 +526,14 @@ mod tests {
         /// Start on the floor with the leading edge touching the obstacle.
         fn new() -> Self {
             Self {
-                motion: Motion::from(PlayerPose {
-                    position: DVec3::new(0.7, 1., 0.5),
-                    yaw: 0.,
-                    pitch: 0.,
-                }),
-                input: MoveInput {
-                    direction: DVec3::X,
-                    ..default()
-                },
+                motion: Motion::from(
+                    PlayerPose::builder()
+                        .position(DVec3::new(0.7, 1., 0.5))
+                        .yaw(0.)
+                        .pitch(0.)
+                        .build(),
+                ),
+                input: MoveInput::builder().direction(DVec3::X).build(),
                 low_ceiling: false,
             }
         }
@@ -643,11 +675,11 @@ mod tests {
     #[test]
     fn sends_first_pose_and_only_changes() {
         let mut last = LastSent::default();
-        let mut pose = PlayerPose {
-            position: DVec3::ZERO,
-            yaw: 0.,
-            pitch: 0.,
-        };
+        let mut pose = PlayerPose::builder()
+            .position(DVec3::ZERO)
+            .yaw(0.)
+            .pitch(0.)
+            .build();
         assert!(last.changed(pose).is_some());
         assert!(last.changed(pose).is_none());
         pose.yaw += 1.;
@@ -683,11 +715,13 @@ mod tests {
             .insert_resource(ClientContent(Content::load(root).unwrap()))
             .init_resource::<crate::blanks::Blanks>()
             .insert_resource(time)
-            .insert_resource(Motion::from(PlayerPose {
-                position: start,
-                yaw: 0.,
-                pitch: 0.,
-            }))
+            .insert_resource(Motion::from(
+                PlayerPose::builder()
+                    .position(start)
+                    .yaw(0.)
+                    .pitch(0.)
+                    .build(),
+            ))
             .add_message::<PlayerMove>()
             .add_systems(Update, Motion::simulate);
         for y in [2, 1] {
@@ -727,15 +761,16 @@ mod tests {
                     view_radius: 1,
                     border: voxelith_core::WorldBorder(10),
                 })
-                .insert_resource(Motion::from(PlayerPose {
-                    position: DVec3::splat(8.),
-                    yaw: 0.,
-                    pitch: 0.,
-                }))
-                .insert_resource(MoveInput {
-                    direction,
-                    ..default()
-                })
+                .insert_resource(Motion::from(
+                    PlayerPose::builder()
+                        .position(DVec3::splat(8.))
+                        .yaw(0.)
+                        .pitch(0.)
+                        .build(),
+                ))
+                .insert_resource(
+                    MoveInput::builder().direction(direction).build(),
+                )
                 .insert_resource(time)
                 .init_resource::<LastSent>()
                 .insert_resource(LocalVitals {
@@ -757,6 +792,75 @@ mod tests {
         }
     }
 
+    /// Every move carries the posture. Nobody sneaks in flight or bends down in a jump, but
+    /// a step down keeps a body low.
+    #[test]
+    fn bodies_bend_down_only_on_the_ground() {
+        for (flying, grounded, sneaking, expected) in [
+            (false, true, false, true),
+            (false, false, false, false),
+            (false, false, true, true),
+            (true, false, true, false),
+        ] {
+            // There is only air, so the body falls from the first step on.
+            let mut pool = Pool::new("core:air", DVec3::NEG_Y);
+            let world = pool.0.world_mut();
+            let mut motion = world.resource_mut::<Motion>();
+            motion.flying = flying;
+            motion.grounded = grounded;
+            motion.pose.sneaking = sneaking;
+            pool.advance(1);
+            let world = pool.0.world_mut();
+            let mut sent = world.resource_mut::<Messages<PlayerMove>>();
+            let postures: Vec<_> =
+                sent.drain().map(|it| it.0.sneaking).collect();
+            assert_eq!(postures, [expected], "{flying} {grounded} {sneaking}");
+            let motion = world.resource::<Motion>();
+            let dip = PlayerPose::EYE_HEIGHT
+                - (motion.pose.eye().y - motion.pose.position.y);
+            let low = if expected { PlayerPose::DIP } else { 0. };
+            assert!((dip - low).abs() < 1e-9);
+        }
+    }
+
+    /// Sneaking over an edge ends with the first block of the fall.
+    #[test]
+    fn long_falls_straighten_a_body() {
+        let mut pool = Pool::new("core:air", DVec3::NEG_Y);
+        let world = pool.0.world_mut();
+        world.resource_mut::<Motion>().grounded = true;
+        let start = world.resource::<Motion>().pose.position.y;
+        for _ in 0..35 {
+            pool.advance(1);
+            let pose = pool.0.world().resource::<Motion>().pose;
+            let fallen = start - pose.position.y;
+            let low = fallen <= 1. + Motion::GROUND_PROBE;
+            assert_eq!(pose.sneaking, low, "{fallen}");
+        }
+        let pose = pool.0.world().resource::<Motion>().pose;
+        assert!(start - pose.position.y > 2. && !pose.sneaking, "{pose:?}");
+    }
+
+    /// An animal in the arms slows down everything that the server measures.
+    #[test]
+    fn nobody_outruns_the_server_with_an_animal() {
+        for (flying, limit) in [
+            (false, PlayerPose::WALK_SPEED),
+            (true, PlayerPose::FLY_SPEED * PlayerPose::LADEN),
+        ] {
+            let mut pool = Pool::new("core:air", DVec3::X);
+            let start = pool.0.world().resource::<Motion>().pose.position;
+            let world = pool.0.world_mut();
+            world.resource_mut::<Motion>().flying = flying;
+            let mut input = world.resource_mut::<MoveInput>();
+            input.sprint = true;
+            input.laden = true;
+            // A tenth of a second stays clear of the walls.
+            let speed = pool.advance(6).xz().distance(start.xz()) * 10.;
+            assert!((speed - limit).abs() < 0.05, "{speed}, not {limit}");
+        }
+    }
+
     /// Render halfway through a real movement tick without delaying the look angle.
     #[test]
     fn camera_interpolates_between_fixed_steps() {
@@ -769,6 +873,7 @@ mod tests {
         // Exercise the real camera bundle, including its projection and absolute eye.
         world.init_resource::<Settings>();
         world.init_resource::<Perspective>();
+        world.init_resource::<Time>();
         world.run_system_once(WorldCamera::spawn).unwrap();
         world.resource_mut::<Motion>().pose.yaw = 1.;
         let mut fixed = world.resource_mut::<Time<Fixed>>();
@@ -850,15 +955,14 @@ mod tests {
     /// Hold forward and jump through the waterline and onto a one-block bank.
     #[test]
     fn swim_onto_bank() {
-        let mut motion = Motion::from(PlayerPose {
-            position: DVec3::new(0.7, 7.5, 0.5),
-            yaw: 0.,
-            pitch: 0.,
-        });
-        let input = MoveInput {
-            direction: DVec3::X + DVec3::Y,
-            ..default()
-        };
+        let mut motion = Motion::from(
+            PlayerPose::builder()
+                .position(DVec3::new(0.7, 7.5, 0.5))
+                .yaw(0.)
+                .pitch(0.)
+                .build(),
+        );
+        let input = MoveInput::builder().direction(DVec3::X + DVec3::Y).build();
         for _ in 0..60 {
             motion.step(
                 input,
@@ -926,17 +1030,18 @@ mod tests {
     /// Yaw rotates horizontal input while pitch never changes walking speed.
     #[test]
     fn diagonal_sprint_follows_yaw() {
-        let mut motion = Motion::from(PlayerPose {
-            position: DVec3::Y,
-            yaw: 0.,
-            pitch: 0.,
-        });
+        let mut motion = Motion::from(
+            PlayerPose::builder()
+                .position(DVec3::Y)
+                .yaw(0.)
+                .pitch(0.)
+                .build(),
+        );
         motion.pose.yaw = std::f32::consts::FRAC_PI_2;
-        let input = MoveInput {
-            direction: DVec3::X + DVec3::NEG_Z,
-            sprint: true,
-            ..default()
-        };
+        let input = MoveInput::builder()
+            .direction(DVec3::X + DVec3::NEG_Z)
+            .sprint(true)
+            .build();
         motion.step(input, 1., Motion::floor, |_| false, |_| false);
         let expected = DVec3::Y
             + (DVec3::NEG_X + DVec3::NEG_Z).normalize()
@@ -947,17 +1052,16 @@ mod tests {
     /// Walking for one second must cover the specified distance without sinking.
     #[test]
     fn walk_speed_on_ground() {
-        let mut motion = Motion::from(PlayerPose {
-            position: DVec3::Y,
-            yaw: 0.,
-            pitch: 0.,
-        });
+        let mut motion = Motion::from(
+            PlayerPose::builder()
+                .position(DVec3::Y)
+                .yaw(0.)
+                .pitch(0.)
+                .build(),
+        );
         for _ in 0..60 {
             motion.step(
-                MoveInput {
-                    direction: DVec3::NEG_Z,
-                    ..default()
-                },
+                MoveInput::builder().direction(DVec3::NEG_Z).build(),
                 1. / 60.,
                 Motion::floor,
                 |_| false,
@@ -971,15 +1075,14 @@ mod tests {
     #[test]
     fn walk_one_second_far_from_origin() {
         let start = DVec3::new(29_000_000., 1., 0.);
-        let mut motion = Motion::from(PlayerPose {
-            position: start,
-            yaw: 0.,
-            pitch: 0.,
-        });
-        let input = MoveInput {
-            direction: DVec3::X,
-            ..default()
-        };
+        let mut motion = Motion::from(
+            PlayerPose::builder()
+                .position(start)
+                .yaw(0.)
+                .pitch(0.)
+                .build(),
+        );
+        let input = MoveInput::builder().direction(DVec3::X).build();
         for _ in 0..60 {
             motion.step(input, 1. / 60., Motion::floor, |_| false, |_| false);
         }
@@ -991,19 +1094,18 @@ mod tests {
     /// Compare the sampled peak with the ballistic height and check landing.
     #[test]
     fn jump_apex() {
-        let mut motion = Motion::from(PlayerPose {
-            position: DVec3::Y,
-            yaw: 0.,
-            pitch: 0.,
-        });
+        let mut motion = Motion::from(
+            PlayerPose::builder()
+                .position(DVec3::Y)
+                .yaw(0.)
+                .pitch(0.)
+                .build(),
+        );
         let mut peak = 0_f64;
         for tick in 0..60 {
             let direction = if tick == 0 { DVec3::Y } else { DVec3::ZERO };
             motion.step(
-                MoveInput {
-                    direction,
-                    ..default()
-                },
+                MoveInput::builder().direction(direction).build(),
                 1. / 60.,
                 Motion::floor,
                 |_| false,
@@ -1018,15 +1120,14 @@ mod tests {
     /// Toggling mid-fall must stop gravity until flight is turned off again.
     #[test]
     fn fly_toggle_ignores_gravity() {
-        let mut motion = Motion::from(PlayerPose {
-            position: DVec3::Y * 10.,
-            yaw: 0.,
-            pitch: 0.,
-        });
-        let toggle = MoveInput {
-            toggle_fly: true,
-            ..default()
-        };
+        let mut motion = Motion::from(
+            PlayerPose::builder()
+                .position(DVec3::Y * 10.)
+                .yaw(0.)
+                .pitch(0.)
+                .build(),
+        );
+        let toggle = MoveInput::builder().toggle_fly(true).build();
         motion.step(default(), 0.1, |_, _| {}, |_| false, |_| false);
         let start = motion.pose.position;
         motion.step(toggle, 0.1, |_, _| {}, |_| false, |_| false);
@@ -1044,19 +1145,18 @@ mod tests {
 
         /// Put a player at this height into the middle of the column.
         fn at(y: f64) -> Self {
-            Self(Motion::from(PlayerPose {
-                position: DVec3::new(0.5, y, 0.5),
-                yaw: 0.7,
-                pitch: 0.,
-            }))
+            Self(Motion::from(
+                PlayerPose::builder()
+                    .position(DVec3::new(0.5, y, 0.5))
+                    .yaw(0.7)
+                    .pitch(0.)
+                    .build(),
+            ))
         }
 
         /// Hold some keys for a while and return the height of the feet.
         fn hold(&mut self, keys: DVec3, ticks: usize) -> f64 {
-            let input = MoveInput {
-                direction: keys,
-                ..default()
-            };
+            let input = MoveInput::builder().direction(keys).build();
             for _ in 0..ticks {
                 self.0.step(
                     input,

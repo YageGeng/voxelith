@@ -1,0 +1,5 @@
+{
+  "shape": ["SF", "S ", "SF"],
+  "keys": {"S": "stick", "F": "flax-fiber"},
+  "output": {"item": "simple-bow", "count": 1}
+}

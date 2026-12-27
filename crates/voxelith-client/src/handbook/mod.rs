@@ -1035,7 +1035,7 @@ mod tests {
         desk.tap(KeyCode::KeyH);
         assert_eq!(desk.page(), None);
         // Look straight down at something below the feet.
-        let mut pose = Harness::POSE;
+        let mut pose = Harness::pose();
         pose.pitch = -std::f32::consts::FRAC_PI_2;
         let pos = BlockPos(pose.position.floor().as_ivec3() - 2 * IVec3::Y);
         let layers = ChunkPos::column_layers(pos.chunk().0.xz());
@@ -1082,7 +1082,7 @@ mod tests {
         assert_eq!(screen, InventoryScreen::Chest);
         desk.pauses();
         desk.0.actions();
-        let glass = desk.item("glass");
+        let bricks = desk.item("bricks");
         for (slot, page, key) in [
             (
                 Slot::Cell(SlotRef::Chest(4)),
@@ -1094,7 +1094,7 @@ mod tests {
                 "base:stone-axe",
                 KeyCode::Escape,
             ),
-            (Slot::Creative(glass), "base:glass", KeyCode::KeyE),
+            (Slot::Creative(bricks), "base:bricks", KeyCode::KeyE),
             // An empty cell leads to the goals.
             (
                 Slot::Cell(SlotRef::Chest(5)),

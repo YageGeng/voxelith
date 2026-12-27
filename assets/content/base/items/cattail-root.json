@@ -1,5 +1,6 @@
 {
   "code": "cattail-root",
+  "tags": ["bait"],
   "texture": "item/cattail_root",
   "model": {"boxes": [
     [1, 0, 7, 4, 1, 8],

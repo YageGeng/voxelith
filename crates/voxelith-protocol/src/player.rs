@@ -14,11 +14,23 @@ use voxelith_core::{
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayerName(pub String);
 
-#[derive(Component, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Component,
+    Copy,
+    Clone,
+    Debug,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    TypedBuilder,
+)]
 pub struct PlayerPose {
     pub position: DVec3,
     pub yaw: f32,
     pub pitch: f32,
+    /// Keeps low and slow. The server still measures how fast the player really is.
+    #[builder(default)]
+    pub sneaking: bool,
 }
 
 // Keep client physics, edit reach and server validation in the same f64 world frame.
@@ -28,6 +40,7 @@ impl PlayerPose {
     pub const MOVEMENT_HZ: f64 = 60.;
     pub const SPRINT_SPEED: f64 = 8.;
     pub const WALK_SPEED: f64 = 4.3;
+    pub const SNEAK_SPEED: f64 = 1.6;
     pub const GROUND_PROBE: f64 = 0.001;
     pub const FLY_SPEED: f64 = 10.;
     pub const CLIMB_SPEED: f64 = 3.;
@@ -43,6 +56,13 @@ impl PlayerPose {
     /// Aim eye rays and thrown items along the camera's negative Z axis.
     pub fn look(&self) -> DVec3 {
         self.rotation() * DVec3::NEG_Z
+    }
+
+    /// Tell whether clients may send this, before anything calculates with it.
+    pub fn is_finite(&self) -> bool {
+        self.position.is_finite()
+            && self.yaw.is_finite()
+            && self.pitch.is_finite()
     }
 
     /// Reach out from the eye in a direction of unit length.
@@ -63,6 +83,10 @@ impl PlayerPose {
     pub const HALF_WIDTH: f64 = 0.3;
     pub const HEIGHT: f64 = 1.8;
     pub const EYE_HEIGHT: f64 = 1.62;
+    /// How far the eye goes down with a sneaking body, in blocks.
+    pub const DIP: f64 = 0.15;
+    /// Nobody runs with an animal in both arms, on foot or in flight.
+    pub const LADEN: f64 = Self::WALK_SPEED / Self::SPRINT_SPEED;
 
     /// Build the collision box at a proposed feet position.
     pub fn bounds_at(feet: DVec3) -> Aabb {
@@ -91,9 +115,10 @@ impl PlayerPose {
                 || is_fluid(BlockPos(cell + IVec3::Y)))
     }
 
-    /// Locate the origin for targeting and reach checks.
+    /// Locate the origin of the view, of targeting and of reach checks.
     pub fn eye(&self) -> DVec3 {
-        self.position + DVec3::Y * Self::EYE_HEIGHT
+        let dip = if self.sneaking { Self::DIP } else { 0. };
+        self.position + DVec3::Y * (Self::EYE_HEIGHT - dip)
     }
 }
 
@@ -158,7 +183,7 @@ impl From<Vitals> for ReplicatedVitals {
     }
 }
 
-/// Tell one player how warm the own body is, which nobody else needs to know.
+/// Tell one player how warm and how sick the own body is, which nobody else needs to know.
 #[derive(
     Message, Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize,
 )]
@@ -166,6 +191,7 @@ pub struct BodyWarmth {
     wetness: f32,
     felt: Option<f32>,
     chill_hours: f64,
+    sick_hours: f64,
 }
 
 impl From<&Vitals> for BodyWarmth {
@@ -178,6 +204,7 @@ impl From<&Vitals> for BodyWarmth {
             wetness: (vitals.wetness * 20.).ceil() / 20.,
             felt: vitals.felt.map(f32::floor),
             chill_hours: (vitals.chill_hours * 60.).floor() / 60.,
+            sick_hours: (vitals.sick_hours * 60.).ceil() / 60.,
         }
     }
 }
@@ -188,6 +215,7 @@ impl BodyWarmth {
         vitals.wetness = self.wetness;
         vitals.felt = self.felt;
         vitals.chill_hours = self.chill_hours;
+        vitals.sick_hours = self.sick_hours;
     }
 }
 
@@ -310,11 +338,17 @@ pub struct Stab;
 )]
 pub struct MiningTarget(pub Option<BlockPos>);
 
-/// Start a held action or release it with None. The last input wins.
+/// Begin or end a held action. The last input wins.
 #[derive(
     Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
 )]
-pub struct HoldUse(pub Option<Hold>);
+pub enum HoldUse {
+    Start(Hold),
+    /// The button went up, which is what shoots an arrow.
+    Release,
+    /// Something else ended the action, such as a menu or another item in the hand.
+    Cancel,
+}
 
 /// A targeted hold attempts ignition. Food and thrown weapons have no target.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -380,11 +414,11 @@ mod tests {
     /// Positive yaw turns left, and looking straight up is independent of yaw.
     #[test]
     fn look_follows_yaw_and_pitch_from_negative_z() {
-        let mut pose = PlayerPose {
-            position: DVec3::ZERO,
-            yaw: 0.,
-            pitch: 0.,
-        };
+        let mut pose = PlayerPose::builder()
+            .position(DVec3::ZERO)
+            .yaw(0.)
+            .pitch(0.)
+            .build();
         assert!(pose.look().abs_diff_eq(DVec3::NEG_Z, 1e-7));
         pose.yaw = FRAC_PI_2;
         assert!(pose.look().abs_diff_eq(DVec3::NEG_X, 1e-7));

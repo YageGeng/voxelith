@@ -328,11 +328,11 @@ fn a_sleeper_can_get_up() {
         |h, _| h.send(0, Rise),
         |h, bed| h.interact(0, bed, HAND),
         |h, _| {
-            let mut pose = PlayerPose {
-                position: h.feet(0),
-                yaw: 0.,
-                pitch: 0.,
-            };
+            let mut pose = PlayerPose::builder()
+                .position(h.feet(0))
+                .yaw(0.)
+                .pitch(0.)
+                .build();
             pose.position.x -= 0.1;
             h.send(0, PlayerMove(pose));
         },
@@ -414,7 +414,7 @@ fn every_request_wakes_the_sleeper() {
         },
         |h| {
             let target = None;
-            h.send(0, HoldUse(Some(Hold { slot: HAND, target })));
+            h.send(0, HoldUse::Start(Hold { slot: HAND, target }));
         },
         |h| {
             // Letting go of a button in the same tick changes nothing about it.
@@ -441,7 +441,7 @@ fn every_request_wakes_the_sleeper() {
     let bed = h.make_bed();
     h.lie_down(0, bed);
     h.send(0, MiningTarget(None));
-    h.send(0, HoldUse(None));
+    h.send(0, HoldUse::Release);
     h.sleep_in(0);
     assert_eq!(h.received::<BedNotice>(0), [Lying, Morning]);
 }
@@ -494,7 +494,7 @@ fn requests_after_lying_down_wake_at_once() {
             |h, bed, _| {
                 h.interact(0, bed, HAND);
                 let target = None;
-                h.send(0, HoldUse(Some(Hold { slot: HAND, target })));
+                h.send(0, HoldUse::Start(Hold { slot: HAND, target }));
             },
             true,
         ),
@@ -592,7 +592,7 @@ fn work_and_weapons_wake_the_sleeper() {
             "base:stone-spear",
             |h, _| {
                 let target = None;
-                h.send(0, HoldUse(Some(Hold { slot: HAND, target })));
+                h.send(0, HoldUse::Start(Hold { slot: HAND, target }));
             },
             |h, _| h.spilled() == [("base:stone-spear", 1)],
         ),
@@ -625,7 +625,7 @@ fn hands_rest_in_bed() {
     h.survival().vitals.satiety = 750.;
     h.send(0, MiningTarget(Some(planks)));
     let target = None;
-    h.send(0, HoldUse(Some(Hold { slot: HAND, target })));
+    h.send(0, HoldUse::Start(Hold { slot: HAND, target }));
     h.pump(5);
     h.interact(0, bed, HAND);
     // Both would be done long before the night passes.

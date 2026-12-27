@@ -1,6 +1,6 @@
 {
   "code": "pumpkin-seeds",
   "texture": "item/pumpkin_seeds",
-  "tags": ["seed-store"],
+  "tags": ["bait", "seed-store"],
   "places": "crop-pumpkin-1"
 }

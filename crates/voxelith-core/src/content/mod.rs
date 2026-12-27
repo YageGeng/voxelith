@@ -1,4 +1,5 @@
 //! Strict content pack schemas, local textures and cross-pack colormaps.
+mod animals;
 mod berries;
 mod blocks;
 mod card;
@@ -18,10 +19,12 @@ mod patterns;
 mod processing;
 mod recipes;
 mod registry;
+mod traps;
 mod variants;
 
 use std::path::{Path, PathBuf};
 
+pub use animals::{AnimalBook, AnimalDef, AnimalId, Bite, Call, Gait, Yield};
 pub use berries::{Berry, Climate, Habitat};
 pub use card::{BlockModel, ModelCard};
 use colormap::Colormaps;
@@ -38,8 +41,9 @@ pub use handbook::{
     Ways,
 };
 pub use items::{
-    DropEntry, FoodCategory, FoodDef, Garment, GarmentSlot, ItemDef, ItemGrip,
-    ItemId, ItemRegistry, MealVessel, TagId, ToolDef, ToolKind, WeaponDef,
+    BowDef, DropEntry, FoodCategory, FoodDef, Garment, GarmentSlot, ItemDef,
+    ItemGrip, ItemId, ItemRegistry, MealVessel, Shot, Sickness, TagId, ToolDef,
+    ToolKind, WeaponDef,
 };
 pub use lang::Translations;
 pub use meals::{MealBook, MealRecipe, MixError};
@@ -54,6 +58,7 @@ pub(crate) use recipes::RecipeGrid;
 pub use recipes::{Ingredient, Recipe, RecipeBook, RecipeInput, RecipeShape};
 pub use registry::{BlockAttachments, BlockRegistry};
 use thiserror::Error;
+pub use traps::{Trap, TrapBook};
 use typed_builder::TypedBuilder;
 
 use crate::{Aabb, Blank, BlockId, BlockPos, CellState, Kiln, Work};
@@ -99,6 +104,11 @@ pub struct Content {
     #[builder(default)]
     pub processing: ProcessBook,
     pub patterns: PatternBook,
+    /// Packs can do without any.
+    #[builder(default)]
+    pub animals: AnimalBook,
+    #[builder(default)]
+    pub traps: TrapBook,
     /// Packs can do without one, and then raw pottery stays raw.
     #[builder(default)]
     pub kiln: Option<Kiln>,
@@ -129,6 +139,8 @@ impl Content {
         let processing = ProcessBook::load(&packs, &blocks, &items)?;
         let patterns = PatternBook::link(patterns, &blocks, &items)?;
         let kiln = Kiln::load(&packs, &mut blocks, &items)?;
+        let animals = AnimalBook::load(&packs, &items)?;
+        let traps = TrapBook::load(&packs, &blocks)?;
         let handbook = Handbook::load(&packs, &blocks, &items)?;
         Ok(Self::builder()
             .blocks(blocks)
@@ -138,6 +150,8 @@ impl Content {
             .processing(processing)
             .patterns(patterns)
             .kiln(kiln)
+            .animals(animals)
+            .traps(traps)
             .handbook(handbook)
             .build())
     }
@@ -222,6 +236,8 @@ impl Content {
         let meals = self.meals.remapped(resolve);
         let processing = self.processing.remapped(resolve_block, resolve);
         let patterns = self.patterns.remapped(resolve_block, resolve);
+        let animals = self.animals.remapped(resolve);
+        let traps = self.traps.remapped(resolve_block);
         let kiln = self
             .kiln
             .as_ref()
@@ -235,6 +251,8 @@ impl Content {
             .processing(processing)
             .patterns(patterns)
             .kiln(kiln)
+            .animals(animals)
+            .traps(traps)
             .handbook(self.handbook.clone())
             .build())
     }

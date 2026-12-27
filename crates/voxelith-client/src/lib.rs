@@ -1,5 +1,7 @@
 //! Windowed client and session plugins for a local Voxelith world.
 
+// Species come with models of rigid parts and keyframes.
+mod animals;
 mod atlas;
 // Keep the body separate from local motion and input.
 mod avatar;
@@ -31,7 +33,10 @@ mod rooms;
 mod session;
 mod settings;
 mod signs;
+mod skin_box;
 mod sky;
+// Animals and weapons are heard from where they are.
+mod sounds;
 // A sleeper sees nothing but the dark until the server reports the morning.
 mod sleep;
 // Share slot rendering between the persistent HUD and the inventory screen.
@@ -45,7 +50,7 @@ use std::path::PathBuf;
 
 use bevy::{
     ecs::schedule::SingleThreadedExecutor,
-    log::LogPlugin,
+    log::{DEFAULT_FILTER, LogPlugin},
     prelude::*,
     render::{ExtractSchedule, Render, RenderApp},
 };
@@ -159,11 +164,12 @@ impl Plugin for GameplayPlugin {
             vitals::VitalsPlugin,
             player::PlayerPlugin,
             // Publish local motion as independent avatar inputs.
-            avatar::AvatarPlugin,
+            (avatar::AvatarPlugin, animals::AnimalPlugin),
             (
                 hud::HudPlugin,
                 hints::HintPlugin,
                 sleep::SleepPlugin,
+                sounds::SoundPlugin,
                 rooms::RoomPlugin,
             ),
             // Install inventory input in the same schedule as the HUD.
@@ -177,7 +183,13 @@ impl Cli {
     pub fn into_app(self) -> App {
         let mut app = App::new();
         // Install logging first so recovery warnings are visible before window creation.
-        app.add_plugins(LogPlugin::default());
+        app.add_plugins(LogPlugin {
+            // The audio thread reports a lost ALSA device again and again without a pause, which
+            // writes gigabytes in minutes.
+            // shortcut: sound stays off until a restart, until cpal reports a lost device once.
+            filter: format!("{DEFAULT_FILTER},rodio::stream=off"),
+            ..default()
+        });
         let data = DataDir::from(&self);
         let settings = Settings::load(&data.settings());
         let window = settings.window();

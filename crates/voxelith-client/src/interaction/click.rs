@@ -4,7 +4,7 @@ use typed_builder::TypedBuilder;
 use voxelith_core::{
     BlockDef, BlockId, BlockPos, Content, Face, Furniture, HeldSlot,
     InventoryAction, ItemDef, ItemId, KilnAction, Lighter, PitAction, PitTop,
-    Pot, RayHit, UseAction,
+    Pot, RayHit, ToolKind, UseAction,
 };
 use voxelith_protocol::{FirePit, Interact, PlaceBlock, PlayerPose};
 
@@ -18,7 +18,7 @@ use crate::{
 /// The one effect of a new right click, decided before anything is sent.
 enum RightClick {
     Interact(Interact),
-    // Ignition, eating and aiming a throw continue until the button or the stack changes.
+    // Ignition, eating, butchering and aiming continue until the button or the stack changes.
     Hold(HeldSlot, UseAction),
     // Resolve the adjacent cell only after committing to a hand.
     Place {
@@ -32,6 +32,8 @@ enum RightClick {
     Ignore,
     /// The same, but tell the player that the hand holds too little for a batch.
     TooLittle,
+    /// The same for a bow without anything to shoot.
+    NoArrows,
 }
 
 /// A button that has sown a seed and goes on doing so until it comes up.
@@ -66,6 +68,13 @@ impl Interaction<'_, '_> {
                 expected_item: held.map(|stack| stack.item),
             }))
         };
+        // A carcass right ahead comes before whatever lies behind it.
+        if let Some(cut) = [main, HeldSlot::Offhand]
+            .into_iter()
+            .find_map(|slot| self.butcher(slot))
+        {
+            return Some(cut);
+        }
         let blocks = &self.target.content.0.blocks;
         match *self.target.aim {
             Aim::Ripe(pos)
@@ -87,6 +96,18 @@ impl Interaction<'_, '_> {
             // Shift-use bypasses chests, doors, beds and signs, not a harvest or a fire pit.
             Aim::Fixture(pos) if using != Action::UseItem => {
                 return interact(pos);
+            },
+            // It takes both hands to lift the animal out. The label tells as much.
+            Aim::Trap { pos, .. } if using != Action::UseItem => {
+                let hands = [main, HeldSlot::Offhand];
+                let empty = hands
+                    .into_iter()
+                    .all(|slot| self.player.inventory.held(slot).is_none());
+                return if empty {
+                    interact(pos)
+                } else {
+                    Some(RightClick::Ignore)
+                };
             },
             Aim::Container { pos, .. } if using != Action::UseItem => {
                 return Some(RightClick::OpenChest(pos));
@@ -132,6 +153,14 @@ impl Interaction<'_, '_> {
             }
         }
         None
+    }
+
+    /// Cut up the aimed carcass if this hand has a knife for it.
+    fn butcher(&self, slot: HeldSlot) -> Option<RightClick> {
+        let knife = self.player.inventory.held(slot)?;
+        let kind = knife.usable_tool(&self.target.content.0.items);
+        (kind == Some(ToolKind::Knife) && self.target.aim.carcass().is_some())
+            .then_some(RightClick::Hold(slot, UseAction::Butcher(*knife)))
     }
 
     /// Tend the aimed pit with this hand, if its stack is good for anything there.
@@ -262,6 +291,12 @@ impl Interaction<'_, '_> {
         // Grain needs a pot, so it is nothing to bite into.
         let action = if def.edible().is_some() && self.can_eat() {
             UseAction::Eat(stack.item)
+        } else if let Some(bow) = stack.usable_bow(items) {
+            // The server draws no empty string either.
+            if !self.player.inventory.has_arrow(&bow, items) {
+                return Some(RightClick::NoArrows);
+            }
+            UseAction::Draw(*stack)
         } else {
             stack.usable_weapon(items)?;
             UseAction::Throw(*stack)
@@ -306,6 +341,7 @@ impl Interaction<'_, '_> {
                 self.choices.write(OpenScreen(pos));
             },
             RightClick::Ignore => {},
+            RightClick::NoArrows => self.bed.remark("bow.no_arrows"),
             RightClick::TooLittle => self.bed.remark("station.too_little"),
             RightClick::Hold(slot, action) => {
                 // A tap released within this frame cannot become a click with the other hand.
@@ -495,10 +531,8 @@ mod tests {
                 pos,
                 face: Face::Up,
             });
-            let pose = PlayerPose {
-                position: pos.0.as_dvec3() + DVec3::Z * 3.,
-                ..Self::POSE
-            };
+            let mut pose = Self::pose();
+            pose.position = pos.0.as_dvec3() + DVec3::Z * 3.;
             let (mut input, terrain) = state.get_mut(world).unwrap();
             input.player.mode = GameMode::Survival;
             let content = &input.target.content.0;
@@ -536,7 +570,9 @@ mod tests {
                 effects.push(Place(request.slot));
             }
             for request in world.resource_mut::<Messages<HoldUse>>().drain() {
-                let hold = request.0.unwrap();
+                let HoldUse::Start(hold) = request else {
+                    panic!("{request:?} without a hold");
+                };
                 let throws = matches!(aimed, Some(UseAction::Throw(_)));
                 let works = matches!(aimed, Some(UseAction::Process { .. }));
                 effects.push(if let Some(target) = hold.target {
@@ -774,7 +810,7 @@ mod tests {
                 target: Some(BlockPos(IVec3::new(x, 4, 5))),
             };
             world.write_message(WorkStopped { hold, crowded });
-            state.get_mut(world).unwrap().hold(false);
+            state.get_mut(world).unwrap().hold(None);
             let working = world.resource::<UseProgress>().press().is_some();
             assert_eq!(working, !crowded, "x={x}, slot={slot}");
         }
@@ -988,10 +1024,8 @@ mod tests {
                 pos: at(x, y),
                 face,
             };
-            let pose = PlayerPose {
-                position: at(x, 4).0.as_dvec3() + DVec3::Z * 3.,
-                ..Harness::POSE
-            };
+            let mut pose = Harness::pose();
+            pose.position = at(x, 4).0.as_dvec3() + DVec3::Z * 3.;
             input.place(hit, Hotbar(2), &pose, &terrain);
             let left = input.player.inventory.hotbar[2].unwrap().count;
             let sent = world.resource_mut::<Messages<PlaceBlock>>();
@@ -1026,10 +1060,8 @@ mod tests {
             input.player.inventory.selected = 2;
             input.player.inventory.hotbar[2] = stack;
             let hit = Some(RayHit { pos: ground, face });
-            let pose = PlayerPose {
-                position: ground.0.as_dvec3() + DVec3::Z * 3.,
-                ..Harness::POSE
-            };
+            let mut pose = Harness::pose();
+            pose.position = ground.0.as_dvec3() + DVec3::Z * 3.;
             input.target.update(hit, &terrain);
             let key = Some(MouseButton::Right.into());
             input.right_click(hit, &pose, &terrain, action, key);
@@ -1094,11 +1126,11 @@ mod tests {
             local.inventory = inventory;
 
             // Hover over the pit, because nobody may stand where a stage goes.
-            let pose = PlayerPose {
-                position: pos.0.as_dvec3() + DVec3::new(0.5, 1., 0.5),
-                yaw: 0.,
-                pitch: -std::f32::consts::FRAC_PI_2,
-            };
+            let pose = PlayerPose::builder()
+                .position(pos.0.as_dvec3() + DVec3::new(0.5, 1., 0.5))
+                .yaw(0.)
+                .pitch(-std::f32::consts::FRAC_PI_2)
+                .build();
             let step = |app: &mut App, server: &mut App| {
                 app.world_mut().resource_mut::<Motion>().pose = pose;
                 let world = server.world_mut();
@@ -1361,10 +1393,8 @@ mod tests {
         let granite = stack("base:granite");
         let solid = content.blocks.id("base:granite").unwrap();
         let lit = content.blocks.id("base:torch").unwrap();
-        let pose = PlayerPose {
-            position,
-            ..Harness::POSE
-        };
+        let mut pose = Harness::pose();
+        pose.position = position;
         let hit = Some(RayHit {
             pos: support,
             face: Face::Up,
@@ -1466,11 +1496,11 @@ mod tests {
             SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
         let (mut input, terrain) = state.get_mut(world).unwrap();
         let pos = BlockPos(IVec3::new(3, 4, 5));
-        let pose = PlayerPose {
-            position: pos.0.as_dvec3() + DVec3::Z * 3.,
-            yaw: 0.,
-            pitch: 0.,
-        };
+        let pose = PlayerPose::builder()
+            .position(pos.0.as_dvec3() + DVec3::Z * 3.)
+            .yaw(0.)
+            .pitch(0.)
+            .build();
         let bush = RayHit {
             pos,
             face: Face::Up,
@@ -1514,7 +1544,7 @@ mod tests {
             Some(MouseButton::Right.into()),
         );
         input.player.inventory.selected = 2;
-        input.hold(false);
+        input.hold(None);
         input.target.update(None, &terrain);
         input.right_click(
             None,
@@ -1523,7 +1553,7 @@ mod tests {
             Action::Use,
             Some(MouseButton::Right.into()),
         );
-        input.hold(true);
+        input.hold(Some(HoldUse::Release));
         assert_eq!(
             world
                 .resource_mut::<Messages<Interact>>()
@@ -1557,19 +1587,18 @@ mod tests {
             world
                 .resource_mut::<Messages<HoldUse>>()
                 .drain()
-                .map(|m| m.0)
                 .collect::<Vec<_>>(),
             [
-                Some(Hold {
+                HoldUse::Start(Hold {
                     slot: Hotbar(1),
                     target: None
                 }),
-                None,
-                Some(Hold {
+                HoldUse::Cancel,
+                HoldUse::Start(Hold {
                     slot: Hotbar(2),
                     target: None
                 }),
-                None
+                HoldUse::Release
             ]
         );
     }
@@ -1597,11 +1626,11 @@ mod tests {
                     input.player.inventory.hotbar[0] = stack;
                     input.player.inventory.hotbar[4] = stack;
                     input.player.inventory.selected = 4;
-                    let pose = PlayerPose {
-                        position: pos.0.as_dvec3() + DVec3::Z * 3.,
-                        yaw: 0.,
-                        pitch: 0.,
-                    };
+                    let pose = PlayerPose::builder()
+                        .position(pos.0.as_dvec3() + DVec3::Z * 3.)
+                        .yaw(0.)
+                        .pitch(0.)
+                        .build();
                     let hit = RayHit {
                         pos,
                         face: Face::Up,
@@ -1719,11 +1748,11 @@ mod tests {
             self.0.update();
             let world = self.0.world_mut();
             // Straight above the middle of the cell.
-            world.resource_mut::<Motion>().pose = PlayerPose {
-                position: target.as_dvec3() + DVec3::new(0.5, 1.5, 0.5),
-                yaw: 0.,
-                pitch: -std::f32::consts::FRAC_PI_2,
-            };
+            world.resource_mut::<Motion>().pose = PlayerPose::builder()
+                .position(target.as_dvec3() + DVec3::new(0.5, 1.5, 0.5))
+                .yaw(0.)
+                .pitch(-std::f32::consts::FRAC_PI_2)
+                .build();
             world
                 .run_system_cached(super::super::Pointer::interact)
                 .unwrap();
@@ -1835,5 +1864,78 @@ mod tests {
             world.resource_mut::<ClientInventory>().inventory.selected = 0;
             assert_eq!(session.field_frame(None, field(1)), []);
         }
+    }
+
+    /// A bow needs an arrow, a knife a carcass, and arms with an animal only put it down.
+    #[test]
+    fn hunters_use_their_hands() {
+        use crate::{animals::Arms, inventory::Actions, sleep::Bed};
+        use bevy::ecs::system::SystemState;
+        use voxelith_core::Sex;
+        use voxelith_protocol::{
+            AnimalAct, AnimalLook, AnimalPose, Carrying, HoldUse,
+            InventoryRequest, SetDown,
+        };
+        let look = AnimalLook {
+            species: "base:rabbit".into(),
+            sex: Sex::Male,
+            grown: true,
+        };
+        // The dead rabbit lies on the granite, and grass grows nowhere around.
+        let ground = IVec3::new(4, 4, 5);
+        for (item, arrows, act, starts, notice) in [
+            ("simple-bow", 0, AnimalAct::Idle, false, true),
+            ("simple-bow", 1, AnimalAct::Idle, true, false),
+            ("stone-knife", 0, AnimalAct::Dead, true, false),
+            ("stone-knife", 0, AnimalAct::Idle, false, false),
+            ("planks", 0, AnimalAct::Dead, false, false),
+        ] {
+            let mut session = crate::tests::Harness::field_scene(item);
+            let world = session.0.world_mut();
+            let content = &world.resource::<ClientContent>().0;
+            let arrow = content.items.id("base:arrow").unwrap();
+            let arrow = ItemStack::fresh(arrow, 1, content);
+            if arrows > 0 {
+                let mut player = world.resource_mut::<ClientInventory>();
+                player.inventory.backpack[0] = arrow;
+            }
+            let position = ground.as_dvec3() + DVec3::new(0.5, 1., 0.5);
+            let pose = AnimalPose { position, yaw: 0. };
+            world.spawn((look.clone(), pose, act));
+            session.field_frame(Some(true), ground + IVec3::Y);
+            let world = session.0.world_mut();
+            let sent: Vec<_> =
+                world.resource_mut::<Messages<HoldUse>>().drain().collect();
+            let started = sent.iter().any(|it| matches!(it, HoldUse::Start(_)));
+            assert_eq!(started, starts, "{item} at {act:?}");
+            let told = world.resource::<Bed>().notice().is_some();
+            assert_eq!(told, notice, "{item} at {act:?}");
+        }
+        let mut session = crate::tests::Harness::field_scene("simple-bow");
+        session
+            .0
+            .insert_resource(Arms(Some(Carrying { look, seconds: 9 })));
+        assert_eq!(session.field_frame(Some(true), ground), []);
+        assert_eq!(session.field_frame(None, ground), []);
+        let world = session.0.world_mut();
+        // Holding the button asks only once.
+        assert_eq!(
+            world.resource_mut::<Messages<SetDown>>().drain().count(),
+            1
+        );
+        assert_eq!(
+            world.resource_mut::<Messages<HoldUse>>().drain().count(),
+            0
+        );
+        // The pack stays shut for both arms, but another slot may be chosen.
+        let mut state = SystemState::<Actions<'_>>::new(world);
+        let mut actions = state.get_mut(world).unwrap();
+        actions.send(InventoryAction::Drop { all: true });
+        actions.send(InventoryAction::Select(3));
+        let player = world.resource::<ClientInventory>();
+        assert!(player.inventory.hotbar[0].is_some());
+        assert_eq!(player.inventory.selected, 3);
+        let mut sent = world.resource_mut::<Messages<InventoryRequest>>();
+        assert_eq!(sent.drain().count(), 1);
     }
 }

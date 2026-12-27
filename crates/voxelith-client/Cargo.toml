@@ -29,6 +29,8 @@ voxelith-server = { workspace = true }
 # Keep rendering, including the block selection wireframe, client-only.
 bevy = { workspace = true, features = [
     "async_executor", "bevy_asset", "bevy_core_pipeline", "bevy_gizmos_render", "bevy_log",
+    # Voices of animals and weapons, from the Vorbis files of the packs.
+    "bevy_audio", "vorbis",
     "bevy_pbr", "bevy_render", "bevy_ui_render", "bevy_winit",
     # Headless menu controls and pointer routing for editable text.
     "bevy_ui_widgets", "ui_picking",
@@ -54,6 +56,7 @@ dirs = { workspace = true }
 # Sample visual particle positions independently of world generation.
 fastrand = { workspace = true }
 image = { workspace = true }
+rodio = { workspace = true }
 tracing = { workspace = true }
 typed-builder = { workspace = true }
 

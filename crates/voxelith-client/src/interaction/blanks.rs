@@ -400,11 +400,11 @@ mod tests {
             }
             let world = session.0.world_mut();
             world.insert_resource(screen);
-            world.resource_mut::<Motion>().pose = PlayerPose {
-                position: target.0.as_dvec3() + DVec3::new(0.5, 2., 0.5),
-                yaw: 0.,
-                pitch: -std::f32::consts::FRAC_PI_2,
-            };
+            world.resource_mut::<Motion>().pose = PlayerPose::builder()
+                .position(target.0.as_dvec3() + DVec3::new(0.5, 2., 0.5))
+                .yaw(0.)
+                .pitch(-std::f32::consts::FRAC_PI_2)
+                .build();
             session.0.update();
             let world = session.0.world_mut();
             world.run_system_cached(Pointer::interact).unwrap();
@@ -453,11 +453,11 @@ mod tests {
                 pos: ground,
                 face: Face::Up,
             });
-            let pose = PlayerPose {
-                position: ground.0.as_dvec3() + DVec3::Z * 2.,
-                yaw: 0.,
-                pitch: 0.,
-            };
+            let pose = PlayerPose::builder()
+                .position(ground.0.as_dvec3() + DVec3::Z * 2.)
+                .yaw(0.)
+                .pitch(0.)
+                .build();
             input.target.update(hit, &terrain);
             input.right_click(hit, &pose, &terrain, Action::Use, None);
             let cell = BlockPos(ground.0 + IVec3::Y);
@@ -548,12 +548,13 @@ mod tests {
             });
             world.resource_mut::<ClientInventory>().inventory.hotbar[0] = stack;
             let corner = self.pos.0.as_dvec3();
-            let pose = PlayerPose {
-                position: corner + eye / 16.
-                    - DVec3::Y * PlayerPose::EYE_HEIGHT,
-                yaw: 0.,
-                pitch: 0.,
-            };
+            let pose = PlayerPose::builder()
+                .position(
+                    corner + eye / 16. - DVec3::Y * PlayerPose::EYE_HEIGHT,
+                )
+                .yaw(0.)
+                .pitch(0.)
+                .build();
             let dir = (point - eye).normalize();
             let (mut input, terrain) = self.state.get_mut(world).unwrap();
             let hit = Pointer::target(&pose, dir, |at, out| {
@@ -709,11 +710,11 @@ mod tests {
                             (x, z): (u8, u8)| {
                 // Stand upright and look straight down on the voxel.
                 let at = DVec3::new(f64::from(x) + 0.5, 8., f64::from(z) + 0.5);
-                let pose = PlayerPose {
-                    position: pos.0.as_dvec3() + at / 16.,
-                    yaw: 0.,
-                    pitch: -std::f32::consts::FRAC_PI_2,
-                };
+                let pose = PlayerPose::builder()
+                    .position(pos.0.as_dvec3() + at / 16.)
+                    .yaw(0.)
+                    .pitch(-std::f32::consts::FRAC_PI_2)
+                    .build();
                 app.world_mut().resource_mut::<Motion>().pose = pose;
                 // Both peers agree on the pose, so no correction disturbs the aim.
                 let world = server.world_mut();

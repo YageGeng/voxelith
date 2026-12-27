@@ -30,6 +30,9 @@ pub(super) enum WarmthPart {
     Dot,
     Drop,
     Wetness,
+    Illness,
+    /// The time until the body has got over what it ate.
+    Sick,
 }
 
 /// How the cold gets at the player.
@@ -46,13 +49,15 @@ enum Cold {
 struct WarmthLine {
     cold: Option<(Cold, f32)>,
     wetness: Option<u32>,
+    /// The minutes that an illness still lasts.
+    sick: Option<u32>,
 }
 
 impl WarmthLine {
     /// Pick what matters now. A warm and dry player reads nothing.
     #[expect(
         clippy::cast_sign_loss,
-        reason = "both the wetness and the time left are never negative"
+        reason = "the wetness and both times left are never negative"
     )]
     fn new(vitals: &Vitals) -> Option<Self> {
         // Whoever is wet wants to know what that does.
@@ -72,7 +77,16 @@ impl WarmthLine {
         });
         let wetness = (vitals.wetness > 0.)
             .then_some((vitals.wetness * 100.).round() as u32);
-        (cold.is_some() || wetness.is_some()).then_some(Self { cold, wetness })
+        // The server has rounded up to whole minutes already.
+        let sick = (vitals.sick_hours > 0.)
+            .then_some((vitals.sick_hours * 60.).round() as u32);
+        (cold.is_some() || wetness.is_some() || sick.is_some()).then_some(
+            Self {
+                cold,
+                wetness,
+                sick,
+            },
+        )
     }
 }
 
@@ -138,6 +152,7 @@ impl WarmthPanel {
     pub(crate) const FROST: Color = Color::srgb(0.573, 0.816, 0.965);
     /// The color of the time that is left.
     pub(crate) const CHILL: Color = Color::srgb(0.878, 0.745, 0.486);
+    const SICK: Color = Color::srgb(0.698, 0.82, 0.451);
     const WET: Color = Color::srgb(0.588, 0.784, 0.91);
     const FROZEN: Color = Color::srgb(0.847, 0.941, 1.);
     const HEIGHT: f32 = 28.;
@@ -158,13 +173,15 @@ impl WarmthPanel {
         images: &mut Assets<Image>,
         count: u8,
     ) {
-        let [cold, chill, frozen, wet] = [
+        let [cold, chill, frozen, wet, sick] = [
             &include_bytes!("../../../../assets/ui/warmth_cold.png")[..],
             include_bytes!("../../../../assets/ui/warmth_chill.png"),
             include_bytes!("../../../../assets/ui/warmth_frozen.png"),
             include_bytes!("../../../../assets/ui/warmth_wet.png"),
+            include_bytes!("../../../../assets/ui/warmth_sick.png"),
         ]
         .map(|bytes| Embedded(bytes).load(images));
+        let ill = ImageNode::new(sick);
         let icon = |part, image: &Handle<Image>| {
             (
                 part,
@@ -220,6 +237,17 @@ impl WarmthPanel {
                 dot,
                 icon(WarmthPart::Drop, &wet),
                 text(WarmthPart::Wetness, Self::WET),
+                (
+                    WarmthPart::Illness,
+                    ill,
+                    Node {
+                        width: px(16),
+                        height: px(16),
+                        flex_shrink: 0.,
+                        ..default()
+                    },
+                ),
+                text(WarmthPart::Sick, Self::SICK),
             ],
         ));
     }
@@ -288,6 +316,7 @@ impl WarmthPanel {
                 WarmthPart::Drop | WarmthPart::Wetness => {
                     line.wetness.is_some()
                 },
+                WarmthPart::Illness | WarmthPart::Sick => line.sick.is_some(),
             });
             if let (WarmthPart::Icon, Some(mut image), Some((cold, _))) =
                 (part, image, line.cold)
@@ -318,6 +347,16 @@ impl WarmthPanel {
                 WarmthPart::Wetness => {
                     if let Some(wetness) = line.wetness {
                         text.0 = format!("{wetness}%");
+                    }
+                },
+                WarmthPart::Sick => {
+                    if let Some(left) = line.sick {
+                        text.0 = format!(
+                            "{} · {}:{:02}",
+                            locale.text("warmth.sick"),
+                            left / 60,
+                            left % 60
+                        );
                     }
                 },
                 _ => {},
@@ -370,6 +409,29 @@ mod tests {
             let mut frost = world.query_filtered::<&Visibility, With<Frost>>();
             let frosty = *frost.single(world).unwrap() != Visibility::Hidden;
             assert_eq!(frosty, hours >= Vitals::CHILL_GRACE_HOURS);
+        }
+        // Poison tells how long it lasts, up to the last minute.
+        for (hours, language, expected) in [
+            (1.5, "zh_cn", "中毒 · 1:30"),
+            (1. / 60., "en_us", "Poisoned · 0:01"),
+            // The quotient of whole minutes is not always exact.
+            (31. / 60., "en_us", "Poisoned · 0:31"),
+            (62. / 60., "en_us", "Poisoned · 1:02"),
+        ] {
+            let world = session.0.world_mut();
+            world.resource_mut::<crate::Settings>().language = language.into();
+            let mut vitals = Vitals::fresh();
+            vitals.sick_hours = hours;
+            world.resource_mut::<LocalVitals>().meters = Some(vitals);
+            session.0.update();
+            let world = session.0.world_mut();
+            let mut parts = world.query::<(&WarmthPart, &Node, &Text)>();
+            let words: Vec<_> = parts
+                .iter(world)
+                .filter(|(_, node, _)| node.display != Display::None)
+                .map(|(_, _, text)| text.0.as_str())
+                .collect();
+            assert_eq!(words, [expected]);
         }
         // Nobody freezes in the creative mode.
         session.player().mode = GameMode::Creative;

@@ -1,0 +1,4 @@
+{
+  "ingredients": ["stone", "stick", "feather"],
+  "output": {"item": "arrow", "count": 4}
+}

@@ -68,14 +68,18 @@ impl TestWorld {
                     .game_mode(mode)
                     // Match player and world time at either starting season.
                     .last_spoil_hour(hour as i64)
-                    .pose(PlayerPose {
-                        position: Self::SHORE
-                            .block(LocalIndex::new(3, 3, 2))
-                            .0
-                            .as_dvec3(),
-                        yaw: 0.,
-                        pitch: 0.,
-                    })
+                    .pose(
+                        PlayerPose::builder()
+                            .position(
+                                Self::SHORE
+                                    .block(LocalIndex::new(3, 3, 2))
+                                    .0
+                                    .as_dvec3(),
+                            )
+                            .yaw(0.)
+                            .pitch(0.)
+                            .build(),
+                    )
                     .build(),
             )
             .expect("serialize shore pose"),

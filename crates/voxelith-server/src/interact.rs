@@ -2,14 +2,18 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
-    BlockPos, Content, FireState, Furniture, HearthView, HeldSlot, ItemStack,
-    Lighter, PitAction, PitTop, Pot, Rack,
+    BlockPos, Content, Feat, FireState, Furniture, HearthView, HeldSlot,
+    ItemStack, Lighter, PitAction, PitTop, Pot, Rack, Trap,
 };
 use voxelith_protocol::{Interact, PlayerPose};
 
 use crate::{
-    DropSpawn, Edits, PlayerInventory, deeds::Record, session::Session,
-    sleep::Beds, world::Half,
+    DropSpawn, Edits, PlayerInventory,
+    deeds::Record,
+    session::Session,
+    sleep::Beds,
+    wildlife::{Catch, Hands},
+    world::Half,
 };
 
 /// Share the terrain edit gate and the drop stream between picking and fire actions.
@@ -17,9 +21,12 @@ use crate::{
 pub(crate) struct Interactions<'w, 's> {
     edits: Edits<'w, 's>,
     beds: Beds<'w, 's>,
+    catch: Catch<'w, 's>,
     rng: Local<'s, fastrand::Rng>,
     // What the tools have changed in this tick, where a second one comes too late.
     worked: Local<'s, Vec<BlockPos>>,
+    // Who has lifted an animal in this tick and has no hand left for the next click.
+    laden: Local<'s, Vec<Entity>>,
 }
 
 impl Interactions<'_, '_> {
@@ -35,6 +42,7 @@ impl Interactions<'_, '_> {
         mut requests: MessageReader<'_, '_, FromClient<Interact>>,
     ) {
         actions.worked.clear();
+        actions.laden.clear();
         for request in requests.read() {
             if let ClientId::Client(client) = request.client_id
                 && let Ok(session) = sessions.get(client)
@@ -70,6 +78,11 @@ impl Interactions<'_, '_> {
             expected_item,
         }: Interact,
     ) {
+        if self.laden.contains(&id) {
+            let reason = "both arms carry an animal";
+            self.edits.refuse(id, "click", Some(pos), reason);
+            return;
+        }
         // Validate each click against the live selection, even for target-only actions.
         if !player.inventory.wields(slot) {
             let reason = "the slot is not in the hand any more";
@@ -134,7 +147,11 @@ impl Interactions<'_, '_> {
         let workable = def.is_some_and(|def| !def.worked().is_empty());
         let processing = &self.edits.content().processing;
         let station = processing.at(block).next().is_some();
-        if bed {
+        let trap = self.edits.content().traps.of(block);
+        let trap = trap.filter(|trap| trap.shut == block).copied();
+        if let Some(trap) = trap {
+            self.open_trap(id, pos, slot, player, &trap);
+        } else if bed {
             if self.edits.terrain.half(pos, block) == Some(Half::Missing) {
                 let reason = "the other half of the bed is missing";
                 self.edits.refuse(id, "sleep", Some(pos), reason);
@@ -166,6 +183,45 @@ impl Interactions<'_, '_> {
         } else {
             self.edits.tend_kiln(id, pos, slot, player);
         }
+    }
+
+    /// Lift the animal out of a trap with both hands empty, and leave the trap open.
+    fn open_trap(
+        &mut self,
+        id: Entity,
+        pos: BlockPos,
+        slot: HeldSlot,
+        player: &PlayerInventory,
+        trap: &Trap,
+    ) {
+        let hands = &player.inventory;
+        let empty = [hands.main_hand(), HeldSlot::Offhand]
+            .into_iter()
+            .all(|hand| hands.held(hand).is_none());
+        if !empty || slot == HeldSlot::Offhand {
+            let reason = "it takes both hands to lift an animal";
+            self.edits.refuse(id, "lift", Some(pos), reason);
+            return;
+        }
+        if let Err(reason) = self.edits.exposed(id, pos) {
+            self.edits.refuse(id, "lift", Some(pos), reason);
+            return;
+        }
+        match self.catch.lift(id, pos) {
+            Hands::Full => {
+                self.laden.push(id);
+                self.edits.did(id, Feat::Capture);
+            },
+            // Something else has taken the animal, such as a spear before the last save.
+            Hands::Empty => {
+                tracing::debug!("{id} opened the empty trap at {pos:?}");
+            },
+            Hands::Refused(reason) => {
+                self.edits.refuse(id, "lift", Some(pos), reason);
+                return;
+            },
+        }
+        self.edits.apply(pos, trap.empty.into());
     }
 
     /// Select one action at a fire pit or an oven from the live hand, preserving fuel

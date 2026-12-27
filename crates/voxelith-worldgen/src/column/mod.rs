@@ -323,6 +323,8 @@ impl<'a> ColumnPass<'a> {
         // Recheck real air after flooding and tree overhangs have been resolved.
         self.scatter(&sites.surfaces, &mut cells);
         self.plant_water(&sites.surfaces, &mut cells);
+        // Outcrops yield to everything so far, and no ground cover grows below them.
+        self.crop_out(&sites.surfaces, &mut cells);
         // Fill only the gaps left by trees, loose items, bushes and water plants.
         self.vegetate(&sites.surfaces, &mut cells);
         cells.into()

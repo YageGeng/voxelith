@@ -19,18 +19,21 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use bevy::{math::DVec3, prelude::Resource};
+use bevy::{
+    math::{DVec3, IVec2},
+    prelude::Resource,
+};
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    BlockPos, BlockRegistry, Chunk, ChunkPos, Content, Deeds, GameMode,
-    SavedInventory, Vitals,
+    BlockPos, BlockRegistry, Chunk, ChunkPos, Content, Deeds, GameMode, Herd,
+    Individual, Plight, SavedInventory, Vitals,
 };
 use voxelith_protocol::PlayerPose;
 use voxelith_worldgen::{Generator, WorldGenConfig};
 
-use crate::{ServerConfig, ServerError, WorldRules};
+use crate::{ServerConfig, ServerError, WorldRules, wildlife::Carried};
 
 /// Preserve the optional override separately from the effective session mode.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TypedBuilder)]
@@ -47,6 +50,9 @@ pub struct PlayerSave {
     /// What the handbook ticks off, for good.
     #[builder(default)]
     pub deeds: Deeds,
+    /// The animal in the arms, which gets out when the player comes back.
+    #[builder(default)]
+    pub carried: Option<Carried>,
     // Runtime IDs can change between sessions when packs are edited.
     pub inventory: SavedInventory,
     /// Count offline decay from the same instant as the inventory snapshot.
@@ -220,7 +226,7 @@ impl OpenWorld {
             save.lock = Some(Arc::new(lock));
             "created"
         };
-        for subdir in [dir.join("chunks"), dir.join("players")] {
+        for subdir in Journal::DIRS.map(|name| dir.join(name)) {
             fs::create_dir_all(&subdir)
                 .map_err(|e| ServerError::at(&subdir, e))?;
         }
@@ -325,8 +331,50 @@ impl WorldSave {
             .transpose()
     }
 
+    /// Name the file with all herds of one column.
+    fn herd_path(&self, column: IVec2) -> PathBuf {
+        let [x, z] = column.to_array();
+        self.dir.join("wildlife").join(format!("{x}_{z}.bin"))
+    }
+
+    /// Restore the herds of a column, or settle those that its seed has always had.
+    pub(crate) fn herds(
+        &self,
+        column: IVec2,
+        content: &Content,
+        now: GameTime,
+    ) -> Vec<Herd> {
+        let path = self.herd_path(column);
+        let saved = Self::read(&path).and_then(|bytes| {
+            let herds =
+                bytes.map(|it| Herd::from_saved_bytes(&it, column, content));
+            herds.transpose().map_err(|e| ServerError::at(&path, e))
+        });
+        match saved {
+            Ok(Some(herds)) => herds,
+            Ok(None) => self
+                .generator
+                .dens(&content.animals, column)
+                .map(|den| {
+                    Herd::builder()
+                        .species(den.species)
+                        .home(den.ground)
+                        .room(den.size)
+                        .stock(den.size.into())
+                        .hour(now.total_hours)
+                        .build()
+                })
+                .collect(),
+            // Like damaged terrain, the column goes on without what nobody can read.
+            Err(err) => {
+                tracing::error!("cannot load the herds of {column}: {err}");
+                Vec::new()
+            },
+        }
+    }
+
     /// Apply the same single-component whitelist to every file of a player.
-    fn file_name(name: &str) -> Result<String, ServerError> {
+    pub(crate) fn file_name(name: &str) -> Result<String, ServerError> {
         let safe: String = name
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
@@ -362,8 +410,19 @@ impl WorldSave {
         let path = self.player_path(name)?;
         Self::read(&path)?
             .map(|bytes| {
-                serde_json::from_slice(&bytes)
-                    .map_err(|e| ServerError::at(&path, e))
+                let player: PlayerSave = serde_json::from_slice(&bytes)
+                    .map_err(|e| ServerError::at(&path, e))?;
+                let carried = player.carried.as_ref();
+                let sound = |own: &Individual| {
+                    own.is_valid()
+                        && own.health > 0.
+                        && matches!(own.plight, Plight::Free)
+                };
+                if carried.is_some_and(|it| !sound(&it.own)) {
+                    let reason = "invalid animal in the arms";
+                    return Err(ServerError::at(&path, reason));
+                }
+                Ok(player)
             })
             .transpose()
     }

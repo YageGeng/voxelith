@@ -10,6 +10,7 @@ use voxelith_protocol::{ChestView, InventoryRequest, InventorySnapshot};
 
 use crate::{
     ClientSet,
+    animals::Arms,
     input::{Action, Fact, Input},
     interaction::ActiveUse,
 };
@@ -31,6 +32,9 @@ pub struct ClientInventory {
     pending: Vec<InventoryRequest>,
     #[builder(default)]
     seq: u32,
+    /// The bow that has just shot, as it was before, until the server tells of its wear.
+    #[builder(default)]
+    pub(crate) shot: Option<(HeldSlot, ItemStack)>,
 }
 
 pub(crate) struct ClientInventoryPlugin;
@@ -57,11 +61,17 @@ pub(crate) struct Actions<'w> {
     pub(crate) player: ResMut<'w, ClientInventory>,
     requests: MessageWriter<'w, InventoryRequest>,
     active: ActiveUse<'w>,
+    arms: Res<'w, Arms>,
 }
 
 impl Actions<'_> {
     /// Route keyboard and pointer actions through the same ordered predictions.
     pub(crate) fn send(&mut self, action: InventoryAction) {
+        // The server refuses it as well, and a prediction would only flicker.
+        if self.arms.0.is_some() && action.needs_hands() {
+            tracing::debug!("{action:?} waits for the carried animal");
+            return;
+        }
         self.requests
             .write(self.player.act(action, &self.content.0));
         // Do not let a later prediction in the same frame undo a cancellation.
@@ -251,6 +261,7 @@ impl ClientInventory {
             player.pending = pending;
             // Check each corrected prediction, not the pre-replay snapshot or just
             // the last reply in a frame. A later refill cannot restart a stopped bite.
+            active.follow_shot(player);
             active.check_hand(&player.inventory);
         }
     }

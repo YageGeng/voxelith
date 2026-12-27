@@ -1,0 +1,8 @@
+{
+  "code": "roasted-meat",
+  "texture": "item/roasted_meat",
+  "tags": ["roasted"],
+  "food": {"satiety": 280, "category": "protein", "fresh_hours": 60, "rot_hours": 48},
+  "model": {"boxes": [[4, 0, 5, 12, 2, 11], [5, 0, 4, 10, 2, 5], [5, 2, 6, 11, 3, 10]]},
+  "textures": {"all": "item3d/roasted_meat"}
+}

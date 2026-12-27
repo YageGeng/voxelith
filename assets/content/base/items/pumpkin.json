@@ -12,7 +12,7 @@
     ]
   },
   "textures": {"all": "item3d/pumpkin_side", "up": "item3d/pumpkin_top", "down": "item3d/pumpkin_top"},
-  "tags": ["pickling"],
+  "tags": ["bait", "pickling"],
   "food": {
     "satiety": 0,
     "stew": 220,

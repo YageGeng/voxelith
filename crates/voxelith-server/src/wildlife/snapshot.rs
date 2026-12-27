@@ -1,0 +1,67 @@
+//! Freeze the herds for the disk, whether their animals are entities or numbers.
+use std::sync::Arc;
+
+use bevy::{ecs::system::SystemParam, prelude::*};
+use voxelith_core::Herd;
+
+use super::{Animal, Packs, Wildlife};
+
+/// Everything that belongs to a herd. Whoever is in somebody's arms belongs to none, and is
+/// in the file of that player instead.
+#[derive(SystemParam)]
+pub(crate) struct HerdSnapshots<'w, 's> {
+    wildlife: ResMut<'w, Wildlife>,
+    animals: Query<'w, 's, &'static Animal>,
+}
+
+impl Packs {
+    /// Tell whether the disk may know another state. Whoever is awake changes all the time.
+    fn is_news(&self) -> bool {
+        self.dirty || self.list.iter().any(|pack| pack.awake)
+    }
+
+    /// Copy all herds with the present state of their animals.
+    fn freeze(&self, animals: &Query<'_, '_, &Animal>) -> Arc<[Herd]> {
+        self.list
+            .iter()
+            .map(|pack| {
+                let mut herd = pack.herd.clone();
+                let awake =
+                    pack.members.iter().filter_map(|&it| animals.get(it).ok());
+                herd.animals.extend(awake.map(|animal| animal.own));
+                herd
+            })
+            .collect()
+    }
+}
+
+impl HerdSnapshots<'_, '_> {
+    /// List the herds that the disk may not know in this state.
+    pub(crate) fn changed(
+        &mut self,
+    ) -> impl Iterator<Item = (IVec2, Arc<[Herd]>)> {
+        let animals = &self.animals;
+        self.wildlife
+            .columns
+            .iter_mut()
+            .filter(|(_, packs)| packs.is_news())
+            .map(move |(&column, packs)| {
+                packs.dirty = false;
+                (column, packs.freeze(animals))
+            })
+    }
+
+    /// Take the herds of a column out of memory, and return what the disk has to know.
+    pub(crate) fn unload(
+        &mut self,
+        column: IVec2,
+        commands: &mut Commands<'_, '_>,
+    ) -> Option<Arc<[Herd]>> {
+        let mut packs = self.wildlife.columns.remove(&column)?;
+        let news = packs.is_news();
+        for pack in packs.list.iter_mut().filter(|pack| pack.awake) {
+            pack.stow(self.animals.as_readonly(), commands);
+        }
+        news.then(|| packs.list.into_iter().map(|pack| pack.herd).collect())
+    }
+}

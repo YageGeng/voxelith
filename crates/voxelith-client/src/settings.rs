@@ -106,6 +106,9 @@ pub struct Settings {
     pub sensitivity: f32,
     #[builder(default)]
     pub invert_y: bool,
+    /// How loud everything is. Nothing plays at zero.
+    #[builder(default = 0.8)]
+    pub volume: f32,
     /// Locale code such as `zh_cn`. Empty or unavailable codes follow the system.
     #[builder(default, setter(into))]
     pub language: String,
@@ -139,6 +142,8 @@ impl Settings {
     pub(crate) const MIN_UI_SIZE: Vec2 = Vec2::new(880., 480.);
     pub(crate) const MIN_SENSITIVITY: f32 = 0.1;
     pub(crate) const MAX_SENSITIVITY: f32 = 2.;
+    pub(crate) const MIN_VOLUME: f32 = 0.;
+    pub(crate) const MAX_VOLUME: f32 = 1.;
 
     /// Recover each field independently and report at most one warning per file.
     pub fn load(path: &Path) -> Self {
@@ -185,6 +190,7 @@ impl Settings {
         read!(ui_scale);
         read!(sensitivity);
         read!(invert_y);
+        read!(volume);
         read!(language);
         read!(hints);
         read!(learned);
@@ -232,6 +238,7 @@ impl Settings {
         self.sensitivity = self
             .sensitivity
             .clamp(Self::MIN_SENSITIVITY, Self::MAX_SENSITIVITY);
+        self.volume = self.volume.clamp(Self::MIN_VOLUME, Self::MAX_VOLUME);
         self
     }
 

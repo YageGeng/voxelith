@@ -175,6 +175,8 @@ fn bundled_models_and_flora_textures_are_all_used() {
         std::fs::read_dir(root.join(directory))
             .unwrap()
             .map(|entry| entry.unwrap().path())
+            // Animals have models of their own kind.
+            .filter(|path| path.is_file())
             .collect()
     };
     let blocks = Fixtures::base();
@@ -195,7 +197,10 @@ fn bundled_models_and_flora_textures_are_all_used() {
         .filter(|path| !path.starts_with(root.join("textures/block")))
         .collect();
     let items = Fixtures::bundled().items;
-    let carried = items.iter().filter_map(|(_, item)| item.model.as_ref());
+    // A bow has another model for every stage of its draw.
+    let carried = items.iter().flat_map(|(_, item)| {
+        item.model.as_deref().into_iter().chain(&item.drawn)
+    });
     let carried = carried.filter(|model| model.cards.is_some()).count();
     // Each file belongs to exactly one block or item.
     assert_eq!(models.len() + carried, files("models").len());

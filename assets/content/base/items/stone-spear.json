@@ -13,5 +13,5 @@
   "textures": {"all": "item3d/tool_stone"},
   "max_stack": 1,
   "tool": {"kind": "spear", "tier": 1, "speed": 1.0, "durability": 80},
-  "weapon": {"stab": 2.0, "throw": 4.0}
+  "weapon": {"stab": 3.0, "throw": 5.0}
 }

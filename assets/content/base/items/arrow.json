@@ -1,0 +1,18 @@
+{
+  "code": "arrow",
+  "texture": "item/arrow",
+  "tags": ["arrow"],
+  "model": {
+    "boxes": [
+      {"box": [7, 1, 7, 8, 13, 8], "texture": "item3d/tool_handle"},
+      {"box": [7, 13, 6, 8, 14, 9], "texture": "item3d/tool_stone"},
+      {"box": [7, 14, 7, 8, 16, 8], "texture": "item3d/tool_stone_edge"},
+      {"box": [6, 0, 7, 7, 4, 8], "texture": "item3d/feather"},
+      {"box": [8, 0, 7, 9, 4, 8], "texture": "item3d/feather"},
+      {"box": [7, 0, 6, 8, 3, 7], "texture": "item3d/feather"},
+      {"box": [7, 0, 8, 8, 3, 9], "texture": "item3d/feather"}
+    ]
+  },
+  "textures": {"all": "item3d/tool_handle"},
+  "grip": "handle"
+}

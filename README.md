@@ -4,7 +4,7 @@
 
 Voxelith 是用 Rust 和 Bevy 构建的体素游戏。单人世界按种子生成，昼夜、四季和天气随游戏时间变化。你可以徒步穿过丘陵和森林，游过湖泊，挖开土层寻找不同的岩石，也可以飞行和自由搭建。
 
-客户端在独立线程启动内置服务端。服务端生成地形、校验移动和编辑、保存世界，并通过进程内协议 v24 同步区块、石坯和黏土坯、告示牌的文字、背包、箱子、掉落物、生命体征、火塘和坑窑。客户端负责输入、碰撞和渲染，先显示背包操作和挖掘进度，收到服务端确认后才显示方块变化。
+客户端在独立线程启动内置服务端。服务端生成地形、校验移动和编辑、保存世界，并通过进程内协议 v25 同步区块、石坯和黏土坯、告示牌的文字、背包、箱子、掉落物、动物、生命体征、火塘和坑窑。客户端负责输入、碰撞和渲染，先显示背包操作和挖掘进度，收到服务端确认后才显示方块变化。
 
 ## 运行
 
@@ -54,6 +54,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | 界面缩放 | 75%–200%，每次调整 25 个百分点 | 100% |
 | 语言 | 跟随系统 / English / 简体中文，点击切换到下一种 | 跟随系统 |
 | 鼠标灵敏度 | 10%–200% | 100% |
+| 音量 | 0%–100%，0 不播放声音 | 80% |
 | 反转 Y 轴 | 开 / 关 | 关 |
 | 情境提示 | 开 / 关 | 开 |
 
@@ -138,7 +139,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | `state.furniture` | 写 `"sign"` 就能在上面写字。必须同时写 `"facing": true`。一个方块不能既是床又是告示牌 |
 | `"climbable": true` | 人在里面不会下落，可以上下爬，也能站在顶上。必须同时写 `"solid": false` |
 | `"support": "stack"` | 立在完整的顶面或同一种方块上。拿着它右键这一列的任何一段，新的一段加在最上面。失去支撑时，上面的全部掉落 |
-| `weapon` | 武器的伤害，例如 `{"stab": 2.0, "throw": 4.0}`。`stab` 是刺，`throw` 是投，两个都要写，都必须大于 0。物品必须同时有 `tool`，因为武器会磨损 |
+| `weapon` | 武器的伤害，例如 `{"stab": 3.0, "throw": 5.0}`。`stab` 是刺，`throw` 是投，两个都要写，都必须大于 0。物品必须同时有 `tool`，因为武器会磨损 |
 
 `craft.worked` 的键和物品的 `tool.kind` 用同一组名称。加工前后必须是两种不同的方块，都是实心的整格，不能有朝向、另一半、开合、支撑要求、容器、花盆土面，也不能是坯。上面的东西在新方块上待不住时不能加工，草这类能被直接替换的除外。
 
@@ -171,6 +172,28 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 这些方块都是没有对应物品的植物。同一个方块不能属于两种作物。野生作物长在哪里写在 [`worldgen/vegetation.json`](assets/content/base/worldgen/vegetation.json) 的花丛里，`max_rain` 是可选的降雨上限。
 
 物品写上 `fertilizer` 就能撒在耕地上，见[堆肥](assets/content/base/items/compost.json)和[草木灰](assets/content/base/items/ash.json)。`feed` 是慢慢放出来的氮、磷、钾，`ash` 是把钾的上限抬高多少。
+
+### 动物和陷阱
+
+`animals/*.json` 每个文件定义一种动物，见[鹿](assets/content/base/animals/deer.json)。
+
+| 字段 | 含义 |
+| --- | --- |
+| `health`、`size`、`speed` | 生命、成年个体的宽和高、走和跑每秒几格 |
+| `sight` | 能看见几格外正面走来的人 |
+| `herd`、`spacing`、`chance` | 一群几头。每个边长 `spacing` 列的方格最多有一群，有的几率是 `chance` |
+| `habitat`、`forest` | 年均温的范围和降雨的下限，森林覆盖的范围 |
+| `mature_days` | 几天长大 |
+| `yields` | 屠宰得到的东西，按成年、满体重算。`only` 写 `male` 或 `female` 就只有这个性别才有 |
+| `bite` | 可选。写了就是夜里会咬人的猛兽，`damage` 是一口的伤害，`seconds` 是两口的间隔 |
+| `carried_seconds` | 可选。写了就能用陷阱捉、能抱起来，数字是挣脱要几秒。不写的动物会踩塌落穴盖 |
+| `eats_crops` | 可选。写 `true` 就会啃庄稼 |
+| `model` | `models/` 下的模型，见[鹿的模型](assets/content/base/models/animal/deer.json)。部件、动作和贴图的写法见[狩猎设计](docs/superpowers/specs/2026-12-26-hunting-design.md)第 9.2 节 |
+| `sounds` | 每种叫声用 `sounds/` 下的哪几个 `.ogg`，随机挑一个。可写 `idle`、`alarm`、`hurt`、`death`、`growl` 和 `howl`。用单声道的文件才听得出方向 |
+
+`traps/*.json` 把方块连成陷阱：`empty`、`baited` 和 `shut` 是空着、放了饵和关上的样子，`hours` 是困多久，`breaks` 写 `true` 表示挣脱后陷阱就没了，见[芦苇篮陷阱](assets/content/base/traps/basket.json)。只写 `cover` 的文件是[落穴盖](assets/content/base/traps/pit.json)。带 `bait` 标签的物品能当饵。
+
+物品写上 `bow` 就是弓，见[简易弓](assets/content/base/items/simple-bow.json)。`arrows` 是箭的标签，`damage`、`speed` 和 `spread` 各写刚拉开和拉满时的数值，`seconds` 是拉满要几秒，`drawn` 是从松到满的手持模型。
 
 ### 加工
 
@@ -207,6 +230,7 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | `cook_only` | 写 `true` 就不能直接吃，这时必须写 `stew`，或者能烤、能煮成别的。`satiety` 是 0 的不受这条限制 |
 | `fresh_hours`、`rot_hours` | 20 °C 下的保鲜期和变质期，单位是游戏小时 |
 | `rots_into` | 烂掉以后变成的物品。餐食写它的容器，吃完和馊掉后都还回来 |
+| `sickness` | 生吃会不会中毒，例如 `{"chance": 0.5, "hours": 2}`，见[生肉](assets/content/base/items/raw-meat.json) |
 | `keeps` | 这个物品自己的腐烂倍数，默认是 1，和容器的倍率相乘，见[密封陶罐](assets/content/base/items/crock-sealed.json) |
 | `opens_into` | 吃第一口就变成的餐食，它不能再是密封的，吃完要还同一种容器。`keeps` 小于 1 的餐食必须写它 |
 
@@ -263,6 +287,8 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 同一个文件的 `deposits` 把成片的草地换成另一种地面，例如[黏土地](assets/content/base/blocks/clay-soil-grass.json)。`top` 换掉草皮，`block` 换掉下面的土，`thickness` 是两者合起来的层数。`max_rise` 是最多高出海平面几格，`min_temp` 和 `min_rain` 是年均温和降雨的下限，`patch` 和 `cover` 决定每片的大小和所占的比例。同一处符合几种时用靠前的一种。
 
+`outcrop` 让一种矿物零星露出干旱的地面，例如[岩盐](assets/content/base/blocks/rock-salt.json)。`min_temp` 和 `max_rain` 是年均温的下限和降雨的上限，每个边长 `spacing` 的方格最多有一处，出现的几率是 `chance`，`size` 是一处最少和最多几块，不超过 8。
+
 `camp` 列出哪些方块算黏土、哪些算芦苇。出生点附近一定有个地方，32 格以内有淡水、黏土、芦苇、食物和树这五样中的至少四样。
 
 水的颜色由[色图](assets/content/base/colormaps/water.json)决定：`temperature_stops` 是湖水的颜色，`sea_stops` 是外海的颜色，两者按离海远近渐变。流体方块用 `fog` 指定水下雾的色图，不写就是白雾。流体贴图的透明度表示从正上方看时大约 6 格深的流体能挡住多少，完全不透明的贴图在任何深度都看不透。
@@ -285,12 +311,13 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | F4 | 显示 / 隐藏所在房间的轮廓、漏风处和阳光泄漏处，默认隐藏。可通过 `toggle_rooms` 改键 |
 | F5 | 依次切换第一人称、第三人称背后、第三人称正面，再回到第一人称。可通过 `toggle_perspective` 改键 |
 | 飞行时按空格 / Shift | 上升 / 下降 |
+| 在地上按住 Shift | 蹲下[潜行](#狩猎)，走得慢，不容易惊动动物 |
 | 在脚手架里按空格 / Shift | 上升 / 下降，都不按就停在原处 |
 | 数字键 1–9、0 / 滚轮 | 直接选择 / 循环切换快捷栏槽位，0 选第 10 格 |
 | B | 把背着的手提篮连同里面的东西放到准星指的地方，可通过 `place_basket` 改键 |
 | X | 互换当前快捷栏格与副手的物品，可通过 `swap_offhand` 改键 |
 | 按住左键 | 挖掘准星指向的方块，松开或移开准星会中断挖掘。主手拿着石头对准石坯时改为[敲石坯](#打制石器)，拿着黏土对准黏土坯时改为[捏黏土](#捏制陶器)。拿着石矛、面前没有方块挡着时改为[刺](#石锄石锤和石矛) |
-| 右键 | 优先采摘成熟的浆果丛、打开箱子和储物罐、开关门和栅栏门、睡觉、在告示牌上写字，或者选择石坯和黏土坯的形状。其他情况先尝试主手，再尝试副手。按住右键可用弓钻点火、进食或投石矛 |
+| 右键 | 优先采摘成熟的浆果丛、打开箱子和储物罐、开关门和栅栏门、睡觉、在告示牌上写字，或者选择石坯和黏土坯的形状。其他情况先尝试主手，再尝试副手。按住右键可用弓钻点火、进食、投石矛、拉弓、屠宰或放饵 |
 | Shift + 右键 | 跳过箱子、储物罐、门、床、告示牌、石坯和黏土坯，按平常的用手顺序操作，例如贴着箱子放置方块 |
 | E | 打开或关闭背包，也可以关闭箱子和储物罐 |
 | H | 打开或关闭[手册](#手册)。准星或鼠标指着东西时直接翻到它那一页，可通过 `open_handbook` 改键 |
@@ -640,12 +667,40 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 石矛有两种用法：
 
-- **投**：主手或副手拿着石矛，按住右键 0.6 秒掷出，中途松开就取消。准星对着箱子、门、床和告示牌这类能操作的东西时，右键会先操作它们。矛沿视线飞出，插在落点，打中玩家造成 4 点伤害。
-- **刺**：主手拿着石矛，按左键，够得着 3.5 格，每 0.8 秒最多一次，刺中造成 2 点伤害。准星对着方块、中间又没有人时，会改为挖方块。
+- **投**：主手或副手拿着石矛，按住右键 0.6 秒掷出，中途松开就取消。准星对着箱子、门、床和告示牌这类能操作的东西时，右键会先操作它们。矛沿视线飞出，插在落点，打中造成 5 点伤害。
+- **刺**：主手拿着石矛，按左键，够得着 3.5 格，每 0.8 秒最多一次，刺中造成 3 点伤害。准星对着方块、中间又没有人时，会改为挖方块。
 
 走近落地的石矛就会捡起来，背包满了它就留在原地，在已加载的区块中累计停留 30 分钟后消失。每投一次消耗 1 点耐久，刺只有刺中才消耗。耐久用到最后一次投出去，矛落地就碎。
 
-现在还没有动物，石矛只能打到别的玩家，打不到自己。单人世界里还没有目标。不想互相伤害，可以在新建世界时关掉[玩家互伤](#玩家互伤)。
+石矛能打动物和别的玩家，打不到自己。怎么接近动物见[狩猎](#狩猎)。玩家之间不想互相伤害，可以在新建世界时关掉[玩家互伤](#玩家互伤)，打猎不受影响。
+
+### 狩猎
+
+野外有五种动物，各有各的气候，单独或成群活动。打开[手册](#手册)能查到每一种的习性。
+
+| 动物 | 生命 | 每群 | 出没的地方 | 屠宰得到 |
+| --- | --- | --- | --- | --- |
+| 兔 | 3 | 2–4 | 草地和疏林，除了极冷和很干的地方 | 生肉 2、生皮 1、骨头 1 |
+| 鸡 | 4 | 3–5 | 温暖湿润的地方 | 生肉 2、羽毛 3、骨头 1 |
+| 猪 | 12 | 3–5 | 树林 | 生肉 8、脂肪 4、生皮 2、骨头 2 |
+| 鹿 | 14 | 3–6 | 林缘和树林 | 生肉 8、生皮 3、骨头 3、脂肪 1，公鹿还有鹿角 2 |
+| 狼 | 10 | 2–4 | 温带和寒带，出生点 96 格以内没有窝 | 生皮 2、骨头 2 |
+
+**接近。** 一头动物发现你，整群都会抬头，2 秒后一起逃，鹿跑得比你快。按住 Shift 蹲着走，视距降到三分之一。从背后接近、隔着墙、趁夜里也更不容易被发现，跑着去最显眼。鹿能看见 22 格外走来的人，蹲着可以摸到 8 格。动物还没发现你时，第一击伤害翻倍：投中两矛就能放倒一头鹿，被发现以后要三矛。受了重伤的动物跑不快，值得去追。
+
+**弓和箭。** 弓用 3 根树枝和 2 份亚麻纤维，4 支箭用一根树枝、一块石头和一片羽毛。背包里有箭，按住右键拉弓，松开射出。拉满要 1.2 秒，拉得越久越准、越远、越狠，满弓 4 点伤害。边走边射准头差一半。射中的箭有三分之一会折断，别的都能捡回来。
+
+**屠宰。** 尸体在原地留 24 游戏小时。主手拿石刀，对准它按住右键 2.5 秒。东西按体重算，秋天最肥，冬末只剩六成，幼崽减半。脂肪可以下锅或封罐，骨头和鹿角能磨成给耕地加磷的骨粉。
+
+**生肉。** 生吃有一半的可能中毒：2 游戏小时里掉 4 点生命，饿得快一倍，也不回血。放上火塘或烤炉烤熟就没事。
+
+**陷阱。** 芦苇篮陷阱（6 芦苇杆、2 树枝）和笼子陷阱（再加 4 树枝、2 亚麻纤维）能活捉兔和鸡。拿蔬菜、谷物或种子对准空陷阱按住右键放饵。篮子困 12 游戏小时，之后猎物挣脱，篮子也坏了。笼子困 48 小时，不会坏。空着两手右键能把猎物抱起来，兔挣扎 60 秒后逃走，鸡 90 秒。抱着的时候什么都拿不了，右键放下，对准空陷阱就放进去。在两格深的坑上铺**落穴盖**（4 树枝、4 干草做 2 块），猪、鹿和狼踩上去就掉进坑里，人也会。
+
+**猎场会空。** 一群动物打掉一头，大约一周补回来。打到只剩一头要三周多，杀光要一个多月。
+
+**狼。** 狼在夜里（19 点到 5 点）找 12 格内没有同伴的人，先在 10 格外绕圈低吼 6 秒，再轮流扑上来，一口 2 点。它们不靠近火塘、火把和窑 8 格以内，跳不上两格高的地方，也过不了栅栏和关着的门。全速跑能甩掉。狼嚎在 250 格内听得见，声音从狼群真正的方向传来，听见就绕开走。世界的第一夜狼只叫，不过来。
+
+兔子会啃够得着的庄稼，围一圈栅栏就能挡住。创造模式下动物不理你。
 
 ### 种田
 
@@ -726,8 +781,9 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 
 - **煮盐**：拿空陶锅舀一锅海水，放上火塘煮 1 游戏小时，得 2 份盐。
 - **晒盐**：把一锅海水倒进盐盘，2–4 天后空手取出 2 份盐，不用柴。盐盘可以摆在内陆，海水要自己搬。
+- **岩盐**：干旱地区的地面零星露出几块岩盐，大约每走 200 格有一处。用镐挖，一块出 1–2 份盐，挖完就没有了。
 - **熬糖**：一锅淡水里只放甜菜，一个熬出一份糖。盐和糖都用空手取。
-- **腌制**：4 份生肉、2 份盐和一个陶罐，合成 4 份盐腌肉。4 份同一种蔬菜（胡萝卜、甜菜或南瓜这类）、1 份盐和一个陶罐，合成 4 份腌菜。陶罐都留下。盐腌肉在 20 °C 下能放一年。目前还没有动物，生肉只能从创造模式拿。
+- **腌制**：4 份生肉、2 份盐和一个陶罐，合成 4 份盐腌肉。4 份同一种蔬菜（胡萝卜、甜菜或南瓜这类）、1 份盐和一个陶罐，合成 4 份腌菜。陶罐都留下。盐腌肉在 20 °C 下能放一年。
 - **果酱**：两份水果加一份糖，用碗盛是一份，用陶罐盛是一罐 4 份，能放 54 天。
 
 ### 生火、烤制与火把
@@ -804,8 +860,9 @@ cargo run --release -p voxelith-client -- --world saves/demo --seed 1
 | 亚麻裤子 | 7 份亚麻纤维 | 1 °C | 480 游戏小时 |
 | 芦苇蓑衣 | 12 根芦苇杆、4 份干草、1 份亚麻纤维 | 3 °C | 240 游戏小时 |
 | 芦苇蓑裙 | 8 根芦苇杆、4 份干草、1 份亚麻纤维 | 2 °C | 240 游戏小时 |
+| 生皮衣 | 4 张生皮、1 份亚麻纤维 | 5 °C | 360 游戏小时 |
 
-穿着才会磨损。耐久低于一半以后，保暖跟着下降。在合成格里放衣服和材料，每次补回四分之一：亚麻衣物用 2 份亚麻纤维，蓑衣用 3 根芦苇杆，蓑裙用 2 根。
+穿着才会磨损。耐久低于一半以后，保暖跟着下降。在合成格里放衣服和材料，每次补回四分之一：亚麻衣物用 2 份亚麻纤维，蓑衣用 3 根芦苇杆，蓑裙用 2 根，生皮衣用 1 张生皮。
 
 ### 挖掘与工具
 
@@ -876,7 +933,8 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
     ├── world.json               格式版本、名称、最后游玩时间、种子、边界、日历、开局季节、游戏时间、模式、死亡惩罚和玩家互伤
     ├── session.lock             世界运行期间的独占锁，同一个世界不能同时打开两次
     ├── chunks/<x>_<y>_<z>.bin   区块编辑记录、雪下、水里和花盆里的东西、浆果采摘和芦苇割下的时刻、掉落物、箱子和储物罐的内容、没做完的石坯和黏土坯、告示牌的文字、火塘、坑窑和火把的状态、保存时间（调色板使用方块代码）
-    ├── players/<name>.json      玩家位置、朝向、生命体征、背包、快捷栏、副手、篮子、衣服、床的位置、完成的目标和个人模式设置
+    ├── wildlife/<x>_<z>.bin     一列地块里的动物：每一头的性别、年龄、性状、体重、生命和位置，以及这一群的存量
+    ├── players/<name>.json      玩家位置、朝向、生命体征、背包、快捷栏、副手、篮子、衣服、抱着的动物、床的位置、完成的目标和个人模式设置
     └── playlog/<name>.csv       游玩记录，只留在本机
 ```
 
@@ -884,7 +942,7 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 
 ```json
 {
-  "format_version": 22,
+  "format_version": 23,
   "last_played": 1797756926,
   "total_hours": 1518.0,
   "rules": {
@@ -900,7 +958,7 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 }
 ```
 
-**仅支持存档格式 22，其他版本无法打开，也不提供迁移。** `rules.start_season` 是 `"late-summer"` 或 `"spring"`，决定新世界的日期和出生点，建好以后不要改。玩家文件中的 `inventory.offhand` 保存副手物品，`inventory.basket` 和 `inventory.bag` 保存篮子和里面的东西，`inventory.garments` 保存穿着的衣服，顶层的 `bed` 是重生的床，没有就是 `null`。`world.json` 里一天的长度必须是 10–120 分钟，一个月 3–30 天，超出范围的世界会显示“无法读取”和原因。`deeds` 记着得到过的每种物品和做到过的事，手册的目标按它打勾。
+**仅支持存档格式 23，其他版本无法打开，也不提供迁移。** `rules.start_season` 是 `"late-summer"` 或 `"spring"`，决定新世界的日期和出生点，建好以后不要改。玩家文件中的 `inventory.offhand` 保存副手物品，`inventory.basket` 和 `inventory.bag` 保存篮子和里面的东西，`inventory.garments` 保存穿着的衣服，顶层的 `bed` 是重生的床，没有就是 `null`。`world.json` 里一天的长度必须是 10–120 分钟，一个月 3–30 天，超出范围的世界会显示“无法读取”和原因。`deeds` 记着得到过的每种物品和做到过的事，手册的目标按它打勾。
 
 `playlog/<name>.csv` 记录生存模式下每个玩家的进度，用来调整前期节奏，删掉不影响游戏。它记下第一次得到石刀、石斧、手提篮、烤牛肝菌、储物罐和第一次点着火的时间（是不是第一次以玩家文件的 `deeds` 为准），超过 5 分钟没有新发现的时段，死因，以及每个游戏日饱食度、燃料和工具耐久的进出和装不下东西的次数。
 
@@ -908,9 +966,9 @@ Linux 下数据目录默认为 `~/.local/share/voxelith/`，可用 `--data-dir` 
 
 重新加载区块时，服务端按经过的游戏时间补算火塘和烤炉的燃料、烤制和炖煮的进度，以及坑窑和火把的剩余时间，不补算这段时间的雨水影响。耕地和庄稼逐小时补算，雨、雪和气温都算在内，结果和一直留在旁边一样。耕地在玩家改动同一列、庄稼换阶段时以及每 12 个游戏小时存一次，崩溃后从上次的记录接着补算。
 
-客户端和服务端必须使用相同的**协议 v24**。`PlaceBlock`、`Interact` 和 `Hold` 的 `slot` 字段，以及 `InventoryAction::Swap` 的 `with` 字段，都用 `HeldSlot` 指明快捷栏格子、副手或背着的篮子，篮子只能用来放置。`PlaceBlock` 和 `Interact` 还用 `expected_item` 携带点击时该格的物品 ID，空手为 `None`。服务端发现物品不符就拒绝操作并同步背包。仅切换选格时，放置仍从原格扣除。雪下的植物和水里的东西通过区块快照 `ChunkData.inner`、单格修改 `BlockChanged` 和批量更新 `BlockBatch` 同步。门和栅栏的每种样子都有自己的方块编号，开关门就是普通的方块变化。选了形状的石坯和黏土坯记在 `ChunkData.blanks` 里，之后的每次变化用 `BlankChanged` 发送。告示牌的文字记在 `ChunkData.signs` 里，玩家用 `WriteSign` 提交，服务端检查后用 `SignChanged` 通知。耕地的水分、养分和停长原因记在 `ChunkData.farms` 里，之后每小时有变化的用 `FarmBatch` 发送。区块快照、方块、坯和告示牌文字的变化以及卸载都通过 `TerrainEvent` 按发生顺序发送，离开视野的地形按整列卸载。
+客户端和服务端必须使用相同的**协议 v25**。`PlaceBlock`、`Interact` 和 `Hold` 的 `slot` 字段，以及 `InventoryAction::Swap` 的 `with` 字段，都用 `HeldSlot` 指明快捷栏格子、副手或背着的篮子，篮子只能用来放置。`PlaceBlock` 和 `Interact` 还用 `expected_item` 携带点击时该格的物品 ID，空手为 `None`。服务端发现物品不符就拒绝操作并同步背包。仅切换选格时，放置仍从原格扣除。雪下的植物和水里的东西通过区块快照 `ChunkData.inner`、单格修改 `BlockChanged` 和批量更新 `BlockBatch` 同步。门和栅栏的每种样子都有自己的方块编号，开关门就是普通的方块变化。选了形状的石坯和黏土坯记在 `ChunkData.blanks` 里，之后的每次变化用 `BlankChanged` 发送。告示牌的文字记在 `ChunkData.signs` 里，玩家用 `WriteSign` 提交，服务端检查后用 `SignChanged` 通知。耕地的水分、养分和停长原因记在 `ChunkData.farms` 里，之后每小时有变化的用 `FarmBatch` 发送。区块快照、方块、坯和告示牌文字的变化以及卸载都通过 `TerrainEvent` 按发生顺序发送，离开视野的地形按整列卸载。
 
-客户端用 `Pause` 暂停或恢复单人世界，用 `ViewDistance` 请求调整视距，服务端用 `ViewDistanceConfirmed` 回复实际视距。采摘、收获、浇水、装水、施肥、翻地、夯土以及火塘、烤炉、坑窑、堆肥箱和盐盘的单次右键操作使用 `Interact`，选择坯的形状、每敲一下或抹一下都使用 `Craft`，持续点火、进食、磨面这类加工和投石矛使用 `HoldUse`，刺使用 `Stab`。投出的石矛是带 `ItemHeading` 的掉落物，这个组件记录它的朝向。右键门或床也用 `Interact`，服务端用 `BedNotice` 说明躺下、醒来或睡不了的原因，客户端用 `Rise` 起床。手册目标的完成情况由服务端判断，进入世界和有新进展时用 `Progress` 发给本人。服务端通过 `FirePit` 同步火塘和烤炉的燃料、炉温、灰和架上食物，火塘上的陶锅和里面的食材，以及坑窑还要烧多久，烧伤的伤害类型为 `Fire`，石矛为 `Spear`，冻伤为 `Cold`。背包和箱子的操作都使用 `InventoryRequest`，服务端按顺序发送 `InventorySnapshot`，一并返回背包和打开的箱子。客户端只重放 `ack` 尚未确认的请求。
+客户端用 `Pause` 暂停或恢复单人世界，用 `ViewDistance` 请求调整视距，服务端用 `ViewDistanceConfirmed` 回复实际视距。采摘、收获、浇水、装水、施肥、翻地、夯土以及火塘、烤炉、坑窑、堆肥箱和盐盘的单次右键操作使用 `Interact`，选择坯的形状、每敲一下或抹一下都使用 `Craft`，持续点火、进食、磨面这类加工和投石矛使用 `HoldUse`，刺使用 `Stab`。投出的石矛是带 `ItemHeading` 的掉落物，这个组件记录它的朝向。右键门或床也用 `Interact`，服务端用 `BedNotice` 说明躺下、醒来或睡不了的原因，客户端用 `Rise` 起床。手册目标的完成情况由服务端判断，进入世界和有新进展时用 `Progress` 发给本人。服务端通过 `FirePit` 同步火塘和烤炉的燃料、炉温、灰和架上食物，火塘上的陶锅和里面的食材，以及坑窑还要烧多久，烧伤的伤害类型为 `Fire`，石矛为 `Spear`，冻伤为 `Cold`，狼为 `Wolf`，生肉中毒为 `Poison`。动物是带 `AnimalLook`、`AnimalPose` 和 `AnimalAct` 的实体，每个客户端只收到自己 6 列以内的。`PlayerPose.sneaking` 报告蹲下和站起，屠宰和拉弓用 `HoldUse`，其中 `Release` 是按键抬起、会把箭射出去，`Cancel` 是其他原因的中断，抱起用 `Interact`，放下用带朝向的 `SetDown`，都由服务端按位置和视线判定。`AnimalCall` 告诉附近的客户端哪里响起了什么叫声。背包和箱子的操作都使用 `InventoryRequest`，服务端按顺序发送 `InventorySnapshot`，一并返回背包和打开的箱子。客户端只重放 `ack` 尚未确认的请求。
 
 ### 切换游戏模式
 
@@ -967,11 +1025,11 @@ cargo run --release -p voxelith-worldgen --example map -- --seed 1 --x -2048 --z
 
 ## 当前范围
 
-目前只支持本地单人。时代 I（石器和陶器）已完成，时代 II 做到种田、餐食、保存食物、体温、加工和轮作。
+目前只支持本地单人。时代 I（石器和陶器）已完成，时代 II 做到种田、餐食、保存食物、体温、加工、轮作和狩猎。
 
-- **已有**：打制石器，捏制和烧制陶器，采集、烤制和保存食物，陶锅、餐食和营养，手提篮和容器，火塘和火把，早期建材，门、栅栏和床，告示牌和脚手架，翻地、种田和夯土，地窖、粮仓和密封陶罐，体温和衣物，养分、轮作和堆肥，磨面、烘焙、榨油、制糖、制盐和腌制，石矛，房间判定，两种开局季节，手册。
-- **还没有**：动物、弓、烟熏、粪肥和骨粉、温室、矿石和金属、天然洞穴、河流、多人联机。
+- **已有**：打制石器，捏制和烧制陶器，采集、烤制和保存食物，陶锅、餐食和营养，手提篮和容器，火塘和火把，早期建材，门、栅栏和床，告示牌和脚手架，翻地、种田和夯土，地窖、粮仓和密封陶罐，体温和衣物，养分、轮作和堆肥，磨面、烘焙、榨油、制糖、制盐和腌制，石矛和弓，五种动物、狩猎和陷阱，房间判定，两种开局季节，手册。
+- **还没有**：驯养和繁殖、鞣制和护甲、烟熏、粪肥、温室、矿石和金属、天然洞穴、河流、多人联机。
 
 客户端使用双精度世界坐标和浮动渲染原点。方块纹理放大时使用最近邻采样，植物和树叶是双面卡片拼成的立体模型，远处只画一半卡片，水面半透明。天空颜色和地形亮度随时间和降水变化。尚未加入实时阴影、反射、闪电或风。
 
-设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)、[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)、[容器与鼠标操作设计](docs/superpowers/specs/2026-12-21-container-interaction-design.md)、[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)、[地表植被设计](docs/superpowers/specs/2026-12-21-ground-vegetation-design.md)、[群系设计](docs/superpowers/specs/2026-12-21-biomes-design.md)、[多色建材设计](docs/superpowers/specs/2026-12-21-colored-blocks-design.md)、[植被与树木设计](docs/superpowers/specs/2026-12-23-flora-design.md)、[湖泊与含水方块设计](docs/superpowers/specs/2026-12-23-lakes-design.md)、[打制石器设计](docs/superpowers/specs/2026-12-24-knapping-design.md)、[黏土和陶器设计](docs/superpowers/specs/2026-12-24-pottery-design.md)、[营地设计](docs/superpowers/specs/2026-12-25-camp-design.md)和[时代 I 验收版设计](docs/superpowers/specs/2026-12-25-era-one-design.md)。
+设计背景见[参考项目调研](docs/research/2026-12-18-reference-survey.md)、[M1 地形设计](docs/superpowers/specs/2026-12-18-m1-terrain-design.md)、[M2a 时间、季节与天气设计](docs/superpowers/specs/2026-12-19-m2a-time-weather-design.md)、[M2b 雪与冰设计](docs/superpowers/specs/2026-12-19-m2b-snow-ice-design.md)、[R1 光照与着色设计](docs/superpowers/specs/2026-12-19-r1-lighting-design.md)、[M3a 物品与背包设计](docs/superpowers/specs/2026-12-19-m3a-items-design.md)、[M3b 生命设计](docs/superpowers/specs/2026-12-19-m3b-vitals-design.md)、[M3c1 光与火设计](docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md)、[U1 菜单、存档与设置设计](docs/superpowers/specs/2026-12-20-u1-menus-settings-design.md)、[多语言设计](docs/superpowers/specs/2026-12-20-i18n-design.md)、[容器与鼠标操作设计](docs/superpowers/specs/2026-12-21-container-interaction-design.md)、[键位表设计](docs/superpowers/specs/2026-12-21-keymap-design.md)、[地表植被设计](docs/superpowers/specs/2026-12-21-ground-vegetation-design.md)、[群系设计](docs/superpowers/specs/2026-12-21-biomes-design.md)、[多色建材设计](docs/superpowers/specs/2026-12-21-colored-blocks-design.md)、[植被与树木设计](docs/superpowers/specs/2026-12-23-flora-design.md)、[湖泊与含水方块设计](docs/superpowers/specs/2026-12-23-lakes-design.md)、[打制石器设计](docs/superpowers/specs/2026-12-24-knapping-design.md)、[黏土和陶器设计](docs/superpowers/specs/2026-12-24-pottery-design.md)、[营地设计](docs/superpowers/specs/2026-12-25-camp-design.md)、[时代 I 验收版设计](docs/superpowers/specs/2026-12-25-era-one-design.md)和[狩猎设计](docs/superpowers/specs/2026-12-26-hunting-design.md)。

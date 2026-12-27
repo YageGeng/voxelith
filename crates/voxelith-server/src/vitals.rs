@@ -9,7 +9,8 @@ use voxelith_core::{
     VitalsInput,
 };
 use voxelith_protocol::{
-    BodyWarmth, Correction, Hurt, PlayerPose, ReplicatedVitals, Respawn,
+    BodyWarmth, Carrying, Correction, Hurt, PlayerPose, ReplicatedVitals,
+    Respawn,
 };
 
 use crate::{
@@ -140,9 +141,23 @@ impl PlayerVitals {
         amount: f32,
         now: Duration,
     ) -> bool {
-        let cause = DamageCause::Spear;
-        let hurt = rules.pvp
-            && mode == GameMode::Survival
+        rules.pvp && self.hurt(mode, amount, DamageCause::Spear, now)
+    }
+
+    /// Take the bite of a wolf, whatever the rules say about fights between players.
+    pub(crate) fn bite(&mut self, mode: GameMode, amount: f32, now: Duration) {
+        self.hurt(mode, amount, DamageCause::Wolf, now);
+    }
+
+    /// Apply a hit to a survival player, whose feedback follows in [`Self::settle`].
+    fn hurt(
+        &mut self,
+        mode: GameMode,
+        amount: f32,
+        cause: DamageCause,
+        now: Duration,
+    ) -> bool {
+        let hurt = mode == GameMode::Survival
             && self.vitals.damage(amount, cause, now.as_secs_f64());
         if hurt {
             self.pending_hits.push(cause);
@@ -286,26 +301,39 @@ impl PlayerVitals {
     }
 
     /// Teleport after action processing so queued dead input cannot move the new body.
+    ///
+    /// An animal in the arms has to get away first, which takes the land where its holder died.
     pub(crate) fn respawn(
         save: Res<'_, WorldSave>,
-        mut requests: MessageReader<'_, '_, FromClient<Respawn>>,
+        (mut requests, mut waiting): (
+            MessageReader<'_, '_, FromClient<Respawn>>,
+            Local<'_, Vec<ClientId>>,
+        ),
         mut sessions: Query<'_, '_, &mut Session>,
         mut players: Query<
             '_,
             '_,
-            (&mut PlayerPose, &mut Self, &mut RespawnBed),
+            (&mut PlayerPose, &mut Self, &mut RespawnBed, Has<Carrying>),
         >,
         mut beds: BedSearch<'_>,
         mut corrections: MessageWriter<'_, ToClients<Correction>>,
     ) {
+        let mut asking = std::mem::take(&mut *waiting);
+        let known = asking.len();
+        // A dead player can click many times while the land is loading.
         for request in requests.read() {
-            let ClientId::Client(client) = request.client_id else {
+            if !asking.contains(&request.client_id) {
+                asking.push(request.client_id);
+            }
+        }
+        for (i, id) in asking.into_iter().enumerate() {
+            let ClientId::Client(client) = id else {
                 continue;
             };
             let Ok(mut session) = sessions.get_mut(client) else {
                 continue;
             };
-            let Ok((mut pose, mut state, mut bed)) =
+            let Ok((mut pose, mut state, mut bed, carries)) =
                 players.get_mut(session.player)
             else {
                 continue;
@@ -313,11 +341,20 @@ impl PlayerVitals {
             if state.vitals.dead.is_none() {
                 continue;
             }
+            if carries {
+                if i >= known {
+                    tracing::debug!(
+                        "player {} respawns once the animal is gone",
+                        session.player
+                    );
+                }
+                waiting.push(id);
+                continue;
+            }
             // Neither the old peak nor the old displacement budget crosses lives.
             session.allowance.reset();
-            pose.position = beds
-                .place(request.client_id, &mut bed)
-                .unwrap_or_else(|| save.spawn());
+            pose.position =
+                beds.place(id, &mut bed).unwrap_or_else(|| save.spawn());
             *state = state.vitals.respawned().into();
             tracing::info!(
                 "player {} respawned at {:?}",
@@ -325,7 +362,7 @@ impl PlayerVitals {
                 pose.position
             );
             corrections.write(ToClients {
-                targets: SendTargets::Single(request.client_id),
+                targets: SendTargets::Single(id),
                 message: Correction {
                     position: pose.position,
                 },

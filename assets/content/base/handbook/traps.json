@@ -1,0 +1,14 @@
+{
+  "code": "traps",
+  "order": 39,
+  "icon": "basket-trap",
+  "about": [
+    "basket-trap",
+    "basket-trap-baited",
+    "basket-trap-shut",
+    "cage-trap",
+    "cage-trap-baited",
+    "cage-trap-shut",
+    "pitfall-cover"
+  ]
+}

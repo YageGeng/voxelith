@@ -13,7 +13,9 @@ use voxelith_core::{
     Aabb, BlockPos, CellState, Chunk, ChunkPos, ItemStack, Ray, SavedItem,
     WORLD_HEIGHT,
 };
-use voxelith_protocol::{DroppedItem, ItemHeading, ItemPosition, PlayerPose};
+use voxelith_protocol::{
+    DroppedItem, ItemHeading, ItemPosition, Noise, PlayerPose,
+};
 
 use crate::{
     DropSpawn, PlayerInventory, PlayerVitals, WorldClock, WorldRules,
@@ -23,14 +25,20 @@ use crate::{
     playlog::{News, Note},
     session::Session,
     terrain::CellFilled,
+    wildlife::Prey,
     world::Registry,
 };
 
 /// A weapon that somebody threw. It sticks to the first surface instead of sliding.
+#[derive(TypedBuilder)]
 struct Flight {
     /// Nobody knows after a reload, which only a weapon at rest survives as one.
+    #[builder(default)]
     thrower: Option<Entity>,
     damage: f32,
+    /// Came from a bow, and can break in whatever it hits.
+    #[builder(default)]
+    arrow: bool,
     /// Nobody gets hurt any more once it has hit anything.
     spent: bool,
 }
@@ -47,6 +55,9 @@ pub struct ItemBody {
     /// Whether somebody already had no room for it.
     #[builder(default)]
     overflow: bool,
+    /// An arrow that broke in a body and is gone at the end of its step.
+    #[builder(default, setter(skip))]
+    broken: bool,
     #[builder(default, setter(skip))]
     flight: Option<Flight>,
     // Retain the actual supporting face, including off-centre slab contacts.
@@ -101,12 +112,15 @@ impl ItemBody {
                 .clamp(Self::HALF.y, f64::from(WORLD_HEIGHT) - Self::HALF.y);
             let def = registry.0.items.def(drop.stack.item);
             let weapon = def.and_then(|def| def.weapon);
-            let flight =
-                drop.thrower.zip(weapon).map(|(thrower, weapon)| Flight {
-                    thrower: Some(thrower),
-                    damage: weapon.thrown,
-                    spent: false,
-                });
+            let damage = drop.damage.or(weapon.map(|it| it.thrown));
+            let flight = drop.thrower.zip(damage).map(|(thrower, damage)| {
+                Flight::builder()
+                    .thrower(Some(thrower))
+                    .damage(damage)
+                    .arrow(drop.damage.is_some())
+                    .spent(false)
+                    .build()
+            });
             let mut body = Self::builder()
                 .velocity(drop.velocity)
                 .keep_separate(drop.keep_separate)
@@ -147,10 +161,9 @@ impl ItemBody {
         );
         // The first step looks for the block that holds it, so a lost one lets it fall.
         let stuck = saved.stuck.filter(|way| way.is_normalized());
-        body.flight = stuck.map(|_| Flight {
-            thrower: None,
-            damage: 0.,
-            spent: true,
+        body.flight = stuck.map(|_| {
+            let flight = Flight::builder().damage(0.);
+            flight.spent(true).build()
         });
         let mut item = commands.spawn((
             Replicated,
@@ -454,9 +467,14 @@ pub(crate) struct ItemSimulation<'w, 's> {
 struct Targets<'w, 's> {
     clock: Res<'w, WorldClock>,
     players: Fighters<'w, 's>,
+    prey: Prey<'w, 's>,
+    rng: Local<'s, fastrand::Rng>,
 }
 
 impl Targets<'_, '_> {
+    /// How many arrows out of three survive a hit.
+    const SURVIVORS: u8 = 2;
+
     /// Move a thrown weapon until it hits somebody or sticks, and tell where it points.
     fn carry(
         &mut self,
@@ -472,6 +490,7 @@ impl Targets<'_, '_> {
         if let Some(Flight {
             thrower,
             damage,
+            arrow,
             spent,
         }) = &mut body.flight
             && !*spent
@@ -479,7 +498,11 @@ impl Targets<'_, '_> {
         {
             let stop = self.hit(world.rules(), thrower, *damage, [from, next]);
             *spent = stop.is_some() || body.resting.is_some();
+            if *arrow && *spent {
+                self.prey.noise(Noise::ArrowHit, stop.unwrap_or(next));
+            }
             if let Some(stop) = stop {
+                body.broken = *arrow && self.rng.u8(..3) >= Self::SURVIVORS;
                 next = stop;
                 body.velocity = Vec3::ZERO;
                 body.resting = None;
@@ -499,7 +522,7 @@ impl Targets<'_, '_> {
         }
     }
 
-    /// Hit the first player between two points and tell where the weapon stops.
+    /// Hit the first player or animal between two points and tell where the weapon stops.
     fn hit(
         &mut self,
         rules: &WorldRules,
@@ -513,14 +536,22 @@ impl Targets<'_, '_> {
             dir: path.try_normalize()?,
             max_dist: path.length(),
         };
-        let (distance, target) = Combat::target(thrower, &line, &self.players)?;
-        let (_, _, inventory, mut state, _) =
-            self.players.get_mut(target).expect("found above");
-        let now = self.clock.elapsed;
-        let hurt = state.strike(rules, inventory.mode, damage, now);
-        tracing::debug!(
-            "a weapon thrown by {thrower} hit {target}, hurting: {hurt}"
-        );
+        let person = Combat::target(thrower, &line, &self.players);
+        let (distance, target) = [person, self.prey.target(&line)]
+            .into_iter()
+            .flatten()
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))?;
+        if let Ok((_, _, inventory, mut state, _)) =
+            self.players.get_mut(target)
+        {
+            let now = self.clock.elapsed;
+            let hurt = state.strike(rules, inventory.mode, damage, now);
+            tracing::debug!(
+                "a weapon thrown by {thrower} hit {target}, hurting: {hurt}"
+            );
+        } else {
+            self.prey.strike(target, thrower, damage);
+        }
         Some(from + line.dir * distance)
     }
 }
@@ -572,6 +603,10 @@ impl ItemSimulation<'_, '_> {
                         targets.carry(&sim.world, &mut body, position.0, dt);
                     if let (Some(mut heading), Some(way)) = (heading, way) {
                         heading.set_if_neq(ItemHeading(way));
+                    }
+                    if body.broken {
+                        sim.commands.entity(entity).despawn();
+                        continue;
                     }
                     if body.resting.is_some() && ItemBody::is_worn_out(&stack) {
                         targets.lose(&body, stack);

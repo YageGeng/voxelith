@@ -65,6 +65,7 @@ pub(super) enum SliderKind {
     Brightness,
     Scale,
     Sensitivity,
+    Volume,
 }
 
 /// Keep direct references to the two outputs of a slider, independent of layout nesting.
@@ -772,6 +773,13 @@ impl SliderKind {
                 SliderSpec::PERCENT,
                 false,
             ),
+            Self::Volume => SliderSpec::percentage(
+                "settings.volume",
+                Settings::MIN_VOLUME,
+                Settings::MAX_VOLUME,
+                SliderSpec::PERCENT,
+                false,
+            ),
         }
     }
 
@@ -785,6 +793,7 @@ impl SliderKind {
             Self::Brightness => settings.brightness,
             Self::Scale => settings.ui_scale,
             Self::Sensitivity => settings.sensitivity,
+            Self::Volume => settings.volume,
         }
     }
 
@@ -803,6 +812,7 @@ impl SliderKind {
             Self::Brightness => settings.brightness = value,
             Self::Scale => settings.ui_scale = value,
             Self::Sensitivity => settings.sensitivity = value,
+            Self::Volume => settings.volume = value,
             Self::Day | Self::Month => {},
         }
     }

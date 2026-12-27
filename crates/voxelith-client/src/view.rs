@@ -25,6 +25,10 @@ pub struct WorldCamera;
 #[derive(Component, Deref, PartialEq)]
 pub(crate) struct CameraView(PlayerPose);
 
+/// How far the camera has gone down with a sneaking body, in blocks.
+#[derive(Component, Default)]
+pub(crate) struct Crouch(f64);
+
 /// A world always starts in first person.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Perspective {
@@ -50,6 +54,8 @@ impl Perspective {
 impl WorldCamera {
     const DISTANCE: f32 = 4.;
     const CLEARANCE: f32 = 0.1;
+    /// The camera and the avatar take this long to go down.
+    pub(crate) const CROUCH_SECONDS: f32 = 0.15;
 
     /// Spawn the gameplay camera without post-processing the unlit terrain.
     pub(crate) fn spawn(
@@ -61,6 +67,7 @@ impl WorldCamera {
             DespawnOnExit(crate::AppState::Session),
             Self,
             CameraView(motion.pose),
+            Crouch::default(),
             Camera3d::default(),
             DistanceFog::default(),
             Projection::Perspective(PerspectiveProjection {
@@ -126,7 +133,7 @@ impl WorldCamera {
 
     /// Move only the rendered view, preserving the current eye and aim for editing.
     pub(crate) fn follow(
-        fixed: Res<'_, Time<Fixed>>,
+        (time, fixed): (Res<'_, Time>, Res<'_, Time<Fixed>>),
         motion: Res<'_, Motion>,
         origin: Res<'_, RenderOrigin>,
         perspective: Res<'_, Perspective>,
@@ -135,12 +142,20 @@ impl WorldCamera {
         camera: Single<
             '_,
             '_,
-            (&mut Transform, &Projection, &mut CameraView),
+            (&mut Transform, &Projection, &mut CameraView, &mut Crouch),
             With<Self>,
         >,
     ) {
-        let (mut transform, projection, mut view) = camera.into_inner();
+        let (mut transform, projection, mut view, mut crouch) =
+            camera.into_inner();
         let mut pose = motion.interpolated(&fixed);
+        // Glide to where the eye of the body already is.
+        let low = if pose.sneaking { PlayerPose::DIP } else { 0. };
+        let step = PlayerPose::DIP * time.delta_secs_f64()
+            / f64::from(Self::CROUCH_SECONDS);
+        crouch.0 += (low - crouch.0).clamp(-step, step);
+        pose.sneaking = false;
+        pose.position.y -= crouch.0;
         // Use the same unfiltered mouse angles as the eye ray.
         let mut rotation = motion.pose.rotation();
         if *perspective != Perspective::First

@@ -17,7 +17,7 @@ pub(super) struct Journal(Vec<(PathBuf, Vec<u8>)>);
 
 impl Journal {
     const FILE: &str = "journal.bin";
-    const DIRS: [&str; 2] = ["chunks", "players"];
+    pub(super) const DIRS: [&str; 3] = ["chunks", "players", "wildlife"];
 
     /// Add one file by its path relative to the world directory.
     pub(super) fn push(&mut self, path: &Path, data: Vec<u8>) {

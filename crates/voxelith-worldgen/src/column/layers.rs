@@ -29,7 +29,7 @@ impl Surface {
     }
 
     /// Sand replaces the ground on both sides of a waterline by the sea.
-    fn is_beach(&self) -> bool {
+    pub(crate) fn is_beach(&self) -> bool {
         self.seaside && Self::BEACH_ALTITUDE.contains(&(self.y - SEA_LEVEL))
     }
 

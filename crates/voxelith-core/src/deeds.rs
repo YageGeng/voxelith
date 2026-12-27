@@ -31,6 +31,12 @@ pub enum Feat {
     Feed,
     /// Sowed something on used soil that does not take what is missing there.
     Rotate,
+    /// Hit an animal that had not noticed anybody.
+    Ambush,
+    /// Cut up a carcass.
+    Butcher,
+    /// Lifted a live animal out of a trap.
+    Capture,
 }
 
 /// Everything that a player has done for the first time in survival mode.

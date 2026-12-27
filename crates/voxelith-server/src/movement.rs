@@ -9,7 +9,7 @@ use bevy_replicon::prelude::*;
 use voxelith_core::{
     Aabb, BlockPos, CellState, Content, GameMode, WorldBorder,
 };
-use voxelith_protocol::{Correction, PlayerMove, PlayerPose};
+use voxelith_protocol::{Carrying, Correction, PlayerMove, PlayerPose};
 
 use crate::{
     ChunkMap, PlayerInventory, PlayerVitals, WorldClock, WorldRules,
@@ -107,6 +107,11 @@ impl Movement<'_> {
         &self.rules
     }
 
+    /// Lend the terrain to whoever looks at many cells of it.
+    pub(crate) fn chunks(&self) -> &ChunkMap {
+        &self.chunks
+    }
+
     /// Freeze drops over unknown terrain, including at vertical layer boundaries.
     pub(crate) fn resident(&self, pos: DVec3) -> bool {
         let cell = pos.floor().as_ivec3();
@@ -148,9 +153,7 @@ impl Movement<'_> {
         let limit = PlayerPose::MAX_SPEED * elapsed.as_secs_f64()
             + PlayerPose::MOVEMENT_SLACK;
         // Reject non-finite input before converting any coordinates to cells.
-        if !movement.position.is_finite()
-            || !movement.yaw.is_finite()
-            || !movement.pitch.is_finite()
+        if !movement.is_finite()
             || delta.xz().length() > limit.min(blocks.x)
             || delta.y > limit.min(blocks.y)
         {
@@ -204,7 +207,12 @@ impl Movement<'_> {
         mut players: Query<
             '_,
             '_,
-            (&mut PlayerPose, &PlayerInventory, &mut PlayerVitals),
+            (
+                &mut PlayerPose,
+                &PlayerInventory,
+                &mut PlayerVitals,
+                Has<Carrying>,
+            ),
         >,
         mut messages: MovementMessages<'_, '_>,
     ) {
@@ -217,7 +225,7 @@ impl Movement<'_> {
             let Ok(mut session) = sessions.get_mut(client) else {
                 continue;
             };
-            let Ok((mut pose, inventory, mut state)) =
+            let Ok((mut pose, inventory, mut state, carries)) =
                 players.get_mut(session.player)
             else {
                 continue;
@@ -227,7 +235,10 @@ impl Movement<'_> {
                 continue;
             }
             // A body in the cold is slower, and nobody can make up for it with many moves.
-            let speed = Allowance::speed(inventory.mode, state.vitals.pace());
+            // Nobody sprints with an animal in both arms.
+            let load = if carries { PlayerPose::LADEN } else { 1. };
+            let pace = state.vitals.pace() * load;
+            let speed = Allowance::speed(inventory.mode, pace);
             let (elapsed, blocks) = session.allowance.refill(now, speed);
             let elapsed = elapsed.max(time.timestep());
             let next = movement.message.0;

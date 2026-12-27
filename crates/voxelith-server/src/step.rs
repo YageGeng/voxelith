@@ -201,9 +201,15 @@ mod tests {
     use super::*;
     use crate::{
         ChunkMap, ColumnLoader, Edits, HeldUse, Interest, Mining, Movement,
-        PlayerInventory, Playlog, ServerPlugin, combat::Combat, deeds::Record,
-        environment::Environment, interact::Interactions, save::SaveQueue,
-        sleep::Sleep, tests::Harness,
+        PlayerInventory, Playlog, ServerPlugin,
+        combat::Combat,
+        deeds::Record,
+        environment::Environment,
+        interact::Interactions,
+        save::SaveQueue,
+        sleep::Sleep,
+        tests::Harness,
+        wildlife::{Arms, Herds, Minds, Traps},
     };
 
     /// A system that runs once per tick, and why no step of a skipped night needs it.
@@ -272,8 +278,27 @@ mod tests {
                 Self::new(HeldUse::ignite, HANDS),
                 Self::new(HeldUse::throw, HANDS),
                 Self::new(HeldUse::process, HANDS),
+                Self::new(HeldUse::shoot, HANDS),
+                Self::new(HeldUse::butcher, HANDS),
                 Self::new(Edits::receive, REQUEST),
                 Self::new(Interactions::receive, REQUEST),
+                Self::new(
+                    Traps::release,
+                    "frees the animals of traps that awake players or the \
+                     animals of this tick have opened",
+                ),
+                Self::new(Arms::receive, REQUEST),
+                Self::new(Herds::watch, "measures how fast awake players move"),
+                Self::new(
+                    Herds::follow,
+                    "lets herds catch up with any span of hours at once",
+                ),
+                Self::new(
+                    Minds::live,
+                    "moves animals at the pace of awake players. Nobody sees \
+                     them during a skipped night",
+                ),
+                Self::new(Traps::settle, "follows the animals of this tick"),
                 Self::new(Combat::receive, REQUEST),
                 Self::new(
                     PlayerVitals::settle,
@@ -290,6 +315,11 @@ mod tests {
                 Self::new(
                     PlayerVitals::note,
                     "reports a sum that the steps add up",
+                ),
+                Self::new(
+                    Arms::struggle,
+                    "counts how long arms hold an animal, and nobody lies \
+                     down with one",
                 ),
                 Self::new(PlayerVitals::respawn, REQUEST),
                 Self::new(PlayerVitals::publish, NEWS),
@@ -396,11 +426,11 @@ mod tests {
                 .air(Vitals::MAX_AIR)
                 .build();
             // Nobody can tell yet whether there is a bed in a chunk that is not loaded.
-            let place = PlayerPose {
-                position: DVec3::Y * 100.,
-                yaw: 0.,
-                pitch: 0.,
-            };
+            let place = PlayerPose::builder()
+                .position(DVec3::Y * 100.)
+                .yaw(0.)
+                .pitch(0.)
+                .build();
             let asleep = Asleep::builder()
                 .bed(BlockPos(IVec3::Y * 100))
                 .since(Duration::ZERO)

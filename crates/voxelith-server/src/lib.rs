@@ -48,11 +48,14 @@ mod terrain;
 mod thread;
 // Survival runs only on authoritative poses.
 mod vitals;
+// Herds, their animals, and everything that players do to them.
+mod wildlife;
 mod world;
 
 use std::time::Duration;
 
 use bevy::{prelude::*, time::common_conditions::on_timer};
+use bevy_replicon::server::visibility::AppVisibilityExt;
 
 pub use clock::WorldClock;
 pub use config::{ServerConfig, ServerError};
@@ -76,6 +79,8 @@ use step::{Step, StepPlugin};
 pub(crate) use streaming::Interest;
 pub use thread::ServerHandle;
 pub use vitals::PlayerVitals;
+pub use wildlife::Carried;
+use wildlife::{Arms, Herds, Locale, Minds, Traps, Wildlife};
 pub use world::ChunkMap;
 
 /// Freeze simulation and its periodic timer while networking and disk I/O continue.
@@ -99,9 +104,13 @@ impl Plugin for ServerPlugin {
             .init_resource::<ChunkMap>()
             .init_resource::<rooms::ServerRooms>()
             .init_resource::<terrain::LostContainers>()
+            .init_resource::<terrain::OpenedTraps>()
             // Worker state is independent of immutable world identity.
             .init_resource::<ColumnLoader>()
             .init_resource::<save::SaveQueue>()
+            .init_resource::<Wildlife>()
+            // Each client hears only of the animals around its player.
+            .add_visibility_filter::<Locale>()
             .add_message::<DropSpawn>()
             .add_message::<playlog::Note>()
             .add_message::<deeds::Did>()
@@ -141,12 +150,27 @@ impl Plugin for ServerPlugin {
                         environment::Environment::hourly,
                         PlayerInventory::close_lost,
                         PlayerInventory::receive,
-                        HeldUse::eat,
-                        HeldUse::ignite,
-                        HeldUse::throw,
-                        HeldUse::process,
+                        (
+                            HeldUse::eat,
+                            HeldUse::ignite,
+                            HeldUse::throw,
+                            HeldUse::process,
+                            HeldUse::shoot,
+                            HeldUse::butcher,
+                        )
+                            .chain(),
                         Edits::receive,
                         interact::Interactions::receive,
+                        // Animals see the players where this tick has taken them.
+                        (
+                            // Another trap can stand there by now, which is for others.
+                            Traps::release,
+                            Arms::receive,
+                            Herds::watch,
+                            Herds::follow,
+                            Minds::live,
+                        )
+                            .chain(),
                         combat::Combat::receive,
                         // The dead leave their things before a screen can close.
                         PlayerVitals::settle,
@@ -156,6 +180,7 @@ impl Plugin for ServerPlugin {
                         Edits::write_sign,
                         Mining::receive,
                         Mining::tick,
+                        Traps::settle,
                         // Overflow has to become saved drops in this tick, before any shutdown.
                         PlayerInventory::close_lost,
                     )
@@ -172,6 +197,8 @@ impl Plugin for ServerPlugin {
                         Step::Drops.run(),
                         WorldClock::publish,
                         PlayerVitals::note,
+                        // After the last damage, and before a new life leads elsewhere.
+                        Arms::struggle,
                         // Consume stale actions while still dead, then snap and publish once.
                         PlayerVitals::respawn,
                         PlayerVitals::publish,

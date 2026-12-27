@@ -433,12 +433,12 @@ fn satiety_is_that_of_the_player() {
         slot: HeldSlot::Hotbar(0),
         target: None,
     };
-    h.send(0, HoldUse(Some(hold)));
+    h.send(0, HoldUse::Start(hold));
     let left = |h: &mut Harness| h.player(0).inventory.hotbar[0];
     while left(&mut h).unwrap().count == 2 {
         h.pump(1);
     }
-    h.send(0, HoldUse(None));
+    h.send(0, HoldUse::Release);
     h.pump(20);
     let end = h.survival().vitals.satiety;
     h.fall(12);

@@ -11,7 +11,7 @@ use typed_builder::TypedBuilder;
 use voxelith_climate::GameTime;
 use voxelith_core::{
     BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,
-    Chunk, ChunkPos, Content, Face, LocalIndex,
+    Chunk, ChunkPos, Content, Face, Herd, LocalIndex,
 };
 use voxelith_protocol::ColumnClimate;
 use voxelith_worldgen::ColumnEnvironment;
@@ -21,6 +21,7 @@ use crate::{
     environment::{Environment, Simulation},
     save::SaveQueue,
     terrain::TerrainWriter,
+    wildlife::Wildlife,
     world::{ChunkCatchUp, Registry},
 };
 
@@ -123,6 +124,7 @@ struct LoadedColumn {
     // The main thread checks support only after installing all new siblings.
     changed: Vec<BlockPos>,
     climate: ColumnClimate,
+    herds: Vec<Herd>,
     // A damaged column cannot take part in seasonal changes.
     #[builder(default)]
     potentials: Option<Arc<ColumnEnvironment>>,
@@ -134,6 +136,9 @@ struct ColumnJob {
     column: IVec2,
     // Snapshots that are newer than the file of their layer.
     pinned: [Option<Arc<Chunk>>; CHUNK_LAYERS as usize],
+    // The same for the animals of the column.
+    #[builder(default)]
+    herds: Option<Arc<[Herd]>>,
     registry: Arc<Content>,
     save: WorldSave,
     simulation: Arc<Simulation>,
@@ -146,6 +151,7 @@ impl ColumnJob {
         let Self {
             column,
             pinned,
+            herds,
             registry,
             save,
             simulation,
@@ -189,10 +195,15 @@ impl ColumnJob {
         let mut changed = Vec::new();
         let potentials =
             simulation.materialize(&mut layers, column, time, &mut changed);
+        let herds = match herds {
+            Some(herds) => herds.to_vec(),
+            None => save.herds(column, &registry, time),
+        };
         LoadedColumn::builder()
             .layers(layers)
             .changed(changed)
             .climate((column, &generator.column_climate(column)).into())
+            .herds(herds)
             .potentials(potentials)
             .build()
     }
@@ -227,11 +238,19 @@ impl ColumnLoader {
         self.climates.get(&column)
     }
 
+    /// Tell whether this column or one next to it is still on its way.
+    pub(crate) fn is_loading_around(&self, column: IVec2) -> bool {
+        self.tasks
+            .keys()
+            .any(|it| it.chebyshev_distance(column) <= 1)
+    }
+
     /// Publish finished columns and report damaged layers.
     pub(crate) fn poll(
         mut jobs: ResMut<'_, Self>,
         mut terrain: TerrainWriter<'_, '_>,
         mut environment: ResMut<'_, Environment>,
+        mut wildlife: ResMut<'_, Wildlife>,
         clock: Res<'_, WorldClock>,
     ) {
         let Self {
@@ -244,12 +263,14 @@ impl ColumnLoader {
                 layers,
                 mut changed,
                 climate,
+                herds,
                 potentials,
             }) = check_ready(task)
             else {
                 return true;
             };
             climates.insert(column, climate);
+            wildlife.load(column, herds);
             // Crossing an hour only invalidates overlays, never terrain or climate.
             if let Some(potentials) = potentials {
                 environment.publish(column, potentials);
@@ -337,6 +358,7 @@ impl ColumnRequests<'_> {
                 let pos = positions.next().expect("one position per layer");
                 self.queue.pinned(pos)
             }))
+            .herds(self.queue.herds(column))
             .registry(Arc::clone(&self.registry.0))
             .save(self.save.reader())
             .simulation(Arc::clone(&self.environment.simulation))
@@ -561,11 +583,15 @@ mod tests {
         let centers = [IVec2::ZERO, IVec2::new(16, 0)];
         for column in centers {
             let player = world
-                .spawn(PlayerPose {
-                    position: (column * CHUNK_SIZE).as_dvec2().extend(0.).xzy(),
-                    yaw: 0.,
-                    pitch: 0.,
-                })
+                .spawn(
+                    PlayerPose::builder()
+                        .position(
+                            (column * CHUNK_SIZE).as_dvec2().extend(0.).xzy(),
+                        )
+                        .yaw(0.)
+                        .pitch(0.)
+                        .build(),
+                )
                 .id();
             world.spawn((
                 Session {
@@ -592,6 +618,10 @@ mod tests {
         world.run_system(plan).unwrap();
         let tasks = &world.resource::<ColumnLoader>().tasks;
         assert!(centers.iter().all(|column| tasks.contains_key(column)));
+        // Whoever stands next to them has to wait as well.
+        let loader = world.resource::<ColumnLoader>();
+        let near = [IVec2::new(17, -1), IVec2::new(-90, 0)];
+        assert_eq!(near.map(|at| loader.is_loading_around(at)), [true, false]);
     }
 
     /// Publish terrain and climate even when a load was sampled before this hour.

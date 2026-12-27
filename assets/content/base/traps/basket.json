@@ -1,0 +1,7 @@
+{
+  "empty": "basket-trap",
+  "baited": "basket-trap-baited",
+  "shut": "basket-trap-shut",
+  "hours": 12,
+  "breaks": true
+}

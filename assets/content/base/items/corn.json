@@ -11,7 +11,7 @@
     ]
   },
   "textures": {"all": "item3d/corn_cob"},
-  "tags": ["grain-store"],
+  "tags": ["bait", "grain-store"],
   "cooks_into": "roasted-corn",
   "food": {
     "satiety": 0,

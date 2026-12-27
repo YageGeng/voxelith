@@ -14,10 +14,10 @@ use super::harness::{Harness, TestWorld};
 impl Harness {
     /// Untargeted main-hand holds still use the selected hotbar stack.
     fn eat(slot: u8) -> HoldUse {
-        HoldUse(Some(Hold {
+        HoldUse::Start(Hold {
             slot: HeldSlot::Hotbar(slot),
             target: None,
-        }))
+        })
     }
 
     /// Put two berries in the selected slot with a known hunger deficit.
@@ -56,7 +56,7 @@ impl Harness {
 #[test]
 fn eating_still_works_via_holduse() {
     let mut h = Harness::berries(0);
-    h.send(0, HoldUse(None));
+    h.send(0, HoldUse::Release);
     h.send(0, Harness::eat(0));
     h.pump(30);
     assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 2);
@@ -101,10 +101,10 @@ fn eating_from_the_offhand() {
     h.player(0).inventory.offhand = Some(stale);
     h.send(
         0,
-        HoldUse(Some(Hold {
+        HoldUse::Start(Hold {
             slot: HeldSlot::Offhand,
             target: None,
-        })),
+        }),
     );
     let bite = Harness::ticks(FoodDef::BITE_DURATION);
     h.pump(1 + bite);
@@ -157,10 +157,10 @@ fn hold_follows_its_own_hand() {
     let mut h = Harness::berries(0);
     let berries = h.player(0).inventory.hotbar[0];
     h.player(0).inventory.offhand = berries;
-    let eat = HoldUse(Some(Hold {
+    let eat = HoldUse::Start(Hold {
         slot: HeldSlot::Offhand,
         target: None,
-    }));
+    });
     let swap = InventoryAction::Swap {
         slot: SlotRef::Backpack(0),
         with: HeldSlot::Offhand,
@@ -252,7 +252,7 @@ fn repeated_hold_keeps_progress_until_release() {
         h.send(0, Harness::eat(0));
         h.pump(1);
     }
-    h.send(0, HoldUse(None));
+    h.send(0, HoldUse::Release);
     h.pump(1);
     assert_eq!(h.player(0).inventory.hotbar[0].unwrap().count, 1);
     h.pump(bite);
@@ -278,7 +278,7 @@ fn eating_cancelled_when_slot_changes() {
     h.pump(20);
     assert_eq!(h.player(0).inventory.hotbar[..2], [berries; 2]);
     h.send(0, Harness::eat(1));
-    h.send(0, HoldUse(None));
+    h.send(0, HoldUse::Release);
     h.pump(32);
     assert_eq!(h.player(0).inventory.hotbar[1], berries);
     // Replacing the food in place must not transfer progress.

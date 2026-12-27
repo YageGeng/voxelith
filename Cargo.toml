@@ -96,6 +96,8 @@ fastrand = "2"
 # Hash light propagation coordinates without a rendering dependency.
 foldhash = "0.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Check sounds with the decoder that Bevy plays them with. It has to be the same version.
+rodio = { version = "0.22", default-features = false, features = ["lewton"] }
 thiserror = "2"
 tracing = "0.1"
 typed-builder = "0.24"

@@ -1,10 +1,13 @@
 //! Bind a sustained bite, ignition, throw or batch of work to its original press, item and hand.
+use std::time::Duration;
+
 use bevy::{ecs::system::SystemParam, prelude::*};
-use voxelith_core::{HeldSlot, Inventory, UseAction};
+use voxelith_core::{BowDef, HeldSlot, Inventory, ItemStack, UseAction};
 use voxelith_protocol::{Hold, HoldUse};
+use voxelith_server::ServerPlugin;
 
 use super::Interaction;
-use crate::{ClientInventory, input::Key};
+use crate::{ClientContent, ClientInventory, avatar::Side, input::Key};
 
 /// One press of a use key, bound to the hand and the stack it started with.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,7 +24,11 @@ impl From<UsePress> for Hold {
         Self {
             slot: press.slot,
             target: match press.action {
-                UseAction::Eat(_) | UseAction::Throw(_) => None,
+                // The server looks for the arrow and the carcass itself.
+                UseAction::Eat(_)
+                | UseAction::Throw(_)
+                | UseAction::Draw(_)
+                | UseAction::Butcher(_) => None,
                 UseAction::Ignite { pos, .. }
                 | UseAction::Process { pos, .. } => Some(pos),
             },
@@ -54,15 +61,16 @@ impl ActiveUse<'_> {
             && !player.awaiting_stack(press.slot)
         {
             *self.progress = UseProgress::Running(press, 0.);
-            self.requests.write(HoldUse(Some(press.into())));
+            self.requests.write(HoldUse::Start(press.into()));
         }
     }
 
-    /// Stop once, even when a swap, loss of focus and button release coincide.
-    pub(super) fn stop(&mut self) {
+    /// Stop once, even when a swap, loss of focus and button release coincide. Only a real
+    /// release may shoot, so everything else has to be a cancellation.
+    pub(super) fn stop(&mut self, end: HoldUse) {
         // A release while inventory edits are pending needs no network message.
         if matches!(*self.progress, UseProgress::Running(..)) {
-            self.requests.write(HoldUse(None));
+            self.requests.write(end);
         }
         self.progress.set_if_neq(UseProgress::Idle);
     }
@@ -72,7 +80,34 @@ impl ActiveUse<'_> {
         if let Some(press) = self.progress.press()
             && !inventory.still_holds(press.slot, press.action)
         {
-            self.stop();
+            self.stop(HoldUse::Cancel);
+        }
+    }
+
+    /// Keep a bow drawn that was quicker in the hand again than the news of its last shot,
+    /// which has worn it down by one use. Nothing else that wears it down counts.
+    pub(crate) fn follow_shot(&mut self, player: &mut ClientInventory) {
+        let Some((from, before)) = player.shot else {
+            return;
+        };
+        let Some(held) = player.inventory.held(from).filter(|held| {
+            // The mark of the shot is one use less on the very same bow.
+            let worn = before.durability.and_then(|left| left.checked_sub(1));
+            **held
+                == ItemStack {
+                    durability: worn,
+                    ..before
+                }
+        }) else {
+            return;
+        };
+        player.shot = None;
+        if let UseProgress::Waiting(press) | UseProgress::Running(press, _) =
+            &mut *self.progress
+            && press.slot == from
+            && press.action == UseAction::Draw(before)
+        {
+            press.action = UseAction::Draw(*held);
         }
     }
 
@@ -82,7 +117,7 @@ impl ActiveUse<'_> {
             && let HeldSlot::Hotbar(original) = press.slot
             && selected != original
         {
-            self.stop();
+            self.stop(HoldUse::Cancel);
         }
     }
 }
@@ -97,6 +132,13 @@ impl UseProgress {
             Self::Idle => None,
             Self::Waiting(press) | Self::Running(press, _) => Some(press),
         }
+    }
+
+    /// Tell whether this hand has put its item away to pull a string.
+    pub(crate) fn hides(&self, side: Side) -> bool {
+        matches!(self, Self::Running(press, _)
+            if matches!(press.action, UseAction::Draw(_))
+                && side == Side::from(press.slot).other())
     }
 
     /// Allocate the four gradient stops once per HUD, then slide the middle pair.
@@ -135,6 +177,7 @@ impl UseProgress {
     /// Move a hard conic color stop clockwise as the held action progresses.
     pub(super) fn show(
         progress: Res<'_, Self>,
+        content: Res<'_, ClientContent>,
         ring: Single<'_, '_, (&mut Node, &mut BorderGradient), With<UseRing>>,
     ) {
         use crate::ui::Slot;
@@ -157,8 +200,14 @@ impl UseProgress {
             ring.display = Display::Flex;
             ring.left = left;
         }
-        let angle = std::f32::consts::TAU * elapsed
-            / press.action.duration().as_secs_f32();
+        // A bow is ready once it is fully drawn, however long it stays so.
+        let share = match press.action {
+            UseAction::Draw(bow) => bow
+                .usable_bow(&content.0.items)
+                .map_or(0., |bow| bow.power(Duration::from_secs_f32(elapsed))),
+            action => elapsed / action.duration().as_secs_f32(),
+        };
+        let angle = std::f32::consts::TAU * share;
         // Reuse the stop buffer without touching layout or repainting a paused ring.
         if let [Gradient::Conic(gradient)] =
             border.bypass_change_detection().0.as_mut_slice()
@@ -181,8 +230,9 @@ impl Interaction<'_, '_> {
             .is_none_or(|vitals| vitals.can_eat(self.player.mode))
     }
 
-    /// Stop on invalid input and cycle the ring only for repeated bites and batches.
-    pub(super) fn hold(&mut self, released: bool) {
+    /// Stop at this end or on invalid input, and cycle the ring only for repeated bites and
+    /// batches.
+    pub(super) fn hold(&mut self, end: Option<HoldUse>) {
         for stop in self.stops.read() {
             if stop.crowded {
                 self.bed.remark("station.crowded");
@@ -192,7 +242,7 @@ impl Interaction<'_, '_> {
             if let UseProgress::Running(press, _) = *self.active.progress
                 && Hold::from(press) == stop.hold
             {
-                self.active.stop();
+                self.active.stop(HoldUse::Cancel);
             }
         }
         // Revalidate the original slot on corrections as well as local predictions.
@@ -203,6 +253,26 @@ impl Interaction<'_, '_> {
         let valid = match press.action {
             UseAction::Eat(_) => self.can_eat(),
             UseAction::Throw(_) => true,
+            // The last arrow can be on its way when the string is already back in the hand.
+            UseAction::Draw(bow) => {
+                let items = &self.target.content.0.items;
+                bow.usable_bow(items).is_some_and(|bow| {
+                    self.player.inventory.has_arrow(&bow, items)
+                })
+            },
+            // The carcass goes away once it is cut up, and that ends the work.
+            UseAction::Butcher(_) => {
+                let carcass = self.target.aim.carcass();
+                // Another one takes the whole time again, as for the server.
+                if *self.carcass != carcass
+                    && let UseProgress::Running(_, elapsed) =
+                        &mut *self.active.progress
+                {
+                    *elapsed = 0.;
+                }
+                *self.carcass = carcass;
+                carcass.is_some()
+            },
             UseAction::Ignite { pos, drill } => {
                 self.target.can_ignite(pos, &drill)
             },
@@ -211,8 +281,21 @@ impl Interaction<'_, '_> {
                 held.is_some_and(|held| self.target.can_process(pos, held))
             },
         };
-        if released || !valid {
-            self.active.stop();
+        let end = end.or((!valid).then_some(HoldUse::Cancel));
+        if let Some(end) = end {
+            // The server shoots nothing off a string that has hardly moved. It counts whole
+            // ticks, so it can have seen one more of them than this frame.
+            if end == HoldUse::Release
+                && let UseProgress::Running(press, held) = *self.active.progress
+                && let UseAction::Draw(bow) = press.action
+                && Duration::from_secs_f32(held)
+                    + self.time.delta()
+                    + ServerPlugin::TICK
+                    >= BowDef::SHORTEST
+            {
+                self.player.shot = Some((press.slot, bow));
+            }
+            self.active.stop(end);
         } else if let UseProgress::Running(_, elapsed) = *self.active.progress {
             let next = elapsed + self.time.delta_secs();
             let duration = press.action.duration().as_secs_f32();
@@ -221,9 +304,10 @@ impl Interaction<'_, '_> {
                 UseAction::Eat(_) | UseAction::Process { .. } => {
                     next % duration
                 },
-                UseAction::Ignite { .. } | UseAction::Throw(_) => {
-                    next.min(duration)
-                },
+                UseAction::Ignite { .. }
+                | UseAction::Throw(_)
+                | UseAction::Draw(_)
+                | UseAction::Butcher(_) => next.min(duration),
             };
             *self.active.progress = UseProgress::Running(press, elapsed);
         } else {
@@ -246,17 +330,30 @@ mod tests {
     use bevy::ecs::system::{RunSystemOnce, SystemState};
     use voxelith_core::{
         BlockPos, Face, FireState, FoodDef, GameMode, HeldSlot::Hotbar, ItemId,
-        ItemStack, RayHit, Vitals,
+        RayHit, Vitals,
     };
     use voxelith_protocol::{InventoryRequest, InventorySnapshot};
+
+    impl UseProgress {
+        /// Draw a new bow in the main hand.
+        pub(crate) fn drawn(session: &Harness) -> Self {
+            let content = &session.0.world().resource::<ClientContent>().0;
+            let bow = content.items.id("base:simple-bow").unwrap();
+            let bow = ItemStack::fresh(bow, 1, content).unwrap();
+            let press = UsePress {
+                slot: Hotbar(0),
+                action: UseAction::Draw(bow),
+                key: MouseButton::Right.into(),
+            };
+            Self::Running(press, 0.2)
+        }
+    }
 
     impl crate::tests::Harness {
         /// Deliver two selections and a held press before a single server tick.
         fn rapid_selection(slot: HeldSlot, ignite: bool, release: bool) {
             use bevy::input::ButtonState;
-            use voxelith_server::{
-                ChunkMap, PlayerInventory, PlayerVitals, ServerPlugin,
-            };
+            use voxelith_server::{ChunkMap, PlayerInventory, PlayerVitals};
             let dir = tempfile::tempdir().unwrap();
             let (mut app, mut server, pos) =
                 Self::action_scene(dir.path(), ignite.then_some(3.));
@@ -361,10 +458,10 @@ mod tests {
                 assert_eq!(early, usize::from(slot == HeldSlot::Offhand));
                 assert_eq!(
                     sent,
-                    [HoldUse(Some(Hold {
+                    [HoldUse::Start(Hold {
                         slot,
                         target: ignite.then_some(pos)
-                    }))]
+                    })]
                 );
             }
         }
@@ -427,7 +524,7 @@ mod tests {
                 input.target.update(hit, &terrain);
                 input.right_click(
                     hit,
-                    &Harness::POSE,
+                    &Harness::pose(),
                     &terrain,
                     Action::Use,
                     Some(MouseButton::Right.into()),
@@ -448,14 +545,14 @@ mod tests {
                 } else {
                     input.player.inventory.offhand = Some(stack);
                 }
-                input.hold(false);
+                input.hold(None);
                 assert_eq!(input.active.progress.press(), Some(press));
                 if slot == Offhand {
                     let held = input.player.inventory.offhand.as_mut().unwrap();
                     if target.is_none() {
                         held.count += 1;
                         held.spoil = Some(2);
-                        input.hold(false);
+                        input.hold(None);
                         assert_eq!(input.active.progress.press(), Some(press));
                         input.player.inventory.offhand = None;
                     } else {
@@ -464,15 +561,15 @@ mod tests {
                 } else {
                     input.player.inventory.selected = 1;
                 }
-                input.hold(false);
-                input.hold(false);
+                input.hold(None);
+                input.hold(None);
                 assert_eq!(*input.active.progress, UseProgress::Idle);
                 assert_eq!(
                     world
                         .resource_mut::<Messages<HoldUse>>()
                         .drain()
                         .collect::<Vec<_>>(),
-                    [HoldUse(Some(hold)), HoldUse(None)]
+                    [HoldUse::Start(hold), HoldUse::Cancel]
                 );
             }
         }
@@ -528,12 +625,12 @@ mod tests {
             input.target.update(hit, &terrain);
             input.right_click(
                 hit,
-                &Harness::POSE,
+                &Harness::pose(),
                 &terrain,
                 Action::Use,
                 Some(MouseButton::Right.into()),
             );
-            input.hold(release);
+            input.hold(release.then_some(HoldUse::Release));
             assert!(world.resource::<Messages<HoldUse>>().is_empty());
             world.run_system_once(UseProgress::show).unwrap();
             let ring = world
@@ -551,9 +648,9 @@ mod tests {
             session.0.update();
             let world = session.0.world_mut();
             let (mut input, _) = state.get_mut(world).unwrap();
-            input.hold(false);
-            input.hold(false);
-            input.hold(true);
+            input.hold(None);
+            input.hold(None);
+            input.hold(Some(HoldUse::Release));
             let sent = world
                 .resource_mut::<Messages<HoldUse>>()
                 .drain()
@@ -563,7 +660,7 @@ mod tests {
             } else {
                 assert_eq!(
                     sent,
-                    [HoldUse(Some(Hold { slot, target })), HoldUse(None)]
+                    [HoldUse::Start(Hold { slot, target }), HoldUse::Release]
                 );
             }
         }
@@ -588,11 +685,11 @@ mod tests {
         )
         .unwrap();
         app.insert_resource(Keymap::load(&path));
-        let start = HoldUse(Some(Hold {
+        let start = HoldUse::Start(Hold {
             slot: Hotbar(0),
             target: None,
-        }));
-        let stop = HoldUse(None);
+        });
+        let stop = HoldUse::Release;
         let frame = |app: &mut App| {
             app.update();
             app.world_mut().run_system_once(Pointer::interact).unwrap();
@@ -623,7 +720,199 @@ mod tests {
                 window: Entity::PLACEHOLDER,
                 focused: false,
             }));
-        assert_eq!(frame(app), [stop]);
+        assert_eq!(frame(app), [HoldUse::Cancel]);
+    }
+
+    /// Menus, other windows, views and items relax a string. Only the button shoots.
+    #[test]
+    fn only_a_released_button_shoots() {
+        use bevy::{
+            input::ButtonState,
+            window::{WindowEvent, WindowFocused},
+        };
+        let tap = |app: &mut App, key| {
+            Harness::press_key(app, key);
+            Harness::release_key(app, key);
+        };
+        for cause in ["button", "bag", "view", "window", "slots", "drop"] {
+            let mut session = Harness::aiming_with("base:simple-bow");
+            let app = &mut session.0;
+            let world = app.world_mut();
+            let content = &world.resource::<ClientContent>().0;
+            let arrow = content.items.id("base:arrow").unwrap();
+            let arrows = ItemStack::fresh(arrow, 4, content);
+            let mut player = world.resource_mut::<ClientInventory>();
+            player.inventory.backpack[0] = arrows;
+            // The pointer may only act on the presses of its own frame.
+            let frame = |app: &mut App| {
+                app.update();
+                app.world_mut().run_system_once(Pointer::interact).unwrap();
+                app.world_mut()
+                    .resource_mut::<Messages<HoldUse>>()
+                    .drain()
+                    .collect::<Vec<_>>()
+            };
+            let slot = Hotbar(0);
+            let start = HoldUse::Start(Hold { slot, target: None });
+            assert_eq!(frame(app), [start], "{cause}");
+            assert!(frame(app).is_empty(), "{cause}");
+            match cause {
+                "button" => Input::right(app, ButtonState::Released),
+                "bag" => tap(app, KeyCode::KeyE),
+                // Back first, which keeps the string, and front afterwards.
+                "view" => {
+                    tap(app, KeyCode::F5);
+                    assert!(frame(app).is_empty());
+                    tap(app, KeyCode::F5);
+                },
+                "window" => {
+                    app.world_mut().write_message(WindowEvent::from(
+                        WindowFocused {
+                            window: Entity::PLACEHOLDER,
+                            focused: false,
+                        },
+                    ));
+                },
+                "slots" => {
+                    tap(app, KeyCode::Digit2);
+                    tap(app, KeyCode::Digit1);
+                },
+                _ => tap(app, KeyCode::KeyQ),
+            }
+            let end = if cause == "button" {
+                HoldUse::Release
+            } else {
+                HoldUse::Cancel
+            };
+            assert_eq!(frame(app), [end], "{cause}");
+        }
+    }
+
+    /// The news of the last shot changes the bow, and a quick next draw goes on with it.
+    /// Another bow ends the draw.
+    #[test]
+    fn a_quick_draw_outlasts_the_last_shot() {
+        for (worn, shot, arrows, goes_on) in [
+            (0, true, 1, true),
+            (1, true, 1, true),
+            (2, true, 1, false),
+            // Another bow of the same kind is no bow after a shot.
+            (1, false, 1, false),
+            // The shot has taken the last arrow.
+            (1, true, 0, false),
+        ] {
+            let mut session = Harness::aiming_with("base:simple-bow");
+            let world = session.0.world_mut();
+            let bow = world.resource::<ClientInventory>().inventory.hotbar[0];
+            *world.resource_mut::<UseProgress>() = UseProgress::Running(
+                UsePress {
+                    slot: Hotbar(0),
+                    action: UseAction::Draw(bow.unwrap()),
+                    key: MouseButton::Right.into(),
+                },
+                0.2,
+            );
+            let content = &world.resource::<ClientContent>().0;
+            let arrow = content.items.id("base:arrow").unwrap();
+            let arrows =
+                ItemStack::fresh(arrow, arrows, content).filter(|_| arrows > 0);
+            let mut player = world.resource_mut::<ClientInventory>();
+            player.shot = bow.filter(|_| shot).map(|bow| (Hotbar(0), bow));
+            let mut inventory = player.inventory.clone();
+            inventory.backpack[0] = arrows;
+            let left = &mut inventory.hotbar[0].as_mut().unwrap().durability;
+            *left = left.map(|left| left - worn);
+            let bow = inventory.hotbar[0].unwrap();
+            world.write_message(
+                InventorySnapshot::builder()
+                    .ack(0)
+                    .inventory(inventory)
+                    .mode(GameMode::Survival)
+                    .build(),
+            );
+            session.0.update();
+            // The missing arrow shows when the hand looks into the bags. The other cases do
+            // not go that far, for the pressed button would start another draw.
+            if arrows.is_none() {
+                let world = session.0.world_mut();
+                world.run_system_once(Pointer::interact).unwrap();
+            }
+            let progress = *session.0.world().resource::<UseProgress>();
+            let action = progress.press().map(|press| press.action);
+            let expected = goes_on.then_some(UseAction::Draw(bow));
+            assert_eq!(action, expected, "worn by {worn}, {shot}");
+        }
+    }
+
+    /// A string that has hardly moved shoots nothing, so no news of a shot will come.
+    #[test]
+    fn only_a_real_draw_waits_for_its_shot() {
+        for (held, shoots) in [(0.2, false), (0.26, true), (0.4, true)] {
+            let mut session = Harness::aiming_with("base:simple-bow");
+            let world = session.0.world_mut();
+            let content = &world.resource::<ClientContent>().0;
+            let arrow = content.items.id("base:arrow").unwrap();
+            let arrows = ItemStack::fresh(arrow, 4, content);
+            let mut player = world.resource_mut::<ClientInventory>();
+            player.inventory.backpack[0] = arrows;
+            let bow = player.inventory.hotbar[0].unwrap();
+            let press = UsePress {
+                slot: Hotbar(0),
+                action: UseAction::Draw(bow),
+                key: MouseButton::Right.into(),
+            };
+            *world.resource_mut::<UseProgress>() =
+                UseProgress::Running(press, held);
+            world
+                .run_system_once(|mut input: Interaction<'_, '_>| {
+                    input.hold(Some(HoldUse::Release));
+                })
+                .unwrap();
+            let shot = world.resource::<ClientInventory>().shot;
+            assert_eq!(shot, shoots.then_some((Hotbar(0), bow)), "{held}");
+        }
+    }
+
+    /// A knife that moves on to another carcass starts from the beginning.
+    #[test]
+    fn another_carcass_takes_the_whole_time() {
+        use voxelith_core::Sex;
+        use voxelith_protocol::{AnimalAct, AnimalLook, AnimalPose};
+        let mut session = Harness::aiming_with("base:stone-knife");
+        session.0.update();
+        let world = session.0.world_mut();
+        // In front of the eye, one to the south and one a little to the east of it.
+        let carcasses = [9.5, 11.].map(|x| {
+            let look = AnimalLook {
+                species: "base:rabbit".into(),
+                sex: Sex::Male,
+                grown: true,
+            };
+            let position = bevy::math::DVec3::new(x, 4.4, 9.5);
+            let pose = AnimalPose { position, yaw: 0. };
+            world.spawn((look, pose, AnimalAct::Dead)).id()
+        });
+        let time = |world: &World| match *world.resource::<UseProgress>() {
+            UseProgress::Running(_, elapsed) => Some(elapsed),
+            _ => None,
+        };
+        let aim = |world: &mut World, yaw: f32| {
+            world
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_secs(1));
+            world.resource_mut::<crate::Motion>().pose.yaw = yaw;
+            world.run_system_cached(Pointer::interact).unwrap();
+            world.resource::<Aim>().carcass()
+        };
+        assert_eq!(aim(world, 0.), Some(carcasses[0]));
+        assert_eq!(time(world), Some(0.));
+        aim(world, 0.);
+        assert_eq!(time(world), Some(1.));
+        assert_eq!(aim(world, -0.644), Some(carcasses[1]));
+        assert_eq!(time(world), Some(1.));
+        // Without any carcass the work ends.
+        assert_eq!(aim(world, 1.5), None);
+        assert_eq!(time(world), None);
     }
 
     /// A second use binding must not transfer a running bite to a newly usable main hand.
@@ -713,7 +1002,7 @@ mod tests {
                 .resource_mut::<Messages<HoldUse>>()
                 .drain()
                 .collect::<Vec<_>>(),
-            [HoldUse(None)]
+            [HoldUse::Cancel]
         );
     }
 
@@ -744,7 +1033,7 @@ mod tests {
                     .resource_mut::<Messages<HoldUse>>()
                     .drain()
                     .collect::<Vec<_>>(),
-                [HoldUse(None)]
+                [HoldUse::Cancel]
             );
         }
     }
@@ -771,21 +1060,21 @@ mod tests {
         input.target.update(hit, &terrain);
         input.right_click(
             hit,
-            &Harness::POSE,
+            &Harness::pose(),
             &terrain,
             Action::Use,
             Some(MouseButton::Right.into()),
         );
         for second in 1..=4u8 {
-            input.hold(false);
+            input.hold(None);
             assert!(matches!(
                 *input.active.progress,
                 UseProgress::Running(_, elapsed)
                     if (elapsed - f32::from(second.min(3))).abs() < f32::EPSILON
             ));
         }
-        input.hold(true);
-        input.hold(true);
+        input.hold(Some(HoldUse::Release));
+        input.hold(Some(HoldUse::Release));
         assert_eq!(*input.active.progress, UseProgress::Idle);
         assert_eq!(
             world
@@ -793,11 +1082,11 @@ mod tests {
                 .drain()
                 .collect::<Vec<_>>(),
             [
-                HoldUse(Some(Hold {
+                HoldUse::Start(Hold {
                     slot: Hotbar(0),
                     target: Some(pos)
-                })),
-                HoldUse(None)
+                }),
+                HoldUse::Release
             ]
         );
     }
@@ -829,7 +1118,7 @@ mod tests {
         input.target.update(hit, &terrain);
         input.right_click(
             hit,
-            &Harness::POSE,
+            &Harness::pose(),
             &terrain,
             Action::Use,
             Some(MouseButton::Right.into()),
@@ -847,7 +1136,7 @@ mod tests {
             input.target.update(hit, &terrain);
             input.right_click(
                 hit,
-                &Harness::POSE,
+                &Harness::pose(),
                 &terrain,
                 Action::Use,
                 Some(MouseButton::Right.into()),
@@ -866,8 +1155,8 @@ mod tests {
                 .as_mut()
                 .unwrap()
                 .durability = durability;
-            input.hold(false);
-            input.hold(false);
+            input.hold(None);
+            input.hold(None);
             assert_eq!(*input.active.progress, UseProgress::Idle);
             assert_eq!(
                 world
@@ -875,11 +1164,11 @@ mod tests {
                     .drain()
                     .collect::<Vec<_>>(),
                 [
-                    HoldUse(Some(Hold {
+                    HoldUse::Start(Hold {
                         slot: Hotbar(0),
                         target: Some(pos)
-                    })),
-                    HoldUse(None)
+                    }),
+                    HoldUse::Cancel
                 ]
             );
         }
@@ -914,24 +1203,24 @@ mod tests {
             input.target.update(at(21), &terrain);
             input.right_click(
                 at(21),
-                &Harness::POSE,
+                &Harness::pose(),
                 &terrain,
                 Action::Use,
                 Some(MouseButton::Right.into()),
             );
-            input.hold(false);
+            input.hold(None);
             input.target.update(at(next), &terrain);
             if lit && let Aim::Kiln { step, .. } = &mut *input.target.aim {
                 *step = KilnStep::Wait;
             }
-            input.hold(false);
-            input.hold(false);
+            input.hold(None);
+            input.hold(None);
             assert_eq!(
                 *input.active.progress == UseProgress::Idle,
                 stops,
                 "x={next}, lit={lit}"
             );
-            input.active.stop();
+            input.active.stop(HoldUse::Cancel);
             let mut sent = world.resource_mut::<Messages<HoldUse>>();
             let start = Hold {
                 slot: Hotbar(0),
@@ -939,7 +1228,7 @@ mod tests {
             };
             assert_eq!(
                 sent.drain().collect::<Vec<_>>(),
-                [HoldUse(Some(start)), HoldUse(None)]
+                [HoldUse::Start(start), HoldUse::Cancel]
             );
         }
     }
@@ -970,22 +1259,22 @@ mod tests {
             input.target.update(at(31), &terrain);
             input.right_click(
                 at(31),
-                &Harness::POSE,
+                &Harness::pose(),
                 &terrain,
                 Action::Use,
                 Some(MouseButton::Right.into()),
             );
-            input.hold(false);
+            input.hold(None);
             input.player.inventory.hotbar[0] = after;
             input.target.update(at(next), &terrain);
-            input.hold(false);
-            input.hold(false);
+            input.hold(None);
+            input.hold(None);
             assert_eq!(
                 *input.active.progress == UseProgress::Idle,
                 stops,
                 "x={next}, left={left}"
             );
-            input.active.stop();
+            input.active.stop(HoldUse::Cancel);
             let mut sent = world.resource_mut::<Messages<HoldUse>>();
             let start = Hold {
                 slot: Hotbar(0),
@@ -993,7 +1282,7 @@ mod tests {
             };
             assert_eq!(
                 sent.drain().collect::<Vec<_>>(),
-                [HoldUse(Some(start)), HoldUse(None)]
+                [HoldUse::Start(start), HoldUse::Cancel]
             );
         }
     }
@@ -1018,13 +1307,13 @@ mod tests {
             ItemStack::fresh(item, 5, &input.target.content.0);
         input.right_click(
             None,
-            &Harness::POSE,
+            &Harness::pose(),
             &terrain,
             Action::Use,
             Some(MouseButton::Right.into()),
         );
         for frame in 1..=13u8 {
-            input.hold(false);
+            input.hold(None);
             let expected = FoodDef::BITE_DURATION.as_secs_f32()
                 * f32::from(frame % 4)
                 / 4.;
@@ -1034,20 +1323,19 @@ mod tests {
                     if (elapsed - expected).abs() < f32::EPSILON
             ));
         }
-        input.hold(true);
-        input.hold(true);
+        input.hold(Some(HoldUse::Release));
+        input.hold(Some(HoldUse::Release));
         assert_eq!(
             world
                 .resource_mut::<Messages<HoldUse>>()
                 .drain()
-                .map(|m| m.0)
                 .collect::<Vec<_>>(),
             [
-                Some(Hold {
+                HoldUse::Start(Hold {
                     slot: Hotbar(0),
                     target: None
                 }),
-                None
+                HoldUse::Release
             ]
         );
     }
@@ -1066,6 +1354,7 @@ mod tests {
             key: MouseButton::Right.into(),
         };
         world.insert_resource(UseProgress::Running(press, 0.));
+        world.insert_resource(ClientContent(Harness::layer_content()));
         world.run_system_once(UseProgress::show).unwrap();
         assert_eq!(world.get::<Node>(ring).unwrap().display, Display::Flex);
         world.clear_trackers();

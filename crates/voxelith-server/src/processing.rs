@@ -20,6 +20,9 @@ impl Edits<'_, '_> {
         let station = self.target(player, pos)?;
         self.unhidden(pos)?;
         let content = self.content();
+        if content.traps.of(station).is_some() {
+            self.exposed(player, pos)?;
+        }
         let held = inventory.inventory.held(slot);
         let process = content
             .processing

@@ -130,6 +130,8 @@ pub(crate) struct Input {
     /// Keep the triggering key so two bindings for one action have independent releases.
     started: Vec<(Action, Key, u8)>,
     released: Vec<Key>,
+    /// Another window took all keys away in this frame, so none of them really went up.
+    lost: bool,
     wheel: Wheel,
 }
 
@@ -161,6 +163,11 @@ impl Input {
         self.released.contains(&key)
     }
 
+    /// Tell whether the keys of this frame went to another window instead of going up.
+    pub(crate) fn lost_keys(&self) -> bool {
+        self.lost
+    }
+
     /// Visit the actions that started in this frame, with their wheel notches.
     pub(crate) fn started(&self) -> impl Iterator<Item = (Action, u8)> {
         self.started
@@ -179,6 +186,7 @@ impl Input {
         input.signals.clear();
         input.started.clear();
         input.released.clear();
+        input.lost = false;
         let facts = Facts::from(now);
         // A key held across a screen change follows its new context without a new press.
         if facts != input.facts {
@@ -219,6 +227,7 @@ impl Input {
                 // Another window receives the releases.
                 WindowEvent::WindowFocused(e) if !e.focused => {
                     input.signals.push(Signal::Cancel);
+                    input.lost = true;
                     // Every physical key loses ownership, even across immediate refocus.
                     input
                         .released

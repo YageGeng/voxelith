@@ -3,8 +3,8 @@ use std::{collections::BTreeSet, fmt::Display, ops::RangeInclusive};
 
 use voxelith_core::{
     BlockDef, BlockId, Content, FoodCategory, FoodDef, Furniture, GarmentSlot,
-    Hearth, Ingredient, ItemId, Nutrient, Step, ToolKind, Translations, Way,
-    Work,
+    Hearth, Ingredient, ItemDef, ItemId, Nutrient, Step, ToolKind,
+    Translations, Way, Work,
 };
 
 use crate::i18n::Lang;
@@ -53,6 +53,7 @@ impl Scribe<'_> {
             ToolKind::Hoe => "handbook.hoe",
             ToolKind::Hammer => "handbook.hammer",
             ToolKind::Spear => "handbook.spear",
+            ToolKind::Bow => "handbook.bow",
         })
     }
 
@@ -286,6 +287,17 @@ impl Scribe<'_> {
             },
             Step::Change => self.format("handbook.change", &[blocks()]),
             Step::Rot => self.text("handbook.rot").to_owned(),
+            Step::Butcher(animal) => {
+                if let Some((_, count)) = &way.output {
+                    let args = [("count", Self::range(count))];
+                    details.push(self.format("handbook.butcher_count", &args));
+                }
+                let def = self.content.animals.def(*animal);
+                let name = def.map_or_else(String::new, |def| {
+                    self.text(&def.name_key()).to_owned()
+                });
+                self.format("handbook.butcher", &[("animal", name)])
+            },
         };
         if !way.also.is_empty() {
             let names = way.also.iter().map(|&(id, count)| match count {
@@ -446,6 +458,12 @@ impl Scribe<'_> {
         let key = def.map_or("handbook.useless", |def| {
             if def.edible().is_some() {
                 "handbook.eats"
+            } else if def.garment.is_some() {
+                "handbook.wears"
+            } else if def.bow.is_some() {
+                "handbook.shoots"
+            } else if self.flies(def) {
+                "handbook.flies"
             } else if def.fertilizer.is_some() {
                 "handbook.fertilizes"
             } else if def
@@ -460,6 +478,12 @@ impl Scribe<'_> {
             }
         });
         self.text(key).to_owned()
+    }
+
+    /// Tell whether some bow shoots this.
+    fn flies(&self, def: &ItemDef) -> bool {
+        let mut bows = self.content.items.iter().filter_map(|(_, it)| it.bow);
+        bows.any(|bow| def.tags.contains(&bow.arrows))
     }
 
     /// Collect the names of all blocks and ingredients of a way, for the search.
@@ -564,6 +588,7 @@ mod tests {
             ("base:compost", "可以施在耕地上。"),
             ("base:bow-drill", "可以点火。"),
             ("base:fern", "可以放在地上。"),
+            ("base:arrow", "弓射出去的箭，没断的还能捡回来。"),
         ] {
             let id = content.items.id(code).unwrap();
             assert_eq!(scribe.idle(id), use_, "{code}");

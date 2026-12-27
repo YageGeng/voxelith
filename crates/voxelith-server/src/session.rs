@@ -20,6 +20,7 @@ use crate::{
     sleep::RespawnBed,
     spoilage::Spoilage,
     streaming::Interest,
+    wildlife::Arms,
     world::Registry,
 };
 
@@ -87,11 +88,13 @@ impl Admission<'_> {
                     PlayerSave::builder()
                         .inventory(default())
                         .last_spoil_hour(self.clock.time().whole_hours())
-                        .pose(PlayerPose {
-                            position: self.save.spawn(),
-                            yaw: 0.,
-                            pitch: 0.,
-                        })
+                        .pose(
+                            PlayerPose::builder()
+                                .position(self.save.spawn())
+                                .yaw(0.)
+                                .pitch(0.)
+                                .build(),
+                        )
                         .build()
                 })
             })
@@ -107,16 +110,24 @@ impl Session {
     pub fn hello(
         mut commands: Commands<'_, '_>,
         clients: Query<'_, '_, (), (With<AuthorizedClient>, Without<Self>)>,
+        players: Query<'_, '_, &PlayerName>,
         mut greetings: MessageReader<'_, '_, FromClient<Hello>>,
         (mut welcomes, mut refusals): (
             MessageWriter<'_, ToClients<Welcome>>,
             Refusals<'_>,
         ),
-        admission: Admission<'_>,
-        pending: Res<'_, SaveQueue>,
+        (admission, pending): (Admission<'_>, Res<'_, SaveQueue>),
     ) {
+        if greetings.is_empty() {
+            return;
+        }
         // Session insertion is deferred until the system finishes.
         let mut handled = HashSet::new();
+        // Two players on one file would double what it holds, and overwrite each other.
+        let mut files: HashSet<_> = players
+            .iter()
+            .filter_map(|name| WorldSave::file_name(&name.0).ok())
+            .collect();
         for hello in greetings.read() {
             let ClientId::Client(client) = hello.client_id else {
                 continue;
@@ -125,6 +136,14 @@ impl Session {
                 continue;
             }
             let targets = SendTargets::Single(hello.client_id);
+            let file = WorldSave::file_name(&hello.player_name).ok();
+            if file.as_ref().is_some_and(|file| files.contains(file)) {
+                let name = &hello.player_name;
+                tracing::warn!("refused {client}: {name:?} is already here");
+                refusals
+                    .refuse(client, "A player of this name is already here");
+                continue;
+            }
             // Validate the name and load the actual spawn before creating entities.
             let saved = match admission.player(hello, &pending) {
                 Ok(player) => player,
@@ -133,6 +152,7 @@ impl Session {
                     continue;
                 },
             };
+            files.extend(file);
             // Send the initial inventory privately, keeping the replicated pose public.
             let mode = saved.game_mode.unwrap_or(admission.rules.game_mode);
             let pose = saved.pose;
@@ -150,6 +170,10 @@ impl Session {
                     inventory.slots_mut().flatten(),
                 );
             }
+            let hour = admission.clock.time().total_hours;
+            let load = saved
+                .carried
+                .and_then(|it| Arms::resume(it, &admission.registry.0, hour));
             let mut vitals = saved.vitals;
             if mode == GameMode::Creative {
                 // Nothing would ever warm this body up again.
@@ -174,6 +198,9 @@ impl Session {
                 .id();
             if saved.game_mode.is_some() {
                 commands.entity(player).insert(ModeOverride);
+            }
+            if let Some(load) = load {
+                commands.entity(player).insert(load);
             }
             // The initial subscription and later view requests share the same limit.
             let view_radius = admission.config.clamp_radius(hello.view_radius);

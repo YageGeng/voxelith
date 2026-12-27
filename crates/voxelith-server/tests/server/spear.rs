@@ -54,7 +54,7 @@ impl Harness {
 
     /// Hold the use button with a hand and without any target.
     fn aim(&mut self, slot: HeldSlot) {
-        self.send(0, HoldUse(Some(Hold { slot, target: None })));
+        self.send(0, HoldUse::Start(Hold { slot, target: None }));
     }
 
     /// Throw what the first player holds and wait until it leaves the hand.
@@ -166,7 +166,7 @@ fn aiming_ends_with_its_reason() {
         h.aim(Hotbar(0));
         h.pump(6);
         match case {
-            0 => h.send(0, HoldUse(None)),
+            0 => h.send(0, HoldUse::Release),
             1 => h.player(0).inventory.selected = 1,
             2 => {
                 h.player(0).inventory.hotbar[0].as_mut().unwrap().durability =
@@ -203,7 +203,7 @@ fn forged_throws_are_refused() {
     h.player(0).inventory.selected = 1;
     let target = Some(h.plot());
     let slot = Hotbar(1);
-    h.send(0, HoldUse(Some(Hold { slot, target })));
+    h.send(0, HoldUse::Start(Hold { slot, target }));
     h.pump(2 * Harness::AIM);
     assert!(h.drops().is_empty());
     // The spear would land in a chunk that nobody can save.
@@ -315,7 +315,7 @@ fn the_last_throw_breaks_the_spear() {
     assert_eq!(h.worn(), [Wear::Broken(spear.item)]);
 }
 
-/// A throw costs the first living player on its way four points, and stops there.
+/// A throw costs the first living player on its way five points, and stops there.
 #[test]
 fn a_thrown_spear_hits_the_first_player() {
     let (mut h, mut spear) = Harness::duel(&[3., 5., 8.]);
@@ -323,7 +323,7 @@ fn a_thrown_spear_hits_the_first_player() {
     h.throw();
     h.pump(10);
     let wounds = [0, 1, 2, 3].map(|i| h.wounds(i));
-    assert_eq!(wounds, [0., 0., 4., 0.]);
+    assert_eq!(wounds, [0., 0., 5., 0.]);
     let cause = DamageCause::Spear;
     assert_eq!(h.received::<Hurt>(2), [Hurt { cause }]);
     // It drops at the feet of whoever it hit, who has room for it.
@@ -352,7 +352,7 @@ fn some_throws_hurt_nobody() {
 #[test]
 fn stabs_reach_the_nearest_player() {
     // The body starts 0.3 blocks before the middle of a player.
-    for (distance, wound) in [(3.79, 2.), (3.81, 0.)] {
+    for (distance, wound) in [(3.79, 3.), (3.81, 0.)] {
         let (mut h, spear) = Harness::duel(&[distance, 3.9]);
         h.stab();
         let wounds = [0, 1, 2].map(|i| h.wounds(i));
@@ -377,9 +377,9 @@ fn stabs_need_their_time() {
         h.pump(1);
     }
     h.pump(1);
-    assert_eq!(h.wounds(1), 2.);
+    assert_eq!(h.wounds(1), 3.);
     h.stab();
-    assert_eq!(h.wounds(1), 4.);
+    assert_eq!(h.wounds(1), 6.);
 }
 
 /// Without combat between players a spear stops at them as usual, but hurts nobody.
@@ -430,12 +430,12 @@ fn stabs_that_hurt_nobody() {
     let (mut h, _) = Harness::duel(&[2., 3.]);
     h.fighter(1).vitals.dead = Some(DamageCause::Fall);
     h.stab();
-    assert_eq!([h.wounds(1), h.wounds(2)], [0., 2.], "over a body");
+    assert_eq!([h.wounds(1), h.wounds(2)], [0., 3.], "over a body");
     // Creative attackers hurt others, but keep their spear as it is.
     let (mut h, _) = Harness::duel(&[3.]);
     h.player(0).mode = GameMode::Creative;
     h.stab();
-    assert_eq!(h.wounds(1), 2.);
+    assert_eq!(h.wounds(1), 3.);
     assert_eq!(h.player(0).inventory.hotbar[0], Some(spear));
 }
 
@@ -467,7 +467,7 @@ fn forged_stabs_are_refused() {
     h.pump(1);
     assert_eq!(h.wounds(1), 0., "a chunk that is not loaded");
     h.stab();
-    assert_eq!(h.wounds(1), 2.);
+    assert_eq!(h.wounds(1), 3.);
 }
 
 /// A deadly stab goes the usual way: one death, one set of drops, and only then a new life.
@@ -546,7 +546,7 @@ fn high_grass_takes_a_stab() {
     h.pump(16);
     h.stamp(between, BlockId::AIR);
     h.stab();
-    assert_eq!(h.wounds(1), 2.);
+    assert_eq!(h.wounds(1), 3.);
 }
 
 /// Nothing ever loads beyond the border, so a throw against it falls down inside.
@@ -644,7 +644,7 @@ fn a_new_life_does_not_finish_the_throw() {
     let spear = h.in_hand(1, "base:stone-spear", 1);
     h.fighter(1).vitals.health = 1.;
     let (slot, target) = (Hotbar(0), None);
-    h.send(1, HoldUse(Some(Hold { slot, target })));
+    h.send(1, HoldUse::Start(Hold { slot, target }));
     h.pump(Harness::AIM - 3);
     h.send(0, Stab);
     h.send(1, Respawn);

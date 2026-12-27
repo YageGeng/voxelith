@@ -799,6 +799,11 @@ impl BlockDef {
         matches!(self.support, Some(BlockSupport::Stack))
     }
 
+    /// Recognize a block that joins its neighbors into a barrier.
+    pub fn is_fence(&self) -> bool {
+        self.state.as_ref().is_some_and(|it| it.connects.is_some())
+    }
+
     /// Ordinary ground attachments also exclude fluids.
     pub fn supports(&self) -> bool {
         !self.fluid && self.solid_face(Face::Up)

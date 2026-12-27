@@ -31,6 +31,8 @@ impl MenuScreen {
                 }
                 controls.slider(panel, SliderKind::Scale);
                 controls.language(panel);
+                font.section(panel, "settings.sound");
+                controls.slider(panel, SliderKind::Volume);
                 font.section(panel, "settings.controls");
                 controls.slider(panel, SliderKind::Sensitivity);
                 controls.toggle(panel, Toggle::Invert);

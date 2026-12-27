@@ -2,17 +2,33 @@
 use bevy::{math::DVec3, prelude::*};
 use std::f32::consts::{PI, TAU};
 use typed_builder::TypedBuilder;
-use voxelith_core::ItemId;
 use voxelith_protocol::PlayerPose;
 
 use super::Side;
+use crate::{WorldCamera, items::ItemLook};
 
 /// Keep a wrist's action phases and equipped item together in every projection.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct HandInput {
     pub swing: f32,
-    pub eating: Option<f32>,
-    pub item: Option<ItemId>,
+    pub grasp: Option<Grasp>,
+    pub item: Option<ItemLook>,
+}
+
+/// What a hand goes on doing instead of a stroke.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Grasp {
+    /// Bring food to the mouth, at this part of a bite.
+    Bite(f32),
+    /// Draw a bow together with the other hand.
+    Draw {
+        /// How far both arms have come up, up to one.
+        raise: f32,
+        /// How far this hand has pulled the string, or nothing in the hand with the bow.
+        pull: Option<f32>,
+    },
+    /// Hold an animal before the chest along with the other hand.
+    Carry,
 }
 
 /// Plain animation inputs, sampled once for the whole avatar.
@@ -29,6 +45,8 @@ pub(super) struct AvatarInput {
     #[builder(default)]
     pub flying: bool,
     #[builder(default)]
+    pub sneaking: bool,
+    #[builder(default)]
     pub hands: [HandInput; 2],
 }
 
@@ -39,6 +57,8 @@ pub(super) struct AvatarPose {
     pub head: Quat,
     pub arms: [Quat; 2],
     pub legs: [Quat; 2],
+    /// How far the body bends down, up to one.
+    pub crouch: f32,
 }
 
 /// Keep only the last sample and the phases that must survive between frames.
@@ -52,6 +72,8 @@ pub(super) struct Gait {
     amplitude: f32,
     #[builder(default)]
     breath: f32,
+    #[builder(default)]
+    crouch: f32,
 }
 
 impl From<&AvatarInput> for Gait {
@@ -100,6 +122,11 @@ impl Gait {
         self.amplitude +=
             (target - self.amplitude).clamp(-300. * dt, 300. * dt);
         self.stride = (self.stride + distance * TAU / 2.5) % TAU;
+        // Bend as fast as the camera goes down.
+        self.crouch = self.crouch.lerp(
+            f32::from(u8::from(input.sneaking)),
+            (dt / WorldCamera::CROUCH_SECONDS).min(1.),
+        );
         self.breath = (self.breath + dt * TAU / 4.) % TAU;
         let (step, spread) = if input.flying {
             (self.breath.sin() * 6., 5.)
@@ -118,12 +145,21 @@ impl Gait {
         let arms = Side::ALL.map(|side| {
             let hand = side.select(input.hands);
             let side = side.sign();
-            if let Some(bite) = hand.eating {
-                // Turn the wrist inward and keep it just in front of the mouth.
-                return Quat::from_rotation_y(side * 32_f32.to_radians())
-                    * Quat::from_rotation_x(
-                        (114. + 3. * (bite * TAU).sin()).to_radians(),
-                    );
+            // Turn the wrist inward by the first angle and raise the arm by the second.
+            let raised = hand.grasp.map(|grasp| match grasp {
+                // Keep it just in front of the mouth.
+                Grasp::Bite(bite) => (32., 114. + 3. * (bite * TAU).sin()),
+                Grasp::Draw { raise, pull } => {
+                    // The hand at the string ends up beside the shoulder with the bow.
+                    let inward = pull.map_or(15., |pull| 50. + 45. * pull);
+                    let level = 90. + input.pitch.to_degrees();
+                    (inward * raise, 18_f32.lerp(level, raise))
+                },
+                Grasp::Carry => (22., 62.),
+            });
+            if let Some((inward, up)) = raised {
+                return Quat::from_rotation_y(side * inward.to_radians())
+                    * Quat::from_rotation_x(up.to_radians());
             }
             let rest = if hand.item.is_some() { 18. } else { 0. };
             let swing = (hand.swing * PI).sin().max(0.);
@@ -139,6 +175,7 @@ impl Gait {
             )
             .arms(arms)
             .legs(legs)
+            .crouch(self.crouch)
             .build()
     }
 }
@@ -252,12 +289,13 @@ mod tests {
         for [hand, other] in [Side::ALL, [Side::Left, Side::Right]] {
             let side = hand.sign();
             let mut input = AvatarInput::builder().grounded(true).build();
-            hand.select(input.hands.each_mut()).item = Some(ItemId(1));
+            hand.select(input.hands.each_mut()).item =
+                Some(voxelith_core::ItemId(1).into());
             let mut gait = Gait::from(&input);
             let held = gait.advance(&input, 0.);
             let forward = -(hand.select(held.arms) * Vec3::NEG_Y).z;
             assert!((forward.asin().to_degrees() - 18.).abs() < 1.);
-            hand.select(input.hands.each_mut()).eating = Some(0.25);
+            hand.select(input.hands.each_mut()).grasp = Some(Grasp::Bite(0.25));
             let bite = gait.advance(&input, 0.);
             let wrist = Vec3::new(5. * side, 22., 0.)
                 + hand.select(bite.arms) * (Vec3::NEG_Y * 10.);
@@ -266,7 +304,7 @@ mod tests {
                 "{wrist}"
             );
             assert_eq!(other.select(bite.arms), other.select(held.arms));
-            hand.select(input.hands.each_mut()).eating = Some(0.5);
+            hand.select(input.hands.each_mut()).grasp = Some(Grasp::Bite(0.5));
             let bob = hand
                 .select(gait.advance(&input, 0.).arms)
                 .angle_between(hand.select(bite.arms));

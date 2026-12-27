@@ -1,0 +1,6 @@
+{
+  "code": "bow",
+  "order": 37,
+  "icon": "simple-bow",
+  "about": ["simple-bow", "arrow", "feather"]
+}

@@ -4,11 +4,12 @@ use std::time::Duration;
 use bevy::prelude::*;
 use voxelith_climate::CalendarConfig;
 use voxelith_core::{
-    BlockPos, ChestSlots, Feat, FireState, GameMode, HeldSlot,
-    HeldSlot::Hotbar, PitTop, Rack,
+    BlockPos, ChestSlots, ClickButton, Feat, FireState, GameMode, HeldSlot,
+    HeldSlot::Hotbar, InventoryAction, PitTop, Rack, SlotRef,
 };
 use voxelith_protocol::{
-    FarmBatch, FarmView, Hold, HoldUse, InventorySnapshot, WorkStopped,
+    FarmBatch, FarmView, Hold, HoldUse, InventoryRequest, InventorySnapshot,
+    MiningTarget, WorkStopped,
 };
 use voxelith_server::ChunkMap;
 
@@ -44,7 +45,7 @@ impl Harness {
             slot,
             target: Some(pos),
         };
-        self.send(0, HoldUse(Some(hold)));
+        self.send(0, HoldUse::Start(hold));
         self.pump(2 + Self::ticks(Duration::from_secs_f32(seconds)));
     }
 }
@@ -67,7 +68,7 @@ fn a_quern_grinds_batch_by_batch() {
     // Letting go loses the batch that is not done yet, but no grain.
     h.in_hand(0, "base:grain", 4);
     h.toil(pos, Hotbar(0), 2.);
-    h.send(0, HoldUse(None));
+    h.send(0, HoldUse::Release);
     h.pump(Harness::ticks(Duration::from_secs(2)));
     assert_eq!((h.owned(0, "base:grain"), h.owned(0, "base:flour")), (4, 4));
     assert!(h.drops().is_empty());
@@ -80,7 +81,7 @@ fn a_quern_checks_the_hand_and_the_place() {
     let spawn = h.spawn;
     let beside = BlockPos(pos.0 - IVec3::Y);
     let nothing = |h: &mut Harness, case: &str| {
-        h.send(0, HoldUse(None));
+        h.send(0, HoldUse::Release);
         h.pump(2);
         assert_eq!(h.owned(0, "base:flour"), 0, "{case}");
     };
@@ -122,6 +123,123 @@ fn full_bags_lose_no_product() {
     h.toil(pos, Hotbar(0), 4.);
     assert_eq!(h.owned(0, "base:soybean"), 5);
     assert_eq!(h.spilled(), [("base:oil", 1), ("base:oil-cake", 1)]);
+}
+
+/// What comes out of a mill or a press counts for the handbook, also if it lay on the ground
+/// first because the bags were full.
+#[test]
+fn products_count_for_the_handbook() {
+    for (station, input, goal) in
+        [("quern", "grain", "flour"), ("oil-press", "soybean", "oil")]
+    {
+        for full in [false, true] {
+            // Some of it stays in the hand, so that the slot is not free either.
+            let (mut h, pos) = Harness::workshop(station, input, 5);
+            let stone = h.stack("base:granite", 64);
+            if full {
+                let mut player = h.player(0);
+                player.inventory.hotbar[1..].fill(Some(stone));
+                player.inventory.backpack.fill(Some(stone));
+            }
+            assert!(!h.reached(goal));
+            h.toil(pos, Hotbar(0), 4.2);
+            h.send(0, HoldUse::Release);
+            // Nobody has what only lies there.
+            h.pump(20);
+            assert_eq!(h.reached(goal), !full, "{goal}, full={full}");
+            if full {
+                h.player(0).inventory.backpack.fill(None);
+            }
+            h.pump(20);
+            let code = format!("base:{goal}");
+            assert!(h.owned(0, &code) > 0, "{goal}, full={full}");
+            assert!(h.deeds().items.contains(&code), "{goal}, full={full}");
+            assert!(h.reached(goal), "{goal}, full={full}");
+        }
+    }
+}
+
+/// Only a pickaxe gets salt out of the rock, which counts as much as salt from the sea.
+#[test]
+fn rock_salt_takes_a_pickaxe() {
+    let (mut h, pos) = Harness::workshop("rock-salt", "stone-axe", 1);
+    for tool in ["stone-axe", "stone-shovel", ""] {
+        h.player(0).inventory.hotbar[0] = None;
+        if !tool.is_empty() {
+            h.in_hand(0, &format!("base:{tool}"), 1);
+        }
+        h.send(0, MiningTarget(Some(pos)));
+        h.pump(Harness::ticks(Duration::from_secs(6)));
+        h.send(0, MiningTarget(None));
+        h.pump(2);
+        assert_eq!(h.code(pos), "rock-salt", "{tool}");
+    }
+    assert!(h.spilled().is_empty() && !h.reached("salt"));
+    h.in_hand(0, "base:stone-pickaxe", 1);
+    h.break_down(pos);
+    let [("base:salt", count @ 1..=2)] = h.spilled()[..] else {
+        unreachable!("no salt but {:?}", h.spilled());
+    };
+    // It fell down two blocks away.
+    let drop = pos.0.as_dvec3() + bevy::math::DVec3::new(0.5, 0., 0.5);
+    h.move_player(drop);
+    h.pump(20);
+    assert_eq!(h.owned(0, "base:salt"), count);
+    assert!(h.deeds().items.contains("base:salt") && h.reached("salt"));
+}
+
+/// Either way of curing counts as soon as it is out of the crafting grid.
+#[test]
+fn curing_counts_for_the_handbook() {
+    for (food, salt, cured) in
+        [("carrot", 1, "pickles"), ("raw-meat", 2, "salted-meat")]
+    {
+        for shift in [false, true] {
+            let mut h = Harness::yard(1);
+            let grid = [(food, 4), ("salt", salt), ("crock", 1)].map(
+                |(code, count)| Some(h.stack(&format!("base:{code}"), count)),
+            );
+            h.player(0).inventory.craft[..3].copy_from_slice(&grid);
+            assert!(!h.reached("cure"));
+            let action = InventoryAction::Click {
+                slot: SlotRef::CraftOutput,
+                button: ClickButton::Left,
+                shift,
+            };
+            let (seq, chest) = (1, None);
+            h.send(0, InventoryRequest { seq, action, chest });
+            h.pump(2);
+            let code = format!("base:{cured}");
+            assert!(h.deeds().items.contains(&code), "{cured}, {shift}");
+            assert!(h.reached("cure"), "{cured}, {shift}");
+        }
+    }
+}
+
+/// Compost and ash both count, on bare farmland as well as through the crop on it.
+#[test]
+fn either_fertilizer_counts_for_the_handbook() {
+    for fertilizer in ["base:compost", "base:ash"] {
+        for grown in [false, true] {
+            let mut h = Harness::shaft();
+            h.player(0).mode = GameMode::Survival;
+            let soil = h.plot();
+            h.set(soil, h.id("base:farmland-low").into());
+            let crop = BlockPos(soil.0 + IVec3::Y);
+            if grown {
+                h.set(crop, h.id("base:crop-grain-2").into());
+            }
+            h.in_hand(0, fertilizer, 1);
+            assert!(!h.reached("feed"));
+            let target = if grown { crop } else { soil };
+            h.interact(0, target, Hotbar(0));
+            h.pump(2);
+            let place = format!("{fertilizer}, grown={grown}");
+            assert_eq!(h.owned(0, fertilizer), 0, "{place}");
+            assert!(h.deeds().feats.contains(&Feat::Feed), "{place}");
+            assert!(h.reached("feed"), "{place}");
+        }
+    }
 }
 
 /// Rot turns into compost while nobody works on it, and a broken bin gives the rot back.
@@ -193,6 +311,7 @@ fn a_pan_dries_salt_while_the_world_is_closed() {
     h.interact(0, pos, Hotbar(0));
     h.pump(2);
     assert_eq!((h.owned(0, "base:salt"), h.code(pos)), (2, "salt-pan"));
+    assert!(h.deeds().items.contains("base:salt") && h.reached("salt"));
 }
 
 /// Twelve loaves bake on little fuel, whether somebody waits for them or not. What the fire
@@ -231,6 +350,7 @@ fn an_oven_works_for_a_player() {
             // The next one needs an empty hand.
             h.player(0).inventory.hotbar.swap(0, slot);
         }
+        assert!(h.deeds().items.contains("base:bread") && h.reached("bread"));
         results.push((h.owned(0, "base:bread"), h.owned(0, "base:ash")));
     }
     assert_eq!(results, [(12, 2); 3]);
@@ -347,6 +467,7 @@ fn a_rotation_spares_what_is_missing() {
             assert!(h.content.blocks.crop(h.block(above)).is_some(), "{seed}");
             let done = h.deeds().feats.contains(&Feat::Rotate);
             assert_eq!(done, case == good, "{case:?}");
+            assert_eq!(h.reached("rotate"), done, "{case:?}");
         }
     }
 }

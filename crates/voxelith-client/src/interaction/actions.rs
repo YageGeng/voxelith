@@ -1,4 +1,6 @@
 //! Sample one-shot strokes and sustained hand actions for the avatar.
+use std::time::Duration;
+
 use bevy::{ecs::system::SystemParam, prelude::*};
 use voxelith_core::{InventoryAction, UseAction, Work};
 use voxelith_protocol::{
@@ -8,7 +10,9 @@ use voxelith_protocol::{
 use super::{MiningProgress, UseProgress};
 use crate::{
     ClientContent, ClientInventory,
-    avatar::{HandInput, Side},
+    animals::Arms,
+    avatar::{Grasp, HandInput, Side},
+    items::ItemLook,
 };
 
 /// Read the actions actually sent this frame, including key remaps and predicted placements.
@@ -24,18 +28,25 @@ pub(crate) struct HandActions<'w, 's> {
     crafts: MessageReader<'w, 's, Craft>,
     stabs: MessageReader<'w, 's, Stab>,
     content: Res<'w, ClientContent>,
+    arms: Res<'w, Arms>,
 }
 
 /// Each hand keeps its own one-shot clock on the session's avatar.
 #[derive(Default)]
-pub(crate) struct Swing([f32; 2]);
+pub(crate) struct Swing {
+    remaining: [f32; 2],
+    /// The weapon has left the hand, although its hold goes on until the server says so.
+    thrown: bool,
+}
 
 impl Swing {
     pub(super) const STROKE: f32 = 0.3;
+    /// Both arms need this long to bring a bow up.
+    const RAISE: f32 = 0.2;
 
     /// Restart just the hand that performed the action.
     fn start(&mut self, side: Side) {
-        *side.select(self.0.each_mut()) = Self::STROKE;
+        *side.select(self.remaining.each_mut()) = Self::STROKE;
     }
 }
 
@@ -47,14 +58,15 @@ impl HandActions<'_, '_> {
         dt: f32,
     ) -> [HandInput; 2] {
         // Tick before dispatch so a newly started stroke begins at its neutral endpoint.
-        for remaining in &mut swing.0 {
+        for remaining in &mut swing.remaining {
             *remaining = (*remaining - dt).max(0.);
         }
         // A placement may already have consumed the last item, so use its wire identity.
-        let ignitions = self.holds.read().filter_map(|request| {
-            let hold = request.0?;
-            hold.target.map(|_| hold.slot)
-        });
+        let ignitions =
+            self.holds.read().filter_map(|request| match *request {
+                HoldUse::Start(hold) => hold.target.map(|_| hold.slot),
+                _ => None,
+            });
         for slot in self
             .placed
             .read()
@@ -69,7 +81,7 @@ impl HandActions<'_, '_> {
         let dabs = self.player.inventory.can_work(&self.content.0, Work::Clay);
         for step in self.crafts.read() {
             if matches!(step.action, CraftAction::Shape(..))
-                && !(dabs && Side::Right.select(swing.0) > 0.)
+                && !(dabs && Side::Right.select(swing.remaining) > 0.)
             {
                 swing.start(Side::Right);
             }
@@ -91,17 +103,39 @@ impl HandActions<'_, '_> {
                 _ => {},
             }
         }
+        let using = match *self.using {
+            UseProgress::Running(press, elapsed) => {
+                Some((Side::from(press.slot), press.action, elapsed))
+            },
+            _ => None,
+        };
+        // The server throws as soon as the aim is full, without another request.
+        let thrown = using.filter(|(_, action, elapsed)| {
+            matches!(action, UseAction::Throw(_))
+                && *elapsed >= action.duration().as_secs_f32()
+        });
+        if let Some((side, ..)) = thrown.filter(|_| !swing.thrown) {
+            swing.start(side);
+        }
+        swing.thrown = thrown.is_some();
         // Keep each wrist's item and action clocks together for both camera projections.
         let mut hands = Side::ALL.map(|side| {
-            let remaining = side.select(swing.0);
+            // Both arms are full with an animal, whatever the slots hold.
+            if self.arms.0.is_some() {
+                return HandInput {
+                    grasp: Some(Grasp::Carry),
+                    ..default()
+                };
+            }
+            let remaining = side.select(swing.remaining);
             HandInput {
                 swing: if remaining > 0. {
                     1. - remaining / Swing::STROKE
                 } else {
                     0.
                 },
-                eating: None,
-                item: side.item(&self.player.inventory),
+                grasp: None,
+                item: side.item(&self.player.inventory).map(ItemLook::from),
             }
         });
         // Mining repeats only on the main hand and stops as soon as the target is lost.
@@ -109,12 +143,40 @@ impl HandActions<'_, '_> {
             Side::Right.select(hands.each_mut()).swing =
                 (self.mining.elapsed / Swing::STROKE).fract();
         }
+        let Some((side, action, elapsed)) = using else {
+            return hands;
+        };
         // Only the wrist performing the bite should override its swing pose.
-        if let UseProgress::Running(press, elapsed) = *self.using
-            && matches!(press.action, UseAction::Eat(_))
-        {
-            Side::from(press.slot).select(hands.each_mut()).eating =
-                Some(elapsed / press.action.duration().as_secs_f32());
+        let hand = side.select(hands.each_mut());
+        match action {
+            UseAction::Eat(_) => {
+                let bite = elapsed / action.duration().as_secs_f32();
+                hand.grasp = Some(Grasp::Bite(bite));
+            },
+            UseAction::Butcher(_) => {
+                hand.swing = (elapsed / Swing::STROKE).fract();
+            },
+            UseAction::Draw(stack) => {
+                let items = &self.content.0.items;
+                let bow = stack.usable_bow(items);
+                let power = bow.map_or(0., |bow| {
+                    bow.power(Duration::from_secs_f32(elapsed))
+                });
+                let models =
+                    items.def(stack.item).map_or(0, |def| def.drawn.len());
+                hand.item = Some(ItemLook::drawn(stack.item, models, power));
+                let raise = (elapsed / Swing::RAISE).min(1.);
+                hand.grasp = Some(Grasp::Draw { raise, pull: None });
+                // The free hand puts away whatever it held.
+                *side.other().select(hands.each_mut()) = HandInput {
+                    grasp: Some(Grasp::Draw {
+                        raise,
+                        pull: Some(power),
+                    }),
+                    ..default()
+                };
+            },
+            _ => {},
         }
         hands
     }
@@ -325,10 +387,10 @@ mod tests {
                     });
                 },
                 2 => {
-                    world.write_message(HoldUse(Some(Hold {
+                    world.write_message(HoldUse::Start(Hold {
                         slot,
                         target: Some(pos),
-                    })));
+                    }));
                 },
                 _ => {
                     // A hovered throw names its cell, unlike Q in the world.
@@ -346,7 +408,7 @@ mod tests {
             actions.sample(&mut swing, 0.);
             let hands = actions.sample(&mut swing, 0.15);
             assert_eq!(hands.map(|h| h.swing), [0., 0.5]);
-            assert_eq!(hands.map(|h| h.eating), [None, None]);
+            assert_eq!(hands.map(|h| h.grasp), [None, None]);
             assert_eq!(
                 actions.sample(&mut swing, 0.15).map(|h| h.swing),
                 [0., 0.]
@@ -368,7 +430,7 @@ mod tests {
             0.75,
         );
         let hands = state.get_mut(world).unwrap().sample(&mut swing, 0.);
-        assert_eq!(hands.map(|h| h.eating), [None, Some(0.5)]);
+        assert_eq!(hands.map(|h| h.grasp), [None, Some(Grasp::Bite(0.5))]);
         world.run_system_once(UseProgress::show).unwrap();
         let ring = world
             .query_filtered::<&Node, With<UseRing>>()

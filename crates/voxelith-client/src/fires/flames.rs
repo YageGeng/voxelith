@@ -565,11 +565,9 @@ mod tests {
         for (away, shown) in [(0., 4), (70., 0), (50., 4), (0., 4)] {
             let place = home + DVec3::Y * away;
             let world = session.0.world_mut();
-            *world.resource_mut::<Motion>() =
-                Motion::from(voxelith_protocol::PlayerPose {
-                    position: place,
-                    ..Harness::POSE
-                });
+            let mut pose = Harness::pose();
+            pose.position = place;
+            *world.resource_mut::<Motion>() = Motion::from(pose);
             for _ in 0..13 {
                 session.pass(250);
             }

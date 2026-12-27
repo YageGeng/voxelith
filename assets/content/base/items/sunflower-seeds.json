@@ -1,6 +1,6 @@
 {
   "code": "sunflower-seeds",
   "texture": "item/sunflower_seeds",
-  "tags": ["seed-store"],
+  "tags": ["bait", "seed-store"],
   "places": "crop-sunflower-1"
 }

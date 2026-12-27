@@ -1,0 +1,18 @@
+{
+  "code": "butchering",
+  "order": 96,
+  "icon": "raw-meat",
+  "about": [
+    "stone-knife",
+    "raw-meat",
+    "roasted-meat",
+    "salted-meat",
+    "raw-hide",
+    "fat",
+    "bone",
+    "bone-meal",
+    "antler",
+    "hide-coat",
+    "crock-sealed"
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "station": "quern",
+  "input": {"item": "bone", "count": 1},
+  "outputs": [{"item": "bone-meal", "count": 2}],
+  "seconds": 3
+}

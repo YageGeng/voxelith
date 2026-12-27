@@ -1,5 +1,6 @@
 //! Keep fire timers in chunks and index only resident fires for simulation.
 use bevy::{
+    math::DVec3,
     platform::collections::{HashMap, HashSet},
     prelude::*,
 };
@@ -43,6 +44,22 @@ impl Fires {
     /// Iterate occupied pit cells without scanning unrelated resident layers.
     pub(crate) fn pits(&self) -> impl Iterator<Item = BlockPos> + '_ {
         self.pits.keys().copied()
+    }
+
+    /// List the middles of all flames within some blocks, torches included.
+    pub(crate) fn near(
+        &self,
+        at: DVec3,
+        reach: f64,
+    ) -> impl Iterator<Item = DVec3> {
+        let middle = |pos: &BlockPos| pos.0.as_dvec3() + DVec3::splat(0.5);
+        let flames = self.active.keys().map(middle);
+        flames.filter(move |it| it.distance(at) < reach)
+    }
+
+    /// Tell whether anything burns within some blocks.
+    pub(crate) fn is_near(&self, at: DVec3, reach: f64) -> bool {
+        self.near(at, reach).next().is_some()
     }
 
     /// Only touch indexes whose old or new block participates in fire simulation.

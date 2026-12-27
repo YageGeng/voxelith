@@ -1,0 +1,5 @@
+{
+  "shape": ["H H", "HFH"],
+  "keys": {"H": "raw-hide", "F": "flax-fiber"},
+  "output": {"item": "hide-coat", "count": 1}
+}

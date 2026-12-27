@@ -1,0 +1,5 @@
+{
+  "shape": ["SFS", "STS", " F "],
+  "keys": {"S": "stick", "F": "flax-fiber", "T": "basket-trap"},
+  "output": {"item": "cage-trap", "count": 1}
+}

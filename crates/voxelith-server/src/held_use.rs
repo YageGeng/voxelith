@@ -2,28 +2,56 @@
 //! and target.
 use std::time::Duration;
 
-use bevy::{ecs::entity::EntityHashMap, prelude::*};
+use bevy::{ecs::entity::EntityHashMap, math::DVec3, prelude::*};
 use bevy_replicon::prelude::*;
+use typed_builder::TypedBuilder;
 use voxelith_core::{
-    BlockPos, Content, Feat, GameMode, HeldSlot, Inventory, ItemDef, ToolKind,
-    UseAction,
+    BlockPos, BowDef, Content, Feat, GameMode, HeldSlot, Inventory, ItemDef,
+    Ray, ShapeBox, ToolKind, UseAction, WeaponDef,
 };
-use voxelith_protocol::{Hold, HoldUse, PlayerPose, WorkStopped};
+use voxelith_protocol::{
+    Carrying, Hold, HoldUse, Noise, PlayerPose, WorkStopped,
+};
 
 use crate::{
     ChunkMap, DropSpawn, Edits, PlayerInventory, PlayerVitals,
     deeds::Did,
+    movement::Movement,
     playlog::{News, Note},
     session::Session,
+    wildlife::{Prey, Voices, Wildlife},
     world::Registry,
 };
 
 /// All actions bind the same hand and timer, even while the other hand changes.
-#[derive(Component)]
+#[derive(Component, TypedBuilder)]
 pub(crate) struct HeldUse {
     slot: HeldSlot,
     action: UseAction,
+    #[builder(default)]
     elapsed: Duration,
+    /// The button is up, which is when a bow shoots.
+    #[builder(default)]
+    released: bool,
+    /// What a knife works on. Another carcass takes the whole time again.
+    #[builder(default)]
+    carcass: Option<Entity>,
+}
+
+/// What a player did to held actions since the last tick, with every start and end in order.
+#[derive(Default)]
+pub(crate) struct Presses(Vec<HoldUse>);
+
+impl Presses {
+    /// Tell whether the first thing that happened to a drawn bow was that the button went up.
+    /// A string that first got another hand or target is only relaxed.
+    fn let_go(&self, bow: &HeldUse) -> bool {
+        let draw = HoldUse::Start(Hold {
+            slot: bow.slot,
+            target: None,
+        });
+        self.0.iter().find(|&&it| it != draw) == Some(&HoldUse::Release)
+    }
 }
 
 impl PlayerInventory {
@@ -34,11 +62,12 @@ impl PlayerInventory {
         state: &PlayerVitals,
         content: &Content,
         chunks: &ChunkMap,
+        carries: bool,
     ) -> Option<HeldUse> {
         let Hold { slot, target } = hold;
         // Selection travels separately and applies later this tick. All actions
         // must pass still_held against that selection before gaining any time.
-        if state.vitals.dead.is_some() {
+        if state.vitals.dead.is_some() || carries {
             return None;
         }
         let stack =
@@ -52,6 +81,17 @@ impl PlayerInventory {
             },
             None if stack.usable_weapon(&content.items).is_some() => {
                 UseAction::Throw(*stack)
+            },
+            // Nobody draws an empty string.
+            None if let Some(bow) = stack.usable_bow(&content.items) => self
+                .inventory
+                .has_arrow(&bow, &content.items)
+                .then_some(UseAction::Draw(*stack))?,
+            // Whether a carcass is in sight changes every tick.
+            None if stack.usable_tool(&content.items)
+                == Some(ToolKind::Knife) =>
+            {
+                UseAction::Butcher(*stack)
             },
             Some(pos)
                 if stack.usable_tool(&content.items)
@@ -72,11 +112,7 @@ impl PlayerInventory {
             },
             None => return None,
         };
-        Some(HeldUse {
-            slot,
-            action,
-            elapsed: Duration::ZERO,
-        })
+        Some(HeldUse::builder().slot(slot).action(action).build())
     }
 }
 
@@ -86,37 +122,57 @@ impl HeldUse {
         mut commands: Commands<'_, '_>,
         (registry, chunks): (Res<'_, Registry>, Res<'_, ChunkMap>),
         sessions: Query<'_, '_, &Session>,
-        players: Query<
+        mut players: Query<
             '_,
             '_,
-            (&PlayerInventory, &PlayerVitals, Option<&Self>),
+            (
+                &PlayerInventory,
+                &PlayerVitals,
+                Option<&mut Self>,
+                Has<Carrying>,
+            ),
         >,
         mut requests: MessageReader<'_, '_, FromClient<HoldUse>>,
-        mut latest: Local<'_, EntityHashMap<(Option<Hold>, bool)>>,
+        mut latest: Local<'_, EntityHashMap<Presses>>,
     ) {
         for request in requests.read() {
             if let ClientId::Client(client) = request.client_id
                 && let Ok(session) = sessions.get(client)
             {
-                // A release or retarget followed by a new press in one tick still breaks continuity.
-                let input = request.message.0;
-                latest
-                    .entry(session.player)
-                    .and_modify(|(last, interrupted)| {
-                        *interrupted |= *last != input;
-                        *last = input;
-                    })
-                    .or_insert((input, false));
+                let presses = latest.entry(session.player).or_default();
+                presses.0.push(request.message);
             }
         }
-        for (id, (input, interrupted)) in latest.drain() {
-            let Ok((player, state, current)) = players.get(id) else {
+        // A press right after a shot has to wait until the arrow is gone.
+        let mut waiting = Vec::new();
+        for (id, presses) in latest.drain() {
+            // A release or retarget followed by a new press in one tick still breaks continuity.
+            let interrupted =
+                presses.0.iter().any(|it| Some(it) != presses.0.first());
+            let input = match presses.0.last() {
+                Some(&HoldUse::Start(hold)) => Some(hold),
+                _ => None,
+            };
+            let Ok((player, state, current, carries)) = players.get_mut(id)
+            else {
                 continue;
             };
             // Retransmissions preserve time only for the same hand, stack and target.
             let start = input.and_then(|hold| {
-                player.prepare_hold(hold, state, &registry.0, &chunks)
+                player.prepare_hold(hold, state, &registry.0, &chunks, carries)
             });
+            // Letting go of a bow is what shoots. Any other change only relaxes the string.
+            let mut current = current;
+            if let Some(old) = &mut current
+                && matches!(old.action, UseAction::Draw(_))
+                && presses.let_go(old)
+            {
+                old.released = true;
+                if let Some(hold) = input {
+                    waiting.push((id, Presses(vec![HoldUse::Start(hold)])));
+                }
+                continue;
+            }
             if let Some(start) = start {
                 if interrupted
                     || current.is_none_or(|old| {
@@ -129,6 +185,7 @@ impl HeldUse {
                 commands.entity(id).remove::<Self>();
             }
         }
+        latest.extend(waiting);
     }
 
     /// Authorize the original hand after inventory input and on every subsequent tick.
@@ -226,6 +283,130 @@ impl HeldUse {
         }
     }
 
+    /// Keep the string drawn, and shoot along the present sight once it is let go.
+    pub(crate) fn shoot(
+        mut commands: Commands<'_, '_>,
+        time: Res<'_, Time<Fixed>>,
+        mut edits: Edits<'_, '_>,
+        (wildlife, mut voices): (Res<'_, Wildlife>, Voices<'_, '_>),
+        mut players: Query<
+            '_,
+            '_,
+            (Entity, &PlayerPose, &mut Self, &mut PlayerInventory),
+        >,
+        mut rng: Local<'_, fastrand::Rng>,
+    ) {
+        for (id, pose, mut action, mut player) in &mut players {
+            let UseAction::Draw(bow) = action.action else {
+                continue;
+            };
+            let held =
+                action.still_held(&player.inventory) && !edits.is_dead(id);
+            if held && !action.released {
+                action.elapsed += time.delta();
+                continue;
+            }
+            commands.entity(id).remove::<Self>();
+            let content = edits.content();
+            let shot = bow
+                .usable_bow(&content.items)
+                .filter(|_| held)
+                .and_then(|bow| Some((bow, bow.release(action.elapsed)?)));
+            let Some((bow, shot)) = shot else { continue };
+            let eye = BlockPos(pose.eye().floor().as_ivec3());
+            if edits.terrain.cell(eye).is_none() {
+                edits.refuse(id, "shoot", Some(eye), "chunk not loaded");
+                continue;
+            }
+            let arrow = player.inventory.take_arrow(&bow, &content.items);
+            let Some(arrow) = arrow else { continue };
+            player.wear(action.slot, content);
+            player.queue_snapshot();
+            let moving = if wildlife.is_moving(id) {
+                BowDef::MOVING_SPREAD
+            } else {
+                1.
+            };
+            // Tilt the arrow by any angle up to the spread, in any direction.
+            let off = (shot.spread * moving).to_radians() * rng.f32();
+            let look = pose.look().as_vec3();
+            let tilt = look.any_orthonormal_vector();
+            let roll = rng.f32() * std::f32::consts::TAU;
+            let tilt = Quat::from_axis_angle(look, roll) * tilt;
+            let way = Quat::from_axis_angle(tilt, off) * look;
+            tracing::debug!("{id} shot {arrow:?} from {eye:?}: {shot:?}");
+            voices.noise(Noise::BowShot, pose.eye());
+            let drop = DropSpawn::shot(pose, arrow, id, (shot, way));
+            edits.terrain.drops.writer.write(drop);
+        }
+    }
+
+    /// Work on the carcass in sight, and hand over what is in it at the end.
+    pub(crate) fn butcher(
+        mut commands: Commands<'_, '_>,
+        (time, world): (Res<'_, Time<Fixed>>, Movement<'_>),
+        mut prey: Prey<'_, '_>,
+        mut players: Query<
+            '_,
+            '_,
+            (
+                Entity,
+                &PlayerPose,
+                &mut Self,
+                &mut PlayerInventory,
+                &PlayerVitals,
+            ),
+        >,
+        mut drops: MessageWriter<'_, DropSpawn>,
+    ) {
+        for (id, pose, mut action, mut player, state) in &mut players {
+            if !matches!(action.action, UseAction::Butcher(_)) {
+                continue;
+            }
+            let sight = Ray {
+                max_dist: WeaponDef::REACH,
+                ..pose.ray(pose.look())
+            };
+            let carcass = prey.carcass(&sight).filter(|&(max_dist, _)| {
+                let wall = Ray { max_dist, ..sight };
+                let wall = wall.cast(|pos, out| {
+                    if world.cell(pos).is_some() {
+                        world.collision_boxes(pos, out);
+                    } else {
+                        // Nobody can tell what is there.
+                        out.push(ShapeBox::FULL.to_aabb(pos));
+                    }
+                    pos
+                });
+                wall.is_none()
+            });
+            if let Some((_, carcass)) = carcass
+                && action.still_held(&player.inventory)
+                && state.vitals.dead.is_none()
+            {
+                if action.carcass != Some(carcass) {
+                    action.carcass = Some(carcass);
+                    action.elapsed = Duration::ZERO;
+                }
+                action.elapsed += time.delta();
+                if action.elapsed < action.action.duration() {
+                    continue;
+                }
+                if let Some((at, yields)) = prey.butcher(carcass, id) {
+                    player.wear(action.slot, world.content());
+                    for stack in yields {
+                        let drop = DropSpawn::builder()
+                            .pos(at + DVec3::Y * 0.3)
+                            .stack(stack)
+                            .velocity(Vec3::Y);
+                        drops.write(drop.build());
+                    }
+                }
+            }
+            commands.entity(id).remove::<Self>();
+        }
+    }
+
     /// Let go of a weapon along the present sight once its owner has aimed long enough.
     pub(crate) fn throw(
         mut commands: Commands<'_, '_>,
@@ -278,10 +459,11 @@ impl HeldUse {
                 &mut PlayerVitals,
             ),
         >,
-        mut notes: MessageWriter<'_, Note>,
-        (mut deeds, mut drops): (
+        mut rng: Local<'_, fastrand::Rng>,
+        (mut deeds, mut drops, mut notes): (
             MessageWriter<'_, Did>,
             MessageWriter<'_, DropSpawn>,
+            MessageWriter<'_, Note>,
         ),
     ) {
         for (id, pose, mut action, mut player, mut state) in &mut players {
@@ -322,6 +504,12 @@ impl HeldUse {
                     {
                         let before = state.vitals.satiety;
                         state.vitals.eat(&gain);
+                        if let Some(sickness) = food.sickness
+                            && rng.f32() < sickness.chance
+                        {
+                            tracing::debug!("{id} got sick from {stack:?}");
+                            state.vitals.sicken(sickness.hours);
+                        }
                         // A full stomach wastes the rest of the food.
                         let change = state.vitals.satiety - before;
                         let news = News::Satiety(change.into());
@@ -394,11 +582,11 @@ mod tests {
             .id();
         app.world_mut().write_message(FromClient {
             client_id: ClientId::Client(client),
-            message: HoldUse(Some(Hold {
+            message: HoldUse::Start(Hold {
                 // Keep this request on the selected hand to isolate the food check.
                 slot: HeldSlot::Hotbar(0),
                 target: None,
-            })),
+            }),
         });
         app.update();
         assert!(app.world().get::<HeldUse>(player).is_none());

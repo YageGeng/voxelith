@@ -306,11 +306,13 @@ fn nobody_outruns_the_cold() {
             place += DVec3::X * way;
             h.send(
                 0,
-                PlayerMove(PlayerPose {
-                    position: place,
-                    yaw: 0.,
-                    pitch: 0.,
-                }),
+                PlayerMove(
+                    PlayerPose::builder()
+                        .position(place)
+                        .yaw(0.)
+                        .pitch(0.)
+                        .build(),
+                ),
             );
             h.pump(1);
         }
@@ -335,11 +337,13 @@ fn nobody_rises_faster_than_the_cold_allows() {
             place.y += factor * pace * PlayerPose::FLY_SPEED / 20.;
             h.send(
                 0,
-                PlayerMove(PlayerPose {
-                    position: place,
-                    yaw: 0.,
-                    pitch: 0.,
-                }),
+                PlayerMove(
+                    PlayerPose::builder()
+                        .position(place)
+                        .yaw(0.)
+                        .pitch(0.)
+                        .build(),
+                ),
             );
             h.pump(1);
         }

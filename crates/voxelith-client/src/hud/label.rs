@@ -7,6 +7,7 @@ use voxelith_protocol::FirePit;
 
 use crate::{
     ClientInventory,
+    animals::{Arms, Sighted},
     blanks::LiveBlank,
     hud::SelectionPanel,
     i18n::ItemNames,
@@ -49,19 +50,44 @@ impl Aim {
                 let name = names.locale.block(def).to_owned();
                 vec![name, names.locale.text(key).to_owned()]
             },
-            Self::Column(block) | Self::Sign { block, .. } => {
+            Self::Animal { sighted, near } => {
+                Self::animal(sighted, near, names)?
+            },
+            Self::Column(block)
+            | Self::Sign { block, .. }
+            | Self::Trap { block, .. } => {
                 let def = names.content.0.blocks.def(block)?;
                 let name = names.locale.block(def).to_owned();
-                let key = if matches!(self, Self::Sign { .. }) {
-                    "sign.use"
-                } else {
-                    "column.use"
+                let key = match self {
+                    Self::Sign { .. } => "sign.use",
+                    Self::Trap { .. } => "trap.use",
+                    _ => "column.use",
                 };
                 vec![name, names.locale.text(key).to_owned()]
             },
             _ => return None,
         };
         Some(parts.join(SelectionPanel::SEPARATOR))
+    }
+
+    /// Name an animal, and tell what a carcass within reach is good for.
+    fn animal(
+        sighted: Sighted,
+        near: bool,
+        ItemNames { content, locale }: &ItemNames<'_>,
+    ) -> Option<Vec<String>> {
+        let def = content.0.animals.def(sighted.species)?;
+        let mut parts = vec![locale.text(&def.name_key()).to_owned()];
+        if !sighted.grown {
+            parts.push(locale.text("wildlife.young").to_owned());
+        }
+        if sighted.dead {
+            parts.push(locale.text("wildlife.carcass").to_owned());
+            if near {
+                parts.push(locale.text("wildlife.butcher").to_owned());
+            }
+        }
+        Some(parts)
     }
 
     /// Name a container and how fast food spoils there. A room that is no cellar tells why.
@@ -383,6 +409,32 @@ impl Aim {
     }
 }
 
+impl Arms {
+    /// Tell what the arms are full with, for how long, and how to get rid of it.
+    pub(super) fn label(
+        &self,
+        ItemNames { content, locale }: &ItemNames<'_>,
+    ) -> Option<String> {
+        let carrying = self.0.as_ref()?;
+        let animals = &content.0.animals;
+        let species = animals.id(&carrying.look.species);
+        // Without the species in the pack, its code still tells more than nothing.
+        let name = species.and_then(|id| animals.def(id)).map_or_else(
+            || carrying.look.species.clone(),
+            |def| locale.text(&def.name_key()).to_owned(),
+        );
+        let parts = [
+            locale.format("carry.animal", &[("animal", name)]),
+            locale.format(
+                "carry.seconds",
+                &[("seconds", carrying.seconds.to_string())],
+            ),
+            locale.text("carry.set_down").to_owned(),
+        ];
+        Some(parts.join(SelectionPanel::SEPARATOR))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -701,8 +753,8 @@ mod tests {
                 "quern",
                 None,
                 None,
-                "石磨 · 手拿玉米、谷粒来用",
-                "Quern · Use it with Corn, Grain",
+                "石磨 · 手拿鹿角、骨头、玉米、谷粒来用",
+                "Quern · Use it with Antler, Bone, Corn, Grain",
             ),
             (
                 "quern",
@@ -1204,5 +1256,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Animals show their names, and a carcass or a full pair of arms says what to do.
+    #[test]
+    fn animal_labels() {
+        use voxelith_core::Sex;
+        use voxelith_protocol::{AnimalLook, Carrying};
+        let mut app = SelectionPanel::selection_app();
+        app.update();
+        let animals = &app.world().resource::<ClientContent>().0.animals;
+        let species = animals.id("base:rabbit").unwrap();
+        for (grown, dead, near, expected) in [
+            (true, false, true, "兔"),
+            (false, false, true, "兔 · 幼崽"),
+            (true, true, true, "兔 · 尸体 · 拿石刀按住右键屠宰"),
+            (true, true, false, "兔 · 尸体"),
+        ] {
+            let sighted = Sighted::builder()
+                .entity(Entity::PLACEHOLDER)
+                .species(species)
+                .grown(grown)
+                .dead(dead)
+                .build();
+            app.insert_resource(Aim::Animal { sighted, near });
+            app.update();
+            assert_eq!(SelectionPanel::shown(&mut app), expected);
+        }
+        let look = AnimalLook {
+            species: "base:rabbit".into(),
+            sex: Sex::Male,
+            grown: true,
+        };
+        app.insert_resource(Aim::Other);
+        app.insert_resource(Arms(Some(Carrying { look, seconds: 7 })));
+        app.update();
+        assert_eq!(
+            SelectionPanel::shown(&mut app),
+            "抱着兔 · 7 秒后挣脱 · 按右键放下，对准空陷阱可以关进去"
+        );
     }
 }

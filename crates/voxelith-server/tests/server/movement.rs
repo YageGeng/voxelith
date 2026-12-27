@@ -70,11 +70,13 @@ fn teleport_move_corrected() {
     ] {
         h.send(
             0,
-            PlayerMove(PlayerPose {
-                position,
-                yaw: 0.,
-                pitch: 0.,
-            }),
+            PlayerMove(
+                PlayerPose::builder()
+                    .position(position)
+                    .yaw(0.)
+                    .pitch(0.)
+                    .build(),
+            ),
         );
         h.pump(1);
     }
@@ -92,11 +94,13 @@ fn teleport_move_corrected() {
     for offset in [2., 4.] {
         h.send(
             0,
-            PlayerMove(PlayerPose {
-                position: next + DVec3::Z * offset,
-                yaw: 0.,
-                pitch: 0.,
-            }),
+            PlayerMove(
+                PlayerPose::builder()
+                    .position(next + DVec3::Z * offset)
+                    .yaw(0.)
+                    .pitch(0.)
+                    .build(),
+            ),
         );
     }
     h.pump(2);
@@ -121,11 +125,13 @@ fn fall_not_corrected() {
         let position = h.spawn + DVec3::Y * f64::from(2 * step);
         h.send(
             0,
-            PlayerMove(PlayerPose {
-                position,
-                yaw: 0.25,
-                pitch: -0.5,
-            }),
+            PlayerMove(
+                PlayerPose::builder()
+                    .position(position)
+                    .yaw(0.25)
+                    .pitch(-0.5)
+                    .build(),
+            ),
         );
         // Nobody climbs faster than people fly.
         h.pump(4);
@@ -134,11 +140,11 @@ fn fall_not_corrected() {
     let world = h.server.world_mut();
     assert_eq!(
         *world.query::<&PlayerPose>().single(world).expect("player"),
-        PlayerPose {
-            position: h.spawn + DVec3::Y * 2.,
-            yaw: 0.25,
-            pitch: -0.5
-        }
+        PlayerPose::builder()
+            .position(h.spawn + DVec3::Y * 2.)
+            .yaw(0.25)
+            .pitch(-0.5)
+            .build()
     );
 }
 
@@ -150,11 +156,13 @@ fn absent_chunk_not_solid_for_movement() {
     let target = h.spawn - DVec3::Y;
     h.send(
         0,
-        PlayerMove(PlayerPose {
-            position: target,
-            yaw: 0.,
-            pitch: 0.,
-        }),
+        PlayerMove(
+            PlayerPose::builder()
+                .position(target)
+                .yaw(0.)
+                .pitch(0.)
+                .build(),
+        ),
     );
     h.pump(1);
     // Remove the ground just before validation, before streaming can refill it.

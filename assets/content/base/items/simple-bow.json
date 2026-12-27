@@ -1,0 +1,48 @@
+{
+  "code": "simple-bow",
+  "texture": "item/simple_bow",
+  "grip": "handle",
+  "tool": {"kind": "bow", "tier": 1, "speed": 1.0, "durability": 120},
+  "bow": {
+    "arrows": "arrow",
+    "damage": [1.5, 4],
+    "speed": [14, 30],
+    "spread": [6, 0.5],
+    "seconds": 1.2,
+    "drawn": [
+      {
+        "model": {
+          "boxes": [
+            [7, 6, 5, 8, 7, 6],
+            {"box": [7, 7, 5, 8, 9, 6], "texture": "item3d/tool_binding"},
+            [7, 9, 5, 8, 10, 6],
+            {"box": [6, 7, 0, 7, 8, 2], "texture": "item3d/tool_stone_edge"}
+          ]
+        },
+        "cards": "simple-bow-half",
+        "textures": {"all": "item3d/bow_wood"}
+      },
+      {
+        "model": {
+          "boxes": [
+            [7, 6, 3, 8, 7, 4],
+            {"box": [7, 7, 3, 8, 9, 4], "texture": "item3d/tool_binding"},
+            [7, 9, 3, 8, 10, 4],
+            {"box": [6, 7, 1, 7, 8, 3], "texture": "item3d/tool_stone_edge"}
+          ]
+        },
+        "cards": "simple-bow-full",
+        "textures": {"all": "item3d/bow_wood"}
+      }
+    ]
+  },
+  "model": {
+    "boxes": [
+      [7, 6, 5, 8, 7, 6],
+      {"box": [7, 7, 5, 8, 9, 6], "texture": "item3d/tool_binding"},
+      [7, 9, 5, 8, 10, 6]
+    ]
+  },
+  "cards": "simple-bow-rest",
+  "textures": {"all": "item3d/bow_wood"}
+}

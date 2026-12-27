@@ -5,13 +5,15 @@ use bevy::{
     camera::visibility::NoFrustumCulling, prelude::*,
     render::batching::NoAutomaticBatching,
 };
-use voxelith_core::ItemId;
 
 use super::{
-    Avatar, AvatarInput, AvatarMeshes, AvatarPart, AvatarSkin, Hand, HandInput,
-    LocalAvatar, Side, pose::AvatarPose,
+    Avatar, AvatarInput, AvatarMeshes, AvatarPart, AvatarSkin, Grasp, Hand,
+    HandInput, LocalAvatar, Side, pose::AvatarPose,
 };
-use crate::{ClientState, WorldCamera, view::Perspective, vitals::LocalVitals};
+use crate::{
+    ClientState, WorldCamera, items::ItemLook, view::Perspective,
+    vitals::LocalVitals,
+};
 
 /// Each wrist swaps the visible item at the bottom of its own equip stroke.
 #[derive(Component)]
@@ -21,7 +23,7 @@ use crate::{ClientState, WorldCamera, view::Perspective, vitals::LocalVitals};
 #[require(NoFrustumCulling, NoAutomaticBatching)]
 pub(super) struct Arm {
     side: Side,
-    item: Option<ItemId>,
+    item: Option<ItemLook>,
     remaining: f32,
 }
 
@@ -70,9 +72,12 @@ impl Arm {
     }
 
     /// Lower the outgoing item, exchange it below the screen and raise the replacement.
-    fn equip(&mut self, item: Option<ItemId>, dt: f32) -> f32 {
+    fn equip(&mut self, item: Option<ItemLook>, dt: f32) -> f32 {
         // A second selection on the way up reverses from the current height.
-        if self.item != item && self.remaining <= Self::EQUIP * 0.5 {
+        // A bow that bends stays in the hand.
+        let kind = |look: Option<ItemLook>| look.map(|look| look.item);
+        if kind(self.item) != kind(item) && self.remaining <= Self::EQUIP * 0.5
+        {
             self.remaining = Self::EQUIP - self.remaining;
         }
         self.remaining = (self.remaining - dt).max(0.);
@@ -82,14 +87,34 @@ impl Arm {
         (PI * self.remaining / Self::EQUIP).sin().max(0.)
     }
 
+    /// Hold the bow a little beside the crosshair, and bring the drawing palm to the nock.
+    ///
+    /// Returns the share of the way, the place of the palm, and how far the arm turns
+    /// inward and up in degrees.
+    fn draw(&self, raise: f32, pull: Option<f32>) -> (f32, Vec3, Vec2) {
+        /// The bow palm sits right of the crosshair and close enough to hide the sleeve end.
+        const BOW: Vec3 = Vec3::new(0.36, -0.18, -0.98);
+        /// Camera-space offset from the bow palm to the string nock at slack and full draw.
+        const NOCK_SLACK: Vec3 = Vec3::new(0.20, 0.055, 0.215);
+        const NOCK_FULL: Vec3 = Vec3::new(0.285, 0.055, 0.273);
+        let side = self.side.sign();
+        let Some(pull) = pull else {
+            return (raise, BOW * Vec3::new(side, 1., 1.), Vec2::new(34., 24.));
+        };
+        // Bring the drawing arm in from the bow's outer edge so the two sleeves never cross.
+        let nock = BOW + NOCK_SLACK.lerp(NOCK_FULL, pull);
+        (raise, nock * Vec3::new(-side, 1., 1.), Vec2::new(-32., 14.))
+    }
+
     /// Keep a fixed palm-to-item grip as walking, equipping and using an item overlap.
     fn pose(&self, step: f32, lower: f32, input: HandInput) -> Transform {
         let side = self.side.sign();
         // A bite takes precedence over a stroke, matching the body pose.
-        let (swing, eating) = match input.eating {
-            Some(t) => {
+        let (swing, eating) = match input.grasp {
+            Some(Grasp::Bite(t)) => {
                 (0., (t * 6.).min(1.) * (1. + 0.07 * (t * TAU * 4.).sin()))
             },
+            Some(_) => (0., 0.),
             None => ((input.swing * PI).sin().max(0.), 0.),
         };
         let mut palm = Self::REST;
@@ -103,12 +128,26 @@ impl Arm {
         if self.item.is_none() {
             palm.y += 0.057;
         }
+        // Raising the wrist by itself keeps the shoulder below the screen.
+        let (mut inward, mut raised) = (30_f32.to_radians(), 0.);
+        let reach = match input.grasp {
+            Some(Grasp::Draw { raise, pull }) => Some(self.draw(raise, pull)),
+            Some(Grasp::Carry) => Some((
+                1.,
+                Vec3::new(side * 0.36, -0.42, -1.),
+                Vec2::new(18., 15.),
+            )),
+            _ => None,
+        };
+        if let Some((share, goal, angles)) = reach {
+            palm = palm.lerp(goal - Vec3::Y * 1.5 * lower, share);
+            inward = inward.lerp(angles.x.to_radians(), share);
+            raised = angles.y.to_radians() * share;
+        }
         let rotation =
             Quat::from_rotation_z(side * (0.245 * swing + 0.71 * eating))
-                * Quat::from_rotation_y(
-                    side * (30_f32.to_radians() + 0.16 * swing),
-                )
-                * Quat::from_rotation_x(90_f32.to_radians());
+                * Quat::from_rotation_y(side * (inward + 0.16 * swing))
+                * Quat::from_rotation_x(90_f32.to_radians() + raised);
         // Rotate around the palm instead of the off-screen shoulder to keep the grip solid.
         Transform::from_translation(palm - rotation * self.side.palm())
             .with_rotation(rotation)
@@ -166,7 +205,10 @@ impl AvatarMeshes<'_, '_> {
                 first_person: true,
             };
             self.items.display(entity, arm.item, level, Some(hand));
-            if side == Side::Left && arm.item.is_none() {
+            // The left hand only comes up empty to help the right one.
+            let helps =
+                matches!(sample.grasp, Some(Grasp::Draw { .. } | Grasp::Carry));
+            if side == Side::Left && arm.item.is_none() && !helps {
                 visibility.set_if_neq(Visibility::Hidden);
                 continue;
             }
@@ -189,7 +231,7 @@ mod tests {
     use crate::{
         AppState, ClientContent, ClientInventory, Motion, Settings,
         SkyViewPlugin, TerrainMaterial, WorldCamera,
-        avatar::{AvatarPart, AvatarSkin, HandInput, Side},
+        avatar::{AvatarPart, AvatarSkin, Grasp, HandInput, Side},
         boot::Environment,
         render::Terrain,
         sky::SkyLayer,
@@ -1067,7 +1109,7 @@ mod tests {
                     0.,
                     HandInput {
                         swing: t,
-                        eating: bite,
+                        grasp: bite.map(Grasp::Bite),
                         ..default()
                     },
                 );

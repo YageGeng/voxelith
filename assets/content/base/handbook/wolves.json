@@ -1,0 +1,6 @@
+{
+  "code": "wolves",
+  "order": 38,
+  "icon": "torch",
+  "about": ["torch", "fence-planks", "fence-sticks"]
+}

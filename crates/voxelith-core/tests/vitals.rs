@@ -206,6 +206,7 @@ fn vitals_serialize_only_meters_and_cause() {
             "health": 15.0, "air": 0.0, "satiety": 0.0, "dead": null,
             "nutrition": [0.0, 0.0, 0.0, 0.0, 0.0], "sated_hours": 0.0,
             "wetness": 0.0, "chill_hours": 0.0, "felt": null, "frost": 0.0,
+            "sick_hours": 0.0,
         })
     );
     let mut restored: Vitals = serde_json::from_value(saved).unwrap();
@@ -443,4 +444,34 @@ fn frost_goes_on_after_a_reload() {
     // Nothing of it follows into a warmer mode of play.
     player.thaw();
     assert!(!player.is_frozen() && player.felt.is_none());
+}
+
+/// Bad food takes one point of health every half hour, and makes hungry twice as fast.
+#[test]
+fn sickness_wears_off_by_the_hour() {
+    let mut player = Vitals::fresh();
+    let mut healthy = Vitals::fresh();
+    player.sicken(2.);
+    let mut hits = Vec::new();
+    for minute in 1..=180 {
+        let input = VitalsInput::builder()
+            .dt(1.)
+            .now(f64::from(minute))
+            .hours(1. / 60.)
+            .build();
+        hits.extend(player.tick(&input).into_iter().map(|it| (minute, it)));
+        healthy.tick(&input);
+        if minute == 100 {
+            let lost = |it: &Vitals| Vitals::MAX_SATIETY - it.satiety;
+            assert!((lost(&player) - 2. * lost(&healthy)).abs() < 0.01);
+        }
+    }
+    assert_eq!(hits.len(), 4, "{hits:?}");
+    assert!(hits.iter().all(|(_, cause)| *cause == DamageCause::Poison));
+    assert_eq!(player.sick_hours, 0.);
+    // More of it lasts longer, but not for ever.
+    for _ in 0..10 {
+        player.sicken(2.);
+    }
+    assert!((player.sick_hours - Vitals::MAX_SICK_HOURS).abs() < 1e-9);
 }

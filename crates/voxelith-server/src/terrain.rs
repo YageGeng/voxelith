@@ -33,6 +33,7 @@ pub(crate) struct TerrainWriter<'w, 's> {
     pub(crate) drops: BlockDrops<'w, 's>,
     pub(crate) lost: ResMut<'w, LostContainers>,
     pub(crate) filled: MessageWriter<'w, CellFilled>,
+    pub(crate) opened: ResMut<'w, OpenedTraps>,
     // Half a door can fall while only the saves know about the other half.
     queue: ResMut<'w, SaveQueue>,
 }
@@ -40,6 +41,12 @@ pub(crate) struct TerrainWriter<'w, 's> {
 /// This cell got a solid form that it did not have before, which can enclose dropped items.
 #[derive(Message, Clone, Copy)]
 pub(crate) struct CellFilled(pub(crate) BlockPos);
+
+/// Traps that are open or gone, so that whoever was in there is free.
+///
+/// They wait here until somebody has freed the animals, also through a pause.
+#[derive(Resource, Default)]
+pub(crate) struct OpenedTraps(pub(crate) Vec<BlockPos>);
 
 /// Where a container left its cell since the last check for open screens.
 ///
@@ -243,6 +250,12 @@ impl TerrainWriter<'_, '_> {
             }
         }
         let left = self.fires.blocks.replace(chunk, pos.local(), cell);
+        let trap = self.registry.0.traps.of(old.block);
+        if old.block != cell.block
+            && trap.is_some_and(|trap| trap.shut == old.block)
+        {
+            self.opened.0.push(pos);
+        }
         if old != cell {
             self.rooms.edit(pos.chunk(), [pos.local()]);
         }

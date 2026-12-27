@@ -51,6 +51,15 @@ impl CellBounds {
 }
 
 impl Aabb {
+    /// Bound a body of this width and height with its feet here.
+    pub fn standing(feet: DVec3, [width, height]: [f64; 2]) -> Self {
+        let half = DVec3::new(width / 2., 0., width / 2.);
+        Self {
+            min: feet - half,
+            max: feet + half.with_y(height),
+        }
+    }
+
     /// Move both corners by the same world-space offset without resizing the box.
     pub fn translated(self, offset: DVec3) -> Self {
         Self {

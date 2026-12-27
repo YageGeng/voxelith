@@ -22,8 +22,8 @@ use crate::{
 use hands::{Arm, ViewArms};
 // Terrain installation owns the buffer shared by the traveller and the world.
 pub(crate) use held::{Hand, HeldLight};
-pub(crate) use pose::HandInput;
 use pose::{AvatarInput, Gait};
+pub(crate) use pose::{Grasp, HandInput};
 pub(crate) use rig::AvatarPart;
 pub(crate) use wardrobe::{AvatarSkin, Wardrobe};
 
@@ -47,6 +47,14 @@ impl From<HeldSlot> for Side {
 
 impl Side {
     pub(crate) const ALL: [Self; 2] = [Self::Right, Self::Left];
+
+    /// Name the hand on the other side.
+    pub(crate) fn other(self) -> Self {
+        match self {
+            Self::Right => Self::Left,
+            Self::Left => Self::Right,
+        }
+    }
 
     /// Mirror local X coordinates and rotations around the travel direction.
     fn sign(self) -> f32 {
@@ -108,13 +116,13 @@ impl Plugin for AvatarPlugin {
 
 /// Local action timing stays on this session's entity, outside the reusable pose.
 #[derive(Component, Default)]
-struct LocalAvatar {
+pub(crate) struct LocalAvatar {
     swing: Swing,
 }
 
 /// Each traveller owns its motion history.
 #[derive(Component)]
-struct Avatar {
+pub(crate) struct Avatar {
     gait: Gait,
 }
 
@@ -162,6 +170,7 @@ impl LocalAvatar {
             .pitch(pose.pitch)
             .grounded(motion.grounded)
             .flying(motion.is_flying())
+            .sneaking(motion.is_sneaking())
             .hands(actions.sample(&mut local.swing, time.delta_secs()))
             .build();
         input.set_if_neq(sample);
@@ -198,6 +207,11 @@ type Avatars<'w, 's> = Query<
 impl Avatar {
     // Align the movable source with the cell sampled for baked body and sleeve light.
     const CHEST: DVec3 = DVec3::new(0., 1.2, 0.);
+
+    /// Name the cell whose light falls on a body that stands here.
+    pub(crate) fn chest(feet: DVec3) -> BlockPos {
+        BlockPos((feet + Self::CHEST).floor().as_ivec3())
+    }
 
     /// Keep the six pivots stable so attached objects inherit their joint's rotation.
     fn spawn(
@@ -256,9 +270,7 @@ impl Avatar {
             if *visible == Visibility::Hidden && (!local || hands.is_empty()) {
                 continue;
             }
-            let chest = input.position + Self::CHEST;
-            let level =
-                visuals.light.sample(BlockPos(chest.floor().as_ivec3()));
+            let level = visuals.light.sample(Self::chest(input.position));
             if *visible == Visibility::Hidden {
                 visuals.animate_hands(
                     &mut hands,
@@ -274,7 +286,7 @@ impl Avatar {
                     .with_rotation(Quat::from_rotation_y(pose.body_yaw)),
             );
             for child in children.iter() {
-                let Ok((part, joint, mesh)) = parts.get_mut(child) else {
+                let Ok((part, mut joint, mesh)) = parts.get_mut(child) else {
                     continue;
                 };
                 let rotation = match *part {
@@ -296,9 +308,7 @@ impl Avatar {
                     },
                 };
                 // Breathing changes only the arms; keep other idle transform ticks clean.
-                joint
-                    .map_unchanged(|t| &mut t.rotation)
-                    .set_if_neq(rotation);
+                joint.set_if_neq(part.bend(pose.crouch, rotation));
                 visuals.bind(*part, level, mesh);
             }
         }

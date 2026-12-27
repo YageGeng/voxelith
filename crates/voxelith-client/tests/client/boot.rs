@@ -46,14 +46,14 @@ fn orientation_restored_from_welcome() {
         Harness::bundled(Some(vec!["core:air".into()]));
     app.update();
     let world = app.world_mut();
-    assert_eq!(world.resource::<Motion>().pose, Harness::POSE);
+    assert_eq!(world.resource::<Motion>().pose, Harness::pose());
     // Check the saved orientation on the terrain view, even with other cameras present.
     let camera = world
         .query_filtered::<&Transform, With<WorldCamera>>()
         .single(world)
         .unwrap();
-    let expected = Quat::from_rotation_y(Harness::POSE.yaw)
-        * Quat::from_rotation_x(Harness::POSE.pitch);
+    let expected = Quat::from_rotation_y(Harness::pose().yaw)
+        * Quat::from_rotation_x(Harness::pose().pitch);
     assert!(camera.rotation.abs_diff_eq(expected, 1e-6));
 }
 

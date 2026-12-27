@@ -96,7 +96,7 @@ fn client_message_reaches_server() {
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
     // Both endpoints must agree on the ordered inventory snapshot layout.
-    assert_eq!(hello.protocol_version, 24);
+    assert_eq!(hello.protocol_version, 25);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }
@@ -241,11 +241,11 @@ fn ordered_mining_and_inventory_metadata_round_trip() {
 fn server_message_reaches_client() {
     let (mut server, mut client, entity) = Harness::pair();
     // Exercise orientation and the entire calendar payload in the same handshake.
-    let pose = PlayerPose {
-        position: DVec3::new(29_000_000.5, 64.0, -0.5),
-        yaw: 0.5,
-        pitch: -0.25,
-    };
+    let pose = PlayerPose::builder()
+        .position(DVec3::new(29_000_000.5, 64.0, -0.5))
+        .yaw(0.5)
+        .pitch(-0.25)
+        .build();
     server.world_mut().write_message(ToClients {
         targets: SendTargets::Single(entity.into()),
         message: Welcome::builder()
@@ -305,11 +305,11 @@ fn climate_rounds_and_clamps_every_field() {
 #[test]
 fn player_entity_replicates() {
     let (mut server, mut client, _) = Harness::pair();
-    let pose = PlayerPose {
-        position: DVec3::Y,
-        yaw: 0.25,
-        pitch: -0.5,
-    };
+    let pose = PlayerPose::builder()
+        .position(DVec3::Y)
+        .yaw(0.25)
+        .pitch(-0.5)
+        .build();
     server
         .world_mut()
         .spawn((Replicated, PlayerName("Ada".into()), pose));
@@ -389,11 +389,13 @@ fn targeted_messages_stay_on_their_connection() {
         mut server,
         clients: [mut alice, mut bob],
     } = Harness::connected();
-    alice.world_mut().write_message(PlayerMove(PlayerPose {
-        position: DVec3::X,
-        yaw: 0.0,
-        pitch: 0.0,
-    }));
+    alice.world_mut().write_message(PlayerMove(
+        PlayerPose::builder()
+            .position(DVec3::X)
+            .yaw(0.0)
+            .pitch(0.0)
+            .build(),
+    ));
     alice.update();
     server.update();
     let movement = server
@@ -421,11 +423,13 @@ fn rejection_survives_concurrent_client_send() {
     let (mut server, mut client, entity) = Harness::pair();
     // Interleave the server tick between the two client packet systems.
     client.world_mut().run_schedule(PreUpdate);
-    client.world_mut().write_message(PlayerMove(PlayerPose {
-        position: DVec3::ZERO,
-        yaw: 0.0,
-        pitch: 0.0,
-    }));
+    client.world_mut().write_message(PlayerMove(
+        PlayerPose::builder()
+            .position(DVec3::ZERO)
+            .yaw(0.0)
+            .pitch(0.0)
+            .build(),
+    ));
     server.world_mut().write_message(ToClients {
         targets: SendTargets::Single(entity.into()),
         message: Rejected {
@@ -505,11 +509,11 @@ fn protocol_delivery_guarantees() {
 /// Both sides must measure the eye and collision box from the player's feet.
 #[test]
 fn player_geometry_uses_feet() {
-    let pose = PlayerPose {
-        position: DVec3::new(1., 2., 3.),
-        yaw: 0.,
-        pitch: 0.,
-    };
+    let pose = PlayerPose::builder()
+        .position(DVec3::new(1., 2., 3.))
+        .yaw(0.)
+        .pitch(0.)
+        .build();
     let bounds = PlayerPose::bounds_at(pose.position);
     assert!(bounds.min.abs_diff_eq(DVec3::new(0.7, 2., 2.7), 1e-6));
     assert!(bounds.max.abs_diff_eq(DVec3::new(1.3, 3.8, 3.3), 1e-6));

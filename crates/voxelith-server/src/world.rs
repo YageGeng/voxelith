@@ -7,9 +7,9 @@ use bevy::{
 };
 use voxelith_climate::GameTime;
 use voxelith_core::{
-    Blank, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CellState,
-    ChestSlots, Chunk, ChunkPos, Content, FireContent, FireState, Pot,
-    SignText,
+    Blank, BlockId, BlockPos, BlockRegistry, CHUNK_LAYERS, CHUNK_SIZE,
+    CellState, ChestSlots, Chunk, ChunkPos, Content, FireContent, FireState,
+    Pot, SignText,
 };
 
 use crate::{
@@ -21,6 +21,7 @@ use crate::{
     save::SaveQueue,
     spoilage::Spoilage,
     terrain::TerrainWriter,
+    wildlife::HerdSnapshots,
 };
 
 /// Reuse one ID space across background readers and authoritative gameplay.
@@ -94,12 +95,57 @@ pub(crate) struct Eviction<'w, 's> {
     rooms: ResMut<'w, ServerRooms>,
     // Fire entities leave with the same snapshot as ground items.
     fires: ResMut<'w, Fires>,
+    herds: HerdSnapshots<'w, 's>,
 }
 
 impl ChunkMap {
     /// Read a cell without assuming the requested layer has loaded.
     pub fn block(&self, pos: BlockPos) -> Option<BlockId> {
         Some(self.0.get(&pos.chunk())?.get(pos.local()))
+    }
+
+    /// Find all blocks of some kinds in a box around a cell.
+    ///
+    /// The palettes tell in advance which layers have none, and those are nearly all.
+    pub(crate) fn find(
+        &self,
+        center: BlockPos,
+        reach: IVec3,
+        wanted: impl Fn(BlockId) -> bool,
+    ) -> Vec<(BlockPos, BlockId)> {
+        let [low, high] = [center.0 - reach, center.0 + reach];
+        let [first, last] = [low, high].map(|it| BlockPos(it).chunk().0);
+        let mut found = Vec::new();
+        for y in first.y..=last.y {
+            for z in first.z..=last.z {
+                for x in first.x..=last.x {
+                    let layer = ChunkPos(IVec3::new(x, y, z));
+                    let Some(chunk) = self.0.get(&layer) else {
+                        continue;
+                    };
+                    let palette = chunk.cells.storage.palette();
+                    if !palette.iter().any(|&id| wanted(id)) {
+                        continue;
+                    }
+                    let origin = layer.origin().0;
+                    let edge = IVec3::splat(CHUNK_SIZE - 1);
+                    let from = low.max(origin);
+                    let to = high.min(origin + edge);
+                    for y in from.y..=to.y {
+                        for z in from.z..=to.z {
+                            for x in from.x..=to.x {
+                                let at = BlockPos(IVec3::new(x, y, z));
+                                let block = chunk.get(at.local());
+                                if wanted(block) {
+                                    found.push((at, block));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// Read a block together with whatever stands inside its snow or water.
@@ -258,6 +304,7 @@ impl ChunkMap {
             registry,
             mut rooms,
             mut fires,
+            mut herds,
         } = eviction;
         let watched = |column| clients.iter().any(|it| it.covers(column));
         // Moving within the retention ring often evicts nothing.
@@ -279,6 +326,9 @@ impl ChunkMap {
         }
         for &column in &leaving {
             rooms.unload(column);
+            if let Some(herds) = herds.unload(column, &mut commands) {
+                queue.enqueue_herds(column, herds);
+            }
         }
         let mut snapshots = None;
         chunks.0.retain(|&pos, chunk| {

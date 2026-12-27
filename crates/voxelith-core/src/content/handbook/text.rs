@@ -381,6 +381,9 @@ impl GuideWriter<'_> {
         let berry = || block?.berry();
         let crop = || block?.crop();
         let soil = || block?.fertility();
+        let animals = &self.content.animals;
+        let animal = || animals.def(animals.id(code)?);
+        let sickness = || food()?.sickness;
         let window = || {
             let berry = berry().map(|berry| berry.habitat.temperature);
             berry.or_else(|| Some(crop()?.temperature))
@@ -394,6 +397,18 @@ impl GuideWriter<'_> {
             "uses" => Some(item?.tool?.durability.to_string()),
             "stab" => Some(item?.weapon?.stab.to_string()),
             "throw" => Some(item?.weapon?.thrown.to_string()),
+            "damage" => Some(item?.bow?.damage[1].to_string()),
+            "draw" => Some(item?.bow?.draw.as_secs_f32().to_string()),
+            "sick" => Some(sickness()?.hours.to_string()),
+            "chance" => Some(Self::percent(sickness()?.chance).to_string()),
+            "holds" => {
+                Some(self.content.traps.of(blocks.id(code)?)?.hours.to_string())
+            },
+            "health" => Some(animal()?.health.to_string()),
+            "sight" => Some(animal()?.sight.to_string()),
+            "herd" => Some(Self::range(animal()?.herd.clone())),
+            "held" => Some(animal()?.carried_seconds?.to_string()),
+            "bite" => Some(animal()?.bite?.damage.to_string()),
             "keeps" => Some(Self::hundredths(food()?.keeps).to_string()),
             "portions" => Some(item?.holds?.portions.to_string()),
             "warmth" => Some(item?.garment.as_ref()?.warmth.to_string()),
@@ -454,7 +469,8 @@ impl GuideWriter<'_> {
         }
     }
 
-    /// Tell how much of something an item takes, or how much of it a block drops.
+    /// Tell how much of something an item takes, or how much of it a block drops or an
+    /// animal yields.
     fn amount(
         &self,
         code: &str,
@@ -500,6 +516,13 @@ impl GuideWriter<'_> {
             if let Some(amount) = crafted.or_else(processed).or_else(worked) {
                 return Some(amount);
             }
+        }
+        let animals = &self.content.animals;
+        if let Some(animal) = animals.id(code).and_then(|id| animals.def(id)) {
+            let mut yields = animal.yields.iter();
+            let given = yields
+                .find(|it| wanted.contains(&Some(Ingredient::Item(it.item))))?;
+            return Some(given.count.to_string());
         }
         let block = blocks.id(code)?;
         // Whatever fills a station counts before what falls out of it again.

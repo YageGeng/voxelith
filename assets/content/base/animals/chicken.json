@@ -1,0 +1,26 @@
+{
+  "code": "chicken",
+  "health": 4,
+  "size": [0.45, 0.6],
+  "speed": {"walk": 1.2, "run": 4.8},
+  "sight": 10,
+  "herd": [3, 5],
+  "spacing": 4,
+  "chance": 0.6,
+  "habitat": {"temperature": [8, 32], "min_rain": 0.3},
+  "forest": [0, 1],
+  "mature_days": 6,
+  "yields": [
+    {"item": "raw-meat", "count": 2},
+    {"item": "feather", "count": 3},
+    {"item": "bone", "count": 1}
+  ],
+  "carried_seconds": 90,
+  "model": "animal/chicken",
+  "sounds": {
+    "idle": ["chicken-idle-1", "chicken-idle-2"],
+    "alarm": ["chicken-alarm"],
+    "hurt": ["chicken-hurt"],
+    "death": ["chicken-death"]
+  }
+}

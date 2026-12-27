@@ -19,6 +19,7 @@ use voxelith_server::WorldRules;
 use crate::{
     AppState, Cli, ClientContent, ClientInventory, ClientState, Failure,
     SessionPlugin, SessionRequest, Settings,
+    animals::AnimalModels,
     atlas::{Atlas, AtlasLayout, PackedAtlas},
     avatar::Wardrobe,
     chunks::WorldBounds,
@@ -30,6 +31,7 @@ use crate::{
     items::ItemVisuals,
     player::Motion,
     render::{IconAtlas, MeshQueue, Terrain},
+    sounds::Sounds,
 };
 
 /// The base pack supplies both the sky sprites and the cloud mesher's density field.
@@ -220,6 +222,14 @@ impl Cli {
         Book::check(&local, &app.world().resource::<Lang>().0)?;
         // Fail on a malformed traveller before packing terrain or baking any icons.
         let wardrobe = Wardrobe::load(&self.content, &local)?;
+        let animals = AnimalModels::load(&local.animals)?;
+        let sounds = Sounds::load(
+            &self.content,
+            &local.animals,
+            &mut app
+                .world_mut()
+                .get_resource_or_init::<Assets<AudioSource>>(),
+        );
         let assets = PreparedAssets::try_from(local)?;
         Cracks::install(app, &self.content)?;
         let environment = Environment::load(
@@ -231,6 +241,8 @@ impl Cli {
         let skin = Terrain::cutout(app, wardrobe);
         app.insert_resource(skin);
         app.insert_resource(environment);
+        app.insert_resource(sounds);
+        animals.install(app);
         Ok(())
     }
 }

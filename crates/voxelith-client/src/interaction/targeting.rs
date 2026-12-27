@@ -3,13 +3,14 @@ use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
 use voxelith_core::{
     Aabb, BlockId, BlockPos, CellState, Climate, Content, CookingPot,
     Furniture, Hearth, HearthView, ItemStack, KilnAction, KilnStep, Lighter,
-    PitAction, Process, RayHit, Regrowth, ShapeBox,
+    PitAction, Process, Ray, RayHit, Regrowth, ShapeBox, WeaponDef,
 };
-use voxelith_protocol::{FarmView, FirePit, PlayerPose};
+use voxelith_protocol::{AnimalAct, FarmView, FirePit, PlayerPose};
 
 use super::Pointer;
 use crate::{
     ClientContent,
+    animals::{Quarry, Sighted},
     blanks::{Blanks, LiveBlank},
     chunks::{Farms, Tended, TerrainQuery},
     climate::{ClientClimate, ClientClock},
@@ -108,6 +109,16 @@ pub(crate) enum Aim {
     },
     /// Either half of something that opens and closes, or of a bed.
     Fixture(BlockPos),
+    /// A trap that has fallen shut, with whatever sits in it.
+    Trap {
+        pos: BlockPos,
+        block: BlockId,
+    },
+    /// An animal in front of every solid block, and whether an arm reaches it.
+    Animal {
+        sighted: Sighted,
+        near: bool,
+    },
     /// Something to write on.
     Sign {
         pos: BlockPos,
@@ -150,6 +161,19 @@ pub(crate) enum Aim {
     },
 }
 
+impl Aim {
+    /// Find what a knife can cut up here.
+    pub(super) fn carcass(&self) -> Option<Entity> {
+        match self {
+            Self::Animal {
+                sighted,
+                near: true,
+            } if sighted.dead => Some(sighted.entity),
+            _ => None,
+        }
+    }
+}
+
 /// Resolve what the crosshair points at from terrain and replicated pits.
 #[derive(SystemParam)]
 pub(super) struct Targeting<'w, 's> {
@@ -164,6 +188,7 @@ pub(super) struct Targeting<'w, 's> {
     index: Res<'w, PitIndex>,
     pits: Query<'w, 's, &'static FirePit>,
     pub(super) blanks: Res<'w, Blanks>,
+    pub(super) quarry: Quarry<'w, 's>,
 }
 
 impl Pointer<'_, '_> {
@@ -242,6 +267,10 @@ impl Targeting<'_, '_> {
             {
                 return Some(Aim::Fixture(pos));
             }
+            let trap = self.content.0.traps.of(id);
+            if trap.is_some_and(|trap| trap.shut == id) {
+                return Some(Aim::Trap { pos, block: id });
+            }
             if def.furniture() == Some(Furniture::Sign) {
                 return Some(Aim::Sign { pos, block: id });
             }
@@ -284,6 +313,28 @@ impl Targeting<'_, '_> {
             })
         });
         self.aim.set_if_neq(target.unwrap_or_default());
+    }
+
+    /// Find an animal under the crosshair that no solid block hides, as the server will.
+    ///
+    /// Grass in front of it hides nothing, or nobody could find what they shot.
+    pub(super) fn animal(
+        &self,
+        pose: &PlayerPose,
+        terrain: &TerrainQuery<'_>,
+    ) -> Option<Aim> {
+        let sight = pose.ray(pose.look());
+        let animals = &self.content.0.animals;
+        // A trap hides what sits in it, and has a label of its own.
+        let (max_dist, sighted) =
+            self.quarry
+                .nearest(animals, &sight, |act| act != AnimalAct::Held)?;
+        let wall = Ray { max_dist, ..sight }.cast(|pos, out| {
+            terrain.collision_boxes(pos, out);
+            pos
+        });
+        let near = max_dist <= WeaponDef::REACH;
+        wall.is_none().then_some(Aim::Animal { sighted, near })
     }
 
     /// Recognize farmland with whatever grows on it, and the crops of the wild.
@@ -677,13 +728,15 @@ mod tests {
     fn client_reach_matches_server_rule() {
         let pos = BlockPos(IVec3::new(29_000_000, 10, 0));
         for (distance, allowed) in [(8., true), (8.25, false)] {
-            let pose = PlayerPose {
-                position: pos.0.as_dvec3() + DVec3::splat(0.5)
-                    - DVec3::X * distance
-                    - DVec3::Y * PlayerPose::EYE_HEIGHT,
-                yaw: 0.,
-                pitch: 0.,
-            };
+            let pose = PlayerPose::builder()
+                .position(
+                    pos.0.as_dvec3() + DVec3::splat(0.5)
+                        - DVec3::X * distance
+                        - DVec3::Y * PlayerPose::EYE_HEIGHT,
+                )
+                .yaw(0.)
+                .pitch(0.)
+                .build();
             let hit = Pointer::target(&pose, DVec3::X, |cell, out| {
                 if cell == pos {
                     out.push(ShapeBox::FULL.to_aabb(pos));

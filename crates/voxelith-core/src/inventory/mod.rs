@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
 
 use crate::{
-    BlockPos, Container, Content, FireState, FoodDef, GarmentSlot, ItemId,
-    ItemRegistry, Pot, ToolKind, WeaponDef,
+    BlockPos, BowDef, Container, Content, FireState, FoodDef, GarmentSlot,
+    ItemId, ItemRegistry, Pot, ToolKind, WeaponDef,
 };
 
 use area::Area;
@@ -87,6 +87,10 @@ pub enum UseAction {
     },
     /// Aim with this weapon, which then leaves the hand.
     Throw(ItemStack),
+    /// Draw this bow, and shoot on the release instead of after some time.
+    Draw(ItemStack),
+    /// Cut up the carcass in sight with this knife.
+    Butcher(ItemStack),
     /// Work on this kind of item at a station.
     Process {
         pos: BlockPos,
@@ -96,12 +100,18 @@ pub enum UseAction {
 }
 
 impl UseAction {
+    /// How long a knife takes to get through a carcass.
+    pub const BUTCHERING: Duration = Duration::from_millis(2500);
+
     /// Time every hold identically for prediction and completion.
     pub fn duration(self) -> Duration {
         match self {
             Self::Eat(_) => FoodDef::BITE_DURATION,
             Self::Ignite { .. } => FireState::IGNITE_DURATION,
             Self::Throw(_) => WeaponDef::AIM_DURATION,
+            // The release ends it, not the time.
+            Self::Draw(_) => Duration::MAX,
+            Self::Butcher(_) => Self::BUTCHERING,
             Self::Process { duration, .. } => duration,
         }
     }
@@ -203,6 +213,11 @@ impl InventoryAction {
                 | Self::Close
                 | Self::OpenChest(_)
         )
+    }
+
+    /// Report whether arms that already carry an animal have to refuse the action.
+    pub fn needs_hands(&self) -> bool {
+        !matches!(self, Self::Select(_) | Self::Close)
     }
 
     /// Tell whether the action makes something, which leaves its tools in the grid.
@@ -492,6 +507,12 @@ impl ItemStack {
         items.def(self.item)?.weapon
     }
 
+    /// Find the bow in this stack unless it is worn out.
+    pub fn usable_bow(&self, items: &ItemRegistry) -> Option<BowDef> {
+        self.usable_tool(items)?;
+        items.def(self.item)?.bow
+    }
+
     /// Only stacks with identical remaining wear can share a slot. Meals also need the
     /// same ingredients and the same age, so that no fresh one saves an old one.
     pub fn compatible(&self, other: &Self) -> bool {
@@ -705,7 +726,9 @@ impl Inventory {
                     stack.item == item && stack.count > 0
                 },
                 UseAction::Ignite { drill: tool, .. }
-                | UseAction::Throw(tool) => *stack == tool,
+                | UseAction::Throw(tool)
+                | UseAction::Draw(tool)
+                | UseAction::Butcher(tool) => *stack == tool,
             })
     }
 
@@ -727,6 +750,29 @@ impl Inventory {
             HeldSlot::Offhand => Some(&mut self.offhand),
             HeldSlot::Basket => None,
         }
+    }
+
+    /// Tell whether there is anything to shoot with this bow.
+    pub fn has_arrow(&self, bow: &BowDef, items: &ItemRegistry) -> bool {
+        self.hotbar
+            .iter()
+            .chain([&self.offhand])
+            .chain(&self.backpack)
+            .chain(&self.bag)
+            .flatten()
+            .any(|stack| bow.fits(stack, items))
+    }
+
+    /// Take one arrow, first out of the hands and then out of the bags.
+    pub fn take_arrow(&mut self, bow: &BowDef, items: &ItemRegistry) -> Slot {
+        let cell = self
+            .hotbar
+            .iter_mut()
+            .chain([&mut self.offhand])
+            .chain(&mut self.backpack)
+            .chain(&mut self.bag)
+            .find(|cell| cell.is_some_and(|it| bow.fits(&it, items)))?;
+        ItemStack::take(cell, 1)
     }
 
     /// Remove one item from the requested hand while preserving its freshness.

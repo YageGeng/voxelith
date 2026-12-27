@@ -72,6 +72,11 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) words: vec4<u32>)
     // Restore quarter-level sums and shade percentages before interpolation.
     let light = vec3(flags & 63u, (flags >> 6u) & 63u, words.w >> 24u);
     out.light = vec3<f32>(light) / vec3(4.0, 4.0, 100.0);
+    @if(TAGGED_LIGHT) {
+        // One tag lights the whole mesh with the levels of the cell around it.
+        let tag = mesh_functions::get_tag(instance);
+        out.light = vec3(vec2<f32>(vec2(tag & 15u, (tag >> 4u) & 15u)), out.light.z);
+    }
     // The tint is stored as the square root of its linear channels.
     let root = vec3<f32>((vec3(words.w) >> vec3(0u, 8u, 16u)) & vec3(255u)) / 255.0;
     out.color = vec4(root * root, 1.0);

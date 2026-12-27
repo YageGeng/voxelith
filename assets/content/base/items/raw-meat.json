@@ -3,13 +3,13 @@
   "texture": "item/raw_meat",
   "model": {"boxes": [[4, 0, 5, 12, 2, 11], [5, 0, 4, 10, 2, 5], [5, 2, 6, 11, 3, 10]]},
   "textures": {"all": "item3d/raw_meat"},
-  "tags": ["creative"],
   "food": {
-    "satiety": 0,
+    "satiety": 60,
     "stew": 200,
-    "cook_only": true,
+    "sickness": {"chance": 0.5, "hours": 2},
     "category": "protein",
     "fresh_hours": 48,
     "rot_hours": 24
-  }
+  },
+  "cooks_into": "roasted-meat"
 }

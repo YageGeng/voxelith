@@ -14,12 +14,13 @@ use bevy::{
 };
 use voxelith_core::{BlockId, HeldSlot};
 use voxelith_protocol::{
-    Craft, Interact, InventoryRequest, MiningTarget, PlaceBlock, Rise,
-    WorkStopped,
+    Craft, HoldUse, Interact, InventoryRequest, MiningTarget, PlaceBlock,
+    PlayerPose, Rise, SetDown, WorkStopped,
 };
 
 use crate::{
     ClientInventory, ClientSet, ClientState,
+    animals::Arms,
     chunks::TerrainQuery,
     input::{Action, Input},
     player::Motion,
@@ -111,6 +112,10 @@ struct Interaction<'w, 's> {
     bed: ResMut<'w, Bed>,
     rises: MessageWriter<'w, Rise>,
     fight: Fight<'w, 's>,
+    arms: Res<'w, Arms>,
+    set_downs: MessageWriter<'w, SetDown>,
+    /// What the knife works on.
+    carcass: Local<'s, Option<Entity>>,
 }
 
 /// The primary window owns capture and consumes the initial click.
@@ -187,7 +192,7 @@ impl Pointer<'_, '_> {
             targets.write(MiningTarget(None));
         }
         // Pause uses the same cancellation path as replacing a held item.
-        active.stop();
+        active.stop(HoldUse::Cancel);
     }
 
     /// Cast in world space and cancel the previous attempt even on a complete miss.
@@ -210,18 +215,27 @@ impl Pointer<'_, '_> {
             || interaction.local.dead().is_some();
         let captured = !blocked && pointer.captured();
         let lying = interaction.bed.lying;
-        // Hands do nothing in the dark, except that another click gets up.
-        if lying
-            && captured
+        // Hands do nothing in the dark, except that another click gets up. Neither do they
+        // around an animal, except that a click puts it down.
+        let carrying = interaction.arms.0.is_some();
+        let front = *view == Perspective::Front;
+        if captured
+            && !front
             && [Action::Use, Action::UseItem]
                 .into_iter()
                 .any(|action| input.just_pressed(action))
         {
-            interaction.rises.write(Rise);
+            if lying {
+                interaction.rises.write(Rise);
+            } else if carrying {
+                tracing::debug!("asking to set the animal down");
+                let PlayerPose { yaw, pitch, .. } = motion.pose;
+                interaction.set_downs.write(SetDown { yaw, pitch });
+            }
         }
-        if blocked || lying || *view == Perspective::Front {
+        if blocked || lying || carrying || front {
             interaction.target.aim.set_if_neq(Aim::Other);
-            interaction.hold(true);
+            interaction.hold(Some(HoldUse::Cancel));
             *interaction.sowing = None;
             interaction.mine(None, &terrain);
             return;
@@ -231,7 +245,12 @@ impl Pointer<'_, '_> {
         let hit = Self::target(&motion.pose, dir, |pos, out| {
             terrain.selection_boxes(pos, out)
         });
-        interaction.target.update(hit, &terrain);
+        if let Some(animal) = interaction.target.animal(&motion.pose, &terrain)
+        {
+            interaction.target.aim.set_if_neq(animal);
+        } else {
+            interaction.target.update(hit, &terrain);
+        }
         let stroke = interaction.aimed_stroke(&motion.pose.ray(dir));
         if let Some(hit) = hit {
             let reach = stroke.map(|stroke| stroke.bounds);
@@ -242,7 +261,12 @@ impl Pointer<'_, '_> {
         let released = owner.is_some_and(|key| {
             !input.key_down(key) || input.just_released(key)
         });
-        interaction.hold(!captured || released);
+        // Keys that another window has taken away shoot nothing.
+        interaction.hold(if captured && !input.lost_keys() {
+            released.then_some(HoldUse::Release)
+        } else {
+            Some(HoldUse::Cancel)
+        });
         if captured
             && interaction.active.progress.press().is_none()
             && let Some((action, key)) = [Action::Use, Action::UseItem]
@@ -293,9 +317,7 @@ mod tests {
         BlockId, BlockPos, Content, FireState, HeldSlot::Hotbar, Inventory,
         ItemId, ItemStack, PitTop, Rack, UseAction,
     };
-    use voxelith_protocol::{
-        BlankChanged, FirePit, HoldUse, PlayerPose, TerrainEvent,
-    };
+    use voxelith_protocol::{BlankChanged, FirePit, TerrainEvent};
 
     impl crate::tests::Harness {
         /// Stream adjacent targets and independently replicate each rack state.
@@ -438,11 +460,11 @@ mod tests {
             let mut session = Self::click_scene();
             Self::capture(&mut session.0);
             let world = session.0.world_mut();
-            world.resource_mut::<Motion>().pose = PlayerPose {
-                position: DVec3::new(9.5, 3., 11.5),
-                yaw: 0.,
-                pitch: 0.,
-            };
+            world.resource_mut::<Motion>().pose = PlayerPose::builder()
+                .position(DVec3::new(9.5, 3., 11.5))
+                .yaw(0.)
+                .pitch(0.)
+                .build();
             let content = &world.resource::<ClientContent>().0;
             let stack =
                 ItemStack::fresh(content.items.id(item).unwrap(), 4, content);
@@ -580,7 +602,7 @@ mod tests {
                 .resource_mut::<Messages<HoldUse>>()
                 .drain()
                 .collect::<Vec<_>>(),
-            [HoldUse(None)]
+            [HoldUse::Cancel]
         );
         assert_eq!(*world.resource::<UseProgress>(), UseProgress::Idle);
         assert!(world.resource::<MiningProgress>().previous.is_none());
@@ -646,7 +668,7 @@ mod tests {
                 .resource_mut::<Messages<HoldUse>>()
                 .drain()
                 .collect::<Vec<_>>(),
-            [HoldUse(None)]
+            [HoldUse::Cancel]
         );
     }
 
@@ -748,11 +770,12 @@ mod tests {
             server.update();
             app.update();
             Self::capture(&mut app);
-            app.world_mut().resource_mut::<Motion>().pose = PlayerPose {
-                position: pos.0.as_dvec3() + DVec3::new(0.25, 0.5, 0.25),
-                yaw: 0.,
-                pitch: -std::f32::consts::FRAC_PI_2,
-            };
+            app.world_mut().resource_mut::<Motion>().pose =
+                PlayerPose::builder()
+                    .position(pos.0.as_dvec3() + DVec3::new(0.25, 0.5, 0.25))
+                    .yaw(0.)
+                    .pitch(-std::f32::consts::FRAC_PI_2)
+                    .build();
             app.add_systems(
                 Update,
                 Pointer::interact

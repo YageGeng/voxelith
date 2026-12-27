@@ -28,10 +28,10 @@ impl Harness {
     pub(super) fn drill(&mut self, pos: BlockPos) {
         self.send(
             0,
-            HoldUse(Some(Hold {
+            HoldUse::Start(Hold {
                 slot: Hotbar(0),
                 target: Some(pos),
-            })),
+            }),
         );
     }
 }
@@ -56,10 +56,10 @@ fn offhand_feeds_lights_and_ignites_the_pit() {
     assert_eq!(h.pit(pos), (3., None));
     assert_eq!(h.player(0).inventory.offhand, None);
 
-    let ignite = HoldUse(Some(Hold {
+    let ignite = HoldUse::Start(Hold {
         slot,
         target: Some(pos),
-    }));
+    });
     h.player(0).inventory.offhand = Some(drill);
     h.send(0, ignite);
     h.pump(30);
@@ -109,10 +109,10 @@ fn forged_hand_is_rejected() {
     for slot in [Hotbar(2), Hotbar(u8::MAX)] {
         h.send(
             0,
-            HoldUse(Some(Hold {
+            HoldUse::Start(Hold {
                 slot,
                 target: Some(pos),
-            })),
+            }),
         );
         h.pump(1 + Harness::ticks(FireState::IGNITE_DURATION));
     }
@@ -366,7 +366,7 @@ fn ignite_interrupts() {
                     top: None,
                 },
             ),
-            "release" => h.send(0, HoldUse(None)),
+            "release" => h.send(0, HoldUse::Release),
             "target" => h.drill(BlockPos(pos.0 + IVec3::Y)),
             "wear" => {
                 h.player(0).inventory.hotbar[0].as_mut().unwrap().durability =
@@ -461,10 +461,10 @@ fn simultaneous_ignitions_spend_one_use() {
         h.in_hand(i, "base:bow-drill", 1);
         h.send(
             i,
-            HoldUse(Some(Hold {
+            HoldUse::Start(Hold {
                 slot: Hotbar(0),
                 target: Some(pos),
-            })),
+            }),
         );
     }
     h.pump(1 + Harness::ticks(FireState::IGNITE_DURATION));
@@ -482,7 +482,7 @@ fn release_and_repress_same_tick_restarts_ignition() {
     let drill = h.in_hand(0, "base:bow-drill", 1);
     h.drill(pos);
     h.pump(31);
-    h.send(0, HoldUse(None));
+    h.send(0, HoldUse::Release);
     h.drill(pos);
     h.pump(60);
     assert_eq!(h.player(0).inventory.hotbar[0], Some(drill));

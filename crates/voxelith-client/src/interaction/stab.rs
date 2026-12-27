@@ -3,7 +3,9 @@ use std::time::Duration;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use voxelith_core::{Ray, WeaponDef};
-use voxelith_protocol::{PlayerName, PlayerPose, ReplicatedVitals, Stab};
+use voxelith_protocol::{
+    AnimalAct, PlayerName, PlayerPose, ReplicatedVitals, Stab,
+};
 
 use super::Interaction;
 use crate::chunks::TerrainQuery;
@@ -66,15 +68,25 @@ impl Interaction<'_, '_> {
             max_dist: WeaponDef::REACH,
             ..pose.ray(pose.look())
         };
-        let fighting = match self.fight.nearest(&self.local.name, &sight) {
-            Some(max_dist) => Ray { max_dist, ..sight }
+        let living = |act| act != AnimalAct::Dead;
+        let prey = self.target.quarry.nearest(&content.animals, &sight, living);
+        let prey = prey.map(|(way, it)| (way, it.cage));
+        let rival = self.fight.nearest(&self.local.name, &sight);
+        let nearest = rival
+            .map(|way| (way, None))
+            .into_iter()
+            .chain(prey)
+            .min_by(|(a, _), (b, _)| a.total_cmp(b));
+        let fighting = match nearest {
+            Some((max_dist, cage)) => Ray { max_dist, ..sight }
                 .cast(|pos, out| {
                     let live = self.target.blanks.get(pos);
                     let blank = live.and_then(|live| live.progress);
                     let cell = |at| terrain.cell(at);
                     content.selection_boxes(pos, blank, cell, out)
                 })
-                .is_none(),
+                // A spear goes through the bars of a trap.
+                .is_none_or(|hit| Some(hit.pos) == cage),
             None => !blocked,
         };
         let now = self.time.elapsed();
@@ -106,11 +118,11 @@ mod tests {
                 vitals.dead = dead.then_some(DamageCause::Fall);
                 world.spawn((
                     PlayerName("Rival".into()),
-                    PlayerPose {
-                        position: DVec3::new(9.5, 3., z),
-                        yaw: 0.,
-                        pitch: 0.,
-                    },
+                    PlayerPose::builder()
+                        .position(DVec3::new(9.5, 3., z))
+                        .yaw(0.)
+                        .pitch(0.)
+                        .build(),
                     ReplicatedVitals::from(vitals),
                 ));
             }
@@ -152,6 +164,44 @@ mod tests {
         world.write_message(Harness::edit(pos, grass));
         session.0.update();
         assert_eq!(session.strike(), (0, vec![Some(pos)]));
+    }
+
+    /// A spear reaches a prisoner through the bars and the living over the dead.
+    #[test]
+    fn stabs_choose_the_living() {
+        use voxelith_core::Sex;
+        use voxelith_protocol::{AnimalLook, AnimalPose};
+        let trap = BlockPos(IVec3::new(9, 4, 9));
+        for (code, act, dead, expected) in [
+            ("cage-trap-shut", AnimalAct::Held, false, (1, vec![])),
+            ("air", AnimalAct::Idle, true, (1, vec![])),
+            ("granite", AnimalAct::Idle, false, (0, vec![Some(trap)])),
+        ] {
+            let mut session = Harness::thrust(None, false);
+            let world = session.0.world_mut();
+            let blocks = &world.resource::<ClientContent>().0.blocks;
+            let block = if code == "air" {
+                voxelith_core::BlockId::AIR
+            } else {
+                blocks.id(&format!("base:{code}")).unwrap()
+            };
+            world.write_message(Harness::edit(trap, block));
+            // The animal is in the cell or right behind it, and a carcass before it.
+            let behind = if code == "granite" { 8.2 } else { 9.5 };
+            let animals = [(behind, act, true), (10.5, AnimalAct::Dead, dead)];
+            for (z, act, _) in animals.into_iter().filter(|it| it.2) {
+                let look = AnimalLook {
+                    species: "base:rabbit".into(),
+                    sex: Sex::Male,
+                    grown: true,
+                };
+                let position = DVec3::new(9.5, 4.4, z);
+                let pose = AnimalPose { position, yaw: 0. };
+                world.spawn((look, pose, act));
+            }
+            session.0.update();
+            assert_eq!(session.strike(), expected, "{code}");
+        }
     }
 
     /// Holding the button repeats the stab at the pace of the server, also into the air.

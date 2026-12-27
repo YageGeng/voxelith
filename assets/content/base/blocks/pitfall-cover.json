@@ -1,0 +1,16 @@
+{
+  "code": "pitfall-cover",
+  "hardness": 0.3,
+  "porous": true,
+  "solid": true,
+  "shape": {
+    "boxes": [
+      [0, 14, 0, 16, 15, 16],
+      {"box": [1, 15, 3, 15, 16, 4], "texture": "block/trap_wood_frame"},
+      {"box": [4, 15, 1, 5, 16, 15], "texture": "block/trap_wood_frame"},
+      {"box": [10, 15, 2, 11, 16, 14], "texture": "block/trap_wood_frame"}
+    ]
+  },
+  "textures": {"all": "block/pitfall_cover"},
+  "render": "cutout"
+}

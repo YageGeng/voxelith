@@ -51,6 +51,12 @@ impl WorldSeed {
     pub(crate) const FLOWER_PATCH: u32 = 1 << 20;
     /// Reserve 65,536 patch channels before density draws in the same list order.
     pub(crate) const FLOWER_DRAW: u32 = Self::FLOWER_PATCH + (1 << 16);
+    /// Jitter the outcrops on a wide grid of their own.
+    pub(crate) const OUTCROP_JITTER: [u32; 2] = [u32::MAX - 19, u32::MAX - 18];
+    /// Decide whether a site has an outcrop, how large it is and where it points.
+    pub(crate) const OUTCROP_DRAW: u32 = u32::MAX - 17;
+    pub(crate) const OUTCROP_SIZE: u32 = u32::MAX - 16;
+    pub(crate) const OUTCROP_TURN: u32 = u32::MAX - 15;
     /// Pick one of the shells independently of the draw that places it.
     pub(crate) const SHELL_PICK: u32 = u32::MAX - 14;
     /// Test every climate gate at this cell against the same uniform draw.
@@ -101,6 +107,9 @@ impl WorldSeed {
 
     /// Seed one patch field per deposit on land, indexed by position in the pack.
     pub(crate) const DEPOSIT_PATCH: u32 = 1 << 25;
+
+    /// Pick the column and the ground of a den, its chance and its size, once per species.
+    pub(crate) const DEN: u32 = 1 << 26;
 
     /// Draw a block ID or index in pack order, retaining the last for rounding ties.
     pub(crate) fn weighted_pick<T>(
@@ -364,6 +373,9 @@ mod tests {
             Seed::BERRY_DRAW,
             Seed::SCATTER_DRAW,
             Seed::SHELL_PICK,
+            Seed::OUTCROP_DRAW,
+            Seed::OUTCROP_SIZE,
+            Seed::OUTCROP_TURN,
             Seed::POOL_PATCH,
             Seed::POOL_DEPTH,
         ]);
@@ -376,6 +388,7 @@ mod tests {
             Seed::BOLETE_JITTER,
             Seed::BERRY_JITTER,
             Seed::SCATTER_JITTER,
+            Seed::OUTCROP_JITTER,
             Seed::SEA_ROCKS,
         ] {
             used.extend(channels);
