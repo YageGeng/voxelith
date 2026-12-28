@@ -290,7 +290,7 @@ impl SelectionPanel {
         let label = notice
             .map(|key| vec![locale.text(key).to_owned()])
             .or_else(|| words.arms(&arms))
-            .or_else(|| line.words(locale))
+            .or_else(|| line.words(locale, &names.content.0))
             .or_else(|| words.target(&aim))
             .or_else(|| {
                 let held = bar.held(bar.main_hand())?;

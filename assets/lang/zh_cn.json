@@ -411,10 +411,17 @@
   "fishing.few": "鱼很少",
   "fishing.some": "有些鱼",
   "fishing.many": "鱼很多",
-  "fishing.waits": "按住不放，浮漂一沉就松手",
-  "fishing.bites": "咬钩了，松手！",
+  "fishing.waits": "浮漂一沉就再按右键",
+  "fishing.baited": "钩上是{item}",
+  "fishing.bare": "钩是空的",
+  "fishing.eaten": "饵被吃了，收回来重新挂",
+  "fishing.bites": "咬钩了，快按右键！",
   "death.bees": "被蜂蜇死。取蜜以前，在蜂箱旁边立一个稻草人",
-  "handbook.rod": "鱼竿，能钓 {uses} 条鱼",
-  "handbook.fishes": "对准水面按住右键抛线，浮漂沉下去就松手。",
-  "handbook.fish": "拿它对着水面按住右键，浮漂沉下去就松手"
+  "handbook.rod": "鱼竿，能用 {uses} 次",
+  "handbook.fishes": "对准水面按一下右键抛线，浮漂沉下去马上再按一下。",
+  "handbook.fish": "拿它对着水面按一下右键，浮漂沉下去再按一下",
+  "handbook.junk": "钓鱼时偶尔从水底钩上来",
+  "handbook.baits": "用得上的饵：{names}",
+  "handbook.bare_hook": "空钩",
+  "handbook.bait": "拿在副手当鱼饵：速度 ×{speed}，小鱼 {small}、中鱼 {medium}、大鱼 {large}"
 }

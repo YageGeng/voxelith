@@ -154,6 +154,7 @@ fn shipped_foods_have_their_groups() {
         [
             ("acerola", Some(Fruit), true, false),
             ("beet", Some(Vegetable), true, false),
+            ("big-fish", Some(Protein), false, true),
             ("blueberry", Some(Fruit), true, false),
             ("bolete", Some(Vegetable), true, false),
             ("bread", Some(Grain), false, false),
@@ -177,6 +178,7 @@ fn shipped_foods_have_their_groups() {
             ("meal-soup", None, false, false),
             ("meal-stew", None, false, false),
             ("milk-bowl", Some(Dairy), false, false),
+            ("minnow", Some(Protein), true, true),
             ("pickles", Some(Vegetable), true, false),
             ("potato", Some(Vegetable), true, true),
             ("pumpkin", Some(Vegetable), true, true),

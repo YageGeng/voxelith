@@ -253,7 +253,7 @@ M1 的全屏蓝色 UI 遮罩（`UnderwaterTint`）删除。
 - `water_top_lowered_without_fluid_above`：顶面 y = 14/16；上方是水时仍为 1。
 - `underwater_fog_ramps`：入水 0 秒时终点 24 格，30 秒时 96 格，出水后恢复距离雾。
 
-### 6.2 截图验收（隔离的虚拟会话）
+### 6.2 截图验收
 
 1. 用 `capture-vx.sh` 重拍 14 个场景，用 `measure.py` 核对 §1.1 的指标。
 2. 补拍日落时朝向太阳的一张，确认光晕。

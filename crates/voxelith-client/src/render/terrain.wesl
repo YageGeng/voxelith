@@ -1,5 +1,4 @@
 import bevy_pbr::render::{
-    forward_io::FragmentOutput,
     mesh_functions,
     mesh_view_bindings::{globals, view},
     view_transformations::position_world_to_clip,
@@ -15,14 +14,29 @@ import super::super::sky::atmosphere::{dome, sky_color};
 @group(constants::MATERIAL_BIND_GROUP) @binding(101)
 var<uniform> animation: vec2<f32>;
 
+// The samples of a pixel, as `WorldCamera::spawn` sets them.
+const samples = 4u;
+
 // Keep frame counts flat so interpolation cannot round a strip down by one.
+//
+// A pixel at an edge takes everything else from within the face. Its middle can lie
+// far outside a tiny face, where the atlas shows other tiles.
 struct TerrainVaryings {
     @builtin(position) position: vec4<f32>,
     @location(0) world_position: vec4<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) light: vec3<f32>,
+    @location(2) @interpolate(perspective, centroid) uv: vec2<f32>,
+    @location(3) @interpolate(perspective, centroid) light: vec3<f32>,
     @location(4) @interpolate(flat) frames: u32,
-    @location(5) color: vec4<f32>,
+    @location(5) @interpolate(perspective, centroid) color: vec4<f32>,
+    // A random number for each card, which stays the same while the view moves.
+    @location(6) @interpolate(flat) card: u32,
+}
+
+struct TerrainOutput {
+    @location(0) color: vec4<f32>,
+    // Solid faces go without a mask, which would turn off the early depth test.
+    @if(MAY_DISCARD)
+    @builtin(sample_mask) mask: u32,
 }
 
 /// Unpack the four words written by `Terrain::mesh`.
@@ -34,6 +48,7 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) words: vec4<u32>)
     // Chunks count steps of 1/1024 block from -8, and small models finer ones from -2.
     let flags = high.y;
     let small = (flags >> 15u) == 1u;
+    out.card = (words.x ^ (words.y * 0x9e3779b1u)) * 0x85ebca6bu;
     let steps = select(1024.0, 16384.0, small);
     let position = vec3<f32>(vec3(low.x, high.x, low.y)) / steps - select(8.0, 2.0, small);
     let motion = (flags >> 12u) & 7u;
@@ -85,12 +100,16 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) words: vec4<u32>)
 ///
 /// The alpha of the texture is that of about six blocks of water seen from above.
 @if(WATER)
-fn water_opacity(alpha: f32, position: vec4<f32>, offset: vec3<f32>) -> f32 {
-    let normal = normalize(cross(dpdx(offset), dpdy(offset)));
+fn water_opacity(alpha: f32, position: vec4<f32>, offset: vec3<f32>, normal: vec3<f32>) -> f32 {
     let radius = length(offset);
     let facing = max(abs(dot(offset, normal)) / radius, 0.01);
     // A depth is the reciprocal of a distance, and zero where nothing solid follows.
-    let solid = max(prepass_depth(position, 0u), 1e-6);
+    // Take the farthest sample, because others may show what stands before the water.
+    var solid = prepass_depth(position, 0u);
+    for (var i = 1u; i < samples; i += 1u) {
+        solid = min(solid, prepass_depth(position, i));
+    }
+    solid = max(solid, 1e-6);
     var path = radius * (position.z / solid - 1.0);
     // Beside glass the water ends long before the next solid thing behind it.
     if (abs(normal.y) < 0.5 || offset.y > 0.0) {
@@ -100,12 +119,23 @@ fn water_opacity(alpha: f32, position: vec4<f32>, offset: vec3<f32>) -> f32 {
     return 1.0 - min(clear, 1.0);
 }
 
+/// Choose as many samples of a pixel as the alpha of a masked texel asks for.
+///
+/// From afar the alpha tells how much of the texel the leaves cover. Every card rounds
+/// and starts at a sample of its own, so that several in a row hide what is behind them.
+fn covered(alpha: f32, card: u32) -> u32 {
+    let count = u32(alpha * f32(samples) + f32(card >> 24u) / 256.0);
+    let mask = (1u << count) - 1u;
+    // Two copies side by side turn the shift into a rotation.
+    return (mask | (mask << samples)) >> ((card >> 16u) % samples);
+}
+
 /// Animate both atlases and select the fog target when specializing the blend mode.
 ///
 /// The material is unlit without tonemapping, so sample its texture directly instead of
 /// assembling Bevy's full PBR input for every pixel.
 @fragment
-fn fragment(in: TerrainVaryings, @builtin(front_facing) outside: bool) -> FragmentOutput {
+fn fragment(in: TerrainVaryings, @builtin(front_facing) outside: bool) -> TerrainOutput {
     var uv = in.uv;
     if (in.frames > 1u) {
         let frame = u32(globals.time * animation.y) % in.frames;
@@ -118,9 +148,18 @@ fn fragment(in: TerrainVaryings, @builtin(front_facing) outside: bool) -> Fragme
         let radius = distance(in.world_position.xyz, view.world_position.xyz);
         let range = dome.direction_range.zw;
         let fog = saturate((radius - range.x) / (range.y - range.x));
-        return FragmentOutput(vec4(mix(texel.rgb, vec3(1.0), fog), 1.0));
+        return TerrainOutput(vec4(mix(texel.rgb, vec3(1.0), fog), 1.0));
     }
     @else {
+        @if(MAY_DISCARD)
+        let mask = covered(texel.a, in.card);
+        @if(MAY_DISCARD)
+        if ((mask & ((1u << samples) - 1u)) == 0u) {
+            discard;
+        }
+        @if(MAY_DISCARD)
+        let color = vec4(texel.rgb, 1.0);
+        @else
         let color = alpha_discard(material.flags, material.alpha_cutoff, texel);
         // Use the same render space for chunks, travellers and projected hands.
         let lighting = with_held_light(in.light, in.world_position.xyz);
@@ -129,8 +168,12 @@ fn fragment(in: TerrainVaryings, @builtin(front_facing) outside: bool) -> Fragme
         let offset = in.world_position.xyz - view.world_position.xyz;
         let radius = length(offset);
         @if(WATER) {
+            // Derivatives need every pixel, also those of the other side.
+            let normal = normalize(cross(dpdx(offset), dpdy(offset)));
             // A swimmer below looks at the back of the surface.
-            shaded.a = select(shaded.a, water_opacity(shaded.a, in.position, offset), outside);
+            if (outside) {
+                shaded.a = water_opacity(shaded.a, in.position, offset, normal);
+            }
         }
         // The first pair holds the sun direction used by sky_color.
         let range = dome.direction_range.zw;
@@ -138,6 +181,9 @@ fn fragment(in: TerrainVaryings, @builtin(front_facing) outside: bool) -> Fragme
             let fog = saturate((radius - range.x) / (range.y - range.x));
             shaded = vec4(mix(shaded.rgb, sky_color(offset / radius), fog), shaded.a);
         }
-        return FragmentOutput(shaded);
+        @if(MAY_DISCARD)
+        return TerrainOutput(shaded, mask);
+        @else
+        return TerrainOutput(shaded);
     }
 }

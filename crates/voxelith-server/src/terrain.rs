@@ -1,14 +1,17 @@
 //! Commit terrain edits and settle attachments across vertical layer seams.
 use std::sync::Arc;
 
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{
+    ecs::system::SystemParam, platform::collections::HashMap, prelude::*,
+};
 use bevy_replicon::prelude::*;
 use voxelith_core::{
     Blank, BlockDef, BlockId, BlockPos, CellState, ChunkPos, Content, Face,
     Facing, Farm, ItemStack, LocalIndex, SignText, ToolKind,
 };
 use voxelith_protocol::{
-    BlankChanged, BlockChanged, PlantTended, SignChanged, TerrainEvent,
+    BlankChanged, BlockBatch, BlockChanged, PlantTended, SignChanged,
+    TerrainEvent,
 };
 
 use crate::{
@@ -126,8 +129,12 @@ impl TerrainWriter<'_, '_> {
         for &column in &banks {
             environment.catch_up(column, self);
         }
-        for (pos, _) in cells {
-            environment.catch_up(pos.column(), self);
+        let mut columns: Vec<_> =
+            cells.iter().map(|(pos, _)| pos.column()).collect();
+        columns.sort_unstable_by_key(|it: &IVec2| it.to_array());
+        columns.dedup();
+        for column in columns {
+            environment.catch_up(column, self);
         }
         let mut replaced = Vec::with_capacity(cells.len());
         for &(pos, cell) in cells {
@@ -148,13 +155,14 @@ impl TerrainWriter<'_, '_> {
             {
                 chunk.tended.remove(&pos.local());
             }
-            let old = self.put(pos, cell);
+            replaced.push(self.put(pos, cell));
+        }
+        self.publish(cells);
+        for (&(pos, cell), old) in cells.iter().zip(replaced) {
+            // Clients forget the state of a field with its old block, so the new one follows.
             if old.occupant() != cell.occupant() {
                 self.till(environment, pos);
             }
-            replaced.push(old);
-        }
-        for (&(pos, cell), old) in cells.iter().zip(replaced) {
             self.after_write(pos, old, cell);
             self.keep_floor(environment, pos, cell);
             // An edit can affect another cell by sheltering a surface or a lake.
@@ -200,10 +208,42 @@ impl TerrainWriter<'_, '_> {
     pub(crate) fn write(&mut self, pos: BlockPos, cell: impl Into<CellState>) {
         let cell = cell.into();
         let old = self.put(pos, cell);
+        self.publish(&[(pos, cell)]);
         self.after_write(pos, old, cell);
     }
 
-    /// Exchange one cell and return the old one, spilling everything stored in it once.
+    /// Tell clients what cells hold now. A large edit, such as a whole tree, travels as one
+    /// message for each layer.
+    fn publish(&mut self, cells: &[(BlockPos, CellState)]) {
+        const FEW: usize = 8;
+        if cells.len() <= FEW {
+            for &(pos, cell) in cells {
+                Interest::broadcast(
+                    &self.clients,
+                    &mut self.events,
+                    pos.chunk(),
+                    TerrainEvent::Edit(BlockChanged { pos, cell }),
+                );
+            }
+            return;
+        }
+        let mut layers: HashMap<_, Vec<_>> = HashMap::new();
+        for &(pos, cell) in cells {
+            let changes = layers.entry(pos.chunk()).or_default();
+            changes.push((pos.local(), cell));
+        }
+        for (chunk, changes) in layers {
+            Interest::broadcast(
+                &self.clients,
+                &mut self.events,
+                chunk,
+                TerrainEvent::Batch(BlockBatch { chunk, changes }),
+            );
+        }
+    }
+
+    /// Exchange one cell and return the old one, spilling everything stored in it once. The
+    /// caller publishes it.
     fn put(&mut self, pos: BlockPos, cell: CellState) -> CellState {
         // The harvest of a crop depends on its soil, so the crop has to fall first.
         let blocks = &self.registry.0.blocks;
@@ -259,12 +299,6 @@ impl TerrainWriter<'_, '_> {
         for stack in left {
             self.drops.writer.write(DropSpawn::at_block(pos, stack));
         }
-        Interest::broadcast(
-            &self.clients,
-            &mut self.events,
-            pos.chunk(),
-            TerrainEvent::Edit(BlockChanged { pos, cell }),
-        );
         old
     }
 
@@ -424,7 +458,9 @@ impl TerrainWriter<'_, '_> {
             });
             if joined != fence {
                 // Every form holds the same blocks, so nothing else has to settle.
-                self.put(at, cell.with_occupant(joined));
+                let joined = cell.with_occupant(joined);
+                self.put(at, joined);
+                self.publish(&[(at, joined)]);
                 self.filled.write(CellFilled(at));
             }
         }
@@ -522,6 +558,35 @@ impl TerrainWriter<'_, '_> {
         }
     }
 
+    /// Roll the tables of many blocks that somebody mines at once, and add up each kind.
+    pub(crate) fn reap(
+        &mut self,
+        blocks: impl IntoIterator<Item = BlockId>,
+        tool: Option<ToolKind>,
+    ) -> Vec<(ItemStack, u32)> {
+        let content = &self.registry.0;
+        let mut heap: Vec<(ItemStack, u32)> = Vec::new();
+        for block in blocks {
+            let def = content.blocks.def(block);
+            for entry in def.into_iter().flat_map(|def| &def.mining.drops) {
+                if !entry.applies(tool) {
+                    continue;
+                }
+                let Some(stack) = entry.roll(&mut self.drops.rng, content)
+                else {
+                    continue;
+                };
+                // All of them are equally fresh, so they differ only in their count.
+                let known = heap.iter_mut().find(|it| it.0.item == stack.item);
+                match known {
+                    Some((_, count)) => *count += u32::from(stack.count),
+                    None => heap.push((stack, stack.count.into())),
+                }
+            }
+        }
+        heap
+    }
+
     /// Release what has lost its support: a whole cell, or only the inner block of snow
     /// and water.
     ///
@@ -616,7 +681,12 @@ impl BlockDrops<'_, '_> {
     }
 
     /// Let one stack jump out of a mined cell, or fall straight down.
-    fn toss(&mut self, pos: BlockPos, stack: ItemStack, scatter: bool) {
+    pub(crate) fn toss(
+        &mut self,
+        pos: BlockPos,
+        stack: ItemStack,
+        scatter: bool,
+    ) {
         let mut drop = DropSpawn::at_block(pos, stack);
         if scatter {
             drop.velocity = Vec3::new(

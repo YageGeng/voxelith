@@ -18,6 +18,7 @@ from blocks.hives import (
 from blocks.pens import EGG_CREAM, EGG_SHADE, EGG_SPECK, egg_shell
 from blocks.workbenches import FLOUR_DUST
 from canvas import (
+    OPAQUE,
     RGB,
     SIZE,
     Grid,
@@ -41,16 +42,28 @@ MILK_HI: RGB = (246, 244, 236)
 MILK_MID: RGB = (232, 228, 214)
 MILK_SHADE: RGB = (208, 202, 186)
 
-# River fish tones (silver-olive fresh, browned roasted, pale dry salted).
-FISH_BACK_RAW: RGB = (68, 86, 72)
-FISH_MID_RAW: RGB = (134, 148, 134)
-FISH_BELLY_RAW: RGB = (206, 210, 198)
+# River fish tones (silver-olive perch, silver-grey minnow, bronze-olive pike/carp).
+FISH_BACK_RAW: RGB = (62, 82, 64)
+FISH_MID_RAW: RGB = (128, 146, 126)
+FISH_BELLY_RAW: RGB = (208, 212, 198)
+FISH_BAR_RAW: RGB = (50, 64, 52)
+FISH_FIN_RAW: RGB = (118, 124, 96)
+MINNOW_BACK: RGB = (76, 92, 102)
+MINNOW_MID: RGB = (156, 166, 172)
+MINNOW_BELLY: RGB = (218, 222, 224)
+MINNOW_FIN: RGB = (144, 152, 156)
+BIG_FISH_BACK: RGB = (66, 72, 48)
+BIG_FISH_MID: RGB = (132, 126, 86)
+BIG_FISH_BELLY: RGB = (202, 192, 154)
+BIG_FISH_SPOT: RGB = (168, 164, 114)
+BIG_FISH_FIN: RGB = (126, 88, 52)
 FISH_DARK_ROAST: RGB = (82, 46, 24)
 FISH_MID_ROAST: RGB = (158, 98, 48)
 FISH_LIGHT_ROAST: RGB = (204, 144, 78)
 FISH_DRY_SALT: RGB = (164, 158, 142)
 FISH_FLESH_SALT: RGB = (214, 206, 186)
 SALT_CRYSTAL: RGB = (238, 244, 248)
+FISH_OUTLINE: RGB = (46, 37, 35)
 
 
 def dough_surface(rng: random.Random) -> Grid:
@@ -253,25 +266,42 @@ def fish_scales(
     mid: RGB,
     belly: RGB,
     *,
+    y_top: int = 0,
+    y_bot: int = SIZE - 1,
+    bar_color: RGB | None = None,
+    spot_color: RGB | None = None,
     roasted: bool = False,
     salted: bool = False,
 ) -> Grid:
-    """Paint side scales of a river fish with dorsal-to-belly countershading."""
+    """Paint symmetric side scales mapped onto the exact world-projected [y_top..y_bot] pixel band.
+
+    Omits single-sided eyes so world-projected East and West faces stay anatomically consistent.
+    """
+    field = periodic_field(rng, ((8, 0.7), (4, 0.4)))
     rows = blank_canvas()
+    span = max(1, y_bot - y_top)
     for y in range(SIZE):
-        t = y / (SIZE - 1)
+        t = max(0.0, min(1.0, (y - y_top) / span))
         for x in range(SIZE):
-            if t < 0.35:
-                base = blend_rgb(back, mid, t / 0.35)
+            if t < 0.38:
+                base = blend_rgb(back, mid, t / 0.38)
             else:
-                base = blend_rgb(mid, belly, (t - 0.35) / 0.65)
-            # Overlapping scale arcs.
-            sx = (x + (2 if (y // 3) % 2 else 0)) % 4
-            sy = y % 3
-            if sx == 0 or sy == 0:
-                base = shift(base, -10)
-            elif sx == 2 and sy == 1:
-                base = shift(base, 8)
+                base = blend_rgb(mid, belly, (t - 0.38) / 0.62)
+            # Subtle perch-like vertical flank bars fading cleanly toward belly.
+            if bar_color is not None and t < 0.78:
+                bar = math.sin(x * 1.15) > 0.35
+                if bar:
+                    fade = max(0.0, 1.0 - max(0.0, t - 0.12) / 0.68)
+                    base = blend_rgb(base, bar_color, 0.68 * fade)
+            # Subtle pike/carp flank mottling.
+            if spot_color is not None and 0.18 < t < 0.74 and field[y][x] > 0.20:
+                base = blend_rgb(base, spot_color, 0.72)
+            # Crisp small scale texture aligned to world-projected box resolution.
+            sx = (x + (1 if y % 2 else 0)) % 2
+            if sx == 0:
+                base = shift(base, -8)
+            elif y % 2 == 1:
+                base = shift(base, 5)
             # Crisp charred diagonal grill stripes.
             if roasted and (x + y // 2) % 9 in (0, 1):
                 base = blend_rgb(base, (44, 24, 14), 0.72)
@@ -279,18 +309,145 @@ def fish_scales(
             if salted and rng.random() < 0.14:
                 base = SALT_CRYSTAL
             paint_pixel(rows, x, y, shift(base, rng.randint(-4, 4)))
-    # Subtle gill line and dark fish eye near left/front edge for 3D legibility.
-    for y in range(8, 24):
-        paint_pixel(rows, 8, y, shift(back, -18))
-    paint_pixel(rows, 4, 12, (28, 26, 24))
-    paint_pixel(rows, 5, 12, (28, 26, 24))
-    paint_pixel(rows, 4, 11, (220, 224, 222) if not roasted else (140, 116, 86))
+    return rows
+
+
+def fish_head_tex(
+    rng: random.Random,
+    back: RGB,
+    mid: RGB,
+    belly: RGB,
+    iris: RGB,
+    *,
+    y_top: int,
+    y_bot: int,
+    eye_z_px: int,
+    eye_y_px: int,
+    big_eye: bool = False,
+) -> Grid:
+    """Paint a world-projected head texture with symmetric eyes placed for both West & East faces.
+
+    West (-X) samples u = z * 2, East (+X) samples u = 32 - z * 2, so mirroring eye_z_px guarantees
+    both sides display the eye at the exact same anatomical spot on the head box.
+    """
+    rows = fish_scales(rng, back, mid, belly, y_top=y_top, y_bot=y_bot)
+    for ex in (eye_z_px, SIZE - 1 - eye_z_px):
+        if big_eye:
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    col = (24, 24, 26) if (dx == 0 and dy == 0) else iris
+                    paint_pixel(rows, ex + dx, eye_y_px + dy, col)
+            paint_pixel(rows, ex, eye_y_px - 1, (228, 232, 224))
+        else:
+            paint_pixel(rows, ex, eye_y_px, (24, 24, 26))
+            paint_pixel(rows, ex, eye_y_px - 1, iris)
+    return rows
+
+
+def fish_fin_tex(rng: random.Random, base: RGB, tip: RGB) -> Grid:
+    """Paint delicate striated fish fin rays fading gently from base to outer edge."""
+    rows = blank_canvas()
+    for y in range(SIZE):
+        t = y / (SIZE - 1)
+        for x in range(SIZE):
+            ray = 12 if (x % 3 == 0) else (-7 if x % 3 == 1 else 0)
+            col = blend_rgb(tip, base, t)
+            paint_pixel(rows, x, y, shift(col, ray + rng.randint(-4, 4)))
     return rows
 
 
 def fish_raw_side(rng: random.Random) -> Grid:
-    """Paint fresh silver-olive river fish side scales."""
-    return fish_scales(rng, FISH_BACK_RAW, FISH_MID_RAW, FISH_BELLY_RAW)
+    """Paint fresh silver-olive river perch scales mapped to y=1..5 (PNG v=22..29)."""
+    return fish_scales(
+        rng,
+        FISH_BACK_RAW,
+        FISH_MID_RAW,
+        FISH_BELLY_RAW,
+        y_top=22,
+        y_bot=30,
+        bar_color=FISH_BAR_RAW,
+    )
+
+
+def fish_raw_head(rng: random.Random) -> Grid:
+    """Paint perch head mapped to y=1..4 (z=3..5) with symmetric amber-ringed eye."""
+    return fish_head_tex(
+        rng,
+        FISH_BACK_RAW,
+        FISH_MID_RAW,
+        FISH_BELLY_RAW,
+        (194, 178, 122),
+        y_top=22,
+        y_bot=30,
+        eye_z_px=7,
+        eye_y_px=26,
+        big_eye=False,
+    )
+
+
+def fish_raw_fin(rng: random.Random) -> Grid:
+    """Paint olive-amber striated perch fin."""
+    return fish_fin_tex(rng, FISH_FIN_RAW, (158, 150, 112))
+
+
+def minnow_body(rng: random.Random) -> Grid:
+    """Paint sleek silver-grey minnow scales mapped to y=1..3 (PNG v=26..29)."""
+    return fish_scales(rng, MINNOW_BACK, MINNOW_MID, MINNOW_BELLY, y_top=26, y_bot=30)
+
+
+def minnow_head(rng: random.Random) -> Grid:
+    """Paint small silver minnow head (z=5..6, y=1..2) with crisp dark eye."""
+    return fish_head_tex(
+        rng,
+        MINNOW_BACK,
+        MINNOW_MID,
+        MINNOW_BELLY,
+        (206, 214, 220),
+        y_top=26,
+        y_bot=30,
+        eye_z_px=11,
+        eye_y_px=28,
+        big_eye=False,
+    )
+
+
+def minnow_fin(rng: random.Random) -> Grid:
+    """Paint pale smoky-silver minnow fin."""
+    return fish_fin_tex(rng, MINNOW_FIN, (202, 208, 214))
+
+
+def big_fish_body(rng: random.Random) -> Grid:
+    """Paint heavy olive-bronze pike/carp scales mapped to y=1..6 (PNG v=20..29)."""
+    return fish_scales(
+        rng,
+        BIG_FISH_BACK,
+        BIG_FISH_MID,
+        BIG_FISH_BELLY,
+        y_top=20,
+        y_bot=30,
+        spot_color=BIG_FISH_SPOT,
+    )
+
+
+def big_fish_head(rng: random.Random) -> Grid:
+    """Paint broad bronze-olive big-fish head (z=2..5, y=1..5) with fierce amber-ringed eye."""
+    return fish_head_tex(
+        rng,
+        BIG_FISH_BACK,
+        BIG_FISH_MID,
+        BIG_FISH_BELLY,
+        (210, 162, 82),
+        y_top=20,
+        y_bot=30,
+        eye_z_px=6,
+        eye_y_px=25,
+        big_eye=True,
+    )
+
+
+def big_fish_fin(rng: random.Random) -> Grid:
+    """Paint warm dusky amber-brown big-fish fin rays."""
+    return fish_fin_tex(rng, BIG_FISH_FIN, (166, 124, 74))
 
 
 def fish_roasted_side(rng: random.Random) -> Grid:
@@ -304,6 +461,160 @@ def fish_salted_side(rng: random.Random) -> Grid:
     """Paint split, dried, pale salted river fish frosted with salt crystals."""
     return fish_scales(
         rng, FISH_DRY_SALT, FISH_FLESH_SALT, (228, 222, 204), salted=True
+    )
+
+
+def _draw_fish_icon(
+    rng: random.Random,
+    *,
+    length: int,
+    half_h: float,
+    back: RGB,
+    mid: RGB,
+    belly: RGB,
+    fin: RGB,
+    bar: RGB | None = None,
+    spot: RGB | None = None,
+    double_dorsal: bool = False,
+) -> Grid:
+    """Paint a native 32x32 side-profile fish icon facing left with crisp dark outline."""
+    pixels: dict[tuple[int, int], RGB] = {}
+    cx, cy = 15.0, 16.0
+    x_head = cx - 0.5 * length
+    x_tail_base = x_head + 0.78 * length
+    x_tail_end = cx + 0.5 * length
+
+    # Body contour (tapered snout -> broad shoulder -> narrow tail wrist)
+    for x in range(int(x_head), int(x_tail_base) + 1):
+        u = (x - x_head) / max(1.0, x_tail_base - x_head)
+        profile = math.sin(math.pi * (u**0.72))
+        top_y = cy - half_h * (0.28 + 0.72 * profile)
+        bot_y = cy + half_h * (0.22 + 0.78 * profile)
+        for y in range(round(top_y), round(bot_y) + 1):
+            t = (y - top_y) / max(1.0, bot_y - top_y)
+            col = (
+                blend_rgb(back, mid, t / 0.42)
+                if t < 0.42
+                else blend_rgb(mid, belly, (t - 0.42) / 0.58)
+            )
+            if (
+                bar is not None
+                and 0.24 < u < 0.80
+                and t < 0.72
+                and int(u * 11) % 2 == 0
+            ):
+                col = blend_rgb(col, bar, 0.52 * (1.0 - t))
+            if (
+                spot is not None
+                and 0.28 < u < 0.84
+                and 0.25 < t < 0.74
+                and (x * 7 + y * 5) % 9 == 0
+            ):
+                col = blend_rgb(col, spot, 0.65)
+            # Subtle curved gill arc behind eye
+            gill_u = 0.25 + 0.04 * math.sin(math.pi * t)
+            if abs(u - gill_u) < 0.035 and 0.20 < t < 0.84:
+                col = shift(back, -18)
+            pixels[x, y] = shift(col, rng.randint(-4, 4))
+
+    # Forked tail fin
+    for x in range(int(x_tail_base), int(x_tail_end) + 1):
+        tu = (x - x_tail_base) / max(1.0, x_tail_end - x_tail_base)
+        spread = half_h * (0.25 + 0.65 * tu)
+        notch = half_h * 0.42 * tu
+        for y in range(round(cy - spread), round(cy + spread) + 1):
+            if abs(y - cy) >= notch:
+                pixels[x, y] = shift(fin, -8 if (y % 2) else 6)
+
+    # Dorsal fin (single sweeping or perch two-part)
+    dorsal_spans = ((0.30, 0.52), (0.56, 0.70)) if double_dorsal else ((0.34, 0.66),)
+    for s0, s1 in dorsal_spans:
+        x0 = round(x_head + s0 * (x_tail_base - x_head))
+        x1 = round(x_head + s1 * (x_tail_base - x_head))
+        for x in range(x0, x1 + 1):
+            fu = (x - x0) / max(1.0, x1 - x0)
+            body_top = round(
+                cy
+                - half_h
+                * (
+                    0.28
+                    + 0.72
+                    * math.sin(
+                        math.pi * (((x - x_head) / (x_tail_base - x_head)) ** 0.72)
+                    )
+                )
+            )
+            fh = round(max(1.0, half_h * 0.58 * math.sin(math.pi * (0.2 + 0.8 * fu))))
+            for y in range(body_top - fh, body_top + 1):
+                pixels[x, y] = shift(fin, -8 if (x % 2 == 0) else 6)
+
+    # Small ventral/pelvic fin
+    vx0 = round(x_head + 0.56 * (x_tail_base - x_head))
+    for dx in range(max(2, round(length * 0.12))):
+        pixels[vx0 + dx, round(cy + half_h * 0.82)] = shift(fin, -6)
+        if half_h >= 4.0:
+            pixels[vx0 + dx, round(cy + half_h * 0.98)] = shift(fin, -12)
+
+    # Crisp dark eye with tiny highlight
+    ex = round(x_head + 0.16 * (x_tail_base - x_head))
+    ey = round(cy - 0.18 * half_h)
+    pixels[ex, ey] = (24, 24, 26)
+    if half_h >= 4.0:
+        pixels[ex + 1, ey] = (24, 24, 26)
+        pixels[ex, ey - 1] = (224, 230, 228)
+
+    rows = blank_canvas()
+    for y in range(SIZE):
+        for x in range(SIZE):
+            if (x, y) in pixels:
+                rows[y][x] = (*pixels[x, y], OPAQUE)
+            elif any(
+                (x + dx, y + dy) in pixels
+                for dx, dy in ((0, 1), (0, -1), (1, 0), (-1, 0))
+            ):
+                rows[y][x] = (*FISH_OUTLINE, OPAQUE)
+    return rows
+
+
+def minnow_icon(rng: random.Random) -> Grid:
+    """Paint a native 32x32 slender silver-grey minnow icon."""
+    return _draw_fish_icon(
+        rng,
+        length=18,
+        half_h=2.8,
+        back=MINNOW_BACK,
+        mid=MINNOW_MID,
+        belly=MINNOW_BELLY,
+        fin=MINNOW_FIN,
+    )
+
+
+def raw_fish_icon(rng: random.Random) -> Grid:
+    """Paint a native 32x32 olive-silver river perch icon with vertical bars and split dorsal fin."""
+    return _draw_fish_icon(
+        rng,
+        length=24,
+        half_h=5.2,
+        back=FISH_BACK_RAW,
+        mid=FISH_MID_RAW,
+        belly=FISH_BELLY_RAW,
+        fin=FISH_FIN_RAW,
+        bar=FISH_BAR_RAW,
+        double_dorsal=True,
+    )
+
+
+def big_fish_icon(rng: random.Random) -> Grid:
+    """Paint a native 32x32 heavy bronze-olive pike/carp icon with mottled flanks."""
+    return _draw_fish_icon(
+        rng,
+        length=28,
+        half_h=6.8,
+        back=BIG_FISH_BACK,
+        mid=BIG_FISH_MID,
+        belly=BIG_FISH_BELLY,
+        fin=BIG_FISH_FIN,
+        spot=BIG_FISH_SPOT,
     )
 
 
@@ -956,21 +1267,6 @@ HONEY_FISH_ICONS: dict[str, Sprite] = {
             "    kkk",
         ],
     ),
-    # Whole silver-olive river fish in crisp side profile with connected forked tail.
-    "raw_fish": (
-        1,
-        4,
-        [
-            "       bb",
-            "     bbbbbb  b",
-            "   bbbFFFFFbbb",
-            "  beFFFFFFfFbb",
-            " bFFfFffFffffb",
-            "  aFffFFFfaabb",
-            "   aaaaaaaa  b",
-            "     aaaa",
-        ],
-    ),
     # Browned roasted river fish with dark char grill marks across its flank.
     "roasted_fish": (
         1,
@@ -1042,8 +1338,25 @@ def build(out: Output) -> None:
             "honeycomb": honeycomb,
             "honey": honey,
             "fish_raw_side": fish_raw_side,
+            "fish_raw_head": fish_raw_head,
+            "fish_raw_fin": fish_raw_fin,
+            "minnow_body": minnow_body,
+            "minnow_head": minnow_head,
+            "minnow_fin": minnow_fin,
+            "big_fish_body": big_fish_body,
+            "big_fish_head": big_fish_head,
+            "big_fish_fin": big_fish_fin,
             "fish_roasted_side": fish_roasted_side,
             "fish_salted_side": fish_salted_side,
+        },
+    )
+    out.paint(
+        f"{TEXTURES}/item",
+        "fish_icons32",
+        {
+            "minnow": minnow_icon,
+            "raw_fish": raw_fish_icon,
+            "big_fish": big_fish_icon,
         },
     )
     out.icons(MEAL_ICONS, MEAL_PALETTE)

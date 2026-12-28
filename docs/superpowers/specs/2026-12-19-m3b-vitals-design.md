@@ -234,7 +234,7 @@ client：
 - `death_screen_releases_cursor`
 - `freshness_bar_colors`
 
-### 9.2 截图验收（隔离的虚拟会话）
+### 9.2 截图验收
 
 1. 生存模式 HUD：生命、饱食度两条状态条，加上快捷栏。
 2. 水下的氧气条。

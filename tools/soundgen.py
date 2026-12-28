@@ -372,6 +372,40 @@ def trap_shut() -> np.ndarray:
     return y
 
 
+def tree_fall() -> np.ndarray:
+    """Synthesize a felled tree: logs thud to the ground under breaking twigs and leaves."""
+    rng = np.random.default_rng(504)
+    dur = 1.25
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    # The trunk lands first, and bounces once.
+    y = np.zeros(n, dtype=np.float32)
+    for t0, amp in ((0.05, 1.0), (0.24, 0.34)):
+        i0 = int(t0 * SR)
+        s = t[: n - i0]
+        freq = 74.0 * np.exp(-s * 9.0) + 36.0
+        body = np.sin(2.0 * np.pi * np.cumsum(freq) / SR) * np.exp(-s * 10.0)
+        soil = one_pole_lp(rng.standard_normal(len(s)).astype(np.float32), 260.0)
+        y[i0:] += amp * (body + 1.6 * soil * np.exp(-s * 16.0))
+    # The crown rushes down on both sides of that.
+    rush = biquad_bandpass(rng.standard_normal(n).astype(np.float32), 2600.0, q=0.7)
+    rush = one_pole_lp(rush, 4200.0) * np.exp(-(((t - 0.16) / 0.2) ** 2))
+    y += 0.55 * rush * (0.7 + 0.3 * np.sin(2.0 * np.pi * 17.0 * t))
+    # Single twigs snap in between.
+    for t0 in rng.uniform(0.02, 0.7, 14):
+        i0 = int(t0 * SR)
+        s = t[: min(n - i0, int(0.05 * SR))]
+        snap = biquad_bandpass(
+            rng.standard_normal(len(s)).astype(np.float32),
+            rng.uniform(900, 2400),
+            q=2.0,
+        )
+        y[i0 : i0 + len(s)] += (
+            rng.uniform(0.2, 0.6) * (1.0 - t0) * snap * np.exp(-s * 90.0)
+        )
+    return y
+
+
 # Every sound, with the length of its fade-out in milliseconds
 SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "rabbit-alarm": (rabbit_alarm, 40.0),
@@ -389,6 +423,7 @@ SOUNDS: dict[str, tuple[Callable[[], np.ndarray], float]] = {
     "bow-shot": (bow_shot, 40.0),
     "arrow-hit": (arrow_hit, 40.0),
     "trap-shut": (trap_shut, 40.0),
+    "tree-fall": (tree_fall, 240.0),
 }
 
 

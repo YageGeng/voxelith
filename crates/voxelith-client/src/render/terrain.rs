@@ -396,6 +396,15 @@ impl Terrain {
         }
     }
 
+    /// Dress whatever carries its own light like the terrain itself.
+    pub(crate) fn surface(
+        &self,
+        layer: RenderLayer,
+    ) -> MeshMaterial3d<TerrainMaterial> {
+        let material = self.materials.get(layer as usize);
+        MeshMaterial3d(material.expect("terrain layer").clone())
+    }
+
     /// Place static geometry, such as one layer of a chunk, with the alpha mode of its layer.
     pub(crate) fn spawn(
         &self,
@@ -405,13 +414,11 @@ impl Terrain {
         layer: RenderLayer,
         mesh: Mesh3d,
     ) -> Entity {
-        let material = self.materials.get(layer as usize);
-        let material = material.expect("terrain layer").clone();
         let entity = commands.spawn((
             // No scene geometry may survive a world switch.
             DespawnOnExit(crate::AppState::Session),
             mesh,
-            MeshMaterial3d(material),
+            self.surface(layer),
             // A worker may have started before the last origin change.
             origin.pin(pos),
         ));

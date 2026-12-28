@@ -78,7 +78,7 @@ impl ColumnTints {
     }
 
     /// Resolve sparse registry IDs without allocating slots for unused maps.
-    pub(super) fn packed(&self, id: ColormapId, cell: usize) -> PackedTint {
+    pub fn packed(&self, id: ColormapId, cell: usize) -> PackedTint {
         self.colors
             .iter()
             .find(|(map, _)| *map == id)

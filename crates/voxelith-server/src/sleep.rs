@@ -14,8 +14,8 @@ use voxelith_core::{
     Night,
 };
 use voxelith_protocol::{
-    BedNotice, Craft, HoldUse, InventoryRequest, MiningTarget, PlaceBlock,
-    PlayerPose, Rise, Stab, WriteSign,
+    BedNotice, Craft, HoldUse, InventoryRequest, LineRequest, MiningTarget,
+    PlaceBlock, PlayerPose, Rise, Stab, WriteSign,
 };
 
 use crate::{
@@ -74,6 +74,7 @@ pub(crate) struct Requests<'w, 's> {
     inventory: MessageReader<'w, 's, FromClient<InventoryRequest>>,
     targets: MessageReader<'w, 's, FromClient<MiningTarget>>,
     holds: MessageReader<'w, 's, FromClient<HoldUse>>,
+    lines: MessageReader<'w, 's, FromClient<LineRequest>>,
 }
 
 impl Requests<'_, '_> {
@@ -93,6 +94,7 @@ impl Requests<'_, '_> {
             .chain(self.crafts.read().map(|sent| sent.client_id))
             .chain(self.signs.read().map(|sent| sent.client_id))
             .chain(self.stabs.read().map(|sent| sent.client_id))
+            .chain(self.lines.read().map(|sent| sent.client_id))
             .chain(mined.map(|sent| sent.client_id))
             .chain(held.map(|sent| sent.client_id))
             .collect()

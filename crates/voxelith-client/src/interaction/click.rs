@@ -4,9 +4,11 @@ use typed_builder::TypedBuilder;
 use voxelith_core::{
     Angling, BlockDef, BlockId, BlockPos, BlockRole, Content, Face, Furniture,
     HeldSlot, Individual, InventoryAction, ItemDef, ItemId, KilnAction,
-    Lighter, PitAction, PitTop, Pot, RayHit, ToolKind, UseAction,
+    Lighter, PitAction, PitTop, Pot, RayHit, UseAction,
 };
-use voxelith_protocol::{FirePit, Interact, Pat, PlaceBlock, PlayerPose};
+use voxelith_protocol::{
+    FirePit, Interact, LineRequest, Pat, PlaceBlock, PlayerPose,
+};
 
 use super::{Aim, Interaction, Pointer, UseProgress, held_use::UsePress};
 use crate::{
@@ -28,6 +30,9 @@ enum RightClick {
     OpenChest(BlockPos),
     /// Stroke the animal right ahead, or lift it.
     Pat,
+    /// Throw the line of the rod in the main hand, or pull it in.
+    Cast,
+    Reel,
     /// Ask for the shapes of a blank or the text of a sign.
     Open(BlockPos),
     /// End the click without any effect, also for the other hand.
@@ -62,6 +67,11 @@ impl Interaction<'_, '_> {
     ) -> Option<RightClick> {
         let inventory = &self.player.inventory;
         let main = inventory.main_hand();
+        // Whoever waits for a bite cannot look for a free spot to click on first.
+        let items = &self.target.content.0.items;
+        if self.line.0.is_some() && inventory.rod(items).is_some() {
+            return Some(RightClick::Reel);
+        }
         // These need no item, so an empty main hand can do them as well.
         let interact = |pos| {
             Some(RightClick::Interact(Interact {
@@ -325,13 +335,19 @@ impl Interaction<'_, '_> {
         {
             return Some(RightClick::Place { hit, slot });
         }
+        if let Some(rod) = self.player.inventory.rod(&content.items) {
+            // Without water in sight a rod is no good for anything.
+            if rod == stack && slot != HeldSlot::Offhand {
+                return water.map(|_| RightClick::Cast);
+            }
+            // Whoever misses the water does not mean to eat the bait.
+            if content.items.def(stack.item)?.bait.is_some() {
+                return None;
+            }
+        }
         let action = UseAction::bare(stack, self.can_eat(), content)?;
         // Any animal in reach has had its turn.
         if action.needs_animal() {
-            return None;
-        }
-        // Without water in sight a rod is no good for anything.
-        if matches!(action, UseAction::Fish(_)) && water.is_none() {
             return None;
         }
         // The server draws no empty string either.
@@ -351,7 +367,8 @@ impl Interaction<'_, '_> {
         using: Action,
         held: Option<Key>,
     ) {
-        // Only an empty pot and a rod look for water, and only at the moment of the click.
+        // Only an empty pot and a rod in the main hand look for water, and only at the moment
+        // of the click.
         let Content { items, blocks, .. } = &self.target.content.0;
         let pot = self.target.pot().map(|pot| pot.empty);
         let inventory = &self.player.inventory;
@@ -363,9 +380,7 @@ impl Interaction<'_, '_> {
                 if Some(stack.item) == pot {
                     return Pointer::water(pose, terrain);
                 }
-                if stack.usable_tool(items) != Some(ToolKind::Rod) {
-                    return None;
-                }
+                inventory.rod(items).filter(|&rod| rod == stack)?;
                 let sight = pose.ray(pose.look());
                 Angling::aim(sight, blocks, |at| Some(terrain.cell(at)?.block))
             });
@@ -383,6 +398,24 @@ impl Interaction<'_, '_> {
                     &self.target.content.0,
                 );
                 self.requests.inventory.write(request);
+            },
+            RightClick::Cast => {
+                let bags = &self.player.inventory;
+                let items = &self.target.content.0.items;
+                let Some(&rod) = bags.rod(items) else {
+                    return;
+                };
+                let cast = LineRequest::Cast {
+                    yaw: pose.yaw,
+                    pitch: pose.pitch,
+                    slot: bags.main_hand(),
+                    rod,
+                    bait: bags.bait(items),
+                };
+                self.requests.lines.write(cast);
+            },
+            RightClick::Reel => {
+                self.requests.lines.write(LineRequest::Reel);
             },
             RightClick::Pat => {
                 let PlayerPose { yaw, pitch, .. } = *pose;
@@ -539,7 +572,7 @@ mod tests {
     use bevy::{ecs::system::SystemState, math::DVec3, prelude::*};
     use voxelith_core::{
         BlockId, Face, FireState, GameMode, HeldSlot::Hotbar, Inventory,
-        ItemId, ItemStack, Pot, Vitals,
+        ItemId, ItemStack, Pot, ToolKind, Vitals,
     };
     use voxelith_protocol::{FirePit, Hold, HoldUse, InventoryRequest};
 
@@ -1714,6 +1747,8 @@ mod tests {
     enum FieldEffect {
         Use(IVec3),
         Put(IVec3),
+        /// A line goes out, or comes back.
+        Line(LineRequest),
     }
 
     impl Harness {
@@ -1829,6 +1864,10 @@ mod tests {
             {
                 assert_eq!(request.slot, Hotbar(0));
                 effects.push(FieldEffect::Put(request.pos.0));
+            }
+            for request in world.resource_mut::<Messages<LineRequest>>().drain()
+            {
+                effects.push(FieldEffect::Line(request));
             }
             effects
         }
@@ -2097,6 +2136,87 @@ mod tests {
                     "{case}, animal: {animal}"
                 );
             }
+        }
+    }
+
+    /// A rod throws its line only at water. Once that is out, every click pulls it in, whatever
+    /// is under the crosshair, and only the rod does either.
+    #[test]
+    fn a_rod_casts_and_reels_by_clicks() {
+        use voxelith_core::Plenty;
+        use voxelith_protocol::{Angler, Hook, PlayerName};
+        let water = IVec3::new(10, 4, 5);
+        let ripe = IVec3::new(7, 5, 5);
+        let mut session = Harness::field_scene("fishing-rod");
+        let world = session.0.world_mut();
+        let content = &world.resource::<ClientContent>().0;
+        let dough = content.items.id("base:dough").unwrap();
+        let stack = ItemStack::fresh(dough, 2, content);
+        let mut player = world.resource_mut::<ClientInventory>();
+        player.inventory.offhand = stack;
+        let held = player.inventory.hotbar[0];
+        let click = |session: &mut Harness, at: IVec3| {
+            let sent = session.field_frame(Some(true), at);
+            assert_eq!(session.field_frame(None, at), [], "one per click");
+            session.field_frame(Some(false), at);
+            sent
+        };
+        let sent = click(&mut session, water);
+        let cast = LineRequest::Cast {
+            yaw: 0.,
+            pitch: -std::f32::consts::FRAC_PI_2,
+            slot: Hotbar(0),
+            rod: held.unwrap(),
+            bait: Some(dough),
+        };
+        assert_eq!(sent, [FieldEffect::Line(cast)]);
+        let world = session.0.world_mut();
+        world.resource_mut::<ClientInventory>().inventory.offhand = None;
+        assert_eq!(click(&mut session, Harness::FIELD), []);
+        let line = Angler::builder()
+            .float(water.as_dvec3())
+            .plenty(Plenty::Many)
+            .hook(Hook::Bare)
+            .build();
+        let own = PlayerName("Player".into());
+        let own = session.0.world_mut().spawn((own, line)).id();
+        for at in [water, Harness::FIELD, ripe] {
+            let reel = FieldEffect::Line(LineRequest::Reel);
+            assert_eq!(click(&mut session, at), [reel], "{at}");
+        }
+        // Something else in the hand has nothing to do with the line.
+        let world = session.0.world_mut();
+        let mut player = world.resource_mut::<ClientInventory>();
+        let rod = player.inventory.hotbar[0].take();
+        assert_eq!(click(&mut session, ripe), [FieldEffect::Use(ripe)]);
+        // Neither has a rod in the other hand.
+        let world = session.0.world_mut();
+        world.despawn(own);
+        let mut player = world.resource_mut::<ClientInventory>();
+        player.inventory.offhand = rod;
+        assert_eq!(click(&mut session, water), []);
+    }
+
+    /// Whoever misses the water with a rod does not eat the raw meat on the way to the hook.
+    #[test]
+    fn nobody_eats_the_bait_beside_a_rod() {
+        for (main, eats) in [("fishing-rod", false), ("stick", true)] {
+            let mut session = Harness::field_scene(main);
+            let world = session.0.world_mut();
+            let content = &world.resource::<ClientContent>().0;
+            let meat = content.items.id("base:raw-meat").unwrap();
+            let meat = ItemStack::fresh(meat, 2, content);
+            let mut player = world.resource_mut::<ClientInventory>();
+            player.inventory.offhand = meat;
+            player.mode = GameMode::Survival;
+            session.field_frame(Some(true), Harness::FIELD);
+            let world = session.0.world_mut();
+            let mut sent = world.resource_mut::<Messages<HoldUse>>();
+            let bites = sent
+                .drain()
+                .filter(|it| matches!(it, HoldUse::Start(_)))
+                .count();
+            assert_eq!(bites, usize::from(eats), "{main}");
         }
     }
 

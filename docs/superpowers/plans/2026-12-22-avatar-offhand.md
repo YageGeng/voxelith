@@ -138,7 +138,7 @@ Requested by the user during execution: held tools, torch and mushrooms must be 
 
 ### Task 6: Acceptance and documents
 
-- [ ] **Step 1:** Screenshots of spec §8 in the isolated virtual KWin session, output under `/tmp/avatar/acceptance/`.
+- [ ] **Step 1:** Screenshots of spec §8, output under `/tmp/avatar/acceptance/`.
 - [ ] **Step 2:** Frame time against `a14ee4c`: real `--release` builds without `RUST_BACKTRACE`, default scheduling, every build equally often in each position of a round, a repeated baseline as the noise floor, median, P95 and P99 (method: `/tmp/avatar/perf-hunt/report.md`), same scene, uncapped, at least 8 rounds, at view distances 5, 7 and 16; first person with an empty hand, first person with items in both hands, third person. Limit +5%.
 - [ ] **Step 3:** Documents: README (both languages: keys, views, off-hand, held torch, save and protocol versions); supersession pointers and index rows for the specs whose rules change (M3a hands and format, M3c1 held-torch exclusion and right-click table, container interaction slot list and format/protocol, vegetation format/protocol, U1 or others that state versions); this spec's status; this plan's row as `历史` with numbers and deviations.
 - [ ] **Step 4:** `cargo test --workspace --no-fail-fast` and `pre-commit run --all-files` pass. Report every visual problem noticed. Leave everything uncommitted.

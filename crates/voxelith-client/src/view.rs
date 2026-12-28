@@ -85,8 +85,9 @@ impl WorldCamera {
                 fov: settings.fov.to_radians(),
                 ..default()
             }),
-            // MSAA can shade outside subpixel faces far beyond the atlas gutter.
-            Msaa::Off,
+            // Distant edges and plants are smaller than a pixel and would shimmer with
+            // every step. The terrain shader counts on exactly four samples.
+            Msaa::Sample4,
             // Provides the texture for the depth that water reads.
             DepthPrepass,
             ClusterConfig::Single,
@@ -222,16 +223,16 @@ mod tests {
         assert!(!app.world().contains_resource::<Perspective>());
     }
 
-    /// The shader of the water reads one depth per pixel from the texture of the prepass.
+    /// The terrain shader spreads plants over four samples and reads the depth behind water.
     #[test]
-    fn camera_provides_the_depth_behind_water() {
+    fn camera_provides_samples_and_the_depth_behind_water() {
         let Harness(mut app, _peer) = Harness::bundled(None);
         app.update();
         let world = app.world_mut();
         let samples = world
             .query_filtered::<&Msaa, (With<WorldCamera>, With<DepthPrepass>)>()
             .single(world);
-        assert_eq!(samples.unwrap(), &Msaa::Off);
+        assert_eq!(samples.unwrap(), &Msaa::Sample4);
     }
 
     /// Both orbit directions keep the eye centered and the camera upright at nonzero pitch.

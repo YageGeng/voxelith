@@ -24,15 +24,10 @@ pub struct Atlas {
     translucent: Sources,
 }
 
+/// Each picture with the length of its strip, which core has validated. Zero denotes
+/// a static tile.
 #[derive(Default)]
-struct Sources(BTreeMap<PathBuf, Source>);
-
-#[derive(Default)]
-struct Source {
-    cutout: bool,
-    // Zero denotes a static tile, otherwise core supplies the validated strip length.
-    frames: u8,
-}
+struct Sources(BTreeMap<PathBuf, u8>);
 
 #[derive(Debug)]
 pub struct AtlasLayout {
@@ -42,7 +37,8 @@ pub struct AtlasLayout {
 
 #[derive(Debug)]
 struct Sheet {
-    tiles: BTreeMap<PathBuf, TileSlot>,
+    // The slot of each picture, or of the first frame of a strip.
+    tiles: BTreeMap<PathBuf, u32>,
     grid: TileGrid,
     /// The texels that pass the alpha mask, row by row at full resolution.
     opaque: Box<[bool]>,
@@ -70,22 +66,13 @@ impl From<&Content> for Atlas {
         for (_, item) in content.items.iter() {
             // A standalone item needs both its original UI crop and its model surfaces.
             if item.icon_block(&content.blocks).is_none() {
-                atlas
-                    .terrain
-                    .0
-                    .entry(item.texture.clone())
-                    .or_default()
-                    .cutout = true;
+                atlas.terrain.0.entry(item.texture.clone()).or_default();
             }
             for model in item.models() {
-                atlas.terrain.include(
-                    &model.textures,
-                    &model.part_textures,
-                    false,
-                );
+                atlas.terrain.include(&model.textures, &model.part_textures);
                 for card in model.cards.iter().flat_map(|cards| &cards.0) {
                     let texture = card.texture.clone();
-                    atlas.terrain.0.entry(texture).or_default().cutout = true;
+                    atlas.terrain.0.entry(texture).or_default();
                 }
             }
         }
@@ -106,11 +93,7 @@ impl From<&BlockRegistry> for Atlas {
             // Collect both kinds of geometry before resolving UVs for a session.
             // Plants have no textures besides those of their models.
             if !def.shape.is_plant() {
-                sources.include(
-                    &def.art.textures,
-                    &def.art.part_textures,
-                    def.art.render == RenderLayer::Cutout,
-                );
+                sources.include(&def.art.textures, &def.art.part_textures);
             }
             // Overlays and cards always use the cutout atlas, including frames
             // on glass.
@@ -121,8 +104,7 @@ impl From<&BlockRegistry> for Atlas {
                 def.art.overlay.as_ref().map(|overlay| &overlay.texture),
             );
             for texture in cutouts {
-                atlas.terrain.0.entry(texture.clone()).or_default().cutout =
-                    true;
+                atlas.terrain.0.entry(texture.clone()).or_default();
             }
         }
         atlas
@@ -135,13 +117,6 @@ pub struct BlockTables {
     pub blocks: Vec<Option<MeshBlock>>,
 }
 
-/// The material determines how alpha is reduced within this texture.
-#[derive(Clone, Copy, Debug, Default)]
-struct TileSlot {
-    index: u32,
-    cutout: bool,
-}
-
 /// Terrain, icons and particles prepare individual RGBA tiles before packing their sheets.
 pub(crate) trait TileFilter: Sized {
     /// Share the transfer table between filtering and face shading.
@@ -152,6 +127,10 @@ pub(crate) trait TileFilter: Sized {
 
     /// Cut a strip into its square frames, each enlarged to the given size.
     fn frames(&self, size: u32) -> impl Iterator<Item = Self>;
+
+    /// Find the invisible color that belongs behind the gaps of a picture. Filtering mixes it
+    /// into the edges around them, where black would look like dirt.
+    fn backing(&self) -> Rgba<u8>;
 }
 
 impl TileFilter for RgbaImage {
@@ -210,58 +189,22 @@ impl TileFilter for RgbaImage {
             imageops::resize(&*frame, size, size, FilterType::Nearest)
         })
     }
-}
 
-impl TileSlot {
-    /// Preserve mask coverage only for terrain, since UI images blend their edges.
-    fn downsample(self, tile: &RgbaImage) -> RgbaImage {
-        let mut next = tile.downsample();
-        self.preserve_coverage(tile, &mut next);
-        next
-    }
-
-    /// Keep the nearest whole number of texels passing the material's 0.5 mask.
-    fn preserve_coverage(self, tile: &RgbaImage, next: &mut RgbaImage) {
-        if !self.cutout {
-            return;
+    /// Average everything that shows, in linear light.
+    fn backing(&self) -> Rgba<u8> {
+        let linear = Self::linear_channels();
+        let mut sum = Vec3::ZERO;
+        let mut weight = 0.;
+        for &Rgba([r, g, b, a]) in self.pixels() {
+            let color = [r, g, b].map(|v| {
+                linear.get(usize::from(v)).copied().unwrap_or_default()
+            });
+            sum += Vec3::from(color) * f32::from(a);
+            weight += f32::from(a);
         }
-        let covered = tile.pixels().filter(|p| p[3] >= 128).count();
-        let mut remaining = (covered + 2) / 4;
-        let mut histogram = [0_usize; 256];
-        for pixel in next.pixels() {
-            *histogram
-                .get_mut(usize::from(pixel[3]))
-                .expect("one bin per u8 alpha") += 1;
-        }
-        // Find the alpha where the highest-coverage samples fill the quota.
-        // No sorting or auxiliary per-texel buffer is needed.
-        for (cutoff, count) in (0..=u8::MAX).zip(histogram).rev() {
-            if count == 0 || remaining > count {
-                remaining -= count;
-                continue;
-            }
-            // Spread ties across the image instead of retaining one solid
-            // half of a checkerboard whose boxes all average to 128.
-            let mut error = 0;
-            for pixel in next.pixels_mut() {
-                let alpha = &mut pixel[3];
-                let visible = if *alpha == cutoff {
-                    error += remaining;
-                    let keep = error >= count;
-                    error %= count;
-                    keep
-                } else {
-                    *alpha > cutoff
-                };
-                // Change only samples on the wrong side of the mask.
-                *alpha = if visible {
-                    (*alpha).max(128)
-                } else {
-                    (*alpha).min(127)
-                };
-            }
-            break;
-        }
+        let mean = LinearRgba::from_vec3(sum / f32::max(weight, 1.));
+        let [r, g, b, _] = Srgba::from(mean).to_u8_array();
+        Rgba([r, g, b, 0])
     }
 }
 
@@ -282,17 +225,15 @@ impl Atlas {
 }
 
 impl Sources {
-    /// Deduplicate face and box assignments while preserving strip and mask requirements.
+    /// Deduplicate face and box assignments while preserving the length of a strip.
     fn include(
         &mut self,
         faces: &[TextureRef; 6],
         parts: &[Option<TextureRef>],
-        cutout: bool,
     ) {
         for texture in faces.iter().chain(parts.iter().flatten()) {
-            let source = self.0.entry(texture.path().to_owned()).or_default();
-            source.cutout |= cutout;
-            source.frames = source.frames.max(texture.frames());
+            let frames = self.0.entry(texture.path().to_owned()).or_default();
+            *frames = (*frames).max(texture.frames());
         }
     }
 
@@ -301,14 +242,14 @@ impl Sources {
         let mut decoded = Vec::with_capacity(self.0.len());
         let mut tile_size = 2;
         let mut total = 0;
-        for (path, source) in self.0 {
+        for (path, frames) in self.0 {
             let pixels = image::open(&path)
                 .map_err(|err| format!("{}: {err}", path.display()))?
                 .into_rgba8();
             let (width, height) = pixels.dimensions();
             // Static images are decoded here for the first time. Reject stale strip
             // dimensions before cropping if artwork changed since pack loading.
-            let count = source.frames.max(1);
+            let count = frames.max(1);
             if !width.is_power_of_two()
                 || width.checked_mul(u32::from(count)) != Some(height)
             {
@@ -319,13 +260,13 @@ impl Sources {
             }
             total += u32::from(count);
             tile_size = tile_size.max(width);
-            decoded.push((path, source, pixels, count));
+            decoded.push((path, pixels, count));
         }
-        decoded.sort_by_key(|entry| std::cmp::Reverse(entry.3));
+        decoded.sort_by_key(|entry| std::cmp::Reverse(entry.2));
         // Limit the width for very tall strips without wrapping any frame.
         let rows = (total.max(1) - 1).isqrt() + 1;
         let rows =
-            rows.max(decoded.first().map_or(1, |entry| u32::from(entry.3)));
+            rows.max(decoded.first().map_or(1, |entry| u32::from(entry.2)));
         // A power-of-two row stride keeps tile corners exact in fixed-point UVs.
         // Frame indices depend on this stride, so pad before placing any strip.
         let columns = total.div_ceil(rows).max(1).next_power_of_two();
@@ -333,7 +274,7 @@ impl Sources {
         let mut tiles = BTreeMap::new();
         let mut frames = Vec::with_capacity(total as usize);
         let mut used_rows = 1;
-        for (path, source, pixels, count) in decoded {
+        for (path, pixels, count) in decoded {
             let (column, height) = heights
                 .iter_mut()
                 .enumerate()
@@ -342,15 +283,10 @@ impl Sources {
             let index = *height * columns + column as u32;
             *height += u32::from(count);
             used_rows = used_rows.max(*height);
-            let slot = TileSlot {
-                index,
-                cutout: source.cutout,
-            };
-            tiles.insert(path, slot);
+            tiles.insert(path, index);
             // Bring all artwork to one size before building isolated mips.
             for (row, tile) in (0..).zip(pixels.frames(tile_size)) {
-                let index = index + row * columns;
-                frames.push((TileSlot { index, ..slot }, tile));
+                frames.push((index + row * columns, tile));
             }
         }
         let grid = TileGrid {
@@ -375,13 +311,10 @@ impl TileGrid {
     /// Upload one texture with a complete chain of isolated, padded levels.
     ///
     /// Its opaque texels stay behind, since the pixels move to the GPU.
-    fn pack(
-        &self,
-        mut decoded: Vec<(TileSlot, RgbaImage)>,
-    ) -> (Image, Box<[bool]>) {
+    fn pack(&self, mut decoded: Vec<(u32, RgbaImage)>) -> (Image, Box<[bool]>) {
         // A 2N stride leaves N/2 texels of clamped padding on each side.
-        // Stop at N=2: one more level would leave only half a texel per edge.
-        let levels = self.tile_size.ilog2();
+        // At N=1 all texels of a slot are alike, so filtering stays within it even there.
+        let levels = self.tile_size.ilog2() + 1;
         let base = self.level(&mut decoded, self.tile_size);
         let opaque = base.pixels().map(|pixel| pixel[3] >= 128).collect();
         let mut image = Image::from_dynamic(
@@ -406,11 +339,7 @@ impl TileGrid {
     }
 
     /// Rebuild each gutter from its own mip so filtering never mixes neighbors.
-    fn level(
-        &self,
-        decoded: &mut [(TileSlot, RgbaImage)],
-        size: u32,
-    ) -> RgbaImage {
+    fn level(&self, decoded: &mut [(u32, RgbaImage)], size: u32) -> RgbaImage {
         let stride = size * 2;
         // Frame indices already include the full row stride.
         let mut pixels =
@@ -418,20 +347,19 @@ impl TileGrid {
         for (slot, tile) in decoded {
             // Each successive level halves every native tile exactly once.
             if tile.width() > size {
-                *tile = slot.downsample(tile);
+                *tile = tile.downsample();
             }
-            let x = (slot.index % self.columns) * stride;
-            let y = (slot.index / self.columns) * stride;
+            let x = (*slot % self.columns) * stride;
+            let y = (*slot / self.columns) * stride;
+            let backing = tile.backing();
             // A one-pixel input repeats its sole texel across the padded slot.
             let edge =
                 |i: u32| i.saturating_sub(size / 2).min(tile.width() - 1);
             for v in 0..stride {
                 for u in 0..stride {
-                    pixels.put_pixel(
-                        x + u,
-                        y + v,
-                        *tile.get_pixel(edge(u), edge(v)),
-                    );
+                    let pixel = *tile.get_pixel(edge(u), edge(v));
+                    let pixel = if pixel[3] == 0 { backing } else { pixel };
+                    pixels.put_pixel(x + u, y + v, pixel);
                 }
             }
         }
@@ -446,6 +374,12 @@ impl AtlasLayout {
     /// Find a sprite or an item texture, which share the sheet of the opaque blocks.
     pub(crate) fn uv(&self, path: &Path) -> UvRect {
         self.tile(RenderLayer::Opaque, path)
+    }
+
+    /// The same for a texture that a pack may have given to glass or to nothing at all.
+    pub(crate) fn find(&self, path: &Path) -> Option<UvRect> {
+        let sheet = self.sheet(RenderLayer::Opaque);
+        sheet.tiles.get(path).map(|&tile| sheet.rect(tile))
     }
 
     /// Give the pictures of an item a body around their opaque texels.
@@ -464,7 +398,7 @@ impl AtlasLayout {
     /// Find a texture on the sheet that a layer samples.
     fn tile(&self, layer: RenderLayer, path: &Path) -> UvRect {
         let sheet = self.sheet(layer);
-        sheet.rect(sheet.tiles.get(path).expect("registered texture").index)
+        sheet.rect(*sheet.tiles.get(path).expect("registered texture"))
     }
 
     /// Convert a padded slot into a normalized V offset for this material.
@@ -591,7 +525,7 @@ mod tests {
             let path = dir.path().join(format!("{i}.png"));
             RgbaImage::new(4, 12).save(&path).unwrap();
             for sheet in [&mut atlas.terrain, &mut atlas.translucent] {
-                sheet.0.entry(path.clone()).or_default().frames = 3;
+                *sheet.0.entry(path.clone()).or_default() = 3;
             }
         }
         let packed = atlas.pack().unwrap();
@@ -610,20 +544,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("strip.png");
         pixels.save(&path).unwrap();
-        let (strip, _) = Sources(BTreeMap::from([(
-            path,
-            Source {
-                frames: 3,
-                cutout: false,
-            },
-        )]))
-        .pack()
-        .unwrap();
+        let (strip, _) = Sources(BTreeMap::from([(path, 3)])).pack().unwrap();
         // The fourth slot pads the sheet without adding a frame to the strip.
         assert_eq!(strip.size().to_array(), [16, 64]);
-        assert_eq!(strip.texture_descriptor.mip_level_count, 3);
+        assert_eq!(strip.texture_descriptor.mip_level_count, 4);
         let mut bytes = strip.data.as_deref().unwrap();
-        for stride in [16, 8, 4] {
+        for stride in [16, 8, 4, 2] {
             for color in colors.into_iter().chain([[0; 4]]) {
                 let (frame, rest) = bytes.split_at(stride * stride * 4);
                 assert!(frame.as_chunks::<4>().0.iter().all(|p| *p == color));
@@ -645,20 +571,14 @@ mod tests {
             })
             .save(&path)
             .unwrap();
-            sources.0.insert(
-                path,
-                Source {
-                    frames: count as u8,
-                    cutout: false,
-                },
-            );
+            sources.0.insert(path, count as u8);
         }
         let (image, sheet) = sources.pack().unwrap();
         assert_eq!(sheet.tiles.len(), 2);
         for (path, slot) in &sheet.tiles {
             let count = image::image_dimensions(path).unwrap().1 / 4;
             let first =
-                Vec2::from(sheet.rect(slot.index).min) * image.size().as_vec2();
+                Vec2::from(sheet.rect(*slot).min) * image.size().as_vec2();
             for i in 0..count {
                 let pixel = first.as_uvec2() + bevy::math::UVec2::Y * (i * 8);
                 assert_eq!(
@@ -698,7 +618,7 @@ mod tests {
         RgbaImage::from_fn(16, 32, |x, y| Rgba([x as u8, y as u8, 0, 255]))
             .save(&small)
             .unwrap();
-        atlas.terrain.0.entry(small).or_default().frames = 2;
+        *atlas.terrain.0.entry(small).or_default() = 2;
         let packed = atlas.pack().unwrap();
         for (name, layer, image, count) in [
             (
@@ -722,7 +642,7 @@ mod tests {
                 .find(|(path, _)| path.ends_with(name))
                 .unwrap();
             let source = image::open(path).unwrap().into_rgba8();
-            let origin = Vec2::from(sheet.rect(slot.index).min);
+            let origin = Vec2::from(sheet.rect(*slot).min);
             for i in 0..count {
                 let uv = origin
                     + Vec2::Y * f32::from(i) * packed.layout.stride(layer);
@@ -824,12 +744,12 @@ mod tests {
             RgbaImage::from_pixel(16, 16, Rgba(color))
                 .save(&path)
                 .unwrap();
-            tiles.insert(path, Source::default());
+            tiles.insert(path, 0);
         }
         let (packed, _) = Sources(tiles).pack().unwrap();
-        assert_eq!(packed.texture_descriptor.mip_level_count, 4);
+        assert_eq!(packed.texture_descriptor.mip_level_count, 5);
         let mut bytes = packed.data.as_deref().unwrap();
-        for stride in [32, 16, 8, 4] {
+        for stride in [32, 16, 8, 4, 2] {
             let side = stride * 2;
             let (level, rest) = bytes.split_at(side * side * 4);
             for (i, pixel) in level.as_chunks::<4>().0.iter().enumerate() {
@@ -841,50 +761,83 @@ mod tests {
         assert!(bytes.is_empty());
     }
 
-    /// A checkerboard forces every first-level box to tie at the mask cutoff.
+    /// Bilinear samples at the very corners of a tile stay within its last level.
     #[test]
-    fn cutout_alpha_survives_mips() {
-        // Exercise the cutout filter directly with a known alpha distribution.
+    fn last_mip_filters_within_its_tile() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sources = Sources::default();
+        for (index, gray) in [0, 255, 0, 255].into_iter().enumerate() {
+            let path = dir.path().join(format!("{index}.png"));
+            RgbaImage::from_pixel(16, 16, Rgba([gray; 4]))
+                .save(&path)
+                .unwrap();
+            sources.0.insert(path, 0);
+        }
+        let (packed, sheet) = sources.pack().unwrap();
+        // One texel per tile and one around it make two columns of four.
+        let bytes = packed.data.as_deref().unwrap();
+        let last = &bytes[bytes.len() - 4 * 4 * 4..];
+        for (index, &tile) in sheet.tiles.values().enumerate() {
+            let UvRect { min, max } = sheet.rect(tile);
+            for corner in [min, max] {
+                // The texels that weigh in lie half a texel around the place.
+                for side in [-0.49, 0.49] {
+                    let at = (Vec2::from(corner) * 4. + side).as_uvec2();
+                    let texel = (at.y * 4 + at.x) as usize * 4;
+                    assert_eq!(last[texel], [0, 255, 0, 255][index], "{at}");
+                }
+            }
+        }
+    }
+
+    /// The gaps of a plant turn into fractions, which the shader spreads over its samples.
+    #[test]
+    fn gaps_of_plants_average_in_mips() {
+        // A quarter of all texels is visible, in single dots.
         let tile = RgbaImage::from_fn(16, 16, |x, y| {
-            if (x + y) % 2 == 0 {
+            if x % 2 == 0 && y % 2 == 0 {
                 Rgba([0, 255, 0, 255])
             } else {
                 Rgba([255, 0, 0, 0])
             }
         });
-        let (packed, _) = TileGrid {
+        let grid = TileGrid {
             columns: 1,
             rows: 1,
             tile_size: 16,
-        }
-        .pack(vec![(
-            TileSlot {
-                index: 0,
-                cutout: true,
-            },
-            tile,
-        )]);
-        assert_eq!(packed.texture_descriptor.mip_level_count, 4);
-        let mut bytes = &packed.data.as_deref().unwrap()[32 * 32 * 4..];
-        for size in [8, 4, 2] {
-            let stride = 2 * size;
-            let (level, rest) = bytes.split_at(stride * stride * 4);
-            // Equal-alpha ties must not turn one half into a solid rectangle.
-            for y in size / 2..size + size / 2 {
-                let mut covered = 0;
-                for x in size / 2..size + size / 2 {
-                    let offset = (y * stride + x) * 4;
-                    // Invisible red must not contaminate the visible green.
-                    assert_eq!(&level[offset..offset + 3], &[0, 255, 0]);
-                    covered += usize::from(level[offset + 3] >= 128);
-                }
-                assert_eq!(covered * 2, size);
-            }
-            bytes = rest;
-        }
+        };
+        let (packed, _) = grid.pack(vec![(0, tile)]);
+        assert_eq!(packed.texture_descriptor.mip_level_count, 5);
+        // Invisible red must not contaminate the visible green.
+        let smaller = &packed.data.as_deref().unwrap()[32 * 32 * 4..];
+        let mut pixels = smaller.as_chunks::<4>().0.iter();
+        assert!(pixels.all(|pixel| *pixel == [0, 255, 0, 64]));
     }
 
-    /// Blended surfaces use real box averages, never the cutout coverage rule.
+    /// Filtering across the edge of a leaf fades it out without any darkness from the gap.
+    #[test]
+    fn gaps_have_the_color_of_the_leaves() {
+        let tile = RgbaImage::from_fn(16, 16, |x, _| {
+            if x < 8 {
+                Rgba([40, 200, 60, 255])
+            } else {
+                Rgba([0; 4])
+            }
+        });
+        let grid = TileGrid {
+            columns: 1,
+            rows: 1,
+            tile_size: 16,
+        };
+        let (packed, _) = grid.pack(vec![(0, tile)]);
+        let pixels = packed.data.as_deref().unwrap().as_chunks::<4>().0;
+        for &[r, g, b, a] in pixels {
+            assert_eq!([r, g, b], [40, 200, 60], "{a}");
+        }
+        assert!(pixels.iter().any(|it| it[3] == 0));
+    }
+
+    /// Every surface uses real box averages.
     #[test]
     fn blended_mips_average_in_linear_light() {
         let tile = RgbaImage::from_fn(4, 4, |x, y| {
@@ -892,7 +845,7 @@ mod tests {
             let alpha = if y % 2 == 0 { 255 } else { 0 };
             Rgba([gray, gray, gray, alpha])
         });
-        let next = TileSlot::default().downsample(&tile);
+        let next = tile.downsample();
         // Half intensity in linear light encodes to 188 in sRGB.
         assert!(next.pixels().all(|p| p.0 == [188, 188, 188, 128]));
     }
@@ -903,8 +856,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("invalid.png");
         for (width, height) in [(4, 8), (3, 3)] {
-            let atlas =
-                Sources(BTreeMap::from([(path.clone(), Source::default())]));
+            let atlas = Sources(BTreeMap::from([(path.clone(), 0)]));
             RgbaImage::new(width, height).save(&path).unwrap();
             let error = atlas.pack().unwrap_err();
             assert!(error.contains("invalid.png"));
@@ -959,8 +911,8 @@ mod tests {
             .unwrap()
             .join("base/textures/block/grass_side_overlay.png");
         let slot = atlas.terrain.tiles[&path];
-        assert!(slot.cutout && overlay.tint);
-        assert_eq!(overlay.uv, atlas.terrain.rect(slot.index));
+        assert!(overlay.tint);
+        assert_eq!(overlay.uv, atlas.terrain.rect(slot));
         assert!(!soil.uvs.contains(&overlay.uv));
         for (rect, path) in soil
             .uvs
@@ -977,22 +929,6 @@ mod tests {
         }
     }
 
-    /// The cards of an item keep their gaps at a distance, like those of plants.
-    #[test]
-    fn cards_of_items_are_cutouts() {
-        let root = Path::new(BlockRegistry::BUNDLED_CONTENT);
-        let content = Content::load(root).unwrap();
-        let atlas = Atlas::from(&content);
-        let models = content
-            .items
-            .iter()
-            .filter_map(|(_, def)| def.model.as_ref());
-        let cards = models.flat_map(|model| &model.cards);
-        let mut cards = cards.flat_map(|cards| &cards.0).peekable();
-        assert!(cards.peek().is_some());
-        assert!(cards.all(|card| atlas.terrain.0[&card.texture].cutout));
-    }
-
     /// Check the entire expanded gutter against the source edge pixels.
     #[test]
     fn atlas_tiles_have_edge_gutters() {
@@ -1005,7 +941,7 @@ mod tests {
         } = atlas.pack().unwrap();
         for (path, &slot) in &atlas.terrain.tiles {
             let tile = image::open(path).unwrap().into_rgba8();
-            let rect = atlas.terrain.rect(slot.index);
+            let rect = atlas.terrain.rect(slot);
             let size = packed.size().as_vec2();
             let start = (Vec2::from(rect.min) * size).round().as_ivec2();
             let end = (Vec2::from(rect.max) * size).round().as_ivec2();
@@ -1022,10 +958,11 @@ mod tests {
                         .clamp(IVec2::ZERO, IVec2::splat(width - 1))
                         / scale)
                         .as_uvec2();
-                    assert_eq!(
-                        packed.pixel_bytes(pixel.extend(0)).unwrap(),
-                        tile.get_pixel(source.x, source.y).0
-                    );
+                    let shown = packed.pixel_bytes(pixel.extend(0)).unwrap();
+                    let source = tile.get_pixel(source.x, source.y).0;
+                    // Gaps take the color of what surrounds them.
+                    let kept = if source[3] == 0 { 3.. } else { 0.. };
+                    assert_eq!(shown[kept.clone()], source[kept]);
                 }
             }
         }
@@ -1041,7 +978,7 @@ mod tests {
         let atlas = atlas.pack().unwrap().layout;
         let mut previous = Vec::<UvRect>::new();
         for &slot in atlas.terrain.tiles.values() {
-            let rect = atlas.terrain.rect(slot.index);
+            let rect = atlas.terrain.rect(slot);
             let [x, y] = rect.min;
             let [u, v] = rect.max;
             assert!(0. <= x && x < u && u <= 1.);

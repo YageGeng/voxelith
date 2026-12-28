@@ -26,7 +26,7 @@ use crate::{
     playlog::{News, Note},
     reports::Reports,
     session::Session,
-    wildlife::{Beasts, Fishery, Milking, Voices},
+    wildlife::{Beasts, Milking, Voices},
     world::Registry,
 };
 
@@ -50,8 +50,7 @@ pub(crate) struct HeldUse {
 pub(crate) struct Presses(Vec<HoldUse>);
 
 impl Presses {
-    /// Tell whether the first thing that happened to a drawn bow or a cast line was that the
-    /// button went up. A string that first got another hand or target is only relaxed.
+    /// Tell whether the first thing that happened to a drawn bow was that the button went up. A string that first got another hand or target is only relaxed.
     fn let_go(&self, bow: &HeldUse) -> bool {
         let draw = HoldUse::Start(Hold {
             slot: bow.slot,
@@ -323,11 +322,10 @@ impl HeldUse {
                 let world = (&*registry.0, &*fires, &*chunks);
                 player.prepare_hold(hold, state, world, carries)
             });
-            // Letting go of a bow is what shoots, and that of a rod is what brings the fish.
-            // Any other change only relaxes the string.
+            // Letting go of a bow is what shoots. Any other change only relaxes the string.
             let mut current = current;
             if let Some(old) = &mut current
-                && matches!(old.action, UseAction::Draw(_) | UseAction::Fish(_))
+                && matches!(old.action, UseAction::Draw(_))
                 && presses.let_go(old)
             {
                 old.released = true;
@@ -342,8 +340,6 @@ impl HeldUse {
                         old.slot != start.slot || old.action != start.action
                     })
                 {
-                    // No line stays in the water for another hand or another press.
-                    Fishery::reel_in(&mut commands, id);
                     commands.entity(id).insert(start);
                 }
             } else if current.is_some() {
@@ -507,65 +503,6 @@ impl HeldUse {
             tracing::debug!("{id} shot {arrow:?} from {eye:?}: {shot:?}");
             voices.noise(Noise::BowShot, pose.eye());
             drops.write(DropSpawn::shot(pose, arrow, id, (shot, way)));
-        }
-    }
-
-    /// Keep the line in the water for as long as the button is down, and pull it in then.
-    pub(crate) fn fish(
-        mut commands: Commands<'_, '_>,
-        registry: Res<'_, Registry>,
-        mut fishery: Fishery<'_, '_>,
-        mut players: Query<
-            '_,
-            '_,
-            (
-                Entity,
-                &PlayerPose,
-                &Self,
-                &mut PlayerInventory,
-                &PlayerVitals,
-            ),
-        >,
-        (mut reports, mut drops): (Reports<'_>, MessageWriter<'_, DropSpawn>),
-    ) {
-        // Something else can have taken the button away.
-        for player in fishery.anglers() {
-            let holds = players.get(player).is_ok_and(|(_, _, hold, ..)| {
-                matches!(hold.action, UseAction::Fish(_))
-            });
-            if !holds {
-                Fishery::reel_in(&mut commands, player);
-            }
-        }
-        let content = &registry.0;
-        for (id, pose, hold, mut player, state) in &mut players {
-            let UseAction::Fish(rod) = hold.action else {
-                continue;
-            };
-            let held = hold.still_held(&player.inventory)
-                && state.vitals.dead.is_none();
-            let gear = rod.usable_gear(&content.items).filter(|_| held);
-            if let Some(Gear::Rod(rod)) = gear {
-                let out = fishery.has_line(id);
-                if !hold.released
-                    && (out && fishery.watch(id, pose, rod)
-                        || !out && fishery.cast(id, pose, rod))
-                {
-                    continue;
-                }
-                let catch = hold.released.then(|| fishery.land(id, pose, rod));
-                if let Some(fish) = catch.flatten() {
-                    tracing::debug!("{id} caught {fish:?}");
-                    player.wear(hold.slot, content);
-                    if let Some(rest) = player.give(fish, content) {
-                        let drop = DropSpawn::at_feet(pose, rest);
-                        reports.overflow(&mut drops, id, drop);
-                    }
-                    reports.did(id, Feat::Fish);
-                }
-            }
-            Fishery::reel_in(&mut commands, id);
-            commands.entity(id).remove::<Self>();
         }
     }
 

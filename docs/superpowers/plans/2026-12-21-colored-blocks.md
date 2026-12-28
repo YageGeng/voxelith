@@ -88,7 +88,7 @@ Task 1, Task 2, Task 3 and Task A touch different files and may run in any order
 - [ ] **Step 2:** Run `cargo test -p voxelith-client render` and `cargo test -p voxelith-mesh glass`. Expected: the material tests FAIL. The mesher test may already pass; it pins existing behaviour.
 - [ ] **Step 3:** Implement the table, the bias reset and the shader branch.
 - [ ] **Step 4:** Run `cargo test -p voxelith-client -p voxelith-mesh`. Expected: PASS.
-- [ ] **Step 5:** Start the client once in the isolated KWin session (Task 5 describes it) and confirm that the shader compiles, no pipeline error is logged, and water looks unchanged.
+- [ ] **Step 5:** Start the client once (Task 5 describes it) and confirm that the shader compiles, no pipeline error is logged, and water looks unchanged.
 
 ### Task 3: Creative catalog grid
 
@@ -159,7 +159,7 @@ Task 1, Task 2, Task 3 and Task A touch different files and may run in any order
 - Modify: the M1, R1, R2 and container-interaction specs only where they describe behaviour this work changes (translucent blend mode, water and glass sharing one material, single-column catalog): add the pointer and update the index row, per the Documentation rules in AGENTS.md
 
 - [ ] **Step 1:** Mesh benchmark: build `cargo bench -p voxelith-mesh --bench mesh` for the current tree and for a clean export of `453a4eb` outside the repo. Alternate at least 5 rounds on one fixed CPU and report medians. Limit: +3%.
-- [ ] **Step 2:** Screenshots in the isolated KWin session, following `/tmp/biomes-shots/scripts/{kwin.sh,capture.py}` with new output and data directories under `/tmp/colored-blocks/`. Build the scenes through a temporary tool outside the repo that writes a save with the server crate; do not add test-only code to production. Take:
+- [ ] **Step 2:** Screenshots, following `/tmp/biomes-shots/scripts/{kwin.sh,capture.py}` with new output and data directories under `/tmp/colored-blocks/`. Build the scenes through a temporary tool outside the repo that writes a save with the server crate; do not add test-only code to production. Take:
   1. four colour walls, daylight;
   2. red, blue and yellow glass one behind another, from both sides;
   3. water, sky and foggy distant terrain through glass, plus distant glass in fog;

@@ -6,7 +6,7 @@ use crate::{
     vitals::LocalVitals,
 };
 use bevy::{prelude::*, render::storage::ShaderBuffer};
-use voxelith_core::{Content, ItemDisplay, ItemId};
+use voxelith_core::{Content, ItemId};
 
 /// A single render-space position and emission level shared by every terrain pass.
 #[derive(Resource)]
@@ -88,11 +88,27 @@ pub(crate) struct Hand {
     pub first_person: bool,
 }
 
-/// Offsets and angles live in arm space so every motion carries the item with the wrist.
+/// Offsets and angles live in the space of a right hand so every motion carries the item with
+/// the wrist.
 #[derive(Clone, Copy)]
-struct Placement {
+pub(super) struct Placement {
     offset: Vec3,
+    /// Degrees about X, then Y, then Z.
     angles: Vec3,
+}
+
+impl Placement {
+    /// Mirror the place for the left hand, whose meshes are reflected already.
+    ///
+    /// Conjugating the rotation keeps the scale of the transform positive.
+    pub(super) fn at(self, side: Side) -> Transform {
+        let sign = side.sign();
+        let [x, y, z] = (self.angles * Vec3::new(1., sign, sign))
+            .to_array()
+            .map(f32::to_radians);
+        Transform::from_translation(self.offset * side.mirror())
+            .with_rotation(Quat::from_euler(EulerRot::XYZ, x, y, z))
+    }
 }
 
 impl Side {
@@ -105,38 +121,63 @@ impl Side {
 impl Hand {
     /// The shader shows hands with this vertical field of view, whatever the world has.
     pub(crate) const LENS: f32 = 70_f32.to_radians();
+    // Our models are thicker than the pictures of Minecraft, so most of them hang farther
+    // from the eye and end up as large on the screen.
+
+    /// Things lie at the lower edge, flat ones a little higher than whole blocks.
     const FIRST_PALM: Placement = Placement {
-        // The bottom of the model meets the arm's -Z face.
-        offset: Vec3::new(-0.01, -0.025, -2. * super::AvatarPart::UNIT),
-        angles: Vec3::new(-90., -10., 0.),
+        offset: Vec3::new(0., 0.36, -0.09),
+        // The front of a block is one of the two sides in sight.
+        angles: Vec3::new(0., -135., 0.),
     };
+    /// How much deeper the bottom of a palm item lies for each block of its height.
+    const SINK: f32 = 1.27;
+    /// Leaning inwards, with the edge of the tool ahead.
     const FIRST_HANDLE: Placement = Placement {
-        offset: Vec3::ZERO,
-        angles: Vec3::new(-98., -3., 0.),
+        offset: Vec3::new(0.15, -0.06, -0.24),
+        angles: Vec3::new(4., 14., 14.),
+    };
+    /// The rod points ahead, so that its tip stays in sight.
+    const FIRST_ROD: Placement = Placement {
+        offset: Vec3::new(0.07, 0., -0.06),
+        angles: Vec3::new(-56., 14., 0.),
+    };
+    pub(super) const FIRST_BOW: Placement = Placement {
+        offset: Vec3::new(0.16, 0.06, -0.42),
+        angles: Vec3::new(-6., 30., 14.),
+    };
+    /// The front looks away from the owner, who sees the back at the edge of the screen.
+    const FIRST_SHIELD: Placement = Placement {
+        offset: Vec3::new(0.2, -0.16, -0.2),
+        angles: Vec3::new(0., 180., 5.),
     };
     // Keep bottom-only geometry beside the hand and clear of the torso.
     const THIRD_PALM: Placement = Placement {
         offset: Vec3::new(0.174, -0.064, -0.073),
         angles: Vec3::new(-12., -27., 0.),
     };
+    /// Ahead and a little up from the fist, with the edge of the tool below.
     const THIRD_HANDLE: Placement = Placement {
         offset: Vec3::ZERO,
-        angles: Vec3::new(-77., -16., -40.),
+        angles: Vec3::new(-80., 0., 0.),
     };
-    // Place the wooden handle on the inner-front edge of the fist and turn the bow plane
-    // toward the camera so the limbs, thin V-string and arrow stay clear of the forearm.
-    const FIRST_BOW: Placement = Placement {
-        offset: Vec3::new(-0.09, -0.09, -0.10),
-        angles: Vec3::new(-114., 22., 12.),
+    const THIRD_ROD: Placement = Placement {
+        offset: Vec3::ZERO,
+        angles: Vec3::new(-62., 0., 0.),
     };
     const THIRD_BOW: Placement = Placement {
+        offset: Vec3::new(0.06, 0., -0.06),
+        angles: Vec3::new(-42., 40., 0.),
+    };
+    const THIRD_DRAWN: Placement = Placement {
         offset: Vec3::ZERO,
         angles: Vec3::new(-90., 0., 0.),
     };
-
-    // Hold a shaft this much higher in first person to show its butt below the hand. A whole
-    // pixel of a tool would let the short handle of the knife end inside it.
-    const RAISE: f32 = 0.95 / 16. * ItemDisplay::TOOL;
+    /// On the outer side of the forearm.
+    const THIRD_SHIELD: Placement = Placement {
+        offset: Vec3::new(0.12, 0.12, 0.),
+        angles: Vec3::new(0., 90., 0.),
+    };
 
     /// Find the point that the world camera shows where a hand shows this one.
     ///
@@ -148,42 +189,37 @@ impl Hand {
 
     /// Rotate about the actual shaft centre or place a bottom-aligned model on the palm.
     ///
-    /// `size` holds the factors that turn a mesh of one unit into blocks.
+    /// `size` holds the factors that turn a mesh of one unit into blocks, and `height` tells
+    /// how high the model is by then.
     pub(crate) fn grip(
         self,
         grip: Grip,
         anchor: Vec3,
-        size: Vec3,
+        (size, height): (Vec3, f32),
     ) -> Transform {
-        let mut raise = 0.;
-        let placement = match (self.first_person, grip) {
+        let place = match (self.first_person, grip) {
             (true, Grip::Palm) => Self::FIRST_PALM,
-            (true, Grip::Handle) => {
-                raise = Self::RAISE;
-                Self::FIRST_HANDLE
-            },
-            (true, Grip::Bow) => Self::FIRST_BOW,
+            (true, Grip::Handle) => Self::FIRST_HANDLE,
+            (true, Grip::Rod) => Self::FIRST_ROD,
+            (true, Grip::Bow | Grip::Drawn) => Self::FIRST_BOW,
+            (true, Grip::Shield) => Self::FIRST_SHIELD,
             (false, Grip::Palm) => Self::THIRD_PALM,
             (false, Grip::Handle) => Self::THIRD_HANDLE,
+            (false, Grip::Rod) => Self::THIRD_ROD,
             (false, Grip::Bow) => Self::THIRD_BOW,
+            (false, Grip::Drawn) => Self::THIRD_DRAWN,
+            (false, Grip::Shield) => Self::THIRD_SHIELD,
         };
-        // The cached left mesh is already reflected and wound outwards. Reflect its
-        // local anchor and conjugate the rotation, keeping the transform scale positive.
-        let sign = self.side.sign();
-        let mirror = self.side.mirror();
-        let angles = placement.angles * Vec3::new(1., sign, sign);
-        let rotation = Quat::from_euler(
-            EulerRot::XYZ,
-            angles.x.to_radians(),
-            angles.y.to_radians(),
-            angles.z.to_radians(),
-        );
-        let anchor = anchor * mirror * size + Vec3::Y * raise;
-        Transform::from_translation(
-            self.side.palm() + placement.offset * mirror - rotation * anchor,
-        )
-        .with_rotation(rotation)
-        .with_scale(size)
+        let mut place = place.at(self.side);
+        if !self.first_person {
+            // The arm of a body reaches from its shoulder down to the palm.
+            place.translation += self.side.palm();
+        } else if grip == Grip::Palm {
+            place.translation.y -= Self::SINK * height;
+        }
+        let anchor = anchor * self.side.mirror() * size;
+        place.translation -= place.rotation * anchor;
+        place.with_scale(size)
     }
 }
 

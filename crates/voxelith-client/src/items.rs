@@ -46,7 +46,8 @@ pub(crate) struct ItemVisuals {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ItemLook {
     pub(crate) item: ItemId,
-    /// Zero for the item at rest, and then one for each of its models from slack to full.
+    /// Zero for the item at rest, and then one for each of its models from slack to full, or
+    /// the float of a rod.
     stage: usize,
 }
 
@@ -58,11 +59,23 @@ impl From<ItemId> for ItemLook {
 }
 
 impl ItemLook {
+    /// Pick the float of a rod instead of the rod itself.
+    pub(crate) fn float(rod: ItemId) -> Self {
+        Self {
+            item: rod,
+            stage: 1,
+        }
+    }
+
+    /// Bend a bow only as far as two short arms can hold it between them.
+    pub(crate) fn at_arms_length(self) -> Self {
+        let stage = self.stage.min(1);
+        Self { stage, ..self }
+    }
+
     /// Pick one of this many models. Only a full draw shows the last one.
     pub(crate) fn drawn(item: ItemId, models: usize, power: f32) -> Self {
-        let stage = if power <= 0. {
-            0
-        } else if power >= 1. {
+        let stage = if power >= 1. {
             models
         } else {
             let bent = power * models.saturating_sub(1) as f32;
@@ -79,8 +92,14 @@ impl ItemLook {
 pub(crate) enum Grip {
     Palm,
     Handle,
-    /// By the middle of the limbs, with the string towards the body.
+    /// By the middle of the limbs, across the thigh.
     Bow,
+    /// The same bow upright in an outstretched arm, with the string towards the body.
+    Drawn,
+    /// By the thick end of something long that points ahead.
+    Rod,
+    /// By the bar on its back.
+    Shield,
 }
 
 /// The geometry of an item with everything that places it in a hand or in the world.
@@ -271,8 +290,21 @@ impl ItemVisuals {
                 .collect();
             let looks = std::iter::once((model, shape)).chain(drawn);
             for (stage, (model, shape)) in looks.enumerate() {
-                let shape = ItemShape::new(def, model, shape, frame);
+                let mut shape = ItemShape::new(def, model, shape, frame);
+                if stage > 0 {
+                    shape.grip = Grip::Drawn;
+                }
                 shapes.insert(ItemLook { item, stage }, shape);
+            }
+            // The float is a thing of its own, however long the rod is.
+            if let Some(float) = def.gear().and_then(Gear::float) {
+                let mut mesh =
+                    ChunkMeshes::of_item(float, |path| atlas.uv(path));
+                thicken(&mut mesh, Self::STALK);
+                let frame = Frame::new(&mesh, true);
+                let shape =
+                    ItemShape::new(def, mesh, Some(&float.shape), frame);
+                shapes.insert(ItemLook::float(item), shape);
             }
         }
         Self {
@@ -415,7 +447,8 @@ impl ItemRenderer<'_, '_> {
             .or_insert_with(|| shape.meshes(side, &mut self.meshes));
         let transform = hand.map_or(Transform::IDENTITY, |hand| {
             let size = shape.size * shape.scale.held;
-            hand.grip(shape.grip, shape.anchor, size)
+            let height = shape.edges(size).y;
+            hand.grip(shape.grip, shape.anchor, (size, height))
         });
         let mut layers = previous.map(|old| old.layers).unwrap_or_default();
         for ((layer, handle), slot) in
@@ -447,25 +480,20 @@ impl ItemRenderer<'_, '_> {
         self.commands.entity(entity).insert(mesh.build());
     }
 
-    /// Find the string of a bow that is drawn this far, from the palm of the right hand that
-    /// holds it, in the space of its arm. The bow in the left hand is a mirror image.
-    pub(crate) fn nock(&self, item: ItemId, pull: f32) -> Option<Vec3> {
-        const HAND: Hand = Hand {
-            side: Side::Right,
-            first_person: true,
-        };
-        let shapes = &self.visuals.shapes;
-        let last = (1..)
-            .take_while(|&stage| shapes.contains_key(&ItemLook { item, stage }))
-            .last()?;
-        let [slack, full] = [1, last].map(|stage| {
-            let shape = &shapes[&ItemLook { item, stage }];
-            let size = shape.size * shape.scale.held;
-            let grip = HAND.grip(shape.grip, shape.anchor, size);
-            grip.transform_point(shape.cord) - HAND.side.palm()
-        });
-        // The string moves evenly, although the bow has only a few models.
-        Some(slack.lerp(full, pull))
+    /// Place a model in the size of its block with its middle at this point.
+    pub(crate) fn afloat(
+        &self,
+        look: ItemLook,
+        middle: Vec3,
+        turn: Quat,
+    ) -> Option<Transform> {
+        let shape = self.visuals.shapes.get(&look)?;
+        let down = turn * Vec3::Y * shape.frame.edges.y * 0.5;
+        Some(
+            Transform::from_translation(middle - down)
+                .with_rotation(turn)
+                .with_scale(Vec3::splat(shape.frame.unit)),
+        )
     }
 }
 
@@ -561,22 +589,25 @@ impl ItemShape {
         shape: Option<&BlockShape>,
         frame: Frame,
     ) -> Self {
-        let grip = match def.grip {
-            _ if matches!(def.gear(), Some(Gear::Bow { .. })) => Grip::Bow,
-            ItemGrip::Palm => Grip::Palm,
-            ItemGrip::Handle => Grip::Handle,
+        let grip = match (def.gear(), def.grip) {
+            (Some(Gear::Bow { .. }), _) => Grip::Bow,
+            (Some(Gear::Rod(_)), _) => Grip::Rod,
+            (Some(Gear::Shield(_)), _) => Grip::Shield,
+            (_, ItemGrip::Palm) => Grip::Palm,
+            (_, ItemGrip::Handle) => Grip::Handle,
         };
         let anchor = match grip {
             // Scaling a palm item must leave its bottom in contact with the hand.
             Grip::Palm => frame.base,
-            Grip::Handle => Self::shaft(shape, 3, |part| {
+            Grip::Handle | Grip::Rod => Self::shaft(shape, 3, |part| {
                 // Prefer the longest vertical piece at the grip.
                 part.max[1] - part.min[1]
             }),
             // The limbs lie in front of the string.
-            Grip::Bow => Self::shaft(shape, 8, |part| {
+            Grip::Bow | Grip::Drawn => Self::shaft(shape, 8, |part| {
                 ShapeBox::FULL.max[2] - part.min[2]
             }),
+            Grip::Shield => frame.base.with_y(0.5),
         };
         let cord = Self::end(
             &model,
@@ -776,12 +807,13 @@ mod tests {
         let mut session = Harness::bundled(None);
         // The edges of the models in sixteenths of a block.
         for (code, edges, longest) in [
-            ("base:planks", [16., 16., 16.], 0.45),
-            ("base:slab-planks", [16., 8., 16.], 0.45),
-            ("base:chest", [14., 14., 14.], 0.45),
-            ("base:loose-sticks", [15., 4., 15.], 0.45),
-            ("base:loose-stones", [14., 4., 14.], 0.45),
-            ("base:mushroom-bolete", [10., 9., 10.], 0.45),
+            ("base:raw-fish", [3., 6., 11.], 0.45),
+            ("base:planks", [16., 16., 16.], 0.3),
+            ("base:slab-planks", [16., 8., 16.], 0.3),
+            ("base:chest", [14., 14., 14.], 0.3),
+            ("base:loose-sticks", [15., 4., 15.], 0.3),
+            ("base:loose-stones", [14., 4., 14.], 0.3),
+            ("base:mushroom-bolete", [10., 9., 10.], 0.3),
             // The knife stays shorter than the torch and the spear.
             ("base:stone-knife", [1., 14., 3.], 0.9 * 14. / 16.),
             ("base:stone-spear", [1., 16., 3.], 0.9),
@@ -899,6 +931,13 @@ mod tests {
         let shapes = &world.resource::<ItemVisuals>().shapes;
         for (look, shape) in shapes {
             let def = items.def(look.item).unwrap();
+            let float = def.gear().and_then(Gear::float);
+            if float.is_some() && look.stage > 0 {
+                // It has a size of its own, but stands on the origin like all others.
+                let base = shape.frame.apply(shape.frame.base);
+                assert_eq!(base, Vec3::ZERO, "{}", def.code);
+                continue;
+            }
             let rest = &shapes[&look.item.into()];
             assert_eq!(shape.size, rest.size, "{}", def.code);
             assert_eq!(shape.frame.base, rest.frame.base, "{}", def.code);
@@ -916,8 +955,11 @@ mod tests {
                     "acerola" | "blueberry" | "lingonberry" | "strawberry"
                     | "egg" | "roasted-egg" => 0.26,
                     "bolete" | "roasted-bolete" | "stone" => 0.3,
-                    "soybean" => 0.28,
+                    "soybean" | "minnow" => 0.28,
+                    "big-fish" => 0.8,
                     seeds if seeds.ends_with("-seeds") => 0.28,
+                    "wooden-shield" => 0.85,
+                    _ if def.block.is_some() => 0.3,
                     _ => 0.45,
                 },
                 ItemGrip::Handle => 0.9 * edges.max_element(),
@@ -1274,8 +1316,8 @@ mod tests {
         session.0.insert_resource(AvatarSkin::default()).update();
         let content = &session.0.world().resource::<ClientContent>().0;
         let rod = content.items.id("base:fishing-rod").unwrap();
-        // The middle of the upper face of its topmost box, in the units of its mesh.
-        let tip = session.mesh_point(rod, Vec3::new(7.5, 15., 3.) / 16.);
+        // The middle of the upper edge of its topmost card, in the units of its mesh.
+        let tip = session.mesh_point(rod, Vec3::new(7.5, 38., 2.105) / 16.);
         for (fov, height, view) in [
             (50_f32, 1080, Perspective::First),
             (70., 1080, Perspective::First),
@@ -1323,7 +1365,8 @@ mod tests {
                 at.truncate() / -at.z / (lens.to_radians() * 0.5).tan()
             };
             let gap = screen(tip, lens).distance(screen(start, fov));
-            assert!(gap < 1e-4, "{fov} {height} {view:?}: {gap}");
+            // About a pixel of 1080.
+            assert!(gap < 2e-3, "{fov} {height} {view:?}: {gap}");
         }
     }
 
@@ -1379,7 +1422,7 @@ mod tests {
     fn power_picks_the_drawn_model() {
         let item = ItemId(3);
         for (models, power, stage) in [
-            (3, 0., 0),
+            (3, 0., 1),
             (3, 0.01, 1),
             (3, 0.49, 1),
             (3, 0.51, 2),
@@ -1392,5 +1435,11 @@ mod tests {
             assert_eq!(look, ItemLook { item, stage }, "{models} {power}");
         }
         assert_eq!(ItemLook::from(item).stage, 0);
+        // The arms of a body never hold more than the first bend.
+        for (power, stage) in [(0., 1), (1., 1)] {
+            let look = ItemLook::drawn(item, 4, power).at_arms_length();
+            assert_eq!(look, ItemLook { item, stage });
+        }
+        assert_eq!(ItemLook::from(item).at_arms_length().stage, 0);
     }
 }

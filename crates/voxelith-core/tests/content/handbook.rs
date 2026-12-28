@@ -509,6 +509,24 @@ fn any_block_leads_to_its_page() {
     }
 }
 
+/// A rod whose junk has no chance is no source of any.
+#[test]
+fn impossible_junk_has_no_page() {
+    let rod = "items/fishing-rod";
+    let change = [(rod, "angling.junk.chance", json!(0))];
+    for (content, found) in [
+        (Fixtures::bundled(), true),
+        (Fixtures::shipped_with(&change).unwrap(), false),
+    ] {
+        let stick = content.items.id("base:stick").unwrap();
+        let ways = Ways::from(&content);
+        let junk = ways
+            .sources(stick)
+            .any(|way| matches!(way.step, Step::Junk { .. }));
+        assert_eq!(junk, found);
+    }
+}
+
 /// The ways repeat what the packs say about mining, crafting, firing and growing.
 #[test]
 fn ways_follow_the_rules() {
@@ -731,8 +749,15 @@ fn sources_keep_their_word() {
                     hearth.product(input()) == Some(id)
                         && cooks.to_bits() == hours.to_bits()
                 },
-                Step::Fish => matches!(input().gear(),
-                    Some(Gear::Rod(rod)) if rod.catch == id),
+                Step::Fish(size) => matches!(input().gear(),
+                    Some(Gear::Rod(rod)) if rod.catch(*size) == id),
+                Step::Junk { chance } => {
+                    let Some(Gear::Rod(rod)) = input().gear() else {
+                        panic!("{code}: {way:?}");
+                    };
+                    rod.junk.items.iter().any(|&(it, _)| it == id)
+                        && (0. ..=rod.junk.chance).contains(chance)
+                },
                 Step::Milk(animal) | Step::Lay(animal) => {
                     let def = content.animals.def(*animal).expect(code);
                     let kept = def.husbandry.as_ref().expect(code);

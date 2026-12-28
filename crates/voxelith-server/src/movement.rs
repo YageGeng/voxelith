@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use bevy::{
     ecs::system::SystemParam,
@@ -235,6 +238,11 @@ pub(crate) struct MovementMessages<'w, 's> {
 impl Movement<'_> {
     /// Share immutable definitions without exposing ECS resources to item systems.
     pub(crate) fn content(&self) -> &Content {
+        &self.registry.0
+    }
+
+    /// Lend the same definitions to whoever changes something else at the same time.
+    pub(crate) fn shared(&self) -> &Arc<Content> {
         &self.registry.0
     }
 

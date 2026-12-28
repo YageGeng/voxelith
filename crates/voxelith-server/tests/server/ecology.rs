@@ -1,27 +1,18 @@
-//! Keep bees, catch fish, look after ill animals, and stay out of the way of a bear.
+//! Keep bees, look after ill animals, and stay out of the way of a bear.
 use bevy::{math::DVec3, prelude::*};
 use voxelith_climate::{GameTime, Latitude, Season};
 use voxelith_core::{
     BlockId, BlockPos, Care, DamageCause, Feat, GameMode, HeldSlot::Hotbar,
-    Hive, HiveStage, Plenty,
+    Hive, HiveStage,
 };
-use voxelith_protocol::{
-    Angler, AnimalAct, AnimalCare, Hold, HoldUse, PlayerPose, Respawn,
-};
+use voxelith_protocol::{AnimalAct, AnimalCare, PlayerPose, Respawn};
 use voxelith_server::{ChunkMap, WorldClock};
 
 use super::harness::{Harness, NOON};
 
 impl Harness {
-    /// Read what everybody can see of the line of the first player.
-    fn angler(&self) -> Option<Angler> {
-        let world = self.server.world();
-        let mut query = world.try_query::<&Angler>().expect("replicated");
-        query.iter(world).next().copied()
-    }
-
     /// Find the next hour from now on with this season around the spawn.
-    fn next(&self, season: Season) -> f64 {
+    pub(super) fn next(&self, season: Season) -> f64 {
         let clock = self.server.world().resource::<WorldClock>();
         let north = Latitude::at(self.spawn.z as i32).northern;
         let start = clock.time().total_hours.ceil();
@@ -34,58 +25,12 @@ impl Harness {
     }
 
     /// Let hours pass that the first player does not have to eat for, and look around then.
-    fn leap(&mut self, hours: f64) {
+    pub(super) fn leap(&mut self, hours: f64) {
         self.player(0).mode = GameMode::Creative;
         self.wait_hours(hours);
         self.player(0).mode = GameMode::Survival;
         // Whatever counts by the minute has to notice.
         self.pump(45);
-    }
-
-    /// Press or release the button with the first hotbar slot in the hand.
-    pub(super) fn rod(&mut self, down: bool) {
-        let hold = Hold {
-            slot: Hotbar(0),
-            target: None,
-        };
-        let request = if down {
-            HoldUse::Start(hold)
-        } else {
-            HoldUse::Release
-        };
-        self.send(0, request);
-        self.pump(3);
-    }
-
-    /// Dig a pond of this size into the column of the spawn, stand at its edge with a rod,
-    /// and look at the water.
-    pub(super) fn pond(size: i32) -> Self {
-        let mut h = Self::meadow(NOON, 1, &[]);
-        let ground = BlockPos::from(h.spawn - DVec3::Y * 0.5);
-        let corner = ground.chunk().origin().0.with_y(ground.0.y);
-        for (x, z) in (0..size).flat_map(|x| (0..size).map(move |z| (x, z))) {
-            let at = BlockPos(corner + IVec3::new(x, 0, z));
-            h.put_up(at, "base:water-fresh");
-        }
-        h.in_hand(0, "base:fishing-rod", 1);
-        let bank = (corner + IVec3::new(size, 1, 3)).as_dvec3();
-        h.face(0, bank + DVec3::new(0.5, 0., 0.5), 0.);
-        let mut pose = h.pose(0);
-        pose.yaw = std::f32::consts::FRAC_PI_2;
-        pose.pitch = -0.5;
-        h.player(0).mode = GameMode::Survival;
-        h
-    }
-
-    /// Wait until something pulls at the line, or not.
-    pub(super) fn tugs(&mut self, ticks: usize) -> bool {
-        for _ in 0..ticks {
-            if self.angler().is_some_and(|it| it.bites) {
-                return true;
-            }
-            self.pump(1);
-        }
-        false
     }
 }
 
@@ -213,86 +158,6 @@ fn wild_nests_sting_only_while_it_is_warm() {
                 .map(|(_, count)| count)
                 .sum::<u16>();
         assert!((2..=3).contains(&combs), "{combs}");
-    }
-}
-
-/// Letting go while something bites brings a fish. Too early there is nothing, too late it
-/// is gone, and in the end the pond is empty.
-#[test]
-fn a_rod_brings_up_fish_until_none_is_left() {
-    // Sixteen by sixteen cells feed two of them.
-    let mut h = Harness::pond(16);
-    h.rod(true);
-    let angler = h.angler().expect("a line in the water");
-    assert_eq!((angler.plenty, angler.bites), (Plenty::Many, false));
-    h.rod(false);
-    assert_eq!(h.angler(), None);
-    assert_eq!(h.owned(0, "base:raw-fish"), 0);
-    // Nobody pulls for two seconds, and the fish is gone, but the line stays.
-    h.rod(true);
-    assert!(h.tugs(600));
-    h.pump(40);
-    assert!(h.angler().is_some_and(|it| !it.bites));
-    for caught in 1..=2 {
-        assert!(h.tugs(1200), "fish {caught}");
-        h.rod(false);
-        assert_eq!(h.owned(0, "base:raw-fish"), caught);
-        let rod = h.player(0).inventory.hotbar[0].expect("the rod");
-        assert_eq!(rod.durability, Some(40 - caught));
-        h.rod(true);
-    }
-    assert_eq!(h.angler().expect("a line").plenty, Plenty::None);
-    assert!(!h.tugs(1200));
-    assert!(h.praise().contains(&Feat::Fish));
-    h.rod(false);
-    // The water remembers, and fills up again with time.
-    let column = h.center();
-    let mut h = h.come_back();
-    let school = h.save.fauna(column, &h.content).school.expect("fish");
-    assert!(school.stock < 0.2, "{school:?}");
-    h.rod(true);
-    assert_eq!(h.angler().expect("a line").plenty, Plenty::None);
-    h.rod(false);
-    h.leap(24. * 30.);
-    h.rod(true);
-    assert!(h.angler().expect("a line").plenty > Plenty::Few);
-}
-
-/// A line needs water in sight, and tears when its owner walks off, takes something else
-/// into the hand or loses the water.
-#[test]
-fn lines_tear() {
-    for case in ["puddle", "sky", "walk", "swap", "ice"] {
-        let mut h = Harness::pond(if case == "puddle" { 8 } else { 16 });
-        if case == "sky" {
-            h.pose(0).pitch = 0.5;
-            h.rod(true);
-            assert_eq!(h.angler(), None);
-            continue;
-        }
-        h.rod(true);
-        let angler = h.angler().expect(case);
-        match case {
-            // Not even one fish lives in so little water.
-            "puddle" => {
-                assert_eq!(angler.plenty, Plenty::None);
-                assert!(!h.tugs(1200));
-                continue;
-            },
-            "walk" => {
-                let away = angler.float + DVec3::new(13., 1., 0.);
-                h.pose(0).position = away;
-            },
-            "swap" => h.player(0).inventory.hotbar[0] = None,
-            _ => {
-                let cell = BlockPos::from(angler.float);
-                h.put_up(cell, "base:lake-ice");
-            },
-        }
-        h.pump(3);
-        assert_eq!(h.angler(), None, "{case}");
-        h.rod(false);
-        assert_eq!(h.owned(0, "base:raw-fish"), 0);
     }
 }
 
@@ -563,57 +428,6 @@ fn colonies_fall_and_hide_like_any_other() {
     assert_eq!(h.code(full), "skep-full");
 }
 
-/// Letting go counts for nothing once the line is too long, and another press starts with
-/// another line.
-#[test]
-fn no_fish_hangs_on_an_old_line() {
-    let mut h = Harness::pond(16);
-    h.rod(true);
-    assert!(h.tugs(1200));
-    let place = h.pose(0).position;
-    let hold = Hold {
-        slot: Hotbar(0),
-        target: None,
-    };
-    // The server hears of both in the same tick.
-    h.send(0, HoldUse::Release);
-    h.clients[0].update();
-    h.pose(0).position = place + DVec3::X * 14.;
-    h.pump(3);
-    assert_eq!(h.owned(0, "base:raw-fish"), 0);
-    h.pose(0).position = place;
-    h.pump(2);
-    h.rod(true);
-    assert!(h.tugs(1200));
-    h.send(0, HoldUse::Cancel);
-    h.send(0, HoldUse::Start(hold));
-    h.pump(3);
-    assert!(h.angler().is_some_and(|it| !it.bites));
-    h.rod(false);
-    assert_eq!(h.owned(0, "base:raw-fish"), 0);
-}
-
-/// All water of a column has the same fish, also when most of it is below ice.
-#[test]
-fn ice_keeps_the_fish() {
-    let mut h = Harness::pond(16);
-    let ground = BlockPos::from(h.spawn - DVec3::Y * 0.5);
-    let corner = ground.chunk().origin().0.with_y(ground.0.y);
-    for (x, z) in (0..16).flat_map(|x| (0..16).map(move |z| (x, z))) {
-        let at = corner + IVec3::new(x, 0, z);
-        h.put_up(BlockPos(at - IVec3::Y), "base:water-fresh");
-        // One line of cells is open.
-        if z != 3 {
-            h.put_up(BlockPos(at), "base:lake-ice");
-        }
-    }
-    h.rod(true);
-    assert_eq!(h.angler().expect("a line").plenty, Plenty::Many);
-    assert!(h.tugs(1200));
-    h.rod(false);
-    assert_eq!(h.owned(0, "base:raw-fish"), 1);
-}
-
 /// A sleeping bear that has only just come into memory does not wake up any sooner.
 #[test]
 fn a_bear_is_asleep_from_the_first_moment() {
@@ -690,23 +504,6 @@ fn absent_neighbours_share_their_flowers() {
     assert_eq!(hives.map(|at| h.code(at)), ["skep-bees"; 2]);
 }
 
-/// Somebody can drain the pond while a line is in it. The fish are gone then.
-#[test]
-fn a_drained_pond_has_no_fish_left() {
-    let mut h = Harness::pond(16);
-    h.rod(true);
-    assert!(h.tugs(1200));
-    let cell = BlockPos::from(h.angler().expect("a line").float);
-    let corner = cell.chunk().origin().0.with_y(cell.0.y);
-    for (x, z) in (0..16).flat_map(|x| (8..16).map(move |z| (x, z))) {
-        h.put_up(BlockPos(corner + IVec3::new(x, 0, z)), "base:granite");
-    }
-    // Half of it still holds one, so one more cell makes the difference.
-    h.put_up(BlockPos(corner + IVec3::new(15, 0, 0)), "base:granite");
-    h.rod(false);
-    assert_eq!(h.owned(0, "base:raw-fish"), 0);
-}
-
 /// Dung lies only on bare ground. Where flowers cover all of it, nothing gets foul, because
 /// nobody could clean that up.
 #[test]
@@ -749,27 +546,6 @@ fn a_straw_man_lures_bees_from_above() {
     h.break_down(nest);
     h.pump(3);
     assert_eq!(h.hits(DamageCause::Bees), 0);
-}
-
-/// A pond that somebody has made larger does not come with fish. They need their time, also
-/// if nobody has caught anything there before.
-#[test]
-fn a_larger_pond_has_no_more_fish() {
-    let mut h = Harness::pond(16);
-    h.rod(true);
-    assert_eq!(h.angler().expect("a line").plenty, Plenty::Many);
-    h.rod(false);
-    let ground = BlockPos::from(h.spawn - DVec3::Y * 0.5);
-    let corner = ground.chunk().origin().0.with_y(ground.0.y);
-    for (x, z) in (0..32).flat_map(|x| (0..32).map(move |z| (x, z))) {
-        // The bank stays, because somebody stands on it.
-        if x < 16 || z > 6 {
-            let at = BlockPos(corner + IVec3::new(x, 0, z));
-            h.put_up(at, "base:water-fresh");
-        }
-    }
-    h.rod(true);
-    assert_eq!(h.angler().expect("a line").plenty, Plenty::Few);
 }
 
 /// Bees make their honey as long as it is warm, also if snow covers the flowers by the time

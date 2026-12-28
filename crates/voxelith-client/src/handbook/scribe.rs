@@ -2,9 +2,9 @@
 use std::{collections::BTreeSet, fmt::Display, ops::RangeInclusive};
 
 use voxelith_core::{
-    AnimalId, BlockDef, BlockId, Content, FoodCategory, FoodDef, Furniture,
-    Gear, Hearth, Ingredient, ItemDef, ItemId, Nutrient, Step, ToolKind, Way,
-    Work,
+    AnimalId, BlockDef, BlockId, Content, FishSize, FoodCategory, FoodDef,
+    Furniture, Gear, Hearth, Ingredient, ItemDef, ItemId, Nutrient, Step,
+    ToolKind, Way, Work,
 };
 
 use crate::i18n::Words;
@@ -210,7 +210,8 @@ impl<'a> Scribe<'a> {
             Step::BurnOut { hours } => timed("handbook.burn_out", *hours),
             Step::Change => self.words.format("handbook.change", &[blocks()]),
             Step::Rot => plain("handbook.rot"),
-            Step::Fish => plain("handbook.fish"),
+            Step::Fish(_) => plain("handbook.fish"),
+            Step::Junk { .. } => plain("handbook.junk"),
             Step::Milk(animal) => {
                 self.words.format("handbook.milk", &[self.animal(*animal)])
             },
@@ -310,6 +311,12 @@ impl<'a> Scribe<'a> {
             Step::Butcher(_) => {
                 details.extend(count("handbook.butcher_count"));
             },
+            Step::Fish(size) => details.extend(self.baits(way, *size)),
+            Step::Junk { chance } => {
+                let percent = format!("{:.2}", chance * 100.);
+                let args = [("percent", percent)];
+                details.push(self.words.format("handbook.chance", &args));
+            },
             _ => {},
         }
         if !way.also.is_empty() {
@@ -321,6 +328,27 @@ impl<'a> Scribe<'a> {
             details.push(self.words.format("handbook.also", &names));
         }
         details
+    }
+
+    /// List everything on a hook that a fish of this size likes, also nothing at all.
+    fn baits(&self, way: &Way, size: FishSize) -> Option<String> {
+        let items = &self.content.items;
+        let Some(Ingredient::Item(rod)) =
+            way.inputs.iter().flatten().next().map(|input| input.item)
+        else {
+            return None;
+        };
+        let Some(Gear::Rod(rod)) = items.def(rod)?.gear() else {
+            return None;
+        };
+        let bare = (rod.bare.appeal(size) > 0)
+            .then(|| self.words.text("handbook.bare_hook").to_owned());
+        let baits = items
+            .iter()
+            .filter(|(_, def)| def.bait.is_some_and(|it| it.appeal(size) > 0))
+            .map(|(id, _)| self.item(id).to_owned());
+        let names = [("names", self.list(baits.chain(bare).collect()))];
+        Some(self.words.format("handbook.baits", &names))
     }
 
     /// Name what goes into the soil or comes out of it, if there is anything.
@@ -391,6 +419,15 @@ impl<'a> Scribe<'a> {
                 facts.push(self.words.format("handbook.potash", &args));
             }
         }
+        facts.extend(def.bait.map(|bait| {
+            let args = [
+                ("speed", bait.speed.to_string()),
+                ("small", bait.small.to_string()),
+                ("medium", bait.medium.to_string()),
+                ("large", bait.large.to_string()),
+            ];
+            self.words.format("handbook.bait", &args)
+        }));
         facts.extend(self.words.shield(def));
         let garment = def.garment.as_ref();
         facts.extend(garment.map(|it| self.words.garment(it, None)));
@@ -600,6 +637,41 @@ mod tests {
             let keeps = facts.iter().any(|fact| fact.contains(hours));
             assert!(keeps, "{code}: {facts:?}");
         }
+    }
+
+    /// A fish names every bait that it likes, junk its chance, and a bait its numbers.
+    #[test]
+    fn fishing_tells_what_bites_on_what() {
+        let content =
+            Content::load(Path::new(BlockRegistry::BUNDLED_CONTENT)).unwrap();
+        let lang = Lang::bundled();
+        let scribe = Scribe {
+            content: &content,
+            words: Words {
+                lang: &lang.0,
+                code: "zh_cn",
+            },
+        };
+        let ways = voxelith_core::Ways::from(&content);
+        for (code, expected) in [
+            ("minnow", "用得上的饵：面团、谷粒、空钩"),
+            ("raw-fish", "用得上的饵：面团、谷粒、小鱼、生肉、空钩"),
+            ("big-fish", "用得上的饵：面团、小鱼、生肉"),
+            ("bone", "几率 0.50%"),
+        ] {
+            let id = content.items.id(&format!("base:{code}")).unwrap();
+            let details: Vec<_> = ways
+                .sources(id)
+                .filter(|it| {
+                    matches!(it.step, Step::Fish(_) | Step::Junk { .. })
+                })
+                .flat_map(|it| scribe.way(it).details)
+                .collect();
+            assert_eq!(details, [expected], "{code}");
+        }
+        let dough = content.items.id("base:dough").unwrap();
+        let bait = "拿在副手当鱼饵：速度 ×2，小鱼 3、中鱼 6、大鱼 1";
+        assert!(scribe.facts(dough).iter().any(|fact| fact == bait));
     }
 
     /// Things that no recipe takes still tell what they are good for.

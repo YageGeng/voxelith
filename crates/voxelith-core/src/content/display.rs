@@ -74,6 +74,8 @@ pub struct ItemDisplay {
 impl ItemDisplay {
     /// The longest edge of everything that lies on a palm.
     pub const LONGEST: f32 = 0.45;
+    /// The same for blocks, which are solid and look larger than anything else.
+    pub const BLOCK: f32 = 0.3;
     /// The share of the size of its model that a tool keeps, so that a knife stays shorter
     /// than a pickaxe.
     pub const TOOL: f32 = 0.9;
@@ -97,16 +99,16 @@ impl ItemDisplay {
 
     /// Tell how much each axis of a model shrinks or grows, before any correction.
     ///
-    /// `native` holds the edges of the model in blocks.
-    pub(super) fn factors(self, native: Vec3, tool: bool) -> Vec3 {
+    /// `native` holds the edges of the model in blocks. Without a size of its own the longest
+    /// edge measures as much as `usual`, while tools have none and follow their model.
+    pub(super) fn factors(self, native: Vec3, usual: Option<f32>) -> Vec3 {
         // A flat model has no depth that could grow.
         let native = native.max(Vec3::splat(f32::EPSILON));
         let longest = |edge: f32| Vec3::splat(edge / native.max_element());
         match self.size {
             Some(DisplaySize::Longest(edge)) => longest(edge),
             Some(DisplaySize::Edges(edges)) => Vec3::from(edges) / native,
-            None if tool => Vec3::splat(Self::TOOL),
-            None => longest(Self::LONGEST),
+            None => usual.map_or(Vec3::splat(Self::TOOL), longest),
         }
     }
 }

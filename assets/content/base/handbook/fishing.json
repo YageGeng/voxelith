@@ -4,7 +4,9 @@
   "icon": "fishing-rod",
   "about": [
     "fishing-rod",
+    "minnow",
     "raw-fish",
+    "big-fish",
     "roasted-fish",
     "salted-fish"
   ]

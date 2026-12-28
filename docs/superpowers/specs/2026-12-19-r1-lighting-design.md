@@ -335,7 +335,7 @@ pub struct LightChanges { pub chunks: HashSet<ChunkPos> }
 
 另外，在 release 构建下，从进入世界到视距内所有网格生成完毕的时间，不超过 R1 前的 1.5 倍。
 
-### 6.3 截图验收（隔离的虚拟会话）
+### 6.3 截图验收
 
 1. 用 `capture-vx.sh` 重拍 14 个场景，用 `measure.py` 得到 §1.1 的指标，并人工查看每一组对照图。
 2. 补拍一张洞穴内部，确认没有被照亮的缝隙或接缝。

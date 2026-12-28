@@ -12,6 +12,8 @@ mod boot;
 mod chunks;
 mod climate;
 mod cord;
+// A felled tree leaves pieces of its leaves in the air.
+mod felling;
 mod fires;
 mod fishing;
 // Pages about every item and the guides of the packs.
@@ -162,7 +164,11 @@ impl Plugin for GameplayPlugin {
             render::RenderPlugin,
             items::ItemPlugin,
             fires::FirePlugin,
-            (blanks::BlankPlugin, signs::SignPlugin),
+            (
+                blanks::BlankPlugin,
+                signs::SignPlugin,
+                felling::FellingPlugin,
+            ),
             // Install climate and precipitation independently of mesh publication.
             climate::ClimatePlugin,
             (weather::WeatherPlugin, wind::WindPlugin),

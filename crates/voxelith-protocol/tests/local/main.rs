@@ -96,7 +96,7 @@ fn client_message_reaches_server() {
     let hello = inbox.drain().next().expect("received greeting");
     assert_eq!(hello.client_id, ClientId::Client(entity));
     // Both endpoints must agree on the ordered inventory snapshot layout.
-    assert_eq!(hello.protocol_version, 28);
+    assert_eq!(hello.protocol_version, 29);
     assert_eq!(hello.player_name, "Ada");
     assert_eq!(hello.view_radius, 5);
 }

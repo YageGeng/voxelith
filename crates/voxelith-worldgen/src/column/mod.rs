@@ -111,6 +111,18 @@ impl ColumnTerrain {
             sites: OnceLock::new(),
         }
     }
+
+    /// Tell whether a cell below the surface is one of the holes in the ground.
+    pub(crate) fn is_gap(&self, index: usize, y: i32) -> bool {
+        // Gaps are sorted, and only the last one that starts below can reach this cell.
+        let next = self.gaps.partition_point(|gap| {
+            (usize::from(gap.index), i32::from(gap.start)) <= (index, y)
+        });
+        let last = next.checked_sub(1).and_then(|at| self.gaps.get(at));
+        last.is_some_and(|gap| {
+            usize::from(gap.index) == index && y < i32::from(gap.end)
+        })
+    }
 }
 
 impl ColumnSites {

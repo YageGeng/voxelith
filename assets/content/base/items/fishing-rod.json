@@ -4,14 +4,29 @@
   "grip": "handle",
   "model": {
     "boxes": [
-      [7, 0, 7, 8, 8, 8],
-      [7, 8, 6, 8, 12, 7],
-      [7, 12, 4, 8, 14, 6],
-      [7, 14, 2, 8, 15, 4]
+      {"box": [7, 0, 7, 8, 1, 8], "texture": "item3d/rod_wood"},
+      {"box": [7, 1, 7, 8, 5, 8], "texture": "item3d/rope"}
     ]
   },
+  "cards": "fishing-rod",
   "textures": {"all": "item3d/rod_wood"},
   "max_stack": 1,
   "tool": {"kind": "rod", "tier": 1, "speed": 1.0, "durability": 40},
-  "angling": {"catch": "raw-fish", "seconds": 10}
+  "angling": {
+    "seconds": 12,
+    "bare": {"speed": 0.35, "small": 8, "medium": 2, "large": 0},
+    "fish": {"small": "minnow", "medium": "raw-fish", "large": "big-fish"},
+    "junk": {"chance": 0.05, "items": {"stick": 70, "reed": 15, "bone": 10, "flax-fiber": 5}},
+    "float": {
+      "model": {
+        "boxes": [
+          {"box": [7, 0, 7, 8, 1, 8], "texture": "item3d/rod_wood"},
+          {"box": [6, 1, 6, 9, 3, 9], "texture": "item3d/float_cork"},
+          {"box": [6, 3, 6, 9, 4, 9], "texture": "item3d/float_red"},
+          {"box": [7, 4, 7, 8, 6, 8], "texture": "item3d/bone"}
+        ]
+      },
+      "textures": {"all": "item3d/float_cork"}
+    }
+  }
 }

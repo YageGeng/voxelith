@@ -96,7 +96,17 @@ impl Harness {
         herds: &[(&str, &[DVec3])],
         change: impl Fn(&mut Herd),
     ) -> Self {
-        let mut save = TestWorld::new();
+        Self::meadow_in(TestWorld::new(), hour, players, herds, change)
+    }
+
+    /// Open the same meadow in a world that has a pack of its own.
+    pub fn meadow_in(
+        mut save: TestWorld,
+        hour: f64,
+        players: usize,
+        herds: &[(&str, &[DVec3])],
+        change: impl Fn(&mut Herd),
+    ) -> Self {
         save.0.view_radius = 2;
         let content = save.content();
         let files = save.files().expect("new world");

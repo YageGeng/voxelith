@@ -4,11 +4,13 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::{
-    Angling, BowDef, FoodDef, FoodKind, Garment, Gear, Heat, ItemDef, ItemGrip,
-    ItemId, ItemRegistry, MealVessel, ToolDef, ToolKind, WeaponDef,
+    Angling, Bait, BowDef, FoodDef, FoodKind, Garment, Gear, Heat, ItemDef,
+    ItemGrip, ItemId, ItemRegistry, Junk, MealVessel, ToolDef, ToolKind,
+    WeaponDef,
+    angling::AnglingFile,
     food::{FoodFile, VesselFile},
     garment::GarmentFile,
-    gear::{AnglingFile, BowFile, Shield, ToolFile},
+    gear::{BowFile, LookFile, Shield, ToolFile},
 };
 use crate::{
     BlockRegistry, Fertilizer, Pot,
@@ -57,11 +59,15 @@ pub(super) struct ItemFile {
     boils_into: Option<String>,
     seasoning: Option<f32>,
     fertilizer: Option<Fertilizer>,
+    bait: Option<Bait>,
     holds: Option<VesselFile>,
     places: Option<String>,
 }
 
 impl ItemFile {
+    /// What anything on a hook needs, and the bare hook as well.
+    const BAIT: &str = "expected a speed of 0.01 to 100 and a fish that bites";
+
     /// Check every value that needs no other file, and the fields against each other.
     fn check(
         &self,
@@ -123,6 +129,7 @@ impl ItemFile {
                 "fertilizer",
                 "expected finite nonnegative values that fit on farmland",
             ),
+            (self.bait.is_none_or(|it| it.is_valid()), "bait", Self::BAIT),
         ])
     }
 }
@@ -184,6 +191,7 @@ impl ItemLoader<'_> {
             .heat(heat)
             .seasoning(raw.seasoning)
             .fertilizer(raw.fertilizer)
+            .bait(raw.bait)
             .holds(holds.transpose()?)
             .places(places.transpose()?)
             .build())
@@ -232,12 +240,10 @@ impl ItemLoader<'_> {
             },
             Some(ToolKind::Rod) => {
                 let line = raw.angling.take();
-                let line = line.filter(|it| (0.1..=600.).contains(&it.seconds));
-                let AnglingFile { catch, seconds } = line.ok_or_else(|| {
-                    file.invalid("angling", "expected 0.1 to 600 seconds")
-                })?;
-                let catch = file.item("angling.catch", &catch, self.items)?;
-                Some(Gear::Rod(Angling { catch, seconds }))
+                let line = line.ok_or_else(|| {
+                    file.invalid("angling", "expected what a rod brings up")
+                });
+                Some(Gear::Rod(Box::new(self.angling(line?)?)))
             },
         };
         file.check([
@@ -256,16 +262,73 @@ impl ItemLoader<'_> {
         }))
     }
 
+    /// Resolve what hangs on a line in the end.
+    fn angling(&self, raw: AnglingFile) -> Result<Angling, ContentError> {
+        let file = self.file;
+        let AnglingFile {
+            seconds,
+            bare,
+            fish,
+            junk,
+            float,
+        } = raw;
+        file.check([
+            (
+                (0.1..=600.).contains(&seconds),
+                "angling.seconds",
+                "expected 0.1 to 600 seconds",
+            ),
+            (bare.is_valid(), "angling.bare", ItemFile::BAIT),
+            (
+                (0. ..=1.).contains(&junk.chance)
+                    && junk.items.values().all(|&share| share > 0)
+                    && (junk.chance == 0. || !junk.items.is_empty()),
+                "angling.junk",
+                "expected a chance of 0 to 1 and items with positive shares",
+            ),
+        ])?;
+        let link = |key: &str, name: &str| {
+            file.item(format!("angling.{key}"), name, self.items)
+        };
+        let items = junk.items.iter().map(|(name, &share)| {
+            Ok((link(&format!("junk.items.{name}"), name)?, share))
+        });
+        let junk = Junk {
+            chance: junk.chance,
+            items: items.collect::<Result<_, ContentError>>()?,
+        };
+        Ok(Angling::builder()
+            .seconds(seconds)
+            .bare(bare)
+            .fish([
+                link("fish.small", &fish.small)?,
+                link("fish.medium", &fish.medium)?,
+                link("fish.large", &fish.large)?,
+            ])
+            .junk(junk)
+            .float(self.look("angling.float", float)?)
+            .build())
+    }
+
+    /// Resolve how one part of some gear looks, which nothing can do without a body.
+    fn look(
+        &self,
+        key: &str,
+        raw: LookFile,
+    ) -> Result<ItemModel, ContentError> {
+        let shape = raw.model.filter(|it| !it.shape.boxes().is_empty());
+        let shape = shape.ok_or_else(|| {
+            let reason = "expected a model with at least one box";
+            self.file.invalid(format!("{key}.model"), reason)
+        })?;
+        self.shaped(shape, &raw.textures, raw.cards)
+    }
+
     /// Resolve how a bow shoots, and how it looks at each stage of its draw.
     fn bow(&mut self, raw: BowFile) -> Result<Gear, ContentError> {
         let stages = raw.drawn.into_iter().enumerate();
-        let drawn = stages.map(|(stage, it)| {
-            let shape = it.model.ok_or_else(|| {
-                let key = format!("bow.drawn[{stage}].model");
-                self.file.invalid(key, "expected a model for every stage")
-            })?;
-            self.shaped(shape, &it.textures, it.cards)
-        });
+        let drawn = stages
+            .map(|(stage, it)| self.look(&format!("bow.drawn[{stage}]"), it));
         let drawn = drawn.collect::<Result<_, _>>()?;
         let tag = std::slice::from_ref(&raw.arrows);
         let tags = self.items.intern_tags(self.file, tag)?;
@@ -368,8 +431,23 @@ impl ItemDef {
                 ),
             ])?;
         }
-        if let Some(Gear::Rod(Angling { catch, .. })) = self.gear() {
-            file.check_product("angling.catch", *catch, items)?;
+        if let Some(Gear::Rod(rod)) = self.gear() {
+            for fish in rod.fish {
+                file.check_product("angling.fish", fish, items)?;
+            }
+            // Fish swim around before anybody chooses a rod for them.
+            let mut rods =
+                items.iter().filter_map(|(_, def)| match def.gear() {
+                    Some(Gear::Rod(rod)) => Some(rod),
+                    _ => None,
+                });
+            if rods.any(|other| other.fish != rod.fish) {
+                let reason = "expected the same fish on every rod";
+                return Err(file.invalid("angling.fish", reason));
+            }
+            for &(item, _) in &rod.junk.items {
+                file.check_product("angling.junk.items", item, items)?;
+            }
         }
         let Heat {
             cooks_into,

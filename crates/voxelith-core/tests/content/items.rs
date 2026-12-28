@@ -409,7 +409,7 @@ fn cattail_roots_are_better_roasted() {
     }
 }
 
-/// Tools follow their model, everything else is equally long, and a file can ask for more.
+/// Tools follow their model, blocks are equally long, and a file can ask for more.
 #[test]
 fn items_have_a_display_size() {
     use glam::Vec3;
@@ -426,7 +426,7 @@ fn items_have_a_display_size() {
     let even = DisplayScale::default();
     assert_eq!([even.held, even.dropped, even.resting], [1.; 3]);
     assert_eq!(shown("test:axe"), (native * 0.9, even));
-    assert_eq!(shown("test:andesite"), (native * 0.45, even));
+    assert_eq!(shown("test:andesite"), (native * 0.3, even));
 
     // A block passes its own wishes on to its item.
     for (path, code) in

@@ -141,10 +141,11 @@ fn a_hand_goes_on_with_one_thing() {
     assert_eq!(bare("blueberry", true), Some(UseAction::Eat(berry)));
     assert_eq!(bare("blueberry", false), None);
     assert_eq!(bare("granite", true), None);
+    // A rod works by single clicks.
+    assert_eq!(bare("fishing-rod", true), None);
     for (code, action) in [
         ("simple-bow", UseAction::Draw as fn(_) -> _),
         ("stone-spear", UseAction::Throw),
-        ("fishing-rod", UseAction::Fish),
         ("stone-knife", UseAction::Butcher),
     ] {
         assert_eq!(bare(code, true), Some(action(stack(code))), "{code}");

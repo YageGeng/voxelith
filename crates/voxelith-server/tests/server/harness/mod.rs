@@ -62,6 +62,7 @@ struct TerrainInboxes<'w> {
     signs: ResMut<'w, Inbox<SignChanged>>,
     tended: ResMut<'w, Inbox<PlantTended>>,
     farms: ResMut<'w, Inbox<FarmBatch>>,
+    felled: ResMut<'w, Inbox<TreeFelled>>,
 }
 
 impl TerrainInboxes<'_> {
@@ -77,6 +78,7 @@ impl TerrainInboxes<'_> {
             .insert_resource(Inbox::<SignChanged>(Vec::new()))
             .insert_resource(Inbox::<PlantTended>(Vec::new()))
             .insert_resource(Inbox::<FarmBatch>(Vec::new()))
+            .insert_resource(Inbox::<TreeFelled>(Vec::new()))
             .add_systems(Update, Self::sort);
     }
 
@@ -96,6 +98,7 @@ impl TerrainInboxes<'_> {
                 TerrainEvent::Sign(m) => inboxes.signs.0.push(m),
                 TerrainEvent::Tended(m) => inboxes.tended.0.push(m),
                 TerrainEvent::Farms(m) => inboxes.farms.0.push(m),
+                TerrainEvent::Felled(m) => inboxes.felled.0.push(m),
             }
         }
     }
@@ -197,6 +200,8 @@ impl Harness {
         Inbox::<BodyWarmth>::install(&mut app);
         Inbox::<BedNotice>::install(&mut app);
         Inbox::<WorkStopped>::install(&mut app);
+        Inbox::<FellingTime>::install(&mut app);
+        Inbox::<LineLanded>::install(&mut app);
         Inbox::<Progress>::install(&mut app);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             ServerPlugin::TICK,

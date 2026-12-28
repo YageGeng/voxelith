@@ -96,8 +96,6 @@ pub enum UseAction {
     Tether(ItemStack),
     /// Milk the animal in sight into this kind of vessel.
     Milk(ItemId),
-    /// Cast the line of this rod, and pull it in on the release.
-    Fish(ItemStack),
     /// Work on this kind of item at a station.
     Process {
         pos: BlockPos,
@@ -140,8 +138,8 @@ impl UseAction {
     /// Choose what a hand goes on doing with this stack while the button stays down, when
     /// it is not about a block.
     ///
-    /// Both ends of a session take the order from here. Whether an animal, water or an
-    /// arrow is there for it is another question.
+    /// Both ends of a session take the order from here. Whether an animal or an arrow is
+    /// there for it is another question.
     pub fn bare(
         stack: &ItemStack,
         hungry: bool,
@@ -158,7 +156,6 @@ impl UseAction {
         match stack.usable_gear(&content.items)? {
             Gear::Spear(_) => Some(Self::Throw(*stack)),
             Gear::Bow { .. } => Some(Self::Draw(*stack)),
-            Gear::Rod(_) => Some(Self::Fish(*stack)),
             _ => None,
         }
     }
@@ -216,7 +213,7 @@ impl UseAction {
             Self::Ignite { .. } => FireState::IGNITE_DURATION,
             Self::Throw(_) => WeaponDef::AIM_DURATION,
             // The release ends it, not the time.
-            Self::Draw(_) | Self::Fish(_) => Duration::MAX,
+            Self::Draw(_) => Duration::MAX,
             Self::Butcher(_) => Self::BUTCHERING,
             Self::Tether(_) => Self::TETHERING,
             Self::Milk(_) => Self::MILKING,
@@ -859,6 +856,18 @@ impl Inventory {
         HeldSlot::Hotbar(self.selected)
     }
 
+    /// Find what goes on the hook of the next cast, which only the other hand gives.
+    pub fn bait(&self, items: &ItemRegistry) -> Option<ItemId> {
+        let item = self.offhand.filter(|stack| stack.count > 0)?.item;
+        items.def(item)?.bait.map(|_| item)
+    }
+
+    /// Find the fishing rod in the main hand. The other one is for the bait.
+    pub fn rod(&self, items: &ItemRegistry) -> Option<&ItemStack> {
+        let rod = self.held(self.main_hand())?;
+        (rod.usable_tool(items) == Some(ToolKind::Rod)).then_some(rod)
+    }
+
     /// Name both hands in the order in which a click tries them.
     pub fn hands(&self) -> [HeldSlot; 2] {
         [self.main_hand(), HeldSlot::Offhand]
@@ -896,8 +905,7 @@ impl Inventory {
                 | UseAction::Throw(tool)
                 | UseAction::Draw(tool)
                 | UseAction::Butcher(tool)
-                | UseAction::Tether(tool)
-                | UseAction::Fish(tool) => *stack == tool,
+                | UseAction::Tether(tool) => *stack == tool,
             })
     }
 
@@ -978,6 +986,24 @@ impl Inventory {
             },
             _ => self.insert(stack, content),
         })
+    }
+
+    /// Return something that has only been lent to this hand, as far as it still fits there.
+    /// The rest goes into the bags, and comes back without room.
+    pub fn put_back(
+        &mut self,
+        slot: HeldSlot,
+        mut stack: ItemStack,
+        content: &Content,
+    ) -> Slot {
+        let limit = content.items.def(stack.item)?.max_stack;
+        if let Some(cell) = self.held_cell_mut(slot) {
+            stack.count -= stack.put(cell, limit);
+        }
+        if stack.count == 0 {
+            return None;
+        }
+        self.insert(stack, content)
     }
 
     /// Apply wear to the tool that performed the action and remove it when broken.

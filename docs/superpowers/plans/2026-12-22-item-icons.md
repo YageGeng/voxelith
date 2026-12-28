@@ -93,7 +93,7 @@
 
 ### Task 3: Acceptance and documents
 
-- [ ] **Step 1:** Take the screenshots of spec §7 in the isolated virtual KWin session, reusing the tooling under `/tmp/colored-blocks/acceptance/`, with output under `/tmp/item-icons/`. Compare flat icons pixel by pixel with commit `936cd15`.
+- [ ] **Step 1:** Take the screenshots of spec §7, reusing the tooling under `/tmp/colored-blocks/acceptance/`, with output under `/tmp/item-icons/`. Compare flat icons pixel by pixel with commit `936cd15`.
 - [ ] **Step 2:** Repeat the two measurements of Task 1 Step 5 on the final tree.
 - [ ] **Step 3:** Documents: README (both languages) where it describes inventory, drops or `item_texture`; supersession pointers and index rows for the M3a spec (block icons from the north face), the M3c1 spec (what `item_texture` omission means) and the coloured-blocks spec (glass icons, texture count); this spec's status; this plan's row as `历史` with numbers and deviations.
 - [ ] **Step 4:** `cargo test --workspace --no-fail-fast` and `pre-commit run --all-files` pass. Report every visual problem noticed. Leave everything uncommitted.

@@ -52,10 +52,10 @@ pub use handbook::{
     Ways,
 };
 pub use items::{
-    Angling, Armor, BowDef, DropEntry, FoodCategory, FoodDef, FoodKind,
-    Garment, GarmentSlot, Gear, Heat, ItemDef, ItemGrip, ItemId, ItemRegistry,
-    MealVessel, PlainFood, Shield, Shot, Sickness, TagId, ToolDef, ToolKind,
-    WeaponDef,
+    Angling, Armor, Bait, BowDef, DropEntry, FishSize, FoodCategory, FoodDef,
+    FoodKind, Garment, GarmentSlot, Gear, Heat, ItemDef, ItemGrip, ItemId,
+    ItemRegistry, Junk, MealVessel, PlainFood, Shield, Shot, Sickness, TagId,
+    ToolDef, ToolKind, WeaponDef,
 };
 pub use lang::Translations;
 pub use meals::{MealBook, MealRecipe, MixError};

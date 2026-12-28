@@ -8,6 +8,7 @@ import random
 from blocks.hives import WAX_DARK, WAX_LIGHT, WAX_MID
 from blocks.pens import TIMBER_DARK, TIMBER_HEART, TIMBER_LIGHT, TIMBER_MID
 from canvas import (
+    OPAQUE,
     RGB,
     SIZE,
     Grid,
@@ -27,9 +28,31 @@ CORD_MID: RGB = (144, 118, 76)
 CORD_LIGHT: RGB = (186, 160, 108)
 
 # Wooden fishing rod and float tones.
-ROD_WOOD_DARK: RGB = (86, 56, 30)
-ROD_WOOD_MID: RGB = (138, 94, 52)
-ROD_WOOD_LIGHT: RGB = (176, 126, 72)
+ROD_WOOD_DARK: RGB = (82, 54, 29)
+ROD_WOOD_MID: RGB = (134, 92, 52)
+ROD_WOOD_LIGHT: RGB = (176, 128, 76)
+CORK_DARK: RGB = (122, 92, 56)
+CORK_MID: RGB = (168, 134, 88)
+CORK_LIGHT: RGB = (196, 162, 112)
+FLOAT_RED_DARK: RGB = (118, 34, 24)
+FLOAT_RED_MID: RGB = (166, 52, 34)
+FLOAT_RED_LIGHT: RGB = (196, 78, 52)
+OUTLINE_DARK: RGB = (46, 37, 35)
+
+
+def outlined(pixels: dict[tuple[int, int], RGB], rng: random.Random) -> Grid:
+    """Paint loose pixels with a little noise, and a dark outline around them."""
+    rows = blank_canvas()
+    for y in range(SIZE):
+        for x in range(SIZE):
+            if (x, y) in pixels:
+                rows[y][x] = (*shift(pixels[x, y], rng.randint(-3, 3)), OPAQUE)
+            elif any(
+                (x + dx, y + dy) in pixels
+                for dx, dy in ((0, 1), (0, -1), (1, 0), (-1, 0))
+            ):
+                rows[y][x] = (*OUTLINE_DARK, OPAQUE)
+    return rows
 
 
 def raw_hide(rng: random.Random) -> Grid:
@@ -106,13 +129,110 @@ def bone_meal(rng: random.Random) -> Grid:
 
 
 def bow_wood(rng: random.Random) -> Grid:
-    """Paint flexible oiled dark yew/walnut bow stave wood."""
+    """Paint flexible oiled dark yew/walnut bow stave wood with organic flowing grain."""
+    field = periodic_field(rng, ((8, 0.9), (4, 0.45), (2, 0.2)))
     rows = blank_canvas()
     for y in range(SIZE):
         for x in range(SIZE):
-            grain = 7 if (x + y // 6) % 3 == 0 else -5
-            col = shift((116, 76, 42), grain + rng.randint(-4, 4))
-            paint_pixel(rows, x, y, col)
+            wave = math.sin((x * 0.85) + field[y][x] * 2.2)
+            streak = round(wave * 8.0)
+            col = blend_rgb((92, 58, 32), (144, 98, 56), 0.5 + 0.32 * field[y][x])
+            # Faint longitudinal growth-ring line along the stave center.
+            if x in (11, 20) and (y % 5) != 0:
+                col = blend_rgb(col, (68, 42, 22), 0.32)
+            paint_pixel(rows, x, y, shift(col, streak + rng.randint(-4, 4)))
+    return rows
+
+
+def bow_tip(rng: random.Random) -> Grid:
+    """Paint carved bow limb tip transitioning into a dark horn nock with string groove notch."""
+    rows = bow_wood(rng)
+    for y in range(SIZE):
+        for x in range(SIZE):
+            # Upper end (v near 0) carries dark antler/horn cap and notched groove on +Z (u near 0).
+            if y < 11:
+                col = blend_rgb((72, 62, 52), (138, 126, 108), (11 - y) / 14.0)
+                if 5 <= y <= 8 and x < 14:
+                    col = (44, 34, 26)
+                paint_pixel(rows, x, y, shift(col, rng.randint(-3, 3)))
+            elif y == 11:
+                paint_pixel(rows, x, y, (64, 46, 30))
+    return rows
+
+
+def arrow_shaft(rng: random.Random) -> Grid:
+    """Paint straight horizontal ash/birch wood grain for arrow shafts running along Z."""
+    rows = blank_canvas()
+    for y in range(SIZE):
+        grain = 7 if (y % 4 == 0) else (-6 if y % 4 == 2 else 0)
+        base = blend_rgb(
+            (138, 106, 68), (186, 152, 104), 0.5 + 0.3 * math.sin(y * 0.45)
+        )
+        for x in range(SIZE):
+            paint_pixel(rows, x, y, shift(base, grain + rng.randint(-4, 4)))
+    return rows
+
+
+def arrow_head(rng: random.Random) -> Grid:
+    """Paint a flaked dark flint broadhead pointing right (-Z) on a transparent canvas."""
+    rows = blank_canvas()
+    for y in range(SIZE):
+        dy = abs(y - 15.5)
+        for x in range(SIZE):
+            if x < 9:
+                # Sinew/cord lashing collar binding flint to wooden shaft.
+                if dy <= 4.5:
+                    col = CORD_LIGHT if (x + y) % 3 == 0 else CORD_MID
+                    if x in (0, 8):
+                        col = CORD_DARK
+                    paint_pixel(rows, x, y, shift(col, rng.randint(-4, 4)))
+            else:
+                # Leaf-shaped knapped flint point tapering cleanly to x=31.
+                t = (x - 9) / 22.0
+                half_w = 11.5 * ((1.0 - t) ** 0.78)
+                if dy <= half_w:
+                    edge = half_w - dy
+                    col = (84, 88, 96) if (x + y * 2) % 5 else (106, 110, 118)
+                    if edge < 1.8:
+                        col = (148, 154, 160) if y < 16 else (62, 66, 72)
+                    elif dy < 2.2:
+                        col = (122, 126, 134)
+                    paint_pixel(rows, x, y, shift(col, rng.randint(-5, 5)))
+    return rows
+
+
+def arrow_fletch(rng: random.Random) -> Grid:
+    """Paint mirrored upper (v=0..16) and lower (v=16..32) swept feather vanes.
+
+    Upper vane sits on bottom quill edge y=15; lower vane mirrors it onto top quill edge y=16.
+    """
+    rows = blank_canvas()
+    half = SIZE // 2
+    for dy in range(half):
+        for x in range(SIZE):
+            # Taper softly at the rear nock (x near 0..4), tallest around x=5, sweep forward to x=31 (-Z).
+            t = x / 31.0
+            if t < 0.16:
+                height = 12.5 * ((t / 0.16) ** 0.55)
+            else:
+                height = 12.5 * ((1.0 - (t - 0.16) / 0.84) ** 0.78)
+            # dy=0 is the quill edge touching the wooden shaft; dy grows outward toward vane crest.
+            if dy <= height:
+                if dy <= 1:
+                    col = (224, 212, 188)
+                elif (x - dy) % 6 in (0, 1):
+                    col = (122, 92, 62)
+                elif (x - dy) % 6 == 2:
+                    col = (214, 200, 170)
+                else:
+                    col = (176, 150, 114)
+                jitter = rng.randint(-5, 5)
+                paint_pixel(
+                    rows, x, half - 1 - dy, shift(col, jitter)
+                )  # upper vane [0..16)
+                paint_pixel(
+                    rows, x, half + dy, shift(col, jitter)
+                )  # lower vane [16..32)
     return rows
 
 
@@ -126,7 +246,7 @@ def bow_string(rng: random.Random) -> Grid:
                 rows,
                 x,
                 y,
-                shift((154, 146, 132), twist + rng.randint(-3, 3)),
+                shift((162, 152, 134), twist + rng.randint(-3, 3)),
             )
     return rows
 
@@ -223,16 +343,187 @@ def beeswax(rng: random.Random) -> Grid:
 
 
 def rod_wood(rng: random.Random) -> Grid:
-    """Paint flexible peeled hazel/ash wood grain for the fishing rod shaft."""
+    """Paint peeled hazel/ash fishing rod wood with vertical grain and natural twig knots."""
+    knots = ((11.0, 9.0, 2.8, 4.2), (21.0, 23.0, 2.4, 3.6))
 
     def touch(col: RGB, x: int, y: int) -> RGB:
-        """Run the grain along the rod."""
+        """Add vertical grain fibers and weathered branch knot scars."""
         grain = 8 if x % 3 == 0 else (-7 if x % 5 == 0 else 0)
-        return shift(col, grain)
+        out = shift(col, grain)
+        for kx, ky, rx, ry in knots:
+            dist = math.hypot((x - kx) / rx, (y - ky) / ry)
+            if dist < 0.72:
+                out = blend_rgb((56, 36, 18), (94, 62, 34), dist / 0.72)
+            elif dist < 1.25:
+                out = blend_rgb(out, ROD_WOOD_DARK, 0.55 * (1.25 - dist) / 0.53)
+        return out
 
     return mottled(
         rng, ROD_WOOD_DARK, ROD_WOOD_LIGHT, 0.48, 0.3, ((8, 0.65), (4, 0.4)), 4, touch
     )
+
+
+def rod_ring(rng: random.Random) -> Grid:
+    """Paint a delicate brass/cord line guide ring; u=0 (+Z) whips to shaft, u=31 (-Z) protrudes forward."""
+    rows = blank_canvas()
+    for y in range(SIZE):
+        for x in range(SIZE):
+            # Left side (x <= 10, +Z) attaches tightly to the rod shaft with hemp whipping.
+            if x <= 10 and 9 <= y <= 22:
+                col = CORD_LIGHT if (x + y) % 3 == 0 else CORD_MID
+                if y in (9, 22):
+                    col = CORD_DARK
+                paint_pixel(rows, x, y, shift(col, rng.randint(-4, 4)))
+            else:
+                # Hollow brass loop centered around (20, 16), protruding forward (-Z).
+                d = math.hypot((x - 20.5) / 8.5, (y - 16.0) / 9.2)
+                if 0.60 <= d <= 1.0:
+                    col = (196, 166, 102) if y < 16 else (132, 104, 58)
+                    paint_pixel(rows, x, y, shift(col, rng.randint(-5, 5)))
+                elif 10 <= x <= 19 and 13 <= y <= 18:
+                    # Thin wire leg connecting loop seamlessly back into hemp whipping.
+                    paint_pixel(rows, x, y, shift((152, 126, 76), rng.randint(-4, 4)))
+    return rows
+
+
+def float_cork(rng: random.Random) -> Grid:
+    """Paint warm finely-speckled natural cork texture (avoiding large dark spots when cropped)."""
+    rows = blank_canvas()
+    for y in range(SIZE):
+        for x in range(SIZE):
+            # Even organic speckle pattern so even a 6x4 world-projected box face reads as cork.
+            pore = (x * 7 + y * 13) % 11 == 0
+            bright = (x * 5 + y * 9) % 13 == 0
+            if pore:
+                col = blend_rgb(CORK_DARK, (98, 72, 42), 0.35)
+            elif bright:
+                col = CORK_LIGHT
+            else:
+                col = blend_rgb(CORK_MID, CORK_LIGHT, 0.35 if (x + y) % 2 == 0 else 0.0)
+            paint_pixel(rows, x, y, shift(col, rng.randint(-7, 7)))
+    return rows
+
+
+def float_red(rng: random.Random) -> Grid:
+    """Paint weathered matte oxide-vermilion bobber top cap with subtle contrast."""
+    rows = blank_canvas()
+    for y in range(SIZE):
+        for x in range(SIZE):
+            col = blend_rgb(
+                FLOAT_RED_MID, FLOAT_RED_LIGHT, 0.35 if (x + y) % 3 == 0 else 0.0
+            )
+            if y % 4 == 3:
+                col = blend_rgb(col, FLOAT_RED_DARK, 0.3)
+            paint_pixel(rows, x, y, shift(col, rng.randint(-6, 6)))
+    return rows
+
+
+def simple_bow_icon(rng: random.Random) -> Grid:
+    """Paint a crisp native 32x32 recurve bow icon with contrasting cord grip and taut flax string."""
+    pixels: dict[tuple[int, int], RGB] = {}
+
+    def put(x: int, y: int, col: RGB) -> None:
+        """Record a pixel inside the 32x32 icon bounds."""
+        if 0 <= x < SIZE and 0 <= y < SIZE:
+            pixels[x, y] = col
+
+    # Sweeping recurve stave from y=2 to y=29 (arch left, tips gracefully flicked right).
+    for i in range(96):
+        t = i / 95.0
+        y = 2.0 + t * 27.0
+        s = (t - 0.5) * 2.0
+        arch = 11.2 * (1.0 - s * s)
+        recurve = 3.0 * (((abs(s) - 0.72) / 0.28) ** 2) if abs(s) > 0.72 else 0.0
+        cx = 16.5 - arch + recurve
+        is_grip = 0.36 <= t <= 0.64
+        thickness = 2.1 if is_grip else (1.8 - 0.85 * abs(s))
+        for ox in (-1, 0, 1):
+            px = round(cx + ox * thickness * 0.52)
+            py = round(y)
+            if is_grip:
+                # High-contrast pale hemp/tan wrap so grip reads clearly at hotbar scale.
+                col = (
+                    (206, 182, 132)
+                    if (px + py) % 2 == 0
+                    else (148, 122, 78)
+                    if ox <= 0
+                    else (104, 82, 48)
+                )
+            elif py <= 4 or py >= 27:
+                col = (144, 132, 112) if ox <= 0 else (76, 66, 54)
+            else:
+                col = (
+                    (172, 124, 72)
+                    if ox < 0
+                    else (126, 82, 44)
+                    if ox == 0
+                    else (88, 56, 30)
+                )
+            put(px, py, col)
+
+    # Taut vertical flax string joining upper and lower horn grooves.
+    for y in range(4, 28):
+        put(22, y, (218, 208, 184) if y % 2 == 0 else (186, 176, 150))
+
+    return outlined(pixels, rng)
+
+
+def fishing_rod_icon(rng: random.Random) -> Grid:
+    """Paint a crisp native 32x32 arched fishing rod icon with rings, line, and cork/red bobber."""
+    pixels: dict[tuple[int, int], RGB] = {}
+
+    def put(x: int, y: int, col: RGB) -> None:
+        """Record a pixel inside the 32x32 icon bounds."""
+        if 0 <= x < SIZE and 0 <= y < SIZE:
+            pixels[x, y] = col
+
+    # Graceful curved hazel rod from bottom-left (3, 28) arching up-right to tip (25, 3).
+    for i in range(96):
+        t = i / 95.0
+        x = 3.0 + 22.0 * t
+        y = 28.0 - 25.0 * (t**0.72) - 1.5 * math.sin(t * math.pi)
+        px, py = round(x), round(y)
+        is_grip = t < 0.24
+        thickness = 1 if t < 0.45 else 0
+        for d in range(-thickness, thickness + 1):
+            qx, qy = px, py + d
+            if is_grip:
+                col = (
+                    (206, 182, 132)
+                    if (qx + qy) % 2 == 0
+                    else (138, 112, 72)
+                    if d <= 0
+                    else (98, 76, 46)
+                )
+            else:
+                col = (
+                    ROD_WOOD_LIGHT
+                    if d < 0
+                    else ROD_WOOD_MID
+                    if d == 0
+                    else ROD_WOOD_DARK
+                )
+            put(qx, qy, col)
+        if i in (44, 68, 84):
+            put(px + 1, py + 2, (196, 166, 98))
+
+    # Taut pale flax fishing line dropping from rod tip (25, 3) down to cork bobber.
+    for y in range(4, 19):
+        put(25, y, (218, 210, 190) if y % 2 == 0 else (190, 182, 162))
+
+    # Small red-and-cork bobber cleanly lifted above bottom margin (x=25, y=19..24).
+    put(25, 19, (232, 224, 204))
+    for x in (24, 25, 26):
+        put(x, 20, FLOAT_RED_LIGHT if x == 24 else FLOAT_RED_MID)
+        put(x, 21, FLOAT_RED_MID if x <= 25 else FLOAT_RED_DARK)
+        put(x, 22, CORK_LIGHT if x == 24 else CORK_MID)
+        put(x, 23, CORK_MID if x <= 25 else CORK_DARK)
+    put(25, 24, ROD_WOOD_DARK)
+    put(25, 25, (176, 182, 186))
+    put(24, 26, (176, 182, 186))
+    put(23, 25, (206, 212, 216))
+
+    return outlined(pixels, rng)
 
 
 COMPOST_PALETTE: dict[str, RGB] = {
@@ -508,24 +799,6 @@ HUNT_ICONS: dict[str, Sprite] = {
             "p            ",
         ],
     ),
-    "simple_bow": (
-        2,
-        1,
-        [
-            "     lm     ",
-            "   ll  d    ",
-            "  lm    s   ",
-            " lm     s   ",
-            " ld     s   ",
-            " ld     s   ",
-            " ld     s   ",
-            " ld     s   ",
-            " lm     s   ",
-            "  lm    s   ",
-            "   ll  d    ",
-            "     lm     ",
-        ],
-    ),
     "hide_coat": (
         1,
         1,
@@ -663,25 +936,6 @@ WILD_ICONS: dict[str, Sprite] = {
             "  vvvvvvv",
         ],
     ),
-    # Bent hazel fishing rod arching forward with taut cord line and J-shaped bone hook.
-    "fishing_rod": (
-        1,
-        1,
-        [
-            "         PPpp",
-            "        Pp  un",
-            "       Pp    n",
-            "      Pp     n",
-            "     Pp      n",
-            "    Pp       n",
-            "   Pp        n",
-            "  Pp         n",
-            "  p          n",
-            " u          on",
-            " u         o o",
-            "u          oo",
-        ],
-    ),
 }
 
 
@@ -698,7 +952,11 @@ def build(out: Output) -> None:
             "antler": antler,
             "bone_meal": bone_meal,
             "bow_wood": bow_wood,
+            "bow_tip": bow_tip,
             "bow_string": bow_string,
+            "arrow_shaft": arrow_shaft,
+            "arrow_head": arrow_head,
+            "arrow_fletch": arrow_fletch,
         },
     )
     out.paint(
@@ -717,6 +975,17 @@ def build(out: Output) -> None:
         {
             "beeswax": beeswax,
             "rod_wood": rod_wood,
+            "rod_ring": rod_ring,
+            "float_cork": float_cork,
+            "float_red": float_red,
+        },
+    )
+    out.paint(
+        f"{TEXTURES}/item",
+        "gear_icons32",
+        {
+            "simple_bow": simple_bow_icon,
+            "fishing_rod": fishing_rod_icon,
         },
     )
     out.icons(COMPOST_ICONS, COMPOST_PALETTE)

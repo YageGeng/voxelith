@@ -293,7 +293,7 @@ Follow Global Constraints for counts, sizes, speeds and billboarding. The partic
   - `particles_respawn_below_rain_height`
   - `no_particles_over_unloaded_columns` (Review Focus 4)
 - [ ] **Step 2–4:** Implement until green. Workspace tests, clippy (with tests, examples and benches) and fmt pass. There are no module-level fns except `main` / `#[test]` / commented pure math.
-- [ ] **Step 5: Acceptance screenshots.** Use the private virtual KWin session (see `/tmp/vx-water/inner.sh`; never the user's desktop). Prepare worlds by writing `world.json` (format 3, chosen `total_hours`) and `players/Player.json` (position, yaw, pitch). Take the 7 shots of spec §5.2:
+- [ ] **Step 5: Acceptance screenshots.** Prepare worlds by writing `world.json` (format 3, chosen `total_hours`) and `players/Player.json` (position, yaw, pitch). Take the 7 shots of spec §5.2:
   1. noon, clear sky
   2. dusk
   3. night

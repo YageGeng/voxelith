@@ -1,0 +1,25 @@
+{
+  "code": "big-fish",
+  "texture": "item/big_fish",
+  "model": {
+    "boxes": [
+      {"box": [6, 2, 0, 9, 4, 2], "texture": "item3d/big_fish_head"},
+      {"box": [5, 1, 2, 10, 5, 5], "texture": "item3d/big_fish_head"},
+      [5, 1, 5, 10, 6, 9],
+      [6, 1, 9, 9, 5, 12],
+      [7, 2, 12, 8, 4, 13],
+      {"box": [7, 6, 5, 8, 7, 10], "texture": "item3d/big_fish_fin"},
+      {"box": [7, 7, 6, 8, 8, 8], "texture": "item3d/big_fish_fin"},
+      {"box": [7, 0, 7, 8, 1, 10], "texture": "item3d/big_fish_fin"},
+      {"box": [7, 3, 13, 8, 6, 14], "texture": "item3d/big_fish_fin"},
+      {"box": [7, 4, 14, 8, 6, 15], "texture": "item3d/big_fish_fin"},
+      {"box": [7, 0, 13, 8, 3, 14], "texture": "item3d/big_fish_fin"},
+      {"box": [7, 0, 14, 8, 2, 15], "texture": "item3d/big_fish_fin"},
+      {"box": [4, 2, 4, 5, 3, 7], "texture": "item3d/big_fish_fin"},
+      {"box": [10, 2, 4, 11, 3, 7], "texture": "item3d/big_fish_fin"}
+    ]
+  },
+  "display_size": 0.8,
+  "textures": {"all": "item3d/big_fish_body"},
+  "food": {"cook_only": true, "category": "protein", "fresh_hours": 36, "rot_hours": 24}
+}

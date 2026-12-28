@@ -246,7 +246,7 @@ pub(crate) struct Flicker(pub f32);   // Resource, stepped at 20 Hz in FixedUpda
 - [ ] **Step 2–3:** Implement until green.
 - [ ] **Step 4:**
   - Mesh bench: the regression is ≤ 5% on terrain without emitters; report it.
-  - Smoke screenshot in a private virtual KWin session (§ isolation rule below): a torch placed by a throwaway driver in a dark area shows warm light, and water still animates. Save to `/tmp/vx-m3c1-t3/`.
+  - Smoke screenshot: a torch placed by a throwaway driver in a dark area shows warm light, and water still animates. Save to `/tmp/vx-m3c1-t3/`.
   - Workspace green.
 
 ### Task 4: Server fire simulation, support, burns and format 7
@@ -395,7 +395,7 @@ pub(crate) enum HeldUse { Eat { slot: u8, item: ItemId, elapsed: Duration }, Ign
 - `docs/superpowers/README.md`;
 - `docs/superpowers/specs/2026-12-19-m3b-vitals-design.md` and `docs/superpowers/specs/2026-12-19-r1-lighting-design.md`: a one-line status pointer at the top of each.
 
-- [ ] **Step 1:** Take the screenshots of spec §9.2 in a private virtual KWin session and save them to `/tmp/vx-m3c1/`. Prepare state with a throwaway driver outside the repo; add no debug hooks to production code. Look at every image and describe it; fix and reshoot anything wrong.
+- [ ] **Step 1:** Take the screenshots of spec §9.2 and save them to `/tmp/vx-m3c1/`. Prepare state with a throwaway driver outside the repo; add no debug hooks to production code. Look at every image and describe it; fix and reshoot anything wrong.
 - [ ] **Step 2:** README: block light, the fire pit loop, the fuel table, torches, rain, burns, support, save format 7 and protocol v7.
 - [ ] **Step 3:** Docs index:
   - mark the M3b spec 部分现行: format 6, protocol v6, `Harvest` and `UseItem` are superseded by M3c1;
@@ -408,11 +408,4 @@ pub(crate) enum HeldUse { Eat { slot: u8, item: ItemId, elapsed: Duration }, Ign
   - the free-function scan on Rust files: only `main`, `cyc`, `smoothstep` and `smootherstep` may be free;
   - core, worldgen, light and mesh stay Bevy-free.
 
-**Isolation rule (T3, T7):** run the real client only inside a private virtual session:
-
-```
-XDG_RUNTIME_DIR=$(mktemp -d); unset WAYLAND_DISPLAY DISPLAY
-dbus-run-session -- kwin_wayland --virtual --width 1280 --height 720 --exit-with-session <script>
-```
-
-Take screenshots with `spectacle -b -n -f -o <file>`. Never use the user's desktop.
+Take screenshots with `spectacle -b -n -f -o <file>`.

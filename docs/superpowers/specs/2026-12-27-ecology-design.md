@@ -1,6 +1,6 @@
 # 育种与生态、时代 II 验收
 
-状态：部分现行（2026-12-27）。第 8 节写的物种字段 `territory` 已并入 `predator`，以 README 的“动物和陷阱”为准。时代 II 切片 6（M6c），按[实施计划](../plans/2026-12-27-ecology.md)实施，是时代 II 的最后一片。
+状态：部分现行（2026-12-27）。第 8 节写的物种字段 `territory` 已并入 `predator`，以 README 的“动物和陷阱”为准。第 5 节的钓鱼、第 8 节的 `Angler`、用 `HoldUse` 钓鱼和“鱼只在抛线和提竿时算”由[手感与视觉切片第 6、7 节](2026-12-28-feel-and-fishing-design.md#6-钓鱼)取代。时代 II 切片 6（M6c），按[实施计划](../plans/2026-12-27-ecology.md)实施，是时代 II 的最后一片。
 蜂箱和鱼群的离线补算、`bees/` 的字段、生成脚本的文件名和版本号以[时代 II 审查修复](2026-12-28-era-two-fixes-design.md)第 2、3、6、7 节为准。
 依据：《19 Era II 计划》定范围和出口，《15 Era II 设计》定机制和数值，两份都不在仓库里。
 前置：[养殖入门](2026-12-27-husbandry-design.md)、[实体与狩猎](2026-12-26-hunting-design.md)、[加工与轮作](2026-12-26-processing-rotation-design.md)。

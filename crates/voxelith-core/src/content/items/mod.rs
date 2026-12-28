@@ -1,4 +1,5 @@
 //! Items follow the blocks, first the inventory form of each block and then all others.
+mod angling;
 mod drops;
 mod file;
 mod food;
@@ -8,15 +9,14 @@ mod registry;
 
 use std::path::PathBuf;
 
+pub use angling::{Angling, Bait, FishSize, Junk};
 pub use drops::DropEntry;
 pub(super) use drops::DropFile;
 pub use food::{
     FoodCategory, FoodDef, FoodKind, MealVessel, PlainFood, Sickness,
 };
 pub use garment::{Armor, Garment, GarmentSlot};
-pub use gear::{
-    Angling, BowDef, Gear, Shield, Shot, ToolDef, ToolKind, WeaponDef,
-};
+pub use gear::{BowDef, Gear, Shield, Shot, ToolDef, ToolKind, WeaponDef};
 use glam::Vec3;
 pub use registry::ItemRegistry;
 use serde::{Deserialize, Serialize};
@@ -85,6 +85,9 @@ pub struct ItemDef {
     pub seasoning: Option<f32>,
     #[builder(default)]
     pub fertilizer: Option<Fertilizer>,
+    /// How well it works on the hook of a fishing rod.
+    #[builder(default)]
+    pub bait: Option<Bait>,
     /// What this empty vessel becomes when a pot fills it.
     #[builder(default)]
     pub holds: Option<MealVessel>,
@@ -107,7 +110,8 @@ impl Quotable for ItemDef {
                 .quote(field)
                 .or_else(|| self.tool.quote(field))
                 .or_else(|| self.garment.quote(field))
-                .or_else(|| self.fertilizer.quote(field)),
+                .or_else(|| self.fertilizer.quote(field))
+                .or_else(|| self.bait.quote(field)),
         }
     }
 }
@@ -135,10 +139,12 @@ impl ItemDef {
         })
     }
 
-    /// Lend every model of it: the one at rest, and those of a bow that is drawn.
+    /// Lend every model of it: the one at rest, those of a bow that is drawn, and the float
+    /// of a rod.
     pub fn models(&self) -> impl Iterator<Item = &ItemModel> {
         let drawn = self.gear().map_or(&[][..], Gear::drawn);
-        self.model.as_deref().into_iter().chain(drawn)
+        let float = self.gear().and_then(Gear::float);
+        self.model.as_deref().into_iter().chain(drawn).chain(float)
     }
 
     /// Tell what kind of tool it is, with everything that only this kind has.
@@ -177,6 +183,7 @@ impl ItemDef {
             fuel_hours: _,
             seasoning: _,
             fertilizer: _,
+            bait: _,
         } = self;
         *block = block.and_then(&blocks);
         *places = places.and_then(&blocks);
@@ -207,7 +214,12 @@ impl ItemDef {
     pub fn display_factors(&self, native: Vec3) -> Vec3 {
         let tool = self.grip == ItemGrip::Handle
             || matches!(self.gear(), Some(Gear::Bow { .. }));
-        self.display.factors(native, tool)
+        let usual = if self.block.is_some() {
+            ItemDisplay::BLOCK
+        } else {
+            ItemDisplay::LONGEST
+        };
+        self.display.factors(native, (!tool).then_some(usual))
     }
 
     /// Name the block that this item puts into the world.

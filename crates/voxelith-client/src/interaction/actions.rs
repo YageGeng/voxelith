@@ -4,7 +4,8 @@ use std::time::Duration;
 use bevy::{ecs::system::SystemParam, prelude::*};
 use voxelith_core::{Gear, InventoryAction, ToolKind, UseAction, Work};
 use voxelith_protocol::{
-    Craft, CraftAction, HoldUse, Interact, InventoryRequest, PlaceBlock, Stab,
+    Craft, CraftAction, HoldUse, Interact, InventoryRequest, LineRequest,
+    PlaceBlock, Stab,
 };
 
 use super::{MiningProgress, UseProgress};
@@ -14,6 +15,10 @@ use crate::{
     avatar::{Grasp, HandInput, Side},
     items::ItemLook,
 };
+
+/// A blow that hits nothing, which only shows.
+#[derive(Message)]
+pub(super) struct Whiff;
 
 /// Read the actions actually sent this frame, including key remaps and predicted placements.
 #[derive(SystemParam)]
@@ -27,6 +32,8 @@ pub(crate) struct HandActions<'w, 's> {
     inventory: MessageReader<'w, 's, InventoryRequest>,
     crafts: MessageReader<'w, 's, Craft>,
     stabs: MessageReader<'w, 's, Stab>,
+    whiffs: MessageReader<'w, 's, Whiff>,
+    lines: MessageReader<'w, 's, LineRequest>,
     content: Res<'w, ClientContent>,
     arms: Res<'w, Arms>,
     motion: Res<'w, Motion>,
@@ -42,8 +49,6 @@ pub(crate) struct Swing {
 
 impl Swing {
     pub(super) const STROKE: f32 = 0.3;
-    /// Both arms need this long to bring a bow up.
-    const RAISE: f32 = 0.2;
 
     /// Restart just the hand that performed the action.
     fn start(&mut self, side: Side) {
@@ -98,7 +103,9 @@ impl HandActions<'_, '_> {
                 swing.start(Side::Right);
             }
         }
-        if self.stabs.read().count() > 0 {
+        // The line flies out and comes back with one stroke each.
+        let lines = self.lines.read().count();
+        if self.stabs.read().count() + self.whiffs.read().count() + lines > 0 {
             swing.start(Side::Right);
         }
         // Only a throw from the hovered off-hand cell overrides the normal Q hand.
@@ -170,9 +177,10 @@ impl HandActions<'_, '_> {
             | UseAction::Milk(_) => {
                 hand.swing = (elapsed / Swing::STROKE).fract();
             },
-            // One throw of the line, and then the arm stays still.
-            UseAction::Fish(_) => {
-                hand.swing = (elapsed / Swing::STROKE).min(1.) % 1.;
+            // The hand is empty for the rest of the hold.
+            UseAction::Throw(_) if !swing.thrown => {
+                let aimed = elapsed / action.duration().as_secs_f32();
+                hand.grasp = Some(Grasp::Throw(aimed));
             },
             UseAction::Draw(stack) => {
                 let (power, models) =
@@ -184,14 +192,15 @@ impl HandActions<'_, '_> {
                         _ => (0., 0),
                     };
                 hand.item = Some(ItemLook::drawn(stack.item, models, power));
-                let raise = (elapsed / Swing::RAISE).min(1.);
-                hand.grasp = Some(Grasp::Draw { raise, pull: None });
+                let grasp = |string| Grasp::Draw {
+                    seconds: elapsed,
+                    power,
+                    string,
+                };
+                hand.grasp = Some(grasp(false));
                 // The free hand puts away whatever it held.
                 *side.other().select(hands.each_mut()) = HandInput {
-                    grasp: Some(Grasp::Draw {
-                        raise,
-                        pull: Some(power),
-                    }),
+                    grasp: Some(grasp(true)),
                     ..default()
                 };
             },
@@ -346,6 +355,30 @@ mod tests {
             let mut actions = state.get_mut(world).unwrap();
             let hands = actions.sample(&mut swing, 0.15);
             assert_eq!(hands.map(|hand| hand.swing), expected);
+        }
+    }
+
+    /// The line goes out with one stroke of the right arm, and comes back with another one.
+    #[test]
+    fn lines_swing_the_right_arm_once() {
+        let mut session = Harness::click_scene();
+        let world = session.0.world_mut();
+        let mut state = SystemState::<HandActions<'_, '_>>::new(world);
+        let mut swing = Swing::default();
+        let cast = LineRequest::Cast {
+            yaw: 0.,
+            pitch: -0.5,
+            slot: Hotbar(0),
+            rod: ItemStack::builder().item(ItemId(1)).count(1).build(),
+            bait: None,
+        };
+        for sent in [cast, LineRequest::Reel] {
+            world.write_message(sent);
+            for expected in [[0., 0.], [0.5, 0.], [0., 0.], [0., 0.]] {
+                let mut actions = state.get_mut(world).unwrap();
+                let hands = actions.sample(&mut swing, 0.15);
+                assert_eq!(hands.map(|hand| hand.swing), expected, "{sent:?}");
+            }
         }
     }
 

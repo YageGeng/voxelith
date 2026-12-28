@@ -34,6 +34,11 @@ impl School {
     const SOME: f64 = 0.35;
     const MANY: f64 = 0.7;
 
+    /// Empty water is as good as full again after so many days.
+    pub const REFILL_DAYS: f64 = 14.;
+    /// How fast the fish come back, per day. No land animal is that fast.
+    const GROWTH: f64 = 0.4;
+
     /// Growth only ever gets close to a full school, so this much of a fish is a whole one.
     const WHOLE: f64 = 0.9;
 
@@ -51,6 +56,13 @@ impl School {
         self.stock >= Self::WHOLE
     }
 
+    /// Count the whole fish.
+    pub fn count(&self) -> usize {
+        #[expect(clippy::cast_sign_loss, reason = "no stock is negative")]
+        let whole = (self.stock + 1. - Self::WHOLE) as usize;
+        whole
+    }
+
     /// Find water that nobody has fished in yet.
     pub fn untouched(room: f64, now: f64) -> Self {
         Self {
@@ -65,7 +77,8 @@ impl School {
     pub fn pass(&mut self, room: f64, now: f64) {
         if self.room > 0. {
             let hours = (now - self.hour).max(0.);
-            self.stock = Herd::regrown(self.stock, self.room, hours);
+            let growth = Self::GROWTH * hours / 24.;
+            self.stock = Herd::regrown(self.stock, self.room, growth);
         }
         self.stock = self.stock.min(room);
         self.room = room;

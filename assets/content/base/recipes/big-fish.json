@@ -1,0 +1,4 @@
+{
+  "ingredients": ["big-fish", {"tool": "knife"}],
+  "output": {"item": "raw-fish", "count": 3}
+}

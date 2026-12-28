@@ -479,9 +479,18 @@ impl Edits<'_, '_> {
     /// The water above comes first, then the more common one of at least two sides.
     /// The water never moves on from there.
     fn refill(&self, pos: BlockPos) -> BlockId {
+        self.refill_from(pos, |at| self.terrain.block(at))
+    }
+
+    /// Find what fills a gap between the blocks that a larger edit is about to leave.
+    pub(crate) fn refill_from(
+        &self,
+        pos: BlockPos,
+        around: impl Fn(BlockPos) -> Option<BlockId>,
+    ) -> BlockId {
         let blocks = &self.environment.simulation.model.blocks;
         let water = |offset: IVec3| {
-            let block = self.terrain.block(BlockPos(pos.0 + offset))?;
+            let block = around(BlockPos(pos.0 + offset))?;
             // Seasonal ice is fresh water for the rest of the year.
             if block == blocks.ice {
                 return Some(blocks.water);

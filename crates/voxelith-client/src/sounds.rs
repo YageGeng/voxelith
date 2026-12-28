@@ -19,7 +19,7 @@ use voxelith_protocol::{AnimalCall, Noise, WorldNoise};
 
 use crate::{
     ClientSet, ClientState, Paused, Settings, WorldCamera, bees::Hum,
-    render::RenderOrigin,
+    felling::Thud, render::RenderOrigin,
 };
 
 pub(crate) struct SoundPlugin;
@@ -200,6 +200,8 @@ impl Voice {
     const MIX: f32 = 1.8;
     /// The recording of a calm hive, which no server reports.
     const HUM: &str = "bees-hum";
+    /// The recording of a tree that comes down, which goes with the terrain.
+    const THUD: &str = "tree-fall";
     /// Every sound plays up to this much faster or slower.
     const PITCH: f32 = 0.06;
     /// Without a device nothing ever plays, so nothing may pile up either.
@@ -226,10 +228,11 @@ impl Voice {
         (sounds, settings): (Res<'_, Sounds>, Res<'_, Settings>),
         origin: Res<'_, RenderOrigin>,
         camera: Single<'_, '_, &Transform, With<WorldCamera>>,
-        (mut calls, mut noises, mut hums): (
+        (mut calls, mut noises, mut hums, mut thuds): (
             MessageReader<'_, '_, AnimalCall>,
             MessageReader<'_, '_, WorldNoise>,
             MessageReader<'_, '_, Hum>,
+            MessageReader<'_, '_, Thud>,
         ),
         voices: Query<'_, '_, (Entity, &Self)>,
     ) {
@@ -238,8 +241,13 @@ impl Voice {
             calls.clear();
             noises.clear();
             hums.clear();
+            thuds.clear();
         }
-        if calls.is_empty() && noises.is_empty() && hums.is_empty() {
+        if calls.is_empty()
+            && noises.is_empty()
+            && hums.is_empty()
+            && thuds.is_empty()
+        {
             return;
         }
         let calls = calls.read().filter_map(|call| {
@@ -251,6 +259,7 @@ impl Voice {
             .read()
             .map(|it| (Sounds::file(it.noise), it.position))
             .chain(hums.read().map(|hum| (Self::HUM, hum.0)))
+            .chain(thuds.read().map(|thud| (Self::THUD, thud.0)))
             .filter_map(|(name, position)| {
                 Some((sounds.noise(name)?, position, Noise::REACH))
             });
@@ -367,6 +376,7 @@ mod tests {
                 .add_message::<AnimalCall>()
                 .add_message::<WorldNoise>()
                 .add_message::<Hum>()
+                .add_message::<Thud>()
                 .add_systems(Update, (Voice::follow, Voice::play).chain());
             app.world_mut().spawn((WorldCamera, Transform::default()));
             app
@@ -391,7 +401,10 @@ mod tests {
             Noise::FishBite,
             Noise::FishLanded,
         ];
-        let names = noises.map(Sounds::file).into_iter().chain([Voice::HUM]);
+        let names = noises
+            .map(Sounds::file)
+            .into_iter()
+            .chain([Voice::HUM, Voice::THUD]);
         let names: HashSet<_> = names.collect();
         for name in &names {
             assert!(sounds.noise(name).is_some(), "{name}");

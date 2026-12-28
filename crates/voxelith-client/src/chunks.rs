@@ -372,6 +372,8 @@ impl ChunkMessages<'_, '_> {
                     }
                 },
                 TerrainEvent::Unload(unload) => messages.unload(unload.0),
+                // The edits that clear its cells follow, and `Flakes` shows the rest.
+                TerrainEvent::Felled(_) => {},
             }
         }
         messages.refresh_tint_layers();

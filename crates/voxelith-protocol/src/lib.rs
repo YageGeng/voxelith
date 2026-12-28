@@ -22,10 +22,9 @@ pub use player::*;
 pub use session::*;
 pub use terrain::*;
 
-/// Version 28 sends what killed a player with its species, and the process that a hand works
-/// at. The hum of bees is up to the clients, which hear it by themselves. A pot tells whether
-/// anything cooks in it.
-pub const PROTOCOL_VERSION: u32 = 28;
+/// Version 29 casts and reels in with one click each, shows the fish of the water and what
+/// hangs on a hook, and tells how long a whole tree takes and what comes down with it.
+pub const PROTOCOL_VERSION: u32 = 29;
 
 /// Install after RepliconPlugins on both sides of the connection.
 pub struct ProtocolPlugin;
@@ -52,11 +51,15 @@ impl Plugin for ProtocolPlugin {
             .add_client_message::<Stab>(Channel::Ordered)
             .add_client_message::<SetDown>(Channel::Ordered)
             .add_client_message::<Pat>(Channel::Ordered)
+            // A line that is thrown and pulled in within one tick must not stay out.
+            .add_client_message::<LineRequest>(Channel::Ordered)
             // Survival requests and private feedback share the registration order.
             .add_client_message::<Respawn>(Channel::Ordered)
             .add_client_message::<Rise>(Channel::Ordered)
             .add_server_message::<BedNotice>(Channel::Ordered)
             .add_server_message::<WorkStopped>(Channel::Ordered)
+            .add_server_message::<FellingTime>(Channel::Ordered)
+            .add_server_message::<LineLanded>(Channel::Ordered)
             .add_server_message::<Hurt>(Channel::Ordered)
             .add_server_message::<BodyWarmth>(Channel::Ordered)
             .add_server_message::<Progress>(Channel::Ordered)
@@ -84,6 +87,8 @@ impl Plugin for ProtocolPlugin {
             .replicate::<AnimalCare>()
             .replicate::<AnimalTraits>()
             .replicate::<Angler>()
+            .replicate::<FishLook>()
+            .replicate::<FishCourse>()
             .replicate::<LedBy>()
             // Both peers must register the same public drop components.
             .replicate::<DroppedItem>()

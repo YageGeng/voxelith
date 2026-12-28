@@ -25,24 +25,61 @@ use crate::{
 #[derive(TypedBuilder)]
 pub(super) struct Arm {
     side: Side,
+    /// The bare arm, which only shows while the hand holds nothing.
+    sleeve: Mesh3d,
     #[builder(default)]
     item: Option<ItemLook>,
     #[builder(default)]
     remaining: f32,
-    /// Where the string of the bow in the other hand is, from the palm of that hand and in
-    /// the space of a right arm. Only a hand that draws needs it.
-    #[builder(default)]
-    nock: Vec3,
+}
+
+/// How the walk and the turning head carry both hands along.
+#[derive(Clone, Copy, Default)]
+struct Drift {
+    /// Blocks to the side and up.
+    bob: Vec2,
+    /// How far the hands trail behind the view, as angles about X and Y.
+    lag: Vec2,
+}
+
+/// The view that the hands have reached so far, which follows the head a little late.
+#[derive(Default)]
+pub(super) struct Trail(Option<Vec2>);
+
+impl Trail {
+    /// Half of the way is left after each twentieth of a second, as in Minecraft.
+    const RATE: f32 = 13.9;
+    /// The share of the remaining way that shows.
+    const SHARE: f32 = 0.1;
+    /// A smaller way ends at once, so that idle hands keep still.
+    const END: f32 = 1e-3;
+
+    /// Follow the pitch and the yaw of the head, and return the angles that are left.
+    fn follow(&mut self, view: Vec2, dt: f32) -> Vec2 {
+        let left = view - self.0.unwrap_or(view);
+        // Yaw takes the short way through its seam.
+        let left = Vec2::new(left.x, (left.y + PI).rem_euclid(TAU) - PI);
+        let left = left * (-Self::RATE * dt).exp();
+        let left = if left.length() < Self::END {
+            Vec2::ZERO
+        } else {
+            left
+        };
+        self.0 = Some(view - left);
+        left * Self::SHARE
+    }
 }
 
 impl Arm {
-    const EQUIP: f32 = 0.15;
-    // Leave room below the lowered hand for the exposed butt of a handle.
-    const REST: Vec3 = Vec3::new(0.58, -0.467, -1.115);
-    // At 1080 logical pixels both shafts clear the HUD horizontally. At the
-    // smallest layout the exposed ends need to clear the survival tracks vertically.
-    const FULL_HEIGHT: f32 = 1080.;
-    const MAX_LIFT: f32 = 0.28;
+    // The numbers of this block are those of Minecraft: blocks before the eye, and degrees.
+    const EQUIP: f32 = 0.25;
+    /// Where a right hand holds an item.
+    const REST: Vec3 = Vec3::new(0.56, -0.52, -0.72);
+    /// How far an item goes down while it is exchanged. Long ones need more than the 0.6 of
+    /// Minecraft to leave the screen.
+    const DROP: f32 = 1.1;
+    /// How far it tips over at the same time, which hides the tip of a rod.
+    const TIP: f32 = -50.;
 
     /// Parent both arms directly to the world eye and remove their whole subtrees when hidden.
     pub(super) fn sync(
@@ -72,15 +109,17 @@ impl Arm {
                 .iter()
                 .find(|(part, _)| **part == AvatarPart::Arm(side))
                 .map(|(_, mesh)| mesh.clone());
+            let sleeve = sleeve.unwrap_or_default();
             commands.spawn((
                 ChildOf(*camera),
                 DespawnOnExit(ClientState::Playing),
                 Self::builder()
                     .side(side)
+                    .sleeve(sleeve.clone())
                     .item(side.select(input.hands).item)
                     .build(),
                 Visibility::Hidden,
-                sleeve.unwrap_or_default(),
+                sleeve,
                 MeshTag::default(),
                 MeshMaterial3d(skin.hand.clone()),
             ));
@@ -103,84 +142,128 @@ impl Arm {
         (PI * self.remaining / Self::EQUIP).sin().max(0.)
     }
 
-    /// Turn a right arm inward and up by these degrees from pointing straight ahead.
-    fn turned(angles: Vec2) -> Quat {
-        Quat::from_rotation_y(angles.x.to_radians())
-            * Quat::from_rotation_x((90. + angles.y).to_radians())
+    /// Move this far, mirrored for the left hand.
+    fn shift(&self, x: f32, y: f32, z: f32) -> Transform {
+        Transform::from_xyz(self.side.sign() * x, y, z)
     }
 
-    /// Hold the bow a little beside the crosshair, and bring the drawing palm to the nock.
-    ///
-    /// Returns the share of the way, the place of the palm, and how far the arm turns
-    /// inward and up in degrees.
-    fn draw(&self, raise: f32, string: bool) -> (f32, Vec3, Vec2) {
-        /// The bow palm sits right of the crosshair and close enough to hide the sleeve end.
-        const BOW: Vec3 = Vec3::new(0.36, -0.18, -0.98);
-        /// How far the arm with the bow turns inward and up, in degrees.
-        const TURN: Vec2 = Vec2::new(34., 24.);
-        /// The string lies on the fingers and not in the middle of the palm.
-        const FINGERS: Vec3 = Vec3::new(-0.033, -0.047, -0.018);
-        let side = self.side.sign();
-        if !string {
-            return (raise, BOW * Vec3::new(side, 1., 1.), TURN);
-        }
-        // Bring the drawing arm in from the bow's outer edge so the two sleeves never cross.
-        let nock = BOW + Self::turned(TURN) * self.nock + FINGERS;
-        (raise, nock * Vec3::new(-side, 1., 1.), Vec2::new(-32., 14.))
+    /// Turn by these degrees about X, then Y, then Z, mirrored for the left hand.
+    fn turn(&self, x: f32, y: f32, z: f32) -> Transform {
+        let sign = self.side.sign();
+        let [x, y, z] = [x, sign * y, sign * z].map(f32::to_radians);
+        Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, x, y, z))
     }
 
-    /// Keep a fixed palm-to-item grip as walking, equipping and using an item overlap.
-    fn pose(&self, step: f32, lower: f32, input: HandInput) -> Transform {
-        let side = self.side.sign();
-        // A bite takes precedence over a stroke, matching the body pose.
-        let (swing, eating) = match input.grasp {
-            Some(Grasp::Bite(t)) => {
-                (0., (t * 6.).min(1.) * (1. + 0.07 * (t * TAU * 4.).sin()))
+    /// Show the bare arm, which punches towards the crosshair.
+    fn bare(&self, swing: f32, lower: f32) -> Transform {
+        // Half a turn puts the joint of our upright arm onto the hanging one of Minecraft.
+        const JOINT: Vec3 = Vec3::new(-0.3125, 0.125, 0.);
+        let root = swing.sqrt() * PI;
+        let (late, early) = ((swing * swing * PI).sin(), root.sin());
+        self.shift(
+            0.64 - 0.3 * early,
+            // Any higher, and the cut end of the arm would show for a moment.
+            0.3 * (2. * root).sin() - 0.6 - Self::DROP * lower,
+            -0.72 - 0.4 * (swing * PI).sin(),
+        ) * self.turn(0., 45. + 70. * early, 0.)
+            * self.turn(0., 0., -20. * late)
+            * self.shift(-1., 3.6, 3.5)
+            * self.turn(0., 0., 120.)
+            * self.turn(200., 0., 0.)
+            * self.turn(0., -135., 0.)
+            * self.shift(5.6 + JOINT.x, JOINT.y, JOINT.z)
+            * self.turn(0., 0., 180.)
+            // The body is a little smaller than that of Minecraft, but this arm is not.
+            * Transform::from_scale(Vec3::splat(1. / 16. / AvatarPart::UNIT))
+    }
+
+    /// Strike with the item: in and up at first, and then down through the crosshair.
+    fn strike(&self, swing: f32, rest: Transform) -> Transform {
+        let root = swing.sqrt() * PI;
+        let (late, early) = ((swing * swing * PI).sin(), root.sin());
+        self.shift(
+            -0.4 * early,
+            0.2 * (2. * root).sin(),
+            -0.2 * (swing * PI).sin(),
+        ) * rest
+            * self.turn(0., 45. - 20. * late, 0.)
+            * self.turn(0., 0., -20. * early)
+            * self.turn(-80. * early, 0., 0.)
+            * self.turn(0., -45., 0.)
+    }
+
+    /// Find where the hand is, from which every item hangs by its own grip.
+    fn pose(&self, lower: f32, input: HandInput, drift: Drift) -> Transform {
+        let rest = Self::REST - Vec3::Y * Self::DROP * lower;
+        let rest = self.shift(rest.x, rest.y, rest.z)
+            * self.turn(Self::TIP * lower, 0., 0.);
+        let still = match input.grasp {
+            Some(Grasp::Carry) => {
+                // Both arms reach out from below, around the animal between them.
+                let turn = self.turn(105., 0., 0.);
+                let turn = self.turn(0., 18., 0.) * turn;
+                let palm = turn * self.side.palm();
+                let sign = self.side.sign();
+                Transform::from_translation(
+                    Vec3::new(sign * 0.36, -0.42, -1.) - palm,
+                ) * turn
             },
-            Some(_) => (0., 0.),
-            None => ((input.swing * PI).sin().max(0.), 0.),
-        };
-        let mut palm = Self::REST;
-        palm.x = side * (palm.x - 0.10 * swing - 0.099 * eating) + 0.028 * step;
-        // Even the tallest tool head must clear the bottom edge during a moving swap.
-        palm.y +=
-            0.018 * step.abs() - 1.5 * lower + 0.045 * swing + 0.065 * eating;
-        // Draw the wrist inward as it rolls so the shoulder stays beyond the right
-        // or left edge, even at full extension on a 16:9 display.
-        palm.z += 0.065 * swing + 0.16 * eating;
-        if self.item.is_none() {
-            palm.y += 0.057;
-        }
-        // Raising the wrist by itself keeps the shoulder below the screen.
-        let (mut inward, mut raised) = (30_f32.to_radians(), 0.);
-        let reach = match input.grasp {
-            Some(Grasp::Draw { raise, pull }) => {
-                Some(self.draw(raise, pull.is_some()))
+            Some(Grasp::Bite(bite)) => {
+                // Up to the mouth within the first tenth, and then one bite after the other.
+                let near = 1. - (1. - bite).powi(27);
+                let chew = if bite > 0.2 {
+                    0.1 * (bite * 8. * PI).cos().abs()
+                } else {
+                    0.
+                };
+                self.shift(0.6 * near, chew - 0.42 * near, 0.)
+                    * self.turn(0., 90. * near, 0.)
+                    * self.turn(10. * near, 0., 0.)
+                    * self.turn(0., 0., 30. * near)
+                    * rest
             },
-            Some(Grasp::Carry) => Some((
-                1.,
-                Vec3::new(side * 0.36, -0.42, -1.),
-                Vec2::new(18., 15.),
-            )),
-            Some(Grasp::Guard) => Some((
-                1.,
-                Vec3::new(side * 0.24, -0.4, -0.95),
-                Vec2::new(4., 4.),
-            )),
-            _ => None,
+            Some(Grasp::Draw { seconds, power, .. }) => {
+                self.aim(rest, seconds, power)
+            },
+            Some(Grasp::Throw(aimed)) => {
+                // The spear goes back over the shoulder, with its tip to the target.
+                let raised = rest
+                    * self.shift(-0.12, 0.42, 0.1)
+                    * self.turn(-75., 0., 0.)
+                    * self.shift(0., -0.2 * aimed, 0.);
+                Self::between(rest, raised, (aimed * 3.).min(1.))
+            },
+            Some(Grasp::Guard) => self.shift(-0.42, 0.3, 0.08) * rest,
+            None if self.item.is_none() => self.bare(input.swing, lower),
+            None => self.strike(input.swing, rest),
         };
-        if let Some((share, goal, angles)) = reach {
-            palm = palm.lerp(goal - Vec3::Y * 1.5 * lower, share);
-            inward = inward.lerp(angles.x.to_radians(), share);
-            raised = angles.y.to_radians() * share;
-        }
-        let rotation =
-            Quat::from_rotation_z(side * (0.245 * swing + 0.71 * eating))
-                * Quat::from_rotation_y(side * (inward + 0.16 * swing))
-                * Quat::from_rotation_x(90_f32.to_radians() + raised);
-        // Rotate around the palm instead of the off-screen shoulder to keep the grip solid.
-        Transform::from_translation(palm - rotation * self.side.palm())
-            .with_rotation(rotation)
+        let lag = Quat::from_euler(EulerRot::XYZ, drift.lag.x, drift.lag.y, 0.);
+        Transform::from_translation(drift.bob.extend(0.)).with_rotation(lag)
+            * still
+    }
+
+    /// Bring the bow up before the eye, a little beside the crosshair.
+    fn aim(&self, rest: Transform, seconds: f32, power: f32) -> Transform {
+        /// The bow leans outward, so that its upper limb never hides the target.
+        const CANT: f32 = -14.;
+        let grip = Hand::FIRST_BOW.at(self.side);
+        // Full strength makes the arm tremble.
+        let shake = 0.004 * (power - 0.1).max(0.) * (seconds * 26.).sin();
+        let place = self.shift(0.22, shake - 0.14, 0.04 * power - 1.3);
+        let place = place * self.turn(0., 5., CANT);
+        // The bow hangs from the hand by its grip, which has to end up in this place.
+        let turn = place.rotation * grip.rotation.inverse();
+        let raised = place.translation - turn * grip.translation;
+        let raised = Transform::from_translation(raised).with_rotation(turn);
+        Self::between(rest, raised, (seconds / Grasp::RAISE).min(1.))
+    }
+
+    /// Go a share of the way from one pose to another one.
+    fn between(from: Transform, to: Transform, share: f32) -> Transform {
+        Transform::from_translation(
+            from.translation.lerp(to.translation, share),
+        )
+        .with_rotation(from.rotation.slerp(to.rotation, share))
     }
 }
 
@@ -194,12 +277,13 @@ pub(super) type ViewArms<'w, 's> = Query<
         &'static mut Transform,
         &'static mut Visibility,
         &'static mut MeshTag,
+        &'static mut Mesh3d,
     ),
     (Without<Avatar>, Without<AvatarPart>),
 >;
 
 impl AvatarItems<'_, '_> {
-    /// Move the palm in camera space, sharing the body's stride, chest light and action phases.
+    /// Move both hands in camera space, sharing the body's stride, chest light and actions.
     pub(super) fn animate_hands(
         &mut self,
         arms: &mut ViewArms<'_, '_>,
@@ -208,18 +292,17 @@ impl AvatarItems<'_, '_> {
         level: u8,
         dt: f32,
     ) {
-        let step = if input.grounded && !input.flying {
-            (Side::Right.select(pose.legs) * Vec3::Y).z
-        } else {
-            0.
+        let view = Vec2::new(input.pitch, input.yaw);
+        let drift = Drift {
+            bob: if input.grounded && !input.flying {
+                pose.bob
+            } else {
+                Vec2::ZERO
+            },
+            lag: -self.trail.follow(view, dt),
         };
-        // Scale both wrists together, independently of world FOV and which item is equipped.
-        let lift = self.camera.logical_viewport_size().map_or(0., |size| {
-            let height = size.y / self.ui_scale.0;
-            let range = Arm::FULL_HEIGHT - crate::Settings::MIN_UI_SIZE.y;
-            Arm::MAX_LIFT * ((Arm::FULL_HEIGHT - height) / range).clamp(0., 1.)
-        });
-        for (entity, mut arm, mut transform, mut visibility, mut light) in arms
+        for (entity, mut arm, mut transform, mut visibility, mut light, mesh) in
+            arms
         {
             let side = arm.side;
             let sample = side.select(input.hands);
@@ -236,42 +319,42 @@ impl AvatarItems<'_, '_> {
                 first_person: true,
             };
             self.items.display(entity, arm.item, level, Some(hand));
-            // The left hand only comes up empty to help the right one.
-            let helps =
-                matches!(sample.grasp, Some(Grasp::Draw { .. } | Grasp::Carry));
-            if side == Side::Left && arm.item.is_none() && !helps {
-                visibility.set_if_neq(Visibility::Hidden);
+            // A bare left hand only comes up to hold an animal, and nobody sees the hand that
+            // draws a string.
+            let shown = arm.item.is_some()
+                || match sample.grasp {
+                    Some(Grasp::Carry) => true,
+                    Some(Grasp::Draw { .. }) => false,
+                    _ => side == Side::Right,
+                };
+            visibility.set_if_neq(if shown {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+            if !shown {
                 continue;
             }
-            visibility.set_if_neq(Visibility::Inherited);
+            // An item hides the arm that holds it.
+            let sleeve = if arm.item.is_some() {
+                Mesh3d::default()
+            } else {
+                arm.sleeve.clone()
+            };
+            mesh.map_unchanged(|it| &mut it.0).set_if_neq(sleeve.0);
             light.set_if_neq(MeshTag::new(level.into()));
-            if let Some(Grasp::Draw {
-                pull: Some(pull), ..
-            }) = sample.grasp
-                && let Some(bow) = side.other().select(input.hands).item
-                && let Some(nock) = self.items.nock(bow.item, pull)
-            {
-                arm.nock = nock;
-            }
-            let mut wrist = arm.pose(step, lower, sample);
-            // The empty sleeve already sits higher. Keep the bottom of the equip stroke
-            // fixed so even a large HUD cannot reveal the exchange below the frame.
-            // The hand on a string rises together with the bow.
-            let draws = matches!(sample.grasp, Some(Grasp::Draw { .. }));
-            if arm.item.is_some() || draws {
-                wrist.translation.y += lift * (1. - lower);
-            }
-            transform.set_if_neq(wrist);
+            transform.set_if_neq(arm.pose(lower, sample, drift));
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::Drift;
     use crate::{
         AppState, ClientContent, ClientInventory, Motion, Settings,
         SkyViewPlugin, TerrainMaterial, WorldCamera,
-        avatar::{AvatarPart, AvatarSkin, Grasp, HandInput, Side},
+        avatar::{AvatarPart, AvatarSkin, HandInput, Side},
         boot::Environment,
         render::Terrain,
         sky::SkyLayer,
@@ -550,7 +633,7 @@ mod tests {
         session
             .0
             .insert_resource(TimeUpdateStrategy::ManualDuration(
-                Duration::from_millis(75),
+                Duration::from_millis(125),
             ))
             .update();
         let world = session.0.world();
@@ -776,7 +859,7 @@ mod tests {
         session
             .0
             .insert_resource(TimeUpdateStrategy::ManualDuration(
-                Duration::from_millis(150),
+                Duration::from_millis(250),
             ));
         session.0.update();
         session.0.update();
@@ -806,78 +889,9 @@ mod tests {
         session.held_layers::<1>(false);
     }
 
-    /// Project both actual shafts onto the HUD to catch the 4:3 off-hand cell hiding the butt.
+    /// Project the actual corners of the largest thing that lies on a hand.
     #[test]
-    fn held_tools_clear_the_offhand_cell_and_hotbar() {
-        use crate::{
-            hud::Hud,
-            ui::{Slot, VitalBar},
-        };
-        let mut session = Harness::bundled(None);
-        session.equip("base:torch");
-        let inventory = &mut session
-            .0
-            .world_mut()
-            .resource_mut::<ClientInventory>()
-            .inventory;
-        inventory.offhand = inventory.hotbar[0].take();
-        session.equip("base:stone-axe");
-        session.0.insert_resource(AvatarSkin::default()).update();
-        let layers = session.paired_layers(true);
-        // Supply the same logical viewport and effective scale as the desktop camera.
-        for (width, height) in
-            [(1024, 768), (1920, 1080), (1280, 720), (880, 480)]
-        {
-            let size = UVec2::new(width, height);
-            for scale in [1., 0.75, 1.25, 1.5, 1.75, 2.] {
-                let world = session.0.world_mut();
-                let mut camera =
-                    world.query_filtered::<&mut Camera, With<WorldCamera>>();
-                camera.single_mut(world).unwrap().computed.target_info =
-                    Some(bevy::camera::RenderTargetInfo {
-                        physical_size: size,
-                        ..default()
-                    });
-                let scale = Settings::builder()
-                    .ui_scale(scale)
-                    .build()
-                    .effective_ui_scale(size.as_vec2());
-                world.resource_mut::<UiScale>().0 = scale;
-                session.0.update();
-                let world = session.0.world();
-                let h = size.as_vec2().y / scale;
-                let half_bar = Slot::span(10) / 2.;
-                let offhand = Hud::OFFHAND_LEFT - half_bar;
-                let focal = h * 0.5 / 35_f32.to_radians().tan();
-                for layer in layers {
-                    let parent = world.get::<ChildOf>(layer).unwrap().parent();
-                    let arm = world.get::<Transform>(parent).unwrap();
-                    for v in session.grip_vertices(layer) {
-                        let p = arm.transform_point(v);
-                        let x = p.x * focal / -p.z;
-                        let above_bottom = h * 0.5 + p.y * focal / -p.z;
-                        if (offhand..=offhand + Slot::SIZE).contains(&x) {
-                            assert!(
-                                above_bottom > Hud::HOTBAR_BOTTOM + Slot::SIZE,
-                                "off-hand hidden at {size} {scale}: {x}, {above_bottom}"
-                            );
-                        }
-                        if x.abs() <= half_bar {
-                            assert!(
-                                above_bottom
-                                    > VitalBar::BOTTOM + VitalBar::HEIGHT,
-                                "tool behind HUD at {size} {scale}: {x}, {above_bottom}"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// Project the actual corners at 4:3, allowing a full step before reaching the edge.
-    #[test]
-    fn planks_fit_the_narrow_view() {
+    fn planks_fit_the_view() {
         let mut session = Harness::bundled(None);
         session.equip("base:planks");
         session.0.insert_resource(AvatarSkin::default()).update();
@@ -886,41 +900,45 @@ mod tests {
         let hand = session.0.world().get::<Transform>(arm).unwrap();
         for vertex in session.grip_vertices(layer) {
             let p = hand.transform_point(vertex);
-            let half_width = -p.z * 35_f32.to_radians().tan() * 4. / 3.;
-            assert!(p.x > 0. && p.x + 0.025 < half_width, "{p:?}");
+            let half_width = -p.z * 35_f32.to_radians().tan() * 16. / 9.;
+            assert!(p.x > 0. && p.x < half_width, "{p:?}");
         }
     }
 
-    /// Tools and palm items must use the same simple arm mesh across real equip transitions.
+    /// Like in Minecraft an item hides the arm that holds it, and only an empty hand shows.
     #[test]
-    fn swapping_grips_keeps_the_same_block_hand() {
+    fn only_an_empty_hand_shows_the_arm() {
         let mut session = Harness::bundled(None);
         session
             .0
             .insert_resource(AvatarSkin::default())
             .insert_resource(TimeUpdateStrategy::ManualDuration(
-                Duration::from_millis(150),
-            ));
-        let mut original = None;
-        for code in
-            ["base:planks", "base:stone-axe", "base:torch", "base:bolete"]
-        {
+                Duration::from_millis(250),
+            ))
+            .update();
+        let arm = session.view_arm();
+        let sleeve = session.0.world().get::<Mesh3d>(arm).unwrap().clone();
+        assert_eq!(session.layer_mesh(arm).count_vertices(), 48);
+        for code in ["base:planks", "base:stone-axe", "base:bolete"] {
             session.equip(code);
             session.0.update();
-            let arm = session.view_arm();
-            let mesh = session.0.world().get::<Mesh3d>(arm).unwrap();
+            session.0.update();
+            let world = session.0.world_mut();
             assert_eq!(
-                original.get_or_insert_with(|| mesh.clone()),
-                mesh,
+                world.get::<Mesh3d>(arm),
+                Some(&Mesh3d::default()),
                 "{code}"
             );
-            assert_eq!(session.layer_mesh(arm).count_vertices(), 48, "{code}");
+            world.resource_mut::<ClientInventory>().inventory.hotbar[0] = None;
+            session.0.update();
+            session.0.update();
+            assert_eq!(session.0.world().get::<Mesh3d>(arm), Some(&sleeve));
         }
     }
 
     /// Thin models and small foods must touch the hand even when they fill little of the cell.
     #[test]
-    fn palm_models_touch_the_hand_in_both_views() {
+    fn palm_models_touch_the_hand() {
         let mut session = Harness::bundled(None);
         session.0.insert_resource(AvatarSkin::default());
         let unit = AvatarPart::UNIT;
@@ -936,16 +954,6 @@ mod tests {
             "base:rot",
         ] {
             session.equip(code);
-            session.0.insert_resource(Perspective::First).update();
-            let [layer] = session.held_layers(true);
-            // All model bottoms meet the arm's -Z surface in first person.
-            let bottom = session
-                .grip_vertices(layer)
-                .map(|p| p.z)
-                .reduce(f32::max)
-                .unwrap();
-            assert!((bottom + 2. * unit).abs() < 1e-6, "{code} {bottom}");
-            // In the orbit view at least one corner must touch the hand.
             session.0.insert_resource(Perspective::Front).update();
             let [layer] = session.held_layers(false);
             assert!(
@@ -954,45 +962,6 @@ mod tests {
                     .any(|v| (v - center).abs().cmple(half).all()),
                 "{code}"
             );
-        }
-    }
-
-    /// The palm of the free hand lies at the string of the bow, wherever its models have it.
-    #[test]
-    fn drawing_hand_holds_the_string() {
-        use super::{Arm, Hand};
-        use crate::{interaction::UseProgress, items::HeldItems};
-        let mut session = Harness::bundled(None);
-        session.equip("base:simple-bow");
-        session.0.insert_resource(AvatarSkin::default()).update();
-        let content = &session.0.world().resource::<ClientContent>().0;
-        let bow = content.items.id("base:simple-bow").unwrap();
-        // The first bent model and the last one.
-        for seconds in [0.4, 5.] {
-            let mut using = UseProgress::drawn(&session);
-            if let UseProgress::Running(_, elapsed) = &mut using {
-                *elapsed = seconds;
-            }
-            session.0.insert_resource(using).update();
-            session.0.update();
-            let world = session.0.world_mut();
-            let gap =
-                move |held: HeldItems<'_, '_>,
-                      arms: Query<'_, '_, (Entity, &Arm)>| {
-                    let hand = Hand {
-                        side: Side::Right,
-                        first_person: true,
-                    };
-                    let string = held.cord(hand, bow).unwrap();
-                    let mut arms = arms.iter();
-                    let (arm, _) =
-                        arms.find(|(_, arm)| arm.side == Side::Left).unwrap();
-                    let arm = held.place(arm).unwrap();
-                    string.distance(arm.transform_point(Side::Left.palm()))
-                };
-            let gap = world.run_system_once(gap).unwrap();
-            // The fist is almost a quarter of a block wide.
-            assert!(gap < 0.1, "{seconds}: {gap}");
         }
     }
 
@@ -1005,7 +974,7 @@ mod tests {
             .0
             .insert_resource(AvatarSkin::default())
             .insert_resource(TimeUpdateStrategy::ManualDuration(
-                Duration::from_millis(150),
+                Duration::from_millis(250),
             ));
         for code in [
             "base:planks",
@@ -1119,30 +1088,18 @@ mod tests {
                     let max = end.reduce(Vec3::max).unwrap();
                     let cap = grip.transform_point((min + max) * 0.5);
                     assert!(cap.abs_diff_eq(shaft(0.), 1e-4), "{code} {side}");
-                    // The eye sees the hand almost a pixel further up the shaft.
-                    let height = if first { 3.95 } else { 3. };
+                    if first {
+                        // Nobody sees the hand that holds it.
+                        continue;
+                    }
                     assert!(
-                        shaft(height).abs_diff_eq(palm, 1e-5),
+                        shaft(3.).abs_diff_eq(palm, 1e-5),
                         "{code} {side} {view:?}"
                     );
                     assert!(
                         shaft(0.).z > half && shaft(shaft_top).z < -half,
                         "{code} {side} {view:?}"
                     );
-                    if first {
-                        // Protrusion alone can leave the entire butt hidden behind the
-                        // sleeve. The eye ray to its last quarter pixel must miss the wrist.
-                        let arm = world.get::<ChildOf>(child).unwrap().parent();
-                        let joint = world.get::<Transform>(arm).unwrap();
-                        let eye = joint.rotation.inverse() * -joint.translation;
-                        let tip = shaft(0.25);
-                        let at_wrist =
-                            tip.lerp(eye, (half - tip.z) / (eye.z - tip.z));
-                        assert!(
-                            side * (palm.x - at_wrist.x) > half,
-                            "{code} {side} hidden butt"
-                        );
-                    }
                 }
                 // Compare real triangle centres and winding on asymmetric tools.
                 let mirror = Vec3::new(-1., 1., 1.);
@@ -1162,16 +1119,16 @@ mod tests {
         }
     }
 
-    /// Check real tool vertices throughout the stroke, at both extremes of a walking step.
+    /// Check real tool vertices at both extremes of a walking step.
     #[test]
-    fn tools_fit_four_by_three_and_swap_out_of_sight() {
+    fn tools_show_beside_the_reticle_and_swap_out_of_sight() {
         use super::Arm;
         let mut session = Harness::bundled(None);
         session
             .0
             .insert_resource(AvatarSkin::default())
             .insert_resource(TimeUpdateStrategy::ManualDuration(
-                Duration::from_millis(150),
+                Duration::from_millis(250),
             ));
         let tan = 35_f32.to_radians().tan();
         for code in [
@@ -1185,35 +1142,77 @@ mod tests {
             "base:stick",
             "base:torch",
             "base:torch-out",
+            "base:fishing-rod",
+            "base:simple-bow",
         ] {
             session.equip(code);
             session.0.update();
-            let [item] = session.held_layers(true);
             let arm = session.view_arm();
+            // The cards of long things are another layer.
+            let layers = session.0.world().get::<Children>(arm).unwrap();
+            let layers = layers.to_vec();
             let arm = session.0.world().get::<Arm>(arm).unwrap();
             for step in [-1., 1.] {
-                for phase in 0..=10 {
-                    let progress = phase as f32 / 20.;
-                    let input = HandInput {
-                        swing: progress,
-                        ..default()
-                    };
-                    let shown = arm.pose(step, 0., input);
-                    let hidden = arm.pose(step, 1., input);
-                    for v in session.grip_vertices(item) {
-                        let p = shown.transform_point(v);
-                        let half = -p.z * tan;
-                        assert!(
-                            p.y.abs() < half && p.x < half * 4. / 3.,
-                            "{code} clipped {p:?}"
-                        );
-                        assert!(p.x > 0.02, "{code} crosses reticle {p:?}");
-                        let q = hidden.transform_point(v);
-                        assert!(q.y < q.z * tan, "{code} visible swap {q:?}");
+                let drift = Drift {
+                    bob: Vec2::new(0.05 * step, 0.),
+                    ..default()
+                };
+                let [shown, hidden] = [0., 1.]
+                    .map(|lower| arm.pose(lower, HandInput::default(), drift));
+                let mut top = f32::MIN;
+                let points = layers.iter();
+                let points = points.flat_map(|&it| session.grip_vertices(it));
+                for v in points {
+                    let p = shown.transform_point(v);
+                    let half = -p.z * tan;
+                    assert!(p.x > 0.1 * half, "{code} at the reticle {p:?}");
+                    if p.x < half * 4. / 3. {
+                        top = top.max(p.y / half);
                     }
+                    let q = hidden.transform_point(v);
+                    assert!(q.y < q.z * tan, "{code} visible swap {q:?}");
                 }
+                // Even a narrow window shows the head, below the upper edge.
+                assert!((-0.7..0.9).contains(&top), "{code} {top}");
             }
         }
+    }
+
+    /// A stroke ends where it began, and passes near the reticle in between.
+    #[test]
+    fn strokes_cross_the_middle_and_come_back() {
+        use super::Arm;
+        let mut session = Harness::bundled(None);
+        session.equip("base:stone-pickaxe");
+        session.0.insert_resource(AvatarSkin::default()).update();
+        let arm = session.view_arm();
+        let arm = session.0.world().get::<Arm>(arm).unwrap();
+        let at = |swing| {
+            let input = HandInput { swing, ..default() };
+            arm.pose(0., input, Drift::default())
+        };
+        let rest = at(0.);
+        assert!(at(1.).translation.abs_diff_eq(rest.translation, 1e-5));
+        assert!(at(1.).rotation.angle_between(rest.rotation) < 1e-3);
+        let middle = at(0.25);
+        assert!(middle.translation.x < rest.translation.x - 0.3);
+        assert!(middle.rotation.angle_between(rest.rotation) > 1.);
+    }
+
+    /// Turning the head leaves the hands behind for a moment, also through the seam of yaw.
+    #[test]
+    fn hands_trail_behind_the_view() {
+        use super::Trail;
+        use std::f32::consts::PI;
+        let mut trail = Trail::default();
+        assert_eq!(trail.follow(Vec2::new(0., PI - 0.1), 0.02), Vec2::ZERO);
+        let late = trail.follow(Vec2::new(0., 0.1 - PI), 0.02);
+        assert!((0.01..0.02).contains(&late.y), "{late}");
+        for _ in 0..60 {
+            trail.follow(Vec2::new(0., 0.1 - PI), 0.02);
+        }
+        let still = trail.follow(Vec2::new(0., 0.1 - PI), 0.02);
+        assert_eq!(still, Vec2::ZERO);
     }
 
     /// The sleeve must enter from the edge without exposing its shoulder during a stroke.
@@ -1227,24 +1226,19 @@ mod tests {
         let vertices = Terrain::unpack(session.layer_mesh(entity)).positions;
         for i in 0..=20 {
             let t = i as f32 / 20.;
-            for bite in [None, Some(t)] {
-                let pose = arm.pose(
-                    -1.,
-                    0.,
-                    HandInput {
-                        swing: t,
-                        grasp: bite.map(Grasp::Bite),
-                        ..default()
-                    },
+            let input = HandInput {
+                swing: t,
+                ..default()
+            };
+            let pose = arm.pose(0., input, Drift::default());
+            for &v in vertices.iter().filter(|p| p[1] > 0.) {
+                let p = pose.transform_point(v.into());
+                let half = -p.z * 35_f32.to_radians().tan();
+                // Behind the eye nobody sees it either.
+                assert!(
+                    half < 0. || p.x > half * 16. / 9. || p.y < -half,
+                    "visible cap at {t}: {p:?}"
                 );
-                for &v in vertices.iter().filter(|p| p[1] > 0.) {
-                    let p = pose.transform_point(v.into());
-                    let half = -p.z * 35_f32.to_radians().tan();
-                    assert!(
-                        p.x > half * 16. / 9. || p.y < -half,
-                        "visible cap at {t} {bite:?}: {p:?}"
-                    );
-                }
             }
         }
     }
@@ -1262,7 +1256,7 @@ mod tests {
         }
     }
 
-    /// A switch lowers once and settles in 150 ms, even if the stack count changes mid-motion.
+    /// A switch lowers once and settles in 250 ms, even if the stack count changes mid-motion.
     #[test]
     fn changing_item_plays_one_equip() {
         let mut session = Harness::bundled(None);
@@ -1278,7 +1272,7 @@ mod tests {
         session
             .0
             .insert_resource(TimeUpdateStrategy::ManualDuration(
-                Duration::from_millis(75),
+                Duration::from_millis(125),
             ));
         session.0.update();
         // The new torch model must replace the planks entirely below the bottom edge.
@@ -1315,7 +1309,7 @@ mod tests {
         assert_eq!(session.view_arm(), arm);
     }
 
-    /// Interrupt a 150 ms equip with F5 and verify the current item and material cache on return.
+    /// Interrupt a 250 ms equip with F5 and verify the current item and material cache on return.
     #[test]
     fn changing_view_mid_equip_keeps_the_selected_item() {
         use bevy::render::render_resource::AsBindGroup;

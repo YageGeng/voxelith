@@ -9,8 +9,8 @@ use voxelith_climate::{
     ClimateClock, ClimateGrid, WeatherInstant, WeatherSample,
 };
 use voxelith_core::{
-    Blank, BlockPos, COLUMN_CELLS, CellState, ChunkCells, ChunkPos, Farm,
-    FarmStall, ItemStack, LocalIndex, PitTop, SignText,
+    Blank, BlockId, BlockPos, COLUMN_CELLS, CellState, ChunkCells, ChunkPos,
+    Farm, FarmStall, ItemStack, LocalIndex, PitTop, SignText,
 };
 
 /// One X-fastest climate grid shared by all vertical layers.
@@ -241,6 +241,15 @@ pub struct BlockBatch {
     pub changes: Vec<(LocalIndex, CellState)>,
 }
 
+/// Somebody felled a tree. The edits that clear its cells follow.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeFelled {
+    /// Everything of another kind is wood.
+    pub leaves: BlockId,
+    /// The wood and the leaves that come down, beginning where the axe has struck.
+    pub cells: Vec<(BlockPos, BlockId)>,
+}
+
 /// Everything that changes the client's terrain, in the order it happened.
 ///
 /// Separate message types would lose their relative order, so a client that is
@@ -257,6 +266,7 @@ pub enum TerrainEvent {
     Tended(PlantTended),
     /// Follows the edit that makes new farmland. Any other block there ends it.
     Farms(FarmBatch),
+    Felled(TreeFelled),
 }
 
 /// Replicate whole fuel minutes and rounded cooking times, leaving precise timers on the

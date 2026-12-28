@@ -349,10 +349,11 @@ fn hands_overflow_like_everything_else() {
     // Only somebody who has come to survive gets notes.
     let mut h = Harness::pond(16).come_back();
     fill(&mut h);
-    h.rod(true);
-    assert!(h.tugs(1200));
-    h.rod(false);
-    check(&mut h, "base:raw-fish");
+    h.cast(0);
+    let caught = h.tug(1200).expect("a bite");
+    let caught = h.content.items.def(caught).expect("an item").code.clone();
+    h.reel(0);
+    check(&mut h, &caught);
 
     let herds = [("base:sheep", &[Harness::PEN][..])];
     let mut h = Harness::meadow_of(NOON, 1, &herds, |herd| {

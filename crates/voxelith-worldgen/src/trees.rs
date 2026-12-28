@@ -3,7 +3,7 @@ use glam::{IVec2, IVec3, Vec3Swizzles};
 use voxelith_core::{BlockId, BlockPos, CHUNK_SIZE, COLUMN_CELLS, SEA_LEVEL};
 
 use crate::{
-    Generator, TreeSpecies, Trees, WorldSeed,
+    ColumnRules, Generator, TreeSpecies, Trees, WorldSeed,
     column::{ColumnCells, ColumnPass, ColumnSites, Surface, SurfaceSite},
 };
 
@@ -229,12 +229,7 @@ impl TreeColumn<'_> {
         at_bed: bool,
     ) {
         let rules = self.world.rules();
-        let old = self.cells.at(index);
-        if old != BlockId::AIR
-            && (id == tree.leaves
-                || !(tree.water_depth > 0 && rules.layers.is_water(old)
-                    || rules.trees.is_leaf(old)))
-        {
+        if !tree.claims(rules, id, self.cells.at(index)) {
             return;
         }
         self.cells.put(index, id);
@@ -248,6 +243,21 @@ impl TreeColumn<'_> {
                 self.cells.put(below, id);
             }
         }
+    }
+}
+
+impl TreeSpecies {
+    /// Tell whether this tree puts a block of its own in place of what is there already.
+    pub(crate) fn claims(
+        &self,
+        rules: &ColumnRules,
+        id: BlockId,
+        old: BlockId,
+    ) -> bool {
+        old == BlockId::AIR
+            || id != self.leaves
+                && (self.water_depth > 0 && rules.layers.is_water(old)
+                    || rules.trees.is_leaf(old))
     }
 }
 

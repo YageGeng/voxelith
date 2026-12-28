@@ -7,7 +7,7 @@ use std::{
 use typed_builder::TypedBuilder;
 
 use crate::{
-    Angling, AnimalId, BlockDef, BlockId, Content, FireContent, FoodCategory,
+    AnimalId, BlockDef, BlockId, Content, FireContent, FishSize, FoodCategory,
     Gear, Hearth, Ingredient, ItemId, RecipeInput, RecipeShape, ToolKind, Work,
 };
 
@@ -50,8 +50,12 @@ pub enum Step {
     Milk(AnimalId),
     /// Feed the hens, which lay it into a nest.
     Lay(AnimalId),
-    /// Hold a rod over the water until something bites.
-    Fish,
+    /// Cast a line and pull it in when a fish of this size bites.
+    Fish(FishSize),
+    /// Bring this up instead of a fish now and then.
+    Junk {
+        chance: f32,
+    },
     /// Boil down whatever is in the pot until only this is left.
     Reduce {
         hours: f32,
@@ -485,15 +489,31 @@ impl Ways {
     /// Take over what each animal yields.
     fn hunt(&mut self, content: &Content) {
         for (rod, def) in content.items.iter() {
-            if let Some(Gear::Rod(Angling { catch, .. })) = def.gear() {
-                self.all.push(
-                    Way::builder()
-                        .step(Step::Fish)
-                        .inputs(vec![Some(Ingredient::Item(rod).into())])
-                        .output((*catch, 1..=1))
-                        .build(),
-                );
+            let Some(Gear::Rod(line)) = def.gear() else {
+                continue;
+            };
+            let way = |step, item| {
+                Way::builder()
+                    .step(step)
+                    .inputs(vec![Some(Ingredient::Item(rod).into())])
+                    .output((item, 1..=1))
+                    .build()
+            };
+            let fish = FishSize::ALL;
+            self.all.extend(
+                fish.map(|size| way(Step::Fish(size), line.catch(size))),
+            );
+            let junk = &line.junk;
+            // Without a chance the shares mean nothing.
+            if junk.chance <= 0. {
+                continue;
             }
+            let shares = junk.items.iter().map(|&(_, it)| f32::from(it));
+            let sum: f32 = shares.sum();
+            self.all.extend(junk.items.iter().map(|&(item, share)| {
+                let chance = junk.chance * f32::from(share) / sum;
+                way(Step::Junk { chance }, item)
+            }));
         }
         for (id, def) in content.animals.iter() {
             self.all.extend(def.yields.iter().map(|it| {

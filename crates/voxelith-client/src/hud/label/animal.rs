@@ -88,7 +88,7 @@ impl Label<'_> {
 mod tests {
     use bevy::prelude::*;
     use voxelith_core::Plenty;
-    use voxelith_protocol::Angler;
+    use voxelith_protocol::{Angler, Hook};
 
     use super::*;
     use crate::{
@@ -170,16 +170,31 @@ mod tests {
             assert_eq!(SelectionPanel::shown(&mut app), expected);
         }
         // The line in the water matters more than whatever swims there.
-        for (plenty, bites, expected) in [
-            (Plenty::Many, false, "鱼很多 · 按住不放，浮漂一沉就松手"),
-            (Plenty::None, false, "这里没有鱼"),
-            (Plenty::Few, true, "咬钩了，松手！"),
+        let items = &app.world().resource::<ClientContent>().0.items;
+        let [dough, fish] =
+            ["base:dough", "base:raw-fish"].map(|code| items.id(code).unwrap());
+        for (plenty, hook, bites, expected) in [
+            (
+                Plenty::Many,
+                Hook::Bait(dough),
+                None,
+                "鱼很多 · 钩上是面团 · 浮漂一沉就再按右键",
+            ),
+            (
+                Plenty::Some,
+                Hook::Robbed,
+                None,
+                "有些鱼 · 饵被吃了，收回来重新挂 · 浮漂一沉就再按右键",
+            ),
+            (Plenty::None, Hook::Bare, None, "这里没有鱼 · 钩是空的"),
+            (Plenty::Few, Hook::Bare, Some(fish), "咬钩了，快按右键！"),
         ] {
-            app.insert_resource(OwnLine(Some(Angler {
-                float: bevy::math::DVec3::ZERO,
-                plenty,
-                bites,
-            })));
+            let line = Angler::builder()
+                .float(bevy::math::DVec3::ZERO)
+                .plenty(plenty)
+                .hook(hook)
+                .bites(bites);
+            app.insert_resource(OwnLine(Some(line.build())));
             app.update();
             assert_eq!(SelectionPanel::shown(&mut app), expected);
         }

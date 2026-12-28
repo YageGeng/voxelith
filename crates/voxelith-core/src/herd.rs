@@ -545,16 +545,17 @@ impl Herd {
     pub fn grow(&mut self, hours: f64) {
         // Animals that somebody has carried here have no land that feeds newcomers.
         if self.is_wild() {
-            self.stock = Self::regrown(self.stock, self.room.into(), hours);
+            let growth = Self::GROWTH * hours / 24.;
+            self.stock = Self::regrown(self.stock, self.room.into(), growth);
         }
     }
 
-    /// Tell how many there are after some hours where the land or the water has room for so
-    /// many, whatever they are.
-    pub(crate) fn regrown(stock: f64, room: f64, hours: f64) -> f64 {
+    /// Tell how many there are after some growth, which is the rate per day times the days,
+    /// where the land or the water has room for so many, whatever they are.
+    pub(crate) fn regrown(stock: f64, room: f64, growth: f64) -> f64 {
         let stock = stock.max(room * Self::STRANGERS);
         let missing = room / stock - 1.;
-        let left = (-Self::GROWTH * hours / 24.).exp();
+        let left = (-growth).exp();
         room / (1. + missing * left)
     }
 

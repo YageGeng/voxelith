@@ -3,6 +3,7 @@
   "texture": "item/raw_meat",
   "model": {"boxes": [[4, 0, 5, 12, 2, 11], [5, 0, 4, 10, 2, 5], [5, 2, 6, 11, 3, 10]]},
   "textures": {"all": "item3d/raw_meat"},
+  "bait": {"speed": 1.5, "small": 0, "medium": 4, "large": 6},
   "food": {
     "satiety": 60,
     "stew": 200,

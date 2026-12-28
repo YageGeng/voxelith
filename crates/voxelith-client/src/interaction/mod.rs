@@ -14,14 +14,15 @@ use bevy::{
 };
 use voxelith_core::{BlockId, HeldSlot};
 use voxelith_protocol::{
-    Craft, HoldUse, Interact, InventoryRequest, MiningTarget, Pat, PlaceBlock,
-    PlayerPose, Rise, SetDown, WorkStopped,
+    Craft, FellingTime, HoldUse, Interact, InventoryRequest, LineRequest,
+    MiningTarget, Pat, PlaceBlock, PlayerPose, Rise, SetDown, WorkStopped,
 };
 
 use crate::{
     ClientInventory, ClientSet, ClientState,
     animals::Arms,
     chunks::TerrainQuery,
+    fishing::OwnLine,
     hud::Notice,
     input::{Action, Input},
     player::Motion,
@@ -30,6 +31,7 @@ use crate::{
     ui::OpenScreen,
     view::Perspective,
 };
+use actions::Whiff;
 pub(crate) use actions::{HandActions, Swing};
 use blanks::Strokes;
 use click::Sowing;
@@ -50,7 +52,8 @@ impl Plugin for InteractionState {
     fn build(&self, app: &mut App) {
         app.session_resource::<Aim>()
             .session_resource::<MiningProgress>()
-            .session_resource::<UseProgress>();
+            .session_resource::<UseProgress>()
+            .add_message::<Whiff>();
     }
 }
 
@@ -103,6 +106,8 @@ struct Interaction<'w, 's> {
     fight: Fight<'w, 's>,
     bed: Res<'w, Bed>,
     arms: Res<'w, Arms>,
+    /// The line in the water, which the next click pulls in.
+    line: Res<'w, OwnLine>,
     notice: ResMut<'w, Notice>,
 }
 
@@ -112,6 +117,8 @@ struct Pressed<'w, 's> {
     // Food holds are independent of the mining target and can start on a miss.
     active: ActiveUse<'w>,
     stops: MessageReader<'w, 's, WorkStopped>,
+    /// How long a whole tree takes, once the server has recognized one.
+    fellings: MessageReader<'w, 's, FellingTime>,
     /// The animal that a hand works on.
     animal: Local<'s, Option<Entity>>,
     sowing: Local<'s, Option<Sowing>>,
@@ -130,8 +137,10 @@ struct Requests<'w> {
     rises: MessageWriter<'w, Rise>,
     set_downs: MessageWriter<'w, SetDown>,
     pats: MessageWriter<'w, Pat>,
-    /// This one stays on the client.
+    lines: MessageWriter<'w, LineRequest>,
+    /// These two stay on the client.
     screens: MessageWriter<'w, OpenScreen>,
+    whiffs: MessageWriter<'w, Whiff>,
 }
 
 /// The primary window owns capture and consumes the initial click.
@@ -326,6 +335,9 @@ impl Pointer<'_, '_> {
             .filter(|_| attacking && !working && !fighting)
             .filter(|hit| terrain.bounds.border.contains_block(hit.pos))
             .map(|hit| hit.pos);
+        if struck && !working && !fighting && target.is_none() {
+            interaction.requests.whiffs.write(Whiff);
+        }
         interaction.mine(target, &terrain);
     }
 }

@@ -35,6 +35,7 @@ Only **Public Domain**, **CC0**, and **procedurally synthesized** sounds are inc
 | `bow-shot.ogg` | Procedurally synthesized flax bowstring twang + release snap + fletching whoosh | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `arrow-hit.ogg` | Procedurally synthesized impact thud + shaft vibration | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `trap-shut.ogg` | Procedurally synthesized prop-stick slip + wooden lid slam + clatter | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
+| `tree-fall.ogg` | Procedurally synthesized trunk thud with one bounce + leafy rush + snapping twigs | `tools/soundgen.py` | CC0 / Public Domain (self-made) |
 | `sheep-idle-1.ogg` | Sliced from `File:Sheep bleating.ogg` (PDSounds, 0.55–1.65 s, high-pass 160 Hz) | https://commons.wikimedia.org/wiki/File:Sheep_bleating.ogg | Public Domain |
 | `sheep-idle-2.ogg` | Sliced from `File:Sheep bleat.ogg` (0.00–0.48 s, high-pass 180 Hz) | https://commons.wikimedia.org/wiki/File:Sheep_bleat.ogg | CC0 1.0 |
 | `sheep-alarm.ogg` | Sliced from `File:Sheep bleating.ogg` (PDSounds, 5.55–6.75 s, pitch ×1.14, high-pass 180 Hz) | https://commons.wikimedia.org/wiki/File:Sheep_bleating.ogg | Public Domain |

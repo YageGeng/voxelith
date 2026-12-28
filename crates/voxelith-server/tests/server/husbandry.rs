@@ -853,7 +853,8 @@ fn a_pit_is_no_part_of_the_pen_above() {
     for down in 1..=2 {
         h.put_up(BlockPos(bottom.0 - IVec3::Y * down), "core:air");
     }
-    h.pump(20);
+    // Whoever has lost the ground below falls with the next thought, up to a second later.
+    h.pump(25);
     h.wait_hours(6.);
     let mut fed: Vec<_> = h.cares();
     fed.sort_by(|(.., a), (.., b)| a.y.total_cmp(&b.y));
@@ -880,8 +881,13 @@ fn a_low_roof_cuts_off_the_step_below() {
     }
     let trough = BlockPos(h.middle().0 + IVec3::new(-2, -1, 2));
     h.put_up(trough, "base:trough-hay-8");
-    h.pump(10);
-    h.wait_hours(6.);
+    // Whoever has lost the ground below falls with the next thought, up to a second later.
+    h.pump(25);
+    // Whose turn it is to look around depends on the number of its entity, so give both of
+    // them more than one.
+    for _ in 0..6 {
+        h.wait_hours(1.);
+    }
     let mut cares = h.cares();
     cares.sort_by(|(.., a), (.., b)| a.y.total_cmp(&b.y));
     let fed: Vec<_> = cares.iter().map(|(_, care, _)| care.fed).collect();

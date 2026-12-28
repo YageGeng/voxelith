@@ -4,7 +4,9 @@ use std::sync::Arc;
 use bevy::{math::DVec3, prelude::*};
 use serde::{Deserialize, Serialize};
 use typed_builder::TypedBuilder;
-use voxelith_core::{Call, Individual, Plenty, Plight, Sex, Traits};
+use voxelith_core::{
+    Call, HeldSlot, Individual, ItemId, ItemStack, Plenty, Plight, Sex, Traits,
+};
 
 /// Which animal this is. The pack of the client knows what it looks like.
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,15 +102,90 @@ impl From<&Individual> for AnimalTraits {
 }
 
 /// The line that a player has in the water.
-#[derive(Component, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Component,
+    Copy,
+    Clone,
+    Debug,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    TypedBuilder,
+)]
 pub struct Angler {
     /// Where the float swims.
     pub float: DVec3,
     /// How many fish are left around it.
     pub plenty: Plenty,
-    /// Something pulls at it right now.
-    pub bites: bool,
+    pub hook: Hook,
+    /// What pulls at it right now, so that everybody sees it come out of the water.
+    #[builder(default)]
+    pub bites: Option<ItemId>,
 }
+
+/// What is on the hook of a line.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Hook {
+    /// Nobody has put anything on it.
+    Bare,
+    Bait(ItemId),
+    /// A fish got away with the bait.
+    Robbed,
+}
+
+/// What a player does with the rod in the main hand. The two never depend on what the other
+/// end believes about the line.
+#[derive(Message, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum LineRequest {
+    /// Throw the line along this sight, with one piece of bait from the other hand.
+    Cast {
+        yaw: f32,
+        pitch: f32,
+        /// The hand, the rod and the bait that the player saw. Changes of the inventory
+        /// travel on their own, so they can arrive at another time.
+        slot: HeldSlot,
+        rod: ItemStack,
+        bait: Option<ItemId>,
+    },
+    /// Pull it in with whatever hangs on it.
+    Reel,
+}
+
+/// A fish that everybody can see, by the item that it will be.
+#[derive(
+    Component, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct FishLook(pub ItemId);
+
+/// The straight way that a fish swims before it rests at the end. The server sends nothing
+/// else until it turns.
+#[derive(Component, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FishCourse {
+    pub from: DVec3,
+    pub to: DVec3,
+    /// Blocks per second.
+    pub speed: f32,
+}
+
+impl FishCourse {
+    /// Tell where the fish is some seconds after it has turned.
+    pub fn at(&self, seconds: f64) -> DVec3 {
+        self.from
+            .move_towards(self.to, f64::from(self.speed) * seconds)
+    }
+
+    /// Tell how many seconds the whole way takes.
+    pub fn seconds(&self) -> f64 {
+        self.from.distance(self.to) / f64::from(self.speed)
+    }
+}
+
+/// Tell one player what has come out of the water on their line. Whoever reels in without this
+/// has caught nothing, whatever has pulled at the hook.
+#[derive(
+    Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct LineLanded(pub ItemId);
 
 /// The player at the other end of the rope on which an animal hangs.
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

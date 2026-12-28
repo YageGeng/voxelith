@@ -10,6 +10,8 @@ mod deeds;
 mod edits;
 // Seasonal simulation shares the authoritative fixed tick.
 mod environment;
+// An axe takes a natural tree as a whole.
+mod felling;
 mod fields;
 // Fire simulation shares block transitions with edits and seasonal replay.
 mod fire;
@@ -86,8 +88,8 @@ pub use thread::ServerHandle;
 pub use vitals::PlayerVitals;
 pub use wildlife::Carried;
 use wildlife::{
-    Arms, Beasts, Herds, HiveChanged, Hives, Locale, Minds, Stirred, Swarm,
-    Traps, Wildlife,
+    Arms, Beasts, Fishery, Herds, HiveChanged, Hives, Locale, Minds, Shoals,
+    Stirred, Swarm, Traps, Wildlife,
 };
 pub use world::ChunkMap;
 
@@ -166,8 +168,9 @@ impl Plugin for ServerPlugin {
                             HeldUse::throw,
                             HeldUse::process,
                             HeldUse::shoot,
-                            HeldUse::fish,
                             HeldUse::handle,
+                            // The hands are settled, and so is the bait in them.
+                            Fishery::fish,
                         )
                             .chain(),
                         Edits::receive,
@@ -182,6 +185,7 @@ impl Plugin for ServerPlugin {
                             Herds::follow,
                             Hives::tend,
                             Minds::live,
+                            Shoals::swim,
                             // What they ate must be gone before anybody digs up the trough.
                             Traps::settle,
                         )

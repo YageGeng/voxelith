@@ -13,34 +13,54 @@
       {
         "model": {
           "boxes": [
-            [7, 6, 5, 8, 7, 6],
-            {"box": [7, 7, 5, 8, 9, 6], "texture": "item3d/tool_binding"},
-            [7, 9, 5, 8, 10, 6],
-            {"box": [6, 7, 0, 7, 8, 2], "texture": "item3d/tool_stone_edge"}
+            [7, 6, 4, 8, 7, 5],
+            {"box": [7, 7, 4, 8, 9, 5], "texture": "item3d/tool_binding"},
+            [7, 9, 4, 8, 10, 5]
           ]
         },
-        "cards": "simple-bow-half",
+        "cards": "simple-bow-draw-1",
         "textures": {"all": "item3d/bow_wood"}
       },
       {
         "model": {
           "boxes": [
-            [7, 6, 3, 8, 7, 4],
-            {"box": [7, 7, 3, 8, 9, 4], "texture": "item3d/tool_binding"},
-            [7, 9, 3, 8, 10, 4],
-            {"box": [6, 7, 1, 7, 8, 3], "texture": "item3d/tool_stone_edge"}
+            [7, 6, 4, 8, 7, 5],
+            {"box": [7, 7, 4, 8, 9, 5], "texture": "item3d/tool_binding"},
+            [7, 9, 4, 8, 10, 5]
           ]
         },
-        "cards": "simple-bow-full",
+        "cards": "simple-bow-draw-2",
+        "textures": {"all": "item3d/bow_wood"}
+      },
+      {
+        "model": {
+          "boxes": [
+            [7, 6, 4, 8, 7, 5],
+            {"box": [7, 7, 4, 8, 9, 5], "texture": "item3d/tool_binding"},
+            [7, 9, 4, 8, 10, 5]
+          ]
+        },
+        "cards": "simple-bow-draw-3",
+        "textures": {"all": "item3d/bow_wood"}
+      },
+      {
+        "model": {
+          "boxes": [
+            [7, 6, 4, 8, 7, 5],
+            {"box": [7, 7, 4, 8, 9, 5], "texture": "item3d/tool_binding"},
+            [7, 9, 4, 8, 10, 5]
+          ]
+        },
+        "cards": "simple-bow-draw-4",
         "textures": {"all": "item3d/bow_wood"}
       }
     ]
   },
   "model": {
     "boxes": [
-      [7, 6, 5, 8, 7, 6],
-      {"box": [7, 7, 5, 8, 9, 6], "texture": "item3d/tool_binding"},
-      [7, 9, 5, 8, 10, 6]
+      [7, 6, 4, 8, 7, 5],
+      {"box": [7, 7, 4, 8, 9, 5], "texture": "item3d/tool_binding"},
+      [7, 9, 4, 8, 10, 5]
     ]
   },
   "cards": "simple-bow-rest",

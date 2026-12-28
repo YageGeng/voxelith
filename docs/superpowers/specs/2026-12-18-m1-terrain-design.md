@@ -434,6 +434,6 @@ cargo run --release -p voxelith-worldgen --example map -- --seed 1 --x 0 --z 0 -
 
 - `cargo fmt --check`、`cargo clippy --workspace --tests --examples -- -Dwarnings`、`cargo test --workspace` 全部通过。
 - 地图预览工具输出的 4096×4096 俯视图里能看到：海岸线、湖泊、多种地貌，以及沿 Z 方向的气候带变化（另取一张沿 Z 跨 10 万格的长条图）。
-- 在隔离的虚拟会话里实际运行游戏并截图：出生在陆地上，能看到起伏的地形、树、水面。
+- 实际运行游戏并截图：出生在陆地上，能看到起伏的地形、树、水面。
 - 生成性能达标（§13.3）。
 - README 更新：M1 的能力和限制，以及地图工具的用法。

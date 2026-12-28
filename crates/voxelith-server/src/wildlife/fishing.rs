@@ -1,42 +1,138 @@
-//! Lines in the water, and the fish that are left there.
-use std::time::Duration;
+//! Lines in the water, from the cast to whatever hangs on the hook in the end.
+use std::{sync::Arc, time::Duration};
 
-use bevy::{ecs::system::SystemParam, math::DVec3, prelude::*};
+use bevy::{
+    ecs::{entity::EntityHashMap, query::QueryItem, system::SystemParam},
+    math::DVec3,
+    prelude::*,
+};
+use bevy_replicon::prelude::*;
 use typed_builder::TypedBuilder;
 use voxelith_core::{
-    Angling, BlockPos, BlockShape, CHUNK_SIZE, ChunkPos, ItemId, Plenty, School,
+    Angling, Bait, BlockPos, BlockShape, Content, Feat, FishSize, GameMode,
+    Gear, HeldSlot, ItemId, ItemStack, Plenty,
 };
-use voxelith_protocol::{Angler, Noise, PlayerPose};
+use voxelith_protocol::{
+    Angler, Carrying, Hook, LineLanded, LineRequest, Noise, PlayerPose,
+};
 
-use super::{Voices, Wildlife};
-use crate::{WorldClock, movement::Movement, weather::Weather};
+use super::{
+    Voices,
+    shoals::{Approach, Shoal, Waters},
+};
+use crate::{
+    DropSpawn, PlayerInventory, PlayerVitals, edits::Reach, reports::Reports,
+    session::Session, sleep::Sleep, weather::Weather,
+};
 
-/// The line of one player, of which clients only see the float.
-#[derive(Component, Clone, Copy, TypedBuilder)]
-pub(super) struct Line {
+/// What hangs on a hook while something pulls at it.
+#[derive(Clone, Copy)]
+enum Catch {
+    /// One of the fish that players have seen coming.
+    Seen(Entity),
+    /// One that nobody has seen before.
+    Fish(FishSize),
+    Junk(ItemId),
+}
+
+/// What a line waits for.
+#[derive(Clone, Copy)]
+enum Wait {
+    /// Nothing minds the hook until it has sunk at this moment.
+    Sinking(Duration),
+    /// This fish comes, but others take its turn after the second moment.
+    Fish(Approach, Duration),
+    /// Something unseen bites at this moment, if there is anything left.
+    School(Option<Duration>),
+    /// It lets go at this moment.
+    Bite(Catch, Duration),
+}
+
+/// The line of one player, of which clients only see the float and the hook.
+#[derive(TypedBuilder)]
+struct Line {
+    /// It hangs on this very rod in this hand.
+    slot: HeldSlot,
+    rod: ItemStack,
+    /// What still is on the hook.
+    #[builder(default)]
+    bait: Option<ItemStack>,
+    #[builder(default = false)]
+    robbed: bool,
     cell: BlockPos,
     float: DVec3,
-    /// How many were left at the last look.
+    /// How many fish were left at the last look.
     #[builder(default = Plenty::None)]
     plenty: Plenty,
-    /// When the next fish bites, if there is any left.
+    wait: Wait,
+    /// What clients know, so that nothing travels twice.
     #[builder(default)]
-    next: Option<Duration>,
-    /// The fish on the hook lets go at this moment.
-    #[builder(default)]
-    until: Option<Duration>,
+    last: Option<Angler>,
 }
+
+impl Line {
+    /// How far below the float the hook hangs, which is still in the same cell.
+    const SINKER: f64 = 0.45;
+
+    /// Tell how this line catches fish. Only a rod can have one.
+    fn gear<'a>(&self, content: &'a Content) -> Option<&'a Angling> {
+        match self.rod.usable_gear(&content.items)? {
+            Gear::Rod(rod) => Some(rod),
+            _ => None,
+        }
+    }
+
+    /// Tell how good the hook is at the moment.
+    fn bait(&self, rod: &Angling, content: &Content) -> Bait {
+        let bait = self.bait.and_then(|it| content.items.def(it.item)?.bait);
+        bait.unwrap_or(rod.bare)
+    }
+
+    /// Tell where the hook is.
+    fn hook(&self) -> DVec3 {
+        self.float - DVec3::Y * Self::SINKER
+    }
+
+    /// Tell clients what to show, with the thing that pulls at the hook.
+    fn shown(&self, bites: Option<ItemId>) -> Angler {
+        let hook = match self.bait {
+            Some(bait) => Hook::Bait(bait.item),
+            None if self.robbed => Hook::Robbed,
+            None => Hook::Bare,
+        };
+        Angler::builder()
+            .float(self.float)
+            .plenty(self.plenty)
+            .hook(hook)
+            .bites(bites)
+            .build()
+    }
+}
+
+/// The players as their lines see them.
+type Fisher<'a> = (
+    &'a PlayerPose,
+    &'a mut PlayerInventory,
+    &'a PlayerVitals,
+    &'a Sleep,
+    Has<Carrying>,
+);
 
 /// Everything that happens between a rod and the fish.
 #[derive(SystemParam)]
 pub(crate) struct Fishery<'w, 's> {
     commands: Commands<'w, 's>,
-    wildlife: ResMut<'w, Wildlife>,
-    world: Movement<'w>,
+    waters: Waters<'w>,
+    shoal: Shoal<'w, 's>,
     weather: Weather<'w>,
-    clock: Res<'w, WorldClock>,
-    lines: Query<'w, 's, (Entity, &'static Line)>,
     voices: Voices<'w, 's>,
+    /// Every line in the water. Nobody saves them.
+    lines: Local<'s, EntityHashMap<Line>>,
+    /// The column of each fish that hangs on a hook in this tick, once for each.
+    claims: Local<'s, Vec<IVec2>>,
+    reports: Reports<'w>,
+    drops: MessageWriter<'w, DropSpawn>,
+    landed: MessageWriter<'w, ToClients<LineLanded>>,
 }
 
 impl Fishery<'_, '_> {
@@ -44,65 +140,269 @@ impl Fishery<'_, '_> {
     const TORPID: f64 = 2.;
     const COLD: f32 = 4.;
 
-    /// Tell whether this player has a line in the water.
-    pub(crate) fn has_line(&self, player: Entity) -> bool {
-        self.lines.contains(player)
-    }
-
-    /// Count how many cells of the ground plan of a column have any water, at whatever
-    /// height and also below ice.
-    ///
-    /// All water of a column has one school, so this must not depend on where a float is.
-    /// The answer stays the same for as long as the layers of the column do.
-    fn surface(&mut self, column: IVec2) -> usize {
-        let map = self.world.chunks();
-        let known = self.wildlife.columns.get(&column);
-        let known = known.and_then(|packs| packs.surface.as_ref());
-        if let Some((seen, surface)) = known
-            && seen.is_current(map)
-        {
-            return *surface;
-        }
-        let blocks = &self.world.content().blocks;
-        let layers = ChunkPos::column_layers(column)
-            .filter_map(|pos| Some(&map.0.get(&pos)?.cells));
-        // One bit for each place of the ground plan.
-        let mut wet = [0_u32; CHUNK_SIZE as usize];
-        for cells in layers {
-            for (index, _) in cells.find(|id| blocks.is_fluid(id)) {
-                let place = usize::from(index.0) % CHUNK_SIZE.pow(2) as usize;
-                let side = CHUNK_SIZE as usize;
-                if let Some(row) = wet.get_mut(place / side) {
-                    *row |= 1 << (place % side);
+    /// Answer the clicks of this tick in their order, and let time pass for every line.
+    pub(crate) fn fish(
+        mut fishery: Fishery<'_, '_>,
+        sessions: Query<'_, '_, &Session>,
+        mut players: Query<'_, '_, Fisher<'_>>,
+        mut requests: MessageReader<'_, '_, FromClient<LineRequest>>,
+    ) {
+        for request in requests.read() {
+            if let ClientId::Client(client) = request.client_id
+                && let Ok(session) = sessions.get(client)
+                && let Ok(fisher) = players.get_mut(session.player)
+            {
+                let id = session.player;
+                match request.message {
+                    LineRequest::Cast {
+                        yaw,
+                        pitch,
+                        slot,
+                        rod,
+                        bait,
+                    } => {
+                        let (_, bags, ..) = &fisher;
+                        let bags = &bags.inventory;
+                        let items = &fishery.waters.world.content().items;
+                        let seen = bags.main_hand() == slot
+                            && bags.rod(items) == Some(&rod)
+                            && bags.bait(items) == bait;
+                        let cast = if seen {
+                            fishery.cast(id, fisher, [yaw, pitch])
+                        } else {
+                            Err("the hands hold something else")
+                        };
+                        if let Err(reason) = cast {
+                            fishery.reports.refuse(id, "cast", None, reason);
+                        }
+                    },
+                    LineRequest::Reel => {
+                        if let Some(item) = fishery.reel(id, fisher) {
+                            fishery.landed.write(ToClients {
+                                targets: SendTargets::Single(request.client_id),
+                                message: LineLanded(item),
+                            });
+                        }
+                    },
                 }
             }
         }
-        let surface = wet.iter().map(|row| row.count_ones() as usize).sum();
-        let seen = map.stamp(ChunkPos::column_layers(column));
-        if let Some(packs) = self.wildlife.columns.get_mut(&column) {
-            packs.surface = Some((seen, surface));
+        let mut lines = std::mem::take(&mut *fishery.lines);
+        fishery.claims.clear();
+        for line in lines.values() {
+            if let Wait::Bite(catch, until) = line.wait
+                && fishery.waters.clock.elapsed < until
+            {
+                let column = fishery.home(catch, line);
+                fishery.claims.extend(column);
+            }
         }
-        surface
+        lines.retain(|&id, line| {
+            let holds = players
+                .get(id)
+                .is_ok_and(|fisher| fishery.holds(line, fisher));
+            if holds {
+                fishery.watch(id, line);
+            } else {
+                tracing::debug!("the line of {id} tore");
+                fishery.stow(id, line);
+            }
+            holds
+        });
+        *fishery.lines = lines;
     }
 
-    /// Work out how many fish are around a float at this moment, and how many it has room for.
-    /// Nobody can tell unless all layers of the column are in memory.
-    ///
-    /// Somebody can have changed the water since the last look, and can change it again until
-    /// the next one. Every look is written down, so that no room counts for hours in which it
-    /// was not there.
-    fn school(&mut self, line: &Line) -> Option<(School, f64)> {
-        let now = self.clock.time().total_hours;
-        let column = line.cell.column();
-        // Water in a damaged layer would look like water that is gone.
-        self.world.chunks().column(column)?;
-        let room = School::room(self.surface(column));
-        let packs = self.wildlife.columns.get_mut(&column)?;
-        let known = packs.school();
-        let mut school = known.unwrap_or_else(|| School::untouched(room, now));
-        school.pass(room, now);
-        packs.set_school(school);
-        Some((school, room))
+    /// Throw the float into the water in sight, with one piece of bait from the other hand.
+    fn cast(
+        &mut self,
+        id: Entity,
+        (pose, mut player, state, sleep, carries): QueryItem<
+            '_,
+            '_,
+            Fisher<'static>,
+        >,
+        [yaw, pitch]: [f32; 2],
+    ) -> Result<(), &'static str> {
+        Reach::free_hand(state, carries)?;
+        if sleep.0.is_some() {
+            return Err("asleep");
+        }
+        if self.lines.contains_key(&id) {
+            return Err("the line is out");
+        }
+        // Only the place comes from the server, as the newest look can still be on its way.
+        let pose = PlayerPose {
+            yaw,
+            pitch,
+            ..*pose
+        };
+        if !pose.is_finite() {
+            return Err("no direction");
+        }
+        let world = &self.waters.world;
+        let content = world.content();
+        let items = &content.items;
+        let rod = *player.inventory.rod(items).ok_or("no rod")?;
+        let sight = pose.ray(pose.look());
+        let block = |at| world.chunks().block(at);
+        let cell = Angling::aim(sight, &content.blocks, block);
+        let cell = cell.ok_or("no open water in sight")?;
+        let baited = player.inventory.bait(items).is_some();
+        let bait = baited.then(|| player.spend(HeldSlot::Offhand, 1)).flatten();
+        let surface = f64::from(BlockShape::FLUID_SURFACE);
+        let float = cell.0.as_dvec3() + DVec3::new(0.5, surface, 0.5);
+        let mut line = Line::builder()
+            .slot(player.inventory.main_hand())
+            .rod(rod)
+            .bait(bait)
+            .cell(cell)
+            .float(float)
+            .wait(Wait::Sinking(self.waters.clock.elapsed + Angling::SINKING))
+            .build();
+        self.count(&mut line);
+        tracing::debug!("{id} fishes at {cell:?}: {:?}", line.plenty);
+        self.voices.noise(Noise::LineCast, float);
+        let shown = line.shown(None);
+        line.last = Some(shown);
+        self.commands.entity(id).insert(shown);
+        self.lines.insert(id, line);
+        Ok(())
+    }
+
+    /// Pull the line in, and return what has come out of the water with it. Nothing happens
+    /// for somebody without one.
+    fn reel(
+        &mut self,
+        id: Entity,
+        fisher: QueryItem<'_, '_, Fisher<'static>>,
+    ) -> Option<ItemId> {
+        let mut line = self.lines.remove(&id)?;
+        let (pose, mut player, state, sleep, carries) = fisher;
+        let now = self.waters.clock.elapsed;
+        if !self.holds(&line, (pose, &player, state, sleep, carries)) {
+            self.stow(id, &line);
+            return None;
+        }
+        let catch = match line.wait {
+            Wait::Bite(catch, until) => {
+                let bait = line.bait.take();
+                line.robbed |= bait.is_some();
+                (now < until).then_some(catch)
+            },
+            _ => None,
+        };
+        let content = Arc::clone(self.waters.world.shared());
+        let caught = catch.and_then(|it| self.land(it, &line, &content));
+        self.stow(id, &line);
+        if let Some(item) = caught {
+            tracing::debug!("{id} caught {item:?}");
+            player.wear(line.slot, &content);
+            self.voices.noise(Noise::FishLanded, line.float);
+            if let Some(rest) = player.give(item, &content) {
+                let drop = DropSpawn::at_feet(pose, rest);
+                self.reports.overflow(&mut self.drops, id, drop);
+            }
+            if !matches!(catch, Some(Catch::Junk(_))) {
+                self.reports.did(id, Feat::Fish);
+            }
+        }
+        // Creative players have never paid for it.
+        if let Some(bait) = line.bait
+            && player.mode == GameMode::Survival
+        {
+            player.queue_snapshot();
+            let offhand = HeldSlot::Offhand;
+            let rest = player.inventory.put_back(offhand, bait, &content);
+            if let Some(rest) = rest {
+                let drop = DropSpawn::at_feet(pose, rest);
+                self.reports.overflow(&mut self.drops, id, drop);
+            }
+        }
+        caught
+    }
+
+    /// Take a catch out of the water for good, unless somebody else has been faster.
+    fn land(
+        &mut self,
+        catch: Catch,
+        line: &Line,
+        content: &Content,
+    ) -> Option<ItemId> {
+        let rod = line.gear(content)?;
+        let (size, column) = match catch {
+            Catch::Junk(item) => return Some(item),
+            Catch::Fish(size) => (size, line.cell.column()),
+            Catch::Seen(fish) => {
+                let (_, own, _) = self.shoal.fish.get(fish).ok()?;
+                let found = (own.size, own.home);
+                self.commands.entity(fish).despawn();
+                found
+            },
+        };
+        self.waters.take(column).then(|| rod.catch(size))
+    }
+
+    /// Tell which column loses a fish once this comes out of the water. Junk costs none.
+    fn home(&self, catch: Catch, line: &Line) -> Option<IVec2> {
+        match catch {
+            Catch::Junk(_) => None,
+            Catch::Fish(_) => Some(line.cell.column()),
+            Catch::Seen(fish) => Some(self.shoal.fish.get(fish).ok()?.1.home),
+        }
+    }
+
+    /// Let a fish bite, unless others already have all that are left on their hooks.
+    fn claim(&mut self, column: IVec2) -> bool {
+        let left = self.waters.school(column).map_or(0, |(it, _)| it.count());
+        let taken = self.claims.iter().filter(|&&it| it == column).count();
+        let free = taken < left;
+        if free {
+            self.claims.push(column);
+        }
+        free
+    }
+
+    /// Tell whether a line still hangs together: it is not too long, its float swims, and the
+    /// same hand holds the same rod.
+    fn holds(
+        &self,
+        line: &Line,
+        (pose, player, state, sleep, carries): (
+            &PlayerPose,
+            &PlayerInventory,
+            &PlayerVitals,
+            &Sleep,
+            bool,
+        ),
+    ) -> bool {
+        let bags = &player.inventory;
+        Reach::free_hand(state, carries).is_ok()
+            && sleep.0.is_none()
+            && bags.wields(line.slot)
+            && bags.held(line.slot) == Some(&line.rod)
+            && pose.position.distance(line.float) <= Angling::LENGTH
+            && self.waters.world.is_fluid(line.cell)
+    }
+
+    /// Take a line out of the water and let go of the fish that minds it.
+    fn stow(&mut self, id: Entity, line: &Line) {
+        let now = self.waters.clock.elapsed;
+        if let Wait::Fish(Approach { fish, .. }, _)
+        | Wait::Bite(Catch::Seen(fish), _) = line.wait
+            && let Ok((_, mut fish, _)) = self.shoal.fish.get_mut(fish)
+        {
+            fish.let_go(now);
+        }
+        // The player can be gone already.
+        self.commands.entity(id).try_remove::<Angler>();
+    }
+
+    /// Look how many fish are left around a line. Returns how many times longer than in full
+    /// water a bite takes, unless nobody is there.
+    fn count(&mut self, line: &mut Line) -> Option<f64> {
+        let school = self.waters.school(line.cell.column());
+        line.plenty = school.map_or(Plenty::None, |(it, room)| it.plenty(room));
+        school.and_then(|(it, room)| it.patience(room))
     }
 
     /// Tell how many times longer than usual the weather makes a bite take.
@@ -112,120 +412,115 @@ impl Fishery<'_, '_> {
         if cold { Self::TORPID } else { 1. }
     }
 
-    /// Count the fish around a line again, and draw the moment of the next bite.
-    fn bait(&mut self, line: &mut Line, rod: &Angling) {
-        line.until = None;
-        let school = self.school(line);
-        let patience = school.and_then(|(it, room)| it.patience(room));
-        line.plenty = school.map_or(Plenty::None, |(it, room)| it.plenty(room));
-        line.next = patience.map(|patience| {
-            let luck = 0.5 + self.wildlife.rng.f64();
+    /// Draw the moment in which something unseen bites, if there is any fish left.
+    fn await_school(&mut self, line: &mut Line, rod: &Angling, bait: &Bait) {
+        let patience = self.count(line);
+        let next = patience.map(|patience| {
+            let luck = 0.5 + self.waters.wildlife.rng.f64();
             let slow = patience * self.torpor(line.cell) * luck;
-            let seconds = f64::from(rod.seconds) * slow;
-            self.clock.elapsed + Duration::from_secs_f64(seconds)
+            let seconds = f64::from(rod.seconds) / f64::from(bait.speed);
+            self.waters.clock.elapsed + Duration::from_secs_f64(seconds * slow)
         });
+        line.wait = Wait::School(next);
     }
 
-    /// Tell clients about a line.
-    fn show(&mut self, player: Entity, line: Line) {
-        let angler = Angler {
-            float: line.float,
-            plenty: line.plenty,
-            bites: line.until.is_some(),
+    /// Let time pass for a line that still hangs together.
+    fn watch(&mut self, id: Entity, line: &mut Line) {
+        let now = self.waters.clock.elapsed;
+        let content = Arc::clone(self.waters.world.shared());
+        let Some(rod) = line.gear(&content) else {
+            return;
         };
-        self.commands.entity(player).insert((line, angler));
-    }
-
-    /// Throw the float into the water in sight, if there is any.
-    pub(crate) fn cast(
-        &mut self,
-        player: Entity,
-        pose: &PlayerPose,
-        rod: &Angling,
-    ) -> bool {
-        let chunks = self.world.chunks();
-        let blocks = &self.world.content().blocks;
-        let sight = pose.ray(pose.look());
-        let Some(cell) = Angling::aim(sight, blocks, |at| chunks.block(at))
-        else {
-            return false;
+        let bait = line.bait(rod, &content);
+        let bites = match line.wait {
+            Wait::Sinking(until) if now >= until => {
+                let hook = line.hook();
+                let mut rng = self.waters.wildlife.rng.fork();
+                let coming =
+                    self.shoal.lure(&self.waters, hook, &bait, &mut rng);
+                if let Some(coming) = coming {
+                    line.wait = Wait::Fish(coming, now + Angling::APPROACH);
+                    return;
+                }
+                self.await_school(line, rod, &bait);
+                None
+            },
+            Wait::Fish(coming, until) => {
+                let fish = self.shoal.fish.get(coming.fish);
+                let fish =
+                    fish.map(|(_, fish, way)| (fish.size, fish.home, *way));
+                let arrived = coming.arrives.is_some_and(|it| now >= it);
+                // Somebody can have built a wall since it set out.
+                if let Ok((size, home, way)) = fish
+                    && arrived
+                    && self.waters.is_open(way.from, way.to)
+                    && self.claim(home)
+                {
+                    let bite = Catch::Seen(coming.fish);
+                    line.wait = Wait::Bite(bite, now + Angling::BITE);
+                    Some(rod.catch(size))
+                } else if let Ok((.., way)) = fish
+                    && arrived
+                    && !self.waters.is_open(way.from, way.to)
+                {
+                    // It would come out on the other side. Another one shows itself soon.
+                    self.commands.entity(coming.fish).despawn();
+                    self.await_school(line, rod, &bait);
+                    None
+                } else if fish.is_err() || arrived || now >= until {
+                    if let Ok((_, mut fish, _)) =
+                        self.shoal.fish.get_mut(coming.fish)
+                    {
+                        fish.let_go(now);
+                    }
+                    self.await_school(line, rod, &bait);
+                    None
+                } else {
+                    return;
+                }
+            },
+            Wait::School(Some(next)) if now >= next => {
+                // Somebody else can have caught the last one meanwhile, or is about to.
+                if self.count(line).is_none() {
+                    line.wait = Wait::School(None);
+                    None
+                } else if let Some(junk) =
+                    rod.junk.draw(&mut self.waters.wildlife.rng)
+                {
+                    let bite = Catch::Junk(junk);
+                    line.wait = Wait::Bite(bite, now + Angling::BITE);
+                    Some(junk)
+                } else if self.claim(line.cell.column()) {
+                    let rng = &mut *self.waters.wildlife.rng;
+                    let size = Angling::draw(&bait, rng);
+                    let bite = Catch::Fish(size);
+                    line.wait = Wait::Bite(bite, now + Angling::BITE);
+                    Some(rod.catch(size))
+                } else {
+                    self.await_school(line, rod, &bait);
+                    None
+                }
+            },
+            Wait::Bite(catch, until) if now >= until => {
+                // That one is gone with the bait, and another one may come.
+                if let Catch::Seen(fish) = catch
+                    && let Ok((_, mut fish, _)) = self.shoal.fish.get_mut(fish)
+                {
+                    fish.flee(now);
+                }
+                line.robbed |= line.bait.take().is_some();
+                line.wait = Wait::Sinking(now + Angling::SINKING);
+                None
+            },
+            _ => return,
         };
-        let surface = f64::from(BlockShape::FLUID_SURFACE);
-        let float = cell.0.as_dvec3() + DVec3::new(0.5, surface, 0.5);
-        let mut line = Line::builder().cell(cell).float(float).build();
-        self.bait(&mut line, rod);
-        tracing::debug!("{player} fishes at {cell:?}: {:?}", line.plenty);
-        self.voices.noise(Noise::LineCast, float);
-        self.show(player, line);
-        true
-    }
-
-    /// Tell whether a line is long enough, and its float still in the water.
-    fn holds(&self, line: &Line, pose: &PlayerPose) -> bool {
-        pose.position.distance(line.float) <= Angling::LENGTH
-            && self.world.is_fluid(line.cell)
-    }
-
-    /// Let time pass for a line, and tell whether it is still in the water.
-    pub(crate) fn watch(
-        &mut self,
-        player: Entity,
-        pose: &PlayerPose,
-        rod: &Angling,
-    ) -> bool {
-        let Ok((_, line)) = self.lines.get(player) else {
-            return false;
-        };
-        let mut line = *line;
-        if !self.holds(&line, pose) {
-            return false;
-        }
-        let now = self.clock.elapsed;
-        if line.until.is_some_and(|until| now >= until) {
-            // That one is gone, and another one comes.
-            self.bait(&mut line, rod);
-        } else if line.until.is_none() && line.next.is_some_and(|it| now >= it)
-        {
-            line.next = None;
-            line.until = Some(now + Angling::BITE);
+        if bites.is_some() {
             self.voices.noise(Noise::FishBite, line.float);
-        } else {
-            return true;
         }
-        self.show(player, line);
-        true
-    }
-
-    /// Pull the line in, and return what hangs on it.
-    pub(crate) fn land(
-        &mut self,
-        player: Entity,
-        pose: &PlayerPose,
-        rod: &Angling,
-    ) -> Option<ItemId> {
-        let (_, line) = self.lines.get(player).ok()?;
-        let line = Some(*line).filter(|line| self.holds(line, pose))?;
-        line.until.filter(|&until| self.clock.elapsed < until)?;
-        // Somebody else can have caught the last one.
-        let (mut school, _) = self.school(&line)?;
-        if !school.take() {
-            return None;
+        let shown = line.shown(bites);
+        if line.last != Some(shown) {
+            line.last = Some(shown);
+            self.commands.entity(id).insert(shown);
         }
-        let column = line.cell.column();
-        let packs = self.wildlife.columns.get_mut(&column)?;
-        packs.set_school(school);
-        self.voices.noise(Noise::FishLanded, line.float);
-        Some(rod.catch)
-    }
-
-    /// Take the line out of the water, whatever is on it. That is nothing new for somebody
-    /// without one.
-    pub(crate) fn reel_in(commands: &mut Commands<'_, '_>, player: Entity) {
-        commands.entity(player).remove::<(Line, Angler)>();
-    }
-
-    /// List everybody with a line in the water.
-    pub(crate) fn anglers(&self) -> Vec<Entity> {
-        self.lines.iter().map(|(player, _)| player).collect()
     }
 }

@@ -7,6 +7,7 @@ use crate::{
     avatar::{Hand, LocalAvatar, Side},
     items::HeldItems,
     render::RenderOrigin,
+    sky::Lightmap,
     view::{Perspective, WorldCamera},
 };
 
@@ -15,6 +16,7 @@ use crate::{
 pub(crate) struct Cords<'w, 's> {
     origin: Res<'w, RenderOrigin>,
     light: Res<'w, ClientLight>,
+    lightmap: Res<'w, Lightmap>,
     view: Res<'w, Perspective>,
     camera: Single<
         'w,
@@ -75,11 +77,15 @@ impl Cords<'_, '_> {
         self.origin.relative(at)
     }
 
-    /// Darken a color by the light at a place, though never to black.
+    /// Find the place in the world of a point that the camera sees.
+    pub(crate) fn absolute(&self, at: Vec3) -> DVec3 {
+        self.origin.0.as_dvec3() + at.as_dvec3()
+    }
+
+    /// Show a color in the light at a place, by day and by night.
     pub(crate) fn shade(&self, color: Vec3, at: DVec3) -> Color {
         let level = self.light.sample(BlockPos::from(at));
-        let level = f32::from((level & 15).max(level >> 4)) / 15.;
-        let color = color * level.max(0.15);
+        let color = color * self.lightmap.shine(level);
         Color::linear_rgb(color.x, color.y, color.z)
     }
 

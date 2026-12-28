@@ -211,7 +211,10 @@ mod tests {
         save::SaveQueue,
         sleep::Sleep,
         tests::Harness,
-        wildlife::{Arms, Beasts, Herds, Hives, Minds, Swarm, Traps, Wildlife},
+        wildlife::{
+            Arms, Beasts, Fishery, Herds, Hives, Minds, Shoals, Swarm, Traps,
+            Wildlife,
+        },
     };
 
     /// A system that runs once per tick, and why no step of a skipped night needs it.
@@ -283,8 +286,11 @@ mod tests {
                 Self::new(HeldUse::throw, HANDS),
                 Self::new(HeldUse::process, HANDS),
                 Self::new(HeldUse::shoot, HANDS),
-                Self::new(HeldUse::fish, HANDS),
                 Self::new(HeldUse::handle, HANDS),
+                Self::new(
+                    Fishery::fish,
+                    "answers requests. Nobody lies down with a line out",
+                ),
                 Self::new(Edits::receive, REQUEST),
                 Self::new(Interactions::receive, REQUEST),
                 Self::new(
@@ -307,6 +313,10 @@ mod tests {
                     Minds::live,
                     "moves animals at the pace of awake players. Nobody sees \
                      them during a skipped night",
+                ),
+                Self::new(
+                    Shoals::swim,
+                    "moves the fish that awake players see",
                 ),
                 Self::new(Traps::settle, "follows the animals of this tick"),
                 Self::new(Combat::receive, REQUEST),

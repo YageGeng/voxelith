@@ -4,7 +4,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use typed_builder::TypedBuilder;
 
-use super::{ItemId, ItemRegistry, TagId};
+use super::{Angling, ItemId, ItemRegistry, TagId};
 use crate::{
     ItemModel, ItemStack,
     content::Quotable,
@@ -66,6 +66,7 @@ impl Quotable for ToolDef {
             },
             ("lowered", Gear::Shield(shield)) => shield.lowered.to_string(),
             ("raised", Gear::Shield(shield)) => shield.raised.to_string(),
+            (field, Gear::Rod(rod)) => return rod.quote(field),
             _ => return None,
         })
     }
@@ -96,7 +97,7 @@ pub enum Gear {
         drawn: Box<[ItemModel]>,
     },
     Shield(Shield),
-    Rod(Angling),
+    Rod(Box<Angling>),
 }
 
 impl Gear {
@@ -124,9 +125,7 @@ impl Gear {
         product: impl Fn(ItemId) -> Result<ItemId, ContentError>,
     ) -> Result<(), ContentError> {
         match self {
-            Self::Rod(Angling { catch, seconds: _ }) => {
-                *catch = product(*catch)?;
-            },
+            Self::Rod(rod) => rod.remap(product)?,
             Self::Pickaxe
             | Self::Axe
             | Self::Shovel
@@ -147,6 +146,14 @@ impl Gear {
         match self {
             Self::Bow { drawn, .. } => drawn,
             _ => &[],
+        }
+    }
+
+    /// Lend the model of what flies off a rod at the end of its line.
+    pub fn float(&self) -> Option<&ItemModel> {
+        match self {
+            Self::Rod(rod) => Some(&rod.float),
+            _ => None,
         }
     }
 }
@@ -281,41 +288,6 @@ impl BowDef {
     }
 }
 
-/// What hangs on the line of a fishing rod in the end.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Angling {
-    pub catch: ItemId,
-    /// How long a bite takes on average where the water is full of fish.
-    pub seconds: f32,
-}
-
-impl Quotable for Angling {
-    /// Tell how players fish with any rod.
-    fn rule(field: &str) -> Option<f64> {
-        Some(match field {
-            "reach" => Self::REACH,
-            "bite" => Self::BITE.as_secs_f64(),
-            _ => return None,
-        })
-    }
-}
-
-impl Angling {
-    /// How far the float flies.
-    pub const REACH: f64 = 8.;
-    /// Whoever walks farther away than this tears the line out of the water.
-    pub const LENGTH: f64 = 12.;
-    /// The fish lets go again after this time.
-    pub const BITE: Duration = Duration::from_millis(1500);
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct AnglingFile {
-    pub(super) catch: String,
-    pub(super) seconds: f32,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BowFile {
@@ -325,13 +297,13 @@ pub(super) struct BowFile {
     pub(super) spread: [f32; 2],
     pub(super) seconds: f32,
     #[serde(default)]
-    pub(super) drawn: Vec<DrawnFile>,
+    pub(super) drawn: Vec<LookFile>,
 }
 
-/// How a bow looks at one stage of its draw.
+/// How a bow looks at one stage of its draw, or the float of a rod.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct DrawnFile {
+pub(super) struct LookFile {
     #[serde(deserialize_with = "ShapeFile::deserialize_model")]
     pub(super) model: Option<ShapeFile>,
     // The string is thinner than any box.

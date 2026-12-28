@@ -22,15 +22,23 @@ pub(crate) enum Grasp {
     Bite(f32),
     /// Draw a bow together with the other hand.
     Draw {
-        /// How far both arms have come up, up to one.
-        raise: f32,
-        /// How far this hand has pulled the string, or nothing in the hand with the bow.
-        pull: Option<f32>,
+        seconds: f32,
+        /// How far the string has come, up to one.
+        power: f32,
+        /// This hand pulls at the string, while the other one holds the bow.
+        string: bool,
     },
+    /// Aim a weapon over the shoulder, up to one.
+    Throw(f32),
     /// Hold an animal before the chest along with the other hand.
     Carry,
     /// Hold a shield before the body.
     Guard,
+}
+
+impl Grasp {
+    /// Both arms need this long to bring a bow up.
+    pub(super) const RAISE: f32 = 0.2;
 }
 
 /// Plain animation inputs, sampled once for the whole avatar.
@@ -59,6 +67,8 @@ pub(super) struct AvatarPose {
     pub head: Quat,
     pub arms: [Quat; 2],
     pub legs: [Quat; 2],
+    /// How far a step carries the hands before the eye to the side and down, in blocks.
+    pub bob: Vec2,
     /// How far the body bends down, up to one.
     pub crouch: f32,
 }
@@ -89,6 +99,9 @@ impl From<&AvatarInput> for Gait {
 }
 
 impl Gait {
+    /// How far a walk moves the hands before the eye.
+    const BOB: Vec2 = Vec2::new(0.05, 0.1);
+
     /// Turn toward travel in view-relative space, taking the shortest way through the yaw seam.
     fn turn(&mut self, yaw: f32, travel: Vec2, dt: f32) {
         const LIMIT: f32 = 50_f32.to_radians();
@@ -136,6 +149,9 @@ impl Gait {
                 1.5 + 1.5 * self.breath.sin(),
             )
         };
+        // Twice in a stride both feet pass each other, where the hands are lowest.
+        let sway = Vec2::new(self.stride.sin(), -self.stride.cos().abs())
+            * (self.amplitude / 40.).min(1.);
         let legs = Side::ALL.map(|side| {
             Quat::from_rotation_x((side.sign() * step).to_radians())
         });
@@ -147,17 +163,28 @@ impl Gait {
             let raised = hand.grasp.map(|grasp| match grasp {
                 // Keep it just in front of the mouth.
                 Grasp::Bite(bite) => (32., 114. + 3. * (bite * TAU).sin()),
-                Grasp::Draw { raise, pull } => {
+                Grasp::Draw {
+                    seconds, string, ..
+                } => {
+                    let raise = (seconds / Grasp::RAISE).min(1.);
                     // The hand at the string ends up beside the shoulder with the bow.
-                    let inward = pull.map_or(15., |pull| 50. + 45. * pull);
-                    let level = 90. + input.pitch.to_degrees();
-                    (inward * raise, 18_f32.lerp(level, raise))
+                    let inward = if string { 95. } else { 15. };
+                    (inward * raise, 18_f32.lerp(90., raise))
                 },
+                Grasp::Throw(aimed) => (0., 18_f32.lerp(165., aimed)),
                 Grasp::Carry => (22., 62.),
                 Grasp::Guard => (44., 34.),
             });
             if let Some((inward, up)) = raised {
-                return Quat::from_rotation_y(side * inward.to_radians())
+                // Both arms aim as one, or the hand would leave the string on a slope.
+                let aim = match hand.grasp {
+                    Some(Grasp::Draw { seconds, .. }) => {
+                        input.pitch * (seconds / Grasp::RAISE).min(1.)
+                    },
+                    _ => 0.,
+                };
+                return Quat::from_rotation_x(aim)
+                    * Quat::from_rotation_y(side * inward.to_radians())
                     * Quat::from_rotation_x(up.to_radians());
             }
             let rest = if hand.item.is_some() { 18. } else { 0. };
@@ -174,6 +201,7 @@ impl Gait {
             )
             .arms(arms)
             .legs(legs)
+            .bob(Self::BOB * sway)
             .crouch(*self.crouch)
             .build()
     }
@@ -308,6 +336,31 @@ mod tests {
                 .select(gait.advance(&input, 0.).arms)
                 .angle_between(hand.select(bite.arms));
             assert!((0.01..0.2).contains(&bob));
+        }
+    }
+
+    /// Whoever aims up or down turns both arms as one, so the hand stays at the string.
+    #[test]
+    fn drawing_arms_aim_together() {
+        let apart = |pitch: f32| {
+            let mut input =
+                AvatarInput::builder().grounded(true).pitch(pitch).build();
+            for (hand, string) in input.hands.iter_mut().zip([false, true]) {
+                hand.grasp = Some(Grasp::Draw {
+                    seconds: 1.,
+                    power: 1.,
+                    string,
+                });
+            }
+            let arms = Gait::from(&input).advance(&input, 0.).arms;
+            let [bow, string] = arms.map(|arm| arm * Vec3::NEG_Y);
+            assert!((bow.y - pitch.sin() * bow.zy().length()).abs() < 1e-5);
+            bow.distance(string)
+        };
+        let level = apart(0.);
+        for degrees in [-60_f32, 45., 60.] {
+            let gap = apart(degrees.to_radians());
+            assert!((gap - level).abs() < 1e-5, "{degrees}: {gap}");
         }
     }
 

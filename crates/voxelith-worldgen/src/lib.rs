@@ -8,6 +8,8 @@ mod column;
 mod config;
 // Keep seasonal overlays separate from immutable terrain.
 mod environment;
+// Whoever fells a tree has to know which cells are its own.
+mod grown;
 mod growth;
 mod outcrop;
 mod region;
@@ -38,6 +40,7 @@ pub use environment::{
     PastWeather, SnowHistory, SnowSpot,
 };
 use glam::{DVec3, IVec2, IVec3};
+pub use grown::GrownTree;
 use growth::Tree;
 use region::{RegionFields, RegionMaps, RegionPos};
 use seed::{Field2, Field3, NoisePatch, WorldSeed};

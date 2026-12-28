@@ -273,6 +273,15 @@ impl BedNotice {
     pub const FALL_ASLEEP: Duration = Duration::from_secs(2);
 }
 
+/// Tell one player that the stroke at this block brings down a whole tree, which only the
+/// server recognizes, and how long that takes.
+#[derive(Message, Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FellingTime {
+    pub pos: BlockPos,
+    /// Counted from the start of the attempt.
+    pub seconds: f32,
+}
+
 /// Tell one player that the server has ended their work at a station.
 #[derive(
     Message, Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize,

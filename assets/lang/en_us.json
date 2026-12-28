@@ -411,10 +411,17 @@
   "fishing.few": "Few fish",
   "fishing.some": "Some fish",
   "fishing.many": "Many fish",
-  "fishing.waits": "Keep holding, and let go when the float goes under",
-  "fishing.bites": "A bite, let go!",
+  "fishing.waits": "Right-click when the float goes under",
+  "fishing.baited": "On the hook: {item}",
+  "fishing.bare": "Bare hook",
+  "fishing.eaten": "The bait is gone, pull in and put on more",
+  "fishing.bites": "A bite, right-click now!",
   "death.bees": "Stung to death by bees. Put a straw man beside the hive before you take the honey",
-  "handbook.rod": "Fishing rod, good for {uses} fish",
-  "handbook.fishes": "Hold the right button at water to cast, and let go when the float goes under.",
-  "handbook.fish": "Hold the right button with it at water, and let go when the float goes under"
+  "handbook.rod": "Fishing rod, good for {uses} uses",
+  "handbook.fishes": "Right-click at water to cast, and right-click again as soon as the float goes under.",
+  "handbook.fish": "Right-click with it at water, and again when the float goes under",
+  "handbook.junk": "Comes up from the ground now and then while you fish",
+  "handbook.baits": "Bites on: {names}",
+  "handbook.bare_hook": "a bare hook",
+  "handbook.bait": "Bait in the off-hand: speed ×{speed}, small fish {small}, middle {medium}, big {large}"
 }

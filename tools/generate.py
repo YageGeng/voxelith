@@ -34,7 +34,7 @@ from flora.crops import (
     soybean,
     sunflower,
 )
-from items import food, gear, produce
+from items import food, gear, models, produce
 from references import References
 
 # Every module that draws assets, by the name that the command line takes
@@ -46,7 +46,7 @@ MODULES: dict[str, Callable[[Output], None]] = {
         *(beet, carrot, corn, flax, grain, potato, pumpkin, soybean, sunflower),
         *(pottery, firstday, camp, era_one),
         *(soil, granary, vessels, workbenches, pens, traps, hives),
-        *(produce, food, gear),
+        *(produce, food, gear, models),
         *(rabbit, chicken, pig, deer, wolf, sheep, goat, cow, bear),
         *(garments, ui),
     )
@@ -63,9 +63,6 @@ HANDMADE = {
     f"{PACK}/models/reed.json",
     f"{PACK}/models/reed-cut-1.json",
     f"{PACK}/models/reed-cut-2.json",
-    f"{PACK}/models/simple-bow-full.json",
-    f"{PACK}/models/simple-bow-half.json",
-    f"{PACK}/models/simple-bow-rest.json",
     f"{TEXTURES}/handbook/landform.png",
 }
 

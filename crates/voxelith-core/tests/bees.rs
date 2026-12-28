@@ -191,21 +191,26 @@ fn fish_become_rare_and_come_back() {
     assert_eq!(school.patience(room), None);
     assert_eq!(school.plenty(room), Plenty::None);
     let mut often = school;
-    school.pass(room, 24. * 30.);
-    for day in 1..=30 {
+    let full = School::REFILL_DAYS;
+    school.pass(room, 24. * full / 2.);
+    assert!((3. ..5.).contains(&school.stock), "{}", school.stock);
+    school.pass(room, 24. * full);
+    for day in 1..=14 {
         often.pass(room, 24. * f64::from(day));
     }
     assert!((school.stock - often.stock).abs() < 1e-6);
-    assert!((4. ..8.).contains(&school.stock), "{}", school.stock);
+    // Two weeks are enough for all but the last one.
+    assert_eq!(school.count(), 7);
+    assert!(school.stock > 7.4, "{}", school.stock);
     // Whoever drains a lake finds no more fish in there than it has room for.
-    school.pass(1., 24. * 30.);
-    assert_eq!(school.stock, 1.);
-    // The smallest pond with any has one again after seven weeks.
+    school.pass(1., 24. * full);
+    assert_eq!((school.stock, school.count()), (1., 1));
+    // The smallest pond with any has one again after the same time.
     let least = School::room(School::CELLS_EACH);
     assert_eq!((least, School::room(School::CELLS_EACH - 1)), (1., 0.));
     let mut pond = School::untouched(least, 0.);
     assert!(pond.take() && !pond.take());
-    pond.pass(least, 24. * 49.);
+    pond.pass(least, 24. * full);
     assert_eq!(pond.plenty(least), Plenty::Many);
     assert!(pond.take());
     // Whoever digs a larger lake finds the fish of the old one in there, and only from now
@@ -218,7 +223,7 @@ fn fish_become_rare_and_come_back() {
     assert!(before < dug.stock && dug.stock < 1.5, "{}", dug.stock);
     dug.pass(room, 24. * 500.);
     assert!(dug.stock > 7.9);
-    school.pass(0., 24. * 31.);
+    school.pass(0., 24. * 15.);
     assert_eq!(school.patience(0.), None);
 }
 

@@ -4,7 +4,9 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
-use voxelith_core::{Aabb, BlockId, BlockPos, MiningTool, VoxelFace};
+use voxelith_core::{
+    Aabb, BlockId, BlockPos, Gear, ItemDef, MiningTool, VoxelFace,
+};
 use voxelith_mesh::{ChunkMeshData, PackedTint, UvRect};
 use voxelith_protocol::MiningTarget;
 
@@ -25,6 +27,12 @@ pub(super) struct MiningProgress {
     pub(super) elapsed: f32,
     #[builder(default, setter(strip_option))]
     required: Option<f32>,
+    /// The stage that already shows, which the first answer never takes back.
+    #[builder(default)]
+    reached: usize,
+    /// The server has told the time of a whole tree before.
+    #[builder(default)]
+    grown: bool,
 }
 
 impl MiningProgress {
@@ -39,7 +47,18 @@ impl MiningProgress {
             clippy::cast_sign_loss,
             reason = "clamped to available stages"
         )]
-        Some(stage as usize)
+        Some(self.reached.max(stage as usize))
+    }
+
+    /// Go on with the time of a whole tree instead of the one of a single block.
+    ///
+    /// The first answer never takes cracks back. A later one means that the tree has grown
+    /// together again when the work seemed to be done, so they show how much is left.
+    fn stretch(&mut self, seconds: f32) {
+        let shown = self.stage().filter(|_| !self.grown);
+        self.reached = shown.unwrap_or(0);
+        self.grown = true;
+        self.required = Some(seconds);
     }
 }
 
@@ -198,8 +217,18 @@ impl Interaction<'_, '_> {
                 tool: self.player.inventory.mining_tool(),
             })
         });
+        let felling = self.pressed.fellings.read().last().copied();
         if self.progress.previous == input {
             if let Some(input) = input {
+                // The answer to an axe can arrive after another tool goes on here.
+                let items = &self.target.content.0.items;
+                let gear = input.tool.def(items).and_then(ItemDef::gear);
+                let own = felling.filter(|felling| {
+                    felling.pos == input.pos && matches!(gear, Some(Gear::Axe))
+                });
+                if let Some(felling) = own {
+                    self.progress.stretch(felling.seconds);
+                }
                 self.progress.elapsed += self.time.delta_secs();
                 // Somebody else may go on with the work while the player takes it apart.
                 if self.target.blanks.is_changed() {
@@ -219,6 +248,8 @@ impl Interaction<'_, '_> {
         let target = target.filter(|_| !spared);
         self.requests.targets.write(MiningTarget(target));
         self.progress.elapsed = 0.;
+        self.progress.reached = 0;
+        self.progress.grown = false;
         self.progress.required = input.as_ref().and_then(|input| {
             let block = block.filter(|_| !spared)?;
             let held = input.tool.def(&content.items);
@@ -241,7 +272,7 @@ mod tests {
     };
     use bevy::ecs::system::SystemState;
     use voxelith_core::{ChunkPos, ItemStack};
-    use voxelith_protocol::BlankChanged;
+    use voxelith_protocol::{BlankChanged, FellingTime};
 
     /// Exercise real hold transitions as well as the boundaries of the displayed stage.
     #[test]
@@ -301,6 +332,67 @@ mod tests {
         assert_eq!(input.progress.stage(), None);
         // Changing held items replaces the target without a separate stop.
         assert_eq!(world.resource::<Messages<MiningTarget>>().len(), 5);
+    }
+
+    /// The time of a whole tree arrives late and slows the cracks down, but none closes.
+    #[test]
+    fn cracks_never_go_back_for_a_tree() {
+        let mut session = Harness::bundled(Some(vec![
+            "core:air".into(),
+            "base:log-oak".into(),
+        ]));
+        session.block(ChunkPos(IVec3::ZERO), BlockId(1));
+        session.equip("base:stone-axe");
+        session.0.update();
+        let world = session.0.world_mut();
+        world.init_resource::<Aim>();
+        world.init_resource::<MiningProgress>();
+        world.init_resource::<UseProgress>();
+        let mut state =
+            SystemState::<(Interaction<'_, '_>, TerrainQuery<'_>)>::new(world);
+        let pos = BlockPos(IVec3::new(3, 4, 5));
+        let (mut input, terrain) = state.get_mut(world).unwrap();
+        input.mine(Some(pos), &terrain);
+        assert_eq!(input.progress.required, Some(1.));
+        input.progress.elapsed = 0.25;
+        assert_eq!(input.progress.stage(), Some(2));
+        // Somebody else's block and an attempt that is over change nothing.
+        for (at, required) in [(pos.0 + IVec3::X, 1.), (pos.0, 14.)] {
+            let time = FellingTime {
+                pos: BlockPos(at),
+                seconds: 14.,
+            };
+            world.write_message(time);
+            let (mut input, terrain) = state.get_mut(world).unwrap();
+            input.mine(Some(pos), &terrain);
+            assert_eq!(input.progress.required, Some(required));
+            assert_eq!(input.progress.stage(), Some(2));
+        }
+        let (mut input, terrain) = state.get_mut(world).unwrap();
+        for (elapsed, stage) in [(4., 2), (4.3, 3), (13.9, 9)] {
+            input.progress.elapsed = elapsed;
+            assert_eq!(input.progress.stage(), Some(stage));
+        }
+        // Somebody has closed a gap in the trunk at the very end.
+        // The clocks of both ends can differ by a frame.
+        input.progress.elapsed = 13.95;
+        assert_eq!(input.progress.stage(), Some(9));
+        input.progress.stretch(27.9);
+        assert_eq!(input.progress.stage(), Some(5));
+        input.mine(None, &terrain);
+        input.mine(Some(pos), &terrain);
+        assert_eq!(input.progress.stage(), Some(0));
+        // The answer to the axe is too late for the bare hand that goes on.
+        let world = session.0.world_mut();
+        let mut player = world.resource_mut::<crate::ClientInventory>();
+        player.inventory.hotbar[0] = None;
+        let time = FellingTime { pos, seconds: 14. };
+        let (mut input, terrain) = state.get_mut(world).unwrap();
+        input.mine(Some(pos), &terrain);
+        world.write_message(time);
+        let (mut input, terrain) = state.get_mut(world).unwrap();
+        input.mine(Some(pos), &terrain);
+        assert_eq!(input.progress.required, Some(3.));
     }
 
     /// A replicated pickup changes count without resetting the clock or resending a target.

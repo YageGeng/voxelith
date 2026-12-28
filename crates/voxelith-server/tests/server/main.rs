@@ -5,7 +5,7 @@ mod attachment;
 mod basket;
 // Cook in a pot over a fire, alone and in company, and eat what comes out.
 mod cooking;
-// Keep bees, catch fish, and stay out of the way of a bear.
+// Keep bees, and stay out of the way of a bear.
 mod ecology;
 // Exercise timed use and climate aging through the real transport.
 mod eating;
@@ -26,12 +26,16 @@ mod pause;
 mod environment;
 // Exercise live fires, offline replay and support loss through the transport.
 mod fire;
+// Fell trees between houses, bees and other trees.
+mod felling;
 // Sow, water and harvest, and bring back what a client only claims.
 mod farming;
 // Send what no client would, and what two clients want at once.
 mod forged;
 // Line up fences and gates, also across the borders of chunks.
 mod fences;
+// Cast lines, wait for a bite, and leave some fish for others.
+mod fishing;
 // Put flowers into pots, and get both back.
 mod flowerpot;
 mod harness;

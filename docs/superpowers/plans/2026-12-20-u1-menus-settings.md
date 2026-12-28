@@ -288,7 +288,7 @@ pub enum MenuAction { Singleplayer, Settings, Quit, Enter, New, Rename, Delete, 
 - [ ] **Step 1: Tests**
   - `ui_font_uses_system_families`: every `TextFont` spawned by the HUD and menus uses `UiFont`'s family list.
   - `missing_cjk_font_warns_once`: headless, with an empty font database the warning fires once and startup continues.
-- [ ] **Step 2:** Implement until green. In a private virtual KWin session, take a screenshot of the world list with a Chinese world name and the HUD; describe the glyph rendering.
+- [ ] **Step 2:** Implement until green. Take a screenshot of the world list with a Chinese world name and the HUD; describe the glyph rendering.
 - [ ] **Step 3:** Workspace green.
 
 ### Task 6: Acceptance, README and docs
@@ -298,8 +298,7 @@ pub enum MenuAction { Singleplayer, Settings, Quit, Enter, New, Rename, Delete, 
 - `docs/superpowers/README.md`;
 - `docs/superpowers/specs/2026-12-19-m3c1-fire-light-design.md`: a one-line status pointer at the top.
 
-- [ ] **Step 1:** Take the screenshots of spec §8.2 in a private virtual KWin session and save them to `/tmp/vx-u1/`.
-  - Never use the user's desktop.
+- [ ] **Step 1:** Take the screenshots of spec §8.2 and save them to `/tmp/vx-u1/`.
   - Drive the UI with a throwaway driver outside the repo, using real input events or Bevy input injection. Add no debug hooks to production code.
   - Look at every image and describe it; fix and reshoot anything wrong.
 - [ ] **Step 2:** README: the main menu flow, the data directory layout, the settings list and ranges, `--data-dir`/`--world`/`--view-radius`, save format 8 and protocol v8.
@@ -313,11 +312,4 @@ pub enum MenuAction { Singleplayer, Settings, Quit, Enter, New, Rename, Delete, 
   - the free-function scan on Rust files;
   - core, worldgen, light and mesh stay Bevy-free.
 
-**Isolation rule (T6):** run the real client only in a private virtual session:
-
-```
-XDG_RUNTIME_DIR=$(mktemp -d); unset WAYLAND_DISPLAY DISPLAY
-dbus-run-session -- kwin_wayland --virtual --width 1280 --height 720 --exit-with-session <script>
-```
-
-Take screenshots with `spectacle -b -n -f -o <file>`. Never use the user's desktop.
+Take screenshots with `spectacle -b -n -f -o <file>`.

@@ -47,21 +47,21 @@ pub use chunk::{
 };
 // Share model geometry and grip metadata without exposing the pack parser.
 pub use content::{
-    Angling, AnimalBook, AnimalDef, AnimalId, Armor, Berry, BlockArt,
+    Angling, AnimalBook, AnimalDef, AnimalId, Armor, Bait, Berry, BlockArt,
     BlockAttachments, BlockCraft, BlockDef, BlockMining, BlockModel,
     BlockPlant, BlockRegistry, BlockRole, BlockState, BlockSupport, BlockTint,
     BowDef, Call, Climate, Colormap, ColormapId, Container, Content,
-    ContentError, Crop, DisplayScale, DisplaySize, DropEntry, FoodCategory,
-    FoodDef, FoodKind, Furniture, Gait, Garment, GarmentSlot, Gear, Goal,
-    Guide, GuideText, GuideWriter, Habit, Habitat, Handbook, Heat, Husbandry,
-    Ingredient, ItemDef, ItemDisplay, ItemGrip, ItemId, ItemModel,
-    ItemRegistry, Laying, MealBook, MealRecipe, MealVessel, Milk, MixError,
-    ModelCard, Page, Paragraph, ParticleColor, Particles, Partner, PatternBook,
-    PlainFood, Predator, Process, ProcessBook, ProcessId, Prowl, Recipe,
-    RecipeBook, RecipeInput, RecipeShape, Regrowth, RenderLayer, SeasonTint,
-    Shield, Shot, Sickness, StableBook, Step, StoreKind, TagId, Territory,
-    TextureRef, TintSample, ToolDef, ToolKind, Translations, Trap, TrapBook,
-    WaterUse, Way, Ways, WeaponDef, WildCrop, WindMode, Yield,
+    ContentError, Crop, DisplayScale, DisplaySize, DropEntry, FishSize,
+    FoodCategory, FoodDef, FoodKind, Furniture, Gait, Garment, GarmentSlot,
+    Gear, Goal, Guide, GuideText, GuideWriter, Habit, Habitat, Handbook, Heat,
+    Husbandry, Ingredient, ItemDef, ItemDisplay, ItemGrip, ItemId, ItemModel,
+    ItemRegistry, Junk, Laying, MealBook, MealRecipe, MealVessel, Milk,
+    MixError, ModelCard, Page, Paragraph, ParticleColor, Particles, Partner,
+    PatternBook, PlainFood, Predator, Process, ProcessBook, ProcessId, Prowl,
+    Recipe, RecipeBook, RecipeInput, RecipeShape, Regrowth, RenderLayer,
+    SeasonTint, Shield, Shot, Sickness, StableBook, Step, StoreKind, TagId,
+    Territory, TextureRef, TintSample, ToolDef, ToolKind, Translations, Trap,
+    TrapBook, WaterUse, Way, Ways, WeaponDef, WildCrop, WindMode, Yield,
 };
 pub use coords::{
     BlockPos, CELL_COUNT, CHUNK_BITS, CHUNK_LAYERS, CHUNK_SIZE, COLUMN_CELLS,

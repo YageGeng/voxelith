@@ -5,7 +5,9 @@ use voxelith_core::{
     HeldSlot::{self, Hotbar, Offhand},
     WORLD_HEIGHT, Wear,
 };
-use voxelith_protocol::{BlockChanged, Interact, InventorySnapshot};
+use voxelith_protocol::{
+    BlockChanged, Interact, InventorySnapshot, TerrainEvent,
+};
 use voxelith_server::ChunkMap;
 
 use super::harness::Harness;
@@ -24,6 +26,27 @@ impl Harness {
     fn uses(&mut self, player: usize) -> Option<u16> {
         self.player(player).inventory.hotbar[0]?.durability
     }
+}
+
+/// Clients forget what they know of a field together with its old block, so the state of a
+/// new one has to come after it.
+#[test]
+fn new_fields_announce_their_state_last() {
+    let (mut h, pos) = Harness::soil("base:soil-low", "base:stone-hoe");
+    let before = h.received::<TerrainEvent>(0).len();
+    h.interact(0, pos, Hotbar(0));
+    h.pump(2);
+    let news = &h.received::<TerrainEvent>(0)[before..];
+    let edit = news.iter().position(
+        |it| matches!(it, TerrainEvent::Edit(edit) if edit.pos == pos),
+    );
+    let state = news.iter().rposition(|it| {
+        matches!(it, TerrainEvent::Farms(batch)
+            if batch.chunk == pos.chunk()
+                && batch.farms.iter().any(|(at, _)| *at == pos.local()))
+    });
+    let (edit, state) = (edit.expect("the edit"), state.expect("its state"));
+    assert!(edit < state, "{edit} {state}");
 }
 
 /// One click changes the block for everybody and costs one use, except in creative mode.

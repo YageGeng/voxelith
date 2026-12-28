@@ -12,13 +12,13 @@ use voxelith_core::{BlockPos, HeldSlot, Inventory, ItemId};
 use crate::{
     ClientLight, ClientSet, ClientState, Motion,
     interaction::{HandActions, Swing},
-    items::ItemRenderer,
+    items::{ItemLook, ItemRenderer},
     render::{RenderOrigin, Terrain},
     ui::Shown,
     view::{CameraView, WorldCamera},
     vitals::LocalVitals,
 };
-use hands::{Arm, ViewArms};
+use hands::{Arm, Trail, ViewArms};
 // Terrain installation owns the buffer shared by the traveller and the world.
 pub(crate) use held::{Hand, HeldLight};
 use pose::{AvatarInput, Gait};
@@ -142,9 +142,7 @@ pub(crate) struct Avatar {
 #[derive(SystemParam)]
 struct AvatarItems<'w, 's> {
     light: Res<'w, ClientLight>,
-    // Compare the hand projection and the HUD in logical pixels, including display scaling.
-    camera: Single<'w, 's, &'static Camera, With<WorldCamera>>,
-    ui_scale: Res<'w, UiScale>,
+    trail: Local<'s, Trail>,
     items: ItemRenderer<'w, 's>,
 }
 
@@ -293,7 +291,10 @@ impl Avatar {
                         // Held meshes inherit the same side and joint rotation as the sleeve.
                         visuals.items.display(
                             child,
-                            side.select(input.hands).item,
+                            // The arms of the body are too short for a full draw.
+                            side.select(input.hands)
+                                .item
+                                .map(ItemLook::at_arms_length),
                             level,
                             Some(Hand {
                                 side,

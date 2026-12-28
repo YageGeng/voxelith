@@ -9,7 +9,11 @@ use super::Fixtures;
 impl Fixtures {
     /// Require that the changed pack fails in one place for this reason.
     #[track_caller]
-    fn refused(changes: &[(&str, &str, Value)], place: &str, reason: &str) {
+    pub(super) fn refused(
+        changes: &[(&str, &str, Value)],
+        place: &str,
+        reason: &str,
+    ) {
         let error = Self::shipped_with(changes).expect_err(place).to_string();
         assert!(
             error.contains(&format!("{place}: ")) && error.contains(reason),
@@ -39,9 +43,15 @@ fn only_a_pot_makes_a_meal() {
         ("items/milk-bowl", "food.leaves", meal(), "food.leaves"),
         (
             "items/fishing-rod",
-            "angling.catch",
+            "angling.fish.large",
             meal(),
-            "angling.catch",
+            "angling.fish",
+        ),
+        (
+            "items/fishing-rod",
+            "angling.junk.items",
+            json!({"meal-stew": 1}),
+            "angling.junk.items",
         ),
         ("animals/deer", "yields.0.item", meal(), "yields[0].item"),
         (
