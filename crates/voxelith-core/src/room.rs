@@ -2,6 +2,9 @@
 //!
 //! This is the only rule about closed spaces. Whether rain reaches a cell is another
 //! question, which [`BlockRegistry::is_sheltered`] answers.
+//!
+//! Doors count as shut, even while they stand open. Nobody loses a cellar or a warm room by
+//! forgetting one, see [`BlockRegistry::shut`].
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -347,7 +350,7 @@ impl Survey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Leak {
     /// The last cell squeezed between two opposite walls on the way from the start to the
-    /// first cell beyond the limit, such as a hole or an open door. The sky is open behind it.
+    /// first cell beyond the limit, such as a hole or an open gate. The sky is open behind it.
     Gap(AirSide),
     /// Without any gap, the top of the first cell under the open sky, or the side where the
     /// air passes the limit just before it.
@@ -466,7 +469,7 @@ impl<'a, F: Fn(ChunkPos) -> Option<&'a ChunkCells>> Surveyor<'a, F> {
                 cells
             },
         };
-        let def = cells.and_then(|c| self.blocks.def(c.get(pos.local())));
+        let def = cells.and_then(|c| self.blocks.shut(c.get(pos.local())));
         self.unknown |= def.is_none();
         def
     }

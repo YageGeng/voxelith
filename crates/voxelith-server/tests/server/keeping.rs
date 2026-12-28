@@ -143,6 +143,18 @@ fn cellars_add_to_their_containers() {
         assert_eq!(same, !works, "{code}: {ages:?}");
     }
 
+    // A door in that wall does no harm, and least of all while it stands open.
+    let doorway = BlockPos(wall.0 - IVec3::Y);
+    for (lower, upper) in [
+        ("base:door-east", "base:door-upper-east"),
+        ("base:door-open-east", "base:door-open-upper-east"),
+    ] {
+        h.erect(doorway, lower);
+        h.erect(wall, upper);
+        let ages = pass(&mut h);
+        assert_eq!(ages[2][0], 15, "{lower}: {ages:?}");
+    }
+
     // Food in an unloaded cellar ages as if somebody had stayed.
     let before = ages(&h);
     let left = h.server.world().resource::<WorldClock>().time();
@@ -531,6 +543,18 @@ fn a_fire_at_home_beats_a_winter_night() {
     let vitals = h.survival().vitals;
     let sheltered = vitals.felt.expect("a room");
     assert!(sheltered > 0. && !vitals.is_frozen(), "{sheltered}");
+    // A door lets nothing out, whether it is shut or not.
+    let doorway = BlockPos(head.0 + IVec3::new(3, -1, 0));
+    for (lower, upper) in [
+        ("base:door-east", "base:door-upper-east"),
+        ("base:door-open-east", "base:door-open-upper-east"),
+    ] {
+        h.erect(doorway, lower);
+        h.erect(BlockPos(doorway.0 + IVec3::Y), upper);
+        h.pump(15);
+        let felt = h.survival().vitals.felt.expect("a room");
+        assert!((felt - sheltered).abs() < 0.5, "{lower}: {felt}");
+    }
     let pit = BlockPos(head.0 + IVec3::new(2, -1, 2));
     h.erect(pit, "base:fire-pit-lit");
     let fuel = FireState::Pit {

@@ -383,12 +383,12 @@ The inventory shows the five levels, a mark at 80, and your current limit. The h
 
 Heat makes food spoil faster: 0.1 times as fast at 0 °C and below, 1 at 20 °C, and 2.5 at 40 °C and above. What you store it in multiplies with that, down to 0.05. While you are away, food ages by the weather of each hour that passes, just as if you had stayed.
 
-A **cellar** is a closed room whose walls, floor, and ceiling are earth, stone, or pottery. Planks, thatch, and glass do not work. Its doors are shut, no sunlight gets in, and it is at most 32 blocks each way. Dig a small room into a hillside, hang a door, and put a container inside.
+A **cellar** is a closed room whose walls, floor, and ceiling are earth, stone, or pottery. Planks, thatch, and glass do not work. Its doors count whether they are open or shut. No sunlight gets in, apart from what falls through an open door, and it is at most 32 blocks each way. Dig a small room into a hillside, hang a door, and put a container inside.
 
 - In a cellar the temperature counts for 0.25 at most. When it is colder outside, the weather counts, so a cellar is never worse in winter.
 - One door does no harm. Every other one adds 0.05, up to 0.5.
 - Aim at a container to see whether it stands in a cellar and how fast food spoils there. If it does not, the line names the gap, the window, or the block that is no wall, and its position. A space that is longer than 32 blocks in any direction and has no way to the open sky is called too large. The speed shown is an estimate that can be off by about 0.02.
-- Food ages once an hour of game time. If a door stands open at that moment, the cellar does not count for that hour.
+- Food ages once an hour of game time.
 
 A **granary** has 16 slots, the upper row for grain and the lower one for seeds, and food in it spoils at 0.75 times the usual speed. R is 2 reeds, C is 4 clay, and P is a plank.
 
@@ -512,7 +512,7 @@ A **sign** marks clay, berries, or your camp. It needs a full top face below it 
 
 A **scaffold** takes you up and comes back complete. Its first part needs a full top face below it. Right-click any part with another one to add it on top of the column. If the top is out of reach, climb up first. If a block is in the way, nothing happens. Inside, Space goes up and Shift goes down at 3 blocks per second, and you stay where you are without either. You can stand on the top. Climbing never hurts, but grabbing a scaffold in a fall hurts as much as the ground. Break a part by hand and everything above it falls, one item for each, so the lowest part brings the whole column back. A scaffold keeps out neither rain nor light.
 
-A **room** is closed on all sides and at most 14 blocks long, wide, and high. Full blocks, glass, closed doors, and the bottom of slabs close it. Fences, open doors, signs, and scaffolds do not. A [cellar](#keeping-food) has rules of its own and can be up to 32 blocks each way. F3 describes the space around you, and F4 outlines it. Rooms keep you [warm](#staying-warm), and cellars keep food fresh.
+A **room** is closed on all sides and at most 14 blocks long, wide, and high. Full blocks, glass, doors, and the bottom of slabs close it, and a door counts whether it is open or shut. Fences, fence gates, signs, and scaffolds do not. A [cellar](#keeping-food) has rules of its own and can be up to 32 blocks each way. F3 describes the space around you, and F4 outlines it. Rooms keep you [warm](#staying-warm), and cellars keep food fresh.
 
 ## Handbook
 
@@ -626,7 +626,7 @@ Every look of a door or a fence is a block of its own. The loader makes them fro
 | `state.partner` | The other half as `block`, placed `at` the top (`up`) or ahead (`front`). Both come and go together |
 | `state.toggles` | The block that a right-click turns it into. That one names the way back |
 | `state.connects`, `state.arms` | Blocks of one group join each other and full sides. `arms` is the part that reaches north. Without it, a block only lets others join |
-| `"porous": true` | Air and rain get through, so it is no roof and closes no room |
+| `"porous": true` | Air and rain get through, so it is no roof and closes no room. If only one look of a block that opens is porous, rooms always go by the other one, so the open look of a door needs this |
 | `state.furniture` | With `"bed"`, players sleep here and return after death. The `partner` must be at the `front` and needs no `furniture` |
 | `insulation` | How well it keeps the warmth in, 0 to 1. F3 shows the mean of the room, but it has no effect yet |
 

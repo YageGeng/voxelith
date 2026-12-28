@@ -194,6 +194,19 @@ impl BlockRegistry {
         self.def(id).is_some_and(|def| def.fluid)
     }
 
+    /// Look up a block as it is while it is shut.
+    ///
+    /// Only the look that holds the air counts as shut. A gate has none, so it stays as it is.
+    pub fn shut(&self, id: BlockId) -> Option<&BlockDef> {
+        let def = self.def(id)?;
+        // Rooms ask this about every cell of their air, and hardly any block is porous.
+        if !def.porous {
+            return Some(def);
+        }
+        let other = def.toggles().and_then(|id| self.def(id));
+        Some(other.filter(|other| !other.porous).unwrap_or(def))
+    }
+
     /// Check for a block that bodies can climb.
     pub fn is_climbable(&self, id: BlockId) -> bool {
         self.def(id).is_some_and(|def| def.climbable)

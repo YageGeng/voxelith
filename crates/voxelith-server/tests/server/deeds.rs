@@ -215,13 +215,24 @@ fn storing_food_counts() {
     assert_eq!(h.deeds().feats, default());
     h.store("base:storage-vessel", "base:blueberry");
     assert_eq!(h.deeds().feats, [Feat::Preserve].into());
-    // Now the same place gets walls, and any container will do.
+    // The same place with walls takes any container, and its door may stand open or not.
     let center = h.spawn.floor().as_ivec3() + IVec3::new(3, 1, 0);
-    h.walls(BlockPos(center), 1, "base:mud-bricks");
-    h.store("base:chest", "base:stick");
-    assert!(!h.deeds().feats.contains(&Feat::Cellar));
-    h.store("base:chest", "base:blueberry");
-    assert!(h.deeds().feats.contains(&Feat::Cellar));
+    for look in ["door-west", "door-open-west"] {
+        let mut h = Harness::yard_in(TestWorld::new(), 1);
+        h.walls(BlockPos(center), 1, "base:mud-bricks");
+        let door = BlockPos(h.spawn.floor().as_ivec3() + IVec3::X);
+        h.stamp(door, h.id("base:door-west"));
+        h.stamp(BlockPos(door.0 + IVec3::Y), h.id("base:door-upper-west"));
+        if h.code(door) != look {
+            h.interact(0, door, HeldSlot::Hotbar(0));
+            h.pump(2);
+        }
+        assert_eq!(h.code(door), look);
+        h.store("base:chest", "base:stick");
+        assert_eq!(h.deeds().feats, default(), "{look}");
+        h.store("base:chest", "base:blueberry");
+        assert_eq!(h.deeds().feats, [Feat::Cellar].into(), "{look}");
+    }
     // Whoever puts a full basket down has stored what is in it.
     let mut h = Harness::yard_in(TestWorld::new(), 1);
     h.walls(BlockPos(center), 1, "base:mud-bricks");

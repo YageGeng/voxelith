@@ -258,31 +258,31 @@ fn long_cellars_name_their_hole() {
     assert_eq!(site.leak(at), (hole, Face::South));
 }
 
-/// Only a closed door keeps the air in, whichever way it turns. The leak is its doorway.
+/// An open door is as good as a closed one in every detail, whichever way it turns and
+/// wherever the question comes from. Half a door still leaves a hole.
 #[test]
-fn doors_count_only_while_closed() {
+fn doors_count_open_or_closed() {
     use voxelith_core::Facing;
     for facing in Facing::ALL {
+        let out = Face::from(facing).normal();
         let mut site = Site::house(Site::AT, ivec3(5, 3, 5));
-        let doorway =
-            Site::AT + ivec3(2, 0, 2) + Face::from(facing).normal() * 3;
-        for (code, closed) in [("door", true), ("door-open", false)] {
+        let doorway = Site::AT + ivec3(2, 0, 2) + out * 3;
+        let sides = [Site::AT, doorway, doorway + IVec3::Y, doorway + out];
+        let answers = ["door", "door-open"].map(|code| {
             let door = site.blocks.faced(site.id(code), facing).unwrap();
-            let def = site.blocks.def(door).unwrap();
-            let upper = def.partner().unwrap().block;
+            let upper = site.blocks.def(door).unwrap().partner().unwrap();
+            let upper = upper.block;
             site.set(doorway, door);
             site.set(doorway + IVec3::Y, upper);
-            if closed {
-                assert!(site.room(Site::AT).sunlit.is_empty(), "{facing:?}");
-            } else {
-                let (leak, side) = site.leak(Site::AT);
-                assert!(
-                    leak == doorway || leak == doorway + IVec3::Y,
-                    "{facing:?}: {leak}"
-                );
-                assert_eq!(side, facing.into());
-            }
-        }
+            sides.map(|at| (site.space(at), site.draft(at).map(|it| it.leak)))
+        });
+        assert_eq!(answers[0], answers[1], "{facing:?}");
+        let room = site.room(Site::AT);
+        assert_eq!((room.cellar(), room.doors), (Some(0.25), 1));
+        assert!(room.sunlit.is_empty() && room.is_warm(), "{facing:?}");
+        assert_eq!(site.space(doorway + out), Space::Drafty);
+        site.put(doorway + IVec3::Y, "air");
+        assert_eq!(site.leak(Site::AT), (doorway + IVec3::Y, facing.into()));
     }
 }
 
